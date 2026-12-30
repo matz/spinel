@@ -1,0 +1,13 @@
+[Class, true, true, true, true, true, false, false]
+[Module, true, true, false, true, false, true, true]
+[Integer, false, false, false, false, false, false, false]
+[Kernel, true, true, false, true, false, true, false]
+[Object, true, true, false, true, false, true, false]
+[BasicObject, true, true, false, true, false, true, false]
+[Comparable, false, false, false, false, false, false, false]
+[K, false, false, false, false, false, false, false]
+[M, false, false, false, false, false, false, false]
+[false, false, true, false, false]
+class or module required
+class or module required
+class or module required

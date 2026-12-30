@@ -2038,7 +2038,39 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
   return 0;
 }
 static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
+  if (g_arm.ext_name && g_arm.ext_recv == id && !(b == g_pre && g_pre) && repr_of(c, id).kind == RK_BOXED) {
+    const char *name = g_arm.ext_name;
+    int tok = view_push_ext_recv(-1, NULL);
+    buf_puts(b, "sp_ext_sub_recv(");
+    emit_expr_mode(c, id, want_o, b);
+    buf_printf(b, ", \"%s\")", name);
+    view_pop(c, tok);
+    return;
+  }
   if (b == g_pre && g_pre) { emit_into_pre_line(c, want_o ? emit_expr_oint : emit_expr, id); return; }
+  if (g_ext_classes && nt_kind(c->nt, id) == NK_LocalVariableWriteNode && nt_str(c->nt, id, "ext_name") &&
+      g_arm.ext_recv != nt_ref(c->nt, id, "value")) {
+    int tok = view_push_ext_recv(nt_ref(c->nt, id, "value"), nt_str(c->nt, id, "ext_name"));
+    emit_expr_mode(c, id, want_o, b);
+    view_pop(c, tok);
+    return;
+  }
+  if (g_ext_classes && nt_kind(c->nt, id) != NK_CallNode) {   /* `r[i] op= v`; a call asks in emit_call */
+    const char *name = NULL;
+    int recv = ext_sub_receiver(c, id, &name);
+    if (recv >= 0 && g_arm.ext_recv != recv) {
+      int ahead = ext_sub_ahead(c, recv);
+      if (ahead) {
+        buf_puts(b, "({ ");
+        emit_ext_sub_ahead(c, recv, name, b);
+      }
+      int tok = view_push_ext_recv(recv, ahead ? NULL : name);
+      emit_expr_mode(c, id, want_o, b);
+      view_pop(c, tok);
+      if (ahead) buf_puts(b, "; })");
+      return;
+    }
+  }
   /* a global write defined? asks of: its value, then the flag it ran */
   { static int gvdef_inside = -1;
     if (id != gvdef_inside) {
@@ -6158,7 +6190,13 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
          line (#4139). The prelude keeps them in source order. */
       for (int j = 0; j < ln - 1; j++) emit_stmt(c, lb[j], g_pre, g_indent);
       int tail = lb[ln - 1];
-      if (fo || fbox || fempty || node_diverges(c, nt_paren_single(nt, tail)))
+      /* ...and an arm with no value of its own (a call no class of the receiver
+         answers, whose arms all raise) is held boxed or is void: beside a typed
+         result it is run, and the slot takes its own nil */
+      TyKind tt = repr_as_ty(c, tail);
+      int fnone = fres != TY_POLY && !ty_is_untyped(fres) &&
+                  (ty_is_nil_or_void(tt) || (tt == TY_UNKNOWN && nt_is_cond_kind(nt_kind(nt, nt_paren_single(nt, tail)))));
+      if (fo || fbox || fempty || fnone || node_diverges(c, nt_paren_single(nt, tail)))
         emit_ternary_arm_o(c, tail, fres, fo, b);
       else emit_expr(c, tail, b);
       return 1;
@@ -7578,6 +7616,12 @@ static void emit_yield_value(Compiler *c, int id, Buf *b) {
     vp_climb(c->nt, codegen_node_parents(c, id), id, VPS_ALL & ~VP_WRITES, &up);
     if (up.kind == VPU_ENDED && up.parent >= 0 && vp_is_value_edge(c->nt, up.parent, up.node, VP_WRITES))
       r = repr_of(c, up.parent);
+    else {
+      /* The right operand supplies the result. The left still goes through the truth test. */
+      int op = codegen_node_parents(c, id)[id];
+      if (op >= 0 && nt_is_logical_op_kind(nt_kind(c->nt, op)) && nt_ref(c->nt, op, "right") == id)
+        r = repr_of(c, op);
+    }
   }
   if (r.kind == RK_BOXED || ty_is_nil_void_or_unknown(r.as_ty)) buf_puts(b, "sp_box_nil()");
   else if (oint_kind(r.as_ty) && repr_opt_producer(c, id)) buf_puts(b, oint_nil(r.as_ty));

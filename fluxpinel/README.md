@@ -460,7 +460,9 @@ Fluxpinel cannot yet:
 - see a constant of compiled code that is not a class or a module,
   unless the compiled code gives it with `Fluxpinel.constant`
   (`xpin compile --select` adds that call)
-- replace a method that compiled code calls directly
+- replace a method of a compiled class, or a builtin method (`String#upcase`,
+  `Kernel#format`), in a program with compiled code: the definition raises
+  `NotImplementedError`
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths
 
@@ -728,7 +730,8 @@ make oracle
   checkouts. `EMBED_EXTRA="app=dir"` adds the Ruby files of `dir` under
   `EMBED=1`: the program loads `dir/a.rb` as `/@fluxpinel/app/a.rb`.
 - `make test-host` runs the tests on that build, with `test/kernel/app.rb`
-  as the kernel. It also builds a kernel with no entry
+  as the kernel. A test that redefines a builtin method is an error there:
+  put its name in `test/host_refused.txt`. It also builds a kernel with no entry
   (`test/kernel/bare.rb`) and calls its methods by name.
 - `make oracle` runs the oracle on the tests of spinel and writes
   `build/oracle/report.md`.

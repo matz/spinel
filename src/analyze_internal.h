@@ -85,7 +85,7 @@ int proc_method_targets_known(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int an_range_node_ends(Compiler *c, int n);          /* literal or single-def local Range with finite non-nil ends */
-int an_range_shape_may_be_open(Compiler *c, int recv); /* literal or single-def local Range that may be open or Float-ended */
+int an_range_shape_may_be_open(Compiler *c, int recv); /* 1 unless recv is shown to be a bounded non-Float Range */
 int an_range_end_integer(Compiler *c, int n);        /* Range end shown to be Integer/Bignum (or nil), never Float/Object */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);
@@ -294,6 +294,8 @@ TyKind an_unify_value(Compiler *c, TyKind other, int v);
 TyKind an_jump_value_ty(Compiler *c, int v);
 int an_or_empty_hash_fallback(Compiler *c, int node);
 int an_chunk_family_to_a(Compiler *c, int id);
+int yield_mixes_objects(Compiler *c, int mi);
+int enum_struct_owns(const char *nm);
 const char *an_regex_lit_src(Compiler *c, int nid);
 /* str_in is declared in types.h. */
 /* array element facts analyze_nullable.c's Integer/Float Array marks and the nil
@@ -478,7 +480,9 @@ int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
 int an_core_class_defines(const NodeTable *nt, const char *cls, const char *name);
+void an_note_meta_symbol(Compiler *c, const char *nm, int is_alias);
 int an_prog_touches_method(Compiler *c, const char *name);
+int an_prog_own_touches_method(Compiler *c, const char *name);   /* ...in the program's own code (not builtins/) */
 int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt);
 int exc_super_reopen_initialize(Compiler *c, int ci);   /* call_plan.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
@@ -1225,8 +1229,11 @@ void spell_out_op_writes_for_missing(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);
+int undo_enum_direct_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name);
+int an_container_own_walk(Compiler *c, int id, TyKind rt, const char *name);   /* a reopened #each on Array or Hash, and a method of the class's own (analyze.c) */
+int an_builtin_sub_own_call(Compiler *c, int id, int ci, const char *name);   /* ...at call id (analyze.c) */
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze.c) */
 int an_array_sub_answers(Compiler *c, int ci, const char *name);
 int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);
@@ -1331,9 +1338,11 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the 
 int lower_row_spliced(const NodeTable *nt, int family);
 int desugar_const_recv_vis_words(Compiler *c);
 int desugar_math_runtime_vis(Compiler *c);
+int desugar_class_eval_undefined_guards(Compiler *c);
 int desugar_eval_block_self_param(Compiler *c);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
+int desugar_class_eval_aliases_elsewhere(Compiler *c);
 int desugar_class_eval_guard_jump(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
@@ -1707,6 +1716,7 @@ int desugar_cond_visibility_attrs(Compiler *c);
 int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
+int desugar_basic_object_defs(Compiler *c);
 int desugar_guarded_mixins(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_sclass_self_calls(Compiler *c);
@@ -1735,6 +1745,7 @@ int desugar_dynamic_send(Compiler *c);
 int desugar_kind_query_nonclass(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
 void expand_static_splat_args(Compiler *c, int from, int count);
+int an_spread_waiting_printf(Compiler *c, int rest);
 int send_family_user_answers(Compiler *c, int id, int recv, const char *name);   /* may a method of the program's named name (send, __send__, public_send) answer call id on recv? */
 int dsend_kwless_fallback(Compiler *c, int id);   /* an arm of a send's held kwless list (kwsplat_hold_kwless_list) */
 void rest_param_copy_name(char *out, size_t cap, const char *rp);   /* the local the reads of an assigned *rest move to */
@@ -2302,6 +2313,7 @@ int fw_classify_exact_const(const NodeTable *nt, const int *par, int par_n, cons
 void xc_push(int **arr, int *n, int v);
 void sce_pending_add(int stmt, const char *name);
 void sce_pending_vis_add(int stmt);
+void sce_pending_const_add(int stmt, const char *name, int shadow);
 void sce_text_names_clear(void);
 void sce_text_names_note(const NodeTable *tmp, int stmt);
 void sce_text_names_fail(int stmt);

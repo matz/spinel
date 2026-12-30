@@ -1,0 +1,17 @@
+[2, 3, 4]
+[2, 3, "undefined method '+' for an instance of Symbol"]
+[1]
+[:s]
+1
+1
+[2, 3, "private method 'w' called for an instance of A"]
+[2, 3, "undefined method '+' for an instance of Symbol"]
+"private method 'w' called for an instance of A"
+[:s]
+1
+"private method 'w' called for an instance of A"
+:no
+:s
+:priv
+1
+:priv

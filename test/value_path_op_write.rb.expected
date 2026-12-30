@@ -38,3 +38,11 @@ true
 TypeError: #<O:XX> is not a class/module
 NameError: uninitialized constant M::NONE
 TypeError: 3 is not a class/module
+"assignment"
+"assignment"
+"assignment"
+"assignment"
+1
+[:X]
+6
+[300]

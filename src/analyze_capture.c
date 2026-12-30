@@ -707,7 +707,7 @@ int a_call_lifts_block(Compiler *c, int id) {
           comp_poly_candidates(c, name, &npc);
           if (npc > 0) return 1;
         }
-        int prearm = bn2 == 0 && poly_blk_prearm_name(name);
+        int prearm = bn2 == 0 && (poly_blk_prearm_name(name) || sp_streq(name, "split"));
         /* ...and with no program method of the name, a walk no earlier pass spliced (the receiver may be an
            object of a program class) hands its block to the run time as a proc (emit_enum_proc_call) */
         if (prearm && !nt_safe_nav(nt, id) &&
@@ -771,6 +771,11 @@ int a_call_lifts_block(Compiler *c, int id) {
                      : !class_recv && ty_is_object(have_rt ? cached_rt : infer_type(c, recv));
     int om = on_obj ? an_object_method_reached(c, id, name) : -1;
     if (om >= 0 && a_scope_takes_block(&c->scopes[om]) && (mi < 0 || mi == om)) return 1;
+    /* (so is one a class has from the builtin above it that the program reopened, `class Span < Range`'s each: self
+       is boxed there, infer_builtin_self) */
+    int mc = mi >= 0 && on_obj && !c->scopes[mi].is_cmethod ? c->scopes[mi].class_id : -1;
+    if (mc >= 0 && a_scope_takes_block(&c->scopes[mi]) && class_is_builtin_class_reopen(c, mc) &&
+        infer_builtin_self(c, mc) == TY_POLY && mc != (recv < 0 || nt_kind(nt, recv) == NK_SelfNode ? ss->class_id : ty_object_class(infer_type(c, recv)))) return 1;
   }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];

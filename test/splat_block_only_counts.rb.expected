@@ -1,0 +1,91 @@
+[:bag, []]
+[:bag, [10]]
+[:bag, [1, 2, 3]]
+[:bag, []]
+[:bag, [1, 2, 3]]
+[:own, [], [1, 2]]
+[:own, [], nil]
+[:bag, []]
+[:bag, []]
+[:bag, []]
+[:own, [], nil]
+[3, 4]
+[[10, 3], 4]
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+[3, 4]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[4, 3]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[3, 4]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+nil
+10
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+nil
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+nil
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+nil
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+["a", "b"]
+[[10, "a"], "b"]
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+["a", "b"]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+["b", "a"]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+["a", "b"]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[[[1, 2], 3], 4]
+[[[[10, 1], 2], 3], 4]
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+[[[1, 2], 3], 4]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[4, [3, [2, 1]]]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[[[1, 2], 3], 4]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[7, 8]
+[[10, 7], 8]
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+[7, 8]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[8, 7]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[7, 8]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[[:a, 1], [:b, 2]]
+[[10, [:a, 1]], [:b, 2]]
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+[[:a, 1], [:b, 2]]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[[:b, 2], [:a, 1]]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[[:a, 1], [:b, 2]]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+[:bag, []]
+[:bag, [10]]
+7
+17
+10
+20
+[:bag, [:+]]
+[:bag, [2, :*]]
+7
+24
+10
+48
+[:bag, []]
+NoMethodError: undefined method 'inject' for an instance of Integer

@@ -173,6 +173,19 @@ static const sp_ext_name *fx_host_row(sp_int id, int singleton, const char *name
   return row && row->name ? row : NULL;
 }
 
+/* Whether k is a builtin class or module: one of the runtime, a native one,
+   or one that Fluxpinel or spinel writes in Ruby. A class that a script
+   makes is none, also under the name of one. */
+static int fx_host_is_builtin(const FxClass *k) {
+  if (k->singleton || k->refined || fx_kernel_cls(k->cls_id)) return 0;
+  return k->cls_id < 0 || (fx_rs_has_row(k->name) && fx_library_class(k));
+}
+
+/* A hook that does nothing in CRuby, with the name it has in Class and Module. */
+static int fx_host_idle_hook(const char *name) {
+  return fx_class_hook_name(L.object, name) || !strcmp(name, "const_added") || !strncmp(name, "singleton_method_", 17);
+}
+
 /* Whether a class or a module of the kernel has the method of the name from
    a builtin class. The hooks that do nothing are left out: a script that
    defines one hears of its own classes and methods. */
@@ -192,12 +205,15 @@ static int fx_host_from_builtin(const FxClass *k, int singleton, const char *nam
 
 /* How class k has the compiled method of the name: 2 for its own, 1 for one
    of a superclass, a module, the top level or a builtin class, 0 for none.
-   Of a builtin class, only the methods that the kernel gives it count. */
+   A builtin class has the methods that the kernel gives it, and those that
+   CRuby has (fx_rs_redefines): whether the kernel calls one does not count,
+   so the script alone tells what is an error. */
 static int fx_host_has(const FxClass *k, int singleton, const char *name) {
   const sp_int id = fx_host_class_id(k);
   const sp_ext_name *row = id < 0 ? NULL : fx_host_row(id, singleton, name);
   if (row) return row->owner == (int)id ? 2 : 1;
-  if (k == L.object) return !singleton && fx_host_row(-1, 0, name) ? 2 : 0;
+  if (k == L.object && !singleton && fx_host_row(-1, 0, name)) return 2;
+  if (fx_host_is_builtin(k)) return fx_host_idle_hook(name) ? 0 : fx_rs_redefines(k, singleton, name);
   if (id < 0 || !fx_kernel_cls(k->cls_id)) return 0;
   if (!singleton && !k->is_module && (fx_host_row(-1, 0, name) || fx_host_has(L.object, 0, name))) return 1;
   return fx_host_from_builtin(k, singleton, name);
@@ -206,12 +222,12 @@ static int fx_host_has(const FxClass *k, int singleton, const char *name) {
 /* Whether the code at is the kernel's own, which defines again what is
    compiled: a file the kernel was compiled from, read as it is (a file that
    changed is a script), a text the kernel handed over, and the libraries
-   of spinel and of Fluxpinel. */
+   of spinel and of Fluxpinel, with those of --irb. */
 static int fx_host_own_code(const pm_node_t *at) {
   if (!at) return 1;
   FxSource *s = fx_source_of(at);
   if (!s->of_kernel) s->of_kernel = sp_ext_compiled_source(s->start, (size_t)(s->end - s->start)) ? 2 : 3;
-  return s->of_kernel != 3 || fx_library_code(at);
+  return s->of_kernel != 3 || fx_library_code(at) || fx_irb_library(s->real);
 }
 
 /* (of Object and a builtin class, the method alone is compiled) */
@@ -219,6 +235,19 @@ static __attribute__((noreturn)) void fx_host_refuse(const char *cls, int compil
   sp_raise_cls("NotImplementedError",
                sp_sprintf("cannot redefine %s%s%s: %s is compiled, and compiled code keeps the old method", cls,
                           singleton ? "." : "#", name, compiled ? cls : "it"));
+}
+
+static __attribute__((noreturn)) void fx_host_refuse_builtin(const FxClass *k, int singleton, const char *name) {
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("cannot redefine %s%s%s: it is a builtin method, and compiled code keeps the old one. "
+                          "Give the method another name", k->name, singleton ? "." : "#", name));
+}
+
+/* Whether the method that fx_host_has found in k is one of CRuby, not one of the kernel. */
+static int fx_host_builtin_method(const FxClass *k, int singleton, const char *name) {
+  const sp_int id = fx_host_class_id(k);
+  if (id >= 0 && fx_host_row(id, singleton, name)) return 0;
+  return fx_host_is_builtin(k) && !(k == L.object && !singleton && fx_host_row(-1, 0, name));
 }
 
 /* The compiled class whose method a new method of the name in the module k
@@ -260,7 +289,7 @@ static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, 
     singleton = 1;
   } else if (k->singleton) {   /* of an object: in front of its class */
     sp_RbVal of;
-    if (!fx_singleton_owner(k, &of) || of.tag != SP_TAG_OBJ) return;
+    if (!fx_singleton_owner(k, &of)) return;
     if (over != FX_OVER_OWN) over = FX_OVER_ALL;
     k = of.v.p == L.main.v.p ? L.object : fx_class_of(of);
     if (k == L.object && of.v.p != L.main.v.p) return;
@@ -272,8 +301,9 @@ static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, 
   if (has && (over == FX_OVER_ALL || (over == FX_OVER_BEHIND) == (has == 1))) cls = k->name;
   else if (over != FX_OVER_OWN && k->is_module && !singleton && fx_kernel_cls(k->cls_id)) cls = fx_host_hides_in(k, nm);
   if (cls) {
-    if (!fx_host_own_code(at)) fx_host_refuse(cls, cls != k->name || fx_kernel_cls(k->cls_id), singleton, nm);
-    return;
+    if (fx_host_own_code(at)) return;
+    if (cls == k->name && fx_host_builtin_method(k, singleton, nm)) fx_host_refuse_builtin(k, singleton, nm);
+    fx_host_refuse(cls, cls != k->name || fx_kernel_cls(k->cls_id), singleton, nm);
   }
   /* the classes and the objects that a script gave the module k */
   for (int i = 0; over != FX_OVER_OWN && k->is_module && !singleton && i < k->nuses; i++) {

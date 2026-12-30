@@ -1,0 +1,17 @@
+[[nil, 1], [2, nil]]
+nil
+ArgumentError: comparison of Array with Array failed
+ArgumentError: comparison of Array with Array failed
+ArgumentError: comparison of Array with Array failed
+ArgumentError: comparison of Array with Array failed
+ArgumentError: comparison of Array with Array failed
+ArgumentError: comparison of Array with Array failed
+ArgumentError: comparison of Array with Array failed
+[[nil, 1], [nil, 2], [nil, 3]]
+[nil, 3]
+[[1, 5], [2, nil], [3, nil]]
+[[1, 5], [3, nil]]
+ArgumentError: comparison of Array with Array failed
+[[1, 9], [2, 0], [2, 1]]
+[[4], [5, 6], [1, 2, 3]]
+ArgumentError: comparison of Array with Array failed

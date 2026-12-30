@@ -172,7 +172,7 @@ static const BopCbRow *bop_cb_find(const char *builtin, const char *recv) {
 }
 
 int bop_core_name(const char *name) {
-  return name && bop_cb_find(name, "*") != NULL;
+  return name && bop_cb_find(name, "*") != NULL && !builtin_name_unloaded(name);
 }
 
 int bop_name_callbacks(const char *builtin, const BopCallback **out) {
@@ -573,7 +573,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_POLY, "scrub", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,   /* a block is not called yet, as before */
     "sp_str_scrub(sp_poly_recv_s($r, \"scrub\"), 0)", 0, 0, 0, 1 },
   { TY_POLY, "encode", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
-    "sp_str_dup(sp_poly_recv_s($r, \"encode\"))", 0, 0, 0, 1 },
+    "sp_str_encode_dflt(sp_poly_recv_s($r, \"encode\"))", 0, 0, 0, 1 },
   { TY_POLY, "strip", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
     "sp_str_strip(sp_poly_recv_s($r, \"strip\"))", 0, 0, 0, 1 },
   { TY_POLY, "lstrip", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
@@ -1639,6 +1639,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_STR_RANGE, "drop_while", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"drop_while\")" },
   { TY_STR_RANGE, "reverse_each", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"reverse_each\")" },
   { TY_STR_RANGE, "cycle", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"cycle\")" },
+  { TY_STR_RANGE, "cycle", 1, 1, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_enum_size_nil(sp_poly_cycle_arg(_t$y, $b0)); })" },
   { TY_STR_RANGE, "find_index", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"find_index\")" },
   { TY_STR_RANGE, "each_slice",   1,   1, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_regroup(_t$y, _t$u, 0); })" },
   { TY_STR_RANGE, "each_cons",    1,   1, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_regroup(_t$y, _t$u, 1); })" },
@@ -2222,10 +2223,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "getbyte",        0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "sysseek",        1,   1, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "sysseek",        2,   2, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
-  { TY_IO, "sysseek",        3, 127, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "sysseek",        1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, 0)", TY_UNKNOWN },
-  { TY_IO, "sysseek",        2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, sp_io_whence($b1))", TY_UNKNOWN },
-  { TY_IO, "sysseek",        0, 127, BF_ANY, TY_INT,      BOPE_NONE },
+  { TY_IO, "sysseek",        2,   2, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, sp_io_whence($b1))", TY_UNKNOWN },
+  { TY_IO, "sysseek",        0, 127, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST },
   { TY_IO, "size",           0,   0, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_oint_arg(sp_stat_size($r))", TY_UNKNOWN },  /* nil only when the stat failed */
   { TY_IO, "size",           0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "chmod",          1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_chmod($r, $i0)", TY_UNKNOWN },
@@ -2235,22 +2235,19 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "readbyte",       0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "fcntl",          1,   1, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "fcntl",          2,   2, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
-  { TY_IO, "fcntl",          3, 127, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "fcntl",          1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_fcntl_v($r, $b0, sp_box_nil())", TY_UNKNOWN },
-  { TY_IO, "fcntl",          2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_fcntl_v($r, $b0, $b1)", TY_UNKNOWN },
-  { TY_IO, "fcntl",          0, 127, BF_ANY, TY_INT,      BOPE_NONE },
+  { TY_IO, "fcntl",          2,   2, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_fcntl_v($r, $b0, $b1)", TY_UNKNOWN },
+  { TY_IO, "fcntl",          0, 127, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST },
   { TY_IO, "ioctl",          1,   1, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "ioctl",          2,   2, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
-  { TY_IO, "ioctl",          3, 127, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "ioctl",          1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_ioctl($r, $b0, sp_box_nil())", TY_UNKNOWN },
   { TY_IO, "ioctl",          2,   2, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_ioctl($r, $b0, $b1)", TY_UNKNOWN },
-  { TY_IO, "ioctl",          0, 127, BF_ANY, TY_INT,      BOPE_NONE },
+  { TY_IO, "ioctl",          0, 127, BF_ANY, TY_INT,      BOPE_IO_IOCTL_LIST },
   { TY_IO, "pwrite",         0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "chown",          2,   2, BF_ANY, TY_INT,      BOPE_NONE },  /* #3104 */
   { TY_IO, "flock",          1,   1, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
-  { TY_IO, "flock",          2, 127, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "flock",          1,   1, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "sp_File_flock($r, $i0)", TY_UNKNOWN },
-  { TY_IO, "flock",          0, 127, BF_ANY, TY_POLY,     BOPE_NONE },  /* 0, or false for a held LOCK_NB */
+  { TY_IO, "flock",          0, 127, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST },  /* 0, or false for a held LOCK_NB */
   { TY_IO, "print",          0, 127, BF_ANY, TY_NIL,      BOPE_NONE },
   { TY_IO, "puts",           0, 127, BF_ANY, TY_NIL,      BOPE_NONE },
   { TY_IO, "binmode",        0, 127, BF_ANY, TY_IO,       BOPE_TEMPLATE, "({ sp_File *_t$t = $r; sp_File_set_binmode(_t$t); _t$t; })", TY_UNKNOWN },
@@ -2338,11 +2335,11 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "ungetbyte",      0, 127, BF_ANY, TY_POLY,     BOPE_NONE },
   { TY_IO, "advise",         1,   1, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "advise",         2,   2, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
-  { TY_IO, "advise",         3, 127, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
+  { TY_IO, "advise",         3,   3, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST, NULL, 0, 0, BOPF_SPREAD },
   { TY_IO, "advise",         1,   1, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File_advise_v($r, $b0, sp_box_nil(), sp_box_nil()); sp_box_nil(); })", TY_UNKNOWN },
   { TY_IO, "advise",         2,   2, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File_advise_v($r, $b0, $b1, sp_box_nil()); sp_box_nil(); })", TY_UNKNOWN },
-  { TY_IO, "advise",         3, 127, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File_advise_v($r, $b0, $b1, $b2); sp_box_nil(); })", TY_UNKNOWN },
-  { TY_IO, "advise",         0, 127, BF_ANY, TY_POLY,     BOPE_NONE },
+  { TY_IO, "advise",         3,   3, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File_advise_v($r, $b0, $b1, $b2); sp_box_nil(); })", TY_UNKNOWN },
+  { TY_IO, "advise",         0, 127, BF_ANY, TY_POLY,     BOPE_IO_IOCTL_LIST },
   { TY_IO, "close_read",     0,   0, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File_close_half($r, 1); sp_box_nil(); })", TY_UNKNOWN },
   { TY_IO, "close_read",     0, 127, BF_ANY, TY_POLY,     BOPE_NONE },
   { TY_IO, "close_write",    0,   0, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File_close_half($r, 0); sp_box_nil(); })", TY_UNKNOWN },
@@ -2823,7 +2820,7 @@ static const BuiltinOp bop_rows[] = {
      sp_nil_recv_named, as bytesize and valid_encoding? raise in their own
      functions, for the slot nothing tests ahead of the call (an ivar only
      other writes fill, ivar_nil_recv_guard) */
-  { TY_STRING, "encoding",        0,   0, BF_ANY,      TY_POLY,       BOPE_TEMPLATE, "sp_box_encoding(sp_str_is_binary(sp_nil_recv_named($r, \"encoding\")) ? sp_encoding_binary() : sp_encoding_utf8())", 0 },  /* an Encoding value */
+  { TY_STRING, "encoding",        0,   0, BF_ANY,      TY_POLY,       BOPE_TEMPLATE, "sp_str_encoding_box(sp_nil_recv_named($r, \"encoding\"))", 0 },  /* an Encoding value */
   { TY_STRING, "upcase",          0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
   { TY_STRING, "downcase",        0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
   { TY_STRING, "capitalize",      0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
@@ -2878,7 +2875,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "+@",              0,   0, BF_NONE,     TY_STRING,     BOPE_TEMPLATE, "sp_String_uplus($S)", 0, 0, BOPF_SELF_CLASS | BOPF_RET_HANDLE },
   { TY_STRING, "b",               0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_String_binary_copy($r)", 0, 0, BOPF_RET_HANDLE },
   { TY_STRING, "b",               0, 127, BF_ANY,      TY_STRING,     BOPE_NONE },
-  { TY_STRING, "encode",          0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_dup((const char *)sp_nil_recv_named($r, \"encode\"))", 0, 0, BOPF_KEYWORDS | BOPF_WALKS_RECV },  /* the receiver, so nil raises */
+  { TY_STRING, "encode",          0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_encode_dflt((const char *)sp_nil_recv_named($r, \"encode\"))", 0, 0, BOPF_KEYWORDS | BOPF_WALKS_RECV },  /* the receiver, so nil raises */
   { TY_STRING, "encode",          0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_KEYWORDS | BOPF_WALKS_RECV },
   { TY_STRING, "encode!",         0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_KEYWORDS | BOPF_WALKS_RECV },
   { TY_STRING, "dump",            0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_dump($r)", 0, 0, BOPF_WALKS_RECV },
@@ -4042,7 +4039,7 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "srand",             0, 1,           BF_ANY,      TY_INT,        BOPE_KERNEL_RAND, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
   { BOP_KERNEL, "gets",              0, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
   { BOP_KERNEL, "readline",          0, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
-  { BOP_KERNEL, "readlines",         0, 3,           BF_ANY,      TY_STR_ARRAY,  BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "readlines",         0, 3,           BF_ANY,      TY_STR_ARRAY,  BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
   { BOP_KERNEL, "select",            1, 4,           BF_ANY,      TY_POLY,       BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "sleep",             0, 1,           BF_ANY,      TY_INT,        BOPE_KERNEL_PROCESS, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "fork",              0, 0,           BF_ANY,      TY_INT,        BOPE_KERNEL_PROCESS, NULL, 0, 0, BOPF_PRIVATE, 0 },  /* blockless: the emitter and inference answer poly */

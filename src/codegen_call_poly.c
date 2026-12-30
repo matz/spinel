@@ -2543,6 +2543,13 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
    forward, empty for a method that takes no keywords) and the `&` are left
    out of that reading. Any other length is CRuby's ArgumentError. */
 static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf *b);   /* below */
+/* ...or, each after a `||`, an instance of a program class whose `name` is Enumerable's, walked by the class's each */
+static void bi_enum_class_tests(Compiler *c, const char *name, int tv, Buf *b) {
+  if (core_method_vis("Enumerable", name, 0, NULL) <= 0) return;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_enum_reaches(c, k) > 0 && !cplan_undefined(c, k, 0, name) && cplan_enum_helper_hook(c, k, "__enum_to_a").mi >= 0)
+      buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, k);
+}
 /* the Enumerable predicates, whose one argument is a pattern: on the universal names' route */
 static int spread_pattern_pred(const char *name) {
   return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
@@ -2651,6 +2658,17 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
      program class's own each_pair answered without running it, and a named
      or literal block raised NoMethodError) */
   int keep_blk = blk >= 0 && !pat_only && !blk_unused && !fwd_absent && !builtin_read_ignores_block(name);
+  /* (a forwarded `&b` is nil where the method was called with no block, and each count's call then has none: held is
+     the proc to test, or the body is inlined at such a call and it is gone) */
+  Buf held; memset(&held, 0, sizeof held);
+  int gone = fwd_absent && !pat_only && !blk_unused && !builtin_read_ignores_block(name);
+  if (keep_blk && bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && an_fwd_block_may_be_nil(c, id)) {
+    int given = resolve_forwarded_block(c, blk);
+    const char *ref = forwarded_real_proc(blk, given);
+    int gx = given >= 0 && nt_kind(nt, given) == NK_BlockArgumentNode ? nt_ref(nt, given, "expression") : -1;
+    if (ref) buf_puts(&held, ref);
+    else if (gx >= 0 && nt_kind(nt, gx) == NK_LocalVariableReadNode && repr_as_ty(c, gx) == TY_PROC) emit_expr(c, gx, &held);
+  }
   if (blk >= 0 && !pat_only && !keep_blk && !fwd_absent && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
   int sargs = nt_ref(nt, id, "arguments");
   const BuiltinSpread *prepared = cplan_spread(c, id);
@@ -2661,8 +2679,13 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   Buf arms; memset(&arms, 0, sizeof arms);
   int any = 0;
   /* (keywords a builtin takes as a Hash are one of its counts) */
-  int counted = kw >= 0 && spread_keywords_count(name), n0 = lo - counted < 0 ? 0 : lo - counted;
-  for (int n = pat_only && n0 < 1 ? 1 : n0; n <= hi - counted; n++) {
+  int counted = kw >= 0 && spread_keywords_count(name);
+  /* (blo..bhi: the counts taken where the block is there. inject takes none with one, and at least one without) */
+  int blo = lo, bhi = hi;
+  if (keep_blk && !uni && !kfn) builtin_span_join_block(name, &blo, &bhi);
+  int n0 = blo - counted < 0 ? 0 : blo - counted;
+  for (int n = pat_only && n0 < 1 ? 1 : n0; n <= bhi - counted; n++) {
+    int blk_only = n + counted < lo || n + counted > hi;
     /* the text conversions with no argument: the runtime's own answer for
        the value (re-entered, the emission folds the empty forward) */
     if (n == 0 && kw < 0 && (sp_streq(name, "inspect") || sp_streq(name, "to_s")) &&
@@ -2707,31 +2730,37 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int slot = g_argov.n;
     for (int k = 0; k < n; k++) view_bind(el[k], "sp_PolyArray_get(_t%d, %d)", atmp[0], k);
     nt_node_set_ref(nt, id, "arguments", an[n]);
-    if (!keep_blk) nt_node_set_ref(nt, id, "block", -1);
     int eatmp[3] = { atmp[0], atmp[0], 0 }, eargv[3] = { el[0], el[1], -1 }, en = n;
     TyKind ety[3] = { TY_POLY, TY_POLY, TY_UNKNOWN };
     if (kw >= 0) { eargv[n] = kw; eatmp[n] = 0; ety[n] = TY_UNKNOWN; en++; }
-    Buf one; memset(&one, 0, sizeof one);
+    /* (one[0] with the block, one[1] without; a walk that answers its Enumerator without one tests the block itself) */
+    Buf one[2]; memset(one, 0, sizeof one);
+    int ok[2] = { 0, 0 }, bare = (held.p || gone) && !(n == 0 && enum_proc_blockless_enum(name));
     /* (beyond the universal names, the answer recorded for the call is the
        splatted form's: each count asks its own, boxed where the slot is) */
     int sv_ca = g_arm.count_arm;
     if (!uni && ret == TY_POLY) g_arm.count_arm = 1;
     int sv_sb = g_spread_blk_arm;
-    g_spread_blk_arm = keep_blk;
-    int ok = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
-                                          en ? ety : NULL, NULL, ret, tv, tr, 0, &one);
+    for (int w = bare && gone; w < 1 + (bare && !blk_only); w++) {
+      g_spread_blk_arm = keep_blk && !w;
+      if (!g_spread_blk_arm) nt_node_set_ref(nt, id, "block", -1);
+      /* (an Enumerator, in a call typed as the program's method answers: no builtin value is among its receivers) */
+      if (w && ret != TY_POLY && ret != TY_ENUMERATOR && enum_call_blockless_enumerator(nt, id)) continue;
+      ok[w] = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
+                                           en ? ety : NULL, NULL, ret, tv, tr, 0, &one[w]) && one[w].p;
+    }
     g_spread_blk_arm = sv_sb;
     g_arm.count_arm = sv_ca;
     nt_node_set_ref(nt, id, "arguments", sargs);
     nt_node_set_ref(nt, id, "block", blk);
     view_unbind(slot);
-    if (ok && one.p) {
-      buf_printf(&arms, " if (_t%d->len == %d) {%s }", atmp[0], n, one.p);
-      any = 1;
-    }
-    free(one.p);
+    if (ok[1]) buf_printf(&arms, " if (_t%d->len == %d && !(%s)) {%s }", atmp[0], n, gone ? "0" : held.p, one[1].p);
+    if (ok[0] && blk_only && held.p) buf_printf(&arms, " if (_t%d->len == %d && (%s)) {%s }", atmp[0], n, held.p, one[0].p);
+    else if (ok[0]) buf_printf(&arms, " if (_t%d->len == %d) {%s }", atmp[0], n, one[0].p);
+    any |= ok[0] | ok[1];
+    free(one[0].p); free(one[1].p);
   }
-  if (!any) { free(arms.p); return 0; }
+  if (!any) { free(held.p); free(arms.p); return 0; }
   if (label) buf_puts(b, " default:");
   /* (a receiver of a class with no such builtin raises NoMethodError
      before its arguments are counted, as the generic entry has it) */
@@ -2741,6 +2770,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     if (no > 0) {
       buf_puts(b, " if (!(");
       for (int k = 0; k < no; k++) { if (k) buf_puts(b, " || "); bi_generic_owner_test(own[k], name, tv, b); }
+      bi_enum_class_tests(c, name, tv, b);
       buf_printf(b, ")) { sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break; }", name, tv);
     }
   }
@@ -2748,8 +2778,13 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   if (uni && !pspan)
     buf_printf(b, " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld) for %s\","
                   " (long long)_t%d->len)); break;", c_fmt_text(name), atmp[0]);
-  /* (CRuby's message for a count outside the counts the builtins take) */
-  else buf_printf(b, " sp_raise_arity(_t%d->len%s, %d, %d, 0); break;", atmp[0], counted ? " + 1" : "", lo, hi);
+  /* (CRuby's message for a count outside the counts the builtins take, with a block or without) */
+  else {
+    if (held.p && (blo != lo || bhi != hi))
+      buf_printf(b, " if (!(%s)) sp_raise_arity(_t%d->len%s, %d, %d, 0);", held.p, atmp[0], counted ? " + 1" : "", lo, hi);
+    buf_printf(b, " sp_raise_arity(_t%d->len%s, %d, %d, 0); break;", atmp[0], counted ? " + 1" : "", blo, bhi);
+  }
+  free(held.p);
   free(arms.p);
   return 1;
 }
@@ -4271,6 +4306,7 @@ static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
       bi_generic_owner_test(own[k], name, tv, &db);
     }
     if (no <= 0) buf_puts(&db, "0");
+    bi_enum_class_tests(c, name, tv, &db);
     buf_puts(&db, ")");
     /* nor an instance of an Array, Hash or String subclass, boxed as its
        builtin: CRuby's builtin calls the subclass's own methods (an `each`
@@ -4354,7 +4390,7 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
 static void emit_poly_route_arg(Compiler *c, int node, TyKind ty, int th, int tn, int ran, Buf *b) {
   Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
-  if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
+  if (ran) g_pre = &pre;
   emit_strbuf_handle_of(c, node, &val);
   g_pre = sv_pre;
   buf_drain_to(&pre, b);
@@ -4366,7 +4402,7 @@ static void emit_poly_route_arg(Compiler *c, int node, TyKind ty, int th, int tn
 static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int ty_h, int boxed, int tn, int ran, Buf *b) {
   Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
-  if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
+  if (ran) g_pre = &pre;
   Repr nr = repr_of(c, node);
   if (!boxed && ty_h && nr.strbuf_src == RS_HANDLE)
     emit_strbuf_handle_of(c, node, &val);
@@ -5155,7 +5191,7 @@ int poly_kw_any_key(Compiler *c, int kwh) {
 static void poly_kw_held(Compiler *c, int node, int boxed, int ran, Buf *b, Buf *val) {
   Buf pre; memset(&pre, 0, sizeof pre);
   Buf *sv_pre = g_pre;
-  if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
+  if (ran) g_pre = &pre;
   if (boxed) emit_boxed(c, node, val); else emit_expr(c, node, val);
   g_pre = sv_pre;
   buf_drain_to(&pre, b);
@@ -5454,8 +5490,8 @@ void emit_builtin_len_cases(Buf *b, int tr, int tv, const char *open, const char
    Re-emitting the call would evaluate them again. */
 static int emit_poly_merge_default(Compiler *c, int id, const char *name, const PolyTemps *T,
                                    const PolyKw *kw, int blk_tmp, Buf *b) {
-  int tp = poly_call_blk_proc(c, id, blk_tmp);
-  if (tp < 0) return 0;
+  /* (a `&b` that resolves to no block and no Proc is a call without one) */
+  int tp = nt_ref(c->nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, blk_tmp) : -1;
   PolyArgs args = { T->argv, T->pos_argc, T->atmp, T->atmp_ty, T->atmp_h, kw, NULL };
   int kwh = kw->kwh < 0 ? 0 : kw->kwall >= 0 ? 1 : 2;
   int copy = sp_streq(name, "merge");
@@ -5476,7 +5512,9 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyT
                               const PolyKw *kw, int blk_tmp2, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block") >= 0;
-  if (T->argc && block && (is_hash_merge_bang(name) || sp_streq(name, "merge")))
+  /* (a to_hash the program gives a builtin class is not the runtime's conversion of an operand) */
+  if (is_hash_merge(name) &&
+      (block || (nt_argv_has_splat(nt, T->argv, T->argc) && !an_prog_reopens_into(c, id, name))))
     return emit_poly_merge_default(c, id, name, T, kw, blk_tmp2, b);
 
   /* Both sum's initial value and fetch's key are one held positional. */
@@ -5515,7 +5553,7 @@ static long switch_default_end(const char *arms) {
    (cplan_root_split0): the root method for the values it is for, then the builtin default. 0 where the plan has no
    such split or the root method's call does not emit. */
 static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps, TyKind ret,
-                                 int tv, int tr, Buf *b) {
+                                 int tv, int tr, int blk_tmp0, Buf *b) {
   if (!cplan_root_split0(c, id, ret)) return 0;
   Buf root = {0}, rest = {0};
   /* (a call with a block: the root method alone was its default, behind the same guard) */
@@ -5526,7 +5564,7 @@ static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name
     int sv_split = g_arm.root_split;
     g_arm.root_split = id + 1;
     int done = emit_poly_defaults0(c, id, recv, name, ps, ret, tv, tr, 0, &rest);
-    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, done, &rest);
+    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, done, &rest);
     g_arm.root_split = sv_split;
     long at = switch_default_end(rest.p);
     if (at < 0) buf_printf(b, "%s default:%s break;", rest.p ? rest.p : "", root.p);
@@ -5606,12 +5644,12 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   emit_poly_cases0(c, id, recv, name, &ps, ret, tv, tr, b);
   if (g_plan_check) pa_resume(pa_frame0);
   g_pd_extra = 0;
-  if (!emit_poly_root_split0(c, id, recv, name, &ps, ret, tv, tr, b)) {
+  if (!emit_poly_root_split0(c, id, recv, name, &ps, ret, tv, tr, blk_tmp0, b)) {
     int obj_default_done = emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &blk_tmp0, b);
     if (g_plan_check) pa_resume(pa_frame0);
     obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
     if (g_plan_check) pa_resume(pa_frame0);
-    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, obj_default_done, b);
+    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, obj_default_done, b);
   }
   g_cg.fn.cls_tag_skip = sv_csd0;
   if (g_plan_check) pa_end(c, pa_frame0, cplan_poly(c, id));
@@ -5653,7 +5691,7 @@ static void emit_poly_eval_pos_args(Compiler *c, const NodeTable *nt, const char
       D->atmp_ty[a] = TY_POLY_ARRAY;
       Buf spre = {0}, sval = {0};
       Buf *sv_pre = g_pre;
-      if (D->ran && subtree_has_side_effect(c, argv[a])) g_pre = &spre;
+      if (D->ran) g_pre = &spre;
       emit_expr(c, argv[a], &sval);
       g_pre = sv_pre;
       buf_drain_to(&spre, b);
@@ -5756,7 +5794,7 @@ static void emit_poly_eval_kw_args(Compiler *c, int id, const NodeTable *nt, con
         Buf ksref = {0};
         NodeKind vk = nt_kind(nt, val);
         int kwneeds = at == TY_STRING &&
-                      ((nt_ref(nt, id, "block") >= 0 && (is_hash_merge_bang(name) || sp_streq(name, "merge"))) ||
+                      ((nt_ref(nt, id, "block") >= 0 && is_hash_merge(name)) ||
                        (D->takes_handle >= 0 ? D->takes_handle : (D->takes_handle = poly_name_takes_handle(c, name))));
         if (kwneeds && nt_is_lvar_or_ivar_read_kind(vk) && strbuf_slot_text(c, val, &ksref)) {
           kwhtmp[e] = ++g_tmp;
@@ -6040,7 +6078,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
                        blk_tmp2, D.is_setter_val, b);
   if (g_plan_check) pa_resume(pa_frame);
   if (!D.is_setter_val && !strstr(b->p + sw_start, " default:"))
-    emit_poly_last_default(c, id, recv, name, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, -1, b);
+    emit_poly_last_default(c, id, recv, name, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, blk_tmp2, -1, b);
   if (g_plan_check) pa_end(c, pa_frame, cplan_poly(c, id));
   int pd_done = !D.is_setter_val ? emit_poly_hoist_n(c, id, name, argc, &ps, &D, pd_from, pd_lm, blk_tmp2, b) : 0;
   emit_poly_close_n(c, id, argv, &rr, &D, pd_done, b);

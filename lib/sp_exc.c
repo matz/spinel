@@ -2317,38 +2317,52 @@ void sp_mark_brk_vals(void) {
 void sp_mark_proc_homes(void) {
   for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
 }
-/* The rest of the roots the generated unit's sp_re_mark_globals hands the
-   collector, in its order: the three groups above, the main fiber's storage,
-   the global Strings (`$-i` and `$/`, whose slots are the archive's and the
-   program's one definition, plus the unit's own `$0` and `$\`, static in each
-   unit so passed in), and the registered at_exit hooks. Here, the hook no
-   longer compiles sp_mark_string and a verify-phase test per group into every
-   program. Each group is named as the hook names its own under verify (#3404);
-   the hook names the first, "globals:exceptions", before the call. */
+/* The roots the generated unit's sp_re_mark_globals hands the collector.
+   The unit passes what is its own: its frozen-string table, its Symbol names,
+   `$0` and `$\`. The rest are the archive's, or one definition the archive and
+   the program share (`$-i`, `$/`). Compiled here, no program compiles the walk
+   or a verify-phase test per group.
+
+   The sub-markers inline away, so a fault in one of them reports as this frame
+   with nothing to distinguish them. Under verify, name the group being walked:
+   `phase=globals` alone cannot say whether the bad pointer came from the regex
+   registers, the exception stack, a proc-return home, a break value or fiber
+   storage (#3404). Costs a store per group and only when verify is on. */
+void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
 void sp_mark_fiber_root_storage(void);   /* lib/sp_fiber.c */
 extern const char *sp_argf_inplace;      /* lib/sp_cold.c */
-void sp_mark_rt_late_roots(const char *program_name, const char *ors) {
-#define SP_LATE_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
+void sp_mark_rt_globals(sp_fstr_table *fstr, sp_sym_name_cache *syms,
+                        const char *program_name, const char *ors) {
+#define SP_GLB_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
+  /* the regex registers, ARGV and ARGF, the top-level self and the proc
+     calling convention's side channel */
+  sp_mark_rt_roots();
+  SP_GLB_PHASE("globals:fstrings");
+  sp_fstr_mark(fstr);
+  SP_GLB_PHASE("globals:symbol-names");
+  sp_sym_name_cache_mark(syms);
+  SP_GLB_PHASE("globals:exceptions");
   sp_mark_in_flight_exceptions();
-  SP_LATE_PHASE("globals:proc-homes");
+  SP_GLB_PHASE("globals:proc-homes");
   sp_mark_proc_homes();
-  SP_LATE_PHASE("globals:break-values");
+  SP_GLB_PHASE("globals:break-values");
   sp_mark_brk_vals();
-  SP_LATE_PHASE("globals:fiber-storage");
+  SP_GLB_PHASE("globals:fiber-storage");
   sp_mark_fiber_root_storage();
   /* $0 is a heap string held by the unit's static and by nothing the program
      can name (a full string sweep freed it once, and later reads came from
      whatever the slot held next); sp_str_empty and the literal it starts as
      are not heap strings, and sp_mark_string skips those. */
-  SP_LATE_PHASE("globals:program-name");
+  SP_GLB_PHASE("globals:program-name");
   sp_mark_string(program_name);
   sp_mark_string(sp_rs);
   sp_mark_string(sp_argf_inplace);
   sp_mark_string(ors);
-  SP_LATE_PHASE("globals:at-exit");
+  SP_GLB_PHASE("globals:at-exit");
   for (size_t i = 0; i < sp_at_exit_count; i++)
     if (sp_at_exit_hooks[i]) sp_gc_mark(sp_at_exit_hooks[i]);
-#undef SP_LATE_PHASE
+  SP_GLB_PHASE("globals");
+#undef SP_GLB_PHASE
 }
 /* A raise nothing takes as a rescue arm would have it: the object it carries,
    or one made for it, with the cause it was raised with. */

@@ -1,0 +1,42 @@
+1
+2
+1
+2
+3
+1
+nil
+2
+nil
+Integer
+nil
+[:z, 1]
+{z: 1}
+OpenStruct
+#<OpenStruct z=1>
+nil
+nil
+2
+1
+OpenStruct
+true
+true
+:member
+:member
+1
+2
+[]
+[]
+Array
+Array
+1
+1
+1
+3
+[:z, 1]
+[:z, 1]
+OpenStruct
+OpenStruct
+nil
+5
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc

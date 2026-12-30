@@ -47417,14 +47417,17 @@ static void csb_own_locals(Compiler *c, NodeTable *nt, Scope *sc, int n, const c
   free(names);
   free(ids);
 }
-/* Call id, in a copied block, through its helper: `t.map(a) { }` -> `__cls_side_map_1(t, a) { }` */
+/* Call id, in a copied block, through its helper: `t.map(a) { }` -> `__cls_side_map_1(t, a) { }`. A `t&.map(a) { }`
+   asks for nil ahead of its arguments: `(r = t; r.nil? ? nil : __cls_side_map_1(r, a) { })` */
 static int csb_through_helper(Compiler *c, int id, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = csb_argc(nt, id);
   if (an < 0) return 0;
   char hn[256];
   csb_helper_name(hn, sizeof hn, nm, an);
-  if (cplan_table_method(c, -1, hn, CT_TOP) < 0) return 0;
+  int hs = cplan_table_method(c, -1, hn, CT_TOP);
+  /* (a program's own method of that name is not the helper) */
+  if (hs < 0 || c->scopes[hs].def_node < 0 || !nt_pass_flag(nt, c->scopes[hs].def_node, NT_PF_PRIVATE_HELPER)) return 0;
   int base = nt->count, sc = c->nscope[id], cb = c->node_cbody ? c->node_cbody[id] : -1;
   int argc = 0, v[8];
   const int *av = nt_call_args(nt, id, &argc);
@@ -47432,6 +47435,28 @@ static int csb_through_helper(Compiler *c, int id, const char *nm) {
   for (int a = 0; a < an; a++) v[a + 1] = av[a];
   int args = nt_new_node(nt, "ArgumentsNode");
   if (args < 0) return 0;
+  if (nt_safe_nav(nt, id)) {
+    char rn[64];
+    snprintf(rn, sizeof rn, "__clsrecv_%s", comp_node_tag(c, id));
+    int w = ast_lvar_write(nt, rn, v[0]);
+    v[0] = ast_lvar_read(nt, rn);
+    nt_node_set_arr(nt, args, "arguments", v, an + 1);
+    int hc = ast_call(nt, -1, hn, args), nil = fwd_nil_test(nt, ast_lvar_read(nt, rn));
+    nt_node_set_ref(nt, hc, "block", nt_ref(nt, id, "block"));
+    nt_copy_loc(nt, hc, id);
+    an_keep_written_name(nt, hc, id);
+    int none = nt_new_node(nt, "NilNode");
+    int st[2] = { w, fwd_if(nt, nil, ast_stmts(nt, &none, 1), ast_stmts(nt, &hc, 1)) };
+    int body = ast_stmts(nt, st, 2);
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
+    nt_node_set_ref(nt, id, "body", body);
+    comp_grow_node_arrays(c);
+    comp_stamp_new_nodes(c, base, sc, cb);
+    Scope *s = comp_scope_of(c, id);
+    if (s) lv_set_type(scope_local_intern(s, rn), TY_POLY);
+    c->an.pivs_hold_ready = 0;
+    return 1;
+  }
   nt_node_set_arr(nt, args, "arguments", v, an + 1);
   an_keep_written_name(nt, id, id);
   nt_node_set_ref(nt, id, "arguments", args);

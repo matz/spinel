@@ -4365,7 +4365,7 @@ static int emit_enum_copy_miss_raise(Compiler *c, int id, const char *name, int 
    keeps the arguments where each has a temp of its own (no splat, keywords or block argument). */
 static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const PolyTemps *T, int tv, Buf *b) {
   const char *wn = cls_value_raise_name(c->nt, id, name);
-  int argc = T->argc, from = wn != name;
+  int argc = T->argc, from = cls_value_raise_mm(c->nt, id, name);
   if (wn == name && !nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) {
     int pos = argc;
     if (pos > 0 && T->argv && nt_kind(c->nt, T->argv[pos - 1]) == NK_KeywordHashNode) pos--;
@@ -4383,7 +4383,7 @@ static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const Po
   if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
     if (sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;
-    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(cls_side_plain(name)), tv);
     return;
   }
   buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(wn), tv, argc - from);

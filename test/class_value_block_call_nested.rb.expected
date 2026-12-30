@@ -1,0 +1,26 @@
+[nil, nil]
+0
+[7, 7]
+2
+[10, 10]
+4
+[nil]
+4
+[7]
+5
+[10]
+6
+[[3], [3]]
+[[1]]
+[[1]]
+[:mine]
+8
+[1, 2]
+15
+[2]
+"undefined method 'inject' for class Bare"
+[5]
+:inject
+"undefined method 'each_slice' for class Bare"
+[2]
+:each_slice

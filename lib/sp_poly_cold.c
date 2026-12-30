@@ -3609,6 +3609,12 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
     if (!((sp_Range *)v.v.p)->noend && sp_range_count(*(sp_Range *)v.v.p) <= 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
     sp_raise_cls("TypeError", "wrong element type Integer (expected array)");
   }
+  /* a Range with a Float end is walked where it begins at an Integer (1..2.5) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) {
+    sp_FloatRange r = *(sp_FloatRange *)v.v.p;
+    if (!(r.omitted & (SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN))) sp_frange_iter_raise(r, 0);
+    return sp_elems_to_h(sp_box_poly_array(sp_poly_to_a_arr(v)));
+  }
   /* Test the walk: a digit Range can yield members even if min is nil. */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) {
     SP_GC_ROOT_RBVAL(v);
@@ -14294,6 +14300,13 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
       sp_PolyPolyHash_set(out, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
     }
     return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
+  }
+  /* a Range and an Enumerator are walked as Enumerable#to_h walks them. (Its empty Hash is keyed by Symbols, where
+     this one's readers take the general kind.) */
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+                              v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR)) {
+    sp_RbVal h = sp_poly_to_h_m(v);
+    return h.cls_id == SP_BUILTIN_POLY_POLY_HASH ? h : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
   }
   sp_RbVal eh = sp_obj_each_to_h(v);
   if (eh.tag == SP_TAG_OBJ) return eh;

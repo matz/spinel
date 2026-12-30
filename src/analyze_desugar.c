@@ -29338,8 +29338,8 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
      many, the call takes the block written out, whose dispatch reads it) */
   if (rt == TY_POLY && poly_enum_op_for(name) && nt_ref(nt, id, "arguments") >= 0 && fwd_plain_args(nt, id) &&
       !fwd_hash_transform(name) && !recv_may_reach_program_method(c, id, rt, name)) {
-    pty[0] = TY_POLY;
-    return 1;
+    pty[0] = pty[1] = TY_POLY;
+    return sp_streq(name, "each_with_index") ? 2 : 1;
   }
   if (rt == TY_IO && fwd_io_one_param_iter(c, id, name)) {
     pty[0] = sp_streq(name, "each_byte") || sp_streq(name, "each_codepoint") ? TY_INT : TY_STRING;
@@ -70701,7 +70701,9 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     int splat = 0;
     for (int i = 0; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
-      splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
+      splat |= ak == NK_BlockArgumentNode;
+      /* (one of a method the program gives NilClass is told by its own dispatch, whose refusal reads the arguments) */
+      splat |= ak == NK_SplatNode && (always == 2 || nilnm || nil_split_prog_name(c, id, nm));
     }
     if (splat) continue;
     if (differs) { /* (a builtin's method, which no class of the program's holds) */ }
@@ -70782,6 +70784,9 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     if (nt_str(nt, keep, "dyn_name")) nt_node_set_str(nt, id, "dyn_name", nt_str(nt, keep, "dyn_name"));
     if (nt_str(nt, keep, "dyn_arm_below")) nt_node_set_str(nt, id, "dyn_arm_below", nt_str(nt, keep, "dyn_arm_below"));
     comp_stamp_scope_from(c, base, id);
+    /* (nil's own method takes a splat by its count, `nil.to_h(*a)`, and the pass that spreads it ran before) */
+    int nac; const int *nav = nt_call_args(nt, nilc, &nac);
+    if (nt_argv_has_splat(nt, nav, nac)) expand_static_splat_args(c, nilc, nilc + 1);
     done[id] = 1;
     changed = 1;
   }

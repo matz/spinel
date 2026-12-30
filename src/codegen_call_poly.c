@@ -2651,6 +2651,17 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
      program class's own each_pair answered without running it, and a named
      or literal block raised NoMethodError) */
   int keep_blk = blk >= 0 && !pat_only && !blk_unused && !fwd_absent && !builtin_read_ignores_block(name);
+  /* (a forwarded `&b` is nil where the method was called with no block, and each count's call then has none: held is
+     the proc to test, or the body is inlined at such a call and it is gone) */
+  Buf held; memset(&held, 0, sizeof held);
+  int gone = fwd_absent && !pat_only && !blk_unused && !builtin_read_ignores_block(name);
+  if (keep_blk && bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && an_fwd_block_may_be_nil(c, id)) {
+    int given = resolve_forwarded_block(c, blk);
+    const char *ref = forwarded_real_proc(blk, given);
+    int gx = given >= 0 && nt_kind(nt, given) == NK_BlockArgumentNode ? nt_ref(nt, given, "expression") : -1;
+    if (ref) buf_puts(&held, ref);
+    else if (gx >= 0 && nt_kind(nt, gx) == NK_LocalVariableReadNode && repr_as_ty(c, gx) == TY_PROC) emit_expr(c, gx, &held);
+  }
   if (blk >= 0 && !pat_only && !keep_blk && !fwd_absent && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
   int sargs = nt_ref(nt, id, "arguments");
   const BuiltinSpread *prepared = cplan_spread(c, id);
@@ -2707,30 +2718,36 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int slot = g_argov.n;
     for (int k = 0; k < n; k++) view_bind(el[k], "sp_PolyArray_get(_t%d, %d)", atmp[0], k);
     nt_node_set_ref(nt, id, "arguments", an[n]);
-    if (!keep_blk) nt_node_set_ref(nt, id, "block", -1);
     int eatmp[3] = { atmp[0], atmp[0], 0 }, eargv[3] = { el[0], el[1], -1 }, en = n;
     TyKind ety[3] = { TY_POLY, TY_POLY, TY_UNKNOWN };
     if (kw >= 0) { eargv[n] = kw; eatmp[n] = 0; ety[n] = TY_UNKNOWN; en++; }
-    Buf one; memset(&one, 0, sizeof one);
+    /* (one[0] with the block, one[1] without; a walk that answers its Enumerator without one tests the block itself) */
+    Buf one[2]; memset(one, 0, sizeof one);
+    int ok[2] = { 0, 0 }, bare = (held.p || gone) && !(n == 0 && enum_proc_blockless_enum(name));
     /* (beyond the universal names, the answer recorded for the call is the
        splatted form's: each count asks its own, boxed where the slot is) */
     int sv_ca = g_arm.count_arm;
     if (!uni && ret == TY_POLY) g_arm.count_arm = 1;
     int sv_sb = g_spread_blk_arm;
-    g_spread_blk_arm = keep_blk;
-    int ok = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
-                                          en ? ety : NULL, NULL, ret, tv, tr, 0, &one);
+    for (int w = bare && gone; w < 1 + bare; w++) {
+      g_spread_blk_arm = keep_blk && !w;
+      if (!g_spread_blk_arm) nt_node_set_ref(nt, id, "block", -1);
+      /* (an Enumerator, in a call typed as the program's method answers: no builtin value is among its receivers) */
+      if (w && ret != TY_POLY && ret != TY_ENUMERATOR && enum_call_blockless_enumerator(nt, id)) continue;
+      ok[w] = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
+                                           en ? ety : NULL, NULL, ret, tv, tr, 0, &one[w]) && one[w].p;
+    }
     g_spread_blk_arm = sv_sb;
     g_arm.count_arm = sv_ca;
     nt_node_set_ref(nt, id, "arguments", sargs);
     nt_node_set_ref(nt, id, "block", blk);
     view_unbind(slot);
-    if (ok && one.p) {
-      buf_printf(&arms, " if (_t%d->len == %d) {%s }", atmp[0], n, one.p);
-      any = 1;
-    }
-    free(one.p);
+    if (ok[1]) buf_printf(&arms, " if (_t%d->len == %d && !(%s)) {%s }", atmp[0], n, gone ? "0" : held.p, one[1].p);
+    if (ok[0]) buf_printf(&arms, " if (_t%d->len == %d) {%s }", atmp[0], n, one[0].p);
+    any |= ok[0] | ok[1];
+    free(one[0].p); free(one[1].p);
   }
+  free(held.p);
   if (!any) { free(arms.p); return 0; }
   if (label) buf_puts(b, " default:");
   /* (a receiver of a class with no such builtin raises NoMethodError

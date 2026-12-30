@@ -1,0 +1,26 @@
+[:enum, [3, 4], "#<Enumerator: [3, 4, 3]:group_by>"]
+[:enum, [[3, 4]], "#<Enumerator: [[3, 4]]:group_by>"]
+[:bag, []]
+{true => [3, 3], false => [4]}
+[:enum, [3, 4], "#<Enumerator: [3, 4, 3]:partition>"]
+[:enum, [[3, 4]], "#<Enumerator: [[3, 4]]:partition>"]
+[:bag, []]
+[:enum, [3, 4], "#<Enumerator: [3, 4, 3]:min_by>"]
+[:bag, []]
+[:enum, [3, 4], "#<Enumerator: [3, 4, 3]:each_entry>"]
+[:enum, [[3, 4]], "#<Enumerator: [[3, 4]]:each_entry>"]
+[:bag, []]
+[:enum, [3, 4], "#<Enumerator: [3, 4, 3]:index>"]
+1
+0
+[:bag, [4]]
+[:enum, [3, 4], "#<Enumerator: [3, 4, 3]:rindex>"]
+2
+[:bag, []]
+[:enum, [3, 4], "#<Enumerator: [3, 4, 3]:select>"]
+[:enum, [[3, 4]], "#<Enumerator: [[3, 4]]:select>"]
+[:bag, [1, 2]]
+[:enum, [[3, 0], [4, 1]], "#<Enumerator: [3, 4, 3]:each_with_index>"]
+[:enum, [[[3, 4], 0]], "#<Enumerator: [[3, 4]]:each_with_index>"]
+[:bag, []]
+{first: [3], 4 => [4], 3 => [3]}

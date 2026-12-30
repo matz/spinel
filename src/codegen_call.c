@@ -16177,6 +16177,13 @@ static int hash_or_sub_node(Compiler *c, int n) {
   TyKind t = repr_as_ty(c, n);
   return ty_is_hash(t) || (ty_is_object(t) && comp_ary_is_hash(c, ty_object_class(t)));
 }
+/* Whether a builtin's Enumerator for call `id` goes out as a box: the call's own answer is one where a method of the
+   program's has the name too. An arm that reads the call as this kind's own answer, an Enumerator, boxes the text
+   itself (emit_face_arm). */
+static int enumerator_text_boxed(Compiler *c, int id) {
+  return repr_of(c, id).kind == RK_BOXED && cg_arm_type(c, id) == TY_POLY;
+}
+
 /* A blockless iterator answers an external Enumerator rather than iterating:
    the wrappers for each, reverse_each, each_with_index, each_index, each_char,
    each_line, each_slice, each_cons, cycle, slice_before/after, the two hash
@@ -16309,8 +16316,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     /* a blockless map/select/reject is the same element snapshot; only its
        #inspect method name differs (the deferred block is supplied by a later
        block form, which the chain emitters match before this arm) */
+    int boxed = enumerator_text_boxed(c, id);
     if (!is_each_walk(name)) {
       int te = ++g_tmp;
+      if (boxed) buf_puts(b, "sp_box_nullable_obj((void *)(");
       buf_puts(b, "({ ");
       if (argc) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
       /* rindex walks from the back, and its Enumerator yields that way */
@@ -16325,22 +16334,25 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
         if (k >= 0 && !(enum_name_sizeless(name) ? call_answers(c, id, k, "size", 0, NULL) : class_has_size(c, id, k) > 0))
           buf_printf(b, "_t%d->size_nil = TRUE; ", te); }
       buf_printf(b, "_t%d; })", te);
+      if (boxed) buf_puts(b, "), SP_BUILTIN_ENUMERATOR)");
       return 1;
     }
     /* (each_entry walks as each does, under its own #inspect name) */
     if (sp_streq(name, "each_entry")) {
       int te = ++g_tmp;
+      if (boxed) buf_puts(b, "sp_box_nullable_obj((void *)(");
       buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       /* (an object of a Hash subclass, behind its to_a hop, is walked as the Hash it is) */
       if (nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) && hash_or_sub_node(c, nt_ref(nt, recv, "receiver")))
         emit_boxed(c, nt_ref(nt, recv, "receiver"), b);
       else emit_enum_maker_source(c, recv, b);
       buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
+      if (boxed) buf_puts(b, "), SP_BUILTIN_ENUMERATOR)");
       return 1;
     }
     /* (a call lowered to an each that answers nil past its block, handed none here, `Dir.foreach(d, &b)`: its value is
        boxed. Enumerator.product's is the product, not an each of what it lists: demr_rewrite_enum_ctor) */
-    int boxed = nt_int(nt, id, "foreach_nil_result", 0) != 0;
+    boxed |= nt_int(nt, id, "foreach_nil_result", 0) != 0;
     int src = nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) ? nt_ref(nt, recv, "receiver") : recv;
     int of = nt_kind(nt, src) == NK_CallNode && sp_streq(nt_str(nt, src, "name"), "product") ? nt_ref(nt, src, "receiver") : -1;
     if (boxed && of >= 0 && nt_kind(nt, of) == NK_ConstantReadNode && nt_name_is(nt, of, SYM_ENUMERATOR)) {
@@ -16368,6 +16380,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     /* An Enumerator receiver (`arr.each.each_with_index`) is materialized to its
        element array first (#2487). */
     int is_enum = repr_as_ty(c, recv) == TY_ENUMERATOR;
+    int boxed = enumerator_text_boxed(c, id);
+    if (boxed) buf_puts(b, "sp_box_nullable_obj((void *)(");
     if (sp_streq(name, "each_with_index") && is_enum) {
       buf_puts(b, "sp_Enumerator_ewi("); emit_expr(c, recv, b); buf_puts(b, ")");
     }
@@ -16399,6 +16413,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       else emit_boxed(c, recv, b);
       buf_puts(b, ")");
     }
+    if (boxed) buf_puts(b, "), SP_BUILTIN_ENUMERATOR)");
     return 1;
   }
   if (recv >= 0 && repr_as_ty(c, recv) == TY_STRING && sp_streq(name, "each_line") &&
@@ -18901,14 +18916,15 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
   int tk_map = argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
                (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"));
-  if (literal && ((argc && !tk_map) || rt != TY_POLY || comp_safe_nav(c, id))) return 0;
+  int sum_init = g_spread_blk_arm && argc == 1 && sp_streq(name, "sum");
+  if (literal && ((argc && !tk_map && !sum_init) || rt != TY_POLY || comp_safe_nav(c, id))) return 0;
   if (!literal && argc && !tk_map && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
                !user_defines_or_reads(c, name) && !cls_value_owns_name(c, id, name);
   const char *op = window ? NULL : poly_enum_op_for(name);
   if (!window && (!op || (rt != TY_POLY && !fwd_typed_ary_to_driver(c, id)))) return 0;
   /* (the driver takes no argument: a call written with one is the dispatch's, as a literal block's is) */
-  if (!literal && argc && !window && !tk_map && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT)) return 0;
+  if (!literal && argc && !window && !tk_map && !sum_init && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT)) return 0;
 
   Buf expr = {0}, rb = {0};
   int proc = literal ? hoist_call_block_proc(c, id) : -1;
@@ -18931,6 +18947,11 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   else if (tk_map) {
     buf_printf(&expr, "sp_poly_transform_keys%s_mapping(%s, ",
                sp_streq(name, "transform_keys!") ? "_bang" : "", value);
+    emit_boxed(c, argv[0], &expr);
+    buf_printf(&expr, ", _t%d)", proc);
+  }
+  else if (sum_init) {
+    buf_printf(&expr, "sp_poly_sum_init_proc(%s, ", value);
     emit_boxed(c, argv[0], &expr);
     buf_printf(&expr, ", _t%d)", proc);
   }

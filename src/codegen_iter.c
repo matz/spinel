@@ -4931,6 +4931,15 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   else if (walked) buf_printf(b, " _t%d; })", twres);
   else if (rr.kind == RK_BOXED && nt_name_is(nt, id, SYM_EACH))
     buf_printf(b, " sp_poly_each_answer(_t%d); })", ta);
+  /* (each_entry with an argument, which only a method of the program's takes: the call has that one's type, and a
+     builtin receiver raised for the count above) */
+  else if (rr.kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED && !ty_is_untyped(repr_as_ty(c, id)) &&
+           !ty_is_unknown_or_void(repr_as_ty(c, id)) && !ty_is_nil_or_void(repr_as_ty(c, id))) {
+    char box[24]; snprintf(box, sizeof box, "_t%d", ta);
+    buf_puts(b, " ");
+    emit_unbox_text(c, repr_as_ty(c, id), box, b);
+    buf_puts(b, "; })");
+  }
   else buf_printf(b, " _t%d; })", ta);
   if (to) view_unbind(g_argov.n - 1);
   return 1;

@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_re.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -873,6 +874,34 @@ VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
 VALUE rb_sym2str(VALUE symbol) {
     if(!SYMBOL_P(symbol))rb_raise(rb_eTypeError,"expected a Symbol");
     return sp_cext_value(sp_cext_sym2str((sp_sym)SYM2ID(symbol)));
+}
+static sp_MatchData *cext_match_data(VALUE match) {
+    if (NIL_P(match)) return NULL;
+    sp_RbVal v = sp_cext_rbval(match);
+    if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_MATCHDATA)
+        rb_raise(rb_eTypeError, "expected MatchData");
+    return v.v.p;
+}
+VALUE rb_reg_nth_match(int n, VALUE match) {
+    return sp_cext_value(sp_MatchData_aref_box(cext_match_data(match), n));
+}
+VALUE rb_reg_last_match(VALUE match) { return rb_reg_nth_match(0, match); }
+VALUE rb_reg_match_pre(VALUE match) {
+    sp_MatchData *m = cext_match_data(match);
+    return m ? sp_cext_value(sp_box_nullable_str(sp_MatchData_pre_match(m))) : Qnil;
+}
+VALUE rb_reg_match_post(VALUE match) {
+    sp_MatchData *m = cext_match_data(match);
+    return m ? sp_cext_value(sp_box_nullable_str(sp_MatchData_post_match(m))) : Qnil;
+}
+VALUE rb_reg_match_last(VALUE match) {
+    sp_MatchData *m = cext_match_data(match);
+    if (!m) return Qnil;
+    for (sp_int i = sp_MatchData_length(m) - 1; i > 0; i--) {
+        sp_RbVal group = sp_MatchData_aref_box(m, i);
+        if (group.tag != SP_TAG_NIL) return sp_cext_value(group);
+    }
+    return Qnil;
 }
 VALUE rb_str_plus(VALUE a,VALUE b) { return sp_cext_value(sp_cext_str_plus(sp_cext_rbval(a),sp_cext_rbval(b))); }
 int rb_str_cmp(VALUE a,VALUE b) { return sp_str_cmp_bytes(RSTRING_PTR(a),RSTRING_PTR(b)); }

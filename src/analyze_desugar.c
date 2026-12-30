@@ -28986,6 +28986,18 @@ static int array_iter_all_arities(const IterRow *row) {
   return row && !row->argc_min && row->argc_max == BOP_ARGC_ANY;
 }
 
+/* Do the rows of `name` between them cover every count, each yielding the
+   same? zip's do: one tuple, with no argument, one or more. */
+static int array_iter_same_at_all_arities(const char *name) {
+  const IterRow *first = iter_row(BOP_ANY_ARRAY, name, 0, 0);
+  for (const IterRow *r = first; r; r = iter_row(BOP_ANY_ARRAY, name, r->argc_max + 1, 0)) {
+    if (r->nyield != first->nyield) return 0;
+    for (int k = 0; k < r->nyield; k++) if (r->yield[k] != first->yield[k]) return 0;
+    if (r->argc_max == BOP_ARGC_ANY) return 1;
+  }
+  return 0;
+}
+
 static int fwd_call_has_splat(const NodeTable *nt, int id) {
   int n; const int *av = nt_call_args(nt, id, &n);
   return nt_argv_has_splat(nt, av, n);
@@ -28996,7 +29008,7 @@ static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name,
   if (anon && fwd_lazy_run_call(c, id)) return 0;
   const IterRow *r = iter_row(BOP_ANY_ARRAY, name, argc, 0);
   if (!r || r->nyield < 1 || r->nyield > 4) return 0;
-  if (!array_iter_all_arities(r) && nt_argv_has_splat(c->nt, av, argc)) return 0;
+  if (nt_argv_has_splat(c->nt, av, argc) && !array_iter_same_at_all_arities(name)) return 0;
   for (int k = 0; k < r->nyield; k++)
     pty[k] = r->yield[k] == YS_ELEM || r->yield[k] == YS_INDEX ? iter_yield_kind(r, k, rt) : TY_UNKNOWN;
   return r->nyield;

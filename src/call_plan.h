@@ -4117,6 +4117,9 @@ int root_name_both(Compiler *c, const char *qm);   /* the program defines qm in 
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls);   /* may a value of builtin class bcls (NULL: a program object) call Object's method qm, which a guard class's reopening gave Object */
 int root_guard_serves(Compiler *c, int oc, const char *qm, const char *cls);   /* Object's method qm is guard class cls's: moved from its reopening, or holding its def as a branch */
 int root_guard_marked(Compiler *c, const char *qm);   /* Object's method qm was moved from a guard class's reopening */
+/* Does Object's mo_guard method `name` admit instances of program class `cid`?
+   Returns 1 when `name` is not mo_guard-marked. */
+int cplan_root_guard_admits_class(Compiler *c, int cid, const char *name);
 int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const char *bcls);   /* an Object, Kernel or BasicObject reopening's method qm: its visibility, or -1 */
 /* The table part of that answer alone, with no site (table, vis and undef;
    the record is not asked): what a list holds before any point is asked. */

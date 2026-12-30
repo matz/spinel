@@ -3391,6 +3391,7 @@ struct RootKinds {
 static size_t g_root_body = 0;   /* the length of the last root method's call emit_poly_root_default wrote */
 static const char *rk_leaf(const char *n) { return strncmp(n, "Thread::", 8) ? n : n + 8; }
 static int rk_is_a(const char *n, const char *anc) {
+  if (sp_streq(anc, "BasicObject")) return 1;
   if (sp_streq(anc, "Object") ? !sp_streq(n, "BasicObject") : sp_streq(rk_leaf(n), rk_leaf(anc))) return 1;
   const char *a;
   for (int i = 0; (a = builtin_ancestor_at(n, i)); i++) if (sp_streq(rk_leaf(a), rk_leaf(anc))) return 1;

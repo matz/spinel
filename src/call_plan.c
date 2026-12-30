@@ -1268,10 +1268,13 @@ int cplan_instance_method(Compiler *c, int id, int cid, const char *name) {
   return cplan_root_method(c, id, cid >= 0 && class_is_blank_slate(c, cid) ? "BasicObject" : "Object", name, NULL);
 }
 /* See call_plan.h. */
+static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const char *name, int *vis, int open, int allow_guard);
+static const char *cplan_class_builtin_name(Compiler *c, int cid);
 int cplan_conv_root_method(Compiler *c, int site, int cid, const char *conv) {
   if (cid >= c->nclasses || (cid >= 0 && (class_is_blank_slate(c, cid) || cplan_class_answers_ahead_of_object(c, site, cid, conv))))
     return -1;
-  int mi = cplan_root_method(c, site, core_class_name(CORE_OBJECT), conv, NULL);
+  int mi = cid < 0 ? cplan_root_method_ex(c, site, core_class_name(CORE_OBJECT), conv, NULL, 1, 1)
+                   : cplan_root_method_ex(c, site, cplan_class_builtin_name(c, cid), conv, NULL, 1, 0);
   if (mi < 0 || !conv_takes_no_args(c, mi) || c->scopes[mi].yields) return -1;
   return mi;
 }
@@ -1350,6 +1353,11 @@ static const char *cplan_builtin_name_of(Compiler *c, int cid) {
   int bp = class_builtin_parent(c, cid);
   for (int i = 0; (r = builtin_class_at(i)) && r->id != bp; i++) {}
   return r ? r->name : "Object";
+}
+static const char *cplan_class_builtin_name(Compiler *c, int cid) {
+  if (cid < 0 || cid >= c->nclasses) return NULL;
+  return c->classes[cid].is_builtin_const && c->classes[cid].enclosing_class < 0
+         ? c->classes[cid].name : cplan_builtin_name_of(c, cid);
 }
 
 /* Has a socket class cls the class method m, its own or IO's? No core table has a library's. */
@@ -1865,11 +1873,12 @@ static int ver_scope_answers_all(Compiler *c, int call, int cls, const char *nam
    (a program object's: its chain's builtin root; NULL: one the root does not
    reach): for a name no ancestor of cls ahead of root owns, as CRuby's
    lookup reaches the reopening first. */
-static void cplan_root_reopen(Compiler *c, int call, const char *name, const char *cls, int root, CallPlan *p) {
+static void cplan_root_reopen(Compiler *c, int call, const char *name, const char *cls, int root, int allow_guard, CallPlan *p) {
   /* (a call made of a yield or a `&x` runs the Proc, whatever `call` the program gives Proc) */
   if (call >= 0 && cls && sp_streq(cls, "Proc") && is_call_or_yield(name) && !nt_int(c->nt, call, "wr_call", 0)) return;
   /* (a guard class's own method, moved onto Object by desugar_builtin_reopen_methods, answers ahead of the builtin's) */
-  int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_serves(c, comp_core_class(c, root), name, cls);
+  int rci = comp_core_class(c, root);
+  int guard_own = cls && root == CORE_OBJECT && rci >= 0 && root_guard_serves(c, rci, name, cls);
   if (!cls || (!guard_own && builtin_answers_ahead_of(cls, name, core_class_name(root)))) return;
   /* A call in a closure the record does not place has no place in the
      load: before the program's def it reaches the builtin's method, which
@@ -1879,8 +1888,9 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      point, where the record answers below. The root's entry that answers at
      every state the call may meet (ver_scope_answers_all) tells which at
      run time wherever the call runs. */
-  int rci = comp_core_class(c, root);
-  int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1, told = mi >= 0 && ver_scope_answers_all(c, call, rci, name, mi);
+  int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
+  if (mi >= 0 && !allow_guard && root == CORE_OBJECT && root_guard_marked(c, name) && !guard_own) mi = -1;
+  int told = mi >= 0 && ver_scope_answers_all(c, call, rci, name, mi);
   int in_clo = !told && cplan_root_keeps_builtin(c, call, cls, name);
   /* (...but not where the record proves the root's def, or an alias of a method to the name, the one version the call
      meets wherever it runs (cplan_window_version): a closure made once it has run, which nothing removes, runs after
@@ -2156,7 +2166,7 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls) {
   }
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
-  cplan_root_reopen(c, call, name, cls, CORE_OBJECT, &p);
+  cplan_root_reopen(c, call, name, cls, CORE_OBJECT, 0, &p);
   return p.mi;
 }
 
@@ -2244,15 +2254,18 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   for (int a = 0; a < argc - 1; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
-  cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);
+  cplan_root_reopen(c, id, name, obj, CORE_OBJECT, 1, &p);
   /* (a top-level def is in no class's method table: allow it as root default when open and cell-free) */
   if (p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p)) return -1;
   const struct RootAhead *e = cplan_root_ahead(c, id, name);
-  /* (a guard class's method of a name every Object has, `class Rational; def to_s`: any other value has the builtin's) */
-  if (is_object_method_name(name) && root_guard_marked(c, name) && !root_name_both(c, name)) {
-    if (e->blank) return -1;
+  /* (a guard class's method of a name every Object has, `class Rational; def to_s`,
+     or a bare vcall on a rebound self that must raise NameError for non-guard values:
+     any other value goes on to the builtin/raise default) */
+  if ((is_object_method_name(name) || nt_pass_flag(nt, id, NT_PF_RSELF_VCALL)) &&
+      root_guard_marked(c, name) && !root_name_both(c, name)) {
+    if (e->blank && is_object_method_name(name)) return -1;
     if (ahead_ci) ahead_ci[0] = -1;
-    ahead[(*nahead)++] = obj;
+    ahead[(*nahead)++] = is_object_method_name(name) ? obj : core_class_name(CORE_BASIC_OBJECT);
     return p.mi;
   }
   if (e->nbi > cap) return -1;
@@ -2316,13 +2329,14 @@ static int cplan_boxed_root_method(Compiler *c, int id, const char *name) {
   if (!name || nt_ref(c->nt, id, "receiver") < 0 || cplan_builtin_call(c, id)) return -1;
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
-  cplan_root_reopen(c, id, name, core_class_name(CORE_OBJECT), CORE_OBJECT, &p);
+  cplan_root_reopen(c, id, name, core_class_name(CORE_OBJECT), CORE_OBJECT, 1, &p);
   return p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p) ? -1 : p.mi;
 }
 
 /* See call_plan.h. */
 int cplan_class_reaches_object(Compiler *c, int id, const char *name) {
   if (is_record_block_self_cmethod(name) || cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name)) return 0;
+  if (root_guard_marked(c, name)) return 0;
   int object = comp_core_class(c, CORE_OBJECT);
   return cplan_boxed_root_method(c, id, name) >= 0 || (object >= 0 && call_target(c, id, object, name, 0, NULL) >= 0);
 }
@@ -3328,6 +3342,7 @@ static int exc_may_answer_user(Compiler *c, const char *name) {
     const char *kn = c->classes[k].name;
     if (!comp_class_is_module(c, &c->classes[k]) && !class_is_exc_reopen(c, k) && !class_is_exc_subclass(c, k) &&
         !(kn && (is_object_root(kn) || sp_streq(kn, "toplevel")))) continue;
+    if (k == comp_core_class(c, CORE_OBJECT) && root_guard_marked(c, name)) continue;
     if (call_answers(c, -1, k, name, 0, NULL)) return 1;
   }
   return 0;
@@ -5414,9 +5429,11 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     /* outside a class method, self reaches a program's own Object method (an instance_eval block's self, a blank
        slate, none: cplan_self_reaches_object) */
     Scope *self = comp_scope_of(c, id);
-    if (!(self && self->is_cmethod) && cplan_self_reaches_object(c, ie_class_of(c, id)))
-      cplan_root_reopen(c, id, name, self && self->class_id >= 0 ? cplan_builtin_name_of(c, self->class_id) : "Object",
-                        CORE_OBJECT, p);
+    if (!(self && self->is_cmethod) && cplan_self_reaches_object(c, ie_class_of(c, id))) {
+      int oc = comp_core_class(c, CORE_OBJECT);
+      cplan_root_reopen(c, id, name, self && self->class_id >= 0 ? cplan_class_builtin_name(c, self->class_id) : "Object",
+                        CORE_OBJECT, self && oc >= 0 && self->class_id == oc, p);
+    }
     /* ...unless a descendant of self's class overrides it: a switch on
        self's class, Object's method its default */
     if (p->mi >= 0 && p->via == UC_REOPEN && self && cplan_self_root_override(c, id, self->class_id, p->mi)) {
@@ -5564,7 +5581,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     int attr_answers = reader || (p->mi < 0 && (abase = setter_base(name)) != NULL &&
                                   call_attr_target(c, -1, cid, abase, CT_WRITER, NULL));
     if (p->mi < 0 && !attr_answers) {
-      cplan_root_reopen(c, id, name, cplan_builtin_name_of(c, cid), CORE_OBJECT, p);
+      cplan_root_reopen(c, id, name, cplan_class_builtin_name(c, cid), CORE_OBJECT, 0, p);
       /* `self.m` (or a bare m the analysis gave self) reaching Object's
          method that a descendant of self's class overrides: a switch on
          self's class, Object's method its default */
@@ -5586,7 +5603,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     /* main is an Object and no other class's: a call on it reaches Object's
        method of the name, its own or a module's, with no builtin ahead */
     if (ct_runs_on_main(c, id)) {
-      cplan_root_reopen(c, id, name, "Object", CORE_OBJECT, p);
+      cplan_root_reopen(c, id, name, "Object", CORE_OBJECT, 0, p);
       if (p->mi >= 0) return;
     }
     int npc = 0;
@@ -5668,7 +5685,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
      inference rule beside the scalar reopens) */
   if (rt == TY_NIL || cplan_numeric_reach(c, id, rt, name)) {
     cplan_root_reopen(c, id, name, rt == TY_BIGINT ? "Integer" : core_class_name(core_of_type(rt)),
-                      rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, p);
+                      rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, 0, p);
     if (p->mi >= 0) return;
   }
   /* an Array or Hash reopen's own method of the name, a yielding one with a
@@ -5688,7 +5705,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   /* (a singleton accessor of a class answers its name ahead of the top level's def: it is no scope) */
   if (bn && !(rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) &&
       !cplan_nil_scalar_reach(c, id) && !cplan_matchdata_reopen_boxed_rt(c, id, rname, recv, rt))
-    cplan_root_reopen(c, id, name, bn, CORE_OBJECT, p);
+    cplan_root_reopen(c, id, name, bn, CORE_OBJECT, 0, p);
 }
 
 /* Does Object's method of name hold Rational's own (else Complex's), behind a guard of the class
@@ -8567,6 +8584,8 @@ static int bam_reopen_walk(Compiler *c, int site, const char *cls, const char *s
   for (int i = 0; i < nk && r == -1; i++) {
     int none, dc = -1;
     if (ks[i] < 0) continue;
+    if (ks[i] == comp_core_class(c, CORE_OBJECT) && root_guard_marked(c, sym) && !root_guard_admits(c, ks[i], sym, cls))
+      continue;
     const LrDef *d = ct_met_version(c, site, ks[i], sym, 0, &none);
     /* (a builtin's entry no reopen wrote, def_node < 0, holds only the
        builtin's methods, which the record does not list: no def of the
@@ -8684,7 +8703,7 @@ static int missing_on_handle(Compiler *c, int id, TyKind rt, const char *name) {
     default: return 0;
   }
   if (rt == TY_IO && !hook && builtin_method_known_any(name)) return 0;
-  if (cplan_root_method(c, id, "Object", name, NULL) >= 0 ||
+  if (cplan_root_method(c, id, cls, name, NULL) >= 0 ||
       cplan_root_method(c, id, "Object", METHOD_MISSING_NAME, NULL) >= 0) return 0;
   const char *classes[][2] = { { cls, full ? full : cls }, { twin, twin_full ? twin_full : twin } };
   for (int i = 0; i < 2 && classes[i][0]; i++) {
@@ -13339,6 +13358,13 @@ static int root_guard_hides(Compiler *c, int cid, const char *qm) {
   int oc = comp_core_class(c, CORE_OBJECT);
   return oc >= 0 && call_target(c, -1, cid, qm, CT_METHODS, NULL) == call_target(c, -1, oc, qm, CT_METHODS, NULL) &&
          !root_guard_admits(c, oc, qm, refl_builtin_root(c, cid));
+}
+/* See call_plan.h. */
+int cplan_root_guard_admits_class(Compiler *c, int cid, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || !root_guard_marked(c, name)) return 1;
+  const char *bcls = cplan_class_builtin_name(c, cid);
+  return bcls != NULL && root_guard_admits(c, oc, name, bcls);
 }
 int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const char *bcls) {
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
@@ -18999,7 +19025,7 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   if (ci >= 0 && ci < c->nclasses && !cplan_builtin_call(c, id) &&
       cplan_cmethod_undef_at(c, id, ci, name) &&
       cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
-      !cplan_object_method_named(c, "method_missing")) {
+      !(!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"))) {
     if (anon) *anon = cm_self_name(c, ci, self_text, cap) ? -1 : ci;
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
@@ -22428,13 +22454,20 @@ static int bare_root_target(Compiler *c, int id, int self, const char *nm, int *
   *main_own = 0;
   int oc = comp_core_class(c, CORE_OBJECT), ci = self >= 0 ? self : bare_self_class_side(self);
   MethodLookup oml = { .def_class = -1 };
+  const char *bcls = self >= 0 ? cplan_class_builtin_name(c, self) : core_class_name(CORE_OBJECT);
   /* (main's singleton method, which the root lookup's top-level table holds too, is main's own: above; Object's
      table where the lookup cannot tell, as for a def it holds open) */
-  if ((mi = cplan_root_method(c, id, core_class_name(CORE_OBJECT), nm, NULL)) >= 0 &&
+  if ((mi = cplan_root_method(c, id, bcls ? bcls : core_class_name(CORE_OBJECT), nm, NULL)) >= 0 &&
       ((c->scopes[mi].is_cmethod && c->scopes[mi].class_id < 0) ||
        (self >= 0 && c->scopes[mi].class_id >= 0 && c->classes[c->scopes[mi].class_id].core_slot == CORE_BASIC_OBJECT)))
     mi = -1;
-  if (mi < 0 && oc >= 0 && oc != ci) mi = call_target(c, id, oc, nm, 0, &oml);
+  if (mi < 0 && oc >= 0 && oc != ci) {
+    mi = call_target(c, id, oc, nm, 0, &oml);
+    if (mi >= 0 && root_guard_marked(c, nm) && !root_guard_admits(c, oc, nm, bcls)) {
+      mi = -1;
+      oml = (MethodLookup){ .def_class = -1 };
+    }
+  }
   if (mi >= 0 || oml.kind == ML_ATTR) return *attr = oml.kind == ML_ATTR, mi;
   return self != BARE_SELF_MAIN ? cplan_object_include_method(c, nm) : -1;
 }
@@ -25222,8 +25255,8 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name,
   /* (so has a class method of some builtin's, Hash.[] or ENV.[]=: only a builtin k stands on answers it) */
   if (((guarded || builtin_cmethod_name_any(name)) && cplan_other_answers(c, k, 1, name, 0)) ||
       (!guarded && cls_every_answers(name)) ||
-      cplan_object_method_named(c, name) ||
-      cplan_object_method_named(c, "method_missing")) return 0;
+      (!root_guard_marked(c, name) && cplan_object_method_named(c, name)) ||
+      (!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"))) return 0;
   if (cplan_has_method(c, id, k, name, CT_CMETHOD) || cplan_cls_own_sg_answers(c, id, k, name, argc) ||
       cplan_cmethod_target(c, id, k, "method_missing", 0) >= 0) return 0;
   for (int j = 0; j < c->nclasses; j++)
@@ -25268,7 +25301,7 @@ static int cls_value_program_silent(Compiler *c, int id, const char *name) {
   const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
   for (int i = 0; i < n; i++)
     if (!cplan_before_record_alias(c, id, pc[i].cls, name) && !ct_cmethod_gone_at(c, id, pc[i].cls, name)) return 0;
-  if (cplan_object_method_named(c, name)) return 0;
+  if (!root_guard_marked(c, name) && cplan_object_method_named(c, name)) return 0;
   /* a class method_missing answers a class value whose class is its class or one under it: the receiver's
      class where a Class.new call makes it (cls_mm_reaches), any class value otherwise; a record
      constructor whose hooks the call already covers is not one of its answers */
@@ -25276,7 +25309,7 @@ static int cls_value_program_silent(Compiler *c, int id, const char *name) {
   if (!nt_int(c->nt, id, "record_hooks_covered", 0))
     for (int i = 0; i < n; i++)
       if (cls_mm_reaches(c, id, &mm[i])) return 0;
-  if (cplan_object_method_named(c, "method_missing")) return 0;
+  if (!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing")) return 0;
   int argc = 0;
   const int *argv = nt_call_args(c->nt, id, &argc);
   if (comp_sg_counts_at_run(c->nt, name, argc, argv)) argc = name_is_plain_setter(name) ? 1 : 0;
@@ -25336,7 +25369,7 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *o
     }
   }
   comp_cmethod_candidates(c, "method_missing", &n);
-  if (!n || cplan_object_method_named(c, "method_missing")) return -1;
+  if (!n || (!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"))) return -1;
   n = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (inherited_record_hook(c, id, k, name) < 0) return -1;
@@ -30383,6 +30416,9 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
+    /* a guard class's method moved onto Object is not Object's or a plain class's arm */
+    if (mi >= 0 && root_guard_marked(c, name) && !cplan_root_guard_admits_class(c, k, name) && root_guard_hides(c, k, name))
+      continue;
     /* A Struct's synthesized each or each_pair, called with no block on a
        boxed receiver: the typed receiver answers an Enumerator over the
        members (its blockless each is redirected through __enum_to_a, its
@@ -31002,6 +31038,9 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
+    /* a guard class's method moved onto Object is not Object's or a plain class's arm */
+    if (mi >= 0 && root_guard_marked(c, name) && !cplan_root_guard_admits_class(c, k, name) && root_guard_hides(c, k, name))
+      continue;
     if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
     /* an attr reader given arguments reads its ivar once the run finds
        them empty (spreads), and raises ArgumentError otherwise */
@@ -31593,7 +31632,11 @@ static int mm_table_hook(Compiler *c, int id, int ci, int cmethod, int *past) {
   if (t >= 0 || (!cmethod && ci >= 0 && class_is_blank_slate(c, ci))) return t;
   *past = ci >= 0;
   int obj = comp_core_class(c, CORE_OBJECT);
-  if (obj >= 0 && (cmethod || obj != ci) && (t = call_target(c, id, obj, METHOD_MISSING_NAME, CT_REACH, NULL)) >= 0) return t;
+  if (obj >= 0 && (cmethod || obj != ci) && (t = call_target(c, id, obj, METHOD_MISSING_NAME, CT_REACH, NULL)) >= 0) {
+    if (!root_guard_marked(c, METHOD_MISSING_NAME) ||
+        (!cmethod && ci >= 0 && cplan_root_guard_admits_class(c, ci, METHOD_MISSING_NAME)))
+      return t;
+  }
   mtab_enter(c);
   int has_top = comp_method_index(c, METHOD_MISSING_NAME) >= 0 || comp_main_method(c, METHOD_MISSING_NAME) >= 0;
   mtab_leave(c);
@@ -32801,7 +32844,7 @@ static int cplan_root_def_runs_first(Compiler *c, int call, int owner, const cha
 }
 /* Root lookup shared by cplan_root_method (open=1, call accessibility) and
    cplan_main_def_bits (open=0, raw reflection visibility). */
-static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const char *name, int *vis, int open) {
+static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const char *name, int *vis, int open, int allow_guard) {
   if (vis) *vis = -1;
   if (!cls || !name) return -1;
   for (int i = 0;; i++) {
@@ -32817,6 +32860,7 @@ static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const ch
       int am = call_target(c, -1, k, name, CT_METHODS, &aml);
       if (am >= 0 && aml.def_class == k && c->scopes[am].name && !sp_streq(c->scopes[am].name, name)) mi = am;
     }
+    if (mi >= 0 && !allow_guard && s == CORE_OBJECT && root_guard_marked(c, name) && !root_guard_admits(c, k, name, cls)) mi = -1;
     /* a top-level def is Object's from where it runs: of the two, the
        later def answers */
     if (s == CORE_OBJECT) {
@@ -32887,14 +32931,14 @@ static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const ch
 }
 /* See call_plan.h. */
 int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, int *vis) {
-  return cplan_root_method_ex(c, call, cls, name, vis, 1);
+  return cplan_root_method_ex(c, call, cls, name, vis, 1, 0);
 }
 
 /* See call_plan.h. */
 int cplan_capture_root_target(Compiler *c, int site, const char *name) {
   /* The root walk establishes which table wins, without requesting a
      version. Capture the entry that was live in that table at the site. */
-  int mi = cplan_root_method(c, site, "Object", name, NULL);
+  int mi = cplan_root_method_ex(c, site, "Object", name, NULL, 1, 1);
   if (mi < 0) return -1;
   int owner = c->scopes[mi].class_id;
   return call_target(c, site, owner, name, CT_CAPTURE | (owner < 0 ? CT_TOP : 0), NULL);
@@ -36138,7 +36182,7 @@ int cplan_main_def_bits(Compiler *c, int id, const char *name) {
   int bits = elab_main_method_vis_at(c, id, name);
   if (bits >= 0) return bits;
   if (!name || call_target(c, -1, -1, name, CT_TOP, NULL) < 0) return -1;
-  int v = -1, mi = cplan_root_method_ex(c, id, core_class_name(CORE_OBJECT), name, &v, 0);
+  int v = -1, mi = cplan_root_method_ex(c, id, core_class_name(CORE_OBJECT), name, &v, 0, 0);
   return mi >= 0 && c->scopes[mi].class_id < 0 ? core_bit_of_vis(v) : -1;
 }
 /* See call_plan.h. */
@@ -44222,8 +44266,11 @@ CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar) {
   if (ent >= 0) return (CplanClassHook){ ent, k };
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, k, op, CT_METHODS | CT_SHARED, &ml);
-  /* (a guard class's hash moved onto Object is not k's: k keeps the builtin's) */
-  if (mi >= 0 && sp_streq(op, "hash") && root_guard_marked(c, op) && root_guard_hides(c, k, op)) return (CplanClassHook){ -1, -1 };
+  /* (a guard class's operator moved onto Object is not k's: k keeps the builtin's;
+     Object itself carries the guarded dispatcher for emit_user_op_dispatch) */
+  if (mi >= 0 && k != comp_core_class(c, CORE_OBJECT) && root_guard_marked(c, op) &&
+      !cplan_root_guard_admits_class(c, k, op) && root_guard_hides(c, k, op))
+    return (CplanClassHook){ -1, -1 };
   return (CplanClassHook){ mi, ml.def_class };
 }
 

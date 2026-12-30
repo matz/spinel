@@ -387,7 +387,7 @@ long sp_cext_array_len(VALUE);
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-extern VALUE rb_eNotImpError;
+extern VALUE rb_eNotImpError, rb_eLoadError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
@@ -415,6 +415,8 @@ VALUE rb_syserr_new(int, const char *);
 VALUE rb_syserr_new_str(int, VALUE);
 void rb_syserr_fail(int, const char *) SP_CEXT_NORETURN;
 void rb_syserr_fail_str(int, VALUE) SP_CEXT_NORETURN;
+void rb_eof_error(void) SP_CEXT_NORETURN;
+void rb_loaderror(const char *, ...) SP_CEXT_NORETURN;
 void rb_bug(const char *, ...) SP_CEXT_NORETURN;
 void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
 

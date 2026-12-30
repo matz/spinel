@@ -14863,9 +14863,17 @@ int emit_builtin_arity_guard(Compiler *c, int id, Buf *b) {
   if (!arity_violation(c, id, 0, exp, sizeof exp, &eval_recv, &given)) return 0;
   /* a `&` operand known to be no block raises its TypeError in the count's place */
   if (nt_call_has_block_arg(c->nt, id) && emit_ie_non_proc_block(c, id, nt_ref(c->nt, id, "receiver"), nt_ref(c->nt, id, "block"), b)) return 1;
-  /* any other runs, and is checked, after the arguments, ahead of the raise */
+  /* any other runs, and is checked, after the arguments, ahead of the raise: here, where nothing went ahead of the
+     call to check it (emit_call_non_proc_block, which a statement's or a tail's guard does not pass through) */
   Buf eb; memset(&eb, 0, sizeof eb);
-  if (nt_call_has_block_arg(c->nt, id) && nt_ref(c->nt, nt_ref(c->nt, id, "block"), "expression") >= 0) emit_block_arg_check_staged(c, id, &eb);
+  int fe = nt_call_has_block_arg(c->nt, id) ? nt_ref(c->nt, nt_ref(c->nt, id, "block"), "expression") : -1;
+  const char *cn;
+  if (fe >= 0 && np_block_node != id) {
+    if (cplan_block_arg_value(c, id, &cn) == CB_CHECK) {
+      buf_puts(&eb, " (void)"); emit_block_arg_check(c, fe, cn, &eb); buf_puts(&eb, ";");
+    }
+    else emit_block_arg_check_staged(c, id, &eb);
+  }
   /* One TyKind holds Queue and SizedQueue, and their push takes 1 and 1..2
      (SizedQueue's non_block): the table keeps the wider range, and the
      message is the receiver's own, read off its capacity */

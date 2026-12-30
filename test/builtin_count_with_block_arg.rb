@@ -11,6 +11,7 @@ end
 blk = proc { 0 }
 none = [nil, blk][ARGV.size]
 bad = ARGV.size
+def say(x) = (puts "say #{x}"; x)
 
 e { Process.exit(1, 2, 3, &blk) }
 e { exit(1, 2, &blk) }
@@ -42,8 +43,17 @@ e { Process.exit(1, 2, &bad) }
 e { Math.sqrt(1, 2, &bad) }
 e { sleep(1, 2, &"x") }
 
+# a value of more than one type
+any = [5, "s", nil, blk]
+any.each { |v| e { Process.exit(1, 2, &v) } }
+any.each { |v| e { p Math.sqrt(1, 2, &v) } }
+any.each { |v| e { File.basename("a", "b", "c", &v); puts "no" } }
+any.each { |v| e { [1].first(1, 2, &v) } }
+def tail(v) = Integer("1", 2, 3, &v)
+any.each { |v| e { tail(v) } }
+e { Math.sqrt(say(1), say(2), &any[1]) }
+
 # the operands run in their order
-def say(x) = (puts "say #{x}"; x)
 e { Math.sqrt(say(1), say(2), &(say(3); blk)) }
 e { File.basename(say("a"), say("b"), say("c"), &say(4)) }
 

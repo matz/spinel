@@ -23,6 +23,29 @@ ArgumentError: wrong number of arguments (given 3, expected 1..2)
 TypeError: no implicit conversion of Integer into Proc
 TypeError: no implicit conversion of Integer into Proc
 TypeError: no implicit conversion of String into Proc
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of String into Proc
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of String into Proc
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of String into Proc
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of String into Proc
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of String into Proc
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+say 1
+say 2
+TypeError: no implicit conversion of String into Proc
 say 1
 say 2
 say 3

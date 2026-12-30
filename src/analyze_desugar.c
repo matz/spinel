@@ -75684,6 +75684,37 @@ static void civ_ensure_accessor_as(NodeTable *nt, int m, const char *iv, int kin
 static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) {
   civ_ensure_accessor_as(nt, m, iv, kind, 0);
 }
+/* ...in the body of each class or module of the program with the plain name cn, m the first of them: which one a
+   constant names is not known here, and the call reaches its own */
+static void civ_ensure_accessor_named(NodeTable *nt, int m, const char *cn, const char *iv, int kind) {
+  civ_ensure_accessor(nt, m, iv, kind);
+  if (civ_target_bodies(nt, cn) < 2) return;
+  int *at = NULL, n = 0, cap = 0, ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) {
+    NT_FOREACH_KIND(nt, dk[dh], q) {
+      const char *mn = class_def_opens_frame(nt, q) ? class_def_bare_name(nt, q) : NULL;
+      if (!mn || !sp_streq(mn, cn)) continue;
+      if (n == cap) at = sp_xrealloc(at, sizeof *at * (size_t)(cap = cap ? cap * 2 : 8));
+      at[n++] = q;
+    }
+  }
+  /* (one opening of each) */
+  char key[512], was[512];
+  ee_own_key(nt, m, was, sizeof was);
+  for (int i = 0; i < n; i++) {
+    int again = 0;
+    ee_own_key(nt, at[i], key, sizeof key);
+    if (sp_streq(key, was)) continue;
+    for (int j = 0; j < i && !again; j++) {
+      char kj[512];
+      ee_own_key(nt, at[j], kj, sizeof kj);
+      again = sp_streq(kj, key);
+    }
+    if (!again) civ_ensure_accessor(nt, at[i], iv, kind);
+  }
+  free(at);
+}
 /* the accessor kind (civ_ensure_accessor's) a collected access needs, -1
    for none, and the ivar it names */
 static int cbi_access_kind(const NodeTable *nt, int id, const char **iv) {
@@ -75955,18 +75986,17 @@ static int civ_const_access_at(Compiler *c, NodeTable *nt, int id, const int *pa
   const char *iv0 = sym_or_str_no_nul(nt, av[0]);
   if (!civ_name_ok(iv0)) return 0;
   int m, inst = 0;
+  const char *cn = NULL;
   if (nt_kind(nt, r) == NK_ConstantReadNode) {
-    const char *cn = nt_str(nt, r, "name");
+    cn = nt_str(nt, r, "name");
     m = cn ? civ_target_body(nt, cn) : -1;
   }
   else if (nt_kind(nt, r) == NK_ConstantPathNode) {
-    /* `Outer::Reg`: the class or module its last name is, where the program
-       has one definition of that name only (a path the plain name cannot
-       tell apart from another is left as it is) */
-    const char *cn = nt_str(nt, r, "name");
+    /* `Outer::Reg`: the class or module its last name is */
+    cn = nt_str(nt, r, "name");
     int p = nt_ref(nt, r, "parent");
     for (; p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode; p = nt_ref(nt, p, "parent")) {}
-    m = cn && (p < 0 || nt_kind(nt, p) == NK_ConstantReadNode) && civ_target_bodies(nt, cn) == 1 ? civ_target_body(nt, cn) : -1;
+    m = cn && (p < 0 || nt_kind(nt, p) == NK_ConstantReadNode) ? civ_target_body(nt, cn) : -1;
   }
   else {
     /* a class value only the run time knows: the accessor goes on the
@@ -75981,7 +76011,8 @@ static int civ_const_access_at(Compiler *c, NodeTable *nt, int id, const int *pa
   if (m < 0) return 0;
   char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
   int kind = setter ? 1 : has ? 3 : 0;
-  civ_ensure_accessor_as(nt, m, iv, kind, inst);
+  if (cn) civ_ensure_accessor_named(nt, m, cn, iv, kind);
+  else civ_ensure_accessor_as(nt, m, iv, kind, inst);
   char mname[256];
   snprintf(mname, sizeof mname, class_ivar_accessor_fmt[kind], iv + 1);
   nt_node_set_str(nt, id, "name", mname);
@@ -76510,7 +76541,7 @@ int desugar_class_eval_ivars(Compiler *c) {
       int kind = cbi_access_kind(nt, x, &iv0);
       if (kind < 0 || !civ_name_ok(iv0)) continue;
       char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
-      civ_ensure_accessor(nt, m, iv, kind);
+      civ_ensure_accessor_named(nt, m, cnb, iv, kind);
       cbi_rewrite_access(nt, x, cnb);
       changed = 1;
     }

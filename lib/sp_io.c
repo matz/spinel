@@ -784,7 +784,9 @@ static int sp_io_read_locks(sp_File *f) {
   return holds;
 }
 
-static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+#define SP_IO_TIMED_OUT "Blocking operation timed out!"
+#define SP_SOCK_TIMED_OUT "Timed out waiting for IO to become readable!"
+static void sp_io_wait_deadline_as(sp_File *f, short events, double deadline, const char *timed_out) {
   SP_GC_ROOT(f);
   int fd = fileno(sp_io_use(f));
   sp_io_unuse(f);
@@ -798,14 +800,14 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
       sp_file_raise_errno("poll", "");
     double remaining = deadline < 0.0 ? -1.0 : deadline - sp_io_monotonic();
     if (deadline >= 0.0 && remaining <= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #ifdef SP_THREADS
     extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
     ready = sp_sched_wait_io_timeout_unless(fd, events, remaining, &f->closed);
     if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
       sp_raise_cls("IOError", "stream closed in another thread");
     if (!ready && deadline >= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #else
     extern void sp_Thread_pass(void);
     p.revents = 0;
@@ -813,6 +815,9 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
     sp_Thread_pass();
 #endif
   }
+}
+static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+  sp_io_wait_deadline_as(f, events, deadline, SP_IO_TIMED_OUT);
 }
 
 static void sp_io_write_wait(sp_File *f, double deadline) {
@@ -7918,7 +7923,7 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
                  sp_sprintf("undefined method '%s' for an instance of %s", method, sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   SP_STACK_ASK(2048);
-  {
+  for (;;) {
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
     int e = errno;
@@ -7926,6 +7931,10 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
     if (fd >= 0) return fd;
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
+    if (SP_LIKELY(!SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) break;
+    /* Another acceptor can take the connection first. Retry the
+       nonblocking accept so the next wait also observes IO#timeout. */
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), SP_SOCK_TIMED_OUT);
   }
   sp_io_wait_readable_probe(f, 0);
   /* the one use that spans a park: another acceptor can take the pending

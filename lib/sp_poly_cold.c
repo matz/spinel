@@ -16708,19 +16708,55 @@ sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b) {
   return sp_complex_cmp_real(a, b);
 }
 
-/* String#<=> of an object that is no String: the object's own <=> asked of
-   the String, its answer's sign turned round, nil for nil (CRuby's
-   rb_invcmp); an object without one answers nil. One with to_str is not
-   asked (*asked 0): it compares as that String */
-sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
-  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  *asked = !sp_rbval_is_string(sp_poly_check_str_box(b));
-  if (!*asked) return sp_oint_nil();
+/* The order of a String and an object that is no String: the object's own <=>
+   asked of the String, its answer's sign turned round, nil for nil (CRuby's
+   rb_invcmp); an object without one answers nil, and so does one that asks
+   that String back. a and b are rooted by the caller. */
+static sp_oint sp_poly_invcmp(sp_RbVal a, sp_RbVal b) {
+  const char *s = sp_rbval_string_bytes(a);   /* (its bytes: a String typed char * gets a new box each time) */
+  if (sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, s, NULL)) return sp_oint_nil();
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, s, NULL);
   sp_RbVal u;
-  if (!sp_poly_user_cmp("<=>", b, a, &u) || u.tag == SP_TAG_NIL) return sp_oint_nil();
+  int has = sp_poly_user_cmp("<=>", b, a, &u);
+  sp_poly_recur_pop(mark);
+  if (!has || u.tag == SP_TAG_NIL) return sp_oint_nil();
+  /* an answer that is no number is asked its own > 0 and < 0 */
+  if (!sp_sort_key_number_p(u)) {
+    SP_GC_ROOT_RBVAL(u);
+    return sp_oint_of(sp_poly_gt(u, sp_box_int(0)) ? -1 : sp_poly_lt(u, sp_box_int(0)) ? 1 : 0);
+  }
   sp_oint r = sp_spaceship_answer(u);
   if (r.nil) return r;
   return sp_oint_of(r.v > 0 ? -1 : r.v < 0 ? 1 : 0);
+}
+/* String#<=> of an object that is no String (sp_poly_invcmp). One with to_str
+   is not asked (*asked 0): it compares as that String */
+sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  *asked = !sp_rbval_is_string(sp_poly_check_str_box(b));
+  return *asked ? sp_poly_invcmp(a, b) : sp_oint_nil();
+}
+/* The order <, <=, > and >= read, of a pair sp_poly_cmp has none for: a String
+   asks a program object's own <=>, as its <=> does. */
+sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  if (sp_poly_is_user_obj(b) && sp_rbval_is_string(a)) {
+    sp_oint r = sp_poly_invcmp(a, b);
+    if (!r.nil) return r.v;
+  }
+  sp_poly_cmp_fail(a, b);
+  return 0;
+}
+/* the same for a typed String receiver; tried: the operand's to_str was asked */
+sp_int sp_str_cmp_other(const char *s, sp_RbVal o, int tried) {
+  SP_GC_ROOT_RBVAL(o);
+  sp_RbVal a = sp_box_str_new(s);
+  SP_GC_ROOT_RBVAL(a);
+  if (!tried) {
+    sp_RbVal t = sp_poly_check_str_box(o);
+    if (sp_rbval_is_string(t)) return sp_str_cmp_bytes(sp_rbval_string_bytes(a), sp_rbval_string_bytes(t));
+  }
+  return sp_poly_cmp_other(a, o);
 }
 sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p)
@@ -16737,9 +16773,12 @@ sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o) {
   SP_GC_ROOT_RBVAL(a);
   sp_oint r = sp_poly_spaceship(a, o);
   if (!r.nil) return r;
-  if (o.tag == SP_TAG_OBJ && o.cls_id >= 0 && sp_obj_cmp_hook) {
+  if (o.tag == SP_TAG_OBJ && o.cls_id >= 0 && sp_obj_cmp_hook &&
+      !sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, sp_rbval_string_bytes(a), NULL)) {
     sp_bool ok = FALSE;
+    int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, sp_rbval_string_bytes(a), NULL);
     sp_int ir = sp_obj_cmp_hook(o, a, &ok);
+    sp_poly_recur_pop(mark);
     if (ok) return sp_oint_of((ir < 0) - (ir > 0));
   }
   return sp_oint_nil();
@@ -28163,7 +28202,7 @@ sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b) {
       if (u.tag == SP_TAG_BIGINT && u.v.p) { int s = sp_bigint_sign((sp_Bigint *)u.v.p); return (s > 0) - (s < 0); }
       if (u.tag == SP_TAG_FLT) return (u.v.f > 0) - (u.v.f < 0);
     }
-    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(a), sp_cmperr_desc(b)));
+    return sp_poly_cmp_other(a, b);
   }
   return r;
 }
@@ -30745,6 +30784,14 @@ sp_Time *sp_time_clamped(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_TIME || !v.v.p)
     sp_raise_cls("TypeError", sp_sprintf("Time#clamp picked a bound of class %s, not a Time", sp_poly_class_name(v)));
   return (sp_Time *)v.v.p;
+}
+
+/* a String#clamp typed a String, whose bounds are known at run time only: the
+   bound it picks may be an object, which that slot does not hold */
+const char *sp_str_clamped(sp_RbVal v) {
+  const char *s = sp_poly_unbox_s(v);
+  if (!s) sp_raise_cls("ArgumentError", sp_sprintf("comparison of String with %s failed", sp_cmperr_desc(v)));
+  return s;
 }
 
 sp_RbVal sp_obj_clamp_gone(sp_RbVal v, sp_RbVal lo, sp_RbVal hi, const char *m) {

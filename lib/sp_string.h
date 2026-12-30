@@ -293,8 +293,7 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
    when the first non-ASCII byte arrives. */
 void sp_str_enc_incompatible(int recv_bin);
 /* -1 preserves the receiver's encoding, otherwise take t's binary tag. */
-static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
-  int tb=sp_str_is_binary(t);
+static inline int sp_String_append_enc_as(sp_String*s,const char*t,size_t tl,int tb){
   if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return -1;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
@@ -303,19 +302,23 @@ static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
     }
   return -1;
 }
-/* the first tl bytes of t: the append form of an interpolation (emit_interp_append).
-   Callers such as gsub tails and rb_str_cat may pass interior or raw C pointers
-   without a sp_str_hdr at t[-1], so ASCII7 preservation verifies short spans
-   directly on t[0..tl-1] rather than trusting t[-1]. */
-static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
+static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
+  return sp_String_append_enc_as(s,t,tl,sp_str_is_binary(t));
+}
+/* A gsub tail points inside the subject. Read the encoding from the
+   subject and check the bytes of the span itself for ASCII. */
+static inline void sp_String_append_span(sp_String*s,const char*subject,const char*t,size_t tl){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
   int recv_a7=(s->len==0)||sp_fd_is_ascii7(s);
   int keep_a7=recv_a7&&tl<=64&&sp_bytes_all_ascii7_small(t,tl);
-  int enc=keep_a7?-1:sp_String_append_enc(s,t,tl);
+  int enc=keep_a7?-1:sp_String_append_enc_as(s,t,tl,sp_str_is_binary(subject));
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
+}
+static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
+  sp_String_append_span(s,t,t,tl);
 }
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;

@@ -144,16 +144,19 @@ module Fluxpinel
             names = down.select { |n| HOLDERS.include?(n.class) }.flat_map { |n| n.locals.map(&:to_s) }.uniq
             names = names.grep(NAME)
             return [Skip.new("a local with the name #{SRC}"), nil] if names.include?(SRC)
-            # the end of the call in the text, with the body of a heredoc
-            # of its arguments: the code of that body runs ahead of it
-            finish = last_offset(call)
+            # A write runs ahead of the binding when it is before the end
+            # of the call in the text, or under the call: the body of a
+            # heredoc of its arguments is after that end in the text.
+            finish = call.location.end_offset
+            under = under(call)
             values = names.map do |name|
               return [Skip.new("the parameter #{name} of a block around it"), nil] if name.match?(NUMBERED)
               return [Skip.new("the local #{name}, whose name is a reserved word"), nil] if RESERVED.include?(name)
               writes = writes_of(down, name)
               method = writes.find { |w| method?(w) }
               return [Skip.new("the local #{name} that is a Method of the compiled part"), nil] if method
-              next name if parameter?(down, name) || writes.any? { |w| w.location.start_offset < finish }
+              ahead = writes.any? { |w| w.location.start_offset < finish || under.any? { |n| n.equal?(w) } }
+              next name if parameter?(down, name) || ahead
               # CRuby has such a local as nil. A loop, a `retry` or a
               # block that does not have the local as its own can have
               # written it in an earlier run.
@@ -164,9 +167,9 @@ module Fluxpinel
             [names, values]
           end
 
-          # the last offset of a node and of the nodes under it
-          def last_offset(node)
-            [node.location.end_offset, *node.compact_child_nodes.map { |child| last_offset(child) }].max
+          # the nodes under a node
+          def under(node)
+            node.compact_child_nodes.flat_map { |child| [child, *under(child)] }
           end
 
           # The writes of a local of the place: the ones whose local is

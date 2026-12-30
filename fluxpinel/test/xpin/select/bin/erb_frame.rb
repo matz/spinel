@@ -42,10 +42,13 @@ class Frame
   end
 
   # the code in a heredoc of the template runs ahead of the binding
+  # A write after the call on its line runs after the binding, and
+  # title is nil there.
   def heredoc
-    ERB.new(<<~TEXT).result(binding)
-      #{z = 1}<%= z.inspect %>
+    out = ERB.new(<<~TEXT).result(binding); title = 2
+      #{z = 1}<%= z.inspect %><%= title.inspect %>
     TEXT
+    out + title.to_s
   end
 
   # CRuby gives true, "G", :frame and 9 here

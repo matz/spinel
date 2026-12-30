@@ -672,6 +672,14 @@ def section_compile_places(checks, root, _prefix, _sources)
   body = "define_singleton_method(:answer, -> { 42 }); answer"
   out, err, st = run(File.join(dir, binary), body, dir: dir)
   checks << ["compile: define_singleton_method on self takes a Proc", st.success? && out == "42\n" && err.empty?, out + err]
+  trace = <<~'RUBY'
+    def twice(n) = n * 2
+    seen = []
+    TracePoint.new(:return) { |tp| seen << tp.return_value if tp.method_id == :twice }.enable { twice(5) }
+    seen
+  RUBY
+  out, err, st = run(File.join(dir, binary), trace, dir: dir)
+  checks << ["compile: TracePoint sees a method return in eval", st.success? && out == "10\n" && err.empty?, out + err]
 end
 
 # xpin compile --with-irb: the binary with the interpreter has IRB too.

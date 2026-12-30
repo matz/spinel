@@ -13,6 +13,11 @@ int main(void) {
     assert(borrowed.function.dfree == RUBY_TYPED_NEVER_FREE);
     assert(owned.function.dfree != borrowed.function.dfree);
     assert(sizeof(VALUE) == sizeof(void *));
+    assert(FIXABLE(FIXNUM_MIN) && RB_FIXABLE(FIXNUM_MAX));
+    assert(!FIXABLE(FIXNUM_MIN - 1) && !RB_FIXABLE(FIXNUM_MAX + 1));
+    assert(NEGFIXABLE(FIXNUM_MIN) && !RB_NEGFIXABLE(FIXNUM_MIN - 1));
+    assert(POSFIXABLE((VALUE)FIXNUM_MAX) && !RB_POSFIXABLE((VALUE)FIXNUM_MAX + 1));
+    assert(!FIXABLE((double)(FIXNUM_MAX + 1)));
     for (size_t i = 0; i < sizeof(numbers) / sizeof(*numbers); ++i) {
         VALUE v = LONG2FIX(numbers[i]);
         assert(FIXNUM_P(v));

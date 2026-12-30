@@ -1,6 +1,7 @@
 /* Standalone definition recorder, never part of the program runtime. */
 #include "ruby.h"
 #include "ruby/encoding.h"
+#include "ruby/io.h"
 #include "ruby/thread.h"
 #include "recorder.h"
 #include <stdio.h>
@@ -520,6 +521,7 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(rb_id2name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
     DENIED("rb_funcallv");
 }
+VALUE rb_io_path(VALUE io) { (void)io; DENIED("rb_io_path"); }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
 VALUE rb_iv_set(VALUE v, const char *s, VALUE a) { (void)v;(void)s;(void)a;DENIED("rb_iv_set"); }
 VALUE rb_ivar_get(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_get"); }

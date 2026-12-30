@@ -1941,6 +1941,10 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     return dispatch(0, name, receiver, argc, args, NULL);
 }
 VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NULL); }
+VALUE rb_enumeratorize(VALUE obj, VALUE name, int argc, const VALUE *argv) {
+    VALUE args[] = {name, rb_ary_new_from_values(argc, argv)};
+    return dispatch(12, "to_enum", obj, 2, args, NULL);
+}
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {

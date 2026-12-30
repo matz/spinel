@@ -563,6 +563,7 @@ int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
 void rb_need_block(void);
 VALUE rb_block_proc(void);
+VALUE rb_enumeratorize(VALUE, VALUE, int, const VALUE *);
 /* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);

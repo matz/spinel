@@ -317,6 +317,10 @@ VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
     }
     DENIED("rb_funcall");
 }
+VALUE rb_enumeratorize(VALUE obj, VALUE name, int argc, const VALUE *argv) {
+    (void)obj; (void)name; (void)argc; (void)argv;
+    DENIED("rb_enumeratorize");
+}
 VALUE rb_apply(VALUE v, ID id, VALUE args) { (void)v;(void)id;(void)args;DENIED("rb_apply"); }
 VALUE rb_const_get_at(VALUE value,ID id) {
     const char *name=required_id_name(id);constant_name(name);

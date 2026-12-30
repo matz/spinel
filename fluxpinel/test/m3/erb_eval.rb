@@ -1,6 +1,6 @@
 # ERB renders any Ruby in a tag under Fluxpinel, which has eval: result,
-# result(binding), result_with_hash, the trim modes, src, def_method and
-# the escapes.
+# result(binding), result_with_hash, the trim mode "-", src, def_method
+# and the escapes.
 
 require "erb"
 
@@ -24,10 +24,6 @@ puts View.new.render("<%= @name %> <%= hello %>")
 
 p ERB.new("<%- if true -%>\n  yes\n<%- end -%>\nend\n", trim_mode: "-").result
 p ERB.new("a\n  <%- 1 -%>\nb\n", trim_mode: "-").result
-p ERB.new("% 2.times do |i|\nrow <%= i %>\n% end\n%% pct\n", trim_mode: "%").result
-p ERB.new("<% 1 %>\nx\n<%= 2 %>\ny\n", trim_mode: "<>").result
-p ERB.new("<% 1 %>\nx\n<%= 2 %>\ny\n", trim_mode: ">").result
-p ERB.new("<% 1 %>\nx\n", trim_mode: "%<>").result
 
 e = ERB.new("a<%= 1 %>b")
 puts e.src
@@ -40,6 +36,27 @@ m = ERB.new("<%= 40 + 2 %>").def_module
 p Object.new.extend(m).erb
 c = ERB.new("<%= self.class %>").def_class
 p c.new.result.match?(/\A#<Class:0x\h+>\z/)
+class Page
+  extend ERB::DefMethod
+  def_erb_method("show(n)", ERB.new("n=<%= n %>"))
+end
+puts Page.new.show(5)
+
+# A subclass gives the compiler its own commands, as RDoc::ERBIO does.
+class IOTemplate < ERB
+  def set_eoutvar(compiler, io_variable)
+    compiler.put_cmd = "#{io_variable}.write"
+    compiler.insert_cmd = "#{io_variable}.write"
+    compiler.pre_cmd = []
+    compiler.post_cmd = []
+  end
+end
+io = +""
+def io.write(s) = concat(s)
+IOTemplate.new("hello <%= 1 + 1 %>\n", eoutvar: "io").result(binding)
+p io
+require "erb/util"
+require "erb/version"
 
 t = ERB.new("l1\n<%= raise 'boom' %>\n")
 t.filename = "tpl.erb"

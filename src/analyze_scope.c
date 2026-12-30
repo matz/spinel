@@ -13758,6 +13758,8 @@ static const char *mixin_chain_end(Compiler *c, int ci, int cm, const char *name
   return name;
 }
 
+/* Is method k one an includer gets: an instance method, or a module function, which is a private one too */
+static int mixin_inst_side(const Scope *k) { return !k->is_cmethod || k->is_module_function; }
 /* The module's chain (what a super in one of its methods reaches among the
    module's own copies: a module it includes, one it prepends), carried into
    class ci by the copies an include, prepend or extend (cm: ci's class
@@ -13775,7 +13777,7 @@ static void include_chain_copy(Compiler *c, int ci, int mod_id, const int *made,
     int sf = -1, st = -1;
     for (int s = 0; s < snap && (sf < 0 || st < 0); s++) {
       const Scope *sc = &c->scopes[s];
-      if (sc->class_id != mod_id || sc->is_cmethod || !sc->name || !made[s]) continue;
+      if (sc->class_id != mod_id || !mixin_inst_side(sc) || !sc->name || !made[s]) continue;
       if (sp_streq(sc->name, mod->prep_from[k])) sf = s;
       if (sp_streq(sc->name, mod->prep_to[k])) st = s;
     }
@@ -13804,7 +13806,6 @@ static void include_chain_copy(Compiler *c, int ci, int mod_id, const int *made,
    method of the name at a time, so a later version is a version of that
    copy, under its name: the record orders them (elab_mark_versions,
    ct_def_version), and the super of each reaches past the module. */
-static int mixin_inst_side(const Scope *k) { return !k->is_cmethod || k->is_module_function; }
 static int mixin_prev_version(Compiler *c, int mod_id, int ms, const int *made) {
   const Scope *src = &c->scopes[ms];
   for (int s = ms - 1; s >= 0; s--) {
@@ -14044,6 +14045,14 @@ static int include_copy_behind_own(Compiler *c, int own, Scope *src) {
   return r;
 }
 
+/* Module ci's own module function of the name, where it calls super; -1 for none */
+static int module_function_super(Compiler *c, int ci, const char *name) {
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id == ci && m->is_module_function && m->name && sp_streq(m->name, name) && scope_calls_super(c, s)) return s;
+  }
+  return -1;
+}
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -14098,6 +14107,11 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
        of what the module includes; a top-level def is Object's own private
        method, main's singleton method is not) */
     int oc = -1, own = src->shadow ? -1 : comp_self_method_in_chain(c, ci, src->name, &oc), behind = -1;
+    /* (a module function of the module this include is in: the include's method is what its super reaches) */
+    if (own < 0 && !src->shadow && comp_class_is_module(c, &c->classes[ci])) {
+      own = module_function_super(c, ci, src->name);
+      if (own >= 0) oc = ci;
+    }
     /* (a hidden copy the module holds stands behind the module's method of its own name: where the class defines that
        name itself and nothing reaches the module's version before the def, the class's def answers and the copies
        are never reached, as a method of the module the def overrides is not) */

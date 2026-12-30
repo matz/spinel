@@ -24345,18 +24345,20 @@ static int ts_may_nil_leaf(const VpLeaf *lf, void *ud) {
   if (vk == NK_NilNode) { w->may_nil = 1; return 1; }
   if (nt_is_never_nil_expr_kind(vk)) return 0;
   if (vk == NK_CallNode && w->depth < 8 && !nt_safe_nav(nt, v)) {
-    /* An operator on operands that hold no nil answers none (10**6, n + 1);
-       any other call's answer may become nil after the rounds (a method
-       whose ivar a later write widens), so it is taken as one */
+    /* Only builtin numeric operations prove a non-nil result here.
+       A reopening or a user #coerce may return nil before the nullable
+       return facts have settled, even with literal operands. */
     static const char *const ops[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "-@", "+@", "~", NULL };
     const char *nm = nt_str(nt, v, "name");
-    if (nm && str_in(nm, ops) && nt_ref(nt, v, "block") < 0 &&
-        !ts_value_may_nil(w->c, nt_ref(nt, v, "receiver"), w->depth + 1)) {
+    int recv = nt_ref(nt, v, "receiver");
+    TyKind rt = recv >= 0 ? comp_ntype(w->c, recv) : TY_UNKNOWN;
+    if (nm && str_in(nm, ops) && nt_ref(nt, v, "block") < 0 && ty_is_numeric(rt) &&
+        !an_builtin_reopen_answers(w->c, v, nm, recv, rt, 0) &&
+        !ts_value_may_nil(w->c, recv, w->depth + 1)) {
       int an; const int *av = nt_call_args(nt, v, &an);
-      int arg_nil = 0;
-      for (int j = 0; j < an && !arg_nil; j++)
-        arg_nil = ts_value_may_nil(w->c, av[j], w->depth + 1);
-      if (!arg_nil && !nullable_int_value(w->c, v)) return 0;
+      if ((an == 0 || (an == 1 && ty_is_numeric(comp_ntype(w->c, av[0])) &&
+                       !ts_value_may_nil(w->c, av[0], w->depth + 1))) &&
+          !nullable_int_value(w->c, v)) return 0;
     }
   }
   w->may_nil = 1;

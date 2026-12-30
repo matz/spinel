@@ -1475,7 +1475,7 @@ static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *u
 static Mv ct_attr_answer(const CtFx *f);
 static int ct_names_answer(const NodeTable *nt, const CtFx *f);
 /* What the frame's last statement, which has run, answers: the names an attr_* word or a super that reaches Module's
-   declared, nil for a puts, or its value */
+   declared, a define_method's name, nil for a puts, or its value */
 static int ct_frame_answer(const NodeTable *nt, CtEnv *e, int st, CtVal *value) {
   int n = 0;
   if (nt_kind(nt, st) == NK_ParenthesesNode) {

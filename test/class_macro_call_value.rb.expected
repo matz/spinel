@@ -1,0 +1,28 @@
+making a
+between
+making b
+making g
+:g
+:a
+:b
+[:c, :d]
+:e
+true
+nil
+:a
+:b
+"c"
+"d"
+1
+true
+:g
+false
+cube
+square
+8
+8
+[9, 9, "HELLO", :left, :right]
+private
+protected
+private
+private

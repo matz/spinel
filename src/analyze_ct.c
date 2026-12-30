@@ -5791,20 +5791,56 @@ static int ct_more_needed(const NodeTable *nt, const CtEnv *e) {
         (e->fx[f].k == CT_FX_ATTR && (nt_pass_flag(nt, e->fx[f].site, NT_PF_ATTR_SPLAT) || nt_is_super_kind(nt_kind(nt, e->fx[f].site))))) return 1;
   return 0;
 }
+static int ct_answer_scalar(Mv v) {
+  return v.k == MV_NIL || v.k == MV_TRUE || v.k == MV_FALSE || v.k == MV_SYM || v.k == MV_INT || v.k == MV_FLT ||
+         (v.k == MV_STR && v.frozen && v.lit);
+}
+/* Is v, what a macro answered, a value a literal in the call's place gives: a scalar, or an Array of them that
+   nothing else holds (no local a kept block or a statement left as written reads, no instance variable)? */
+static int ct_answer_literal(const NodeTable *nt, const CtEnv *e, const CtVal *v) {
+  if (v->k != CT_VALUE || v->stale) return 0;
+  if (v->mv.k != MV_ARR) return ct_answer_scalar(v->mv);
+  if (v->shared || v->tmp || v->mv.frozen) return 0;
+  for (int i = 0; i < v->mv.n; i++) if (!ct_answer_scalar(v->mv.a[i])) return 0;
+  for (int i = 0; i < e->nivar; i++) if (e->ivar[i].v.k == CT_VALUE && mv_shares(e->ivar[i].v.mv, v->mv)) return 0;
+  for (int f = 0; f < e->nfx; f++) {
+    const CtFx *x = &e->fx[f];
+    if (x->k == CT_FX_ATTR || x->k == CT_FX_LOCAL) continue;
+    if (x->k != CT_FX_DEFINE_METHOD && x->k != CT_FX_RESIDUAL) return 0;
+    const CtFrame *fr = &e->frames[x->frame];
+    for (int i = 0; i < fr->nloc; i++)
+      if (fr->loc[i].v.k == CT_VALUE && mv_shares(fr->loc[i].v.mv, v->mv) && ct_reads_name(nt, ct_fx_code(x, nt), fr->loc[i].name)) return 0;
+  }
+  return 1;
+}
+/* See analyze_internal.h. */
+int ct_value_call(const NodeTable *nt, int st) {
+  int v = -1;
+  switch (nt_kind(nt, st)) {
+  case NK_LocalVariableWriteNode: case NK_ConstantWriteNode: case NK_InstanceVariableWriteNode: v = nt_ref(nt, st, "value"); break;
+  case NK_CallNode: {
+    int ac = 0;
+    const int *av = nt_call_args(nt, st, &ac);
+    if (ac != 1 || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return -1;
+    v = nt_kind(nt, av[0]) == NK_SplatNode ? nt_ref(nt, av[0], "expression") : av[0];
+    break;
+  }
+  default: return -1;
+  }
+  return nt_kind(nt, v) == NK_CallNode ? v : -1;
+}
+/* Statement st reads lit where it read its macro call (ct_value_call). */
+static void ct_value_give(NodeTable *nt, int st, int lit) {
+  int ac = 0;
+  const int *av = nt_kind(nt, st) == NK_CallNode ? nt_call_args(nt, st, &ac) : NULL;
+  if (!av) nt_node_set_ref(nt, st, "value", lit);
+  else if (nt_kind(nt, av[0]) == NK_SplatNode) nt_node_set_ref(nt, av[0], "expression", lit);
+  else nt_node_set_arr(nt, nt_ref(nt, st, "arguments"), "arguments", &lit, 1);
+}
 /* ...with raise_plain, a raise the run reaches does not end it (CtEnv);
    more: the second try (CtEnv.more); whole: CT_LEFT_MACRO, and nothing
    changed, where the run leaves a call of another macro as written that
    the second try may follow (ct_left_macro) */
-/* Is v, what a macro answered, a value a literal in the call's place gives: a scalar, or an Array of them made there? */
-static int ct_answer_literal(const CtVal *v) {
-  if (v->k != CT_VALUE || v->stale) return 0;
-  int n = v->mv.k == MV_ARR ? v->mv.n : 1;
-  for (int i = 0; i < n; i++) {
-    MvKind k = v->mv.k == MV_ARR ? v->mv.a[i].k : v->mv.k;
-    if (k != MV_NIL && k != MV_TRUE && k != MV_FALSE && k != MV_SYM && k != MV_INT) return 0;
-  }
-  return 1;
-}
 static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain, int more, int whole) {
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);
@@ -5812,11 +5848,11 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int rv = nt_ref(nt, call, "receiver"), bn = 0, frame = -1;
   const int *bb = nt_arr(nt, list, "body", &bn);
   int cblk = nt_ref(nt, call, "block");
-  /* (the statement the call is, or the local write whose value it is, `made = field :a`) */
+  /* (the statement the call is, or the one that reads its value first, `made = field :a`) */
   int stmt = j < bn ? bb[j] : -1, valued = stmt >= 0 && stmt != call;
   if (!h || !name || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_int(nt, call, "self_call", 0)) ||
       (cblk >= 0 && nt_kind(nt, cblk) != NK_BlockNode) || stmt < 0 ||
-      (valued && (nt_kind(nt, stmt) != NK_LocalVariableWriteNode || nt_ref(nt, stmt, "value") != call)) || elab_stmt_list(c, stmt, &frame) != list ||
+      (valued && ct_value_call(nt, stmt) != call) || elab_stmt_list(c, stmt, &frame) != list ||
       !class_def_opens_frame(nt, frame) || !ct_body_arm(nt, class_def_body(nt, frame), list))
     return -1;
   /* the class, and what its call can meet at its point */
@@ -5864,7 +5900,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   CtVal answer; memset(&answer, 0, sizeof answer);
   int core = is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name) ||
              (is_attr_name(name) && elab_method_at(c, cls, name, 1, p, NULL) == ELAB_NO);   /* (Object's, ct_macro_def) */
-  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (mh.by_alias || ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e, core) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
+  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(nt, &e, &answer))), ok = ran && (!more || (!e.dead && (mh.by_alias || ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e, core) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);
@@ -5950,7 +5986,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
       else out[o++] = st;
       free(defs);
     }
-  if (valued) nt_node_set_ref(nt, stmt, "value", ct_value_node(nt, &e, answer));
+  if (valued) ct_value_give(nt, stmt, ct_value_node(nt, &e, answer));
   if (!nout && !valued) { out[j] = ct_node_at(nt, "NilNode", call); nout = 1; }
   bb = nt_arr(nt, list, "body", &bn);
   memcpy(out + j + nout, bb + j + !valued, sizeof(int) * (size_t)(bn - j - !valued));

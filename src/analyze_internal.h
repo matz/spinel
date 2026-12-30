@@ -1551,6 +1551,9 @@ int host_splice(Compiler *c, HostStep *h, int owner, int body, int at, int n, co
 void host_end(Compiler *c, HostStep *h);
 int ct_table_loop_form(Compiler *c, int st, int list, int j);   /* analyze_ct.c: a table loop that makes no class, statement j of `list`, run under the walk (#10791): the statement now first in its place, or -1 */
 int ct_macro_form(Compiler *c, int call, int list, int j);   /* analyze_ct.c: class-body macro call `call`, statement j of `list`, run under the walk: the statement now first in its place, or -1 */
+/* The call whose value statement st of a class body reads before it does anything else: what a local's, a constant's
+   or an instance variable's write gives it, or the one argument (or splat) of a call on self; -1 for none. */
+int ct_value_call(const NodeTable *nt, int st);
 /* The walk marked a define_method of a computed name (define_method_name 1), maybe after ct_macro_form first asked
    whether the program has one. */
 void ct_note_computed_definer(Compiler *c);

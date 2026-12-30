@@ -226,6 +226,7 @@ int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
+void rb_gc_mark_maybe(VALUE);
 void rb_gc_mark_movable(VALUE);
 VALUE rb_gc_location(VALUE);
 void rb_gc_register_address(VALUE *);

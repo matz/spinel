@@ -11,7 +11,14 @@ static int finalized;
 static void finalize(void *p) { (void)p; ++finalized; }
 typedef struct { VALUE child; } payload;
 static int data_freed, data_marked;
-static void mark_data(void *p) { ++data_marked; rb_gc_mark(((payload *)p)->child); }
+static void mark_data(void *p) {
+    VALUE child = ((payload *)p)->child;
+    ++data_marked;
+    rb_gc_mark_maybe((VALUE)(uintptr_t)p);
+    rb_gc_mark_maybe(INT2FIX(17));
+    rb_gc_mark_maybe(child + 16);
+    rb_gc_mark_maybe(child);
+}
 static void free_data(void *p) { ++data_freed; free(p); }
 static const rb_data_type_t parent_type = {.wrap_struct_name = "Parent"};
 static const rb_data_type_t data_type = {

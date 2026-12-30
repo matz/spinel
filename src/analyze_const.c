@@ -732,6 +732,21 @@ void an_const_presence(Compiler *c) {
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;
     }
   }
+  /* `defined?(base::VERSION)`, base a value: it may ask before any VERSION
+     is set (a method defined ahead of the class), so each constant of that
+     leaf keeps its presence flag for the answer to read */
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    if (v < 0 || nt_kind(nt, v) != NK_ConstantPathNode) continue;
+    int par = nt_ref(nt, v, "parent");
+    if (par < 0 || nt_is_const_ref_kind(nt_kind(nt, par))) continue;
+    const char *lf = nt_str(nt, v, "name");
+    if (!lf) continue;
+    for (int i = 0; i < c->nconsts; i++) {
+      const char *kn = c->consts[i].name;
+      if (kn && sp_streq(const_key_leaf(kn), lf) && !an_const_read_finds(c, v, kn)) early_reads[i] |= 1;
+    }
+  }
   for (int i = 0; i < c->nconsts; i++) {
     if (!early_reads[i]) continue;
     c->consts[i].const_early = 1;

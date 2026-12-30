@@ -3043,7 +3043,8 @@ int class_coerce_emittable(Compiler *c, int k) {
   if (mi < 0) mi = call_target(c, -1, k, "coerce", CT_METHODS | CT_SHARED, NULL);
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || scope_is_shadowed(c, mi) || m->is_transplanted_source)
+  /* (one that hands its block on is called with none, through its clone) */
+  if (!m->reachable || scope_unspliced_fn(c, mi) < 0 || scope_is_shadowed(c, mi) || m->is_transplanted_source)
     return 0;
   return conv_takes_one_arg(c, mi);
 }

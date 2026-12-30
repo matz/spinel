@@ -204,6 +204,7 @@ struct sp_tls_group {
   int catch_exc_top[SP_CATCH_STACK_MAX];
   int catch_rootmark[SP_CATCH_STACK_MAX];
   int catch_recur_mark[SP_CATCH_STACK_MAX];
+  int catch_brk_top[SP_CATCH_STACK_MAX];
   unsigned char catch_tag_kind[SP_CATCH_STACK_MAX];
   const char *catch_tag[SP_CATCH_STACK_MAX];
   jmp_buf exc_stack[SP_EXC_STACK_MAX];
@@ -261,6 +262,7 @@ extern SP_TLS struct sp_tls_group sp_tls_group;   /* sp_gc.c */
 # define sp_catch_exc_top       (sp_tls_group.catch_exc_top)
 # define sp_catch_rootmark      (sp_tls_group.catch_rootmark)
 # define sp_catch_recur_mark    (sp_tls_group.catch_recur_mark)
+# define sp_catch_brk_top       (sp_tls_group.catch_brk_top)
 # define sp_catch_tag_kind      (sp_tls_group.catch_tag_kind)
 # define sp_catch_tag           (sp_tls_group.catch_tag)
 # define sp_exc_stack           (sp_tls_group.exc_stack)

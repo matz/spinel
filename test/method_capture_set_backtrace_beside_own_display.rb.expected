@@ -1,0 +1,5 @@
+[:card, 1]
+[:card, 7]
+"wrong number of arguments (given 2, expected 0..1)"
+["card.rb:1"]
+["card.rb:1"]

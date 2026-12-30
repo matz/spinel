@@ -571,7 +571,9 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     return;
   }
   const char *ow = "Object"; char sep = '#';
-  int om = m->origin_module_ci - 1, owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
+  int om = m->origin_module_ci - 1;
+  if (m->is_cmethod && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) om = -1;
+  int owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
   /* an alias of an inherited def is a method of its own class made of the
      def, whose owner (as CRuby renders it) is the def's class */
   int ali = 0;
@@ -5280,7 +5282,7 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
        receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
        too, as the wrapper's plan says it may lack the name) */
     if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || (repr_as_ty(c, recv) == TY_CLASS && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))))
+                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
       emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);

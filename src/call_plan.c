@@ -19361,6 +19361,10 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
              is_class_name_name(rn) || is_to_s_name(rn) || is_inspect_name(rn) ? "Module" : builtin_method_owner("Module", rn);
     if (*bname) return -1;
   }
+  if (m->is_cmethod && m->class_id >= 0 && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) {
+    *sg = !unbound;
+    return m->class_id;
+  }
   *sg = method_owner_singleton(c, mi, unbound);
   /* (an include's copy of a module's copy: the module that defines it, however many includes deep) */
   int dm = m->is_include_copy ? mixin_def_module(c, &c->scopes[mi]) : -1;
@@ -21509,8 +21513,8 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
   int n, cap = 0, mcap = 0, hcap = 0, at = 0;
   CplanClassArm *arms = cplan_capture_class_arms(c, id, sym, &n);
   for (int k = 0; k < c->nclasses; k++) {
-    int has = 0;
-    if (g.builtin && class_is_exc_subclass(c, k)) {
+    int has = 0, undone = cplan_undef_proved(c, id, k, sym);   /* (an undef in force wherever the capture runs: k lacks the name) */
+    if (g.builtin && !undone && class_is_exc_subclass(c, k)) {
       mtab_enter(c);
       has = comp_method_in_chain(c, k, sym, NULL) >= 0 || ct_accessor_class(c, k, sym) >= 0;
       mtab_leave(c);
@@ -21521,7 +21525,10 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
         g.exc_has[g.nexc_has++] = k;
       }
     }
-    if (at < n && arms[at].cls == k) { at++; continue; }
+    if (at < n && arms[at].cls == k) {
+      at++;
+      if (!undone) continue;
+    }
     const ClassInfo *ci = &c->classes[k];
     if (comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->rt_family || ci->is_struct ||
         ci->is_data || ci->is_anon_struct || ci->is_builtin_const) continue;
@@ -23823,6 +23830,9 @@ int cplan_kernel_owned_in_tree(Compiler *c, int id) {
 }
 /* See call_plan.h. */
 int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) {
+  /* (the arm a bare call's split gives the selves whose own class defines the name, desugar_bare_kernel_split: the
+     static class is the one above them, whose chain does not show the def) */
+  if (nt_int(c->nt, id, "bare_kernel_split", 0) && nt_ref(c->nt, id, "receiver") >= 0) return 0;
   /* (an instance reaches Kernel's past its own chain and the roots every object has, as the bare-call owner finds
      them: a top-level def, not main's singleton method, a reopened Object's or Kernel's method, a module Object
      includes; a blank slate reaches none of them) */
@@ -30109,7 +30119,9 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       } }
     /* call_target ranks a def and a reader by which class defines
        them nearer; the reader below takes the arm when it wins (#7248). */
-    if (mi >= 0 && c->scopes[mi].nrequired == 0 &&
+    /* (a def of the top level where k's own is not defined yet, found on no class of the program: the default arm
+       answers it, as for the classes with no method of the name) */
+    if (mi >= 0 && defcls >= 0 && c->scopes[mi].nrequired == 0 &&
         (!call_attr_target(c, id, k, name, 0, NULL)) &&
         (scope_has_callable_symbol(c, mi) || scope_needs_proc_form(c, mi)) &&
         !(c->classes[defcls].name && sp_streq(c->classes[defcls].name, "Class"))) {
@@ -30660,7 +30672,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     /* an attr reader given arguments reads its ivar once the run finds
        them empty (spreads), and raises ArgumentError otherwise */
     if (mi < 0 && reader_args && cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap)) continue;
-    if (mi < 0) continue;
+    if (mi < 0 || defcls < 0) continue;   /* (a def of the top level: the default arm's, cpoly_user_arms0) */
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
     if (arm_fit == 0) continue;
@@ -31897,6 +31909,10 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
   if (at < 0) at = id;
   int framed = elab_plan_enter(c, at);
   *un = elab_class_unsettled(c, k, kinds, at, cplan_plain_ctx());
+  if ((*un & ELAB_GAIN_METHODS) && an == 1 && is_instance_method_list(name) &&
+      (nt_kind(c->nt, argv[0]) == NK_FalseNode || nt_kind(c->nt, argv[0]) == NK_NilNode) &&
+      elab_class_whole_held(c, k, at))
+    *un &= ~(unsigned)ELAB_GAIN_METHODS;
   if (framed) elab_plan_leave(c);
   return 1;
 }
@@ -36126,8 +36142,11 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
       int em = elab_mixin_module(c, &mx[i]);
       if (em < 0 || !cplan_mod_reaches(c, em, mod)) continue;
       if (!mx[i].body) {
-        if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied) { free(seen); return 0; }
         int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
+        if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied && !(cell && elab_extend_asked(c, k, &mx[i]))) {
+          free(seen);
+          return 0;
+        }
         if (!cell || cell > c->n_prepend_cells) continue;
         if (seen[cell]) continue;
         seen[cell] = 1;
@@ -44146,15 +44165,17 @@ int conv_hook_is_mm(Compiler *c, int mi) {
 
 /* A method that a call passing one positional argument binds with nothing
    more, as the numeric coerce protocol calls #coerce with the other operand:
-   the first parameter is a positional one, and each after it is one that
+   the first parameter is a positional one or a rest, and each after it is one that
    conv_takes_no_args admits (a default reading neither self nor a local, a
    rest, a keyword with a default). The caller fills those defaults with
    emit_arm_args_text. */
 int conv_takes_one_arg(Compiler *c, int mi) {
   Scope *s = &c->scopes[mi];
-  if (s->nparams == 1) return s->rest_idx < 0;
-  if (s->nparams < 1 || s->rest_idx == 0 || s->kwrest_idx == 0 || s->def_node < 0) return 0;
+  if (s->nparams == 1) return s->kwrest_idx != 0;
+  if (s->nparams < 1 || s->kwrest_idx == 0 || s->def_node < 0) return 0;
   if (s->nrequired > 1 || !s->pdefault || callee_param_is_declared_kwarg(c, s, s->pnames[0])) return 0;
+  /* (`def coerce(*, o)`: the operand is the last) */
+  if (s->rest_idx == 0 && s->npost_rest > 0) return 0;
   for (int i = 1; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx &&
         (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s, 0, s->pdefault[i]))) return 0;

@@ -1987,6 +1987,7 @@ SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
+SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX];
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
 #endif
@@ -2059,6 +2060,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     f->tag = sp_catch_tag[i]; f->tag_kind = sp_catch_tag_kind[i];
     f->val = sp_catch_val[i]; f->exc_top = sp_catch_exc_top[i];
     f->recur_mark = sp_catch_recur_mark[i]; f->root_mark = sp_catch_rootmark[i];
+    f->brk_top = sp_catch_brk_top[i];
   }
   x->cn = m;
   int bn = sp_brk_top;
@@ -2119,6 +2121,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     sp_catch_tag[i] = f->tag; sp_catch_tag_kind[i] = f->tag_kind;
     sp_catch_val[i] = f->val; sp_catch_exc_top[i] = f->exc_top;
     sp_catch_recur_mark[i] = f->recur_mark; sp_catch_rootmark[i] = f->root_mark;
+    sp_catch_brk_top[i] = f->brk_top;
   }
   sp_catch_top = x->cn;
   for (int i = 0; i < x->bn; i++) {
@@ -3140,6 +3143,7 @@ void sp_unwind_resume(void) {
     longjmp(sp_brk_stack[sp_unwind_target], 1);
   }
   sp_catch_top = sp_unwind_target + 1;
+  sp_brk_top = sp_catch_brk_top[sp_unwind_target];
   sp_poly_recur_pop(sp_catch_recur_mark[sp_unwind_target]);
   if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
   longjmp(sp_catch_stack[sp_unwind_target], 1);
@@ -3188,6 +3192,7 @@ SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
         sp_unwind_resume();
       }
       sp_catch_top = i + 1;
+      sp_brk_top = sp_catch_brk_top[i];
       sp_poly_recur_pop(sp_catch_recur_mark[i]);
       if (sp_re_frame_top) sp_re_unwind_hook(1, i);
       longjmp(sp_catch_stack[i], 1);

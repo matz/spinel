@@ -2,6 +2,44 @@ require 'tmpdir'
 require 'fileutils'
 require_relative '../../tools/cext-build'
 require 'rbconfig'
+Dir.mktmpdir('spinel-cext-mixed-') do |root|
+  File.write(File.join(root, 'spin.toml'), <<~TOML)
+    [cext.mixed]
+    init = "Init_mixed"
+    sources = ["mixed.c", "helper.cpp"]
+    cflags = ["-std=c11"]
+    require = "mixed"
+  TOML
+  File.write(File.join(root, 'mixed.c'), <<~C)
+    #include <ruby.h>
+    extern int answer(void);
+    void Init_mixed(void) {
+      rb_define_const(rb_define_module("Mixed"), "ANSWER", INT2FIX(answer()));
+    }
+  C
+  File.write(File.join(root, 'helper.cpp'), <<~CPP)
+    #include "answer.hpp"
+    template<class T> T twice(T n) { return n + n; }
+    extern "C" int answer(void) { return twice(NUMBER); }
+  CPP
+  header = File.join(root, 'answer.hpp')
+  File.write(header, "#define NUMBER 21\n")
+  recipe = CextBuild.recipes(root).fetch(0)
+  built = CextBuild.build(recipe, cache: File.join(root, 'cache'))
+  declarations = File.read(File.join(built.fetch('directory'), 'declarations.rb'))
+  raise 'C++ helper was not linked' unless declarations.include?('__cext_constant("Mixed", "ANSWER", "integer", 42,')
+  cc = ENV.fetch('CC', 'cc')
+  key = CextBuild.fingerprint(recipe, cc)
+  previous = ENV['CXX']
+  begin
+    ENV['CXX'] = CextRecord.cxx_compiler(Shellwords.split(cc)).shelljoin + ' -DMIXED=1'
+    raise 'CXX flags were not fingerprinted' if CextBuild.fingerprint(recipe, cc) == key
+  ensure
+    ENV['CXX'] = previous
+  end
+  File.write(header, "#define NUMBER 22\n")
+  raise 'C++ header was not fingerprinted' if CextBuild.fingerprint(recipe, cc) == key
+end
 # A compiler on Windows ends its -M continuations in backslash-CRLF: the
 # fingerprint still reads every header the source includes (not a file "\r").
 Dir.mktmpdir('spinel-cext-crlf-') do |root|

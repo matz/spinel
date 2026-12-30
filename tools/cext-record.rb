@@ -265,6 +265,7 @@ module CextRecord
     File.delete(temp) if temp && File.exist?(temp)
   end
 
+  CXX = %w[.cc .cpp .cxx].freeze
   ASSEMBLY = %w[.S .s].freeze
   # Ruby's C API and the bridge's: an assembly source calling these would hide the call from the scanner.
   RUBY_API = /\A(?:rb_|ruby_|sp_|onig)/
@@ -274,12 +275,23 @@ module CextRecord
   end
 
   def source?(path)
-    File.file?(path) && (File.extname(path) == '.c' || assembly?(path))
+    File.file?(path) && (File.extname(path) == '.c' || cxx?(path) || assembly?(path))
   end
 
-  # Not C's -std for an assembly source: the assembler-with-cpp driver rejects it.
-  def source_flags(path, flags)
-    assembly?(path) ? flags.reject { |flag| flag.start_with?('-std=') } : flags
+  def cxx?(path)
+    CXX.include?(File.extname(path))
+  end
+
+  # In the absence of CXX the configured driver selects C++ by filename.
+  def cxx_compiler(compiler)
+    named = Shellwords.split(ENV.fetch('CXX', ''))
+    named.empty? ? compiler : named
+  end
+
+  def compile_with(compiler, path, flags)
+    compiler = cxx_compiler(compiler) if cxx?(path)
+    flags = flags.reject { |flag| flag.start_with?('-std=') } if cxx?(path) || assembly?(path)
+    compiler + flags
   end
 
   def validate_flags(flags)
@@ -430,9 +442,10 @@ module CextRecord
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
         obj = File.join(dir, "extension#{i}.o")
+        compile = compile_with(compiler, source, flags)
         if assembly?(source)
           # Not scanned: machine code names no Ruby method, and nm below refuses one that calls Ruby's C API.
-          command(*compiler, *source_flags(source, flags), "-c", source, "-o", obj)
+          command(*compile, "-c", source, "-o", obj)
           called = command("nm", "-u", "-P", obj).lines.map { |line| line.split.first.to_s }
           called = called.map { |sym| sym.delete_prefix("_") } if RUBY_PLATFORM.include?("darwin")
           ruby = called.grep(RUBY_API)
@@ -440,7 +453,7 @@ module CextRecord
           objects << obj
           next
         end
-        preprocessed=command(*compiler,*flags,"-E",source)
+        preprocessed=command(*compile,"-E",source)
         tokens=preprocessed.scan(TOKEN)
         callable.concat(callable_symbols(tokens))
         ids, argc, bridge = scan(preprocessed)
@@ -451,7 +464,7 @@ module CextRecord
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
-        command(*compiler, *flags, "-c", source, "-o", obj)
+        command(*compile, "-c", source, "-o", obj)
         objects << obj
       end
       rec = File.join(dir, "recorder.o")

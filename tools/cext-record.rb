@@ -143,6 +143,7 @@ module CextRecord
     rb_ary_each rb_ary_includes
     rb_ary_reverse rb_ary_sort rb_ary_sort_bang
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
+    rb_frame_this_func
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
@@ -261,7 +262,7 @@ module CextRecord
   DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
-  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
+  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id rb_frame_this_func].freeze
 
   OPERATOR_ID = /\A[-+*\/%<>!~^&|`]\z/
 

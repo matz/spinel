@@ -27038,6 +27038,8 @@ sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded) 
   SP_GC_ROOT_STR(s);
   uint32_t f = sp_re_opts_to_flags(opts);
   if (!encoded && (opts & 48) == 16) f |= SP_RE_F_ENC_BINARY;
+  if (encoded == 3) f |= SP_RE_F_ENC_EUCJP;
+  if (encoded == 4) f |= SP_RE_F_ENC_SJIS;
   return sp_box_obj(re_compile(s, (int64_t)len, f), SP_BUILTIN_REGEX);
 }
 sp_RbVal sp_marv_plain_new(const char *cls) {

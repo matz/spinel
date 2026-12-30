@@ -11930,7 +11930,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
                                    (wp.via == UC_INST && (wp.dispatch == CP_SWITCH || wp.dispatch == CP_PER_ARM)) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
-                 !cplan_sub_over_builtin(c, id) &&
+                 !cplan_sub_over_builtin(c, id) && !nt_int(nt, id, "enum_cls_own", 0) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (repr_as_ty(c, wrecv) == TY_FLOAT_RANGE ||

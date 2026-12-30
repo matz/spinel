@@ -3680,31 +3680,92 @@ int nt_param_binds(const NodeTable *nt, int id, const char *name) {
   return nt_walk_preorder(nt, id, nt_param_binds_cb, (void *)name);
 }
 
+/* Reconstruct the written constant path of a constant node into `out`.
+   Returns 1 on a valid path (0 on a non-const prefix, empty path, or buffer
+   overflow unless NT_CP_PARTIAL is set). Sets *rooted = 1 when the path
+   starts with `::` (and 0 otherwise). */
+int nt_const_path_text(const NodeTable *nt, int id, char *out, size_t cap,
+                       unsigned flags, int *rooted) {
+  if (rooted) *rooted = 0;
+  if (!out || cap == 0) return 0;
+  out[0] = '\0';
+  if (id < 0) return 0;
+  const char *parts[32];
+  int n = 0, cur = id, is_root = 0;
+  while (cur >= 0) {
+    NodeKind k = nt_kind(nt, cur);
+    if (cur == id) {
+      if ((flags & NT_CP_WRITE) && k == NK_ConstantWriteNode) k = NK_ConstantReadNode;
+      else if ((flags & NT_CP_TARGET) && k == NK_ConstantPathTargetNode) k = NK_ConstantPathNode;
+    }
+    const char *nm = nt_str(nt, cur, "name");
+    if ((flags & NT_CP_WRITTEN_NAME) && nm) {
+      const char *wn = nt_str(nt, cur, "written_name");
+      if (wn) nm = wn;
+    }
+    if (!nm || !*nm) {
+      if (flags & NT_CP_PARTIAL) break;
+      return 0;
+    }
+    if (k == NK_ConstantPathNode) {
+      if (n >= 32) {
+        if (flags & NT_CP_PARTIAL) break;
+        return 0;
+      }
+      parts[n++] = nm;
+      cur = nt_ref(nt, cur, "parent");
+      if (cur < 0) { is_root = 1; break; }
+    }
+    else if (k == NK_ConstantReadNode) {
+      if (n >= 32) {
+        if (flags & NT_CP_PARTIAL) break;
+        return 0;
+      }
+      parts[n++] = nm;
+      break;
+    }
+    else {
+      if (flags & NT_CP_PARTIAL) break;
+      return 0;
+    }
+  }
+  if (n == 0) return 0;
+  if (flags & NT_CP_STRIP_ROOT_OBJECT) {
+    while (is_root && n > 1 && sp_streq(parts[n - 1], "Object")) n--;
+  }
+  else if (flags & NT_CP_STRIP_OBJECT) {
+    if (n > 1 && sp_streq(parts[n - 1], "Object")) n--;
+  }
+  size_t off = 0;
+  if ((flags & NT_CP_PREFIX_ROOT) && is_root) {
+    if (cap < 3) return 0;
+    out[0] = ':'; out[1] = ':'; off = 2;
+  }
+  for (int i = n - 1; i >= 0; i--) {
+    size_t sl = strlen(parts[i]);
+    size_t sep = i == n - 1 ? 0 : 2;
+    if (off + sep + sl + 1 > cap) {
+      if (flags & NT_CP_PARTIAL) {
+        int w = snprintf(out + off, cap - off, "%s%s", sep ? "::" : "", parts[i]);
+        if (w >= 0) off = cap - 1;
+        break;
+      }
+      out[0] = '\0';
+      return 0;
+    }
+    if (sep) { out[off++] = ':'; out[off++] = ':'; }
+    memcpy(out + off, parts[i], sl);
+    off += sl;
+  }
+  out[off] = '\0';
+  if (rooted) *rooted = is_root;
+  return 1;
+}
+
 /* Reconstruct the written constant path of a ConstantPathNode / ConstantReadNode
    into `out`, dropping a leading `Object::` (Object's constants are top-level,
    #3976). Stops at any non-constant prefix (`BLOCK::CODE`). */
 void const_path_written(const NodeTable *nt, int id, char *out, size_t cap) {
-  const char *parts[16];
-  int n = 0, cur = id;
-  while (cur >= 0 && n < 16) {
-    const char *t = nt_type(nt, cur);
-    NodeKind k = nt_kind(nt, cur);
-    const char *nm = t ? nt_str(nt, cur, "name") : NULL;
-    /* a leaf renamed to the builtin class it aliases is shown as written */
-    if (nm && nt_str(nt, cur, "written_name")) nm = nt_str(nt, cur, "written_name");
-    if (!nm || !*nm) break;
-    if (k == NK_ConstantPathNode) { parts[n++] = nm; cur = nt_ref(nt, cur, "parent"); }
-    else if (k == NK_ConstantReadNode) { parts[n++] = nm; break; }
-    else break;
-  }
-  if (n > 1 && sp_streq(parts[n - 1], "Object")) n--;
-  size_t off = 0;
-  out[0] = 0;
-  for (int i = n - 1; i >= 0; i--) {
-    int w = snprintf(out + off, off < cap ? cap - off : 0, "%s%s",
-                     i == n - 1 ? "" : "::", parts[i]);
-    if (w < 0) break;
-    off += (size_t)w;
-    if (off >= cap) { out[cap - 1] = 0; break; }
-  }
+  (void)nt_const_path_text(nt, id, out, cap,
+                           NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT | NT_CP_PARTIAL, NULL);
 }

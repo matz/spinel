@@ -57218,16 +57218,6 @@ int desugar_random_number_calls(Compiler *c) {
    before it), whose every argument is a module opened before it in load order, as CRuby checks them all before it
    mixes any in. */
 typedef struct { const NodeTable *nt; ANameHash mods, classes, other; char **own; int nown, may; char *seen, *ok; } MixSplit;
-/* A constant reference's path, `A::B`, into out; 0 for one that is no plain path. */
-static int mas_path(const NodeTable *nt, int id, char *out, size_t cap) {
-  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK__COUNT;
-  const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, id, "name") : NULL;
-  if (!nm) return 0;
-  int up = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
-  char head[512] = "";
-  if (up >= 0 && !mas_path(nt, up, head, sizeof head)) return 0;
-  return snprintf(out, cap, "%s%s%s", head, head[0] ? "::" : "", nm) < (int)cap;
-}
 /* Is `name`, read in namespace `in`, a module (or, with `classes`, a class) the walk has passed? */
 static int mas_opened(MixSplit *m, const char *in, const char *name, int classes) {
   const char *leaf = strrchr(name, ':');
@@ -57277,8 +57267,9 @@ static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
   }
   else if (k == NK_ModuleNode || k == NK_ClassNode) {
     char path[512], full[1100];
-    if (!mas_path(nt, nt_ref(nt, node, "constant_path"), path, sizeof path)) return;
-    snprintf(full, sizeof full, "%s%s%s", in, in[0] ? "::" : "", path);
+    int rooted = 0;
+    if (!nt_const_path_text(nt, nt_ref(nt, node, "constant_path"), path, sizeof path, 0, &rooted)) return;
+    snprintf(full, sizeof full, "%s%s%s", rooted ? "" : in, (!rooted && in[0]) ? "::" : "", path);
     if (!m->may && !anh_has(&m->mods, full)) {
       m->own = sp_xrealloc(m->own, sizeof *m->own * (size_t)(m->nown + 1));
       size_t len = strlen(full) + 1;
@@ -57295,9 +57286,14 @@ static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
     int ac = 0; const int *av = nt_call_args(nt, node, &ac);
     char path[512];
     int ok = ac >= 2;
-    if (ok && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)
-      ok = mas_path(nt, recv, path, sizeof path) && mas_opened(m, in, path, 1);
-    for (int a = 0; a < ac && ok; a++) ok = mas_path(nt, av[a], path, sizeof path) && mas_opened(m, in, path, 0);
+    if (ok && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
+      int rooted = 0;
+      ok = nt_const_path_text(nt, recv, path, sizeof path, 0, &rooted) && mas_opened(m, rooted ? "" : in, path, 1);
+    }
+    for (int a = 0; a < ac && ok; a++) {
+      int rooted = 0;
+      ok = nt_const_path_text(nt, av[a], path, sizeof path, 0, &rooted) && mas_opened(m, rooted ? "" : in, path, 0);
+    }
     m->ok[node] = (char)ok;
   }
 }
@@ -66153,7 +66149,7 @@ static void inh_resolve_path(InhNames *r, char **qn, const NodeTable *nt, const 
   char w[512], head[1024];
   int rooted = 0;
   if (lexical) *lexical = 0;
-  if (!cbs_path_text(nt, path, w, sizeof w, &rooted)) snprintf(w, sizeof w, "?");
+  if (!nt_const_path_text(nt, path, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) snprintf(w, sizeof w, "?");
   const char *p = w;
   if (!strncmp(p, "Object::", 8)) { p += 8; rooted = 1; }
   int s = inh_scope_of(nt, parent, id);
@@ -66194,7 +66190,7 @@ static char *inh_resolve_super(InhNames *r, char **qn, const NodeTable *nt, cons
   if (!nt_is_const_ref_kind(sk)) return NULL;
   char w[512], sq[1024];
   int rooted = 0, lexical = 0;
-  if (!cbs_path_text(nt, sc, w, sizeof w, &rooted)) return NULL;
+  if (!nt_const_path_text(nt, sc, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) return NULL;
   int s = inh_scope_of(nt, parent, id);
   inh_resolve_path(r, qn, nt, parent, id, sc, 1, sq, sizeof sq, &lexical);
   if (!rooted && !lexical && (inh_scope_has_ancestors(nt, s) || (s >= 0 && qn[s] && anh_has(&r->anc, qn[s])))) {
@@ -66422,7 +66418,7 @@ static int exr_resolve_text(ExrNames *x, const NodeTable *nt, const int *par, in
 }
 static int exr_path(const NodeTable *nt, int path, char *w, size_t cap, const char **p) {
   int rooted = 0;
-  if (path < 0 || !cbs_path_text(nt, path, w, cap, &rooted)) return -1;
+  if (path < 0 || !nt_const_path_text(nt, path, w, cap, NT_CP_WRITE | NT_CP_TARGET, &rooted)) return -1;
   *p = strncmp(w, "Object::", 8) ? w : w + 8;
   return rooted || *p != w;
 }
@@ -66837,7 +66833,7 @@ static void pb_walk(const NodeTable *nt, const int *parent, InhNames *r, char **
       if (!nt_is_const_ref_kind(nk)) continue;
       inh_resolve_path(r, qn, nt, parent, id, ns, 1, q, sizeof q, &lexical);
       int rooted = 0;
-      if (!anh_has(&r->known, q) || !cbs_path_text(nt, ns, w, sizeof w, &rooted)) continue;
+      if (!anh_has(&r->known, q) || !nt_const_path_text(nt, ns, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) continue;
       char *sep = strstr(w, "::");
       if (sep) *sep = 0;
       if (lexical && !rooted && anh_has(&r->known, w)) continue;
@@ -78546,35 +78542,7 @@ static const char *biv_strip_root_object(const char *s) {
   return s;
 }
 static int biv_path_info(const NodeTable *nt, int cp, char *out, size_t cap, int *rooted) {
-  const char *parts[16];
-  int n = 0, cur = cp, is_root = 0;
-  while (cur >= 0 && n < 16) {
-    NodeKind k = nt_kind(nt, cur);
-    const char *nm = nt_str(nt, cur, "name");
-    if (!nm || !*nm) return 0;
-    if (k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) {
-      parts[n++] = nm;
-      cur = nt_ref(nt, cur, "parent");
-      if (cur < 0) { is_root = 1; break; }
-    } else if (k == NK_ConstantReadNode) {
-      parts[n++] = nm;
-      cur = -1;
-      break;
-    } else {
-      return 0;
-    }
-  }
-  if (n == 0 || cur >= 0) return 0;
-  while (is_root && n > 1 && sp_streq(parts[n - 1], "Object")) n--;
-  size_t off = 0;
-  out[0] = 0;
-  for (int i = n - 1; i >= 0; i--) {
-    int w = snprintf(out + off, off < cap ? cap - off : 0, "%s%s", i == n - 1 ? "" : "::", parts[i]);
-    if (w < 0 || (size_t)w >= (off < cap ? cap - off : 0)) return 0;
-    off += (size_t)w;
-  }
-  if (rooted) *rooted = is_root;
-  return 1;
+  return nt_const_path_text(nt, cp, out, cap, NT_CP_TARGET | NT_CP_STRIP_ROOT_OBJECT, rooted);
 }
 enum {
   BIV_W_NONE   = -1,

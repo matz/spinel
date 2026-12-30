@@ -564,7 +564,7 @@ static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const 
     int cp = nt_ref(t, id, "constant_path");
     char rel[256];
     int rooted = 0;
-    if (cp >= 0 && cbs_path_text(t, cp, rel, sizeof rel, &rooted)) {
+    if (cp >= 0 && nt_const_path_text(t, cp, rel, sizeof rel, NT_CP_WRITE | NT_CP_TARGET, &rooted)) {
       int w;
       if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
       else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
@@ -594,7 +594,7 @@ static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const 
     int tgt = (k == NK_ConstantPathTargetNode) ? id : nt_ref(t, id, "target");
     char rel[256];
     int rooted = 0;
-    if (tgt >= 0 && cbs_path_text(t, tgt, rel, sizeof rel, &rooted)) {
+    if (tgt >= 0 && nt_const_path_text(t, tgt, rel, sizeof rel, NT_CP_WRITE | NT_CP_TARGET, &rooted)) {
       int w;
       if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
       else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
@@ -2789,29 +2789,6 @@ static void dmu_wide_build(Compiler *c, DmuWide *x) {
   }
   free(lfile); free(ltarget); free(loose); free(seen);
 }
-/* a constant path's text (`A::B`), rooted or not: 1, or 0 where it is no
-   path of constants alone */
-static int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
-  if (p < 0 || cap == 0) return 0;
-  NodeKind k = nt_kind(nt, p);
-  const char *nm = nt_str(nt, p, "name");
-  if (!nm) return 0;
-  size_t nlen = strlen(nm);
-  if (k == NK_ConstantReadNode) {
-    if (nlen + 1 > cap) return 0;
-    memcpy(buf, nm, nlen + 1);
-    return 1;
-  }
-  if (k != NK_ConstantPathNode) return 0;
-  int par = nt_ref(nt, p, "parent");
-  buf[0] = '\0';
-  if (par >= 0 && !dmu_path_text(nt, par, buf, cap)) return 0;
-  size_t blen = strlen(buf), sep = par >= 0 ? 2 : 0;
-  if (blen + sep + nlen + 1 > cap) return 0;
-  if (sep) { buf[blen++] = ':'; buf[blen++] = ':'; }
-  memcpy(buf + blen, nm, nlen + 1);
-  return 1;
-}
 /* the full name of class or module definition k ("A::B"): 1, or 0 where a
    singleton class or a path that is not constants alone is around it */
 static int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap) {
@@ -2821,18 +2798,14 @@ static int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf,
     if (ak == NK_SingletonClassNode) return 0;
     if (!nt_is_class_or_mod_kind(ak)) continue;
     char seg[512];
-    int cp = nt_ref(nt, a, "constant_path");
-    if (!dmu_path_text(nt, cp, seg, sizeof seg)) return 0;
+    int cp = nt_ref(nt, a, "constant_path"), rooted = 0;
+    if (!nt_const_path_text(nt, cp, seg, sizeof seg, 0, &rooted)) return 0;
     size_t slen = strlen(seg), blen = strlen(buf), sep = blen ? 2 : 0;
     if (slen + sep + blen + 1 > cap) return 0;
     memmove(buf + slen + sep, buf, blen + 1);
     memcpy(buf, seg, slen);
     if (sep) { buf[slen] = ':'; buf[slen + 1] = ':'; }
-    if (nt_kind(nt, cp) == NK_ConstantPathNode) {   /* (`class ::A`: rooted) */
-      int r = cp;
-      while (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") >= 0) r = nt_ref(nt, r, "parent");
-      if (nt_kind(nt, r) == NK_ConstantPathNode) break;
-    }
+    if (rooted) break;
   }
   return 1;
 }
@@ -2939,7 +2912,7 @@ static int dmu_wide_const(Compiler *c, DmuWide *x, int ref) {
     int pp = nt_ref(nt, ref, "parent");
     char pt[512];
     if (pp < 0) { if (top_n == 1) { for (int i = 0; i < nw; i++) if (wo[i] < 0) w = ws[i]; } else ok = 0; }
-    else if (!dmu_path_text(nt, pp, pt, sizeof pt)) ok = 0;
+    else if (!nt_const_path_text(nt, pp, pt, sizeof pt, 0, NULL)) ok = 0;
     else {
       int hit = 0;
       for (int i = 0; i < nw; i++) if (wo[i] >= 0 && dmu_path_suffix(wp[i], pt)) { w = ws[i]; wn = i; hit++; }
@@ -6717,34 +6690,6 @@ static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *t
   return r;
 }
 
-/* A constant path's text as the program spells it (`A::B`, `::C` with
-   *rooted set): a path it can't spell is 0. */
-int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted) {
-  if (p < 0 || cap == 0) return 0;
-  NodeKind k = nt_kind(nt, p);
-  const char *nm = nt_str(nt, p, "name");
-  /* (a builder's write is its own name, its path target a path) */
-  if (k == NK_ConstantWriteNode) k = NK_ConstantReadNode;
-  if (k == NK_ConstantPathTargetNode) k = NK_ConstantPathNode;
-  if (!nm || (!nt_is_const_ref_kind(k))) return 0;
-  size_t len = 0, sep = 0;
-  if (k == NK_ConstantPathNode) {
-    int par = nt_ref(nt, p, "parent");
-    if (par < 0) { *rooted = 1; buf[0] = '\0'; }
-    else {
-      if (!cbs_path_text(nt, par, buf, cap, rooted)) return 0;
-      len = strlen(buf);
-      sep = 2;
-    }
-  }
-  else buf[0] = '\0';
-  size_t nlen = strlen(nm);
-  if (len + sep + nlen + 1 > cap) return 0;
-  if (sep) { buf[len++] = ':'; buf[len++] = ':'; }
-  memcpy(buf + len, nm, nlen + 1);
-  return 1;
-}
-
 /* `self.class` in an instance method of a reopened builtin -- a Hash, an
    Array, a String -- is that builtin: no program class may derive from one
    (the declaration is refused), so self is never anything else. Spelled as
@@ -7635,20 +7580,9 @@ static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, cons
 }
 
 static size_t fw_const_accessor(const NodeTable *nt, int id, char *buf, size_t cap) {
-  if (id < 0 || cap == 0) return 0;
-  int p = id;
-  while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
-  if (p >= 0 && nt_kind(nt, p) != NK_ConstantReadNode) return 0;
-  if (p < 0 && nt_kind(nt, id) != NK_ConstantPathNode) return 0;
-  buf[0] = '\0';
-  size_t off = 0;
-  if (p < 0) {
-    if (cap < 3) return 0;
-    buf[0] = ':'; buf[1] = ':'; buf[2] = '\0';
-    off = 2;
-  }
-  const_path_written(nt, id, buf + off, cap - off);
-  return buf[off] ? strlen(buf) : 0;
+  return nt_const_path_text(nt, id, buf, cap,
+                            NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT | NT_CP_PREFIX_ROOT, NULL)
+             ? strlen(buf) : 0;
 }
 
 static size_t fw_owner_path(const NodeTable *nt, const int *par, int par_n, int stmts_id, char *buf, size_t cap) {
@@ -9396,7 +9330,9 @@ static int lvw_body_of(const Lvw *x, int id) {
 /* The class constant `con`, read in the body of class at, names; -1 for one the program does not open */
 static int lvw_resolve(const Lvw *x, int con, int at) {
   char t[512], full[1100], pre[512];
-  if (con < 0 || !dmu_path_text(x->nt, con, t, sizeof t)) return -1;
+  int rooted = 0;
+  if (con < 0 || !nt_const_path_text(x->nt, con, t, sizeof t, 0, &rooted)) return -1;
+  if (rooted) return anh_find(&x->paths, t);
   snprintf(pre, sizeof pre, "%s", at >= 0 ? x->paths.key[at] : "");
   for (;;) {
     snprintf(full, sizeof full, "%s%s%s", pre, *pre ? "::" : "", t);

@@ -1427,27 +1427,6 @@ static int bca_hides_binding(const NodeTable *nt, int id) {
   return 0;
 }
 
-/* The path the reference spells (`A::B`), into buf; 0 for one that is no plain path. A leading `::` or `Object::` is
-   dropped. */
-static int bca_path(const NodeTable *nt, int id, char *buf, size_t n) {
-  const char *nm = id >= 0 ? nt_str(nt, id, "name") : NULL;
-  if (!nm) return 0;
-  int k = 0;
-  if (nt_kind(nt, id) == NK_ConstantPathNode) {
-    int p = nt_ref(nt, id, "parent");
-    const char *pn = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
-    if (p >= 0 && !(pn && sp_streq(pn, "Object"))) {
-      if (!bca_path(nt, p, buf, n)) return 0;
-      k = (int)strlen(buf);
-      if ((size_t)k + 3 > n) return 0;
-      memcpy(buf + k, "::", 3);
-      k += 2;
-    }
-  }
-  else if (nt_kind(nt, id) != NK_ConstantReadNode) return 0;
-  return snprintf(buf + k, n - (size_t)k, "%s", nm) < (int)(n - (size_t)k);
-}
-
 static int bca_has(const ANameIndex *x, const char *nm) {
   int i = ani_first(x, nm);
   return i < x->n && sp_streq(x->e[i].name, nm);
@@ -1469,7 +1448,7 @@ static const char *bca_alias_of(Bca *b, int id) {
     return NULL;
   }
   char buf[512];
-  if (b->no_paths || !bca_path(nt, id, buf, sizeof buf)) return NULL;
+  if (b->no_paths || !nt_const_path_text(nt, id, buf, sizeof buf, NT_CP_STRIP_OBJECT, NULL)) return NULL;
   size_t h = strlen(a->holder);
   if (!h) return sp_streq(buf, nm) ? a->cls : NULL;
   if (strncmp(buf, a->holder, h) != 0 || strncmp(buf + h, "::", 2) != 0 || !sp_streq(buf + h + 2, nm)) return NULL;
@@ -1515,7 +1494,7 @@ static const char *bca_value_class(Bca *b, int v) {
   const NodeTable *nt = b->c->nt;
   const char *al = bca_alias_of(b, v);
   char buf[512];
-  if (al || !nt_is_const_ref_kind(v >= 0 ? nt_kind(nt, v) : NK_NONE) || !bca_path(nt, v, buf, sizeof buf)) return al;
+  if (al || !nt_const_path_text(nt, v, buf, sizeof buf, NT_CP_STRIP_OBJECT, NULL)) return al;
   const char *in = bca_nested(buf);
   if (in) {
     *strstr(buf, "::") = 0;

@@ -4599,23 +4599,50 @@ int const_defined_known(Compiler *c, int rk, const char *cgn) {
    CG_UNTABLED): the flat N, else the qualified key (A__N) that R's chain
    holds when two modules each own an N. NULL for none. Its set flag says
    whether the write has run. */
+static int cpv_own(Compiler *c, int k, const char *nm, const int *cands, int ncands);
+static int const_lookup_order_in(Compiler *c, int k, int *out, int cap, int stop_at_root);
+
+/* Probe class or module r in CRuby constant-lookup order via const_lookup_order_in.
+   When is_recv is set, r's own constants precede its prepended modules (receiver
+   lookup); when is_recv is 0 (ancestor root Object/Kernel/BasicObject), prepended
+   modules precede r's own constants. want_idx returns a c->consts index (-1 none);
+   otherwise returns 1/0 via const_owned_by_class. */
+static int const_mro_probe(Compiler *c, int r, const char *cgn, int want_idx, int is_recv) {
+  if (r < 0 || r >= c->nclasses) return want_idx ? -1 : 0;
+  int obj = comp_core_class(c, CORE_OBJECT), bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  const ClassInfo *ci = &c->classes[r];
+  if (!ci->nprepended_mods && !ci->nincluded_mods &&
+      (r == obj || r == bo || ci->parent < 0 || ci->parent == obj || ci->parent == bo))
+    return want_idx ? cpv_own(c, r, cgn, NULL, 0) : const_owned_by_class(c, r, cgn);
+  if (is_recv) {
+    int own = want_idx ? cpv_own(c, r, cgn, NULL, 0) : const_owned_by_class(c, r, cgn);
+    if (want_idx ? own >= 0 : own) return own;
+  }
+  int anc[512], nanc = const_lookup_order_in(c, r, anc, 512, 0);
+  if (nanc == 0) {
+    if (is_recv) return want_idx ? -1 : 0;
+    return want_idx ? cpv_own(c, r, cgn, NULL, 0) : const_owned_by_class(c, r, cgn);
+  }
+  for (int i = 0; i < nanc; i++) {
+    if (is_recv && anc[i] == r) continue;
+    int hit = want_idx ? cpv_own(c, anc[i], cgn, NULL, 0) : const_owned_by_class(c, anc[i], cgn);
+    if (want_idx ? hit >= 0 : hit) return hit;
+  }
+  return want_idx ? -1 : 0;
+}
 LocalVar *const_defined_slot(Compiler *c, int rk, const char *cgn) {
   LocalVar *lv = cgn ? comp_const(c, cgn) : NULL;
   if (lv || rk < 0 || rk >= c->nclasses || !cgn || strstr(cgn, "::")) return lv;
-  int ix = const_path_value_const(c, rk, cgn, NULL, 0);
-  /* past the chain, Object's own and what it includes (const_seen_by_class
-     reads them too): the walk above stops at Object */
-  const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
-  for (size_t i = 0; ix < 0 && !class_below_object(c, rk) && i < sizeof roots / sizeof roots[0]; i++) {
-    int r = roots[i];
-    if (r < 0 || r == rk) continue;
-    ix = const_path_value_const(c, r, cgn, NULL, 0);
-    /* (the walk takes no ancestors of Object itself: its mixins here) */
-    for (int j = 0; ix < 0 && j < c->classes[r].nprepended_mods; j++)
-      ix = const_path_value_const(c, c->classes[r].prepended_mods[j], cgn, NULL, 0);
-    for (int j = 0; ix < 0 && j < c->classes[r].nincluded_mods; j++)
-      ix = const_path_value_const(c, c->classes[r].included_mods[j], cgn, NULL, 0);
+  int ix = const_mro_probe(c, rk, cgn, 1, 1);
+  /* past the chain, Object's own and what it mixes in, Kernel, and BasicObject
+     (const_seen_by_class reads them too): const_lookup_order stops at Object/BasicObject */
+  if (ix < 0 && !class_below_object(c, rk)) {
+    const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
+    for (size_t i = 0; ix < 0 && i < sizeof roots / sizeof roots[0]; i++)
+      if (roots[i] >= 0 && roots[i] != rk) ix = const_mro_probe(c, roots[i], cgn, 1, 0);
   }
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (ix < 0 && bo >= 0 && bo != rk) ix = const_mro_probe(c, bo, cgn, 1, 0);
   return ix >= 0 ? &c->consts[ix] : NULL;
 }
 /* Does some class or module of the program see constant CGN, a leaf that
@@ -4626,9 +4653,6 @@ int const_defined_any_class(Compiler *c, const char *cgn) {
     if (const_seen_by_class(c, k, cgn)) return 1;
   return 0;
 }
-/* Does class or module K see constant CGN as `K.const_defined?(CGN)` looks:
-   K, its ancestors and the modules they include. (A top-level constant,
-   Object's, every class sees: the caller asks that first.) */
 /* Is class k one whose constant lookup reaches no Object: a class below
    BasicObject, or BasicObject itself (a program's reopening of it)? */
 int class_below_object(Compiler *c, int k) {
@@ -4637,42 +4661,20 @@ int class_below_object(Compiler *c, int k) {
   int bk = comp_builtin_class_named(c, "BasicObject");
   return bk >= 0 && bk == k;
 }
+/* Does class or module K see constant CGN as `K.const_defined?(CGN)` looks:
+   K, its ancestors and the modules they include. (A top-level constant,
+   Object's, every class sees: the caller asks that first.) */
 int const_seen_by_class(Compiler *c, int k, const char *cgn) {
-  static int depth = 0;
-  if (depth > 8) return 0;
-  int k0 = k;
-  for (int n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++) {
-    if (const_owned_by_class(c, k, cgn)) return 1;
-    for (int i = 0; i < c->classes[k].nincluded_mods; i++) {
-      depth++;
-      int seen = const_seen_by_class(c, c->classes[k].included_mods[i], cgn);
-      depth--;
-      if (seen) return 1;
-    }
-    for (int i = 0; i < c->classes[k].nprepended_mods; i++) {
-      depth++;
-      int seen = const_seen_by_class(c, c->classes[k].prepended_mods[i], cgn);
-      depth--;
-      if (seen) return 1;
-    }
-  }
-  /* Object's ancestors, which the program's reopenings make: a class's chain
-     ends at Object, and a module's lookup goes on to it, unless the class is
-     below BasicObject. Each is asked once, by the outermost walk. */
-  if (depth == 0 && k0 >= 0 && k0 < c->nclasses && !class_below_object(c, k0)) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  if (const_mro_probe(c, k, cgn, 0, 1)) return 1;
+  if (!class_below_object(c, k)) {
     const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
-    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
-      if (roots[i] < 0 || roots[i] == k0) continue;
-      depth++;
-      int seen = const_seen_by_class(c, roots[i], cgn);
-      depth--;
-      if (seen) return 1;
-    }
-    /* (and what a header wrote under Kernel or BasicObject) */
-    if (cg_object_tail_member(c, k0, cgn) >= 0) return 1;
+    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++)
+      if (roots[i] >= 0 && roots[i] != k && const_mro_probe(c, roots[i], cgn, 0, 0)) return 1;
   }
-  if (depth == 0 && k0 >= 0 && k0 < c->nclasses && class_below_object(c, k0) && cg_object_tail_member(c, k0, cgn) >= 0) return 1;
-  return 0;
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (bo >= 0 && bo != k && const_mro_probe(c, bo, cgn, 0, 0)) return 1;
+  return cg_object_tail_member(c, k, cgn) >= 0;
 }
 /* The constant `m::NM` reads when m holds class or module K at run time,
    as an index into c->consts, or -1 when CRuby raises NameError. CRuby
@@ -4730,18 +4732,20 @@ static int cpv_insert(CpvEnt *L, int *n, int cap, int own, int at, const CpvEnt 
   }
   return own;
 }
-/* (depth: the modules nested in modules; steps: the superclasses) */
-static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int steps) {
+/* (depth: the modules nested in modules; steps: the superclasses;
+   stop_at_root: when 0, builds the own+mixin order for Object/BasicObject itself
+   without walking into its parent so Object does not skip past Kernel.) */
+static int cpv_order_in(Compiler *c, int k, CpvEnt *out, int cap, int depth, int steps, int stop_at_root) {
   if (depth > 16 || steps > 64 || k < 0 || k >= c->nclasses || cap < 2) return -1;
   int obj = comp_core_class(c, CORE_OBJECT), bo = comp_core_class(c, CORE_BASIC_OBJECT);
-  if (k == obj || k == bo) return 0;
+  if (stop_at_root && (k == obj || k == bo)) return 0;
   const ClassInfo *ci = &c->classes[k];
   int is_class = !comp_class_is_module(c, ci);
   int n = 0, own = 1;
   out[n].m = k; out[n].kind = CPV_HEAD; n++;
   out[n].m = k; out[n].kind = CPV_OWN; n++;
-  if (is_class && ci->parent >= 0) {
-    int pn = cpv_order(c, ci->parent, out + n, cap - n, depth, steps + 1);
+  if (is_class && ci->parent >= 0 && k != obj && k != bo) {
+    int pn = cpv_order_in(c, ci->parent, out + n, cap - n, depth, steps + 1, 1);
     if (pn < 0) return -1;
     n += pn;
   }
@@ -4751,7 +4755,7 @@ static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int st
     const int *mods = pass == 0 ? ci->prepended_mods : ci->included_mods;
     for (int i = 0; i < nm && own >= 0; i++) {
       if (mods[i] == k) continue;
-      int ns = cpv_order(c, mods[i], seq, cap, depth + 1, 0), nj = 0;
+      int ns = cpv_order_in(c, mods[i], seq, cap, depth + 1, 0, 1), nj = 0;
       if (ns < 0) { own = -1; break; }
       /* (a module's order as an include or a prepend reads it: its
          prepends, the module, its includes) */
@@ -4763,15 +4767,14 @@ static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int st
   free(seq);
   return own < 0 ? -1 : n;
 }
-/* Class or module k's constant lookup order, as class-table entries in
-   `out` (k's own first, Object and above left out): cpv_order's own and
-   module entries. 0 when k is no class of the table or the order does not
-   fit. */
-int const_lookup_order(Compiler *c, int k, int *out, int cap) {
+static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int steps) {
+  return cpv_order_in(c, k, out, cap, depth, steps, 1);
+}
+static int const_lookup_order_in(Compiler *c, int k, int *out, int cap, int stop_at_root) {
   if (k < 0 || k >= c->nclasses || cap <= 0) return 0;
   enum { CAP = 1024 };
   CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
-  int n = cpv_order(c, k, L, CAP, 0, 0), m = 0;
+  int n = cpv_order_in(c, k, L, CAP, 0, 0, stop_at_root), m = 0;
   for (int i = 0; i < n; i++) {
     if (L[i].kind == CPV_HEAD) continue;
     if (m == cap) { m = 0; break; }
@@ -4779,6 +4782,13 @@ int const_lookup_order(Compiler *c, int k, int *out, int cap) {
   }
   free(L);
   return m;
+}
+/* Class or module k's constant lookup order, as class-table entries in
+   `out` (k's own first, Object and above left out): cpv_order's own and
+   module entries. 0 when k is no class of the table or the order does not
+   fit. */
+int const_lookup_order(Compiler *c, int k, int *out, int cap) {
+  return const_lookup_order_in(c, k, out, cap, 1);
 }
 static int cpv_walk(Compiler *c, int k, const char *nm, const int *cands, int ncands, int cls) {
   int own = cls ? class_nested_leaf(c, k, nm) : cpv_own(c, k, nm, cands, ncands);

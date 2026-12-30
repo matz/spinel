@@ -2316,7 +2316,6 @@ int proc_has_rest(Compiler *c, int create);
 const char *proc_rest_name(Compiler *c, int create);
 /* shared by analyze_desugar.c and analyze_desugar_sce.c (a class body elaborated at compile time) */
 int sce_program_owns_class_eval(const Compiler *c, const NodeTable *nt);
-int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted);
 void bsc_mark_toplevel(NodeTable *nt, int n, char *top);
 int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, char *buf, size_t cap);
 int fw_classify_exact_const(const NodeTable *nt, const int *par, int par_n, const char *cand, int depth);

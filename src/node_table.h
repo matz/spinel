@@ -1501,6 +1501,17 @@ static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
 static inline const int *call_args(const NodeTable *nt, int id, int *argc) {
   return nt_call_args(nt, id, argc);
 }
+enum {
+  NT_CP_TARGET            = 1u << 0, /* accept NK_ConstantPathTargetNode */
+  NT_CP_WRITE             = 1u << 1, /* accept NK_ConstantWriteNode */
+  NT_CP_WRITTEN_NAME      = 1u << 2, /* prefer "written_name" over "name" when set */
+  NT_CP_STRIP_OBJECT      = 1u << 3, /* drop one leading "Object::" when n > 1 */
+  NT_CP_STRIP_ROOT_OBJECT = 1u << 4, /* drop repeated leading "Object::" when rooted */
+  NT_CP_PREFIX_ROOT       = 1u << 5, /* prepend "::" when rooted */
+  NT_CP_PARTIAL           = 1u << 6, /* stop at non-const prefix and truncate on overflow */
+};
+int nt_const_path_text(const NodeTable *nt, int id, char *out, size_t cap,
+                       unsigned flags, int *rooted);
 void const_path_written(const NodeTable *nt, int id, char *out, size_t cap);
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */

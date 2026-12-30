@@ -93,30 +93,6 @@ int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call) {
 
 /* ---- the questions ---- */
 
-/* the spelling of constant path node `p` ("A::B"), rooted when it starts
-   with `::`; 0 for a path whose head is an expression */
-static int ct_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted) {
-  NodeKind k = p >= 0 ? nt_kind(nt, p) : NK_UnsupportedNode;
-  const char *nm = nt_str(nt, p, "name");
-  if (!nm || (!nt_is_const_ref_kind(k)) || cap == 0) return 0;
-  buf[0] = '\0';
-  size_t len = 0, sep = 0;
-  if (k == NK_ConstantPathNode) {
-    int par = nt_ref(nt, p, "parent");
-    if (par < 0) *rooted = 1;
-    else {
-      if (!ct_path_text(nt, par, buf, cap, rooted)) return 0;
-      len = strlen(buf);
-      sep = 2;
-    }
-  }
-  size_t nlen = strlen(nm);
-  if (len + sep + nlen + 1 > cap) return 0;
-  if (sep) { buf[len++] = ':'; buf[len++] = ':'; }
-  memcpy(buf + len, nm, nlen + 1);
-  return 1;
-}
-
 /* the modules `node` stands in, lexically ("A::B", "" at the top level);
    0 where one is a singleton class or a path that can't be spelled */
 static int ct_lexical_path(const NodeTable *nt, const int *parent, int node, char *buf, size_t cap) {
@@ -126,7 +102,7 @@ static int ct_lexical_path(const NodeTable *nt, const int *parent, int node, cha
     if (k == NK_SingletonClassNode) return 0;
     if (!nt_is_class_or_mod_kind(k)) continue;
     char seg[512]; int rooted = 0;
-    if (!ct_path_text(nt, nt_ref(nt, a, "constant_path"), seg, sizeof seg, &rooted)) return 0;
+    if (!nt_const_path_text(nt, nt_ref(nt, a, "constant_path"), seg, sizeof seg, 0, &rooted)) return 0;
     size_t slen = strlen(seg), blen = strlen(buf), sep = blen ? 2 : 0;
     if (slen + sep + blen + 1 > cap) return 0;
     memmove(buf + slen + sep, buf, blen + 1);
@@ -152,7 +128,7 @@ static int ct_defines(const NodeTable *nt, const int *parent, int at, int path, 
   char outer[1024], seg[512], t[1600];
   int rooted = 0;
   if (path >= 0) {
-    if (!ct_path_text(nt, path, seg, sizeof seg, &rooted)) return 1;
+    if (!nt_const_path_text(nt, path, seg, sizeof seg, 0, &rooted)) return 1;
     if (rooted) return ct_eq(seg, full);
     if (strstr(seg, "::")) return ct_eq(nt_str(nt, path, "name"), ct_leaf(full));
     leaf = seg;

@@ -586,7 +586,7 @@ void scg_qual_free(ScgQual *q, int n0) {
 int scg_qual_resolve(const NodeTable *nt, const int *parent, const ScgQual *q, int scope, int path) {
   char w[512];
   int rooted = 0;
-  if (!cbs_path_text(nt, path, w, sizeof w, &rooted)) return -1;
+  if (!nt_const_path_text(nt, path, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted)) return -1;
   SP_NAME(t);
   for (int a = rooted ? -1 : scope; a >= 0; a = inh_scope_of(nt, parent, a)) {
     if (!q->qn[a]) continue;
@@ -1151,7 +1151,7 @@ static int scg_written_class(const NodeTable *nt, const int *parent, const ScgQu
       if (sc < 0) continue;
       char w[512];
       int rooted = 0;
-      if (!cbs_path_text(nt, sc, w, sizeof w, &rooted) || sp_streq(w, "BasicObject")) return 0;
+      if (!nt_const_path_text(nt, sc, w, sizeof w, NT_CP_WRITE | NT_CP_TARGET, &rooted) || sp_streq(w, "BasicObject")) return 0;
       next = scg_qual_resolve(nt, parent, q, inh_scope_of(nt, parent, x), sc);
       if (next < 0) return 0;
       has_super = 1;

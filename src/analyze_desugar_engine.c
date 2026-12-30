@@ -2117,45 +2117,6 @@ static int pre_nt_is_nonclass_literal(NodeTable *nt, int val) {
   }
 }
 
-/* Format a static constant reference (`Foo`, `A::B`, `::A::B`) as `"A::B"`
-   and set `*rooted` to 1 when it begins with `::`. Returns 0 if any parent is
-   dynamic or the path exceeds `cap`. */
-static int pre_nt_const_path_str(NodeTable *nt, int id, char *buf, size_t cap, int *rooted) {
-  const char *segs[32];
-  int n = 0;
-  *rooted = 0;
-  while (id >= 0) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_ConstantReadNode) {
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm || n >= 32) return 0;
-      segs[n++] = nm;
-      break;
-    }
-    if (k == NK_ConstantPathNode) {
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm || n >= 32) return 0;
-      segs[n++] = nm;
-      int par = nt_ref(nt, id, "parent");
-      if (par < 0) { *rooted = 1; break; }
-      id = par;
-      continue;
-    }
-    return 0;
-  }
-  if (n == 0) return 0;
-  size_t pos = 0;
-  for (int i = n - 1; i >= 0; i--) {
-    size_t sl = strlen(segs[i]);
-    if (pos + (pos ? 2 : 0) + sl + 1 > cap) return 0;
-    if (pos) { buf[pos++] = ':'; buf[pos++] = ':'; }
-    memcpy(buf + pos, segs[i], sl);
-    pos += sl;
-  }
-  buf[pos] = '\0';
-  return 1;
-}
-
 /* Build the enclosing class/module namespace of `id` (e.g. `"ActiveSupport"`
    or `""` at top level). If `uncond_only` is set, returns 0 when `id` stands
    under any control flow, def, block, lambda, or singleton class. */
@@ -2172,7 +2133,7 @@ static int pre_nt_enclosing_scope(NodeTable *nt, int id, int uncond_only, char *
       int cp = class_def_path(nt, p);
       int rooted = 0;
       char pbuf[256];
-      if (!pre_nt_const_path_str(nt, cp, pbuf, sizeof pbuf, &rooted)) return 0;
+      if (!nt_const_path_text(nt, cp, pbuf, sizeof pbuf, 0, &rooted)) return 0;
       if (sp_streq(pbuf, "Object") && (rooted || mo_def_is_toplevel(nt, p))) {
         if (rooted) break;
         continue;
@@ -2309,7 +2270,7 @@ static int pre_nt_alias_rhs_grounded(const PreNtAlias *a, char *const *roots, in
 /* Format a constant write's target path into `rel` (0 if dynamic or too long). */
 static int pre_nt_write_target_str(NodeTable *nt, int id, const char *wn, char *rel, size_t cap, int *rooted) {
   int t = nt_ref(nt, id, "target");
-  if (t >= 0) return pre_nt_const_path_str(nt, t, rel, cap, rooted);
+  if (t >= 0) return nt_const_path_text(nt, t, rel, cap, 0, rooted);
   *rooted = 0;
   return snprintf(rel, cap, "%s", wn) < (int)cap;
 }
@@ -2338,7 +2299,7 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
       char scope[256], rel[256], full[512];
       int rooted = 0;
       if (pre_nt_enclosing_scope(nt, id, 1, scope, sizeof scope) &&
-          pre_nt_const_path_str(nt, class_def_path(nt, id), rel, sizeof rel, &rooted) &&
+          nt_const_path_text(nt, class_def_path(nt, id), rel, sizeof rel, 0, &rooted) &&
           pre_nt_join_path(scope, rel, rooted, full, sizeof full)) {
         SP_VEC_ENSURE(roots, croots, nroots + 1, 32);
         roots[nroots++] = sp_xstrdup(full);
@@ -2384,7 +2345,7 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
     if (direct_write && val >= 0 && nt_is_const_ref_kind(nt_kind(nt, val))) {
       char scope[256], rhs[256], rel[256], lhs[512];
       int rhs_rooted = 0, lhs_rooted = 0;
-      if (pre_nt_const_path_str(nt, val, rhs, sizeof rhs, &rhs_rooted) &&
+      if (nt_const_path_text(nt, val, rhs, sizeof rhs, 0, &rhs_rooted) &&
           pre_nt_enclosing_scope(nt, id, 0, scope, sizeof scope) &&
           pre_nt_write_target_str(nt, id, wn, rel, sizeof rel, &lhs_rooted) &&
           pre_nt_join_path(scope, rel, lhs_rooted, lhs, sizeof lhs)) {
@@ -2702,32 +2663,21 @@ static void pick_walk(NodeTable *nt, PickTree *t, int id, int par, int *next) {
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) pick_walk(nt, t, ch, id, next);
 }
 
-/* `A::B` as the constant `id` is written, 0 when it is not a plain path */
-static int pick_const_text(NodeTable *nt, int id, char *out, size_t cap) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (!nt_is_const_ref_kind(k)) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm) return 0;
-  int up = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
-  if (up < 0) return snprintf(out, cap, "%s", nm) < (int)cap;
-  char head[256];
-  if (!pick_const_text(nt, up, head, sizeof head)) return 0;
-  return snprintf(out, cap, "%s::%s", head, nm) < (int)cap;
-}
-
 /* The full name of the module or class body `id` opens */
 static int pick_full_name(NodeTable *nt, const PickTree *t, int id, char *out, size_t cap) {
   char own[256], head[256] = "";
-  if (!pick_const_text(nt, nt_ref(nt, id, "constant_path"), own, sizeof own)) {
+  int rooted = 0;
+  if (!nt_const_path_text(nt, nt_ref(nt, id, "constant_path"), own, sizeof own, 0, &rooted)) {
     const char *nm = class_def_name(nt, id);
     if (!nm || snprintf(own, sizeof own, "%s", nm) >= (int)sizeof own) return 0;
   }
-  for (int up = t->par[id]; up >= 0; up = t->par[up])
-    if (nt_kind(nt, up) == NK_ModuleNode || nt_kind(nt, up) == NK_ClassNode) {
-      if (!pick_full_name(nt, t, up, head, sizeof head)) return 0;
-      break;
-    }
+  if (!rooted) {
+    for (int up = t->par[id]; up >= 0; up = t->par[up])
+      if (nt_kind(nt, up) == NK_ModuleNode || nt_kind(nt, up) == NK_ClassNode) {
+        if (!pick_full_name(nt, t, up, head, sizeof head)) return 0;
+        break;
+      }
+  }
   return snprintf(out, cap, "%s%s%s", head, *head ? "::" : "", own) < (int)cap;
 }
 
@@ -2802,8 +2752,10 @@ static int pick_only_module(NodeTable *nt, const PickTree *t, const char *leaf, 
    then the top), 0 when that is not surely the one module of the name */
 static int pick_resolve(NodeTable *nt, const PickTree *t, int recv, char *out, size_t cap) {
   char ref[256], want[600];
-  if (!pick_const_text(nt, recv, ref, sizeof ref) || !pick_only_module(nt, t, pick_leaf(ref), out, cap)) return 0;
+  int rooted = 0;
+  if (!nt_const_path_text(nt, recv, ref, sizeof ref, 0, &rooted) || !pick_only_module(nt, t, pick_leaf(ref), out, cap)) return 0;
   if (sp_streq(out, ref)) return 1;
+  if (rooted) return 0;
   for (int up = t->par[recv]; up >= 0; up = t->par[up]) {
     if (nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_ClassNode) continue;
     char full[256];
@@ -3133,7 +3085,7 @@ static int pick_const_write(NodeTable *nt, const PickTree *t, const EngineAbsIx 
   }
   char full[256], text[256], want[600];
   int rooted;
-  if (owner < 0 || !pre_nt_const_path_str(nt, id, text, sizeof text, &rooted)) return -1;
+  if (owner < 0 || !nt_const_path_text(nt, id, text, sizeof text, 0, &rooted)) return -1;
   if (nt_kind(nt, owner) == NK_ProgramNode) return sp_streq(text, nm) ? w : -1;
   if (!pick_full_name(nt, t, owner, full, sizeof full)) return -1;
   size_t fl = strlen(full);

@@ -94,18 +94,11 @@ static const char *cx_path_join(Cx *x, const char *a, const char *b) {
   snprintf(s, n, "%s%s%s", a, a[0] ? "::" : "", b);
   return cx_keep(x, s);
 }
-/* a constant read or path as written, "" at its front for `::X`; NULL when it is not one of constants alone */
+/* a constant read or path as written, *rooted set for `::X`; NULL when it is not one of constants alone */
 static const char *cx_const_text(Cx *x, int id, int *rooted) {
-  NodeTable *nt = x->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_ConstantReadNode) return nt_str(nt, id, "name");
-  if (k != NK_ConstantPathNode) return NULL;
-  const char *leaf = nt_str(nt, id, "name");
-  int p = nt_ref(nt, id, "parent");
-  if (!leaf) return NULL;
-  if (p < 0) { *rooted = 1; return leaf; }
-  const char *up = cx_const_text(x, p, rooted);
-  return up ? cx_path_join(x, up, leaf) : NULL;
+  char buf[512];
+  if (!nt_const_path_text(x->nt, id, buf, sizeof buf, 0, rooted)) return NULL;
+  return cx_keep(x, sp_xstrdup(buf));
 }
 static int cx_mod_at(const Cx *x, const char *path) {
   for (int i = 0; i < x->nmods; i++) if (sp_streq(x->mods[i].path, path)) return i;

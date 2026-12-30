@@ -2951,7 +2951,8 @@ owns the socket, and gives each line to the session.
       where the answer differs, and an instance variable where the object
       has it.
     - Where the module is neither a constant nor such a parameter, each
-      object of a script's class is an error: the module can be its class.
+      object of a script's class is an error, also where the answer would be
+      the same (the module is `Array`): it can be the class of the object.
   - A plain Array or Hash passes as before.
   - An object that AOT code has as itself (boxed, a String, an Array or Hash
     of mixed elements) answers for its own class: `class`, `is_a?`, `===`,

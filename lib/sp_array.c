@@ -1498,6 +1498,12 @@ void sp_ext_sub_elem(const char *s, const char *name) {
   struct sp_String_s *o = s ? sp_str_fd_owner(s) : NULL;
   if (o) sp_ext_sub_check_fn(sp_box_obj(o, SP_BUILTIN_STRBUF), name, 1);
 }
+int sp_str_key_eq_rare(const char *a, const char *k, size_t len) {
+  const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1, *hk = ((const sp_str_hdr *)(k - 1)) - 1;
+  if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) != 0 && !sp_bytes_all_ascii(a, len)) return 0;
+  if (SP_UNLIKELY(sp_ext_sub_live)) sp_ext_sub_elem(k, "eql?");
+  return 1;
+}
 /* ...`eql?`, where one of a equals one of b, or an earlier one of a */
 static SP_NOINLINE void str_array_eql_ask(sp_StrArray *a, sp_StrArray *b) {
   if (!a) return;

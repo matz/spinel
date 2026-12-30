@@ -380,6 +380,8 @@ static inline int sp_str_eq(const char *a, const char *b) {
   }
   return sp_str_eq_slow(a, b);
 }
+/* ...the rest of it for the same bytes: of two encodings, or where k is the bytes of a handle */
+int sp_str_key_eq_rare(const char *a, const char *k, size_t len);
 /* The key compare of a Hash's probe loop. Kept out-of-line so sp_str_probe_eq
    keeps only the same-pointer check inline. An equal k that is a host's
    object has an eql? of its own to ask (sp_ext_sub_live). */
@@ -391,9 +393,9 @@ static SP_O0_INLINE SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) 
     uint32_t la = ha->len, lk = hk->len;
     if (la != SP_STR_LEN_UNSET && lk != SP_STR_LEN_UNSET) {
       if (la != lk || memcmp(a, k, la) != 0) return 0;
-      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) != 0 && !sp_bytes_all_ascii(a, la)) return 0;
-      if (SP_UNLIKELY(((const unsigned char *)k)[-1] == SP_STR_MARKER_PAYLOAD) && sp_ext_sub_live) sp_ext_sub_elem(k, "eql?");
-      return 1;
+      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0 &&
+          SP_LIKELY(((const unsigned char *)k)[-1] != SP_STR_MARKER_PAYLOAD)) return 1;
+      return sp_str_key_eq_rare(a, k, la);
     }
   }
   return sp_str_eq_slow(a, k);

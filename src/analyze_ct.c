@@ -1621,7 +1621,7 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
 }
 
 /* the frame the macro runs in: self is class cls at point p */
-typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth, more, past; } CtMacroHost;   /* past: a call the record does not follow ran in the class ahead (elab_opaque_before_bar_state) */
+typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth, more, past, by_alias; } CtMacroHost;   /* past: a call the record does not follow ran in the class ahead (elab_opaque_before_bar_state); by_alias: the run reached a macro by an alias, which only the second try follows */
 static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h);
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
 static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
@@ -2358,6 +2358,7 @@ static int ct_macro_def(void *host, const char *meth) {
   for (int i = 0; m->more && o == ELAB_YES && d->kind == LR_ALIAS && !d->may && d->target && i < 4; i++) {
     int own = d->owner, sg = own < 0 ? -1 : ct_alias_side(m->c, own, name, p, d);
     if (sg < 0 || elab_name_body_any(m->c, d->target, own, 0)) return -1;
+    m->by_alias = 1;
     name = d->target;
     p = elab_point_of(m->c, d->node);
     o = elab_method_at(m->c, own, name, sg, p, &d);
@@ -5673,7 +5674,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
   CtVal answer; memset(&answer, 0, sizeof answer);
-  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
+  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (mh.by_alias || ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);

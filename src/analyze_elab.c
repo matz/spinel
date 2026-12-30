@@ -24440,6 +24440,75 @@ static int lr_mixin_runs_with_class(Compiler *c, const LrClass *kc, const LrMixi
   return 1;
 }
 
+/* Extend lr_plain_decl for a literal array, a visibility change on a
+   preceding def, or a module already present at the class header. */
+static int lr_body_stmt_plain(Compiler *c, int cls, const int *sts, int i, int d) {
+  const NodeTable *nt = c->nt;
+  int st = sts[i], n;
+  if (lr_plain_decl(c, cls, st)) return 1;
+  if (nt_kind(nt, st) == NK_ConstantWriteNode) {
+    int v = nt_ref(nt, st, "value");
+    if (nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), "freeze") &&
+        nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0 && !lr_defines(c->lrec, "freeze"))
+      v = nt_ref(nt, v, "receiver");
+    if (v < 0 || nt_kind(nt, v) != NK_ArrayNode) return 0;
+    const int *el = nt_arr(nt, v, "elements", &n);
+    for (int j = 0; j < n; j++) {
+      NodeKind k = nt_kind(nt, el[j]);
+      if (k != NK_IntegerNode && k != NK_FloatNode && k != NK_StringNode && k != NK_SymbolNode) return 0;
+    }
+    return 1;
+  }
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || lr_defines(c->lrec, nm)) return 0;
+  const int *av = nt_call_args(nt, st, &n);
+  if (visibility_of_name(nm) > BVIS_MODULE_FUNCTION && n == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) {
+    const char *of = vis_arg_name(nt, av[0]);
+    for (int j = 0; of && j < i; j++)
+      if (nt_kind(nt, sts[j]) == NK_DefNode && sp_streq(nt_str(nt, sts[j], "name"), of)) return 1;
+    return 0;
+  }
+  if (!lr_body_quiet_stmt(c, st)) return 0;
+  for (int j = 0; j < n; j++) if (!lr_module_there_at(c, const_node_class_index(c, av[j]), d)) return 0;
+  return 1;
+}
+static int lr_node_within(const int *par, int np, int node, int d) {
+  for (int g = 0; node >= 0 && node < np && g < 100000; node = par[node], g++) if (node == d) return 1;
+  return 0;
+}
+/* See analyze.h. */
+int elab_class_whole_held(Compiler *c, int cls, int id) {
+  LoadRecord *r = elab_fresh(c);
+  const NodeTable *nt = c->nt;
+  const LrClass *kc = r->recorded && !g_require_unread && !r->names_any && !r->nanon && cls >= 0 && cls < c->nclasses ? lr_class(r, cls) : NULL;
+  int d = kc && kc->nopen == 1 ? kc->open[0].node : -1, n = 0, np;
+  if (d < 0 || nt_kind(nt, d) != NK_ClassNode || lr_header_builtin(r, d)) return 0;
+  int sup = nt_ref(nt, d, "superclass"), body = nt_ref(nt, d, "body");
+  if ((sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) || r->names_def_any || r->defs_computed ||
+      nt->has_cext_decls || c->n_cext_extensions || lr_defines(r, "inherited") || lr_defines(r, "const_added") ||
+      lr_warning_runs_code(c) || lr_decl_words_unstable(c, r) || lr_autoloads(c)) return 0;
+  if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *par = elab_node_parents(c, &np);
+  if (lr_node_within(par, np, id, d)) return 0;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != cls || h->b || lr_key_memo(h->a)) continue;
+    for (int j = 0; j < h->n; j++) if (h->v[j].may || h->v[j].unplaced || !lr_node_within(par, np, h->v[j].node, d)) return 0;
+  }
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != cls || sc->is_cmethod || !sc->name || lr_scope_mixed_in(sc) || name_is_synth_method(c, sc->name) ||
+        sc->entry == ENTRY_DISPATCH) continue;
+    if (!lr_node_within(par, np, sc->def_node, d)) return 0;
+  }
+  const ClassInfo *ki = &c->classes[cls];
+  for (int j = 0; j < ki->naliases; j++) if (!(ki->alias_sg && ki->alias_sg[j])) return 0;
+  const int *sts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (!lr_body_stmt_plain(c, cls, sts, i, d)) return 0;
+  return 1;
+}
+
 /* Did every mixin the record holds of cls -- its own, its superclasses'
    and those modules' own -- run for sure before call id's window starts?
    Asked where the ancestry as a whole is not known (lr_ancestry_owners:

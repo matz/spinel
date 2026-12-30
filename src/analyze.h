@@ -830,6 +830,10 @@ enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELA
 /* (what a class-tag arm's emitter reads of its class where no gain changes it, view_class_is: the class itself) */
 enum { ELAB_READ_SETTLED = 16 };
 unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int keep);
+/* Has class cls all the methods of its own wherever code outside its body holds it, call id's among it? Its one
+   header's body makes them all, and no statement there runs code of the program's or stops the body: who holds the
+   class holds it whole, though the call may run before the class is there. */
+int elab_class_whole_held(Compiler *c, int cls, int id);
 /* every mixin the record holds of cls and its ancestors ran for sure before call id's window (analyze_elab.c) */
 int elab_class_mixins_before(Compiler *c, int cls, int id);
 /* the class whose body is node's lexical scope (cref), which owns a

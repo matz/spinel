@@ -5843,10 +5843,12 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
       sp_raise_cls("TypeError", "can't copy execution context");
     return sp_enum_ary_rewound(e);
   }
-  if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
-  if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
+  if (!e) return e;
+  if (e->gen && e->fib && !e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
-  d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
+  if (e->gen && e->fib) {
+    d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
+  }
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;
 }

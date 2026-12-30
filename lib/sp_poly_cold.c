@@ -19493,20 +19493,21 @@ sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at) {
   return FALSE;
 }
 /* The source src of a with_index e, for the answer of e's #next run: a copy with the elements the run paired and the
-   values fed to it, or with none, whatever src's own run was fed */
+   values fed to it, or with none, whatever src's own run was fed. This internal snapshot may be taken
+   while src is suspended, unlike a public dup. */
 sp_Enumerator *sp_enum_fed_source(sp_Enumerator *e, sp_Enumerator *src) {
   SP_GC_ROOT(e); SP_GC_ROOT(src);
   if (e->gen || src->gen || src->live || !e->items) return src;
   if (e->gen_result.tag != SP_TAG_OBJ) {
     if (src->gen_result.tag == SP_TAG_NIL && !src->fed_end) return src;
     if (!src->meth || !strcmp(src->meth, "each_with_object")) return src;
-    sp_Enumerator *d = sp_Enumerator_dup_unfrozen(src);
+    sp_Enumerator *d = sp_Enumerator_dup(src);
     d->gen_result = sp_box_nil(); d->fed_end = FALSE;
     return d;
   }
   sp_PolyArray *els = sp_PolyArray_new(); SP_GC_ROOT(els);
   for (sp_int i = 0; i < e->items->len; i++) sp_PolyArray_push(els, sp_poly_arr_get(e->items->data[i], 0));
-  sp_Enumerator *d = sp_Enumerator_dup_unfrozen(src);
+  sp_Enumerator *d = sp_Enumerator_dup(src);
   sp_gc_wb((void *)d);
   d->items = els; d->gen_result = e->gen_result; d->fed_end = FALSE;
   return d;

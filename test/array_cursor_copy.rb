@@ -44,3 +44,14 @@ begin
 rescue TypeError
   p :pending
 end
+
+# Generator-backed copies also start with an empty feed slot.
+e = Enumerator.new { |y| y << 1 }
+e.feed(1)
+p e.clone.feed(2)
+p e.dup.feed(3)
+begin
+  e.feed(4)
+rescue TypeError
+  p :pending
+end

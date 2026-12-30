@@ -2525,9 +2525,7 @@ static void fx_set_init(sp_RbVal v, int marshal) {
   sp_PolyArray *d = sp_PolyArray_new();
   SP_GC_ROOT(d);
   fx_ivar_set(v, sp_sym_intern("@data"), sp_box_poly_array(d));
-  sp_PolyArray *h = sp_PolyArray_new();
-  SP_GC_ROOT(h);
-  fx_ivar_set(v, sp_sym_intern("@hashes"), sp_box_poly_array(h));
+  fx_ivar_set(v, sp_sym_intern("@hashes"), sp_box_nil());
   fx_ivar_set(v, sp_sym_intern("@index"), sp_box_nil());
   fx_ivar_set(v, sp_sym_intern("@ident"), sp_box_bool(0));
   fx_ivar_set(v, sp_sym_intern("@iter"), sp_box_int(marshal ? -1 : 0));

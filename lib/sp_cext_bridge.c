@@ -940,6 +940,12 @@ long sp_cext_string_len(VALUE v) {
 }
 VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
+extern sp_RbVal sp_poly_str_shl_builtin(sp_RbVal,sp_RbVal);
+VALUE rb_str_concat(VALUE v,VALUE other) {
+    (void)string(v);
+    sp_poly_str_shl_builtin(sp_cext_rbval(v),sp_cext_rbval(other));
+    return v;
+}
 static sp_String *writable_string(VALUE v) {
     sp_String *s=string(v);
     if(sp_String_is_immutable(s))sp_raise_frozen_str(s->data);

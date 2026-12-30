@@ -39,3 +39,20 @@ def render(row)
 end
 render([1, 2])
 render([1.5, 2.5])
+
+# The first converted String supplies its encoding even when it is empty.
+class EmptyBinary
+  def to_str = "".b
+end
+class EmptyFallback
+  def to_s = "".b
+end
+class EmptyAscii
+  def to_str = (+"").force_encoding("US-ASCII")
+end
+p [EmptyBinary.new].join.encoding.name
+p [EmptyFallback.new, "x"].join("\0").encoding.name
+p [EmptyAscii.new, "x"].join.encoding.name
+p [EmptyBinary.new, "é"].join.encoding.name
+p [EmptyBinary.new, "x"].join("é").encoding.name
+p ["a", EmptyBinary.new].join.encoding.name

@@ -6195,15 +6195,13 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         }
       }
     }
-    /* A leading Array (also from to_ary) appends to the outer ASCII
-       buffer. Its own first String cannot select BINARY for that buffer
-       unless it contributes a high byte. */
-    if (i == 0 && e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id))
-      st = SP_STR_US_ASCII;
-    if (!part) part = (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id))
-                        ? sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1)
-                        : sp_poly_to_s(e);
+    int is_array = e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id);
+    if (!part) part = is_array ? sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1)
+                               : sp_poly_to_s(e);
     if (part) {
+      /* A first String from to_str or to_s selects its encoding even if
+         empty. A nested Array (including to_ary) starts in US-ASCII. */
+      if (i == 0) st = is_array ? SP_STR_US_ASCII : sp_str_encoding_mode_of(part);
       size_t plen = sp_str_byte_len(part);
       if (plen > 0) {
         sp_join_enc_step(&st, &acc_non_ascii, part, plen,

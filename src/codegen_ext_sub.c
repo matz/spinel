@@ -28,7 +28,7 @@ enum { EXT_NONE, EXT_BOX, EXT_TEXT, EXT_BYTES, EXT_LIST };
    class, with the bytes of the receiver at times (`to_s`), but for those that answer the receiver. */
 static int ext_answers_given(Compiler *c, int id) {
   static const char *const self[] = { "<<", "concat", "replace", "insert", "prepend", "force_encoding", "clear", "freeze",
-    "itself", "then", "yield_self", "tap", "+@", NULL };
+    "itself", "then", "yield_self", "tap", "+@", "-@", "dedup", "dup", "clone", NULL };
   static const char *const plain[] = { "to_s", "to_str", "join", NULL };
   const NodeTable *nt = c->nt;
   id = nt_paren_single(nt, id);
@@ -41,6 +41,13 @@ static int ext_answers_given(Compiler *c, int id) {
   if (!name || str_in(name, plain)) return 0;
   return repr_as_ty(c, recv) != TY_STRING || str_in(name, self) || name[strlen(name) - 1] == '!';
 }
+/* `x.dup`: an object of the class of x */
+static const char *const ext_class_copies[] = { "dup", "clone", "-@", "dedup", NULL };
+static int ext_plain_copy_call(Compiler *c, int id) {
+  int n = 0;
+  return id >= 0 && nt_kind(c->nt, id) == NK_CallNode && str_in(nt_str(c->nt, id, "name"), ext_class_copies) &&
+         !nt_call_args(c->nt, id, &n) && nt_ref(c->nt, id, "block") < 0 && cplan_user(c, id).mi < 0;
+}
 static int ext_sub_kind(Compiler *c, int recv) {
   Repr r = repr_of(c, recv);
   if (r.kind == RK_BOXED) return enum_call_blockless_enumerator(c->nt, recv) ? EXT_NONE : EXT_BOX;
@@ -51,7 +58,8 @@ static int ext_sub_kind(Compiler *c, int recv) {
   if (r.as_ty == TY_STRING && (!ext_sub_ahead(c, recv) || !repr_is_strbuf(r)))
     return !ext_answers_given(c, recv) ? EXT_NONE : repr_native_call_handle(c, recv) ? EXT_TEXT : EXT_BYTES;
   if (nt_kind(c->nt, recv) == NK_CallNode) {
-    if (cplan_user(c, recv).mi < 0 && !call_is_field_read(c, recv)) return EXT_NONE;
+    int copy = ext_plain_copy_call(c, recv) && ext_sub_ahead(c, nt_ref(c->nt, recv, "receiver"));
+    if (cplan_user(c, recv).mi < 0 && !call_is_field_read(c, recv) && !copy) return EXT_NONE;
   }
   else if (!ext_sub_ahead(c, recv) || nt_kind(c->nt, recv) == NK_SelfNode) return EXT_NONE;
   if (r.as_ty == TY_STRING) return EXT_TEXT;
@@ -72,6 +80,7 @@ int ext_sub_receiver_now(Compiler *c, int recv) {
 int ext_sub_receiver(Compiler *c, int id, const char **name) {
   static const char *const hooked[] = { "==", "===", "<=>", "to_s", "inspect", NULL };
   static const char *const compared[] = { "between?", "clamp", "!~", NULL };
+  static const char *const methods[] = { "method", "public_method", NULL };
   const NodeTable *nt = c->nt;
   if (!g_ext_classes || !*g_ext_classes || id < 0) return -1;
   NodeKind k = nt_kind(nt, id);
@@ -93,6 +102,13 @@ int ext_sub_receiver(Compiler *c, int id, const char **name) {
     if (!as) as = nt_str(nt, id, "written_name");
     *name = as ? as : nt_str(nt, id, "name");
     if (!*name || nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) return -1;
+    /* (a Method object of a name is one of that method) */
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (str_in(*name, methods) && an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) {
+      const char *of = nt_str(nt, av[0], "bam_sym");   /* (as written, where a wrapper's name stands for it) */
+      *name = of ? of : nt_str(nt, av[0], "value");
+    }
     if (ext_sub_kind(c, recv) == EXT_BOX && str_in(*name, hooked)) return -1;
     if (builtins && strcmp(*name, "each") != 0) return -1;
     return builtin_method_known_any(*name) || builtin_object_method_known(*name) ||
@@ -103,12 +119,6 @@ int ext_sub_receiver(Compiler *c, int id, const char **name) {
 /* The methods whose answer is the class's of the object, or is an object of it */
 static const char *const ext_class_asks[] = { "class", "is_a?", "kind_of?", "instance_of?", "instance_variables",
   "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "respond_to?", NULL };
-static const char *const ext_class_copies[] = { "dup", "clone", NULL };
-static int ext_plain_copy_call(Compiler *c, int id) {
-  int n = 0;
-  return id >= 0 && nt_kind(c->nt, id) == NK_CallNode && str_in(nt_str(c->nt, id, "name"), ext_class_copies) &&
-         !nt_call_args(c->nt, id, &n) && nt_ref(c->nt, id, "block") < 0 && cplan_user(c, id).mi < 0;
-}
 /* A call that asks for the class of a receiver of a static type (ext_class_asks): it is emitted as one on a box, which
    the runtime answers by the object. The nodes to view as boxes, of the chain of calls from id down to recv (`x.class.to_s`,
    `x.dup.class`): 0 where id asks nothing of the kind, -1 where the receiver is no variable, which cannot be. */
@@ -120,6 +130,12 @@ int ext_sub_class_views(Compiler *c, int id, int recv, int *views) {
     if (!str_in(nt_str(nt, id, "name"), ext_class_asks)) continue;
     int copy = on != recv && ext_plain_copy_call(c, on) && nt_ref(nt, on, "receiver") == recv;
     if (on != recv && !copy) return 0;
+    int from = ext_plain_copy_call(c, recv) ? nt_ref(nt, recv, "receiver") : -1;   /* (the copy itself is the receiver) */
+    if (on == recv && from >= 0 && ext_sub_ahead(c, from)) {
+      views[0] = from;
+      views[1] = recv;
+      return 2;
+    }
     if (!ext_sub_ahead(c, recv)) return -1;
     views[0] = recv;
     views[1] = on;
@@ -133,9 +149,9 @@ int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b) {
   if (nt_ref(c->nt, id, "receiver") != recv || !ext_plain_copy_call(c, id) || !ext_sub_ahead(c, recv) ||
       repr_of(c, recv).kind == RK_BOXED || r.kind == RK_BOXED || r.as_ty != repr_as_ty(c, recv)) return 0;
   int t = ++g_tmp;
-  char box[32], copy[64];
+  char box[32], copy[96];
   snprintf(box, sizeof box, "_t%d", t);
-  snprintf(copy, sizeof copy, "sp_poly_dup(_t%d, %d)", t, nt_str(c->nt, id, "name")[0] == 'c');
+  snprintf(copy, sizeof copy, "sp_ext_sub_copy(_t%d, \"%s\")", t, nt_str(c->nt, id, "name"));
   buf_printf(b, "({ sp_RbVal _t%d = ", t);
   int v = view_push(c, recv, TY_POLY);
   emit_expr(c, recv, b);
@@ -144,6 +160,30 @@ int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b) {
   if (r.as_ty == TY_STRING) buf_printf(b, native_handle_wanted(c, id) || repr_native_call_handle(c, id) ? "sp_poly_as_strbuf(%s)" : "sp_strbuf_read(sp_poly_as_strbuf(%s))", copy);
   else emit_unbox_text(c, r.as_ty, copy, b);
   buf_puts(b, " : ");
+  return 1;
+}
+/* `["b", s].max` of an Array literal of Strings: the elements are asked for the `<=>` that CRuby runs. Answers 0 for
+   another call. */
+int emit_ext_sub_literal_max(Compiler *c, int id, Buf *b) {
+  static const char *const names[] = { "max", "min", NULL };
+  const NodeTable *nt = c->nt;
+  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1, n = 0;
+  if (recv < 0 || nt_kind(nt, recv) != NK_ArrayNode || !str_in(nt_str(nt, id, "name"), names) || g_arm.ext_recv == recv) return 0;
+  nt_call_args(nt, id, &n);
+  if (n || nt_ref(nt, id, "block") >= 0 || repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) != TY_STR_ARRAY) return 0;
+  int t = ++g_tmp;
+  Buf rb = {0};
+  emit_expr(c, recv, &rb);
+  buf_puts(b, "({ ");
+  emit_root_ptrf(b, "sp_StrArray", t, " ", "%s", rb.p ? rb.p : "NULL");
+  buf_printf(b, "sp_ext_sub_cmps(_t%d); ", t);
+  free(rb.p);
+  int tok = view_push_ext_recv(recv, NULL);
+  ViewMark v = view_bind_typed_temp(c, recv, t, TY_STR_ARRAY);
+  emit_call(c, id, b);
+  view_unwind(v);
+  view_pop(c, tok);
+  buf_puts(b, "; })");
   return 1;
 }
 /* Receiver recv, asked for a method of the name (ext_sub_kind): its value, or with `ahead` the check alone, which stands

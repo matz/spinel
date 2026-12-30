@@ -2970,6 +2970,14 @@ static sp_RbVal fx_bsub_unview(sp_RbVal v) {
   return v;
 }
 
+/* Whether v is an instance of a class of the program under Array, Hash or
+   String that has its own method of the name, or has it undefined */
+static int fx_bsub_has(sp_RbVal v, const char *name) {
+  if (!fx_bsub_tail(v)) return 0;
+  const FxClass *k = fx_class_of(v);
+  const FxMethod *m = fx_find_method(k, sp_sym_intern(name));
+  return m ? m->owner->cls_id >= FX_CLS_BASE : fx_undef_in(k, sp_sym_intern(name), 0);
+}
 /* The class of an instance, for the runtime; -1 for a plain value. */
 /* The count of the super operators that run now, in any fiber: the frame stack is read only while one runs. */
 static int fx_plain_live;
@@ -4475,8 +4483,8 @@ static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *h
   return r;
 }
 
-/* The hash of an instance of a subclass of Time whose class defines or
-   undefines hash, converted as Hash converts what a hash method answers. */
+/* The hash of an instance of a subclass of Array, Hash or Time whose class
+   defines or undefines hash, converted as Hash converts what a hash method answers. */
 static sp_int fx_time_user_hash(FxMethod *m, sp_RbVal v) {
   sp_RbVal h = m ? fx_invoke(m, v, 0, NULL) : fx_send(v, "hash", 0, NULL);
   if (h.tag == SP_TAG_INT) return h.v.i;
@@ -4485,12 +4493,12 @@ static sp_int fx_time_user_hash(FxMethod *m, sp_RbVal v) {
   return sp_poly_arg_int_chk(h);
 }
 static sp_bool fx_hook_time_hash(sp_RbVal v, sp_int *h) {
-  if (!fx_timesub_of(v)) return FALSE;
+  if (!fx_timesub_of(v) && (!fx_bsub_tail(v) || fx_hook_bsub_cls(v) < 0)) return FALSE;
   FxClass *k = fx_lookup_class(v);
   FxMethod *m = fx_find_method(k, sp_sym_intern("hash"));
   /* the instant decides: it has to be there */
   if (!m && !fx_undef_in(k, sp_sym_intern("hash"), 0)) {
-    fx_timesub_check(v);
+    if (fx_timesub_of(v)) fx_timesub_check(v);
     return FALSE;
   }
   SP_GC_ROOT_RBVAL(v);

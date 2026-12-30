@@ -2470,7 +2470,7 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
     /* the answer is copied before the cut, which can rewrite the bytes the
        key reads when the key is the receiver itself (`s.slice!(s)`) */
     buf_printf(b, " const char *_hit%d = NULL; SP_GC_ROOT_STR(_hit%d);"
-                  " if (_t%d && strstr(%s, _t%d)) { _hit%d = sp_str_dup(_t%d);", tk, tk, tk, cs.p, tk, tk, tk);
+                  " if (_t%d && sp_str_include(%s, _t%d)) { _hit%d = sp_str_dup(_t%d);", tk, tk, tk, cs.p, tk, tk, tk);
     /* sub would set `$~`, which slice! leaves alone; a program that never
        reads it has sub record nothing */
     if (g_cgp.reads_match_regs)

@@ -4121,6 +4121,8 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
       return class_stmts_constants(c, nt_ref(nt, v, "body"), out, shown, max, n, depth + 1);
     return class_stmt_constants(c, v, out, shown, max, n, depth + 1);
   }
+  /* (a later K of a class's name, desugar_const_later_alias: the class is listed) */
+  if (nt_int(nt, x, "later_const", 0)) return n;
   const char *nm = NULL, *sh = NULL;
   /* (`K ||= v` defines K where it is unset, as `K = v` does) */
   if (sk == NK_ConstantWriteNode || sk == NK_ConstantOrWriteNode) listed_value_const(c, x, &nm, &sh);

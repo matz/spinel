@@ -2956,6 +2956,14 @@ int warn_category_may_convert(Compiler *c) {
   }
   return 0;
 }
+/* Is call id a sub or gsub given a replacement, which may be an object that converts through #to_hash? */
+static int sub_with_replacement(const NodeTable *nt, int id, const char *nm) {
+  int ac = 0;
+  const int *av = is_substitution(nm) || sp_streq(nm, "sub!") || sp_streq(nm, "gsub!") ? nt_call_args(nt, id, &ac) : NULL;
+  if (ac != 2) return 0;
+  NodeKind k = nt_kind(nt, av[1]);
+  return k != NK_StringNode && k != NK_InterpolatedStringNode && k != NK_HashNode && k != NK_KeywordHashNode;
+}
 /* Record which implicit conversion bridges the program needs (Kernel#Integer,
    Float, Rational, Complex, format/printf/%, Hash/Regexp/Time conversions,
    native String args, json) and mark their target conversion methods live. */
@@ -2981,7 +2989,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     if (sp_streq(nm, "Integer")) has_kint = 1;
     else if (sp_streq(nm, "Rational") && nt_ref(nt, id, "receiver") < 0) has_krat = 1;
     else if (sp_streq(nm, "Float")) has_kflt = 1;
-    else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
+    else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || (!has_hmerge && sub_with_replacement(nt, id, nm)) || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
              sp_streq(nm, "replace") ||
              ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "arguments") >= 0) ||
              sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;

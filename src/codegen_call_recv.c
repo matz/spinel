@@ -1359,13 +1359,24 @@ static const char *repl_hash_to_s_fn(Repr hr) {
   return repr_hash_is(hr, TY_STRING, TY_POLY) ? "sp_StrPolyHash_to_s_values"
        : repr_hash_is(hr, TY_STRING, TY_INT) ? "sp_StrIntHash_to_s_values" : NULL;
 }
+/* May the replacement arg be an object of a class, or one below it, with a #to_hash, which the run asks first (sp_repl_conv)? */
+static int repl_may_to_hash(Compiler *c, int arg) {
+  TyKind t = repr_of(c, arg).as_ty;
+  if (!c->uses_kw_to_hash || !ty_is_object(t)) return 0;
+  int k = ty_object_class(t), nd = 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = -1; i < nd; i++)
+    if (cplan_implied_target(c, ic_operand_host(c, arg), arg, i < 0 ? k : ds[i], "to_hash", 0, NULL) >= 0) return 1;
+  return 0;
+}
 /* The suffix of the sub/gsub overload a Hash replacement takes: one that is
    (or reads as) String-to-String, or one of any keys, read with its #[] so a
    default proc runs; NULL for a String replacement */
-static const char *repl_hash_suffix(Repr hr) {
+static const char *repl_hash_suffix(Compiler *c, int arg) {
+  Repr hr = repr_of(c, arg);
   if (repr_hash_is(hr, TY_STRING, TY_STRING) || repl_hash_to_s_fn(hr)) return "_str_str_hash";
   /* a boxed one, a Hash or a String only at run time (sp_re_sub_v) */
-  if (hr.kind == RK_BOXED) return "_v";
+  if (hr.kind == RK_BOXED || repl_may_to_hash(c, arg)) return "_v";
   if (repr_hash_is(hr, TY_POLY, TY_POLY)) return "_poly_hash";
   /* a Hash of another key type (Symbol or Integer keys): boxed, looked up by the match's String at run time */
   return hr.key != TY_UNKNOWN ? "_v" : NULL;
@@ -1374,10 +1385,10 @@ static const char *repl_hash_suffix(Repr hr) {
 static void emit_repl_arg(Compiler *c, int arg, Buf *b) {
   Repr hr = repr_of(c, arg);
   const char *hconv = repl_hash_to_s_fn(hr);
-  if ((hr.kind == RK_BOXED || (hr.key != TY_UNKNOWN && !repr_hash_is(hr, TY_POLY, TY_POLY))) && !hconv &&
+  if ((hr.kind == RK_BOXED || repl_may_to_hash(c, arg) || (hr.key != TY_UNKNOWN && !repr_hash_is(hr, TY_POLY, TY_POLY))) && !hconv &&
       !repr_hash_is(hr, TY_STRING, TY_STRING)) { emit_boxed(c, arg, b); return; }
   if (hconv) { buf_printf(b, "%s(", hconv); emit_expr(c, arg, b); buf_puts(b, ")"); }
-  else if (repl_hash_suffix(hr)) emit_expr(c, arg, b);
+  else if (repl_hash_suffix(c, arg)) emit_expr(c, arg, b);
   else emit_str_expr(c, arg, b);
 }
 static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind a0, const char *r);
@@ -9575,7 +9586,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   }
   /* string methods taking a regex-literal argument route to the engine */
   else if ((is_substitution(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0) {
-    const char *hs = repl_hash_suffix(repr_of(c, argv[1]));
+    const char *hs = repl_hash_suffix(c, argv[1]);
     const char *suf = hs ? hs : view_own_match(c, id) ? "_own" : "";
     buf_printf(b, "sp_re_%s%s(%s, %s, ", name, suf, re_pat_name(re_lit_index(c, argv[0])), r);
     emit_repl_arg(c, argv[1], b);
@@ -9584,7 +9595,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   else if ((is_substitution(name)) && argc == 2 &&
            nt_kind(nt, argv[0]) == NK_InterpolatedRegularExpressionNode) {
     /* a Hash replacement takes the Hash overload, as with a literal pattern */
-    const char *hs = repl_hash_suffix(repr_of(c, argv[1]));
+    const char *hs = repl_hash_suffix(c, argv[1]);
     const char *suf = hs ? hs : view_own_match(c, id) ? "_own" : "";
     Buf rp; memset(&rp, 0, sizeof rp);
     emit_regex_pat_to_buf(c, argv[0], &rp);
@@ -9598,15 +9609,16 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* pattern held in a regex-typed value (e.g. a local bound to an
        interpolated /.../); dispatch to the compiled-pattern overload
        rather than the string-pattern one. */
-    const char *hs = repl_hash_suffix(repr_of(c, argv[1]));
+    const char *hs = repl_hash_suffix(c, argv[1]);
     const char *suf = hs ? hs : view_own_match(c, id) ? "_own" : "";
     buf_printf(b, "sp_re_%s%s(", name, suf);
     emit_expr(c, argv[0], b); buf_printf(b, ", %s, ", r);
     emit_repl_arg(c, argv[1], b);
     buf_puts(b, ")");
   }
-  else if ((is_substitution(name)) && argc == 2 && (repr_as_ty(c, argv[0]) == TY_POLY || pattern_is_str_obj(c, argv[0])) &&
-           repl_hash_suffix(repr_of(c, argv[1]))) {
+  else if ((is_substitution(name)) && argc == 2 && (repr_as_ty(c, argv[0]) == TY_POLY || pattern_is_str_obj(c, argv[0]) ||
+                                                (repr_as_ty(c, argv[0]) == TY_STRING && repl_may_to_hash(c, argv[1]))) &&
+           repl_hash_suffix(c, argv[1])) {
     /* ...and with a Hash replacement, or one only the run types (a Hash or a
        String): the runtime matches by the pattern's engine (a String's own
        text) and looks each match up in the Hash, where the String-pattern
@@ -21860,7 +21872,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
       /* the replacement as the TY_STRING receiver's arm takes it: a boxed one
          (`String.new(s, encoding: e)` or a user object) converts as a String
          argument does */
-      const char *hs = repl_hash_suffix(repr_of(c, argv[1]));
+      const char *hs = repl_hash_suffix(c, argv[1]);
       const char *suf = hs ? hs : "";
       /* A user method sharing the name can type the call poly (#8102):
          the String answer is boxed for that slot. */
@@ -21899,7 +21911,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
     /* a String pattern with a Hash replacement: the match is looked up in
        the Hash, on the receiver's bytes (a receiver that is no String
        raises NoMethodError in sp_poly_recv_s) */
-    if ((pty == TY_STRING || pattern_is_str_obj(c, argv[0])) && repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
+    if ((pty == TY_STRING || pattern_is_str_obj(c, argv[0])) && repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(c, argv[1])) {
       int boxed = repr_of(c, id).as_ty == TY_POLY;
       if (boxed) buf_puts(b, "sp_box_str_new(");
       buf_puts(b, "sp_poly_pat_gsub_v(");

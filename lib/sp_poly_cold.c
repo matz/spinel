@@ -25184,12 +25184,25 @@ sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut) {
     sp_raise_frozen_hash_at(v.v.p, v.cls_id);
   return sp_poly_as_pp_hash(v, m);
 }
+/* A replacement of sub or gsub that is an object: what its #to_hash answers, asked before its #to_str; as it is where
+   it has none or that answers nil. */
+static sp_RbVal sp_repl_conv(sp_RbVal r) {
+  if (!sp_poly_is_user_obj(r) || !sp_obj_conv_fn) return r;
+  sp_RbVal a = sp_box_nil();
+  SP_GC_ROOT_RBVAL(r);
+  if (!sp_obj_conv_fn((int)r.cls_id, r.v.p, 5, &a) || a.tag == SP_TAG_NIL) return r;
+  return sp_check_to_hash(a, NULL, r);
+}
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
+  SP_GC_ROOT_STR(str);
+  r = sp_repl_conv(r);
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
     return sp_re_sub_poly_hash(pat, str, sp_poly_hash_recv(r, "sub", 0));
   return sp_re_sub(pat, str, sp_poly_arg_str_chk(r));
 }
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
+  SP_GC_ROOT_STR(str);
+  r = sp_repl_conv(r);
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
     return sp_re_gsub_poly_hash(pat, str, sp_poly_hash_recv(r, "gsub", 0));
   return sp_re_gsub(pat, str, sp_poly_arg_str_chk(r));
@@ -25199,15 +25212,16 @@ const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
 const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once) {
   /* CRuby's order: the receiver, the replacement's conversion, then the pattern */
   if (!str) sp_nil_recv(once ? "sub" : "gsub");
+  SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern);
+  r = sp_repl_conv(r);
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id)) {
     if (!pattern) sp_re_nil_pattern();
-    SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern); SP_GC_ROOT_RBVAL(r);
+    SP_GC_ROOT_RBVAL(r);
     const char *es = sp_re_escape(pattern);
     mrb_regexp_pattern *re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
     sp_re_sub_matched = 0;
     return once ? sp_re_sub_v(re, str, r) : sp_re_gsub_v(re, str, r);
   }
-  SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern);
   const char *rs = sp_poly_arg_str_chk(r);
   if (!pattern) sp_re_nil_pattern();
   /* (the flag a sub! reads answers this call's match alone, as sp_str_sub_own's: the replacement ran before) */
@@ -25280,11 +25294,13 @@ const char *sp_poly_pat_gsub(sp_RbVal pat, const char *s, const char *rep, int o
 }
 /* A replacement's conversion alone, ahead of a bad pattern's TypeError: a Hash is taken as it is */
 void sp_repl_check(sp_RbVal r) {
+  r = sp_repl_conv(r);
   if (!(r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))) (void)sp_poly_arg_str_chk(r);
 }
 const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(r); SP_GC_ROOT_RBVAL(pat);
   /* (the replacement converts first, and once: a Hash is taken as it is) */
+  r = sp_repl_conv(r);
   if (!(r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))) r = sp_box_str_new(sp_poly_arg_str_chk(r));
   if (sp_poly_pattern_converts(pat)) pat = sp_poly_pattern_conv(pat);
   sp_re_sub_matched = 0;   /* (either conversion may have substituted) */

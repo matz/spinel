@@ -33,6 +33,13 @@ int main(void) {
     assert(SPECIAL_CONST_P(once(&calls)) && calls == 1);
     calls = 0;
     assert(!FLONUM_P(once(&calls)) && calls == 1);
+    int n = -1;
+    switch (INT2FIX(n++)) {
+    case INT2FIX(-1): break;
+    case INT2FIX(0): assert(0); break;
+    default: assert(0);
+    }
+    assert(n == 0);
     rb_io_t io = {42, 0};
     assert(FPTR_TO_FD(&io) == 42);
     return 0;

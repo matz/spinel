@@ -2840,6 +2840,15 @@ int comp_lvw_first(Compiler *c, const char *name);
 int comp_mixes_in(Compiler *c, int m, int k, int prepends);   /* is module k m, or does m include it (prepends: or prepend it), through m's own mixins? */
 int comp_class_singleton_has_module(Compiler *c, int ci, int mod);
 int comp_class_singleton_has_comparable(Compiler *c, int ci);
+/* May `case k when M` (want: M's class, or -1 for Comparable; label: the
+   `when` label's node) be answered by the class-match test of a Class
+   value? 1 only where some class has want on its singleton chain, and each
+   such class got it from an extend that has run, for certain, by the
+   label: a plain statement of the main file's top level, or of a named
+   class or module body that is one, before it. 0 in a program that may
+   change the test (an own extend, include, ===, method_missing, send,
+   class_eval, ..., or a prepend of a builtin module or into Module). */
+int comp_class_val_module_known(Compiler *c, int want, int label);
 int comp_class_extends_any(Compiler *c, int ci);
 int comp_lvw_next(const Compiler *c, int w);
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name);

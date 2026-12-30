@@ -10033,6 +10033,152 @@ int comp_class_singleton_has_module(Compiler *c, int ci, int mod) {
       if (comp_mixes_in(c, c->classes[k].extended_mods[e], mod, 0)) return 1;
   return 0;
 }
+/* comp_class_val_module_known and its helpers: may a `when M` on a Class
+   value be answered by the class-match test (`M === k`, whose table puts an
+   extend on the chain from the program's start, whenever it runs)? */
+/* The outermost def around node, or -1 */
+static int cvm_outer_def(Compiler *c, int node) {
+  int np = 0, def = -1;
+  const int *par = elab_node_parents(c, &np);
+  for (int k = node, d = 0; par && k >= 0 && k < np && d < 4096; k = par[k], d++)
+    if (nt_kind(c->nt, k) == NK_DefNode) def = k;
+  return def;
+}
+/* Is node a statement of the main file's top level: its parent the file's
+   statement list? An early exit (a raise, an uncaught throw) ahead of such
+   a statement ends the program, so whatever runs after it has run. */
+static int cvm_top_stmt(Compiler *c, int node) {
+  int np = 0, file = -1, rank = -1;
+  const int *par = elab_node_parents(c, &np);
+  if (!par || node < 0 || node >= np) return 0;
+  int l = par[node], root = l >= 0 && l < np ? par[l] : -1;
+  if (l < 0 || nt_kind(c->nt, l) != NK_StatementsNode || root < 0 || nt_kind(c->nt, root) != NK_ProgramNode) return 0;
+  elab_top_place(c, node, &file, &rank);
+  return file == 0 && rank >= 0;
+}
+/* Is node a statement of the named class or module body `open`, which is
+   itself a statement of the main file's top level? (The body a
+   `Class.new { }` block becomes, an anonymous class's, stands where the
+   record put it, not where the block runs.) */
+static int cvm_body_stmt(Compiler *c, int node, int open) {
+  int np = 0;
+  const int *par = elab_node_parents(c, &np);
+  if (!par || node < 0 || node >= np || open < 0) return 0;
+  NodeKind ok = nt_kind(c->nt, open);
+  if (ok != NK_ClassNode && ok != NK_ModuleNode) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].def_node == open) { if (comp_class_anonymous(c, k)) return 0; break; }
+  int l = par[node];
+  return l >= 0 && l < np && nt_kind(c->nt, l) == NK_StatementsNode && par[l] == open && cvm_top_stmt(c, open);
+}
+/* Does mixin m run, once and for certain, before the node `at`? Only a
+   plain statement of the main file's top level, or of a class or module
+   body that is one, counts: no block, begin, catch or rescue modifier
+   around it can let the program go on after an early exit skipped it.
+   Not under a condition, in a loop or a def, nor on a singleton class
+   (`class << self`, `K.singleton_class.extend(M)`). */
+static int cvm_mixin_before(Compiler *c, const LrMixin *m, int at) {
+  if (m->node < 0 || !(cvm_top_stmt(c, m->node) || cvm_body_stmt(c, m->node, m->open))) return 0;
+  if (m->body || m->unplaced || m->cond || !m->applied || elab_mixin_may(c, m)) return 0;
+  if (cvm_outer_def(c, m->node) >= 0 || (m->open >= 0 && cvm_outer_def(c, m->open) >= 0)) return 0;
+  if (elab_point_partial(c, m->node)) return 0;
+  if (m->open >= 0 && nt_kind(c->nt, m->open) == NK_SingletonClassNode) return 0;
+  if (nt_kind(c->nt, m->node) == NK_CallNode) {
+    int r = nt_ref(c->nt, m->node, "receiver");
+    if (r >= 0 && nt_kind(c->nt, r) != NK_SelfNode && !nt_kind_is_constant(nt_kind(c->nt, r))) return 0;
+  }
+  /* (both placed in the load phase, in that order: elab_order alone falls
+     back to the node order where one has no point) */
+  LoadPoint mp = elab_point_of(c, m->node), ap = elab_point_of(c, at);
+  if (mp.region < 0 || ap.region < 0 || (m->open >= 0 && elab_point_of(c, m->open).region < 0)) return 0;
+  return elab_cmp(mp, ap) == PROG_BEFORE && !elab_runs_before(c, at, m->node);
+}
+/* Does mixin m's argument name the builtin Comparable: a plain
+   `Comparable`, in a program that writes no constant of that name? */
+static int cvm_names_comparable(Compiler *c, const LrMixin *m) {
+  if (m->mod >= 0 || m->ref < 0 || nt_kind(c->nt, m->ref) != NK_ConstantReadNode ||
+      !is_comparable_module_name(nt_str(c->nt, m->ref, "name"))) return 0;
+  int nk = 0;
+  const NodeKind *wk = elab_const_write_kinds(&nk);
+  for (int i = 0; i < c->nt->count; i++) {
+    NodeKind k = nt_kind(c->nt, i);
+    for (int j = 0; j < nk; j++)
+      if (k == wk[j] && is_comparable_module_name(nt_str(c->nt, i, "name"))) return 0;
+    if (k == NK_CallNode && nt_name_is(c->nt, i, SYM_CONST_SET)) return 0;
+  }
+  return 1;
+}
+/* Does module mod reach module want (want < 0: Comparable): it, or a
+   module it includes before `at`, as cvm_mixin_before counts them, that
+   reaches it? */
+static int cvm_mod_reaches(Compiler *c, int mod, int want, int at, int d) {
+  if (mod == want && want >= 0) return 1;
+  if (mod < 0 || mod >= c->nclasses || d > 8) return 0;
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod, &n);
+  for (int j = 0; j < n; j++) {
+    if (mx[j].kind != LR_INCLUDE || !cvm_mixin_before(c, &mx[j], at)) continue;
+    if (want < 0 ? cvm_names_comparable(c, &mx[j]) : cvm_mod_reaches(c, mx[j].mod, want, at, d + 1)) return 1;
+  }
+  return 0;
+}
+/* Is want on class k's singleton chain through an extend of k or of a
+   superclass that runs before `at`? */
+static int cvm_extended_before(Compiler *c, int k, int want, int at) {
+  for (int a = k, d = 0; a >= 0 && a < c->nclasses && d < 64; a = c->classes[a].parent, d++) {
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, a, &n);
+    for (int j = 0; j < n; j++) {
+      if (mx[j].kind != LR_EXTEND || !cvm_mixin_before(c, &mx[j], at)) continue;
+      if (want < 0 && cvm_names_comparable(c, &mx[j])) return 1;
+      if (cvm_mod_reaches(c, mx[j].mod, want, at, 0)) return 1;
+    }
+  }
+  return 0;
+}
+/* Does the program leave the class-match test of a module label alone:
+   no method of its own by a name that may keep a module off the chain or
+   answer the label's test (`def extend(*) = nil` in Object, `alias ===
+   equal?` in M's singleton, a method_missing that takes an undefined
+   extend's call, an own send or class_eval that carries it), and no
+   prepend of a builtin module or into Module, Class or a root class
+   (`class Module; prepend Kernel; end` puts Kernel#=== in front)? Asked
+   once per program. */
+static int cvm_program_plain(Compiler *c) {
+  static const Compiler *memo_c = NULL;
+  static int memo = 0;
+  if (memo_c == c) return memo;
+  static const char *const words[] = { "extend", "extend_object", "include", "append_features", "===",
+                                       "method_missing", "send", "__send__", "public_send", "class_eval",
+                                       "module_eval", "class_exec", "module_exec", "instance_eval", "instance_exec", NULL };
+  int ok = 1;
+  for (int i = 0; ok && words[i]; i++) if (elab_names_method(c, words[i])) ok = 0;
+  for (int k = 0; ok && k < c->nclasses; k++) {
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &n);
+    const char *kn = c->classes[k].name;
+    int core = kn && (sp_streq(kn, "Module") || sp_streq(kn, "Class") || is_object_root(kn));
+    for (int j = 0; ok && j < n; j++)
+      if ((mx[j].kind == LR_PREPEND || mx[j].kind == LR_SG_PREPEND) && (core || mx[j].mod < 0)) ok = 0;
+  }
+  memo_c = c; memo = ok;
+  return ok;
+}
+/* See compiler.h. */
+int comp_class_val_module_known(Compiler *c, int want, int label) {
+  if (!cvm_program_plain(c)) return 0;
+  /* (a label in a def is ordered by the def: the method runs only once the def has run) */
+  int def = cvm_outer_def(c, label), at = def >= 0 ? def : label, any = 0;
+  if (elab_point_of(c, at).region < 0) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    int stat = want >= 0 ? comp_class_singleton_has_module(c, k, want) : comp_class_singleton_has_comparable(c, k);
+    /* (a class never read as a value, which the class machinery leaves out, is never the subject) */
+    if (!stat || c->classes[k].no_instance) continue;
+    if (!cvm_extended_before(c, k, want, at)) return 0;
+    any = 1;
+  }
+  return any;
+}
 /* Does class `ci` or a superclass extend any module? */
 int comp_class_extends_any(Compiler *c, int ci) {
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++)

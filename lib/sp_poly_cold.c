@@ -12667,6 +12667,17 @@ sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oin
   return recv;
 }
 
+/* `str.split(&blk)` on a boxed String: the block takes each piece and the answer is the String; the pieces where blk
+   is NULL. */
+sp_RbVal sp_poly_split_ws_proc(sp_RbVal str, sp_Proc *blk) {
+  SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(str);
+  sp_StrArray *pieces = sp_str_split_ws(sp_rbval_string_bytes(str));
+  if (!blk) return sp_box_str_array(pieces);
+  sp_RbVal list = sp_box_str_array(pieces); SP_GC_ROOT_RBVAL(list);
+  for (sp_int i = 0; i < sp_poly_arr_len(list); i++) (void)sp_penum_call1(blk, sp_poly_arr_get(list, i));
+  return str;
+}
+
 /* `recv.fill(a0, a1, a2, &blk)` on a boxed Array: the values are the block's for each index of the span, or a0 where
    blk is NULL. */
 sp_RbVal sp_poly_fill_proc(sp_RbVal recv, sp_Proc *blk, int argc, sp_RbVal a0, sp_RbVal a1, sp_RbVal a2) {

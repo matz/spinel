@@ -7051,6 +7051,8 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
     if (sp_streq(name, "merge") || (is_hash_merge_bang(name) &&
         (sp_streq(name, "merge!") || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc))))
       return an_poly_concrete(c, id, name, TY_POLY);
+    /* (with a block a String's split answers the String) */
+    if (sp_streq(name, "split") && nt_ref(nt, id, "block") >= 0) return an_poly_concrete(c, id, name, TY_POLY);
     if (argc == 0 && poly_numeric_read_p(name) && nt_ref(nt, id, "block") < 0)
       return an_poly_concrete(c, id, name, TY_POLY);
   }

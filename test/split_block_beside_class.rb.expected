@@ -1,0 +1,49 @@
+[:bag, []]
+[0, [], [:bag, []]]
+[:bag, []]
+"a bb ccc"
+[7, ["a", "bb", "ccc"], "a bb ccc"]
+"bb"
+" "
+[0, [], " "]
+" "
+6
+[:bag, []]
+[:bag, ["b"]]
+[:bag, [/b/, 2]]
+[:bag, []]
+[:bag, [","]]
+[:bag, []]
+[:bag, []]
+[:bag, ["b"]]
+[:bag, ["b"]]
+[:bag, [/ /]]
+[:bag, [",", 2]]
+"a"
+"b,c"
+"d"
+"a "
+",c d"
+"a "
+",c d"
+"a b,c d"
+"a b,c d"
+"a b,c d"
+["a", "b,c", "d"]
+["a b", "c d"]
+"a"
+"b,c"
+"d"
+"a "
+",c d"
+"a"
+"b,c"
+"d"
+"a b"
+"c d"
+"a b,c d"
+["a", "b,c", "d"]
+"a b,c d"
+["a ", ",c d"]
+"a b,c d"
+"a b,c d"

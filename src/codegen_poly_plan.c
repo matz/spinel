@@ -1867,7 +1867,13 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     if (pop == P0_SPLIT &&
         (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY)) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_SPLIT, -1, TY_UNKNOWN, PC_SAME);
+      /* (with a block the pieces go to it, and the answer is the String) */
+      int bp = ret == TY_POLY && nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
       buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+      if (bp >= 0) {
+        buf_printf(b, ") _t%d = sp_poly_split_ws_proc(_t%d, _t%d);\nelse ", tr, tv, bp);
+        return;
+      }
       buf_printf(b, ") { _t%d = ", tr);
       if (ret == TY_STR_ARRAY) buf_printf(b, "sp_str_split_ws(sp_rbval_string_bytes(_t%d))", tv);
       else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_StrArray_to_poly_fmt(sp_str_split_ws(sp_rbval_string_bytes(_t%d)))", tv);

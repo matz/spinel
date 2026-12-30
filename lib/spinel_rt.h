@@ -7601,6 +7601,7 @@ static inline void sp_PolyArray_set(sp_PolyArray *a, sp_int i, sp_RbVal v);   /*
    whose kind v is, fill in place; anything else fills a boxed copy and
    writes it back. Answers the receiver. */
 sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oint len);
+sp_RbVal sp_poly_split_ws_proc(sp_RbVal str, sp_Proc *blk);
 sp_RbVal sp_poly_fill_proc(sp_RbVal recv, sp_Proc *blk, int argc, sp_RbVal a0, sp_RbVal a1, sp_RbVal a2);
 /* One element such a loop stores, in the original's own representation and
    under the write-back's checks: a typed Array cannot take an element of

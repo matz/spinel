@@ -27303,9 +27303,9 @@ int make_yield_proc_forms(Compiler *c) {
     int exc_text = src->class_id >= 0 && !src->is_cmethod && is_exception_message(src->name) &&
                    (class_is_exc_subclass(c, src->class_id) || class_is_exc_reopen(c, src->class_id));
     /* so do a hash key's hash and eql? and a sort's <=> (emit_obj_hashkey_dispatch, emit_obj_cmp_dispatch) */
-    /* dup and clone also invoke the hook without splicing a block. */
+    /* dup and clone also invoke the hook without splicing a block; so does a number's operator its operand's coerce. */
     int hook = src->class_id >= 0 && !src->is_cmethod &&
-               (is_object_hook_name(src->name) ||
+               (is_object_hook_name(src->name) || sp_streq(src->name, "coerce") ||
                 (is_initialize_hook_name(src->name) && !is_initialize_name(src->name)));
     /* and a `when` value's, a pin's or a class value's ===, the == Kernel#=== runs, and a pattern's deconstruct
        and deconstruct_keys (pf_implied_version_wanted) */

@@ -25698,6 +25698,10 @@ static void emit_native_write_through_dispatch(Compiler *c, Buf *b) {
    directly whenever the object's class is known at the call site, but an
    operand that only reads poly reached sp_poly_binop_bad and raised
    "can't be coerced" instead (#3960). */
+/* The type a #coerce takes the other operand in: its first parameter's, or boxed into the Array of a rest */
+static TyKind coerce_operand_type(Compiler *c, Scope *m) {
+  return m->rest_idx == 0 ? TY_POLY : scope_param_type(c, m, 0);
+}
 /* The emitted #coerce scope for class k in emit_user_coerce_dispatch, or -1 if none. */
 static int class_coerce_arm_scope(Compiler *c, int k, int *defcls_out) {
   if (!c->classes[k].instantiated || !class_coerce_emittable(c, k)) return -1;
@@ -25706,7 +25710,7 @@ static int class_coerce_arm_scope(Compiler *c, int k, int *defcls_out) {
   if (mi < 0) return -1;
   mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
-  TyKind pt = scope_param_type(c, &c->scopes[mi], 0);
+  TyKind pt = coerce_operand_type(c, &c->scopes[mi]);
   if (pt != TY_POLY && pt != TY_INT && pt != TY_FLOAT) return -1;
   if (defcls_out) *defcls_out = defcls;
   return mi;
@@ -25721,7 +25725,7 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
     int mi = class_coerce_arm_scope(c, k, &defcls);
     if (mi < 0) continue;
     Scope *cm = &c->scopes[mi];
-    TyKind pt = scope_param_type(c, cm, 0);
+    TyKind pt = coerce_operand_type(c, cm);
     /* the parameter takes the boxed numeric receiver; a narrower slot would
        have to be unboxed, and only the poly and numeric shapes can be */
     const char *arg;

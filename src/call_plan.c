@@ -44142,15 +44142,17 @@ int conv_hook_is_mm(Compiler *c, int mi) {
 
 /* A method that a call passing one positional argument binds with nothing
    more, as the numeric coerce protocol calls #coerce with the other operand:
-   the first parameter is a positional one, and each after it is one that
+   the first parameter is a positional one or a rest, and each after it is one that
    conv_takes_no_args admits (a default reading neither self nor a local, a
    rest, a keyword with a default). The caller fills those defaults with
    emit_arm_args_text. */
 int conv_takes_one_arg(Compiler *c, int mi) {
   Scope *s = &c->scopes[mi];
-  if (s->nparams == 1) return s->rest_idx < 0;
-  if (s->nparams < 1 || s->rest_idx == 0 || s->kwrest_idx == 0 || s->def_node < 0) return 0;
+  if (s->nparams == 1) return s->kwrest_idx != 0;
+  if (s->nparams < 1 || s->kwrest_idx == 0 || s->def_node < 0) return 0;
   if (s->nrequired > 1 || !s->pdefault || callee_param_is_declared_kwarg(c, s, s->pnames[0])) return 0;
+  /* (`def coerce(*, o)`: the operand is the last) */
+  if (s->rest_idx == 0 && s->npost_rest > 0) return 0;
   for (int i = 1; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx &&
         (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s, 0, s->pdefault[i]))) return 0;

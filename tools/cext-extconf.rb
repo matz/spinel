@@ -14,7 +14,7 @@ module CextExtconf
     scripts = Dir.glob(File.join(root, 'ext/**/extconf.rb')).sort
     return [] if scripts.empty?
     ruby = ENV.fetch('SPIN_CEXT_RUBY', 'ruby')
-    out, err, status = Open3.capture3(ruby, '-e', 'abort unless RUBY_ENGINE == "ruby"; print RUBY_DESCRIPTION')
+    out, err, status = Open3.capture3(ruby, '-e', 'abort unless RUBY_ENGINE == "ruby"; print RbConfig.ruby, "\n", RUBY_DESCRIPTION')
     raise Refusal, 'C extension needs [cext.*] in spin.toml or a host CRuby (SPIN_CEXT_RUBY)' unless status.success?
     files = Dir.glob(File.join(root, '**/*'), File::FNM_DOTMATCH).select do |path|
       relative = path.delete_prefix(root + '/')
@@ -50,7 +50,7 @@ module CextExtconf
             copied = File.join(scratch, script.delete_prefix(root + '/'))
             output, errors, configured = Open3.capture3({'CC' => cc}, ruby, File.basename(copied), '--use-system-libraries', chdir: File.dirname(copied))
             raise Refusal, "extconf failed: #{output}#{errors}; provide [cext.*] in spin.toml" unless configured.success?
-            recipe(File.join(File.dirname(copied), 'Makefile'))
+            recipe(File.join(File.dirname(copied), 'Makefile'), out.lines.first.chomp)
           end
           # mkmf and extconf can embed absolute paths to generated vendor
           # archives. Preserve those references when publishing the cache.
@@ -101,7 +101,20 @@ module CextExtconf
     raise Refusal, 'extconf Makefile flag expansion exceeds 30 levels'
   end
 
-  def recipe(makefile)
+  # mkmf includes the extension's depend rules for generating C from templates.
+  def generate(makefile, sources, ruby)
+    dir = File.dirname(File.expand_path(makefile))
+    missing = sources.select { |path| File.dirname(path) == dir && path.end_with?('.c') && !File.file?(path) }
+    return if missing.empty?
+    rules = File.read(makefile).scan(/^([A-Za-z0-9_][A-Za-z0-9_. -]*):(?!=)/).flat_map { |match| match[0].split }
+    targets = missing.map { |path| File.basename(path) } & rules
+    return if targets.empty?
+    path = File.dirname(ruby) + File::PATH_SEPARATOR + ENV.fetch('PATH', '')
+    output, errors, status = Open3.capture3(CextRecord::MAKE_ENV.merge('PATH' => path), 'make', '--', *targets, chdir: dir)
+    raise Refusal, "make #{targets.join(' ')} failed: #{output}#{errors}" unless status.success?
+  end
+
+  def recipe(makefile, ruby = nil)
     values = variables(makefile)
     dir = File.dirname(makefile)
     get = ->(key) { expand(values.fetch(key, ''), values) }
@@ -119,6 +132,7 @@ module CextExtconf
         ['.c', *CextRecord::ASSEMBLY].map { |ext| stem + ext }.find { |candidate| File.file?(candidate) } || stem + '.c'
       end
     end.uniq
+    generate(makefile, sources, ruby) if ruby
     raise Refusal, 'extconf did not name its C sources' if sources.empty? || sources.any? { |path| !CextRecord.source?(path) }
     ruby_dirs = %w[hdrdir rubyhdrdir arch_hdrdir rubyarchhdrdir].map { |key| File.expand_path(get.call(key), dir) }.uniq
     words = Shellwords.split(%w[INCFLAGS CPPFLAGS CFLAGS].map { |key| get.call(key) }.join(' '))

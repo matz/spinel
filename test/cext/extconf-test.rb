@@ -102,4 +102,26 @@ Dir.mktmpdir('spinel-extconf-configure-') do |dir|
     previous ? ENV['SPIN_CEXT_RUBY'] = previous : ENV.delete('SPIN_CEXT_RUBY')
   end
 end
+Dir.mktmpdir('spinel-extconf-generate-') do |dir|
+  root = File.join(dir, 'gem')
+  ext = File.join(root, 'ext/made')
+  FileUtils.mkdir_p(ext)
+  File.write(File.join(ext, 'extconf.rb'), "require 'mkmf'\n$objs = %w[made.o part.o]\ncreate_makefile('made')\n")
+  File.write(File.join(ext, 'made.c'), 'void Init_made(void) {}')
+  File.write(File.join(ext, 'part.rb'), "puts 'int part(void) { return 7; }'\n")
+  File.write(File.join(ext, 'depend'), "part.c: part.rb\n\truby $(srcdir)/part.rb > $@\n")
+  sources = CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc').fetch(0).fetch('sources')
+  raise 'a generated source was not made' unless sources.map { |path| File.basename(path) } == %w[made.c part.c] && File.read(sources[1]).include?('return 7')
+  raise 'generated into package' if File.exist?(File.join(ext, 'part.c'))
+  File.delete(sources[1])
+  repaired = CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc')
+  raise 'lost generated source on cache repair' unless repaired.first.fetch('sources') == sources && File.file?(sources[1])
+  File.write(File.join(ext, 'part.rb'), "abort 'no template'\n")
+  begin
+    CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc')
+    raise 'a failed rule was accepted'
+  rescue CextExtconf::Refusal => error
+    raise unless error.message.start_with?('make part.c failed') && error.message.include?('no template')
+  end
+end
 puts 'extconf Makefile flags: OK'

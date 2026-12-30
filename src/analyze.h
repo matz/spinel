@@ -165,6 +165,7 @@ int an_subtree_has_ivar(const NodeTable *nt, int node, int depth);
    (analyze_const.c). Runs once the constants are registered, ahead of the
    folds that decide `defined?(K)`. */
 void an_const_presence(Compiler *c);
+void an_consts_never_set(Compiler *c);
 /* Whether the read at node id finds constant name assigned: the load
    record's answer at the read's point, the one an_const_presence asks of
    every read (analyze_const.c). */

@@ -48172,6 +48172,7 @@ void analyze_program(Compiler *c) {
   }
   AN_PHASE("procs_settled", an_lower_yielders(c));
   if (late_arm) an_unsplice_captured_block_params(c);
+  AN_STEP_V("an_consts_never_set", an_consts_never_set(c));
   AN_PHASE("proc_returns", an_phase_proc_returns(c));
   AN_PHASE("storage", an_phase_storage(c));
   AN_PHASE("value_types", an_phase_value_types(c));

@@ -74074,13 +74074,32 @@ static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByNam
   return nd;
 }
 
+/* Do constant paths a and b name the same constant as written: the same
+   segments down to the same plain constant, or both rooted (`::A::B`)? */
+static int rbself_same_path(const NodeTable *nt, int a, int b) {
+  while (a >= 0 && b >= 0) {
+    NodeKind ka = nt_kind(nt, a), kb = nt_kind(nt, b);
+    if (ka != kb) return 0;
+    const char *na = nt_str(nt, a, "name"), *nb = nt_str(nt, b, "name");
+    if (!na || !nb || !sp_streq(na, nb)) return 0;
+    if (ka == NK_ConstantReadNode) return 1;
+    if (ka != NK_ConstantPathNode) return 0;
+    a = nt_ref(nt, a, "parent"); b = nt_ref(nt, b, "parent");
+  }
+  return a < 0 && b < 0;
+}
+
 /* The builtin class module `mod` is mixed into, from pre-collected
    include/prepend/extend calls `mix[0..nmix)` and direct body-statement owner
-   map `stmt_cls[0..n0)`. NULL if mixed into multiple classes, a non-builtin,
-   or extended. */
+   map `stmt_cls[0..n0)`. NULL if mixed into multiple builtin classes, a
+   builtin this rewrite does not know, or extended; classes of the program's
+   own that include it beside the builtin do not count. A module defined under a path (`module Random::Formatter`)
+   passes that path as `mpath`: an argument naming it is the same path,
+   written out (`include Random::Formatter`). */
 static const char *rbself_module_host_indexed(Compiler *c, NodeTable *nt, const int *mix, int nmix,
-                                              const int *stmt_cls, int n0, const char *mod) {
+                                              const int *stmt_cls, int n0, const char *mod, int mpath) {
   const char *host = NULL;
+  int user_host = 0;
   for (int q = 0; q < nmix; q++) {
     int id = mix[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -74089,8 +74108,9 @@ static const char *rbself_module_host_indexed(Compiler *c, NodeTable *nt, const 
     int an; const int *av = nt_call_args(nt, id, &an);
     int names = 0;
     for (int i = 0; i < an; i++)
-      if (nt_kind(nt, av[i]) == NK_ConstantReadNode && nt_str(nt, av[i], "name") &&
-          sp_streq(nt_str(nt, av[i], "name"), mod))
+      if (mpath >= 0 ? rbself_same_path(nt, av[i], mpath)
+                     : nt_kind(nt, av[i]) == NK_ConstantReadNode && nt_str(nt, av[i], "name") &&
+                       sp_streq(nt_str(nt, av[i], "name"), mod))
         names++;
     if (!names) continue;
     if (sp_streq(nm, "extend")) return NULL;
@@ -74102,9 +74122,15 @@ static const char *rbself_module_host_indexed(Compiler *c, NodeTable *nt, const 
       target = class_def_key(c, stmt_cls[id]);
       if (!target || !rbself_top_level_def(c, stmt_cls[id])) return NULL;
     }
+    /* a class of the program's own that includes it too (`include
+       Random::Formatter` in a class with its own `bytes`): `self.bytes` is
+       the call a bare `bytes` makes there as well */
+    if (target && recv < 0 && !rbself_builtin(target) && !is_builtin_class_name(target)) { user_host = 1; continue; }
     if (!target || !rbself_builtin(target) || (host && !sp_streq(host, target))) return NULL;
     host = target;
   }
+  /* (not beside Array, whose rewrite also marks self as held boxed) */
+  if (host && user_host && rbself_kind(host) == 1) return NULL;
   return host;
 }
 
@@ -75034,7 +75060,12 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
       for (int mi = 0; mi < nmods; mi++) {
         int m = mods[mi];
         const char *mn = class_def_bare_key(c, m);
-        const char *host = mn ? rbself_module_host_indexed(c, nt, mix, nmix, stmt_cls, n0, mn) : NULL;
+        int mpath = -1;
+        if (!mn) {   /* `module Random::Formatter`: its path is what an include names */
+          int cp = class_def_path(nt, m);
+          if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) { mpath = cp; mn = class_def_key(c, m); }
+        }
+        const char *host = mn ? rbself_module_host_indexed(c, nt, mix, nmix, stmt_cls, n0, mn, mpath) : NULL;
         if (!host) continue;
         char *defs[512];
         int nd = rbself_defs_by_name(nt, mods, byn, nmods, mn, defs, 512);

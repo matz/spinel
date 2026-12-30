@@ -857,6 +857,12 @@ static const char *fx_key_list(sp_PolyArray *keys) {
    keyword, then **rest. A missing required keyword and an unknown key
    raise ArgumentError, as CRuby does. */
 static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVal kw) {
+  const pm_node_t *kr = ps->keyword_rest;
+  /* The anonymous slots start nil, which a splat reads as no arguments. */
+  if (kw.tag == SP_TAG_NIL && !ps->keywords.size && kr &&
+      (PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE) ||
+       (PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE) && !((const pm_keyword_rest_parameter_node_t *)kr)->name)))
+    return;
   sp_PolyPolyHash *h = kw.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kw);
   SP_GC_ROOT(h);
   sp_PolyArray *missing = sp_PolyArray_new(), *used = NULL;
@@ -891,7 +897,6 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
     sp_RbVal k = h->keys[h->order[i]];
     if (!sp_PolyArray_include(used, k)) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
   }
-  const pm_node_t *kr = ps->keyword_rest;
   if (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE)) {
     pm_constant_id_t rn = ((const pm_keyword_rest_parameter_node_t *)kr)->name;
     fx_frame_wb(f);   /* a default above can have moved the slots */
@@ -970,22 +975,24 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     *fx_local(f, (const pm_node_t *)p, p->name, 0) = v;
   }
   if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
-    sp_PolyArray *a = sp_PolyArray_new_cap(argc - npost - ai);
-    SP_GC_ROOT(a);
-    /* a ruby2_keywords method takes the keywords of the call as a flagged Hash at the end */
-    int flagkw = r2k && kwp && !npost && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
-                 argv[argc - 1].v.p == kwp && fx_is_hash(argv[argc - 1]);
-    while (ai < argc - npost) {
-      if (flagkw && ai == argc - 1) {
-        sp_RbVal fl = fx_r2k_flag_copy(sp_poly_as_poly_poly_hash(argv[ai++]));
-        sp_PolyArray_push(a, fl);
-      } else {
-        sp_PolyArray_push(a, argv[ai++]);
-      }
-    }
     pm_constant_id_t rn = ps->rest ? ((const pm_rest_parameter_node_t *)ps->rest)->name : 0;
-    fx_frame_wb(f);   /* a default above can have moved the slots */
-    *(rn ? fx_local(f, ps->rest, rn, 0) : &f->anon[0]) = sp_box_poly_array(a);
+    if (rn || ai < argc - npost) {
+      sp_PolyArray *a = sp_PolyArray_new_cap(argc - npost - ai);
+      SP_GC_ROOT(a);
+      /* a ruby2_keywords method takes the keywords of the call as a flagged Hash at the end */
+      int flagkw = r2k && kwp && !npost && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
+                   argv[argc - 1].v.p == kwp && fx_is_hash(argv[argc - 1]);
+      while (ai < argc - npost) {
+        if (flagkw && ai == argc - 1) {
+          sp_RbVal fl = fx_r2k_flag_copy(sp_poly_as_poly_poly_hash(argv[ai++]));
+          sp_PolyArray_push(a, fl);
+        } else {
+          sp_PolyArray_push(a, argv[ai++]);
+        }
+      }
+      fx_frame_wb(f);   /* a default above can have moved the slots */
+      *(rn ? fx_local(f, ps->rest, rn, 0) : &f->anon[0]) = sp_box_poly_array(a);
+    }
   } else if (ps->rest && !PM_NODE_TYPE_P(ps->rest, PM_IMPLICIT_REST_NODE)) {
     fx_unsupported(ps->rest, "rest parameter");
   }

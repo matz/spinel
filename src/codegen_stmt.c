@@ -21876,13 +21876,14 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
   emit_boxed_writer_arms_h(c, base, nm, objp, src, at_eff, at_eff_h, argv[0], tv, tval, 0, 0, -1, 0, -1, b);
   if (bi_arm) {
     buf_puts(b, " default: {\n");
-    int vb = view_substitute_temp(recv, tv);
-    if (boxed_rhs) bind_poly_arg_temp(c, argv[0], TY_POLY, tval);
+    ViewMark vb = view_mark();
+    view_substitute_temp(recv, tv);
+    if (boxed_rhs) view_bind_typed_temp(c, argv[0], tval, TY_POLY);
     else view_substitute_temp(argv[0], tval);
     int va = view_push_arm(id, g_arm.prbd_skip, g_arm.builtin_arm);
     emit_effect_stmt(c, id, b, indent + 1);
     view_pop(c, va);
-    view_unbind(vb);
+    view_unwind(vb);
     emit_indent(b, indent); buf_puts(b, "break; }");
   } else {
     char bx[32]; snprintf(bx, sizeof bx, "_t%d", tv);

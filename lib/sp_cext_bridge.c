@@ -1105,6 +1105,13 @@ extern sp_bool sp_str_valid_encoding(const char *);
 int sp_cext_enc_coderange(VALUE value) {
     return sp_str_is_ascii7(RSTRING_PTR(value)) ? ENC_CODERANGE_7BIT : ENC_CODERANGE_UNKNOWN;
 }
+int rb_enc_str_asciicompat_p(VALUE value) {
+    rb_encoding *enc=rb_enc_get(value);
+    return enc==&utf8 || enc==&ascii8bit || enc==&usascii;
+}
+int rb_enc_str_asciionly_p(VALUE value) {
+    return rb_enc_str_asciicompat_p(value) && rb_enc_str_coderange(value)==ENC_CODERANGE_7BIT;
+}
 int rb_enc_str_coderange(VALUE value) {
     const char *bytes=RSTRING_PTR(value);
     if(sp_str_ascii_only(bytes))return ENC_CODERANGE_7BIT;

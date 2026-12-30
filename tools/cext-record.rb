@@ -141,6 +141,7 @@ module CextRecord
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
     rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
     rb_enc_mbminlen
+    rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze

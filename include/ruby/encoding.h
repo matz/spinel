@@ -23,6 +23,8 @@ VALUE rb_enc_from_encoding(rb_encoding *);
 VALUE rb_enc_associate(VALUE, rb_encoding *);
 VALUE rb_enc_associate_index(VALUE, int);
 int rb_enc_str_coderange(VALUE);
+int rb_enc_str_asciicompat_p(VALUE);
+int rb_enc_str_asciionly_p(VALUE);
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 /* the bytes are copied, where CRuby points at them */

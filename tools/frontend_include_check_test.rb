@@ -224,6 +224,19 @@ Dir.mktmpdir("frontend-include-test") do |dir|
   git_ok!(dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-gpg-sign", "-m", "allow non-ascii nested")
   _out, err, st = run_check(dir, "--rev", "HEAD")
   assert(st.success?, "--rev allowlist accepts non-ASCII nested path (err=#{err})")
+
+  # 11. Hidden files and files under hidden directories are scanned in working-tree
+  #     mode just as in Git modes.
+  write_file("#{dir}/src/.hidden.c", "#include \"codegen.h\"\n")
+  _out, err, st = run_check(dir)
+  assert(!st.success? && err.include?("src/.hidden.c:1: non-codegen file includes codegen.h"),
+         "working-tree mode catches hidden src/ file (err=#{err})")
+  FileUtils.rm("#{dir}/src/.hidden.c")
+  write_file("#{dir}/src/.hiddendir/probe.c", "#include \"../codegen_probe.h\"\n")
+  _out, err, st = run_check(dir)
+  assert(!st.success? && err.include?("src/.hiddendir/probe.c:1: non-codegen file includes codegen_probe.h"),
+         "working-tree mode catches file inside hidden dir (err=#{err})")
+  FileUtils.rm_rf("#{dir}/src/.hiddendir")
 end
 
 puts "frontend-include-check-test: #{$passed} passed, #{$failed} failed"

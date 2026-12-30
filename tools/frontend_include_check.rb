@@ -85,7 +85,7 @@ def read_tree(root, mode, rev)
   else
     src_root = File.join(root, "src")
     if File.directory?(src_root)
-      Dir.glob("**/*.{c,h,inc}", base: src_root).sort.each do |rel|
+      Dir.glob("**/*.{c,h,inc}", File::FNM_DOTMATCH, base: src_root).sort.each do |rel|
         full = File.join(src_root, rel)
         next unless File.file?(full)
         files["src/#{rel}".b] = File.binread(full)

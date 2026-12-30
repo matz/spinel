@@ -398,7 +398,8 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
     const char *actual=o && o->cext_type ? o->cext_type->wrap_struct_name : type_word(value);
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",actual,type->wrap_struct_name);
 }
-void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
+void **sp_cext_data_slot(VALUE value) { return &data_object(value)->cext_data; }
+void *sp_cext_data_ptr(VALUE value) { return *sp_cext_data_slot(value); }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
 /* CRuby's float_out_of_range */
 static void float_out_of_range(double d,const char *type) {

@@ -470,12 +470,15 @@ void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *
 int rb_typeddata_is_kind_of(VALUE, const rb_data_type_t *);
 void *rb_check_typeddata(VALUE, const rb_data_type_t *);
 void *sp_cext_data_ptr(VALUE);
+void **sp_cext_data_slot(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);
 #define TypedData_Wrap_Struct(k,t,p) rb_data_typed_object_wrap((k),(p),(t))
 #define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
 #define Check_TypedStruct(v,t) rb_check_typeddata((VALUE)(v),(t))
 #define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)Check_TypedStruct((v),(t)))
-#define DATA_PTR(v) sp_cext_data_ptr(v)
+#define DATA_PTR(v) (*sp_cext_data_slot(v))
+#define RTYPEDDATA_DATA(v) DATA_PTR(v)
+#define RTYPEDDATA_GET_DATA(v) sp_cext_data_ptr(v)
 #define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
 char *sp_cext_string_ptr(VALUE);
 long sp_cext_string_len(VALUE);

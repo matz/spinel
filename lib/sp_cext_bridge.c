@@ -1031,6 +1031,8 @@ VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
     return value;
 }
 size_t sp_cext_hash_size(VALUE hash) { return (size_t)sp_cext_hash_len(sp_cext_rbval(hash)); }
+size_t rb_hash_size_num(VALUE hash) { return sp_cext_hash_size(hash); }
+VALUE rb_hash_size(VALUE hash) { return SIZET2NUM(rb_hash_size_num(hash)); }
 VALUE rb_hash_lookup2(VALUE hash,VALUE key,VALUE fallback) {
     sp_RbVal value;
     return sp_cext_hash_find(sp_cext_rbval(hash),sp_cext_rbval(key),&value) ? sp_cext_value(value) : fallback;

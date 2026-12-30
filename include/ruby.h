@@ -336,6 +336,8 @@ VALUE rb_hash_freeze(VALUE);
 /* the callback answers ST_CONTINUE or ST_STOP */
 void rb_hash_foreach(VALUE, int (*)(VALUE, VALUE, VALUE), VALUE);
 size_t sp_cext_hash_size(VALUE);
+size_t rb_hash_size_num(VALUE);
+VALUE rb_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_pop(VALUE);

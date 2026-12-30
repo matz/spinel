@@ -503,6 +503,7 @@ VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("
 VALUE rb_ary_aref(int n,const VALUE *args,VALUE v) { (void)n;(void)args;(void)v;DENIED("rb_ary_aref"); }
 VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }
+const VALUE *rb_array_const_ptr(VALUE v) { (void)v;DENIED("RARRAY_CONST_PTR"); }
 VALUE rb_ary_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_ary_subseq"); }
 VALUE rb_ary_dup(VALUE ary) { (void)ary; DENIED("rb_ary_dup"); }
 VALUE rb_ary_freeze(VALUE ary) { (void)ary; DENIED("rb_ary_freeze"); }

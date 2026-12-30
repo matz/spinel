@@ -36428,6 +36428,8 @@ int block_settle_types(Compiler *c, int blk, const BlockSig *s,
     int nil_int = i < s->P + s->O && fl && (ty_is_int_or_float(at)) && !g_promote_mode;
     if ((fl & BS_ABSENT) && !nil_int) at = ty_unify(at, TY_POLY);
     if ((fl & BS_NIL) && (ty_is_int_or_float(at)) && !nil_int) at = TY_POLY;
+    /* (a true/false, a Symbol or a Range has no nil of its own: boxed, as ty_unify has it) */
+    if ((fl & BS_NIL) && at != TY_UNKNOWN && at != TY_NIL && !ty_is_int_or_float(at) && !an_ty_holds_nil(at)) at = TY_POLY;
     TyKind was = lv->type, m = ty_unify(lv->type, at);
     /* what the sites bind says what the parameter IS; an array kind the
        usage pass guessed from a push inside the block (`s << "z"` on a

@@ -669,6 +669,8 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
    does not take: written into pre after the arguments run; 0 where none
    is raised. */
 int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre) {
+  /* An undefined allocator raises before initialize checks its arguments. */
+  if (ci >= 0 && c->classes[ci].cext_extension && c->classes[ci].cext_allocator < 0) return 0;
   const NodeTable *nt = c->nt;
   MethodLookup iml = { .def_class = -1 };
   int initm = cplan_hook_target(c, id, ci, "initialize", &iml);
@@ -6540,6 +6542,13 @@ static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b)
    a local holding that class use the same allocation/default decision. */
 static void emit_object_constructor(Compiler *c, int id, int ci, CtorPlan cp, const char *rcls,
                                     int argc, const int *argv, Buf *b) {
+  if (c->classes[ci].cext_extension && c->classes[ci].cext_allocator < 0) {
+    int mark = g_argov.n;
+    emit_args_run(c, argv, argc);
+    emit_obj_alloc_expr(c, ci, rcls, b);
+    view_unbind(mark);
+    return;
+  }
   if (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)) {
     emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(c->nt, id, "arguments"), id, rcls, b);
     return;

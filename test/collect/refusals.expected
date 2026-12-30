@@ -3076,6 +3076,18 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/cond_include_module_brings_math.rb [promote] rc=1
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_extend_brings_extend.rb [default] rc=1
+spinel: test/reject/conditional_extend_brings_extend.rb:5: unsupported call: node N (CallNode `extend`) recv=ConstantReadNode/ty48 argc=2 arg0ty48
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_brings_extend.rb [promote] rc=1
+spinel: test/reject/conditional_extend_brings_extend.rb:5: unsupported call: node N (CallNode `extend`) recv=ConstantReadNode/ty48 argc=2 arg0ty48
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_nested_name.rb [default] rc=1
+spinel: test/reject/conditional_extend_nested_name.rb:5: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_nested_name.rb [promote] rc=1
+spinel: test/reject/conditional_extend_nested_name.rb:5: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/conditional_nested_capture_include.rb [default] rc=1
 spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/conditional_nested_capture_include.rb [promote] rc=1

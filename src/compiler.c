@@ -10110,30 +10110,53 @@ static int cvm_names_comparable(Compiler *c, const LrMixin *m) {
 }
 /* Does module mod reach module want (want < 0: Comparable): it, or a
    module it includes before `at`, as cvm_mixin_before counts them, that
-   reaches it? */
-static int cvm_mod_reaches(Compiler *c, int mod, int want, int at, int d) {
+   reaches it? Each module is visited once (*seen, made on the first
+   step down, marks them). */
+static int cvm_mod_reaches(Compiler *c, int mod, int want, int at, char **seen) {
   if (mod == want && want >= 0) return 1;
-  if (mod < 0 || mod >= c->nclasses || d > 8) return 0;
+  if (mod < 0 || mod >= c->nclasses) return 0;
   int n = 0;
   const LrMixin *mx = elab_class_mixins(c, mod, &n);
   for (int j = 0; j < n; j++) {
     if (mx[j].kind != LR_INCLUDE || !cvm_mixin_before(c, &mx[j], at)) continue;
-    if (want < 0 ? cvm_names_comparable(c, &mx[j]) : cvm_mod_reaches(c, mx[j].mod, want, at, d + 1)) return 1;
+    if (want < 0 && cvm_names_comparable(c, &mx[j])) return 1;
+    int sub = mx[j].mod;
+    if (sub < 0 || sub >= c->nclasses) continue;
+    if (!*seen) *seen = calloc((size_t)c->nclasses, 1);
+    if ((*seen)[sub]) continue;
+    (*seen)[sub] = 1;
+    if (cvm_mod_reaches(c, sub, want, at, seen)) return 1;
   }
   return 0;
 }
 /* Is want on class k's singleton chain through an extend of k or of a
    superclass that runs before `at`? */
 static int cvm_extended_before(Compiler *c, int k, int want, int at) {
-  for (int a = k, d = 0; a >= 0 && a < c->nclasses && d < 64; a = c->classes[a].parent, d++) {
+  char *seen = NULL;
+  int hit = 0;
+  for (int a = k, d = 0; !hit && a >= 0 && a < c->nclasses && d < 64; a = c->classes[a].parent, d++) {
     int n = 0;
     const LrMixin *mx = elab_class_mixins(c, a, &n);
-    for (int j = 0; j < n; j++) {
+    for (int j = 0; !hit && j < n; j++) {
       if (mx[j].kind != LR_EXTEND || !cvm_mixin_before(c, &mx[j], at)) continue;
-      if (want < 0 && cvm_names_comparable(c, &mx[j])) return 1;
-      if (cvm_mod_reaches(c, mx[j].mod, want, at, 0)) return 1;
+      if (want < 0 && cvm_names_comparable(c, &mx[j])) hit = 1;
+      else if (cvm_mod_reaches(c, mx[j].mod, want, at, &seen)) hit = 1;
     }
   }
+  free(seen);
+  return hit;
+}
+/* Does module mod carry a builtin module (`include Kernel`), or one
+   Spinel can't name, through its mixins of any kind? Each module is
+   visited once. */
+static int cvm_mod_has_builtin(Compiler *c, int mod, char *seen) {
+  if (mod < 0 || mod >= c->nclasses) return 1;
+  if (seen[mod]) return 0;
+  seen[mod] = 1;
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod, &n);
+  for (int j = 0; j < n; j++)
+    if (cvm_mod_has_builtin(c, mx[j].mod, seen)) return 1;
   return 0;
 }
 /* Does the program leave the class-match test of a module label alone:
@@ -10142,8 +10165,10 @@ static int cvm_extended_before(Compiler *c, int k, int want, int at) {
    equal?` in M's singleton, a method_missing that takes an undefined
    extend's call, an own send or class_eval that carries it), and no
    prepend of a builtin module or into Module, Class or a root class
-   (`class Module; prepend Kernel; end` puts Kernel#=== in front)? Asked
-   once per program. */
+   (`class Module; prepend Kernel; end` puts Kernel#=== in front), and no
+   prepend of a module that carries a builtin one (`module W; include
+   Kernel; end` then `M.singleton_class.prepend(W)`)? Asked once per
+   program. */
 static int cvm_program_plain(Compiler *c) {
   static const Compiler *memo_c = NULL;
   static int memo = 0;
@@ -10159,7 +10184,12 @@ static int cvm_program_plain(Compiler *c) {
     const char *kn = c->classes[k].name;
     int core = kn && (sp_streq(kn, "Module") || sp_streq(kn, "Class") || is_object_root(kn));
     for (int j = 0; ok && j < n; j++)
-      if ((mx[j].kind == LR_PREPEND || mx[j].kind == LR_SG_PREPEND) && (core || mx[j].mod < 0)) ok = 0;
+      if (mx[j].kind == LR_PREPEND || mx[j].kind == LR_SG_PREPEND) {
+        if (core || mx[j].mod < 0) { ok = 0; break; }
+        char *seen = calloc((size_t)c->nclasses, 1);
+        if (cvm_mod_has_builtin(c, mx[j].mod, seen)) ok = 0;
+        free(seen);
+      }
   }
   memo_c = c; memo = ok;
   return ok;

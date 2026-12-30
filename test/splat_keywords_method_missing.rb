@@ -31,6 +31,13 @@ class UndefThrow < Missing
   undef_method :throw
   def go_throw(a) = throw(*a, k: value(2))
 end
+class LateUndefThrow < Missing
+  def run_late(a, kw) = throw(*a, **kw)
+end
+p catch(:late) { LateUndefThrow.new.run_late(value([:late, 11]), {}) }
+class LateUndefThrow
+  undef_method :throw
+end
 class UndefSprintf
   def method_missing(name, *args, **opts, &block) = [name, args, opts, block&.call(4)]
   undef_method :sprintf

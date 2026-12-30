@@ -10,6 +10,7 @@
 7
 "8"
 "9"
+11
 [:throw, [], {k: 2}, nil]
 [:throw, [1, 2], {k: 2}, nil]
 [:sprintf, [], {k: 2}, nil]

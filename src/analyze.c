@@ -27071,6 +27071,12 @@ static int splat_beside_rest(Compiler *c, int id, const char *name, int *lo, int
   if (variadic) *variadic = h < 0;
   return 1;
 }
+static int splat_undef_at(Compiler *c, int id, int k, const char *name) {
+  if (cplan_undef_proved(c, id, k, name)) return 1;
+  for (int a = k, n = 0; a >= 0 && n <= c->nclasses; a = c->classes[a].parent, n++)
+    if ((c->classes[a].core_slot >= 0 || class_is_builtin_reopen(c, a)) && cplan_undefined(c, a, 0, name)) return 0;
+  return cplan_undef_first(c, id, k, name);
+}
 /* Does call id hand keywords beside its splat to a method_missing: its receiver an object of the program's whose class
    has no method name, a builtin's neither? That takes them as keywords, where a call per count has them as a Hash. */
 static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc, const char *name) {
@@ -27104,12 +27110,12 @@ static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc,
   }
   if (k < 0 || call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0 ||
       call_target(c, id, k, name, 0, NULL) >= 0) return 0;
-  if (cplan_undefined(c, k, 0, name)) return 1;
+  if (splat_undef_at(c, id, k, name)) return 1;
   const char *root = comp_super_builtin_root(c, k, NULL);
   if (root && !sp_streq(root, "BasicObject") && !comp_chain_core_answers(c, k, name)) {
     int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
-    if ((oc >= 0 && cplan_undefined(c, oc, 0, name) && !builtin_answers_ahead_of(root, name, "Object")) ||
-        (kc >= 0 && cplan_undefined(c, kc, 0, name) && !builtin_answers_ahead_of(root, name, "Kernel")))
+    if ((oc >= 0 && splat_undef_at(c, id, oc, name) && !builtin_answers_ahead_of(root, name, "Object")) ||
+        (kc >= 0 && splat_undef_at(c, id, kc, name) && !builtin_answers_ahead_of(root, name, "Kernel")))
       return 1;
   }
   if (comp_chain_builtin_answers(c, k, name)) return 0;

@@ -1,0 +1,16 @@
+field [:id, :title]
+[:x, :y]
+log [2, "x", "y"]
+1
+"t"
+3
+:k
+8
+[:id, :title, :size, :kind]
+{size: "rw", kind: "ro"}
+false
+true
+own [:q]
+5
+[:r, [:z]]
+[:rr, 1]

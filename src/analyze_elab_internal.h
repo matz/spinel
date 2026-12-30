@@ -243,6 +243,7 @@ struct LoadRecord {
   unsigned char names_off, off_at[15];
   unsigned char names_text_any;   /* ...a class_eval of a text the first step did not read, and names_else_any another cause */
   unsigned char names_else_any;
+  unsigned char names_code_any;   /* ...and another cause than an attr_* of a computed name, whose methods run no code */
   int code_ask;                   /* the asks elab_code_may_redefine made, and whether one is on: its memo keys */
   unsigned char code_asking;
   const ElabMade *more[2];        /* ...and while it is on, the names the walk's macros made, which names does not hold */

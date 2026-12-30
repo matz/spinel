@@ -12711,6 +12711,8 @@ sp_PolyArray *sp_sock_gethostbyname(sp_RbVal host, sp_bool text);
 sp_PolyArray *sp_sock_gethostbyaddr(sp_RbVal addr, sp_RbVal family);
 /* a port given as an Integer, a numeric String or a service name (lib/sp_io.c) */
 sp_int sp_sock_port_arg(sp_RbVal v);
+sp_int sp_sock_port_arg_tcp(sp_RbVal v);
+sp_int sp_sock_port_arg_udp(sp_RbVal v);
 const char *sp_sock_host_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */

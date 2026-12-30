@@ -2299,8 +2299,9 @@ void emit_sock_port_arg(Compiler *c, int arg, Buf *b) {
    both evaluated in their order, and converted once both are, as CRuby does.
    A host is nil, a String or an IPv4 address as an Integer
    (sp_sock_host_arg), a port nil, an Integer or a String
-   (sp_sock_port_arg). */
-void emit_sock_host_port(Compiler *c, int host, int port, int *th, int *tp, Buf *b) {
+   (sp_sock_port_arg). `st` is "_tcp" or "_udp" where the socket's type
+   says which service a name is, "" where the call has none. */
+void emit_sock_host_port(Compiler *c, int host, int port, const char *st, int *th, int *tp, Buf *b) {
   int vh = ++g_tmp, vp = ++g_tmp;
   *th = ++g_tmp;
   *tp = ++g_tmp;
@@ -2308,7 +2309,7 @@ void emit_sock_host_port(Compiler *c, int host, int port, int *th, int *tp, Buf 
   emit_root_boxed_node(c, port, vp, " ", b);
   if (host >= 0) emit_root_cstrf(b, *th, " ", "sp_sock_host_arg(_t%d)", vh);
   else emit_root_cstr(b, *th, "NULL", " ");
-  buf_printf(b, "sp_int _t%d = sp_sock_port_arg(_t%d); ", *tp, vp);
+  buf_printf(b, "sp_int _t%d = sp_sock_port_arg%s(_t%d); ", *tp, st, vp);
 }
 
 /* [end0, end1] of a socket pair: Socket.pair(domain, type[, protocol]), or
@@ -2351,11 +2352,10 @@ int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b) {
     if (npos > 2 + k) emit_root_boxed_node(c, argv[2 + k], tl[k], " ", b);
     else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tl[k]);
   }
-  buf_printf(b, "sp_RbVal _t%d = ", tt);
-  if (tv >= 0) emit_boxed(c, tv, b); else buf_puts(b, "sp_box_nil()");
-  buf_puts(b, "; ");
+  if (tv >= 0) emit_root_boxed_node(c, tv, tt, " ", b);
+  else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tt);
   emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
-  buf_printf(b, "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, "
+  buf_printf(b, "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg_tcp(_t%d), _t%d, _t%d, "
                 "_t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
              tn, tp, tl[0], tl[1], tt, tt);
   return 1;
@@ -2614,7 +2614,7 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
     }
     if (tcp) {
       int th, tp;
-      buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], &th, &tp, b);
+      buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "_tcp", &th, &tp, b);
       buf_printf(b, "sp_sock_tcp_socket(_t%d, _t%d); })", th, tp);
       return 1;
     }
@@ -2640,7 +2640,7 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
       unsupported_feature(c, id, "Socket.tcp_server_sockets with a block is not supported: call it without one and close the Sockets in an ensure");
     {
       int th, tp;
-      buf_puts(b, "({ "); emit_sock_host_port(c, argc == 2 ? argv[0] : -1, argv[argc - 1], &th, &tp, b);
+      buf_puts(b, "({ "); emit_sock_host_port(c, argc == 2 ? argv[0] : -1, argv[argc - 1], "_tcp", &th, &tp, b);
       buf_printf(b, "sp_sock_tcp_server_sockets(_t%d, _t%d); })", th, tp);
     }
     return 1;
@@ -2665,7 +2665,7 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
   }
   case SOCKOP_GETADDRINFO: {
     int th, tp, tv[4];
-    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], &th, &tp, b);
+    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "", &th, &tp, b);
     emit_root_boxed_args4(c, argv, argc, 2, tv, b);
     int tr = ++g_tmp;
     buf_printf(b, "int _t%d = ", tr);

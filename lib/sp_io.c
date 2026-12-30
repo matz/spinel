@@ -4553,7 +4553,7 @@ sp_File *sp_sock_tcp_client(const char *host, sp_int port) {SP_GC_ROOT_STR(host)
   return sp_io_fdopen_sock(fd, SPL("tcp"));
 }
 const char *sp_sock_host_arg(sp_RbVal v);
-sp_int sp_sock_port_arg(sp_RbVal v);
+sp_int sp_sock_port_arg_tcp(sp_RbVal v);
 /* TCPSocket.new(host, port, local_host, local_port, connect_timeout:
    seconds): a connect nothing answers within the seconds raises CRuby's
    IO::TimeoutError, which names the address it was waiting on. A refusal or
@@ -4567,8 +4567,9 @@ sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_
   const char *lh = sp_sock_host_arg(local_host);
   SP_GC_ROOT_STR(lh);
   int bound = local_host.tag != SP_TAG_NIL || local_port.tag != SP_TAG_NIL;
-  sp_int lp = bound ? sp_sock_port_arg(local_port) : 0;
-  int fd = sp_net_connect_from(host, (int)port, lh, bound ? sp_sock_int_arg(lp) : SP_NET_NO_LOCAL, timeout_s);
+  sp_int lp = bound ? sp_sock_port_arg_tcp(local_port) : 0;
+  int lport = bound ? sp_sock_int_arg(lp) : 0;
+  int fd = sp_net_connect_from(host, (int)port, lh, bound ? &lport : NULL, timeout_s);
   if (fd < 0 && sp_net_take_connect_timeout()) {
     char ip[64] = "";
     int p = sp_net_connect_timeout_ip(ip, (int)sizeof ip);
@@ -4828,6 +4829,8 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
   return port;
 }
 sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
+sp_int sp_sock_port_arg_tcp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_STREAM); }
+sp_int sp_sock_port_arg_udp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_DGRAM); }
 /* A host argument: nil (NULL), a String, or an IPv4 address as an Integer
    (Socket::INADDR_ANY), as CRuby's getaddrinfo takes one */
 const char *sp_sock_host_arg(sp_RbVal v) {

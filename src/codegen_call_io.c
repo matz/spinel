@@ -426,7 +426,7 @@ void emit_io_socket_send_call(Compiler *c, const char *r, int argc, const int *a
   if (argc == 4) {
     int th, tp;
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tsd);
-    emit_sock_host_port(c, argv[2], argv[3], &th, &tp, b);
+    emit_sock_host_port(c, argv[2], argv[3], "_udp", &th, &tp, b);
     buf_printf(b, "sp_sock_send_to(%s, _t%d, (sp_int)sp_str_byte_len(_t%d), ", r, tsd, tsd);
     emit_int_expr(c, argv[1], b);
     buf_printf(b, ", _t%d, _t%d); })", th, tp);
@@ -829,7 +829,7 @@ static void emit_io_socket_call(Compiler *c, const NodeTable *nt, const SockArm 
   case SOCK_OP_BIND:
   case SOCK_OP_CONNECT: {
     int th, tp;
-    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], &th, &tp, b);
+    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "_udp", &th, &tp, b);
     buf_printf(b, "%s(%s, _t%d, _t%d); })", sa->fn, r, th, tp);
     break;
   }

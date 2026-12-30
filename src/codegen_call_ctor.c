@@ -5464,14 +5464,14 @@ static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const 
      IS an sp_File with a socket-kind mode label (#2922). */
   if (sp_streq(cn, "TCPServer") && argc >= 1) {
     int th, tp;
-    buf_puts(b, "({ "); emit_sock_host_port(c, argc >= 2 ? argv[0] : -1, argv[argc >= 2], &th, &tp, b);
+    buf_puts(b, "({ "); emit_sock_host_port(c, argc >= 2 ? argv[0] : -1, argv[argc >= 2], "_tcp", &th, &tp, b);
     buf_printf(b, "sp_sock_tcp_server(_t%d, _t%d); })", th, tp);
     return 1;
   }
   if (sp_streq(cn, "TCPSocket") && argc >= 2) {
     if (emit_tcp_connect_from(c, argc, argv, b)) return 1;
     int th, tp;
-    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], &th, &tp, b);
+    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "_tcp", &th, &tp, b);
     buf_printf(b, "sp_sock_tcp_client(_t%d, _t%d); })", th, tp);
     return 1;
   }

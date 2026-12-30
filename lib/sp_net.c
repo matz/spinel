@@ -1569,9 +1569,9 @@ static int sp_net_bind_local(int fd, const struct addrinfo *local, const struct 
     return bind(fd, l->ai_addr, l->ai_addrlen);
 }
 
-/* `local_port` is the local address's port, or SP_NET_NO_LOCAL for a connect
+/* `local_port` is the local address's port, or NULL for a connect
    from wherever the system picks, which has no `local_host` either. */
-static int sp_net_connect_impl(const char *host, int port, const char *local_host, int local_port,
+static int sp_net_connect_impl(const char *host, int port, const char *local_host, const int *local_port,
                                int has_timeout, double timeout_s) {
     SP_STACK_ASK(6144);
     sp_net_connect_failed_len = 0;
@@ -1592,8 +1592,8 @@ static int sp_net_connect_impl(const char *host, int port, const char *local_hos
     sp_fiber_defer_inject();
     struct addrinfo *local = NULL;
     int at_local = 0;
-    if (local_port != SP_NET_NO_LOCAL) {
-        snprintf(portbuf, sizeof(portbuf), "%d", local_port);
+    if (local_port) {
+        snprintf(portbuf, sizeof(portbuf), "%d", *local_port);
         at_local = sp_net_resolve(sp_net_host_name(local_host), portbuf, &hints, &local) != 0;
     }
     /* One deadline for every address the name resolves to, started after
@@ -1638,7 +1638,7 @@ static int sp_net_connect_impl(const char *host, int port, const char *local_hos
 }
 
 int sp_net_connect(const char *host, int port) {
-    return sp_net_connect_impl(host, port, NULL, SP_NET_NO_LOCAL, 0, 0.0);
+    return sp_net_connect_impl(host, port, NULL, NULL, 0, 0.0);
 }
 
 /* The address of sp_net_connect's last failed connect, packed into out;
@@ -1689,12 +1689,12 @@ int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s)
 
 /* sp_net_connect with a deadline of timeout_s seconds, from a local address
    (see sp_net.h). */
-int sp_net_connect_from(const char *host, int port, const char *local_host, int local_port, double timeout_s) {
+int sp_net_connect_from(const char *host, int port, const char *local_host, const int *local_port, double timeout_s) {
     sp_net_connect_timed_out = 0;
     return sp_net_connect_impl(host, port, local_host, local_port, timeout_s >= 0, timeout_s);
 }
 int sp_net_connect_timeout(const char *host, int port, double timeout_s) {
-    return sp_net_connect_from(host, port, NULL, SP_NET_NO_LOCAL, timeout_s);
+    return sp_net_connect_from(host, port, NULL, NULL, timeout_s);
 }
 
 /* Whether this worker's last timed connect gave up on its deadline; clears it. */

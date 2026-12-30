@@ -49,3 +49,4 @@ p TextScan.api_version
 p TextScan.known_7bit(+"caf\u00e9")[1]
 ascii = +"plain"
 p TextScan.known_7bit(ascii)[0]
+%w[UTF-8 US-ASCII ASCII-8BIT UTF-16LE UTF-16BE].each { |name| p TextScan.widths(name) }

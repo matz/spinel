@@ -1,3 +1,5 @@
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "implicit_calls.h"
 #include "implied_calls.h"
@@ -2108,7 +2110,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     if (npc > 0) return g_gsub_dispatch_id == id ? 0 : emit_gsub_block_split(c, id, recv, b);
   }
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  if (argc != 1) return 0;
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;   /* (a whole list is no pattern) */
   int reidx = re_lit_index(c, argv[0]);
   int strpat = 0, dynre = 0, polypat = 0;
   if (reidx < 0) {
@@ -4052,8 +4054,10 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
       else { buf_printf(b, "_t%d > 0 ? sp_PolyArray_get(_t%d, 0) : sp_box_nil()", tn, ta); start = 1; }
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);"
                     " for (sp_int _t%d = %d; _t%d < _t%d; _t%d++)"
-                    " _t%d = %s(_t%d, sp_PolyArray_get(_t%d, _t%d)); ",
-                 tacc, ti, start, ti, tn, ti, tacc, pfn, tacc, ta, ti);
+                    " ",
+                 tacc, ti, start, ti, tn, ti);
+      if (ext_classes_on()) buf_printf(b, "sp_ext_sub_recv(_t%d, \"%s\"), ", tacc, pop);
+      buf_printf(b, "_t%d = %s(_t%d, sp_PolyArray_get(_t%d, _t%d)); ", tacc, pfn, tacc, ta, ti);
       /* the fold accumulates boxed; unbox to the call's inferred scalar type
          so `c = [].reduce(5, :+)` lands in an sp_int slot (#2365) */
       {
@@ -4547,6 +4551,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (rbt == TY_NIL && acc_ty != TY_POLY && !fold_seed_slot_has_no_nil(acc_ty) &&
              !comp_ty_value_obj(c, acc_ty)) {
       buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), NULL)");
+    }
+    /* (a `break` or a `return`, in parentheses or not, gives no value, and renders as 0) */
+    else if (acc_ty == TY_POLY && (nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_BreakNode ||
+                                   nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_ReturnNode)) {
+      buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), sp_box_nil())");
     }
     else emit_expr(c, bb[bn - 1], &tail);
     g_pre = saved_pre;
@@ -13913,7 +13922,7 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
    `&blk` used only by `.call`/`.nil?`) has no function of its own, and its
    arm was dropped, so the ancestor's method ran for that class (#3399 made
    the clone for the poly dispatch). -1 when neither exists. */
-/* dispatch_arm_scope, arm_takes_blk, and dispatch_arms_disagree are defined in call_plan.c / call_plan.h. */
+/* dispatch_arm_scope and arm_takes_blk are defined in call_plan.c / call_plan.h. */
 
 /* The method the shared temps of a dispatch on cid are laid out for when
    cid's chain has none: the first arm's, which every arm takes alike
@@ -15133,7 +15142,7 @@ static int disp_delegated_oint(Compiler *c, int cid, const char *name, int is_vi
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     if (c->classes[ds[i]].unreferenced) continue;
-    int kmi = call_target(c, call_id, ds[i], name, 0, NULL);
+    int kmi = cplan_method_target(c, call_id, ds[i], name, 0, NULL);
     if (kmi >= 0 && disp_arm_oint_or_nil(&c->scopes[kmi])) return 1;
   }
   return 0;

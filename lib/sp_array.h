@@ -276,6 +276,8 @@ sp_oint sp_IntArray_max_o(sp_IntArray *a);
 int sp_StrArray_has_nil(sp_StrArray *a);
 sp_strelem sp_StrArray_min_e(sp_StrArray *a);
 sp_strelem sp_StrArray_max_e(sp_StrArray *a);
+void sp_ext_sub_elem(const char *s, const char *name);
+void sp_ext_sub_cmps(sp_StrArray *a);
 static inline const char *sp_StrArray_min(sp_StrArray *a){sp_strelem e=sp_StrArray_min_e(a);return SP_SEB(e);}
 static inline const char *sp_StrArray_max(sp_StrArray *a){sp_strelem e=sp_StrArray_max_e(a);return SP_SEB(e);}
 sp_int sp_IntArray_sum(sp_IntArray *a, sp_int init);

@@ -11,3 +11,4 @@ p CextFormats.items([3, 4])
 rescue TypeError => e
   p e.message
 end
+p CextFormats.sizes

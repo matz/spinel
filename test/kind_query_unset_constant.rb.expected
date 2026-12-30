@@ -1,0 +1,39 @@
+str bare: uninitialized constant Top
+str path: uninitialized constant M::Ch
+int bare: uninitialized constant Top
+boxed bare: uninitialized constant Top
+boxed path: uninitialized constant M::Ch
+obj: uninitialized constant Al
+obj top: uninitialized constant Top
+in module: uninitialized constant M::Ch
+kind_of: uninitialized constant Top
+instance_of: uninitialized constant Top
+array: uninitialized constant Top
+nil: uninitialized constant Top
+eqq: uninitialized constant Top
+eqq path: uninitialized constant M::Ch
+when: uninitialized constant Top
+when path: uninitialized constant M::Ch
+in: uninitialized constant Top
+yes: [true, true, false, true]
+late: uninitialized constant Late
+late set: true
+if: uninitialized constant Top
+unless: uninitialized constant Top
+and: uninitialized constant Top
+not: uninitialized constant Top
+ternary yes: 1
+ran
+recv runs: uninitialized constant Top
+ran
+recv runs path: uninitialized constant Top
+safe nav: uninitialized constant Top
+safe nav nil: nil
+send: uninitialized constant Top
+select: uninitialized constant Top
+empty select: []
+select yes: ["a"]
+or: true
+nav boxed: uninitialized constant Top
+nav nil var: nil
+nav yes: [true, nil]

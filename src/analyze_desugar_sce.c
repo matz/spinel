@@ -552,6 +552,81 @@ static int sce_node_has_vis(const NodeTable *t, int id) {
   }
   return 0;
 }
+static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const char *pfx) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(t, id);
+  if (k == NK_DefNode || k == NK_SingletonClassNode) return;
+  char next_pfx[512];
+  const char *sub_pfx = pfx;
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    int cp = nt_ref(t, id, "constant_path");
+    char rel[256];
+    int rooted = 0;
+    if (cp >= 0 && cbs_path_text(t, cp, rel, sizeof rel, &rooted)) {
+      int w;
+      if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
+      else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
+      else w = snprintf(next_pfx, sizeof next_pfx, "%s", rel);
+      if (w >= 0 && w < (int)sizeof next_pfx) {
+        sce_pending_const_add(stmt, next_pfx, 1);
+        sub_pfx = next_pfx;
+      }
+    }
+    sce_declare_consts_walk(t, nt_ref(t, id, "body"), stmt, sub_pfx);
+    return;
+  }
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
+      k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode ||
+      k == NK_ConstantTargetNode) {
+    const char *nm = nt_str(t, id, "name");
+    if (nm && *nm) {
+      int w = (pfx && pfx[0]) ? snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, nm)
+                              : snprintf(next_pfx, sizeof next_pfx, "%s", nm);
+      if (w >= 0 && w < (int)sizeof next_pfx) sce_pending_const_add(stmt, next_pfx, 0);
+    }
+  } else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+             k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode ||
+             k == NK_ConstantPathTargetNode) {
+    int tgt = (k == NK_ConstantPathTargetNode) ? id : nt_ref(t, id, "target");
+    char rel[256];
+    int rooted = 0;
+    if (tgt >= 0 && cbs_path_text(t, tgt, rel, sizeof rel, &rooted)) {
+      int w;
+      if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
+      else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
+      else w = snprintf(next_pfx, sizeof next_pfx, "%s", rel);
+      if (w >= 0 && w < (int)sizeof next_pfx) sce_pending_const_add(stmt, next_pfx, 0);
+    }
+  } else if (k == NK_CallNode) {
+    const char *cn = nt_str(t, id, "name");
+    int rcv = nt_ref(t, id, "receiver");
+    if (cn && sp_streq(cn, "const_set") && (rcv < 0 || nt_kind(t, rcv) == NK_SelfNode)) {
+      int ac = 0; const int *av = nt_call_args(t, id, &ac);
+      const char *nm = NULL;
+      if (ac >= 1) {
+        NodeKind ak = nt_kind(t, av[0]);
+        if (ak == NK_SymbolNode) nm = nt_str(t, av[0], "value");
+        else if (ak == NK_StringNode) nm = nt_str(t, av[0], "content");
+      }
+      int w;
+      if (nm && *nm) {
+        if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, nm);
+        else w = snprintf(next_pfx, sizeof next_pfx, "%s", nm);
+      } else if (pfx && pfx[0]) {
+        w = snprintf(next_pfx, sizeof next_pfx, "%s::*", pfx);
+      } else {
+        w = snprintf(next_pfx, sizeof next_pfx, "*");
+      }
+      if (w >= 0 && w < (int)sizeof next_pfx) sce_pending_const_add(stmt, next_pfx, 0);
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(t, id); i < nr; i++)
+    sce_declare_consts_walk(t, nt_ref_at(t, id, i), stmt, sub_pfx);
+  for (int i = 0, na = nt_num_arrs(t, id); i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(t, id, i, &n);
+    for (int j = 0; j < n; j++) sce_declare_consts_walk(t, ids[j], stmt, sub_pfx);
+  }
+}
 /* The defs of a text's statements ss[0..sn), and of the class_eval texts
    among them, which run in the text's frame (parsed as the text was, for
    their names) */
@@ -566,6 +641,7 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
     if (in) {
       int prog = in->root_id, stmts = prog >= 0 ? nt_ref(in, prog, "statements") : -1, n = 0;
       const int *sv = stmts >= 0 ? nt_arr(in, stmts, "body", &n) : NULL;
+      if (stmts >= 0) sce_declare_consts_walk(in, stmts, stmt, "");
       int in_blocked = outer_blocked ||
                        (stmts >= 0 && nt_kind(in, stmts) == NK_StatementsNode &&
                         fw_body_has_user_delegator_def(in, stmts, 0));
@@ -575,6 +651,8 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
         in_allow = 1;
       sce_declare(c, in, stmts, sv, n, stmt, body_id, sf, in_allow, in_blocked);
       nt_free(in);
+    } else if (str >= 0) {
+      sce_pending_const_add(stmt, "*", 0);
     }
     free(text);
   }
@@ -636,6 +714,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   }
   rtconst_note_text(c, tmp);
   w.path = tmp->source_file; w.line = sf.line; w.base = base;
+  if (sce_where == SCE_STEP && stmts >= 0) sce_declare_consts_walk(tmp, stmts, sce_step_stmt, "");
   if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
     sce_text_names_note(tmp, sce_step_stmt);
     nt_free(tmp);
@@ -1216,7 +1295,7 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, SpBitset *splat_done, 
   }
   free(av);
   if (!any) { free(out); return 0; }
-  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_node_set_int(nt, st, "attr_splat", 1); return 0; }
+  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_pass_flag_set(nt, st, NT_PF_ATTR_SPLAT); return 0; }
   nt_node_set_arr(nt, args, "arguments", out, no);
   free(out);
   return 1;
@@ -4508,7 +4587,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
   while (nt_kind_iter_next(&it)) {
     if (!attr_family(nt_str(nt, it.id, "name"))) continue;
     int an; const int *av = nt_call_args(nt, it.id, &an);
-    if (nt_argv_has_splat(nt, av, an)) { nt_node_set_int(nt, it.id, "attr_splat", 1); continue; }
+    if (nt_argv_has_splat(nt, av, an)) { nt_pass_flag_set(nt, it.id, NT_PF_ATTR_SPLAT); continue; }
     /* a name the program computes (a block's variable, a parameter, a
        local) declares nothing where the call runs: refused where it is
        reachable (attr_name), so a class method the compile-time runner
@@ -4521,7 +4600,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
                (nt_kind(nt, av[1]) == NK_TrueNode || nt_kind(nt, av[1]) == NK_FalseNode);
     for (int a = 0; a < an - flag && !computed; a++)
       computed = nt_kind(nt, av[a]) != NK_SymbolNode && nt_kind(nt, av[a]) != NK_StringNode;
-    if (computed && !attr_name_defined(nt, nt_str(nt, it.id, "name"))) nt_node_set_int(nt, it.id, "attr_name", 1);
+    if (computed && !attr_name_defined(nt, nt_str(nt, it.id, "name"))) nt_pass_flag_set(nt, it.id, NT_PF_ATTR_NAME);
   }
   nt_kind_iter_close(&it);
   sp_bits_free(&splat_done);
@@ -5147,7 +5226,7 @@ static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
   static NtStamp memo_st;
   static int memo_count = -1, memo_any;
   static SpStrSet memo_names;
-  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st)) {
     sp_strset_clear_owned(&memo_names);
     const int *par = nt_parents((NodeTable *)nt);
     int any = an_const_set_any(nt, par, nt->count);
@@ -6375,7 +6454,14 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
     sce_step_stmt = st;
     if (str >= 0) {
       char *text = sce_text(nt, str, NULL, NULL, 0);
-      if (text) { ok = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins, NULL) >= 0; free(text); }
+      if (text) {
+        int r = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins, NULL);
+        ok = r >= 0;
+        if (sce_where == SCE_STEP && r != -2) sce_pending_const_add(st, "*", 0);
+        free(text);
+      } else if (sce_where == SCE_STEP) {
+        sce_pending_const_add(st, "*", 0);
+      }
     }
     else if (each) {
       /* CONST.each do |v| class_eval "..." end, or %w(a b).each */
@@ -6457,7 +6543,10 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
                                    guard >= 0 ? &only_defs : NULL) : -1;
           sce_names_only = 0;
           if (r < 0 || (guard >= 0 && !only_defs)) ok = 0;
-          if (sce_where == SCE_STEP && r != -2) sce_text_names_fail(st);
+          if (sce_where == SCE_STEP && r != -2) {
+            sce_text_names_fail(st);
+            sce_pending_const_add(st, "*", 0);
+          }
           free(text);
         }
         sce_scope_free(&bs[1]);
@@ -7136,6 +7225,7 @@ static int tsc_walk(NodeTable *nt, int n, const TscNames *t) {
       int r = nt_new_node(nt, "ConstantReadNode");
       if (r >= 0) {
         nt_node_set_str(nt, r, "name", "Time");
+        nt_node_set_int(nt, r, "root_anchored", 1);
         nt_node_set_ref(nt, n, "receiver", r);
         if (!sp_streq(tg, nm)) {
           nt_node_set_str(nt, n, "name", tg);
@@ -7197,12 +7287,32 @@ static void tsc_rewrite(NodeTable *nt, int body, int in_sg, const TscNames *t, i
     else if (sk == NK_SingletonClassNode) tsc_rewrite(nt, nt_ref(nt, st, "body"), 1, t, changed);
   }
 }
+/* The body of the block a call gives Time's class_eval or module_eval, or -1:
+   `def self.x` there is Time's class method too, wherever the call stands. */
+static int tsc_class_eval_body(const NodeTable *nt, int id, int nested) {
+  if (!nt_name_is2(nt, id, SYM_CLASS_EVAL, SYM_MODULE_EVAL)) return -1;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  NodeKind rk = nt_kind(nt, recv);
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  if (rk == NK_ConstantReadNode) {
+    if (nested && !nt_int(nt, recv, "root_anchored", 0)) return -1;
+  } else if (rk != NK_ConstantPathNode || nt_ref(nt, recv, "parent") >= 0) return -1;
+  const char *rn = nt_str(nt, recv, "name");
+  return rn && sp_streq(rn, "Time") ? nt_ref(nt, blk, "body") : -1;
+}
 int desugar_time_singleton_bare_ctor(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
+  int changed = 0, n0 = nt->count, nested = 0;
   char *top = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
   for (int r = 0; r < nt_nroots(nt); r++) bsc_mark_toplevel(nt, nt_root(nt, r), top);   /* each file's tree */
   TscNames t; memset(&t, 0, sizeof t);
+  /* desugar_root_scoped_constants records names shadowed in a class or module. */
+  for (int k = 0; k < c->n_rsc_names && !nested; k++) nested = sp_streq(c->rsc_names[k], "Time");
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    if (n >= n0) break;
+    int body = tsc_class_eval_body(nt, n, nested);
+    if (body >= 0) tsc_collect(nt, body, 0, &t);
+  }
   for (int n = 0; n < n0; n++) {
     if (nt_kind(nt, n) != NK_ClassNode || !top[n]) continue;
     int cp = nt_ref(nt, n, "constant_path");
@@ -7216,6 +7326,11 @@ int desugar_time_singleton_bare_ctor(Compiler *c) {
     if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !key_name(c, cp) ||
         !sp_streq(key_name(c, cp), "Time")) continue;
     tsc_rewrite(nt, nt_ref(nt, n, "body"), 0, &t, &changed);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    if (n >= n0) break;
+    int body = tsc_class_eval_body(nt, n, nested);
+    if (body >= 0) tsc_rewrite(nt, body, 0, &t, &changed);
   }
   free(top);
   return changed;
@@ -9242,4 +9357,366 @@ int desugar_alias_runtime_names(Compiler *c) {
   free(s.pairs);
   nt_work_step("desugar_alias_runtime_names", work);
   return changed | elsewhere;
+}
+/* `private :m` in a reopened class, m a method its superclass or a module gives it: CRuby puts an entry of the class's
+   own there, `def m(<m's parameters>) = super` with that visibility, when the word runs, unless the method has that
+   visibility already. Written so ahead of the class's first word that makes one, it is a version of the class's like any def of a reopening: the calls before it, and a
+   later word of the superclass's, find what CRuby does. An attr's method that such a def, or a def of a reopened
+   subclass's, stands over is written as the def it is (attr_words_to_defs), which the versions fall back on. */
+typedef struct { int node, k, open; } LvwDef;                /* one definer of a name: a def, an attr word, ..., in opening `open` of class k */
+typedef struct { int node, open, k, vis; const char *name; } LvwWord;   /* a word's name, in opening `open` of class k */
+typedef struct { int sup, nopen, inc; } LvwClass;            /* `sup`: the superclass's constant, -1 for none, -2 for any other */
+typedef struct { int con, next; } LvwInc;                    /* a module a class includes; the class's next */
+typedef struct {
+  Compiler *c; const NodeTable *nt; const int *par;
+  ANameHash paths;                                           /* the classes and modules by full name, owned; k[] runs along it */
+  LvwClass *k; int nk, ck;
+  LvwInc *inc; int ninc, cinc;
+  int *of, *open;                                            /* of each class or module node: its class + 1, which opening it is */
+  int *ord, nord;                                            /* each node's place in the program's order */
+  unsigned char *vis;                                        /* the visibility (SP_VIS_* + 1) a def or an attr word starts with */
+  LvwWord *w; int nw, cw;
+  LvwDef *d; int nd, cd;
+  ANameIndex by, wby;                                        /* d[] by the name each makes, and w[] by name */
+  char **own; int nown, cown;                                /* the writers' names, owned */
+} Lvw;
+/* The class or module that encloses node id with no def, block or singleton class between, or -1 */
+static int lvw_body_of(const Lvw *x, int id) {
+  for (int p = x->par[id]; p >= 0; p = x->par[p]) {
+    NodeKind k = nt_kind(x->nt, p);
+    if (nt_is_class_or_mod_kind(k)) return p;
+    if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_ProgramNode) return -1;
+  }
+  return -1;
+}
+/* The class constant `con`, read in the body of class at, names; -1 for one the program does not open */
+static int lvw_resolve(const Lvw *x, int con, int at) {
+  char t[512], full[1100], pre[512];
+  if (con < 0 || !dmu_path_text(x->nt, con, t, sizeof t)) return -1;
+  snprintf(pre, sizeof pre, "%s", at >= 0 ? x->paths.key[at] : "");
+  for (;;) {
+    snprintf(full, sizeof full, "%s%s%s", pre, *pre ? "::" : "", t);
+    int k = anh_find(&x->paths, full);
+    if (k >= 0 || !*pre) return k;
+    char *cut = NULL;
+    for (char *s = strstr(pre, "::"); s; s = strstr(s + 2, "::")) cut = s;
+    if (cut) *cut = '\0'; else *pre = '\0';
+  }
+}
+/* The words of a class's or module's body, opening `open` of class k, and what its defs start with */
+static void lvw_words(Lvw *x, int id, int k, int open) {
+  const NodeTable *nt = x->nt;
+  int body = class_def_body(nt, id), bn = 0, cur = SP_VIS_PUBLIC;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int s = 0; s < bn; s++) {
+    int an = 0, v = nt_kind(nt, b[s]) == NK_CallNode && nt_ref(nt, b[s], "receiver") < 0 ? visibility_of_name(nt_str(nt, b[s], "name")) : 0;
+    int vis = v == BVIS_PRIVATE ? SP_VIS_PRIVATE : v == BVIS_PROTECTED ? SP_VIS_PROTECTED : SP_VIS_PUBLIC;
+    const int *av = v ? nt_call_args(nt, b[s], &an) : NULL;
+    if (!v) x->vis[b[s]] = (unsigned char)(cur + 1);
+    else if (!an) cur = vis;
+    for (int a = 0; a < an && v != BVIS_MODULE_FUNCTION; a++) {
+      const char *nm = sym_or_str_literal(nt, av[a]);
+      x->vis[av[a]] = (unsigned char)(vis + 1);
+      if (!nm || !strncmp(nm, "initialize", 10) || sp_streq(nm, "respond_to_missing?") || sp_streq(nm, "method_missing")) continue;
+      SP_VEC_ENSURE(x->w, x->cw, x->nw + 1, 16);
+      ani_add(&x->wby, nm, x->nw);
+      x->w[x->nw++] = (LvwWord){ b[s], open, k, vis, nm };
+    }
+  }
+}
+/* The openings under node id, in the program's order */
+static void lvw_openings(Lvw *x, int id) {
+  const NodeTable *nt = x->nt;
+  NodeKind k = nt_kind(nt, id);
+  char path[512];
+  x->ord[id] = x->nord++;
+  if (nt_is_class_or_mod_kind(k) && dmu_class_path(nt, x->par, id, path, sizeof path)) {
+    int i = anh_find(&x->paths, path);
+    if (i < 0) {
+      SP_VEC_ENSURE(x->k, x->ck, x->nk + 1, 16);
+      i = x->nk++;
+      anh_add(&x->paths, sp_xstrdup(path));
+      x->k[i] = (LvwClass){ -1, 0, -1 };
+    }
+    int sup = k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
+    x->of[id] = i + 1;
+    x->open[id] = x->k[i].nopen++;
+    if (sup >= 0) x->k[i].sup = nt_is_const_ref_kind(nt_kind(nt, sup)) ? sup : -2;
+    lvw_words(x, id, i, x->open[id]);
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) lvw_openings(x, ch);
+}
+static int lvw_def_add(Lvw *x, int node) {
+  int b = lvw_body_of(x, node);
+  if (b < 0 || !x->of[b]) return -1;
+  SP_VEC_ENSURE(x->d, x->cd, x->nd + 1, 16);
+  x->d[x->nd] = (LvwDef){ node, x->of[b] - 1, x->open[b] };
+  return x->nd++;
+}
+/* What makes the program's methods, by the names each makes: the defs, the attr words, and any other statement */
+static void lvw_definers(Lvw *x) {
+  static const char *const words[] = { "define_method", "alias_method", "undef_method", "remove_method", NULL };
+  static const char *const mix[] = { "include", "prepend", NULL };
+  const NodeTable *nt = x->nt;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *w = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int an = 0, d;
+    if (k == NK_DefNode) { if (w && nt_ref(nt, id, "receiver") < 0 && (d = lvw_def_add(x, id)) >= 0) ani_add(&x->by, w, d); }
+    else if (k == NK_AliasMethodNode) {
+      const char *nn = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+      if (nn && (d = lvw_def_add(x, id)) >= 0) ani_add(&x->by, nn, d);
+    }
+    else if (k == NK_UndefNode) {
+      const int *av = nt_arr(nt, id, "names", &an);
+      for (int a = 0; a < an; a++) {
+        const char *v = an_literal_name(nt, av[a]);
+        if (v && (d = lvw_def_add(x, id)) >= 0) ani_add(&x->by, v, d);
+      }
+    }
+    else if (k == NK_CallNode && w && nt_ref(nt, id, "receiver") < 0) {
+      int attr = sp_streq(w, "attr_reader") || sp_streq(w, "attr") ? 1 : sp_streq(w, "attr_writer") ? 2 : sp_streq(w, "attr_accessor") ? 3 : 0;
+      const int *av = nt_call_args(nt, id, &an);
+      if (str_in(w, mix)) {
+        int b = lvw_body_of(x, id);
+        for (int a = 0; b >= 0 && x->of[b] && a < an; a++) {
+          if (!nt_is_const_ref_kind(nt_kind(nt, av[a]))) continue;
+          SP_VEC_ENSURE(x->inc, x->cinc, x->ninc + 1, 16);
+          x->inc[x->ninc] = (LvwInc){ av[a], x->k[x->of[b] - 1].inc };
+          x->k[x->of[b] - 1].inc = x->ninc++;
+        }
+        continue;
+      }
+      if ((!attr && !str_in(w, words)) || (d = lvw_def_add(x, id)) < 0) continue;
+      if (!attr && an > 1 && (sp_streq(w, "define_method") || sp_streq(w, "alias_method"))) an = 1;
+      for (int a = 0; a < an; a++) {
+        const char *v = sym_or_str_literal(nt, av[a]);
+        if (!v) continue;
+        if (attr != 2) ani_add(&x->by, v, d);
+        if (attr & 2) {
+          char buf[300];
+          snprintf(buf, sizeof buf, "%s=", v);
+          SP_VEC_ENSURE(x->own, x->cown, x->nown + 1, 16);
+          ani_add(&x->by, x->own[x->nown++] = sp_xstrdup(buf), d);
+        }
+      }
+    }
+  }
+  ani_sort(&x->by);
+  ani_sort(&x->wby);
+}
+/* What definer d makes `name` as: 1 a def, 2 an attr's reader, 3 its writer, 4 another way */
+static int lvw_makes(const Lvw *x, const LvwDef *d, const char *name) {
+  if (nt_kind(x->nt, d->node) == NK_DefNode) return 1;
+  const char *w = nt_kind(x->nt, d->node) == NK_CallNode ? nt_str(x->nt, d->node, "name") : "";
+  if (strncmp(w, "attr", 4)) return 4;
+  return name[strlen(name) - 1] == '=' ? 3 : 2;
+}
+/* The shape of parameter list ps, in buf: its kinds, and its keywords' names. 0 for one a copy cannot carry: a
+   destructured parameter, or a default that is no literal, which reads its own class's names. */
+static int lvw_shape(const NodeTable *nt, int ps, char *buf, size_t cap) {
+  static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
+  static const char *const ones[] = { "rest", "keyword_rest", "block" };
+  size_t at = 0;
+  buf[0] = '\0';
+  for (int l = 0; ps >= 0 && l < 4; l++) {
+    int n = 0;
+    const int *v = nt_arr(nt, ps, lists[l], &n);
+    for (int i = 0; i < n; i++) {
+      NodeKind k = nt_kind(nt, v[i]);
+      int val = k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode ? nt_ref(nt, v[i], "value") : -1;
+      NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NilNode;
+      if (val < 0 ? k != NK_RequiredParameterNode && k != NK_RequiredKeywordParameterNode
+                  : vk != NK_NilNode && vk != NK_TrueNode && vk != NK_FalseNode && vk != NK_IntegerNode && vk != NK_FloatNode &&
+                    vk != NK_StringNode && vk != NK_SymbolNode) return 0;
+      int w = snprintf(buf + at, cap - at, "%d%c%s,", l, val >= 0 ? '=' : ' ', l == 3 ? nt_str(nt, v[i], "name") : "");
+      if (w < 0 || (size_t)w >= cap - at) return 0;
+      at += (size_t)w;
+    }
+  }
+  for (int o = 0; ps >= 0 && o < 3; o++) {
+    int p = nt_ref(nt, ps, ones[o]);
+    if (p < 0) continue;
+    if (nt_kind(nt, p) == NK_ForwardingParameterNode || at + 2 >= cap) return 0;
+    buf[at++] = (char)('a' + o), buf[at] = '\0';
+  }
+  return 1;
+}
+/* What defines a name for a class's instances through its chain */
+typedef struct { int from, how, attr; char shape[512]; } LvwFound;   /* one definer, what it makes (lvw_makes), 4 where
+   their shapes differ or one is of another kind; and whether an attr is one of them */
+/* ...class k's chain, its own definers left out at depth 0 */
+static void lvw_inherited(const Lvw *x, int k, const char *name, int depth, LvwFound *f) {
+  if (k < 0 || depth > 32) return;
+  for (int e = depth ? ani_first(&x->by, name) : x->by.n; e < x->by.n && sp_streq(x->by.e[e].name, name); e++) {
+    const LvwDef *d = &x->d[x->by.e[e].v];
+    char s[512] = "";
+    if (d->k != k) continue;
+    int m = lvw_makes(x, d, name);
+    f->attr |= m == 2 || m == 3;
+    if (m == 1 && !lvw_shape(x->nt, nt_ref(x->nt, d->node, "parameters"), s, sizeof s)) m = 4;
+    if (m == 3) snprintf(s, sizeof s, "0 ,");
+    if (f->how && strcmp(s, f->shape)) m = 4;
+    if (!f->how) { f->how = m; f->from = d->node; memcpy(f->shape, s, sizeof s); }
+    else if (m == 4) f->how = m;
+  }
+  for (int i = x->k[k].inc; i >= 0; i = x->inc[i].next) lvw_inherited(x, lvw_resolve(x, x->inc[i].con, k), name, depth + 1, f);
+  if (x->k[k].sup < 0) return;
+  int sup = lvw_resolve(x, x->k[k].sup, strstr(x->paths.key[k], "::") ? k : -1);
+  if (sup != k) lvw_inherited(x, sup, name, depth + 1, f);
+}
+/* The def of `name` that stands for what f found, at the def's or the attr's place in the source */
+static int lvw_def_build(Compiler *c, const char *name, const LvwFound *f) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeTable *tmp = sp_parse_snippet(f->how == 4 ? "def m(*, **, &) = super\n" : f->how == 3 ? "def m(v) = super\n" : "def m = super\n");
+  int st = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0;
+  const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+  int def = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  if (def < 0) return -1;
+  nt_node_set_str(nt, def, "name", name);
+  int ps = f->how == 1 ? nt_ref(nt, f->from, "parameters") : -1;
+  if (ps >= 0) nt_node_set_ref(nt, def, "parameters", nt_clone_subtree(nt, ps));
+  nt_node_set_int(nt, def, "node_line", nt_int(nt, f->from, "node_line", 0));
+  nt_node_set_int(nt, def, "node_file", nt_int(nt, f->from, "node_file", -1));
+  return def;
+}
+/* Does a definer of class k's own make `name` ahead of the def or word at node at? One that takes the name away
+   (remove_method, undef) or copies it counts wherever it stands. */
+static int lvw_own_ahead(const Lvw *x, int k, const char *name, int at) {
+  for (int e = ani_first(&x->by, name); e < x->by.n && sp_streq(x->by.e[e].name, name); e++) {
+    const LvwDef *d = &x->d[x->by.e[e].v];
+    if (d->k == k && (x->ord[d->node] < x->ord[at] || lvw_makes(x, d, name) == 4)) return 1;
+  }
+  return 0;
+}
+/* Does an attr word of class k's own make `name`? */
+static int lvw_own_attr(const Lvw *x, int k, const char *name) {
+  for (int e = ani_first(&x->by, name); e < x->by.n && sp_streq(x->by.e[e].name, name); e++) {
+    const LvwDef *d = &x->d[x->by.e[e].v];
+    if (d->k == k && nt_kind(x->nt, d->node) != NK_DefNode && lvw_makes(x, d, name) != 4) return 1;
+  }
+  return 0;
+}
+/* The visibility `name` has for class k's instances at place `at` of the program, by the last def or word ahead of it
+   in the nearest class of the chain that has one (k's own left out at depth 0); -1 where none is there, -2 where a
+   statement of another kind, an undef or an alias, may tell */
+static int lvw_vis_at(const Lvw *x, int k, const char *name, int at, int depth) {
+  if (k < 0 || depth > 32) return -1;
+  int last = -1, vis = -1;
+  for (int e = depth ? ani_first(&x->by, name) : x->by.n; e < x->by.n && sp_streq(x->by.e[e].name, name); e++) {
+    const LvwDef *d = &x->d[x->by.e[e].v];
+    int o = x->ord[d->node];
+    if (d->k == k && lvw_makes(x, d, name) == 4) return -2;
+    if (d->k == k && o < at && o > last) last = o, vis = x->vis[d->node] ? x->vis[d->node] - 1 : SP_VIS_PUBLIC;
+  }
+  for (int e = depth ? ani_first(&x->wby, name) : x->wby.n; e < x->wby.n && sp_streq(x->wby.e[e].name, name); e++) {
+    const LvwWord *w = &x->w[x->wby.e[e].v];
+    if (w->k == k && x->ord[w->node] < at && x->ord[w->node] > last) last = x->ord[w->node], vis = w->vis;
+  }
+  for (int i = x->k[k].inc; vis == -1 && i >= 0; i = x->inc[i].next) vis = lvw_vis_at(x, lvw_resolve(x, x->inc[i].con, k), name, at, depth + 1);
+  if (vis != -1 || x->k[k].sup < 0) return vis;
+  int sup = lvw_resolve(x, x->k[k].sup, strstr(x->paths.key[k], "::") ? k : -1);
+  return sup == k ? -1 : lvw_vis_at(x, sup, name, at, depth + 1);
+}
+/* Does the statement at id stand inside anything but class and module bodies? */
+static int lvw_under_condition(const Lvw *x, int id) {
+  for (int p = x->par[id]; p >= 0; p = x->par[p]) {
+    NodeKind k = nt_kind(x->nt, p);
+    if (!nt_is_class_or_mod_kind(k) && k != NK_StatementsNode && k != NK_ProgramNode) return 1;
+  }
+  return 0;
+}
+/* The defs of the words, in made[] (+ 1), and the attrs' names to write as defs */
+static void lvw_plan(Lvw *x, int *made, ANameHash *attrs) {
+  ANameHash done = {0}, late = {0};
+  /* (a call of a private attr's method may go to a method_missing, which the versions of a def answer for) */
+  int hook = ani_first(&x->by, "method_missing") < x->by.n;
+  char key[700];
+  for (int i = 0; i < x->nw; i++) {
+    /* (a word under a condition may not run, and a protected entry is open to the superclass's instances, as its method
+       is: the visibility cells answer for both) */
+    if (x->w[i].vis == SP_VIS_PROTECTED || lvw_under_condition(x, x->w[i].node)) {
+      snprintf(key, sizeof key, "%d %s", x->w[i].k, x->w[i].name);
+      if (!anh_has(&done, key)) anh_add(&done, sp_xstrdup(key));
+      continue;
+    }
+    if (!x->w[i].open) continue;
+    if (hook && lvw_own_attr(x, x->w[i].k, x->w[i].name)) anh_add(attrs, x->w[i].name);
+    snprintf(key, sizeof key, "%d %s", x->w[i].k, x->w[i].name);
+    if (!anh_has(&late, key)) anh_add(&late, sp_xstrdup(key));
+  }
+  for (int i = 0; i < x->nw; i++) {
+    const LvwWord *w = &x->w[i];
+    LvwFound f = { .from = -1 };
+    snprintf(key, sizeof key, "%d %s", w->k, w->name);
+    if (!anh_has(&late, key) || anh_has(&done, key)) continue;   /* (only a name that a reopening's word names) */
+    int own = lvw_own_ahead(x, w->k, w->name, w->node), vis = own ? -1 : lvw_vis_at(x, w->k, w->name, x->ord[w->node], 0);
+    if (!own && (vis < 0 || vis == w->vis)) continue;   /* (no entry: the next word may make one) */
+    anh_add(&done, sp_xstrdup(key));
+    if (!own) lvw_inherited(x, w->k, w->name, 0, &f);
+    if (!f.how) continue;
+    if (f.attr) anh_add(attrs, w->name);
+    made[i] = lvw_def_build(x->c, w->name, &f) + 1;
+  }
+  anh_free_owned(&done);
+  anh_free_owned(&late);
+}
+/* ...and those a def in a reopened subclass stands over */
+static void lvw_plan_defs(const Lvw *x, ANameHash *attrs) {
+  ANameHash made = {0};
+  for (int e = 0; e < x->by.n; e++) {
+    const LvwDef *d = &x->d[x->by.e[e].v];
+    if (lvw_makes(x, d, x->by.e[e].name) != 4 && nt_kind(x->nt, d->node) != NK_DefNode) anh_add(&made, x->by.e[e].name);
+  }
+  for (int e = 0; e < x->by.n; e++) {
+    const LvwDef *d = &x->d[x->by.e[e].v];
+    const char *name = x->by.e[e].name;
+    LvwFound f = { .from = -1 };
+    /* (a def under a condition may not run) */
+    if (!d->open || !x->vis[d->node] || nt_kind(x->nt, d->node) != NK_DefNode || !anh_has(&made, name) || anh_has(attrs, name)) continue;
+    if (!lvw_own_ahead(x, d->k, name, d->node)) lvw_inherited(x, d->k, name, 0, &f);
+    if (f.attr) anh_add(attrs, name);
+  }
+  anh_free(&made);
+}
+int desugar_reopened_visibility_words(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Lvw x = { .c = c, .nt = nt, .par = comp_parent_map(c) };
+  int n = nt->count + 1, late = 0, changed = 0;
+  /* (super_method tells a def of the class's own from an entry, or an attr's method, that is none) */
+  if (an_calls_named_first(c, "super_method") >= 0) return 0;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (sp_streq(nt_str(nt, y, "value"), "super_method")) return 0;
+  x.of = sp_xcalloc((size_t)n, sizeof *x.of);
+  x.open = sp_xcalloc((size_t)n, sizeof *x.open);
+  x.ord = sp_xcalloc((size_t)n, sizeof *x.ord);
+  x.vis = sp_xcalloc((size_t)n, 1);
+  lvw_openings(&x, nt->root_id);
+  for (int i = 0; i < x.nk && !late; i++) late = x.k[i].nopen > 1;
+  if (late) {
+    ANameHash attrs = {0};
+    int *made = sp_xcalloc((size_t)x.nw + 1, sizeof *made);
+    lvw_definers(&x);
+    lvw_plan_defs(&x, &attrs);
+    lvw_plan(&x, made, &attrs);
+    for (int i = 0; i < x.nw; i++) {
+      if (made[i] <= 0) continue;
+      int list = x.par[x.w[i].node], bn = 0, at = 0;
+      const int *b = nt_arr(nt, list, "body", &bn);
+      while (at < bn && b[at] != x.w[i].node) at++;
+      nt_arr_insert(nt, list, "body", at, made[i] - 1);
+      changed = 1;
+    }
+    if (attrs.n) changed |= attr_words_to_defs(c, &attrs);
+    anh_free(&attrs);
+    free(made);
+  }
+  for (int i = 0; i < x.nown; i++) free(x.own[i]);
+  ani_free(&x.by);
+  ani_free(&x.wby);
+  free(x.own); free(x.k); free(x.inc); free(x.of); free(x.open); free(x.ord); free(x.vis); free(x.w); free(x.d);
+  anh_free_owned(&x.paths);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }

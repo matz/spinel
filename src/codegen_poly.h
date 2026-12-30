@@ -42,9 +42,12 @@ typedef struct {
   const int *htmp;
 } PolyArgs;
 void poly_arm_layout(Compiler *c, Scope *ms, const PolyArgs *A, ArgLayout *L);
-/* can user arm ks take the argument temps' types (call_plan.c)? */
-int  cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc, const TyKind *atmp_ty,
-                        int kwall_any);
+/* Whether a user-class or class-value arm can take the call's evaluated
+   argument temps: fit directly or by conversion, unfit for a declared
+   (--rbs) parameter (arm raises TypeError), or dropped (unseeded mismatch). */
+typedef enum { PAF_FIT = 0, PAF_UNFIT_DECL, PAF_DROP } PolyArgFit;
+PolyArgFit cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
+                              const TyKind *atmp_ty, const PolyKw *kw);
 /* a poly dispatch with arguments, as its user-class arms read it */
 typedef struct {
   int argc, pos_argc, kwh, kwall, kwall_any, kw_pos, has_splat_arg, splat_a, stk;
@@ -78,6 +81,7 @@ int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int
 int  poly_pred_kind(const char *name, int argc);
 int  poly_exc_cand(Compiler *c, const char *name);
 int  hoist_block_proc(Compiler *c, int cblk);
+int  emit_held_block_proc(Compiler *c, int blk, Buf *b);
 int  hoist_call_block_proc(Compiler *c, int id);
 int  hoist_dispatch_blk_proc(Compiler *c, int id, int cblk);
 void emit_trailing_blk_arg(Compiler *c, const Scope *m, int id, int blk_tmp, Buf *b);
@@ -134,8 +138,6 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
                              int *atmp, TyKind *atmp_ty, const PolyKw *kw, const int *htmp, int is_setter_val,
                              int splat_a, int splat_last, int stk, int blk_tmp2, Buf *b);
 void emit_kwh_sym_hash(Compiler *c, const PolyKw *kw, Scope *skip_kw, Buf *out);
-void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, int dty_h,
-                            int key_node, TyKind ret, TyKind trt, Buf *b);
 void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                        const PolyKw *kw, int splat_a, int is_aref, int is_fetch, Buf *b);
 void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const PolySpecialsN *ps,
@@ -143,8 +145,8 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
                           int is_fetch, int blk_tmp2, int is_setter_val, Buf *b);
 int  poly_num_arm(const char *name, int argc);
 void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
-                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int done,
-                            Buf *b);
+                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
+                            int blk_tmp, int done, Buf *b);
 int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyTemps *T,
                               const PolyKw *kw, int blk_tmp2, Buf *b);
 int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b);
@@ -189,6 +191,34 @@ int  poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const
                           int *ccls8, int *cmi8, char (*cexp8)[600], int *wants_blk);
 int  poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int *csg);
 int  poly_is_cls_reflect_name(const char *name);
+/* Table-driven method-name dispatch for poly dispatch helpers. */
+typedef struct {
+  const char *method;
+  uint8_t op;
+  const char *fn;
+  uint8_t flag;
+} PolyNameArm;
+static inline const PolyNameArm *poly_name_arm_find(const PolyNameArm *tbl, size_t n, const char *s) {
+  for (size_t i = 0; i < n; i++)
+    if (sp_streq(s, tbl[i].method)) return &tbl[i];
+  return NULL;
+}
+static inline int poly_name_in(const char *const *tbl, size_t n, const char *s) {
+  for (size_t i = 0; i < n; i++)
+    if (sp_streq(s, tbl[i])) return 1;
+  return 0;
+}
+#define POLY_NAME_FIND(tbl, s) poly_name_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
+#define POLY_NAME_IN(tbl, s)   poly_name_in((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
+enum {
+  PCR_CLS_ONLY  = 1 << 0, /* Class-only (superclass, subclasses, allocate) */
+  PCR_GEN_ANS   = 1 << 1, /* requires g_gen_cls_answers && blockless */
+  PCR_BOXED     = 1 << 2, /* helper returns sp_RbVal directly */
+  PCR_REC_TEST  = 1 << 3, /* keyword_init?: guarded with emit_cls_record_test */
+  PCR_UNBOX_CLS = 1 << 4, /* helper takes sp_unbox_class(_t<tv>) */
+  PCR_BOOL      = 1 << 5, /* helper answers a bool, not an Array */
+};
+const PolyNameArm *poly_cls_reflect_find(const char *s);
 int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b);
@@ -212,20 +242,13 @@ typedef struct CodegenCallCaches {
   /* bi_generic_fn table */
   BiGenericEntry *bi_tab;
   int bi_n, bi_cap;
-  /* user_defines_or_reads memo */
-  char **udrc_name;
-  unsigned char *udrc_ans;
-  int udrc_cap, udrc_n;
-  unsigned udrc_gen, udrc_shape;
-  int udrc_nscopes, udrc_nclasses;
   /* singleton_def_of index */
   SingletonDef *sdefs;
   int nsdefs, csdefs;
   int *sdefs_head, sdefs_nb;
   const NodeTable *sdefs_nt;
   int sdefs_count;
-  unsigned sdefs_version, sdefs_base_ver;
-  int sdefs_built_clean;
+  unsigned sdefs_version;
   /* vis_words_always_run and vis_name_may_refuse caches */
   int vis_words_seen, vis_words_always;
   const char **pvr_name;
@@ -257,6 +280,12 @@ int  poly_recv_only_objects(Compiler *c, int id);
 int  poly_recv_held_unrooted(int id);
 int  poly_cmethod_collision(Compiler *c, int id, const char *name);
 int  poly_arm_reads_arg_temp(Compiler *c, int id, int v);
+/* Does emit_poly_count_raises need the runtime block temp for call id (to
+   choose between bare-form and block-form expected ranges when `&t` may be nil)? */
+int  poly_count_needs_blk(Compiler *c, int id, const char *name);
+/* At the head of the default of call id's dispatch, the receiver in _t<tv>: the ArgumentError of each builtin class that
+   has the method and refuses the call's count, in that class's range. Nothing where every class takes the count. */
+void emit_poly_count_raises(Compiler *c, int id, const char *name, int tv, int blk_tmp, Buf *b);
 void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b);
 int  emit_range_literal_cover(Compiler *c, int id, Buf *b);
 const char *iof_builtin_class_name(const char *cn, char *buf, size_t n);

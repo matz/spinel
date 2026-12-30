@@ -1,0 +1,18 @@
+"d:1:false"
+"d:1:true"
+"f:1:9:top"
+"f:1:2:bottom"
+"d:1:false"
+"f:1:9:top"
+"d2:1,2"
+"f2:1,2"
+["ArgumentError", "wrong number of arguments (given 1, expected 0)"]
+["ArgumentError", "wrong number of arguments (given 1, expected 0)"]
+["ArgumentError", "wrong number of arguments (given 1, expected 0)"]
+["ArgumentError", "wrong number of arguments (given 2, expected 0)"]
+"boom (RuntimeError)"
+["ArgumentError", "wrong number of arguments (given 1, expected 0)"]
+["ArgumentError", "wrong number of arguments (given 1, expected 0)"]
+["MyErr", "d:1:false", "d:1:false"]
+["StandardError", ["ArgumentError", "wrong number of arguments (given 1, expected 0)"], ["ArgumentError", "wrong number of arguments (given 1, expected 0)"]]
+["Integer", ["NoMethodError", :nomethod], ["NoMethodError", :nomethod]]

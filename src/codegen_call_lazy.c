@@ -55,25 +55,6 @@ void refuse_unfused_lazy(Compiler *c, int id, TyKind rt) {
                      "keep the chain in a local or force it where it is built)");
 }
 
-/* Returns 1 if `id` is a `Float::INFINITY` / `nil` / absent range endpoint. */
-int lazy_endpoint_is_infinite(Compiler *c, int right) {
-  const NodeTable *nt = c->nt;
-  if (right < 0) return 1;
-  NodeKind rk = nt_kind(nt, right);
-  if (rk == NK_NilNode) return 1;
-  if (rk == NK_ConstantPathNode) {
-    const char *cpnm = nt_str(nt, right, "name");
-    if (cpnm && sp_streq(cpnm, "INFINITY")) {
-      int par = nt_ref(nt, right, "parent");
-      const char *parnm = (par >= 0 &&
-                           nt_kind(nt, par) == NK_ConstantReadNode)
-                          ? nt_str(nt, par, "name") : NULL;
-      if (parnm && sp_streq(parnm, "Float")) return 1;
-    }
-  }
-  return 0;
-}
-
 /* The lazy stages emit_lazy_pipeline_expr fuses, as tables. lazy_stage_name
    (analyze_util.c) is the shared NAME authority -- these tables give each
    name its op kind; `adj_only` marks a stage that only works adjacent to the
@@ -613,6 +594,7 @@ typedef struct {
   int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_frange, src_is_arr;
   int excl, endless, right, left_n, src_range_literal, trange;
   int tres, tn, tlo, lo_bind, thi, hi_bind, tsrc, tesrc, src_bind, tloop, tv, tenum, tenum_fib;
+  PolyWalkRegion region;   /* (around the loop, where a run is closed however a block leaves it) */
   char vbuf[24];
   char cbuf[64];
   char source_pair[24];
@@ -772,7 +754,7 @@ static int lazy_pipe_classify_src(LazyPipeCtx *P) {
   P->src_is_intarr = (sr.elem == TY_INT);
   P->src_is_enum = (st == TY_ENUMERATOR);
   /* a boxed source streams as an Enumerator over it (sp_poly_lazy_src) */
-  P->src_is_poly = (st == TY_POLY && !(diag_user_defines(c, P->id, "lazy") && an_lazy_user_live(c)));
+  P->src_is_poly = (st == TY_POLY && !(diag_user_defines(c, P->id, "lazy") && an_lazy_user_live_at(c, P->lazy_src)));
   if (P->src_is_poly) P->src_is_enum = 1;
   /* a String Range streams the same way once boxed, an endless one by succ */
   P->src_is_srange = (st == TY_STR_RANGE);
@@ -926,8 +908,8 @@ static void lazy_pipe_emit_src_reads(LazyPipeCtx *P) {
 
 /* Emit prelude temporaries: result PolyArray, per-stage counters/sets/zip
    walks and the terminal count limit, each count checked for its sign. */
-static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw,
-                                       const CgSelfState *ie_in, const CgSelfState *ie_out, int *ie_mv) {
+static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw, int ie_tsw,
+                                       const CgSelfState *ie_cnt_self, const CgSelfState *ie_out, int *ie_mv) {
   Compiler *c = P->c;
   const NodeTable *nt = P->nt;
   /* prelude temps. The pipeline is poly-typed: lazy block params infer poly, so
@@ -1002,9 +984,17 @@ static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw,
   if (P->has_count) {
     P->tn = ++g_tmp; emit_indent(g_pre, g_indent);
     if (P->count_node >= 0) {
-      if (ie_cnt) { g_cg.self = *ie_in; ie_frame_scope(c, ie_sw, 0, ie_mv); }
+      if (ie_cnt) {
+        g_cg.self = *ie_cnt_self;
+        ie_frame_scope(c, ie_sw, 0, ie_mv);
+        if (ie_tsw) ie_frame_scope(c, ie_tsw, 1, ie_mv);
+      }
       Buf nb = lazy_count_buf(c, P->count_node);
-      if (ie_cnt) { g_cg.self = *ie_out; ie_frame_scope(c, ie_sw, 1, ie_mv); }
+      if (ie_cnt) {
+        if (ie_tsw) ie_frame_scope(c, ie_tsw, 0, ie_mv);
+        g_cg.self = *ie_out;
+        ie_frame_scope(c, ie_sw, 1, ie_mv);
+      }
       buf_printf(g_pre, "sp_int _t%d = %s;\n", P->tn, nb.p ? nb.p : "0"); free(nb.p);
     }
     else buf_printf(g_pre, "sp_int _t%d = 1;\n", P->tn);   /* bare first */
@@ -1026,15 +1016,48 @@ static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw,
   }
 }
 
+/* See codegen_internal.h. */
+int is_lazy_run_region(Compiler *c, int id) {
+  return nt_kind(c->nt, id) == NK_CallNode && an_program_sees_close(c) &&
+         (an_lazy_terminal_fuses(c->nt, id) || an_lazy_each_fuses(c, id));
+}
+/* An early exit (`break`, `return`, `raise`, `throw`) from a block of the
+   chain leaves an Enumerator source's run suspended: the loop stands in an
+   ensure region that closes it. (A zipped run stays open there, in CRuby too.) */
+static void lazy_pipe_region_open(LazyPipeCtx *P) {
+  P->region.loop = g_cg.loop;
+  if (g_exc_abort || g_cg.fn.ensure_depth >= MAX_ENSURE_DEPTH || !is_lazy_run_region(P->c, P->id)) return;
+  P->region.eid = ++g_tmp;
+  emit_walk_ensure_open(P->c, P->region.eid, g_pre, g_indent);
+  /* (an ensure in a block ends its own jumps there, not in this region) */
+  g_cg.loop.exc_base = g_cg.fn.exc_frame_depth; g_cg.loop.rescue_base = g_cg.fn.rescue_save_depth;
+  g_cg.loop.ensure_base = g_cg.fn.ensure_depth;
+}
+
 /* Emit the source loop header, item binding into _t<P->tv>, and (for
    Enumerator sources) pair-projection state. Returns the initial pair expr. */
 static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
   Compiler *c = P->c;
   P->tloop = ++g_tmp; P->tv = ++g_tmp;
   Buf lo_b = {0};
+  P->cbuf[0] = 0;
+  if (P->has_count) snprintf(P->cbuf, sizeof P->cbuf, " && sp_PolyArray_length(_t%d) < _t%d", P->tres, P->tn);
+  /* The last accepted item still passes through downstream stages and
+     the tail flush. Only the next read depends on all take limits. */
+  Buf source_limit = {0};
+  buf_puts(&source_limit, P->cbuf);
+  for (int oi = 0; oi < P->nops; oi++)
+    if (P->ops[oi].kind == OP_TAKE)
+      buf_printf(&source_limit, " && _t%d < _t%d", P->ops[oi].cnt, P->ops[oi].lim);
+  const char *limit = source_limit.p ? source_limit.p : "";
   /* the bounds are C ints: a poly endpoint (a lazy block param) unboxes (#3583) */
   if (P->src_is_range && P->lo_bind >= 0) {
-    Buf lb = {0}; emit_int_expr(c, P->left_n, &lb);
+    Buf lb = {0};
+    if (repr_of(c, P->left_n).kind == RK_BOXED) {
+      buf_puts(&lb, "sp_lazy_range_first("); emit_boxed(c, P->left_n, &lb);
+      buf_printf(&lb, ", %d, 1%s)", P->right >= 0 && repr_of(c, P->right).kind != RK_BOXED, limit);
+    }
+    else emit_int_expr(c, P->left_n, &lb);
     P->tlo = ++g_tmp; emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = %s;\n", P->tlo, lb.p ? lb.p : "0"); free(lb.p);
   }
@@ -1051,16 +1074,6 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
     if (P->src_range_literal) buf_printf(&lo_b, "_t%d", P->tlo);
     else buf_printf(&lo_b, "_t%d.first", P->trange);
   }
-  P->cbuf[0] = 0;
-  if (P->has_count) snprintf(P->cbuf, sizeof P->cbuf, " && sp_PolyArray_length(_t%d) < _t%d", P->tres, P->tn);
-  /* The last accepted item still passes through downstream stages and
-     the tail flush. Only the next read depends on all take limits. */
-  Buf source_limit = {0};
-  buf_puts(&source_limit, P->cbuf);
-  for (int oi = 0; oi < P->nops; oi++)
-    if (P->ops[oi].kind == OP_TAKE)
-      buf_printf(&source_limit, " && _t%d < _t%d", P->ops[oi].cnt, P->ops[oi].lim);
-  const char *limit = source_limit.p ? source_limit.p : "";
 
   if (P->src_is_range) {
     emit_indent(g_pre, g_indent);
@@ -1153,6 +1166,7 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
                te, te, tf, te, tf);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = 0;\n", tidx);
+    lazy_pipe_region_open(P);
     emit_indent(g_pre, g_indent);
     if (*limit) buf_printf(g_pre, "for (; 1%s;) {\n", limit);
     else buf_puts(g_pre, "for (;;) {\n");
@@ -1321,7 +1335,8 @@ static void lazy_pipe_emit_stage_body(LazyPipeCtx *P, const LazyOp *op, const ch
     return;
   }
 
-  emit_lazy_item_binds(c, blk, P->vbuf, op->kind == OP_FILTER ? "0" : *pair, g_indent + 1);
+  /* (a filter's and a uniq's block takes the values of a step as the one Array) */
+  emit_lazy_item_binds(c, blk, P->vbuf, op->kind == OP_FILTER || op->kind == OP_UNIQ ? "0" : *pair, g_indent + 1);
   int bn = 0; const int *bb = NULL;
   int carrier = lazy_pipe_run_stage_lead(c, blk, g_indent + 1, &bn, &bb);
   if (bn < 1) return;
@@ -1413,9 +1428,15 @@ static void lazy_pipe_emit_epilogue(const LazyPipeCtx *P, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", P->tres, P->vbuf);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  EnsureCtx completed;
+  if (P->region.eid) completed = emit_walk_ensure_cleanup(P->region.eid, g_pre, g_indent);
   if (P->tenum) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", P->tenum, P->tenum_fib);
+  }
+  if (P->region.eid) {
+    emit_walk_ensure_finish(P->c, &completed, g_pre, g_indent);
+    g_cg.loop = P->region.loop;
   }
   for (int oi = 0; oi < P->nops; oi++) {
     if (P->ops[oi].kind != OP_ZIP) continue;
@@ -1436,6 +1457,8 @@ static void lazy_pipe_emit_epilogue(const LazyPipeCtx *P, Buf *b) {
   /* bare `first` yields the element itself, nil when the chain ran dry */
   else if (P->is_first && P->count_node < 0)
     buf_printf(b, "(sp_PolyArray_length(_t%d) ? sp_PolyArray_get(_t%d, 0) : sp_box_nil())", P->tres, P->tres);
+  /* (a chain over a boxed receiver, `(x..).lazy` with x a block's parameter, is typed boxed) */
+  else if (repr_of(P->c, P->id).kind == RK_BOXED) buf_printf(b, "sp_box_poly_array(_t%d)", P->tres);
   else buf_printf(b, "_t%d", P->tres);
 }
 
@@ -1465,11 +1488,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
      resolve the alias to its lazy chain and fuse it inline (#2932) */
   int recv = lazy_resolve_chain(c, recv0);
   /* a chain held in a local built outside the instance_eval block this
-     terminal is in reads the self it was built under; the count is the
-     block's own, unless the terminal is outside the block too (ie_self_outside) */
+     terminal is in reads the self it was built under; the count reads the
+     self where the terminal is written (ie_self_outside) */
   CgSelfState ie_in = g_cg.self, ie_out = {0}, ie_tout = {0};
   int ie_sw = recv != recv0 ? ie_self_outside(c, recv, &ie_out) : 0, ie_mv = 0;
-  int ie_cnt = ie_sw && !ie_self_outside(c, id, &ie_tout);
+  int ie_tsw = ie_sw ? ie_self_outside(c, id, &ie_tout) : 0;
+  int ie_cnt = ie_sw && ie_tsw != ie_sw;
+  CgSelfState ie_cnt_self = ie_tsw ? ie_tout : ie_in;
   if (ie_sw) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
 
   /* bare `first` is first(1) unwrapped to the single element (#2994) */
@@ -1483,7 +1508,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   lazy_pipe_bind_hoisted_src(&P);
   if (!lazy_pipe_classify_src(&P)) return 0;
   lazy_pipe_emit_src_reads(&P);
-  lazy_pipe_emit_stage_inits(&P, ie_cnt, ie_sw, &ie_in, &ie_out, &ie_mv);
+  lazy_pipe_emit_stage_inits(&P, ie_cnt, ie_sw, ie_tsw, &ie_cnt_self, &ie_out, &ie_mv);
 
   const char *pair = lazy_pipe_emit_loop_head(&P);
   /* A stage's block runs when the chain is forced, after the call that

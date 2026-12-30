@@ -765,8 +765,11 @@ static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) 
    locals moves to the heap after the run, into *kept, so that a later run
    under it sees them (Binding#eval); with none, *kept is under, and the
    chain of the scopes does not grow. */
+static int fx_eval_of_kernel;   /* the next text is the kernel's own (fx_api_eval_with_run) */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
+  const int of_kernel = fx_eval_of_kernel;   /* (an eval inside the text is its own) */
+  fx_eval_of_kernel = 0;
   SP_GC_ROOT_STR(src);
   SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
   int n = 0;
@@ -812,6 +815,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     if (no) free(key);
     else fx_eval_keep(s, key, klen, hash);
   }
+  s->of_kernel = of_kernel ? 1 : 3;
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
@@ -2121,10 +2125,8 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   }
   int rel = FX_IS("require_relative");
   if (!(rel || FX_IS("require")) || argc != 1) return 0;
-  if (!fx_is_string(argv[0]))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                         argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-  const char *arg = sp_poly_recv_s(argv[0], name);
+  const char *arg = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(arg);
   if (strlen(arg) != sp_str_byte_len(arg)) sp_raise_cls("ArgumentError", "path name contains null byte");
   if (!rel && !(fx_path_abs(arg) || fx_path_explicit_rel(arg)))
     *out = fx_require_lib(arg);

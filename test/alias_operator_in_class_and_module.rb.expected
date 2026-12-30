@@ -1,0 +1,18 @@
+1
+1
+2
+"srch [\"x\"]"
+"srch [\"y\"]"
+"srch [\"z\"]"
+"srch [\"q\"]"
+3
+"srch [0]"
+"srch [1]"
+nil
+"srch [2]"
+1
+"a2"
+"set"
+"srch [0]"
+"own"
+"srch [0]"

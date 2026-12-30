@@ -1,5 +1,5 @@
 # File class methods handed their arguments by a splat: the count is the list's, checked as CRuby does.
-a = ["/tmp/../usr"]
+a = ["/usr/../usr"]
 p File.realdirpath(*a), File.realpath(*a), File.expand_path(*a), File.basename(*a), File.exist?(*a), File.directory?(*a)
 b = ["x", "/usr"]
 p File.realdirpath(*b), File.expand_path(*b), File.basename(*["a.rb", ".rb"]), File.extname(*["a.rb"]), File.dirname(*["/a/b/c", 2])

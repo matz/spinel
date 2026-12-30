@@ -240,6 +240,7 @@ typedef struct {
   int n_opaque_mix, cap_opaque_mix;
   ANameIndex const_set_names;
   int has_dyn_const_set;
+  int has_remove_const;
   int object_mixes_in;      /* 0 unasked, 1 no, 2 yes */
 } EngineAbsIx;
 
@@ -997,6 +998,42 @@ static int engine_absent_socket_const(const NodeTable *nt, int e, const char *en
   return 0;
 }
 
+/* Match a guarded reopening against a prior declaration, walking from
+   the leaf through both qualified names and enclosing module bodies. */
+static int engine_opened_before(Compiler *c, int e, int in, const EngineAbsIx *ix) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int val = nt_ref(nt, e, "value");
+  const char *leaf = nt_str(nt, val, "name");
+  if (!leaf || ix->has_remove_const || !engine_surely_top_stmt(c, in)) return 0;
+  for (int q = val; nt_kind(nt, q) == NK_ConstantPathNode; ) {
+    q = nt_ref(nt, q, "parent");
+    if (q < 0) break;
+    if (engine_const_may_alias(nt, nt_str(nt, q, "name"), ix)) return 0;
+  }
+  const int *par = nt_parents(nt);
+  const ANameIndex *writes = &ix->written_leaf;
+  for (int i = ani_first(writes, leaf); i < writes->n && sp_streq(writes->e[i].name, leaf); i++) {
+    int id = writes->e[i].v, cur = id, q = val;
+    while (cur >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, cur))) {
+      int p = nt_ref(nt, cur, "constant_path");
+      while (p >= 0 && q >= 0 && nt_is_const_ref_kind(nt_kind(nt, p)) &&
+             nt_is_const_ref_kind(nt_kind(nt, q)) && sp_streq(nt_str(nt, p, "name"), nt_str(nt, q, "name"))) {
+        q = nt_kind(nt, q) == NK_ConstantPathNode ? nt_ref(nt, q, "parent") : -1;
+        if (q >= 0 && nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0) break;
+        p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_ref(nt, p, "parent") : -1;
+      }
+      if (p >= 0) break;
+      if (q < 0) {
+        if (engine_surely_top_stmt(c, cur) && elab_order(c, id, in) == PROG_BEFORE) return 1;
+        break;
+      }
+      int body = par[cur];
+      cur = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
+    }
+  }
+  return 0;
+}
+
 static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *x = NULL;
@@ -1057,6 +1094,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   if (!x || comp_is_wellknown_const(x) || is_builtin_class_name(x) || is_builtin_module_name(x) ||
       is_builtin_exception_name(x)) return -1;
   engine_abs_ix_ensure(c, ix);
+  if (nt_kind(nt, e) == NK_DefinedNode && engine_opened_before(c, e, in, ix)) return 0;
   /* A top-level `defined?(X)` looks X up in Object alone, so a same-named
      constant some module or class owns (ffi-yajl's FFI_Yajl::FFI beside the
      `require "ffi" unless defined?(FFI)` guard) is not the one it asks about. */
@@ -1458,7 +1496,8 @@ typedef struct {
   unsigned char *def_shadowed;
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
-  int core_mixed;   /* a module is mixed into a core class: String#== is still String's own, every other fold stops */
+  int core_mixed;   /* an included module is behind String's own methods */
+  int affix_written;  /* the program may replace start_with? or end_with? */
   int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
   signed char *class_name_kept;   /* 0 unasked, 1 `class` and `name` are Ruby's own for a literal, -1 not; NULL: not asked here */
 } PreNtCtx;
@@ -1662,7 +1701,8 @@ static int pre_nt_eval_call(NodeTable *nt, int id, const PreNtCtx *ctx, int allo
       return 1;
     }
   }
-  if (ctx->core_mixed && !(op && sp_streq(op, "=="))) return 0;
+  if (ctx->core_mixed && op && !sp_streq(op, "==") &&
+      (ctx->affix_written || !(sp_streq(op, "start_with?") || sp_streq(op, "end_with?")))) return 0;
   if (!op || recv < 0) return 0;
   /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
   if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
@@ -2578,6 +2618,12 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
     if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
       continue;
     NodeKind k = nt_kind(nt, id);
+    /* A hook can write a method on String through a local or eval text.
+       Leave the affix tests to the run time if the source names one. */
+    if (!ctx->affix_written && (k == NK_DefNode || k == NK_SymbolNode || k == NK_StringNode)) {
+      const char *name = k == NK_DefNode ? nt_str(nt, id, "name") : engine_sym_or_str(nt, id);
+      if (name && (strstr(name, "start_with?") || strstr(name, "end_with?"))) ctx->affix_written = 1;
+    }
     /* `RbConfig::CONFIG["host_os"] += s`, `||=`, `&&=`, and a target of a
        multiple assignment write the table as its `[]=` does */
     if ((k == NK_IndexOperatorWriteNode || k == NK_IndexAndWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexTargetNode) &&
@@ -3028,6 +3074,158 @@ static int pick_branch(NodeTable *nt, const PickTree *t, int v, const PreNtCtx *
   return live < 0 ? -2 : live;
 }
 
+static void pick_make(NodeTable *nt, PickTree *t) {
+  t->n = nt->count;
+  t->ord = sp_xcalloc((size_t)t->n, sizeof *t->ord);
+  t->par = sp_xmalloc(sizeof *t->par * (size_t)t->n);
+  for (int i = 0; i < t->n; i++) t->par[i] = -1;
+  int next = 0;
+  pick_walk(nt, t, nt_root(nt, 0), -1, &next);
+  t->ran = next;
+  for (int f = 1; f < nt_nroots(nt); f++) pick_walk(nt, t, nt_root(nt, f), -1, &next);
+  pick_index(nt, t);
+}
+
+/* A method guard asks whether the module has the method, irrespective
+   of the parameters. Several modules may define a method of the name. */
+static int pick_method_guard(Compiler *c, NodeTable *nt, PickTree *t, int pred, EngineAbsIx *ix) {
+  if (nt_kind(nt, pred) != NK_DefinedNode) return 0;
+  int call = nt_ref(nt, pred, "value");
+  if (nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "arguments") >= 0 || nt_ref(nt, call, "block") >= 0) return 0;
+  int recv = nt_ref(nt, call, "receiver");
+  const char *name = nt_str(nt, call, "name");
+  if (!name || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || nt_safe_nav(nt, call)) return 0;
+  if (nt_int(nt, recv, "root_anchored", 0)) return 0;
+  engine_abs_ix_ensure(c, ix);
+  if (engine_const_may_alias(nt, nt_str(nt, recv, "name"), ix)) return 0;
+  if (!t->ord) pick_make(nt, t);
+  char full[256];
+  if (t->any_unnamed || t->any_reached || pick_has(t, name, PICK_UNNAMED) ||
+      !pick_resolve(nt, t, recv, full, sizeof full) || pick_has(t, pick_leaf(full), PICK_REACHED)) return 0;
+  for (int at = pick_first(t, name, PICK_DEF, "", -1); at >= 0 && at < t->nent; at++) {
+    const PickEnt *e = &t->ent[at];
+    if (e->kind != PICK_DEF || !sp_streq(e->name, name)) break;
+    int d = e->node, body = t->par[d];
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode || nt_kind(nt, nt_ref(nt, d, "receiver")) != NK_SelfNode) continue;
+    int owner = t->par[body];
+    char path[256];
+    if (owner < 0 || nt_kind(nt, owner) != NK_ModuleNode || !pick_full_name(nt, t, owner, path, sizeof path) ||
+        !sp_streq(path, full)) continue;
+    if (elab_point_from(c, d).region == 0 && !elab_point_may(c, d) && !elab_point_partial(c, d) &&
+        elab_order(c, d, call) == PROG_BEFORE) return 1;
+  }
+  return 0;
+}
+
+/* The one write of the constant the read `id` finds, run ahead of node `use` with the bodies it stands in; else -1 */
+static int pick_const_write(NodeTable *nt, const PickTree *t, const EngineAbsIx *ix, int id, int use) {
+  const char *nm = nt_str(nt, id, "name");
+  int at = nm ? pick_first(t, nm, PICK_CWRITE, "", -1) : -1;
+  if (at < 0 || (at + 1 < t->nent && t->ent[at + 1].kind == PICK_CWRITE && sp_streq(t->ent[at + 1].name, nm)) ||
+      pick_has(t, nm, PICK_PWRITE) || pick_has(t, nm, PICK_SCOPE) || ix->has_dyn_const_set || comp_is_wellknown_const(nm)) return -1;
+  int set = ani_first(&ix->const_set_names, nm);
+  if (set < ix->const_set_names.n && sp_streq(ix->const_set_names.e[set].name, nm)) return -1;
+  int w = t->ent[at].node, owner = -1;
+  if (!t->ord[w] || t->ord[w] > t->ran || t->ord[w] > t->ord[use]) return -1;
+  for (int at2 = w; t->par[at2] >= 0;) {
+    int list = t->par[at2], body = nt_kind(nt, list) == NK_StatementsNode ? t->par[list] : -1;
+    NodeKind k = body >= 0 ? nt_kind(nt, body) : NK_NONE;
+    if (k != NK_ProgramNode && k != NK_ModuleNode && k != NK_ClassNode) return -1;
+    if (owner < 0) owner = body;
+    at2 = body;
+  }
+  char full[256], text[256], want[600];
+  int rooted;
+  if (owner < 0 || !pre_nt_const_path_str(nt, id, text, sizeof text, &rooted)) return -1;
+  if (nt_kind(nt, owner) == NK_ProgramNode) return sp_streq(text, nm) ? w : -1;
+  if (!pick_full_name(nt, t, owner, full, sizeof full)) return -1;
+  size_t fl = strlen(full);
+  if (!strncmp(text, full, fl) && !strncmp(text + fl, "::", 2) && sp_streq(text + fl + 2, nm)) return w;
+  if (rooted) return -1;
+  for (int up = t->par[id]; up >= 0; up = t->par[up]) {
+    if (nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_ClassNode) continue;
+    char scope[256];
+    if (!pick_full_name(nt, t, up, scope, sizeof scope)) return -1;
+    snprintf(want, sizeof want, "%s::%s", scope, text);
+    if (!strncmp(want, full, fl) && !strncmp(want + fl, "::", 2) && sp_streq(want + fl + 2, nm)) return w;
+  }
+  return -1;
+}
+/* 1 / 0 for a condition that such constants and fixed tests decide, -1 otherwise; *read: a constant was read */
+static int pick_guard_truth(Compiler *c, const PickTree *t, EngineAbsIx *ix, const PreNtCtx *ctx, int id, int use, int *read, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (id < 0 || depth > 16) return -1;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_logical_op_kind(k)) {
+    int l = pick_guard_truth(c, t, ix, ctx, nt_ref(nt, id, "left"), use, read, depth + 1);
+    if (l < 0 || l == (k == NK_OrNode)) return l;
+    return pick_guard_truth(c, t, ix, ctx, nt_ref(nt, id, "right"), use, read, depth + 1);
+  }
+  if (k == NK_ParenthesesNode) {
+    int body = nt_ref(nt, id, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    return n == 1 ? pick_guard_truth(c, t, ix, ctx, st[0], use, read, depth + 1) : -1;
+  }
+  if (k == NK_CallNode && nt_name_is(nt, id, SYM_NOT_OP) && nt_ref(nt, id, "arguments") < 0) {
+    int in = pick_guard_truth(c, t, ix, ctx, nt_ref(nt, id, "receiver"), use, read, depth + 1);
+    return in < 0 ? -1 : !in;
+  }
+  int used = 0; Mv v;
+  if (pre_nt_eval(nt, id, ctx, 1, &v, &used, 0)) return mv_truthy(v);
+  if (nt_is_const_ref_kind(k)) {
+    int w = pick_const_write(nt, t, ix, id, use);
+    if (w < 0) return -1;
+    *read = 1;
+    return pick_guard_truth(c, t, ix, ctx, nt_ref(nt, w, "value"), w, read, depth + 1);
+  }
+  int asks = k == NK_DefinedNode ? nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "value")))
+           : k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_defined?");
+  int absent = asks ? engine_absent(c, id, use, ix) : -1;
+  return absent < 0 ? -1 : !absent;
+}
+/* Does a statement of `id` (a condition's arms) define something of the body around it? */
+static int pick_arms_define(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  if (nt_is_module_body_kind(k) || k == NK_LambdaNode || k == NK_BlockNode) return 0;
+  const char *cn = k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+  if (cn && (is_attr_name(cn) || is_alias_method_name(cn) || is_define_method_name(cn) || is_include_name(cn) || is_prepend_name(cn))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) if (pick_arms_define(nt, ch)) return 1;
+  return 0;
+}
+static int desugar_const_guards(Compiler *c, const PreNtCtx *ctx, const unsigned char *in_pat, const unsigned char *in_bo, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  PickTree t = {0};
+  EngineAbsIx ix = {0};
+  int changed = 0;
+  if (ctx->has_remove_const || ctx->core_ops_reopened || ctx->core_mixed) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (!nt_is_cond_kind(nt_kind(nt, id)) || in_pat[id] || in_bo[id]) continue;
+    int pred = nt_ref(nt, id, "predicate"), e = pred;
+    while (e >= 0 && (nt_is_logical_op_kind(nt_kind(nt, e)) || (nt_kind(nt, e) == NK_CallNode && nt_name_is(nt, e, SYM_NOT_OP))))
+      e = nt_ref(nt, e, nt_kind(nt, e) == NK_CallNode ? "receiver" : "left");
+    if (e < 0 || !nt_is_const_ref_kind(nt_kind(nt, e)) || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
+    if (!pick_arms_define(nt, nt_ref(nt, id, "statements")) &&
+        !pick_arms_define(nt, nt_ref(nt, id, nt_kind(nt, id) == NK_IfNode ? "subsequent" : "else_clause"))) continue;
+    if (!t.ord) { pick_make(nt, &t); engine_abs_ix_ensure(c, &ix); }
+    if (id >= t.n || !t.ord[id]) continue;
+    int up = t.par[id];
+    while (up >= 0 && (nt_kind(nt, up) == NK_StatementsNode || nt_kind(nt, up) == NK_ElseNode || nt_is_cond_kind(nt_kind(nt, up)))) up = t.par[up];
+    if (up < 0 || (nt_kind(nt, up) != NK_ProgramNode && !nt_is_class_or_mod_kind(nt_kind(nt, up)))) continue;
+    int read = 0, truth = pick_guard_truth(c, &t, &ix, ctx, pred, id, &read, 0);
+    if (truth < 0 || !read) continue;
+    engine_settle_pred(nt, id, pred, truth);
+    changed = 1;
+  }
+  engine_abs_ix_free(&ix);
+  free(t.ord);
+  free(t.par);
+  free(t.ent);
+  return changed;
+}
+
 static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigned char *in_bo, int n0) {
   int changed = 0;
   PickTree t = {0};
@@ -3048,17 +3246,7 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
       int has_locals = dl_len > 0;
       free(dl);
       if (has_locals) continue;
-      if (!t.ord) {
-        t.n = nt->count;
-        t.ord = sp_xcalloc((size_t)t.n, sizeof *t.ord);
-        t.par = sp_xmalloc(sizeof *t.par * (size_t)t.n);
-        for (int i = 0; i < t.n; i++) t.par[i] = -1;
-        int next = 0;
-        pick_walk(nt, &t, nt_root(nt, 0), -1, &next);
-        t.ran = next;
-        for (int f = 1; f < nt_nroots(nt); f++) pick_walk(nt, &t, nt_root(nt, f), -1, &next);
-        pick_index(nt, &t);
-      }
+      if (!t.ord) pick_make(nt, &t);
       /* follow the branches to the constant, keeping what each runs ahead of it */
       int lists[16], nlists = 0, cur = v, value = -1;
       while (nlists < 16) {
@@ -3191,10 +3379,20 @@ int desugar_engine_branches(Compiler *c) {
      class statement that stands under another guard is not surely run in
      it, so no proof leans on a fold made in this loop */
   elab_hold(c, 1);
-  EngineAbsIx abs_ix = { 0 };
+  EngineAbsIx abs_ix = { .has_remove_const = pctx.has_remove_const };
+  PickTree methods = {0};
   for (int id = 0; id < n0; id++)
-    if ((nt_is_cond_kind(nt_kind(nt, id))) && !in_pat[id])
-      changed |= engine_absent_fold(c, nt_ref(nt, id, "predicate"), id, &abs_ix);
+    if (nt_is_cond_kind(nt_kind(nt, id)) && !in_pat[id]) {
+      int pred = nt_ref(nt, id, "predicate");
+      if (pred >= 0 && !pctx.has_remove_const && pick_method_guard(c, nt, &methods, pred, &abs_ix)) {
+        engine_settle_pred(nt, id, pred, 1);
+        changed = 1;
+      }
+      else changed |= engine_absent_fold(c, pred, id, &abs_ix);
+    }
+  free(methods.ord);
+  free(methods.par);
+  free(methods.ent);
   engine_abs_ix_free(&abs_ix);
   elab_hold(c, 0);
   /* `if false; def m ... end; end`: a condition its literals fix defines
@@ -3222,6 +3420,7 @@ int desugar_engine_branches(Compiler *c) {
     engine_settle_pred(nt, id, pred, mv_truthy(v));
     changed = 1;
   }
+  changed |= desugar_const_guards(c, &pctx, in_pat, in_bo, n0);
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;

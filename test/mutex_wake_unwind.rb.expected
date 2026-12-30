@@ -1,0 +1,7 @@
+kill: 0
+raise: 0
+chain: 0
+timeout: 0
+sleep_kill: 0
+cv_raise: 0
+masked: true true 7 false

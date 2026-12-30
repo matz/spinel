@@ -1,0 +1,28 @@
+[:base, 1]
+:none
+:none
+[[:base, 0], [:base, 1], :none, :none]
+:none
+:none
+:none
+[:mod, "Kid", [:base, 1]]
+[:mod, "Lone", 2]
+:none
+[[:base, 0], [:mod, "Kid", [:base, 1]], [:mod, "Lone", 2], :none]
+:none
+:none
+:none
+[:mod, "Kid", [:base, 1]]
+[:mod, "Lone", 2]
+[:mod, "Again", 3]
+[[:base, 0], [:mod, "Kid", [:base, 1]], [:mod, "Lone", 2], [:mod, "Again", 3]]
+[:ghost, "Miss", :zork, [4]]
+[:ghost, "Late", :zork, [5]]
+[:ghost, "Miss", :zork, [6]]
+[:mod, "Kid", [:base2, 1]]
+[:mod, "Lone", 2]
+[:mod, "Again", 3]
+[[:base2, 0], [:mod, "Kid", [:base2, 1]], [:mod, "Lone", 2], [:mod, "Again", 3]]
+[:ghost, "Miss", :zork, [4]]
+[:ghost, "Late", :zork, [5]]
+[:ghost, "Miss", :zork, [6]]

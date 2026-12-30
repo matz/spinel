@@ -1,0 +1,13 @@
+1
+1
+NameError
+NameError
+NameError
+4
+4
+[:priv, NameError]
+[:bare, NameError]
+[:prot, NameError]
+[:cond, NameError]
+5
+6

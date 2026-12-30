@@ -1,0 +1,22 @@
+1
+1
+true
+7
+2
+2
+:b
+7
+false
+true
+false
+true
+[:a, 1]
+[:a, 1]
+:b
+7
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+1
+1

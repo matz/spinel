@@ -1,0 +1,14 @@
+fcntl *3: 1
+sysseek *3: 0
+flock *2: 0
+flock un: 0
+advise *4: nil
+fcntl(): ArgumentError: wrong number of arguments (given 0, expected 1..2)
+fcntl(3): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+fcntl *3: "wrap_fcntl"
+sysseek *3: "wrap_sysseek"
+flock *2: "wrap_flock"
+flock un: "wrap_flock"
+advise *4: "wrap_advise"
+fcntl(): "wrap_fcntl"
+fcntl(3): "wrap_fcntl"

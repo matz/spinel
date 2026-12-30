@@ -784,7 +784,9 @@ static int sp_io_read_locks(sp_File *f) {
   return holds;
 }
 
-static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+#define SP_IO_TIMED_OUT "Blocking operation timed out!"
+#define SP_SOCK_TIMED_OUT "Timed out waiting for IO to become readable!"
+static void sp_io_wait_deadline_as(sp_File *f, short events, double deadline, const char *timed_out) {
   SP_GC_ROOT(f);
   int fd = fileno(sp_io_use(f));
   sp_io_unuse(f);
@@ -798,14 +800,14 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
       sp_file_raise_errno("poll", "");
     double remaining = deadline < 0.0 ? -1.0 : deadline - sp_io_monotonic();
     if (deadline >= 0.0 && remaining <= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #ifdef SP_THREADS
     extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
     ready = sp_sched_wait_io_timeout_unless(fd, events, remaining, &f->closed);
     if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
       sp_raise_cls("IOError", "stream closed in another thread");
     if (!ready && deadline >= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #else
     extern void sp_Thread_pass(void);
     p.revents = 0;
@@ -813,6 +815,9 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
     sp_Thread_pass();
 #endif
   }
+}
+static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+  sp_io_wait_deadline_as(f, events, deadline, SP_IO_TIMED_OUT);
 }
 
 static void sp_io_write_wait(sp_File *f, double deadline) {
@@ -1085,6 +1090,12 @@ static void sp_io_rbuf_park(sp_File *f, int fd) {
   if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
 }
 
+static void sp_io_rbuf_fill_wait(sp_File *f, int fd, int timed) {
+  if (timed && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)))
+    sp_io_wait_deadline(f, POLLIN, sp_io_deadline(f));
+  else sp_io_rbuf_park(f, fd);
+}
+
 /* One read of a handle with own_buf, which answers EAGAIN rather than
    sleep. A socket's recv(2) says MSG_DONTWAIT itself rather than trust the
    descriptor's O_NONBLOCK, which a spawn on another thread can clear at any
@@ -1130,13 +1141,14 @@ SP_NORETURN static void sp_io_raise_read_errno(const char *sock_call) {
    buffer means more were waiting only when the read had the whole space. */
 static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {SP_GC_ROOT(f);
   int parked = 0;   /* this fill has parked */
+  int timed = !sock_call && !limit;   /* readpartial waits past IO#timeout. */
   for (;;) {
     FILE *fp = sp_io_use(f);
     int fd = fileno(fp);
     if (!parked && f->park_first && !sp_io_pending(f)) {
       if (++f->park_first_run < 16) {
         sp_io_unuse(f);
-        sp_io_rbuf_park(f, fd);
+        sp_io_rbuf_fill_wait(f, fd, timed);
         parked = 1;
         continue;
       }
@@ -1168,7 +1180,7 @@ static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    sp_io_rbuf_fill_wait(f, fd, timed);
     parked = 1;
   }
 }
@@ -2127,6 +2139,7 @@ void sp_io_check_writable(sp_File *f) {
    use and keeps the call's errno. */
 int sp_io_fd_use(sp_File *f) {
   SP_IO_OPEN(f);
+  sp_stack_ask(0);
   return fileno(sp_io_use(f));
 }
 void sp_io_fd_unuse(sp_File *f) {
@@ -5044,7 +5057,7 @@ static sp_int sp_addrinfo_arg_int(sp_RbVal v, sp_int dflt) {
 }
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
   SP_GC_ROOT_RBVAL(sa);
@@ -5069,21 +5082,21 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
     a->pfamily = pf < 0 ? AF_UNSPEC : pf;
   } else {
     sp_int len = sp_poly_length_m(sa);
-    sp_RbVal af = len > 0 ? sp_poly_index_poly(sa, sp_box_int(0)) : sp_box_nil();
+    sp_RbVal af = len > 0 ? sp_poly_index_poly_cold(sa, sp_box_int(0)) : sp_box_nil();
     if (!sp_rbval_is_string(af) && af.tag != SP_TAG_SYM && af.tag != SP_TAG_INT)
       sp_raise_cls("TypeError", "expected array of a sockaddr");
     sp_int afam = sp_sock_addrinfo_hint(af, 1);
     if (afam == AF_UNIX) {
-      sp_RbVal p = len > 1 ? sp_poly_index_poly(sa, sp_box_int(1)) : sp_box_nil();
+      sp_RbVal p = len > 1 ? sp_poly_index_poly_cold(sa, sp_box_int(1)) : sp_box_nil();
       if (!sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
       const struct sp_String_s *ps = p.v.p;
       /* an array names a stream socket unless told otherwise, as CRuby's */
       a = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, stype.tag == SP_TAG_NIL ? SOCK_STREAM : st);
     } else {
       if (len != 4) sp_raise_cls("ArgumentError", sp_sprintf("invalid address representation: %lld elements", (long long)len));
-      sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
-      sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(2));
-      sp_RbVal iv = sp_poly_index_poly(sa, sp_box_int(3));
+      sp_RbVal pv = sp_poly_index_poly_cold(sa, sp_box_int(1));
+      sp_RbVal hv = sp_poly_index_poly_cold(sa, sp_box_int(2));
+      sp_RbVal iv = sp_poly_index_poly_cold(sa, sp_box_int(3));
       if (!sp_rbval_is_string(iv)) sp_raise_cls("TypeError", "no implicit conversion into String");
       sp_int port = sp_addrinfo_arg_int(pv, 0);
       const char *ipraw = sp_rbval_string_bytes(iv);
@@ -5175,11 +5188,11 @@ static void sp_mload_array(sp_RbVal v) {
 sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   SP_GC_ROOT_RBVAL(d);
   sp_mload_array(d);
   sp_RbVal e[7];
-  for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly(d, sp_box_int(i));
+  for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly_cold(d, sp_box_int(i));
   /* (d need not go on holding them: a field's own to_str can empty it) */
   SP_GC_ROOT_RBVAL(e[0]); SP_GC_ROOT_RBVAL(e[1]); SP_GC_ROOT_RBVAL(e[2]); SP_GC_ROOT_RBVAL(e[3]);
   SP_GC_ROOT_RBVAL(e[4]); SP_GC_ROOT_RBVAL(e[5]); SP_GC_ROOT_RBVAL(e[6]);
@@ -5201,7 +5214,7 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   }
   else {
     sp_mload_array(e[1]);
-    sp_RbVal h = sp_poly_index_poly(e[1], sp_box_int(0)), p = sp_poly_index_poly(e[1], sp_box_int(1));
+    sp_RbVal h = sp_poly_index_poly_cold(e[1], sp_box_int(0)), p = sp_poly_index_poly_cold(e[1], sp_box_int(1));
     SP_GC_ROOT_RBVAL(h); SP_GC_ROOT_RBVAL(p);
     const char *host = sp_poly_arg_str_chk_slow(h);
     SP_GC_ROOT_STR(host);
@@ -6476,14 +6489,14 @@ static unsigned sp_sock_uint_arg(sp_int v) {
 }
 /* Socket.__sp_cmsg([operation, argument...]) */
 sp_RbVal sp_sock_cmsg(sp_RbVal q) {
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
   extern sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);
   SP_GC_ROOT_RBVAL(q);
-  const char *op = sp_rbval_string_bytes(sp_poly_index_poly(q, sp_box_int(0)));
+  const char *op = sp_rbval_string_bytes(sp_poly_index_poly_cold(q, sp_box_int(0)));
   sp_RbVal v[4] = { sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil() };   /* (q holds them) */
-  for (sp_int i = 1, n = sp_poly_length_m(q); i < n && i <= 4; i++) v[i - 1] = sp_poly_index_poly(q, sp_box_int(i));
+  for (sp_int i = 1, n = sp_poly_length_m(q); i < n && i <= 4; i++) v[i - 1] = sp_poly_index_poly_cold(q, sp_box_int(i));
   int make = strcmp(op, "new") == 0;
   if (strcmp(op, "hook") == 0) { sp_sock_cmsg_set_hook(v[0]); return sp_box_nil(); }
   if (make || strcmp(op, "ids") == 0) {
@@ -6603,7 +6616,7 @@ sp_RbVal sp_sock_cmsg(sp_RbVal q) {
    sock_s_getnameinfo reads them */
 sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
   extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
   SP_GC_ROOT_RBVAL(sa);
@@ -6628,11 +6641,11 @@ sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
     sp_int len = sp_poly_length_m(sa);
     if (len != 3 && len != 4)
       sp_raise_cls("ArgumentError", sp_sprintf("array size should be 3 or 4, %lld given", (long long)len));
-    sp_RbVal af = sp_poly_index_poly(sa, sp_box_int(0));
+    sp_RbVal af = sp_poly_index_poly_cold(sa, sp_box_int(0));
     SP_GC_ROOT_RBVAL(af);
-    sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+    sp_RbVal pv = sp_poly_index_poly_cold(sa, sp_box_int(1));
     SP_GC_ROOT_RBVAL(pv);
-    sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(len - 1));
+    sp_RbVal hv = sp_poly_index_poly_cold(sa, sp_box_int(len - 1));
     SP_GC_ROOT_RBVAL(hv);
     sp_int fam = af.tag == SP_TAG_INT ? af.v.i
                : sp_rbval_is_string(af) ? sp_sock_named_const(sp_rbval_string_bytes(af), 1)
@@ -6953,26 +6966,34 @@ static const char *sp_sock_accepted_kind(sp_File *f) {
 /* The peer of a connection a Socket accepted, as the Addrinfo CRuby's
    Socket#accept pairs it with: an IP address and port, or a UNIX path
    (empty for an unbound client), of the connection's socket type. */
-static sp_RbVal sp_sock_peer_addrinfo(int fd) {
+/* Read peer sockaddr and socket type from fd into caller storage. */
+static int sp_sock_peer_sa(int fd, struct sockaddr_storage *ss, int *st) {
   extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
+  socklen_t sl = sizeof *st;
+  int n = sp_net_sock_name(fd, 1, ss, (int)sizeof *ss);
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, st, &sl) != 0) *st = SOCK_STREAM;
+  return n;
+}
+static sp_RbVal sp_sock_sa_addrinfo(const struct sockaddr_storage *ss, int n, int st) {
   extern int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
-  struct sockaddr_storage ss;
   char buf[256];
-  int st = 0;
-  socklen_t sl = sizeof st;
-  int n = sp_net_sock_name(fd, 1, &ss, (int)sizeof ss);
-  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) != 0) st = SOCK_STREAM;
   if (n <= 0) return sp_box_addrinfo(sp_addrinfo_empty(st));
-  int port = sp_net_unpack_sockaddr_in(&ss, n, buf, (int)sizeof buf);
+  int port = sp_net_unpack_sockaddr_in(ss, n, buf, (int)sizeof buf);
   if (port >= 0)
     return sp_box_addrinfo(sp_addrinfo_new(sp_str_dup_external(buf), (sp_int)port, st, 0));
-  int plen = sp_net_unpack_sockaddr_un(&ss, n, buf, (int)sizeof buf);
+  int plen = sp_net_unpack_sockaddr_un(ss, n, buf, (int)sizeof buf);
   if (plen >= 0)
     return sp_box_addrinfo(sp_addrinfo_new(sp_str_from_bytes(buf, (size_t)plen), 0, st, 1));
   return sp_box_addrinfo(sp_addrinfo_empty(st));
+}
+static sp_RbVal sp_sock_peer_addrinfo(int fd) {
+  struct sockaddr_storage ss;
+  int st = 0;
+  int n = sp_sock_peer_sa(fd, &ss, &st);
+  return sp_sock_sa_addrinfo(&ss, n, st);
 }
 /* What accept and accept_nonblock answer for the connection conn that
    server srv took, in a program where a Socket server can meet a TCPServer
@@ -6982,8 +7003,11 @@ sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP
   sp_RbVal io = sp_box_nullable_obj(conn, SP_BUILTIN_IO);
   if (!conn || !srv || strcmp(sp_io_kind_name(srv), "Socket") != 0) return io;
   SP_GC_ROOT_RBVAL(io);
-  sp_RbVal ai = sp_sock_peer_addrinfo(sp_io_fd_use(conn));
+  struct sockaddr_storage ss;
+  int st = 0;
+  int n = sp_sock_peer_sa(sp_io_fd_use(conn), &ss, &st);
   sp_io_fd_unuse(conn);
+  sp_RbVal ai = sp_sock_sa_addrinfo(&ss, n, st);
   SP_GC_ROOT_RBVAL(ai);
   sp_PolyArray *pair = sp_PolyArray_new();
   SP_GC_ROOT(pair);
@@ -7906,7 +7930,7 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
                  sp_sprintf("undefined method '%s' for an instance of %s", method, sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   SP_STACK_ASK(2048);
-  {
+  for (;;) {
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
     int e = errno;
@@ -7914,6 +7938,10 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
     if (fd >= 0) return fd;
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
+    if (SP_LIKELY(!SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) break;
+    /* Another acceptor can take the connection first. Retry the
+       nonblocking accept so the next wait also observes IO#timeout. */
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), SP_SOCK_TIMED_OUT);
   }
   sp_io_wait_readable_probe(f, 0);
   /* the one use that spans a park: another acceptor can take the pending
@@ -8805,7 +8833,7 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* a closed handle on either side is CRuby's IOError, not a quiet no-op */
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
-  SP_STACK_ASK(2048);
+  sp_stack_ask(2048);
   fflush(sp_io_enter(f));
   sp_io_leave(f);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));

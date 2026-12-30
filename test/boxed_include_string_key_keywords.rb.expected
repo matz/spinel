@@ -1,0 +1,8 @@
+[:include?, [], {"s" => 2}]
+[:include?, [{"s" => 2}], {}]
+true
+true
+true
+true
+true
+true

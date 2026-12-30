@@ -526,7 +526,7 @@ module JSON
   def self.__to_json(obj, state = nil)
     # a program object's own #to_json takes the argument as it was given
     unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
-           obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol) || obj.is_a?(Regexp)
+           obj.is_a?(Float) || obj.nil? || true.equal?(obj) || false.equal?(obj) || obj.is_a?(Symbol) || obj.is_a?(Regexp)
       return obj.to_json(state).to_s if obj.respond_to?(:to_json)
     end
     st = State.from_state(state)
@@ -557,7 +557,7 @@ module JSON
       return kw.empty? ? obj.to_json(*args) : obj.to_json(*args, **kw)
     end
     unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
-           obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol) || obj.is_a?(Regexp)
+           obj.is_a?(Float) || obj.nil? || true.equal?(obj) || false.equal?(obj) || obj.is_a?(Symbol) || obj.is_a?(Regexp)
       if obj.respond_to?(:to_json)
         return kw.empty? ? obj.to_json(*args) : obj.to_json(*args, **kw)
       end
@@ -739,9 +739,9 @@ module JSON
         out << JSON.__float(obj, @allow_nan ? 1 : 0)
       elsif obj.nil?
         out << "null"
-      elsif obj == true
+      elsif true.equal?(obj)
         out << "true"
-      elsif obj == false
+      elsif false.equal?(obj)
         out << "false"
       elsif obj.is_a?(Symbol)
         # json/add/symbol writes {"json_class":"Symbol",...} unless strict
@@ -786,7 +786,7 @@ module JSON
         raise ::JSON::GeneratorError, "#{obj.class} not allowed in JSON" unless aj
         v = aj.call(obj, false)
         unless v.is_a?(Hash) || v.is_a?(Array) || v.is_a?(String) || v.is_a?(Integer) ||
-               v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol) ||
+               v.is_a?(Float) || v.nil? || true.equal?(v) || false.equal?(v) || v.is_a?(Symbol) ||
                v.is_a?(Fragment)
           raise ::JSON::GeneratorError, "#{v.class} returned by #{aj} not allowed in JSON"
         end

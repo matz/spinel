@@ -129,6 +129,37 @@ module Gate
     "#{t}: no #{t}.expected#{hint}"
   end
 
+  # The source-form checks of `make gate` that need no build, read from the
+  # change judged (the index, or the range's head). They run side by side.
+  # The architecture counts fail only where the change adds to one over its
+  # ceiling (arch_kpi_check.rb --base): a merge is compared with both sides,
+  # so that merging a master over its ceiling is not refused.
+  def source_form_errors(change)
+    # (deleted files too: an allowlist entry of one goes stale)
+    touched = git("diff", *change.diff, "--name-only").to_s.split("\n")
+    src = touched.any? { |f| f.match?(%r{\Asrc/[^/]+\.(c|h|inc)\z}) }
+    at = change.after == ":" ? ["--staged"] : ["--rev", change.after.chomp(":")]
+    bases = [change.before.chomp(":"), *(git("rev-parse", "-q", "--verify", "MERGE_HEAD") if change.after == ":")]
+    [["route_audit", "a call target bypasses call_target"],
+     ["entry_names", "a store or search entry name is formatted by hand"],
+     ["node_fields", "a node field is read or written under another type or name"],
+     ["arch_kpi", "the change adds to an architecture count over its ceiling", bases.flat_map { |b| ["--base", b] }, ".baseline"]]
+      .filter_map do |name, what, args = [], list = ".allow"|
+        next unless src || touched.include?("tools/#{name}#{list}")
+        next unless run("git", "cat-file", "-e", "#{change.after}tools/#{name}#{list}")   # (a tree from before the check)
+
+        script = File.join(__dir__, name == "route_audit" ? "route_audit.rb" : "#{name}_check.rb")
+        Thread.new do
+          out, st = Open3.capture2e(RbConfig.ruby, script, *at, *args)
+          [st.success?, out, "#{what} (tools/#{File.basename(script)})"]
+        end
+      end.map(&:value).filter_map do |ok, out, what|
+        shown = ok ? out.lines.grep(/\Aarch-kpi: /).join : out   # (what it adds within a ceiling: a warning)
+        $stderr.write(shown)
+        what unless ok
+      end
+  end
+
   def check(change = staged)
     errors = []
     changed = git("diff", *change.diff, "--name-only", "--diff-filter=ACMR").to_s.split("\n")
@@ -138,18 +169,7 @@ module Gate
         e = function_size_note(fn, before[fn], n) and warn "gate: #{f}: #{e}"
       end
     end
-    # a call's target goes through the call plan (tools/route_audit.rb), read
-    # from the change judged (the index, or the range's head); a warning, not
-    # a refusal
-    srcs = changed.grep(%r{\Asrc/.*\.c\z})
-    at = change.after == ":" ? ["--staged"] : ["--rev", change.after.chomp(":")]
-    warn "gate: a call target bypasses call_target (tools/route_audit.rb)" unless srcs.empty? || system(RbConfig.ruby, File.join(__dir__, "route_audit.rb"), *at, *srcs)
-    # a typed container's store and search entries come from its row (tools/entry_names_check.rb), read from the
-    # change judged like the call targets above, the sites it fails on printed: a warning
-    # (a deleted source too: its allowlist entries go stale, which `changed` leaves out with the deletions)
-    touched = git("diff", *change.diff, "--name-only").to_s.split("\n")
-    names_src = touched.any? { |f| f.match?(%r{\Asrc/[^/]+\.(c|h|inc)\z}) || f == "tools/entry_names.allow" }
-    warn "gate: a store or search entry name is formatted by hand (tools/entry_names_check.rb)" if names_src && !system(RbConfig.ruby, File.join(__dir__, "entry_names_check.rb"), *at, out: $stderr)
+    errors.concat(source_form_errors(change))
     added = git("diff", *change.diff, "--name-only", "--diff-filter=A", "--", "test/*.rb").to_s.split("\n")
       .reject { |t| t.count("/") > 1 }
     ruby = reference_ruby unless added.empty?

@@ -96,6 +96,22 @@ module Fluxpinel
           Edit.new(at.start_offset, at.end_offset, "::Fluxpinel.eval_with(#{args.join(', ')}#{lines})", what, note)
         end
 
+        # The call of the interpreter for a text that a rule wrote, in
+        # the place of node, as Ruby text. names: the locals that the
+        # text gets. values: the Ruby text of the value of each, which
+        # the compiled part computes at the call. The rule answers for
+        # what its text needs: no check of `refused` and `shared` runs
+        # here. It answers the text, or a Skip with the reason.
+        def self.call(node, place, text, names, values, what)
+          above = place.locate.path(node)[0...-1]
+          return Skip.new("a #{what} in the body of `class << self`") if above.any?(Prism::SingletonClassNode)
+          scope = scope_of(above, place)
+          return Skip.new("a #{what} in a class with a path in its name") if scope.nil?
+          args = ["self", scope.inspect, literal(text), "[#{names.map(&:inspect).join(', ')}]",
+                  "[#{values.join(', ')}]", place.path, node.location.start_line.to_s]
+          "::Fluxpinel.eval_with(#{args.join(', ')})"
+        end
+
         # The paths from the top level of the classes and modules around
         # the place, the outermost first, with a space between two. nil
         # when the text of the file does not tell them.

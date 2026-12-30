@@ -1,0 +1,16 @@
+true
+nil
+false
+false
+true
+1
+"wrong number of arguments (given 1, expected 2)"
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 1, expected 0)"
+true
+true
+true
+nil
+false
+false

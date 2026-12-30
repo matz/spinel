@@ -1,0 +1,19 @@
+30
+30
+[30, nil]
+6
+7
+7
+:dflt
+:dflt
+m= 4
+[4]
+[8, 9]
+#<struct S n=8, m=9>
+#<struct S n=10, m=2>
+9
+9
+"4"
+:sym
+3
+private method 'a=' called for an instance of P2

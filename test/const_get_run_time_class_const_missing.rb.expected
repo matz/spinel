@@ -1,0 +1,39 @@
+[Auto, "FOUND", 1]
+[Auto, "Missing", "auto :Missing"]
+[Auto, "Bad", "auto :Bad"]
+[Auto, "String", String]
+[Auto, "Auto", Auto]
+[Auto, "lower", "NameError wrong constant name lower"]
+[Below, "FOUND", 1]
+[Below, "Missing", "auto :Missing"]
+[Below, "Bad", "auto :Bad"]
+[Below, "String", String]
+[Below, "Auto", Auto]
+[Below, "lower", "NameError wrong constant name lower"]
+[Maker, "FOUND", "FOUNDFOUND"]
+[Maker, "Missing", "MissingMissing"]
+[Maker, "Bad", "NameError no Bad here"]
+[Maker, "String", String]
+[Maker, "Auto", Auto]
+[Maker, "lower", "NameError wrong constant name lower"]
+[Plain, "FOUND", "NameError uninitialized constant Plain::FOUND"]
+[Plain, "Missing", "NameError uninitialized constant Plain::Missing"]
+[Plain, "Bad", "NameError uninitialized constant Plain::Bad"]
+[Plain, "String", String]
+[Plain, "Auto", Auto]
+[Plain, "lower", "NameError wrong constant name lower"]
+[Object, "FOUND", "NameError uninitialized constant FOUND"]
+[Object, "Missing", "NameError uninitialized constant Missing"]
+[Object, "Bad", "NameError uninitialized constant Bad"]
+[Object, "String", String]
+[Object, "Auto", Auto]
+[Object, "lower", "NameError wrong constant name lower"]
+3
+true
+true
+"NameError uninitialized constant Plain::BOO"
+true
+false
+[:spooky, [1]]
+"proxied const_get [\"X\"]"
+"proxied const_defined? [\"Y\"]"

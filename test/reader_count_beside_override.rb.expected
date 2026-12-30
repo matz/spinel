@@ -1,0 +1,42 @@
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:sub, 1]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:pos, 5]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+"sub1z"
+:done
+arg
+1
+1
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+1
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+1.5
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+arg
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+"one 5"
+"one {k: 3}"
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+"one 2"
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+5.0
+arg
+[:key, 0]
+[:key, 0]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:key, 3]
+[:key, 0]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+1.5
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[:key, 3]
+[[ArgumentError, "wrong number of arguments (given 1, expected 0)"], 1]
+[[:sub, [1]], 1]
+[[ArgumentError, "wrong number of arguments (given 1, expected 0)"], 1]

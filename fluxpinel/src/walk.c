@@ -5616,9 +5616,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_YIELD_NODE: {
     SP_GC_SAVE();
     const pm_arguments_node_t *args = ((const pm_yield_node_t *)n)->arguments;
-    if (!f->block) sp_raise_cls("LocalJumpError", "no block given (yield)");
     FX_ARGS(f, args, argc, argv, kw, ok);
     if (!ok) return sp_box_nil();
+    if (!f->block) sp_raise_cls("LocalJumpError", "no block given (yield)");
     L.kwhash = kw;
     fx_flagged_kw = kw_flagged;
     sp_RbVal v = fx_yield(f->block, argc, argv);

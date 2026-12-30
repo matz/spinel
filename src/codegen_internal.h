@@ -1947,7 +1947,6 @@ int proc_slot_via_poly(Compiler *c, TyKind t);
 int cell_is_typed_ptr(Compiler *c, LocalVar *lv);
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int recv_may_be_sentinel(Compiler *c, int node);
-int nil_answers_name(const char *n);
 /* 1 iff node n is a Bignum pointer that can be NULL, a nil. */
 int bigint_node_may_nil(Compiler *c, int n);
 int emit_nil_object_own(Compiler *c, int id, Buf *b);
@@ -3384,7 +3383,7 @@ ViewMark view_mark(void);
    (emit_unrouted_gap) sets *gap_hit: the builtin declined it. A gap of
    another call in the arm's text (in a block the arm splices, an operand)
    is that call's own raise, which the arm runs. facts_call is 1 + the id of a call emitted whole
-   as the builtin's because the class facts leave it alone
+   as the builtin's, by its mark or because the class facts leave it alone
    (cplan_builtin_call): a call in its operands or its block is no part
    of that arm (emit_call_inner). arm_cls names the builtin
    class every value of a builtin arm is (String's pre-arm), NULL where the

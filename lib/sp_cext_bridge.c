@@ -1579,18 +1579,32 @@ VALUE rb_ivar_defined(VALUE receiver, ID id) {
         rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
-VALUE rb_const_get(VALUE receiver, ID id) {
+static long init_constant_slot(VALUE receiver, ID id) {
+    char *full = qualified(receiver, rb_id2name(id));
+    long slot = -1;
+    for (size_t i = init_path_count; i-- > 0;) {
+        if (strcmp(init_paths[i].path, full)) continue;
+        slot = init_paths[i].slot >= 0 && init_paths[i].owner == binding ? init_paths[i].slot : -2;
+        break;
+    }
+    free(full);
+    return slot;
+}
+static VALUE constant_get(VALUE receiver, ID id, int inherit) {
     (void)class_name(receiver);
-    /* Not dispatched for a constant this extension's Init defined: the recorder answers it from its binding, so no stub exists. */
+    /* The recorder answers constants defined in Init without a dispatch stub. */
     if (binding) {
-        char *full = qualified(receiver, rb_id2name(id)); long slot = -1;
-        for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i].path, full)) slot = init_paths[i].slot >= 0 && init_paths[i].owner == binding ? init_paths[i].slot : -2;
-        free(full);
+        long slot = init_constant_slot(receiver, id);
+        if (slot == -1 && inherit && receiver == rb_mKernel) {
+            receiver = rb_cObject;
+            slot = init_constant_slot(receiver, id);
+        }
         if (slot >= 0) return binding->constants[slot];
     }
     return dispatch(3, rb_id2name(id), receiver, 0, NULL, NULL);
 }
-VALUE rb_const_get_at(VALUE receiver, ID id) { return rb_const_get(receiver, id); }
+VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
+VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");

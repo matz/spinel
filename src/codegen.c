@@ -22767,8 +22767,8 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
       return;
     }
   }
-  /* (a splat's count is the run's: the bindings by its length) */
-  if (nt_argv_has_splat(c->nt, sav, sac) && emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
+  /* (a splat's count is the run's, and so is whether a `**h` passes anything: the bindings by its length) */
+  if (emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
   emit_native_super_call(c, id, cplan_super_native(c, id), sac, sav, b);
 }
 
@@ -32436,7 +32436,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     }
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");
     buf_puts(b, "static void *_sp_cext_class_alloc(int cls) { switch (cls) {\n");
-    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension && c->classes[k].cext_allocator >= 0)
+    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return sp_cext_allocate(&_sp_cext_%d, %d, %d);\n", k,
                  c->classes[k].cext_extension - 1, c->classes[k].cext_allocator, k);
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");

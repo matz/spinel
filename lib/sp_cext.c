@@ -15,7 +15,7 @@ typedef struct sp_cext_handle {
     } u;
     size_t pins;
     unsigned marked;
-    unsigned in_pinned;
+    unsigned char in_pinned, allocated;
     /* a handle's address is its VALUE: on a 32-bit target the struct is 28 bytes, and a handle
        inside a chunk at an address ending in 0x0c read as a Symbol (SYMBOL_P); 16-byte alignment
        keeps every handle clear of the immediate tags, as malloc's alignment did */
@@ -51,6 +51,7 @@ static sp_cext_handle *handle_alloc(void) {
     return &handle_chunks->items[handle_chunk_used++];
 }
 static void handle_free(sp_cext_handle *h) {
+    h->allocated = 0;
     h->u.next_free = handle_freelist;
     handle_freelist = h;
 }
@@ -194,7 +195,7 @@ VALUE sp_cext_value(sp_RbVal v) {
     size_t i = slot(v);
     if (!table[i]) {
         sp_cext_handle *h = handle_alloc();
-        h->u.value = v; h->pins = 0; h->marked = 0; h->in_pinned = 0;
+        h->u.value = v; h->pins = 0; h->marked = 0; h->in_pinned = 0; h->allocated = 1;
         table[i] = h; ++count;
     } else if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && !name_immortal(table[i]->u.value.v.s) && name_immortal(v.v.s)) {
         /* the handle outlives a heap copy of the name once an immortal one names it */
@@ -235,6 +236,17 @@ void rb_gc_mark(VALUE v) {
     sp_cext_handle *h = (sp_cext_handle *)(uintptr_t)v;
     h->marked = sp_gc_mark_gen;
     sp_mark_rbval(h->u.value);
+}
+void rb_gc_mark_maybe(VALUE v) {
+    if (SPECIAL_CONST_P(v)) return;
+    for (sp_cext_handle_chunk *c = handle_chunks; c; c = c->next) {
+        uintptr_t offset = (uintptr_t)v - (uintptr_t)c->items;
+        if (offset >= sizeof c->items) continue;
+        size_t i = offset / sizeof(sp_cext_handle);
+        if (offset % sizeof(sp_cext_handle) || (c == handle_chunks && i >= handle_chunk_used)) return;
+        if (c->items[i].allocated) rb_gc_mark(v);
+        return;
+    }
 }
 void rb_gc_mark_movable(VALUE v) { rb_gc_mark(v); }
 VALUE rb_gc_location(VALUE v) { return v; }

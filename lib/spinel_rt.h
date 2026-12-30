@@ -2890,9 +2890,17 @@ static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *
   if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name, 0);
   return v;
 }
+/* ...of an Array that an array pattern takes apart (keys: a Hash and a hash pattern), which CRuby does by the methods */
+void sp_ext_sub_pattern(sp_RbVal v, int keys);
 /* Is v such an object? It is no instance of the builtin class itself. */
 static inline sp_bool sp_ext_sub_p(sp_RbVal v) {
   return SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn(v) >= 0;
+}
+/* What `dup`, `clone` or `-@` makes of such an object */
+static inline sp_RbVal sp_ext_sub_copy(sp_RbVal v, const char *name) {
+  sp_bool ok = FALSE;
+  sp_RbVal r = sp_ext_object_fn ? sp_ext_object_fn(v, name, 0, NULL, &ok) : v;
+  return ok ? r : v;
 }
 /* Is v an object of a class of the host whose ancestors have k? */
 sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);

@@ -591,6 +591,13 @@ def section_compile_reads(checks, root, _prefix, _sources)
   File.write(File.join(plug, "cmp.rb"), "class Item; include Comparable; def <=>(other) = super; end\np Item.new == 1\n")
   out, err, st = run(where, "plug/cmp.rb", dir: File.dirname(where))
   checks << ["compile: Comparable equality through super", st.success? && out.end_with?("false\n") && err.empty?, out + err]
+  File.write(File.join(plug, "stream.rb"), <<~CODE)
+    require "stringio"
+    stream = StringIO.new(Marshal.dump(3) + "tail")
+    p [Marshal.load(stream), stream.read]
+  CODE
+  out, err, st = run(where, "plug/stream.rb", dir: File.dirname(where))
+  checks << ["compile: Marshal.load reads one record", st.success? && out.lines.last.chomp == '[3, "tail"]' && err.empty?, out + err]
   File.write(File.join(plug, "part.rb"), "PART = 2\n")
   File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
   File.write(File.join(plug, "dump.rb"), <<~CODE)
@@ -667,11 +674,22 @@ def section_compile_places(checks, root, _prefix, _sources)
   code = "Thread.new { Fiber.new { Thread.current.kill }.resume; :later }.value.nil?"
   out, err, st = run(File.join(dir, binary), code, dir: dir)
   checks << ["compile: a thread ends inside a fiber", st.success? && out == "true\n" && err.empty?, out + err]
+  probe = 'ErrorHighlight.spot(NameError.new("missing")).nil?'
+  out, err, st = run(File.join(dir, binary), probe, dir: dir)
+  checks << ["compile: ErrorHighlight loads in the binary", st.success? && out == "true\n" && err.empty?, out + err]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
   body = "define_singleton_method(:answer, -> { 42 }); answer"
   out, err, st = run(File.join(dir, binary), body, dir: dir)
   checks << ["compile: define_singleton_method on self takes a Proc", st.success? && out == "42\n" && err.empty?, out + err]
+  trace = <<~'RUBY'
+    def twice(n) = n * 2
+    seen = []
+    TracePoint.new(:return) { |tp| seen << tp.return_value if tp.method_id == :twice }.enable { twice(5) }
+    seen
+  RUBY
+  out, err, st = run(File.join(dir, binary), trace, dir: dir)
+  checks << ["compile: TracePoint sees a method return in eval", st.success? && out == "10\n" && err.empty?, out + err]
 end
 
 # xpin compile --with-irb: the binary with the interpreter has IRB too.
@@ -702,6 +720,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   reversed = "class ::Time; def <=>(other) = other.to_i <=> to_i; end; [Time.at(1), Time.at(2)].min.to_i"
   out, err, st = run(binary, "Ruby", reversed, dir: away)
   checks << ["compile: min calls a reopened Time comparison", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
+  expr = 'ENV["GEM_HOME"] = "/some/where"; Gem.dir'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: Gem.dir reads GEM_HOME", st.success? && out == "hello, Ruby\n/some/where\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)

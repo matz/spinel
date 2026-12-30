@@ -16,6 +16,18 @@ module Gem
     dirs.reject(&:empty?).uniq
   end
 
+  def self.dir
+    home = ENV["GEM_HOME"]
+    home.nil? || home.empty? ? default_dir : home
+  end
+
+  # Explicit gem paths and compiled programs skip the query to RubyGems.
+  def self.default_dir
+    dir = __fx_gem_roots__(true)
+    return dir unless dir.empty?
+    File.join(RbConfig::CONFIG["rubylibprefix"].to_s, "gems", RbConfig::CONFIG["ruby_version"].to_s)
+  end
+
   def self.find_files(glob, check_load_path = true)
     dirs = check_load_path ? $LOAD_PATH.dup : []
     dirs.concat(__fx_gem_lib_dirs)

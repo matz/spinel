@@ -23,7 +23,7 @@ void sp_cext_exception_caught(void *);
 
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError;
+VALUE rb_eNotImpError, rb_eLoadError;
 VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
@@ -45,6 +45,7 @@ void sp_cext_exceptions_init(void) {
     rb_eNoMemError = named_class(&("\xff" "NoMemoryError")[1]);
     rb_eSystemCallError = named_class(&("\xff" "SystemCallError")[1]);
     rb_eNotImpError = named_class(&("\xff" "NotImplementedError")[1]);
+    rb_eLoadError = named_class(&("\xff" "LoadError")[1]);
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
     rb_eFrozenError = named_class(&("\xff" "FrozenError")[1]);
 }
@@ -201,6 +202,13 @@ void rb_raise(VALUE klass, const char *fmt, ...) {
     SP_GC_ROOT_STR(message);
     rb_exc_raise(new_exception(name, message));
 }
+void rb_eof_error(void) { rb_raise(rb_eEOFError, "end of file reached"); }
+void rb_loaderror(const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    const char *message = format(fmt, args, NULL); va_end(args);
+    SP_GC_ROOT_STR(message);
+    rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
+}
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 void rb_warn(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
@@ -303,6 +311,20 @@ void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);
     sp_raise_cls(cls, message ? sp_sprintf("%s - %s", strerror(error), message) : strerror(error));
+}
+sp_Exception *sp_syserr_new_v(sp_int, const sp_RbVal *);
+VALUE rb_syserr_new_str(int error, VALUE message) {
+    sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
+    return box_exception(sp_syserr_new_v(2, args));
+}
+VALUE rb_syserr_new(int error, const char *message) {
+    return rb_syserr_new_str(error, message ? rb_utf8_str_new_cstr(message) : Qnil);
+}
+void rb_syserr_fail(int error, const char *message) {
+    rb_exc_raise(rb_syserr_new(error, message));
+}
+void rb_syserr_fail_str(int error, VALUE message) {
+    rb_exc_raise(rb_syserr_new_str(error, message));
 }
 static void fatal_message(const char *prefix, const char *fmt, va_list args) {
     fputs(prefix, stderr); vfprintf(stderr, fmt, args); fputc('\n', stderr); abort();

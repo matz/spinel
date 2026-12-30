@@ -725,14 +725,27 @@ static int inline_resolve_target(Compiler *c, const NodeTable *nt, int id, const
   return !takes_class_dispatch(c, id, it->mi, disp_cls, name);
 }
 
-static void inline_resolve_block_arg(Compiler *c, const NodeTable *nt, int id, InlineFwdBlock *fb) {
+/* The proc the block of call id is the literal of (fwd_step, emit_fwd_step_proc), where a method mi of the program's is
+   spliced: its yields may give other counts of values than the literal takes. -1 for any other block. */
+static int inline_step_proc(Compiler *c, int id, int mi) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || !nt_int(nt, blk, "fwd_step", 0) || nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) return -1;
+  int n = 0; const int *st = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &n);
+  if (n != 1 || nt_kind(nt, st[0]) != NK_CallNode || !nt_int(nt, st[0], "fwd_call", 0)) return -1;
+  return nt_ref(nt, st[0], "receiver");
+}
+
+static void inline_resolve_block_arg(Compiler *c, const NodeTable *nt, int id, int mi, InlineFwdBlock *fb) {
   memset(fb, 0, sizeof *fb);
   fb->block = nt_ref(nt, id, "block");
   fb->fwd_proc_expr = -1;
   fb->fwd_value = -1;
   fb->fwd_blk = fb->block >= 0 && nt_kind(nt, fb->block) == NK_BlockArgumentNode;
+  int step = fb->fwd_blk ? -1 : inline_step_proc(c, id, mi);
+  if (step >= 0) fb->fwd_blk = 1;
   if (!fb->fwd_blk) return;
-  int fexpr = nt_ref(nt, fb->block, "expression");
+  int fexpr = step >= 0 ? step : nt_ref(nt, fb->block, "expression");
   const char *pn = (fexpr >= 0 && nt_kind(nt, fexpr) == NK_LocalVariableReadNode)
                    ? nt_str(nt, fexpr, "name") : NULL;
   Scope *encl = pn ? comp_scope_of(c, id) : NULL;
@@ -980,7 +993,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
 
   InlineFwdBlock fb;
-  inline_resolve_block_arg(c, nt, id, &fb);
+  inline_resolve_block_arg(c, nt, id, it.mi, &fb);
 
   int pfm = scope_proc_form_of(c, it.mi);
   if ((g_ren.n + m->nlocals >= MAX_RENAME || nt_int(nt, id, "no_splice", 0)) && pfm >= 0 && proc_form_live(c, pfm)) {

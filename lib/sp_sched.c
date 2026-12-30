@@ -74,6 +74,21 @@ void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj);
    worker at the GC barrier (defined below, after the lock). At N=1 the flag is
    never set by another worker, so a single worker never parks here. */
 volatile int sp_safepoint_flag = 0;
+/* --poll-hook (sp_sched.h): the ticks left before sp_poll, and the
+   program's hook */
+int sp_poll_budget = 4096;
+void (*sp_poll_hook)(void) = NULL;
+static int sp_poll_every;
+void sp_poll(void) {
+  if (SP_UNLIKELY(!sp_poll_every)) {
+    const char *e = getenv("SPINEL_POLL_EVERY");
+    long v = e ? strtol(e, NULL, 10) : 0;
+    sp_poll_every = v > 0 && v <= (1L << 30) ? (int)v : 4096;
+  }
+  sp_poll_budget = sp_poll_every;
+  void (*h)(void) = sp_poll_hook;
+  if (h) h();
+}
 #ifdef SP_THREADS
 void (*sp_safepoint_publish_hook)(void) = sp_publish_worker_roots;
 #else

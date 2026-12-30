@@ -276,6 +276,18 @@ extern volatile int sp_safepoint_flag;
 #define SP_SAFEPOINT_SET(v) (sp_safepoint_flag = (v))
 #endif
 void sp_safepoint(void);
+/* --poll-hook: in a program with no threads, codegen emits SP_POLL_TICK()
+   where a pending finalizer would run (loop back-edges, method entries): a
+   decrement of sp_poll_budget and a predicted-not-taken branch. Every
+   SPINEL_POLL_EVERY ticks (default 4096) sp_poll() refills the budget and
+   calls sp_poll_hook, when the program has set it. The hook runs where Ruby
+   code may (no runtime lock held, the frame's roots live), so it may switch
+   the program's own coroutine there, as a park point does. */
+extern int sp_poll_budget;
+extern void (*sp_poll_hook)(void);
+void sp_poll(void);
+/* (an expression: a poll site may join it to a region mark with a comma) */
+#define SP_POLL_TICK() ((void)(SP_UNLIKELY(--sp_poll_budget <= 0) ? (sp_poll(), 0) : 0))
 void sp_stack_ask(size_t frames);   /* lib/sp_fiber.c; see SP_STACK_ASK */
 int sp_stack_lacks(size_t frames);   /* whether sp_stack_ask would raise */
 /* A blocking native call (an ffi_func declared `blocking: true`) is bracketed

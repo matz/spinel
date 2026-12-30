@@ -1268,6 +1268,7 @@ int bigl_shift_text(Compiler *c, int call, char *out, size_t cap);
 typedef struct {
   int uses_symbols, uses_marshal, uses_rtconst, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
+  int uses_poll_hook;   /* --poll-hook in a program with no threads: SP_POLL_TICK at each finalizer safe point */
   int reads_match_regs;
   int match_method;       /* 1 + does the program hold a Method of a builtin that matches (program_has_match_method) */
   int records_re_home;   /* a proc's $~ frame is asked for (rehome_of): blocks record it */
@@ -1305,6 +1306,9 @@ static inline void cg_prog_flags_reset(void) {
    SIGTERM there (sp_sig_poll_raise, which returns while sp_sig_default_pending[0] and
    sp_sig_default_pending[1] are 0) */
 static inline int sig_polls(void) { return g_cgp.uses_traps || !g_cgp.uses_threads; }
+/* The safe points a pending finalizer runs at, which a --poll-hook poll
+   shares: there Ruby code may run, and so collect */
+static inline int fin_polls(void) { return g_cgp.uses_finalizers || g_cgp.uses_poll_hook; }
 static inline const char *sig_poll_stmt(void) {
   return g_cgp.uses_traps ? "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending()"
                       : "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_poll_raise()";

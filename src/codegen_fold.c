@@ -617,7 +617,7 @@ static void emit_pre_rooted_recv(Compiler *c, int recv, TyKind rt, int t) {
 /* These methods yield the original pairs even when a block changes the source. */
 static int emit_hash_snapshot_walk(Compiler *c, TyKind rt, int th, int ti, int block, int needs_snapshot) {
   const NodeTable *nt = c->nt;
-  if (needs_snapshot || rt == TY_POLY_POLY_HASH || g_cgp.uses_threads || g_cgp.uses_traps || g_cgp.uses_finalizers ||
+  if (needs_snapshot || rt == TY_POLY_POLY_HASH || g_cgp.uses_threads || g_cgp.uses_traps || fin_polls() ||
       !subtree_code_is_pure_read(c, nt_ref(nt, block, "body")) ||
       subtree_has_side_effect(c, nt_ref(nt, block, "parameters"))) {
     const char *hn = ty_hash_cname(rt);

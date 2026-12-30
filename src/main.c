@@ -1725,6 +1725,10 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     /* keep the per-root registration (one cleanup-attribute root per local)
        instead of the per-function root frame: the same bisecting hatch. */
     else if (sp_streq(a, "--no-root-frame")) { g_no_root_frame = 1; i++; }
+    /* a counted poll at the safe points of a program with no threads (loop
+       back-edges, method entries), calling the program's sp_poll_hook every
+       SPINEL_POLL_EVERY polls: a point where it may switch its own coroutine */
+    else if (sp_streq(a, "--poll-hook")) { g_opt_poll_hook = 1; i++; }
     else if (sp_streq(a, "--force")) { g_force_overwrite = 1; i++; }
     else if (sp_streq(a, "--inline-hot"))    { g_inline_hot = 1; i++; }
     /* Compile without forcing the small leaf methods inline: a smaller binary

@@ -8483,6 +8483,7 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
    never under. Exceptions land on the depth an exception frame recorded
    before its setjmp, which was already below this function's entry. */
 int g_no_root_frame = 0;
+int g_opt_poll_hook = 0;
 
 typedef struct { char name[24]; int rooted, decls, addr, bad, slot, pdecls, passign, chr; } FrameTemp;
 /* v in first-seen order; h maps a name to its index in v (open addressing,
@@ -10940,6 +10941,10 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   g_cdefer_scope = NULL;
   /* a method's entry is a safe point for pending finalizers (sp_gc.h) */
   if (g_cgp.uses_finalizers) buf_puts(b, "    SP_FIN_POLL();\n");
+  /* and for the program's poll hook (--poll-hook), in a method on a call
+     cycle: a recursion runs long with no loop, and every loop polls at its
+     back-edge */
+  if (g_cgp.uses_poll_hook && poll_scope_on_cycle(c, si)) buf_puts(b, "    SP_POLL_TICK();\n");
   /* and for a delivered Signal.trap */
   if (method_entry_polls(c, si))
     buf_printf(b, "    %s;\n", sig_poll_stmt());
@@ -29785,10 +29790,12 @@ static void scan_prologue_features(Compiler *c) {
       }
     }
   }
+  /* (a threaded program polls at its safepoints already, sp_safepoint) */
+  g_cgp.uses_poll_hook = g_opt_poll_hook && !g_cgp.uses_threads;
   PollPlanEnv penv = {
     .uses_traps = g_cgp.uses_traps,
     .uses_threads = g_cgp.uses_threads,
-    .uses_finalizers = g_cgp.uses_finalizers,
+    .uses_finalizers = g_cgp.uses_finalizers || g_cgp.uses_poll_hook,
     .scope_has_begin = scope_has_begin,
     .dedit_on = dedit_on,
     .view_depth = view_depth,

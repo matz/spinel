@@ -628,6 +628,15 @@ build/view-mark-test: tools/view_mark_test.c $(filter-out build/csrc/main.o,$(SP
 
 test-run: view-mark-test
 
+# --poll-hook: the counted polls reach the program's sp_poll_hook from a
+# pure loop, an allocating loop and a recursion, and only with the option
+# (tools/poll_hook_test.sh). One of test-run's legs.
+.PHONY: poll-hook-test
+poll-hook-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/poll_hook_test.sh
+
+test-run: poll-hook-test
+
 # ied_walk walks an elsif ladder with its own stack: the 260-arm ladders
 # of test/elsif_ladder_flat_deep.rb compile under a 3 MiB stack.
 # One of test-run's legs.

@@ -12416,7 +12416,7 @@ static int hc_counter_steps(Compiler *c, int prev, int body, const char *in, int
       else return 0;
     }
   }
-  if ((g_cgp.uses_threads || g_cgp.uses_finalizers || g_cgp.uses_traps) && hc_subtree_loops(nt, body)) return 0;
+  if ((g_cgp.uses_threads || fin_polls() || g_cgp.uses_traps) && hc_subtree_loops(nt, body)) return 0;
   return 1;
 }
 /* `a.size` (or `.length`) with no arguments or block on a local holding an
@@ -12773,7 +12773,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
   /* (the next emit_loop_body is this loop's, which leaves the polls; hcv_end
      clears it for a loop that took none. Not a pass that may be long,
      hc_pass_slow, as emit_while_loop's quiet loop) */
-  if (walk && (g_cgp.uses_threads || g_cgp.uses_finalizers) && g_loop_poll.poll_nest > 0 && !hc_pass_slow(c, body)) g_loop_poll.quiet = 1;
+  if (walk && (g_cgp.uses_threads || fin_polls()) && g_loop_poll.poll_nest > 0 && !hc_pass_slow(c, body)) g_loop_poll.quiet = 1;
   HcVer *v = sp_xcalloc(1, sizeof *v);
   v->id = ++g_hcv_seq; v->node = node; v->body = body; v->blk = blk; v->bi = bi;
   v->ubody = ubody; v->ublk = ublk;
@@ -12828,7 +12828,7 @@ int hc_count_loop_begin(Compiler *c, int recv, int body, const char *bi, const c
   if (!bac) return 0;
   sv->r = r; sv->bi = r->bi; sv->ba = r->ba; sv->bic = r->bic; sv->bac = r->bac; sv->on = 1;
   r->bi = bi; r->ba = an; r->bic = sp_xstrdup(bic); r->bac = bac;
-  if (g_cgp.uses_threads || g_cgp.uses_finalizers) g_loop_poll.quiet = 1;
+  if (g_cgp.uses_threads || fin_polls()) g_loop_poll.quiet = 1;
   return 1;
 }
 void hc_count_loop_end(HcCountSave *sv) {
@@ -13393,7 +13393,7 @@ int while_pass_polls(Compiler *c, int id, int nest) {
    of the passes its step tells (while_run_step)? Those of threads and of
    finalizers, which no loop's place spares, as the signals'. */
 static int while_takes_steps(Compiler *c, int id, int nest) {
-  return (g_cgp.uses_threads || g_cgp.uses_finalizers || while_pass_polls(c, id, nest)) &&
+  return (g_cgp.uses_threads || fin_polls() || while_pass_polls(c, id, nest)) &&
          !nt_loop_post(c->nt, id) && while_run_step(c, id);
 }
 WhilePolls while_polls(Compiler *c, int id, int nest) {
@@ -13512,7 +13512,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
   cg_pre_leave(sv_pre);
   /* a proved loop polls ahead of its test (hc_bounded_index); a condition with
      a prelude has no single test to put them ahead of, so it keeps its checks */
-  int polls_in_cond = proved && !(cpre.p && cpre.p[0]) && (g_cgp.uses_threads || g_cgp.uses_finalizers || sig_polls());
+  int polls_in_cond = proved && !(cpre.p && cpre.p[0]) && (g_cgp.uses_threads || fin_polls() || sig_polls());
   if (proved && cpre.p && cpre.p[0]) { pr->bi = NULL; proved = 0; }
   /* ...and one that another loop of its function encloses leaves its
      safepoint and finalizer polls to that loop's back-edge: it ends within
@@ -13526,7 +13526,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
      polls: one pass over the array could take seconds. The store test asks
      the same of the block a yield in the body splices in (hc_yield_body). */
   int ysb = hc_yield_body(c, body, g_cg.yield.block_id);
-  int quiet = polls_in_cond && (g_cgp.uses_threads || g_cgp.uses_finalizers) && g_loop_poll.poll_nest > 0 &&
+  int quiet = polls_in_cond && (g_cgp.uses_threads || fin_polls()) && g_loop_poll.poll_nest > 0 &&
               !hc_subtree_stores(pr, c->nt, body) && !hc_pass_slow(c, body) &&
               (ysb < 0 || !hc_subtree_stores(pr, c->nt, ysb));
   char trip[64] = "";
@@ -13563,7 +13563,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        nearer. Nothing in the run shrinks an array or changes the bound,
        and the index steps once a pass toward it, so the run ends there.
        Which bodies keep the polls at each pass: while_takes_runs. */
-    int chunkable = pr && (g_cgp.uses_threads || g_cgp.uses_finalizers || sig_polls()) && while_takes_runs(c, id);
+    int chunkable = pr && (g_cgp.uses_threads || fin_polls() || sig_polls()) && while_takes_runs(c, id);
     long long cstep = 0;
     Buf cv = {0}, cb = {0};
     if (pr && !proved && while_takes_steps(c, id, g_loop_poll.poll_nest)) {
@@ -13584,6 +13584,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
       if (g_cgp.uses_threads) buf_printf(&polls, "if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) sp_safepoint()%s; ", hc_mark());
       if (g_cgp.uses_finalizers)
         buf_printf(&polls, "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED))) sp_fin_run_pending()%s; ", hc_mark());
+      if (g_cgp.uses_poll_hook) buf_printf(&polls, "SP_POLL_TICK()%s; ", hc_mark());
       /* (a counted loop another loop of its function encloses keeps none
          unless loop_keeps_sig_poll, as in emit_loop_polls; an unproved one
          keeps it where emit_loop_polls would in its body) */

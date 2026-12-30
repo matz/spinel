@@ -2736,6 +2736,110 @@ static int table_call_ret_no_entry(Compiler *c, int node, TableWalk *tw) {
      again may not come back to the read it narrowed) */
   return rt != TY_NIL && (rt == TY_UNKNOWN || rt == TY_POLY || !table_kind_may_be_entry(rt));
 }
+static int ivar_scope_reaches(Compiler *c, int cid, const Scope *s);
+/* May a call the analysis does not see reach the method named nm: a Symbol
+   or String of the name (a send, a Method, an alias, a delegation), a
+   send-like call whose name is computed, or a super from a method of the
+   name? */
+static int table_name_reached_unseen(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
+    const char *v = nt_str(nt, id, "value");
+    if (!v) v = nt_str(nt, id, "unescaped");
+    if (v && sp_streq(v, nm)) return 1;
+  }
+  static const char *const by_name[] = {
+    "send", "__send__", "public_send", "method", "public_method", "instance_method",
+    "public_instance_method", "define_method", "alias_method", "method_missing"
+  };
+  for (size_t k = 0; k < sizeof by_name / sizeof *by_name; k++)
+    for (int id = an_calls_named_first(c, by_name[k]); id >= 0; id = an_calls_named_next(id)) {
+      int an; const int *av = nt_call_args(nt, id, &an);
+      if (an == 0) continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      if (ak == NK_SymbolNode) continue;   /* (the scan above saw its name) */
+      if (ak != NK_StringNode) return 1;
+      const char *v = nt_str(nt, av[0], "content");
+      if (!v || sp_streq(v, nm)) return 1;
+    }
+  NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int j = 0; j < 2; j++)
+    NT_FOREACH_KIND(nt, sk[j], id) {
+      Scope *ss = comp_scope_of(c, id);
+      const char *un = ss ? comp_scope_user_name(ss) : NULL;
+      if (!un || sp_streq(un, nm)) return 1;
+    }
+  return 0;
+}
+/* May call id, named as method m, run m: its receiver's type says so, or
+   does not tell. A program class's instance reaches the methods of its
+   class and of its ancestors, and of a descendant's that it may be; a bare
+   call those of the caller's class. A method of a module, of a builtin's
+   reopening or of Object (a top-level def) may answer any receiver. */
+static int table_call_may_reach(Compiler *c, int id, const Scope *m) {
+  const NodeTable *nt = c->nt;
+  int cid = m->class_id;
+  if (cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
+      class_is_builtin_reopen(c, cid))
+    return 1;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    Scope *cs = comp_scope_of(c, id);
+    return !cs || ivar_scope_reaches(c, cid, cs) || cs->class_id < 0;
+  }
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_object(rt)) return rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_NIL;
+  int k = ty_object_class(rt);
+  return k < 0 || k >= c->nclasses || k == cid || is_descendant(c, k, cid) || is_descendant(c, cid, k);
+}
+/* A method's parameter read as a table element (`def map(a, peek) =
+   @fetch[a] = peek`): the values its callers hand it. One when every call
+   that may run the method passes, at the parameter's place, a value that
+   is an entry (a bound Method, an Array of Integers, another such
+   parameter); none when a call the analysis does not see may run it, when a
+   call spreads its arguments, when the parameter is no required positional
+   one, or when the walk comes back to the parameter (a method that hands it
+   on to itself). */
+static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const char *nm, TableWalk *tw) {
+  const NodeTable *nt = c->nt;
+  int mi = lv->owner >= 0 && lv->owner < c->nscopes ? lv->owner : (int)(s - c->scopes);
+  Scope *m = &c->scopes[mi];
+  const char *mn = comp_scope_user_name(m);
+  if (m->def_node < 0 || !mn || !m->pnames) return 0;
+  size_t ml = strlen(mn);
+  if (!ml || mn[ml - 1] == '=' || !(mn[0] == '_' || (mn[0] >= 'a' && mn[0] <= 'z')) ||
+      sp_streq(mn, "initialize") || sp_streq(mn, "method_missing") || sp_streq(mn, "respond_to_missing?"))
+    return 0;
+  int pi = -1;
+  for (int i = 0; i < m->nparams; i++)
+    if (m->pnames[i] && sp_streq(m->pnames[i], nm)) { pi = i; break; }
+  if (pi < 0 || pi == m->rest_idx || pi == m->kwrest_idx) return 0;
+  int pn = nt_ref(nt, m->def_node, "parameters"), rn = 0, req = 0;
+  const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  for (int i = 0; i < rn; i++)
+    if (nt_kind(nt, reqs[i]) == NK_RequiredParameterNode && nt_str(nt, reqs[i], "name") &&
+        sp_streq(nt_str(nt, reqs[i], "name"), nm)) req = 1;
+  if (!req || tw->depth >= 64) return 0;
+  int *at = table_walk_slot(tw, lv, 0);
+  if (at && *at == -2) return 0;   /* (the walk came back to it) */
+  if (table_name_reached_unseen(c, mn)) return 0;
+  *table_walk_slot(tw, lv, 1) = -2;
+  tw->depth++;
+  int k = 2;
+  for (int id = an_calls_named_first(c, mn); id >= 0 && k; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !table_call_may_reach(c, id, m)) continue;
+    if (--tw->budget < 0) { k = 0; break; }
+    int an; const int *av = nt_call_args(nt, id, &an);
+    int a = call_param_arg(c, m, av, an, pi);
+    table_walk_dep_node(c, tw, id);
+    int ak = a >= 0 ? table_elem_int_returning_d(c, a, tw) : 0;
+    if (ak == 0) k = 0;
+    else if (ak == 1) k = 1;
+  }
+  tw->depth--;
+  *table_walk_slot(tw, lv, 0) = -1;
+  return k;
+}
 static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
   const NodeTable *nt = c->nt;
   int is_local = nt_kind(nt, node) == NK_LocalVariableReadNode;
@@ -2769,6 +2873,17 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
       TyKind rt = c->scopes[mi].ret;
       table_walk_dep(tw, mi);
       return rt == TY_INT || rt == TY_UNKNOWN ? 1 : rt == TY_NIL ? 2 : 0;
+    }
+  }
+  /* (a parameter typed a Method or a box takes what its callers hand it:
+     a Method of a method that answers a String is no entry) */
+  if (is_local && (vt == TY_METHOD || vt == TY_PROC || vt == TY_POLY)) {
+    const char *nm = nt_str(nt, node, "name");
+    Scope *s = comp_scope_of(c, node);
+    LocalVar *lv = nm && s ? scope_local(s, nm) : NULL;
+    if (lv && lv->is_param && !lv->is_block_param) {
+      if (--tw->budget < 0) return 0;
+      return table_param_int_returning(c, s, lv, nm, tw);
     }
   }
   if (vt == TY_INT || vt == TY_INT_ARRAY || vt == TY_METHOD || vt == TY_PROC)

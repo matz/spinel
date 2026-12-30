@@ -1,0 +1,66 @@
+# `@t[i][j]` over a table whose rows a method's parameter stores
+# (`def map(a, peek) = @fetch[a] = peek`) read each element as an Integer,
+# whatever the callers handed the parameter: a Hash's String value, a
+# String's character or a Method that answers a String came back as 0 or
+# as a pointer. The rows now count as entries only when every caller hands
+# one.
+
+class Rows
+  def initialize = @fetch = [nil] * 4
+  def map(a, peek) = @fetch[a] = peek
+  def fetch(a) = @fetch[a][a]
+end
+r = Rows.new
+r.map(0, [1, 2, 3, 4])
+r.map(1, {1 => "x"})
+r.map(2, "str")
+p r.fetch(0), r.fetch(1), r.fetch(2)
+
+class Bound
+  def initialize = @fetch = [nil] * 4
+  def peek_io(a) = a * 100
+  def peek_s(a) = "v#{a}"
+  def map(a, peek) = @fetch[a] = peek
+  def fetch(a) = @fetch[a][a]
+end
+b = Bound.new
+b.map(0, b.method(:peek_io))
+b.map(1, b.method(:peek_s))
+p b.fetch(0), b.fetch(1)
+
+# a caller that hands the parameter on from its own parameter
+class Relay
+  def initialize = @fetch = [nil] * 4
+  def peek_s(a) = "w#{a}"
+  def map(a, peek) = @fetch[a] = peek
+  def setup(a, entry) = map(a, entry)
+  def fetch(a) = @fetch[a][a]
+end
+y = Relay.new
+y.setup(2, y.method(:peek_s))
+y.map(3, [0, 0, 0, 9])
+p y.fetch(2), y.fetch(3)
+
+# a call by send hands a String row too
+class Sent
+  def initialize = @fetch = [nil] * 4
+  def map(a, peek) = @fetch[a] = peek
+  def fetch(a) = @fetch[a][a]
+end
+z = Sent.new
+z.map(0, [5, 6])
+z.send(:map, 1, ["a", "b"])
+p z.fetch(0), z.fetch(1)
+
+# a table of bound methods and Integer Arrays from every caller still
+# reads an Integer
+class Mem
+  def initialize = @fetch = [nil] * 4
+  def peek_io(a) = a * 100
+  def map(a, peek) = @fetch[a] = peek
+  def fetch(a) = @fetch[a][a]
+end
+m = Mem.new
+m.map(0, m.method(:peek_io))
+m.map(1, [5, 6, 7, 8])
+p m.fetch(0) + m.fetch(1)

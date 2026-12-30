@@ -459,7 +459,17 @@ VALUE rb_class_path(VALUE v) { (void)v;DENIED("rb_class_path"); }
 const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
 VALUE rb_mod_name(VALUE klass) { (void)klass; DENIED("rb_mod_name"); }
 void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
-int rb_type(VALUE v) { (void)v;DENIED("rb_type"); }
+int rb_type(VALUE v) {
+    if (FIXNUM_P(v)) return T_FIXNUM;
+    if (SYMBOL_P(v)) return T_SYMBOL;
+    if (v==Qnil) return T_NIL;
+    if (v==Qtrue) return T_TRUE;
+    if (v==Qfalse) return T_FALSE;
+    Node *n=node(v,"rb_type");
+    if (n->bytes) return T_STRING;
+    if (!n->name || n->module<0) DENIED("rb_type");
+    return n->module ? T_MODULE : T_CLASS;
+}
 VALUE rb_Integer(VALUE v) { (void)v;DENIED("rb_Integer"); }
 VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }
 VALUE rb_float_new(double n) { (void)n;DENIED("DBL2NUM"); }

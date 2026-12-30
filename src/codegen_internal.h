@@ -3068,6 +3068,7 @@ void ty_recv_call_extra_args(const Compiler *c, const int *av, int argc,
 int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
+int emit_output_block_arg(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 /* The `&` argument of call id to a method that ignores its block (Dir[]), which CRuby still converts after the
    arguments: its conversion (a to_proc, the TypeError) as statements into b, ahead of the call, where the operand

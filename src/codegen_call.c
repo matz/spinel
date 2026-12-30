@@ -1594,6 +1594,30 @@ int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent) {
   return 0;
 }
 
+/* The check of an output function's `&` argument (`puts(x, &b)`), which leaves the block unused, for its statement at
+   indent in b: 1 where the statement is the TypeError. Else 0, and where the check is emitted the arguments are run
+   into temps ahead of it, bound until the caller unbinds them. */
+int emit_output_block_arg(Compiler *c, int id, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  const char *cn;
+  int cb = np_block_node == id ? CB_BINDS : cplan_block_arg(c, id, &cn);
+  if (cb == CB_BINDS) return 0;
+  int an = 0, fe = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
+  const int *av = call_args(nt, id, &an);
+  if (cb != CB_RAISE && (!np_operand_pure(c, fe) || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS))) return 0;
+  CgPre sv = cg_pre_enter(b, indent);
+  Buf ck = {0};
+  if (cb == CB_RAISE) emit_non_proc_block_raise(c, id, -1, av, an, fe, cn, &ck);
+  else {
+    emit_args_off_self(c, av, an, g_pre);
+    emit_block_arg_check(c, fe, cn, &ck);
+  }
+  emit_indent(b, indent);
+  buf_printf(b, "(void)%s;\n", ck.p ? ck.p : "0");
+  free(ck.p);
+  cg_pre_leave(sv);
+  return cb == CB_RAISE;
+}
 /* The check of call id's `&` argument that is not bound as written, for
    an emitter that stages the call's operands itself and runs only on a
    receiver that is not nil: put after the operands and ahead of the call,

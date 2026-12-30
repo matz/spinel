@@ -1482,7 +1482,7 @@ typedef struct { char *mod; char *name; FfiField *fields; int nfields; char *hea
 enum { FFI_SM_NONE = 0, FFI_SM_NEW, FFI_SM_GET, FFI_SM_SET };
 typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib names, or "" */
 typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags, or "" */
-typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
+typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inline C translation-unit fragment; node: its call */
 
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
@@ -3291,6 +3291,7 @@ int        const_writes_may_hold_class(Compiler *c, int node); /* ...by its writ
 int        const_writes_hold_value(Compiler *c, const char *key);
 int        const_class_value_only(Compiler *c, int node); /* constant slot that may hold a class known only at run time */
 int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *name); /* call's user class method of the name on it */
+int        class_self_user_cmethod(Compiler *c, int call, int node, const char *name); /* ...a class method's self, too */
 /* May the class value `node` answer Class's superclass, ancestors, subclasses or included_modules by a class method of the
    program's own: the class it names has one, or some class does and the run decides which class it is? */
 int        class_relatives_own(Compiler *c, int call, int node, const char *name);

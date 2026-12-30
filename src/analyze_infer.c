@@ -4287,7 +4287,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
     ci = const_node_class_index(c, recv);
     if (!priv) return 1;
   } else {
-    ci = class_body_self_ci(c, recv);
+    /* (`Outer::Inner.singleton_methods`: a class or module of the program's by its path) */
+    ci = nt_kind(nt, recv) == NK_ConstantPathNode ? class_recv_static_ci(c, recv) : class_body_self_ci(c, recv);
     if (ci < 0 || !class_method_list_listable(c, ci, name)) return 0;
   }
   return !priv || (ci >= 0 && !comp_class_is_module(c, &c->classes[ci]));
@@ -6708,7 +6709,7 @@ static int an_spread_takes_counts(const char *name) {
    it is handed (`<=>` for sort, to_str for center: builtin_callbacks.inc)?
    json's to_json or an Integer#minutes is neither. A builtin the table does
    not cover may call anything. */
-static int an_prog_reopens_into(Compiler *c, int id, const char *name) {
+int an_prog_reopens_into(Compiler *c, int id, const char *name) {
   const BopCallback *cbs;
   int n = bop_name_callbacks(name, &cbs);
   if (n < 0 || !bop_core_name(name)) return 1;
@@ -7046,8 +7047,12 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
     if (argc == 0 && nt_ref(nt, id, "block") < 0 && is_indexed_each(name))
       return an_poly_concrete(c, id, name, an_user_ret_disagrees(c, id, name, TY_ENUMERATOR) ? TY_POLY : TY_ENUMERATOR);
     if (argc == 0 && nt_ref(nt, id, "block") < 0 && poly_reaches_struct_pairs(c, id, name)) return TY_POLY;
-    if (sp_streq(name, "merge") && nt_ref(nt, id, "block") < 0 && argc >= 1)
+    /* (a Hash's `update` with neither an argument nor a block is left to the program's own, whose name it mostly is) */
+    if (sp_streq(name, "merge") || (is_hash_merge_bang(name) &&
+        (sp_streq(name, "merge!") || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc))))
       return an_poly_concrete(c, id, name, TY_POLY);
+    /* (with a block a String's split answers the String) */
+    if (sp_streq(name, "split") && nt_ref(nt, id, "block") >= 0) return an_poly_concrete(c, id, name, TY_POLY);
     if (argc == 0 && poly_numeric_read_p(name) && nt_ref(nt, id, "block") < 0)
       return an_poly_concrete(c, id, name, TY_POLY);
   }
@@ -10414,6 +10419,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
+  if (rt == TY_CLASS && is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) {
+    *out = TY_POLY; return 1;
+  }
   if (recv >= 0 && rt == TY_CLASS && !sp_streq(name, "new") &&
       infer_class_recv_call(c, id, nt, name, recv, argc, argv, out))
     return 1;
@@ -14747,6 +14755,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
   if (nt_pass_flag(nt, id, NT_PF_DYN_CBT) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
+  /* a class method's self, for a name the compiler answers for every class: the class's own method */
+  const int smi = an_builtin_only ? -1 : cplan_self_user(c, id, recv);
+  if (smi >= 0) return an_user_call(c, id, smi, UC_CMETH, c->scopes[smi].class_id);
 
   int bonly = 0;
   int args = nt_ref(nt, id, "arguments");
@@ -14896,7 +14907,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) return TY_SYMBOL;
     { TyKind ed; if (infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
     if (argc >= 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
-    if (argc == 3 && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
+    if ((argc == 3 || argc == 4) && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
     if (argc == 0 && sp_streq(name, "__enum_each_answer")) {
       LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
       return sv ? sv->type : TY_UNKNOWN;
@@ -17231,7 +17242,12 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     return TY_POLY;
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
-  case BSUP_NATIVE_CTOR: return TY_NIL;
+  case BSUP_NATIVE_CTOR: {
+    int root = c->classes[s->class_id].nsub_root - 1;
+    if (sp_streq(c->classes[root].name, "StringIO") && !repr_self_boxed(c, (int)(s - c->scopes)))
+      return ty_object(s->class_id);
+    return TY_NIL;
+  }
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
     {

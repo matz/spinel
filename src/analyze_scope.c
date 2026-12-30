@@ -7033,12 +7033,12 @@ static int sg_new_class_ci(Compiler *c, int val) {
   if (!nm || !sp_streq(nm, "new")) return -1;
   int recv = nt_ref(nt, val, "receiver");
   if (recv < 0) return -1;
-  /* `K.new`, or `k.new` with a local holding one class (an anonymous
-     `k = Class.new { }` is such a local, of the class it became) */
+  /* `K.new`, `Outer::K.new`, or `k.new` with a local holding one class (an
+     anonymous `k = Class.new { }` is such a local, of the class it became) */
   const char *cn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
   if (cn && sp_streq(cn, "Object")) return -2;
   if (cn && sp_streq(cn, "BasicObject")) return -3;
-  int ci = nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv)
+  int ci = nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv)
          : nt_kind(nt, recv) == NK_LocalVariableReadNode ? class_var_static_ci(c, recv) : -1;
   if (ci < 0) return -1;
   /* Other object-base names and native/exception/struct classes do not have
@@ -11328,6 +11328,7 @@ static void ffi_reg_module_stmt(Compiler *c, int id, const char *mname, const ch
     c->ffi_sources = ffi_grow(c->ffi_sources, c->n_ffi_sources, &c->c_ffi_sources, 4, sizeof(FfiSource));
     c->ffi_sources[c->n_ffi_sources].mod = sp_xstrdup(mname);
     c->ffi_sources[c->n_ffi_sources].val = source;
+    c->ffi_sources[c->n_ffi_sources].node = s;
     c->n_ffi_sources++;
     return;
   }
@@ -11364,6 +11365,152 @@ static void ffi_reg_module_stmt(Compiler *c, int id, const char *mname, const ch
   if (!strncmp(dname, "ffi_write_", 10)) { ffi_reg_rw(c, mname, s, dname, args, an, 1); return; }
 }
 
+/* ---- the order of the ffi_source fragments ----
+
+   C wants a type, a macro, a static function declared ahead of its use, so the
+   fragments are written in the order the program loads them. The walk
+   registers them by node id, which has a requiring file ahead of the files it
+   requires, and a module ahead of those in its body. */
+
+/* What a file does as it loads, at a node (in source order, as the ids are):
+   requires file target, or, where that is -1, gives fragment frag. may: it may
+   not run, or run later */
+typedef struct { int file, node, target, frag, may; } FfiLoadStep;
+typedef struct {
+  FfiLoadStep *step; int nstep, cap;
+  int *first;             /* [nfile + 1] each file's steps in step[] */
+  unsigned char *entered; /* [nfile] */
+  unsigned char *early;   /* [nfile] may a require that may not run load the file, so ahead of the one that does? */
+  int *rank, nrank;       /* [n] each fragment's place in the load ffi_load_from made, -1 for one it does not reach */
+} FfiLoadOrder;
+static int ffi_step_cmp(const void *a, const void *b) {
+  const FfiLoadStep *x = a, *y = b;
+  return x->file != y->file ? (x->file < y->file ? -1 : 1) : x->node != y->node ? (x->node < y->node ? -1 : 1) :
+         (x->target > y->target) - (x->target < y->target);
+}
+/* The requires a file runs as it loads, and its fragments: none in a method
+   body or a lambda, no autoload, and none of a path any file may have. One that
+   may not run (those, and the parser's req_deferred) marks the files it may
+   load. */
+static void ffi_load_steps(Compiler *c, FfiLoadOrder *o) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int nr = nt_nroots(nt);
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int file = prog_file_of_node(nt, ld), nc = prog_load_ncand(nt, ld), called = file < 0 || nt_int(nt, ld, "autoload", 0);
+    int may = called || nc || nt_int(nt, ld, "req_deferred", 0);
+    for (int a = par[ld]; a >= 0 && !called; a = par[a]) called = nt_kind(nt, a) == NK_DefNode || nt_kind(nt, a) == NK_LambdaNode;
+    if (prog_load_open(nt, ld)) memset(o->early, 1, (size_t)nr);
+    for (int k = nc ? 0 : -1; k < nc; k++) {
+      int to = k < 0 ? (int)nt_int(nt, ld, "target_file", -1) : prog_load_cand(nt, ld, k);
+      if (to < 0 || to >= nr) continue;
+      if (may) o->early[to] = 1;
+      if (called) continue;
+      SP_VEC_ENSURE(o->step, o->cap, o->nstep + 1, 16);
+      o->step[o->nstep++] = (FfiLoadStep){ file, ld, to, -1, may };
+    }
+  }
+  for (int i = 0; i < c->n_ffi_sources; i++) {
+    int file = prog_file_of_node(nt, c->ffi_sources[i].node), may = 0;
+    for (int a = par[c->ffi_sources[i].node]; a >= 0 && !may; a = par[a])
+      may = nt_kind(nt, a) == NK_BlockNode || nt_kind(nt, a) == NK_LambdaNode || nt_kind(nt, a) == NK_PostExecutionNode;
+    if (file < 0) continue;
+    SP_VEC_ENSURE(o->step, o->cap, o->nstep + 1, 16);
+    o->step[o->nstep++] = (FfiLoadStep){ file, c->ffi_sources[i].node, -1, i, may };
+  }
+  if (o->nstep > 1) qsort(o->step, (size_t)o->nstep, sizeof *o->step, ffi_step_cmp);
+  o->first = sp_xmalloc(sizeof(int) * ((size_t)nr + 1));
+  for (int f = 0, k = 0; f <= nr; f++) {
+    while (k < o->nstep && o->step[k].file < f) k++;
+    o->first[f] = k;
+  }
+  for (int more = 1; more; ) {   /* (and what such a file requires) */
+    more = 0;
+    for (int k = 0; k < o->nstep; k++)
+      if (o->step[k].target >= 0 && o->early[o->step[k].file] && !o->early[o->step[k].target]) more = o->early[o->step[k].target] = 1;
+  }
+}
+static void ffi_load_file(FfiLoadOrder *o, int f, int may) {
+  if (o->entered[f]) return;
+  o->entered[f] = 1;
+  for (int k = o->first[f]; k < o->first[f + 1]; k++) {
+    if (o->step[k].may && !may) continue;
+    if (o->step[k].target >= 0) ffi_load_file(o, o->step[k].target, may);
+    else o->rank[o->step[k].frag] = o->nrank++;
+  }
+}
+/* Ranks the n fragments as loading file f does, each file at the first require
+   of it; may: as if those that may not run did. */
+static void ffi_load_from(FfiLoadOrder *o, int f, int may, int *rank, int n, int nfile) {
+  memset(o->entered, 0, (size_t)nfile);
+  for (int i = 0; i < n; i++) rank[i] = -1;
+  o->rank = rank; o->nrank = 0;
+  ffi_load_file(o, f, may);
+}
+/* The fragments left to write: wait[i], how many i goes after, -1 once written;
+   held: the first that waits, then one it waits for, and so on */
+typedef struct { int n, *wait, *held, nheld; const unsigned char *after; const int *may; } FfiQueue;
+/* The fragment to write next: the first that waits for none. It passes an
+   earlier one that waits only where it loads ahead of that one if all the
+   requires run; what that one waits for goes first otherwise. */
+static int ffi_next_source(FfiQueue *q) {
+  int first = -1;
+  for (int i = 0; i < q->n; i++) {
+    if (q->wait[i] < 0) continue;
+    if (q->wait[i]) { if (first < 0) first = i; continue; }
+    if (first < 0 || (q->may[i] >= 0 && (q->may[first] < 0 || q->may[i] < q->may[first]))) return i;
+  }
+  while (q->nheld && q->wait[q->held[q->nheld - 1]] < 0) q->nheld--;
+  if (!q->nheld || q->held[0] != first) { q->held[0] = first; q->nheld = 1; }
+  for (;;) {
+    int at = q->held[q->nheld - 1], j = 0;
+    if (!q->wait[at] || q->nheld == q->n) return at;   /* (n: a cycle) */
+    while (q->wait[j] < 0 || !q->after[(size_t)at * (size_t)q->n + (size_t)j]) j++;
+    q->held[q->nheld++] = j;
+  }
+}
+/* A fragment goes after those surely loaded ahead of it: as the entry loads, or,
+   where a require that may not run may load its file earlier, as its own file
+   does. Any other two, as two files that require each other where neither is known
+   to load first, keep their order, as far as the moves above leave it. */
+static void ffi_order_sources(Compiler *c) {
+  int n = c->n_ffi_sources, nr = nt_nroots(c->nt);
+  if (n < 2) return;
+  FfiLoadOrder o = { 0 };
+  o.early = sp_xcalloc((size_t)nr, 1);
+  ffi_load_steps(c, &o);
+  o.entered = sp_xcalloc((size_t)nr, 1);
+  int *main_rank = sp_xmalloc(sizeof(int) * (size_t)n), *rank = sp_xmalloc(sizeof(int) * (size_t)n), *may = sp_xmalloc(sizeof(int) * (size_t)n);
+  ffi_load_from(&o, 0, 0, main_rank, n, nr);
+  ffi_load_from(&o, 0, 1, may, n, nr);
+  unsigned char *after = sp_xcalloc((size_t)n * (size_t)n, 1);
+  for (int i = 0; i < n; i++) {
+    int file = prog_file_of_node(c->nt, c->ffi_sources[i].node);
+    int own = file >= 0 && (main_rank[i] < 0 || o.early[file]);
+    if (own) ffi_load_from(&o, file, 0, rank, n, nr);
+    const int *r = own ? rank : main_rank;
+    for (int j = 0; j < n && file >= 0; j++) after[(size_t)i * (size_t)n + (size_t)j] = r[j] >= 0 && r[j] < r[i];
+  }
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < i; j++) {
+      unsigned char *ij = &after[(size_t)i * (size_t)n + (size_t)j], *ji = &after[(size_t)j * (size_t)n + (size_t)i];
+      if (*ij && *ji) *ij = *ji = 0;
+    }
+  int *wait = sp_xcalloc((size_t)n, sizeof(int));
+  for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) wait[i] += after[(size_t)i * (size_t)n + (size_t)j];
+  FfiQueue q = { n, wait, sp_xmalloc(sizeof(int) * (size_t)n), 0, after, may };
+  FfiSource *v = sp_xmalloc(sizeof *v * (size_t)n);
+  for (int k = 0; k < n; k++) {
+    int at = ffi_next_source(&q);
+    v[k] = c->ffi_sources[at];
+    wait[at] = -1;
+    for (int i = 0; i < n; i++) if (wait[i] > 0) wait[i] -= after[(size_t)i * (size_t)n + (size_t)at];
+  }
+  memcpy(c->ffi_sources, v, sizeof *v * (size_t)n);
+  free(v); free(q.held); free(wait); free(after); free(may); free(rank); free(main_rank);
+  free(o.entered); free(o.early); free(o.first); free(o.step);
+}
+
 /* Register a ffi_func / ffi_const / ffi_buffer / ffi_read_* declared in
    module bodies. Called during analyze_program before fixpoint. */
 void register_ffi_decls(Compiler *c) {
@@ -11385,6 +11532,7 @@ void register_ffi_decls(Compiler *c) {
     for (int k = 0; k < sn; k++)
       ffi_reg_module_stmt(c, id, mname, mod_feat, &native_cid, stmts[k]);
   }
+  ffi_order_sources(c);
   ffi_resolve_struct_specs(c);
   bare_c_func_calls(c);
 }

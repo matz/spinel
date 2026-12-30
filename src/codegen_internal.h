@@ -539,6 +539,7 @@ typedef struct {
   int sock_name;         /* boxed temp of the name of the lookup on Socket whose table has been asked, or 0 (emit_sock_const_lookup) */
   int sock_own;          /* set while that lookup's arms are written: they are Object's constants alone */
   int cget_cls;          /* class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
+  int cget_miss;         /* label of the current const_get's const_missing fallback, or 0 */
   int prot_guard_id;     /* call whose open protected form is being written, or -1 (codegen_call.c) */
   int case_opts_node;    /* case mapping whose options have run, or -1 (codegen_call.c) */
   int paren_raised_node; /* ParenthesesNode whose emission just ended in a raise helper, or -1 (emit_paren_value) */
@@ -2693,6 +2694,14 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
 int emit_inject_expr(Compiler *c, int id, Buf *b);
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
+/* the walk of an endless Range by windows (open_walk_of): the receiver, and the temps of the Range, of the Array and of
+   the place in the walk; ints: a typed Range */
+typedef struct { int recv, box, arr, at, used, ints; } OpenWalk;
+OpenWalk open_range_enter(Compiler *c, int recv, int range, int ta);
+int open_range_box(void);
+void open_range_leave(OpenWalk sv, const char *rng, Buf *out, int indent);
+int open_range_hop(Compiler *c, int id);
+int emit_open_range_hop(Compiler *c, int id, Buf *b);
 int open_walk_of(int recv);
 void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);

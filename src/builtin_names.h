@@ -314,6 +314,7 @@ static inline int is_slice_alias(const char *n) { return n && (sp_streq(n, "[]")
 static inline int is_seq_index_call(const char *n) { return is_slice_alias(n) || sp_streq(n, "[]=") || sp_streq(n, "slice!") || sp_streq(n, "byteslice"); } /* [] []= slice slice! byteslice: an Array or String index */
 static inline int is_shift_op(const char *n) { return n && (sp_streq(n, "<<") || sp_streq(n, ">>")); } /* << >> */
 static inline int is_hash_merge_bang(const char *n) { return n && (sp_streq(n, "merge!") || sp_streq(n, "update")); } /* merge! update */
+static inline int is_hash_merge(const char *n) { return n && (sp_streq(n, "merge") || is_hash_merge_bang(n)); } /* merge merge! update */
 static inline int is_membership_alias(const char *n) { return n && (sp_streq(n, "include?") || sp_streq(n, "member?")); } /* include? member? */
 static inline int is_each_gen_reader(const char *n) { return n && (is_each_window(n) || sp_streq(n, "each_with_index") || sp_streq(n, "find_index")); }  /* each_slice each_cons each_with_index find_index */
 static inline int is_eql_or_equal(const char *n) { return n && (sp_streq(n, "equal?") || sp_streq(n, "eql?")); } /* eql? equal? */

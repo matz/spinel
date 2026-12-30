@@ -3871,10 +3871,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [default] rc=1
-spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
+spinel: test/reject/file_read_other_options.rb:6: unsupported File.read options
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [promote] rc=1
-spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
+spinel: test/reject/file_read_other_options.rb:6: unsupported File.read options
 spinel: 1 refusal, nothing written
 == test/reject/forward_args_builtin_destructure.rb [default] rc=1
 spinel: test/reject/forward_args_builtin_destructure.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments

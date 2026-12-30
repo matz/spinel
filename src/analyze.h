@@ -2480,6 +2480,8 @@ int is_proc_literal(Compiler *c, int id);
    branch taken only with it (`blk ? a.map(&blk) : x`), and the method
    writes no other value into it. */
 int an_fwd_block_may_be_nil(Compiler *c, int id);
+/* May builtin `name`, called at `id`, run a method the program gives a builtin class? */
+int an_prog_reopens_into(Compiler *c, int id, const char *name);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);

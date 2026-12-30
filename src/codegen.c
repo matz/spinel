@@ -12512,8 +12512,16 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     int rcv = nt_ref(nt, id, "receiver");
     const char *rn = rcv >= 0 && (nt_kind(nt, rcv) == NK_ConstantReadNode || nt_kind(nt, rcv) == NK_ConstantPathNode)
                      ? nt_str(nt, rcv, "name") : NULL;
+    /* An inlined method's block parameter may have no local of its own. */
+    int given = resolve_forwarded_block(c, blk);
+    const char *real = forwarded_real_proc(blk, given);
+    int hoisted = given >= 0 && given != blk && nt_kind(nt, given) == NK_BlockNode ? hoist_block_proc(c, given) : -1;
     int tcb = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tcb); emit_boxed(c, ex, b);
+    buf_printf(b, "({ sp_RbVal _t%d = ", tcb);
+    if (hoisted >= 0) buf_printf(b, "sp_box_proc(_t%d)", hoisted);
+    else if (real) buf_printf(b, "sp_box_nullable_obj((void *)(%s), SP_BUILTIN_PROC)", real);
+    else if (given < 0) buf_puts(b, "sp_box_nil()");
+    else emit_boxed(c, ex, b);
     buf_printf(b, "; if (_t%d.tag == SP_TAG_NIL) ", tcb);
     if (rn && sp_streq(rn, "Thread")) buf_puts(b, "sp_raise_cls(\"ThreadError\", \"must be called with a block\"); ");
     else buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"); ");
@@ -22702,7 +22710,8 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
     Buf ib = {0};
     (void)emit_native_ctor(c, id, root, sac, sav, &ib);
     g_cg.fn.native_into = sv;
-    buf_printf(b, "((void)(%s), %s)", ib.p, default_value_from_compiler(c, repr_as_ty(c, id)));
+    TyKind vt = repr_as_ty(c, id);
+    buf_printf(b, "((void)(%s), %s)", ib.p, vt == ty_object(s->class_id) ? g_cg.self.self : default_value_from_compiler(c, vt));
     free(ib.p);
     return;
   }
@@ -29897,7 +29906,7 @@ static void scan_prologue_features(Compiler *c) {
         (nt_kind(c->nt, nrv) != NK_ConstantReadNode ||
          const_node_class_index(c, nrv) < 0)) { g_cgp.gen_cls_answers = 1; break; }
     /* and #allocate on one (`x.class.allocate`) */
-    if (cplan_class_value_allocate(c, nid)) { g_cgp.gen_cls_answers = 1; break; }
+    if (nnm && is_allocate_name(nnm) && (cplan_class_value_allocate(c, nid) || cplan_class_value_allocate_own(c, nid))) { g_cgp.gen_cls_answers = 1; break; }
     if (nrv < 0 || (repr_of(c, nrv).kind != RK_BOXED && repr_as_ty(c, nrv) != TY_UNKNOWN)) continue;
     if (nnm && (sp_streq(nnm, "subclasses") || sp_streq(nnm, "allocate") ||
                 sp_streq(nnm, "members") || sp_streq(nnm, "keyword_init?")))

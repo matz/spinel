@@ -1544,16 +1544,17 @@ static void vpw_targets(NodeTable *nt, const int *parent, int top, int st, int a
   }
   for (int i = 0; i < n; i++) {
     int id = t[i], par = vpw_value_parent(nt, id);
-    char x[256], m[48], v[48];
+    char m[48], v[48];
     snprintf(m, sizeof m, "__cw_m%d", id);
     snprintf(v, sizeof v, "__cw_v%d", id);
     if (par >= 0) {
       const char *xn = nt_str(nt, id, "name");
       if (!xn) continue;
       seen = 1;
-      snprintf(x, sizeof x, "%s", xn);
+      char *x = sp_xstrdup(xn);   /* (the nodes added below may move xn) */
       vpw_push(&holds, dc_lvar_write(nt, id, m, par, 0));
       vpw_push(&stores, vpw_arms(nt, id, inh_scope_of(nt, parent, id) < 0, vpw_straight(nt, parent, id), cls, x, m, v));
+      free(x);
     }
     else {
       if (runs || seen) vpw_hold_parts(nt, id, &holds);
@@ -1605,8 +1606,8 @@ static int vpw_op_writes(NodeTable *nt) {
       if (vpw_in_def(nt, parent, id)) par = nt_ref(nt, t, "parent");
     }
     if (par < 0 || val < 0 || !xn || (q == 2 && !op)) continue;
-    char x[256], m[48], o[16];
-    snprintf(x, sizeof x, "%s", xn);
+    char m[48], o[16];
+    char *x = sp_xstrdup(xn);   /* (the nodes added below may move xn) */
     snprintf(m, sizeof m, "__co_m%d", id);
     snprintf(o, sizeof o, "%s", op ? op : "");
     int hold = dc_lvar_write(nt, id, m, par, 0);
@@ -1629,6 +1630,7 @@ static int vpw_op_writes(NodeTable *nt) {
       nt_node_set_ref(nt, e, "right", w);
     }
     int st[2] = { hold, e };
+    free(x);
     int body = dc_stmts(nt, id, st, 2);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
@@ -1637,9 +1639,32 @@ static int vpw_op_writes(NodeTable *nt) {
   free(parent);
   return changed;
 }
+/* `defined?(m::X = v)`, and with ||=, &&= or +=, is "assignment" and runs nothing: a local's write, which answers so,
+   stands for it, where the statements a write becomes would answer "expression". */
+static int vpw_defined_writes(NodeTable *nt) {
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int id = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_DefinedNode;
+    if (k != NK_ConstantPathWriteNode && k != NK_ConstantPathOrWriteNode && k != NK_ConstantPathAndWriteNode &&
+        k != NK_ConstantPathOperatorWriteNode) continue;
+    int t = nt_ref(nt, id, "target"), val = nt_ref(nt, id, "value"), p = t >= 0 ? nt_ref(nt, t, "parent") : -1;
+    if (val < 0 || p < 0 || (vpw_value_parent(nt, t) < 0 && nt_kind(nt, p) != NK_SelfNode)) continue;
+    char w[48];
+    snprintf(w, sizeof w, "__dw_v%d", id);
+    nt_node_reset_keep_loc(nt, id, "LocalVariableWriteNode");
+    nt_node_set_str(nt, id, "name", w);
+    nt_node_set_int(nt, id, "depth", 0);
+    nt_node_set_ref(nt, id, "value", val);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_value_path_write(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = vpw_op_writes(nt), n0 = nt->count;
+  int changed = vpw_defined_writes(nt);
+  changed |= vpw_op_writes(nt);
+  int n0 = nt->count;
   int *parent = NULL;
   if (changed) comp_grow_node_arrays(c);
   VpwClasses cls; memset(&cls, 0, sizeof cls);
@@ -1653,14 +1678,15 @@ int desugar_value_path_write(Compiler *c) {
     const char *xn = nt_str(nt, t, "name");
     if (!xn) continue;
     if (!cls.names.n) vpw_classes(nt, parent, n0, &cls);
-    char x[256], m[48], v[48];
-    snprintf(x, sizeof x, "%s", xn);
+    char m[48], v[48];
+    char *x = sp_xstrdup(xn);   /* (the nodes added below may move xn) */
     snprintf(m, sizeof m, "__cw_m%d", id);
     snprintf(v, sizeof v, "__cw_v%d", id);
     int st[4], n = 0;
     st[n++] = dc_lvar_write(nt, id, m, par, 0);
     st[n++] = dc_lvar_write(nt, id, v, val, 0);
     st[n++] = vpw_arms(nt, id, inh_scope_of(nt, parent, id) < 0, vpw_straight(nt, parent, id), &cls, x, m, v);
+    free(x);
     st[n++] = dc_lvar_read(nt, id, v, 0);
     int body = dc_stmts(nt, id, st, n);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
@@ -1776,6 +1802,21 @@ static int scg_site_eligible(const NodeTable *nt, const int *parent, ScgQual *q,
          !scg_prepended(nt, parent, q, facts, q->grp[owner], seen);
 }
 
+/* Does class or module statement owner write its own `def self.const_get`, one that calls no super? */
+static NtWalkAction scg_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int scg_defines_get(const NodeTable *nt, int owner) {
+  int n = 0, b = class_def_body(nt, owner);
+  const int *st = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, st[i]) == NK_DefNode && sp_streq(nt_str(nt, st[i], "name"), "const_get") &&
+        nt_kind(nt, nt_ref(nt, st[i], "receiver")) == NK_SelfNode)
+      return !nt_walk_preorder(nt, nt_ref(nt, st[i], "body"), scg_super_cb, NULL);
+  return 0;
+}
+
 int desugar_self_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -1802,7 +1843,7 @@ int desugar_self_const_get(Compiler *c) {
        "constant" or nil, and the defined? itself becomes the call */
     int dnode = cpath && parent[id] >= 0 && nt_kind(nt, parent[id]) == NK_DefinedNode ? parent[id] : -1;
     int owner = scg_enclosing_owner(nt, parent, id, cls_recv);
-    if (owner < 0) continue;
+    if (owner < 0 || (!cpath && cls_recv < 0 && scg_defines_get(nt, owner))) continue;
     int eligible = scg_site_eligible(nt, parent, &q, &facts, owner, cname, seen);
     q.as_written = eligible;
     no_inherit &= eligible;

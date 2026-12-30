@@ -707,7 +707,7 @@ int a_call_lifts_block(Compiler *c, int id) {
           comp_poly_candidates(c, name, &npc);
           if (npc > 0) return 1;
         }
-        int prearm = bn2 == 0 && poly_blk_prearm_name(name);
+        int prearm = bn2 == 0 && (poly_blk_prearm_name(name) || sp_streq(name, "split"));
         /* ...and with no program method of the name, a walk no earlier pass spliced (the receiver may be an
            object of a program class) hands its block to the run time as a proc (emit_enum_proc_call) */
         if (prearm && !nt_safe_nav(nt, id) &&

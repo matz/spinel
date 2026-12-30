@@ -1007,6 +1007,10 @@ static FxClass *fx_class_value(sp_RbVal v) {
 static void fx_builtin_const_names(sp_PolyArray *a);
 static int fx_class_inherits(const FxClass *k, const FxClass *o);
 
+static int fx_class_unfinished(const FxClass *c) {
+  return !c->name || c->copying || (c->attached && (!c->attached->name || c->attached->copying));
+}
+
 /* The classes and modules that are a kind of mod, for
    ObjectSpace.each_object (lib/fluxpinel/object_space.rb binds it with
    native_func). fx_builtin makes a builtin class at its first use, so each
@@ -1025,6 +1029,7 @@ __attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
   for (int i = 0; i < L.nbuiltins + L.nclasses; i++) {
     const FxClass *c = i < L.nbuiltins ? L.builtins[i] : L.classes[i - L.nbuiltins];
     if (i >= L.nbuiltins && c == L.object) continue;   /* Object is in both tables */
+    if (fx_class_unfinished(c)) continue;
     const FxClass *k = c->mod_class ? c->mod_class : c->is_module ? module : cls;
     if (of->attached ? fx_class_inherits(c, of->attached) : fx_class_inherits(k, of)) sp_PolyArray_push(a, fx_class_box(c));
   }
@@ -1290,12 +1295,12 @@ static int fx_is_module_subclass(const FxClass *k) {
 
 static FxClass *fx_meta_of(FxClass *k) {
   if (k->meta) return k->meta;
-  FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("#<Class:%s>", k->name)), 0, NULL, L.object);
+  FxClass *sup = k->super ? fx_meta_of(k->super)
+                          : k->mod_class ? k->mod_class : fx_builtin(k->is_module ? "Module" : "Class");
+  FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("#<Class:%s>", k->name)), 0, sup, L.object);
   m->singleton = 1;
   m->attached = k;
   k->meta = m;
-  fx_class_set_super(m, k->super ? fx_meta_of(k->super)
-                                 : k->mod_class ? k->mod_class : fx_builtin(k->is_module ? "Module" : "Class"));
   return m;
 }
 
@@ -5517,6 +5522,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   SP_GC_ROOT_RBVAL(fz);
   SP_GC_ROOT_RBVAL(kw);
   FxClass *d = fx_class_anon(k->is_module, k->super, k->lexical);
+  d->copying = 1;
   if (k->mod_class) fx_module_instance(d, k->mod_class);
   sp_RbVal dv = fx_class_box(d);
   SP_GC_ROOT_RBVAL(dv);
@@ -5554,6 +5560,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   fx_copy_added_meta(d);
   fx_copy_class_ivars(r, dv);
   fx_copy_added(dv, &d->methods);
+  d->copying = 0;
   const char *hook = clone ? "initialize_clone" : "initialize_dup";
   if (fx_find_hook(dv, hook)) {
     sp_RbVal av[2] = { r, kw };
@@ -6091,7 +6098,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (!kc->singleton) {
       for (int i = L.nclasses - 1; i >= 0; i--) {
         const FxClass *c = L.classes[i];
-        if (c->super == kc && !c->is_module && !c->singleton) sp_PolyArray_push(a, fx_class_box((FxClass *)c));
+        if (c->super == kc && !c->is_module && !c->singleton && !fx_class_unfinished(c))
+          sp_PolyArray_push(a, fx_class_box((FxClass *)c));
       }
     }
     *out = sp_box_poly_array(a);

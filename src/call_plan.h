@@ -252,6 +252,8 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls);
    or a block, a top-level def (no class's table holds it), a visibility that refuses the call or that only the run
    tells, or a def the record does not place before the call. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead);
+/* Can a class without its own method fall through to Object or a top-level def? */
+int cplan_class_reaches_object(Compiler *c, int id, const char *name);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
@@ -374,6 +376,9 @@ int cplan_capture_uses_default_missing(Compiler *c, int k);
    false (the method desugar_missing_method_obj made, its scope on t's
    def); -1 for a target no such test guards. */
 int cplan_missing_guard(Compiler *c, int t);
+/* Is scope t an entry whose arms test the visibility of name's versions on class k's instances, some of them open to a call
+   that enforces it at some point of the run? */
+int cplan_entry_may_open(Compiler *c, int t, int k, const char *name);
 /* What capture id binds for t, an arm of its target's guard: the
    method_missing Method (cplan_capture_missing) where t is the stand-in a
    later include put in front of no method (inc_super_behind), else t's
@@ -1223,6 +1228,9 @@ const char *cplan_const_builtin(Compiler *c, int id, int recv);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* The class's own method, or -1, that call id on a class method's self (recv, or -1 for a bare call) runs, for a name the
+   compiler answers for every class otherwise (is_a?, then, instance_method, ...) */
+int cplan_self_user(Compiler *c, int id, int recv);
 /* Does the record prove that visibility blocks this builtin constructor? */
 int cplan_builtin_new_closed(Compiler *c, int call, int recv);
 /* A deferred constructor can still supply its layout. Emission must
@@ -2840,8 +2848,8 @@ int cplan_send_kernel_fiber_split(Compiler *c, int id);
    (`x.include?(k: 1)` on an Array)? The dispatch then holds that Hash beside the keyword values. */
 int cplan_poly_kwh_operand(const char *name, int argc);
 /* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
-   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
-   all classes of the program's (a BasicObject made directly). */
+   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap. A
+   BasicObject made directly is not among them: emit_boxed_blank_slate_guard raises for it ahead of the call. */
 int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap);
 extern int g_kernel_send_arm;
 /* The send call whose dispatch's default arm is being written (emit_poly_builtin_default), or -1: the classes of
@@ -4422,6 +4430,9 @@ int cplan_own_allocate(Compiler *c, int id, int ci);
    sp_cls_allocate answers; none where a class of the program has an
    `allocate` of its own. */
 int cplan_class_value_allocate(Compiler *c, int id);
+/* ...the same call in a program where some class has: that class's method
+   answers for it, by class id, and sp_cls_allocate for every other class. */
+int cplan_class_value_allocate_own(Compiler *c, int id);
 /* The class method of program class ci that call id, named name, runs:
    for a `new` the one cplan_user_new answers (none where the builtin
    constructor answers a call before the class's `def self.new`), for any

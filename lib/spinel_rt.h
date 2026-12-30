@@ -4956,10 +4956,14 @@ static SP_O0_INLINE sp_RbVal sp_re_encoding_box(void *pat) {
                          : k == 1 ? sp_encoding_utf8()
                          : sp_encoding_us_ascii());
 }
+static inline sp_RbVal sp_str_encoding_box(const char *s) {
+  return sp_box_encoding(sp_str_is_binary(s) ? sp_encoding_binary()
+                         : sp_str_ascii_name(s) ? sp_encoding_us_ascii() : sp_encoding_utf8());
+}
 /* String#encoding / Symbol#encoding / Regexp#encoding on a boxed receiver: a
    Symbol is US-ASCII when its name is all ASCII and UTF-8 otherwise, as the
    typed Symbol arm answers; a Regexp answers its compiled encoding; a String
-   is ASCII-8BIT or UTF-8; anything else raises NoMethodError. */
+   is ASCII-8BIT, US-ASCII or UTF-8; anything else raises NoMethodError. */
 static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   if (v.tag == SP_TAG_SYM) {
     for (const char *p = sp_sym_to_s((sp_sym)v.v.i); *p; p++)
@@ -4968,7 +4972,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)
     return sp_re_encoding_box(v.v.p);
-  return sp_box_encoding(sp_str_is_binary(sp_poly_recv_s(v, "encoding")) ? sp_encoding_binary() : sp_encoding_utf8());
+  return sp_str_encoding_box(sp_poly_recv_s(v, "encoding"));
 }
 
 /* Encoding.compatible?(a, b): the encoding a concatenation of the two would
@@ -6173,8 +6177,6 @@ static SP_O0_INLINE sp_int sp_poly_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparab
 }
 /* Lexicographic <=> between two boxed int arrays (Array#<=> over int elems),
    so Array#max/min/sort work on an array of int pairs ([delta, idx] tuples). */
-/* sp_poly_cmp_int_arrays: moved to lib/sp_cold.c */
-sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
 /* CRuby's Comparable operators raise on incomparable operands ("comparison
    of Float with nil failed"), they do not answer false. */
 const char *sp_poly_class_name(sp_RbVal v);
@@ -7601,6 +7603,8 @@ static inline void sp_PolyArray_set(sp_PolyArray *a, sp_int i, sp_RbVal v);   /*
    whose kind v is, fill in place; anything else fills a boxed copy and
    writes it back. Answers the receiver. */
 sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oint len);
+sp_RbVal sp_poly_split_ws_proc(sp_RbVal str, sp_Proc *blk);
+sp_RbVal sp_poly_fill_proc(sp_RbVal recv, sp_Proc *blk, int argc, sp_RbVal a0, sp_RbVal a1, sp_RbVal a2);
 /* One element such a loop stores, in the original's own representation and
    under the write-back's checks: a typed Array cannot take an element of
    another kind, and cannot be re-laid from here. The check is per store, so
@@ -9242,6 +9246,9 @@ sp_RbVal sp_poly_range_walker(sp_RbVal v);
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
 /* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
 int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_PolyArray *a);
+/* ...and of a typed Range: where its walk by windows starts, -1 for one with an end */
+sp_int sp_range_open_at(sp_Range r);
+int sp_range_open_window(sp_Range r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_IntArray *a);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
@@ -12735,6 +12742,7 @@ sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, 
    stdio handle the sp_File surface expects (#2788). */
 sp_File *sp_File_open_flags(const char *path, sp_int fl);
 sp_File *sp_File_open_flags_perm(const char *path, sp_int fl, sp_oint perm);
+sp_File *sp_File_open_extra(const char *path, const char *mode, sp_oint perm, sp_int flags);
 sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
 /* The same open, with a mode whose kind only the run time knows: a value read
    out of a mixed container, or a flags word a caller computed into a boxed
@@ -12743,11 +12751,14 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
    argument's static type, and this is the arm for when there is none to pick
    by (#4596). A nil mode is CRuby's default "r". A nil perm is 0666, which
    both callees read it as. */
-static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
+static SP_O0_INLINE sp_File *sp_File_open_val_flags(const char *path, sp_RbVal mode, sp_oint perm, sp_oint flags) {
+  sp_int extra = flags.nil ? 0 : flags.v;
   if (mode.tag == SP_TAG_INT || mode.tag == SP_TAG_BIGINT)
-    return sp_File_open_flags_perm(path, sp_poly_to_i(mode), perm);
-  if (mode.tag == SP_TAG_NIL) return sp_File_open_perm(path, "r", perm);
-  return sp_File_open_perm(path, sp_poly_arg_str_chk(mode), perm);
+    return sp_File_open_flags_perm(path, sp_poly_to_i(mode) | extra, perm);
+  return sp_File_open_extra(path, mode.tag == SP_TAG_NIL ? "r" : sp_poly_arg_str_chk(mode), perm, extra);
+}
+static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
+  return sp_File_open_val_flags(path, mode, perm, sp_oint_nil());
 }
 /* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
    (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
@@ -13466,6 +13477,7 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e);
 /* the call a generator stands for, for its #inspect (sp_Enumerator.insp_meth) */
 sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg);
+sp_Enumerator *sp_enum_given_arg(sp_Enumerator *e, const char *meth, sp_RbVal arg);
 sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v);
 int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);

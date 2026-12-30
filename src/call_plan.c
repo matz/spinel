@@ -140,7 +140,7 @@ struct CplanMemo {
     char **key; unsigned char *ans; int cap, n;
     unsigned gen, shape; int nscopes, nclasses;
   } pnuc;
-  /* ct_enf_byte per-node visibility/block cache */
+  /* ct_enf_byte per-node visibility cache */
   struct {
     unsigned char *tab; int cap, n_count, n_scopes, n_classes;
     const NodeTable *nt; NtStamp st;
@@ -1388,9 +1388,9 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
          !comp_ignore_visibility(c, id) && nt_kind(nt, recv) != NK_SelfNode;
 }
 static int object_protected_open(Compiler *c, int id);
-/* Per-node 1-byte cache of ct_enforce_flags + has_block:
-   0 = uncached; otherwise bit 2 = has_block, bits 0..1 = (0->1, CT_PUBLIC->2,
-   CT_PUBLIC|CT_PROTECTED->3). Avoids repeated nt_ref("block"/"receiver"),
+/* Per-node 1-byte cache of ct_enforce_flags:
+   0 = uncached; otherwise bits 0..1 = (0->1, CT_PUBLIC->2,
+   CT_PUBLIC|CT_PROTECTED->3). Avoids repeated nt_ref("receiver"),
    nt_str("name"), and object_protected_open walks on every call_target ask. */
 static unsigned char ct_enf_byte(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -1436,8 +1436,7 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
                          ? CT_PROTECTED : 0);
     }
   }
-  unsigned char code = (unsigned char)((enf == 0 ? 1u : (enf & CT_PROTECTED) ? 3u : 2u) |
-                                       (nt_ref(nt, id, "block") >= 0 ? 4u : 0u));
+  unsigned char code = enf == 0 ? 1u : (enf & CT_PROTECTED) ? 3u : 2u;
   if (plain) cm->ct_enf.tab[id] = code;
   return code;
 }
@@ -1448,8 +1447,7 @@ static unsigned ct_enforce_flags(Compiler *c, int id) {
   unsigned char code = ct_enf_byte(c, id) & 3u;
   return code == 1u ? 0u : code == 2u ? CT_PUBLIC : (CT_PUBLIC | CT_PROTECTED);
 }
-/* See call_plan.h. A call with a block binds no entry (a yielding method is
-   called through the proc form of one version), so it asks with none. */
+/* See call_plan.h. */
 unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags) {
   /* (what each flag does to the face: CT_PUBLIC and CT_PROTECTED are the
      face itself; CT_NOFACE says the ask has none; CT_OWN, CT_TOP,
@@ -1463,7 +1461,6 @@ unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags) {
   if ((flags & ~(CT_WRITER | CT_CMETHOD)) || id < 0) return flags;
   if ((flags & CT_CMETHOD) && !elab_method_vis_varies(c, name)) return flags;
   unsigned char b = ct_enf_byte(c, id);
-  if (b & 4u) return flags;
   unsigned char code = b & 3u;
   return flags | (code == 1u ? 0u : code == 2u ? CT_PUBLIC : (CT_PUBLIC | CT_PROTECTED));
 }
@@ -2226,15 +2223,25 @@ int cplan_root_split0(Compiler *c, int id, TyKind ret) {
   return mi >= 0 && nahead > 0 && !c->scopes[mi].yields && (ret == TY_POLY || !method_is_void(&c->scopes[mi]));
 }
 
-/* See call_plan.h. */
-int cplan_root_top_default(Compiler *c, int id, const char *name) {
+static int cplan_boxed_root_method(Compiler *c, int id, const char *name) {
   if (!name || nt_ref(c->nt, id, "receiver") < 0 || cplan_builtin_call(c, id)) return -1;
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
   cplan_root_reopen(c, id, name, core_class_name(CORE_OBJECT), CORE_OBJECT, &p);
-  if (p.mi < 0 || p.vis_cell || c->scopes[p.mi].class_id >= 0 || !cplan_root_reopen_call(c, id, &p)) return -1;
-  if (cplan_root_ahead(c, id, name)->blank) return -1;
-  return p.mi;
+  return p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p) ? -1 : p.mi;
+}
+
+/* See call_plan.h. */
+int cplan_class_reaches_object(Compiler *c, int id, const char *name) {
+  if (is_record_block_self_cmethod(name) || cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name)) return 0;
+  int object = comp_core_class(c, CORE_OBJECT);
+  return cplan_boxed_root_method(c, id, name) >= 0 || (object >= 0 && call_target(c, id, object, name, 0, NULL) >= 0);
+}
+
+/* See call_plan.h. */
+int cplan_root_top_default(Compiler *c, int id, const char *name) {
+  int mi = cplan_boxed_root_method(c, id, name);
+  return mi >= 0 && c->scopes[mi].class_id < 0 && !cplan_root_ahead(c, id, name)->blank ? mi : -1;
 }
 
 /* See call_plan.h. */
@@ -4675,7 +4682,8 @@ static int cplan_super_class_builtin(Compiler *c, const Scope *s, const MethodLo
    the name (builtin_only)? A super there is that call. (Not `!=`, whose own calls the class's ==.) */
 static int class_self_call_method(const char *uname) {
   static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
-    "singleton_class", "method_defined?", "constants", "class_variables", NULL };
+    "singleton_class", "method_defined?", "constants", "class_variables", "is_a?", "kind_of?", "instance_of?", "equal?",
+    "class", "class_variable_get", NULL };
   return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
@@ -5639,9 +5647,21 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
   }
 }
 
+/* A method of every object's or of Module's that the compiler answers for a class ahead of the program's methods. */
+static int class_answered(const char *name) {
+  static const char *const names[] = { "is_a?", "kind_of?", "instance_of?", "equal?", "class", "then", "yield_self", "tap",
+    "instance_method", "class_variable_get", "const_get", NULL };
+  return name && str_in(name, names);
+}
+/* ...does the class's own method mi of such a name run? Not a const_get or instance_method that calls super, which no
+   super reaches with a name the method is given: the builtin answers the call itself. */
+static int class_answered_own(Compiler *c, int mi, const char *name) {
+  return mi >= 0 && !((sp_streq(name, "const_get") || sp_streq(name, "instance_method")) && scope_calls_super(c, mi));
+}
 /* A constant call's user singleton target, shared by inference, rewrites
    and builtin emitters. Class reopenings can also supply constructors.
-   Ordinary user classes never need this precedence decision; native package
+   Ordinary user classes need this precedence decision for the names of
+   class_answered only; native package
    bindings supply their own builtin names. The caller supplies the receiver
    node; a receiver that is not a constant has no target. */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
@@ -5658,12 +5678,22 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   int inherited = nm && sp_streq(nm, "new") && comp_core_class(c, CORE_CLASS_REOPEN) >= 0 &&
                   const_reopen_builtin_name(c, recv);
   if (!inherited && ci < 0) return none;
-  if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
+  if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const && !class_answered(nm) &&
       (c->n_native_funcs == 0 || comp_native_find(c, cn, nm) < 0) &&
       (c->n_ffi_funcs == 0 || ffi_find_func(c, cn, nm) < 0)) return none;
   if (cplan_builtin_call(c, id)) return none;
   const CallPlan p = fresh ? cplan_user_fresh(c, id) : cplan_user(c, id);
+  if (p.mi >= 0 && !inherited && class_answered(nm) && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
+      !class_answered_own(c, p.mi, nm)) return none;
   return p.mi >= 0 && p.via == UC_CMETH && p.dispatch == CP_DIRECT ? p : none;
+}
+
+/* See call_plan.h. */
+int cplan_self_user(Compiler *c, int id, int recv) {
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return -1;
+  const char *nm = view_swap_name(c, id);
+  int mi = class_answered(nm) ? class_self_user_cmethod(c, id, recv, nm) : -1;
+  return class_answered_own(c, mi, nm) ? mi : -1;
 }
 
 /* Does class ci take `new` from Class, whose own is the only one of the program? A word on ci's `new` then finds no def
@@ -9298,6 +9328,12 @@ static int new_hook_meets_none(Compiler *c, int id, int ci, const char *name) {
   const LrDef *ds[VER_MAX_ARMS];
   int framed = elab_plan_enter(c, id), none = 0;
   int live = elab_class_live_at(c, ci, 1, elab_point_of(c, id));
+  /* (a block kept before ci's header may run at any time once ci is there: does each of its objects have the hook?) */
+  if (!live && ct_after_point(c, id)) {
+    none = !elab_instance_settled(c, ci, name, 1);
+    if (framed) elab_plan_leave(c);
+    return none;
+  }
   ElabWindow w;
   if (live && elab_call_window(c, id, &w) == ELAB_YES && !w.never) {
     if (ct_after_point(c, id)) elab_window_open(c, &w);
@@ -10612,19 +10648,6 @@ static int ver_arms_closed(Compiler *c, int rcls, const char *name, int face, in
   }
   return !closed && !open ? -2 : closed && open ? -1 : closed;
 }
-/* The visibility the arm of the version of name whose def is node def
-   on rcls's instance side takes (elab_version_vis; its def's where only
-   the run tells: a call with a block binds no entry), -1 for none. */
-static int ver_def_vis(Compiler *c, int rcls, const char *name, int def) {
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_chain_versions(c, rcls, 0, name, vs, VER_MAX_ARMS);
-  for (int i = 0; i < nv; i++)
-    if (vs[i].v->node == def) {
-      int v = elab_version_vis(c, &vs[i]);
-      return v >= 0 ? v : vs[i].v->vis;
-    }
-  return -1;
-}
 /* Does a version of name on program class rcls's chain (side sg) take a
    visibility only the run tells (elab_version_vis -1: a word under a
    condition, or one a method body runs), which its face entry's arm reads
@@ -10664,6 +10687,10 @@ static int ver_faces_split(Compiler *c, int rcls, int sg, const char *name, int 
     else open = 1;
   }
   return closed && open;
+}
+/* See call_plan.h. */
+int cplan_entry_may_open(Compiler *c, int t, int k, const char *name) {
+  return ver_scope_faced(c, t) && (ver_vis_runs(c, k, 0, name) || ver_faces_split(c, k, 0, name, VF_PUBLIC));
 }
 /* The face of the entry a call asked with flags binds on rcls's side sg,
    for a call that enforces visibility (CT_PUBLIC) on a root class's
@@ -14161,15 +14188,9 @@ static int own_allocate_answers(Compiler *c, int call, int mi) {
   free(ids);
   return !sup;
 }
-/* `<class value>.allocate` where the class value is no written-out constant
-   (`x.class.allocate`, a local holding a class): a call the generated
-   sp_cls_allocate answers, as it does a boxed class value, and whose value is
-   boxed. A constant has its own static arm; a `self` receiver and a program
-   that gives some class a class method `allocate` of its own keep the paths
-   they had (that method is the user dispatch's). One rule for the analyzer's
-   type of the call, the emitter, and the pass that asks for the sp_cls_*
-   answers (g_gen_cls_answers). */
-int cplan_class_value_allocate(Compiler *c, int id) {
+/* A class value such as x.class or a local holding a class needs the
+   generated allocator, either directly or after class method dispatch. */
+static int class_value_allocate_site(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
@@ -14190,9 +14211,18 @@ int cplan_class_value_allocate(Compiler *c, int id) {
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return 0;
   }
-  for (int k = 0; k < c->nclasses; k++)
-    if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 0;
   return 1;
+}
+static int class_overrides_allocate(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
+}
+int cplan_class_value_allocate(Compiler *c, int id) { return class_value_allocate_site(c, id) && !class_overrides_allocate(c); }
+/* See call_plan.h. */
+int cplan_class_value_allocate_own(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && class_value_allocate_site(c, id) && class_overrides_allocate(c);
 }
 /* See call_plan.h. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags) {
@@ -32404,10 +32434,6 @@ static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const ch
            every version is closed to it, and otherwise per version, by the
            face of the entry it binds: ct_face_for) */
         int face = ct_flags_face(ct_enforce_flags(c, call)), v = -1, st = face ? ver_arms_closed(c, k, name, face, &v) : -2;
-        /* (a call with a block binds no entry: a yielding method's call
-           is made through the proc form of one version, so it stays
-           closed on the top-level def's version, as before) */
-        if (st == -1 && tm >= 0 && nt_ref(c->nt, call, "block") >= 0 && ver_closed_to(v = ver_def_vis(c, k, name, c->scopes[tm].def_node), face)) st = 1;
         if (st != 1) return -1;
         /* (and, for a name a builtin answers, only where a version has run:
            a call that may run before every one reaches the builtin's, as
@@ -33046,21 +33072,11 @@ int cplan_send_kernel_fn(Compiler *c, int id) { return send_kernel_fn_of(c, id, 
 
 /* May the boxed receiver recv be an instance of a class without Kernel's `name`: a blank slate, or a class that
    undefines it? A class the receiver's class facts exclude is not one (cplan_self_may_lack_kernel is the same for
-   self, whose class is any). */
+   self, whose class is any). Nor is a BasicObject made directly: emit_boxed_blank_slate_guard raises for it ahead
+   of the call. */
 static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++)
-    if ((class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, nm)) && !cls_fact_excludes(c, recv, k)) return 1;
-  int n = 0;
-  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &n);
-  for (int i = 0; i < n; i++) {
-    if (!nt_name_is(c->nt, ids[i], SYM_BASIC_OBJECT)) continue;
-    /* (the superclass of a `class X < BasicObject` is that class's blank slate, which the loop above has) */
-    int is_super = 0, nc = 0;
-    const int *cls = nt_nodes_of_kind(c->nt, NK_ClassNode, &nc);
-    for (int q = 0; q < nc && !is_super; q++) is_super = nt_ref(c->nt, cls[q], "superclass") == ids[i];
-    if (!is_super) return 1;
-  }
-  return 0;
+  int one;
+  return cplan_kernel_lacking_classes(c, recv, nm, &one, 1) != 0;
 }
 /* See call_plan.h. */
 int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap) {
@@ -33070,17 +33086,6 @@ int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *o
       if (n == cap) return -1;
       out[n++] = k;
     }
-  /* (a BasicObject made directly is no class of the program's: unknown) */
-  if (recv_may_lack_kernel(c, recv, name) && n == 0) return -1;
-  int nb = 0;
-  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &nb);
-  for (int i = 0; i < nb; i++) {
-    if (!nt_name_is(c->nt, ids[i], SYM_BASIC_OBJECT)) continue;
-    int is_super = 0, nc = 0;
-    const int *cls = nt_nodes_of_kind(c->nt, NK_ClassNode, &nc);
-    for (int q = 0; q < nc && !is_super; q++) is_super = nt_ref(c->nt, cls[q], "superclass") == ids[i];
-    if (!is_super) return -1;
-  }
   return n;
 }
 /* cplan_send_kernel_io_split's, for a function that the builtin classes base and base2 (NULL: none) and those below
@@ -38729,6 +38734,9 @@ static int mm_hook_taken_out(Compiler *c, int hook) {
 static int mm_late_cell(Compiler *c, int id, int k, char cell[32]) {
   MmOwner o = id >= 0 ? cplan_mm_owner_run(c, id, k, 0) : cplan_mm_owner(c, -1, k, 0);
   if (o.hook < 0 || o.run == MM_RAN || c->scopes[o.hook].entry != ENTRY_NONE) return 0;
+  /* (one ahead of a superclass's: the call of the hook finds that one until this one is there) */
+  int up = c->scopes[o.hook].class_id >= 0 ? comp_super_parent(c, c->scopes[o.hook].class_id, 0) : -1;
+  if (up >= 0 && cplan_mm_owner(c, -1, up, 0).hook >= 0) return 0;
   /* (one its class body makes before any object of the class is there at each call) */
   ElabVersion v[2];
   if (id < 0 && mm_hook_versions(c, o.hook, v, 2) == 1 && v[0].v->early) return 0;

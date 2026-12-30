@@ -71,9 +71,9 @@ works.
 
 ## An example of the state of the boundary
 
-A compiled class `Item` has the methods `<=>`, `==` and `n`. The
-interpreted part defines the three methods again. After that, the code of
-the compiled part does this:
+A compiled class `Item` has the methods `<=>`, `==` and `n`. Suppose that
+the interpreted part could define the three methods again. After that, the
+code of the compiled part would do this:
 
 - A call of `sort`, `include?` or `max` uses the new `<=>` and the new
   `==`. The comparison goes through a shared hook.
@@ -83,7 +83,8 @@ the compiled part does this:
 - A call of `n` uses the old `n`, with no error.
 
 In CRuby, each call uses the new definition. This difference does not fit
-rule 3, and it belongs in the list of rule 4.
+rule 3, so the definition is an error. The same is true of a method of a
+builtin class (section 5.1 of `design.md`).
 
 ## What a change must not do
 
@@ -94,9 +95,6 @@ rule 3, and it belongs in the list of rule 4.
 
 ## Not decided
 
-- What Fluxpinel does when the interpreted part defines a method of a
-  compiled class again. There are three candidates: an error, a message
-  at build time, or a compiled part that uses the new definition too.
 - Whether the compiled part sees an instance variable that the
   interpreted part added and that has no field.
 

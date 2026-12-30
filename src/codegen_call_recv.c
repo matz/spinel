@@ -5843,20 +5843,22 @@ static int emit_redispatch_poly_array(Compiler *c, int id, int recv, int ta, Buf
 /* A boxed receiver re-entered as an Array may be an endless Range, which
    lists no items. The loop of the re-entry that can walk it a window at a
    time (open_walk_of) keeps in the Array only the items of its turn. */
-static struct { int recv, box, arr, at, used; } g_open_walk = { -1, 0, 0, 0, 0 };
-/* The walk of `recv` for a loop that begins each turn with emit_open_window,
+static OpenWalk g_open_walk = { -1, 0, 0, 0, 0, 0 };
+/* The walk of `recv` for a loop whose condition ends with emit_open_window,
    or 0 when the receiver is no re-entered box */
 int open_walk_of(int recv) {
   if (recv < 0 || g_open_walk.recv != recv) return 0;
   g_open_walk.used = 1;
   return g_open_walk.box;
 }
-/* The condition of such a loop up to its test of the length: for an endless
+/* The rest of such a loop's condition, after its test of the length (which a
+   receiver with an end then asks alone, but for its last turn): for an endless
    Range the next n items are put in the Array, and the index is set to 0
    (ti 0: the loop has not declared it) */
 void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n) {
   if (!walk) return;
-  buf_printf(b, "(_t%d >= 0 && sp_poly_open_window(_t%d, &_t%d, ", g_open_walk.at, walk, g_open_walk.at);
+  buf_printf(b, " || (_t%d >= 0 && sp_%s_open_window(_t%d, &_t%d, ", g_open_walk.at, g_open_walk.ints ? "range" : "poly",
+             walk, g_open_walk.at);
   if (ti) buf_printf(b, "&_t%d", ti); else buf_puts(b, "NULL");
   buf_printf(b, ", %s, %s, _t%d))", step, n, g_open_walk.arr);
 }
@@ -5869,8 +5871,8 @@ static void emit_open_redispatch(Compiler *c, int id, int recv, const char *box,
   int tw = ++g_tmp, tk = ++g_tmp;
   Buf inner = {0}, val = {0};
   Buf *sv_pre = g_pre;
-  __typeof__(g_open_walk) sv = g_open_walk;
-  g_open_walk.recv = recv; g_open_walk.box = tw; g_open_walk.arr = ta; g_open_walk.at = tk; g_open_walk.used = 0;
+  OpenWalk sv = g_open_walk;
+  g_open_walk = (OpenWalk){ recv, tw, ta, tk, 0, 0 };
   g_pre = &inner;
   if (typed_face) {
     view_bind_temp(recv, ta);
@@ -5896,6 +5898,95 @@ static void emit_open_redispatch(Compiler *c, int id, int recv, const char *box,
   else emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "%s(%s, \"%s\")", conv, box, name);
   buf_drain_to(&inner, g_pre);
   buf_drain_to(&val, b);
+}
+
+/* Is `r` a literal Range with an end, which lists its members? */
+static int range_lit_ended(Compiler *c, int r) {
+  int rn = nt_paren_single(c->nt, r);
+  if (rn < 0) rn = r;
+  int hi = nt_kind(c->nt, rn) == NK_RangeNode ? nt_ref(c->nt, rn, "right") : -1;
+  return hi >= 0 && repr_as_ty(c, hi) == TY_INT;
+}
+/* The same for a typed Range re-entered as its member Array _t<ta>: the call
+   is emitted between the two, and open_range_leave writes the Array, made of
+   the Range `rng` (C text), which w->box holds. */
+OpenWalk open_range_enter(Compiler *c, int recv, int range, int ta) {
+  OpenWalk sv = g_open_walk;
+  int tr = ++g_tmp, tk = ++g_tmp;
+  g_open_walk = (OpenWalk){ range_lit_ended(c, range) ? -1 : recv, tr, ta, tk, 0, 1 };
+  return sv;
+}
+int open_range_box(void) { return g_open_walk.box; }
+void open_range_leave(OpenWalk sv, const char *rng, Buf *out, int indent) {
+  OpenWalk w = g_open_walk;
+  g_open_walk = sv;
+  emit_indent(out, indent);
+  buf_printf(out, "sp_Range _t%d = %s;", w.box, rng);
+  if (w.used) buf_printf(out, " sp_int _t%d = sp_range_open_at(_t%d);", w.at, w.box);
+  buf_puts(out, "\n");
+  emit_indent(out, indent);
+  if (w.used) emit_root_ptrf(out, "sp_IntArray", w.arr, "\n", "_t%d >= 0 ? sp_IntArray_new() : sp_range_to_ia(_t%d)", w.at, w.box);
+  else emit_root_ptrf(out, "sp_IntArray", w.arr, "\n", "sp_range_to_ia(_t%d)", w.box);
+}
+/* The member Array call `id` reads of a typed Range that may be endless: the
+   to_a a desugar put there, or an `each` read as one; -1 where there is none */
+static int open_range_array(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0) return -1;
+  if (!(nt_int(nt, recv, "made_to_a", 0) && nt_name_is(nt, recv, SYM_TO_A) && !nt_str(nt, recv, "hop_name")) &&
+      !nt_name_is(nt, recv, SYM_EACH)) return -1;
+  int r = nt_ref(nt, recv, "receiver");
+  if (r < 0 || g_argov.n + 2 > MAX_ARG_OVERRIDE || repr_as_ty(c, recv) != TY_INT_ARRAY || repr_as_ty(c, r) != TY_RANGE ||
+      repr_of(c, r).kind == RK_BOXED || range_lit_ended(c, r) || an_reopen_owner(c, recv, CORE_RANGE) >= 0 ||
+      cplan_range_each(c, recv) != RANGE_EACH_NATIVE) return -1;
+  for (int i = g_argov.n - 1; i >= 0; i--) if (g_argov.node[i] == recv || g_argov.node[i] == r) return -1;
+  return recv;
+}
+/* ...for a block call that walks an endless one by windows */
+int open_range_hop(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int blk = nt_ref(c->nt, id, "block");
+  if (!nm || blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode ||
+      (!is_each_window(nm) && !is_reduce_alias(nm) && !is_sum_name(nm) && !sp_streq(nm, "sort_by"))) return -1;
+  return open_range_array(c, id);
+}
+/* find_index(v) on the Range in place of `node`, its member Array or itself:
+   it stops at v, which an endless Range may hold */
+static int emit_open_find_index(Compiler *c, int id, int node, int range, Buf *b) {
+  int te = ++g_tmp;
+  Buf rb = expr_buf(c, range);
+  emit_indent(g_pre, g_indent);
+  emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_Enumerator_new_from(sp_box_range(%s))", rb.p ? rb.p : "");
+  free(rb.p);
+  ViewMark v = view_bind_typed_temp(c, node, te, TY_ENUMERATOR);
+  emit_call(c, id, b);
+  view_unwind(v);
+  return 1;
+}
+/* ...and that call as an expression: 1 when it wrote it */
+int emit_open_range_hop(Compiler *c, int id, Buf *b) {
+  int hop, argc;
+  nt_call_args(c->nt, id, &argc);
+  if (is_find_index(nt_str(c->nt, id, "name")) && argc == 1 && nt_ref(c->nt, id, "block") < 0)
+    return (hop = open_range_array(c, id)) >= 0 && emit_open_find_index(c, id, hop, nt_ref(c->nt, hop, "receiver"), b);
+  if ((hop = open_range_hop(c, id)) < 0) return 0;
+  int r = nt_ref(c->nt, hop, "receiver"), ta = ++g_tmp;
+  Buf rb = expr_buf(c, r), inner = {0}, val = {0};
+  Buf *sv_pre = g_pre;
+  OpenWalk sv = open_range_enter(c, hop, r, ta);
+  int vr = view_bind(r, "_t%d", open_range_box());
+  g_pre = &inner;
+  ViewMark v = view_bind_typed_temp(c, hop, ta, TY_INT_ARRAY);
+  emit_call(c, id, &val);
+  view_unwind(v);
+  view_unbind(vr);
+  g_pre = sv_pre;
+  open_range_leave(sv, rb.p ? rb.p : "", g_pre, g_indent);
+  free(rb.p);
+  buf_drain_to(&inner, g_pre);
+  buf_drain_to(&val, b);
+  return 1;
 }
 
 /* Emit a pointer-array receiver with optional `sp_nil_recv_named` guard. */
@@ -9022,8 +9113,6 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     else if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, "), sp_box_nil())");
     else buf_printf(b, "), %s)", raise_tail_value(repr_as_ty(c, id)));
   }
-  /* encode with no argument is the receiver; with a destination it is a
-     transcode between the two encodings the runtime models (#4439) */
   else if (sp_streq(name, "encode") && argc <= 3) emit_str_encode_call(c, r, recv, argv, argc, b);
   else if ((is_casecmp_family(name)) && argc == 1 &&
            repr_as_ty(c, argv[0]) != TY_STRING && !repr_of(c, argv[0]).untyped) {
@@ -9561,6 +9650,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int body = nt_ref(nt, blk, "body");
     int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
     int tm = ++g_tmp;
+    /* (a block handed on as a Proc, `t.scan(re, &b)`, is called with each row: it has no body to run here) */
+    int tproc = nt_kind(nt, blk) == NK_BlockArgumentNode && (resolve_forwarded_block(c, blk) >= 0 || forwarded_real_proc(blk, -1))
+                    ? emit_block_proc_temp(c, blk, g_pre) : -1;
     /* (the subject and a String pattern are Strings the block can change: each turn searches for the pattern as it is
        then in the subject as it is then, sets $~ to that turn's match, and raises when a turn changed the subject's
        length, as rb_str_scan does) */
@@ -9607,6 +9699,14 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tm, tm);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "while (sp_re_scan_next_box%s(_t%d, &_t%d, &_t%d)) {\n", boxed ? "ed" : "", trx, tit, tm);
+    }
+    if (tproc >= 0) {
+      char row[24]; snprintf(row, sizeof row, "_t%d", tm);
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "(void)sp_penum_call1(_t%d, ", tproc);
+      if (runtime_cap) buf_puts(g_pre, row);
+      else emit_boxed_text(c, has_cap ? TY_POLY_ARRAY : TY_STRING, row, g_pre);
+      buf_puts(g_pre, ");\n");
     }
     if (runtime_cap) {
       for (int pj = 0; pj < np; pj++) {
@@ -15317,16 +15417,22 @@ static int emit_range_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
       }
     }
   }
+  if (is_find_index(nt_str(nt, id, "name")) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      g_argov.n < MAX_ARG_OVERRIDE && !range_lit_ended(c, recv)) return emit_open_find_index(c, id, recv, recv, b);
   if (g_argov.n < MAX_ARG_OVERRIDE) {
-    int ta = ++g_tmp, tr = ++g_tmp;
-    Buf rb = expr_buf(c, recv);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
-               ta, tr, rb.p ? rb.p : "", tr, ta);
-    free(rb.p);
+    int ta = ++g_tmp;
+    Buf rb = expr_buf(c, recv), inner = {0}, val = {0};
+    Buf *sv_pre = g_pre;
+    OpenWalk sv = open_range_enter(c, recv, recv, ta);
+    g_pre = &inner;
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
-    emit_call(c, id, b);
+    emit_call(c, id, &val);
     view_unwind(v);
+    g_pre = sv_pre;
+    open_range_leave(sv, rb.p ? rb.p : "", g_pre, g_indent);
+    free(rb.p);
+    buf_drain_to(&inner, g_pre);
+    buf_drain_to(&val, b);
     return 1;
   }
   return 0;
@@ -15812,6 +15918,25 @@ static int emit_face_array_pre_fast(Compiler *c, int id, const char *name, int r
     int ok = emit_builtin_array_concat(c, id, recv, TY_POLY, argv, argc, 0, val);
     view_unbind(saved);
     if (ok) return 1;
+  }
+  /* (a block handed on as a Proc, `t.fill(0, 1, &b)`: the runtime calls it, or fills by the value where it is nil) */
+  int fblk = is_fill_name(name) ? nt_ref(nt, id, "block") : -1;
+  if (fblk >= 0 && nt_kind(nt, fblk) == NK_BlockArgumentNode &&
+      (resolve_forwarded_block(c, fblk) >= 0 || forwarded_real_proc(fblk, -1))) {
+    int argc = 0;
+    const int *argv = call_args(nt, id, &argc);
+    if (argc <= 3 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+      int ta[3] = { 0, 0, 0 };
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, t, rs, "\n");
+      buf_puts(val, "({ ");
+      for (int k = 0; k < argc; k++) { ta[k] = ++g_tmp; emit_root_boxed_node(c, argv[k], ta[k], " ", val); }
+      int tp = emit_block_proc_temp(c, fblk, val);
+      buf_printf(val, "sp_poly_fill_proc(_t%d, _t%d, %d", t, tp, argc);
+      for (int k = 0; k < 3; k++) if (k < argc) buf_printf(val, ", _t%d", ta[k]); else buf_puts(val, ", sp_box_nil()");
+      buf_puts(val, "); })");
+      return 1;
+    }
   }
   if (face_fill_in_place(c, id)) {
     int argc = 0;
@@ -17044,6 +17169,9 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
 static void emit_poly_str_array_call(Compiler *c, int id, int recv, const char *fn, const char *name,
                                      TyKind at, Buf *b) {
   Buf eb; memset(&eb, 0, sizeof eb);
+  /* Report the method named before each_char and each_line became chars and lines. */
+  const char *written = nt_str(c->nt, id, "written_name");
+  if (written) name = written;
   buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", name);
   /* (boxed as the general Array where a store of another kind reaches the box: box_lift_arr) */
   const char *to_pa = repr_as_ty(c, id) == TY_POLY && repr_array_box_lift(c, id, at)

@@ -1,0 +1,13 @@
+1
+2
+[1, "two"]
+[1, "two"]
+[1, "two"]
+{k: nil}
+1.5
+true
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 4, expected 1..2)
+instance of IO needed
+42
+true

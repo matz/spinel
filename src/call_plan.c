@@ -97,6 +97,7 @@ typedef struct {
   unsigned long nt_edits, ty_epoch, scope_edit_gen, hgen;
   int nt_count, nclasses, nscopes, nconsts, ver_built, nvcall_twins;
   int cls_fact_n, cls_fact_ncls, elab_ckey, nver_entries, nver_pins, repr_sealed;
+  unsigned char yield_hook;
 } CplanStamp;
 
 static unsigned g_ct_drops;   /* (cplan_targets_drops) */
@@ -225,6 +226,7 @@ struct CplanMemo {
     int *pool, npool, poolcap;
     int *idx, nidx, idx_nscopes;
     unsigned idx_sgen, idx_sc_name, drops, ver_memo_gen;
+    unsigned char yield_hook;
   } ct;
   /* cplan_chain_undef_hold per-Compiler memo (previously file-scope g_cu*) */
   struct { CuMemo *tab; int cap, n; unsigned gen; } cu;
@@ -410,6 +412,7 @@ static CplanStamp cplan_stamp_now(Compiler *c) {
     .nver_entries = c->nver_entries,
     .nver_pins = c->nver_pins,
     .repr_sealed = c->repr_sealed,
+    .yield_hook = (unsigned char)(sp_yield_site_type_hook != NULL),
   };
 }
 static int cplan_stamp_eq(const CplanStamp *a, const CplanStamp *b) {
@@ -430,7 +433,8 @@ static int cplan_stamp_eq(const CplanStamp *a, const CplanStamp *b) {
          a->ver_built == b->ver_built && a->nvcall_twins == b->nvcall_twins &&
          a->cls_fact_n == b->cls_fact_n && a->cls_fact_ncls == b->cls_fact_ncls &&
          a->elab_ckey == b->elab_ckey && a->nver_entries == b->nver_entries &&
-         a->nver_pins == b->nver_pins && a->repr_sealed == b->repr_sealed;
+         a->nver_pins == b->nver_pins && a->repr_sealed == b->repr_sealed &&
+         a->yield_hook == b->yield_hook;
 }
 /* Strictly monotonic epoch advancing whenever any field of CplanStamp moves. */
 static unsigned long cplan_stamp_epoch(Compiler *c) {
@@ -6254,7 +6258,7 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
 static int cplan_plain_ctx_views(int views) {
   return views == 0 && comp_scope_move_depth() == 0 && g_cg.self.ie_class_id < 0 &&
          !g_cg.self.ie_nil_ivars && inline_splice_depth() == 0 &&
-         infer_memo_usable() && !an_nt_in_probe() && !sp_yield_site_type_hook &&
+         infer_memo_usable() && !an_nt_in_probe() &&
          !g_arm.builtin_arm && !g_arm.arm_cls && !g_arm.root_split &&
          g_cg.self.class_body_id < 0 && g_cg.arm.sn_skip < 0 &&
          g_cg.yield.block_id < 0 && !g_cg.yield.block_param_name && !g_cg.yield.proc_ref &&
@@ -24715,12 +24719,14 @@ void cplan_targets_drop(void) {
 unsigned cplan_targets_drops(void) { return g_ct_drops; }
 
 static void ct_sync(Compiler *c, struct CplanMemo *m) {
-  if (m->ct.drops != g_ct_drops || m->ct.ver_memo_gen != c->ver_memo_gen) {
+  unsigned char yhook = (unsigned char)(sp_yield_site_type_hook != NULL);
+  if (m->ct.drops != g_ct_drops || m->ct.ver_memo_gen != c->ver_memo_gen || m->ct.yield_hook != yhook) {
     for (int i = 0; i < m->ct.cap; i++) m->ct.n[i] = CT_NONE;
     m->ct.npool = 0;
     m->ct.nidx = -1;
     m->ct.drops = g_ct_drops;
     m->ct.ver_memo_gen = c->ver_memo_gen;
+    m->ct.yield_hook = yhook;
   }
 }
 
@@ -25566,11 +25572,12 @@ static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
     int saved = g_ct_unsettled;
     g_ct_unsettled = 0;
     unsigned drops0 = g_ct_drops, vgen0 = c->ver_memo_gen;
+    unsigned char yhook0 = (unsigned char)(sp_yield_site_type_hook != NULL);
     int n = ct_resolve(c, id, tmp);
     int mine = g_ct_unsettled;
     g_ct_unsettled = saved | mine;
     if (mine) return CPT_UNKNOWN;
-    if (drops0 != g_ct_drops || vgen0 != c->ver_memo_gen) {
+    if (drops0 != g_ct_drops || vgen0 != c->ver_memo_gen || yhook0 != (unsigned char)(sp_yield_site_type_hook != NULL)) {
       *items = n > 0 ? tmp : NULL;
       return n;
     }
@@ -25782,7 +25789,7 @@ static void cplan_ce_sync(Compiler *c, struct CplanMemo *cm) {
 int cplan_entries(Compiler *c, int id, int *out, int cap) {
   if (!cplan_entries_typed(c, id)) return cplan_targets(c, id, out, cap);
   g_ct_unsettled = 0;
-  int use_cache = !imemo_dep_on && !sp_yield_site_type_hook && cplan_plain_ctx() &&
+  int use_cache = !imemo_dep_on && cplan_plain_ctx() &&
                   !g_method_table_check && !elab_check_on(c) &&
                   cplan_node_plain(c, id) && id >= 0 && id < c->node_cap &&
                   (id >= c->ts_site_cap || !c->ts_site[id]);

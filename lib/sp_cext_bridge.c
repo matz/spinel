@@ -1121,6 +1121,20 @@ VALUE rb_str_split(VALUE str,const char *sep) {
     sp_StrArray *parts=sp_str_split_drop_trailing(RSTRING_PTR(str),RSTRING_PTR(delim));
     return sp_cext_value(sp_box_poly_array(sp_StrArray_to_poly_handles(parts)));
 }
+VALUE rb_str_locktmp(VALUE v) {
+    sp_String *s=string(v);
+    if(sp_String_is_frozen(s))sp_raise_frozen_str(s->data);
+    if(s->temporarily_locked)rb_raise(rb_eRuntimeError,"temporal locking already locked string");
+    s->temporarily_locked=1;
+    return v;
+}
+VALUE rb_str_unlocktmp(VALUE v) {
+    sp_String *s=string(v);
+    if(sp_String_is_frozen(s))sp_raise_frozen_str(s->data);
+    if(!s->temporarily_locked)rb_raise(rb_eRuntimeError,"temporal unlocking already unlocked string");
+    s->temporarily_locked=0;
+    return v;
+}
 void rb_str_modify(VALUE v) {
     sp_String *s=writable_string(v);
     cext_mark_str_ext_writable(s);

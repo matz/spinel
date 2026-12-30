@@ -351,6 +351,8 @@ VALUE rb_str_concat(VALUE, VALUE);
 VALUE rb_str_resize(VALUE, long);
 VALUE rb_str_times(VALUE, VALUE);
 VALUE rb_str_split(VALUE, const char *);
+VALUE rb_str_locktmp(VALUE);
+VALUE rb_str_unlocktmp(VALUE);
 void rb_str_modify(VALUE);
 void rb_str_modify_expand(VALUE, long);
 void rb_str_set_len(VALUE, long);

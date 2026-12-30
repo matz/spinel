@@ -17939,8 +17939,8 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   /* (and a Hash or an Array whose #each the program reopened) */
   int hash = to_each ? -1 : enum_container_walks(c, id, nm, qn, CORE_HASH, ctx);
   int ary = to_each ? -1 : enum_container_walks(c, id, nm, qn, CORE_ARRAY, ctx);
-  if (!range && !subs && !late && hash < 0 && ary < 0) return 0;
-  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + 3)), narms = 0;
+  if (!range && !subs && !late && !to_each && hash < 0 && ary < 0) return 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + (to_each ? c->nclasses : 0) + 3)), narms = 0;
   /* (a class of the program with a version of the name that may run after its objects are made) */
   for (int k = 0; late && k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
@@ -17962,6 +17962,16 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
         (blk < 0 && an_range_sub_own_each(c, k) && an == 0 && sp_streq(qn, "first")) ||
         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
         !enum_split_answers(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
+    arms[narms++] = k;
+  }
+  /* (an argument Enumerable's method hands to #each: every other class whose objects answer the name with it) */
+  for (int k = 0, n = narms; to_each && k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    int seen = 0;
+    for (int a = 0; a < n; a++) seen |= arms[a] == k;
+    if (seen || ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) || !(ci->instantiated || ci->ctor_reachable) ||
+        !comp_enum_reaches(c, k) || !comp_enum_answers_first(c, id, k, qn) || cplan_undefined(c, k, 0, qn) ||
+        call_target(c, id, k, "__enum_to_a_args", CT_METHODS, NULL) < 0 || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
   if (hash >= 0 && poly_recv_may_be(c, id, hash)) arms[narms++] = hash;

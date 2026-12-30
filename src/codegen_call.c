@@ -3806,6 +3806,15 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     buf_puts(b, " break; }");
     free(fb.p);
   }
+  /* Module's comparison, nil for two classes that are not related */
+  else if (!rdef8 && tr >= 0 && argc == an && an == 1 && atmp && atmp_ty && atmp[0] > 0 && !(kw && kw->kwh >= 0) &&
+           !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+           class_cmp_op_code(name) >= 0 && (ret == TY_BOOL || ret == TY_POLY)) {
+    char ar[32]; snprintf(ar, sizeof ar, "_t%d", atmp[0]);
+    buf_printf(b, " default: _t%d = %ssp_class_op_rv(_t%d, ", tr, ret == TY_BOOL ? "sp_poly_truthy(" : "", tv);
+    emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h ? atmp_h[0] : 0), ar, b);
+    buf_printf(b, ", %d)%s; break;", class_cmp_op_code(name), ret == TY_BOOL ? ")" : "");
+  }
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
     ;

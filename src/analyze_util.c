@@ -10798,6 +10798,12 @@ static int rest_first_read(const NodeTable *nt, int arg) {
   }
   return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? r : -1;
 }
+int an_scope_is_mm(const Scope *sc) {
+  return sc && sc->name && (sp_streq(sc->name, "method_missing") || !strncmp(sc->name, "method_missing#", 15));
+}
+int an_scope_dispatches_mm(Compiler *c, const Scope *sc) {
+  return an_scope_is_mm(sc) && sc->def_node >= 0 && nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_DISPATCH);
+}
 /* See analyze.h */
 static int missing_name_param_of(Compiler *c, int arg, int pf) {
   const NodeTable *nt = c->nt;
@@ -10807,7 +10813,7 @@ static int missing_name_param_of(Compiler *c, int arg, int pf) {
   const char *vn = nt_str(nt, arg, "name");
   Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
   if (!sc || !sc->name || sc->def_node < 0 || sc->is_cmethod ||
-      !(sp_streq(sc->name, "method_missing") || (pf && !strncmp(sc->name, "method_missing#", 15))))
+      !(pf ? an_scope_is_mm(sc) : sp_streq(sc->name, "method_missing")))
     return 0;
   int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;

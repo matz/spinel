@@ -42300,7 +42300,8 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) ;
     else if (how == 0 && a0 >= 0 && nt_kind(nt, a0) == NK_SymbolNode && nt_str(nt, a0, "value"))
       cr_add_name(out, n, cap, sp_namef(&adm, "\x07%s", nt_str(nt, a0, "value")));
-    else if (how == 3 || !an_missing_name_param(c, a0)) cr_add_name(out, n, cap, "\x07");
+    else if (how == 3 || (!an_missing_name_param_any(c, a0) && !an_scope_dispatches_mm(c, comp_scope_of(c, id))))
+      cr_add_name(out, n, cap, "\x07");
   }
   /* ...and the names a send's arms leave to its default's method_missing (dsend_miss_defer), each as the literal
      call its split would make hands it; a forwarding method_missing's own are the ones it was handed */
@@ -42317,10 +42318,11 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
           p = e ? e + 1 : NULL;
         }
   }
-  if (nt_kind(nt, id) == NK_SuperNode && sc && sc->name && is_method_missing_method(sc->name)) {
+  if (nt_kind(nt, id) == NK_SuperNode && an_scope_is_mm(sc)) {
     int man = 0;
     const int *mav = nt_call_args(nt, id, &man);
-    if (man < 1 || (nt_kind(nt, mav[0]) != NK_SymbolNode && !an_missing_name_param(c, mav[0]))) cr_add_name(out, n, cap, "\x07");
+    if (man < 1 || (nt_kind(nt, mav[0]) != NK_SymbolNode && !an_missing_name_param_any(c, mav[0]) &&
+                    !an_scope_dispatches_mm(c, sc))) cr_add_name(out, n, cap, "\x07");
     else if (nt_kind(nt, mav[0]) == NK_SymbolNode && nt_str(nt, mav[0], "value")) {
       SP_NAME(adm);
       cr_add_name(out, n, cap, sp_namef(&adm, "\x07%s", nt_str(nt, mav[0], "value")));

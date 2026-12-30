@@ -17699,7 +17699,7 @@ static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
   const NodeTable *nt = c->nt;
   if (si < 0 || si >= c->nscopes) return 0;
   const Scope *sc = &c->scopes[si];
-  if (!sc->name || !sp_streq(sc->name, "method_missing") || sc->nparams < 1 || sc->def_node < 0 ||
+  if (!an_scope_is_mm(sc) || sc->nparams < 1 || sc->def_node < 0 ||
       !sc->pnames[0]) return 0;
   const char *vn = sc->pnames[0];
   int ps = nt_ref(nt, sc->def_node, "parameters"), nr = 0;
@@ -17759,6 +17759,23 @@ static void dsend_mm_blocks_free(DsendMmBlocks *b) {
   anh_free(&b->with);
   memset(b, 0, sizeof *b);
 }
+/* Can no send get at Symbol sy, a method's name the compiler wrote: the value of a conditional def, where nothing reads
+   it (`if x; def method_missing...`), or the name in the NoMethodError its dispatcher raises? */
+static int dsend_def_name_idle(Compiler *c, int sy) {
+  const NodeTable *nt = c->nt;
+  const Scope *sc = comp_scope_of(c, sy);
+  if (sc && sc->def_node >= 0 && nt_pass_flag(nt, sc->def_node, NT_PF_DISP_MADE)) return 1;
+  const int *par = comp_parent_map(c);
+  for (int v = sy, up = -1; v >= 0; v = up) {
+    if (an_value_dropped(c, par, v)) return 1;
+    int top = an_value_top(c, v);
+    up = top >= 0 ? par[top] : -1;
+    if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
+    /* (a class body's value is the class statement's) */
+    if (up < 0 || !nt_is_module_body_kind(nt_kind(nt, up))) return 0;
+  }
+  return 0;
+}
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
    on its method_missing's own) */
 static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, DsendMmBlocks *blocks) {
@@ -17769,7 +17786,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   ANameHash seen; memset(&seen, 0, sizeof seen);
   NT_FOREACH_KIND(nt, NK_SymbolNode, sy) {
     const char *v = nt_str(nt, sy, "value");
-    if (v && sp_streq(v, "method_missing")) { ok = 0; break; }
+    if (v && sp_streq(v, "method_missing") && !dsend_def_name_idle(c, sy)) { ok = 0; break; }
   }
   NT_FOREACH_KIND(nt, NK_StringNode, st) {
     if (!ok) break;
@@ -17806,7 +17823,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
     if (!ok) break;
     const Scope *ss = comp_scope_of(c, fs);
-    if (ss && ss->name && sp_streq(ss->name, "method_missing") && !dsend_mm_scope_keeps_name(c, c->nscope[fs])) ok = 0;
+    if (an_scope_is_mm(ss) && !dsend_mm_scope_keeps_name(c, c->nscope[fs]) && !an_scope_dispatches_mm(c, ss)) ok = 0;
     if (nt_ref(nt, fs, "block") >= 0) blocks->all = 1;
   }
   for (int id = an_calls_named_first(c, "method_missing"); ok && id >= 0; id = an_calls_named_next(id)) {
@@ -17830,7 +17847,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   NT_FOREACH_KIND(nt, NK_SuperNode, su) {
     if (!ok) break;
     const Scope *ss = comp_scope_of(c, su);
-    if (!ss || !ss->name || !sp_streq(ss->name, "method_missing")) continue;
+    if (!an_scope_is_mm(ss)) continue;
     int an = 0; const int *av = nt_call_args(nt, su, &an);
     if (an < 1 || !av) continue;
     NodeKind xk = nt_kind(nt, av[0]);
@@ -17838,7 +17855,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
     if (blk >= 0 && xk != NK_SymbolNode && !dsend_mm_own_block(c, su, blk)) blocks->all = 1;
     /* (a super that writes no block hands on the method's own) */
     if (xk == NK_SymbolNode) { const char *v = nt_str(nt, av[0], "value"); if (v && dsend_method_name_shaped(v)) { dsend_add_name(names, n, &cap, &seen, v); dsend_mm_note_block(blocks, v); } }
-    else if (!dsend_is_mm_name_param(c, dsend_name_local(c, av[0]))) ok = 0;
+    else if (!dsend_is_mm_name_param(c, dsend_name_local(c, av[0])) && !an_scope_dispatches_mm(c, ss)) ok = 0;
   }
   anh_free(&seen);
   if (!ok || *n == 0) {
@@ -20891,7 +20908,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     if (!nt_int(nt, id, "dsend_first_type", 0) && (late || (st.computed && dsend_name_is_slice(c, argv[0]))))
       nt_node_set_int(nt, id, "dsend_first_type", 1 + (int)infer_type(c, recv));
     if (late) continue;
-    st.fwd_name = !st.computed && an_missing_name_param(c, argv[0]);
+    st.fwd_name = !st.computed && an_missing_name_param_any(c, argv[0]);
     dsend_mm_blocks_free(&mm_blocks);
     AnDesugarCaches *ad = ad_caches(c);
     int inner = dtb_helper_of(c, id);

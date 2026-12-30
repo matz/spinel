@@ -788,7 +788,7 @@ define SPINEL_VARIANT_RULES
 SPINEL_VARIANT_OBJS += $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4)
 $(2)/%.o: src/%.c | build/csrc
 	@mkdir -p $(2)
-	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $$(SPINEL_TU_FLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
+	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $$(SPINEL_TU_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
 $(2)/main.o: build/csrc/spinel_rev.h
 $(2)/codegen_util.o: build/csrc/sp_rt_names.h
 $(1): $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4) $(5) build/csrc/re_lit_check.o $$(RE_OBJ) $$(PRISM_LIB) $$(INLINE_RBS_LIBS) $$(PLATFORM_OBJ)

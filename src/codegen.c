@@ -11731,10 +11731,7 @@ int fiber_body_uses_self(Compiler *c, int id) {
   if (id < 0) return 0;
   NodeKind ty_k = nt_kind(c->nt, id);
   if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableWriteNode ||
-      ty_k == NK_InstanceVariableOperatorWriteNode ||
-      ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode ||
-      ty_k == NK_SelfNode) return 1;
+  if (nt_is_ivar_kind(ty_k) || nt_is_super_kind(ty_k) || ty_k == NK_SelfNode) return 1;
   if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) return 1;
   if (ty_k == NK_CallNode && dedit_site_reads_self(c, id)) return 1;
   /* A nested block is not skipped: its locals are its own, but its self is

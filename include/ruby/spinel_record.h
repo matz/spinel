@@ -76,6 +76,10 @@ VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);
 VALUE rb_eval_string(const char *);
+/* The recorder collects the literal global reads for the compiler. */
+#define rb_stdin rb_eval_string("$stdin")
+#define rb_stdout rb_eval_string("$stdout")
+#define rb_stderr rb_eval_string("$stderr")
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;

@@ -152,6 +152,14 @@ VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 VALUE rb_any_to_s(VALUE);
+/* A function, so that no local of this header can shadow a caller's argument;
+   the macro passes the method names, so the scanner sees them as literals */
+static inline int spinel_record_method_arity(VALUE obj, ID id, ID asks, ID find, ID arity) {
+  if (!RTEST(rb_funcall(obj, asks, 2, ID2SYM(id), Qtrue))) return 0;
+  return NUM2INT(rb_funcall(rb_funcall(obj, find, 1, ID2SYM(id)), arity, 0));
+}
+#define rb_obj_method_arity(obj, id) \
+  spinel_record_method_arity((obj), (id), rb_intern("respond_to?"), rb_intern("method"), rb_intern("arity"))
 /* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */
 VALUE sp_cext_obj_as_string(VALUE, VALUE);
 #define rb_obj_as_string(v) ({ VALUE sp_os_v_ = (v); \

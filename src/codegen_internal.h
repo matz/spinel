@@ -3299,6 +3299,11 @@ int view_push_iteration(Compiler *c, int block, TyKind kind, int pair);
    ArmCtx, g_arm, BoxedTemps, OperandResult, and view_* stack operations are
    declared in view_state.h. */
 void codegen_view_init(void);
+int zip_recv_is_array(Compiler *c, int recv);
+typedef struct { int recv, flag; } ZipBoxed;
+ZipBoxed zip_recv_boxed(ZipBoxed next);
+const char *zip_recv_array_cond(Compiler *c, int recv, char *buf, size_t cap);
+const char *zip_arg_fn(const char *cond, const char *row, const char *plain, char *buf, size_t cap);
 void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, int boxed, Buf *b);
 void emit_str_bang_transform(Compiler *c, int id, const char *bang, StrTransform *t, int mark, Buf *pre, int indent, Buf *b);
 void emit_as_equality(Compiler *c, int id, int condition, Buf *b);

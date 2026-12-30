@@ -881,17 +881,29 @@ static void emit_zip_cut(TyKind ty, int t, int n, Buf *b) {
   buf_printf(b, "_t%d = sp_%sArray_slice(_t%d, 0, _t%d);", t, k ? k : "Poly", t, n);
 }
 /* Every argument is evaluated before the first is converted: with several, one of them converting through the
-   program's code, each container or Range among them is held in a rooted temp first. */
-static void zip_hold_args(Compiler *c, const int *argv, int nargs, const TyKind *at, Buf *b) {
-  int runs = 0;
-  for (int j = 0; j + 1 < nargs; j++) runs |= zip_arg_runs_code(at[j]);
-  for (int j = 0; runs && j < nargs; j++) {
-    if (!(zip_arg_runs_code(at[j]) || ty_is_hash(at[j]) || ty_is_array(at[j]) || at[j] == TY_RANGE || at[j] == TY_STR_RANGE) ||
+   program's code, or being a typed Array that may be nil, each container or Range among them is held in a
+   rooted temp first (beside a nil, each other value too). */
+static void zip_hold_args(Compiler *c, const int *argv, int nargs, TyKind *at, Buf *b) {
+  int runs = 0, nils = 0;
+  for (int j = 0; j + 1 < nargs; j++) {
+    runs |= zip_arg_runs_code(at[j]);
+    nils |= (ty_is_array(at[j]) || ty_is_obj_array(at[j])) && repr_of(c, argv[j]).may_nil;
+  }
+  for (int j = 0; (runs || nils) && j < nargs; j++) {
+    if (!(zip_arg_runs_code(at[j]) || ty_is_hash(at[j]) || ty_is_array(at[j]) || ty_is_obj_array(at[j]) || at[j] == TY_RANGE ||
+          at[j] == TY_STR_RANGE || (nils && at[j] != TY_UNKNOWN)) ||
         repr_of(c, argv[j]).untyped) continue;
     /* (an empty literal takes the element type of the arm that reads it, and runs nothing) */
     int en = 0;
     if (nt_kind(c->nt, argv[j]) == NK_ArrayNode && (nt_arr(c->nt, argv[j], "elements", &en), en == 0)) continue;
     int t = ++g_tmp;
+    /* (a nil value has no C type of its own, and a number's has no nil: it is held boxed) */
+    if (at[j] == TY_NIL || at[j] == TY_VOID || ((at[j] == TY_INT || at[j] == TY_FLOAT) && repr_of(c, argv[j]).may_nil)) {
+      buf_printf(b, " sp_RbVal _t%d = ", t); emit_boxed(c, argv[j], b); buf_puts(b, "; ");
+      view_push(c, argv[j], at[j] = TY_POLY);
+      view_bind_temp(argv[j], t);
+      continue;
+    }
     buf_puts(b, " "); emit_ctype(c, at[j], b); buf_printf(b, " _t%d = ", t); emit_expr(c, argv[j], b); buf_puts(b, "; ");
     emit_gc_root_tmp_refs(c, at[j], t, b);
     view_bind_temp(argv[j], t);
@@ -904,7 +916,11 @@ static void zip_hold_args(Compiler *c, const int *argv, int nargs, const TyKind 
    that many elements */
 static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const int *tb, TyKind *at,
                           const char *rlen, Buf *b) {
-  int sv = g_argov.n, copied = 0, tn = 0;
+  char acond[24], afn[72];
+  const char *arr = zip_recv_array_cond(c, nt_ref(c->nt, id, "receiver"), acond, sizeof acond);
+  const char *argn = zip_arg_fn(arr, "sp_zip_arg_row", "sp_zip_arg_n", afn, sizeof afn);
+  ViewMark held = view_mark();
+  int copied = 0, tn = 0;
   char len0[24];
   zip_hold_args(c, argv, nargs, at, b);
   for (int j = 0; j < nargs && !tn; j++)
@@ -975,7 +991,7 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
         buf_printf(b, " sp_PolyArray *_t%d = ({ sp_RbVal _t%d = sp_poly_ary_operand(", tb[j], tv); emit_boxed(c, argv[j], b);
         buf_puts(b, "); ");
         buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (must respond to :each)\", sp_poly_class_name(_t%d))); ", tv, tv);
-        buf_printf(b, "sp_zip_arg_n(_t%d, %s); }); SP_GC_ROOT(_t%d);", tv, rlen, tb[j]);
+        buf_printf(b, "%s(_t%d, %s); }); SP_GC_ROOT(_t%d);", argn, tv, rlen, tb[j]);
         at[j] = TY_POLY_ARRAY;
         continue;
       }
@@ -1014,7 +1030,7 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
            materializes it, where the typed line below spelled the slot
            sp_PolyArray* and assigned an sp_SymPolyHash* to it */
         ty_is_hash(at[j]) || at[j] == TY_ENUMERATOR) {
-      buf_printf(b, " sp_PolyArray *_t%d = sp_zip_arg_n(", tb[j]);
+      buf_printf(b, " sp_PolyArray *_t%d = %s(", tb[j], argn);
       emit_boxed(c, argv[j], b);
       buf_printf(b, ", %s);", rlen);
       buf_printf(b, " SP_GC_ROOT(_t%d);", tb[j]);
@@ -1027,7 +1043,7 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     /* (sp_zip_arg: a box holding no :each -- a Rational, a Complex, a
        Time, nil, an Integer -- is CRuby's TypeError, not a column of nils) */
     if (at[j] == TY_POLY) {
-      buf_printf(b, " sp_PolyArray *_t%d = sp_zip_arg_n(", tb[j]);
+      buf_printf(b, " sp_PolyArray *_t%d = %s(", tb[j], argn);
       emit_expr(c, argv[j], b);
       buf_printf(b, ", %s);", rlen);
       buf_printf(b, " SP_GC_ROOT(_t%d);", tb[j]);
@@ -1039,6 +1055,10 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     int pv = kj[0] == 'P' ? empty_array_poly_view(c, argv[j]) : -1;
     buf_printf(b, " sp_%sArray *_t%d = ", kj, tb[j]); emit_expr(c, argv[j], b); buf_puts(b, ";");
     if (pv >= 0) view_pop(c, pv);
+    /* (a typed Array's NULL is nil, `a.zip(a[9..])`, which has no :each either;
+       CRuby asks that of an argument only where there is a row to fill) */
+    if (repr_of(c, argv[j]).may_nil)
+      buf_printf(b, " if (SP_UNLIKELY(!_t%d) && (!%s || (%s) > 0)) sp_raise_cls(\"TypeError\", \"wrong argument type NilClass (must respond to :each)\");", tb[j], arr, rlen);
     buf_printf(b, " SP_GC_ROOT(_t%d);", tb[j]);
   }
   /* (a conversion may have lengthened the receiver: a row past the start's length reads nil) */
@@ -1046,7 +1066,7 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     buf_printf(b, " if (_t%d && _t%d->len > _t%d) ", tb[copied], tb[copied], tn);
     emit_zip_cut(at[copied], tb[copied], tn, b);
   }
-  view_unbind(sv);
+  view_unwind(held);
 }
 
 /* Snapshot each splat where it occurs. A later key or a fallback block
@@ -6617,15 +6637,21 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
       emit_poly_array_map_bang(c, id, b, nt, name, recv, blk))
     return 1;
   if (is_zip_name(name) && argc >= 1 && blk < 0 && g_argov.n < MAX_ARG_OVERRIDE) {
-    int ta = ++g_tmp;
+    int ta = ++g_tmp, tv = ++g_tmp, tf = ++g_tmp;
     Buf rb = expr_buf(c, recv);
     emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"zip\")", rb.p ? rb.p : "sp_box_nil()");
+    emit_root_rbval(g_pre, tv, rb.p ? rb.p : "sp_box_nil()", "\n");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id);\n", tf, tv, tv);
+    emit_indent(g_pre, g_indent);
+    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(_t%d, \"zip\")", tv);
     free(rb.p);
     /* (typed boxed beside a zip of the program's, one `extend Enumerable` makes included) */
     int boxed = repr_as_ty(c, id) == TY_POLY;
     if (boxed) buf_puts(b, "sp_box_poly_array(");
+    ZipBoxed was = zip_recv_boxed((ZipBoxed){ recv, tf });
     emit_redispatch_poly_array(c, id, recv, ta, b);
+    zip_recv_boxed(was);
     if (boxed) buf_puts(b, ")");
     return 1;
   }

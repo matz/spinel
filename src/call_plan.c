@@ -32983,6 +32983,17 @@ int g_kernel_send_default = -1;
 /* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
    receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
 static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm);
+/* Can emit_boxed_blank_slate_guard catch the receivers without Kernel before the call? */
+static int blank_slate_guard_takes(Compiler *c, int id, int recv, const char *name) {
+  /* (the guard asks for the send the call was written as) */
+  const char *sent = nt_str(c->nt, id, "sent_by"), *asked = sent && *sent ? sent : name;
+  if (nt_int(c->nt, id, "defined_ask", 0) || basicobject_own_method(asked) || !is_object_method_name(asked)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if ((class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, name)) && !cls_fact_excludes(c, recv, k) &&
+        !comp_class_is_module(c, &c->classes[k]) && !cplan_blank_slate_lacks(c, id, k, asked, NULL)) return 0;
+  int bk = comp_core_class(c, CORE_BASIC_OBJECT);
+  return bk < 0 || cplan_blank_slate_lacks(c, id, bk, asked, NULL);
+}
 /* Does the program define `name` for some object other than main: an_user_defines_method, less main's singleton
    methods (`def self.format` at the top level), which no other receiver reaches */
 static int user_defines_beside_main(Compiler *c, const char *name) {
@@ -33032,11 +33043,12 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   if (!bop_kernel_fn(name, argc, 0, -1)) return 0;
   /* (a boxed receiver may hold an instance of any class: Kernel's answers where no class of CRuby's tables owns or
      undefines the name ahead of Object, no class of the program defines or undefines it (in a dispatch's default
-     arm, none of the classes it takes: the arms took those that define it), no root answers it and every class has
+     arm, none of the classes it takes: the arms took those that define it), no root answers it and the guard catches receivers without
      Kernel) */
   if (rt == TY_POLY)
     return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !user_defines_beside_main(c, name)) &&
-           !recv_may_lack_kernel(c, recv, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
+           (!recv_may_lack_kernel(c, recv, name) || (!dflt && blk < 0 && blank_slate_guard_takes(c, id, recv, name))) &&
+           !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
   /* (a class or module of the program's named by its constant, `K.send(:format, ...)`: its class side, a singleton
      def, an extended module's or an ancestor's, has no method of the name nor an undef of it (class_side_undef), and Class's chain, or
      Module's, has none by CRuby's tables and the program's methods. Not one below a builtin class, whose singleton

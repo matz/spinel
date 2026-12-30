@@ -91,7 +91,9 @@ int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out);
 /* r.name with no argument (argc 0) or with a0 (argc 1): nil?, !, to_s,
    to_sym, inspect, downcase / upcase / capitalize, compact, reverse,
    size / length, first / last, join, the Integer and String comparisons,
-   Integer arithmetic, == / !=, String and Array +, Array#[]. On an Array
+   Integer arithmetic, == / !=, String and Array +, Array#[], Array's
+   flatten, uniq, sort, zip, take / drop and set operations, Hash's merge,
+   except and slice of one key, start_with? and its kin. On an Array
    or Hash that holds an MV_REF only the readers that answer it, or answer
    without looking at it ([], fetch, a Hash's key?, size, empty?, keys,
    values, first, last), and with one as the argument none */

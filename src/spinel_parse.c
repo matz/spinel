@@ -4911,9 +4911,20 @@ static bool sp_pm_breaks_visit(const pm_node_t *n, void *data) {
     default: return !*(int *)data;
   }
 }
+/* ...or a `return` that leaves the method around it, from a loop or a block in it too? (its VJ_RETURN under
+   VJ_BLOCKS_AS_PROCS) */
+static bool sp_pm_returns_visit(const pm_node_t *n, void *data) {
+  switch (PM_NODE_TYPE(n)) {
+    case PM_RETURN_NODE: *(int *)data = 1; return false;
+    case PM_LAMBDA_NODE: case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE:
+    case PM_SINGLETON_CLASS_NODE: return false;
+    default: return !*(int *)data;
+  }
+}
 static int sp_pm_block_breaks(const pm_node_t *body) {
   int hit = 0;
   if (body) pm_visit_node(body, sp_pm_breaks_visit, &hit);
+  if (body && !hit) pm_visit_node(body, sp_pm_returns_visit, &hit);
   return hit;
 }
 

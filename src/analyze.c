@@ -1760,7 +1760,7 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls, int follo
     const char *nm = calls[i];
     if (nm && nm[0] == '\x08') nm++;
     if (!nm || nm[0] == '\x01' || nm[0] == '\x09' || nm[0] == '\x0b') continue;
-    if (nm[0] == '\x02' || nm[0] == '\x03') nm++;
+    if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x0c') nm++;
     else if (nm[0] == '\x04') { nm = strchr(nm, ' ') + 1; nm += nm[0] == '\x03'; }
     for (int f = 0; finders[f]; f++) if (sp_streq(nm, finders[f])) { cr_live_all(lv); break; }
   }
@@ -2133,7 +2133,7 @@ static const char *cr_fwd_base(const char *nm) {
     nm++;
     if (nm[0] >= '0' && nm[0] <= '9') { const char *sp = strchr(nm, ' '); if (sp) nm = sp + 1; }
   }
-  if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x05' || nm[0] == '\x07') nm++;
+  if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x05' || nm[0] == '\x07' || nm[0] == '\x0c') nm++;
   return *nm ? nm : NULL;
 }
 /* ---- Constants whose value nothing reads ----
@@ -2472,7 +2472,8 @@ static void cr_reach_bound_with_super(CrReachCtx *R, int t) {
 
 /* "\x02<name>" is a runtime-name send's arm: the method of that name in every
    class's chain, a top-level def of it (a private method of Object every
-   receiver has), main's singleton method, and every class's class method. */
+   receiver has), main's singleton method, and every class's class method.
+   "\x0c<name>" leaves the last out: the arm marks the ones it may run itself. */
 static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
   Compiler *c = R->c;
   if (anh_has(&R->cn_set, dn)) return;
@@ -2490,7 +2491,7 @@ static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
       cr_live_reach(&R->lv, t); /* (main's singleton method too, `def self.m` at the top level) */
   int r = class_reopen_cmethod(c, -1, -1, name);
   if (r >= 0 && !c->scopes[r].replaced && !cr_reach_settled(c, r)) cr_live_reach(&R->lv, r);
-  for (int k = 0; k < c->nclasses; k++) {
+  for (int k = 0; k < c->nclasses && dn[0] != '\x0c'; k++) {
     int t = comp_cmethod_in_chain(c, k, name, NULL);
     if (t >= 0 && t != r && !c->scopes[t].replaced && !cr_reach_settled(c, t)) cr_live_reach(&R->lv, t);
   }
@@ -2499,7 +2500,8 @@ static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
 /* Mark one reachability token:
    "\x01<scope>" marks one resolved scope; "\x09<scope>" one only miscalled
    (comp_scope_only_miscalled); "\x0b<scope>" one only guessed at by send
-   (comp_scope_only_sent). "\x02<name>" is a runtime-name send's arm.
+   (comp_scope_only_sent). "\x02<name>" is a runtime-name send's arm,
+   "\x0c<name>" one that marks the class methods it may run itself.
    "\x03<name>" is a call on a known instance (excluding class methods).
    "\x05<name>" is a call on a class or module (class-side scopes only).
    "\x04<count> [\x03]<name>" restricts by known positional argument count,
@@ -2532,7 +2534,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
     }
     break;
   }
-  case '\x02':
+  case '\x02': case '\x0c':
     g_cr_by = CR_BY_SEND;
     cr_mark_dyn(R, mn);
     g_cr_by = CR_BY_CALL;
@@ -5687,9 +5689,10 @@ static int give_self_predicates_a_receiver(Compiler *c) {
       /* main's ivars are not the slots an explicit receiver reaches */
       if (strncmp(nm, "instance_variable", 17) == 0) continue;
     } else {
-      if (ocid < 0 || osc->is_cmethod) continue;
-      if (ocid >= c->nclasses) continue;
-      if (call_target(c, id, ocid, nm, 0, NULL) >= 0) continue;
+      if (ocid < 0 || ocid >= c->nclasses) continue;
+      /* (in a class method self is the class, which answers these on a written self) */
+      if (osc->is_cmethod && !is_tap_name(nm) && !sp_streq(nm, "yield_self") && !sp_streq(nm, "display")) continue;
+      if (call_target(c, id, ocid, nm, osc->is_cmethod ? CT_CMETHOD : 0, NULL) >= 0) continue;
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
     }
     int argc = 0;
@@ -15648,6 +15651,7 @@ static int to_set_split(Compiler *c, int id, TyKind rt) {
   }
   free(late); free(late_own);
   int stmts[2] = { te_lvwrite(nt, rn, recv), pick };
+  if (g_ext_classes) nt_node_set_str(nt, stmts[0], "ext_name", "to_set");   /* (ext_sub_receiver) */
   for (int j = base; j < nt->count; j++)
     if ((nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) &&
         strncmp(nt_str(nt, j, "name"), "__tosetr", 8) == 0) nt_node_set_int(nt, j, "depth", 0);
@@ -28106,7 +28110,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     int ci = cn ? const_node_class_index(c, r) : -1;
     if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
-    if (!cn || !builtin_cmethod_span(cn, name, splat_written_block(nt, id), &l, &h) || h > l + 3) return 0;
+    /* (Process.exit, exit! and abort are Kernel's functions, whose counts no class method's row holds) */
+    int kfn_too = cn && sp_streq(cn, "Process") && (is_exit_name(name) || sp_streq(name, "abort")) && kernel_fn_few_counts(name, &l, &h);
+    if (!cn || (!kfn_too && !builtin_cmethod_span(cn, name, splat_written_block(nt, id), &l, &h)) || h > l + 3) return 0;
     /* (no method of the name the program defines elsewhere, nor a reader of it, is asked: the constant is the builtin,
        and `def open` in some class left `File.open(*a)` its Array for the path) */
     if (lo) *lo = l;
@@ -30287,6 +30293,16 @@ static int splat_printf_own(Compiler *c, int id) {
   }
   return 0;
 }
+/* Does a class below the one whose method makes the receiverless printf call id define printf itself? */
+static int splat_printf_below(Compiler *c, int id) {
+  const Scope *es = comp_scope_of(c, id);
+  if (!es || es->class_id < 0) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, es->class_id, &nd);
+  for (int i = 0; i < nd; i++)
+    if (ds[i] != es->class_id && call_target(c, id, ds[i], "printf", CT_OWN | (es->is_cmethod ? CT_CMETHOD : 0), NULL) >= 0) return 1;
+  return 0;
+}
 static void splat_printf_as_format(Compiler *c, int id, const int *argv, int argc, int sp_at) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver");
@@ -30296,6 +30312,15 @@ static void splat_printf_as_format(Compiler *c, int id, const int *argv, int arg
   if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0 : io && !splat_printf_io(c, id, r)) return;
   /* (nor the printf of the class whose method makes the call, or of a module its chain mixes in:
      `def go(...) = printf(...)`) */
+  if (r < 0 && c->an.printf_wait != PRINTF_REST) {
+    /* (nor the printf of a class below, whose instances run the method too: the classes' parents are not known when the
+       splats are first spread, so the call waits for them, and then for desugar_bare_kernel_split to part it) */
+    if (c->an.printf_wait == PRINTF_EARLY ? an_scopes_named_first(c, "printf") >= 0 || an_user_defines_method(c, "printf")
+                                          : splat_printf_below(c, id)) {
+      nt_pass_flag_set(nt, id, NT_PF_PRINTF_WAIT);
+      return;
+    }
+  }
   if (r < 0 && splat_printf_own(c, id)) return;
   for (int k = 0; k < argc; k++)
     if (nt_kind(nt, argv[k]) == NK_KeywordHashNode || nt_kind(nt, argv[k]) == NK_BlockArgumentNode) return;
@@ -32210,6 +32235,25 @@ static void resolve_yielder_args(Compiler *c) {
     expand_static_splat_args(c, id, id + 1);
     desugar_block_arg_order(c, id, id + 1);
   }
+}
+
+/* The splatted printf calls left waiting (splat_printf_as_format), once the classes' parents and mixins are known: each
+   is spread, but one a class below may answer, which desugar_bare_kernel_split parts first. rest: that is done, and the
+   calls still bare are Kernel's. */
+int an_spread_waiting_printf(Compiler *c, int rest) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  c->an.printf_wait = rest ? PRINTF_REST : PRINTF_SETTLED;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_pass_flag(nt, id, NT_PF_PRINTF_WAIT)) continue;
+    nt_pass_flag_clear(nt, id, NT_PF_PRINTF_WAIT);
+    if (nt_ref(nt, id, "receiver") >= 0) continue;
+    int base = nt->count;
+    expand_static_splat_args(c, id, id + 1);
+    changed |= nt->count > base;
+  }
+  c->an.printf_wait = PRINTF_SETTLED;
+  return changed;
 }
 
 /* Does the subtree under `n` write the variable a read of type-name prefix
@@ -38828,6 +38872,7 @@ static void an_phase_class_structure(Compiler *c) {
   /* super into Array, X.new / X[], implicit self, in the class's methods and
      the copies its modules put in (#7449) */
   AN_STEP_V("split_self_calls_undefined_below", split_self_calls_undefined_below(c));   /* sort on self, which a class below undefines */
+  AN_STEP_V("an_spread_waiting_printf", an_spread_waiting_printf(c, 0));   /* printf(*a) beside a class's own printf */
   AN_STEP_V("split_queries_before_undef", split_queries_before_undef(c));   /* o.respond_to?(:sort) ahead of a later `undef_method :sort` */
   AN_STEP_V("rewrite_array_subclass_calls", rewrite_array_subclass_calls(c));
   AN_STEP_V("lower_builtin_supers", lower_builtin_supers(c));   /* super with no program method -> the builtin's call on self */
@@ -40939,6 +40984,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_quant_callable_pattern, ANPF_NONE),  /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
   FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
+  FP_MUT(undo_enum_direct_calls, ANPF_NONE),  /* __enum_m(x, a) { } -> x.m(a) { }, x boxed since */
   FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
   FP_TREE(give_native_self_calls_a_receiver),  /* native class: implicit self -> self.m */
   FP_TREE(give_exception_self_calls_a_receiver),  /* exception class: message on implicit self -> self.message */
@@ -48131,6 +48177,7 @@ void analyze_program(Compiler *c) {
   }
   AN_PHASE("procs_settled", an_lower_yielders(c));
   if (late_arm) an_unsplice_captured_block_params(c);
+  AN_STEP_V("an_consts_never_set", an_consts_never_set(c));
   AN_PHASE("proc_returns", an_phase_proc_returns(c));
   AN_PHASE("storage", an_phase_storage(c));
   AN_PHASE("value_types", an_phase_value_types(c));

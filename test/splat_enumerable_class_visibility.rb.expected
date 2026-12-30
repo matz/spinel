@@ -1,0 +1,74 @@
+[:bag, [1]]
+[:bag, []]
+[:bag, [10]]
+[:bag, [1]]
+[:bag, [1]]
+[:bag, [1]]
+[:bag, []]
+[:bag, [1]]
+[:bag, [1]]
+[:bag, []]
+[1]
+1
+13
+[1]
+[1]
+[1]
+3
+[1]
+[1]
+3
+private method 'first' called for an instance of Priv
+private method 'first' called for an instance of Priv
+private method 'sum' called for an instance of Priv
+[5]
+private method 'first' called for an instance of Priv
+private method 'first' called for an instance of Priv
+private method 'sum' called for an instance of Priv
+private method 'first' called for an instance of Priv
+[5]
+private method 'sum' called for an instance of Priv
+private method 'first' called for an instance of SubPriv
+private method 'first' called for an instance of SubPriv
+private method 'sum' called for an instance of SubPriv
+[5]
+private method 'first' called for an instance of SubPriv
+private method 'first' called for an instance of SubPriv
+private method 'sum' called for an instance of SubPriv
+private method 'first' called for an instance of SubPriv
+[5]
+private method 'sum' called for an instance of SubPriv
+[5]
+5
+15
+[5]
+[5]
+[5]
+5
+[5]
+[5]
+5
+protected method 'first' called for an instance of Prot
+protected method 'first' called for an instance of Prot
+protected method 'sum' called for an instance of Prot
+[6]
+protected method 'first' called for an instance of Prot
+protected method 'first' called for an instance of Prot
+protected method 'sum' called for an instance of Prot
+protected method 'first' called for an instance of Prot
+[6]
+protected method 'sum' called for an instance of Prot
+protected method 'first' called for an instance of SubProt
+protected method 'first' called for an instance of SubProt
+protected method 'sum' called for an instance of SubProt
+[6]
+protected method 'first' called for an instance of SubProt
+protected method 'first' called for an instance of SubProt
+protected method 'sum' called for an instance of SubProt
+protected method 'first' called for an instance of SubProt
+[6]
+protected method 'sum' called for an instance of SubProt
+[6]
+[6]
+[7]
+protected method 'first' called for an instance of Prot

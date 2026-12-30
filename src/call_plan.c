@@ -4683,7 +4683,8 @@ static int cplan_super_class_builtin(Compiler *c, const Scope *s, const MethodLo
 static int class_self_call_method(const char *uname) {
   static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
     "singleton_class", "method_defined?", "constants", "class_variables", "is_a?", "kind_of?", "instance_of?", "equal?",
-    "class", "class_variable_get", NULL };
+    "class", "class_variable_get", "public_method_defined?", "private_method_defined?", "protected_method_defined?",
+    "then", "yield_self", "tap", NULL };
   return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
@@ -10082,8 +10083,50 @@ static int new_census_none(Compiler *c, struct NewInits *m, int k) {
   }
   return 0;
 }
+static int new_initializers_now(Compiler *c, int ci, int *out, int cap, int *whole);
+/* The lists asked in a loop of the fixpoint under g_cmr_opt, by class, kept through its iterations: every iteration asks
+   them (each ivar of each class, each object array's), and the first ask after a desugar changed the tree has the load
+   record's run points worked out again. They are asked afresh where the loop ends, with the container walks
+   (cmr_opt_exit), and an iteration follows with none kept where one differs. */
+typedef struct { signed char asked, whole; int n, ms[VER_MAX_ARMS]; } NewInitsKept;
+static struct { const Compiler *c; NewInitsKept *v; int n; } nik;
+void cplan_new_initializers_drop(void) {
+  free(nik.v); nik.v = NULL; nik.n = 0; nik.c = NULL;
+}
+int cplan_new_initializers_hold(Compiler *c) {
+  int ok = 1;
+  for (int k = 0; nik.c == c && k < nik.n && ok; k++) {
+    const NewInitsKept *e = &nik.v[k];
+    if (!e->asked) continue;
+    int ms[VER_MAX_ARMS], w, n = new_initializers_now(c, k, ms, VER_MAX_ARMS, &w);
+    ok = n == e->n && !!w == e->whole && !memcmp(ms, e->ms, sizeof(int) * (size_t)n);
+  }
+  return ok;
+}
 /* See call_plan.h. */
 int cplan_new_initializers(Compiler *c, int ci, int *out, int cap, int *whole) {
+  if (!g_cmr_opt || ci < 0 || ci >= c->nclasses || cap != VER_MAX_ARMS) return new_initializers_now(c, ci, out, cap, whole);
+  if (nik.c == c && ci < nik.n && nik.v[ci].asked) {
+    const NewInitsKept *e = &nik.v[ci];
+    memcpy(out, e->ms, sizeof(int) * (size_t)e->n);
+    *whole = e->whole;
+    return e->n;
+  }
+  /* (ahead of the entry: the ask may come here again, and the table move) */
+  int n = new_initializers_now(c, ci, out, cap, whole);
+  if (nik.c != c || nik.n < c->nclasses) {
+    int was = nik.c == c ? nik.n : 0;
+    if (!was) cplan_new_initializers_drop();
+    nik.v = sp_xrealloc(nik.v, sizeof *nik.v * (size_t)c->nclasses);
+    memset(nik.v + was, 0, sizeof *nik.v * (size_t)(c->nclasses - was));
+    nik.n = c->nclasses; nik.c = c;
+  }
+  NewInitsKept *e = &nik.v[ci];
+  memcpy(e->ms, out, sizeof(int) * (size_t)n);
+  e->n = n; e->whole = !!*whole; e->asked = 1;
+  return n;
+}
+static int new_initializers_now(Compiler *c, int ci, int *out, int cap, int *whole) {
   struct NewInits *m = c->new_inits;
   *whole = 1;
   if (ci < 0 || ci >= c->nclasses) return 0;
@@ -43454,6 +43497,7 @@ int cplan_enum_subs_edited(Compiler *c) {
   int v = 0;
   for (int id = 0; id < nt->count && !v; id++) {
     NodeKind k = nt_kind(nt, id);
+    if (nt_int(nt, id, "node_bi", 0)) continue;   /* (builtins/'s own reopenings are CRuby's) */
     if (k == NK_ClassNode || k == NK_ModuleNode) v = enum_sub_edit_name(enum_sub_const_name(c, nt_ref(nt, id, "constant_path")));
     else if (k == NK_CallNode) {
       int r = nt_ref(nt, id, "receiver");

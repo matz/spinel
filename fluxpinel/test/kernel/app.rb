@@ -518,3 +518,40 @@ module FxKernel
 
   def self.head(report) = report.head
 end
+
+# Calls on any value that a script hands over (test/host/script_subclass_calls.rb).
+module FxKernel
+  CALLS = {
+    upcase: ->(x) { x.upcase },
+    size: ->(x) { x.size },
+    size_safe: ->(x) { x&.size },
+    size_sent: ->(x) { x.public_send(:size) },
+    size_of_each: ->(x) { [x].map(&:size) },
+    fetch: ->(x) { x[0] },
+    store: ->(x) { x[0] = "z" },
+    store_or: ->(x) { x[0] ||= 1 },
+    map: ->(x) { x.map { |v| v } },
+    detect: ->(x) { x.detect { |v| v } },
+    walk: ->(x) { x.each { |v| v }.class == x.class },
+    indexed: ->(x) { x.each_with_index.to_a.size },
+    sort_by: ->(x) { x.sort_by { |v| v.to_s }.size },
+    each_slice: ->(x) { x.each_slice(1) { |v| v }.class == x.class },
+    add: ->(x) { x + x },
+    add_to: ->(x) { y = x; y += x; y },
+    append: ->(x) { (x << "q").size },
+    empty: ->(x) { x.empty? ? 1 : 2 },
+    to_s: ->(x) { x.to_s },
+    text: ->(x) { "#{x}" },
+    inspect: ->(x) { x.inspect },
+    equal: ->(x) { x == 1 },
+    unequal: ->(x) { x != 1 },
+    answers: ->(x) { [x.respond_to?(:size), x.respond_to?(:upcase)] },
+    kind: ->(x) { [x.is_a?(String), x.is_a?(Array), x.is_a?(Hash)] },
+    year: ->(x) { x.year },
+    nil: ->(x) { x.nil? },
+    told: ->(x) { case x when String, Array, Hash then x.size else 0 end },
+  }
+
+  def self.call_of(name, value) = CALLS.fetch(name).call(value)
+  def self.calls = CALLS.keys
+end

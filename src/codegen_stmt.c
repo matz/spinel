@@ -3275,15 +3275,19 @@ int emit_poly_op_assign(Compiler *c, const char *lval, const char *op, int v,
      first, as `x = x OP v` takes it, sp_poly_bsub_op; no site of its own,
      the write's operator asked of the classes) */
   int bsub = bsub_op_call(c, -1, op);
+  Buf asked = {0};
+  if (g_ext_classes && *g_ext_classes) buf_printf(&asked, "sp_ext_sub_recv(%s, \"%s\")", src, op);   /* (ext_sub_receiver) */
+  const char *left = asked.p ? asked.p : src;
   if (bsub && !sp_streq(ops[k][1], "sp_poly_bitop"))
-    buf_printf(b, "%s = sp_poly_bsub_op(\"%s\", %s, %s, %s", lval, op, ops[k][1], src, rb.p ? rb.p : "sp_box_nil()");
+    buf_printf(b, "%s = sp_poly_bsub_op(\"%s\", %s, %s, %s", lval, op, ops[k][1], left, rb.p ? rb.p : "sp_box_nil()");
   else
-    buf_printf(b, "%s = %s(%s, %s", lval, bsub ? "sp_poly_bsub_bitop" : ops[k][1], src, rb.p ? rb.p : "sp_box_nil()");
+    buf_printf(b, "%s = %s(%s, %s", lval, bsub ? "sp_poly_bsub_bitop" : ops[k][1], left, rb.p ? rb.p : "sp_box_nil()");
   if (sp_streq(ops[k][1], "sp_poly_bitop"))
     buf_printf(b, ", %d", sp_streq(op, "&") ? 0 : sp_streq(op, "|") ? 1 : 2);
   buf_puts(b, ");");
   op_assign_slot_end(src, lval, b);
   free(rb.p);
+  free(asked.p);
   return 1;
 }
 
@@ -4791,7 +4795,7 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
       /* a module a builtin's reopening or a guarded (conditional/method-body)
          mixin includes: ask the ancestor walk, which reads those reopenings
          and link cells */
-      if (builtin_reopen_includes_module(c, cid) || guarded)
+      if (builtin_reopen_includes_module(c, cid) || guarded || main_extends_module(c, cid))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", tmp, cid);
       /* a class value that extends the module (`class K; extend M; end`):
          `when M` matches K itself, as is_a?(M) does */
@@ -17238,6 +17242,23 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 's');
 #endif
+  if (g_ext_classes) {
+    NodeKind ek = nt_kind(c->nt, id);
+    const char *name = ek == NK_LocalVariableWriteNode ? nt_str(c->nt, id, "ext_name") : NULL;
+    int recv = name ? nt_ref(c->nt, id, "value") : ext_sub_receiver(c, id, &name);
+    if (recv >= 0 && g_arm.ext_recv != recv) {
+      int ahead = ek != NK_LocalVariableWriteNode && ext_sub_ahead(c, recv);
+      if (ahead) {
+        emit_indent(b, indent);
+        emit_ext_sub_ahead(c, recv, name, b);
+        buf_puts(b, "\n");
+      }
+      int tok = view_push_ext_recv(recv, ahead ? NULL : name);
+      emit_stmt_held(c, id, b, indent);
+      view_pop(c, tok);
+      return;
+    }
+  }
   /* a global write defined? asks of: the write, then the flag it ran */
   { static int gvdef_inside = -1;
     if (id != gvdef_inside) {
@@ -23497,6 +23518,11 @@ static void emit_const_path_write_stmt(Compiler *c, int id, Buf *b, int indent, 
       emit_indent(b, indent);
       buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alias.lv->name, disp);
     }
+  }
+  if (cv->type == TY_VOID && v >= 0) {   /* a value that never comes: `M::X = raise(..)` */
+    emit_indent(b, indent);
+    buf_puts(b, "(void)("); emit_expr(c, v, b); buf_puts(b, ");\n");
+    return;
   }
   int val_t = recv_t >= 0 ? ++g_tmp : -1;
   emit_indent(b, indent);

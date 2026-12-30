@@ -23549,6 +23549,15 @@ sp_Enumerator *sp_lazy_zip_src(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_each_only(v)) return sp_Enumerator_new_from(v);
   return sp_poly_lazy_src(v);
 }
+/* (hi_int: the other end is surely an Integer, which no String or Symbol makes a Range with. read: a member is
+   asked for; where none is, as by first(0), a start that can't be walked from is no error) */
+sp_int sp_lazy_range_first(sp_RbVal lo, int hi_int, int read) {
+  if (hi_int && (lo.tag == SP_TAG_SYM || sp_rbval_is_string(lo))) sp_raise_cls("ArgumentError", "bad value for range");
+  if (!read) return 0;
+  if (lo.tag == SP_TAG_FLT) sp_raise_cls("TypeError", "can't iterate from Float");
+  if (lo.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  return sp_poly_arg_int_chk(lo);
+}
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v) { v = sp_arr_res(v);
   v = sp_poly_io_as_lines(v);   /* (a File or an IO: its lines, read as they are asked) */
   if (v.tag != SP_TAG_OBJ || !v.v.p) sp_raise_nomethod(sp_nomethod_msg("lazy", v));
@@ -23990,6 +23999,11 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) { x = sp_arr_res(x);
       }
       return sp_box_poly_array(sp_enum_items_from(x));
     }
+    /* Array(enumerator) is its elements, as Enumerator#to_a reads them: an Enumerator has no #to_ary, and its #to_a
+       walks it (also an ArithmeticSequence, a Chain or a Product, which the same box holds). A program that may
+       change either (8) has it wrapped, as any other value. */
+    if (x.cls_id == SP_BUILTIN_ENUMERATOR && x.v.p && !(sp_io_array_own & 8))
+      return sp_box_poly_array(sp_enum_to_a_boxed(x));
   }
   /* A USER object is asked for #to_ary, then #to_a, before being wrapped --
      the same order the statically-typed arm uses (#3721). Returning the
@@ -29795,6 +29809,13 @@ sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk,
         recv.cls_id == SP_BUILTIN_FLOAT_RANGE || recv.cls_id == SP_BUILTIN_ENUMERATOR))) {
     sp_raise_nomethod(sp_nomethod_msg("sum", recv));
     return sp_box_nil();
+  }
+  /* (an Array or a String may be changed by the block: each answer is added before the next element is asked) */
+  if (sp_poly_is_array_kind(recv.cls_id) &&
+      (sp_rbval_is_string(init) || (init.tag == SP_TAG_OBJ && sp_poly_is_array_kind(init.cls_id)))) {
+    SP_GC_ROOT_RBVAL(recv);
+    for (sp_int i = 0; i < sp_poly_arr_len(recv); i++) init = bsub_add(init, sp_penum_call1(blk, sp_poly_sum_item(recv, NULL, i)));
+    return init;
   }
   sp_RbVal vals = sp_poly_enum_proc_add(recv, SP_PENUM_MAP, blk, ops->add);
   SP_GC_ROOT_RBVAL(vals);

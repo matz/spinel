@@ -7392,6 +7392,18 @@ int module_has_guarded_mixin(Compiler *c, int mod) {
   }
   return 0;
 }
+/* Does the top level extend module `mod`, or one that brings it (`extend M`: main alone gets it, no class)? mod -1: any
+   module. Whether it has yet is the run's to tell (sp_main_ext_ran). */
+int main_extends_module(Compiler *c, int mod) {
+  if (mod >= c->nclasses || (mod >= 0 && !comp_class_is_module(c, &c->classes[mod]))) return 0;
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, -1, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    int em = mx[i].kind == LR_EXTEND && mx[i].node >= 0 ? elab_mixin_module(c, &mx[i]) : -1;
+    if (em >= 0 && (mod < 0 || cplan_mod_reaches(c, em, mod))) return 1;
+  }
+  return 0;
+}
 /* ...by one of the load's ("mixin_anc_load")? */
 static int module_has_load_mixin(Compiler *c, int mod) {
   for (int ci = 0; ci < c->nclasses; ci++) {

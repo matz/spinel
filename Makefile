@@ -1389,7 +1389,7 @@ SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_
     alloc-report-test collect-errors-test refusals-corpus-test source-marker-test magic-comment-test \
     load-graph-test parse-warnings-test parse-errors-test signal-default-test signal-safe-test \
     timing-test shadow-check plan-check-test method-table-check repr-check-test arm-check-test \
-    run-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
+    run-scale-test c-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
     process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
     runtime-gvar-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
     doctor-test bisect-test reduce-test diff-test run-test \

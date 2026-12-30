@@ -1666,6 +1666,33 @@ VALUE rb_hash_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative hash size");
     return rb_hash_new();
 }
+extern sp_RbVal sp_kernel_array_v(sp_RbVal);
+/* to_ary and to_a are the program's: run them without the extension lock, as
+ * a send does. One of them may wait for a thread that enters an extension. */
+static sp_RbVal array_unlocked(sp_RbVal v) {
+    unsigned depth=sp_cext_lock_suspend();
+    const int roots=sp_gc_nroots;
+    jmp_buf frame;
+    if(setjmp(frame)!=0){
+        CextExit left=cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots=roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    sp_RbVal result=sp_kernel_array_v(v);
+    SP_GC_ROOT_RBVAL(result);
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+    return result;
+}
+VALUE rb_Array(VALUE v) { return sp_cext_value(array_unlocked(sp_cext_rbval(v))); }
+VALUE rb_Hash(VALUE v) {
+    if(NIL_P(v))return rb_hash_new();
+    VALUE hash=rb_check_convert_type(v,T_HASH,"Hash","to_hash");
+    if(!NIL_P(hash))return hash;
+    if(RB_TYPE_P(v,T_ARRAY) && RARRAY_LEN(v)==0)return rb_hash_new();
+    rb_raise(rb_eTypeError,"can't convert %s into Hash",rb_obj_classname(v));
+}
 VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
     sp_cext_hash_set(sp_cext_rbval(hash),sp_cext_rbval(key),sp_cext_rbval(value));
     return value;

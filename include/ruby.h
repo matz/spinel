@@ -585,6 +585,8 @@ VALUE rb_range_new(VALUE, VALUE, int);
 int rb_range_values(VALUE, VALUE *, VALUE *, int *);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
+VALUE rb_Array(VALUE);
+VALUE rb_Hash(VALUE);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
 void rb_hash_bulk_insert(long, const VALUE *, VALUE);
 VALUE rb_ary_new_capa(long);

@@ -5491,7 +5491,17 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyT
   if (block && tp < 0) return 0;
   const char *fn = !sum ? "sp_poly_fetch_blk" : block ? "sp_poly_sum_init_proc" : "sp_poly_sum_seed";
   char tn[32]; snprintf(tn, sizeof tn, "_t%d", T->atmp[0]);
-  buf_printf(b, " _t%d = %s(_t%d, ", T->tr, fn, T->tv);
+  buf_printf(b, " _t%d = %s(", T->tr, fn);
+  /* (sum of a Struct adds up its members) */
+  int nwalk = 0;
+  for (int k = 0; sum && g_cgp.gen_obj_struct_values && k < c->nclasses; k++)
+    if (poly_struct_walks(c, id, k, name)) {
+      if (!nwalk++) buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (", T->tv);
+      else buf_puts(b, " || ");
+      buf_printf(b, "_t%d.cls_id == %d", T->tv, k);
+    }
+  if (nwalk) buf_printf(b, ") ? sp_poly_struct_values(_t%d) : ", T->tv);
+  buf_printf(b, "_t%d, ", T->tv);
   if (T->atmp_ty[0] == TY_POLY) buf_puts(b, tn);
   else emit_boxed_repr(c, repr_rendered(c, T->atmp_ty[0], T->atmp_h && T->atmp_h[0]), tn, b);
   if (block) buf_printf(b, ", _t%d", tp);

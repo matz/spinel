@@ -194,6 +194,36 @@ Dir.mktmpdir("frontend-include-test") do |dir|
   ALLOW
   _out, err, st = run_check(dir)
   assert(st.success?, "allowlist accepts nested src/ path (err=#{err})")
+
+  # 10. Non-ASCII nested paths work in working-tree, --staged, and --rev modes
+  #     both when unlisted and when allowlisted (Git quoting + binary key encoding).
+  non_ascii = "src/nest\u00e9/probe.c"
+  write_file("#{dir}/#{non_ascii}", "#include \"../codegen_probe.h\"\n")
+  _out, err, st = run_check(dir)
+  assert(!st.success? && err.b.include?("#{non_ascii}:1: non-codegen file includes codegen_probe.h".b),
+         "working-tree mode catches non-ASCII nested include (err=#{err})")
+  git_ok!(dir, "add", non_ascii)
+  _out, err, st = run_check(dir, "--staged")
+  assert(!st.success? && err.b.include?("#{non_ascii}:1: non-codegen file includes codegen_probe.h".b),
+         "--staged mode catches non-ASCII nested include (err=#{err})")
+  git_ok!(dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-gpg-sign", "-m", "non-ascii nested")
+  _out, err, st = run_check(dir, "--rev", "HEAD")
+  assert(!st.success? && err.b.include?("#{non_ascii}:1: non-codegen file includes codegen_probe.h".b),
+         "--rev mode catches non-ASCII nested include (err=#{err})")
+
+  write_file("#{dir}/tools/frontend_include.allow", <<~ALLOW)
+    src/main.c codegen.h CLI driver
+    src/nested/probe.c codegen_probe.h Nested fixture
+    #{non_ascii} codegen_probe.h Non-ASCII nested fixture
+  ALLOW
+  _out, err, st = run_check(dir)
+  assert(st.success?, "working-tree allowlist accepts non-ASCII nested path (err=#{err})")
+  git_ok!(dir, "add", "tools/frontend_include.allow")
+  _out, err, st = run_check(dir, "--staged")
+  assert(st.success?, "--staged allowlist accepts non-ASCII nested path (err=#{err})")
+  git_ok!(dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-gpg-sign", "-m", "allow non-ascii nested")
+  _out, err, st = run_check(dir, "--rev", "HEAD")
+  assert(st.success?, "--rev allowlist accepts non-ASCII nested path (err=#{err})")
 end
 
 puts "frontend-include-check-test: #{$passed} passed, #{$failed} failed"

@@ -75,10 +75,10 @@ def read_tree(root, mode, rev)
   case mode
   when "--staged", "--rev"
     ref = mode == "--staged" ? ":" : "#{rev}:"
-    list = mode == "--staged" ? ["ls-files", "--", "src"] : ["ls-tree", "-r", "--name-only", rev, "--", "src"]
-    names, st = Open3.capture2(GIT_ENV, "git", "-C", root, *list)
+    list = mode == "--staged" ? ["ls-files", "-z", "--", "src"] : ["ls-tree", "-z", "-r", "--name-only", rev, "--", "src"]
+    names, st = Open3.capture2(GIT_ENV, "git", "-C", root, *list, binmode: true)
     abort "frontend-include-check: git #{list.first} failed" unless st.success?
-    names.split("\n").grep(SRC_PATH_RX).sort.each do |f|
+    names.b.split("\0").grep(SRC_PATH_RX).sort.each do |f|
       files[f] = git_show(root, "#{ref}#{f}") or abort "frontend-include-check: cannot read #{ref}#{f}"
     end
     allow = git_show(root, "#{ref}#{ALLOW_PATH}")
@@ -88,7 +88,7 @@ def read_tree(root, mode, rev)
       Dir.glob("**/*.{c,h,inc}", base: src_root).sort.each do |rel|
         full = File.join(src_root, rel)
         next unless File.file?(full)
-        files["src/#{rel}"] = File.binread(full)
+        files["src/#{rel}".b] = File.binread(full)
       end
     end
     ap = File.join(root, ALLOW_PATH)

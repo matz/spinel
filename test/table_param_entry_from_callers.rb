@@ -64,3 +64,48 @@ m = Mem.new
 m.map(0, m.method(:peek_io))
 m.map(1, [5, 6, 7, 8])
 p m.fetch(0) + m.fetch(1)
+
+# a caller whose receiver is a read of the same table: the check does not
+# start itself again
+class Integer
+  def put(a, row) = nil
+end
+class Rows
+  def initialize = @fetch = [nil] * 2
+  def put(a, row) = @fetch[a] = row
+  def peek(a) = a + 1
+  def read(a) = @fetch[a][a]
+  def run = @fetch[0][0].put(0, [3, 4])
+end
+w = Rows.new
+w.put(0, [1, 2])
+w.put(1, w.method(:peek))
+w.run
+p w.read(0), w.read(1)
+
+class Absed
+  def initialize = @t = [nil] * 2
+  def abs(i, row) = @t[i] = row
+  def pk(a) = a - 5
+  def value(i) = @t[i][i].abs
+end
+q = Absed.new
+q.abs(0, [-3, 4])
+q.abs(1, q.method(:pk))
+p q.value(0), q.value(1)
+
+# a write to the parameter in a block of its method
+class InBlock
+  def initialize = @fetch = [nil] * 4
+  def peek_s(a) = "s#{a}"
+  def peek_i(a) = a * 7
+  def map(a, peek)
+    [1].each { peek = method(:peek_s) if a == 1 }
+    @fetch[a] = peek
+  end
+  def fetch(a) = @fetch[a][a]
+end
+v = InBlock.new
+v.map(0, v.method(:peek_i))
+v.map(1, v.method(:peek_i))
+p v.fetch(0), v.fetch(1)

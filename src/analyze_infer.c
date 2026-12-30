@@ -2741,31 +2741,26 @@ static int ivar_scope_reaches(Compiler *c, int cid, const Scope *s);
    or String of the name (a send, a Method, an alias, a delegation), a
    send-like call whose name is computed, or a super from a method of the
    name? */
-static int table_name_reached_unseen_scan(Compiler *c, const char *nm);
-/* (kept per name while the program's nodes stay as they are) */
-static struct { const NodeTable *nt; int cnt; char **names; signed char *vals; int n, cap; } g_tnru;
-static int table_name_reached_unseen(Compiler *c, const char *nm) {
-  if (g_tnru.nt != c->nt || g_tnru.cnt != c->nt->count) {
-    for (int i = 0; i < g_tnru.n; i++) free(g_tnru.names[i]);
-    g_tnru.n = 0; g_tnru.nt = c->nt; g_tnru.cnt = c->nt->count;
-  }
-  for (int i = 0; i < g_tnru.n; i++)
-    if (sp_streq(g_tnru.names[i], nm)) return g_tnru.vals[i];
-  int v = table_name_reached_unseen_scan(c, nm);
+/* (one index for the program as its nodes stand: the names a Symbol, a
+   String a send-like call takes, or a def with a super in it spells, sorted;
+   any, a send-like call whose name is computed or a super outside a def) */
+static struct { const NodeTable *nt; int cnt; const char **names; int n, cap, any; } g_tnru;
+static int tnru_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+static void tnru_add(const char *v) {
+  if (!v) { g_tnru.any = 1; return; }
   if (g_tnru.n == g_tnru.cap) {
-    g_tnru.cap = g_tnru.cap ? g_tnru.cap * 2 : 16;
+    g_tnru.cap = g_tnru.cap ? g_tnru.cap * 2 : 64;
     g_tnru.names = sp_xrealloc(g_tnru.names, sizeof *g_tnru.names * (size_t)g_tnru.cap);
-    g_tnru.vals = sp_xrealloc(g_tnru.vals, sizeof *g_tnru.vals * (size_t)g_tnru.cap);
   }
-  g_tnru.names[g_tnru.n] = sp_xstrdup(nm); g_tnru.vals[g_tnru.n++] = (signed char)v;
-  return v;
+  g_tnru.names[g_tnru.n++] = v;
 }
-static int table_name_reached_unseen_scan(Compiler *c, const char *nm) {
+static void tnru_build(Compiler *c) {
   const NodeTable *nt = c->nt;
+  g_tnru.n = 0; g_tnru.any = 0; g_tnru.nt = nt; g_tnru.cnt = nt->count;
   NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
     const char *v = nt_str(nt, id, "value");
     if (!v) v = nt_str(nt, id, "unescaped");
-    if (v && sp_streq(v, nm)) return 1;
+    if (v) tnru_add(v);
   }
   static const char *const by_name[] = {
     "send", "__send__", "public_send", "method", "public_method", "instance_method",
@@ -2777,18 +2772,20 @@ static int table_name_reached_unseen_scan(Compiler *c, const char *nm) {
       if (an == 0) continue;
       NodeKind ak = nt_kind(nt, av[0]);
       if (ak == NK_SymbolNode) continue;   /* (the scan above saw its name) */
-      if (ak != NK_StringNode) return 1;
-      const char *v = nt_str(nt, av[0], "content");
-      if (!v || sp_streq(v, nm)) return 1;
+      tnru_add(ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL);
     }
   NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
   for (int j = 0; j < 2; j++)
     NT_FOREACH_KIND(nt, sk[j], id) {
       Scope *ss = comp_scope_of(c, id);
-      const char *un = ss ? comp_scope_user_name(ss) : NULL;
-      if (!un || sp_streq(un, nm)) return 1;
+      tnru_add(ss ? comp_scope_user_name(ss) : NULL);
     }
-  return 0;
+  if (g_tnru.n) qsort(g_tnru.names, (size_t)g_tnru.n, sizeof *g_tnru.names, tnru_cmp);
+}
+static int table_name_reached_unseen(Compiler *c, const char *nm) {
+  if (g_tnru.nt != c->nt || g_tnru.cnt != c->nt->count) tnru_build(c);
+  if (g_tnru.any) return 1;
+  return g_tnru.n && bsearch(&nm, g_tnru.names, (size_t)g_tnru.n, sizeof *g_tnru.names, tnru_cmp) != NULL;
 }
 /* Does call id sit in a block or a lambda of its def (or of the top level)? */
 static int table_call_in_block(Compiler *c, int id) {
@@ -2806,7 +2803,7 @@ static int table_call_in_block(Compiler *c, int id) {
    class and of its ancestors, and of a descendant's that it may be; a bare
    call those of the caller's class. A method of a module, of a builtin's
    reopening or of Object (a top-level def) may answer any receiver. */
-static int table_call_may_reach(Compiler *c, int id, const Scope *m) {
+static int table_call_may_reach(Compiler *c, int id, const Scope *m, TableWalk *tw) {
   const NodeTable *nt = c->nt;
   int cid = m->class_id;
   if (cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
@@ -2820,7 +2817,10 @@ static int table_call_may_reach(Compiler *c, int id, const Scope *m) {
     return !cs || cs->def_node < 0 || cs->class_id < 0 || ivar_scope_reaches(c, cid, cs) ||
            table_call_in_block(c, id);
   }
-  TyKind rt = infer_type(c, recv);
+  /* (the receiver's type as the analysis holds it: inferring it here may
+     ask this table's check again, `@fetch[0][0].put(0, row)`) */
+  TyKind rt = comp_ntype(c, recv);
+  table_walk_dep_node(c, tw, recv);
   if (!ty_is_object(rt)) return rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_NIL;
   int k = ty_object_class(rt);
   return k < 0 || k >= c->nclasses || k == cid || is_descendant(c, k, cid) || is_descendant(c, cid, k);
@@ -2858,17 +2858,24 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (at && *at <= -3) return -3 - *at;   /* (its verdict, found earlier in this table's check) */
   /* (a write in the body, `peek = method(:s) if a == 1`, hands it a value
      no caller sees) */
-  for (int w = comp_lvw_first(c, nm); w >= 0; w = comp_lvw_next(c, w)) {
-    const char *wn = nt_str(nt, w, "name");
-    Scope *ws = comp_scope_of(c, w);
-    if (wn && sp_streq(wn, nm) && ws && scope_local(ws, nm) == lv) return 0;
+  {
+    int env = m->has_env_child, by_name = !env && (lv->is_cell || m->env_host > 0);
+    const int *kid = env ? table_env_kids(c) : NULL;
+    for (int ks = mi; ks >= 0; ks = env ? kid[ks == mi ? c->nscopes + mi : ks] : -1)
+      for (int w = by_name ? comp_lvw_first(c, nm) : comp_lvw_first_sc(c, ks, nm); w >= 0;
+           w = by_name ? comp_lvw_next(c, w) : comp_lvw_next_sc(c, w)) {
+        if (--tw->budget < 0) return 0;
+        const char *wn = nt_str(nt, w, "name");
+        Scope *ws = comp_scope_of(c, w);
+        if (wn && sp_streq(wn, nm) && ws && scope_local(ws, nm) == lv) return 0;
+      }
   }
   if (table_name_reached_unseen(c, mn)) return 0;
   *table_walk_slot(tw, lv, 1) = -2;
   tw->depth++;
   int k = 2;
   for (int id = an_calls_named_first(c, mn); id >= 0 && k; id = an_calls_named_next(id)) {
-    if (nt_kind(nt, id) != NK_CallNode || !table_call_may_reach(c, id, m)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || !table_call_may_reach(c, id, m, tw)) continue;
     if (--tw->budget < 0) { k = 0; break; }
     int an; const int *av = nt_call_args(nt, id, &an);
     int a = call_param_arg(c, m, av, an, pi);

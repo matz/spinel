@@ -103,6 +103,10 @@ if has_pty
     rescue RuntimeError => e
       p [:nested_noecho, e.message]
     end
+    # The slave echoes input to the master again after exceptional unwind.
+    m.write("echo\n")
+    p [:nested_echo_restored, s.gets, !IO.select([m], nil, nil, 1).nil?]
+    m.read_nonblock(64) while IO.select([m], nil, nil, 0.02)
 
     # raw(min: 0, time: 1) sets VTIME = 10 tenths (1.0s), not 1 tenth (0.1s)
     s.raw(min: 0, time: 1) do |io|

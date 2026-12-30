@@ -18,6 +18,7 @@
 #include "sp_net.h"
 #include "sp_str.h"  /* sp_const_name_p */
 #include "sp_exc.h"  /* byte-counted exception messages */
+#include "sp_exc_ctx.h"  /* reserve room for terminal restoration */
 #include "sp_gc.h"   /* sp_mark_string */
 #include "sp_sched.h" /* SP_SAFEPOINT_POLL, between sendfile calls */
 #include "sp_string.h" /* sp_String, for readpartial into a buffer */
@@ -2408,8 +2409,9 @@ static void sp_tty_apply(sp_tty_state *t, sp_int kind, sp_int intr, sp_int vmin,
     cfmakeraw(t);
     t->c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
     if (intr == 1) { t->c_iflag |= BRKINT; t->c_lflag |= ISIG; t->c_oflag |= OPOST; }
-    if (vmin >= 0) t->c_cc[VMIN] = (cc_t)vmin;
-    if (vtime_ds >= 0) t->c_cc[VTIME] = (cc_t)vtime_ds;
+    /* io/console saturates both settings at an unsigned byte. */
+    if (vmin >= 0) t->c_cc[VMIN] = (cc_t)(vmin > UCHAR_MAX ? UCHAR_MAX : vmin);
+    if (vtime_ds >= 0) t->c_cc[VTIME] = (cc_t)(vtime_ds > UCHAR_MAX ? UCHAR_MAX : vtime_ds);
   } else if (kind == 3) {
     t->c_iflag |= (tcflag_t)(BRKINT | ISTRIP | ICRNL | IXON);
     t->c_oflag |= (tcflag_t)OPOST;
@@ -2489,6 +2491,9 @@ static sp_int sp_tty_change(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, s
   return slot;
 }
 sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  /* Both engines arm the restore handler after this call. Check before
+     changing the terminal or publishing a snapshot that could be lost. */
+  sp_exc_check_room();
   return sp_tty_change(f, kind, intr, vmin, vtime_ds, 1);
 }
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {

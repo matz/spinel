@@ -371,6 +371,7 @@ char *sp_cext_string_ptr(VALUE v) { (void)v;DENIED("RSTRING_PTR"); }
 long sp_cext_string_len(VALUE v) { (void)v;DENIED("RSTRING_LEN"); }
 VALUE rb_str_cat(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_str_cat"); }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_str_cat_cstr"); }
+VALUE rb_str_concat(VALUE v,VALUE other) { (void)v;(void)other;DENIED("rb_str_concat"); }
 VALUE rb_str_resize(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_resize"); }
 void rb_str_modify(VALUE v) { (void)v;DENIED("rb_str_modify"); }
 void rb_str_modify_expand(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_modify_expand"); }

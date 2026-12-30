@@ -8324,6 +8324,18 @@ static int mark_nullable_array_elems(Compiler *c) {
     if (recv >= 0 && nullable_elem_mutation(c, id))
       changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | (nullable_elem_gap_shown(c, id) ? NIE_GAP : 0));
   }
+  /* Both conditional writes can store nil. Only ||= can extend the array. */
+  static const NodeKind ix_writes[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode };
+  for (int q = 0; q < 2; q++)
+  NT_FOREACH_KIND(nt, ix_writes[q], id) {
+    int recv = nt_ref(nt, id, "receiver"), an;
+    const int *av = nt_call_args(nt, id, &an);
+    if (recv < 0 || an != 1 || !ty_is_num_array(infer_type(c, recv))) continue;
+    int val = nt_ref(nt, id, "value");
+    if ((ix_writes[q] == NK_IndexOrWriteNode && !index_write_in_range(c, id, av[0])) ||
+        infer_type(c, val) == TY_POLY || nullable_int_value(c, val))
+      changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | NIE_GAP);
+  }
   changed |= mark_boxed_arrays(c);
   return changed;
 }

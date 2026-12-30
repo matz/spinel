@@ -539,6 +539,7 @@ typedef struct {
   int sock_name;         /* boxed temp of the name of the lookup on Socket whose table has been asked, or 0 (emit_sock_const_lookup) */
   int sock_own;          /* set while that lookup's arms are written: they are Object's constants alone */
   int cget_cls;          /* class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
+  int cget_miss;         /* label of the current const_get's const_missing fallback, or 0 */
   int prot_guard_id;     /* call whose open protected form is being written, or -1 (codegen_call.c) */
   int case_opts_node;    /* case mapping whose options have run, or -1 (codegen_call.c) */
   int paren_raised_node; /* ParenthesesNode whose emission just ended in a raise helper, or -1 (emit_paren_value) */

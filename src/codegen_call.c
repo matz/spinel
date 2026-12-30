@@ -6953,6 +6953,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     buf_puts(b, "; ");
   }
   buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
+  int need_miss = 0;
   for (int k = 0; k < narm; k++) {
     int arm = arms[k];
     TyKind at = repr_as_ty(c, arm);
@@ -6971,10 +6972,14 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     Buf pre = {0, 0, 0}, body = {0, 0, 0};
     ArmProbe ap; arm_probe_begin(c, &ap, &pre);
     volatile int ok;
+    int saved_miss = g_cg.arm.cget_miss;
+    g_cg.arm.cget_miss = cm > 0 ? tr : 0;
     g_cg.arm.cget_cls = plain ? ts : -1;
     g_cg.arm.sock_own = sock > 0;
     if (setjmp(g_unsup.recover) == 0) { emit_expr(c, arm, &body); ok = 1; }
     else { ok = 0; arm_probe_dropped(&ap); }
+    if (ok && cm > 0 && !g_cg.arm.cget_miss) need_miss = 1;
+    g_cg.arm.cget_miss = saved_miss;
     g_cg.arm.cget_cls = -1;
     g_cg.arm.sock_own = 0;
     arm_probe_end(c, &ap, ok);
@@ -7019,6 +7024,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     return 1;
   }
   buf_puts(b, "{ ");
+  if (need_miss) buf_printf(b, "_cgmiss%d: ", tr);
   if (cm > 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
   /* (a path and a name no constant can have: no boot name, no const_missing) */
   buf_printf(b, "if (!sp_const_name_plain_p(_t%d)) { ", t);

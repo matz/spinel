@@ -11870,8 +11870,7 @@ void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   if (!re && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
   const char *cur = sp_poly_to_s(e->source);
   const char *s = sp_str_keep(cur); SP_GC_ROOT_STR(s);
-  sp_String *out = sp_String_new("");
-  out->binary = sp_str_is_binary(s);
+  sp_String *out = sp_String_new_empty_like(cur);
   w->pat = pat; w->re = re; w->bang = e->meth[4] == '!';
   w->live = sp_rbval_is_string(e->source);
   w->ob = cur; w->s = s; w->len = (sp_int)sp_str_byte_len(s); w->out = out;

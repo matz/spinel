@@ -2272,6 +2272,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      since it was written; the subject never was (#4369's rule, at the one site
      that walks a STRING rather than an array). */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new_empty_like(_t%d); SP_GC_ROOT(_t%d);\n", tout, ts, tout);
   /* (one representation: when the program reads the match registers, every
      turn's match keeps its target, sp_re_set_captures, and a live payload
      is kept as a copy; the subject is kept once here, not copied per match,
@@ -2281,7 +2282,6 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* the SUBJECT's length bounds the scan, and strlen stops at an embedded
      NUL: `"a\0b".gsub(/./m) { }` walked one character and stopped. */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tslen, ts);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new(\"\"); _t%d->binary = sp_str_is_binary(_t%d); SP_GC_ROOT(_t%d);\n", tout, tout, ts, tout);
   /* `$~` is each turn's match inside the block and the last one after the
      call, or nil when nothing matched: the registers start cleared, every
      match sets them, and the miss that ends the loop leaves them alone

@@ -553,6 +553,14 @@ enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2 };
 static inline int sp_str_encoding_mode_of(const char *s) {
   return sp_str_is_binary(s) ? SP_STR_BINARY : sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
 }
+/* Start a substitution in the subject's encoding, before the first append. */
+static inline sp_String *sp_String_new_empty_like(const char *s) {
+  SP_GC_ROOT_STR(s);
+  sp_String *out = sp_String_new("");
+  out->binary = sp_str_is_binary(s);
+  out->ascii_name = sp_str_ascii_name(s);
+  return out;
+}
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;

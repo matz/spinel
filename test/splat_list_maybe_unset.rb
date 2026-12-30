@@ -35,3 +35,14 @@ while i < 2
   p [5, 6, 7].first(*z)
   i += 1
 end
+
+# written in the condition of an if or unless: sure to have run in either branch
+if (q = %w[a b c d e f g h])
+  p "abc".start_with?("z", *q)
+end
+unless (q2 = [1, 2]).nil?
+  p [3, 4, 5].slice(*q2)
+end
+if q3 = %w[z y x w v u t a]
+  p "abc".start_with?("q", *q3)
+end

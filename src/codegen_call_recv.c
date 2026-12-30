@@ -8650,7 +8650,8 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->rtext) return 0;
   int tv = ++g_tmp;
   const char *fn = sp_streq(x->name, "start_with?") ? "sp_str_start_with" : "sp_str_end_with";
-  buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tv, x->rtext, tv);
+  buf_puts(b, "({ ");
+  emit_root_cstr(b, tv, x->rtext, " ");
   /* every candidate runs, in order, before the first is compared */
   int sv_ov = g_argov.n;
   emit_args_off_self(c, argv, argc, b);

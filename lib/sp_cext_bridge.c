@@ -1807,7 +1807,6 @@ VALUE rb_enc_interned_str(const char *bytes,long len,rb_encoding *encoding) {
 VALUE rb_enc_interned_str_cstr(const char *bytes,rb_encoding *encoding) {
     return rb_enc_interned_str(bytes,(long)strlen(bytes),encoding);
 }
-extern sp_bool sp_str_valid_encoding(const char *);
 int sp_cext_enc_coderange(VALUE value) {
     return sp_str_is_ascii7(RSTRING_PTR(value)) ? ENC_CODERANGE_7BIT : ENC_CODERANGE_UNKNOWN;
 }
@@ -1948,7 +1947,6 @@ VALUE rb_str_buf_new(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
     return sp_cext_value(sp_box_obj(cext_str_alloc(NULL,0,capacity,1),SP_BUILTIN_STRBUF));
 }
-extern const char *sp_str_sub_range(const char *,sp_int,sp_int);
 extern sp_int sp_str_length(const char *);
 extern size_t sp_utf8_byte_offset(const char *,sp_int);
 /* a new shared String of these bytes in the encoding of `like` */
@@ -1957,6 +1955,46 @@ static VALUE string_like(const char *bytes,long len,const char *like) {
     sp_String *copy=cext_str_alloc(bytes,len,len,mode==SP_STR_BINARY);
     if(mode==SP_STR_US_ASCII)sp_String_force_encoding(copy,mode);
     return sp_cext_value(sp_box_obj(copy,SP_BUILTIN_STRBUF));
+}
+static const char *scrub_replacement(VALUE repl) {
+    StringValue(repl);
+    const char *bytes = RSTRING_PTR(repl);
+    if (sp_str_is_binary(bytes) && !sp_str_ascii_only(bytes)) sp_str_enc_incompatible(0);
+    return bytes;
+}
+VALUE rb_str_scrub(VALUE v, VALUE repl) {
+    int block = rb_block_given_p();
+    if (block && !NIL_P(repl)) rb_raise(rb_eArgError, "both of block and replacement given");
+    const char *s = RSTRING_PTR(v);
+    if (sp_str_is_binary(s) || sp_str_valid_encoding(s)) return Qnil;
+    if (!block) {
+        const char *r = NIL_P(repl) ? NULL : scrub_replacement(repl);
+        /* to_str may have changed v: its bytes are still read as UTF-8 */
+        long size = RSTRING_LEN(v);
+        sp_int bad;
+        s = RSTRING_PTR(v);
+        if (sp_str_scrub_bad(s, size, 0, &bad) == size) return Qnil;
+        if (sp_str_is_binary(s)) s = RSTRING_PTR(rb_utf8_str_new(s, size));
+        const char *result = sp_str_scrub(s, r);
+        SP_GC_ROOT_STR(result);
+        return rb_utf8_str_new(result, (long)sp_str_byte_len(result));
+    }
+    long len = RSTRING_LEN(v);
+    VALUE out = rb_utf8_str_new("", 0);
+    for (sp_int pos = 0; pos < len;) {
+        sp_int n, at = sp_str_scrub_bad(s, len, pos, &n);
+        /* s + pos has no marker byte before it to give an encoding */
+        if (at > pos) sp_fd_append_encoded(string(out), s + pos, at - pos, -1);
+        if (at == len) break;
+        sp_cext_arena_mark mark = sp_cext_arena_enter();
+        VALUE bad = rb_utf8_str_new(s + at, n);
+        const char *r = sp_str_scrub_repl(scrub_replacement(rb_yield(bad)));
+        if (RSTRING_PTR(v) != s || RSTRING_LEN(v) != len) rb_raise(rb_eRuntimeError, "string modified");
+        rb_str_cat(out, r, (long)sp_str_byte_len(r));
+        sp_cext_arena_restore(mark);
+        pos = at + n;
+    }
+    return out;
 }
 VALUE rb_str_substr(VALUE v,long beg,long len) {
     const char *bytes=RSTRING_PTR(v);

@@ -301,6 +301,7 @@ cruby_oracle('socket_class') do |tmp, _archive|
 end
 cruby_oracle('text_scan')
 cruby_oracle('strdump')
+cruby_oracle('scrub')
 cruby_oracle('objenc')
 cruby_oracle('musttype')
 cruby_oracle('private_sends')

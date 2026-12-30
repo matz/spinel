@@ -1023,6 +1023,33 @@ VALUE sp_cext_convert_must(VALUE value,int type,const char *tname,const char *me
 VALUE sp_cext_check_convert(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
     return NIL_P(converted) ? Qnil : sp_cext_convert_must(value,type,tname,method,converted);
 }
+static int io_value(VALUE v) {
+    sp_RbVal value = sp_cext_rbval(v);
+    return value.tag == SP_TAG_OBJ && value.cls_id == SP_BUILTIN_IO &&
+           value.v.p && !((sp_File *)value.v.p)->stat_snap;
+}
+static VALUE convert_io(VALUE v, int required) {
+    if (io_value(v)) return v;
+    ID id = rb_intern("to_io");
+    if (!rb_obj_respond_to(v, id, 1)) {
+        if (!required) return Qnil;
+        const char *name = NIL_P(v) ? "nil" : v == Qtrue ? "true" : v == Qfalse ? "false" : rb_obj_classname(v);
+        rb_raise(rb_eTypeError, "no implicit conversion of %s into IO", name);
+    }
+    VALUE io = rb_funcall(v, id, 0);
+    if (io_value(io) || (!required && NIL_P(io))) return io;
+    const char *name = rb_obj_classname(v);
+    rb_raise(rb_eTypeError, "can't convert %s to IO (%s#to_io gives %s)", name, name, rb_obj_classname(io));
+}
+VALUE rb_io_check_io(VALUE v) { return convert_io(v, 0); }
+VALUE rb_io_get_io(VALUE v) { return convert_io(v, 1); }
+int rb_io_descriptor(VALUE v) {
+    if (io_value(v)) return (int)sp_File_fileno(sp_cext_rbval(v).v.p);
+    ID id = rb_intern("fileno");
+    if (!rb_obj_respond_to(v, id, 1))
+        rb_raise(rb_eTypeError, "expected IO or #fileno, %s given", rb_obj_classname(v));
+    return NUM2INT(rb_funcall(v, id, 0));
+}
 VALUE rb_any_to_s(VALUE value) {
     sp_RbVal v=sp_cext_rbval(value);
     void *identity=v.tag==SP_TAG_OBJ ? v.v.p : (void *)value;

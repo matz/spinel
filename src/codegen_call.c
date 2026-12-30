@@ -14142,9 +14142,11 @@ int emit_poly_native_splat_arm(Compiler *c, int k, int nk, const char *name, int
    `StringIO.new(*args)`): its count is known only at run time, so the
    arguments are gathered into one array and the binding is chosen by its
    length -- each fixed count an arm, a :rest binding the default, and any
-   other count CRuby's ArgumentError in the declared range. A shape it cannot
-   bind -- a keyword or block argument beside the splat, a splat operand with
-   no array form, two bindings of one count told apart only by static types
+   other count CRuby's ArgumentError in the declared range. The keywords of a
+   super are the list's last element, a Hash, unless they are an empty `**h`.
+   A shape it cannot bind -- a block argument beside the splat, keywords in
+   another call, a splat operand with no array form, two bindings of one
+   count told apart only by static types
    (putc(65) vs putc("A")), a slot a boxed element cannot fill -- is refused:
    the fixed-count binding would take the array itself. recv < 0 for a
    constructor, or for a receiver given as C text, recv_c (a native
@@ -14166,9 +14168,20 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   char why[160];
   snprintf(why, sizeof why, "%s%s%s with a splat argument (no binding takes the gathered arguments)",
            c->classes[cid].name, kind ? "." : "#", name);
+  int is_super = recv_c || (kind && g_cg.fn.native_into), kwn = -1;
+  int kwh = is_super && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+  if (kwh >= 0) {   /* (`**h` alone may be empty, which passes no argument) */
+    int ne = 0, all = 1;
+    const int *el = nt_arr(nt, kwh, "elements", &ne);
+    for (int e = 0; e < ne; e++) all &= nt_kind(nt, el[e]) == NK_AssocSplatNode;
+    if (all) kwn = ++g_tmp;
+  }
+  char kws[32];
+  if (kwn >= 0) snprintf(kws, sizeof kws, "_t%d", kwn);
+  else snprintf(kws, sizeof kws, "1");
   for (int a = 0; a < argc; a++) {
     NodeKind k = nt_kind(nt, argv[a]);
-    if (k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ForwardingArgumentsNode)
+    if ((k == NK_KeywordHashNode && argv[a] != kwh) || k == NK_BlockArgumentNode || k == NK_ForwardingArgumentsNode)
       unsupported(c, id, why);
     if (k == NK_SplatNode) {
       int so = nt_ref(nt, argv[a], "expression");
@@ -14183,7 +14196,8 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   int voidret = ty_is_nil_void_or_unknown(ret) || (kind && g_cg.fn.native_into);
   int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
   Buf sw; memset(&sw, 0, sizeof sw);
-  if (!emit_native_splat_switch(c, &ns, cid, cid, kind, name, tv, ta, tr, ret, 0, voidret, rr.kind == RK_BOXED, NULL, &sw))
+  if (!emit_native_splat_switch(c, &ns, cid, cid, kind, name, tv, ta, tr, ret, 0, voidret, rr.kind == RK_BOXED,
+                                kwh >= 0 ? kws : NULL, &sw))
     unsupported(c, id, why);
   buf_puts(b, "({");
   if (recv_c)
@@ -14199,6 +14213,12 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
       emit_splat_operand_array(c, so >= 0 ? so : argv[a], b);
       buf_printf(b, "; for (sp_int _i = 0; _i < _t%d->len; _i++) sp_PolyArray_push(_t%d, _t%d->data[_i]); }",
                  ts, ta, ts);
+    }
+    else if (argv[a] == kwh && kwn >= 0) {
+      int th = ++g_tmp;
+      buf_printf(b, " sp_RbVal _t%d = ", th);
+      emit_boxed(c, kwh, b);
+      buf_printf(b, "; sp_int _t%d = sp_poly_length(_t%d) > 0; if (_t%d) sp_PolyArray_push(_t%d, _t%d);", kwn, th, kwn, ta, th);
     }
     else {
       buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);

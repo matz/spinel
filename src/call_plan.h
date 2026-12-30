@@ -1223,6 +1223,9 @@ const char *cplan_const_builtin(Compiler *c, int id, int recv);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* The class's own method, or -1, that call id on a class method's self (recv, or -1 for a bare call) runs, for a name the
+   compiler answers for every class otherwise (is_a?, then, instance_method, ...) */
+int cplan_self_user(Compiler *c, int id, int recv);
 /* Does the record prove that visibility blocks this builtin constructor? */
 int cplan_builtin_new_closed(Compiler *c, int call, int recv);
 /* A deferred constructor can still supply its layout. Emission must
@@ -4422,6 +4425,9 @@ int cplan_own_allocate(Compiler *c, int id, int ci);
    sp_cls_allocate answers; none where a class of the program has an
    `allocate` of its own. */
 int cplan_class_value_allocate(Compiler *c, int id);
+/* ...the same call in a program where some class has: that class's method
+   answers for it, by class id, and sp_cls_allocate for every other class. */
+int cplan_class_value_allocate_own(Compiler *c, int id);
 /* The class method of program class ci that call id, named name, runs:
    for a `new` the one cplan_user_new answers (none where the builtin
    constructor answers a call before the class's `def self.new`), for any

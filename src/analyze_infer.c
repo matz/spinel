@@ -10414,6 +10414,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
+  if (rt == TY_CLASS && is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) {
+    *out = TY_POLY; return 1;
+  }
   if (recv >= 0 && rt == TY_CLASS && !sp_streq(name, "new") &&
       infer_class_recv_call(c, id, nt, name, recv, argc, argv, out))
     return 1;
@@ -14747,6 +14750,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
   if (nt_pass_flag(nt, id, NT_PF_DYN_CBT) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
+  /* a class method's self, for a name the compiler answers for every class: the class's own method */
+  const int smi = an_builtin_only ? -1 : cplan_self_user(c, id, recv);
+  if (smi >= 0) return an_user_call(c, id, smi, UC_CMETH, c->scopes[smi].class_id);
 
   int bonly = 0;
   int args = nt_ref(nt, id, "arguments");
@@ -17231,7 +17237,12 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     return TY_POLY;
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
-  case BSUP_NATIVE_CTOR: return TY_NIL;
+  case BSUP_NATIVE_CTOR: {
+    int root = c->classes[s->class_id].nsub_root - 1;
+    if (sp_streq(c->classes[root].name, "StringIO") && !repr_self_boxed(c, (int)(s - c->scopes)))
+      return ty_object(s->class_id);
+    return TY_NIL;
+  }
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
     {

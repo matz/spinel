@@ -5040,11 +5040,12 @@ sp_File *sp_File_open_flags(const char *path, sp_int fl) { sp_file_path_nil(path
    CRuby's default, 0666. */
 static int sp_io_mode_enc(const char *name);
 static int sp_io_mode_ext_enc(const char *name);
-sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_file_path_nil(path);
+sp_File *sp_File_open_extra(const char *path, const char *mode, sp_oint perm, sp_int flags) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_file_path_nil(path);
   path = sp_str_keep(path);   /* (the File keeps its path: a copy of a live payload, sp_str_keep) */
   const char *m = mode && mode[0] ? mode : "r";
   int fl = sp_io_mode_open_flags(m);   /* the grammar IO#reopen reads too (lib/sp_io.c) */
   if (fl < 0) { sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m)); return NULL; }
+  fl |= (int)flags;
   int fd = sp_open_fifo_aware(path ? path : "", fl | O_CLOEXEC, (int)(perm.nil ? 0666 : perm.v));
   if (fd < 0) sp_file_open_raise(path);
   /* fdopen reads its own mode grammar ("wx+" is write-only to it): hand it
@@ -5063,6 +5064,9 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP
     if (e >= 0) f->ext_enc = (unsigned char)e;
   }
   return f;
+}
+sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {
+  return sp_File_open_extra(path, mode, perm, 0);
 }
 sp_File *sp_File_with_enc(sp_File *f, int e) { f->ext_enc = (unsigned char)e; return f; }
 void sp_file_stat_scan(void *p) {

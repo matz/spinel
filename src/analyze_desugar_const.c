@@ -1776,6 +1776,21 @@ static int scg_site_eligible(const NodeTable *nt, const int *parent, ScgQual *q,
          !scg_prepended(nt, parent, q, facts, q->grp[owner], seen);
 }
 
+/* Does class or module statement owner write its own `def self.const_get`, one that calls no super? */
+static NtWalkAction scg_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int scg_defines_get(const NodeTable *nt, int owner) {
+  int n = 0, b = class_def_body(nt, owner);
+  const int *st = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, st[i]) == NK_DefNode && sp_streq(nt_str(nt, st[i], "name"), "const_get") &&
+        nt_kind(nt, nt_ref(nt, st[i], "receiver")) == NK_SelfNode)
+      return !nt_walk_preorder(nt, nt_ref(nt, st[i], "body"), scg_super_cb, NULL);
+  return 0;
+}
+
 int desugar_self_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -1802,7 +1817,7 @@ int desugar_self_const_get(Compiler *c) {
        "constant" or nil, and the defined? itself becomes the call */
     int dnode = cpath && parent[id] >= 0 && nt_kind(nt, parent[id]) == NK_DefinedNode ? parent[id] : -1;
     int owner = scg_enclosing_owner(nt, parent, id, cls_recv);
-    if (owner < 0) continue;
+    if (owner < 0 || (!cpath && cls_recv < 0 && scg_defines_get(nt, owner))) continue;
     int eligible = scg_site_eligible(nt, parent, &q, &facts, owner, cname, seen);
     q.as_written = eligible;
     no_inherit &= eligible;

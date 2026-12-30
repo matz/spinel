@@ -1210,11 +1210,22 @@ static int json_program_defines_parse(Compiler *c, const NodeTable *nt) {
       continue;
     }
     if (rk != NK_SelfNode) continue;
-    /* the nearest class or module around the def */
+    /* A class_eval or module_eval block can supply self for the definition. */
     const int *par = comp_parent_map(c);
-    int q = par[at];
-    while (q >= 0 && nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_ClassNode) q = par[q];
-    int cp = q >= 0 && nt_kind(nt, q) == NK_ModuleNode ? nt_ref(nt, q, "constant_path") : -1;
+    int cp = -1;
+    for (int q = par[at]; q >= 0; q = par[q]) {
+      if (nt_is_class_or_mod_kind(nt_kind(nt, q))) {
+        if (nt_kind(nt, q) == NK_ModuleNode) cp = nt_ref(nt, q, "constant_path");
+        break;
+      }
+      if (nt_kind(nt, q) != NK_BlockNode) continue;
+      int call = par[q];
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode || !is_class_eval_family(nt_str(nt, call, "name"))) continue;
+      cp = nt_ref(nt, call, "receiver");
+      if (cp < 0) continue;
+      if (!nt_is_const_ref_kind(nt_kind(nt, cp))) return 1;
+      break;
+    }
     const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     if (mn && sp_streq(mn, "JSON")) return 1;
   }
@@ -14912,6 +14923,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       }
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      /* The call on the constant has its own return type, as in GC.count. */
+      nt_node_set_int(nt, arm, "enum_own", 0);
+      nt_node_set_int(nt, arm, "enum_cls_own", 0);
       /* (an arm that is there on the chance, a boxed value's or one beside another receiver that can answer the
          call: one the emitter has no form for, Encoding.find's of `rows.find { |r| .. }` with no name or GC.config,
          raises where it runs, emit_call_builtin_split_arm) */
@@ -18428,6 +18442,7 @@ int desugar_kind_query_nonclass(Compiler *c) {
       /* (a module's ffi_func of the name is its singleton method) */
       if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
           ffi_find_func_over_builtin(c, const_key_at(c, recv), names[q]) >= 0) continue;
+      if (class_self_user_cmethod(c, id, recv, names[q]) >= 0) continue;   /* (the class's own method takes any value) */
       TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
       if (recv >= 0 && (rt == TY_POLY || rt == TY_UNKNOWN)) {
         if (basic < 0) {
@@ -45240,9 +45255,18 @@ int desugar_marshal_dump_to(Compiler *c) {
     int id = calls[q], recv = nt_ref(nt, id, "receiver"), an = 0;
     const int *av = nt_call_args(nt, id, &an);
     if (recv < 0 || (an != 2 && an != 3) || nt_kind(nt, recv) != NK_ConstantReadNode || nt_int(nt, id, "dump_limit", 0) ||
-        !sp_streq(nt_str(nt, recv, "name"), "Marshal") || nt_ref(nt, id, "block") >= 0 ||
+        !sp_streq(nt_str(nt, recv, "name"), "Marshal") ||
         nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
         (mk >= 0 && call_target(c, id, mk, "dump", CT_CMETHOD, NULL) >= 0)) continue;
+    /* Marshal.dump ignores the caller's block. A forwarded &block on
+       the arms of dump(*args, &block) still needs the stream/limit split. */
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0) {
+      if (nt_kind(nt, blk) != NK_BlockNode &&
+          !(an_call_blk_is_own_param(c, id) && unused_block_local_ok(c, nt_ref(nt, blk, "expression")))) continue;
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+    }
     int obj = av[0], to = av[1], most = an == 3 ? av[2] : -1, encl = c->nscope[id];
     TyKind tt = infer_type(c, to);
     if (tt == TY_UNKNOWN || (tt == TY_IO && most < 0) || encl < 0 || encl >= c->nscopes) continue;

@@ -195,7 +195,7 @@ module CextRecord
   # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
-    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
@@ -575,6 +575,7 @@ module CextRecord
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
+      manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -687,6 +688,7 @@ module CextRecord
       end
     end
     # Keep the class-value allocation path reachable even for a class only C builds.
+    lines << '__cext_stub(4, "at_exit(&block)", 0)' if manifest["end_proc"]
     lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"

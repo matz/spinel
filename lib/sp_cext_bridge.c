@@ -1606,6 +1606,7 @@ typedef struct {
     sp_RbVal data;
     sp_Proc *outer;
 } CextCallback;
+typedef struct { CextCallback base; void (*fn)(VALUE); } CextEndProc;
 static void callback_scan(void *p) {
     sp_gc_mark(p);
     CextCallback *cap = p;
@@ -1636,7 +1637,9 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
-    VALUE result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
+    VALUE result = Qnil;
+    if (!cap->callback) ((CextEndProc *)cap)->fn(sp_cext_value(cap->data));
+    else result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
     sp_cext_current_block = saved;
@@ -1644,6 +1647,15 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
     return boxed.v.i;
+}
+void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
+    CextEndProc *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
+    SP_GC_ROOT(cap);
+    cap->base = (CextCallback){NULL, sp_cext_rbval(data), NULL};
+    cap->fn = fn;
+    sp_Proc *block = sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, 0, FALSE, 0, NULL, NULL);
+    SP_GC_ROOT(block);
+    dispatch(4, "at_exit(&block)", Qnil, 0, NULL, block);
 }
 sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
 void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);

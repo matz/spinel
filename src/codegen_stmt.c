@@ -21342,16 +21342,18 @@ static void emit_stmt_capture_recv(Compiler *c, int recv, const char *open, int 
    TypeError / NoMethodError / visibility-cell write). */
 /* A bare `attr`, `private`, `include` and the other class-body words in an instance method's body, where self is
    the object, are calls of the object's methods: one of the program's own of that name runs (CRuby's), the word
-   declares nothing. */
+   declares nothing. So is one at the top level that main has no method for, only a class does (`def attr(x)`, `attr(1)`). */
 static int bare_word_runs_own_def(Compiler *c, int id, const char *nm) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
+  static const char *const no_main[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "module_function", NULL };
   int dn = -1;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) { dn = p; break; }
     if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
   }
+  if (dn < 0 && str_in(nm, no_main) && self_is_main(c, id)) return call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
   if (dn < 0 || nt_ref(nt, dn, "receiver") >= 0) return 0;
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];

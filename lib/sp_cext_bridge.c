@@ -726,7 +726,12 @@ VALUE rb_ary_each(VALUE ary) {
     for(long i=0;i<RARRAY_LEN(ary);i++)rb_yield(rb_ary_entry(ary,i));
     return ary;
 }
-VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
+VALUE rb_ary_delete(VALUE ary,VALUE item) {
+    int matched;
+    sp_RbVal removed=sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item),&matched);
+    if(!matched && current_block)return rb_yield(item);
+    return sp_cext_value(removed);
+}
 void rb_gc(void) { sp_gc_collect_request(); }
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;

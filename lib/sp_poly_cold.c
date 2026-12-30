@@ -640,18 +640,21 @@ sp_RbVal sp_cext_ary_get(sp_RbVal ary, sp_int i) { return sp_poly_arr_get(sp_cex
 /* A block can hand C a typed Array. Compact the same Array so Ruby
    aliases see the deletion, and keep the last matching element (2 when
    the search argument is 2.0). */
-sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
+/* Removing nil is a match, so the result alone cannot select the
+   fallback: *matched says whether an element went. */
+sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item, int *matched) {
   ary = sp_arr_res(ary);
   if (ary.tag != SP_TAG_OBJ || !ary.v.p || !sp_poly_is_array_kind(ary.cls_id))
     sp_raise_cls("TypeError", "expected an Array");
   if (ary.cls_id == SP_BUILTIN_POLY_ARRAY)
-    return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
+    return sp_PolyArray_delete_found((sp_PolyArray *)ary.v.p, item, matched);
+  *matched = 0;
   sp_RbVal removed = sp_box_nil(), e = sp_box_nil();
   SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item); SP_GC_ROOT_RBVAL(removed); SP_GC_ROOT_RBVAL(e);
   sp_int kept = 0;
   for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) {
     e = sp_poly_arr_get(ary, i);
-    if (sp_poly_rb_equal(e, item)) { removed = e; continue; }
+    if (sp_poly_rb_equal(e, item)) { removed = e; *matched = 1; continue; }
     if (kept != i) sp_poly_arr_set(ary, kept, e);
     kept++;
   }

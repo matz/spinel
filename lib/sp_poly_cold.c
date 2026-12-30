@@ -6220,10 +6220,8 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
      heap string instead (#3151). */
   sp_poly_recur_pop(rmark);
   char *r = (char *)sp_str_from_bytes(s->data, (size_t)s->len);
-  /* (by the length: a join whose first byte is a NUL, `[0.chr, 200.chr]`, is no empty String) */
-  if (st == 1 && r && s->len > 0) sp_str_mark_binary(r);
   if (!acc_non_ascii && r) sp_str_mark_ascii7(r);
-  return r;
+  return sp_str_apply_encoding(r, st);
 }
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) { return sp_PolyArray_join_in(a, sep, 0); }
 

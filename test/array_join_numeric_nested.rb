@@ -18,15 +18,19 @@ p floats.join.encoding.name
 
 # An ASCII-only nested Array cannot make the outer buffer binary.
 # A high byte in that Array can, as can a leading outer binary String.
-p [["".b, "a"]].join.encoding == Encoding::BINARY
-p [["a".b]].join.encoding == Encoding::BINARY
-p [["".b, nil, "a"]].join.encoding == Encoding::BINARY
-p [["".b, "\xff".b]].join.encoding == Encoding::BINARY
-p ["a".b, ["".b, "a"]].join.encoding == Encoding::BINARY
+p [["".b, "a"]].join.encoding.name
+p [["a".b]].join.encoding.name
+p [["a".b], "é"].join.encoding.name
+p [["a".b], "\xff".b].join.encoding.name
+p [["a".b], "b"].join("é").encoding.name
+p [[]].join.encoding.name
+p [["".b, nil, "a"]].join.encoding.name
+p [["".b, "\xff".b]].join.encoding.name
+p ["a".b, ["".b, "a"]].join.encoding.name
 class Rows
   def to_ary = ["a".b]
 end
-p [Rows.new].join.encoding == Encoding::BINARY
+p [Rows.new].join.encoding.name
 
 # Both types reach the same boxed call site.
 def render(row)

@@ -217,6 +217,8 @@ cruby_oracle('calleach')
 cruby_oracle('warnio')
 cruby_oracle('yieldhash')
 cruby_oracle('formats')
+cruby_oracle('strformat')
+cruby_oracle('strformat_args')
 cruby_oracle('yields')
 cruby_oracle('categories') do |tmp, _|
   _, warnings, status = Open3.capture3(File.join(tmp, 'program'))

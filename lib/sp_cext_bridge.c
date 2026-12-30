@@ -65,7 +65,8 @@ typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
 
-enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2 };
+extern sp_RbVal sp_poly_str_mod(sp_RbVal, sp_RbVal);
+enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2, CEXT_STR_FORMAT = -3 };
 
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
@@ -89,6 +90,8 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
         result = sp_box_int(sp_cext_object_to_int(receiver));
     } else if (kind == CEXT_HASH_GET) {
         result = sp_cext_hash_get(receiver, args[0]);
+    } else if (kind == CEXT_STR_FORMAT) {
+        result = sp_poly_str_mod(receiver, args[0]);
     } else if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
         if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ)
@@ -999,6 +1002,12 @@ VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
 VALUE rb_sym2str(VALUE symbol) {
     if(!SYMBOL_P(symbol))rb_raise(rb_eTypeError,"expected a Symbol");
     return sp_cext_value(sp_cext_sym2str((sp_sym)SYM2ID(symbol)));
+}
+VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
+    VALUE args = rb_ary_new_from_values(argc, argv);
+    fmt = rb_str_to_str(fmt);
+    sp_RbVal values = sp_cext_rbval(args);
+    return sp_cext_value(call_ruby_unlocked(CEXT_STR_FORMAT, NULL, sp_cext_rbval(fmt), 1, &values, NULL, NULL));
 }
 VALUE rb_str_plus(VALUE a,VALUE b) { return sp_cext_value(sp_cext_str_plus(sp_cext_rbval(a),sp_cext_rbval(b))); }
 int rb_str_cmp(VALUE a,VALUE b) { return sp_str_cmp_bytes(RSTRING_PTR(a),RSTRING_PTR(b)); }

@@ -964,7 +964,7 @@ static int format_recv_maybe_string(Compiler *c, int id, int typed) {
   if (k == NK_IntegerNode || k == NK_FloatNode) return 0;
   if (!typed) return 1;
   TyKind t = comp_ntype(c, r);
-  return ty_is_string(t);
+  return ty_is_string(t) || (t == TY_POLY && c->n_cext_extensions);   /* (rb_str_format's stub: a boxed receiver) */
 }
 
 /* Class liveness (#10592). A class the program opens with `class` keeps its

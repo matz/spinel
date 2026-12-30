@@ -510,6 +510,10 @@ VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
 VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
+VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
+VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }
+VALUE rb_complex_real(VALUE v) { (void)v;DENIED("rb_complex_real"); }
+VALUE rb_complex_imag(VALUE v) { (void)v;DENIED("rb_complex_imag"); }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
 VALUE rb_obj_freeze(VALUE v) { (void)v;DENIED("rb_obj_freeze"); }
 VALUE rb_path2class(const char *path) {

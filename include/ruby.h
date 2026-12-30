@@ -149,6 +149,10 @@ long long rb_big2ll(VALUE);
 unsigned long long rb_big2ull(VALUE);
 double rb_num2dbl(VALUE);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
+VALUE rb_rational_num(VALUE);
+VALUE rb_rational_den(VALUE);
+VALUE rb_complex_real(VALUE);
+VALUE rb_complex_imag(VALUE);
 /* CRuby's integer pack flags; rb_integer_pack takes two's complement in the
  * native byte order */
 enum { INTEGER_PACK_MSWORD_FIRST = 0x01, INTEGER_PACK_LSWORD_FIRST = 0x02,

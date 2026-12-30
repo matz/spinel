@@ -46,3 +46,11 @@ end
 if q3 = %w[z y x w v u t a]
   p "abc".start_with?("q", *q3)
 end
+
+# the list is another variable's too, which adds to it
+b9 = (a9 = %w[x x x])
+b9 << "a"
+p "abc".start_with?(*a9)
+b10 = [(a10 = [0])]
+b10[0] << 2
+p [3, 4, 5].slice(*a10)

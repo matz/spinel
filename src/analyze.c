@@ -25162,21 +25162,27 @@ static int splat_lit_len(Compiler *c, int ex) {
   }
   return n;
 }
-/* May local read x run before w, the one write of its name nm? The predicate of an `if` or `unless` around x
-   (`if (a = [1, 2])`) runs ahead of either branch. */
-static int splat_write_may_not_run(Compiler *c, int w, int x, const char *nm) {
-  if (!du_read_maybe_unset(c, x, nm)) return 0;
+/* Does w, the one write of local nm, surely run ahead of the read x, its value going nowhere else? It is a
+   statement whose name du_read_maybe_unset finds set at x, or the condition of an `if` or `unless` around x
+   (`if (a = [1, 2])`), which runs ahead of either branch. The value of `b = (a = [1, 2])` is b's too, and a
+   push through b changes the length. */
+static int splat_write_sure(Compiler *c, int w, int x, const char *nm) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   int top = w, p = par[w];
-  while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode)) { top = p; p = par[p]; }
-  if (p < 0 || (nt_kind(nt, p) != NK_IfNode && nt_kind(nt, p) != NK_UnlessNode) || nt_ref(nt, p, "predicate") != top) return 1;
+  while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode ||
+                    (nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_ParenthesesNode))) {
+    top = p; p = par[p];
+  }
+  if (p < 0) return 0;
+  if (nt_kind(nt, p) == NK_StatementsNode) return !du_read_maybe_unset(c, x, nm);
+  if ((nt_kind(nt, p) != NK_IfNode && nt_kind(nt, p) != NK_UnlessNode) || nt_ref(nt, p, "predicate") != top) return 0;
   int at = x;
   while (at >= 0 && par[at] != p) at = par[at];
-  return at < 0 || at == top;
+  return (at >= 0 && at != top) || !du_read_maybe_unset(c, x, nm);
 }
 /* A local qualifies when its scope assigns it an array literal exactly once,
-   ahead of the read on every path (splat_write_may_not_run),
+   ahead of the read on every path (splat_write_sure),
    and never touches it again: no second write, no operator write, no use as a
    receiver (any call on it could be a push, which changes the length). Every
    read is an index (`a[i]`) or a splat: a read handed on (`b = a`, `f(a)`,
@@ -25200,7 +25206,7 @@ static int splat_local_len(Compiler *c, int ex, int callid) {
     sole = w;
   }
   int sv = sole >= 0 ? nt_ref(nt, sole, "value") : -1;
-  if (sv < 0 || splat_lit_len(c, sv) < 0 || splat_write_may_not_run(c, sole, ex, nm)) return -1;
+  if (sv < 0 || splat_lit_len(c, sv) < 0 || !splat_write_sure(c, sole, ex, nm)) return -1;
   /* (the scope first: the scan is of every node of the program, once per
      splat of a local, and reading each node's type was most of it) */
   for (int id = 0; id < nt->count && id < c->node_cap; id++) {

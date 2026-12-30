@@ -20,3 +20,6 @@ ef 1
 ef c
 ef 1
 true
+ZeroDivisionError
+ef q
+ZeroDivisionError

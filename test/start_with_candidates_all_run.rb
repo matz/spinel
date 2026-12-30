@@ -13,3 +13,6 @@ v = [1, "a"][ARGV.size]
 p(("abc".start_with?("a", v) rescue $!.class))
 p(("abc".start_with?("x", v) rescue $!.class))
 p "a#{ef(1)}".start_with?("b" + ef("c"), "a" + ef("1"))
+n = ARGV.size
+p(("abc".start_with?((1 / n; "z"), ef("a")) rescue $!.class))
+p(("abc".end_with?(ef("q"), (1 / n; "z"), ef("c")) rescue $!.class))

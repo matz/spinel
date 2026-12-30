@@ -589,6 +589,10 @@ VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc(void);
+struct timeval;
+int rb_wait_for_single_fd(int, int, struct timeval *);
+int rb_thread_wait_fd(int);
+int rb_thread_fd_writable(int);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);

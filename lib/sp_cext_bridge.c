@@ -1,8 +1,15 @@
 /* Opted-in compiler bridge. The retained recorder objects are linked again;
  * deterministic Init registrations bind the same zero-based function slots. */
 #ifdef SP_CEXT
+#if defined(__APPLE__) && !defined(_DARWIN_UNLIMITED_SELECT)
+#define _DARWIN_UNLIMITED_SELECT
+#endif
 #include "sp_cext.h"
 #include "sp_exc.h"
+#include "sp_sched.h"
+#include <poll.h>
+#include <sys/select.h>
+#include <errno.h>
 #include "sp_string.h"
 #include "sp_str.h"
 #include "sp_enum.h"
@@ -104,6 +111,100 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
 #endif
     return result;
 }
+
+extern void sp_sig_after_wait(void);
+extern void sp_fiber_fire_inject_if_pending(void);
+
+static double wait_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    return (double)now.tv_sec+(double)now.tv_nsec/1000000000.0;
+}
+/* poll(2) on macOS reports priority for ordinary pipe data and misses
+ * out-of-band data, so a priority wait uses select(2) there, on three sets
+ * its caller made: a signal may end the wait, so none are allocated in it. */
+#ifdef __APPLE__
+static size_t select_words(int fd) { return (size_t)fd/32+1; }
+#endif
+static int poll_one(struct pollfd *entry,int ms,int32_t *sets) {
+#ifdef __APPLE__
+    if(sets) {
+        static const short kinds[]={POLLIN,POLLOUT,POLLPRI};
+        size_t words=select_words(entry->fd),word=words-1;
+        int32_t bit=(int32_t)((uint32_t)1<<((unsigned)entry->fd%32));
+        memset(sets,0,3*words*sizeof(*sets));
+        for(int i=0;i<3;i++)if(entry->events&kinds[i])sets[(size_t)i*words+word]=bit;
+        struct timeval limit={ms/1000,ms%1000*1000};
+        int n=select(entry->fd+1,(fd_set *)sets,(fd_set *)(sets+words),(fd_set *)(sets+2*words),ms<0 ? NULL : &limit);
+        entry->revents=0;
+        if(n>0)for(int i=0;i<3;i++)if(sets[(size_t)i*words+word]&bit)entry->revents|=kinds[i];
+        return n;
+    }
+#else
+    (void)sets;
+#endif
+    return poll(entry,1,ms);
+}
+static int wait_one(int fd,int events,const struct timeval *timeout,int32_t *sets) {
+    struct pollfd entry={.fd=fd,.events=(short)events};
+    double deadline=timeout ? wait_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1;
+    for(;;) {
+        sp_sig_after_wait();
+        sp_fiber_fire_inject_if_pending();
+        int n=poll_one(&entry,0,sets);
+        if(n>0)break;
+        if(n<0 && errno!=EINTR)return -1;
+        double left=timeout ? deadline-wait_now() : -1;
+        if(timeout && left<=0)return 0;
+#ifdef SP_THREADS
+        /* The scheduler watches reads and writes, and a close can drop the registration without a wake. Recheck periodically. */
+        double slice=(events&~(POLLIN|POLLOUT)) ? 0.05 : 1.0;
+        if(left<0 || left>slice)left=slice;
+        if(events&(POLLIN|POLLOUT))sp_sched_wait_io_timeout(fd,(short)(events&(POLLIN|POLLOUT)),left);
+        else sp_sched_sleep(left);
+#else
+        int ms=left<0 ? -1 : left>86400 ? 86400000 : (int)(left*1000)+1;
+        n=SP_SIG_BLOCKING(poll_one(&entry,ms,sets));
+        if(n<0 && errno!=EINTR)return -1;
+#endif
+    }
+    if(entry.revents&POLLNVAL) { errno=EBADF;return -1; }
+    int ready=0;
+    if(entry.revents&(POLLIN|POLLRDNORM|POLLRDBAND|POLLHUP|POLLERR))ready|=POLLIN;
+    if(entry.revents&(POLLOUT|POLLWRNORM|POLLWRBAND|POLLERR))ready|=POLLOUT;
+#ifdef __APPLE__
+    /* (a closed reader hangs up the writer with POLLHUP alone) */
+    if(entry.revents&POLLHUP)ready|=events&POLLOUT;
+#endif
+    if(entry.revents&POLLPRI)ready|=POLLPRI;
+    return ready;
+}
+int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
+    if(fd<0) { errno=EBADF;return -1; }
+    if(timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000)) { errno=EINVAL;return -1; }
+    int32_t *sets=NULL;
+#ifdef __APPLE__
+    if(events&POLLPRI && !(sets=malloc(3*select_words(fd)*sizeof(*sets)))) { errno=ENOMEM;return -1; }
+#endif
+    unsigned depth=sp_cext_lock_suspend();
+    const int roots=sp_gc_nroots;
+    jmp_buf frame;
+    if(setjmp(frame)!=0) {
+        CextExit left=cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots=roots;
+        free(sets);
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    int result=wait_one(fd,events,timeout,sets);
+    int error=errno;
+    sp_exc_disarm(); free(sets); sp_cext_lock_resume(depth);
+    if(result<0)errno=error;
+    return result;
+}
+int rb_thread_wait_fd(int fd) { return rb_wait_for_single_fd(fd,POLLIN,NULL); }
+int rb_thread_fd_writable(int fd) { return rb_wait_for_single_fd(fd,POLLOUT,NULL); }
 
 static const char *class_name(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);

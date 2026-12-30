@@ -1,7 +1,10 @@
 #include <ruby.h>
+#include <ruby/io.h>
 #include <ruby/thread.h>
 #include <stdlib.h>
 #include <poll.h>
+#include <errno.h>
+#include <unistd.h>
 static int active, violation;
 static void *pause_native(void *data) {
     (void)data;
@@ -162,6 +165,17 @@ static VALUE saved_class(VALUE self) { (void)self; return held_class; }
 static VALUE pass(VALUE self, VALUE object) { (void)self; return object; }
 
 static VALUE convert(VALUE self, VALUE object) { (void)self; return LONG2NUM(NUM2LONG(object)); }
+
+static VALUE wait_readable(VALUE self, VALUE fd) {
+    (void)self;
+    struct timeval timeout = {2, 0};
+    return rb_wait_for_single_fd(NUM2INT(fd), POLLIN, &timeout) == POLLIN ? Qtrue : Qfalse;
+}
+static VALUE wait_closed(VALUE self, VALUE fd) {
+    (void)self;
+    return rb_wait_for_single_fd(NUM2INT(fd), POLLIN, NULL) < 0 && errno == EBADF ? Qtrue : Qfalse;
+}
+static VALUE close_fd(VALUE self, VALUE fd) { (void)self; return INT2NUM(close(NUM2INT(fd))); }
 void Init_cxl_sample(void) {
     VALUE klass = rb_define_class("CxlData", rb_cObject);
     rb_define_alloc_func(klass, data_allocate);
@@ -180,6 +194,9 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "wait_io_after_gvl", wait_io_after_gvl, 0);
     rb_define_singleton_method(module, "waiting?", waiting_p, 0);
     rb_define_singleton_method(module, "reset", reset, 0);
+    rb_define_singleton_method(module, "wait_readable", wait_readable, 1);
+    rb_define_singleton_method(module, "wait_closed", wait_closed, 1);
+    rb_define_singleton_method(module, "close_fd", close_fd, 1);
     rb_define_singleton_method(module, "serialized", serialized, 0);
     rb_define_singleton_method(module, "reenter", reenter, 0);
     rb_define_singleton_method(module, "unlocked", unlocked, 0);

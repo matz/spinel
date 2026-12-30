@@ -7,6 +7,8 @@
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
+#include "holder.h"
+#include "analyze_nullable.h"
 
 /* How many positional arguments the program passes a `method(:sym)` value
    through Method#call / #() / #[] / #===: the count when every such site
@@ -2613,6 +2615,12 @@ static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out)
   if (r < 0) return TY_UNKNOWN;
   TyKind rt = infer_type(c, r);
   if (bam_local_mixes_containers(c, r, rt)) rt = TY_POLY;
+  /* (a parameter of a kind with no nil of its own, whose `= nil` default boxes it once the rounds are over) */
+  if (nt_kind(nt, r) == NK_LocalVariableReadNode && comp_scope_of(c, r)) {
+    Scope *ps = comp_scope_of(c, r);
+    for (int i = 0; i < ps->nparams; i++)
+      if (ps->pnames[i] && sp_streq(nt_str(nt, r, "name"), ps->pnames[i]) && nil_default_boxes(c, ps, i, rt)) rt = TY_POLY;
+  }
   if (rt != TY_POLY && !ty_is_nil_void_or_unknown(rt) && !ty_is_object(rt) && bam_local_partly_typed(c, r))
     rt = TY_POLY;
   /* (a proc literal's parameter a capture stores through, `->(s) { s.method(:<<).call("!") }`: the store makes

@@ -17,6 +17,7 @@ int an_sbn_find(Compiler *c, const char *nm);
 int an_call_targets_scope(Compiler *c, int u, int mi2, Scope *m2);
 void iai_memo_free(AnMainCaches *am);
 int nil_default_maybe_taken(Compiler *c, Scope *sc, int i);
+int nil_default_boxes(Compiler *c, Scope *sc, int i, TyKind t);
 
 /* Defined in analyze_nullable.c */
 int arg_reads_nil_default_param(Compiler *c, int a);

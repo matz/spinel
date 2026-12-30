@@ -42179,6 +42179,16 @@ static void an_post_fixpoint_body_param_prop(Compiler *c, int force) {
   }
 }
 
+/* Does parameter i of sc, of kind t, take the box for the nil its `= nil` default gives it (an_post_fixpoint_backstops)?
+   1 for a Symbol, Bool or Range, 2 for a Time, Complex, Rational or Tms, whose slot has no nil the readers check (its
+   ty_traits row keeps null_is_nil 0): boxed, as a nilable Time ivar is, when a call can leave it out. */
+int nil_default_boxes(Compiler *c, Scope *sc, int i, TyKind t) {
+  if (sc->pdefault[i] < 0 || nt_kind(c->nt, sc->pdefault[i]) != NK_NilNode) return 0;
+  /* (a type clone none of whose calls leaves it out never holds the nil) */
+  if (t == TY_SYMBOL || t == TY_BOOL || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE)
+    return !(sc->ts_source && !nil_default_maybe_taken(c, sc, i));
+  return (t == TY_TIME || t == TY_COMPLEX || t == TY_RATIONAL || t == TY_TMS) && nil_default_maybe_taken(c, sc, i) ? 2 : 0;
+}
 static int an_post_fixpoint_backstops(Compiler *c) {
   /* Backstop: a constant bound to an EMPTY array literal has no element type to
      read off the literal, and nothing else in the program need ever narrow it
@@ -42219,18 +42229,12 @@ static int an_post_fixpoint_backstops(Compiler *c) {
       if (dk != NK_NilNode) continue;
       LocalVar *p = scope_local(sc, sc->pnames[i]);
       if (!p || p->rbs_seeded) continue;
+      int boxes = nil_default_boxes(c, sc, i, p->type);
       if (p->type == TY_UNKNOWN)
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default and no call site typing it: the parameter holds nil or a value, untyped");
-      else if ((p->type == TY_SYMBOL || p->type == TY_BOOL || p->type == TY_RANGE ||
-                p->type == TY_FLOAT_RANGE || p->type == TY_STR_RANGE) &&
-               /* (a type clone none of whose calls leaves it out never holds the nil) */
-               !(sc->ts_source && !nil_default_maybe_taken(c, sc, i)))
+      else if (boxes == 1)
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default on a Symbol, Bool or Range parameter, which has no nil of its own: boxed, untyped");
-      /* a Time, Complex, Rational or Tms slot has no nil the readers
-         check (its ty_traits row keeps null_is_nil 0): boxed, as a
-         nilable Time ivar is, when a call can leave it out */
-      else if ((p->type == TY_TIME || p->type == TY_COMPLEX || p->type == TY_RATIONAL || p->type == TY_TMS) &&
-               nil_default_maybe_taken(c, sc, i)) {
+      else if (boxes) {
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default on a Time, Complex, Rational or Tms parameter, which has no nil the readers check: boxed, untyped");
         p->nil_default_boxed = 1;
       }

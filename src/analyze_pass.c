@@ -9531,7 +9531,8 @@ int an_bam_repin_capture(Compiler *c, int cap) {
              bsym && capture_recv_may_own(c, cap, recv, bsym);
   if (bsym && rpt != TY_UNKNOWN && (grew || (rt != rpt && bam_recv_wrapper(c, mi))) && !ty_is_nil_void_or_unknown(rt) &&
       (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY) &&
-      (grew || rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && ty_is_object(rpt) &&
+      (grew || rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && !ty_is_object(rpt)) ||
+       (rt == TY_POLY && ty_is_object(rpt) &&
         !nt_pass_flag(nt, c->scopes[mi].def_node, NT_PF_BAM_ACCESSOR))) &&   /* (an accessor's keeps its class test, its NameError) */
       !((ty_is_array(rt) && ty_is_array(rpt)) || (ty_is_hash(rt) && ty_is_hash(rpt))) && !nt_int(nt, cap, "bam_remade", 0)) {
     nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);

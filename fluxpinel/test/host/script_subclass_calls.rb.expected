@@ -18,6 +18,7 @@ PlainText unequal true
 PlainText answers [true, true]
 PlainText kind [true, false, false]
 PlainText nil false
+PlainText told 2
 PlainList size 2
 PlainList size_safe 2
 PlainList size_sent 2
@@ -43,6 +44,7 @@ PlainList unequal true
 PlainList answers [true, false]
 PlainList kind [false, true, false]
 PlainList nil false
+PlainList told 2
 PlainTable size 1
 PlainTable size_safe 1
 PlainTable size_sent 1
@@ -65,6 +67,7 @@ PlainTable unequal true
 PlainTable answers [true, false]
 PlainTable kind [false, false, true]
 PlainTable nil false
+PlainTable told 1
 Text upcase NotImplementedError: compiled code does not call Text#upcase: the class is one of a script, and the call runs the builtin method
 Text size NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
 Text size_safe NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
@@ -85,6 +88,7 @@ Text unequal false
 Text answers [true, true]
 Text kind [true, false, false]
 Text nil false
+Text told NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
 List size NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
 List size_safe NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
 List size_sent NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
@@ -110,6 +114,7 @@ List unequal true
 List answers [true, false]
 List kind [false, true, false]
 List nil NotImplementedError: compiled code does not call List#nil?: the class is one of a script, and the call runs the builtin method
+List told NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
 Table size NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
 Table size_safe NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
 Table size_sent NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
@@ -132,6 +137,7 @@ Table unequal true
 Table answers NotImplementedError: compiled code does not call Table#respond_to?: the class is one of a script, and the call runs the builtin method
 Table kind [false, false, true]
 Table nil false
+Table told NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
 Moment add TypeError: time + time?
 Moment add_to TypeError: time + time?
 Moment to_s "1970-01-01 09:00:00 +0900"
@@ -143,6 +149,7 @@ Moment answers [false, false]
 Moment kind [false, false, false]
 Moment year NotImplementedError: compiled code does not call Moment#year: the class is one of a script, and the call runs the builtin method
 Moment nil false
+Moment told 0
 Under NotImplementedError: compiled code does not call Under#size: the class is one of a script, and the call runs the builtin method
 With NotImplementedError: compiled code does not call Sized#size: the class is one of a script, and the call runs the builtin method
 Before NotImplementedError: compiled code does not call Sized#size: the class is one of a script, and the call runs the builtin method

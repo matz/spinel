@@ -550,7 +550,6 @@ module FxKernel
     year: ->(x) { x.year },
     nil: ->(x) { x.nil? },
     told: ->(x) { case x when String, Array, Hash then x.size else 0 end },
-    members: ->(x) { Set.new([x]).include?(x) && Set.new(x.to_a).class },
   }
 
   def self.call_of(name, value) = CALLS.fetch(name).call(value)

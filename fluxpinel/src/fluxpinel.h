@@ -764,6 +764,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
    it unwinds. The two go in one scope. */
 #define FX_TRY_PUSH()                                                                \
   int _fx_lockmark = fx_lock_depth();                                                  \
+  const uint64_t _fx_callmark =   /* FxTrace.call of the frame that lands */         \
+    fx_fs()->depth ? fx_fs()->tr[fx_fs()->depth - 1].call : 0;                       \
   sp_exc_check_depth();                                                                \
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;                                          \
   sp_rescue_mark[sp_exc_top] = sp_rescue_sp;                                           \
@@ -791,6 +793,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
+  if ((d)) fx_fs()->tr[(d) - 1].call = _fx_callmark;                                 \
   fx_load_path_landed(__builtin_frame_address(0));                                   \
   L.kwhash = NULL
 

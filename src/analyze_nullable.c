@@ -1234,6 +1234,20 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
     int jn; const int *jav = nt_call_args(nt, v, &jn);
     return jn == 1 && nt_kind(nt, jav[0]) != NK_SplatNode ? r | elem_slots_d(c, jav[0], tail, depth + 1, fn, ud) : r;
   }
+  /* A fresh thread or fiber can return the array held by its block. */
+  if (nt_kind(nt, v) == NK_CallNode) {
+    int task = nt_ref(nt, v, "receiver");
+    const char *nm = nt_str(nt, v, "name");
+    if (task >= 0 && nt_kind(nt, task) == NK_CallNode && is_new_name(nt_str(nt, task, "name")) &&
+        nm && ((sp_streq(nm, "value") && infer_type(c, task) == TY_THREAD) ||
+               (sp_streq(nm, "resume") && infer_type(c, task) == TY_FIBER))) {
+      int blk = nt_ref(nt, task, "block");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+        r |= elem_slots_arms(c, nt_ref(nt, blk, "body"), -1, tail, depth, fn, ud);
+        r |= elem_slots_jumps(c, blk, NK_NextNode, tail, depth, fn, ud);
+      }
+    }
+  }
   /* a call with a block also answers what a `break` in the block hands on
      (`b = xs.each { break a }`) */
   { int one, cv = vp_one(nt, v, VPS_NONE, &one) == VP1_NODE ? one : -1;

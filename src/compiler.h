@@ -1811,7 +1811,10 @@ typedef struct {
                    ANameHash lits;
                    /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
                       hands on, the calls that take a name which is no literal, and whether C or a script calls */
-                   ANameHash handed; int *by_name; int nby_name, by_name_cap, foreign; } dsn;
+                   ANameHash handed; int *by_name; int nby_name, by_name_cap, foreign;
+                   /* the sends given the names their method's callers write, how many each has, and the bodies
+                      taken back in by then (dsend_param_names_again) */
+                   struct { int id, n; } *by_param; int nby_param, by_param_cap, woken; } dsn;
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
      set, or a computed name's list after its prefix and suffix filter),

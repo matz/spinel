@@ -38032,7 +38032,10 @@ static void an_park_tree(NodeTable *nt, AnParked *p, int id) {
   nt_node_park(nt, id, &p->k[p->n], &p->f[p->n]);
   p->n++;
 }
+static int g_park_woken;   /* (how many bodies were taken back in: an_reach_woken) */
+int an_reach_woken(void) { return g_park_woken; }
 static void an_unpark(Compiler *c, int s) {
+  g_park_woken++;
   AnParked *p = &g_park[s];
   for (int i = p->n - 1; i >= 0; i--) nt_node_unpark((NodeTable *)c->nt, p->id[i], p->k[i], p->f[i]);
   free(p->id); free(p->k); free(p->f);

@@ -1976,6 +1976,7 @@ int pum_name_is_implicit_callback(const char *nm);   /* the names builtin code c
 /* The fixpoint's rounds infer the methods a run may reach alone (analyze.c; SPINEL_REACH_SKIP=0 infers them all) */
 int an_reach_skip_on(void);
 void an_reach_live_update(Compiler *c);
+int an_reach_woken(void);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
 int sym_block_open(Compiler *c, int id);

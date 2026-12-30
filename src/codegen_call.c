@@ -17541,7 +17541,10 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
           if (!declared) continue;
         }
       }
-      else if (!call_attr_target(c, id, k, vnm, CT_ATTR, NULL)) continue;
+      /* (Enumerable's own method, which the builtin arms answer, where the class makes it protected) */
+      else if (!call_attr_target(c, id, k, vnm, CT_ATTR, NULL) &&
+               !(plain && core_method_vis("Enumerable", vnm, 0, NULL) > 0 && comp_enum_reaches(c, k) > 0 &&
+                 cplan_method_vis(c, id, k, vnm, 0, NULL) == SP_VIS_PROTECTED)) continue;
       /* undefined unless a class below the `undef` declares the reader
          again, or an alias of that name (comp_is_undeffed_in_chain stops
          only at a method; a reader is not inherited past an `undef`, so a

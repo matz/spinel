@@ -9932,6 +9932,32 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
   }
   if (transform_bang_walk(c, id, recv, late)) return;
   int blk = nt_ref(nt, id, "block");
+  /* `&b`, a local (or the anonymous `&`), can be nil when the call runs, and the answer is then the receiver's own
+     Enumerator: `b.nil? ? h.transform_values! : <the splice>` */
+  int fwd = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode && (fwd < 0 || nt_kind(nt, fwd) == NK_LocalVariableReadNode) &&
+      !nt_safe_nav(nt, id) && !nt_int(nt, id, "dyn_arm", 0) && nt_ref(nt, id, "arguments") < 0) {
+    int base = nt->count;
+    int bare = te_call(nt, nt_clone_subtree(nt, recv), nm, -1, -1);
+    int x = te_call(nt, recv, nm, -1, blk);
+    int pred = fwd >= 0 ? te_call(nt, nt_clone_subtree(nt, fwd), "nil?", -1, -1) : te_call(nt, -1, "block_given?", -1, -1);
+    int ifn = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+    if (bare >= 0 && x >= 0 && pred >= 0 && ifn >= 0 && els >= 0) {
+      nt_mark_builtin_call(nt, bare);
+      nt_mark_builtin_call(nt, pred);
+      nt_copy_loc(nt, x, id);
+      nt_copy_loc(nt, bare, id);
+      nt_node_set_ref(nt, ifn, "predicate", pred);
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, fwd >= 0 ? bare : x));
+      nt_node_set_ref(nt, els, "statements", te_stmts1(nt, fwd >= 0 ? x : bare));
+      nt_node_set_ref(nt, ifn, "subsequent", els);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
+      comp_grow_node_arrays(c);
+      if (late) comp_stamp_nodes_from(c, base, id);
+      id = x;
+    }
+  }
   int inner = nt_new_node(nt, "CallNode");
   int rargs = nt_new_node(nt, "ArgumentsNode");
   if (inner >= 0 && rargs >= 0) {

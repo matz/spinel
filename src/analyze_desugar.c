@@ -46868,19 +46868,20 @@ static int csb_split(Compiler *c, int id, const char *nm) {
   comp_stamp_new_nodes(c, base, sc, cb);
   mm_copy_facts(c, nt->count);
   Scope *s = comp_scope_of(c, id);
-  if (s) scope_local_intern(s, rn);
+  if (s) lv_set_type(scope_local_intern(s, rn), TY_POLY);   /* (typed here, so that this round's passes see the call) */
   if (nt_kind(nt, blk) == NK_BlockNode) csb_own_locals(c, nt, s, blk, comp_node_tag(c, own));
   c->an.pivs_hold_ready = 0;
   return 1;
 }
 /* Is call id one desugar_cls_value_blocks is to split: a builtin's name with a block, on a boxed value that may be
    a class with a method of its own by that name? (Where an object of a class with such a method may come too, the
-   call is dispatched on every class already; a block that defines a method or class can't stand twice.) */
+   call is dispatched on every class already; a block that defines a method or class can't stand twice; an arm of a
+   split by the receiver's class, enum_split_build, has an object of that class.) */
 int cls_value_block_waits(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   if (!nm || !ad_namelist_has(&ad_caches(c)->cls_side, nm) || csb_block(nt, id) < 0 || nt_ref(nt, id, "receiver") < 0 ||
-      nt_int(nt, id, "cls_split", 0) || !comp_name_answered(c, nm, 1) ||
+      nt_int(nt, id, "cls_split", 0) || nt_int(nt, id, "enum_ver_arm", 0) || !comp_name_answered(c, nm, 1) ||
       cplan_builtin_call(c, id) || csb_defines(nt, csb_block(nt, id))) return 0;
   /* (a class written by its name is called directly, and so is self: desugar_cls_side_helpers) */
   if (nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode || const_node_class_index(c, nt_ref(nt, id, "receiver")) >= 0) return 0;
@@ -47664,6 +47665,7 @@ static void bec_keep_split_marks(NodeTable *nt, int id, int own) {
   if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT)) nt_pass_flag_set(nt, own, NT_PF_ENUM_STREAM_SPLIT);
   int arm = (int)nt_int(nt, id, "enum_ver_arm", 0);
   if (arm) nt_node_set_int(nt, own, "enum_ver_arm", arm);
+  if (nt_int(nt, id, "cls_split", 0)) nt_node_set_int(nt, own, "cls_split", 1);   /* (nor by csb_split) */
 }
 /* Wrap `id` in `(__enumrecv = recv; if pred ... else ...)` when runtime dispatch or safe-nav is needed.
    Returns 1 on success, -1 on allocation failure. */

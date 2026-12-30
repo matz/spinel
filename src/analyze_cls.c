@@ -2540,7 +2540,7 @@ static void cf_all_params_at(CF *f, int mi, int line) {
    slot's type, so whoever calls the method, the parameter holds that builtin
    and nothing else */
 TyKind ext_param_scalar(const LocalVar *lv) {
-  TyKind t = lv && lv->ext_abi && lv->rbs_seeded && !lv->rbs_nilable ? lv->rbs_type : TY_UNKNOWN;
+  TyKind t = lv && lv->rbs_seeded && !lv->rbs_nilable ? lv->rbs_type : TY_UNKNOWN;
   /* (under --int-overflow=promote an Integer's slot is a boxed sp_RbVal
      the entry does not check, so it holds what the host passes) */
   if (t == TY_INT && g_promote_mode) return TY_UNKNOWN;
@@ -2552,7 +2552,7 @@ static void cf_host_params_at(CF *f, int mi, int line) {
   Scope *m = &f->c->scopes[mi];
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-    TyKind t = ext_param_scalar(lv);
+    TyKind t = lv && lv->ext_abi ? ext_param_scalar(lv) : TY_UNKNOWN;
     if (t == TY_UNKNOWN) { cf_add_set_at(f, cf_param_el(f, mi, i), CF_ALL, line); continue; }
     unsigned long long bk[CLS_BK_WORDS] = { 0 };
     if (t == TY_BOOL) { cf_bk_bit(bk, CORE_TRUECLASS); cf_bk_bit(bk, CORE_FALSECLASS); }

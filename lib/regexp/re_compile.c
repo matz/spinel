@@ -16,6 +16,7 @@
 #ifdef RE_UNICODE_CTYPE
 #include "re_prop.h"
 #include "re_script.h"
+#include "re_block.h"
 #endif
 
 /* A class instruction (RE_CLASS, RE_NCLASS) names its class by id in
@@ -1647,9 +1648,13 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
    anywhere else they are refused, as every other property is. */
 
 /* Room for the longest name looked up, once normalized. */
+#ifdef RE_UNICODE_CTYPE
+#define RE_PROP_NAME_MAX RE_BLOCK_NAME_MAX
+#else
 #define RE_PROP_NAME_MAX 32
+#endif
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID, RE_PROP_BLOCK };
 
 /* The Unicode properties a POSIX name is another spelling of: CRuby reads
    \p{Alphabetic} and \p{Alpha} from one table. They are names of a property
@@ -1883,6 +1888,13 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
       return RE_PROP_RANGE;
     }
   }
+  if (n > 2 && norm[0] == 'i' && norm[1] == 'n') {
+    idx = prop_find_name(re_block_names, norm + 2);
+    if (idx >= 0) {
+      *want = (uint32_t)idx;
+      return RE_PROP_BLOCK;
+    }
+  }
   idx = prop_find_name(re_script_names, norm);
   if (idx >= 0) {
     *want = (uint32_t)idx;
@@ -2057,6 +2069,10 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
       const prop_span *spans = prop_ranges[want].spans;
       for (size_t i = 0; i < prop_ranges[want].count; i++)
         class_add_span(c, set, spans[i].lo, spans[i].hi);
+    }
+    else if (kind == RE_PROP_BLOCK) {
+      for (size_t i = re_block_first[want]; i < re_block_first[want + 1]; i++)
+        class_add_span(c, set, re_block_ranges[i][0], re_block_ranges[i][1]);
     }
     else if (kind == RE_PROP_SCRIPT) {
       class_add_packed_runs(c, set, re_script_runs, RE_SCRIPT_RUN_SIZE,

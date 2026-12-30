@@ -1866,13 +1866,14 @@ but `Cn`. The emoji properties are `Emoji`, `Emoji_Presentation` (`EPres`),
 `XID_Continue` are the identifier properties. Names match as CRuby matches them: case, `_`, `-` and spaces make no difference. Under `/i` a
 property folds as the class of its members would (`/\p{Lu}/i` holds "e"), and
 a negated one follows CRuby: `\P{Lu}` under `/i` holds no cased letter, while
-`[\P{Lu}]` holds them all. Another binary property (`\p{Math}`), an age, a
-block and every other name raise `RegexpError` naming the property, and a
-property cannot end a range (`[a-\p{L}]`). The
-tables come from the Unicode 17.0.0 database (`lib/regexp/re_prop.h`, about
-18KB); the ASCII build (see the fold note above) leaves them out, answers the
-POSIX names from ASCII as its brackets do, and refuses the categories and the
-emoji properties rather than answer them from ASCII.
+`[\P{Lu}]` holds them all. A block such as `\p{In_Arrows}` holds the code points
+in the block, including unassigned ones. `\p{In_No_Block}` holds the
+gaps between blocks. An unsupported binary property (`\p{Math}`), an age
+or an unknown name raises `RegexpError` naming the property. A property
+cannot end a range (`[a-\p{L}]`). The tables come from the Unicode 17.0.0
+database (`lib/regexp/re_prop.h` and `lib/regexp/re_block.h`). The ASCII
+build leaves the tables out, answers the POSIX names from ASCII as its
+brackets do, and refuses categories, blocks and emoji properties.
 
 **A regexp construct the engine does not carry is refused, not read as its
 letters.** Inside a character class CRuby reads `\K`, `\R` and `\X` as the

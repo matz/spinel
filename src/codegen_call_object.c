@@ -1221,9 +1221,10 @@ static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int rec
              self_is_val ? "" : "*", tr,
              rb.p ? rb.p : (self_is_val ? "{0}" : "NULL"));
   free(rb.p);
+  /* (a local's receiver too where the parameters are bound first: a default may assign the local) */
   if (!self_is_val && ie_self_cls < 0 && g_cg.arm.ie_poly_node != id &&
-      operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv) &&
-      ((fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) ||
+      ((operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv) &&
+        fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) ||
        (!(ie_tramp ? ie_tramp == 2 : ieop == IEOP_EXEC) && ie_binds_before_recv(nt, blk)))) {
     emit_indent(g_pre, g_indent); emit_gc_root_tmp(c, rtype, tr, g_pre); buf_puts(g_pre, "\n");
   }

@@ -49,6 +49,9 @@ bad = 0
   made(i).instance_eval { |b, c = fill(i)| bad += 1 unless b.v == [i, i.to_s] && c.size == 2 }
 end
 p bad
+x = made(1)
+x.instance_eval { |a = (x = made(2); fill(1)), b| p a, b.v }   # a default that assigns the receiver's local
+p x.v
 
 # instance_exec converts a splatted argument for a block without parameters too
 class Listed

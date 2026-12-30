@@ -11,3 +11,11 @@ q = IntegerQueries
     p e.message
   end
 end
+[1, 2**70, "x", 1.5, nil].each do |v|
+  calls = 0
+  p [q.integer? { calls += 1; v }, calls]
+end
+[1, 1.5, nil].each do |v|
+  calls = 0
+  p [q.float? { calls += 1; v }, calls]
+end

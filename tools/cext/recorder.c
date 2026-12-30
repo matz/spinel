@@ -357,6 +357,7 @@ VALUE rb_exc_new(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED(
 VALUE rb_exc_new_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_exc_new_cstr"); }
 VALUE rb_exc_new_str(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_exc_new_str"); }
 void rb_jump_tag(int n) { (void)n;DENIED("rb_jump_tag"); }
+void rb_sys_fail_str(VALUE msg) { (void)msg;DENIED("rb_sys_fail_str"); }
 void rb_sys_fail(const char *s) { (void)s;DENIED("rb_sys_fail"); }
 VALUE rb_syserr_new(int e,const char *s) { (void)e;(void)s;DENIED("rb_syserr_new"); }
 VALUE rb_syserr_new_str(int e,VALUE s) { (void)e;(void)s;DENIED("rb_syserr_new_str"); }

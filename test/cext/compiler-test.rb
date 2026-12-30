@@ -89,14 +89,14 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [], cc: nil, program: name)
+def cruby_oracle(name, assembly: [], cc: nil, program: name, libs: nil)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     recorded = File.join(ROOT, "test/cext/compiler/#{program}.rb.expected")
     program = File.join(ROOT, "test/cext/compiler/#{program}.rb")
     archive = File.join(tmp, "#{name}.a")
     machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
-    CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
+    CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine], libs: libs,
       output: File.join(tmp, "#{name}.json"), declarations: File.join(tmp, "#{name}.rb"),
       object_archive: archive)
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
@@ -166,6 +166,7 @@ cruby_oracle('errraise')
 cruby_oracle('raise_program_class')
 cruby_oracle('initpath')
 cruby_oracle('encraise')
+cruby_oracle('sysstr', libs: [])
 cruby_oracle('conversions')
 cruby_oracle('string_concat')
 cruby_oracle('arycheck')

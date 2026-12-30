@@ -336,6 +336,12 @@ VALUE rb_rescue2(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE)
     return rescue(body, arg, handler, handler_arg, Qnil, &classes);
 }
 
+sp_Exception *sp_syserr_new_v(sp_int, const sp_RbVal *);
+void rb_sys_fail_str(VALUE message) {
+    int error = errno;
+    sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
+    rb_exc_raise(box_exception(sp_syserr_new_v(2, args)));
+}
 void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);

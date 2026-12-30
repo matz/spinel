@@ -2855,6 +2855,29 @@ owns the socket, and gives each line to the session.
     - a package of spinel, and `lib/` of Fluxpinel
   - `private`, `public` and `protected` on a method of the kernel are no
     error. The new visibility is that of a call of a script alone.
+- **A class of the script under String, Array, Hash or Time.** Its object
+  is a String, an Array, a Hash or a Time to the runtime, so a call in AOT
+  code runs the builtin method.
+  - Where the class has a method of the name (its own, one of a module, or
+    an `undef`), the call is an error (`fx_hook_ext_sub`):
+    `NotImplementedError`, with the message "compiled code does not call
+    Title#upcase: the class is one of a script, and the call runs the
+    builtin method". A call of any other name runs the builtin method, as
+    in CRuby.
+  - spinel writes the check ahead of each call on a boxed receiver, when
+    the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
+    It costs one test of a flag, which the first class of this kind sets.
+  - No check is there for `to_s`, `inspect`, `==`, `===` and `<=>` (and `<`
+    and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
+    of a String): a hook of the runtime runs the method of the script.
+  - These run the builtin method, and give no error:
+    - a call whose receiver has a static type, such as a parameter that
+      only Strings reach
+    - a conversion that no call names: `[*x]`, `f(&x)`, and `x.hash` and
+      `x.eql?` of a key of a Hash
+    - a call that the runtime makes on an element: `sort`, `sum`, `join`
+  - A method that only the script's class has (`Title#shout`) is a
+    NoMethodError in AOT code, and `respond_to?` answers false there.
 
 ### 5.2 eval
 

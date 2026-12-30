@@ -1,0 +1,150 @@
+PlainText upcase "AB"
+PlainText size 2
+PlainText size_safe 2
+PlainText size_sent 2
+PlainText size_of_each [2]
+PlainText fetch "a"
+PlainText store "z"
+PlainText store_or "a"
+PlainText add "abab"
+PlainText add_to "abab"
+PlainText append 3
+PlainText empty 2
+PlainText to_s "ab"
+PlainText text "ab"
+PlainText inspect "\"ab\""
+PlainText equal false
+PlainText unequal true
+PlainText answers [true, true]
+PlainText kind [true, false, false]
+PlainText nil false
+PlainList size 2
+PlainList size_safe 2
+PlainList size_sent 2
+PlainList size_of_each [2]
+PlainList fetch 3
+PlainList store "z"
+PlainList store_or 3
+PlainList map [3, 4]
+PlainList detect 3
+PlainList walk true
+PlainList indexed 2
+PlainList sort_by 2
+PlainList each_slice true
+PlainList add [3, 4, 3, 4]
+PlainList add_to [3, 4, 3, 4]
+PlainList append 3
+PlainList empty 2
+PlainList to_s "[3, 4]"
+PlainList text "[3, 4]"
+PlainList inspect "[3, 4]"
+PlainList equal false
+PlainList unequal true
+PlainList answers [true, false]
+PlainList kind [false, true, false]
+PlainList nil false
+PlainTable size 1
+PlainTable size_safe 1
+PlainTable size_sent 1
+PlainTable size_of_each [1]
+PlainTable fetch 1
+PlainTable store "z"
+PlainTable store_or 1
+PlainTable map [[0, 1]]
+PlainTable detect [0, 1]
+PlainTable walk true
+PlainTable indexed 1
+PlainTable sort_by 1
+PlainTable each_slice true
+PlainTable empty 2
+PlainTable to_s "{0 => 1}"
+PlainTable text "{0 => 1}"
+PlainTable inspect "{0 => 1}"
+PlainTable equal false
+PlainTable unequal true
+PlainTable answers [true, false]
+PlainTable kind [false, false, true]
+PlainTable nil false
+Text upcase NotImplementedError: compiled code does not call Text#upcase: the class is one of a script, and the call runs the builtin method
+Text size NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
+Text size_safe NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
+Text size_sent NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
+Text size_of_each NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
+Text fetch "a"
+Text store "z"
+Text store_or "a"
+Text add NotImplementedError: compiled code does not call Text#+: the class is one of a script, and the call runs the builtin method
+Text add_to NotImplementedError: compiled code does not call Text#+: the class is one of a script, and the call runs the builtin method
+Text append NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method
+Text empty NotImplementedError: compiled code does not call Text#empty?: the class is one of a script, and the call runs the builtin method
+Text to_s "text"
+Text text "ab"
+Text inspect "\"ab\""
+Text equal true
+Text unequal false
+Text answers [true, true]
+Text kind [true, false, false]
+Text nil false
+List size NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
+List size_safe NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
+List size_sent NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
+List size_of_each NotImplementedError: compiled code does not call List#size: the class is one of a script, and the call runs the builtin method
+List fetch NotImplementedError: compiled code does not call List#[]: the class is one of a script, and the call runs the builtin method
+List store "z"
+List store_or NotImplementedError: compiled code does not call List#[]: the class is one of a script, and the call runs the builtin method
+List map NotImplementedError: compiled code does not call List#map: the class is one of a script, and the call runs the builtin method
+List detect NotImplementedError: compiled code does not call List#detect: the class is one of a script, and the call runs the builtin method
+List walk NotImplementedError: compiled code does not call List#each: the class is one of a script, and the call runs the builtin method
+List indexed NotImplementedError: compiled code does not call List#each_with_index: the class is one of a script, and the call runs the builtin method
+List sort_by NotImplementedError: compiled code does not call List#sort_by: the class is one of a script, and the call runs the builtin method
+List each_slice NotImplementedError: compiled code does not call List#each_slice: the class is one of a script, and the call runs the builtin method
+List add NotImplementedError: compiled code does not call List#+: the class is one of a script, and the call runs the builtin method
+List add_to NotImplementedError: compiled code does not call List#+: the class is one of a script, and the call runs the builtin method
+List append NotImplementedError: compiled code does not call List#<<: the class is one of a script, and the call runs the builtin method
+List empty 2
+List to_s "[3, 4]"
+List text "[3, 4]"
+List inspect "list"
+List equal false
+List unequal true
+List answers [true, false]
+List kind [false, true, false]
+List nil NotImplementedError: compiled code does not call List#nil?: the class is one of a script, and the call runs the builtin method
+Table size NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
+Table size_safe NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
+Table size_sent NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
+Table size_of_each NotImplementedError: compiled code does not call Table#size: the class is one of a script, and the call runs the builtin method
+Table fetch 1
+Table store NotImplementedError: compiled code does not call Table#[]=: the class is one of a script, and the call runs the builtin method
+Table store_or 1
+Table map NotImplementedError: compiled code does not call Table#map: the class is one of a script, and the call runs the builtin method
+Table detect [0, 1]
+Table walk true
+Table indexed 1
+Table sort_by 1
+Table each_slice true
+Table empty 2
+Table to_s "{0 => 1}"
+Table text "{0 => 1}"
+Table inspect "{0 => 1}"
+Table equal false
+Table unequal true
+Table answers NotImplementedError: compiled code does not call Table#respond_to?: the class is one of a script, and the call runs the builtin method
+Table kind [false, false, true]
+Table nil false
+Moment add TypeError: time + time?
+Moment add_to TypeError: time + time?
+Moment to_s "1970-01-01 09:00:00 +0900"
+Moment text "1970-01-01 09:00:00 +0900"
+Moment inspect "1970-01-01 09:00:00 +0900"
+Moment equal false
+Moment unequal true
+Moment answers [false, false]
+Moment kind [false, false, false]
+Moment year NotImplementedError: compiled code does not call Moment#year: the class is one of a script, and the call runs the builtin method
+Moment nil false
+Under NotImplementedError: compiled code does not call Under#size: the class is one of a script, and the call runs the builtin method
+With NotImplementedError: compiled code does not call Sized#size: the class is one of a script, and the call runs the builtin method
+Before NotImplementedError: compiled code does not call Sized#size: the class is one of a script, and the call runs the builtin method
+Without NotImplementedError: compiled code does not call Without#size: the class is one of a script, and the call runs the builtin method
+Below NotImplementedError: compiled code does not call Text#size: the class is one of a script, and the call runs the builtin method

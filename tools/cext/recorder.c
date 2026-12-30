@@ -347,6 +347,7 @@ VALUE rb_rescue(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b) { (vo
 VALUE rb_rescue2(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b,...) { (void)f;(void)a;(void)g;(void)b;DENIED("rb_rescue2"); }
 VALUE rb_exc_new(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_exc_new"); }
 VALUE rb_exc_new_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_exc_new_cstr"); }
+VALUE rb_exc_new_str(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_exc_new_str"); }
 void rb_jump_tag(int n) { (void)n;DENIED("rb_jump_tag"); }
 void rb_sys_fail(const char *s) { (void)s;DENIED("rb_sys_fail"); }
 void rb_bug(const char *s,...) { (void)s;DENIED("rb_bug"); }

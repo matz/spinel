@@ -691,6 +691,14 @@ void sp_cext_yield_last(sp_Proc *block, int cls) {
   sp_BoundMethod *m = block->fn == (void *)sp_method_proc_entry ? (sp_BoundMethod *)block->cap : NULL;
   if (!m || (m->thunk && !m->unbound)) _sp_proc_kwpos = 1;
 }
+sp_RbVal sp_cext_big_cmp(sp_RbVal a, sp_RbVal b) {
+  sp_bool comparable;
+  /* a Complex with an imaginary part has no order against an Integer */
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p &&
+      sp_complex_im_f(*(sp_Complex *)b.v.p) != 0.0) return sp_box_nil();
+  sp_int order = sp_poly_cmp(a, b, &comparable);
+  return comparable ? sp_box_int(order) : sp_box_nil();
+}
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */
 double sp_cext_num2dbl(sp_RbVal v) {

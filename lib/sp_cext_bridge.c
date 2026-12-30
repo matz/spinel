@@ -581,6 +581,74 @@ size_t rb_absint_numwords(VALUE value,size_t width,size_t *unused) {
     if(unused)*unused=remainder ? width-remainder : 0;
     return bits/width+(remainder!=0);
 }
+/* other.coerce(big), private or through method_missing, as CRuby asks for it;
+ * Qundef says there is none */
+static VALUE big_coerce_call(VALUE data) {
+    const VALUE *pair=(const VALUE *)data;
+    return rb_funcall(pair[1],rb_intern("coerce"),1,pair[0]);
+}
+static VALUE big_coerce_missing(VALUE data,VALUE error) {
+    const VALUE *pair=(const VALUE *)data;
+    if(!strcmp(rb_obj_classname(error),"NoMethodError") &&
+       rb_funcall(error,rb_intern("name"),0)==ID2SYM(rb_intern("coerce")) &&
+       rb_funcall(error,rb_intern("receiver"),0)==pair[1])return Qundef;
+    rb_exc_raise(error);
+}
+/* the Method of a hook that the object's class has in place of Kernel's, else
+ * nil; nil too where the lookup fails, as with a `method` of the program's own */
+static VALUE big_hook_lookup(VALUE data) {
+    const VALUE *ask=(const VALUE *)data;
+    VALUE m=rb_funcall(ask[0],rb_intern("method"),1,ask[1]);
+    return rb_funcall(m,rb_intern("owner"),0)==rb_mKernel ? Qnil : m;
+}
+static VALUE big_hook_none(VALUE data,VALUE error) { (void)data; (void)error; return Qnil; }
+static VALUE big_hook(VALUE value,const char *name) {
+    VALUE ask[2]={value,ID2SYM(rb_intern(name))};
+    return rb_rescue2(big_hook_lookup,(VALUE)ask,big_hook_none,(VALUE)ask,rb_eStandardError,(VALUE)0);
+}
+/* whether CRuby leaves coerce uncalled: a respond_to? of the class's own
+ * answers false, or such a respond_to_missing? does and there is no method */
+static int big_coerce_denied(VALUE value) {
+    VALUE sym=ID2SYM(rb_intern("coerce"));
+    if(rb_obj_is_kind_of(value,rb_cObject)!=Qtrue)
+        return RTEST(rb_funcall(rb_obj_class(value),rb_intern("method_defined?"),1,ID2SYM(rb_intern("respond_to?")))) &&
+            !RTEST(rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue));
+    VALUE hook=big_hook(value,"respond_to?");
+    int one=!NIL_P(hook) && rb_funcall(hook,rb_intern("arity"),0)==INT2FIX(1);
+    if(!NIL_P(hook) && !RTEST(one ? rb_funcall(value,rb_intern("respond_to?"),1,sym)
+                                  : rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue)))return 1;
+    return !NIL_P(big_hook(value,"respond_to_missing?")) &&
+        !RTEST(one ? rb_funcall(value,rb_intern("respond_to?"),1,sym)
+                   : rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue)) &&
+        !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue));
+}
+/* a Numeric without a coerce of its own has Numeric's, which reads to_f: a
+ * respond_to? that passes on to super does not deny that one */
+static int big_numeric_coerce(VALUE value) {
+    if(rb_obj_is_kind_of(value,rb_cNumeric)!=Qtrue)return 0;
+    VALUE klass=rb_obj_class(value),sym=ID2SYM(rb_intern("coerce"));
+    return !RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,sym)) &&
+        !RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,sym));
+}
+VALUE rb_big_cmp(VALUE a,VALUE b) {
+    /* an object of the program's own, a Numeric too, is asked to coerce before
+     * the runtime reads its to_f */
+    sp_RbVal other=sp_cext_rbval(b);
+    int own=other.tag==SP_TAG_OBJ && other.cls_id>=0;
+    if(!own) {
+        VALUE result=sp_cext_value(sp_cext_big_cmp(sp_cext_rbval(a),other));
+        /* (a Float or a Complex has its whole answer here) */
+        if(!NIL_P(result) || RB_TYPE_P(b,T_FLOAT) || RB_TYPE_P(b,T_COMPLEX))return result;
+    }
+    VALUE operands[2]={a,b};
+    if(!(own && big_numeric_coerce(b)) && big_coerce_denied(b))return Qnil;
+    VALUE pair=rb_rescue2(big_coerce_call,(VALUE)operands,big_coerce_missing,(VALUE)operands,rb_eStandardError,(VALUE)0);
+    if(pair==Qundef)return own ? sp_cext_value(sp_cext_big_cmp(sp_cext_rbval(a),other)) : Qnil;
+    if(NIL_P(pair))return Qnil;
+    if(!RB_TYPE_P(pair,T_ARRAY) || RARRAY_LEN(pair)!=2)
+        rb_raise(rb_eTypeError,"coerce must return [x, y]");
+    return rb_funcall(rb_ary_entry(pair,0),rb_intern("<=>"),1,rb_ary_entry(pair,1));
+}
 long long rb_big2ll(VALUE value) {
     sp_RbVal number=integer(value);
     if(number.tag==SP_TAG_INT)return (long long)number.v.i;

@@ -2,6 +2,8 @@
    scalar/object/value/range/poly), split out of codegen_call.c. Pure code
    movement, no logic change. */
 
+#define SP_CODEGEN_ALLOW_NODE_MUT
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "order_plan.h"
 #include "implicit_calls.h"
@@ -756,7 +758,7 @@ const char *conv_builtin_class_name(TyKind t) {
   if (t == TY_REGEX) return "Regexp";
   return "Object";
 }
-/* conv_to_ary_impossible, obj_no_to_str, and conv_to_ary_misfit are defined in call_plan.c. */
+/* obj_no_to_str and conv_to_ary_misfit are defined in call_plan.c. */
 
 /* find_index { |x| cond } / index { |x| cond } / rindex { |x| cond } on an
    array of kind `k` ("Int", ..., "Poly") - the index or nil (rindex scans
@@ -13351,6 +13353,7 @@ static int emit_object_native_call(Compiler *c, int id, Buf *b, const NodeTable 
                                    int argc, const int *argv) {
   int ncid = comp_native_answer_class(c, cid, name);
   if (ncid < 0) return 0;
+  if (ncid == cid && emit_subclass_dispatch(c, id, recv, rt, name, b)) return 1;
   if (is_object_copy(name)) check_stringio_sub_copy(c, id, cid, name, argc);
   CgNsubCast sv_nc = g_nsub_cast;
   if (ncid != cid) { g_nsub_cast.node = recv; g_nsub_cast.type = c->classes[ncid].c_struct; }
@@ -18450,7 +18453,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
    (a negative cls_id) takes `stmt`, which asks the runtime's map. Nothing
    without the flag. */
 static void emit_bivar_arm(Compiler *c, int tv, const char *stmt, Buf *b) {
-  if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
+  /* (an object of a host's class: the map asks the host, sp_ext_object_fn) */
+  if (ext_classes_on()) {
+    buf_puts(b, " default: if (");
+    if (c->bivar_table) buf_printf(b, "_t%d.cls_id < 0 || ", tv);
+    buf_printf(b, "sp_ext_object_p(_t%d)) %s; break;", tv, stmt);
+  }
+  else if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
 }
 
 /* Render the selected storage only where an actual access is emitted. */
@@ -20583,6 +20592,12 @@ static SliceOperand hold_slice_operand(Compiler *c, int node, Buf *b) {
   return (SliceOperand){ t, handle, rooted };
 }
 
+/* Does a class of the program's have its own `def self.constants` or `self.class_variables`, for a boxed value's call
+   that is not the builtin's arm of their dispatch? */
+static int boxed_list_has_own(Compiler *c, int id, const char *name) {
+  return g_cg.fn.cls_tag_skip != id && !g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name);
+}
+
 /* Pre-face boxed receiver arms: reflection, Hash/String/Array slice, Integer
    Bignum surface, Range#overlap?, boxed to_a/to_ary/deconstruct, casecmp,
    upto, and 0-arg start_with?/end_with?. */
@@ -20658,7 +20673,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          NoMethodError CRuby raises */
       if (nt_ref(nt, id, "block") < 0 &&
           (argc == 0 || (argc == 1 && (nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode))) &&
-          !user_defines_or_reads(c, "constants")) {
+          !user_defines_or_reads(c, "constants") && !boxed_list_has_own(c, id, name)) {
         int tv = ++g_tmp, ta = ++g_tmp;
         TyKind ct = repr_of(c, id).as_ty;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
@@ -20676,7 +20691,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
       /* Module#class_variables on a boxed value that is a class: the switch a
          typed class value takes (emit_class_value_cvars); anything else is the
          NoMethodError CRuby raises */
-      if (nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "class_variables")) {
+      if (nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "class_variables") && !boxed_list_has_own(c, id, name)) {
         int tv = ++g_tmp;
         TyKind ct = repr_of(c, id).as_ty;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);

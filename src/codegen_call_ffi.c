@@ -1,4 +1,5 @@
 /* codegen_call_ffi.c -- callback arguments and their C trampolines. */
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_call_arms.h"
 

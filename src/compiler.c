@@ -821,6 +821,7 @@ static void comp_class_free(ClassInfo *ci) {
 static void comp_static_caches_free(Compiler *c);
 int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out) = NULL;
 int g_scopes_settled = 0;
+const char *g_ext_init_name = NULL;
 const char *g_ext_entries = NULL;
 const char *g_ext_classes = NULL;      /* --ext-class: classes whose instance methods the library exports by name */
 static unsigned char *g_breopen;
@@ -974,6 +975,8 @@ void comp_free(Compiler *c) {
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
   free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); root_kinds_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
+  for (int i = 0; i < c->nbmt_cls; i++) free(c->bmt_cls[i].name);
+  free(c->bmt_cls); c->bmt_cls = NULL; c->nbmt_cls = 0;
   free(c->send_param_memo);
   free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase); free(c->ntag.tbase);
   for (int k = 0; k < c->ntag.tag_cap; k++) if (c->ntag.tag[k] && *c->ntag.tag[k]) free(c->ntag.tag[k]);

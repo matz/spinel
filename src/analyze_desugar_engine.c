@@ -332,6 +332,7 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
         if (w) ani_add(&ix->attr_writers, v, id);
       }
     }
+    if (sn && is_remove_const_name(sn)) ix->has_remove_const = 1;
     if (sn && is_const_set_name(sn)) {
       SP_VEC_ENSURE(ix->const_set_calls, ix->cap_const_set, ix->n_const_set + 1, 16);
       ix->const_set_calls[ix->n_const_set++] = id;
@@ -621,32 +622,25 @@ static int engine_removes_const(NodeTable *nt, int id, const char *h, const char
   return !gone || sp_streq(gone, h) || sp_streq(gone, x);
 }
 
-/* Does library `h`, defined from source, define `X` as a class or module in
-   its body before guard `in` runs? Then `defined?(h::X)` is "constant": the
-   library's class, a statement of the top level of its file, defines X
-   unconditionally, every writer of `h` is such a class, nothing removes `h`
-   or `X` (engine_removes_const), and the load record orders that class ahead
-   of the guard (the order the program runs them in, whichever file holds the
-   class and however its require stands, a BEGIN block included). A guard
-   inside the class itself is not asked. */
-static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, int in) {
+/* Does a top-level class or module h define X directly before the guard?
+   A conditional opening, reassignment or removal leaves the guard in place. */
+static int engine_namespace_defines(Compiler *c, const char *h, const char *x, int in, const EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int first = -1, nk = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id)
-    if (engine_removes_const(nt, id, h, x)) return 0;
-  const NodeKind *kinds = elab_const_write_kinds(&nk);
-  for (int k = 0; k < nk; k++)
-    NT_FOREACH_KIND(nt, kinds[k], id) {
-      const char *wn = engine_written(nt, id);
-      if (!wn || !sp_streq(wn, h)) continue;
-      int cp = nt_is_class_or_mod_kind(nt_kind(nt, id)) ? nt_ref(nt, id, "constant_path") : -1;
-      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !engine_surely_top_stmt(c, id)) return 0;
-      int bn = 0; const int *b = nt_arr(nt, nt_ref(nt, id, "body"), "body", &bn);
-      for (int i = 0; i < bn && first < 0; i++) {
-        int bp = nt_is_class_or_mod_kind(nt_kind(nt, b[i])) ? nt_ref(nt, b[i], "constant_path") : -1;
-        if (bp >= 0 && nt_kind(nt, bp) == NK_ConstantReadNode && sp_streq(nt_str(nt, bp, "name"), x)) first = id;
-      }
+  int first = -1;
+  if (ix->has_remove_const) {
+    NT_FOREACH_KIND(nt, NK_CallNode, id)
+      if (engine_removes_const(nt, id, h, x)) return 0;
+  }
+  for (int w = ani_first(&ix->written, h); w < ix->written.n && sp_streq(ix->written.e[w].name, h); w++) {
+    int id = ix->written.e[w].v;
+    int cp = nt_is_class_or_mod_kind(nt_kind(nt, id)) ? nt_ref(nt, id, "constant_path") : -1;
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !engine_surely_top_stmt(c, id)) return 0;
+    int bn = 0; const int *b = nt_arr(nt, nt_ref(nt, id, "body"), "body", &bn);
+    for (int i = 0; i < bn && first < 0; i++) {
+      int bp = nt_is_class_or_mod_kind(nt_kind(nt, b[i])) ? nt_ref(nt, b[i], "constant_path") : -1;
+      if (bp >= 0 && nt_kind(nt, bp) == NK_ConstantReadNode && sp_streq(nt_str(nt, bp, "name"), x)) first = id;
     }
+  }
   const int *par = nt_parents(nt);
   return first >= 0 && !(in >= 0 && nt_within(par, in, first)) && elab_order(c, first, in) == PROG_BEFORE;
 }
@@ -1065,7 +1059,8 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
     if (x && below >= 0 && nt_kind(nt, v) == NK_ConstantReadNode && engine_source_lib(nt, x)) {
       const char *lib = x;
       x = nt_str(nt, below, "name");
-      if (below == nt_ref(nt, e, "value") && engine_source_lib_defines(c, lib, x, in)) return 0;
+      engine_abs_ix_ensure(c, ix);
+      if (below == nt_ref(nt, e, "value") && engine_namespace_defines(c, lib, x, in, ix)) return 0;
     }
     /* `unless defined?(::A::B)` around B's only declaration (a reload
        guard: discourse's Discourse::VERSION) is absent there, whatever A
@@ -1077,7 +1072,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
         !is_builtin_module_name(leaf) && !is_builtin_exception_name(leaf)) {
       engine_abs_ix_ensure(c, ix);
       int inside = 0, outside = 0;
-      for (int i = ani_first(&ix->written, leaf); !outside && i < ix->written.n && sp_streq(ix->written.e[i].name, leaf); i++) {
+      for (int i = ani_first(&ix->written, leaf); !(inside && outside) && i < ix->written.n && sp_streq(ix->written.e[i].name, leaf); i++) {
         int id = ix->written.e[i].v;
         const char *w = engine_written(nt, id);
         if (!w || !sp_streq(w, leaf)) continue;
@@ -1085,6 +1080,8 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
         else if (!engine_exclusive_arms(nt, in, id)) outside = 1;
       }
       if (inside && !outside) return 1;
+      if (inside && below == val && x && sp_streq(x, nt_str(nt, v, "name")) &&
+          !engine_const_may_alias(nt, x, ix) && engine_namespace_defines(c, x, leaf, in, ix)) return 0;
     }
   }
   else if (en && sp_streq(en, "const_defined?") && nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, e, "receiver")))) {
@@ -3226,8 +3223,33 @@ static int desugar_const_guards(Compiler *c, const PreNtCtx *ctx, const unsigned
   return changed;
 }
 
+/* A top-level guard on a module's own predicate. Both the opening
+   containing the def and the guard must run in the main statement list. */
+static int pick_module_guard(NodeTable *nt, PickTree *t, const PreNtCtx *ctx, int root, int id) {
+  int pred = nt_ref(nt, id, "predicate");
+  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_safe_nav(nt, pred) || nt_ref(nt, pred, "block") >= 0 ||
+      nt_ref(nt, pred, "arguments") >= 0) return 0;
+  int recv = nt_ref(nt, pred, "receiver");
+  const char *nm = nt_str(nt, pred, "name");
+  if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || !nm || !strchr(nm, '?')) return 0;
+  if (!t->ord) pick_make(nt, t);
+  char mod[256];
+  if (!pick_resolve(nt, t, recv, mod, sizeof mod)) return 0;
+  int def = pick_predicate_def(nt, t, mod, nm, id);
+  if (def < 0 || nt_ref(nt, def, "receiver") < 0) return 0;
+  int owner = t->par[t->par[def]];   /* pick_predicate_def found the enclosing module */
+  if (t->par[owner] != root) return 0;
+  int used = 0;
+  Mv v;
+  if (!pre_nt_eval(nt, nt_ref(nt, def, "body"), ctx, 1, &v, &used, 0) || !used) return 0;
+  engine_settle_pred(nt, id, pred, mv_truthy(v));
+  engine_prune_dead_branch(nt, id, nt_kind(nt, id), mv_truthy(v));
+  return 1;
+}
+
 static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigned char *in_bo, int n0) {
   int changed = 0;
+  int root = ctx->has_remove_const || nt->has_cext_decls ? -1 : nt_ref(nt, nt_root(nt, 0), "statements");
   PickTree t = {0};
   if (!ctx->core_ops_reopened) NT_FOREACH_KIND(nt, NK_StatementsNode, body) {
     if (body >= n0) break;
@@ -3238,6 +3260,7 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
       if (at >= n) break;
       int w = st[at];
       NodeKind wk = nt_kind(nt, w);
+      if (body == root && nt_is_cond_kind(wk)) changed |= pick_module_guard(nt, &t, ctx, root, w);
       if (wk != NK_ConstantWriteNode && wk != NK_ConstantPathWriteNode) continue;
       int v = nt_ref(nt, w, "value");
       if (v < 0 || (nt_kind(nt, v) != NK_IfNode && nt_kind(nt, v) != NK_CaseNode)) continue;

@@ -5601,6 +5601,30 @@ int sp_aseq_boxed_part(sp_RbVal v, int which, sp_RbVal arg, sp_RbVal *out) {
   return 1;
 }
 
+/* String#== with a non-String operand: ask whether the operand responds
+   publicly to #to_str (row 13 when provided, else class probe), and then
+   return `operand == string`; to_str is not called. Row 13 can run the
+   respond_to? of the program, which can collect, so a and b have roots. */
+sp_bool sp_poly_str_eq_other(sp_RbVal a, sp_RbVal b) {
+  a = sp_arr_res(a);
+  b = sp_arr_res(b);
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  sp_RbVal _u;
+  int _f = 0;
+  if (sp_poly_is_user_obj(b) && b.v.p) {
+    int _has = sp_obj_conv_fn ? sp_obj_conv_fn((int)b.cls_id, b.v.p, 13, NULL) : 0;
+    if ((_has > 0 || (_has == 0 && sp_obj_to_str_fn && sp_obj_to_str_fn((int)b.cls_id, NULL, &_f).tag == SP_TAG_BOOL)) &&
+        sp_poly_user_cmp("==", b, a, &_u))
+      return sp_poly_truthy(_u);
+  } else if (b.tag == SP_TAG_CLASS && b.cls_id != SP_CLASS_BY_NAME && sp_obj_conv_fn &&
+             sp_obj_conv_fn(-1, &b, 13, NULL) > 0 && sp_class_eq_fn) {
+    sp_bool _ce = FALSE;
+    if (sp_class_eq_fn(b, a, &_ce)) return _ce;
+  }
+  return FALSE;
+}
+
 sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b);
   if (sp_aseq_boxed_p(a) && sp_aseq_boxed_p(b)) return sp_aseq_eq((sp_Enumerator *)a.v.p, (sp_Enumerator *)b.v.p);
   /* An Integer against a value that can never equal one -- `case op when 1`

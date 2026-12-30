@@ -3,6 +3,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
+#include "sp_str.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -604,6 +605,34 @@ VALUE rb_sym2str(VALUE symbol) {
     return sp_cext_value(sp_cext_sym2str((sp_sym)SYM2ID(symbol)));
 }
 VALUE rb_str_plus(VALUE a,VALUE b) { return sp_cext_value(sp_cext_str_plus(sp_cext_rbval(a),sp_cext_rbval(b))); }
+int rb_str_cmp(VALUE a,VALUE b) { return sp_str_cmp_bytes(RSTRING_PTR(a),RSTRING_PTR(b)); }
+extern sp_bool sp_poly_str_eq_other(sp_RbVal,sp_RbVal);
+static sp_bool str_equal_other_unlocked(sp_RbVal a,sp_RbVal b) {
+    unsigned depth=sp_cext_lock_suspend();
+    const int roots=sp_gc_nroots;
+    jmp_buf frame;
+    if(setjmp(frame)!=0){
+        CextExit left=cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots=roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    sp_bool eq=sp_poly_str_eq_other(a,b);
+    sp_exc_disarm(); sp_gc_nroots=roots;
+    sp_cext_lock_resume(depth);
+    return eq;
+}
+VALUE rb_str_equal(VALUE a,VALUE b) {
+    if(a==b)return Qtrue;
+    sp_RbVal ra=sp_cext_rbval(a), rb=sp_cext_rbval(b);
+    if(sp_rbval_is_string(ra) && sp_rbval_is_string(rb)){
+        const char *sa=sp_rbval_string_bytes(ra), *sb=sp_rbval_string_bytes(rb);
+        return sp_str_eq(sa ? sa : sp_str_empty, sb ? sb : sp_str_empty) ? Qtrue : Qfalse;
+    }
+    if(!sp_rbval_is_string(ra))return Qfalse;
+    return str_equal_other_unlocked(ra,rb) ? Qtrue : Qfalse;
+}
 int rb_proc_arity(VALUE proc) {
     sp_RbVal r=sp_cext_rbval(proc);
     if(r.tag!=SP_TAG_OBJ || r.cls_id!=SP_BUILTIN_PROC || !r.v.p)rb_raise(rb_eTypeError,"expected a Proc");

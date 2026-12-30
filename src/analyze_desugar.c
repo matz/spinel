@@ -61291,7 +61291,9 @@ void desugar_hook_param_defs(Compiler *c) {
       int body = fwd_new_node_like(nt, like, "StatementsNode"), cr = fwd_new_node_like(nt, like, "ConstantReadNode");
       nt_node_set_arr(nt, body, "body", run, nrun);
       nt_node_set_str(nt, cr, "name", name);
-      mods[nmods++] = cn_make_class(nt, like, 1, name, -1, body);
+      int hook_mod = cn_make_class(nt, like, 1, name, -1, body);
+      nt_node_set_int(nt, hook_mod, "hook_defs", 1);
+      mods[nmods++] = hook_mod;
       stmts[o++] = fwd_new_call(nt, base, "extend", cr);
     }
     nt_node_set_arr(nt, hb, "body", stmts, o);

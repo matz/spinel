@@ -29,7 +29,9 @@ module CextRecord
             strcmp strncmp strcpy strncpy strcat strchr strrchr strstr
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
-            __chkstk_darwin in6addr_any in6addr_loopback].freeze
+            __chkstk_darwin in6addr_any in6addr_loopback]
+  LIBC << "__darwin_check_fd_set_overflow" if RUBY_PLATFORM.include?("darwin")
+  LIBC.freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # Optimizers substitute these for operations such as memcmp and memset.
   # Leave platform-specific names available to extension libraries elsewhere.
@@ -153,7 +155,7 @@ module CextRecord
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
-    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
+    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_copy rb_fd_init rb_fd_isset rb_fd_max rb_fd_select
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf

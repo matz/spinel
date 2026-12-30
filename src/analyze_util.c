@@ -10234,6 +10234,8 @@ static int program_has_def_named(const NodeTable *nt, const char *name) {
   }
   return anh_has(&cset, name);
 }
+/* How often call_may_run_def asked for an inferred type. */
+static unsigned g_may_run_typed;
 /* May call n of name cn run a def of the program's? Not one on a builtin's value whose class the program gives no such
    method: every Struct has an `each` and a `map`, and `ARGV.each` is Array's beside them. A receiver not typed yet
    counts in send_name_waits (an_send_name_is_computed). */
@@ -10241,6 +10243,7 @@ static int call_may_run_def(Compiler *c, int n, const char *cn) {
   if (!program_has_def_named(c->nt, cn)) return 0;
   int r = nt_ref(c->nt, n, "receiver");
   if (r < 0) return 1;
+  g_may_run_typed++;
   TyKind t = infer_type(c, r);
   if (t == TY_STRING || t == TY_SYMBOL || t == TY_ENUMERATOR || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t))
     return comp_builtin_kind_reopen_mi(c, n, t, cn) >= 0;
@@ -10392,6 +10395,26 @@ static int name_call_keeps_spelling(const char *cn) {
    list) holds nothing the first look did not find */
 static ANameHash g_ino_seen;
 static int g_ino_open;
+/* The variables list_hands_outside_name answered no for: g_ino_clean where no inferred type was asked, kept until the
+   program's nodes, scopes or classes change; g_ino_clean_now where one was (it may still change), kept while one
+   container search runs. */
+static ANameHash g_ino_clean, g_ino_clean_now;
+static int g_ino_searching;
+static void ino_names_free(ANameHash *h) {
+  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
+  anh_free(h);
+  memset(h, 0, sizeof *h);
+}
+static void ino_clean_fresh(Compiler *c) {
+  static const NodeTable *nt;
+  static int count, nclasses;
+  static unsigned scopes;
+  static NtStamp st;
+  if (nt == c->nt && count == c->nt->count && nclasses == c->nclasses && scopes == c->scope_edit_gen &&
+      nt_stamp_holds(nt, st)) return;
+  nt = c->nt; count = nt->count; nclasses = c->nclasses; scopes = c->scope_edit_gen; st = nt_stamp(nt);
+  ino_names_free(&g_ino_clean);
+}
 static int ino_enter(Compiler *c, int r, int idx) {
   int o = nt_kind(c->nt, r) == NK_LocalVariableReadNode ? (int)(comp_scope_of(c, r) - c->scopes)
         : nt_kind(c->nt, r) == NK_InstanceVariableReadNode ? comp_ivar_owner(c, r) : -1;
@@ -10505,10 +10528,26 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
    the program's literals, as it does a capture's: dsend_slice_as_element) */
 static int list_hands_outside_name(Compiler *c, int n) {
   if (c->send_slices_read == 1) return 0;
+  /* (a container search asks this of the same variable once per write of the one that reads it, and once more for each
+     send: a variable that handed none is not walked again) */
+  char *clean = NULL;
+  if (!g_ino_open) {
+    int v = n >= 0 ? an_paren_tail(c->nt, n) : -1;
+    NodeKind k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
+    if ((nt_is_const_ref_kind(k) || nt_is_lvar_or_ivar_read_kind(k)) && nt_str(c->nt, v, "name")) {
+      ino_clean_fresh(c);
+      clean = g_crh_key(k, nt_str(c->nt, v, "name"), g_crh_owner(c, v), 0);
+      if (anh_has(&g_ino_clean, clean) || anh_has(&g_ino_clean_now, clean)) { free(clean); return 0; }
+    }
+  }
   int open = g_ino_open++;
+  unsigned typed = g_may_run_typed;
   int r = list_names_from_outside(c, n, 0);
   g_ino_open = open;
   if (!open) ino_close();
+  if (clean && !r && typed == g_may_run_typed) anh_add(&g_ino_clean, clean);
+  else if (clean && !r && g_ino_searching) anh_add(&g_ino_clean_now, clean);
+  else free(clean);
   return r;
 }
 /* Is stored value n, or an element of the literal n, a name from outside (`{ cmd: ARGV[0] }`,
@@ -10774,7 +10813,10 @@ static int container_read_holds_computed(Compiler *c, int arg) {
   int r = nt_ref(c->nt, arg, "receiver");
   if (r >= 0 && list_hands_outside_name(c, r)) return 1;
   g_crh_seen_reset();
+  int held = g_ino_searching++;
   int res = container_read_holds_computed_at(c, arg, 0);
+  g_ino_searching = held;
+  if (!held) ino_names_free(&g_ino_clean_now);
   g_crh_seen_reset();
   return res;
 }

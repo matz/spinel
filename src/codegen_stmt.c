@@ -19640,8 +19640,11 @@ static int nil_eq_only_def(Compiler *c, int ci, int def) {
 }
 
 static int runs_ahead_of_freeze(Compiler *c, int id);
-/* Does statement s of a class body define, alias, close or mix in something, which a frozen class refuses? */
-static int class_body_changes_class(const NodeTable *nt, int s) {
+/* Does statement s of a class body define, alias, close or mix in something, which a frozen class refuses? A module's
+   own append_features, prepend_features or extend_object runs first and may rescue that, so a mixin stays as it is
+   where the program has one. */
+static int class_body_changes_class(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, s);
   if (k == NK_DefNode) { int r = nt_ref(nt, s, "receiver"); return r < 0 || nt_kind(nt, r) == NK_SelfNode; }
   if (k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
@@ -19649,6 +19652,8 @@ static int class_body_changes_class(const NodeTable *nt, int s) {
   const char *n = nt_str(nt, s, "name");
   int argc = 0;
   nt_call_args(nt, s, &argc);   /* (a visibility word alone changes nothing yet) */
+  const char *hook = is_include_name(n) ? "append_features" : is_prepend_name(n) ? "prepend_features" : is_extend_name(n) ? "extend_object" : NULL;
+  if (hook && elab_names_method(c, hook)) return 0;
   return n && argc > 0 && (is_class_declaration_call(n) || is_define_method_name(n) || is_define_singleton_method_name(n));
 }
 /* The statement list of a class body with rescue, else or ensure clauses
@@ -19675,7 +19680,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
   for (int k = 0; k < n; k++) {
     NodeKind sk = nt_kind(nt, stmts[k]);
     if (sk == NK_NONE) continue;
-    if (ci >= 0 && class_body_changes_class(nt, stmts[k]) && program_freezes_class(c) && !runs_ahead_of_freeze(c, stmts[k]))
+    if (ci >= 0 && class_body_changes_class(c, stmts[k]) && program_freezes_class(c) && !runs_ahead_of_freeze(c, stmts[k]))
       emit_frozen_class_raise(c, ci, 0, b, indent);
     /* a `def VALUE.m` / `class << VALUE` on an object the body holds is
        where that object's singleton methods start, as at top level */

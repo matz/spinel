@@ -634,6 +634,15 @@ int emit_op_array_plus(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* A set operation whose operand is an empty literal: an empty Array, since
+   the helpers raise for the NULL that is nil. */
+static void emit_setop_with_empty(Compiler *c, int recv, const char *k, const char *fn, const char *sfx, Buf *b) {
+  int t = ++g_tmp;
+  char type[32]; snprintf(type, sizeof type, "sp_%sArray", k);
+  buf_puts(b, "({ "); emit_root_ptr_node(c, type, recv, t, "", b);
+  buf_printf(b, " %s_%s%s(_t%d, %s_new()); })", type, fn, sfx, t, type);
+}
+
 /* the poly runtime's name for a named set operator */
 static const char *fn_of_named_setop(const char *name) {
   return is_intersection_alias(name) ? "intersect" : is_union_alias(name) ? "union" : "difference";
@@ -722,10 +731,11 @@ static void emit_setop_splat_fold(Compiler *c, const int *argv, int argc, const 
   int ta = ++g_tmp, ti = ++g_tmp;
   const char *fn = fn_of_named_setop(name);
   emit_gather_call_args(c, argv, argc, ta, b);
-  buf_printf(b, " if (_t%d->len == 0) _t%d = sp_PolyArray_%s(_t%d, NULL);"
-                " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
+  buf_printf(b, " if (_t%d->len == 0) _t%d = ", ta, tr);
+  if (sp_streq(fn, "union")) buf_printf(b, "sp_PolyArray_uniq(_t%d);", tr);
+  else buf_printf(b, "sp_PolyArray_difference_eql(_t%d, NULL);", tr);
+  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                 " _t%d = sp_PolyArray_%s(_t%d, sp_poly_set_operand(_t%d->data[_t%d]));",
-             ta, tr, sp_streq(fn, "union") ? "union" : "difference_eql", tr,
              ti, ti, ta, ti, tr, fn, tr, ta, ti);
 }
 
@@ -848,7 +858,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
         buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, t, "", b);
         for (int j = 0; j < argc; j++) {
           buf_printf(b, " _t%d = sp_PolyArray_%s(_t%d, ", t, fn, t);
-          if (repr_of(c, argv[j]).untyped) buf_puts(b, "NULL");
+          if (repr_of(c, argv[j]).untyped) buf_puts(b, "sp_PolyArray_new()");
           else emit_expr(c, argv[j], b);
           buf_puts(b, ");");
         }
@@ -861,8 +871,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
   }
   if (is_set_op(name) && argc == 1 && (a0r.elem == ty_array_elem(rt) || a0r.untyped)) {
     const char *fn = fn_of_named_setop(name);
-    /* empty literal [] arg: use a null pointer (safe for all sp_*Array_* set ops) */
-    if (a0r.untyped) { buf_printf(b, "sp_%sArray_%s(", k, fn); emit_expr(c, recv, b); buf_puts(b, ", NULL)"); }
+    if (a0r.untyped) emit_setop_with_empty(c, recv, k, fn, "", b);
     else { buf_printf(b, "sp_%sArray_%s(", k, fn); emit_expr(c, recv, b); buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     return 1;
   }
@@ -915,7 +924,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
       for (int j = 0; j < argc; j++) {
         buf_printf(b, " _t%d = sp_%sArray_%s(_t%d, ", t, k, fn, t);
-        if (repr_of(c, argv[j]).untyped) buf_puts(b, "NULL");
+        if (repr_of(c, argv[j]).untyped) buf_printf(b, "sp_%sArray_new()", k);
         else emit_expr(c, argv[j], b);
         buf_puts(b, ");");
       }
@@ -941,11 +950,12 @@ int emit_op_array_intersect_p(Compiler *c, const BopCtx *x, Buf *b) {
   (void)name; (void)a0; (void)k; (void)block; (void)argv;
   if (!is_intersect_name(name) || argc != 1) return 0;
   if (a0r.elem == ty_array_elem(rt) || a0r.untyped) {
-    buf_printf(b, rt == TY_POLY_ARRAY ? "sp_PolyArray_intersect_p_eql(" : "sp_%sArray_intersect_p(", k);
+    const char *eql = rt == TY_POLY_ARRAY ? "_eql" : "", *ak = rt == TY_POLY_ARRAY ? "Poly" : k;
+    if (a0r.untyped) { emit_setop_with_empty(c, recv, ak, "intersect_p", eql, b); return 1; }
+    buf_printf(b, "sp_%sArray_intersect_p%s(", ak, eql);
     emit_expr(c, recv, b);
     buf_puts(b, ", ");
-    if (a0r.untyped) buf_puts(b, "NULL");
-    else emit_expr(c, argv[0], b);
+    emit_expr(c, argv[0], b);
     buf_puts(b, ")");
     return 1;
   }

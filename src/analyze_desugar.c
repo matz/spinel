@@ -9754,9 +9754,10 @@ static int fold_hold_block(Compiler *c, int id, int ex) {
   Scope *s = nm ? comp_scope_of(c, id) : NULL;
   int at = id, recv = nt_ref(nt, id, "receiver"), an = 0;
   const int *av = nt_call_args(nt, id, &an);
-  /* (ahead of a walk written into the receiver already, `t.__enum_to_a.inject(&b)`) */
-  while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "receiver") >= 0 && nt_str(nt, recv, "name") &&
-         !strncmp(nt_str(nt, recv, "name"), "__enum_", 7)) {
+  /* (ahead of a walk the compiler wrote into the receiver, `t.__enum_to_a.inject(&b)`: a method of the program's own
+     runs before the block is read) */
+  while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "receiver") >= 0 && nt_int(nt, recv, "recv_hop", 0) &&
+         nt_str(nt, recv, "name") && !strncmp(nt_str(nt, recv, "name"), "__enum_", 7)) {
     at = recv;
     recv = nt_ref(nt, recv, "receiver");
   }

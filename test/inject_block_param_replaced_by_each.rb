@@ -48,3 +48,13 @@ def on_array(&b)
   [r, b]
 end
 p on_array { |x, y| x + y }
+
+# a receiver that is a method of the program's runs before the block is read
+class Obj
+  def initialize(sw) = @sw = sw
+  def __enum_values = (@sw.call; [2, 3, 4])
+end
+def after(&b)
+  Obj.new(proc { b = proc { |x, y| x * y } }).__enum_values.inject(&b)
+end
+p after { |x, y| x + y }

@@ -385,6 +385,7 @@ VALUE rb_str_dup(VALUE v) { (void)v;DENIED("rb_str_dup"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
+int rb_enc_mbminlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbminlen"); }
 int rb_enc_mbmaxlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbmaxlen"); }
 unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *n,rb_encoding *enc) { (void)p;(void)e;(void)n;(void)enc;DENIED("rb_enc_codepoint_len"); }
 VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_check_convert_type"); }
@@ -497,6 +498,7 @@ int rb_enc_get_index(VALUE v) { (void)v;DENIED("rb_enc_get_index"); }
 /* a constant of the build, as the bridge answers it */
 int rb_utf8_encindex(void) { return 1; }
 int rb_usascii_encindex(void) { return 2; }
+rb_encoding *rb_enc_find(const char *n) { (void)n;DENIED("rb_enc_find"); }
 int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
 rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }

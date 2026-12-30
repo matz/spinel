@@ -151,6 +151,7 @@ cruby_oracle('raise_program_class')
 cruby_oracle('initpath')
 cruby_oracle('conversions')
 cruby_oracle('string_concat')
+cruby_oracle('arycheck')
 # A builtin class is keyed by its name's characters, so a program built by the other compiler family than the runtime keeps CLASS_OF(v) == rb_cString
 def compiler_family(cc)
   `#{cc} --version 2>&1`.include?('clang') ? :clang : :gcc

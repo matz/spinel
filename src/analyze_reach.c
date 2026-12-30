@@ -8,6 +8,33 @@
 #include "implicit_calls.h"
 #include "method_table_check.h"
 #include <stdint.h>
+#include <limits.h>
+
+static int cn_plain(const ANameHash *set, const char *name) {
+  SP_NAME(buf);
+  return anh_has(set, cr_name_mark(&buf, name));
+}
+
+static const char *cr_plain_name(const char *mark) {
+  return mark[0] == '\x0d' ? mark + 1 : mark;
+}
+
+/* A scope mark ends after the digits. A counted mark has a name after
+   the count and an optional miscall flag. */
+static int cr_mark_number(const char *digits, const char **name) {
+  int value = 0;
+  if (*digits < '0' || *digits > '9') return -1;
+  do {
+    int d = *digits++ - '0';
+    if (value > (INT_MAX - d) / 10) return -1;
+    value = value * 10 + d;
+  } while (*digits >= '0' && *digits <= '9');
+  if (!name) return *digits ? -1 : value;
+  if (*digits == 'm') digits++;
+  if (*digits != ' ') return -1;
+  *name = digits + 1;
+  return value;
+}
 
 int cr_class_is_ancestor(Compiler *c, int sup, int cls) {
   for (int k = cls, hops = 0; k >= 0 && k < c->nclasses && hops < c->nclasses; k = c->classes[k].parent, hops++)
@@ -127,6 +154,8 @@ int scope_calls_super(Compiler *c, int s) { return cr_scope_has_super(c, s); }
    count: they are not scopes the count can rule out. */
 static int cn_counted(const ANameHash *cn_set, const char *nm, int on_instance) {
   SP_NAME(ab);
+  SP_NAME(bare);
+  if (!on_instance) nm = cr_name_mark(&bare, nm);
   return anh_has(cn_set, sp_namef(&ab, "\x04%s%s", on_instance ? "\x03" : "", nm));
 }
 
@@ -175,7 +204,7 @@ static int cr_alias_side(Compiler *c, int t, int ci, int asg) {
 static int cn_live(const ANameHash *cn_set, const char *nm) {
   SP_NAME(ibn);
   const char *ib = sp_namef(&ibn, "\x03%s", nm);
-  return anh_has(cn_set, nm) || anh_has(cn_set, ib) || cn_counted(cn_set, nm, 0) || cn_counted(cn_set, nm, 1);
+  return cn_plain(cn_set, nm) || anh_has(cn_set, ib) || cn_counted(cn_set, nm, 0) || cn_counted(cn_set, nm, 1);
 }
 
 /* The settled element kind already includes a literal block's next values.
@@ -1083,7 +1112,10 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls, int follo
     if (nm && nm[0] == '\x08') nm++;
     if (!nm || nm[0] == '\x01' || nm[0] == '\x09' || nm[0] == '\x0b') continue;
     if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x0c') nm++;
-    else if (nm[0] == '\x04') { nm = strchr(nm, ' ') + 1; nm += nm[0] == '\x03'; }
+    else if (nm[0] == '\x04') {
+      if (cr_mark_number(nm + 1, &nm) < 0) continue;
+      nm += nm[0] == '\x03';
+    }
     for (int f = 0; finders[f]; f++) if (sp_streq(nm, finders[f])) { cr_live_all(lv); break; }
   }
 }
@@ -1448,11 +1480,9 @@ int an_fwd_name_arrives(const char *nm) {
    for a mark of one scope */
 static const char *cr_fwd_base(const char *nm) {
   if (!nm || nm[0] == '\x01' || nm[0] == '\x06' || nm[0] == '\x09' || nm[0] == '\x0b') return NULL;
-  if (nm[0] == '\x04') {
-    nm++;
-    if (nm[0] >= '0' && nm[0] <= '9') { const char *sp = strchr(nm, ' '); if (sp) nm = sp + 1; }
-  }
+  if (nm[0] == '\x04' && cr_mark_number(nm + 1, &nm) < 0) return NULL;
   if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x05' || nm[0] == '\x07' || nm[0] == '\x0c') nm++;
+  else nm = cr_plain_name(nm);
   return *nm ? nm : NULL;
 }
 /* ---- Constants whose value nothing reads ----
@@ -1827,6 +1857,7 @@ static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
    and "\x04<count>m [\x03]<name>" reaches the rest as only miscalled.
    "\x06<name>\x1f<mark>" parks a forwarding method_missing arm until <name>
    arrives; "\x07" opens all parked arms; "\x08" suppresses fw_seen recording.
+   "\x0d<name>" quotes a bare name that starts with a control byte.
    None of these reaches a replaced method version, which only bound "\x01"
    marks reach (cr_collect_versions). */
 static void cr_mark_name1(CrReachCtx *R, const char *mn) {
@@ -1836,7 +1867,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
   else cr_fw_seen(R, mn);
   switch ((unsigned char)mn[0]) {
   case '\x01': case '\x0b': {
-    int t = atoi(mn + 1);
+    int t = cr_mark_number(mn + 1, NULL);
     if (mn[0] == '\x0b') g_cr_by = CR_BY_SEND;
     if (t >= 0 && t < c->nscopes && !cr_reach_settled(c, t))
       cr_reach_bound_with_super(R, t);
@@ -1844,7 +1875,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
     break;
   }
   case '\x09': {
-    int t = atoi(mn + 1);
+    int t = cr_mark_number(mn + 1, NULL);
     /* (its body is still written out, and names its supers) */
     if (t >= 0 && t < c->nscopes && !c->scopes[t].reachable) {
       g_cr_by = CR_BY_MISCALL;
@@ -1878,7 +1909,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
     if (!mn[1] && !R->fw_all) { R->fw_all = 1; R->fw_dirty = 1; }
     break;
   case '\x03':
-    if (!anh_has(&R->cn_set, mn) && !anh_has(&R->cn_set, mn + 1)) {
+    if (!anh_has(&R->cn_set, mn) && !cn_plain(&R->cn_set, mn + 1)) {
       cr_cn_add(R, mn);
       for (int t = cr_sn_first(R, mn + 1); t >= 0; t = R->sn_link[t])
         if (cr_name_reaches(c, t, 1) && !cr_reach_settled(c, t))
@@ -1886,7 +1917,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
     }
     break;
   case '\x05':
-    if (!anh_has(&R->cn_set, mn) && !anh_has(&R->cn_set, mn + 1)) {
+    if (!anh_has(&R->cn_set, mn) && !cn_plain(&R->cn_set, mn + 1)) {
       cr_cn_add(R, mn);
       for (int t = cr_sn_first(R, mn + 1); t >= 0; t = R->sn_link[t])
         if (cr_class_side_scope(c, t) && !c->scopes[t].replaced && !cr_reach_settled(c, t))
@@ -1894,21 +1925,24 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
     }
     break;
   case '\x04': {
-    const char *nm = strchr(mn, ' ') + 1;
+    const char *nm;
+    int count = cr_mark_number(mn + 1, &nm);
+    if (count < 0) break;
     int in = nm[0] == '\x03';
-    if (!anh_has(&R->cn_set, mn) && !anh_has(&R->cn_set, nm) && !anh_has(&R->cn_set, nm + in)) {
+    const char *name = in ? nm + 1 : cr_plain_name(nm);
+    if (!anh_has(&R->cn_set, mn) && !anh_has(&R->cn_set, nm) && !(in && cn_plain(&R->cn_set, name))) {
       SP_NAME(skn);
       const char *sk = sp_namef(&skn, "\x04%s", nm);
       cr_cn_add(R, mn);
       cr_cn_add(R, sk);
-      cr_reach_counted(&R->lv, cr_sn_first(R, nm + in), R->sn_link, atoi(mn + 1), in, nm[-2] == 'm');
+      cr_reach_counted(&R->lv, cr_sn_first(R, name), R->sn_link, count, in, nm[-2] == 'm');
     }
     break;
   }
   default:
     if (!anh_has(&R->cn_set, mn)) {
       cr_cn_add(R, mn);
-      for (int t = cr_sn_first(R, mn); t >= 0; t = R->sn_link[t])
+      for (int t = cr_sn_first(R, cr_plain_name(mn)); t >= 0; t = R->sn_link[t])
         if (!c->scopes[t].replaced && !cr_reach_settled(c, t))
           cr_live_reach(&R->lv, t);
     }
@@ -1917,7 +1951,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
 }
 
 /* Mark `nm`, then any parked forwarding marks it released and theirs. */
-static void cr_mark_name(CrReachCtx *R, const char *nm) {
+static void cr_mark_token(CrReachCtx *R, const char *nm) {
   cr_mark_name1(R, nm);
   while (R->fw_dirty || R->fw_rh < R->fw_rn) {
     if (R->fw_dirty) {
@@ -1944,19 +1978,24 @@ static void cr_mark_name(CrReachCtx *R, const char *nm) {
   }
 }
 
+static void cr_mark_name(CrReachCtx *R, const char *name) {
+  SP_NAME(buf);
+  cr_mark_token(R, cr_name_mark(&buf, name));
+}
+
 static void cr_drain_bfs(CrReachCtx *R) {
   const Compiler *c = R->c;
   while (R->qhead < R->qtail) {
     int s = R->queue[R->qhead++];
-    for (int ni = 0; ni < R->sc_n[s]; ni++) cr_mark_name(R, R->scope_calls[s][ni]);
+    for (int ni = 0; ni < R->sc_n[s]; ni++) cr_mark_token(R, R->scope_calls[s][ni]);
     /* (its proc-form clone, which may run in its place, calls what it calls, but a super the method splices the clone
        passes its block on: to the clone of a version entry, which nothing else may reach) */
     int pf = c->scopes[s].pf_clone - 1;
     for (int ni = 0; pf >= 0 && ni < R->sc_n[pf]; ni++) {
       const char *mn = R->scope_calls[pf][ni];
-      int t = mn[0] == '\x01' ? atoi(mn + 1) : -1;
+      int t = mn[0] == '\x01' ? cr_mark_number(mn + 1, NULL) : -1;
       if (t >= 0 && t < c->nscopes && c->scopes[t].is_proc_form && c->scopes[t].pf_source > 0 &&
-          c->scopes[c->scopes[t].pf_source - 1].entry == ENTRY_DISPATCH) cr_mark_name(R, mn);
+          c->scopes[c->scopes[t].pf_source - 1].entry == ENTRY_DISPATCH) cr_mark_token(R, mn);
     }
     cr_live_scope(&R->lv, s, R->scope_calls[s], R->sc_n[s], R->typed);
   }
@@ -2186,7 +2225,7 @@ static void cr_mark_implicit_ast_calls(CrReachCtx *R) {
       if (emi < 0) continue;
       char sk[24];
       snprintf(sk, sizeof sk, "\x01%d", emi);
-      cr_mark_name(R, sk);
+      cr_mark_token(R, sk);
     }
     cr_drain_bfs(R);
   }
@@ -2442,7 +2481,8 @@ static int cr_alias_propagate_one(CrReachCtx *R, const ClassInfo *cls, int ci, i
   int inst = nm && !(cls->alias_sg && cls->alias_sg[i]) && !comp_class_is_module(R->c, cls);
   SP_NAME(ib);
   int prev_qtail = R->qtail, prev_cn = R->cn_n;
-  if (!cr_alias_mark_own(&R->lv, cls, ci, i, nm, is_new, named)) cr_mark_name(R, inst ? sp_namef(&ib, "\x03%s", nm) : nm);
+  if (!cr_alias_mark_own(&R->lv, cls, ci, i, nm, is_new, named))
+    cr_mark_token(R, inst ? sp_namef(&ib, "\x03%s", nm) : cr_name_mark(&ib, nm));
   int grew = (R->qtail > prev_qtail || R->cn_n > prev_cn);
   cr_drain_bfs(R);
   return grew;
@@ -2493,7 +2533,7 @@ static void cr_propagate_aliases_and_prep(CrReachCtx *R) {
         if (!pf || !pt) continue;
         int cside = strncmp(pf, "self.", 5) == 0;   /* a class method's chain */
         if (cside) pf += 5;
-        int pf_in_called = cside ? (anh_has(&R->cn_set, pf) || cn_counted(&R->cn_set, pf, 0)) : cn_live(&R->cn_set, pf);
+        int pf_in_called = cside ? (cn_plain(&R->cn_set, pf) || cn_counted(&R->cn_set, pf, 0)) : cn_live(&R->cn_set, pf);
         if (!pf_in_called)
           for (int t = cr_sn_first(R, pf); t >= 0; t = R->sn_link[t])
             if (c->scopes[t].reachable && (!cside || c->scopes[t].is_cmethod)) { pf_in_called = 1; break; }

@@ -1,5 +1,6 @@
 #include "cext_bridge.h"
 #include "analyze_internal.h"
+#include "analyze_reach.h"
 #include "implicit_calls.h"
 #include "implied_calls.h"
 #include "builtin_ops.h"
@@ -42152,8 +42153,10 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     if (bxn) {
       int nk = comp_core_class(c, CORE_NILCLASS), ok = comp_core_class(c, CORE_OBJECT);
       if ((nk >= 0 && call_target(c, id, nk, bxn, 0, NULL) >= 0) ||
-          (ok >= 0 && call_target(c, id, ok, bxn, 0, NULL) >= 0))
-        cr_add_name(out, n, cap, bxn);
+          (ok >= 0 && call_target(c, id, ok, bxn, 0, NULL) >= 0)) {
+        SP_NAME(bare);
+        cr_add_name(out, n, cap, cr_name_mark(&bare, bxn));
+      }
     }
     /* `S[x]` on a record class, renamed `new`, reaches the class's own
        `def S.[]` the call plan answers for it (cplan_user_new), if any */
@@ -42185,7 +42188,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
         else if (ak == NK_StringNode) { msym = nt_str(nt, mav[0], "content"); if (!msym) msym = nt_str(nt, mav[0], "unescaped"); }
         /* (an arm of a capture by a computed name names what it could be: a send's arm, comp_scope_only_sent) */
         SP_NAME(arm);
-        if (msym) cr_add_name(out, n, cap, nt_int(nt, id, "dyn_of", -1) >= 0 ? sp_namef(&arm, "\x02%s", msym) : msym);
+        if (msym) cr_add_name(out, n, cap, nt_int(nt, id, "dyn_of", -1) >= 0 ? sp_namef(&arm, "\x02%s", msym) : cr_name_mark(&arm, msym));
         cr_add_missing(c, id, out, n, cap, 1);
         cr_add_capture_arms(c, id, out, n, cap);
         /* and an accessor's helper for a bind_call of it (desugar_bind_attr_helpers) */
@@ -42414,8 +42417,11 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
         cr_add_name(out, n, cap, mark);
       }
   }
+  SP_NAME(bare);
+  int plain = names[0] == nm;
+  if (plain) names[0] = cr_name_mark(&bare, nm);
   SP_NAME(argc_name);
-  if (g_cr_typed && k0 == NK_CallNode && names[0] && (names[0] == nm || (inst_name && names[0] == inst_name)) && !nt_int(nt, id, "dyn_arm", 0)) {
+  if (g_cr_typed && k0 == NK_CallNode && names[0] && (plain || (inst_name && names[0] == inst_name)) && !nt_int(nt, id, "dyn_arm", 0)) {
     const char *cn = cr_count_name(c, nt, id, names[0], &argc_name, out, n, cap);
     if (cn) names[0] = cn;
   }

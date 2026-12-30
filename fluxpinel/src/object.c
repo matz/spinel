@@ -114,7 +114,7 @@ static int fx_reopened_builtins;
 static int fx_fast_dirty;
 static int fx_fast_name(sp_sym name);
 
-/* the number of singleton classes of an Array or a Hash: fx_fast_call
+/* the number of singleton classes of an Array, Hash or String: fx_fast_call
    leaves a value that has one to the lookup of its methods */
 static int fx_fast_singletons;
 
@@ -1266,7 +1266,8 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   fx_class_set_name(k, fx_name_dup(sp_sprintf("#<Class:#<%s:0x%016llx>>", base->name,
                                             (unsigned long long)(uintptr_t)v.v.p)));
   k->singleton = 1;
-  if (sp_poly_is_array_kind(v.cls_id) || v.cls_id == SP_BUILTIN_POLY_POLY_HASH) fx_fast_singletons++;
+  if (sp_poly_is_array_kind(v.cls_id) || v.cls_id == SP_BUILTIN_POLY_POLY_HASH || v.cls_id == SP_BUILTIN_STRBUF)
+    fx_fast_singletons++;
   if (!fx_singletons) fx_singletons = sp_PolyArray_new();
   sp_PolyArray_push(fx_singletons, v);
   sp_PolyArray_push(fx_singletons, fx_class_box(k));

@@ -499,6 +499,9 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   if (argc == 0) {
     if (FX_IS("numerator")) *out = r;
     else if (FX_IS("denominator")) *out = sp_box_int(1);
+    /* A step past an int64 endpoint can promote to a Bignum. */
+    else if (FX_IS("succ") || FX_IS("next")) *out = sp_poly_add(r, sp_box_int(1));
+    else if (FX_IS("pred")) *out = sp_poly_sub(r, sp_box_int(1));
     else if (!b) return 0;
     else if (FX_IS("abs") || FX_IS("magnitude")) *out = sp_poly_abs(r);
     else if (FX_IS("abs2")) *out = sp_poly_abs2(r);
@@ -506,8 +509,6 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     else if (FX_IS("infinite?")) *out = sp_poly_infinite(r);
     else if (FX_IS("bit_length")) *out = sp_box_int(sp_bigint_bit_length(b));
     else if (FX_IS("size")) *out = sp_box_int(sp_bigint_int_size(b));
-    else if (FX_IS("succ") || FX_IS("next")) *out = sp_poly_add(r, sp_box_int(1));
-    else if (FX_IS("pred")) *out = sp_poly_sub(r, sp_box_int(1));
     else if (FX_IS("to_f")) *out = sp_box_float(sp_bigint_to_double(b));
     else if (FX_IS("to_i") || FX_IS("to_int") || FX_IS("ord") || FX_IS("round") || FX_IS("floor") ||
              FX_IS("ceil") || FX_IS("truncate"))

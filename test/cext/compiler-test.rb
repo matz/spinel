@@ -240,4 +240,5 @@ cruby_oracle('strappend')
 cruby_oracle('rangec')
 cruby_oracle('opened_consts')
 cruby_oracle('cprepend')
+cruby_oracle('kernelsends')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

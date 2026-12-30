@@ -25,6 +25,7 @@
 #define sp_sym_intern_n sp_poly_cold_sym_intern_n
 #include "spinel_rt.h"
 #include "sp_kernel_private.h"
+#include "sp_cruby_consts.h"
 
 /* Object conversion probing helpers (used exclusively within sp_poly_cold.c). */
 typedef struct { sp_RbVal obj; int which; int had; sp_RbVal ans; } sp_obj_conv_probe;
@@ -6840,14 +6841,15 @@ static void sp_const_wrong_name(const char *name, sp_RbVal in, int kind) {
   const char *msg = sp_str_concat(SPL("wrong constant name "), name);
   if (sp_str_byte_len(name) != strlen(name)) msg = sp_exc_msg_counted(msg, sp_str_byte_len(msg));
   sp_exc_stage_recv(in);
-  if (kind == 1) sp_exc_stage_name(name);
+  if (kind == 1) sp_exc_stage_name_counted(name);
   else if (kind == 2) sp_exc_stage_name_bytes(name);
   sp_raise_cls("NameError", msg);
 }
 /* const_get's NameError for a name known only at run time that the class or module `in` does not have, as CRuby's:
    its #receiver is the class the lookup stopped in, which the message names unless it is Object. `kind` is what the
    name was given as, 1 a Symbol, 2 a String, 0 not known. A path (`A::B::NOPE`) goes down the classes class_of knows
-   by their names, the first from Object too; a segment it does not know leaves the path named as it was written.
+   by their names, the first from Object too; a segment no constant is named is the one reported, and another
+   that class_of does not find leaves the path named as it was written.
    With `def` (const_defined?) only a name no constant can have raises. */
 SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def, sp_RbVal (*class_of)(const char *)) {
   SP_GC_ROOT_STR(name);
@@ -6874,9 +6876,11 @@ SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def
       const char *sn = sp_class_val_display(scope);
       SP_GC_ROOT_STR(sn);
       sp_RbVal k = !strcmp(sn, "Object") ? sp_box_nil() : class_of(sp_sprintf("%s::%s", sn, seg));
-      if (k.tag == SP_TAG_NIL && (at == 0 || !strcmp(sn, "Object"))) k = class_of(seg);
-      if (k.tag == SP_TAG_NIL) {
+      if (k.tag != SP_TAG_CLASS && (at == 0 || !strcmp(sn, "Object"))) k = class_of(seg);
+      if (k.tag != SP_TAG_CLASS) {
         if (def) return;
+        /* (a name no constant has: the miss below. Encoding's and Errno's are not in the table) */
+        if (class_of(seg).tag == SP_TAG_NIL && !sp_cruby_const_p(seg) && strncmp(sn, "Encoding", 8) && strcmp(sn, "Errno")) break;
         const char *msg = sp_sprintf("uninitialized constant %s", name);
         sp_exc_stage_recv(in);
         sp_exc_stage_name(strrchr(name, ':') + 1);

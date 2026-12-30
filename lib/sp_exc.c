@@ -579,6 +579,7 @@ SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pe
    #name answers as that String */
 SP_COLD void sp_exc_stage_name_str(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 16; }
 SP_COLD void sp_exc_stage_name_bytes(const char *nm) { sp_exc_stage_name_str(nm); sp_pending_exc_flags |= SP_PENDING_NAME_BYTES; }
+SP_COLD void sp_exc_stage_name_counted(const char *nm) { sp_exc_stage_name(nm); sp_pending_exc_flags |= SP_PENDING_NAME_BYTES; }
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -894,7 +895,9 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {
     sp_gc_wb(e);
   } else if ((sp_pending_exc_flags & 8) && sp_json_sym_intern_fn) {
     SP_GC_ROOT(e);
-    e->xname = sp_box_sym(sp_json_sym_intern_fn(sp_pending_exc_name));   /* the program's interner */
+    const char *nm = sp_pending_exc_name;   /* the program's interner */
+    e->xname = sp_box_sym((sp_pending_exc_flags & SP_PENDING_NAME_BYTES) && sp_sym_intern_n_fn
+                            ? sp_sym_intern_n_fn(nm, sp_str_byte_len(nm)) : sp_json_sym_intern_fn(nm));
   }
   return e;
 }

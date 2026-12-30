@@ -330,8 +330,33 @@ static int elab_block_call(Compiler *c, int n) {
   int runs = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? elab_block_when(c, n, 0) : ELAB_BLK_LATER;
   return runs == ELAB_BLK_NOW || (runs == ELAB_BLK_ASSUMED && !elab_opens_frame(nt, n));
 }
-/* Is n such a call, or a call or a literal whose receiver, arguments or elements hold one, `Box.new(2.times { })`,
-   `[2.times { }]` (the parts elab_child takes onto the path for it)? */
+/* Is every statement of list st a visibility word of names, or an `if` or `unless` without an else over such statements?
+   A class body of these says nothing but the visibility of names it has: one that defines, mixes in or removes is
+   read as part of the statement around it (nested_body_in_value). */
+static int elab_only_vis_words(Compiler *c, int st, int depth) {
+  const NodeTable *nt = c->nt;
+  if (st < 0 || depth > 32 || nt_kind(nt, st) != NK_StatementsNode) return 0;
+  int n = 0;
+  const int *b = nt_arr(nt, st, "body", &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, b[i]);
+    int skip = 0, ac = 0;
+    if (k == NK_CallNode && vis_word_call(nt, b[i], &skip)) {
+      /* (of names written out: `public attr_reader :v` and `private def m` define) */
+      const int *av = nt_call_args(nt, b[i], &ac);
+      int a = skip;
+      while (a < ac && nt_is_str_or_sym_kind(nt_kind(nt, av[a]))) a++;
+      if (ac > skip && a == ac) continue;
+    }
+    if ((k == NK_IfNode && nt_ref(nt, b[i], "subsequent") < 0) || (k == NK_UnlessNode && nt_ref(nt, b[i], "else_clause") < 0))
+      if (elab_only_vis_words(c, nt_ref(nt, b[i], "statements"), depth + 1)) continue;
+    return 0;
+  }
+  return n > 0;
+}
+/* Is n such a call, or a class body of visibility words alone, or a call, a literal or a parenthesized or `begin`
+   list whose receiver, arguments, elements or statements hold one, `Box.new(2.times { })`, `[2.times { }]`,
+   `f((class K; public :m; end; 1))` (the parts elab_child takes onto the path for it)? */
 static int elab_holds_block_call(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0 || depth > 32) return 0;
@@ -341,6 +366,15 @@ static int elab_holds_block_call(Compiler *c, int n, int depth) {
     int ac = 0;
     const int *av = nt_call_args(nt, n, &ac);
     for (int i = 0; i < ac; i++) if (elab_holds_block_call(c, av[i], depth + 1)) return 1;
+    return 0;
+  }
+  if (k == NK_ClassNode || k == NK_ModuleNode) return elab_only_vis_words(c, nt_ref(nt, n, "body"), 0);
+  if (k == NK_ParenthesesNode) return elab_holds_block_call(c, nt_ref(nt, n, "body"), depth + 1);
+  if (k == NK_BeginNode) return elab_holds_block_call(c, nt_ref(nt, n, "statements"), depth + 1);
+  if (k == NK_StatementsNode) {
+    int sn = 0;
+    const int *sb = nt_arr(nt, n, "body", &sn);
+    for (int i = 0; i < sn; i++) if (elab_holds_block_call(c, sb[i], depth + 1)) return 1;
     return 0;
   }
   if (k == NK_AssocNode) return elab_holds_block_call(c, nt_ref(nt, n, "value"), depth + 1);

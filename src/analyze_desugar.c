@@ -33895,6 +33895,9 @@ int desugar_enumerable_via_to_a(Compiler *c) {
         call_target(c, id, ty_object_class(rt), "each", 0, NULL) < 0)
       sub = 1, rt = TY_POLY_POLY_HASH;
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
+    /* (each_entry answers its receiver: desugar_iter_splat_args spreads the splat, for the call with no argument) */
+    int ean = 0; const int *eav = nt_call_args(nt, id, &ean);
+    if (!sub && sp_streq(nm, "each_entry") && ean == 1 && nt_kind(nt, eav[0]) == NK_SplatNode && nt_ref(nt, id, "block") >= 0) continue;
     /* (`each_slice(*a, &b)`, spread first: its arm with no block is the Enumerator over the object) */
     if (sub && spl_own_rest_only(c, id) && spl_sub_leaves_builtin(c, id, ty_object_class(comp_ntype(c, recv)), nm)) continue;
     if (how == 3 && (!sub || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode ||
@@ -55284,7 +55287,8 @@ static int iter_splat_args(Compiler *c, int late) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
     "find_all", "reject", "sort_by", "group_by", "partition", "take_while", "drop_while",
-    "each_with_index", "reverse_each", "uniq", "minmax_by", "minmax", "sort", "to_h", NULL };
+    "each_with_index", "reverse_each", "uniq", "minmax_by", "minmax", "sort", "to_h",
+    "chunk_while", "slice_when", "each_entry", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   SplatClassVals vals = { .n = -1 };
@@ -55331,7 +55335,7 @@ static int iter_splat_args(Compiler *c, int late) {
     if (rt == TY_POLY && cmeth[ni] < 0) cmeth[ni] = (signed char)iter_name_class_method(c, nm);
     if (rt == TY_POLY)
       poly = an_user_defines_method(c, nm) || cmeth[ni] || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
-             sp_streq(nm, "reverse_each") || sp_streq(nm, "partition") ||
+             sp_streq(nm, "reverse_each") || sp_streq(nm, "each_entry") || sp_streq(nm, "partition") ||
              splat_may_be_class_method(c, recv, nm, &vals) ? 1 : -1;
     if (!poly && !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
       continue;

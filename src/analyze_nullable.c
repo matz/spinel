@@ -882,10 +882,18 @@ int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to,
   return gap;
 }
 
+static int block_store_nilable(Compiler *c, int call) {
+  const char *nm = nt_str(c->nt, call, "name");
+  if (!is_map_bang_alias(nm) && !(nm && sp_streq(nm, "fill"))) return 0;
+  int tail = call_block_tail(c, call);
+  return tail >= 0 && (infer_type(c, tail) == TY_POLY || nullable_int_value(c, tail) ||
+                       map_next_may_be_nil(c, call));
+}
+
 /* An array mutation that can leave a nil in its receiver: `<<`,
    push, append, unshift, prepend, insert (past its index), `[]=` and a
-   blockless fill given a value that can be nil, or concat and a slice's
-   `[]=` given an array whose elements can be. */
+   fill with a nil-able value, a map! or fill block returning nil, or
+   concat and a slice's `[]=` given an array whose elements can be nil. */
 static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth) {
   const NodeTable *nt = c->nt;
   int from, to, elems;
@@ -893,6 +901,7 @@ static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth)
      a nil gap, which a plain slot reading it would see as a silent 0 (nil
      out of band) */
   int g = array_mutation_stores(c, call, 1, &from, &to, &elems);
+  if (block_store_nilable(c, call)) return 1;
   if (g) return g > 0;
   int ca = nt_ref(nt, call, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
@@ -913,6 +922,7 @@ static int nullable_elem_gap_shown(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   int from, to, elems;
   int g = array_mutation_stores(c, call, 0, &from, &to, &elems);
+  if (block_store_nilable(c, call)) return 1;
   if (g) return g > 0;
   int ca = nt_ref(nt, call, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;

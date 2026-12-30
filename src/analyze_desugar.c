@@ -67871,12 +67871,130 @@ static int mm_below_pick(Compiler *c, int sp, int call, const int *at, int n, in
   nt_node_set_ref(nt, at_node, "body", body);
   return at_node;
 }
+/* The supers of method s (def's, named dn), in its own body: see desugar_super_method_missing */
+static int super_mm_rewrite(Compiler *c, int def, const char *dn, Scope *s, int body) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  int sup[64], dep[64], ns = 0;
+  if (!mms_collect(nt, body, 0, sup, dep, 64, &ns) || ns == 0) return 0;
+  int pn = nt_ref(nt, def, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
+  const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
+  const int *post = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
+  const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
+  int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
+  for (int i = 0; i < ns; i++) {
+    int sp = sup[i];
+    CallPlan pl = cplan_user(c, sp);
+    /* (a builtin arm, a native class's binding or constructor among them,
+       answers it, or the plan refuses it) */
+    if (pl.mi >= 0 || pl.bowner || pl.bsuper != BSUP_NONE || pl.dispatch == CP_REFUSE) continue;
+    /* (self may be of a class below, whose method_missing answers where this class has none: those take the call,
+       and the others keep the super) */
+    int below[16], nbelow = 0, mark = nt->count, own_mi = mm_side_user(c, sp, s->class_id, s->is_cmethod);
+    int own_mm = own_mi >= 0;
+    /* (a name CRuby's Class or Object has, `def self.const_missing(n) = super`: the super reaches it) */
+    if ((s->is_cmethod || !own_mm) && core_method_vis(s->is_cmethod ? "Class" : "Object", dn, 1, NULL) > 0) continue;
+    /* (a bare call in a class method is its own class's, where one below may have another) */
+    if (!own_mm || (s->is_cmethod && mm_class_side_differs(c, sp, s->class_id, own_mi))) {
+      int sblk = nt_ref(nt, sp, "block");
+      if (nt_int(nt, sp, "mm_below", 0) || (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode) ||
+          (nbelow = mm_below_classes(c, sp, s->class_id, s->is_cmethod, below)) == 0) continue;
+    }
+    /* (a hook whose def may run after the call takes it once it has: the super stays the other arm, which raises) */
+    int ran = -1;
+    if (!nbelow) {
+      int sblk = nt_ref(nt, sp, "block");
+      if (nt_int(nt, sp, "mm_below", 0)) continue;
+      if (sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode)
+        ran = mm_side_late_guard(c, sp, s->class_id, s->is_cmethod);
+    }
+    int copy = nbelow || ran >= 0;
+    int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
+    if (fwd) {
+      if (kn > 63 || rn + on + qn + (rest >= 0) > 62) continue;
+      if (kwrest >= 0 && (nt_kind(nt, kwrest) != NK_KeywordRestParameterNode || !nt_str(nt, kwrest, "name"))) continue;
+      if (rest >= 0 && (nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name"))) continue;
+      int ok = 1;
+      for (int j = 0; j < rn; j++) ok &= nt_kind(nt, req[j]) == NK_RequiredParameterNode;
+      for (int j = 0; j < qn; j++) ok &= nt_kind(nt, post[j]) == NK_RequiredParameterNode;
+      if (!ok) continue;
+      for (int j = 0; j < rn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
+      for (int j = 0; j < on; j++) args[an++] = mms_local(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
+      if (rest >= 0) {
+        int sn = fwd_new_node_like(nt, sp, "SplatNode");
+        nt_node_set_ref(nt, sn, "expression", mms_local(nt, sp, nt_str(nt, rest, "name"), dep[i]));
+        args[an++] = sn;
+      }
+      for (int j = 0; j < qn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
+      /* (the keywords as they stand, `**opts, k: k`: CRuby puts the rest's ahead) */
+      if (kn > 0 || kwrest >= 0) {
+        int el[64], en = 0;
+        if (kwrest >= 0) {
+          int ss = fwd_new_node_like(nt, sp, "AssocSplatNode");
+          nt_node_set_ref(nt, ss, "value", mms_local(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
+          el[en++] = ss;
+        }
+        for (int j = 0; j < kn; j++) {
+          const char *k = nt_str(nt, kws[j], "name");
+          int pair = fwd_new_node_like(nt, sp, "AssocNode"), key = fwd_new_node_like(nt, sp, "SymbolNode");
+          nt_node_set_str(nt, key, "value", k);
+          comp_sym_intern(c, k);
+          nt_node_set_ref(nt, pair, "key", key);
+          nt_node_set_ref(nt, pair, "value", mms_local(nt, sp, k, dep[i]));
+          el[en++] = pair;
+        }
+        int kh = fwd_new_node_like(nt, sp, "KeywordHashNode");
+        nt_node_set_arr(nt, kh, "elements", el, en);
+        args[an++] = kh;
+      }
+    } else {
+      int a = nt_ref(nt, sp, "arguments"), n = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
+      if (n > 63) continue;
+      for (int j = 0; j < n; j++) args[an++] = copy ? nt_clone_subtree(nt, av[j]) : av[j];
+    }
+    /* (a super passes the method's block when it names none, as CRuby's does) */
+    int blk = nt_ref(nt, sp, "block");
+    if (blk >= 0 && copy) blk = nt_clone_subtree(nt, blk);
+    if (blk < 0) {
+      if (!s->blk_param) {
+        s->blk_param = sp_xstrdup("__sblk__");
+        LocalVar *sblk = scope_local_intern(s, s->blk_param);
+        if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
+      }
+      blk = fwd_new_node_like(nt, sp, "BlockArgumentNode");
+      nt_node_set_ref(nt, blk, "expression", mms_local(nt, sp, s->blk_param, dep[i]));
+    }
+    int al = fwd_new_node_like(nt, sp, "ArgumentsNode");
+    nt_node_set_arr(nt, al, "arguments", args, an);
+    int call = mm_call(c, nt, sp, -1, dn, an ? al : -1, blk, MM_WHY_SUPER);
+    const int *parent = nt_parents_pin(nt);
+    int sp_p = parent[sp];
+    nt_parents_unpin(nt);
+    if (sp_p < 0) continue;
+    if (ran >= 0) {
+      nt_node_set_int(nt, sp, "mm_below", 1);
+      int stmts = fwd_new_node_like(nt, sp, "StatementsNode"), pick = mm_if_call(nt, sp, ran, call, sp, NULL);
+      nt_node_set_arr(nt, stmts, "body", &pick, 1);
+      call = fwd_new_node_like(nt, sp, "ParenthesesNode");
+      nt_node_set_ref(nt, call, "body", stmts);
+    }
+    an_replace_child(c, sp_p, sp, nbelow ? mm_below_pick(c, sp, call, below, nbelow, s->is_cmethod) : call);
+    comp_grow_node_arrays(c);
+    for (int j = mark; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[sp];
+      if (c->node_cbody && j < c->node_cap && sp < c->node_cap) c->node_cbody[j] = c->node_cbody[sp];
+    }
+    changed = 1;
+  }
+  return changed;
+}
 /* A super that no method above answers, in a method of a class or a class method
    whose program method_missing answers: CRuby calls method_missing on the
    object with the method's name, the super's arguments (a bare super's are
    the parameters) and its block (Rack::Events' EventedBodyProxy#each over
-   BodyProxy#method_missing). `method_missing(:name, <args>, &blk)` on self.
-   A bare super in a method with keyword parameters is left as it is. */
+   BodyProxy#method_missing). `method_missing(:name, <args>, &blk)` on self. */
 int desugar_super_method_missing(Compiler *c) {
   const char *mm_name = "method_missing";
   int has_mm = an_scopes_named_first(c, mm_name) >= 0;
@@ -67898,100 +68016,14 @@ int desugar_super_method_missing(Compiler *c) {
     if (drv >= 0 && nt_kind(nt, drv) != NK_SelfNode) continue;
     const char *dn = nt_str(nt, def, "name");
     if (!dn || sp_streq(dn, mm_name)) continue;
-    Scope *s = NULL;
-    for (int si = comp_def_newest(c, def); si >= 0; si = comp_def_older(c, si)) s = &c->scopes[si];
-    if (!s || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]) ||
-        c->classes[s->class_id].nsub_root > 0) continue;   /* (a native class's subclass: its super is the native binding's) */
-    int sup[64], dep[64], ns = 0;
-    if (!mms_collect(nt, nt_ref(nt, def, "body"), 0, sup, dep, 64, &ns) || ns == 0) continue;
-    int pn = nt_ref(nt, def, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
-    const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
-    const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
-    const int *post = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
-    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-    int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
-    for (int i = 0; i < ns; i++) {
-      int sp = sup[i];
-      CallPlan pl = cplan_user(c, sp);
-      /* (a builtin arm, a native class's binding or constructor among them,
-         answers it, or the plan refuses it) */
-      if (pl.mi >= 0 || pl.bowner || pl.bsuper != BSUP_NONE || pl.dispatch == CP_REFUSE) continue;
-      /* (self may be of a class below, whose method_missing answers where this class has none: those take the call,
-         and the others keep the super) */
-      int below[16], nbelow = 0, mark = nt->count, own_mi = mm_side_user(c, sp, s->class_id, s->is_cmethod);
-      int own_mm = own_mi >= 0;
-      /* (a name CRuby's Class or Object has, `def self.const_missing(n) = super`: the super reaches it) */
-      if ((s->is_cmethod || !own_mm) && core_method_vis(s->is_cmethod ? "Class" : "Object", dn, 1, NULL) > 0) continue;
-      /* (a bare call in a class method is its own class's, where one below may have another) */
-      if (!own_mm || (s->is_cmethod && mm_class_side_differs(c, sp, s->class_id, own_mi))) {
-        int sblk = nt_ref(nt, sp, "block");
-        if (nt_int(nt, sp, "mm_below", 0) || (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode) ||
-            (nbelow = mm_below_classes(c, sp, s->class_id, s->is_cmethod, below)) == 0) continue;
-      }
-      /* (a hook whose def may run after the call takes it once it has: the super stays the other arm, which raises) */
-      int ran = -1;
-      if (!nbelow) {
-        int sblk = nt_ref(nt, sp, "block");
-        if (nt_int(nt, sp, "mm_below", 0)) continue;
-        if (sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode)
-          ran = mm_side_late_guard(c, sp, s->class_id, s->is_cmethod);
-      }
-      int copy = nbelow || ran >= 0;
-      int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
-      if (fwd) {
-        if (kn > 0 || kwrest >= 0 || rn + on + qn + (rest >= 0) > 63) continue;
-        if (rest >= 0 && (nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name"))) continue;
-        int ok = 1;
-        for (int j = 0; j < rn; j++) ok &= nt_kind(nt, req[j]) == NK_RequiredParameterNode;
-        for (int j = 0; j < qn; j++) ok &= nt_kind(nt, post[j]) == NK_RequiredParameterNode;
-        if (!ok) continue;
-        for (int j = 0; j < rn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
-        for (int j = 0; j < on; j++) args[an++] = mms_local(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
-        if (rest >= 0) {
-          int sn = fwd_new_node_like(nt, sp, "SplatNode");
-          nt_node_set_ref(nt, sn, "expression", mms_local(nt, sp, nt_str(nt, rest, "name"), dep[i]));
-          args[an++] = sn;
-        }
-        for (int j = 0; j < qn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
-      } else {
-        int a = nt_ref(nt, sp, "arguments"), n = 0;
-        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
-        if (n > 63) continue;
-        for (int j = 0; j < n; j++) args[an++] = copy ? nt_clone_subtree(nt, av[j]) : av[j];
-      }
-      /* (a super passes the method's block when it names none, as CRuby's does) */
-      int blk = nt_ref(nt, sp, "block");
-      if (blk >= 0 && copy) blk = nt_clone_subtree(nt, blk);
-      if (blk < 0) {
-        if (!s->blk_param) {
-          s->blk_param = sp_xstrdup("__sblk__");
-          LocalVar *sblk = scope_local_intern(s, s->blk_param);
-          if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
-        }
-        blk = fwd_new_node_like(nt, sp, "BlockArgumentNode");
-        nt_node_set_ref(nt, blk, "expression", mms_local(nt, sp, s->blk_param, dep[i]));
-      }
-      int al = fwd_new_node_like(nt, sp, "ArgumentsNode");
-      nt_node_set_arr(nt, al, "arguments", args, an);
-      int call = mm_call(c, nt, sp, -1, dn, an ? al : -1, blk, MM_WHY_SUPER);
-      const int *parent = nt_parents_pin(nt);
-      int sp_p = parent[sp];
-      nt_parents_unpin(nt);
-      if (sp_p < 0) continue;
-      if (ran >= 0) {
-        nt_node_set_int(nt, sp, "mm_below", 1);
-        int body = fwd_new_node_like(nt, sp, "StatementsNode"), pick = mm_if_call(nt, sp, ran, call, sp, NULL);
-        nt_node_set_arr(nt, body, "body", &pick, 1);
-        call = fwd_new_node_like(nt, sp, "ParenthesesNode");
-        nt_node_set_ref(nt, call, "body", body);
-      }
-      an_replace_child(c, sp_p, sp, nbelow ? mm_below_pick(c, sp, call, below, nbelow, s->is_cmethod) : call);
-      comp_grow_node_arrays(c);
-      for (int j = mark; j < nt->count; j++) {
-        c->nscope[j] = c->nscope[sp];
-        if (c->node_cbody && j < c->node_cap && sp < c->node_cap) c->node_cbody[j] = c->node_cbody[sp];
-      }
-      changed = 1;
+    int first = comp_def_oldest(c, def), body = nt_ref(nt, def, "body");
+    for (int si = first; si >= 0; si = comp_def_newer(c, si)) {
+      Scope *s = &c->scopes[si];
+      /* (a module's method answers as the copy each class that includes or extends it has, whose body is its own) */
+      if (si != first && (!s->origin_module_ci || s->body < 0 || s->body == body)) continue;
+      if (s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]) ||
+          c->classes[s->class_id].nsub_root > 0) continue;   /* (a native class's subclass: its super is the native binding's) */
+      changed |= super_mm_rewrite(c, def, dn, s, si == first ? body : s->body);
     }
   }
   free(defs);

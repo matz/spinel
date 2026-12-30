@@ -564,6 +564,8 @@ VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc(void);
+void rb_thread_schedule(void);
+void rb_thread_check_ints(void);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);

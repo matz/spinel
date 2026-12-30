@@ -194,6 +194,7 @@ module CextRecord
     rb_eof_error rb_loaderror
     rb_to_symbol
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_thread_check_ints rb_thread_schedule
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum

@@ -96,6 +96,8 @@ static void io_unblock(void *data) { pthread_kill(*(pthread_t *)data,SIGVTALRM);
 static pthread_once_t cxl_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t cxl;
 static SP_TLS unsigned cxl_depth;
+static int cxl_waiting;
+int sp_cext_lock_waiters(void) { return __atomic_load_n(&cxl_waiting, __ATOMIC_RELAXED); }
 static void cxl_init(void) {
     pthread_mutexattr_t attr;
     if (pthread_mutexattr_init(&attr) ||
@@ -107,7 +109,12 @@ void sp_cext_lock(void) {
     pthread_once(&cxl_once, cxl_init);
     if (!cxl_depth) {
         sp_native_enter();
-        int error = pthread_mutex_lock(&cxl);
+        int error = pthread_mutex_trylock(&cxl);
+        if (error == EBUSY) {
+            __atomic_add_fetch(&cxl_waiting, 1, __ATOMIC_RELAXED);
+            error = pthread_mutex_lock(&cxl);
+            __atomic_sub_fetch(&cxl_waiting, 1, __ATOMIC_RELAXED);
+        }
         sp_native_leave();
         if (error) abort();
     }
@@ -132,6 +139,7 @@ void sp_cext_lock_resume(unsigned depth) {
     sp_cext_lock(); cxl_depth = depth;
 }
 #else
+int sp_cext_lock_waiters(void) { return 0; }
 void sp_cext_lock(void) {}
 void sp_cext_unlock(void) {}
 unsigned sp_cext_lock_depth(void) { return 0; }

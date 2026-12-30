@@ -34,6 +34,11 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     actual = run(interrupt_exe, env: {'SPINEL_WORKERS' => workers.to_s})
     raise "unexpected interrupt output: #{actual}" unless actual == "kill ensured\ninterrupted\nraise ensured\n1\n"
   end
+  source = File.join(tmp, 'depth.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/depth.rb'), source)
+  depth_exe = File.join(tmp, 'depth')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', depth_exe)
+  raise 'a full handler stack lost the extension lock' unless run(depth_exe) == "1\n" * 6
   source = File.join(tmp, 'parked.rb')
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/parked.rb'), source)
   parked_exe = File.join(tmp, 'parked')

@@ -15220,6 +15220,20 @@ static SP_INLINE sp_BoundMethod *sp_method_proc_thunk_of(sp_Proc *p) {
    the typed `curry[x]` path does. */
 /* kwpos: what the call site's trailing argument is, for a Proc's keyword
    parameters (_sp_proc_kwpos); 0 when the caller does not say */
+/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
+   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
+   block. Only the Method's thunk reads them, and it takes both off their
+   channels first thing (emit_method_tramp_fn); the stamped lanes never
+   look. So they are set only when sp_method_proc_tramp is about to take
+   the thunk, and cleared otherwise: a flag or block set for a lane that
+   does not consume it stayed behind -- through a raise, too -- for the next
+   body entered without one of its own. */
+static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
+  int thunk = m && m->fn && m->thunk && !m->unbound;
+  _sp_proc_kwpos = thunk ? kwpos : 0;
+  _sp_proc_blk = thunk ? blk : NULL;
+  sp_method_proc_tramp((void *)m, n, slots);
+}
 static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *args, int kwpos) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CURRY)
     return sp_curry_call_channel((sp_Curry *)v.v.p, n, NULL);
@@ -15235,8 +15249,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_METHOD) {
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
-    _sp_proc_blk = NULL;
-    sp_method_proc_tramp((void *)v.v.p, n, slots);
+    sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, NULL);
     return _sp_proc_poly_ret;
   }
   /* anything else that is not a Proc is CRuby's NoMethodError -- the raw
@@ -15270,20 +15283,6 @@ static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e) {
   return sp_poly_callable_call(pat, 1, a);
 }
 
-/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
-   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
-   block. Only the Method's thunk reads them, and it takes both off their
-   channels first thing (emit_method_tramp_fn); the stamped lanes never
-   look. So they are set only when sp_method_proc_tramp is about to take
-   the thunk, and cleared otherwise: a flag or block set for a lane that
-   does not consume it stayed behind -- through a raise, too -- for the next
-   body entered without one of its own. */
-static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
-  int thunk = m && m->fn && m->thunk && !m->unbound;
-  _sp_proc_kwpos = thunk ? kwpos : 0;
-  _sp_proc_blk = thunk ? blk : NULL;
-  sp_method_proc_tramp((void *)m, n, slots);
-}
 /* A boxed callable called with a block (`slot.call(x) { }`): a bound
    Method enters its thunk with the block, a Proc takes it on the block
    channel as sp_proc_call_blk hands it, and a curried Proc takes it only

@@ -997,6 +997,8 @@ VALUE rb_str_buf_new(long capacity) {
     return sp_cext_value(sp_box_obj(cext_str_alloc(NULL,0,capacity,1),SP_BUILTIN_STRBUF));
 }
 extern const char *sp_str_sub_range(const char *,sp_int,sp_int);
+extern sp_int sp_str_length(const char *);
+extern size_t sp_utf8_byte_offset(const char *,sp_int);
 /* a new shared String of these bytes in the encoding of `like` */
 static VALUE string_like(const char *bytes,long len,const char *like) {
     int mode=sp_str_encoding_mode_of(like);
@@ -1010,6 +1012,9 @@ VALUE rb_str_substr(VALUE v,long beg,long len) {
     if(!part)return Qnil;
     return string_like(part,(long)sp_str_byte_len(part),bytes);
 }
+long rb_str_strlen(VALUE v) { return (long)sp_str_length(RSTRING_PTR(v)); }
+VALUE rb_str_length(VALUE v) { return LONG2NUM(rb_str_strlen(v)); }
+long rb_str_offset(VALUE v,long pos) { return (long)sp_utf8_byte_offset(RSTRING_PTR(v),pos); }
 VALUE rb_str_dup(VALUE v) {
     const char *bytes=RSTRING_PTR(v);
     return string_like(bytes,RSTRING_LEN(v),bytes);

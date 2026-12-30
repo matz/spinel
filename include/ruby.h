@@ -276,6 +276,9 @@ long sp_cext_string_len(VALUE);
     do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
 /* characters of a UTF-8 String, bytes of a binary one; nil out of range */
 VALUE rb_str_substr(VALUE, long, long);
+long rb_str_strlen(VALUE);
+VALUE rb_str_length(VALUE);
+long rb_str_offset(VALUE, long);
 VALUE rb_str_replace(VALUE, VALUE);
 VALUE rb_str_dup(VALUE);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */

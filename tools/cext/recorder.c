@@ -382,6 +382,9 @@ void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
 VALUE rb_str_substr(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_substr"); }
+long rb_str_strlen(VALUE v) { (void)v;DENIED("rb_str_strlen"); }
+VALUE rb_str_length(VALUE v) { (void)v;DENIED("rb_str_length"); }
+long rb_str_offset(VALUE v,long pos) { (void)v;(void)pos;DENIED("rb_str_offset"); }
 VALUE rb_str_replace(VALUE v,VALUE f) { (void)v;(void)f;DENIED("rb_str_replace"); }
 VALUE rb_str_dup(VALUE v) { (void)v;DENIED("rb_str_dup"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }

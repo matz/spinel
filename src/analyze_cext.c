@@ -4,6 +4,7 @@
 #include "analyze_internal.h"
 #include "codegen_internal.h"
 #include "cext_bridge.h"
+#include "call_plan.h"
 #include <ctype.h>
 #include "builtin_ops.h"
 
@@ -446,7 +447,7 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 3);
         int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]);
         const char *key = text(c, site, av[1]);
-        if (kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
+        if (kind == 17 ? argc < 0 || !sp_streq(key, "initialize") : kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
         c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
@@ -454,7 +455,8 @@ void desugar_cext_decls(Compiler *c) {
         buf_printf(&b, "def __cext_dispatch_%d(r", idx);
         if (kind == 5 || kind == 7) buf_puts(&b, ", name");
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
-        buf_puts(&b, ", &block)\n__cext_box(block)\n__cext_box(");
+        buf_puts(&b, ", &block)\n__cext_box(block)\n");
+        if (kind != 17) buf_puts(&b, "__cext_box(");
         if (kind == 9) {
           /* A blank instance, with no arguments or forwarded block. */
           buf_puts(&b, "r.allocate");
@@ -468,7 +470,7 @@ void desugar_cext_decls(Compiler *c) {
           buf_puts(&b, "r.new(");
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
-        } else if (kind == 0) {
+        } else if (kind == 0 || kind == 17) {
           /* Forwarding &nil hides a private Kernel fallback on a boxed receiver. */
           int kernel = kernel_private_method(key);
           if (kernel) buf_puts(&b, "block ? ");
@@ -493,7 +495,7 @@ void desugar_cext_decls(Compiler *c) {
         } else if (kind == 3) {
           path(c, site, key); buf_printf(&b, "r.const_get("); symbol(&b, key); buf_puts(&b, ")");
         } else buf_printf(&b, "begin\n%s\nend", key);
-        buf_puts(&b, ")\nend\n");
+        buf_puts(&b, kind == 17 ? "\n__cext_box(nil)\nend\n" : ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
       } else if (sp_streq(name, "__cext_funcall_arity")) {
@@ -667,7 +669,7 @@ void register_cext_layouts(Compiler *c) {
    * only methods named by the literal send table cross this boundary. */
   for (int q = 0; q < c->n_cext_stubs; q++) {
     CextStub *stub = &c->cext_stubs[q];
-    if (stub->kind != 0) continue;
+    if (stub->kind != 0 && stub->kind != 17) continue;
     for (int mi = 1; mi < c->nscopes; mi++) {
       Scope *s = &c->scopes[mi];
       if (s->class_id < 0 || !s->name || !sp_streq(s->name, stub->key)) continue;
@@ -758,12 +760,45 @@ void emit_cext_dispatch(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
   /* rb_obj_alloc uses the Class allocation primitive even when the class
      overrides .allocate. The stub above keeps the possible layouts live. */
-  int alloc = 0;
-  for (int i = 0; i < c->n_cext_stubs; i++)
-    if (c->cext_stubs[i].kind == 9) { alloc = 1; break; }
+  int alloc = 0, init = 0;
+  for (int i = 0; i < c->n_cext_stubs; i++) {
+    if (c->cext_stubs[i].kind == 9) alloc = 1;
+    if (c->cext_stubs[i].kind == 17) init = 1;
+  }
   if (alloc) buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal);\n");
   buf_puts(b, "static sp_RbVal _sp_cext_dispatch(int kind, const char *key, sp_RbVal r, int argc, const sp_RbVal *argv, sp_Proc *block) {\n");
   if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
+  /* The default initialize of Object and of an exception has no Ruby body
+     for a stub to call. */
+  if (init) {
+    int oc = comp_builtin_class_named(c, "Object");
+    int top = comp_method_index(c, "initialize");
+    int own = (top >= 0 && !c->scopes[top].is_cmethod) ||
+              (oc >= 0 && cplan_hook_target(c, -1, oc, "initialize", NULL) >= 0);
+    for (int exc = 0; exc < 2; exc++) {
+      Buf arms; memset(&arms, 0, sizeof arms);
+      if (!exc && !own) buf_puts(&arms, "case SP_BUILTIN_OBJECT:\n");
+      for (int i = 0; i < c->nclasses; i++) {
+        ClassInfo *ci = &c->classes[i];
+        const char *root = exc ? exc_builtin_parent(c, i) : NULL;
+        if (!ci->instantiated || ci->is_native_class || ci->is_struct || ci->is_data ||
+            class_is_exc_subclass(c, i) != exc ||
+            (exc ? exc_init_takes_own_args(root) || is_syserr_family_name(root) : own) ||
+            cplan_hook_target(c, -1, i, "initialize", NULL) >= 0) continue;
+        buf_printf(&arms, "case %d:\n", i);
+      }
+      if (arms.p) {
+        buf_printf(b, "if (kind == 17 && r.tag == SP_TAG_OBJ) switch (r.cls_id) {\n%s", arms.p);
+        buf_printf(b, "if (argc%s) sp_raise_arity(argc, 0, %d, NULL);\n", exc ? " > 1" : "", exc);
+        if (exc)
+          buf_puts(b, "sp_ivar_frozen_check(r);\n"
+                      "sp_exc_set_msg(r.v.p, !argc || argv->tag == SP_TAG_NIL ? NULL : sp_exc_msg_given(sp_poly_to_s(*argv)));\n"
+                      "if (argc) sp_exc_attach_msg_poly(r.v.p, *argv);\n");
+        buf_puts(b, "return sp_box_nil();\n}\n");
+      }
+      free(arms.p);
+    }
+  }
   /* Literal names first; a computed name the literal table does not hold
    * then goes to the send of its arity. */
   for (int computed = 0; computed < 2; computed++)

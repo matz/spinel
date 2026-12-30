@@ -41,6 +41,7 @@ SP_CEXT_BUILTINS(SP_CEXT_DECLARE)
 #undef SP_CEXT_DECLARE
 VALUE rb_define_class(const char *, VALUE);
 VALUE rb_obj_alloc(VALUE);
+void rb_obj_call_init(VALUE, int, const VALUE *);
 VALUE rb_define_class_under(VALUE, const char *, VALUE);
 VALUE rb_define_module(const char *);
 VALUE rb_define_module_under(VALUE, const char *);

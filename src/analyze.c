@@ -24174,6 +24174,9 @@ static int super_new_init_any(Compiler *c, Scope *s, int keeps) {
    a yielding initialize the way a constant `X.new` site does, so the class
    needs the clone for its constructor to run the body at all. */
 static int pf_dynamic_new(Compiler *c) {
+  /* rb_obj_call_init calls initialize on an already allocated receiver. */
+  for (int i = 0; i < c->n_cext_stubs; i++)
+    if (c->cext_stubs[i].kind == 17) return 1;
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");

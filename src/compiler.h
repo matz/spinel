@@ -1857,6 +1857,8 @@ typedef struct {
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
+  /* a call on a class value had its unused `&b` taken off (desugar_class_value_unused_block) */
+  int cls_drops;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever

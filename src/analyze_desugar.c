@@ -22270,6 +22270,54 @@ int desugar_unused_block_arg(Compiler *c) {
   return changed;
 }
 
+/* Does a method nm of the program, on any side, or a class's method_missing, take a block? An alias of the name may. */
+static int name_may_take_block(Compiler *c, const char *nm) {
+  int n = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->name && sp_streq(sc->name, nm) && (sc->yields || (sc->blk_param && sc->blk_param[0]))) return 1;
+  }
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (sp_streq(c->classes[k].alias_new[a], nm)) return 1;
+  comp_cmethod_candidates(c, METHOD_MISSING_NAME, &n);
+  return n > 0;
+}
+/* `t.make(&b)` on a class known only at run time (`def fwd(t, n, &b) = t.send(n, &b)`), where every class method the
+   call may run leaves the block unused, as CRuby lets it: the call is the blockless one. The dispatch over the classes
+   types an arm that takes a block or a call that has none. Only a `&` of a local or nil, which runs no code. A later
+   round that finds the receiver to be another kind of value gives the call its block back ("cls_drop"). */
+int desugar_class_value_unused_block(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  /* (by the call: the arms of a send share one block) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0) {
+      int was = c->cls_drops ? (int)nt_int(nt, id, "cls_drop", 0) - 1 : -1;
+      if (was < 0 || infer_type(c, nt_ref(nt, id, "receiver")) == TY_CLASS) continue;
+      nt_node_set_int(nt, id, "cls_drop", 0);
+      nt_node_set_ref(nt, id, "block", was);
+      changed = 1;
+      continue;
+    }
+    if (nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    int recv = nt_ref(nt, id, "receiver"), e = nt_ref(nt, blk, "expression"), n = 0;
+    const char *nm = nt_str(nt, id, "name");
+    if (recv < 0 || e < 0 || !nm || infer_type(c, recv) != TY_CLASS || !class_recv_is_dynamic(c, recv)) continue;
+    if (nt_kind(nt, e) != NK_NilNode && (nt_kind(nt, e) != NK_LocalVariableReadNode || !unused_block_local_ok(c, e))) continue;
+    comp_cmethod_candidates(c, nm, &n);
+    /* (a class with no method of the name answers with Class's own, which may run the block) */
+    if (n == 0 || core_method_vis("Class", nm, 1, NULL) != 0 || an_native_defines_method(c, nm) || name_may_take_block(c, nm)) continue;
+    nt_node_set_ref(nt, id, "block", -1);
+    nt_node_set_int(nt, id, "cls_drop", blk + 1);
+    c->cls_drops = 1;
+    changed = 1;
+  }
+  return changed;
+}
+
 /* `Array[]` is `[]`: the literal's rules then type it and test it as one */
 int desugar_array_empty_brackets(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

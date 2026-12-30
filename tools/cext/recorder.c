@@ -381,6 +381,8 @@ VALUE rb_str_buf_new(long n) { (void)n;DENIED("rb_str_buf_new"); }
 void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
+VALUE rb_str_inspect(VALUE str) { (void)str; DENIED("rb_str_inspect"); }
+VALUE rb_str_dump(VALUE str) { (void)str; DENIED("rb_str_dump"); }
 VALUE rb_str_substr(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_substr"); }
 long rb_str_strlen(VALUE v) { (void)v;DENIED("rb_str_strlen"); }
 VALUE rb_str_length(VALUE v) { (void)v;DENIED("rb_str_length"); }

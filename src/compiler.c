@@ -9953,7 +9953,12 @@ int allocate_on_own_class(Compiler *c, int id) {
      cplan_class_value_allocate) */
   if (is_builtin_reopen(c->classes[cid].name)) return -1;
   if (s->is_cmethod) return (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? cid : -1;
-  return self_class_base_ci(c, recv);
+  int oc = self_class_base_ci(c, recv);
+  /* (a subclass the method can run for has an `allocate` of its own: the
+     class value's, which picks by the class) */
+  for (int k = 0; oc >= 0 && k < c->nclasses; k++)
+    if (k != oc && is_descendant(c, k, oc) && cplan_own_allocate(c, id, k)) return -1;
+  return oc;
 }
 
 /* The class `self.class` at `recv` is based on: the instance method's own

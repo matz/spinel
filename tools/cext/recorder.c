@@ -416,6 +416,7 @@ VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
 VALUE rb_str_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_subseq"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
+VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;(void)s;(void)n;(void)e;DENIED("rb_enc_str_buf_cat"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
 int rb_enc_mbminlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbminlen"); }
 int rb_enc_mbmaxlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbmaxlen"); }

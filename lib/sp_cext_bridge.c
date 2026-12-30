@@ -1167,6 +1167,13 @@ long sp_cext_string_len(VALUE v) {
     return (long)string(v)->len;
 }
 VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
+VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
+    if(!encoding)return rb_str_cat(value,bytes,len);
+    sp_String *dest=string(value);
+    VALUE suffix=rb_enc_str_new(bytes,len,encoding);
+    sp_String_append_bin(dest,RSTRING_PTR(suffix));
+    return value;
+}
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 extern sp_RbVal sp_poly_str_shl_builtin(sp_RbVal,sp_RbVal);
 VALUE rb_str_concat(VALUE v,VALUE other) {

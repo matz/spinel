@@ -53722,6 +53722,29 @@ static int alias_class_defines_upto(Compiler *c, const NodeTable *nt, const char
   return 0;
 }
 
+static void alias_forward_args(NodeTable *nt, int like, int ps, int args, int ar) {
+  if (ar < 0) {
+    int rp = fwd_new_node_like(nt, like, "RestParameterNode");
+    nt_node_set_str(nt, rp, "name", "spinel_alias_a__");
+    nt_node_set_ref(nt, ps, "rest", rp);
+    int sp = fwd_new_node_like(nt, like, "SplatNode");
+    nt_node_set_ref(nt, sp, "expression", local_read_like(nt, like, "spinel_alias_a__"));
+    nt_node_set_arr(nt, args, "arguments", &sp, 1);
+  }
+  else {
+    int local[16], *req = ar <= 8 ? local : sp_xmalloc(sizeof(int) * 2 * (size_t)ar), *rd = req + ar;
+    for (int a = 0; a < ar; a++) {
+      char pn[32]; snprintf(pn, sizeof pn, "spinel_alias_p%d__", a);
+      req[a] = fwd_new_node_like(nt, like, "RequiredParameterNode");
+      nt_node_set_str(nt, req[a], "name", pn);
+      rd[a] = local_read_like(nt, like, pn);
+    }
+    nt_node_set_arr(nt, ps, "requireds", req, ar);
+    nt_node_set_arr(nt, args, "arguments", rd, ar);
+    if (req != local) free(req);
+  }
+}
+
 /* `def <nw>(*spinel_alias_a__, &spinel_alias_b__) = <target>(*..., &...)`,
    shaped like node `like`; ar >= 0 takes that many requireds in place of
    the splat */
@@ -53733,25 +53756,7 @@ static int alias_forwarder_like(NodeTable *nt, int like, const char *nw, const c
   nt_node_set_ref(nt, ps, "block", bp);
   int call = fwd_new_node_like(nt, like, "CallNode");
   int args = fwd_new_node_like(nt, like, "ArgumentsNode");
-  if (ar < 0) {
-    int rp = fwd_new_node_like(nt, like, "RestParameterNode");
-    nt_node_set_str(nt, rp, "name", "spinel_alias_a__");
-    nt_node_set_ref(nt, ps, "rest", rp);
-    int sp = fwd_new_node_like(nt, like, "SplatNode");
-    nt_node_set_ref(nt, sp, "expression", local_read_like(nt, like, "spinel_alias_a__"));
-    nt_node_set_arr(nt, args, "arguments", &sp, 1);
-  }
-  else {
-    int req[8], rd[8];
-    for (int a = 0; a < ar; a++) {
-      char pn[32]; snprintf(pn, sizeof pn, "spinel_alias_p%d__", a);
-      req[a] = fwd_new_node_like(nt, like, "RequiredParameterNode");
-      nt_node_set_str(nt, req[a], "name", pn);
-      rd[a] = local_read_like(nt, like, pn);
-    }
-    nt_node_set_arr(nt, ps, "requireds", req, ar);
-    nt_node_set_arr(nt, args, "arguments", rd, ar);
-  }
+  alias_forward_args(nt, like, ps, args, ar);
   int ba = fwd_new_node_like(nt, like, "BlockArgumentNode");
   nt_node_set_ref(nt, ba, "expression", local_read_like(nt, like, "spinel_alias_b__"));
   nt_node_set_str(nt, call, "name", target);
@@ -56032,6 +56037,83 @@ static int exc_alias_forwarder(Compiler *c, NodeTable *nt, const char *cls, int 
   return 1;
 }
 
+/* The native method table is built later. Read the declarations in the
+   native_struct's body up to the next struct. Overloads of different
+   arities need a rest parameter. */
+static int alias_native_binds(Compiler *c, NodeTable *nt, const char *root, const char *od, int *ar) {
+  for (int d = an_calls_named_first(c, "native_struct"); d >= 0; d = an_calls_named_next(d)) {
+    if (nt_ref(nt, d, "receiver") >= 0) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, d, &ac);
+    const char *name = ac ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (!name || !sp_streq(name, root)) continue;
+    int body = nt_parents(nt)[d], n = 0, sub = 0, found = 0, i = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    while (i < n && st[i] != d) i++;
+    for (i++; i < n; i++) {
+      int id = st[i];
+      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm) continue;
+      if (sp_streq(nm, "native_struct")) break;
+      if (sp_streq(nm, "native_subclass")) sub = 1;
+      if (!sp_streq(nm, "native_method")) continue;
+      av = nt_call_args(nt, id, &ac);
+      if (ac < 2 || nt_kind(nt, av[1]) != NK_ArrayNode) continue;
+      const char *v = sym_or_str_literal(nt, av[0]);
+      if (!v || !sp_streq(v, od)) continue;
+      int en = 0;
+      const int *el = nt_arr(nt, av[1], "elements", &en);
+      const char *last = en > 0 ? sym_or_str_literal(nt, el[en - 1]) : NULL;
+      if (last && sp_streq(last, "rest")) en = -1;
+      *ar = found && *ar != en ? -1 : en;
+      found = 1;
+    }
+    if (sub && found) return 1;
+  }
+  return 0;
+}
+/* `alias_method :append, :write` in a subclass of a package's native class (StringIO), of the native class's own
+   method: nothing defines it for the alias to name. It becomes `def append(*a) = super(*a)`, whose super looks up the
+   name the alias took (super_target), as exc_alias_forwarder's does. m: the class node, whose body holds s at k. */
+static int native_alias_forwarder(Compiler *c, NodeTable *nt, int m, int body, int k, int s, int n0, int *repl) {
+  const char *nw = NULL, *od = NULL, *cls = class_def_name(nt, m), *sup = NULL;
+  alias_pair_names(nt, s, &nw, &od);
+  if (!nw || !od || !cls || strchr(nw, '#') || sp_streq(nw, od)) return 0;
+  if (an_calls_named_first(c, "native_subclass") < 0) return 0;
+  int ar = -1;
+  for (int hop = 0, at = m; at >= 0 && hop < 16; hop++) {
+    int sc = class_def_super(nt, at);
+    sup = sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+    /* (a method of the program's above is bound at registration, with its own parameters) */
+    if (!sup || alias_class_defines(nt, sup, od, n0) || alias_exc_mixes(nt, sup, od, n0)) return 0;
+    if (alias_native_binds(c, nt, sup, od, &ar)) break;
+    at = -1;
+    for (int j = 0; j < n0 && at < 0; j++)
+      if (class_def_is_class(nt, j) && class_def_super(nt, j) >= 0 && class_def_name(nt, j) && sp_streq(class_def_name(nt, j), sup)) at = j;
+    sup = NULL;
+  }
+  if (!sup || alias_class_defines_upto(c, nt, cls, od, n0, body, k, s) || alias_exc_mixes(nt, cls, od, n0)) return 0;
+  const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
+  int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
+  int call = fwd_new_node_like(nt, s, "SuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
+  if (ar != 0) {
+    int args = fwd_new_node_like(nt, s, "ArgumentsNode");
+    alias_forward_args(nt, s, ps, args, ar);
+    nt_node_set_ref(nt, call, "arguments", args);
+  }
+  nt_node_set_arr(nt, bd, "body", &call, 1);
+  nt_node_set_str(nt, fd, "name", nwc);
+  nt_node_set_str(nt, fd, "super_target", odc);
+  nt_node_set_str(nt, fd, "fwd_orig_name", odc);   /* (the native class's: no source location) */
+  nt_node_set_ref(nt, fd, "parameters", ps);
+  nt_node_set_ref(nt, fd, "body", bd);
+  nt_node_set_ref(nt, fd, "receiver", -1);
+  nt_node_set_int(nt, fd, "alias_forwarder", 1);
+  *repl = fd;
+  return 1;
+}
+
 /* The row: alias_rewrite_stmt / prim_alias_rewrite_stmt at one statement of
    a subclass's or reopened primitive's body. Rewrites both aliases written in
    the body and aliases the walk splices into a body later (e.g. a hook's
@@ -56073,6 +56155,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   }
   int did = prim ? prim_alias_rewrite_stmt(c, nt, cls, lc->body, k, id, nt->count, &repl)
          : exc_alias_forwarder(c, nt, cls, lc->body, k, id, nt->count, &repl) ? 1
+         : !exc && native_alias_forwarder(c, nt, m, lc->body, k, id, nt->count, &repl) ? 1
          : exc ? 0 : alias_rewrite_stmt(c, nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   if (did == 1) nt_arr_replace(nt, lc->body, "body", k, repl);

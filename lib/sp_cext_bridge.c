@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_crypto.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1985,6 +1986,19 @@ static VALUE constant_get(VALUE receiver, ID id, int inherit) {
 }
 VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
+st_index_t rb_memhash(const void *p, long len) {
+    static st_index_t seed;
+    if (len < 0) rb_raise(rb_eArgError, "negative length");
+    st_index_t value = SP_ATOMIC_LOAD(&seed, __ATOMIC_RELAXED);
+    if (!value) {
+        st_index_t fresh;
+        if (!sp_crypto_entropy((unsigned char *)&fresh, sizeof fresh))
+            rb_raise(rb_eRuntimeError, "rb_memhash: no random source available");
+        if (!fresh) fresh = 1;
+        if (SP_ATOMIC_CAS(&seed, &value, fresh, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) value = fresh;
+    }
+    return st_hash(p, (size_t)len, value);
+}
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");

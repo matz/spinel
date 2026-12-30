@@ -23,3 +23,18 @@
 "ASCII-8BIT"
 "UTF-8"
 "Encoding::CompatibilityError"
+[[255], "ASCII-8BIT"]
+[[97, 255], "ASCII-8BIT"]
+[[195, 169], "UTF-8"]
+[[195, 169], "UTF-8"]
+[[255], "ASCII-8BIT"]
+"Encoding::CompatibilityError"
+"Encoding::CompatibilityError"
+[[97, 255], "ASCII-8BIT"]
+[[0], "UTF-8"]
+[[233], "ASCII-8BIT"]
+"RangeError"
+"Encoding::CompatibilityError"
+[[32, 32, 32], "UTF-8"]
+[[32, 32, 32], "ASCII-8BIT"]
+[[32, 32, 0], "UTF-8"]

@@ -472,6 +472,9 @@ else if (conv == 's' || conv == 'p') {
          is its own (an embedded NUL is a byte of the string, #4632). The '0',
          '+', ' ' and '#' flags mean nothing to a String. */
       size_t svl = sp_str_byte_len(sv);
+      /* Check the full argument before applying precision. A truncated
+         non-ASCII suffix cannot affect the next conversion. */
+      int had_non_ascii = acc_non_ascii;
       sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl, sp_str_is_binary(sv), sp_str_is_ascii7(sv));
       if (sl == 2) {
         SP_FMT_ENSURE(svl);
@@ -507,6 +510,8 @@ else if (conv == 's' || conv == 'p') {
         nch = sp_str_length(sv);
         if (prec >= 0 && prec < nch) { svl = sp_utf8_byte_offset(sv, prec); nch = prec; }
       }
+      if (prec >= 0 && !had_non_ascii && acc_non_ascii)
+        acc_non_ascii = !sp_bytes_all_ascii(sv, svl);
       size_t pad = (sp_int)width > nch ? (size_t)((sp_int)width - nch) : 0;
       SP_FMT_ENSURE(svl + pad);
       if (!left && pad) { memset(buf + out, ' ', pad); out += pad; }
@@ -519,9 +524,13 @@ else if (conv == 'c') {
          first whole character -- not a single truncated byte (#3083) */
       char cbuf[8]; int clen = 0;
       if (text) {
-        if (text[0]) {
-          clen = sp_utf8_advance(text);
-          if (clen > 8) clen = 8;
+        size_t len = sp_str_byte_len(text);
+        if (len) {
+          int binary = sp_str_is_binary(text);
+          int non_ascii = acc_non_ascii;
+          sp_fmt_enc_step(&enc, &non_ascii, text, len, binary, sp_str_is_ascii7(text));
+          clen = binary ? 1 : sp_utf8_advance(text);
+          if ((size_t)clen > len) clen = (int)len;
           memcpy(cbuf, text, (size_t)clen);
         }
       }
@@ -553,9 +562,14 @@ else if (conv == 'c') {
           sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
         }
         if (cp < 0 || cp > 0x10FFFF) { sp_raise_cls("ArgumentError", "invalid character"); }
-        clen = sp_utf8_encode((uint32_t)cp, cbuf);
+        if (enc) {
+          if (cp > 255) sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", cp));
+          cbuf[0] = (char)cp;
+          clen = 1;
+        } else clen = sp_utf8_encode((uint32_t)cp, cbuf);
       }
-      /* the character occupies one column; honor a width and the '-' flag */
+      if (clen && (unsigned char)cbuf[0] >= 0x80) acc_non_ascii = 1;
+      /* An empty String occupies no column. A NUL character occupies one. */
       int left = 0, width = 0;
       for (size_t fi = 1; fi + 1 < sl && spec[fi] != '.'; fi++) {
         char fc = spec[fi];
@@ -565,7 +579,8 @@ else if (conv == 'c') {
           width = width * 10 + (fc - '0');
         }
       }
-      size_t pad = width > 1 ? (size_t)width - 1 : 0;
+      int columns = clen != 0;
+      size_t pad = width > columns ? (size_t)(width - columns) : 0;
       SP_FMT_ENSURE((size_t)clen + pad);
       if (!left && pad) { memset(buf + out, ' ', pad); out += pad; }
       memcpy(buf + out, cbuf, (size_t)clen); out += (size_t)clen;

@@ -1,0 +1,17 @@
+FrozenError
+x
+own [:a, :b]
+after
+own 5
+FrozenError
+TypeError
+FrozenError
+FrozenError
+FrozenError
+defined
+FrozenError
+FrozenError
+FrozenError
+false
+base [:a]
+after

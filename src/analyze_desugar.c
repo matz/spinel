@@ -51598,6 +51598,19 @@ static int method_block_most(Compiler *c, int mi, int depth) {
   return most;
 }
 
+/* A Symbol block needs the actual yield count when overrides disagree. */
+int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi) {
+  int targets[CPT_MAX], n = cplan_targets(c, id, targets, CPT_MAX);
+  if (n < 0 && cplan_targets_unsettled() && an_scopes_named_first(c, nt_str(c->nt, id, "name")) >= 0) return -1;
+  if (n < 2) return 0;
+  BvSeen seen = { -1, -1, 0 };
+  for (int i = 0; i < n; i++) method_block_values(c, targets[i], 0, &seen);
+  if (seen.open || seen.lo < 1 || seen.hi <= seen.lo || seen.hi > 8) return 0;
+  *lo = seen.lo;
+  *hi = seen.hi;
+  return 1;
+}
+
 /* The most values a method of the program that call `id` reaches passes its
    block, where no fixed count of block parameters serves it
    (sym_block_values); -1 where one does, or the call reaches none. */
@@ -51946,15 +51959,11 @@ int desugar_enum_pair_lone_param(Compiler *c) {
       } }
     const char *sym = nt_kind(nt, blk) == NK_BlockNode ? sym_proc_block_name(nt, blk) : NULL;
     if (sym) {
-      int targets[CPT_MAX], n = cplan_targets(c, id, targets, CPT_MAX);
-      if (n < 0 && cplan_targets_unsettled() && an_scopes_named_first(c, nm) >= 0) continue;
-      if (n > 1) {
-        BvSeen seen = { -1, -1, 0 };
-        for (int i = 0; i < n; i++) method_block_values(c, targets[i], 0, &seen);
-        if (!seen.open && seen.lo > 0 && seen.hi > seen.lo && seen.hi <= 8) {
-          changed |= sym_block_arms(c, id, sym, -1, seen.lo, seen.hi);
-          continue;
-        }
+      int lo, hi, counts = sym_block_override_counts(c, id, &lo, &hi);
+      if (counts < 0) continue;
+      if (counts) {
+        changed |= sym_block_arms(c, id, sym, -1, lo, hi);
+        continue;
       }
     }
     int sym_n = sym ? sym_block_values(c, id) : 0;

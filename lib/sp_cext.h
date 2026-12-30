@@ -16,6 +16,7 @@ void sp_cext_hash_empty(sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
+void sp_cext_hash_set_default(sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
 /* How NUM2LONG and its kin convert a Rational and a Complex: by the builtin's to_int, by the program's own, sent through

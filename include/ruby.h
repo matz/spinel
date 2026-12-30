@@ -338,6 +338,8 @@ VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
 VALUE rb_hash_fetch(VALUE hash, VALUE key);
 VALUE rb_hash_delete(VALUE hash, VALUE key);
 VALUE rb_hash_dup(VALUE);
+VALUE rb_hash_set_ifnone(VALUE hash, VALUE value);
+#define RHASH_SET_IFNONE(h, v) rb_hash_set_ifnone((VALUE)(h), (VALUE)(v))
 VALUE rb_hash_clear(VALUE);
 VALUE rb_hash_freeze(VALUE);
 /* the callback answers ST_CONTINUE or ST_STOP */

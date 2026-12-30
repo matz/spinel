@@ -221,11 +221,8 @@ module CextRecord
       raise Refusal, "#{t}: taking an API function address is outside the literal scanner subset" unless tokens[i+1] == "("
       args, = arguments(tokens, i+2)
       case t
-      when "rb_exc_new_str"
+      when "rb_exc_new_str", "rb_str_append", "rb_str_buf_append"
         # StringValue in the bridge can send both calls.
-        names.concat(%w[respond_to? to_str])
-        arities.concat([0, 1])
-      when "rb_str_append", "rb_str_buf_append"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])
       when "rb_class_new_instance_kw"

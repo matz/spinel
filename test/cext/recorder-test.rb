@@ -20,6 +20,9 @@ ids, arities, bridge = CextRecord.scan(<<~C)
 C
 check(ids == %w[@other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
+%w[rb_exc_new_str rb_str_append rb_str_buf_append].each do |name|
+  check(CextRecord.scan("#{name}(a, b);")[0, 2] == [%w[respond_to? to_str], [0, 1]], "#{name} string conversion")
+end
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
                  "paths" => ["Error"], "host_open" => []}, "bridge scan operations")

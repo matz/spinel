@@ -17250,7 +17250,7 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
       int ahead = ek != NK_LocalVariableWriteNode && ext_sub_ahead(c, recv);
       if (ahead) {
         emit_indent(b, indent);
-        emit_ext_sub_ahead(c, recv, name, b);
+        emit_ext_sub_asked(c, recv, name, 1, b);
         buf_puts(b, "\n");
       }
       int tok = view_push_ext_recv(recv, ahead ? NULL : name);

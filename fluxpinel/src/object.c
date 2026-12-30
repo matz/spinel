@@ -2972,30 +2972,98 @@ static int fx_hook_bsub_cls(sp_RbVal v) {
    under Array, Hash, String or Time has its own, or has none by an undef,
    that is another answer than CRuby's, so it is an error. */
 static int fx_rs_in(const char *const *list, const char *mn);
-static void fx_hook_ext_sub_u(sp_RbVal v, const char *name) {
+static const char *fx_rs_owner(const char *cls, const char *mn);
+static void fx_hook_ext_sub_u(sp_RbVal v, const char *name, int typed, const char *at) {
   /* the operators whose hook runs the script's method, beside those that no call asks of (ext_sub_receiver) */
   static const char *const text_or_time[] = { "<", "<=", ">", ">=", NULL };
   static const char *const time[] = { "eql?", "hash", NULL };
   const FxClass *k = fx_class_of(v);
   if (!k || k->cls_id < FX_CLS_BASE) return;
   if (!strcmp(name, "[] []=")) {   /* `r[i] op= v` */
-    fx_hook_ext_sub_u(v, "[]");
-    fx_hook_ext_sub_u(v, "[]=");
+    fx_hook_ext_sub_u(v, "[]", typed, at);
+    fx_hook_ext_sub_u(v, "[]=", typed, at);
     return;
   }
-  const int text = v.cls_id == SP_BUILTIN_STRBUF, at = v.cls_id == SP_BUILTIN_TIME;
-  if (((text || at) && fx_rs_in(text_or_time, name)) || (at && fx_rs_in(time, name)) || (text && !strcmp(name, "<<"))) return;
+  const int text = v.cls_id == SP_BUILTIN_STRBUF, time_value = v.cls_id == SP_BUILTIN_TIME;
+  if (typed) ;
+  else if (((text || time_value) && fx_rs_in(text_or_time, name)) || (time_value && fx_rs_in(time, name)) || (text && !strcmp(name, "<<"))) return;
   const sp_sym nm = sp_sym_intern(name);
   const FxMethod *m = fx_find_method(k, nm);
-  if (m ? m->owner->cls_id < FX_CLS_BASE : !fx_undef_in(k, nm, 0)) return;
   const char *base = fx_builtin_base(k)->name;
+  if (m ? m->owner->cls_id < FX_CLS_BASE : !fx_undef_in(k, nm, 0)) {
+    /* (a method of Enumerable goes over the each of the class) */
+    if (strcmp(name, "each") && !strcmp(fx_rs_owner(base, name), "Enumerable")) fx_hook_ext_sub_u(v, "each", typed, at);
+    return;
+  }
+  if (at && m)
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("%s takes a copy of an object of %s, and can run %s#%s on it, not %s#%s of the script: give the method of the script another name",
+                            at, k->name, base, name, m->owner->name, name));
   sp_raise_cls("NotImplementedError",
                m ? sp_sprintf("compiled code runs %s#%s on an object of %s, not %s#%s of the script: give the method of the script another name",
                               base, name, k->name, m->owner->name, name)
                  : sp_sprintf("compiled code runs %s#%s on an object of %s, where the script has the method undefined", base, name, k->name));
 }
-static void fx_hook_ext_sub(sp_RbVal v, const char *name) {
-  FX_HOOKED(fx_hook_ext_sub_u(v, name));
+static void fx_hook_ext_sub(sp_RbVal v, const char *name, int typed) {
+  FX_HOOKED(fx_hook_ext_sub_u(v, name, typed, NULL));
+}
+/* The same for an argument that the compiled method `at` has as a copy: each
+   name that it can call on it (sp_ext_sub_pass_fn) */
+static sp_RbVal fx_ext_sub_pass_u(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id >= 0 || !v.v.p) return sp_box_nil();
+  const FxClass *k = fx_class_of(v);
+  if (!k || k->cls_id < FX_CLS_BASE) return sp_box_nil();
+  for (; *names; names++) fx_hook_ext_sub_u(v, *names, 1, at);
+  const int hash = v.cls_id == SP_BUILTIN_POLY_POLY_HASH;
+  if (kept) {
+    const char *base = fx_builtin_base(k)->name;
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("%s takes a copy of an object of %s, and can keep it or hand it on as a plain %s, with no class %s: give it a plain %s (%s)",
+                            at, k->name, base, k->name, base, hash ? "to_h" : "to_a"));
+  }
+  if (copy.tag != SP_TAG_OBJ) return sp_box_nil();
+  if (sp_poly_frozen(v)) sp_poly_freeze(copy);
+  return hash ? sp_box_obj(sp_PolyPolyHash_dup((sp_PolyPolyHash *)v.v.p), SP_BUILTIN_POLY_POLY_HASH)
+              : sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v.v.p));
+}
+static sp_RbVal fx_hook_ext_sub_pass(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept) {
+  sp_RbVal was = sp_box_nil();
+  FX_HOOKED(was = fx_ext_sub_pass_u(v, copy, at, names, kept));
+  return was;
+}
+/* Whether Arrays or Hashes a and b hold the same, a Hash in the same order */
+static int fx_same_contents(sp_RbVal a, sp_RbVal b, int hash) {
+  if (!sp_poly_eq(a, b)) return 0;
+  if (!hash) return 1;
+  const sp_PolyPolyHash *x = (const sp_PolyPolyHash *)a.v.p, *y = (const sp_PolyPolyHash *)b.v.p;
+  for (sp_int i = 0; i < SP_HLEN(x); i++)
+    if (!sp_poly_eq(x->keys[x->order[i]], y->keys[y->order[i]])) return 0;
+  return 1;
+}
+/* The object v, in place of the result r of a compiled method, which is the
+   copy that it had of v (sp_ext_sub_back_fn): what the method changed in the
+   copy is stored in v. */
+static sp_RbVal fx_ext_sub_back_u(sp_RbVal v, sp_RbVal was, sp_RbVal r) {
+  const int hash = v.cls_id == SP_BUILTIN_POLY_POLY_HASH;
+  /* (boxed as a plain one: no method of the script runs) */
+  sp_RbVal now = hash ? sp_box_obj(sp_poly_as_poly_poly_hash(r), SP_BUILTIN_POLY_POLY_HASH) : sp_box_poly_array(sp_poly_as_poly_array(r));
+  SP_GC_ROOT_RBVAL(now);
+  sp_RbVal own = hash ? sp_box_obj(sp_PolyPolyHash_dup((sp_PolyPolyHash *)v.v.p), SP_BUILTIN_POLY_POLY_HASH)
+                      : sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v.v.p));
+  SP_GC_ROOT_RBVAL(own);
+  if (fx_same_contents(now, was, hash)) return v;
+  if (!fx_same_contents(own, was, hash))
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("an object of %s changed while a compiled method changed its copy of it: give the method a plain %s (%s)",
+                            fx_class_of(v)->name, hash ? "Hash" : "Array", hash ? "to_h" : "to_a"));
+  if (hash) sp_PolyPolyHash_replace((sp_PolyPolyHash *)v.v.p, (sp_PolyPolyHash *)now.v.p);
+  else sp_PolyArray_replace((sp_PolyArray *)v.v.p, (sp_PolyArray *)now.v.p);
+  return v;
+}
+static sp_RbVal fx_hook_ext_sub_back(sp_RbVal v, sp_RbVal was, sp_RbVal r) {
+  sp_RbVal out = r;
+  FX_HOOKED(out = fx_ext_sub_back_u(v, was, r));
+  return out;
 }
 
 /* The builtin class under k other than Object and BasicObject, or NULL. */
@@ -4434,6 +4502,8 @@ static void fx_object_init(void) {
   sp_obj_cls_name_fn = fx_hook_obj_cls_name;
   sp_bsub_cls_fn = fx_hook_bsub_cls;
   sp_ext_sub_check_fn = fx_hook_ext_sub;
+  sp_ext_sub_pass_fn = fx_hook_ext_sub_pass;
+  sp_ext_sub_back_fn = fx_hook_ext_sub_back;
   sp_time_hash_fn = fx_hook_time_hash;
   sp_time_cmp_check_fn = fx_hook_time_cmp_check;
   sp_obj_to_s_fn = fx_hook_obj_to_s;

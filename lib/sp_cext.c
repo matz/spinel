@@ -104,8 +104,11 @@ static inline void ensure_hooks(void) {
     if (SP_UNLIKELY(!sp_gc_mark_cext_hook)) install_hooks();
 }
 
-/* A class known by name is keyed by its characters: the runtime and the program
- * each hold a literal for a builtin name, and the linker may not merge them. */
+/* The runtime and program can hold separate literals for the same encoding
+ * or builtin class name. Compare the characters across translation units. */
+static int keyed_by_name(sp_RbVal v) {
+    return v.tag == SP_TAG_ENCODING || (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME);
+}
 static uint64_t name_bits(const char *s) {
     uint64_t bits = UINT64_C(0xcbf29ce484222325);
     for (; s && *s; ++s) bits = (bits ^ (unsigned char)*s) * UINT64_C(0x100000001b3);
@@ -113,7 +116,7 @@ static uint64_t name_bits(const char *s) {
 }
 static uint64_t payload(sp_RbVal v) {
     uint64_t bits = 0;
-    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) bits = name_bits(v.v.s);
+    if (keyed_by_name(v)) bits = name_bits(v.v.s);
     else if (v.tag == SP_TAG_FLT) memcpy(&bits, &v.v.f, sizeof(v.v.f));
     else if (v.tag == SP_TAG_INT || v.tag == SP_TAG_SYM ||
              (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME)) bits = (uint64_t)v.v.i;
@@ -126,7 +129,7 @@ static int name_immortal(const char *s) {
 }
 static int same_key(sp_RbVal a, sp_RbVal b, uint64_t bp) {
     if (a.tag != b.tag || a.cls_id != b.cls_id || payload(a) != bp) return 0;
-    if (a.tag == SP_TAG_CLASS && a.cls_id == SP_CLASS_BY_NAME)
+    if (keyed_by_name(a))
         return a.v.s == b.v.s || (a.v.s && b.v.s && !strcmp(a.v.s, b.v.s));
     return 1;
 }

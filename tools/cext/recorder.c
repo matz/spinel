@@ -198,7 +198,7 @@ static VALUE define(VALUE outer, const char *name, VALUE super, int module) {
 VALUE rb_define_class(const char *n, VALUE s) { return define(rb_cObject, n, s, 0); }
 VALUE rb_obj_alloc(VALUE klass) {
     if(klass!=rb_cObject)refuse("rb_obj_alloc","only plain Object allocation is supported during Init");
-    Node *n=new_node();n->opaque=1;return (VALUE)n;
+    Node *n=new_node();n->opaque=T_OBJECT;return (VALUE)n;
 }
 VALUE rb_define_class_under(VALUE o, const char *n, VALUE s) { return define(o, n, s, 0); }
 VALUE rb_define_module(const char *n) { return define(rb_cObject, n, Qnil, 1); }
@@ -260,8 +260,9 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
     else if (SYMBOL_P(v)) { quoted(events,"symbol"); field("value",rb_id2name(SYM2ID(v))); }
     else {
         Node *x=node(v,"rb_define_const"); x->exported=1;
-        if(x->opaque)refuse("rb_define_const","opaque Object constants are outside the recorder subset");
-        if (x->name) { quoted(events,"reference"); field("value",x->name); }
+        if (x->opaque==T_OBJECT) refuse("rb_define_const","opaque Object constants are outside the recorder subset");
+        if (x->opaque) quoted(events,"object");
+        else if (x->name) { quoted(events,"reference"); field("value",x->name); }
         else { quoted(events,"string"); fputs(",\"hex\":\"",events); for(size_t i=0;i<x->length;i++) fprintf(events,"%02x",(unsigned char)x->bytes[i]); fputc('"',events); fprintf(events, ",\"object\":%u,\"frozen\":%s", x->index, x->frozen ? "true" : "false"); }
     }
     fputc('}',events); end();
@@ -452,7 +453,13 @@ VALUE rb_mod_name(VALUE klass) { (void)klass; DENIED("rb_mod_name"); }
 void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
 int rb_type(VALUE v) { (void)v;DENIED("rb_type"); }
 VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }
-VALUE rb_float_new(double n) { (void)n;DENIED("DBL2NUM"); }
+/* Init constructs the Float at runtime, including values JSON cannot represent. */
+VALUE rb_float_new(double n) {
+    (void)n;
+    Node *x=new_node();
+    x->opaque=T_FLOAT;
+    return (VALUE)x;
+}
 VALUE rb_ary_new_capa(long n) { (void)n;DENIED("rb_ary_new_capa"); }
 VALUE rb_ary_push(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_push"); }
 VALUE rb_ary_cat(VALUE a,const VALUE *v,long n) { (void)a;(void)v;(void)n;DENIED("rb_ary_cat"); }

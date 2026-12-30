@@ -9318,6 +9318,12 @@ static int new_hook_meets_none(Compiler *c, int id, int ci, const char *name) {
   const LrDef *ds[VER_MAX_ARMS];
   int framed = elab_plan_enter(c, id), none = 0;
   int live = elab_class_live_at(c, ci, 1, elab_point_of(c, id));
+  /* (a block kept before ci's header may run at any time once ci is there: does each of its objects have the hook?) */
+  if (!live && ct_after_point(c, id)) {
+    none = !elab_instance_settled(c, ci, name, 1);
+    if (framed) elab_plan_leave(c);
+    return none;
+  }
   ElabWindow w;
   if (live && elab_call_window(c, id, &w) == ELAB_YES && !w.never) {
     if (ct_after_point(c, id)) elab_window_open(c, &w);

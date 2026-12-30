@@ -299,6 +299,7 @@ cruby_oracle('socket_class') do |tmp, _archive|
   _out, err, status = Open3.capture3(File.join(ROOT, 'bin/spinel'), '-c', source, '-o', File.join(tmp, 'unloaded.c'))
   raise "accepted Socket before require: #{err}" if status.success? || !err.include?('C extension class was not registered')
 end
+cruby_oracle('objhash')
 cruby_oracle('text_scan')
 cruby_oracle('strdump')
 cruby_oracle('objenc')

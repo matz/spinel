@@ -613,6 +613,7 @@ void rb_gc_start(void);
 VALUE rb_ary_new(void);
 VALUE rb_range_new(VALUE, VALUE, int);
 int rb_range_values(VALUE, VALUE *, VALUE *, int *);
+VALUE rb_hash(VALUE);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);

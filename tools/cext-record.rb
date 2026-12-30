@@ -105,6 +105,7 @@ module CextRecord
                rb_eval_string_protect
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_obj_dup rb_obj_clone
+               rb_hash
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_str_to_str rb_String
                rb_str_format
@@ -177,6 +178,7 @@ module CextRecord
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
     rb_extract_keywords rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_hash
     rb_range_new rb_range_values
     rb_get_kwargs
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
@@ -360,6 +362,9 @@ module CextRecord
         # The compiler retains initialize_dup and initialize_clone for these sends.
         names << (t == "rb_obj_dup" ? "dup" : "clone")
         arities << 0
+      when "rb_hash"
+        names.concat(%w[hash respond_to? to_int message method_defined? private_method_defined? method arity])
+        arities.concat([0, 1, 2])
       when "rb_apply"
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3

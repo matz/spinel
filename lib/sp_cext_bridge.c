@@ -2028,6 +2028,56 @@ int rb_range_values(VALUE range,VALUE *first,VALUE *last,int *excl) {
     *excl=RTEST(rb_funcall(range,rb_intern("exclude_end?"),0));
     return 1;
 }
+/* Does obj say it has to_int? The arity of its respond_to? says how many
+ * arguments to hand it, so an ArgumentError from inside goes on. A
+ * BasicObject has no `method` to ask: a hook that takes one argument says so
+ * when handed two. */
+static VALUE ask_to_int(VALUE obj) {
+    return rb_funcall(obj, rb_intern("respond_to?"), 2, ID2SYM(rb_intern("to_int")), Qtrue);
+}
+static VALUE ask_to_int_again(VALUE obj, VALUE error) {
+    VALUE said = rb_funcall(error, rb_intern("message"), 0);
+    if (!strstr(StringValueCStr(said), "(given 2, expected 1)")) rb_exc_raise(error);
+    return rb_funcall(obj, rb_intern("respond_to?"), 1, ID2SYM(rb_intern("to_int")));
+}
+static VALUE hook_arity(VALUE obj) {
+    VALUE hook = rb_funcall(obj, rb_intern("method"), 1, ID2SYM(rb_intern("respond_to?")));
+    return rb_funcall(hook, rb_intern("arity"), 0);
+}
+static VALUE no_arity(VALUE obj, VALUE error) { (void)obj; (void)error; return Qnil; }
+static int method_in_class(VALUE obj, const char *name) {
+    VALUE klass = rb_obj_class(obj), sym = ID2SYM(rb_intern(name));
+    return RTEST(rb_funcall(klass, rb_intern("method_defined?"), 1, sym)) ||
+           RTEST(rb_funcall(klass, rb_intern("private_method_defined?"), 1, sym));
+}
+static int has_to_int(VALUE obj) {
+    if (rb_obj_is_kind_of(obj, rb_cObject) != Qtrue) {
+        if (!method_in_class(obj, "respond_to?")) return method_in_class(obj, "to_int");
+        return RTEST(rb_rescue2(ask_to_int, obj, ask_to_int_again, obj, rb_eArgError, (VALUE)0));
+    }
+    /* (a `method` of the program's own fails the lookup: ask with two) */
+    if (rb_rescue2(hook_arity, obj, no_arity, obj, rb_eStandardError, (VALUE)0) == INT2FIX(1))
+        return RTEST(rb_funcall(obj, rb_intern("respond_to?"), 1, ID2SYM(rb_intern("to_int"))));
+    return RTEST(ask_to_int(obj));
+}
+VALUE rb_hash(VALUE obj) {
+    VALUE code = rb_funcall(obj, rb_intern("hash"), 0);
+    if (!FIXNUM_P(code) && rb_type(code) != T_BIGNUM) {
+        const char *name = NIL_P(code) ? "nil" : code == Qtrue ? "true" : code == Qfalse ? "false" : rb_obj_classname(code);
+        if (!has_to_int(code))   /* a private one too */
+            rb_raise(rb_eTypeError, "no implicit conversion of %s into Integer", name);
+        code = rb_funcall(code, rb_intern("to_int"), 0);
+        if (!FIXNUM_P(code) && rb_type(code) != T_BIGNUM)
+            rb_raise(rb_eTypeError, "can't convert %s to Integer (%s#to_int gives %s)", name, name, rb_obj_classname(code));
+    }
+    if (FIXNUM_P(code) && code != INT2FIX(0)) return code;
+    /* CRuby keeps the low magnitude bits and sets the Fixnum sign bit
+       for a negative Bignum or a zero low part. */
+    uintptr_t word;
+    int sign = FIXNUM_P(code) ? (word = 0, 0) : rb_integer_pack(code, &word, 1, sizeof word, 0, INTEGER_PACK_NATIVE_BYTE_ORDER | INTEGER_PACK_2COMP);
+    intptr_t low = (sign < 0 ? -word : word) & RUBY_FIXNUM_MAX;
+    return LONG2FIX(sign < 0 || !low ? RUBY_FIXNUM_MIN + low : low);
+}
 VALUE rb_hash_new(void) { return sp_cext_value(sp_cext_hash_new()); }
 VALUE rb_hash_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative hash size");

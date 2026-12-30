@@ -47524,8 +47524,9 @@ int desugar_cls_side_helpers(Compiler *c) {
     int r = id < n0 ? nt_ref(nt, id, "receiver") : -1;
     const char *nm = r >= 0 && csb_block(nt, id) >= 0 ? nt_str(nt, id, "name") : NULL;
     /* (`each` has the class's arm in its own walk; what Class itself answers, `new`, is dispatched on every class, and
-       what a core class answers, `IO.pipe { }`, is split by desugar_class_value_builtin_cmethod) */
-    if (!nm || sp_streq(nm, "each") || !ad_namelist_has(&defs, nm) || core_class_value_answers("Class#", nm) ||
+       what a core class answers, `IO.pipe { }`, is split by desugar_class_value_builtin_cmethod; then's and tap's block
+       has the class's arms in the boxed dispatch, cplan_boxed_cmethod) */
+    if (!nm || sp_streq(nm, "each") || is_tap_alias(nm) || !ad_namelist_has(&defs, nm) || core_class_value_answers("Class#", nm) ||
         (core_class_value_name_any(nm) && !builtin_instance_method_known("Array", nm))) continue;
     NodeKind rk = nt_kind(nt, r);
     if (rk == NK_SelfNode || nt_is_const_ref_kind(rk)) continue;

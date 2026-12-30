@@ -4911,7 +4911,7 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
     "fdatasync", "fileno", "flush", "fsync", "getbyte", "getc", "gets", "ioctl", "isatty",
     "lineno", "path", "pos", "pos=", "pread", "print", "printf", "putc", "puts",
     "pwrite", "read", "read_nonblock", "readbyte", "readchar", "readline",
-    "readlines", "readpartial", "rewind", "seek", "set_encoding", "stat", "sync",
+    "readlines", "readpartial", "rewind", "seek", "set_encoding", "set_encoding_by_bom", "stat", "sync",
     "sync=", "sysread", "sysseek", "syswrite", "tell", "to_i", "to_io", "to_path",
     "tty?", "ungetbyte", "ungetc", "wait_priority", "wait_readable", "wait_writable",
     "write", "write_nonblock", NULL };

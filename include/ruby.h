@@ -295,6 +295,8 @@ void rb_str_modify(VALUE);
 void rb_str_modify_expand(VALUE, long);
 void rb_str_set_len(VALUE, long);
 VALUE rb_str_buf_new(long);
+VALUE rb_str_append(VALUE, VALUE);
+VALUE rb_str_buf_append(VALUE, VALUE);
 /* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
 void rb_warn(const char *, ...);
 void rb_warning(const char *, ...);

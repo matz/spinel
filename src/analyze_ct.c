@@ -2310,7 +2310,7 @@ static int ct_macro_responds(void *host, const char *meth) {
    tell */
 static int ct_macro_method_defined(void *host, const char *meth) {
   CtMacroHost *m = host;
-  if (elab_name_body_any(m->c, meth, m->cls)) return -1;
+  if (elab_name_body_any(m->c, meth, m->cls, 0)) return -1;
   return elab_method_query_at(m->c, m->cls, meth, 3, 1, m->p);
 }
 
@@ -2351,12 +2351,12 @@ static int ct_macro_def(void *host, const char *meth) {
   /* (an alias, `alias cattr_reader mattr_reader`, runs the def its own class found) */
   const char *name = meth;
   LoadPoint p = m->p;
-  if (m->more && elab_name_body_any(m->c, meth, m->cls)) return -1;
+  if (m->more && elab_name_body_any(m->c, meth, m->cls, elab_method_at(m->c, m->cls, meth, 0, m->p, NULL) == ELAB_YES)) return -1;
   if (m->past && !elab_name_stays(m->c, meth)) return -1;
   if (o == ELAB_YES && ct_object_answers(m->c, m->cls, name, p, d)) return -1;
   for (int i = 0; m->more && o == ELAB_YES && d->kind == LR_ALIAS && !d->may && d->target && i < 4; i++) {
     int own = d->owner, sg = own < 0 ? -1 : ct_alias_side(m->c, own, name, p, d);
-    if (sg < 0 || elab_name_body_any(m->c, d->target, own)) return -1;
+    if (sg < 0 || elab_name_body_any(m->c, d->target, own, 0)) return -1;
     name = d->target;
     p = elab_point_of(m->c, d->node);
     o = elab_method_at(m->c, own, name, sg, p, &d);
@@ -3528,7 +3528,7 @@ static int ct_bind_self_reader(const CtBind *b, const char *nm) {
   const LrDef *d = NULL;
   if (m->past) return 0;   /* (a call the record does not follow may have made another one) */
   return elab_method_at(m->c, m->cls, nm, 1, m->p, &d) == ELAB_YES && d->kind == LR_READER && !d->may &&
-         !elab_name_body_any(m->c, nm, m->cls) && !elab_name_body_held(m->c, nm, m->cls) &&
+         !elab_name_body_any(m->c, nm, m->cls, 0) && !elab_name_body_held(m->c, nm, m->cls) &&
          !ct_object_answers(m->c, m->cls, nm, m->p, d);
 }
 

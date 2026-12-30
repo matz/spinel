@@ -7942,6 +7942,17 @@ static int lr_body_site_on_side(Compiler *c, int n, int cls) {
     if (k == tc) return 1;
   return 0;
 }
+/* ...is site n a define_method on self standing in a class method's own body (`def self.m`, no block around it), so
+   that it makes an instance method of the class the call is on, whichever subclass that is? */
+static int lr_site_in_cmethod(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 1);
+  int rv = nt_ref(nt, n, "receiver"), d = n;
+  if (nt_kind(nt, n) != NK_CallNode || !nt_name_is(nt, n, SYM_DEFINE_METHOD) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
+      an_user_defines_method(c, "define_method")) return 0;
+  do d = d < c->lrec->n ? par[d] : -1; while (d >= 0 && !nt_is_block_kind(nt_kind(nt, d)) && !nt_is_scope_owner_kind(nt_kind(nt, d)));
+  return d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_kind(nt, nt_ref(nt, d, "receiver")) == NK_SelfNode;
+}
 /* See analyze.h. The versions a body makes enter the histories once the
    walk is done (lr_body_versions), but the walk already takes a call that
    runs such a body for one that does nothing the record misses
@@ -7949,7 +7960,7 @@ static int lr_body_site_on_side(Compiler *c, int n, int cls) {
    the version replaces. Every site of the name (a def, an alias, an attr
    form's reader or writer, a define_method or define_singleton_method)
    that may act on cls's class side is asked, wherever the body runs */
-static int lr_name_in_body(Compiler *c, const char *name, int cls, int unheld) {
+static int lr_name_in_body(Compiler *c, const char *name, int cls, int unheld, int answered) {
   LoadRecord *r = c->lrec;
   if (!r || r->recorded || !name) return 0;
   const LrSite *const sv[] = { r->defs, r->als, r->accs, r->dms };
@@ -7959,14 +7970,17 @@ static int lr_name_in_body(Compiler *c, const char *name, int cls, int unheld) {
     const LrSite *s = lr_name_range(sv[k], nv[k], sizeof *sv[k], name, &ns);
     for (int i = 0; i < ns; i++) {
       int n = s[i].node;
-      if (n < r->n && r->at[n] >= 0 && (r->bits[n] & LR_LATE) && (lr_body_held(c, n) ? lr_body_site_on_side(c, n, cls) : unheld)) return 1;
+      if (n < r->n && r->at[n] >= 0 && (r->bits[n] & LR_LATE) &&
+          (lr_body_held(c, n) || (answered && lr_site_in_cmethod(c, n)) ? lr_body_site_on_side(c, n, cls) : unheld)) return 1;
     }
   }
   return 0;
 }
-int elab_name_body_held(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 0); }
-/* ...or one the record does not hold (`def go; def C.name`), whatever class it is on */
-int elab_name_body_any(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 1); }
+int elab_name_body_held(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 0, 0); }
+/* ...or one the record does not hold (`def go; def C.name`), whatever class it is on. answered: the class's
+   instances answer the name, so a define_method that makes an instance method of it (lr_site_in_cmethod) is asked for
+   its class too: left as written, it is refused */
+int elab_name_body_any(Compiler *c, const char *name, int cls, int answered) { return lr_name_in_body(c, name, cls, 1, answered); }
 
 /* ...does class-method word id, which takes literal names only, name first one no method or accessor of the
    program's has on either side and no class or module answers as a builtin's (the word on class cls)? It raises

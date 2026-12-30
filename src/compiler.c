@@ -10151,29 +10151,15 @@ static int cvm_extended_before(Compiler *c, int k, int want, int at) {
   free(seen);
   return hit;
 }
-/* Does module mod carry a builtin module (`include Kernel`), or one
-   Spinel can't name, through its mixins of any kind? Each module is
-   visited once. */
-static int cvm_mod_has_builtin(Compiler *c, int mod, char *seen) {
-  if (mod < 0 || mod >= c->nclasses) return 1;
-  if (seen[mod]) return 0;
-  seen[mod] = 1;
-  int n = 0;
-  const LrMixin *mx = elab_class_mixins(c, mod, &n);
-  for (int j = 0; j < n; j++)
-    if (cvm_mod_has_builtin(c, mx[j].mod, seen)) return 1;
-  return 0;
-}
+static int cvm_str_cmp(const void *x, const void *y) { return strcmp(*(const char *const *)x, *(const char *const *)y); }
 /* Does the program leave the class-match test of a module label alone:
    no method of its own by a name that may keep a module off the chain or
    answer the label's test (`def extend(*) = nil` in Object, `alias ===
    equal?` in M's singleton, a method_missing that takes an undefined
    extend's call, an own send or class_eval that carries it), and no
-   prepend of a builtin module or into Module, Class or a root class
-   (`class Module; prepend Kernel; end` puts Kernel#=== in front), and no
-   prepend of a module that carries a builtin one (`module W; include
-   Kernel; end` then `M.singleton_class.prepend(W)`)? Asked once per
-   program. */
+   prepend at all (`M.singleton_class.prepend(W)`, W with `include
+   Kernel`, puts Kernel#=== in front), and no constant written twice?
+   Asked once per program. */
 static int cvm_program_plain(Compiler *c) {
   static const Compiler *memo_c = NULL;
   static int memo = 0;
@@ -10183,19 +10169,31 @@ static int cvm_program_plain(Compiler *c) {
                                        "module_eval", "class_exec", "module_exec", "instance_eval", "instance_exec", NULL };
   int ok = 1;
   for (int i = 0; ok && words[i]; i++) if (elab_names_method(c, words[i])) ok = 0;
-  for (int k = 0; ok && k < c->nclasses; k++) {
-    int n = 0;
-    const LrMixin *mx = elab_class_mixins(c, k, &n);
-    const char *kn = c->classes[k].name;
-    int core = kn && (sp_streq(kn, "Module") || sp_streq(kn, "Class") || is_object_root(kn));
-    for (int j = 0; ok && j < n; j++)
-      if (mx[j].kind == LR_PREPEND || mx[j].kind == LR_SG_PREPEND) {
-        if (core || mx[j].mod < 0) { ok = 0; break; }
-        char *seen = calloc((size_t)c->nclasses, 1);
-        if (cvm_mod_has_builtin(c, mx[j].mod, seen)) ok = 0;
-        free(seen);
-      }
-  }
+  /* (any prepend, also by name: the record misses one in a method, and
+     a module it brings may carry Kernel#=== ahead of Module#===) */
+  static const NodeKind pk[] = { NK_CallNode, NK_SymbolNode };
+  for (int j = 0; ok && j < 2; j++)
+    NT_FOREACH_KIND(c->nt, pk[j], i) {
+      if (!ok) break;
+      if (nt_int(c->nt, i, "node_bi", 0)) continue;
+      const char *nm = nt_str(c->nt, i, j ? "value" : "name");
+      if (nm && (sp_streq(nm, "prepend") || sp_streq(nm, "prepend_features"))) ok = 0;
+    }
+  /* (a constant written twice may move its name to another class) */
+  int nk = 0, nn = 0, cap = 0;
+  const NodeKind *wk = elab_const_write_kinds(&nk);
+  const char **names = NULL;
+  for (int j = 0; ok && j < nk; j++)
+    NT_FOREACH_KIND(c->nt, wk[j], i) {
+      if (nt_int(c->nt, i, "node_bi", 0)) continue;
+      const char *nm = nt_str(c->nt, i, "name");
+      if (!nm) continue;
+      if (nn == cap) { cap = cap ? cap * 2 : 16; names = realloc(names, (size_t)cap * sizeof *names); }
+      names[nn++] = nm;
+    }
+  if (nn > 1) qsort(names, (size_t)nn, sizeof *names, cvm_str_cmp);
+  for (int i = 1; ok && i < nn; i++) if (sp_streq(names[i - 1], names[i])) ok = 0;
+  free(names);
   memo_c = c; memo = ok;
   return ok;
 }

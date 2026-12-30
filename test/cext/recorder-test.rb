@@ -233,6 +233,28 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     check(e.message.include?("rb_str_new") && e.message.include?("assembly"), "assembly calling Ruby's C API")
   end
 
+  File.write(a, <<~C)
+    #include <ruby.h>
+    extern void optional_hook(void) __attribute__((weak));
+    void Init_sample(void) {
+        if (optional_hook) optional_hook();
+        rb_define_module("NoHook");
+    }
+  C
+  recorded = CextRecord.record(**options.merge(sources: [a], libs: []))
+  check(recorded["definitions"].first["path"] == "NoHook", "an absent weak hook")
+
+  if RUBY_PLATFORM.include?("darwin")
+    check(recorded["link_flags"] == ["-Wl,-U,_optional_hook"], "a missing weak hook needs a Darwin linker flag")
+  end
+  File.write(b, "extern void optional_hook(void); void call_hook(void) { optional_hook(); }\n")
+  begin
+    CextRecord.record(**options.merge(sources: [a, b], libs: []))
+    raise "a strong reference to the missing hook was accepted"
+  rescue CextRecord::Refusal => e
+    check(e.message.include?("optional_hook"), "missing required hook diagnostic")
+  end
+
   # A macro-produced literal survives preprocessing; comments do not create IDs.
   text = "# 1 \"fixture.c\"\nrb_intern(\"str\" \"ip\"); rb_funcall(v, id, 1, (a,b));"
   check(CextRecord.scan(text).first(2) == [["strip"], [1]], "nested argument tokenization")

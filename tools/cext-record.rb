@@ -496,6 +496,22 @@ module CextRecord
     names
   end
 
+  def link_imports(compiler, dir, symbols, links)
+    probe = File.join(dir, "import-probe.c")
+    declarations = symbols.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
+    File.write(probe, declarations + "\nvoid (*volatile imports[])(void)={" + symbols.join(",") + "};\nint main(void){return imports[0]==0;}\n")
+    command(*compiler, probe, *links, "-o", File.join(dir, "import-probe"))
+  end
+
+  # A missing weak hook must keep its null address when Init runs.
+  def missing_weak?(compiler, dir, symbol, links)
+    link_imports(compiler, dir, [symbol], links)
+    false
+  rescue Refusal => error
+    raise unless error.message.include?(symbol)
+    true
+  end
+
   def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
     raise Refusal, "invalid extension name" unless name =~ /\A[A-Za-z_][A-Za-z_0-9]*\z/
     raise Refusal, "invalid Init symbol" unless init =~ /\AInit_[A-Za-z_0-9]+\z/
@@ -549,13 +565,20 @@ module CextRecord
       # nm's portable format on Darwin and GNU binutils, stripping Darwin's
       # single ABI underscore only (not the C identifier's own underscore).
       darwin = RUBY_PLATFORM.include?("darwin")
-      defined = []; undefined = []; own = []
+      defined = []; undefined = []; own = []; required = []
       [rec, *objects].each do |obj|
+        # Darwin's portable nm output labels weak imports U as well.
+        weak = []
+        if darwin && obj != rec && !libs.nil?
+          weak = command("nm", "-gm", obj).lines.map { |line| line.split.last if line.include?("(undefined) weak external ") }.compact
+        end
         command("nm", "-g", "-P", obj).lines.each do |line|
           sym, type, = line.split
           next unless sym && type
+          type = "w" if type == "U" && weak.include?(sym)
           sym = sym.delete_prefix("_") if darwin
           if type == "U" || type == "w" || type == "v"
+            required << sym if type == "U"
             undefined << sym unless obj == rec
           else
             defined << sym
@@ -565,16 +588,18 @@ module CextRecord
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - LIBC_HELPERS - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
-      imports=[]; links=[]; record_objects=objects
+      imports=[]; links=[]; weak_flags=[]; record_objects=objects
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
         invalid=unknown-callable
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
-        probe=File.join(dir,'import-probe.c')
-        probe_declarations=unknown.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
-        File.write(probe,probe_declarations+"\nvoid (*volatile imports[])(void)={"+unknown.join(',')+"};\nint main(void){return imports[0]==0;}\n")
-        command(*compiler,probe,*links,'-o',File.join(dir,'import-probe'))
+        missing = (unknown - required).select { |sym| missing_weak?(compiler, dir, sym, links) }
+        unknown -= missing
+        weak_flags = missing.map { |sym| "-Wl,-U,_#{sym}" } if darwin
+        link_imports(compiler, dir, unknown, links) unless unknown.empty?
+      end
+      unless unknown.empty?
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
@@ -595,7 +620,7 @@ module CextRecord
       # Match the program's archive link so an unrelated object defining main stays out.
       recorded = File.join(dir, "recorded.a")
       command("ar", "rcs", recorded, *record_objects)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), *weak_flags, "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -627,6 +652,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["link_flags"] = weak_flags unless weak_flags.empty?
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?

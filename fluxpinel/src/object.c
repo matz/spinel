@@ -1872,23 +1872,27 @@ static SP_NOINLINE FxMethod *fx_find_method_slow(const FxClass *c, sp_sym name) 
    of the walk of the ancestors, a miss included. An entry of an older
    fx_methods_gen is stale. */
 #define FX_MCACHE_SIZE 4096
-static struct {
+#define FX_SCACHE_SIZE 512
+typedef struct {
   const FxClass *c;
   sp_sym name;
   unsigned gen;
   FxMethod *m;
-} fx_mcache[FX_MCACHE_SIZE];
+} FxMethodCache;
+
+static inline FxMethod *fx_cached_lookup(FxMethodCache *cache, size_t mask, const FxClass *c, sp_sym name,
+                                         FxMethod *(*lookup)(const FxClass *, sp_sym)) {
+  size_t i = (((uintptr_t)c >> 4) ^ ((size_t)name * 2654435761u)) & mask;
+  FxMethodCache *slot = &cache[i];
+  if (slot->gen == fx_methods_gen && slot->c == c && slot->name == name) return slot->m;
+  FxMethod *m = lookup(c, name);
+  *slot = (FxMethodCache){ c, name, fx_methods_gen, m };
+  return m;
+}
 
 static FxMethod *fx_find_method(const FxClass *c, sp_sym name) {
-  size_t i = (((uintptr_t)c >> 4) ^ ((size_t)name * 2654435761u)) & (FX_MCACHE_SIZE - 1);
-  if (fx_mcache[i].gen == fx_methods_gen && fx_mcache[i].c == c && fx_mcache[i].name == name)
-    return fx_mcache[i].m;
-  FxMethod *m = fx_find_method_slow(c, name);
-  fx_mcache[i].c = c;
-  fx_mcache[i].name = name;
-  fx_mcache[i].gen = fx_methods_gen;
-  fx_mcache[i].m = m;
-  return m;
+  static FxMethodCache cache[FX_MCACHE_SIZE];
+  return fx_cached_lookup(cache, FX_MCACHE_SIZE - 1, c, name, fx_find_method_slow);
 }
 
 /* A class method: the singleton methods of c and its superclasses, and the
@@ -1896,7 +1900,7 @@ static FxMethod *fx_find_method(const FxClass *c, sp_sym name) {
    singleton class of c, up to the last singleton class: the methods of
    Class and Module are not class methods here, since the builtin ones
    come before those that the program gives to Class, Module or Object. */
-static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
+static FxMethod *fx_find_smethod_slow(const FxClass *c, sp_sym name) {
   for (const FxEntry *e = fx_meta_of((FxClass *)c)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
     if (e->bare) continue;
     FxMethod *m = fx_table_get(fx_entry_table(e), name);
@@ -1907,6 +1911,11 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
     if (fx_builtin_module_has(e->mod, name)) return NULL;
   }
   return NULL;
+}
+
+static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
+  static FxMethodCache cache[FX_SCACHE_SIZE];
+  return fx_cached_lookup(cache, FX_SCACHE_SIZE - 1, c, name, fx_find_smethod_slow);
 }
 
 /* Whether the entry e is one of the owner from of a method: an entry of

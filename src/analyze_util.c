@@ -4602,10 +4602,40 @@ int const_defined_known(Compiler *c, int rk, const char *cgn) {
 static int cpv_own(Compiler *c, int k, const char *nm, const int *cands, int ncands);
 static int const_lookup_order_in(Compiler *c, int k, int *out, int cap, int stop_at_root);
 
+/* A bounded lookup order can run out of room on an unrelated mixin.
+   Presence needs only the set of owners. Visit each once, with the same
+   Object/BasicObject boundary as cpv_order_in. The caller frees the set. */
+static int *const_reachable_owners(Compiler *c, int k, int *n) {
+  int obj = comp_core_class(c, CORE_OBJECT), bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  int *owners = sp_xmalloc((size_t)c->nclasses * sizeof *owners);
+  char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  owners[0] = k;
+  seen[k] = 1;
+  *n = 1;
+  for (int i = 0; i < *n; i++) {
+    int r = owners[i];
+    const ClassInfo *ci = &c->classes[r];
+    int parent = r != obj && r != bo && !comp_class_is_module(c, ci) ? ci->parent : -1;
+    const int *edges[] = { ci->prepended_mods, ci->included_mods, &parent };
+    int counts[] = { ci->nprepended_mods, ci->nincluded_mods, 1 };
+    for (int j = 0; j < 3; j++) {
+      for (int h = 0; h < counts[j]; h++) {
+        int m = edges[j][h];
+        if (m < 0 || m >= c->nclasses || m == obj || m == bo || seen[m]) continue;
+        seen[m] = 1;
+        owners[(*n)++] = m;
+      }
+    }
+  }
+  free(seen);
+  return owners;
+}
+
+enum { CONST_SLOT_AMBIGUOUS = -2 };
 /* Probe class or module r in CRuby constant-lookup order via const_lookup_order_in.
    When is_recv is set, r's own constants precede its prepended modules (receiver
    lookup); when is_recv is 0 (ancestor root Object/Kernel/BasicObject), prepended
-   modules precede r's own constants. want_idx returns a c->consts index (-1 none);
+   modules precede r's own constants. want_idx returns a c->consts index (-1 none, -2 ambiguous);
    otherwise returns 1/0 via const_owned_by_class. */
 static int const_mro_probe(Compiler *c, int r, const char *cgn, int want_idx, int is_recv) {
   if (r < 0 || r >= c->nclasses) return want_idx ? -1 : 0;
@@ -4618,17 +4648,21 @@ static int const_mro_probe(Compiler *c, int r, const char *cgn, int want_idx, in
     int own = want_idx ? cpv_own(c, r, cgn, NULL, 0) : const_owned_by_class(c, r, cgn);
     if (want_idx ? own >= 0 : own) return own;
   }
-  int anc[512], nanc = const_lookup_order_in(c, r, anc, 512, 0);
-  if (nanc == 0) {
-    if (is_recv) return want_idx ? -1 : 0;
-    return want_idx ? cpv_own(c, r, cgn, NULL, 0) : const_owned_by_class(c, r, cgn);
-  }
+  int buf[512], nanc = const_lookup_order_in(c, r, buf, 512, 0);
+  int *anc = nanc ? buf : const_reachable_owners(c, r, &nanc);
+  int result = want_idx ? -1 : 0;
   for (int i = 0; i < nanc; i++) {
     if (is_recv && anc[i] == r) continue;
     int hit = want_idx ? cpv_own(c, anc[i], cgn, NULL, 0) : const_owned_by_class(c, anc[i], cgn);
-    if (want_idx ? hit >= 0 : hit) return hit;
+    if (want_idx ? hit < 0 : !hit) continue;
+    /* An unordered set identifies a slot only when the owner is unique.
+       Otherwise leave all matching writes live, as for a dynamic receiver. */
+    if (result >= 0 && want_idx && result != hit) { result = CONST_SLOT_AMBIGUOUS; break; }
+    result = hit;
+    if (anc == buf || !want_idx) break;
   }
-  return want_idx ? -1 : 0;
+  if (anc != buf) free(anc);
+  return result;
 }
 LocalVar *const_defined_slot(Compiler *c, int rk, const char *cgn) {
   LocalVar *lv = cgn ? comp_const(c, cgn) : NULL;
@@ -4636,13 +4670,13 @@ LocalVar *const_defined_slot(Compiler *c, int rk, const char *cgn) {
   int ix = const_mro_probe(c, rk, cgn, 1, 1);
   /* past the chain, Object's own and what it mixes in, Kernel, and BasicObject
      (const_seen_by_class reads them too): const_lookup_order stops at Object/BasicObject */
-  if (ix < 0 && !class_below_object(c, rk)) {
+  if (ix == -1 && !class_below_object(c, rk)) {
     const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
-    for (size_t i = 0; ix < 0 && i < sizeof roots / sizeof roots[0]; i++)
+    for (size_t i = 0; ix == -1 && i < sizeof roots / sizeof roots[0]; i++)
       if (roots[i] >= 0 && roots[i] != rk) ix = const_mro_probe(c, roots[i], cgn, 1, 0);
   }
   int bo = comp_core_class(c, CORE_BASIC_OBJECT);
-  if (ix < 0 && bo >= 0 && bo != rk) ix = const_mro_probe(c, bo, cgn, 1, 0);
+  if (ix == -1 && bo >= 0 && bo != rk) ix = const_mro_probe(c, bo, cgn, 1, 0);
   return ix >= 0 ? &c->consts[ix] : NULL;
 }
 /* Does some class or module of the program see constant CGN, a leaf that
@@ -5014,13 +5048,10 @@ static void cdp_add_owner(Compiler *c, ConstDefinedPresence *p, int k, const cha
 
 static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const char *cgn) {
   if (k < 0 || k >= c->nclasses || p->always) return;
-  int anc[256], nanc = const_lookup_order(c, k, anc, 256);
-  if (nanc > 0) {
-    for (int i = 0; i < nanc && !p->always; i++) cdp_add_owner(c, p, anc[i], cgn);
-  } else {
-    for (int j = k, n = 0; j >= 0 && j < c->nclasses && n < 64 && !p->always; j = c->classes[j].parent, n++)
-      cdp_add_owner(c, p, j, cgn);
-  }
+  int buf[256], nanc = const_lookup_order(c, k, buf, 256);
+  int *anc = nanc ? buf : const_reachable_owners(c, k, &nanc);
+  for (int i = 0; i < nanc && !p->always; i++) cdp_add_owner(c, p, anc[i], cgn);
+  if (anc != buf) free(anc);
 }
 
 /* Does class/module k hold leaf in its own constants (`own`), or in its
@@ -5029,14 +5060,7 @@ static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const cha
 int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own) {
   if (k < 0 || k >= c->nclasses || !leaf) return 0;
   if (own) return const_owned_by_class(c, k, leaf);
-  int anc[256], na = const_lookup_order(c, k, anc, 256);
-  if (na > 0) {
-    for (int i = 0; i < na; i++) if (const_owned_by_class(c, anc[i], leaf)) return 1;
-    return 0;
-  }
-  for (int j = k, d = 0; j >= 0 && j < c->nclasses && d < 64; j = c->classes[j].parent, d++)
-    if (const_owned_by_class(c, j, leaf)) return 1;
-  return 0;
+  return const_mro_probe(c, k, leaf, 0, 1);
 }
 
 /* Presence flags for leaf in class/module k's own constants (`own`) or

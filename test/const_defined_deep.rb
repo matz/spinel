@@ -1,0 +1,37 @@
+# The long chain exhausts the bounded lookup order. Both its own constants
+# and those of an unrelated direct mixin remain visible.
+
+module Holder; X = 1; end
+module M0; Y = 2; end
+module M1; include M0; end
+module M2; include M1; end
+module M3; include M2; end
+module M4; include M3; end
+module M5; include M4; end
+module M6; include M5; end
+module M7; include M6; end
+module M8; include M7; end
+module M9; include M8; end
+module M10; include M9; end
+module M11; include M10; end
+module M12; include M11; end
+module M13; include M12; end
+module M14; include M13; end
+module M15; include M14; end
+module M16; include M15; end
+module M17; include M16; end
+module M18; include M17; end
+class C
+  include Holder
+  include M18
+end
+p C.const_defined?(:X)
+p C.const_defined?(:Y)
+p C.const_defined?(:X, false)
+p C.const_defined?(:Z)
+
+p C.const_defined?(:LATER)
+module Holder
+  LATER = 3
+end
+p C.const_defined?(:LATER)

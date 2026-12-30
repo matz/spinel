@@ -46,6 +46,24 @@ typedef uintptr_t ID;
 typedef intptr_t SIGNED_VALUE;
 typedef pid_t rb_pid_t;
 
+/* config.h feature checks used by extensions for C library headers and prototypes. */
+#define HAVE_INTTYPES_H 1
+#define HAVE_LIMITS_H 1
+#define HAVE_STDBOOL_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDIO_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_TIME_H 1
+#define HAVE_PROTOTYPES 1
+#define HAVE_STDARG_PROTOTYPES 1
+#ifndef _WIN32
+#define HAVE_FCNTL_H 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_UNISTD_H 1
+#endif
+
 /* config.h's helper for a -D value an extension prints (racc's
    RACC_INFO_VERSION) */
 #define STRINGIZE(expr) STRINGIZE0(expr)

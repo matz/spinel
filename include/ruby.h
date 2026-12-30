@@ -667,6 +667,7 @@ void rb_timespec_now(struct timespec *);
 VALUE rb_time_new(time_t, long);
 VALUE rb_time_nano_new(time_t, long);
 VALUE rb_time_timespec_new(const struct timespec *, int);
+int rb_cloexec_dup2(int, int);
 void rb_sys_fail(const char *) SP_CEXT_NORETURN;
 VALUE rb_syserr_new(int, const char *);
 VALUE rb_syserr_new_str(int, VALUE);

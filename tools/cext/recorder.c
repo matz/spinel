@@ -388,6 +388,7 @@ void rb_timespec_now(struct timespec *ts) { (void)ts;DENIED("rb_timespec_now"); 
 VALUE rb_time_new(time_t s, long u) { (void)s;(void)u;DENIED("rb_time_new"); }
 VALUE rb_time_nano_new(time_t s, long n) { (void)s;(void)n;DENIED("rb_time_nano_new"); }
 VALUE rb_time_timespec_new(const struct timespec *ts, int offset) { (void)ts;(void)offset;DENIED("rb_time_timespec_new"); }
+int rb_cloexec_dup2(int from,int to) { (void)from;(void)to;DENIED("rb_cloexec_dup2"); }
 void rb_sys_fail(const char *s) { (void)s;DENIED("rb_sys_fail"); }
 VALUE rb_syserr_new(int e,const char *s) { (void)e;(void)s;DENIED("rb_syserr_new"); }
 VALUE rb_syserr_new_str(int e,VALUE s) { (void)e;(void)s;DENIED("rb_syserr_new_str"); }

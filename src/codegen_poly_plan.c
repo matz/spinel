@@ -4939,6 +4939,13 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
     const PolyNameArm *la = POLY_NAME_FIND(k_last_def, name);
     int lop = la ? la->op : LD_NONE;
     if (!counted) buf_puts(b, " default:");
+    /* (a Hash's merge of nothing: a copy, or the Hash itself, and no conflict for a block to answer) */
+    if (ret == TY_POLY && argc == 0 && is_hash_merge(name)) {
+      buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)) { ", tv, tv);
+      if (sp_streq(name, "merge"))
+        buf_printf(b, "_t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH); break; }", tr, tv);
+      else buf_printf(b, "sp_poly_hash_check_mutable(_t%d); _t%d = _t%d; break; }", tv, tr, tv);
+    }
     if (lop == LD_SHL)
       buf_printf(b, " (void)sp_poly_shl_builtin_n(_t%d, 0, NULL); break;", tv);
     else if (!(lop == LD_EACH && emit_enum_copy_miss_raise(c, id, name, tv, b)))

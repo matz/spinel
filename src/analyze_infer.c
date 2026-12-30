@@ -6709,7 +6709,7 @@ static int an_spread_takes_counts(const char *name) {
    it is handed (`<=>` for sort, to_str for center: builtin_callbacks.inc)?
    json's to_json or an Integer#minutes is neither. A builtin the table does
    not cover may call anything. */
-static int an_prog_reopens_into(Compiler *c, int id, const char *name) {
+int an_prog_reopens_into(Compiler *c, int id, const char *name) {
   const BopCallback *cbs;
   int n = bop_name_callbacks(name, &cbs);
   if (n < 0 || !bop_core_name(name)) return 1;
@@ -7047,7 +7047,9 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
     if (argc == 0 && nt_ref(nt, id, "block") < 0 && is_indexed_each(name))
       return an_poly_concrete(c, id, name, an_user_ret_disagrees(c, id, name, TY_ENUMERATOR) ? TY_POLY : TY_ENUMERATOR);
     if (argc == 0 && nt_ref(nt, id, "block") < 0 && poly_reaches_struct_pairs(c, id, name)) return TY_POLY;
-    if (sp_streq(name, "merge") && nt_ref(nt, id, "block") < 0 && argc >= 1)
+    /* (a Hash's `update` with neither an argument nor a block is left to the program's own, whose name it mostly is) */
+    if (sp_streq(name, "merge") || (is_hash_merge_bang(name) &&
+        (sp_streq(name, "merge!") || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc))))
       return an_poly_concrete(c, id, name, TY_POLY);
     if (argc == 0 && poly_numeric_read_p(name) && nt_ref(nt, id, "block") < 0)
       return an_poly_concrete(c, id, name, TY_POLY);

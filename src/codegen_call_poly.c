@@ -5454,8 +5454,8 @@ void emit_builtin_len_cases(Buf *b, int tr, int tv, const char *open, const char
    Re-emitting the call would evaluate them again. */
 static int emit_poly_merge_default(Compiler *c, int id, const char *name, const PolyTemps *T,
                                    const PolyKw *kw, int blk_tmp, Buf *b) {
-  int tp = poly_call_blk_proc(c, id, blk_tmp);
-  if (tp < 0) return 0;
+  /* (a `&b` that resolves to no block and no Proc is a call without one) */
+  int tp = nt_ref(c->nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, blk_tmp) : -1;
   PolyArgs args = { T->argv, T->pos_argc, T->atmp, T->atmp_ty, T->atmp_h, kw, NULL };
   int kwh = kw->kwh < 0 ? 0 : kw->kwall >= 0 ? 1 : 2;
   int copy = sp_streq(name, "merge");
@@ -5476,7 +5476,9 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyT
                               const PolyKw *kw, int blk_tmp2, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block") >= 0;
-  if (T->argc && block && (is_hash_merge_bang(name) || sp_streq(name, "merge")))
+  /* (a to_hash the program gives a builtin class is not the runtime's conversion of an operand) */
+  if (is_hash_merge(name) &&
+      (block || (nt_argv_has_splat(nt, T->argv, T->argc) && !an_prog_reopens_into(c, id, name))))
     return emit_poly_merge_default(c, id, name, T, kw, blk_tmp2, b);
 
   /* Both sum's initial value and fetch's key are one held positional. */
@@ -5756,7 +5758,7 @@ static void emit_poly_eval_kw_args(Compiler *c, int id, const NodeTable *nt, con
         Buf ksref = {0};
         NodeKind vk = nt_kind(nt, val);
         int kwneeds = at == TY_STRING &&
-                      ((nt_ref(nt, id, "block") >= 0 && (is_hash_merge_bang(name) || sp_streq(name, "merge"))) ||
+                      ((nt_ref(nt, id, "block") >= 0 && is_hash_merge(name)) ||
                        (D->takes_handle >= 0 ? D->takes_handle : (D->takes_handle = poly_name_takes_handle(c, name))));
         if (kwneeds && nt_is_lvar_or_ivar_read_kind(vk) && strbuf_slot_text(c, val, &ksref)) {
           kwhtmp[e] = ++g_tmp;

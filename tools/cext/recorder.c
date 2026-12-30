@@ -16,6 +16,7 @@ typedef struct Node {
     char *superclass;
     unsigned index;
     struct Node *next;
+    struct Node *attached;
     struct Binding *constants;
     int builtin;
 } Node;
@@ -205,7 +206,21 @@ static void method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a, const cha
     event("method", o); field("name", n); field("scope", scope); field("visibility", visibility);
     fprintf(events, ",\"arity\":%d,\"function\":%u", a, function_index++); end();
 }
-void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_method"); method(o,n,f,a,"instance","public"); }
+VALUE rb_singleton_class(VALUE v) {
+    plain(v, "rb_singleton_class");
+    Node *target = (Node *)v;
+    for (Node *n = nodes; n; n = n->next) if (n->attached == target) return (VALUE)n;
+    Node *n = new_node();
+    n->attached = target;
+    n->opaque = 1;
+    return (VALUE)n;
+}
+void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) {
+    Node *attached = node(o, "rb_define_method")->attached;
+    if (attached) { rb_define_singleton_method((VALUE)attached,n,f,a); return; }
+    plain(o,"rb_define_method");
+    method(o,n,f,a,"instance","public");
+}
 void rb_define_private_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_private_method"); method(o,n,f,a,"instance","private"); }
 void rb_define_singleton_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_singleton_method"); method(o,n,f,a,"singleton","public"); }
 void rb_define_module_function(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) {

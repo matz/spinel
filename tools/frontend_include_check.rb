@@ -135,6 +135,9 @@ def each_logical_line(src)
       phys_line += 1
     elsif (ws = sc.scan(/[ \t\f\v]+/))
       cur << ws
+    elsif cur.match?(INCLUDE_HDR_PREFIX_RX) && (tok = sc.scan(/<[^>\n]+>/))
+      first_tok_line ||= phys_line
+      cur << tok
     elsif (tok = sc.scan(%r{/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|/\*[\s\S]*\z}))
       cur << " "
       phys_line += tok.count("\n")
@@ -143,7 +146,7 @@ def each_logical_line(src)
     elsif (tok = sc.scan(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/))
       first_tok_line ||= phys_line
       cur << tok
-    elsif (tok = sc.scan(/[^ \t\f\v\n"'\/]+/))
+    elsif (tok = sc.scan(/[^ \t\f\v\n"'\/<]+/))
       first_tok_line ||= phys_line
       cur << tok
     else
@@ -154,7 +157,8 @@ def each_logical_line(src)
   yield cur, (first_tok_line || phys_line) unless cur.empty?
 end
 
-INCLUDE_RX = /\A\s*#\s*include\s*["<]((?:[^">]*\/)?codegen[^">]*\.h)[">]/
+INCLUDE_HDR_PREFIX_RX = /\A[ \t\f\v]*#[ \t\f\v]*include[ \t\f\v]*\z/
+INCLUDE_RX = /\A\s*#\s*include\s*["<]((?:[^">]*\/)?codegen[^">\/]*\.h)[">]/
 
 files, allow_text = read_tree(root, mode, rev)
 abort "frontend-include-check: missing #{ALLOW_PATH}" unless allow_text

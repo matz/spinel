@@ -237,6 +237,22 @@ Dir.mktmpdir("frontend-include-test") do |dir|
   assert(!st.success? && err.include?("src/.hiddendir/probe.c:1: non-codegen file includes codegen_probe.h"),
          "working-tree mode catches file inside hidden dir (err=#{err})")
   FileUtils.rm_rf("#{dir}/src/.hiddendir")
+
+  # 12. Angle-bracket header names preserve `//` (not stripped as line comments)
+  #     and `codegen` only matches the final path component (basename).
+  write_file("#{dir}/src/analyze_angle.c", <<~C)
+    #include "codegen/detail.h"
+    #include <codegen/other.h> // trailing comment
+    #include <nested//codegen_probe.h>
+    #include<nested//codegen_nospace.h>
+  C
+  _out, err, st = run_check(dir)
+  assert(!st.success? &&
+         err.include?("src/analyze_angle.c:3: non-codegen file includes codegen_probe.h") &&
+         err.include?("src/analyze_angle.c:4: non-codegen file includes codegen_nospace.h") &&
+         !err.include?("detail.h") && !err.include?("other.h"),
+         "preserves // in angle-bracket headers and matches basename only (err=#{err})")
+  FileUtils.rm("#{dir}/src/analyze_angle.c")
 end
 
 puts "frontend-include-check-test: #{$passed} passed, #{$failed} failed"

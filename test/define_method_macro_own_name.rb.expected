@@ -1,0 +1,4 @@
+"a note"
+{level: 0, owner: First}
+{level: 2, owner: First, kind: Comparable}
+{level: 0}

@@ -1997,11 +1997,7 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
   if (a.tag == SP_TAG_BIGINT) {
     sp_Bigint *n = (sp_Bigint *)a.v.p;
     if (!n) return sp_box_nil();
-    if (start < 0 || len < 0) return sp_box_int(0);
-    { sp_Bigint *sh = sp_bigint_shr(n, (int64_t)start);
-      sp_Bigint *m = sp_bigint_sub(sp_bigint_shl(sp_bigint_new_int(1), (int64_t)len),
-                                   sp_bigint_new_int(1));
-      return sp_box_int(sp_bigint_to_int(sp_bigint_and(sh, m))); }
+    return sp_box_bigint(sp_bigint_bit_range(n, start, len));
   }
   /* A Symbol has `[]`: it answers its NAME sliced, as a String. Falling to
      the default below made `[:sym, nil][0][0, 4]` nil, which then went on
@@ -7104,12 +7100,8 @@ sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_re
     { sp_int lo = rg.first;
       sp_int len = sp_range_bit_width(rg, lo);
       if (recv.tag == SP_TAG_INT) return sp_box_int(sp_int_bit_range(recv.v.i, lo, len));
-      /* a Bignum has no word to shift: read the field a bit at a time, which
-         is at most 64 of them and only on this cold path */
-      { sp_int out = 0, n = len < 0 ? 64 : len;
-        for (sp_int k = 0; k < n; k++)
-          if (sp_poly_int_bit(recv, lo + k)) out |= (sp_int)((uint64_t)1 << k);
-        return sp_box_int(out); } }
+      /* (a Bignum's field may be wider than a word) */
+      return sp_box_bigint(sp_bigint_bit_range_of((sp_Bigint *)recv.v.p, rg)); }
   }
   /* a Float index into a boxed Struct (or another object read by member
      index) is cut to the Integer it converts to, as a typed read cuts it */
@@ -21454,6 +21446,35 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
     sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
   }
   return sp_int_bit_range(n, r.first, sp_range_bit_width(r, r.first));
+}
+sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
+  SP_GC_ROOT(n);
+  sp_Bigint *s = start >= 0 ? sp_bigint_shr(n, (int64_t)start) : sp_bigint_shl(n, -(int64_t)start);
+  if (len < 0) return s;
+  if (len == 0) return sp_bigint_new_int(0);
+  SP_GC_ROOT(s);
+  /* (a field wider than a non-negative value keeps all of it) */
+  if (sp_bigint_sign(s) >= 0 && sp_bigint_bit_length(s) <= len) return s;
+  sp_Bigint *one = sp_bigint_new_int(1); SP_GC_ROOT(one);
+  sp_Bigint *m = sp_bigint_sub(sp_bigint_shl(one, (int64_t)len), one); SP_GC_ROOT(m);
+  return sp_bigint_and(s, m);
+}
+/* `n[range]`: the bits from its begin up to its end. An endless range, or one
+   whose end is below its begin (`n[5..2]`), keeps every bit from the begin
+   up; a beginless one answers 0 when its end is negative or every bit up to
+   its end is 0, and raises CRuby's ArgumentError otherwise. */
+sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
+  SP_GC_ROOT(n);
+  if (r.nobeg) {
+    if (r.noend) sp_raise_cls("ArgumentError", "comparison of NilClass with 0 failed");
+    if (r.last < 0) return sp_bigint_new_int(0);
+    if (sp_bigint_sign(sp_bigint_bit_range(n, 0, r.last + (r.excl ? 0 : 1))) == 0) return sp_bigint_new_int(0);
+    sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
+  }
+  if (r.noend || r.last < r.first) return sp_bigint_bit_range(n, r.first, -1);
+  uintptr_t d = (uintptr_t)r.last - (uintptr_t)r.first + (r.excl ? 0 : 1);
+  if (d > (uintptr_t)INTPTR_MAX) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+  return sp_bigint_bit_range(n, r.first, (sp_int)d);
 }
 
 int sp_poly_bsub_cmp(sp_RbVal a, sp_RbVal b, sp_int *r, sp_bool *comparable) {

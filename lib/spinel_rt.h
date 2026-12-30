@@ -5963,6 +5963,13 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* ...and of a Bignum, whose field may be wider than a word: the answer is a
+   Bignum (sp_box_bigint makes a small one an Integer again).
+   sp_bigint_bit_range is `n[start, len]` as CRuby reads it: n shifted down by
+   start (up, for a negative start), masked to len bits; a zero len answers
+   0 and a negative one masks nothing. */
+sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len);
+sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r);
 /* A stepped Range materialized into an Array ((..10).step(2).to_a): its
    walk starts from the begin, nil for a beginless one, CRuby's TypeError
    (a Float walk converts it first). The step has been read by then. */

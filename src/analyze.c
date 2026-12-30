@@ -40336,6 +40336,16 @@ static void an_unpark(Compiler *c, int s) {
 static int an_reach_package_def(const NodeTable *nt, int d) {
   return !nt_int(nt, d, "node_bi", 0) && an_file_in_package(nt, (int)nt_int(nt, d, "node_file", -1));
 }
+/* Is scope s a copy desugar_builtins made of a builtins/enumerable.rb method (`__enum_min_by__send`, a send's of a
+   name the run time gives, or `__enum_minmax__0`, a call site's)? The one call that runs it is made in the rounds and
+   names it, so no other name reaches it: most programs with such a send call few of them. Not of a definition of the
+   program's own (a reopened Enumerable's), whose body tells how its calls are lowered (enum_yields_two). */
+static int an_reach_enum_copy(const Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  return sc->class_id < 0 && sc->def_node >= 0 && sc->name && !strncmp(sc->name, "__enum_", 7) &&
+         nt_int(c->nt, sc->def_node, "enum_bi", -1) >= 0 && !nt_pass_flag(c->nt, sc->def_node, NT_PF_ENUM_OWN_DEF) &&
+         !nt_pass_flag(c->nt, sc->def_node, NT_PF_ENUM_PROG_DEF);
+}
 /* Park the body of each method compute_reachable has not reached: ahead of the rounds */
 void an_reach_park(Compiler *c) {
   if (!an_reach_skip_on()) return;
@@ -40349,10 +40359,11 @@ void an_reach_park(Compiler *c) {
     const Scope *sc = &c->scopes[s];
     /* (`__`: a helper the analysis makes, whose calls the census does not see; and a name builtin code may call:
        to_s, <=>, each, ...) */
-    g_reach_live[s] = sc->reachable || !sc->name || sc->def_node < 0 || !strncmp(sc->name, "__", 2) ||
+    int copy = an_reach_enum_copy(c, s);
+    g_reach_live[s] = sc->reachable || !sc->name || sc->def_node < 0 || (!strncmp(sc->name, "__", 2) && !copy) ||
                       pum_name_is_implicit_callback(sc->name);
-    if (g_reach_live[s] || nt_kind(c->nt, sc->def_node) != NK_DefNode || sc->body < 0 || 
-        !an_reach_package_def(c->nt, sc->def_node)) {
+    if (g_reach_live[s] || nt_kind(c->nt, sc->def_node) != NK_DefNode || sc->body < 0 ||
+        (!copy && !an_reach_package_def(c->nt, sc->def_node))) {
       g_reach_live[s] = 1;
       continue;
     }
@@ -40369,6 +40380,12 @@ void an_reach_settle(Compiler *c) {
     if (g_park[s].n && c->scopes[s].reachable) {
       an_reach_skip_stop(c, s);
     }
+}
+/* Def d's body is about to be changed for the call that will run it: it is no longer left out */
+void an_reach_wake(Compiler *c, int d) {
+  if (!an_reach_skip_on() || g_reach_c != c || !g_park || !g_park_left || d < 0) return;
+  for (int s = 0; s < g_park_n; s++)
+    if (g_park[s].n && c->scopes[s].def_node == d) { g_reach_live[s] = 1; an_unpark(c, s); }
 }
 /* May a method_missing of the program be handed a name that is of no call written out: by the census, or by a
    method_missing call or super the census did not walk? A send of the name parameter then reaches any method; else
@@ -40474,18 +40491,19 @@ void an_reach_live_update(Compiler *c) {
     if (s >= g_park_n || g_reach_live[s] || c->scopes[s].reachable) { seen[s] = 1; queue[qt++] = s; }
   ANameHash names = {0};
   int computed = 0, any_name = an_reach_any_name_missing(c);
-  while (qh < qt && !computed) {
+  while (qh < qt) {
     while (qh < qt) { int s = queue[qh++]; an_reach_names(c, head, next, s, 1, &names, any_name, &computed); }
     for (int grew = 1; grew; ) { grew = 0; an_reach_aliases(c, &names, &grew); }
     for (int t = 0; t < g_park_n; t++)
-      if (!seen[t] && c->scopes[t].name && anh_has(&names, c->scopes[t].name)) {
+      if (!seen[t] && c->scopes[t].name &&
+          (anh_has(&names, c->scopes[t].name) || (computed && !an_reach_enum_copy(c, t)))) {
         seen[t] = 1; queue[qt++] = t;
         g_reach_live[t] = 1;
         if (g_park[t].n) { an_unpark(c, t); an_calls_of(nt, c->scopes[t].body, t, head, next); }
       }
   }
   for (int s = 0; s < g_park_n; s++)
-    if ((seen[s] || computed) && g_park[s].n) { g_reach_live[s] = 1; an_unpark(c, s); }
+    if (seen[s] && g_park[s].n) { g_reach_live[s] = 1; an_unpark(c, s); }
   anh_free(&names);
   free(queue); free(seen); free(head); free(next);
 }

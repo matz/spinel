@@ -47129,10 +47129,12 @@ static int enum_op_sym_block(Compiler *c, int id, int def) {
    (an_builtin_sub_own_each): CRuby's Array#find or Hash#any? walks the stored elements, not the subclass's #each.
    So each `each` in the copy on self or on a value it holds (`recv = self`, a local Array) is the builtin's own each
    (nt_mark_builtin_call). An `each` on a call's result (`to_a.reverse.each`) is left as it is. */
-static void enum_copy_walks_elements(NodeTable *nt, int copy, int site) {
+static void enum_copy_walks_elements(Compiler *c, int copy, int site) {
+  NodeTable *nt = (NodeTable *)c->nt;
   /* (only a builtin copy made for this call: not an enclosing copy that a nested call reuses, and not a body the
      program wrote, a reopened Enumerable's method, whose other calls keep their own receivers' each) */
   if (copy < 0 || nt_int(nt, copy, "enum_site", -1) != site || nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) return;
+  an_reach_wake(c, copy);   /* (a call not run yet: its body is changed ahead of the rounds that read it) */
   int end = (int)nt_int(nt, copy, "enum_copy_end", -1);
   for (int j = copy; j >= 0 && j < end && j < nt->count; j++) {
     if (nt_kind(nt, j) != NK_CallNode || !sp_streq(nt_str(nt, j, "name"), "each")) continue;
@@ -47503,7 +47505,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
             (sp_streq(name, "each_with_index") && nca == 0)) && (comp_enum_reaches(c, ci) || struct_walks_own_each(c, ci)))) &&
          comp_enum_answers_first(c, id, ci, qn);
     if (ok && an_builtin_sub_own_call(c, id, ci, qn) && !(sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0))
-      enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1), id);
+      enum_copy_walks_elements(c, (int)nt_int(nt, id, "enum_copy", -1), id);
     if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&
         cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
         cplan_enum_missing_each(c, id, ci))
@@ -47512,7 +47514,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
        a super's, or a version entry's before the def has run) */
     if (!ok && cplan_builtin_call(c, id) && !nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) && an_array_sub_answers(c, ci, qn)) {
       ok = 1;
-      if (an_builtin_sub_own_call(c, id, ci, qn)) enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1), id);
+      if (an_builtin_sub_own_call(c, id, ci, qn)) enum_copy_walks_elements(c, (int)nt_int(nt, id, "enum_copy", -1), id);
     }
     /* (a lowered super's call: of Enumerable's own method, or of the one a reopening of Enumerable has) */
     int sc = (int)nt_int(nt, id, "enum_copy", -1);
@@ -47529,7 +47531,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
   if (!ok) return 0;
   /* (an Array or a Hash whose #each the program reopened walks its elements in a method of its own, Array#any?) */
   if ((ty_is_array(rt) || ty_is_hash(rt)) && an_container_own_walk(c, id, rt, bec_orig_name(nt, id, name)))
-    enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1), id);
+    enum_copy_walks_elements(c, (int)nt_int(nt, id, "enum_copy", -1), id);
   if (g_enum_late) {
     int lb = nt_ref(nt, id, "block");
     if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode && !nt_int(nt, id, "enum_stream_walk", 0)) return 0;
@@ -48054,6 +48056,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
   int changed = desugar_builtin_enum_calls_held(c);
   /* (last: the splits by the receiver's class, which run ahead of this pass, look at such a call first) */
   changed |= bec_undo_direct(c);
+  if (changed) an_reach_live_update(c);   /* (the copies the calls run now, typed in this round as the calls are) */
   nt_work_step("desugar_builtin_enum_calls", work);
   c->an.vsite_hold = hold;
   c->an.vsite_hold_ready = 0;

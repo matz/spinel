@@ -1968,6 +1968,7 @@ int an_reach_skip_on(void);
 void an_reach_live_update(Compiler *c);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
+void an_reach_wake(Compiler *c, int d);
 int sym_block_open(Compiler *c, int id);
 int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
 int desugar_open_sym_block(Compiler *c);

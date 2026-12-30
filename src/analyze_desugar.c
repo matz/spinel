@@ -30397,27 +30397,26 @@ int desugar_multi_value_jump_at(Compiler *c, LowerCtx *lc, int id) {
    `defined?(::Rails)` inside a `Underscore::Rails`). A write target
    (`::X = 1`, `::X ||= v`) keeps its own node type: the writers read the
    path. */
-static void rsc_mark_nested_defs(const Compiler *c, const NodeTable *nt, int id, unsigned char *seen,
-                                 char **names, int *nn, int depth) {
-  if (id < 0 || id >= nt->count || seen[id] || depth > 64) return;
-  seen[id] = 1;
+typedef struct {
+  const Compiler *c;
+  unsigned char *seen;
+  AdNameList names;
+} RscDefs;
+
+/* Visit each node once, even across nested bodies. A depth cutoff could
+   mark a body visited without ever examining the headers inside it. */
+static NtWalkAction rsc_mark_nested_defs(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  RscDefs *defs = ud;
+  if (defs->seen[id]) return NT_WALK_SKIP;
+  defs->seen[id] = 1;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_ConstantWriteNode) {
-    const char *nm = NULL;
-    if (k == NK_ConstantWriteNode) nm = nt_str(nt, id, "name");
-    else {
-      int cp = nt_ref(nt, id, "constant_path");
-      if (cp >= 0) nm = key_name(c, cp);
-    }
-    if (nm && *nn < 4096) names[(*nn)++] = (char *)nm;
+  if (k == NK_ConstantWriteNode) ad_namelist_push(&defs->names, nt_str(nt, id, "name"));
+  else if (nt_is_class_or_mod_kind(k)) {
+    int cp = nt_ref(nt, id, "constant_path");
+    if (cp >= 0) ad_namelist_push(&defs->names, key_name(defs->c, cp));
   }
-  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++)
-    rsc_mark_nested_defs(c, nt, nt_ref_at(nt, id, j), seen, names, nn, depth + 1);
-  for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, id, j, &_an);
-    for (int k2 = 0; k2 < _an; k2++)
-      rsc_mark_nested_defs(c, nt, _ids[k2], seen, names, nn, depth + 1);
-  }
+  return NT_WALK_CONTINUE;
 }
 
 static int rsc_shadowed(char **names, int nn, const char *nm) {
@@ -31507,23 +31506,18 @@ int desugar_root_scoped_constants(Compiler *c) {
   }
   /* the names some class or module body defines: there the bare spelling
      resolves lexically and the two spellings differ */
-  char **names = sp_xmalloc(sizeof(char *) * 4096);
-  unsigned char *seen = sp_xcalloc((size_t)n0, 1);
-  int nn = 0;
+  RscDefs defs = { .c = c, .seen = sp_xcalloc((size_t)n0, 1) };
   for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (!nt_is_class_or_mod_kind(k)) continue;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, id))) continue;
     int body = nt_ref(nt, id, "body");
-    if (body >= 0) rsc_mark_nested_defs(c, nt, body, seen, names, &nn, 0);
+    if (body >= 0) nt_walk_preorder(nt, body, rsc_mark_nested_defs, &defs);
   }
-  free(seen);
-  /* (kept, for the raises disp_raise_with builds later; comp_free frees them) */
+  free(defs.seen);
+  /* Keep the owned names for the raises disp_raise_with builds later. */
   for (int k = 0; k < c->n_rsc_names; k++) free(c->rsc_names[k]);
   free(c->rsc_names);
-  c->rsc_names = sp_xmalloc(sizeof(char *) * (size_t)(nn ? nn : 1));
-  for (int k = 0; k < nn; k++)
-    c->rsc_names[k] = sp_xstrdup(names[k]);
-  c->n_rsc_names = nn;
+  char **names = c->rsc_names = defs.names.s;
+  int nn = c->n_rsc_names = defs.names.n;
   int changed = rsc_plain_root_writes(c);
   for (int id = n0 - 1; id >= 0; id--) {
     if (skip[id] || nt_kind(nt, id) != NK_ConstantPathNode) continue;
@@ -31593,7 +31587,6 @@ int desugar_root_scoped_constants(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", -1); nt_node_set_ref(nt, id, "arguments", -1);
     changed = 1;
   }
-  free(names);
   free(skip);
   return changed;
 }

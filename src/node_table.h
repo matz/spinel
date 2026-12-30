@@ -1512,6 +1512,8 @@ enum {
 };
 int nt_const_path_text(const NodeTable *nt, int id, char *out, size_t cap,
                        unsigned flags, int *rooted);
+/* Same spelling in a caller-owned allocation, or NULL for an invalid path. */
+char *nt_const_path_dup(const NodeTable *nt, int id, unsigned flags, int *rooted);
 void const_path_written(const NodeTable *nt, int id, char *out, size_t cap);
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */

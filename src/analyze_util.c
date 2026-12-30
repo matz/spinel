@@ -5048,7 +5048,7 @@ static void cdp_add_owner(Compiler *c, ConstDefinedPresence *p, int k, const cha
 
 static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const char *cgn) {
   if (k < 0 || k >= c->nclasses || p->always) return;
-  int buf[256], nanc = const_lookup_order(c, k, buf, 256);
+  int buf[256], nanc = const_lookup_order_in(c, k, buf, 256, 0);
   int *anc = nanc ? buf : const_reachable_owners(c, k, &nanc);
   for (int i = 0; i < nanc && !p->always; i++) cdp_add_owner(c, p, anc[i], cgn);
   if (anc != buf) free(anc);
@@ -5189,23 +5189,23 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
       return p;
     }
   }
+  /* The ordered walk stops before the roots. BasicObject and its mixins
+     are visible even to blank-slate classes that do not reach Object. */
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
   if (rk >= 0 && rk < c->nclasses) {
     cdp_add_chain(c, &p, rk, cgn);
-    if (p.always || class_below_object(c, rk)) return p;
+    if (p.always) return p;
+    if (class_below_object(c, rk)) {
+      if (bo != rk) cdp_add_chain(c, &p, bo, cgn);
+      return p;
+    }
   }
   if (reflection_root_const(cgn) || comp_is_wellknown_const(cgn)) { p.always = 1; return p; }
   for (int i = 0; i < c->ntoplevel_includes && !p.always; i++)
     cdp_add_chain(c, &p, c->toplevel_includes[i], cgn);
-  const int roots[] = { obj_ci, comp_core_class(c, CORE_KERNEL) };
-  for (size_t i = 0; i < sizeof roots / sizeof roots[0] && !p.always; i++) {
-    int r = roots[i];
-    if (r < 0) continue;
-    cdp_add_owner(c, &p, r, cgn);
-    for (int j = 0; j < c->classes[r].nprepended_mods && !p.always; j++)
-      cdp_add_chain(c, &p, c->classes[r].prepended_mods[j], cgn);
-    for (int j = 0; j < c->classes[r].nincluded_mods && !p.always; j++)
-      cdp_add_chain(c, &p, c->classes[r].included_mods[j], cgn);
-  }
+  const int roots[] = { obj_ci, comp_core_class(c, CORE_KERNEL), bo };
+  for (size_t i = 0; i < sizeof roots / sizeof roots[0] && !p.always; i++)
+    if (roots[i] != rk) cdp_add_chain(c, &p, roots[i], cgn);
   if (rk < CG_UNTABLED && !p.always) {
     const char *rb = cg_recv_builtin_name(rk);
     for (int k = 0; k < c->nclasses && !p.always; k++) {

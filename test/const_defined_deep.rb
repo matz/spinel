@@ -35,3 +35,27 @@ module Holder
   LATER = 3
 end
 p C.const_defined?(:LATER)
+
+module BaseMixin
+end
+class BasicObject
+  include ::BaseMixin
+end
+class Blank < BasicObject
+  include ::M18
+end
+class ShortBlank < BasicObject
+end
+
+p Blank.const_defined?(:BASE_LATER)
+p Blank.const_defined?(:MIX_LATER)
+p ShortBlank.const_defined?(:BASE_LATER)
+class BasicObject
+  BASE_LATER = 4
+end
+module BaseMixin
+  MIX_LATER = 5
+end
+p Blank.const_defined?(:BASE_LATER)
+p Blank.const_defined?(:MIX_LATER)
+p ShortBlank.const_defined?(:BASE_LATER)

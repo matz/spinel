@@ -96,9 +96,8 @@ static const char *cx_path_join(Cx *x, const char *a, const char *b) {
 }
 /* a constant read or path as written, *rooted set for `::X`; NULL when it is not one of constants alone */
 static const char *cx_const_text(Cx *x, int id, int *rooted) {
-  char buf[512];
-  if (!nt_const_path_text(x->nt, id, buf, sizeof buf, 0, rooted)) return NULL;
-  return cx_keep(x, sp_xstrdup(buf));
+  char *path = nt_const_path_dup(x->nt, id, 0, rooted);
+  return path ? cx_keep(x, path) : NULL;
 }
 static int cx_mod_at(const Cx *x, const char *path) {
   for (int i = 0; i < x->nmods; i++) if (sp_streq(x->mods[i].path, path)) return i;

@@ -7333,7 +7333,7 @@ int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const 
 void emit_exc_msg_arg(Compiler *c, int arg, Buf *b) {
   if (arg < 0) buf_puts(b, "(&(\"\\xff\")[1])");
   else if (repr_as_ty(c, arg) == TY_STRING) emit_expr(c, arg, b);
-  else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, arg, b); buf_puts(b, ")"); }
+  else { buf_puts(b, "sp_exc_msg_of("); emit_boxed(c, arg, b); buf_puts(b, ")"); }
 }
 
 /* Thread#raise / Fiber#raise: deliver an exception to the thread (it fires when
@@ -26779,11 +26779,11 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); void *_t%d = (void *)(", ta, tb); emit_expr(c, arg, b);
     buf_printf(b, "); (void *)_t%d == _t%d ? _t%d : ", ta, tb, ta);
     if (ty_is_object(xrt0)) buf_printf(b, "(sp_%s *)", c->classes[ty_object_class(xrt0)].c_name);
-    buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d, sp_exc_msg_given(sp_poly_to_s(", ta);
+    buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d, sp_exc_msg_of(", ta);
     { Buf cb; memset(&cb, 0, sizeof cb); emit_ctype(c, at, &cb);
       char ax[160]; snprintf(ax, sizeof ax, "((%s)_t%d)", cb.p ? cb.p : "void *", tb); free(cb.p);
       emit_boxed_text(c, at, ax, b); }
-    buf_puts(b, "))); })");
+    buf_puts(b, ")); })");
     return;
   }
   /* #exception answers an instance of the RECEIVER's class -- a payload

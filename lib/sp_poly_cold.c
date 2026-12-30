@@ -7887,9 +7887,22 @@ SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
   sp_raise_operand_type("exception class/object expected");
 }
 
+/* The message an exception takes from a value: a String's bytes, an object's #to_str ahead of its #to_s (as
+   Kernel#String asks them), any other value's #to_s; none for nil, which leaves the class name. */
+const char *sp_exc_msg_of(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return sp_str_empty;
+  if (sp_rbval_is_string(v)) return sp_exc_msg_given(sp_rbval_string_bytes(v));
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal s = v.tag == SP_TAG_OBJ ? sp_poly_check_str_box(v) : sp_box_nil();
+  SP_GC_ROOT_RBVAL(s);
+  const char *m = s.tag == SP_TAG_NIL ? sp_poly_to_s(v) : sp_rbval_string_bytes(s);
+  SP_GC_ROOT_STR(m);
+  return sp_exc_msg_given(m);
+}
+
 SP_NORETURN SP_COLD void sp_raise_poly_msg(sp_RbVal v, sp_RbVal m) {
   const char *msg = m.tag == SP_TAG_NIL ? NULL
-                  : sp_exc_msg_given(sp_rbval_is_string(m) ? sp_rbval_string_bytes(m) : sp_poly_to_s(m));
+                  : sp_exc_msg_of(m);
   if (v.tag == SP_TAG_OBJ && v.v.p &&
       (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))) {
     /* a nil message runs exception(nil), which clears the message */
@@ -11051,9 +11064,7 @@ const char *sp_exc_attrs_super(sp_Exception *self, sp_int argc, const sp_RbVal *
      none clears it. An explicitly given message stays, even empty (#3713). */
   const char *m = NULL;
   if (argc > 0 && av[0].tag != SP_TAG_NIL) {
-    m = sp_poly_to_s(av[0]);
-    SP_GC_ROOT(m);
-    m = sp_exc_msg_given(m);
+    m = sp_exc_msg_of(av[0]);
   }
   SP_GC_ROOT_STR(m);
   sp_exc_set_msg(self, m);
@@ -14014,9 +14025,7 @@ const char *sp_sysexit_super(sp_Exception *self, sp_int argc, const sp_RbVal *av
      none clears it. An explicitly given message stays, even empty (#3713). */
   const char *m = NULL;
   if (argc > lead && av[lead].tag != SP_TAG_NIL) {
-    m = sp_poly_to_s(av[lead]);
-    SP_GC_ROOT(m);
-    m = sp_exc_msg_given(m);
+    m = sp_exc_msg_of(av[lead]);
   }
   SP_GC_ROOT_STR(m);
   sp_exc_set_msg(self, m);
@@ -15660,7 +15669,7 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     sp_dyn_new_arity(argc, 1);
     const char *msg = sp_str_empty;
     if (argc == 1 && av[0].tag != SP_TAG_NIL)
-      msg = sp_exc_msg_given(sp_poly_to_s(av[0]));
+      msg = sp_exc_msg_of(av[0]);
     return sp_box_obj(sp_exc_new(cn, msg), SP_BUILTIN_EXCEPTION);
   }
   /* the builtin classes whose instances the runtime builds from no more than

@@ -340,7 +340,6 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name);   /* call_plan.c *
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
 int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
 void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
-int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);   /* call_plan.c */
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);   /* call_plan.c */
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);

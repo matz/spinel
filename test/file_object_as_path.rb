@@ -1,7 +1,8 @@
 # An open File or a Dir given where a path goes: CRuby asks it for its path
 # (File#to_path, Dir#to_path). A slot that may be nil raises for nil, and a
 # pipe has no path.
-Dir.mkdir(dir = "/tmp/spinel_file_object_as_path_#{Process.pid}")
+require "tmpdir"
+Dir.mkdir(dir = "#{Dir.tmpdir}/spinel_file_object_as_path_#{Process.pid}")
 path = "#{dir}/a.txt"
 File.write(path, "one\ntwo\n")
 f = File.open(path)

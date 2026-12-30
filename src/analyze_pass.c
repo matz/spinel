@@ -21051,6 +21051,7 @@ static int widen_unseen_proc_call_args(Compiler *c, Scope *sc, const char *nm, T
   }
   if (np) upc_index(c);
   for (int e = 0; np && e < upc.n; e++) {
+    if (upc.gen[e] == wbas_gen && !upc.runs[e]) continue;   /* (asked in this generation: no Proc) */
     int ac = 0; const int *av = nt_call_args(nt, upc.id[e], &ac);
     int may = 0;
     for (int i = 0; i < np && !may; i++) may = pos[i] < ac && !upc_plain_literal(nt, av[pos[i]]);
@@ -28764,9 +28765,14 @@ static int widen_eqq_rest_subject(Compiler *c, int mi, int pred) {
 static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
   const NodeTable *nt = c->nt;
   int ch = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CaseNode && k != NK_CaseMatchNode) continue;
+  /* (both kinds in the order of their nodes) */
+  NtKindIter kc __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin(nt, NK_CaseNode);
+  NtKindIter km __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin(nt, NK_CaseMatchNode);
+  int hc = nt_kind_iter_next(&kc), hm = nt_kind_iter_next(&km);
+  while (hc || hm) {
+    int id;
+    if (hc && (!hm || kc.id < km.id)) { id = kc.id; hc = nt_kind_iter_next(&kc); }
+    else { id = km.id; hm = nt_kind_iter_next(&km); }
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0) continue;
     TyKind at = infer_type(c, pred);

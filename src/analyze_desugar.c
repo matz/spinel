@@ -83575,9 +83575,10 @@ int desugar_builtin_class_eval(Compiler *c) {
         /* ...but one of defs alone in a method body stays where it runs, as on a class of the program's
            (class_eval_reopen_class), which places each def at the call: the reopening taken to the start is an empty
            one, for the builtin's class */
-        int defs_only = in_def;
+        int defs_only = in_def, singleton_only = 1;
         for (int i = 0; i < bn2 && defs_only; i++) {
           int rv = nt_ref(nt, bb2[i], "receiver");
+          if (rv < 0) singleton_only = 0;
           defs_only = nt_kind(nt, bb2[i]) == NK_DefNode && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode);
         }
         if (defs_only) {
@@ -83585,6 +83586,12 @@ int desugar_builtin_class_eval(Compiler *c) {
             if (nt_ref(nt, bb2[i], "receiver") >= 0)
               nt_node_set_int(nt, bb2[i], "bce_class_self", 1);
           int empty = nt_new_node(nt, "StatementsNode");
+          /* desugar_builtin_reopen_methods drops an empty reopening of
+             these classes. Keep the class for the singleton defs at st. */
+          if (empty >= 0 && singleton_only && mo_guard_class(nt_str(nt, recv, "name"))) {
+            int keep = fwd_new_node_like(nt, st, "NilNode");
+            nt_node_set_arr(nt, empty, "body", &keep, 1);
+          }
           int rn0 = empty >= 0 ? bce_reopening(nt, st, recv, is_mod, empty) : -1;
           if (rn0 >= 0) { hoist[nh++] = rn0; changed = 1; }
           nt_node_set_int(nt, st, "bce_in_def", 1);   /* (desugar_builtin_reopen_self_calls: its defs' bare calls) */

@@ -3086,6 +3086,37 @@ static void pick_make(NodeTable *nt, PickTree *t) {
   pick_index(nt, t);
 }
 
+/* A method guard asks whether the module has the method, irrespective
+   of the parameters. Several modules may define a method of the name. */
+static int pick_method_guard(Compiler *c, NodeTable *nt, PickTree *t, int pred, EngineAbsIx *ix) {
+  if (nt_kind(nt, pred) != NK_DefinedNode) return 0;
+  int call = nt_ref(nt, pred, "value");
+  if (nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "arguments") >= 0 || nt_ref(nt, call, "block") >= 0) return 0;
+  int recv = nt_ref(nt, call, "receiver");
+  const char *name = nt_str(nt, call, "name");
+  if (!name || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || nt_safe_nav(nt, call)) return 0;
+  if (nt_int(nt, recv, "root_anchored", 0)) return 0;
+  engine_abs_ix_ensure(c, ix);
+  if (engine_const_may_alias(nt, nt_str(nt, recv, "name"), ix)) return 0;
+  if (!t->ord) pick_make(nt, t);
+  char full[256];
+  if (t->any_unnamed || t->any_reached || pick_has(t, name, PICK_UNNAMED) ||
+      !pick_resolve(nt, t, recv, full, sizeof full) || pick_has(t, pick_leaf(full), PICK_REACHED)) return 0;
+  for (int at = pick_first(t, name, PICK_DEF, "", -1); at >= 0 && at < t->nent; at++) {
+    const PickEnt *e = &t->ent[at];
+    if (e->kind != PICK_DEF || !sp_streq(e->name, name)) break;
+    int d = e->node, body = t->par[d];
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode || nt_kind(nt, nt_ref(nt, d, "receiver")) != NK_SelfNode) continue;
+    int owner = t->par[body];
+    char path[256];
+    if (owner < 0 || nt_kind(nt, owner) != NK_ModuleNode || !pick_full_name(nt, t, owner, path, sizeof path) ||
+        !sp_streq(path, full)) continue;
+    if (elab_point_from(c, d).region == 0 && !elab_point_may(c, d) && !elab_point_partial(c, d) &&
+        elab_order(c, d, call) == PROG_BEFORE) return 1;
+  }
+  return 0;
+}
+
 /* The one write of the constant the read `id` finds, run ahead of node `use` with the bodies it stands in; else -1 */
 static int pick_const_write(NodeTable *nt, const PickTree *t, const EngineAbsIx *ix, int id, int use) {
   const char *nm = nt_str(nt, id, "name");
@@ -3349,9 +3380,19 @@ int desugar_engine_branches(Compiler *c) {
      it, so no proof leans on a fold made in this loop */
   elab_hold(c, 1);
   EngineAbsIx abs_ix = { .has_remove_const = pctx.has_remove_const };
+  PickTree methods = {0};
   for (int id = 0; id < n0; id++)
-    if ((nt_is_cond_kind(nt_kind(nt, id))) && !in_pat[id])
-      changed |= engine_absent_fold(c, nt_ref(nt, id, "predicate"), id, &abs_ix);
+    if (nt_is_cond_kind(nt_kind(nt, id)) && !in_pat[id]) {
+      int pred = nt_ref(nt, id, "predicate");
+      if (pred >= 0 && !pctx.has_remove_const && pick_method_guard(c, nt, &methods, pred, &abs_ix)) {
+        engine_settle_pred(nt, id, pred, 1);
+        changed = 1;
+      }
+      else changed |= engine_absent_fold(c, pred, id, &abs_ix);
+    }
+  free(methods.ord);
+  free(methods.par);
+  free(methods.ent);
   engine_abs_ix_free(&abs_ix);
   elab_hold(c, 0);
   /* `if false; def m ... end; end`: a condition its literals fix defines

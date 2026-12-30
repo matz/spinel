@@ -9372,29 +9372,54 @@ void sp_File_set_close_on_exec(sp_File *f, sp_bool on) {
   if (fl >= 0) fcntl(fd, F_SETFD, on ? (fl | FD_CLOEXEC) : (fl & ~FD_CLOEXEC));
   sp_io_fd_unuse(f);
 }
+/* Is descriptor fd on the file stdout is on? */
+static int sp_io_fd_on_stdout(int fd) {
+  struct stat a, b;
+  return fstat(fd, &a) == 0 && fstat(fileno(stdout), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+/* O_NONBLOCK set on the file stdout is on: the bytes in stdio's buffer
+   are written first, and a full pipe is waited for in the scheduler, so
+   a reader thread on this worker can drain it. glibc drops its buffer
+   when a flush fails with EAGAIN, so there the flush runs while the
+   descriptor blocks, once the pipe has room (PIPE_BUF bytes, the size
+   of glibc's buffer for a pipe). Apple's stdio has the bytes after
+   EAGAIN, and the flush follows the flag. */
+static void sp_io_stdout_nb_before(void) {
+#if defined(__linux__)
+  if (__fpending(stdout)) sp_io_wait_writable(sp_io_stdout());
+#endif
+#if !defined(__APPLE__)
+  fflush(stdout);
+#endif
+}
+static void sp_io_stdout_nb_after(void) {
+#if defined(__APPLE__)
+  sp_io_stdout_drain(sp_io_stdout());
+#endif
+  sp_io_stdout_nb_note();
+}
+/* rb_io_set_nonblock: O_NONBLOCK set on a descriptor that may have no handle here. 0, or the errno */
+int sp_io_fd_set_nonblock(int fd) {
+  int so = sp_io_fd_on_stdout(fd);
+  if (so) sp_io_stdout_nb_before();
+  /* (read under the lock: another thread's read(2) may have the flag set for its own length) */
+  sp_io_nb_lock();
+  int flags = fcntl(fd, F_GETFL), set = flags >= 0 && !(flags & O_NONBLOCK);
+  int error = flags < 0 || (set && fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) ? errno : 0;
+  if (set && !error) sp_io_nb_flags_cleared();
+  sp_io_nb_unlock();
+  if (!error && so) sp_io_stdout_nb_after();
+  return error;
+}
 /* fcntl(cmd, arg); or, for nb 0 or 1, F_SETFL of the open file's own flags with O_NONBLOCK cleared or set */
 static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
-  /* O_NONBLOCK set on the file stdout is on: the bytes in stdio's buffer
-     are written first, and a full pipe is waited for in the scheduler, so
-     a reader thread on this worker can drain it. glibc drops its buffer
-     when a flush fails with EAGAIN, so there the flush runs while the
-     descriptor blocks, once the pipe has room (PIPE_BUF bytes, the size
-     of glibc's buffer for a pipe). Apple's stdio has the bytes after
-     EAGAIN, and the flush follows the flag. */
   int so = 0, set = cmd == F_SETFL && (arg & O_NONBLOCK), clear = cmd == F_SETFL && !(arg & O_NONBLOCK);
   if (set || clear) {
-    struct stat a, b;
-    int same = fstat(sp_io_fd_use(f), &a) == 0;
+    so = sp_io_fd_on_stdout(sp_io_fd_use(f));
     sp_io_fd_unuse(f);
-    so = same && fstat(fileno(stdout), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
   }
-#if defined(__linux__)
-  if (so && set && __fpending(stdout)) sp_io_wait_writable(sp_io_stdout());
-#endif
-#if !defined(__APPLE__)
-  if (so && set) fflush(stdout);
-#endif
+  if (so && set) sp_io_stdout_nb_before();
   /* a set of the open file's flags waits for a non-blocking read or write
      of a handle that shares it (sp_io_nb_begin to sp_io_nb_end): cleared
      between that call's set and its read(2) or write(2), the flag left it
@@ -9418,10 +9443,7 @@ static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_
   sp_io_fd_unuse(f);
   errno = fe;
   if (r < 0) sp_file_raise_errno("finish_narg", f->path ? f->path : "");
-#if defined(__APPLE__)
-  if (so && set) sp_io_stdout_drain(sp_io_stdout());
-#endif
-  if (so && set) sp_io_stdout_nb_note();
+  if (so && set) sp_io_stdout_nb_after();
   /* O_NONBLOCK cleared: the handle's descriptor blocks, and STDOUT's when
      the file is stdout's. 2 from here on, also before the first write
      asked (0), so a write on an IO.pipe end leaves the flag clear. */

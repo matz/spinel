@@ -15,6 +15,7 @@ files: src/analyze_desugar_respond_to.c
 files: src/analyze_desugar_engine.c
 files: src/analyze_desugar_op_write.c src/analyze_desugar_rescue_eqq.c src/analyze_desugar_md_guard.c
 files: src/analyze_desugar_const.c
+files: src/analyze_empty.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
 files: src/codegen_call_ffi.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c

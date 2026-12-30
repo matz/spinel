@@ -484,14 +484,26 @@ end
 # Not in CRuby's file: there ERB#initialize compiles the template, and
 # src reads the result. Here the package's ERB renders without the
 # compiler, so src runs it, and only in a program that requires this file.
+#
+# make_compiler and set_eoutvar are CRuby's: a subclass overrides them to
+# give the compiler its own commands, as RDoc::ERBIO does to write each
+# piece to an IO.
 class ERB
+  def make_compiler(trim_mode)
+    ERB::Compiler.new(trim_mode)
+  end
+
+  def set_eoutvar(compiler, eoutvar = '_erbout')
+    compiler.put_cmd = "#{eoutvar}.<<"
+    compiler.insert_cmd = "#{eoutvar}.<<"
+    compiler.pre_cmd = ["#{eoutvar} = +''"]
+    compiler.post_cmd = [eoutvar]
+  end
+
   def src
     @src ||= begin
-      compiler = ERB::Compiler.new(@trim ? "-" : nil)
-      compiler.put_cmd = "#{@eoutvar}.<<"
-      compiler.insert_cmd = "#{@eoutvar}.<<"
-      compiler.pre_cmd = ["#{@eoutvar} = +''"]
-      compiler.post_cmd = [@eoutvar]
+      compiler = make_compiler(@trim ? "-" : nil)
+      set_eoutvar(compiler, @eoutvar)
       compiler.compile(@input)[0].freeze
     end
   end

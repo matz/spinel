@@ -1,0 +1,6 @@
+"#coding:UTF-8\nio.write \"hello \".freeze; io.write(( 1 + 1 ).to_s); io.write \"\\n\".freeze\n"
+make_compiler "-"
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"a\\n\".freeze\n;  1 \n_erbout.<< \"b\".freeze; _erbout"
+make_compiler nil
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"a\".freeze; _erbout"
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"a \".freeze; _erbout.<<(( name ).to_s); _erbout.<< \" b\".freeze; _erbout"

@@ -11847,7 +11847,6 @@ int cplan_self_list_classes(Compiler *c, int id, int recv, const char *name, int
   return n;
 }
 typedef struct { CtClassFn fn; void *arg; } ChainFilter;
-static const int *ver_holders(Compiler *c, const char *nm, int *n);
 static int ver_guard_named(const Compiler *c, const char *nm, int below);
 /* Per-name cache of instance-side classes whose chain of `nm` may hold version
    cells for a presence reader (a list of methods or a runtime-name respond_to?).
@@ -17427,7 +17426,7 @@ static void ver_hold_class_reopen(Compiler *c, struct VerHold *m, const char *nm
     if (!comp_class_is_module(c, &c->classes[j]) && elab_chain_versions(c, j, 1, nm, vs, VER_MAX_ARMS) >= 2)
       ver_hold_add(m, j, 1);
 }
-static const int *ver_holders(Compiler *c, const char *nm, int *n) {
+const int *ver_holders(Compiler *c, const char *nm, int *n) {
   ElabVersion vs[VER_MAX_ARMS];
   struct VerHold *m = c->ver_hold;
   if (m && !elab_stamp_same(m->stamp, elab_stamp(c))) { ver_hold_free(c); m = NULL; }

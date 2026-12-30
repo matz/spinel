@@ -1454,7 +1454,20 @@ long sp_cext_string_len(VALUE v) {
     if(sp_rbval_is_string(r))return (long)sp_str_byte_len(sp_rbval_string_bytes(r));
     return (long)string(v)->len;
 }
-VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
+/* The String keeps its encoding whatever the bytes, which are C's memory and have no header to ask */
+VALUE rb_str_cat(VALUE v,const char *s,long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    sp_String *to=string(v);
+    if(sp_String_is_immutable(to))sp_raise_frozen_str(to->data);
+    if(!len || !s) { sp_fd_sync_binary(to);return v; }
+    const int ascii=(to->len==0 || sp_fd_is_ascii7(to)) && len<=64 && sp_bytes_all_ascii7_small(s,(size_t)len);
+    if(len>INT64_MAX/2-64-to->len)rb_raise(rb_eArgError,"string size too big");
+    int64_t end=to->len+len;
+    sp_fd_append_len(to,s,len);
+    if(to->len!=end)rb_raise(rb_eNoMemError,"string allocation failed");
+    if(ascii)sp_fd_mark_ascii7(to);
+    return v;
+}
 VALUE rb_enc_str_buf_cat(VALUE value,const char *bytes,long len,rb_encoding *encoding) {
     if(!encoding)return rb_str_cat(value,bytes,len);
     sp_String *dest=string(value);

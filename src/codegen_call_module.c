@@ -398,7 +398,7 @@ static int kwh_enc_value(const NodeTable *nt, int v) {
   return KWH_ENC_NONE;
 }
 
-static int kwh_read_encoding(const NodeTable *nt, int kwh) {
+static int kwh_read_options(const NodeTable *nt, int kwh, int *universal) {
   if (kwh < 0 || nt_kind(nt, kwh) != NK_KeywordHashNode) return KWH_ENC_NONE;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   if (en == 0) return KWH_ENC_NONE;
@@ -408,6 +408,16 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
     if (nt_kind(nt, els[i]) != NK_AssocNode) return KWH_ENC_NONE;
     int k = nt_ref(nt, els[i], "key"), v = nt_ref(nt, els[i], "value");
     const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+    if (en == 1 && kn && sp_streq(kn, "mode") && v >= 0 && nt_kind(nt, v) == NK_StringNode) {
+      const char *mode = nt_str(nt, v, "content");
+      if (mode && sp_streq(mode, "rb")) return KWH_ENC_BINARY;
+      if (mode && sp_streq(mode, "r")) return KWH_ENC_DEFAULT;
+    }
+    if (en == 1 && universal && kn && sp_streq(kn, "universal_newline") && v >= 0 &&
+        (nt_kind(nt, v) == NK_TrueNode || nt_kind(nt, v) == NK_FalseNode)) {
+      *universal = nt_kind(nt, v) == NK_TrueNode;
+      return KWH_ENC_DEFAULT;
+    }
     if (!kn || (!sp_streq(kn, "encoding") && !sp_streq(kn, "external_encoding") &&
                 !sp_streq(kn, "internal_encoding"))) return KWH_ENC_NONE;
     int e = kwh_enc_value(nt, v);
@@ -519,10 +529,16 @@ static int emit_file_read_arm(Compiler *c, int id, const NodeTable *nt, int is_b
                               int argc, const int *argv, Buf *b) {
   int read_bin = 0, read_utf8 = 0;
   if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
-    int enc = kwh_read_encoding(nt, argv[argc - 1]);
+    int universal = 0;
+    int enc = kwh_read_options(nt, argv[argc - 1], argc == 2 ? &universal : NULL);
+    if (universal) {
+      buf_puts(b, "sp_str_newline_apply(");
+      emit_file_read_arm(c, id, nt, 0, 1, argv, b);
+      buf_puts(b, ", 1)");
+      return 1;
+    }
     if (enc == KWH_ENC_NONE) {
-      unsupported_feature(c, id, "File.read with options other than an "
-                          "encoding (UTF-8 or BINARY) is not supported");
+      unsupported_feature(c, id, "unsupported File.read options");
       buf_puts(b, "\"\"");
       return 1;
     }

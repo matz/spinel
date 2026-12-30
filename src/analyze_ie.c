@@ -401,7 +401,8 @@ int ie_call_kwhash(Compiler *c, int id) {
    `def m(p..., &b); instance_exec(tbody..., &b); end`, the node to bind/emit
    for the block's p-th parameter: the p-th trampoline-body arg, with a read of
    one of the trampoline's own positional params rewritten to the matching
-   caller argument. Returns -1 when out of range, when not such a trampoline, or
+   caller argument, or to its default where the caller passed none. Returns -1 when
+   out of range, when not such a trampoline, or
    when tbody uses a splat (the existing 1:1 forwarding path handles that).
    ie_tramp_effective_argc returns the tbody arg count (or -1 to bail). */
 static int ie_tramp_body_args(Compiler *c, int caller_id, const int **tav_out, Scope **ms_out) {
@@ -440,7 +441,8 @@ int ie_tramp_effective_arg(Compiler *c, int caller_id, int p) {
     for (int j = 0; j < ms->nparams; j++) {
       if (ms->pnames[j] && an && sp_streq(ms->pnames[j], an)) {
         int cac; const int *cav = nt_call_args(nt, caller_id, &cac);
-        return j < cac ? cav[j] : -1;
+        if (j < cac) return cav[j];
+        return ms->pdefault ? ms->pdefault[j] : -1;
       }
     }
   }

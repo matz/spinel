@@ -5698,6 +5698,31 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
   return ok;
 }
 
+/* The end of a statement's walk of a Range (open_range_enter): the Array and the loop `inner`, or nothing where no
+   loop took the call, which is then written as an expression and runs the Range itself */
+static void open_range_done(OpenWalk sv, int done, const char *rng, Buf *inner, Buf *b, int indent) {
+  Buf head = {0};
+  open_range_leave(sv, rng, &head, indent);
+  if (done) { buf_drain_to(&head, b); buf_drain_to(inner, b); }
+  else { free(head.p); free(inner->p); }
+}
+/* emit_open_range_hop's call as a statement */
+static int emit_open_range_hop_stmt(Compiler *c, int id, int hop, Buf *b, int indent) {
+  int r = nt_ref(c->nt, hop, "receiver"), ta = ++g_tmp;
+  Buf rb = expr_buf(c, r), inner = {0};
+  Buf *sv_pre = g_pre;
+  OpenWalk sv = open_range_enter(c, hop, r, ta);
+  int vr = view_bind(r, "_t%d", open_range_box());
+  if (g_pre == b) g_pre = &inner;
+  ViewMark v = view_bind_typed_temp(c, hop, ta, TY_INT_ARRAY);
+  int done = emit_iteration_stmt(c, id, &inner, indent);
+  view_unwind(v);
+  view_unbind(vr);
+  g_pre = sv_pre;
+  open_range_done(sv, done, rb.p ? rb.p : "", &inner, b, indent);
+  free(rb.p);
+  return done;
+}
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent) {
   /* a reopened builtin's method of the name runs, through its proc form
      when it yields, as in CRuby: the builtin's loop is no answer for it */
@@ -5713,7 +5738,9 @@ int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent) {
   /* an Integer block loop keeps its arrays' headers as a while does */
   void *hc = hc_iter_begin(c, id, &b);
   int sv_fwd = g_fwd_splice_body;
-  int r = emit_ivar_nil_guarded(c, id, b, indent, emit_iteration_stmt_body);
+  int hop = open_range_hop(c, id);
+  int r = hop >= 0 ? emit_open_range_hop_stmt(c, id, hop, b, indent)
+                   : emit_ivar_nil_guarded(c, id, b, indent, emit_iteration_stmt_body);
   g_fwd_splice_body = sv_fwd;
   hc_iter_end(hc, &b, indent, r);
   return r;
@@ -5976,13 +6003,13 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     buf_printf(b, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid slice size\");\n", ts);
     emit_indent(b, indent);
     buf_printf(b, "for (sp_int _t%d = 0; ", ti);
+    buf_printf(b, "_t%d < sp_%sArray_length(_t%d)", ti, k, ta);
     int walk = open_walk_of(recv);
     if (walk) {
       char size[24]; snprintf(size, sizeof size, "_t%d", ts);
       emit_open_window(b, walk, ti, size, size);
-      buf_puts(b, " || ");
     }
-    buf_printf(b, "_t%d < sp_%sArray_length(_t%d); _t%d += _t%d) {\n", ti, k, ta, ti, ts);
+    buf_printf(b, "; _t%d += _t%d) {\n", ti, ts);
     int bodyIndent = indent + 1;
     if (np_es > 1 || (np_es == 1 && nopt_es > 0)) {
       /* multi-param: destructure slice elements into individual params */
@@ -6903,13 +6930,13 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
     buf_printf(b, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid size\");\n", tnn);
     emit_indent(b, indent);
     buf_printf(b, "for (sp_int _t%d = 0; ", ti);
+    buf_printf(b, "_t%d + _t%d - 1 < sp_%sArray_length(_t%d)", ti, tnn, k, ta);
     int walk = open_walk_of(recv);
     if (walk) {
       char size[24]; snprintf(size, sizeof size, "_t%d", tnn);
       emit_open_window(b, walk, ti, "1", size);
-      buf_puts(b, " || ");
     }
-    buf_printf(b, "_t%d + _t%d - 1 < sp_%sArray_length(_t%d); _t%d++) {\n", ti, tnn, k, ta, ti);
+    buf_printf(b, "; _t%d++) {\n", ti);
     if (np == 1 && nopt_ec == 0) {
       const char *pn = block_param_name(c, block, 0);
       const char *rpn = iter_rename_block_local(nt, block, pn);
@@ -8994,17 +9021,29 @@ static int emit_range_redispatch(Compiler *c, const IterWalk *w, IterOp op, Repr
       return 1;
     }
   }
-  int ta = ++g_tmp, tr = ++g_tmp;
+  int ta = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, w->recv, &rb);
-  emit_indent(b, indent);
-  buf_printf(b, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; ", ta, tr, rb.p ? rb.p : "");
-  /* (reverse_each starts from the end, and there may be none) */
-  if (op == ITER_OP_REVERSE_EACH) buf_printf(b, "if (_t%d.noend) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); ", tr);
-  buf_printf(b, "sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n", tr, ta);
-  free(rb.p);
+  if (op == ITER_OP_REVERSE_EACH) {   /* (it starts from the end, and there may be none) */
+    int tr = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; if (_t%d.noend) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); "
+                  "sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n", ta, tr, rb.p ? rb.p : "", tr, tr, ta);
+    free(rb.p);
+    ViewMark v = view_bind_typed_temp(c, w->recv, ta, TY_INT_ARRAY);
+    int done = emit_iteration_stmt(c, w->id, b, indent);
+    view_unwind(v);
+    return done;
+  }
+  Buf inner = {0};
+  Buf *sv_pre = g_pre;
+  OpenWalk sv = open_range_enter(c, w->recv, w->recv, ta);
+  if (g_pre == b) g_pre = &inner;
   ViewMark v = view_bind_typed_temp(c, w->recv, ta, TY_INT_ARRAY);
-  int done = emit_iteration_stmt(c, w->id, b, indent);
+  int done = emit_iteration_stmt(c, w->id, &inner, indent);
   view_unwind(v);
+  g_pre = sv_pre;
+  open_range_done(sv, done, rb.p ? rb.p : "", &inner, b, indent);
+  free(rb.p);
   return done;
 }
 

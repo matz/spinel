@@ -53864,7 +53864,49 @@ static int sca_class_reader(const char *od) {
    written, another's in its own list) */
 static const char *sca_made[64], *sca_made_od[64], *sca_made_cls[64];
 static int sca_nmade;
-static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0, int *changed) {
+/* A call through an instance's class needs an ordinary class method.
+   Forward to new only for a class outside an inheritance chain, where
+   the forwarder cannot pick up a different constructor. */
+static int sca_new_on_instance_class(NodeTable *nt, int cls, int skip, const char *nw, int n0) {
+  const char *name = class_def_bare_name(nt, cls);
+  if (!name || builtin_class_id(name)) return 0;
+  int called = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *called_name = nt_str(nt, id, "name");
+    if (id >= n0 || !called_name || !sp_streq(called_name, nw)) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS)) { called = 1; break; }
+  }
+  if (!called) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) {
+    int sup = nt_ref(nt, id, "superclass");
+    if (sup < 0 || id >= n0) continue;
+    const char *base = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+    int cp = nt_ref(nt, id, "constant_path");
+    const char *child = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!base || !child || sp_streq(base, name) || sp_streq(child, name)) return 0;
+  }
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < n0; id++) {
+    if (id == skip) continue;
+    if (nt_kind(nt, id) == NK_DefNode) {
+      if (!is_new_name(nt_str(nt, id, "name"))) continue;
+      int r = nt_ref(nt, id, "receiver"), body = par[id];
+      int owner = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
+      if (r < 0 || nt_kind(nt, r) != NK_SelfNode || owner < 0 || nt_kind(nt, owner) != NK_ClassNode) return 0;
+      const char *other = class_def_bare_name(nt, owner);
+      if (!other || builtin_class_id(other) || sp_streq(name, other)) return 0;
+    }
+    else if (nt_kind(nt, id) == NK_AliasMethodNode || (nt_kind(nt, id) == NK_CallNode && nt_name_is(nt, id, SYM_ALIAS_METHOD))) {
+      const char *a = NULL, *b = NULL;
+      alias_pair_names(nt, id, &a, &b);
+      if (a && (is_new_name(a) || sp_streq(a, nw))) return 0;
+    }
+  }
+  return 1;
+}
+
+static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0, int *changed, int instance_cls) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
   int n = 0; const int *st = nt_arr(nt, list, "body", &n);
@@ -53901,7 +53943,10 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
        9. a singleton body in a block or a def (sca_runs_in_place, the caller's).
        A def or alias of the old name, or of new for `[]`, keeps the alias's route too: the forwarder would call it. */
     if (!(is_class && sp_streq(od, "new")) && !(is_struct && op) && !rd) continue;
-    if (is_struct ? sca_od_named(nt, od, sca_rec_name, s, n0) : oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
+    if (instance_cls >= 0) {
+      if (!is_new_name(od) || !sca_new_on_instance_class(nt, instance_cls, s, nw, n0)) continue;
+    }
+    else if (is_struct ? sca_od_named(nt, od, sca_rec_name, s, n0) : oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
     /* (and a def of new, which the forwarder calls and the builtin `[]` does not) */
     if (is_struct && op && sca_od_named(nt, "new", sca_rec_name, s, n0)) continue;
     /* (an undef or a remove of either name anywhere, `class << S; undef_method :[]; end`: the alias may meet no
@@ -54575,7 +54620,7 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     if (nt_kind(nt, m) != NK_SingletonClassNode) continue;
     int ex = nt_ref(nt, m, "expression"), body = nt_ref(nt, m, "body");
     if (ex < 0 || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    int is_class = 0, is_struct = 0;
+    int is_class = 0, is_struct = 0, instance_cls = -1;
     const char *rec = NULL;
     if (nt_kind(nt, ex) == NK_ConstantReadNode) {
       const char *nm = nt_str(nt, ex, "name");
@@ -54588,6 +54633,7 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
       int p = par[m];
       if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
       is_class = p >= 0 && nt_kind(nt, p) == NK_ClassNode;
+      if (is_class) instance_cls = p;
       if (!is_class && (rec = sca_block_record(nt, par, m, n0))) is_class = is_struct = 1;
       /* (`class R; class << self` of a record class R) */
       else if (is_class && class_def_bare_name(nt, p) && sca_struct_const(nt, class_def_bare_name(nt, p), n0)) {
@@ -54600,28 +54646,30 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     /* (a record class's alias written plainly too, `class << R; alias saved []`: R's own singleton method, which a
        call on a value that may be R, or a send, reaches as any of R's class methods) */
     sca_rec_name = rec;
-    if (is_struct) { if ((nt_kind(nt, ex) == NK_SelfNode && sca_block_record(nt, nt_parents(nt), m, n0)) || sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed); }
+    if (is_struct) { if ((nt_kind(nt, ex) == NK_SelfNode && sca_block_record(nt, nt_parents(nt), m, n0)) || sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed, -1); }
     /* (and one a visibility word under a condition names, `protected :saved if c`, which asks the run whether the
        method is there and changes it only where it runs: the forwarder's visibility the program's conditional words
        write; and one in a block the body calls, `1.times { alias saved [] }`) */
-    else if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    else if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed, -1);
     /* (and a plain class's alias of a name every class answers with its own, `alias_method :orig_inspect, :inspect`:
        the forwarder a subclass reached through any value inherits, as the alias's method answers for it) */
-    else if (sca_reader_alias_in(nt, body) && sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    else if (sca_reader_alias_in(nt, body) && sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed, -1);
+    else if (instance_cls >= 0 && sca_runs_in_place(nt, m))
+      sca_list(c, body, is_class, is_struct, n0, &changed, instance_cls);
     bs = nt_arr(nt, body, "body", &bn);
     for (int k = 0; k < bn; k++) {
       int s = bs[k];
       NodeKind sk = nt_kind(nt, s);
       int blk = sk == NK_CallNode ? nt_ref(nt, s, "block") : -1;
       if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-        sca_list(c, nt_ref(nt, blk, "body"), is_class, is_struct, n0, &changed);
+        sca_list(c, nt_ref(nt, blk, "body"), is_class, is_struct, n0, &changed, -1);
         bs = nt_arr(nt, body, "body", &bn);
         continue;
       }
       if (sk != NK_IfNode && sk != NK_UnlessNode) continue;
-      sca_list(c, nt_ref(nt, s, "statements"), is_class, is_struct, n0, &changed);
+      sca_list(c, nt_ref(nt, s, "statements"), is_class, is_struct, n0, &changed, -1);
       int el = nt_ref(nt, s, sk == NK_IfNode ? "subsequent" : "else_clause");
-      if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) sca_list(c, nt_ref(nt, el, "statements"), is_class, is_struct, n0, &changed);
+      if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) sca_list(c, nt_ref(nt, el, "statements"), is_class, is_struct, n0, &changed, -1);
       bs = nt_arr(nt, body, "body", &bn);
     }
   }
@@ -67872,12 +67920,130 @@ static int mm_below_pick(Compiler *c, int sp, int call, const int *at, int n, in
   nt_node_set_ref(nt, at_node, "body", body);
   return at_node;
 }
+/* The supers of method s (def's, named dn), in its own body: see desugar_super_method_missing */
+static int super_mm_rewrite(Compiler *c, int def, const char *dn, Scope *s, int body) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  int sup[64], dep[64], ns = 0;
+  if (!mms_collect(nt, body, 0, sup, dep, 64, &ns) || ns == 0) return 0;
+  int pn = nt_ref(nt, def, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
+  const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
+  const int *post = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
+  const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
+  int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
+  for (int i = 0; i < ns; i++) {
+    int sp = sup[i];
+    CallPlan pl = cplan_user(c, sp);
+    /* (a builtin arm, a native class's binding or constructor among them,
+       answers it, or the plan refuses it) */
+    if (pl.mi >= 0 || pl.bowner || pl.bsuper != BSUP_NONE || pl.dispatch == CP_REFUSE) continue;
+    /* (self may be of a class below, whose method_missing answers where this class has none: those take the call,
+       and the others keep the super) */
+    int below[16], nbelow = 0, mark = nt->count, own_mi = mm_side_user(c, sp, s->class_id, s->is_cmethod);
+    int own_mm = own_mi >= 0;
+    /* (a name CRuby's Class or Object has, `def self.const_missing(n) = super`: the super reaches it) */
+    if ((s->is_cmethod || !own_mm) && core_method_vis(s->is_cmethod ? "Class" : "Object", dn, 1, NULL) > 0) continue;
+    /* (a bare call in a class method is its own class's, where one below may have another) */
+    if (!own_mm || (s->is_cmethod && mm_class_side_differs(c, sp, s->class_id, own_mi))) {
+      int sblk = nt_ref(nt, sp, "block");
+      if (nt_int(nt, sp, "mm_below", 0) || (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode) ||
+          (nbelow = mm_below_classes(c, sp, s->class_id, s->is_cmethod, below)) == 0) continue;
+    }
+    /* (a hook whose def may run after the call takes it once it has: the super stays the other arm, which raises) */
+    int ran = -1;
+    if (!nbelow) {
+      int sblk = nt_ref(nt, sp, "block");
+      if (nt_int(nt, sp, "mm_below", 0)) continue;
+      if (sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode)
+        ran = mm_side_late_guard(c, sp, s->class_id, s->is_cmethod);
+    }
+    int copy = nbelow || ran >= 0;
+    int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
+    if (fwd) {
+      if (kn > 63 || rn + on + qn + (rest >= 0) > 62) continue;
+      if (kwrest >= 0 && (nt_kind(nt, kwrest) != NK_KeywordRestParameterNode || !nt_str(nt, kwrest, "name"))) continue;
+      if (rest >= 0 && (nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name"))) continue;
+      int ok = 1;
+      for (int j = 0; j < rn; j++) ok &= nt_kind(nt, req[j]) == NK_RequiredParameterNode;
+      for (int j = 0; j < qn; j++) ok &= nt_kind(nt, post[j]) == NK_RequiredParameterNode;
+      if (!ok) continue;
+      for (int j = 0; j < rn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
+      for (int j = 0; j < on; j++) args[an++] = mms_local(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
+      if (rest >= 0) {
+        int sn = fwd_new_node_like(nt, sp, "SplatNode");
+        nt_node_set_ref(nt, sn, "expression", mms_local(nt, sp, nt_str(nt, rest, "name"), dep[i]));
+        args[an++] = sn;
+      }
+      for (int j = 0; j < qn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
+      /* (the keywords as they stand, `**opts, k: k`: CRuby puts the rest's ahead) */
+      if (kn > 0 || kwrest >= 0) {
+        int el[64], en = 0;
+        if (kwrest >= 0) {
+          int ss = fwd_new_node_like(nt, sp, "AssocSplatNode");
+          nt_node_set_ref(nt, ss, "value", mms_local(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
+          el[en++] = ss;
+        }
+        for (int j = 0; j < kn; j++) {
+          const char *k = nt_str(nt, kws[j], "name");
+          int pair = fwd_new_node_like(nt, sp, "AssocNode"), key = fwd_new_node_like(nt, sp, "SymbolNode");
+          nt_node_set_str(nt, key, "value", k);
+          comp_sym_intern(c, k);
+          nt_node_set_ref(nt, pair, "key", key);
+          nt_node_set_ref(nt, pair, "value", mms_local(nt, sp, k, dep[i]));
+          el[en++] = pair;
+        }
+        int kh = fwd_new_node_like(nt, sp, "KeywordHashNode");
+        nt_node_set_arr(nt, kh, "elements", el, en);
+        args[an++] = kh;
+      }
+    } else {
+      int a = nt_ref(nt, sp, "arguments"), n = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
+      if (n > 63) continue;
+      for (int j = 0; j < n; j++) args[an++] = copy ? nt_clone_subtree(nt, av[j]) : av[j];
+    }
+    /* (a super passes the method's block when it names none, as CRuby's does) */
+    int blk = nt_ref(nt, sp, "block");
+    if (blk >= 0 && copy) blk = nt_clone_subtree(nt, blk);
+    if (blk < 0) {
+      if (!s->blk_param) {
+        s->blk_param = sp_xstrdup("__sblk__");
+        LocalVar *sblk = scope_local_intern(s, s->blk_param);
+        if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
+      }
+      blk = fwd_new_node_like(nt, sp, "BlockArgumentNode");
+      nt_node_set_ref(nt, blk, "expression", mms_local(nt, sp, s->blk_param, dep[i]));
+    }
+    int al = fwd_new_node_like(nt, sp, "ArgumentsNode");
+    nt_node_set_arr(nt, al, "arguments", args, an);
+    int call = mm_call(c, nt, sp, -1, dn, an ? al : -1, blk, MM_WHY_SUPER);
+    const int *parent = nt_parents_pin(nt);
+    int sp_p = parent[sp];
+    nt_parents_unpin(nt);
+    if (sp_p < 0) continue;
+    if (ran >= 0) {
+      nt_node_set_int(nt, sp, "mm_below", 1);
+      int stmts = fwd_new_node_like(nt, sp, "StatementsNode"), pick = mm_if_call(nt, sp, ran, call, sp, NULL);
+      nt_node_set_arr(nt, stmts, "body", &pick, 1);
+      call = fwd_new_node_like(nt, sp, "ParenthesesNode");
+      nt_node_set_ref(nt, call, "body", stmts);
+    }
+    an_replace_child(c, sp_p, sp, nbelow ? mm_below_pick(c, sp, call, below, nbelow, s->is_cmethod) : call);
+    comp_grow_node_arrays(c);
+    for (int j = mark; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[sp];
+      if (c->node_cbody && j < c->node_cap && sp < c->node_cap) c->node_cbody[j] = c->node_cbody[sp];
+    }
+    changed = 1;
+  }
+  return changed;
+}
 /* A super that no method above answers, in a method of a class or a class method
    whose program method_missing answers: CRuby calls method_missing on the
    object with the method's name, the super's arguments (a bare super's are
    the parameters) and its block (Rack::Events' EventedBodyProxy#each over
-   BodyProxy#method_missing). `method_missing(:name, <args>, &blk)` on self.
-   A bare super in a method with keyword parameters is left as it is. */
+   BodyProxy#method_missing). `method_missing(:name, <args>, &blk)` on self. */
 int desugar_super_method_missing(Compiler *c) {
   const char *mm_name = "method_missing";
   int has_mm = an_scopes_named_first(c, mm_name) >= 0;
@@ -67899,100 +68065,14 @@ int desugar_super_method_missing(Compiler *c) {
     if (drv >= 0 && nt_kind(nt, drv) != NK_SelfNode) continue;
     const char *dn = nt_str(nt, def, "name");
     if (!dn || sp_streq(dn, mm_name)) continue;
-    Scope *s = NULL;
-    for (int si = comp_def_newest(c, def); si >= 0; si = comp_def_older(c, si)) s = &c->scopes[si];
-    if (!s || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]) ||
-        c->classes[s->class_id].nsub_root > 0) continue;   /* (a native class's subclass: its super is the native binding's) */
-    int sup[64], dep[64], ns = 0;
-    if (!mms_collect(nt, nt_ref(nt, def, "body"), 0, sup, dep, 64, &ns) || ns == 0) continue;
-    int pn = nt_ref(nt, def, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
-    const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
-    const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
-    const int *post = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
-    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-    int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
-    for (int i = 0; i < ns; i++) {
-      int sp = sup[i];
-      CallPlan pl = cplan_user(c, sp);
-      /* (a builtin arm, a native class's binding or constructor among them,
-         answers it, or the plan refuses it) */
-      if (pl.mi >= 0 || pl.bowner || pl.bsuper != BSUP_NONE || pl.dispatch == CP_REFUSE) continue;
-      /* (self may be of a class below, whose method_missing answers where this class has none: those take the call,
-         and the others keep the super) */
-      int below[16], nbelow = 0, mark = nt->count, own_mi = mm_side_user(c, sp, s->class_id, s->is_cmethod);
-      int own_mm = own_mi >= 0;
-      /* (a name CRuby's Class or Object has, `def self.const_missing(n) = super`: the super reaches it) */
-      if ((s->is_cmethod || !own_mm) && core_method_vis(s->is_cmethod ? "Class" : "Object", dn, 1, NULL) > 0) continue;
-      /* (a bare call in a class method is its own class's, where one below may have another) */
-      if (!own_mm || (s->is_cmethod && mm_class_side_differs(c, sp, s->class_id, own_mi))) {
-        int sblk = nt_ref(nt, sp, "block");
-        if (nt_int(nt, sp, "mm_below", 0) || (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode) ||
-            (nbelow = mm_below_classes(c, sp, s->class_id, s->is_cmethod, below)) == 0) continue;
-      }
-      /* (a hook whose def may run after the call takes it once it has: the super stays the other arm, which raises) */
-      int ran = -1;
-      if (!nbelow) {
-        int sblk = nt_ref(nt, sp, "block");
-        if (nt_int(nt, sp, "mm_below", 0)) continue;
-        if (sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode)
-          ran = mm_side_late_guard(c, sp, s->class_id, s->is_cmethod);
-      }
-      int copy = nbelow || ran >= 0;
-      int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
-      if (fwd) {
-        if (kn > 0 || kwrest >= 0 || rn + on + qn + (rest >= 0) > 63) continue;
-        if (rest >= 0 && (nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name"))) continue;
-        int ok = 1;
-        for (int j = 0; j < rn; j++) ok &= nt_kind(nt, req[j]) == NK_RequiredParameterNode;
-        for (int j = 0; j < qn; j++) ok &= nt_kind(nt, post[j]) == NK_RequiredParameterNode;
-        if (!ok) continue;
-        for (int j = 0; j < rn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
-        for (int j = 0; j < on; j++) args[an++] = mms_local(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
-        if (rest >= 0) {
-          int sn = fwd_new_node_like(nt, sp, "SplatNode");
-          nt_node_set_ref(nt, sn, "expression", mms_local(nt, sp, nt_str(nt, rest, "name"), dep[i]));
-          args[an++] = sn;
-        }
-        for (int j = 0; j < qn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
-      } else {
-        int a = nt_ref(nt, sp, "arguments"), n = 0;
-        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
-        if (n > 63) continue;
-        for (int j = 0; j < n; j++) args[an++] = copy ? nt_clone_subtree(nt, av[j]) : av[j];
-      }
-      /* (a super passes the method's block when it names none, as CRuby's does) */
-      int blk = nt_ref(nt, sp, "block");
-      if (blk >= 0 && copy) blk = nt_clone_subtree(nt, blk);
-      if (blk < 0) {
-        if (!s->blk_param) {
-          s->blk_param = sp_xstrdup("__sblk__");
-          LocalVar *sblk = scope_local_intern(s, s->blk_param);
-          if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
-        }
-        blk = fwd_new_node_like(nt, sp, "BlockArgumentNode");
-        nt_node_set_ref(nt, blk, "expression", mms_local(nt, sp, s->blk_param, dep[i]));
-      }
-      int al = fwd_new_node_like(nt, sp, "ArgumentsNode");
-      nt_node_set_arr(nt, al, "arguments", args, an);
-      int call = mm_call(c, nt, sp, -1, dn, an ? al : -1, blk, MM_WHY_SUPER);
-      const int *parent = nt_parents_pin(nt);
-      int sp_p = parent[sp];
-      nt_parents_unpin(nt);
-      if (sp_p < 0) continue;
-      if (ran >= 0) {
-        nt_node_set_int(nt, sp, "mm_below", 1);
-        int body = fwd_new_node_like(nt, sp, "StatementsNode"), pick = mm_if_call(nt, sp, ran, call, sp, NULL);
-        nt_node_set_arr(nt, body, "body", &pick, 1);
-        call = fwd_new_node_like(nt, sp, "ParenthesesNode");
-        nt_node_set_ref(nt, call, "body", body);
-      }
-      an_replace_child(c, sp_p, sp, nbelow ? mm_below_pick(c, sp, call, below, nbelow, s->is_cmethod) : call);
-      comp_grow_node_arrays(c);
-      for (int j = mark; j < nt->count; j++) {
-        c->nscope[j] = c->nscope[sp];
-        if (c->node_cbody && j < c->node_cap && sp < c->node_cap) c->node_cbody[j] = c->node_cbody[sp];
-      }
-      changed = 1;
+    int first = comp_def_oldest(c, def), body = nt_ref(nt, def, "body");
+    for (int si = first; si >= 0; si = comp_def_newer(c, si)) {
+      Scope *s = &c->scopes[si];
+      /* (a module's method answers as the copy each class that includes or extends it has, whose body is its own) */
+      if (si != first && (!s->origin_module_ci || s->body < 0 || s->body == body)) continue;
+      if (s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]) ||
+          c->classes[s->class_id].nsub_root > 0) continue;   /* (a native class's subclass: its super is the native binding's) */
+      changed |= super_mm_rewrite(c, def, dn, s, si == first ? body : s->body);
     }
   }
   free(defs);
@@ -83546,6 +83626,81 @@ int desugar_class_eval_block_stmts(Compiler *c) {
   }
   free(names);
   free(top);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* An alias-only block on another class or module names no constants
+   whose lookup could change when the block becomes a reopening. */
+static int cea_aliases_only(const NodeTable *nt, int body) {
+  int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    int an = 0; const int *av = k == NK_CallNode ? nt_call_args(nt, st[i], &an) : NULL;
+    int two[2] = { k == NK_AliasMethodNode ? nt_ref(nt, st[i], "new_name") : an == 2 ? av[0] : -1,
+                   k == NK_AliasMethodNode ? nt_ref(nt, st[i], "old_name") : an == 2 ? av[1] : -1 };
+    if (k == NK_CallNode && (nt_ref(nt, st[i], "receiver") >= 0 || nt_ref(nt, st[i], "block") >= 0 || !hd_named(nt, st[i], "alias_method")))
+      return 0;
+    if (nt_kind(nt, two[0]) != NK_SymbolNode || nt_kind(nt, two[1]) != NK_SymbolNode) return 0;
+  }
+  return n > 0;
+}
+/* Match a path like Space::Item against the nested headers that define it.
+   A repeated leaf or a constant assignment leaves the lookup to the call. */
+static int cea_header(Compiler *c, const SpStrIntMap *headers, const int *par, int recv) {
+  const NodeTable *nt = c->nt;
+  int target = -1, owner = -1;
+  for (int r = recv; r >= 0; r = nt_ref(nt, r, "parent")) {
+    const char *nm = nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    if (!nm || elab_source_values_const(c, nm)) return -1;
+    int h = sp_strint_get(headers, nm, -1);
+    if (h < 0 || (target >= 0 && h != owner) || elab_order(c, h, recv) != PROG_BEFORE) return -1;
+    if (target < 0) target = h;
+    owner = elab_lexical_header(nt, par, h);
+  }
+  return owner < 0 ? target : -1;
+}
+
+int desugar_class_eval_aliases_elsewhere(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *calls = NULL, ncalls = an_calls_named_if(c, is_class_eval_family, nt->count, &calls), changed = 0;
+  const int *par = NULL;
+  SpStrIntMap headers = {0};
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], recv = nt_ref(nt, id, "receiver"), blk = class_eval_block(nt, id), an = 0;
+    (void)nt_call_args(nt, id, &an);
+    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)) || blk < 0 || an || nt_safe_nav(nt, id) ||
+        nt_ref(nt, blk, "parameters") >= 0 || !cea_aliases_only(nt, nt_ref(nt, blk, "body")) ||
+        an_user_defines_method(c, nt_str(nt, id, "name"))) continue;
+    if (!par) {
+      par = nt_parents_pin(nt);
+      for (int h = 0; h < nt->count; h++) {
+        if (!nt_is_class_or_mod_kind(nt_kind(nt, h))) continue;
+        int path = nt_ref(nt, h, "constant_path");
+        const char *nm = nt_str(nt, path, "name");
+        if (!nm) continue;
+        int sole = nt_kind(nt, path) == NK_ConstantReadNode && sp_strint_get(&headers, nm, -1) == -1;
+        sp_strint_put_ref(&headers, nm, sole ? h : -2, 16);
+      }
+    }
+    int body = par[id], up = body >= 0 ? par[body] : -1;
+    if (up < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, up)) || class_def_body(nt, up) != body) continue;
+    int h = cea_header(c, &headers, par, recv);
+    if (h < 0 || h == up) continue;
+    if (nt_kind(nt, recv) == NK_ConstantReadNode) {
+      int root = fwd_new_node_like(nt, id, "ConstantPathNode");
+      nt_node_set_str(nt, root, "name", nt_str(nt, recv, "name"));
+      recv = root;
+    }
+    int aliases = nt_ref(nt, blk, "body");
+    nt_node_reset_kind_keep_loc(nt, id, nt_kind(nt, h));
+    nt_node_set_ref(nt, id, "constant_path", recv);
+    nt_node_set_ref(nt, id, "body", aliases);
+    changed = 1;
+  }
+  if (par) nt_parents_unpin(nt);
+  sp_strint_free_refs(&headers);
+  free(calls);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

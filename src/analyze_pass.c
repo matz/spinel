@@ -38199,7 +38199,7 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       }
       int bdflt = rt0 == TY_POLY &&
                   (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
-                   is_hash_merge_bang(name) || sp_streq(name, "merge") ||
+                   is_hash_merge(name) ||
                    ((is_scan_name(name) || sp_streq(name, "match")) && nt_ref(nt, id, "block") >= 0));
       { TyKind byt[4];
         if (rt0 == TY_POLY && !bdflt && (ty_block_yield(TY_POLY_ARRAY, name, byt, 4) > 0 ||

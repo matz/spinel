@@ -3544,7 +3544,20 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   TyKind sg_kw_ty8 = TY_POLY;
   unsigned char sg_kw_h8 = 0;
   char tvn8[24]; snprintf(tvn8, sizeof tvn8, "_t%d", tv);
-  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+  /* A class without its own method can still reach Object or a top-level def. */
+  int objects8 = !eq_sw8 && cplan_class_reaches_object(c, id, name);
+  for (int i = 0; i < nc8 && objects8; i++) objects8 = !reopen_arm_answers(c, cmi8[i], name);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS", tv);
+  if (objects8) {
+    int key = ++g_tmp;
+    buf_printf(b, " && ({ int _t%d = ", key);
+    emit_class_value_key(c, nt_ref(nt, id, "receiver"), tvn8, b);
+    buf_puts(b, "; 0");
+    for (int i = 0; i < nc8 + nsg8; i++)
+      buf_printf(b, " || _t%d == %d", key, i < nc8 ? ccls8[i] : csg8[i - nc8]);
+    buf_puts(b, "; })");
+  }
+  buf_puts(b, ") { ");
   if (nsg8 > 0 && sg_is_set8 && sg_given8 == 1 && sg_has_kw8) {
     sg_kw_tmp8 = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = ", sg_kw_tmp8);
@@ -3796,7 +3809,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   buf_puts(b, " } }\nelse ");
   free(ccls8); free(cmi8); free(cexp8);
   /* what the dispatch emits from here on is the else of the tag test: no
-     Class value reaches it, as none reaches the re-entry of the builtin
+     matching Class value reaches it, as none reaches the re-entry of the builtin
      arm (g_cls_tag_skip; the dispatch's caller puts the marker back) */
   g_cg.fn.cls_tag_skip = id;
   return 1;
@@ -19326,6 +19339,7 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
     cls_raise = NULL;
   /* a send of a top-level def's name: Object's method answers for a class without one of its own */
   else if (other.len && nt_send_blind(nt, id) && cplan_user(c, id).send_fallback >= 0) cls_raise = NULL;
+  else if (other.len && cplan_class_reaches_object(c, id, nm)) cls_raise = NULL;
   char *hcall = NULL;
   if (blk_tmp < 0 && !setter_val && cls_raise && cls_dispatch_can_share(nt, id, argc, argv))
     hcall = share_cls_dispatch(c, id, nm, b->p + arms_at, cls_raise, tv, targ0, targ1, arms_lm);
@@ -24454,6 +24468,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
+  if (emit_open_range_hop(c, id, b)) return;
   if (nt_name_is(c->nt, id, SYM_CASE_EQ) &&
       emit_undefined_const_test(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), b)) return;
   if (emit_kind_query_const_read(c, id, b)) return;

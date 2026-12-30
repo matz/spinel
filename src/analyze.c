@@ -38578,6 +38578,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_dead_load_error_rescue(c);
   /* (a define_method of another module's method is a def by now) */
   AN_STEP_V("desugar_rescued_module_function", desugar_rescued_module_function(c));   /* begin; def h; rescue; def h; end; module_function :h -> def self.h beside each, private :h */
+  AN_STEP_V("desugar_class_eval_aliases_elsewhere", desugar_class_eval_aliases_elsewhere(c));   /* module M; K.module_eval do alias b a end -> module M; module K; alias b a; end */
   lower_run(c, &lc, LW_DEFINE_METHOD_CAPTURES);     /* class body local a define_method reads -> a global */
   lower_run(c, &lc, LW_DEFINE_METHOD_KEYWORDS);     /* define_method(:m) { |k: 1| } -> def m(k: 1) */
   lower_run(c, &lc, LW_NAME_ANON_BLOCK_KWREST);

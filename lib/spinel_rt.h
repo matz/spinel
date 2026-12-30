@@ -4961,10 +4961,14 @@ static SP_O0_INLINE sp_RbVal sp_re_encoding_box(void *pat) {
                          : k == 1 ? sp_encoding_utf8()
                          : sp_encoding_us_ascii());
 }
+static inline sp_RbVal sp_str_encoding_box(const char *s) {
+  return sp_box_encoding(sp_str_is_binary(s) ? sp_encoding_binary()
+                         : sp_str_ascii_name(s) ? sp_encoding_us_ascii() : sp_encoding_utf8());
+}
 /* String#encoding / Symbol#encoding / Regexp#encoding on a boxed receiver: a
    Symbol is US-ASCII when its name is all ASCII and UTF-8 otherwise, as the
    typed Symbol arm answers; a Regexp answers its compiled encoding; a String
-   is ASCII-8BIT or UTF-8; anything else raises NoMethodError. */
+   is ASCII-8BIT, US-ASCII or UTF-8; anything else raises NoMethodError. */
 static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   if (v.tag == SP_TAG_SYM) {
     for (const char *p = sp_sym_to_s((sp_sym)v.v.i); *p; p++)
@@ -4973,7 +4977,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)
     return sp_re_encoding_box(v.v.p);
-  return sp_box_encoding(sp_str_is_binary(sp_poly_recv_s(v, "encoding")) ? sp_encoding_binary() : sp_encoding_utf8());
+  return sp_str_encoding_box(sp_poly_recv_s(v, "encoding"));
 }
 
 /* Encoding.compatible?(a, b): the encoding a concatenation of the two would
@@ -7604,6 +7608,8 @@ static inline void sp_PolyArray_set(sp_PolyArray *a, sp_int i, sp_RbVal v);   /*
    whose kind v is, fill in place; anything else fills a boxed copy and
    writes it back. Answers the receiver. */
 sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oint len);
+sp_RbVal sp_poly_split_ws_proc(sp_RbVal str, sp_Proc *blk);
+sp_RbVal sp_poly_fill_proc(sp_RbVal recv, sp_Proc *blk, int argc, sp_RbVal a0, sp_RbVal a1, sp_RbVal a2);
 /* One element such a loop stores, in the original's own representation and
    under the write-back's checks: a typed Array cannot take an element of
    another kind, and cannot be re-laid from here. The check is per store, so
@@ -9245,6 +9251,9 @@ sp_RbVal sp_poly_range_walker(sp_RbVal v);
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
 /* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
 int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_PolyArray *a);
+/* ...and of a typed Range: where its walk by windows starts, -1 for one with an end */
+sp_int sp_range_open_at(sp_Range r);
+int sp_range_open_window(sp_Range r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_IntArray *a);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {

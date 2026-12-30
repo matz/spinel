@@ -12673,6 +12673,49 @@ sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oin
   return recv;
 }
 
+/* `str.split(&blk)` on a boxed String: the block takes each piece and the answer is the String; the pieces where blk
+   is NULL. */
+sp_RbVal sp_poly_split_ws_proc(sp_RbVal str, sp_Proc *blk) {
+  SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(str);
+  sp_StrArray *pieces = sp_str_split_ws(sp_rbval_string_bytes(str));
+  if (!blk) return sp_box_str_array(pieces);
+  sp_RbVal list = sp_box_str_array(pieces); SP_GC_ROOT_RBVAL(list);
+  for (sp_int i = 0; i < sp_poly_arr_len(list); i++) (void)sp_penum_call1(blk, sp_poly_arr_get(list, i));
+  return str;
+}
+
+/* `recv.fill(a0, a1, a2, &blk)` on a boxed Array: the values are the block's for each index of the span, or a0 where
+   blk is NULL. */
+sp_RbVal sp_poly_fill_proc(sp_RbVal recv, sp_Proc *blk, int argc, sp_RbVal a0, sp_RbVal a1, sp_RbVal a2) {
+  recv = sp_arr_res(recv);
+  SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(a0); SP_GC_ROOT_RBVAL(a1); SP_GC_ROOT_RBVAL(a2);
+  if (!(recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))) sp_raise_nomethod(sp_nomethod_msg("fill", recv));
+  int given = blk ? 0 : 1;   /* (the value ahead of the span) */
+  if (argc < given || argc > given + 2) sp_raise_arity(argc, given, given + 2, 0);
+  if (sp_poly_array_frozen(recv)) sp_raise_frozen_array_at(recv.v.p, recv.cls_id);
+  sp_RbVal from = blk ? a0 : a1, len = blk ? a1 : a2;
+  sp_int n = argc - given, alen = sp_poly_arr_len(recv), s = 0, e = alen;
+  if (n == 1) s = sp_array_fill_span(from, &e);
+  else if (n == 2 && from.tag != SP_TAG_NIL) s = sp_poly_arg_int_chk(from);
+  if (s < 0) s += alen;
+  if (s < 0) s = 0;
+  if (n == 2 && len.tag != SP_TAG_NIL) {
+    sp_int l = sp_poly_arg_int_chk(len);
+    if (l < 0) return recv;
+    if (l > INTPTR_MAX - s) sp_raise_cls("ArgumentError", "argument too big");
+    e = s + l;
+  }
+  if (e > alen) sp_poly_arr_live_grow(recv, e);
+  for (sp_int i = s; i < e; i++) {
+    sp_RbVal v = blk ? sp_penum_call1(blk, sp_box_int(i)) : a0;
+    /* (a block that shortened the Array ends the walk) */
+    if (i >= sp_poly_arr_len(recv)) break;
+    SP_GC_ROOT_RBVAL(v);
+    sp_poly_arr_set(recv, i, v);
+  }
+  return recv;
+}
+
 sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   /* Same object compares equal in O(1); this also terminates self-referential
      arrays (a contains a), which would otherwise recurse without bound. */
@@ -18443,6 +18486,24 @@ int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n
   return 1;
 }
 
+sp_int sp_range_open_at(sp_Range r) {
+  if (!r.noend) return -1;
+  if (r.nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  return 0;
+}
+int sp_range_open_window(sp_Range r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_IntArray *a) {
+  SP_GC_ROOT(a);
+  a->len = 0;
+  uintptr_t s = (uintptr_t)sp_range_step(r), left = ((uintptr_t)INTPTR_MAX - (uintptr_t)r.first) / s;
+  for (sp_int j = 0; j < n; j++) {
+    uintptr_t k = (uintptr_t)*at + (uintptr_t)j;
+    if (k > left) sp_raise_cls("RangeError", "integer overflow in Range#each");
+    sp_IntArray_push(a, (sp_int)((uintptr_t)r.first + k * s));
+  }
+  *at += step;
+  if (i) *i = 0;
+  return 1;
+}
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
   if (sp_poly_range_endless(v)) return v;

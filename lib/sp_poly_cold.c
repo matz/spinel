@@ -27235,16 +27235,17 @@ static void sp_poly_arr_compact_tail(sp_RbVal recv, sp_int i1, sp_int i2) { recv
 
 static sp_RbVal sp_enum_collect(sp_RbVal walk, int op, sp_Proc *blk);
 
+typedef struct { sp_SumState *s; void (*step)(sp_SumState *, sp_RbVal); } sp_SumTotal;
 /* (total: map's answers are each added to it before the next step runs the block, and not collected) */
-static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal), sp_RbVal *total);
+static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal), const sp_SumTotal *total);
 sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
   return sp_poly_enum_proc_total(recv, op, blk, add, NULL);
 }
-static void sp_penum_map_answer(sp_PolyArray *out, sp_RbVal v, sp_RbVal (*add)(sp_RbVal, sp_RbVal), sp_RbVal *total) {
-  if (total) *total = add(*total, v);
+static void sp_penum_map_answer(sp_PolyArray *out, sp_RbVal v, const sp_SumTotal *total) {
+  if (total) total->step(total->s, v);
   else sp_PolyArray_push(out, v);
 }
-static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal), sp_RbVal *total) { recv = sp_arr_res(recv);
+static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal), const sp_SumTotal *total) { recv = sp_arr_res(recv);
   int view = op == SP_PENUM_EACH_ENTRY ? SP_STEP_ITEM : SP_STEP_YIELD;
   if (op == SP_PENUM_EACH_ENTRY) op = SP_PENUM_EACH;
   /* a Range of objects (Dates) walks its members, as to_a does; the in-place methods are an Array's and Hash's */
@@ -27522,7 +27523,7 @@ static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_
           case SP_PENUM_ALL: if (!sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
           case SP_PENUM_NONE: if (sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
           case SP_PENUM_ONE: if (sp_poly_truthy(SP_PENUM_TEST(blk, a)) && ++k > 1) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
-          case SP_PENUM_MAP: sp_penum_map_answer(mapped, sp_penum_call1(blk, a), add, total); break;
+          case SP_PENUM_MAP: sp_penum_map_answer(mapped, sp_penum_call1(blk, a), total); break;
           case SP_PENUM_COUNT: if (sp_poly_truthy(sp_penum_call1(blk, a))) k++; break;
         }
       }
@@ -27627,9 +27628,9 @@ static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_
         if (spread_pair && sp_yielded_packed(pair, e)) {
           _sp_proc_poly_ret = sp_box_nil();
           sp_proc_call_spread(blk, sp_poly_is_empty_step(e) ? sp_box_poly_array(sp_PolyArray_new()) : e, 1);   /* (each value positional: a Hash among them is no keywords) */
-          sp_penum_map_answer(out, _sp_proc_poly_ret, add, total);
+          sp_penum_map_answer(out, _sp_proc_poly_ret, total);
         }
-        else sp_penum_map_answer(out, sp_penum_call1(blk, e), add, total);
+        else sp_penum_map_answer(out, sp_penum_call1(blk, e), total);
       }
       return sp_box_poly_array(out);
     }
@@ -29711,9 +29712,8 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
   return acc;
 }
 
-sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk,
-                                 const sp_PolyModeOps *ops,
-                                 sp_RbVal (*bsub_add)(sp_RbVal, sp_RbVal)) {
+sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk, const sp_PolyModeOps *ops,
+                                 void (*step)(sp_SumState *, sp_RbVal)) {
   recv = sp_arr_res(recv);
   SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(init);
   if (!(recv.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(recv.cls_id) || sp_poly_is_hash_kind(recv.cls_id) ||
@@ -29722,14 +29722,14 @@ sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk,
     sp_raise_nomethod(sp_nomethod_msg("sum", recv));
     return sp_box_nil();
   }
-  /* (an Array or a String may be changed by the block: each answer is added before the next element is asked) */
-  if (sp_rbval_is_string(init) || (init.tag == SP_TAG_OBJ && sp_poly_is_array_kind(init.cls_id))) {
-    sp_poly_enum_proc_total(recv, SP_PENUM_MAP, blk, bsub_add, &init);
-    return init;
-  }
-  sp_RbVal vals = sp_poly_enum_proc_add(recv, SP_PENUM_MAP, blk, ops->add);
-  SP_GC_ROOT_RBVAL(vals);
-  return sp_poly_sum_seed_m(vals, init, ops, bsub_add);
+  sp_SumState st;
+  sp_SumTotal total = { &st, step };
+  sp_sum_init(&st, init);
+  SP_GC_ROOT_RBVAL(st.acc);
+  /* (an Array adds to a Float it starts from by +, where the others keep the error) */
+  if (st.phase == 1 && sp_poly_is_array_kind(recv.cls_id)) st.phase = 2;
+  sp_poly_enum_proc_total(recv, SP_PENUM_MAP, blk, ops->add, &total);
+  return sp_sum_result(&st);
 }
 
 /* 1 or -1 where the end an upto (the floor) or a downto (the ceiling) reaches is past sp_int's word on

@@ -23,3 +23,18 @@ p go([[1, 2], [3, 4]], []) { |a, b| [b, a] }, go(Bag.new, 1), go([1, 2], 10) { |
   p go(t, start) { |x| start << x; [x] }
   p go(t, []) { |x, y| [y, x] }
 end
+# the first answer that cannot be added ends the walk
+[[1, 2], 1..2, [1, 2].each].each do |t|
+  [0, 0.5, nil].each do |start|
+    seen = []
+    begin
+      go(t, start) { |x| seen << x; nil }
+    rescue TypeError, NoMethodError => e
+      p seen, e.message
+    end
+  end
+end
+tenths = [0.1, 0.2, 0.3]
+[0, 0.0, 1r].each { |start| p go(tenths, start) { |x| x }, go(tenths.each, start) { |x| x } }
+p go([3, 0.1, 5r], 1) { |x| x }, go([1, 2**64], 1) { |x| x }, go([1e100, 1.0, -1e100].each, 0) { |x| x }
+p go([5, 6].each_with_index, 0) { |x| x[1] }, go([], 3) { |x| x }, go([], 0.5) { |x| x }

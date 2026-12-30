@@ -4056,6 +4056,7 @@ fifo_read_writer_close
 fifo_second_reader_writer_close
 fifo_ungetbyte_after_writer_close
 fifo_ungetbyte_at_end
+fifo_write_waits_for_reader
 file_basename_extname_rooted
 file_basename_gc
 file_close_without_dev_null

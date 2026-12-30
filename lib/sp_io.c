@@ -1085,6 +1085,12 @@ static void sp_io_rbuf_park(sp_File *f, int fd) {
   if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
 }
 
+static void sp_io_rbuf_fill_wait(sp_File *f, int fd, int timed) {
+  if (timed && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)))
+    sp_io_wait_deadline(f, POLLIN, sp_io_deadline(f));
+  else sp_io_rbuf_park(f, fd);
+}
+
 /* One read of a handle with own_buf, which answers EAGAIN rather than
    sleep. A socket's recv(2) says MSG_DONTWAIT itself rather than trust the
    descriptor's O_NONBLOCK, which a spawn on another thread can clear at any
@@ -1130,13 +1136,14 @@ SP_NORETURN static void sp_io_raise_read_errno(const char *sock_call) {
    buffer means more were waiting only when the read had the whole space. */
 static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {SP_GC_ROOT(f);
   int parked = 0;   /* this fill has parked */
+  int timed = !sock_call && !limit;   /* readpartial waits past IO#timeout. */
   for (;;) {
     FILE *fp = sp_io_use(f);
     int fd = fileno(fp);
     if (!parked && f->park_first && !sp_io_pending(f)) {
       if (++f->park_first_run < 16) {
         sp_io_unuse(f);
-        sp_io_rbuf_park(f, fd);
+        sp_io_rbuf_fill_wait(f, fd, timed);
         parked = 1;
         continue;
       }
@@ -1168,7 +1175,7 @@ static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    sp_io_rbuf_fill_wait(f, fd, timed);
     parked = 1;
   }
 }

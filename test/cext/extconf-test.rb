@@ -59,6 +59,19 @@ Dir.mktmpdir('spinel-extconf-test-') do |dir|
   raise 'a newline after an escaped backslash was joined' unless windows.fetch('sources') == [File.join(dir, 'sample.c')]
   File.write(makefile, plain)
   CextRecord.validate_flags(recipe.fetch('cflags'))
+  extra = %w[-O -pedantic -std=gnu2x -funsigned-char -ffunction-sections -fdata-sections]
+  File.write(makefile, plain + "CFLAGS += #{extra.join(' ')}\n")
+  configured = CextExtconf.recipe(makefile).fetch('cflags')
+  raise 'lost extension compiler flags' unless (extra - configured).empty?
+  CextRecord.validate_flags(configured)
+  %w[-O9 -flto -std=c42 -funknown-sections].each do |flag|
+    begin
+      CextRecord.validate_flags([flag])
+      raise "unsupported flag accepted: #{flag}"
+    rescue CextRecord::Refusal
+    end
+  end
+  File.write(makefile, plain)
   File.write(makefile, File.read(makefile).sub('-Wall', '-include custom.h'))
   begin
     CextExtconf.recipe(makefile)

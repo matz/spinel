@@ -19640,10 +19640,26 @@ static int nil_eq_only_def(Compiler *c, int ci, int def) {
 }
 
 static int runs_ahead_of_freeze(Compiler *c, int id);
-/* Does statement s of a class body define, alias, close or mix in something, which a frozen class refuses? A module's
-   own append_features, prepend_features or extend_object runs first and may rescue that, so a mixin stays as it is
-   where the program has one. */
-static int class_body_changes_class(Compiler *c, int s) {
+static int class_body_changes_class(Compiler *c, int ci, int s, int *late);
+/* May argument a of a declaration run something of its own, which CRuby does ahead of the declaration? */
+static int declaration_arg_runs(Compiler *c, int ci, int a) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, a);
+  int n = 0, late = 0;
+  if (k == NK_SymbolNode || k == NK_StringNode || k == NK_ConstantReadNode || k == NK_SelfNode || k == NK_DefNode || k == NK_LambdaNode) return 0;
+  if (k == NK_ConstantPathNode) return const_path_root_call(nt, a) >= 0;
+  if (k == NK_SplatNode) return declaration_arg_runs(c, ci, nt_ref(nt, a, "expression"));
+  if (k == NK_ArrayNode) {
+    const int *el = nt_arr(nt, a, "elements", &n);
+    for (int i = 0; i < n; i++) if (declaration_arg_runs(c, ci, el[i])) return 1;
+    return 0;
+  }
+  return !class_body_changes_class(c, ci, a, &late) || late;   /* (`private attr_reader :a`) */
+}
+/* Does statement s of class ci's body define, alias, close or mix in something, which a frozen class refuses? *late is
+   set where its arguments run something first. A module's own append_features, prepend_features or extend_object runs
+   ahead of the check and may rescue its error, so such a mixin stays as it is; so does one that raises by itself. */
+static int class_body_changes_class(Compiler *c, int ci, int s, int *late) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, s);
   if (k == NK_DefNode) { int r = nt_ref(nt, s, "receiver"); return r < 0 || nt_kind(nt, r) == NK_SelfNode; }
@@ -19651,10 +19667,17 @@ static int class_body_changes_class(Compiler *c, int s) {
   if (k != NK_CallNode || nt_ref(nt, s, "receiver") >= 0) return 0;
   const char *n = nt_str(nt, s, "name");
   int argc = 0;
-  nt_call_args(nt, s, &argc);   /* (a visibility word alone changes nothing yet) */
+  const int *argv = nt_call_args(nt, s, &argc);   /* (a visibility word alone changes nothing yet) */
+  if (!n || argc < 1 || !(is_class_declaration_call(n) || is_define_method_name(n) || is_define_singleton_method_name(n)) ||
+      prog_declaration_overridden(c, s, ci)) return 0;
   const char *hook = is_include_name(n) ? "append_features" : is_prepend_name(n) ? "prepend_features" : is_extend_name(n) ? "extend_object" : NULL;
-  if (hook && elab_names_method(c, hook)) return 0;
-  return n && argc > 0 && (is_class_declaration_call(n) || is_define_method_name(n) || is_define_singleton_method_name(n));
+  if (hook && (nt_str(nt, s, "mixin_bad_arg") || nt_int(nt, s, "mixin_const_later", 0) || mixin_reads_maybe_absent(c, s))) return 0;
+  for (int i = 0; i < argc; i++) {
+    int mod = hook ? const_node_class_index(c, argv[i]) : -1;
+    if (hook && elab_names_method(c, hook) && (mod < 0 || prog_class_answers(c, s, mod, hook))) return 0;
+    if (declaration_arg_runs(c, ci, argv[i])) *late = 1;
+  }
+  return 1;
 }
 /* The statement list of a class body with rescue, else or ensure clauses
    (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,
@@ -19677,11 +19700,16 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
   CgIeGuard sv_ie = cg_ie_suspend_for_class_body(ci);
   int n = 0;
   const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  int late = 0;   /* the statement before runs its arguments ahead of the frozen check */
   for (int k = 0; k < n; k++) {
     NodeKind sk = nt_kind(nt, stmts[k]);
     if (sk == NK_NONE) continue;
-    if (ci >= 0 && class_body_changes_class(c, stmts[k]) && program_freezes_class(c) && !runs_ahead_of_freeze(c, stmts[k]))
-      emit_frozen_class_raise(c, ci, 0, b, indent);
+    if (late) emit_frozen_class_raise(c, ci, 0, b, indent);
+    late = 0;
+    if (ci >= 0 && program_freezes_class(c) && class_body_changes_class(c, ci, stmts[k], &late) && !runs_ahead_of_freeze(c, stmts[k])) {
+      if (!late) emit_frozen_class_raise(c, ci, 0, b, indent);
+    }
+    else late = 0;
     /* a `def VALUE.m` / `class << VALUE` on an object the body holds is
        where that object's singleton methods start, as at top level */
     if (sk == NK_DefNode) {
@@ -19819,6 +19847,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
     }
     emit_stmt_or_defer(c, stmts[k], b, indent);
   }
+  if (late) emit_frozen_class_raise(c, ci, 0, b, indent);
   cg_ie_leave(sv_ie);
 }
 
@@ -22134,13 +22163,15 @@ static void collect_class_freezers(Compiler *c, ANameHash *freezers) {
 }
 /* Marks the nodes below `id`, in the order they run, up to the first call that
    may freeze a class (a freeze, or a name in `freezers`); 0 once that is
-   reached. A body that may run again is marked only where it holds none. */
+   reached. A body that may run again is marked only where it holds none, and a block's or lambda's not at all: it may
+   be kept, and run once the class is frozen. */
 static int mark_ahead_of_freeze(Compiler *c, int id, const ANameHash *freezers, char *mark) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode) { if (mark) mark[id] = 1; return 1; }
   int ch, again = k == NK_BlockNode || k == NK_LambdaNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BeginNode;
   if (again && mark && !mark_ahead_of_freeze(c, id, freezers, NULL)) return 0;
+  if (k == NK_BlockNode || k == NK_LambdaNode) mark = NULL;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
     if (!mark_ahead_of_freeze(c, ch, freezers, mark)) return 0;
   if (call_may_freeze_class(c, id, freezers)) return 0;

@@ -288,6 +288,8 @@ void rf_drop_unactivated(Compiler *c);
 void rf_raise_conditional(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
+int prog_class_answers(Compiler *c, int id, int ci, const char *name);
+int prog_declaration_overridden(Compiler *c, int id, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
 /* The class of the value node v, a literal or one frozen (own_freeze: the program defines a freeze), as CRuby's
    "wrong argument type" names it ("Integer", "nil"); NULL for any other node */

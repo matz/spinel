@@ -3023,14 +3023,20 @@ static const char *sp_str_justify_pad(const char *s, sp_int width, const char *p
   if (!pad) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   size_t pad_len = sp_str_byte_len(pad);
   if (!pad_len) sp_raise_cls("ArgumentError", "zero width padding");
-  sp_str_check_compatible_encoding(s, pad);
+  int mode = sp_str_encoding_mode_of(s), pad_mode = sp_str_encoding_mode_of(pad);
+  int pad_a7 = sp_str_check_ascii(pad, pad_len);
+  if (mode != pad_mode && !pad_a7 && !sp_str_ascii_only(s)) {
+    static const char *const names[] = {"UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII"};
+    sp_raise_cls("Encoding::CompatibilityError",
+                 sp_sprintf("incompatible character encodings: %s and %s", names[mode], names[pad_mode]));
+  }
   size_t len = sp_str_byte_len(s);
   if (width <= 0) return sp_str_dup(s);
-  int s_bin = sp_str_is_binary(s);
-  int s_a7 = s_bin ? sp_str_is_ascii7(s)
+  int single = mode != SP_STR_UTF8;
+  int s_a7 = single ? sp_str_is_ascii7(s)
                    : (len < (size_t)width ? sp_str_check_ascii(s, len) : sp_str_is_ascii7(s));
   sp_int chars = width;
-  if (s_bin || s_a7) {
+  if (single || s_a7) {
     if ((uint64_t)chars > len) chars = (sp_int)len;
   } else {
     sp_justify_walk(s, len, &chars);
@@ -3038,10 +3044,8 @@ static const char *sp_str_justify_pad(const char *s, sp_int width, const char *p
   if (chars == width) return sp_str_dup(s);
   sp_int need = width - chars;
   sp_int left = placement == 0 ? 0 : placement == 1 ? need : need / 2;
-  int pad_bin = sp_str_is_binary(pad);
-  int pad_a7 = sp_str_check_ascii(pad, pad_len);
   sp_int pad_chars = (sp_int)pad_len;
-  if (!pad_bin && !pad_a7) sp_justify_walk(pad, pad_len, &pad_chars);
+  if (pad_mode == SP_STR_UTF8 && !pad_a7) sp_justify_walk(pad, pad_len, &pad_chars);
   uint64_t before = sp_justify_pad_size(pad, pad_len, pad_chars, left);
   uint64_t after = sp_justify_pad_size(pad, pad_len, pad_chars, need - left);
   uint64_t added = before > UINT64_MAX - after ? UINT64_MAX : before + after;
@@ -3054,7 +3058,7 @@ static const char *sp_str_justify_pad(const char *s, sp_int width, const char *p
   sp_justify_fill(out + before + len, (size_t)after, pad, pad_len);
   out[size] = 0;
   sp_str_set_len(out, size);
-  if (sp_str_cat_binary(s, pad)) sp_str_mark_binary(out);
+  sp_str_apply_encoding(out, pad_a7 ? mode : pad_mode);
   if ((len == 0 || s_a7) && pad_a7) sp_str_mark_ascii7(out);
   return out;
 }

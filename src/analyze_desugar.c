@@ -15165,6 +15165,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
       nt_node_set_int(nt, arm, "cvr_split", 0);
+      /* (kept whole for a program's method with a rest: a builtin's own takes it by its count) */
+      if (armk[i] < 0) nt_node_set_int(nt, arm, "splat_rest_kept", 0);
       /* The call on the constant has its own return type, as in GC.count. */
       nt_node_set_int(nt, arm, "enum_own", 0);
       nt_node_set_int(nt, arm, "enum_cls_own", 0);

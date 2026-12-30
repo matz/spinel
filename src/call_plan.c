@@ -33417,6 +33417,18 @@ static int nil_own_builtin_removed(Compiler *c, int call, int nk, const char *na
   if (framed) elab_plan_leave(c);
   return removed;
 }
+/* Answer for a live top-level def of `name` on Object at `call` (1 public,
+   ia non-public), or -1 if no live top-level def answers here. */
+static int nil_top_def_responds(Compiler *c, int call, int oc, const char *name, int ia, int after_undef) {
+  if (call_target(c, -1, -1, name, CT_TOP, NULL) < 0 || cplan_top_def_absent(c, call, name))
+    return -1;
+  if (after_undef && !nil_top_def_beats_obj_undef(c, call, oc, name))
+    return -1;
+  int tv = cplan_top_def_vis(c, call, name);
+  if (tv < 0 && oc >= 0 && after_undef)
+    tv = cplan_method_vis(c, call, oc, name, 0, NULL);
+  return tv == SP_VIS_PUBLIC ? 1 : ia;
+}
 int cplan_nil_program_responds(Compiler *c, int call, const char *name, int include_all) {
   static const int owners[] = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
   int ia = include_all < 0 ? 2 : include_all;
@@ -33450,12 +33462,9 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
         und = pr.undef || (call >= 0 && cplan_undef_at(c, call, k, name) == 1);
       }
       if (und) {
-        if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0 &&
-            !cplan_top_def_absent(c, call, name) &&
-            nil_top_def_beats_obj_undef(c, call, k, name)) {
-          int tv = cplan_top_def_vis(c, call, name);
-          if (tv < 0) tv = cplan_method_vis(c, call, k, name, 0, NULL);
-          return tv == SP_VIS_PUBLIC ? 1 : ia;
+        if (owners[i] == CORE_OBJECT) {
+          int tr = nil_top_def_responds(c, call, k, name, ia, 1);
+          if (tr >= 0) return tr;
         }
         return 0;
       }
@@ -33467,8 +33476,10 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
       return cplan_method_vis(c, call, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : ia;
     }
     if (k < 0 || mi < 0) {
-      if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0)
-        return cplan_top_def_vis(c, call, name) == SP_VIS_PUBLIC ? 1 : ia;
+      if (owners[i] == CORE_OBJECT) {
+        int tr = nil_top_def_responds(c, call, k, name, ia, 0);
+        if (tr >= 0) return tr;
+      }
       if (nil_removed && k >= 0 && (owners[i] == CORE_OBJECT || owners[i] == CORE_KERNEL) &&
           builtin_answers_ahead_of("Object", name, NULL)) {
         int at = -1, vis = cplan_method_vis(c, call, k, name, 0, &at);

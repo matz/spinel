@@ -8654,6 +8654,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b) {
   emit_root_cstr(b, tv, x->rtext, " ");
   /* every candidate runs, in order, before the first is compared */
   int sv_ov = g_argov.n;
+  emit_args_before_match_regs(c, argv, argc, b);
   emit_args_before_raising(c, argv, argc, NULL, 0, b);
   buf_puts(b, "(");
   for (int j = 0; j < argc; j++) {

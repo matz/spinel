@@ -25170,16 +25170,15 @@ static int splat_write_sure(Compiler *c, int w, int x, const char *nm) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   int top = w, p = par[w];
-  while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode ||
-                    (nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_ParenthesesNode))) {
-    top = p; p = par[p];
+  /* (the last statement of a parenthesis or a `begin` is its value: `b = begin a = [1, 2] end`) */
+  for (; p >= 0; top = p, p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ParenthesesNode || pk == NK_BeginNode) continue;
+    if (pk != NK_StatementsNode) break;
+    int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
+    if (bn > 0 && bs[bn - 1] != top) return !du_read_maybe_unset(c, x, nm);
   }
   if (p < 0) return 0;
-  if (nt_kind(nt, p) == NK_StatementsNode) {
-    /* (a list's last statement is the value of what holds the list: `b = begin a = [1, 2] end`) */
-    int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
-    return bn > 0 && bs[bn - 1] != top && !du_read_maybe_unset(c, x, nm);
-  }
   if ((nt_kind(nt, p) != NK_IfNode && nt_kind(nt, p) != NK_UnlessNode) || nt_ref(nt, p, "predicate") != top) return 0;
   int at = x;
   while (at >= 0 && par[at] != p) at = par[at];

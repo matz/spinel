@@ -23,3 +23,7 @@ true
 ZeroDivisionError
 ef q
 ZeroDivisionError
+true
+true
+false
+ZeroDivisionError

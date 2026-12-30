@@ -315,12 +315,21 @@ void sp_re_frame_push(sp_re_frame *f) {
      try-entry depth, and a fiber switch swaps it, so the entries follow the
      frame. */
   sp_re_save_into(f);
-  for (int i = 0; i < 10; i++) _sp_gc_root_push((void **)((uintptr_t)&f->captures[i] | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->last_str | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->match_str | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->match_pre | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->match_post | (uintptr_t)2));
-  _sp_gc_root_push((void **)&f->box);
+#ifndef SP_GC_NONE
+  /* Check room once for the frame. A frame crossing the end of the
+     fixed stack still goes through the segmented push. */
+  void **pending[15];
+  int n = sp_gc_nroots;
+  void ***at = n <= SP_GC_STACK_MAX - 15 ? &sp_gc_roots[n] : pending;
+  for (int i = 0; i < 10; i++) at[i] = (void **)((uintptr_t)&f->captures[i] | (uintptr_t)2);
+  at[10] = (void **)((uintptr_t)&f->last_str | (uintptr_t)2);
+  at[11] = (void **)((uintptr_t)&f->match_str | (uintptr_t)2);
+  at[12] = (void **)((uintptr_t)&f->match_pre | (uintptr_t)2);
+  at[13] = (void **)((uintptr_t)&f->match_post | (uintptr_t)2);
+  at[14] = (void **)&f->box;
+  if (SP_LIKELY(at != pending)) sp_gc_nroots = n + 15;
+  else for (int i = 0; i < 15; i++) _sp_gc_root_push(pending[i]);
+#endif
 }
 void sp_re_frame_push_fresh(sp_re_frame *f) {
   sp_re_frame_push(f);

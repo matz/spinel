@@ -61,3 +61,10 @@ p [("a".."b")].join.encoding.name
 p [/é/].join.encoding.name
 p ["A".b, [1, "b"]].join.encoding.name
 p ["",nil,"".b].join.encoding.name
+
+class Café
+end
+p [Café.new].join.encoding.name
+p [Café.new, "é"].join.encoding.name
+p [/x/u].join.encoding.name
+p [/x/n].join.encoding.name

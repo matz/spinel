@@ -1584,8 +1584,9 @@ int sp_poly_lacks_to_s(sp_RbVal v) {
 /* Object#to_s when a user override returns a non-String. */
 const char *sp_obj_to_s_fallback(sp_RbVal v)
 {
-  return sp_str_as_binary(sp_sprintf("#<%s:0x%016llx>", sp_poly_obj_class_display(v),
-                                    (unsigned long long)(uintptr_t)v.v.p));
+  const char *s = sp_sprintf("#<%s:0x%016llx>", sp_poly_obj_class_display(v),
+                             (unsigned long long)(uintptr_t)v.v.p);
+  return sp_str_ascii_only(s) ? sp_str_as_binary(s) : s;
 }
 
 /* What interpolation and puts write for v, whose to_s gave s */
@@ -6163,7 +6164,7 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
          builtins whose ASCII rendering has no String handle. */
       if (enc.mode < 0 && (e.tag == SP_TAG_SYM || e.tag == SP_TAG_BOOL || e.tag == SP_TAG_FLT ||
           (e.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(e.cls_id) || e.cls_id == SP_BUILTIN_RANGE ||
-           e.cls_id == SP_BUILTIN_FLOAT_RANGE || e.cls_id == SP_BUILTIN_REGEX))))
+           e.cls_id == SP_BUILTIN_FLOAT_RANGE || (e.cls_id == SP_BUILTIN_REGEX && !sp_re_encoding_kind(e.v.p))))))
         enc.mode = SP_STR_US_ASCII;
       size_t plen = sp_str_byte_len(part);
       sp_join_part(&enc, part, plen);

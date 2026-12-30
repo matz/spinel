@@ -412,6 +412,10 @@ VALUE rb_class_inherited_p(VALUE, VALUE);
 #define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
+VALUE rb_reg_new_str(VALUE, int);
+VALUE rb_reg_regcomp(VALUE);
+VALUE rb_reg_quote(VALUE);
+int rb_reg_options(VALUE);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_adjust_memory_usage(ssize_t);

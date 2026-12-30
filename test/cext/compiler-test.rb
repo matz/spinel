@@ -164,6 +164,13 @@ cruby_oracle('structnil')
 cruby_oracle('made')
 cruby_oracle('abstract_base')
 cruby_oracle('allocclass')
+cruby_oracle('regflags') do |tmp, archive|
+  file = File.join(tmp, 'no_regexp_lit.rb')
+  File.write(file, "require_relative 'regflags'\nbegin\n  RegFlags.compile('a(', 0)\nrescue StandardError => e\n  puts e.class.name\nend\n")
+  exe = File.join(tmp, 'no_regexp_lit')
+  command(File.join(ROOT, 'bin/spinel'), file, '--link', archive, '-o', exe)
+  raise 'no_regexp_lit did not raise RegexpError' unless command(exe) == "RegexpError\n"
+end
 cruby_oracle('const_defined')
 cruby_oracle('constwords')
 cruby_oracle('class_lookup')

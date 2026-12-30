@@ -20,5 +20,7 @@ sleep 0.1
 p((m.read_nonblock(100) rescue :none))
 $stdin = saved
 $/ = "w"
-m.write("abw\n"); sleep 0.1
+m.write("awb\n"); sleep 0.1
 p s.getpass
+m.write("typed\e[3;4R"); sleep 0.1
+p s.cursor, s.getc

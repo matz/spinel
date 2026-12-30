@@ -63,6 +63,7 @@ class IO
 
   def beep
     write("\a")
+    flush
     self
   end
 
@@ -89,19 +90,30 @@ class IO
   def cursor_right(n) = SpinelConsole.move(self, 0, n.to_int)
 
   # The terminal's answer to "\e[6n" is "\e[LINE;COLUMNR", one-based; it is
-  # read in raw mode, as CRuby reads it, and an answer of another shape is
-  # nil.
+  # read in raw mode, as CRuby reads it. The read stops at the first byte
+  # that cannot belong to that answer (taking that byte, as CRuby's does),
+  # and the answer is then nil; the rest of what was typed stays unread.
   def cursor
     raw do |io|
       io.write("\e[6n")
       io.flush
       ans = +""
+      result = nil
       while (c = io.getc)
+        fits = case ans.size
+               when 0 then c == "\e"
+               when 1 then c == "["
+               else c.match?(/\A[0-9;R]\z/)
+               end
+        break unless fits
         ans << c
-        break if c == "R"
+        if c == "R"
+          m = /\A\e\[(\d+);(\d+)R\z/.match(ans)
+          result = [m[1].to_i - 1, m[2].to_i - 1] if m
+          break
+        end
       end
-      m = /\e\[(\d+);(\d+)R\z/.match(ans)
-      m ? [m[1].to_i - 1, m[2].to_i - 1] : nil
+      result
     end
   end
 

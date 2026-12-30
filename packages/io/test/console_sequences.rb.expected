@@ -6,3 +6,4 @@ true
 [ArgumentError, "wrong screen erase mode: -1"]
 [ArgumentError, "wrong line erase mode: 1"]
 [ArgumentError, "expected 2D coordinate"]
+1

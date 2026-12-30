@@ -16,3 +16,11 @@ p r.read
 rescue ArgumentError => e
   p [e.class, e.message]
 end
+# beep reaches a regular file at once, as CRuby's write of the bell does
+require "tmpdir"
+path = File.join(Dir.tmpdir, "sp_beep_#{Process.pid}")
+f = File.open(path, "w")
+f.beep
+p File.size(path)
+f.close
+File.delete(path)

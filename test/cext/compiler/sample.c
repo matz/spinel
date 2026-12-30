@@ -53,6 +53,10 @@ static VALUE fdset_operations(VALUE self) {
   (void)self;rb_fdset_t set;rb_fd_init(&set);
   rb_fd_set(5000,&set);
   int valid=rb_fd_isset(5000,&set) && !rb_fd_isset(4999,&set);
+  rb_fdset_t copy;rb_fd_init(&copy);rb_fd_dup(&copy,&set);
+  rb_fd_clr(5000,&set);rb_fd_clr(9000,&set);
+  valid=valid && !rb_fd_isset(5000,&set) && rb_fd_isset(5000,&copy);
+  rb_fd_zero(&copy);valid=valid && !rb_fd_isset(5000,&copy);rb_fd_term(&copy);
   rb_fd_term(&set);
   struct timeval timeout={0,0};
   if(rb_thread_fd_select(0,NULL,NULL,NULL,&timeout)!=0)rb_raise(rb_eRuntimeError,"empty fd select");

@@ -8,6 +8,9 @@ static inline int rb_fd_max(const rb_fdset_t *set) { return set->maxfd; }
 void rb_fd_init(rb_fdset_t *);
 void rb_fd_term(rb_fdset_t *);
 void rb_fd_set(int, rb_fdset_t *);
+void rb_fd_clr(int, rb_fdset_t *);
+void rb_fd_zero(rb_fdset_t *);
+void rb_fd_dup(rb_fdset_t *, const rb_fdset_t *);
 int rb_fd_isset(int, const rb_fdset_t *);
 int rb_thread_fd_select(int, rb_fdset_t *, rb_fdset_t *, rb_fdset_t *, struct timeval *);
 typedef void rb_unblock_function_t(void *);

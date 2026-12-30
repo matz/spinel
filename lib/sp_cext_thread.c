@@ -30,6 +30,20 @@ void rb_fd_set(int fd,rb_fdset_t *set) {
     fd_resize(fd+1,set);
     set->bits[fd/8]|=(unsigned char)(1u<<(fd%8));
 }
+void rb_fd_clr(int fd,rb_fdset_t *set) {
+    if(fd>=0 && fd<set->maxfd)set->bits[fd/8]&=(unsigned char)~(1u<<(fd%8));
+}
+void rb_fd_zero(rb_fdset_t *set) {
+    if(set->bits)memset(set->bits,0,fd_bytes(set->maxfd));
+}
+void rb_fd_dup(rb_fdset_t *to,const rb_fdset_t *from) {
+    if(to==from)return;
+    if(!from->maxfd) { rb_fd_term(to);return; }
+    unsigned char *bits=realloc(to->bits,fd_bytes(from->maxfd));
+    if(!bits)rb_raise(rb_eNoMemError,"file descriptor set allocation failed");
+    memcpy(bits,from->bits,fd_bytes(from->maxfd));
+    to->bits=bits;to->maxfd=from->maxfd;
+}
 int rb_fd_isset(int fd,const rb_fdset_t *set) {
     return fd>=0 && fd<set->maxfd && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
 }
@@ -76,9 +90,9 @@ int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *e
     rb_thread_call_without_gvl(select_native,&args,select_unblock,&args);
     if(args.result<0) { errno=args.error;return -1; }
     for(nfds_t i=0;i<args.count;i++)if(fds[i].revents&POLLNVAL) { errno=EBADF;return -1; }
-    if(read && read->bits)memset(read->bits,0,fd_bytes(read->maxfd));
-    if(write && write->bits)memset(write->bits,0,fd_bytes(write->maxfd));
-    if(except && except->bits)memset(except->bits,0,fd_bytes(except->maxfd));
+    if(read)rb_fd_zero(read);
+    if(write)rb_fd_zero(write);
+    if(except)rb_fd_zero(except);
     int result=0;
     for(nfds_t i=0;i<args.count;i++) {
         struct pollfd entry=fds[i];

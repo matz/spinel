@@ -39189,7 +39189,7 @@ static int ibp_is_poly_iter(const char *name) {
          sp_streq(name, "chunk_while") || sp_streq(name, "slice_when") ||
          sp_streq(name, "transform_keys") || sp_streq(name, "transform_values") ||
          sp_streq(name, "each_key") || sp_streq(name, "each_value") ||
-         sp_streq(name, "each_pair") || sp_streq(name, "__to_h_blk") ||
+         sp_streq(name, "each_pair") || sp_streq(name, "__to_h#blk") ||
          sp_streq(name, "with_index");
 }
 

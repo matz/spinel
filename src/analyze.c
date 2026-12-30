@@ -29674,7 +29674,8 @@ static void splat_printf_as_format(Compiler *c, int id, const int *argv, int arg
   if (r < 0 && c->an.printf_wait != PRINTF_REST) {
     /* (nor the printf of a class below, whose instances run the method too: the classes' parents are not known when the
        splats are first spread, so the call waits for them, and then for desugar_bare_kernel_split to part it) */
-    if (c->an.printf_wait == PRINTF_EARLY ? an_user_defines_method(c, "printf") : splat_printf_below(c, id)) {
+    if (c->an.printf_wait == PRINTF_EARLY ? an_scopes_named_first(c, "printf") >= 0 || an_user_defines_method(c, "printf")
+                                          : splat_printf_below(c, id)) {
       nt_pass_flag_set(nt, id, NT_PF_PRINTF_WAIT);
       return;
     }

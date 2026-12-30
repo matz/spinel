@@ -337,6 +337,7 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define xcalloc ruby_xcalloc
 #define xrealloc ruby_xrealloc
 #define xrealloc2 ruby_xrealloc2
+#define ALLOCA_N(type,n) ((type *)__builtin_alloca(sp_cext_stack_size(sizeof(type),(size_t)(n))))
 #define ALLOC_N(type,n) ((type *)ruby_xmalloc2((size_t)(n),sizeof(type)))
 #define ALLOC(type) ((type *)ruby_xmalloc(sizeof(type)))
 #define ZALLOC_N(type,n) ((type *)ruby_xcalloc((size_t)(n),sizeof(type)))
@@ -665,6 +666,10 @@ void rb_memerror(void) SP_CEXT_NORETURN;
 void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
+static inline size_t sp_cext_stack_size(size_t size, size_t count) {
+    if (size && count > SIZE_MAX / size) rb_raise(rb_eArgError, "malloc: possible integer overflow");
+    return size * count;
+}
 #define UNLIMITED_ARGUMENTS (-1)
 void rb_check_arity(int, int, int);
 void rb_error_arity(int, int, int) SP_CEXT_NORETURN;

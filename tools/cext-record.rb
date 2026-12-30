@@ -132,6 +132,7 @@ module CextRecord
     rb_check_typeddata rb_class2name rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
+    rb_class_name rb_class_path
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method

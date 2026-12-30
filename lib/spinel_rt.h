@@ -9908,6 +9908,7 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen);
    frozen state: clone(freeze: false) keeps none and is a clone all the same
    (sp_poly_dup's keep_frozen is clone's) */
 sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone);
+sp_RbVal sp_poly_copy_as(sp_RbVal v, int keep_frozen, int clone, int as_cls);
 sp_queue *sp_Queue_copy_error(sp_queue *q); /* Queue copy hooks are undefined */
 /* clone(freeze: ...) on a boxed value. An immutable immediate (nil/bool/int/
    float/sym/bigint) can't be unfrozen, so `freeze: false` raises ArgumentError

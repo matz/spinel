@@ -405,6 +405,8 @@ VALUE rb_io_print(int, const VALUE *, VALUE);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
+VALUE rb_obj_dup(VALUE);
+VALUE rb_obj_clone(VALUE);
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_init_copy(VALUE, VALUE);
 #define RB_OBJ_INIT_COPY(obj, orig) ((obj) != (orig) && (rb_obj_init_copy((obj), (orig)), 1))

@@ -673,6 +673,8 @@ VALUE rb_integer_unpack(const void *words,size_t n,size_t size,size_t nails,int 
     (void)words;(void)n;(void)size;(void)nails;(void)flags;DENIED("rb_integer_unpack");
 }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
+VALUE rb_obj_dup(VALUE v) { (void)v;DENIED("rb_obj_dup"); }
+VALUE rb_obj_clone(VALUE v) { (void)v;DENIED("rb_obj_clone"); }
 VALUE rb_obj_freeze(VALUE v) { (void)v;DENIED("rb_obj_freeze"); }
 VALUE rb_path2class(const char *path) {
     VALUE v=rb_cObject;

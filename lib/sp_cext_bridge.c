@@ -890,6 +890,33 @@ VALUE rb_class_inherited_p(VALUE a,VALUE b) {
 void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
     for(;start<end;start++)rb_gc_mark(*start);
 }
+extern sp_RbVal sp_poly_copy_as(sp_RbVal,int,int,int);
+/* The program's copy hooks run with the extension lock released, as its other methods do. */
+static VALUE copy_unlocked(VALUE v,int clone) {
+    sp_RbVal from=sp_cext_rbval(v);
+    unsigned depth=sp_cext_lock_suspend();
+    const int roots=sp_gc_nroots;
+    jmp_buf frame;
+    if(setjmp(frame)!=0){
+        CextExit left=cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots=roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    SP_GC_ROOT_RBVAL(from);
+    /* dup drops the singleton methods: its copy is of the class Ruby sees. */
+    int seen=!clone && sp_cls_visible_fn && from.tag==SP_TAG_OBJ && from.cls_id>=0 ? sp_cls_visible_fn(from.cls_id) : -1;
+    sp_RbVal copy=sp_poly_copy_as(from,clone,clone,seen);
+    SP_GC_ROOT_RBVAL(copy);
+    if(copy.tag==SP_TAG_OBJ && copy.v.p && copy.cls_id>=0 && sp_obj_is_data_fn && sp_obj_is_data_fn(copy.cls_id))
+        (void)sp_cext_freeze(copy);
+    sp_exc_disarm();
+    sp_cext_lock_resume(depth);
+    return sp_cext_value(copy);
+}
+VALUE rb_obj_dup(VALUE v) { return copy_unlocked(v,0); }
+VALUE rb_obj_clone(VALUE v) { return copy_unlocked(v,1); }
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
 VALUE rb_path2class(const char *path) {

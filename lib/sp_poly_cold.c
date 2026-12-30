@@ -3360,7 +3360,16 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
   return sp_poly_copy(v, keep_frozen, keep_frozen != 0);
 }
 
+/* The copier of a native object whose finalizer frees what it holds: NULL for an object which is not its own */
+void *(*sp_native_copy_fn)(void *object) = NULL;
+
 sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
+{
+  return sp_poly_copy_as(v, keep_frozen, clone, -1);
+}
+
+/* as_cls: the class an object's copy has when its hook runs, -1 for the original's */
+sp_RbVal sp_poly_copy_as(sp_RbVal v, int keep_frozen, int clone, int as_cls)
 { v = sp_arr_res(v);
   /* (CRuby's copy is a new anonymous class or module, which a compiled program cannot make) */
   if (v.tag == SP_TAG_CLASS)
@@ -3503,21 +3512,35 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     v.v.p = n;
     return v;
   }
+  if (v.tag == SP_TAG_OBJ && SP_BUILTIN_EXCEPTION == v.cls_id && v.v.p) {
+    sp_Exception *e = (sp_Exception *)v.v.p; SP_GC_ROOT(e);
+    sp_Exception *n = keep_frozen ? sp_exc_clone(e) : sp_exc_dup(e); SP_GC_ROOT(n);
+    if (sp_exc_bivar_copy_fn) sp_exc_bivar_copy_fn(e, n);
+    v.v.p = n;
+    return v;
+  }
   if (v.tag == SP_TAG_OBJ && v.v.p &&
       (v.cls_id >= 0 || v.cls_id == SP_BUILTIN_OBJECT)) {
     sp_gc_hdr *h = (sp_gc_hdr *)((char *)v.v.p - sizeof(sp_gc_hdr));
     size_t payload = h->size - sizeof(sp_gc_hdr);
     void *src = v.v.p;
     SP_GC_ROOT(src);
-    void *n = sp_gc_alloc(payload, h->finalize, h->scan);
-    memcpy(n, src, payload);
-    /* (a dup has none of the original's own accessors) */
-    uint32_t *on = !clone && sp_obj_sg_bits_fn ? sp_obj_sg_bits_fn(n, v.cls_id) : NULL;
-    if (on) *on = 0;
-    /* (nor its singleton methods, which ask the id in the object: the box keeps the layout's) */
-    if (!clone && !on && sp_cls_visible_fn && v.cls_id >= 0) {
-      int k = sp_cls_visible_fn(v.cls_id);
-      if (k >= 0 && k != v.cls_id) *(sp_int *)n = k;
+    void *n;
+    if (v.cls_id >= 0 && h->finalize) {   /* (the struct copy would free what the original holds) */
+      n = sp_native_copy_fn ? sp_native_copy_fn(src) : NULL;
+      if (!n) sp_raise_nomethod(sp_nomethod_msg_args("initialize_copy", v, 1, &v));
+    }
+    else {
+      n = sp_gc_alloc(payload, h->finalize, h->scan);
+      memcpy(n, src, payload);
+      /* (a dup has none of the original's own accessors) */
+      uint32_t *on = !clone && sp_obj_sg_bits_fn ? sp_obj_sg_bits_fn(n, v.cls_id) : NULL;
+      if (on) *on = 0;
+      /* (nor its singleton methods, which ask the id in the object: the box keeps the layout's) */
+      if (!clone && !on && sp_cls_visible_fn && v.cls_id >= 0) {
+        int k = sp_cls_visible_fn(v.cls_id);
+        if (k >= 0 && k != v.cls_id) *(sp_int *)n = k;
+      }
     }
     /* a bare Object's ivars are its own table: the copy takes a copy */
     if (v.cls_id == SP_BUILTIN_OBJECT && ((sp_Object *)n)->ivars) {
@@ -3528,6 +3551,8 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     }
     SP_GC_ROOT(n);
     sp_RbVal r = v; r.v.p = n;
+    /* (an exception's struct begins with its class's name) */
+    if (v.cls_id >= 0 && as_cls >= 0 && as_cls != v.cls_id && !sp_is_exc_subclass_cls(v.cls_id)) *(sp_int *)n = r.cls_id = as_cls;
     /* the ivars a computed name put in the original's table, ahead of the hook, which reads them */
     if (v.cls_id >= 0) sp_bivar_copy_obj(src, n);
     if (sp_user_init_copy_hook) sp_user_init_copy_hook(r, v, clone);

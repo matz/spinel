@@ -385,7 +385,13 @@ void sp_IOBuffer_fin(void *p) {
   iob_release((sp_IOBuffer *)p);
 }
 
+/* the copy of a boxed buffer (sp_poly_copy) */
+static void *iob_copy_boxed(void *object) {
+  return ((sp_gc_hdr *)object - 1)->finalize == sp_IOBuffer_fin ? sp_IOBuffer_dup_m((sp_IOBuffer *)object) : NULL;
+}
+
 static sp_IOBuffer *iob_alloc_obj(sp_int cls_id) {
+  SP_ATOMIC_STORE(&sp_native_copy_fn, iob_copy_boxed, __ATOMIC_RELAXED);
   sp_IOBuffer *b = (sp_IOBuffer *)sp_gc_alloc(sizeof(sp_IOBuffer), sp_IOBuffer_fin, iob_scan);
   memset(b, 0, sizeof *b);
   b->cls_id = cls_id;

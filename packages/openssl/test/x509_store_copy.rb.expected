@@ -1,0 +1,2 @@
+undefined method 'initialize_copy' for an instance of OpenSSL::X509::Store
+undefined method 'initialize_copy' for an instance of OpenSSL::X509::Store

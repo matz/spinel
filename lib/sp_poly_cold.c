@@ -15514,7 +15514,7 @@ static sp_RbVal sp_regexp_value_new(sp_int argc, const sp_RbVal *av) {
   }
   else {
     const char *s = sp_poly_arg_str_chk(av[0]); SP_GC_ROOT_STR(s);
-    p = re_compile(s, (int64_t)(s ? sp_str_byte_len(s) : 0), argc > 1 ? sp_re_opts_from_poly(av[1]) : 0);
+    return sp_box_obj(sp_re_new_string(s, argc > 1 ? sp_re_opts_from_poly(av[1]) : 0), SP_BUILTIN_REGEX);
   }
   return sp_box_obj((void *)sp_re_unfrozen(p), SP_BUILTIN_REGEX);
 }

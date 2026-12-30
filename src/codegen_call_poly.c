@@ -7,7 +7,6 @@
 #define _GNU_SOURCE
 #endif
 #include "codegen_internal.h"
-#include "analyze_internal.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"

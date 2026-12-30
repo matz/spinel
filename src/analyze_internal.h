@@ -121,7 +121,6 @@ int lr_hook_has_super(const NodeTable *nt, int hb);
    positions, per-list memo and per-read answers across unchanged trees),
    and cleanup at the end of analysis. */
 int *du_parent_map(const NodeTable *nt);
-int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
 void du_memo_free(void);
 /* The edges an_value_dropped climbs: where a value is passed on to the
    statement or the block that holds it. */
@@ -183,7 +182,6 @@ int an_holds_class_value(Compiler *c, int recv);
 int an_range_uses_each(Compiler *c, int id, const char *name);
 RangeSumRoute an_range_sum_route(Compiler *c, int id);
 int enum_no_each_call_class(Compiler *c, int id);   /* analyze_desugar.c: the no-each Enumerable class call id is on, or -1 */   /* builtin_names.c: the other forms on a class with no each */
-int enum_call_blockless_enumerator(const NodeTable *nt, int id);   /* builtin_names.c: a blockless Enumerable call that answers an Enumerator */
 int builtin_object_method_known(const char *m);   /* builtin_names.c */
 int core_method_name_any(const char *m);   /* builtin_names.c: an instance method of any core class */
 int builtin_method_arity(const char *cls, const char *m, int *out);
@@ -665,7 +663,6 @@ int synth_def_scope(Compiler *c, int k, const char *name, int def, int run);
 char *dm_eval_name(Compiler *c, int node, const char *bv, int lit);
 const char *builtin_class_of_type(TyKind t);
 int object_fallback_class_of_type(TyKind t);
-const char *root_receiver_class(TyKind t);
 /* Whether method `m` can take call `call_id`'s arguments (analyze_pass.c) */
 int method_takes_call_args(Compiler *c, Scope *m, int call_id);
 const char *resolve_class_alias(Compiler *c, const char *cname);
@@ -2099,13 +2096,7 @@ void refuse_native_singleton_reopen(Compiler *c, Scope *s);
 void compute_instantiated(Compiler *c, int early);
 void aname_add(ANameSet *s, const char *nm);
 void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth);   /* names a closure reads through a lazy chain local */
-/* (ANameHash: compiler.h) */
-int anh_has(const ANameHash *st, const char *nm);
-int anh_find(const ANameHash *st, const char *nm);   /* insertion index, or -1 */
-void anh_add(ANameHash *st, const char *nm);
-void anh_free(ANameHash *st);
-void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
-void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
+/* (ANameHash and anh_*: compiler.h / analyze.h) */
 /* Names with a number each (a node, a class, a write), added in any order
    and sorted by name once (ani_sort); the entries of one name then follow
    each other, in the order they were added. A scan of every entry for the

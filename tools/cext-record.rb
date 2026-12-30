@@ -139,6 +139,7 @@ module CextRecord
     rb_str_intern rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_int2inum rb_uint2inum
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert

@@ -512,6 +512,8 @@ VALUE rb_ull2inum(unsigned long long number) {
     sp_Bigint *bit=sp_bigint_new_int((int64_t)(number&1));SP_GC_ROOT(bit);
     return sp_cext_value(sp_box_bigint(sp_bigint_add(twice,bit)));
 }
+VALUE rb_int2inum(intptr_t n) { return LL2NUM(n); }
+VALUE rb_uint2inum(uintptr_t n) { return ULL2NUM(n); }
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
     if(nails || (flags & ~(INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_LSWORD_FIRST)) ||

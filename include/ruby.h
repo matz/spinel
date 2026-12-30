@@ -134,6 +134,8 @@ char rb_num2chr(VALUE);
 #define NUM2USHORT(v) rb_num2ushort((VALUE)(v))
 #define NUM2CHR(v) rb_num2chr((VALUE)(v))
 VALUE rb_ull2inum(unsigned long long);
+VALUE rb_int2inum(intptr_t n);
+VALUE rb_uint2inum(uintptr_t n);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
 #define UINT2NUM(v) ULL2NUM((unsigned int)(v))

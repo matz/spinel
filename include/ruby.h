@@ -247,6 +247,11 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define MEMCPY(to, from, type, n) memcpy((to), (from), sizeof(type) * (size_t)(n))
 #define MEMMOVE(to, from, type, n) memmove((to), (from), sizeof(type) * (size_t)(n))
 #define REALLOC_N(var,type,n) ((var)=(type *)ruby_xrealloc2((void *)(var),(size_t)(n),sizeof(type)))
+#define RB_ALLOC_N ALLOC_N
+#define RB_ALLOC ALLOC
+#define RB_ZALLOC_N ZALLOC_N
+#define RB_ZALLOC ZALLOC
+#define RB_REALLOC_N REALLOC_N
 void *sp_cext_allocv(VALUE *, size_t, size_t);
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
 /* CRuby's value_type.h numbers */

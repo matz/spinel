@@ -691,6 +691,20 @@ class FxTexts
   end
 end
 
+module FxKernel
+  class NumberedRows < Array
+    def size = 42
+    def [](index) = index + 100
+  end
+
+  class NamedOpts < Hash
+    def [](key) = key.to_s
+  end
+
+  def self.numbered_rows = NumberedRows.new
+  def self.named_opts = NamedOpts.new
+end
+
 module FxTag; end
 # Methods that ask an argument for its class, and what its class has
 class FxAsks

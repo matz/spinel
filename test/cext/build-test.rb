@@ -45,6 +45,13 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   recipe = CextBuild.recipes(root).fetch(0)
   cache = File.join(root, 'cache')
   first = CextBuild.build(recipe, cache: cache)
+  # A source glob can include a standalone build tool (rdiscount's mktags.c).
+  tool = File.join(root, 'tool.c')
+  File.write(tool, 'int main(void) { return 1; }')
+  combined = recipe.merge('sources' => [tool, source])
+  built = CextBuild.build(combined, cache: cache)
+  declarations = File.read(File.join(built.fetch('directory'), 'declarations.rb'))
+  raise 'standalone tool displaced Init_sample' unless declarations.include?('BuildSample')
   timestamp = File.mtime(first.fetch('archive'))
   second = CextBuild.build(recipe, cache: cache)
   raise 'cache hit rebuilt the extension' unless first == second && File.mtime(second.fetch('archive')) == timestamp

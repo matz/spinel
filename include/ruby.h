@@ -370,6 +370,10 @@ void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 void rb_error_arity(int, int, int) SP_CEXT_NORETURN;
 void rb_jump_tag(int);
 void rb_sys_fail(const char *) SP_CEXT_NORETURN;
+VALUE rb_syserr_new(int, const char *);
+VALUE rb_syserr_new_str(int, VALUE);
+void rb_syserr_fail(int, const char *) SP_CEXT_NORETURN;
+void rb_syserr_fail_str(int, VALUE) SP_CEXT_NORETURN;
 void rb_bug(const char *, ...) SP_CEXT_NORETURN;
 void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
 

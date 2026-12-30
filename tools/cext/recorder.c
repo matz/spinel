@@ -349,6 +349,10 @@ VALUE rb_exc_new(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED(
 VALUE rb_exc_new_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_exc_new_cstr"); }
 void rb_jump_tag(int n) { (void)n;DENIED("rb_jump_tag"); }
 void rb_sys_fail(const char *s) { (void)s;DENIED("rb_sys_fail"); }
+VALUE rb_syserr_new(int e,const char *s) { (void)e;(void)s;DENIED("rb_syserr_new"); }
+VALUE rb_syserr_new_str(int e,VALUE s) { (void)e;(void)s;DENIED("rb_syserr_new_str"); }
+void rb_syserr_fail(int e,const char *s) { (void)e;(void)s;DENIED("rb_syserr_fail"); }
+void rb_syserr_fail_str(int e,VALUE s) { (void)e;(void)s;DENIED("rb_syserr_fail_str"); }
 void rb_bug(const char *s,...) { (void)s;DENIED("rb_bug"); }
 void rb_fatal(const char *s,...) { (void)s;DENIED("rb_fatal"); }
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }

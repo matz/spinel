@@ -69,6 +69,25 @@ for header in defines encoding io re st thread util version; do
 EOF
     ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude -fsyntax-only "$tmp/header.c"
 done
+cat > "$tmp/methods.cc" <<'EOF'
+#include <ruby.h>
+static VALUE none(VALUE self) { return self; }
+static VALUE one(VALUE, VALUE arg) { return arg; }
+static VALUE many(int argc, VALUE *argv, VALUE self) { return argc ? argv[0] : self; }
+extern "C" void Init_methods(void) {
+    VALUE klass = rb_define_class("Methods", rb_cObject);
+    rb_define_method(klass, "none", none, 0);
+    rb_define_private_method(klass, "one", one, 1);
+    rb_define_singleton_method(klass, "many", many, -1);
+    rb_define_method(klass, "cast", RUBY_METHOD_FUNC(one), 1);
+    rb_define_module_function(rb_mKernel, "identity", [](VALUE self) -> VALUE { return self; }, 0);
+}
+EOF
+for std in c++11 c++17; do
+    for define in SP_CEXT_RECORDER SP_CEXT; do
+        ${CXX:-c++} -std=$std -Wall -Wextra -Werror -D$define -Iinclude -c "$tmp/methods.cc" -o "$tmp/methods.o"
+    done
+done
 for api in RBASIC ROBJECT RSTRUCT; do
     printf '#include <ruby.h>\nint main(void) { return %s(Qnil) != 0; }\n' "$api" > "$tmp/refuse.c"
     if ${CC:-cc} -O2 -Iinclude -c "$tmp/refuse.c" -o "$tmp/refuse.o" > "$tmp/error" 2>&1; then

@@ -5687,9 +5687,10 @@ static int give_self_predicates_a_receiver(Compiler *c) {
       /* main's ivars are not the slots an explicit receiver reaches */
       if (strncmp(nm, "instance_variable", 17) == 0) continue;
     } else {
-      if (ocid < 0 || osc->is_cmethod) continue;
-      if (ocid >= c->nclasses) continue;
-      if (call_target(c, id, ocid, nm, 0, NULL) >= 0) continue;
+      if (ocid < 0 || ocid >= c->nclasses) continue;
+      /* (in a class method self is the class, which answers these on a written self) */
+      if (osc->is_cmethod && !is_tap_name(nm) && !sp_streq(nm, "yield_self") && !sp_streq(nm, "display")) continue;
+      if (call_target(c, id, ocid, nm, osc->is_cmethod ? CT_CMETHOD : 0, NULL) >= 0) continue;
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
     }
     int argc = 0;

@@ -1994,15 +1994,17 @@ size_t sp_str_putc_len(const char *s, size_t blen) {
    it not fixed width. The result is what s[i] answers for that character. */
 const char*sp_str_char_step(const char*s,size_t blen,size_t*at){
   SP_GC_ROOT_STR(s);
-  size_t off = *at, n = sp_str_char_width(s, blen, off);
+  int ascii = sp_str_ascii_name(s);
+  size_t off = *at, n = ascii && off < blen ? 1 : sp_str_char_width(s, blen, off);
   *at = off + n;
   int bin = sp_str_is_binary(s);
   unsigned char c = (unsigned char)s[off];
-  if (n == 1) { const char *one = sp_char_one(c, bin); if (one) return one; }
+  if (n == 1 && !ascii) { const char *one = sp_char_one(c, bin); if (one) return one; }
   char *r = sp_str_alloc_raw(n + 1);
   memcpy(r, s + off, n); r[n] = 0;
   sp_str_set_len(r, n);
   if (bin) sp_str_mark_binary(r);
+  else if (ascii) sp_str_apply_encoding(r, SP_STR_US_ASCII);
   if (n == 1 && c < 0x80) sp_str_mark_ascii7(r);
   return r;
 }
@@ -2049,9 +2051,11 @@ const char *sp_str_reverse(const char *s) {
   int bin = sp_str_is_binary(s);
   int a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
   char *r = sp_str_alloc(bl);
-  if (bin || a7) {
+  int ascii = sp_str_ascii_name(s);
+  if (bin || a7 || ascii) {
     sp_reverse_bytes(r, s, bl);
     if (bin) sp_str_mark_binary(r);
+    else if (ascii) sp_str_apply_encoding(r, SP_STR_US_ASCII);
     if (a7 || bl == 0) sp_str_mark_ascii7(r);
     return r;
   }
@@ -2186,13 +2190,15 @@ sp_StrArray *sp_str_chars(const char *s) {
   int binary = sp_str_is_binary(s);
   size_t bl = sp_str_byte_len(s);
   int a7 = binary ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
-  sp_int nchars = (binary || a7) ? (sp_int)bl : sp_str_length(s);
+  int ascii = sp_str_ascii_name(s);
+  sp_int nchars = (binary || a7 || ascii) ? (sp_int)bl : sp_str_length(s);
   sp_StrArray *a = sp_str_arr_new_cap(nchars);
   SP_GC_ROOT(a);
   const char *end = s + bl;
-  if (binary || a7) {
+  if (binary || a7 || ascii) {
     for (const char *p = s; p < end; p++) {
       sp_String *ch = binary ? sp_String_from_cbinstr(p, 1) : sp_String_new_inline_len(p, 1);
+      ch->ascii_name = ascii;
       if (a7) sp_fd_mark_ascii7(ch);
       sp_StrArray_push_e(a, ch);
     }

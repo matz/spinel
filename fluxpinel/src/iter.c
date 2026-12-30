@@ -1127,7 +1127,7 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   return 1;
 }
 
-/* String#each_char: one String per UTF-8 character. String#each_grapheme_cluster:
+/* String#each_char: one String per character. String#each_grapheme_cluster:
    one per match of \X (re.c). */
 static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
   if (!fx_is_string(r) || argc != 0 || !blk) return 0;
@@ -1188,16 +1188,8 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
      length is the byte length, as a String can hold a NUL */
   for (size_t i = 0; i < sp_str_byte_len(sp_poly_recv_s(r, name));) {
     const char *s = sp_poly_recv_s(r, name);
-    size_t n = sp_str_byte_len(s), k = 1;
-    if (!sp_str_is_binary(s))
-      while (i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
-    char *c = sp_str_alloc(k);
-    memcpy(c, s + i, k);
-    c[k] = 0;
-    sp_str_bin_like(s, c);
-    fx_y1(blk, sp_box_str_new(c));
+    fx_y1(blk, sp_box_str_new(sp_str_char_step(s, sp_str_byte_len(s), &i)));
     FX_STOP();
-    i += k;
   }
   *out = r;
   return 1;

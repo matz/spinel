@@ -2567,7 +2567,7 @@ static inline const char *sp_strbuf_read(sp_String *h) {
    its own copy, as it did when every read was one */
 static inline const char *sp_strbuf_read_own(sp_String *h) {
   if (h && SP_UNLIKELY(sp_String_is_frozen(h))) return sp_String_cstr(h);
-  return h ? sp_str_concat(sp_String_cstr(h), (&("\xff")[1])) : NULL;
+  return h ? sp_str_dup(sp_String_cstr(h)) : NULL;
 }
 /* each_codepoint / codepoints with a block: NULL when the String is
    single-byte at the call (binary, or every byte 7-bit), which CRuby walks

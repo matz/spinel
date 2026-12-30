@@ -7429,6 +7429,13 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
+/* Does an instance of class cid, or of one below it, answer the call `self.class`
+   at recv with a method `class` of the program's? */
+static int own_class_method_below(Compiler *c, int recv, int cid) {
+  for (int k = 0; k < c->nclasses; k++)
+    if ((k == cid || is_descendant(c, k, cid)) && call_target(c, recv, k, "class", 0, NULL) >= 0) return 1;
+  return 0;
+}
 /* See compiler.h */
 int comp_self_class_root(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
@@ -7443,7 +7450,7 @@ int comp_self_class_root(Compiler *c, int recv) {
   const ClassInfo *ci = &c->classes[k];
   if (!ci->name || ci->is_singleton_of || ci->def_node < 0 || nt_kind(nt, ci->def_node) != NK_ClassNode ||
       is_builtin_class_name(ci->name) || is_builtin_exception_name(ci->name)) return -1;
-  return k;
+  return own_class_method_below(c, recv, k) ? -1 : k;
 }
 
 /* The class-method candidates of `name` among class `root` and those below
@@ -9886,7 +9893,7 @@ int self_class_static_ci(Compiler *c, int recv) {
   Scope *s = comp_scope_of(c, recv);
   int cid = ie >= 0 ? ie : s ? s->class_id : -1;
   if (cid < 0 || comp_class_is_module(c, &c->classes[cid])) return -1;
-  return comp_class_is_leaf(c, cid) ? cid : -1;
+  return comp_class_is_leaf(c, cid) && !own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
 /* A `super` in a class's own `def self.allocate` that no class method
@@ -9972,7 +9979,7 @@ int self_class_base_ci(Compiler *c, int recv) {
   if (cid < 0 || cid >= c->nclasses || s->is_cmethod || comp_class_is_module(c, &c->classes[cid])) return -1;
   const char *rn = nt_str(nt, recv, "name");
   int rr = nt_ref(nt, recv, "receiver");
-  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode ? cid : -1;
+  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
 /* A Class-valued receiver that carries its class only at run time: a variable,

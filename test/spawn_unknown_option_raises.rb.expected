@@ -1,8 +1,8 @@
 spawn: wrong exec option symbol: bogus
 spawn: wrong exec option symbol: rlimit_foo
-spawn: wrong exec option symbol: new_pgroup
 spawn: exception option is not allowed
 spawn: wrong exec option symbol: bogus
+spawn: wrong exec option symbol: __sp_popen
 system: wrong exec option symbol: bogus
 true
 exec: wrong exec option symbol: bogus

@@ -2696,11 +2696,65 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
    dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
    CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
    out, as before it. */
-static int spawn_opts_methods_touched(Compiler *c) {
+static int spawn_opts_name(const NodeTable *nt, int n) {
   static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
     "update", "key?", "each_key", "each", "each_pair", "pop", "[]=", "store", NULL };
-  for (int i = 0; names[i]; i++) if (an_prog_touches_method(c, names[i])) return 1;
+  const char *s = an_literal_name(nt, n);
+  if (!s) return 1;   /* (a name made at run time may be any of them) */
+  for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
   return 0;
+}
+/* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
+   attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
+   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
+static int spawn_opts_methods_touched(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const Compiler *memo_c; static int memo_n = -1, memo_v; static unsigned memo_ver;
+  if (memo_c == c && memo_n == nt->count && memo_ver == nt->version) return memo_v;
+  int v = 0;
+  for (int id = 0; id < nt->count && !v; id++) {
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *n = nt_str(nt, id, "name");
+      if (nt_str(nt, id, "synth")) continue;   /* (a Struct's each, which the compiler writes) */
+      static const char *const one[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge",
+        "merge!", "update", "key?", "each_key", "each", "each_pair", "pop", "[]=", "store", NULL };
+      for (int i = 0; n && one[i] && !v; i++) v = sp_streq(n, one[i]);
+    }
+    else if (k == NK_UndefNode) {
+      int argc = 0;
+      const int *argv = nt_arr(nt, id, "names", &argc);
+      for (int i = 0; i < argc && !v; i++) v = spawn_opts_name(nt, argv[i]);
+    }
+    else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      v = nn < 0 || spawn_opts_name(nt, nn);
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, id, "name");
+      int argc = 0, first = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if (!m) continue;
+      if (argc > 1 && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+        m = an_literal_name(nt, argv[0]);
+        first = 1;
+        if (!m) continue;
+      }
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      int members = rn && ((sp_streq(m, "new") && sp_streq(rn, "Struct")) || (sp_streq(m, "define") && sp_streq(rn, "Data")));
+      int one = sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method");
+      int each = members || !strncmp(m, "attr", 4) || sp_streq(m, "undef_method") || sp_streq(m, "remove_method");
+      for (int i = first; i < argc && !v && (one || each) && (i == first || each); i++) {
+        if (members && nt_kind(nt, argv[i]) != NK_SymbolNode && nt_kind(nt, argv[i]) != NK_StringNode &&
+            nt_kind(nt, argv[i]) != NK_SplatNode) continue;   /* (a keyword_init: hash, a block) */
+        v = spawn_opts_name(nt, argv[i]);
+      }
+    }
+  }
+  memo_c = c; memo_n = nt->count; memo_ver = nt->version; memo_v = v;
+  return v;
 }
 static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int argc, const int *argv,
                                        int is_exec, Buf *b) {

@@ -1,6 +1,8 @@
 # spawn, system and exec raise ArgumentError for an option key that names
-# no option, before they run the command, as CRuby does.
-[{ bogus: 1 }, { rlimit_foo: 1 }, { new_pgroup: true }, { exception: true }, { in: :close, bogus: 1 }].each do |h|
+# no option, before they run the command, as CRuby does. An anonymous
+# Struct does not turn the check off.
+ANON = Struct.new(:x).new(1)
+[{ bogus: 1 }, { rlimit_foo: 1 }, { exception: true }, { in: :close, bogus: 1 }, { __sp_popen: false, bogus: 1 }].each do |h|
   begin
     pid = spawn("sh", "-c", "echo ran", h)
     Process.wait(pid)
@@ -25,6 +27,6 @@ begin
 rescue ArgumentError => e
   puts "exec: #{e.message}"
 end
-pid = spawn("sh", "-c", "echo ok", rlimit_nofile: [256, 256], umask: 0o22, close_others: true, pgroup: true)
+pid = spawn("sh", "-c", "echo ok", rlimit_nofile: Process.getrlimit(:NOFILE), umask: 0o22, close_others: true, pgroup: true)
 Process.wait(pid)
 puts "done"

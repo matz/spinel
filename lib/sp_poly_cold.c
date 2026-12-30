@@ -4476,6 +4476,12 @@ int sp_process_option_key_kind(sp_RbVal key) {
   if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || key.tag == SP_TAG_BOOL || sp_rbval_is_string(key)) return 3;
   if (key.tag != SP_TAG_SYM || !sp_sym_name_fn) return 0;
   const char *name = sp_sym_name_fn((sp_sym)key.v.i);
+  /* (a name with a NUL byte in it is no option's, whatever its C string reads) */
+  sp_String *full = sp_sym_to_s_new((sp_sym)key.v.i);
+  if ((size_t)sp_str_bytesize_m(sp_strbuf_read(full)) != strlen(name)) return 1;
+#if defined(_WIN32)
+  if (strcmp(name, "new_pgroup") == 0) return 0;   /* (CRuby's option on Windows alone) */
+#endif
   for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return 0;
   if (strncmp(name, "rlimit_", 7) == 0 && sp_rlimit_option_known(name + 7)) return 0;
   if (strcmp(name, "__sp_popen") == 0) return 4;
@@ -4489,7 +4495,7 @@ const char *sp_process_option_keys_error(sp_RbVal opts) {
   for (sp_int j = 0; j < n; j++) {
     sp_RbVal key, value;
     sp_poly_hash_pair(opts, j, &key, &value);
-    if (sp_process_option_key_kind(key) == 4) return NULL;
+    if (sp_process_option_key_kind(key) == 4 && value.tag == SP_TAG_BOOL && value.v.i) return NULL;
   }
   for (sp_int j = 0; j < n; j++) {
     sp_RbVal key, value;
@@ -4497,6 +4503,7 @@ const char *sp_process_option_keys_error(sp_RbVal opts) {
     switch (sp_process_option_key_kind(key)) {
     case 1: return sp_sprintf("wrong exec option symbol: %s", sp_sym_name_fn((sp_sym)key.v.i));
     case 2: return "exception option is not allowed";
+    case 4: return "wrong exec option symbol: __sp_popen";   /* (only its true value is IO.popen's mark) */
     case 3: return "wrong exec option";
     default: break;
     }

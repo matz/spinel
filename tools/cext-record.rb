@@ -134,8 +134,8 @@ module CextRecord
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
-    rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
-    rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method
+    rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
+    rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity

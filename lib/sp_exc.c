@@ -194,8 +194,8 @@ static const char *const SP_EXC_HIER[][2] = {
    and sends the question to the name walk, so an id answer is never a guess. */
 /* indexed by -id - SP_EXC_ID_LO: the class ids start at -100, so the tables
    hold only the span the ids use (half the RAM of indexing by -id) */
-#define SP_EXC_ID_LO 100
-#define SP_EXC_ID_SPAN 96
+#define SP_EXC_ID_LO   SP_BUILTIN_CLASS_ID_LO
+#define SP_EXC_ID_SPAN SP_BUILTIN_CLASS_ID_SPAN
 #define X(k, n, id, flags) _Static_assert((id) == 0 || ((id) <= -SP_EXC_ID_LO && (id) > -SP_EXC_ID_LO - SP_EXC_ID_SPAN), "move SP_EXC_ID_LO or raise SP_EXC_ID_SPAN");
 SP_BUILTIN_CLASSES(X)
 #undef X

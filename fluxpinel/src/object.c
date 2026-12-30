@@ -750,6 +750,7 @@ static const struct {
   { "IO", "Object", "Enumerable", 0 },
   { "File", "IO", NULL, 0 },
   { "File::Stat", "Object", "Comparable", 0 },
+  { "Dir", "Object", "Enumerable", 0 },
   { "BasicSocket", "IO", NULL, 0 },
   { "IPSocket", "BasicSocket", NULL, 0 },
   { "TCPSocket", "IPSocket", NULL, 0 },
@@ -758,38 +759,6 @@ static const struct {
   { "UNIXSocket", "BasicSocket", NULL, 0 },
   { "UNIXServer", "UNIXSocket", NULL, 0 },
   { "Socket", "BasicSocket", NULL, 0 },
-  { "Exception", "Object", NULL, 0 },
-  { "ScriptError", "Exception", NULL, 0 },
-  { "NotImplementedError", "ScriptError", NULL, 0 },
-  { "SyntaxError", "ScriptError", NULL, 0 },
-  { "SecurityError", "Exception", NULL, 0 },
-  { "SignalException", "Exception", NULL, 0 },
-  { "Interrupt", "SignalException", NULL, 0 },
-  { "SystemExit", "Exception", NULL, 0 },
-  { "StandardError", "Exception", NULL, 0 },
-  { "RuntimeError", "StandardError", NULL, 0 },
-  { "FrozenError", "RuntimeError", NULL, 0 },
-  { "ArgumentError", "StandardError", NULL, 0 },
-  { "TypeError", "StandardError", NULL, 0 },
-  { "NameError", "StandardError", NULL, 0 },
-  { "NoMethodError", "NameError", NULL, 0 },
-  { "ZeroDivisionError", "StandardError", NULL, 0 },
-  { "IndexError", "StandardError", NULL, 0 },
-  { "KeyError", "IndexError", NULL, 0 },
-  { "StopIteration", "IndexError", NULL, 0 },
-  { "RangeError", "StandardError", NULL, 0 },
-  { "FloatDomainError", "RangeError", NULL, 0 },
-  { "IOError", "StandardError", NULL, 0 },
-  { "EOFError", "IOError", NULL, 0 },
-  { "LocalJumpError", "StandardError", NULL, 0 },
-  { "FiberError", "StandardError", NULL, 0 },
-  { "ThreadError", "StandardError", NULL, 0 },
-  { "RegexpError", "StandardError", NULL, 0 },
-  { "EncodingError", "StandardError", NULL, 0 },
-  { "NoMatchingPatternError", "StandardError", NULL, 0 },
-  { "NoMatchingPatternKeyError", "NoMatchingPatternError", NULL, 0 },
-  { "UncaughtThrowError", "ArgumentError", NULL, 0 },
-  { "Math::DomainError", "StandardError", NULL, 0 },
 };
 
 /* Core classes of CRuby that spinel's class table does not name. A class
@@ -800,13 +769,6 @@ static int fx_unknown_builtin(const char *name) {
                                        "RubyVM", NULL };
   for (int i = 0; names[i]; i++)
     if (!strcmp(names[i], name)) return 1;
-  return 0;
-}
-
-/* The runtime id of a builtin class name, or 0. */
-static sp_int fx_builtin_id(const char *name) {
-  for (int i = 0; i < FX_NBUILTIN_CLASSES; i++)
-    if (!strcmp(fx_builtin_class_names[i], name)) return -100 - i;
   return 0;
 }
 
@@ -849,7 +811,7 @@ static FxClass *fx_builtin(const char *name) {
   sp_int id = fx_builtin_id(name);
   /* an exception class that only the runtime knows (LoadError, ...): an id
      of its own below the table, and the runtime's superclass */
-  const char *exc_parent = id ? NULL : sp_exc_parent_of_name(name);
+  const char *exc_parent = sp_exc_parent_of_name(name);
   /* the runtime takes any name under Errno; a class of Errno is one that
      has a number, as CRuby defines them (Errno::ENOENT::Errno) */
   sp_int errnum = strncmp(name, "Errno::", 7) ? -1 : sp_errno_num(name);
@@ -859,7 +821,7 @@ static FxClass *fx_builtin(const char *name) {
     return fx_rs_errno_name(name + 7) ? fx_builtin("Errno::NOERROR") : NULL;
   /* two names of one number are one class (EWOULDBLOCK is EAGAIN) */
   if (errnum > 0 && strcmp(sp_errno_class_name((int)errnum), name)) return fx_builtin(sp_errno_class_name((int)errnum));
-  if (exc_parent) {
+  if (!id && exc_parent) {
     /* the superclass is set before the class is published: a mask match on
        another thread (fx_exc_mask_match) walks its ancestors */
     FxClass *sup = fx_builtin(exc_parent);
@@ -897,7 +859,7 @@ static FxClass *fx_builtin(const char *name) {
     return c;
   }
   if (!id) return NULL;
-  const char *super = "Object", *mixin = NULL;
+  const char *super = exc_parent ? exc_parent : "Object", *mixin = NULL;
   int is_module = 0;
   for (size_t i = 0; i < sizeof fx_builtin_tree / sizeof fx_builtin_tree[0]; i++) {
     if (strcmp(fx_builtin_tree[i].name, name)) continue;
@@ -906,7 +868,7 @@ static FxClass *fx_builtin(const char *name) {
     is_module = fx_builtin_tree[i].is_module;
   }
   FxClass *sup = super ? fx_builtin(super) : NULL;
-  FxClass *c = fx_class_alloc(id, fx_builtin_class_names[-100 - id], is_module, sup, NULL);
+  FxClass *c = fx_class_alloc(id, fx_builtin_name_of_id(id), is_module, sup, NULL);
   fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
   if (mixin) fx_include_module(c, fx_builtin(mixin));
   /* IO includes File::Constants, which comes before Enumerable */
@@ -946,9 +908,11 @@ static void fx_builtin_const_names(sp_PolyArray *a) {
   static const char *const more[] = { "Process", "GC", "Errno", "Marshal", "FileTest", "Encoding", "Method", "UnboundMethod",
                                       "Queue", "SizedQueue", "Mutex", "ConditionVariable", "LoadError",
                                       "NoMemoryError", "SystemStackError", NULL };
-  for (int i = 0; i < FX_NBUILTIN_CLASSES; i++)
-    if (!strstr(fx_builtin_class_names[i], "::") && !fx_const_gone(L.object, sp_sym_intern(fx_builtin_class_names[i])))
-      fx_names_push(a, sp_sym_intern(fx_builtin_class_names[i]));
+  for (int i = 0; i < FX_BUILTIN_NAME_SLOTS; i++) {
+    const char *nm = fx_builtin_name_at(i);
+    if (nm && !strstr(nm, "::") && !fx_const_gone(L.object, sp_sym_intern(nm)))
+      fx_names_push(a, sp_sym_intern(nm));
+  }
   for (int i = 0; more[i]; i++)
     if (!fx_const_gone(L.object, sp_sym_intern(more[i]))) fx_names_push(a, sp_sym_intern(more[i]));
   fx_kernel_const_names(NULL, a);
@@ -979,8 +943,8 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
     FxClass *base = fx_class_by_id(sp_sclass_base_id(cls_id));
     return base ? fx_meta_of(base) : NULL;
   }
-  int i = -100 - (int)cls_id;
-  if (i >= 0 && i < FX_NBUILTIN_CLASSES) return fx_builtin(fx_builtin_class_names[i]);
+  const char *bn = fx_builtin_name_of_id(cls_id);
+  if (bn) return fx_builtin(bn);
   /* a class that only the runtime names, or a class of the kernel (host.c) */
   for (int j = 0; (cls_id <= FX_EXC_CLS_BASE || fx_kernel_cls(cls_id)) && j < L.nbuiltins; j++)
     if (L.builtins[j]->cls_id == cls_id) return L.builtins[j];
@@ -6770,9 +6734,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       /* and the nested ones (Process::Status) */
       else if (c->cls_id < 0) {
         const size_t len = strlen(c->name);
-        for (int j = 0; j < FX_NBUILTIN_CLASSES; j++) {
-          const char *full = fx_builtin_class_names[j];
-          if (strncmp(full, c->name, len) || strncmp(full + len, "::", 2) || strstr(full + len + 2, "::")) continue;
+        for (int j = 0; j < FX_BUILTIN_NAME_SLOTS; j++) {
+          const char *full = fx_builtin_name_at(j);
+          if (!full || strncmp(full, c->name, len) || strncmp(full + len, "::", 2) || strstr(full + len + 2, "::"))
+            continue;
           if (!fx_const_gone(c, sp_sym_intern(full + len + 2))) fx_names_push(a, sp_sym_intern(full + len + 2));
         }
       }

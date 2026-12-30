@@ -18,13 +18,16 @@ static const char *sp_fmt_digits(const char **pp, const char *pend, int prec, in
    encoding; an ASCII-only argument leaves it unchanged, a non-ASCII argument
    in the other encoding adopts that encoding when the output so far is ASCII
    only and raises Encoding::CompatibilityError otherwise. */
-static inline void sp_fmt_enc_step(int *enc, int *acc_non_ascii,
-                                   const char *part, size_t part_len,
-                                   int part_bin, int part_a7) {
-  if (part_len == 0 || part_a7 || sp_bytes_all_ascii(part, part_len)) return;
-  if (part_bin != *enc) {
-    if (*acc_non_ascii) sp_str_enc_incompatible(*enc);
-    *enc = part_bin;
+static inline void sp_fmt_enc_step(int *enc, int *acc_non_ascii, const char *part, size_t len) {
+  if (!len || sp_str_is_ascii7(part) || sp_bytes_all_ascii(part, len)) return;
+  int mode = sp_str_encoding_mode_of(part);
+  if (mode != *enc) {
+    if (*acc_non_ascii) {
+      static const char *const names[] = { "UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII" };
+      sp_raise_cls("Encoding::CompatibilityError",
+                   sp_sprintf("incompatible character encodings: %s and %s", names[*enc], names[mode]));
+    }
+    *enc = mode;
   }
   *acc_non_ascii = 1;
 }
@@ -56,7 +59,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       held = buf = _nb; cap = _nc; \
     } \
   } while (0)
-  int enc = sp_str_is_binary(fmt);
+  int enc = sp_str_encoding_mode_of(fmt);
   int acc_non_ascii = 0;
   int fmt_a7 = sp_str_is_ascii7(fmt);
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
@@ -105,7 +108,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         if (!sv) sv = "";
       }
       size_t svl = sp_str_byte_len(sv);
-      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl, sp_str_is_binary(sv), sp_str_is_ascii7(sv));
+      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl);
       SP_FMT_ENSURE(svl);
       if (svl) memcpy(buf + out, sv, svl);
       out += svl;
@@ -475,7 +478,7 @@ else if (conv == 's' || conv == 'p') {
       /* Check the full argument before applying precision. A truncated
          non-ASCII suffix cannot affect the next conversion. */
       int had_non_ascii = acc_non_ascii;
-      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl, sp_str_is_binary(sv), sp_str_is_ascii7(sv));
+      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl);
       if (sl == 2) {
         SP_FMT_ENSURE(svl);
         if (svl) memcpy(buf + out, sv, svl);
@@ -526,10 +529,9 @@ else if (conv == 'c') {
       if (text) {
         size_t len = sp_str_byte_len(text);
         if (len) {
-          int binary = sp_str_is_binary(text);
           int non_ascii = acc_non_ascii;
-          sp_fmt_enc_step(&enc, &non_ascii, text, len, binary, sp_str_is_ascii7(text));
-          clen = binary ? 1 : sp_utf8_advance(text);
+          sp_fmt_enc_step(&enc, &non_ascii, text, len);
+          clen = sp_str_encoding_mode_of(text) == SP_STR_UTF8 ? sp_utf8_advance(text) : 1;
           if ((size_t)clen > len) clen = (int)len;
           memcpy(cbuf, text, (size_t)clen);
         }
@@ -561,9 +563,11 @@ else if (conv == 'c') {
         if (cp < INT32_MIN || cp > INT32_MAX) {
           sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
         }
-        if (cp < 0 || (!enc && cp > 0x10FFFF)) { sp_raise_cls("ArgumentError", "invalid character"); }
-        if (enc) {
+        if (cp < 0 || (enc == SP_STR_UTF8 && cp > 0x10FFFF)) { sp_raise_cls("ArgumentError", "invalid character"); }
+        if (enc != SP_STR_UTF8) {
           if (cp > 255) sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", cp));
+          /* An integer above 127 in a US-ASCII format emits one binary byte. */
+          if (cp >= 128) enc = SP_STR_BINARY;
           cbuf[0] = (char)cp;
           clen = 1;
         } else clen = sp_utf8_encode((uint32_t)cp, cbuf);
@@ -604,8 +608,7 @@ else {
   char *r;
   if (held && cap - out <= out / 4) { r = (char *)held; sp_str_set_len(r, out); }   /* (held is buf here; gcc takes buf for sb) */
   else { r = sp_str_alloc(out); if (out) memcpy(r, buf, out); }
-  if (enc == 1) sp_str_mark_binary(r);
-  return r;
+  return sp_str_apply_encoding(r, enc);
 #undef SP_FMT_ENSURE
 #undef SP_FMT_FAIL
 #undef SP_FMT_NEXT_ARG

@@ -68,3 +68,23 @@ formatted_bytes("%3c", ["\0"])
 formatted_bytes("%c".b, [-1])
 formatted_bytes("%c".b, [0x110000])
 formatted_bytes("%c", [0x110000])
+
+# US-ASCII holds for ASCII output. A high byte from an integer %c
+# promotes it to binary, while a non-ASCII string supplies its encoding.
+ascii = (+"%s").force_encoding("US-ASCII")
+p sprintf(ascii, "a").encoding.name
+p (ascii % ["a".b]).encoding.name
+formatted_bytes(ascii, ["é"])
+formatted_bytes(ascii, ["\xff".b])
+formatted_bytes((+"%.0s").force_encoding("US-ASCII"), ["é"])
+formatted_bytes((+"%p").force_encoding("US-ASCII"), ["\xff".b])
+p sprintf((+"%d").force_encoding("US-ASCII"), 42).encoding.name
+char = (+"%3c").force_encoding("US-ASCII")
+formatted_bytes(char, [127])
+formatted_bytes(char, [128])
+formatted_bytes(char, [255])
+formatted_bytes(char, [256])
+formatted_bytes(char, [-1])
+p sprintf(char, 128).bytes
+formatted_bytes((+"%s%c").force_encoding("US-ASCII"), ["é", 128])
+formatted_bytes((+"%c%s").force_encoding("US-ASCII"), [128, "é"])

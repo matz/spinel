@@ -41,3 +41,18 @@
 "ArgumentError"
 "RangeError"
 "ArgumentError"
+"US-ASCII"
+"US-ASCII"
+[[195, 169], "UTF-8"]
+[[255], "ASCII-8BIT"]
+[[], "UTF-8"]
+[[34, 92, 120, 70, 70, 34], "US-ASCII"]
+"US-ASCII"
+[[32, 32, 127], "US-ASCII"]
+[[32, 32, 128], "ASCII-8BIT"]
+[[32, 32, 255], "ASCII-8BIT"]
+"RangeError"
+"ArgumentError"
+[32, 32, 128]
+[[195, 169, 194, 128], "UTF-8"]
+"Encoding::CompatibilityError"

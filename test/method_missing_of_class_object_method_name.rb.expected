@@ -1,0 +1,12 @@
+"undefined method 'from_kernel' for module Shell"
+"undefined method 'from_object' for module Shell"
+"undefined method 'from_top' for module Shell"
+[:kernel, 1]
+[:object, 1]
+[:top, 1]
+[:kernel, 1]
+[:object, 1]
+[:top, 1]
+[:extend, 1]
+[:extend, 1]
+[:hook, :from_other, [2]]

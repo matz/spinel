@@ -9675,6 +9675,10 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
 int bigint_aref_is_field(Compiler *c, int arg) {
   return arg >= 0 && infer_type(c, arg) == TY_RANGE;
 }
+/* ...is arg one known only at run time (a Range among what it may hold), which the boxed index read answers? */
+int bigint_aref_boxed_arg(Compiler *c, int arg) {
+  return arg >= 0 && infer_type(c, arg) == TY_POLY;
+}
 /* ...the type of a Bignum's bit field n[start, len] or n[lo..hi]: an int where
    the program writes a width of at most 31 bits (a literal len, or a literal
    Range), which the masked field cannot outgrow on any word size; a boxed
@@ -9938,7 +9942,8 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
       *out = bigint_aref_field_type(c, argc, argv);
       return 1;
     }
-    if (sp_streq(name, "[]") && argc == 1) { *out = TY_INT; return 1; }
+    /* (an index known only at run time may be a Range, whose field may be wider than a word: the boxed read) */
+    if (sp_streq(name, "[]") && argc == 1) { *out = bigint_aref_boxed_arg(c, argv[0]) ? TY_POLY : TY_INT; return 1; }
     if ((sp_streq(name, "div") || sp_streq(name, "gcd") || sp_streq(name, "lcm") ||
          sp_streq(name, "ceildiv")) && argc == 1) { *out = TY_BIGINT; return 1; }
     if (is_bits_query(name) &&

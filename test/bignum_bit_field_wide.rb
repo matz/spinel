@@ -28,3 +28,7 @@ s = [182, 1][0]
 p q[..-1], q[..0], s[..-1], s[..0], (q[..1] rescue $!.class)
 # a narrow field at a negative start
 p x[-3, 8], y[-3, 8], (-x)[3, 8]
+# a Range whose ends are known only at run time
+n = 2**66 + 8
+off = n[0, [8, 1][0]]
+p n[off..], n[..([2, 1][0])], n[off..(off + 2)]

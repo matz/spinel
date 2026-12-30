@@ -1414,6 +1414,13 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         emit_expr(c, argv[0], b);
         buf_puts(b, nar ? ")); })" : "))); })");
       }
+      else if (bigint_aref_boxed_arg(c, argv[0])) {
+        /* (an index known only at run time, a Range among what it may hold: the boxed read, sp_poly_index_poly) */
+        int trv = ++g_tmp;
+        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_poly_index_poly(sp_box_bigint(_t%d), ", trv, r, trv, trv);
+        emit_boxed(c, argv[0], b);
+        buf_puts(b, "); })");
+      }
       else {
         int trv = ++g_tmp, tn = ++g_tmp;
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tn);

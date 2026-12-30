@@ -18087,7 +18087,9 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
    `case/in` array pattern matches a boxed element against. A Data answers
    #deconstruct with its members but has no #to_a at all, so the to_a dispatch
    deliberately skips it and a nested array sub-pattern never matched a Data
-   element (#3882). Everything else defers to that dispatch. */
+   element (#3882). A Struct answers its members, whatever its #to_a is. No
+   other class has the method: an object with a #to_a or an #each alone is
+   matched by no array pattern. */
 /* The scope whose function a #deconstruct call on class cid runs, and the
    class defining it, else -1. An alias resolves to its target's scope, so
    the C function is named after the scope (`alias deconstruct child_nodes`
@@ -18175,10 +18177,18 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
   emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }
+/* Does class i answer the builtin #deconstruct, a Struct's or a Data's members? */
+static int members_deconstruct(Compiler *c, int i) {
+  const ClassInfo *ci = &c->classes[i];
+  return (ci->is_data || ci->is_struct) && ci->instantiated && !ci->is_native_class && !cplan_undefined(c, i, 0, "deconstruct");
+}
 static int obj_deconstruct_any(Compiler *c) {
+  /* (a Struct's is asked for by a pattern alone: a call of the name has its to_h) */
+  int nap, nfp;
+  nt_nodes_of_kind(c->nt, NK_ArrayPatternNode, &nap);
+  nt_nodes_of_kind(c->nt, NK_FindPatternNode, &nfp);
   for (int i = 0; i < c->nclasses; i++) {
-    if (c->classes[i].is_data && c->classes[i].instantiated && !c->classes[i].is_native_class)
-      return 1;
+    if ((c->classes[i].is_data || nap || nfp) && members_deconstruct(c, i)) return 1;
     if (user_deconstruct_scope(c, i, NULL) >= 0) return 1;
   }
   return 0;
@@ -18202,10 +18212,12 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ";\n");
       continue;
     }
-    if (!ci->is_data || !ci->instantiated || ci->is_native_class) continue;
-    emit_members_arm(c, i, "", b);
+    if (!members_deconstruct(c, i)) continue;
+    /* (the arm #to_a has for the same members) */
+    if (!ci->is_data && cplan_struct_to_a_members(c, i) && obj_to_a_any(c, -1, -1)) buf_printf(b, "    case %d: return sp_obj_to_a_fn(v);\n", i);
+    else emit_members_arm(c, i, "", b);
   }
-  buf_puts(b, "    default: return sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();\n  }\n}\n");
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
   /* ...and an array pattern's: a class's own #deconstruct must answer an
      Array, CRuby's TypeError for anything else (pm_deconstructed) */
   buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n");

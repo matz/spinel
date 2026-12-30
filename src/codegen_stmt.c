@@ -4985,13 +4985,7 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
                     " _t%d = sp_obj_deconstruct_pm(_t%d); _t%d; })",
                  t, t, t, t, t, t);
   }
-  else
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
-                  " && !sp_poly_is_array_kind(_t%d.cls_id)"
-                  " && (sp_obj_deconstruct_fn || sp_obj_to_a_fn))"
-                  " _t%d = sp_obj_deconstruct_fn ? sp_obj_deconstruct_fn(_t%d)"
-                  " : sp_obj_to_a_fn(_t%d); _t%d; })",
-               t, t, t, t, t, t, t);
+  else buf_printf(b, "{ } _t%d; })", t);   /* (no class of the program has the method) */
 }
 
 static PmCheck pm_check_of(const PmCx *px, int pat);

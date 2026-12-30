@@ -48,6 +48,8 @@ check(paired["id_assigns"].keys.all? { |k| k.include?(":") }, "static IDs keyed 
 others = paired["id_other"].map(&var)
 check(others.include?("id_c") && others.include?("id_d"), "IDs the scan cannot follow")
 check(paired["open_arities"] == [4], "a send of a computed ID leaves its arity open")
+# (the bridge's own sends of a comparison's result)
+check(CextRecord.scan("rb_cmpint(result, a, b);")[2]["pairs"] == [[">", 1], ["<", 1]], "comparison name/arity pairs")
 # A function's own `ID name` is its variable: another function's `name`, of
 # another type, assigned anything, does not open its sends (nokogiri's gumbo.c)
 _, _, scoped = CextRecord.scan(<<~C)

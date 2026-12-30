@@ -734,6 +734,16 @@ int sp_cext_integer_sign(VALUE value) {
     if(number.tag==SP_TAG_BIGINT)return sp_bigint_sign((sp_Bigint *)number.v.p);
     return number.v.i<0 ? -1 : number.v.i>0;
 }
+extern void sp_sort_cmp_failed(sp_RbVal,sp_RbVal) SP_CEXT_NORETURN;
+void rb_cmperr(VALUE a,VALUE b) {
+    sp_sort_cmp_failed(sp_cext_rbval(a),sp_cext_rbval(b));
+}
+int rb_cmpint(VALUE result,VALUE a,VALUE b) {
+    if(NIL_P(result))rb_cmperr(a,b);
+    if(FIXNUM_P(result) || RB_TYPE_P(result,T_BIGNUM))return sp_cext_integer_sign(result);
+    if(RTEST(rb_funcall(result,rb_intern(">"),1,INT2FIX(0))))return 1;
+    return RTEST(rb_funcall(result,rb_intern("<"),1,INT2FIX(0))) ? -1 : 0;
+}
 size_t rb_absint_size(VALUE value,int *leading_zero_bits) {
     sp_RbVal number=integer(value);
     size_t size;

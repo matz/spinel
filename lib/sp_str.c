@@ -2071,11 +2071,29 @@ static void sp_str_sets_check(const char *s, const char **sets, sp_int n, int no
   sp_str_check_valid(s);
   for (sp_int i = 0; i < n; i++) if (sets[i] && !sp_str_is_binary(sets[i])) sp_str_check_valid(sets[i]);
 }
+static void sp_str_filter_check(const char *s, const char **sets, sp_int n, int nothing) {
+  if (nothing && !sp_str_byte_len(s)) return;
+  int mode = sp_str_encoding_mode_of(s);
+  int invalid = mode == SP_STR_US_ASCII && !sp_str_ascii_only(s);
+  for (sp_int i = 0; i < n; i++) {
+    const char *set = sets[i];
+    if (!set || (!invalid && !sp_str_ascii_name(set)) || sp_str_ascii_only(set)) continue;
+    int other = sp_str_encoding_mode_of(set);
+    if (mode != other && !sp_str_ascii_only(s)) {
+      static const char *const names[] = {"UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII"};
+      sp_raise_cls("Encoding::CompatibilityError",
+                   sp_sprintf("incompatible character encodings: %s and %s", names[mode], names[other]));
+    }
+    invalid = 1;
+  }
+  if (invalid) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
+  sp_str_sets_check(s, sets, n, nothing);
+}
 sp_int sp_str_count_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("count");
   if (n <= 0) return 0;
-  sp_str_sets_check(s, chars, n, 0);
+  sp_str_filter_check(s, chars, n, 0);
   int bin = sp_str_is_binary(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);
@@ -2584,7 +2602,7 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);
   if (SP_UNLIKELY(!s)) sp_nil_recv("delete");
   if (n <= 0) return sp_str_one_answer(s);
-  sp_str_sets_check(s, chars, n, 1);
+  sp_str_filter_check(s, chars, n, 1);
   int bin = sp_str_is_binary(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);
@@ -2592,7 +2610,9 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
   if (bin || s_a7) {
     sp_cset_multi_free(&cm);
-    return sp_str_filter_bytes(s, bl, cm.tab, bin, s_a7);
+    char *r = sp_str_filter_bytes(s, bl, cm.tab, bin, s_a7);
+    if (sp_str_ascii_name(s)) sp_str_apply_encoding(r, SP_STR_US_ASCII);
+    return r;
   }
   char sb[1024];
   char *buf = sb;

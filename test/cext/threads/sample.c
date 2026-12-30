@@ -25,6 +25,13 @@ static VALUE io_unlocked(VALUE self) {
     (void)self;rb_thread_call_without_gvl(pause_native,NULL,RUBY_UBF_IO,NULL);
     return INT2FIX(2);
 }
+static VALUE new_mutex(VALUE self) { return rb_mutex_new(); }
+static VALUE locked(VALUE self, VALUE m) { return rb_mutex_locked_p(m); }
+static VALUE try_lock(VALUE self, VALUE m) { return rb_mutex_trylock(m); }
+static VALUE lock_mutex(VALUE self, VALUE m) { return rb_mutex_lock(m); }
+static VALUE unlock_mutex(VALUE self, VALUE m) { return rb_mutex_unlock(m); }
+static VALUE synchronize(VALUE self, VALUE m) { return rb_mutex_synchronize(m, rb_yield, m); }
+static VALUE nap(VALUE self, VALUE m, VALUE t) { return rb_mutex_sleep(m, t); }
 static VALUE callback(VALUE self) { (void)self; return rb_yield(INT2FIX(3)); }
 static VALUE string_callback(VALUE self) {
     (void)self;
@@ -143,6 +150,13 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "serialized", serialized, 0);
     rb_define_singleton_method(module, "unlocked", unlocked, 0);
     rb_define_singleton_method(module, "io_unlocked", io_unlocked, 0);
+    rb_define_singleton_method(module, "new_mutex", new_mutex, 0);
+    rb_define_singleton_method(module, "locked", locked, 1);
+    rb_define_singleton_method(module, "try_lock", try_lock, 1);
+    rb_define_singleton_method(module, "lock", lock_mutex, 1);
+    rb_define_singleton_method(module, "unlock", unlock_mutex, 1);
+    rb_define_singleton_method(module, "synchronize", synchronize, 1);
+    rb_define_singleton_method(module, "nap", nap, 2);
     rb_define_singleton_method(module, "callback", callback, 0);
     rb_define_singleton_method(module, "string_callback", string_callback, 0);
 }

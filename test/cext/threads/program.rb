@@ -29,4 +29,53 @@ total = threads.map(&:value).sum
 threads = nil
 GC.start
 raise 'TypedData callbacks did not run' unless CxlSample.gc_callbacks
+
+m = CxlSample.new_mutex
+raise if CxlSample.locked(m)
+raise unless CxlSample.lock(m).equal?(m)
+raise if CxlSample.try_lock(m)
+begin
+  CxlSample.lock(m)
+  raise "recursive lock succeeded"
+rescue ThreadError
+end
+begin
+  CxlSample.nap(m, -1)
+  raise "negative timeout accepted"
+rescue ArgumentError
+end
+begin
+  CxlSample.nap(m, "0")
+  raise "string timeout accepted"
+rescue TypeError
+end
+CxlSample.nap(m, 0)
+raise unless CxlSample.locked(m)
+raise unless CxlSample.unlock(m).equal?(m)
+raise unless CxlSample.try_lock(m)
+CxlSample.unlock(m)
+begin
+  CxlSample.synchronize(m) { raise "in block" }
+rescue RuntimeError => e
+  raise unless e.message == "in block"
+else
+  raise "block exception was swallowed"
+end
+raise if CxlSample.locked(m)
+CxlSample.lock(m)
+ready = Queue.new
+worker = Thread.new do
+  ready << true
+  CxlSample.synchronize(m) { |held| held.equal?(m) }
+end
+ready.pop
+2000.times do
+  break if worker.status == "sleep"
+  sleep 0.001
+end
+raise "worker did not block" unless worker.status == "sleep"
+CxlSample.unlock(m)
+raise unless worker.value
+raise if CxlSample.locked(m)
+
 puts total

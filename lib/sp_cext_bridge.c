@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_sched.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -92,6 +93,49 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_exc_disarm(); sp_cext_lock_resume(depth);
 #endif
     return result;
+}
+
+static sp_mutex *cext_mutex(VALUE mutex) {
+    sp_RbVal v = sp_cext_rbval(mutex);
+    if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_MUTEX || !v.v.p)
+        rb_raise(rb_eTypeError, "expected Thread::Mutex");
+    return v.v.p;
+}
+VALUE rb_mutex_new(void) { return rb_eval_string("Thread::Mutex.new"); }
+VALUE rb_mutex_locked_p(VALUE m) { return sp_Mutex_locked(cext_mutex(m)) ? Qtrue : Qfalse; }
+VALUE rb_mutex_trylock(VALUE m) { return sp_Mutex_try_lock(cext_mutex(m)) ? Qtrue : Qfalse; }
+VALUE rb_mutex_unlock(VALUE m) { sp_Mutex_unlock(cext_mutex(m)); return m; }
+
+extern sp_RbVal sp_poly_mutex_sleep(sp_RbVal, sp_bool, sp_RbVal);
+/* A waiter must let the owner enter C to release the mutex. */
+static sp_RbVal mutex_wait(sp_mutex *m, const sp_RbVal *timeout) {
+    unsigned depth = sp_cext_lock_suspend();
+    const int roots = sp_gc_nroots;
+    jmp_buf frame;
+    if (setjmp(frame) != 0) {
+        CextExit left = cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots = roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    sp_RbVal result = sp_box_nil();
+    if (timeout) result = sp_poly_mutex_sleep(sp_box_obj(m, SP_BUILTIN_MUTEX), 1, *timeout);
+    else sp_Mutex_lock(m);
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+    return result;
+}
+VALUE rb_mutex_lock(VALUE m) {
+    mutex_wait(cext_mutex(m), NULL);
+    return m;
+}
+VALUE rb_mutex_sleep(VALUE m, VALUE timeout) {
+    sp_RbVal t = sp_cext_rbval(timeout);
+    return sp_cext_value(mutex_wait(cext_mutex(m), &t));
+}
+VALUE rb_mutex_synchronize(VALUE m, VALUE (*fn)(VALUE), VALUE arg) {
+    rb_mutex_lock(m);
+    return rb_ensure(fn, arg, rb_mutex_unlock, m);
 }
 
 static const char *class_name(VALUE v) {

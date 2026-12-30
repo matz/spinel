@@ -570,6 +570,15 @@ VALUE rb_yield(VALUE v) { (void)v;DENIED("rb_yield"); }
 VALUE rb_yield_values(int n,...) { (void)n;DENIED("rb_yield_values"); }
 VALUE rb_yield_values2(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_yield_values2"); }
 void rb_gc(void) { DENIED("rb_gc"); }
+VALUE rb_mutex_new(void) { DENIED("rb_mutex_new"); }
+VALUE rb_mutex_locked_p(VALUE m) { (void)m;DENIED("rb_mutex_locked_p"); }
+VALUE rb_mutex_trylock(VALUE m) { (void)m;DENIED("rb_mutex_trylock"); }
+VALUE rb_mutex_lock(VALUE m) { (void)m;DENIED("rb_mutex_lock"); }
+VALUE rb_mutex_unlock(VALUE m) { (void)m;DENIED("rb_mutex_unlock"); }
+VALUE rb_mutex_sleep(VALUE m,VALUE t) { (void)m;(void)t;DENIED("rb_mutex_sleep"); }
+VALUE rb_mutex_synchronize(VALUE m,VALUE (*fn)(VALUE),VALUE v) {
+    (void)m;(void)fn;(void)v;DENIED("rb_mutex_synchronize");
+}
 void rb_gc_start(void) { DENIED("rb_gc_start"); }
 
 ID rb_intern2(const char *s, long len) {

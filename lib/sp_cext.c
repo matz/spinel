@@ -402,17 +402,24 @@ void sp_cext_sweep_handles(int full) {
     }
 }
 
+static SP_TLS int gc_callback_depth;
+int rb_during_gc(void) { return gc_callback_depth != 0; }
+static void gc_callback(RUBY_DATA_FUNC fn, void *data) {
+    ++gc_callback_depth;
+    fn(data);
+    --gc_callback_depth;
+}
 void sp_cext_data_scan(void *object) {
     sp_cext_data *wrapper = object;
     if (wrapper->cext_data && wrapper->cext_type && wrapper->cext_type->function.dmark)
-        wrapper->cext_type->function.dmark(wrapper->cext_data);
+        gc_callback(wrapper->cext_type->function.dmark, wrapper->cext_data);
 }
 void sp_cext_data_finalize(void *object) {
     sp_cext_data *wrapper = object;
     if (!wrapper->cext_data || !wrapper->cext_type) return;
     RUBY_DATA_FUNC fn = wrapper->cext_type->function.dfree;
     if (fn == RUBY_TYPED_DEFAULT_FREE) free(wrapper->cext_data);
-    else if (fn) fn(wrapper->cext_data);
+    else if (fn) gc_callback(fn, wrapper->cext_data);
     wrapper->cext_data = NULL;
 }
 sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *type) {

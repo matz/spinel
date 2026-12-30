@@ -12,6 +12,7 @@ static void finalize(void *p) { (void)p; ++finalized; }
 typedef struct { VALUE child; } payload;
 static int data_freed, data_marked;
 static void mark_data(void *p) {
+    assert(rb_during_gc());
     VALUE child = ((payload *)p)->child;
     ++data_marked;
     rb_gc_mark_maybe((VALUE)(uintptr_t)p);
@@ -19,7 +20,7 @@ static void mark_data(void *p) {
     rb_gc_mark_maybe(child + 16);
     rb_gc_mark_maybe(child);
 }
-static void free_data(void *p) { ++data_freed; free(p); }
+static void free_data(void *p) { assert(rb_during_gc()); ++data_freed; free(p); }
 static const rb_data_type_t parent_type = {.wrap_struct_name = "Parent"};
 static const rb_data_type_t data_type = {
     .wrap_struct_name = "Child", .function = {.dmark = mark_data, .dfree = free_data},
@@ -184,10 +185,12 @@ int main(void) {
     sp_cext_arena_restore(outer);
     int before = finalized;
     sp_gc_collect();
+    assert(!rb_during_gc());
     assert(data_marked && !data_freed && finalized == before && *child == 77);
     assert(sp_cext_rbval(data->child).v.p == child);
     rb_gc_unregister_address(&w);
     for (int i = 0; i < 256 && !data_freed; ++i) sp_gc_collect();
+    assert(!rb_during_gc());
     assert(data_freed == 1 && finalized == before + 1);
     outer = sp_cext_arena_enter();
     sp_RbVal string = sp_box_obj(sp_String_from_cstr("text"), SP_BUILTIN_STRBUF);

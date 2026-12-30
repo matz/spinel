@@ -3187,8 +3187,33 @@ static int desugar_const_guards(Compiler *c, const PreNtCtx *ctx, const unsigned
   return changed;
 }
 
+/* A top-level guard on a module's own predicate. Both the opening
+   containing the def and the guard must run in the main statement list. */
+static int pick_module_guard(NodeTable *nt, PickTree *t, const PreNtCtx *ctx, int root, int id) {
+  int pred = nt_ref(nt, id, "predicate");
+  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_safe_nav(nt, pred) || nt_ref(nt, pred, "block") >= 0 ||
+      nt_ref(nt, pred, "arguments") >= 0) return 0;
+  int recv = nt_ref(nt, pred, "receiver");
+  const char *nm = nt_str(nt, pred, "name");
+  if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || !nm || !strchr(nm, '?')) return 0;
+  if (!t->ord) pick_make(nt, t);
+  char mod[256];
+  if (!pick_resolve(nt, t, recv, mod, sizeof mod)) return 0;
+  int def = pick_predicate_def(nt, t, mod, nm, id);
+  if (def < 0 || nt_ref(nt, def, "receiver") < 0) return 0;
+  int owner = t->par[t->par[def]];   /* pick_predicate_def found the enclosing module */
+  if (t->par[owner] != root) return 0;
+  int used = 0;
+  Mv v;
+  if (!pre_nt_eval(nt, nt_ref(nt, def, "body"), ctx, 1, &v, &used, 0) || !used) return 0;
+  engine_settle_pred(nt, id, pred, mv_truthy(v));
+  engine_prune_dead_branch(nt, id, nt_kind(nt, id), mv_truthy(v));
+  return 1;
+}
+
 static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigned char *in_bo, int n0) {
   int changed = 0;
+  int root = ctx->has_remove_const || nt->has_cext_decls ? -1 : nt_ref(nt, nt_root(nt, 0), "statements");
   PickTree t = {0};
   if (!ctx->core_ops_reopened) NT_FOREACH_KIND(nt, NK_StatementsNode, body) {
     if (body >= n0) break;
@@ -3199,6 +3224,7 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
       if (at >= n) break;
       int w = st[at];
       NodeKind wk = nt_kind(nt, w);
+      if (body == root && nt_is_cond_kind(wk)) changed |= pick_module_guard(nt, &t, ctx, root, w);
       if (wk != NK_ConstantWriteNode && wk != NK_ConstantPathWriteNode) continue;
       int v = nt_ref(nt, w, "value");
       if (v < 0 || (nt_kind(nt, v) != NK_IfNode && nt_kind(nt, v) != NK_CaseNode)) continue;

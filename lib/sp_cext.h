@@ -10,6 +10,8 @@ sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
 void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
 int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
+sp_RbVal sp_cext_hash_fetch(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_hash_delete(sp_RbVal, sp_RbVal);
 void sp_cext_hash_empty(sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);

@@ -17507,7 +17507,8 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int to_each = an > 0 && enum_each_args_name(nm);
   /* (a forwarded `&b`, a local, is read again by each arm: a send by a run-time name keeps the one its caller gave) */
   int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  int fwd = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode;
+  /* (not where the send picks between the method and Kernel's function, `select`: it tests the receiver itself) */
+  int fwd = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && nt_ref(nt, id, "dsend_kernel_guard") < 0;
   if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && !fwd)) return 0;
   /* (enum_lazy_source's) */
   if (sp_streq(nm, "lazy")) return 0;

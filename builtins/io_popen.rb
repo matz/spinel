@@ -83,15 +83,19 @@ class IO
       child, io = writes ? [r, w] : [w, r]
     end
     pid = begin
+      # (beside the options, so a program's own Process.spawn never sees it:
+      # this spawn takes the keys that are no spawn option, as CRuby's popen)
+      Process.__sp_popen_mark
       if both
-        env ? Process.spawn(env, *args, in: child, out: child, **opts, __sp_popen: true) : Process.spawn(*args, in: child, out: child, **opts, __sp_popen: true)
+        env ? Process.spawn(env, *args, in: child, out: child, **opts) : Process.spawn(*args, in: child, out: child, **opts)
       elsif env
-        writes ? Process.spawn(env, *args, in: child, **opts, __sp_popen: true) : Process.spawn(env, *args, out: child, **opts, __sp_popen: true)
+        writes ? Process.spawn(env, *args, in: child, **opts) : Process.spawn(env, *args, out: child, **opts)
       else
-        writes ? Process.spawn(*args, in: child, **opts, __sp_popen: true) : Process.spawn(*args, out: child, **opts, __sp_popen: true)
+        writes ? Process.spawn(*args, in: child, **opts) : Process.spawn(*args, out: child, **opts)
       end
     rescue Exception
       # (any failure to start it: a redirect it refuses too)
+      Process.__sp_popen_unmark
       io.close
       child.close
       raise

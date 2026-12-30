@@ -16,3 +16,8 @@ p IO.popen("echo hi", bogus: 1, rlimit_foo: 1, exception: true, &:read)
 p IO.popen("echo hi", chdir: "/", &:read)
 p IO.popen("echo hi", __sp_popen: false, &:read)
 p IO.popen("echo hi", __sp_popen: nil, &:read)
+begin
+  spawn("sh", "-c", "echo ran", __sp_popen: true, bogus: 1)
+rescue ArgumentError => e
+  puts "spawn: #{e.message}"
+end

@@ -1921,6 +1921,8 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
     {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
     {"__sp_system_redir_err", MOD_LIT0,        0,  0, "sp_process_system_redir_err()",  0},
+    {"__sp_popen_mark",   MOD_LIT0,            0,  0, "sp_process_popen_mark()",        0},
+    {"__sp_popen_unmark", MOD_LIT0,            0,  0, "sp_process_popen_unmark()",      0},
   };
   const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
   if (!arm) return 0;
@@ -2695,7 +2697,7 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
 /* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
    dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
    CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
-   out, as before it. A program's own spawn may drop IO.popen's __sp_popen mark, which CRuby's popen never passes
+   out, as before it. A program's own spawn may drop a key or pass one of its own, which CRuby's popen never passes
    through Process.spawn, so that name counts too. */
 static int spawn_opts_listed(const char *s) {
   static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",

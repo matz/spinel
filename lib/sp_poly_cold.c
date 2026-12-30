@@ -4468,8 +4468,7 @@ static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int 
 /* The kind of a key of spawn's options, as CRuby's rb_execarg_addopt reads it: 0 a key it takes (an option Symbol, a
    descriptor, an IO, an Array of them; a program's object, which may convert to an IO, too), 1 a Symbol that names no
    option (`bogus:`, `rlimit_foo:`, `new_pgroup:`, which only Windows has), 2 `exception:`, which only system takes,
-   3 another value (true, false, nil, a Float, a String), 4 the mark IO.popen gives its spawn (`__sp_popen: true`),
-   which takes keys that are no spawn option, as CRuby's popen reads them as IO options or ignores them. */
+   3 another value (true, false, nil, a Float, a String). */
 int sp_process_option_key_kind(sp_RbVal key) {
   static const char *const names[] = { "in", "out", "err", "pgroup", "unsetenv_others", "chdir", "umask", "close_others",
                                        "uid", "gid", NULL };
@@ -4484,26 +4483,19 @@ int sp_process_option_key_kind(sp_RbVal key) {
 #endif
   for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return 0;
   if (strncmp(name, "rlimit_", 7) == 0 && sp_rlimit_option_known(name + 7)) return 0;
-  if (strcmp(name, "__sp_popen") == 0) return 4;
   return strcmp(name, "exception") == 0 ? 2 : 1;
 }
 /* The message of CRuby's ArgumentError for the first key of spawn's options Hash that names no option, or NULL for
-   none (and for a Hash with IO.popen's mark). lib/sp_process.c raises it. */
+   none. lib/sp_process.c raises it. */
 const char *sp_process_option_keys_error(sp_RbVal opts) {
   if (sp_json_kind(opts) != 2) return NULL;
   sp_int n = sp_poly_length(opts);
   for (sp_int j = 0; j < n; j++) {
     sp_RbVal key, value;
     sp_poly_hash_pair(opts, j, &key, &value);
-    if (sp_process_option_key_kind(key) == 4 && value.tag == SP_TAG_BOOL && value.v.i) return NULL;
-  }
-  for (sp_int j = 0; j < n; j++) {
-    sp_RbVal key, value;
-    sp_poly_hash_pair(opts, j, &key, &value);
     switch (sp_process_option_key_kind(key)) {
     case 1: return sp_sprintf("wrong exec option symbol: %s", sp_sym_name_fn((sp_sym)key.v.i));
     case 2: return "exception option is not allowed";
-    case 4: return "wrong exec option symbol: __sp_popen";   /* (only its true value is IO.popen's mark) */
     case 3: return "wrong exec option";
     default: break;
     }

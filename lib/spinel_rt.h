@@ -580,6 +580,8 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_pr
 int sp_process_open_redirect(const char *path, int slot, int *owned);
 void sp_process_spawn_redir_clear(void);
 sp_bool sp_process_system_redir_err(void);
+sp_bool sp_process_popen_mark(void);   /* lib/sp_process.c: IO.popen's next spawn takes any key */
+sp_bool sp_process_popen_unmark(void);
 void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond);   /* lib/sp_poly_cold.c: as below, with the ArgumentError message of the position */
 void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned);   /* lib/sp_poly_cold.c: [:child, n] for a standard slot names a descriptor the options redirect */
 void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */

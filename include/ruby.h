@@ -639,6 +639,8 @@ extern VALUE rb_eNotImpError, rb_eLoadError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
+int rb_reserved_fd_p(int);
+#define RB_RESERVED_FD_P(fd) rb_reserved_fd_p(fd)
 VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);
 VALUE rb_rescue2(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE, ...);
 VALUE rb_exc_new(VALUE, const char *, long);

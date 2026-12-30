@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_io.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -116,6 +117,8 @@ VALUE rb_time_timespec_new(const struct timespec *ts, int offset) {
     else if (offset != INT_MAX) t = sp_timev_getlocal_off(t, offset);
     return sp_cext_value(sp_box_timev(t));
 }
+
+int rb_reserved_fd_p(int fd) { return sp_fd_owned(fd); }
 
 VALUE rb_obj_class(VALUE object) {
     return sp_cext_value(sp_cext_object_class(sp_cext_rbval(object)));

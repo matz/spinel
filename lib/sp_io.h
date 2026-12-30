@@ -171,6 +171,7 @@ const char *sp_stat_inspect(sp_File *f);   /* NULL for a handle that is no File:
 sp_File *sp_File_open(const char *path, const char *mode);
 /* pipe(2) wrapper. 0 ok, -1 error. */
 int sp_io_make_pipe(int fds[2]);
+int sp_fd_owned(int fd);
 void sp_io_check_fd(int fd);   /* lib/sp_cold.c: raises for a descriptor of the runtime */
 void sp_io_pipe_or_raise(int fds[2]);   /* the pipe, or CRuby's Errno for one the system refuses */
 /* IO.pipe end: wrap a raw pipe fd in a GC-managed sp_File. */

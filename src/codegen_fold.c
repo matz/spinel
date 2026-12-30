@@ -13377,6 +13377,21 @@ static int kw_value_plain(const NodeTable *nt, int x) {
   }
 }
 
+/* Does a call of argv read its splat after the positionals that follow it: keywords, one splat, and no keyword more
+   than a plain read, as CRuby takes such a splat's elements (`m(*b, b.pop, k: 5)` spreads what the pop left)? */
+int call_reads_splat_late(Compiler *c, const int *argv, int argc) {
+  const NodeTable *nt = c->nt;
+  if (argc < 1 || nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) return 0;
+  int nsplat = 0, kn = 0;
+  for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
+  const int *el = nt_arr(nt, argv[argc - 1], "elements", &kn);
+  for (int j = 0; j < kn; j++) {
+    int key = kw_operand_key(nt, el[j]), v = nt_ref(nt, el[j], "value");
+    if ((key >= 0 && !kw_value_plain(nt, key)) || (v >= 0 && !kw_value_plain(nt, v))) return 0;
+  }
+  return nsplat == 1;
+}
+
 /* The operands of a call with keywords, ahead of the defaults it fills. A
    spread is copied only where a later operand or such a default runs code
    that may change its source. CRuby takes the elements of the one splat
@@ -13385,14 +13400,10 @@ static int kw_value_plain(const NodeTable *nt, int x) {
    left, and `m(*b, b.pop, k: f)` what b held before it. */
 static void emit_operands_before_defaults(Compiler *c, Scope *m, const ArgLayout *L, const int *argv, int argc, int kwh) {
   const NodeTable *nt = c->nt;
-  int dflt_runs = 0, nsplat = 0, kn = 0, plain = 1;
+  int dflt_runs = 0, nsplat = 0, kn = 0, reads_late = call_reads_splat_late(c, argv, argc);
   for (int i = 0; m->pdefault && i < m->nparams && !dflt_runs; i++)
     dflt_runs = m->pdefault[i] >= 0 && call_fills_default(c, m, L, i) && subtree_may_change_object(c, m->pdefault[i]);
   const int *el = nt_arr(nt, kwh, "elements", &kn);
-  for (int j = 0; j < kn && plain; j++) {
-    int key = kw_operand_key(nt, el[j]), v = nt_ref(nt, el[j], "value");
-    plain = (key < 0 || kw_value_plain(nt, key)) && (v < 0 || kw_value_plain(nt, v));
-  }
   for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
   int kw_runs = 0, late = -1, start = g_argov.n;
   for (int j = 0; j < kn && !kw_runs; j++) kw_runs = dispatch_operand_runs(c, el[j]);
@@ -13400,7 +13411,7 @@ static void emit_operands_before_defaults(Compiler *c, Scope *m, const ArgLayout
     if (nt_kind(nt, argv[i]) != NK_SplatNode) { emit_arg_first(c, argv[i], 1, g_pre); continue; }
     int later = kw_runs;
     for (int j = i + 1; j < argc && !later; j++) later = subtree_may_change_object(c, argv[j]);
-    if (later && (nsplat > 1 || !plain)) { emit_arg_first(c, argv[i], 1, g_pre); continue; }
+    if (later && !reads_late) { emit_arg_first(c, argv[i], 1, g_pre); continue; }
     /* the Array itself, which a later operand may still change */
     int x = nt_ref(nt, argv[i], "expression");
     if (x < 0) continue;

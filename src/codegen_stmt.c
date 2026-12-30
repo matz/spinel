@@ -4650,6 +4650,16 @@ void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail) {
 /* Emit `when ClassName` test against a poly (sp_RbVal) scrutinee temp.
    Returns 1 if the class is known and the check was emitted, 0 otherwise. */
 static void emit_runtime_class_match_tmp(Compiler *c, TyKind pt, int t, int cls_node, Buf *b);
+/* 1 if the `when` label (named cn) on a Class value names a module whose
+   test the arm can ask the class at run time (sp_poly_is_a): a program's
+   module or Comparable, where the analysis vouches that every extend the
+   test counts has run by the label (comp_class_val_module_known) */
+static int class_val_when_module(Compiler *c, const char *cn, int label) {
+  int ci = const_node_class_index(c, label);
+  if (ci >= 0) return comp_class_is_module(c, &c->classes[ci]) && comp_class_val_module_known(c, ci, label);
+  const char *bn = const_node_builtin_name(c, label);
+  return is_comparable_module_name(bn ? bn : cn) && comp_class_val_module_known(c, -1, label);
+}
 /* `ClassName === _t<t>` for a Class-typed scrutinee: a class or module value
    is an instance of Module and the roots, and of Class unless it is a
    module; the slot's nil is a NilClass. A module a reopened builtin class
@@ -4659,7 +4669,12 @@ static void emit_class_val_when(Compiler *c, const char *cn, int label, int t, B
   if (sp_streq(cn, "Class")) buf_printf(b, "(!sp_class_nil_p(_t%d) && !sp_class_is_module_val(_t%d))", t, t);
   else if (sp_streq(cn, "Module")) buf_printf(b, "!sp_class_nil_p(_t%d)", t);
   else if (sp_streq(cn, "NilClass")) buf_printf(b, "sp_class_nil_p(_t%d)", t);
-  else buf_puts(b, is_object_root(cn) ? "1" : "0");
+  else if (is_object_root(cn)) buf_puts(b, "1");
+  /* a module may be on the value's singleton chain (`class K; extend M;
+     end`, `K.extend(M)`): tested as `M === k` is, where every extend that
+     test counts has run by then */
+  else if (class_val_when_module(c, cn, label)) emit_runtime_class_match_tmp(c, TY_CLASS, t, label, b);
+  else buf_puts(b, "0");
 }
 
 /* The rest of `(<not nil> ? yes : <nil's own class test against module mod>)` */

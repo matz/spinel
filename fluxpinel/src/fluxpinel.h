@@ -80,8 +80,6 @@ typedef struct {
   uint8_t home_single;        /* it is in the singleton class of home */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); FX_NO_SYM for a method of its own name */
-  unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
-                                 definition (an alias, a module_function copy); NULL for another kind */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
@@ -535,7 +533,10 @@ typedef struct {
     uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
-    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 until classified by re.c */
+    struct {
+      uint8_t re_touch;  /* a block or a lambda (fx_re_block_touches): 0 until classified by re.c */
+      uint8_t r2k;       /* ruby2_keywords, shared by methods of the same def or block */
+    };
   };
 } FxSide;
 
@@ -1005,8 +1006,6 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
                            sp_RbVal *out);
 static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_ostruct_responds(sp_RbVal r, const char *name);
-
-static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
 
 /* time.c */
 static void fx_time_zones_mark(void);

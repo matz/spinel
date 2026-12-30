@@ -1297,7 +1297,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.gen = gen;
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
-  fx_bind_params(&f, def->parameters, argc, argv, m->r2k && *m->r2k);
+  fx_bind_params(&f, def->parameters, argc, argv, fx_r2k_used && fx_side((const pm_node_t *)def)->r2k);
   /* a default can return: no body then, and a :return event with no :call */
   const int bound = L.ctl == FX_CTL_NONE;
   const pm_node_t *body = bound ? def->body : NULL;
@@ -1398,7 +1398,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   bf.block = h->block;
   bf.lambda = b->lambda;
   fx_frame_tag_block(&bf, h, b->node);
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), mblk);
+  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, fx_r2k_used && b->node && fx_side(b->node)->r2k, mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {

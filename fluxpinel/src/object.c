@@ -4629,8 +4629,7 @@ static void fx_hook_mark(void) {
     if (p->lock) sp_gc_mark(p->lock);
     sp_mark_rbval(p->c.value);
   }
-  for (int i = 0; i < L.nsources; i++)
-    if (L.sources[i]->lock) sp_gc_mark(L.sources[i]->lock);
+  for (FxSource *s = L.running; s; s = s->running_next) sp_gc_mark(s->lock);
   for (int i = 0; i < L.nclasses; i++) {
     FxClass *c = L.classes[i];
     sp_mark_rbval(c->ivar_obj);

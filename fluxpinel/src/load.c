@@ -1248,6 +1248,11 @@ static int fx_source_wait(char *real, char *feature) {
 
 /* Gives up the lock of a source that has run, or raised */
 static void fx_source_unlock(FxSource *s) {
+  /* Two threads can finish their files in the order they started. */
+  FxSource **at = &L.running;
+  while (*at != s) at = &(*at)->running_next;
+  *at = s->running_next;
+  s->running_next = NULL;
   sp_mutex *m = s->lock;
   s->lock = NULL;
   sp_Mutex_unlock(m);
@@ -1257,9 +1262,12 @@ static void fx_source_unlock(FxSource *s) {
    not have were loading: a require or a read runs them again, as in CRuby */
 static void fx_load_forked(void) {
   const sp_thread *self = sp_Thread_current();
-  for (int i = 0; i < L.nsources; i++) {
-    FxSource *s = L.sources[i];
-    if (s->lock && s->lock->owner != self) { s->lock = NULL; s->loaded = 0; }
+  for (FxSource **at = &L.running, *s; (s = *at);) {
+    if (s->lock->owner == self) { at = &s->running_next; continue; }
+    *at = s->running_next;
+    s->running_next = NULL;
+    s->lock = NULL;
+    s->loaded = 0;
   }
   for (FxLoading **at = &fx_loadings, *p; (p = *at);) {
     if (p->lock->owner == self) { at = &p->next; continue; }
@@ -1362,6 +1370,8 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_required_add(s);
   s->loaded = 1;
   s->lock = sp_Mutex_new();
+  s->running_next = L.running;
+  L.running = s;
   s->fiber = sp_fiber_current_uid();
   (void)sp_Mutex_try_lock(s->lock);   /* (a new mutex: taken at once) */
   const int depth = fx_fs()->depth;
@@ -2025,9 +2035,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
 
 /* Whether a require of the running fiber runs the file of the feature now. */
 static int fx_feature_running(const char *feat) {
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
-    if (s->loaded == 1 && s->lock && fx_load_mine(s->fiber) && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
+  for (const FxSource *s = L.running; s; s = s->running_next) {
+    if (fx_load_mine(s->fiber) && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
   }
   return 0;
 }
@@ -2149,8 +2158,8 @@ static int fx_autoload_same(const FxLoading *p, const char *path) {
     if (!real) real = fx_autoload_bundled(path, *ext ? n : n - 3);
   }
   int same = real && p->real && !strcmp(real, p->real);
-  for (int i = 0; real && !p->real && !same && i < L.nsources; i++)
-    same = L.sources[i]->lock && L.sources[i]->fiber == p->fiber && !strcmp(L.sources[i]->real, real);
+  for (const FxSource *s = L.running; real && !p->real && !same && s; s = s->running_next)
+    same = s->fiber == p->fiber && !strcmp(s->real, real);
   free(real);
   return same;
 }
@@ -2160,9 +2169,8 @@ static int fx_autoload_same(const FxLoading *p, const char *path) {
    before that a file that path names under $LOAD_PATH */
 static int fx_autoload_running_here(const FxLoading *p, const char *path) {
   if (!p->real) return fx_autoload_provided_in(path, 1, 1);
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
-    if (s->lock && fx_load_mine(s->fiber) && !strcmp(s->real, p->real)) return 1;
+  for (const FxSource *s = L.running; s; s = s->running_next) {
+    if (fx_load_mine(s->fiber) && !strcmp(s->real, p->real)) return 1;
   }
   return 0;
 }

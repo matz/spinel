@@ -2429,6 +2429,37 @@ sp_int sp_File_tty_restore(sp_File *f, sp_int slot) {
 }
 #endif
 
+/* io/console's IO#echo?, IO#echo= and IO#iflush, #oflush and #ioflush, on a
+   descriptor (packages/io/io/console.rb binds them): echo? asks for ECHO or
+   ECHONL, echo= sets or clears ECHO, ECHOE, ECHOK and ECHONL, as CRuby's
+   console.c (echo_p, set_echo), and the flushes are tcflush's (which: 0 the
+   input, 1 the output, 2 both). A descriptor that is no terminal raises
+   tcgetattr's Errno (ENOTTY), as CRuby's does. */
+#if defined(__wasi__) || defined(_WIN32)
+sp_int sp_io_console_echo_p(sp_int fd) { (void)fd; sp_raise_cls(sp_errno_class_name(ENOTTY), strerror(ENOTTY)); return 0; }
+sp_int sp_io_console_echo_set(sp_int fd, sp_int on) { (void)on; return sp_io_console_echo_p(fd); }
+sp_int sp_io_console_flush(sp_int fd, sp_int which) { (void)which; return sp_io_console_echo_p(fd); }
+#else
+static void sp_io_console_fail(void) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+sp_int sp_io_console_echo_p(sp_int fd) {
+  struct termios t;
+  if (tcgetattr((int)fd, &t) != 0) sp_io_console_fail();
+  return (t.c_lflag & (ECHO | ECHONL)) != 0;
+}
+sp_int sp_io_console_echo_set(sp_int fd, sp_int on) {
+  struct termios t;
+  if (tcgetattr((int)fd, &t) != 0) sp_io_console_fail();
+  if (on) t.c_lflag |= (tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
+  else t.c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
+  if (tcsetattr((int)fd, TCSANOW, &t) != 0) sp_io_console_fail();
+  return 0;
+}
+sp_int sp_io_console_flush(sp_int fd, sp_int which) {
+  if (tcflush((int)fd, which == 0 ? TCIFLUSH : which == 1 ? TCOFLUSH : TCIOFLUSH) != 0) sp_io_console_fail();
+  return 0;
+}
+#endif
+
 /* IO#winsize= [rows, cols] or [rows, cols, xpixel, ypixel], as CRuby's
    io/console: any other length is ArgumentError, and a handle that is not a
    terminal raises the ioctl's Errno (ENOTTY) rather than answering quietly,

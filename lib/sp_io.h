@@ -696,6 +696,9 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind);   /* IO#raw (1) / IO#noecho (2
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime);   /* ... raw(intr:, min:, time:) */
 sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime);   /* raw!: the mode set, no slot kept */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot); /* ... and back */
+sp_int sp_io_console_echo_p(sp_int fd);            /* io/console's echo? on a descriptor */
+sp_int sp_io_console_echo_set(sp_int fd, sp_int on); /* ... echo= */
+sp_int sp_io_console_flush(sp_int fd, sp_int which); /* ... iflush (0), oflush (1), ioflush (2) */
 sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size); /* #winsize= [rows, cols(, xpx, ypx)] (ioctl; Errno on a non-tty) */
 
 /* STDOUT / STDERR as shared IO handles wrapping the C stdout/stderr streams.

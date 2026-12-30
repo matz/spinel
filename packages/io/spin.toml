@@ -7,3 +7,6 @@ boot = "io/buffer"   # CRuby has IO::Buffer before a program runs (tools/gen_pac
 # in the runtime (lib/sp_iobuffer.c), and io/buffer.rb binds it. The
 # compiler splices `require "io/buffer"` into any program that references
 # `IO::Buffer`, mirroring CRuby, where the class needs no require.
+# `require "io/console"` adds io/console.rb's methods (echo=, getpass, the
+# cursor and screen sequences) to the runtime's; echo? and echo= and the
+# flushes bind the runtime's termios calls (lib/sp_io.c).

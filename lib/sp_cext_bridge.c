@@ -93,6 +93,22 @@ static const char *class_name(VALUE v) {
     if (sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)r.v.i);
     sp_raise_cls("TypeError", "unknown C extension class");
 }
+void rb_timespec_now(struct timespec *ts) {
+    if (clock_gettime(CLOCK_REALTIME, ts)) rb_sys_fail("clock_gettime");
+}
+VALUE rb_time_new(time_t sec, long usec) {
+    return sp_cext_value(sp_box_timev(sp_timev_add_units(sp_timev_at_int(sec), usec, 1000)));
+}
+VALUE rb_time_nano_new(time_t sec, long nsec) {
+    return sp_cext_value(sp_box_timev(sp_timev_add_units(sp_timev_at_int(sec), nsec, 1)));
+}
+VALUE rb_time_timespec_new(const struct timespec *ts, int offset) {
+    sp_Time t = sp_timev_add_units(sp_timev_at_int(ts->tv_sec), ts->tv_nsec, 1);
+    if (offset == INT_MAX - 1) t = sp_timev_utc(t);
+    else if (offset != INT_MAX) t = sp_timev_getlocal_off(t, offset);
+    return sp_cext_value(sp_box_timev(t));
+}
+
 VALUE rb_obj_class(VALUE object) {
     return sp_cext_value(sp_cext_object_class(sp_cext_rbval(object)));
 }

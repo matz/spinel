@@ -44,12 +44,12 @@ p y.fetch(2), y.fetch(3)
 # a call by send hands a String row too
 class Sent
   def initialize = @fetch = [nil] * 4
-  def map(a, peek) = @fetch[a] = peek
+  def put(a, peek) = @fetch[a] = peek
   def fetch(a) = @fetch[a][a]
 end
 z = Sent.new
-z.map(0, [5, 6])
-z.send(:map, 1, ["a", "b"])
+z.put(0, [5, 6])
+z.send(:put, 1, ["a", "b"])
 p z.fetch(0), z.fetch(1)
 
 # a table of bound methods and Integer Arrays from every caller still

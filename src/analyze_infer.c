@@ -2741,7 +2741,26 @@ static int ivar_scope_reaches(Compiler *c, int cid, const Scope *s);
    or String of the name (a send, a Method, an alias, a delegation), a
    send-like call whose name is computed, or a super from a method of the
    name? */
+static int table_name_reached_unseen_scan(Compiler *c, const char *nm);
+/* (kept per name while the program's nodes stay as they are) */
+static struct { const NodeTable *nt; int cnt; char **names; signed char *vals; int n, cap; } g_tnru;
 static int table_name_reached_unseen(Compiler *c, const char *nm) {
+  if (g_tnru.nt != c->nt || g_tnru.cnt != c->nt->count) {
+    for (int i = 0; i < g_tnru.n; i++) free(g_tnru.names[i]);
+    g_tnru.n = 0; g_tnru.nt = c->nt; g_tnru.cnt = c->nt->count;
+  }
+  for (int i = 0; i < g_tnru.n; i++)
+    if (sp_streq(g_tnru.names[i], nm)) return g_tnru.vals[i];
+  int v = table_name_reached_unseen_scan(c, nm);
+  if (g_tnru.n == g_tnru.cap) {
+    g_tnru.cap = g_tnru.cap ? g_tnru.cap * 2 : 16;
+    g_tnru.names = sp_xrealloc(g_tnru.names, sizeof *g_tnru.names * (size_t)g_tnru.cap);
+    g_tnru.vals = sp_xrealloc(g_tnru.vals, sizeof *g_tnru.vals * (size_t)g_tnru.cap);
+  }
+  g_tnru.names[g_tnru.n] = sp_xstrdup(nm); g_tnru.vals[g_tnru.n++] = (signed char)v;
+  return v;
+}
+static int table_name_reached_unseen_scan(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
     const char *v = nt_str(nt, id, "value");
@@ -2771,6 +2790,17 @@ static int table_name_reached_unseen(Compiler *c, const char *nm) {
     }
   return 0;
 }
+/* Does call id sit in a block or a lambda of its def (or of the top level)? */
+static int table_call_in_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = par[id]; n >= 0; n = par[n]) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (k == NK_DefNode) return 0;
+  }
+  return 0;
+}
 /* May call id, named as method m, run m: its receiver's type says so, or
    does not tell. A program class's instance reaches the methods of its
    class and of its ancestors, and of a descendant's that it may be; a bare
@@ -2784,8 +2814,11 @@ static int table_call_may_reach(Compiler *c, int id, const Scope *m) {
     return 1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    /* (in a block, self is the def's unless an instance_eval or an
+       instance_exec runs it: any class's) */
     Scope *cs = comp_scope_of(c, id);
-    return !cs || ivar_scope_reaches(c, cid, cs) || cs->class_id < 0;
+    return !cs || cs->def_node < 0 || cs->class_id < 0 || ivar_scope_reaches(c, cid, cs) ||
+           table_call_in_block(c, id);
   }
   TyKind rt = infer_type(c, recv);
   if (!ty_is_object(rt)) return rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_NIL;
@@ -2822,6 +2855,14 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (!req || tw->depth >= 64) return 0;
   int *at = table_walk_slot(tw, lv, 0);
   if (at && *at == -2) return 0;   /* (the walk came back to it) */
+  if (at && *at <= -3) return -3 - *at;   /* (its verdict, found earlier in this table's check) */
+  /* (a write in the body, `peek = method(:s) if a == 1`, hands it a value
+     no caller sees) */
+  for (int w = comp_lvw_first(c, nm); w >= 0; w = comp_lvw_next(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    Scope *ws = comp_scope_of(c, w);
+    if (wn && sp_streq(wn, nm) && ws && scope_local(ws, nm) == lv) return 0;
+  }
   if (table_name_reached_unseen(c, mn)) return 0;
   *table_walk_slot(tw, lv, 1) = -2;
   tw->depth++;
@@ -2837,7 +2878,7 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
     else if (ak == 1) k = 1;
   }
   tw->depth--;
-  *table_walk_slot(tw, lv, 0) = -1;
+  *table_walk_slot(tw, lv, 0) = tw->budget >= 0 ? -3 - k : -1;
   return k;
 }
 static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {

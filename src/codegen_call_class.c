@@ -6251,7 +6251,10 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   int vm = is_instance_method_list(name) ? method_list_vis_mask(name) : 0;
   int im_pub = (vm >> SP_VIS_PUBLIC) & 1, im_prot = (vm >> SP_VIS_PROTECTED) & 1, im_priv = (vm >> SP_VIS_PRIVATE) & 1;
   if (vm && emit_core_class_method_list(c, id, b, nt, name, recv, argc, argv)) return 1;
-  if (!vm || argc != 1 || nt_kind(nt, argv[0]) != NK_FalseNode) return 0;
+  /* (nil reads as false on a class held in a value; on self or a constant the list's readers of the table take
+     `(false)` alone, list_cells_shape) */
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode, ak = argc == 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+  if (!vm || (ak != NK_FalseNode && (ak != NK_NilNode || rk == NK_SelfNode || nt_is_const_ref_kind(rk)))) return 0;
   /* (a constant's, a class body's self's or a class-tag arm's class, cplan_class_receiver) */
   int ci2 = cplan_class_receiver(c, recv, ELAB_GAIN_METHODS);
   /* (a receiverless one in a block of a class body that keeps self, an iterator's: the body's class, list_cells_shape) */

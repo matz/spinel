@@ -11565,19 +11565,7 @@ void emit_cell_elem_type(Compiler *c, LocalVar *lv, Buf *b) {
   buf_puts(b, "sp_int");
 }
 
-/* True if the AST subtree at `id` has a YieldNode, not crossing DefNode. */
-int proc_body_has_yield(Compiler *c, int id) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(c->nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_YieldNode) return 1;
-  if (ty_k == NK_DefNode) return 0;
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (proc_body_has_yield(c, ch)) return 1; }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (proc_body_has_yield(c, ids[k])) return 1; }
-  return 0;
-}
+/* proc_body_has_yield is defined in call_plan.c. */
 
 /* True if the subtree at `id` runs the block its method was given: a
    yield, or a call of the method's own `&blk` (`blk.call(x)`), which the

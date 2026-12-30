@@ -12459,31 +12459,7 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* Is binding `nm` one of a one-argument native method bound twice, for a
-   Regexp pattern and for a String (StringScanner#scan), that answer alike?
-   The two in *re and *str: a boxed argument picks one at run time. */
-int native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const NativeMethod **str) {
-  const NativeMethod *mre = NULL, *mstr = NULL, *mn = &c->native_methods[nm];
-  for (int i = 0; i < c->n_native_methods; i++) {
-    const NativeMethod *m = &c->native_methods[i];
-    if (m->class_id != mn->class_id || m->kind != 0 || m->nargs != 1 ||
-        m->rest || !sp_streq(m->name, mn->name)) continue;
-    if (sp_streq(m->args[0], "regexp")) mre = m;
-    else if (sp_streq(m->args[0], "string")) mstr = m;
-  }
-  if (!mre || !mstr || (mn != mre && mn != mstr) || !sp_streq(mre->ret, mstr->ret) ||
-      sp_streq(mre->ret, "cstring") || sp_streq(mre->ret, "cbinstr")) return 0;
-  *re = mre; *str = mstr;
-  return 1;
-}
-
-/* Does such a method's argument node, of type t, go boxed: a value known only
-   at run time, or one that is neither a Regexp nor a String, whose #to_str or
-   TypeError the conversion gives (a literal nil or Boolean raises in
-   emit_native_method_call) */
-int native_pattern_boxes(Compiler *c, int node, TyKind t) {
-  return t != TY_REGEX && t != TY_STRING && t != TY_NIL && t != TY_BOOL && re_lit_index(c, node) < 0;
-}
+/* native_pattern_pair and native_pattern_boxes are defined in call_plan.c. */
 
 /* Such a method (native_pattern_pair) called with a boxed argument: the
    Regexp binding when the value is a Regexp at run time, else the String

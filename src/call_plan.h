@@ -4696,4 +4696,12 @@ int exc_own_method_name(const char *name, int ar);
    and codegen_stmt. */
 enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
 int cplan_is_ver_cell_write(const NodeTable *nt, int st);
+
+/* Pure poly-dispatch, keyword-splat, and exception-reentry queries (call_plan.c). */
+const char *kw_splat_bad_cls(Compiler *c, TyKind t);
+int kw_splat_operand_nilable(Compiler *c, int node, TyKind t);
+LocalVar *poly_anon_kwrest(Compiler *c, int node);
+int poly_kw_empty_literal(const NodeTable *nt, int src);
+int poly_kw_brings_none(Compiler *c, int src);
+int exc_um_skip_swap(int id);
 #endif

@@ -9856,35 +9856,7 @@ int emit_kwh_spread_arg(Compiler *c, int kwh, Buf *b) {
   return any;
 }
 
-/* The class a `**` operand of the settled kind `t` names in CRuby's
-   TypeError, or NULL when it may convert: a Hash is itself, nil carries no
-   keywords, an object that defines #to_hash was already rewritten to call
-   it (desugar_to_hash_splat) and one with method_missing may still answer
-   it, and a boxed value is only known at run time. true and false raise
-   too, but CRuby names the value, which only their boxed check knows
-   (kw_splat_checked_boxed). */
-static const char *kw_splat_bad_cls(Compiler *c, TyKind t) {
-  if (ty_is_hash(t) || t == TY_NIL) return NULL;
-  if (t == TY_BOOL) return "true or false";
-  /* a Class or Module value has no #to_hash; it may be nil, which its
-     boxed check tells apart (kw_splat_operand_nilable) and which names a
-     Module as one */
-  if (t == TY_CLASS) return "Class";
-  /* conv_cls_name_of leaves these to the numeric slots, which convert them */
-  if (t == TY_RATIONAL) return "Rational";
-  if (t == TY_COMPLEX) return "Complex";
-  if (ty_is_object(t) && (ty_object_class(t) < 0 ||
-      comp_name_responder(c, ty_object_class(t), "method_missing", 0) >= 0)) return NULL;
-  return conv_cls_name_of(c, t);
-}
-
-/* May a boxed user object the conversion finds no #to_hash for answer one
-   anyway? Only when some class of the program defines method_missing;
-   otherwise its conversion is a TypeError as surely as a builtin's. A
-   class's own #to_hash is called through the bridge (sp_kw_splat_conv). */
-int kw_splat_user_may_convert(Compiler *c) {
-  return comp_name_answered(c, "method_missing", 0);
-}
+/* kw_splat_bad_cls and kw_splat_user_may_convert are defined in call_plan.c. */
 
 /* Either hook in sp_kw_splat_conv can replace even a borrowed operand
    with a fresh Hash. Use the same class hook test as the dispatcher. */
@@ -9892,51 +9864,8 @@ static int kw_splat_user_to_hash(Compiler *c) {
   return comp_name_answered(c, "to_hash", 0) || prog_has_cls_user_display(c, "to_hash");
 }
 
-/* Can the `**` operand `node`, of the settled kind `t`, be nil at run time? */
-static int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {
-  switch (nt_kind(c->nt, node)) {
-    case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
-    case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode:
-    case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_ArrayNode:
-    case NK_HashNode: case NK_RangeNode: case NK_RegularExpressionNode: case NK_LambdaNode:
-    case NK_TrueNode: case NK_FalseNode:
-      return 0;   /* a literal is never nil */
-    case NK_CallNode: {
-      /* nor is the object `Foo.new` builds, short of a `def self.new` */
-      const char *cn = nt_str(c->nt, node, "name");
-      int rcv = nt_ref(c->nt, node, "receiver");
-      if (cn && sp_streq(cn, "new") && rcv >= 0 &&
-          (nt_is_const_ref_kind(nt_kind(c->nt, rcv)))) {
-        int ci = const_node_class_index(c, rcv);
-        if (ci >= 0 && cplan_user_new(c, node, ci) < 0) return 0;
-      }
-      break;
-    }
-    default: break;
-  }
-  /* the reading emit_boxed boxes a scalar by: its nil beside the value
-     where the value is nilable */
-  if (t == TY_INT)
-    return repr_has_opt(c, node) || box_nullable_arg(c, node) ||
-           nt_kind(c->nt, node) == NK_InstanceVariableReadNode;
-  if (t == TY_FLOAT) return repr_has_opt(c, node) || box_nullable_arg(c, node);
-  /* a Class value holds nil as SP_CLASS_NIL (`BasicObject.superclass`),
-     which it boxes as nil (sp_box_class) */
-  if (t == TY_CLASS) return 1;
-  return needs_root(t);   /* a pointer-backed kind holds nil as NULL */
-}
-
-/* See codegen_internal.h. */
-int kw_splat_checked_boxed(Compiler *c, int node) {
-  TyKind t = repr_as_ty(c, node);
-  return t == TY_BOOL || (kw_splat_bad_cls(c, t) && kw_splat_operand_nilable(c, node, t));
-}
-
-/* See codegen_internal.h. */
-int kw_splat_raises(Compiler *c, int node) {
-  TyKind t = repr_as_ty(c, node);
-  return t == TY_BOOL || (kw_splat_bad_cls(c, t) && !kw_splat_operand_nilable(c, node, t));
-}
+/* kw_splat_operand_nilable, kw_splat_checked_boxed, and kw_splat_raises are
+   defined in call_plan.c. */
 
 /* A `**` operand of a kind kw_splat_bad_cls names, evaluated into g_pre where
    it stands: the TypeError raised outright, or, when the operand may be nil

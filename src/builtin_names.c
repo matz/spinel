@@ -4765,3 +4765,11 @@ int is_cruby_scoped_const(const char *nm) {
   }
   return 0;
 }
+
+int poly_splat_keyed(const char *name) {
+  static const char *const splat_keyed[] = {
+    "slice", "values_at", "fetch_values", "dig", "except", "delete", NULL };
+  if (is_line_read(name)) return 1;
+  for (int k = 0; name && splat_keyed[k]; k++) if (sp_streq(name, splat_keyed[k])) return 1;
+  return 0;
+}

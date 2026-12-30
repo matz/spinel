@@ -1,0 +1,27 @@
+[:read, "mread", "mread"]
+mread
+[:boxed, ["mread", "mstr", "mprep", "a"]]
+[:str, "str", "str"]
+str
+[:acc1, "acc1", "acc1"]
+[:acc2, "acc2", "acc2"]
+[:at1, "at1", "at1"]
+[:at2, "at2", "at2"]
+[:af, "af", "af", false]
+[:prep, "prep", "prep"]
+prep
+[:meval, "me", "me"]
+[:mexec, "mx", "mx"]
+[:ceval, "ce", "ce"]
+[:cexec1, "cx1"]
+[:cexec2, "cx2", "cx2"]
+[:cnew, "cn", "cn"]
+[:pub1, "pub1", :t1, [:tag, :tag=, :to_s, :to_s=], [:secret]]
+[:pub2, "pub2", "pub2"]
+[:priv, "priv", "priv"]
+[:priv_err, "private method 'to_s' called"]
+[:prot, "prot2", "prot1"]
+[:prot_err, "protected method 'to_s' called"]
+[:insp, "<ins1>", "<ins2>", ["<ins1>", "<ins2>", "\"a\""]]
+<ins1>
+<ins2>

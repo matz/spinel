@@ -4721,7 +4721,7 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Evaluate a forwarded block once after the arguments and keep it alive across the loop. */
-static int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
+int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
   Buf pp = {0};
   CgPre saved = cg_pre_enter(b, g_indent);
   int pb = resolve_forwarded_block(c, blk);
@@ -17044,6 +17044,9 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
 static void emit_poly_str_array_call(Compiler *c, int id, int recv, const char *fn, const char *name,
                                      TyKind at, Buf *b) {
   Buf eb; memset(&eb, 0, sizeof eb);
+  /* Report the method named before each_char and each_line became chars and lines. */
+  const char *written = nt_str(c->nt, id, "written_name");
+  if (written) name = written;
   buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", name);
   /* (boxed as the general Array where a store of another kind reaches the box: box_lift_arr) */
   const char *to_pa = repr_as_ty(c, id) == TY_POLY && repr_array_box_lift(c, id, at)

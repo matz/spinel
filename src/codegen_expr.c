@@ -6158,7 +6158,13 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
          line (#4139). The prelude keeps them in source order. */
       for (int j = 0; j < ln - 1; j++) emit_stmt(c, lb[j], g_pre, g_indent);
       int tail = lb[ln - 1];
-      if (fo || fbox || fempty || node_diverges(c, nt_paren_single(nt, tail)))
+      /* ...and an arm with no value of its own (a call no class of the receiver
+         answers, whose arms all raise) is held boxed or is void: beside a typed
+         result it is run, and the slot takes its own nil */
+      TyKind tt = repr_as_ty(c, tail);
+      int fnone = fres != TY_POLY && !ty_is_untyped(fres) &&
+                  (ty_is_nil_or_void(tt) || (tt == TY_UNKNOWN && nt_is_cond_kind(nt_kind(nt, nt_paren_single(nt, tail)))));
+      if (fo || fbox || fempty || fnone || node_diverges(c, nt_paren_single(nt, tail)))
         emit_ternary_arm_o(c, tail, fres, fo, b);
       else emit_expr(c, tail, b);
       return 1;
@@ -7578,6 +7584,12 @@ static void emit_yield_value(Compiler *c, int id, Buf *b) {
     vp_climb(c->nt, codegen_node_parents(c, id), id, VPS_ALL & ~VP_WRITES, &up);
     if (up.kind == VPU_ENDED && up.parent >= 0 && vp_is_value_edge(c->nt, up.parent, up.node, VP_WRITES))
       r = repr_of(c, up.parent);
+    else {
+      /* The right operand supplies the result. The left still goes through the truth test. */
+      int op = codegen_node_parents(c, id)[id];
+      if (op >= 0 && nt_is_logical_op_kind(nt_kind(c->nt, op)) && nt_ref(c->nt, op, "right") == id)
+        r = repr_of(c, op);
+    }
   }
   if (r.kind == RK_BOXED || ty_is_nil_void_or_unknown(r.as_ty)) buf_puts(b, "sp_box_nil()");
   else if (oint_kind(r.as_ty) && repr_opt_producer(c, id)) buf_puts(b, oint_nil(r.as_ty));

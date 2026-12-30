@@ -122,10 +122,14 @@ void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv)
   buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || ", tv, tv, tv);
   /* (an Integer Range, unless the program's Range has the method itself (`class Range; def each`): the dispatch's
      Range arm takes it, as the key maps it to the reopening) */
-  if (an_builtin_reopen_owner(c, id, CORE_RANGE, name) < 0) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || ", tv);
-  buf_printf(b, "_t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_ENUMERATOR || "
-                "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE",
-             tv, tv, tv, tv);
+  int own_range = an_builtin_reopen_owner(c, id, CORE_RANGE, name) >= 0;
+  if (!own_range) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || ", tv);
+  /* (and a Range of other ends, where the reopening takes self boxed: the kinds the key maps to it) */
+  int own_ends = own_range && g_range_self_boxed;
+  if (!own_ends) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_STR_RANGE || ", tv);
+  buf_printf(b, "_t%d.cls_id == SP_BUILTIN_ENUMERATOR", tv);
+  if (!own_ends) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE", tv);
+  if (!own_ends || g_range_walk_owned) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE", tv);
   /* an IO walks its lines for Enumerable's names, unless the program's
      reopening of IO or File has the method; it has no index */
   if ((!name || !sp_streq(name, "index")) && an_builtin_reopen_owner(c, id, CORE_IO, name) < 0 &&
@@ -1742,7 +1746,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       /* the value only lands when the result slot can hold it: poly boxes
          it, an exactly matching concrete slot takes it raw, anything else
          keeps the call for its effect and leaves the seed */
-      if (ret == TY_POLY && pop == P0_GETBYTE)
+      if (res == TY_IO && (ret == TY_POLY || ret == TY_IO))
+        buf_printf(b, ret == TY_POLY ? "%s; _t%d = _t%d" : "%s; _t%d = (sp_File *)_t%d.v.p", ioex, tr, tv);
+      else if (ret == TY_POLY && pop == P0_GETBYTE)
         buf_printf(b, "_t%d = sp_box_oint(%s)", tr, ioex);
       else if (ret == TY_POLY && res != TY_VOID) {
         buf_printf(b, "_t%d = ", tr);
@@ -1921,6 +1927,8 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
     /* The builtin and Enumerable fallback can use a zero-arg call's block
        even when every user arm ignores it. Stage the same Proc for both. */
     if (zero_arg && blk_tmp < 0 && poly_blk_prearm_name(name))
+      blk_tmp = hoist_dispatch_blk_proc(c, id, cblk);
+    if (blk_tmp < 0 && nt_call_has_block_arg(nt, id) && poly_count_needs_blk(c, id, name))
       blk_tmp = hoist_dispatch_blk_proc(c, id, cblk);
   }
   if (callable_shape) blk_tmp = callable_prearm_blk(c, id, name, blk_tmp);
@@ -2655,6 +2663,8 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       buf_printf(b, " case SP_BUILTIN_IO: ");
       if (ret == TY_POLY)
         buf_printf(b, "sp_File_flush((sp_File *)_t%d.v.p); _t%d = _t%d;", tv, tr, tv);
+      else if (ret == TY_IO)
+        buf_printf(b, "sp_File_flush((sp_File *)_t%d.v.p); _t%d = (sp_File *)_t%d.v.p;", tv, tr, tv);
       else
         buf_printf(b, "_t%d = sp_File_flush((sp_File *)_t%d.v.p);", tr, tv);
       buf_puts(b, " break;");
@@ -4693,6 +4703,7 @@ static void emit_poly_default_generic(Compiler *c, int id, int recv, const char 
   int kwvmark = g_argov.n;
   if (kw->kwtmp && bop_share_named(BOP_ANY_ARRAY, name) != BSH_PACK)
     bind_poly_kw_temps(c, kw);
+  if (!obj_arity && !sum_done && !root_whole && dl_open) emit_poly_count_raises(c, id, name, T->tv, blk_tmp2, b);
   if (!obj_arity && !sum_done && !root_whole && (!dl_open ||
       (!(answer = emit_poly_aset_default(c, name, T->argc, T->atmp, T->atmp_ty, T->atmp_h, T->ret, T->tv, T->tr, b) ? 2 : 0) &&
        !(answer = emit_poly_builtin_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h,
@@ -4900,10 +4911,16 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
    for the zero-argument dispatch (done 0) the raise when it declines; done
    -1 is the dispatch with arguments, which leaves the switch as it is. */
 void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
-                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int done,
-                            Buf *b) {
+                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
+                            int blk_tmp, int done, Buf *b) {
   if (done > 0) return;
-  int kept = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, 1, b);
+  Buf raises = {0};
+  emit_poly_count_raises(c, id, name, tv, blk_tmp, &raises);
+  int counted = raises.p != NULL;
+  if (counted) buf_printf(b, " default:%s", raises.p);
+  free(raises.p);
+  int kept = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, !counted, b);
+  if (!kept && counted && done < 0) buf_puts(b, " break;");
   if (g_plan_check)
     pa_observe(PA_TRIAL, PA_KEY_TRIAL + (done < 0 ? PT_DEFAULT_N : PT_DEFAULT0), -1, TY_UNKNOWN, kept);
   /* (a vcall on a boxed self that no class's arm takes, where the owner gives the undefined raise on every self
@@ -4911,8 +4928,8 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   /* (so is one on the self a Proc's body runs with, which a rebinding gave it: no arm took that self) */
   int rself_vcall = recv >= 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
   if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
-    buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
-                  "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
+    buf_printf(b, "%s sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
+                  "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", counted ? "" : " default:", name, tv, tv);
   else if (!kept && done == 0) {
     enum { LD_NONE = 0, LD_SHL, LD_EACH };
     static const PolyNameArm k_last_def[] = {
@@ -4921,7 +4938,7 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
     };
     const PolyNameArm *la = POLY_NAME_FIND(k_last_def, name);
     int lop = la ? la->op : LD_NONE;
-    buf_puts(b, " default:");
+    if (!counted) buf_puts(b, " default:");
     if (lop == LD_SHL)
       buf_printf(b, " (void)sp_poly_shl_builtin_n(_t%d, 0, NULL); break;", tv);
     else if (!(lop == LD_EACH && emit_enum_copy_miss_raise(c, id, name, tv, b)))

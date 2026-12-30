@@ -575,6 +575,8 @@ int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char
 void sp_command_ask(void);   /* lib/sp_system.c: before system's argv is made or a spawn's redirections are opened */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
 int sp_process_open_redirect(const char *path, int slot, int *owned);
+void sp_process_spawn_redir_clear(void);
+sp_bool sp_process_system_redir_err(void);
 void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond);   /* lib/sp_poly_cold.c: as below, with the ArgumentError message of the position */
 void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned);   /* lib/sp_poly_cold.c: [:child, n] for a standard slot names a descriptor the options redirect */
 void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */
@@ -6171,8 +6173,6 @@ static SP_O0_INLINE sp_int sp_poly_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparab
 }
 /* Lexicographic <=> between two boxed int arrays (Array#<=> over int elems),
    so Array#max/min/sort work on an array of int pairs ([delta, idx] tuples). */
-/* sp_poly_cmp_int_arrays: moved to lib/sp_cold.c */
-sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
 /* CRuby's Comparable operators raise on incomparable operands ("comparison
    of Float with nil failed"), they do not answer false. */
 const char *sp_poly_class_name(sp_RbVal v);
@@ -12733,6 +12733,7 @@ sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, 
    stdio handle the sp_File surface expects (#2788). */
 sp_File *sp_File_open_flags(const char *path, sp_int fl);
 sp_File *sp_File_open_flags_perm(const char *path, sp_int fl, sp_oint perm);
+sp_File *sp_File_open_extra(const char *path, const char *mode, sp_oint perm, sp_int flags);
 sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
 /* The same open, with a mode whose kind only the run time knows: a value read
    out of a mixed container, or a flags word a caller computed into a boxed
@@ -12741,11 +12742,14 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
    argument's static type, and this is the arm for when there is none to pick
    by (#4596). A nil mode is CRuby's default "r". A nil perm is 0666, which
    both callees read it as. */
-static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
+static SP_O0_INLINE sp_File *sp_File_open_val_flags(const char *path, sp_RbVal mode, sp_oint perm, sp_oint flags) {
+  sp_int extra = flags.nil ? 0 : flags.v;
   if (mode.tag == SP_TAG_INT || mode.tag == SP_TAG_BIGINT)
-    return sp_File_open_flags_perm(path, sp_poly_to_i(mode), perm);
-  if (mode.tag == SP_TAG_NIL) return sp_File_open_perm(path, "r", perm);
-  return sp_File_open_perm(path, sp_poly_arg_str_chk(mode), perm);
+    return sp_File_open_flags_perm(path, sp_poly_to_i(mode) | extra, perm);
+  return sp_File_open_extra(path, mode.tag == SP_TAG_NIL ? "r" : sp_poly_arg_str_chk(mode), perm, extra);
+}
+static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
+  return sp_File_open_val_flags(path, mode, perm, sp_oint_nil());
 }
 /* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
    (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
@@ -13464,6 +13468,7 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e);
 /* the call a generator stands for, for its #inspect (sp_Enumerator.insp_meth) */
 sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg);
+sp_Enumerator *sp_enum_given_arg(sp_Enumerator *e, const char *meth, sp_RbVal arg);
 sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v);
 int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);

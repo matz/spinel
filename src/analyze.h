@@ -890,8 +890,9 @@ int elab_method_edit_unrecorded(Compiler *c, const char *name);
    module's private one and a class's public one)? */
 int elab_method_vis_varies(Compiler *c, const char *name);
 /* May a visibility word name the method on the chain of cls (sg: its singleton's), whatever the point: a word in an
-   ancestor's body, or any word of the name where the record does not hold the chain? */
-int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name);
+   ancestor's body, or any word of the name where the record does not hold the chain?
+   With inherited_only, skip owners with a definition. elab_version_vis checks the visibility of each definition. */
+int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int inherited_only);
 /* ...is every entry of `name` a def or a visibility word that runs whenever
    the program does (on a straight-line path, under no condition, not cut
    short by a raise, in no body), so that the record's answer at a point is
@@ -1400,6 +1401,9 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* ...is the def `node` the one version of cls's singleton method `name` the record holds so far, while the walk makes
+   it too? */
+int elab_only_cmethod_yet(Compiler *c, int cls, const char *name, int node);
 /* ...those a super in the def `node` may reach, cls the class it looks from: none past a class whose one def of the
    name surely ran before node did, which hides them for good. A mixin's def hides nothing, as its include may come
    later. */
@@ -2587,6 +2591,8 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written);
 /* Visit the public parameters of a ParametersNode in Ruby reflection order.
    The name is NULL for a nameless slot. Return the Proc arity for this view. */
 typedef void (*ParamVisitor)(void *data, const char *kind, const char *name);
+/* Is nm one of Struct's own instance methods that a super from an object's own def reaches (sg_guard_params)? */
+int struct_own_method(const char *nm);
 int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visit, void *data);
 
 int ie_kwhash_value(Compiler *c, int kwhash, const char *name);

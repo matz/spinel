@@ -539,6 +539,7 @@ typedef struct {
   int sock_name;         /* boxed temp of the name of the lookup on Socket whose table has been asked, or 0 (emit_sock_const_lookup) */
   int sock_own;          /* set while that lookup's arms are written: they are Object's constants alone */
   int cget_cls;          /* class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
+  int cget_miss;         /* label of the current const_get's const_missing fallback, or 0 */
   int prot_guard_id;     /* call whose open protected form is being written, or -1 (codegen_call.c) */
   int case_opts_node;    /* case mapping whose options have run, or -1 (codegen_call.c) */
   int paren_raised_node; /* ParenthesesNode whose emission just ended in a raise helper, or -1 (emit_paren_value) */
@@ -1954,6 +1955,9 @@ int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
+/* The condition that a statement giving the object `obj` (a C expression), of singleton class k, a method `name` of its
+   own has run; 0, with nothing written, where the object's class id alone tells */
+int emit_sg_name_run(Compiler *c, int k, const char *name, const char *obj, Buf *b);
 int sg_body_guards(Compiler *c, const Scope *s);
 void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
@@ -2702,6 +2706,8 @@ int ie_self_outside(Compiler *c, int node, CgSelfState *out);   /* the self arou
 void ie_frame_scope(Compiler *c, int frame, int outside, int *moved);   /* ...and the class-method scope around them */
 int ie_frame_depth(void);              /* instance_eval splices in flight (EmitUnitState) */
 void ie_frame_depth_reset(int d);
+int env_read_skip_mark(void);         /* the call emitted past its read through ENV (emit_call_env_box_read), for a refusal to put back */
+void env_read_skip_reset(int id);
 int lazy_alias_write_suppressible(Compiler *c, int write);  /* lazy-alias write whose uses all force it */
 int lazy_alias_src_hoist(Compiler *c, int write);           /* ...the source it evaluates once, or -1 */
 int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
@@ -2861,9 +2867,10 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b);
 int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj, const char *ov, Buf *b);
 int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char *ov, int raw_alloc, Buf *b);
 int class_value_new_kw_handles_struct(Compiler *c, int id, int ci);
-/* True when emit_ds_hash_materialize runs keyword code with an effect ahead
-   of the call's positionals: a kwh_merged call's merged hash, or a first
-   `**` operand with a side effect that it evaluates. */
+/* True when emit_ds_hash_materialize evaluates keyword code ahead of the
+   call's positionals: a kwh_merged call's merged hash, or a first `**`
+   operand that it materializes (which may read state mutated by a preceding
+   positional argument). */
 int kwh_runs_ahead(Compiler *c, Scope *m, int kwh);
 /* True when the literal keys of the keyword hash `kwh` into `m` do not come
    in the order `m` binds them: a key names a keyword parameter ahead of an

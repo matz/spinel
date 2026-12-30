@@ -1482,7 +1482,7 @@ typedef struct { char *mod; char *name; FfiField *fields; int nfields; char *hea
 enum { FFI_SM_NONE = 0, FFI_SM_NEW, FFI_SM_GET, FFI_SM_SET };
 typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib names, or "" */
 typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags, or "" */
-typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
+typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inline C translation-unit fragment; node: its call */
 
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
@@ -1972,6 +1972,7 @@ typedef struct {
   int *class_def_head, *class_def_next;   /* def node -> class index (comp_class_of_def), same buckets */
   int *class_cname_slots, class_cname_cap, class_cname_n; /* c_name -> class index + 1 (comp_class_mangled_name_exists) */
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
+  int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers
@@ -2782,7 +2783,7 @@ void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes sha
 void comp_name_locals(Compiler *c, int from);
 /* Why a def of an object's own tests at its head whether it has run (its "sg_guarded"): the class's method of the name
    takes other parameters, or, where the class has none, Kernel's answers */
-enum { SG_GUARD_PARAMS = 1, SG_GUARD_KERNEL = 2 };
+enum { SG_GUARD_PARAMS = 1, SG_GUARD_KERNEL = 2, SG_GUARD_STRUCT = 4 };
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */
 
@@ -3251,6 +3252,9 @@ static inline int singleton_visible_ci(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return ci;
   return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
 }
+/* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
+   (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */
+int        comp_basic_standin(const Compiler *c, int k);
 int        comp_class_anonymous(Compiler *c, int ci);
 int        comp_has_sclass_values(Compiler *c);
 const char *comp_class_display_fn(Compiler *c);
@@ -3287,6 +3291,7 @@ int        const_writes_may_hold_class(Compiler *c, int node); /* ...by its writ
 int        const_writes_hold_value(Compiler *c, const char *key);
 int        const_class_value_only(Compiler *c, int node); /* constant slot that may hold a class known only at run time */
 int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *name); /* call's user class method of the name on it */
+int        class_self_user_cmethod(Compiler *c, int call, int node, const char *name); /* ...a class method's self, too */
 /* May the class value `node` answer Class's superclass, ancestors, subclasses or included_modules by a class method of the
    program's own: the class it names has one, or some class does and the run decides which class it is? */
 int        class_relatives_own(Compiler *c, int call, int node, const char *name);
@@ -3952,6 +3957,7 @@ int        comp_comparable_precedes(Compiler *c, int id, int cid, const char *na
 int        comp_comparable_closed(Compiler *c, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
+int        struct_walks_own_each(Compiler *c, int k);   /* do Enumerable's methods on an object of class k walk an #each the program writes, k a Struct? */
 int        struct_each_hand_written(Compiler *c, int ci);   /* is Struct class ci's #each one the program writes, that does not yield the members? */
 int        comp_enum_prepended(Compiler *c, int cid);   /* Enumerable prepended by it or a superclass */
 int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask an object's own size */

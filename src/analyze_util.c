@@ -2755,6 +2755,7 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   nt_node_set_ref(nt, wrap, "arguments", args);
   nt_node_set_ref(nt, wrap, "block", -1);
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, wrap, 1);
+  nt_node_set_int(nt, wrap, "recv_hop", 1);   /* (no call of the program's: enum_container_walks) */
   nt_node_set_ref(nt, id, "receiver", wrap);
   /* (reverse_each starts from the end: a String Range with none raises its
      error, not to_a's) */
@@ -3376,6 +3377,13 @@ int class_name_reader_argc_raises(Compiler *c, int id, const char *nm, int argc,
 int class_recv_user_cmethod(Compiler *c, int call, int node, const char *name) {
   int ci = class_recv_static_ci(c, node);
   return ci >= 0 ? call_target(c, call, ci, name, CT_CMETHOD, NULL) : -1;
+}
+
+int class_self_user_cmethod(Compiler *c, int call, int node, const char *name) {
+  int mi = class_recv_user_cmethod(c, call, node, name);
+  if (mi >= 0 || cplan_builtin_call(c, call) || (node >= 0 && nt_kind(c->nt, node) != NK_SelfNode)) return mi;
+  const Scope *s = comp_scope_of(c, call);
+  return s && s->is_cmethod && s->class_id >= 0 ? call_target(c, call, s->class_id, name, CT_CMETHOD, NULL) : -1;
 }
 
 /* See the header. */

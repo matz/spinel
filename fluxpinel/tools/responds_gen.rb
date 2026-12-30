@@ -10,6 +10,8 @@
 # of its singleton class, its own private instance methods, its
 # superclass and its ancestors. src/responds.c
 # walks the ancestors, so a method is in the row of its owner only.
+# The other builtin classes and modules (Process::Status) have a short row
+# each, for the methods that a script does not redefine (src/host.c).
 
 EXTRA = %w[MatchData Set Thread Thread::Backtrace::Location Thread::Queue
            Thread::SizedQueue Thread::Mutex Thread::ConditionVariable Fiber
@@ -70,6 +72,17 @@ rows = mods.each_with_index.map do |m, i|
 end
 puts "static const FxRespondRow fx_rs_rows[] = {"
 puts rows
+puts "};"
+others = (base.keys - mods).reject(&:singleton_class?).select(&:name).sort_by(&:name).filter_map do |m|
+  inst, sing, priv = base[m]
+  [m.name, inst + priv, sing] unless (inst + priv + sing).empty?
+end
+others.each_with_index do |(_, inst, sing), i|
+  puts c_list("fx_rs_oi#{i}", inst)
+  puts c_list("fx_rs_os#{i}", sing)
+end
+puts "static const FxOtherRow fx_rs_others[] = {"
+others.each_with_index { |(name, _, _), i| puts "  { #{c_str(name)}, fx_rs_oi#{i}, fx_rs_os#{i} }," }
 puts "};"
 # The names of the classes of Errno. CRuby has the same names on each
 # system: a name that the system gives no number is Errno::NOERROR.

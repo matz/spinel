@@ -1,0 +1,7 @@
+undefined method 'as_doc' for an instance of Foo
+"foo"
+"foo"
+[Foo, 1]
+3
+"shown"
+:height

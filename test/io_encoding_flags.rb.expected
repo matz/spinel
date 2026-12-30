@@ -1,0 +1,12 @@
+["h\xC3\xA9y\n", #<Encoding:US-ASCII>]
+["h\xC3\xA9y\n", #<Encoding:BINARY (ASCII-8BIT)>]
+["h\xC3\xA9y\n", #<Encoding:BINARY (ASCII-8BIT)>]
+["h\xC3\xA9y\n", #<Encoding:UTF-8>]
+["h\xC3\xA9y\n", #<Encoding:US-ASCII>]
+["h\xC3\xA9y\n", #<Encoding:US-ASCII>]
+["h\xC3\xA9y\n", #<Encoding:UTF-8>]
+Errno::EEXIST
+Errno::EEXIST
+TypeError
+Errno::EEXIST
+"héy\n"

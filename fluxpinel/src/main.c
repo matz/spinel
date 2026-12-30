@@ -144,6 +144,24 @@ static void fx_gem_load_path(void) {
 #endif
 }
 
+/* Whether path is a file of those gem directories: IRB gives a Hash of its own an inspect. */
+static int fx_irb_library(const char *path) {
+#ifdef FX_IRB_LIBS
+  const char *p = FX_IRB_LIBS;
+#elif defined(FX_GEM_DIRS)
+  const char *p = FX_GEM_DIRS;
+#else
+  const char *p = "";
+#endif
+  while (path && *p) {
+    const char *end = strchr(p, FX_PATH_SEP);
+    const size_t n = end ? (size_t)(end - p) : strlen(p);
+    if (n && !strncmp(path, p, n) && path[n] == '/') return 1;
+    p += n + (end ? 1 : 0);
+  }
+  return 0;
+}
+
 static const char *fx_irb_port;   /* --irb-port PORT, as given */
 
 /* Whether s is a port number. */

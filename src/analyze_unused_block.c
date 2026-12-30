@@ -148,6 +148,15 @@ static void ub_defining_call(UbProgram *u, int id, const char *nm) {
     return;
   }
   if (sp_streq(nm, "const_set") && an == 2) ub_const_written(u, vis_arg_name(nt, av[0]));
+  /* The recorder lists the owner first, then the method name and, for an alias, the original name. */
+  int cext_alias = sp_streq(nm, "__cext_alias");
+  if (cext_alias || sp_streq(nm, "__cext_method")) {
+    for (int k = 1; k < an && k <= 1 + cext_alias; k++) {
+      const char *lit = vis_arg_name(nt, av[k]);
+      if (lit) ub_define(u, lit, 1, id);
+    }
+    return;
+  }
   /* (the text of one, or a function of C's that may take a callback) */
   static const char *const evals[] = { "eval", "class_eval", "module_eval", "instance_eval", NULL };
   for (int i = 0; evals[i]; i++) if (sp_streq(nm, evals[i]) && an > 0 && nt_ref(nt, id, "block") < 0) u->any = 1;

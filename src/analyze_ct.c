@@ -3378,8 +3378,9 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
     return 1;
   }
-  /* (a value the run does not know, read by a define_method's block: the hidden local that holds it) */
-  if (v && v->v.k == CT_CODE && v->v.tmp && !b->fx && !b->each && nt_kind(nt, par) != NK_DefinedNode &&
+  /* (a value the run does not know, read by a define_method's block or a statement left as written: the hidden local
+     that holds it, which nothing writes again) */
+  if (v && v->v.k == CT_CODE && v->v.tmp && (!b->fx || b->residual) && !b->each && nt_kind(nt, par) != NK_DefinedNode &&
       nt_kind(nt, par) != NK_BlockArgumentNode) {
     if (b->apply) ct_prom_spell(nt, id, ct_hidden_name(b, v->v.tmp));
     return 1;
@@ -3505,6 +3506,19 @@ static int ct_const_reads_alike(const CtBind *b, int id, int lv) {
   return elab_const_at(b->c, def, nm, p, &at_def) == ELAB_YES &&
          elab_const_at(b->c, b->call, nm, p, &at_call) == ELAB_YES && at_def && at_def == at_call &&
          elab_const_written_only_by(b->c, nm, at_def);
+}
+
+/* ...and the constant a parameter's default reads (f->in_def), a builtin class or one write's, at the call? */
+static int ct_default_reads_alike(Compiler *c, const CtEnv *e, const CtFx *f, int call) {
+  int def = e->frames[f->frame].def;
+  const char *nm = nt_str(c->nt, f->block, "qc_orig_name");
+  if (!nm) nm = nt_str(c->nt, f->block, "name");
+  if (!nm) return 0;
+  LoadPoint p = elab_point_of(c, call);
+  const LrDef *at_def = NULL, *at_call = NULL;
+  int in_def = elab_const_at(c, def, nm, p, &at_def), in_call = elab_const_at(c, call, nm, p, &at_call);
+  if (in_def == ELAB_NO && in_call == ELAB_NO) return elab_builtin_class_stays(c, nm);
+  return in_def == ELAB_YES && in_call == ELAB_YES && at_def && at_def == at_call && elab_const_written_only_by(c, nm, at_def);
 }
 
 /* Is call `id`, in a macro's residual, a read of self's name: `self.name`,
@@ -5284,6 +5298,21 @@ static int ct_ran_dm_refusal(const NodeTable *nt, const CtEnv *e) {
   return 0;
 }
 
+/* Did the run declare an accessor by a name its call computes? Where the program has an attr_* method of its own
+   anywhere, no refusal marks the call. */
+static int ct_declared_computed(const NodeTable *nt, const CtEnv *e) {
+  for (int f = 0; f < e->nfx; f++) {
+    int n = 0;
+    const int *av = e->fx[f].k == CT_FX_ATTR && nt_kind(nt, e->fx[f].site) == NK_CallNode ? nt_call_args(nt, e->fx[f].site, &n) : NULL;
+    for (int i = 0; i < n; i++) if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode) return 1;
+  }
+  return 0;
+}
+/* Did the run take an argument or a default it does not know (`field :a, String`)? The first try stops at one. */
+static int ct_took_unknown(const CtEnv *e) {
+  for (int f = 0; f < e->nfx; f++) if (e->fx[f].k == CT_FX_CODE && !e->fx[f].names) return 1;
+  return 0;
+}
 /* Did the run follow the class's own attr_* method, one that may call Module's (super)? What the run defines, nothing
    too, is what the call does: left as written, it would declare its arguments and run no method. */
 static NtWalkAction ct_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
@@ -5644,7 +5673,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
   CtVal answer; memset(&answer, 0, sizeof answer);
-  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e)))), defs = 0;
+  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);
@@ -5657,7 +5686,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     if (k == CT_FX_EVAL) ok = ct_text_stmts(c, h, frame, cls, p, &e, tid, tn, f, &tid[f], &tn[f]);
     defs += k == CT_FX_DEFINE_METHOD || (k == CT_FX_ATTR && !visibility_of_name(e.fx[f].name)) || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET || k == CT_FX_CVAR_SET;
     ok = ok && ((k == CT_FX_CVAR_SET && class_def_opens_cref(nt, frame) && !nt_pass_flag(nt, frame, NT_PF_BLOCK_MADE_BODY)) ||
-                (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
+                (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0 && (!e.fx[f].in_def || ct_default_reads_alike(c, &e, &e.fx[f], call))) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);

@@ -74055,8 +74055,11 @@ static int rbself_by_name_cmp(const void *a, const void *b) {
   int r = !x->name ? (y->name ? -1 : 0) : !y->name ? 1 : strcmp(x->name, y->name);
   return r ? r : (x->i > y->i) - (x->i < y->i);
 }
+static int rbself_same_path(const NodeTable *nt, int a, int b);
+/* (mpath >= 0: only the bodies written under that path, `module Random::Formatter`, and not another
+   module of the same last name) */
 static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByName *byn, int n, const char *cn,
-                               char **defs, int cap) {
+                               int mpath, char **defs, int cap) {
   int lo = 0, hi = n;
   while (lo < hi) {   /* (the first entry not below cn) */
     int mid = (lo + hi) / 2;
@@ -74065,6 +74068,10 @@ static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByNam
   }
   int nd = 0;
   for (int k = lo; k < n && byn[k].name && sp_streq(byn[k].name, cn); k++) {
+    if (mpath >= 0) {
+      int cp2 = class_def_path(nt, list[byn[k].i]);
+      if (cp2 < 0 || !rbself_same_path(nt, cp2, mpath)) continue;
+    }
     int b2 = class_def_body(nt, list[byn[k].i]);
     int bn2 = 0; const int *bs2 = b2 >= 0 ? nt_arr(nt, b2, "body", &bn2) : NULL;
     for (int q = 0; q < bn2 && nd < cap; q++)
@@ -75068,7 +75075,7 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
         const char *host = mn ? rbself_module_host_indexed(c, nt, mix, nmix, stmt_cls, n0, mn, mpath) : NULL;
         if (!host) continue;
         char *defs[512];
-        int nd = rbself_defs_by_name(nt, mods, byn, nmods, mn, defs, 512);
+        int nd = rbself_defs_by_name(nt, mods, byn, nmods, mn, mpath, defs, 512);
         int h = 0;
         while (h < nhc && !sp_streq(hc[h].host, host)) h++;
         if (h == nhc) {

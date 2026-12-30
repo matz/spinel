@@ -28,3 +28,18 @@ class Random
   include ::Random::Twice
 end
 p Random.new.twice.bytesize
+
+# another module of the same last name, with a method of the builtin's name,
+# leaves the bare call the builtin's
+module Random::Pick
+  def pick_bytes = bytes(2)
+end
+module Other
+end
+module Other::Pick
+  def bytes(n) = "other"
+end
+class Random
+  include Random::Pick
+end
+p Random.new.pick_bytes.bytesize

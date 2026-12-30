@@ -10158,7 +10158,8 @@ static int cvm_str_cmp(const void *x, const void *y) { return strcmp(*(const cha
    equal?` in M's singleton, a method_missing that takes an undefined
    extend's call, an own send or class_eval that carries it), and no
    prepend at all (`M.singleton_class.prepend(W)`, W with `include
-   Kernel`, puts Kernel#=== in front), and no constant written twice?
+   Kernel`, puts Kernel#=== in front), and no constant written twice
+   (a `class K` header counts as a write)?
    Asked once per program. */
 static int cvm_program_plain(Compiler *c) {
   static const Compiler *memo_c = NULL;
@@ -10179,7 +10180,8 @@ static int cvm_program_plain(Compiler *c) {
       const char *nm = nt_str(c->nt, i, j ? "value" : "name");
       if (nm && (sp_streq(nm, "prepend") || sp_streq(nm, "prepend_features"))) ok = 0;
     }
-  /* (a constant written twice may move its name to another class) */
+  /* (a constant written twice, or written and opened by a header, may
+     move its name to another class) */
   int nk = 0, nn = 0, cap = 0;
   const NodeKind *wk = elab_const_write_kinds(&nk);
   const char **names = NULL;
@@ -10193,6 +10195,15 @@ static int cvm_program_plain(Compiler *c) {
     }
   if (nn > 1) qsort(names, (size_t)nn, sizeof *names, cvm_str_cmp);
   for (int i = 1; ok && i < nn; i++) if (sp_streq(names[i - 1], names[i])) ok = 0;
+  /* (a write of a name a `class K` or `module M` header also opens) */
+  static const NodeKind hk[] = { NK_ClassNode, NK_ModuleNode };
+  for (int j = 0; ok && nn > 0 && j < 2; j++)
+    NT_FOREACH_KIND(c->nt, hk[j], i) {
+      if (!ok) break;
+      if (nt_int(c->nt, i, "node_bi", 0)) continue;
+      const char *leaf = nt_str(c->nt, nt_ref(c->nt, i, "constant_path"), "name");
+      if (leaf && bsearch(&leaf, names, (size_t)nn, sizeof *names, cvm_str_cmp)) ok = 0;
+    }
   free(names);
   memo_c = c; memo = ok;
   return ok;

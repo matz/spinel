@@ -749,6 +749,10 @@ void *rb_thread_call_with_gvl(void *(*fn)(void *), void *data) {
     (void)fn; (void)data;
     DENIED("rb_thread_call_with_gvl");
 }
+void *rb_nogvl(void *(*fn)(void *), void *data, void (*ubf)(void *), void *ubf_data, int flags) {
+    (void)fn; (void)data; (void)ubf; (void)ubf_data; (void)flags;
+    DENIED("rb_nogvl");
+}
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {
     (void)fn; (void)data; (void)ubf; (void)ubf_data;

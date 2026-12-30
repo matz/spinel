@@ -182,6 +182,11 @@ void *rb_thread_call_with_gvl(void *(*function)(void *), void *data) {
 
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
                                   rb_unblock_function_t *unblock, void *unblock_data) {
+    return rb_nogvl(function, data, unblock, unblock_data, 0);
+}
+
+void *rb_nogvl(void *(*function)(void *), void *data,
+               rb_unblock_function_t *unblock, void *unblock_data, int flags) {
     void *result = NULL;
     SP_STACK_ASK(2048);
 #ifdef SP_THREADS
@@ -219,7 +224,7 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     if(repeat)pthread_sigmask(SIG_SETMASK,&previous_mask,NULL);
 #endif
     sp_cext_lock_resume(depth);
-    sp_fiber_fire_inject_if_pending();
+    if (!(flags & RB_NOGVL_INTR_FAIL)) sp_fiber_fire_inject_if_pending();
     return result;
 }
 #endif

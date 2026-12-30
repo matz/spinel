@@ -179,6 +179,7 @@ module CextRecord
     rb_long2int
     rb_make_backtrace
     rb_name_error
+    rb_nogvl
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze

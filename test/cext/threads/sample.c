@@ -118,6 +118,20 @@ static VALUE wait_interrupt(VALUE self) {
     rb_thread_call_without_gvl(wait_native, NULL, unblock, NULL);
     return Qnil;
 }
+static int cleaned;
+static void *identity(void *data) { return data; }
+static VALUE deferred(VALUE self) {
+    (void)self;
+    int token;
+    if (rb_nogvl(identity, &token, NULL, NULL, 0) != &token)
+        rb_raise(rb_eRuntimeError, "lost native result");
+    __atomic_store_n(&interrupted, 0, __ATOMIC_RELEASE);
+    rb_nogvl(wait_native, NULL, unblock, NULL, RB_NOGVL_INTR_FAIL | RB_NOGVL_UBF_ASYNC_SAFE);
+    cleaned = 1;
+    rb_thread_call_without_gvl(identity, NULL, NULL, NULL);
+    return Qnil;
+}
+static VALUE cleaned_p(VALUE self) { (void)self; return cleaned ? Qtrue : Qfalse; }
 static VALUE waiting_p(VALUE self) {
     (void)self;
     return __atomic_load_n(&waiting, __ATOMIC_ACQUIRE) ? Qtrue : Qfalse;
@@ -177,6 +191,8 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "wait_io", wait_io, 0);
     rb_define_singleton_method(module, "wait_process", wait_process, 0);
     rb_define_singleton_method(module, "wait_io_after_gvl", wait_io_after_gvl, 0);
+    rb_define_singleton_method(module, "deferred", deferred, 0);
+    rb_define_singleton_method(module, "cleaned?", cleaned_p, 0);
     rb_define_singleton_method(module, "waiting?", waiting_p, 0);
     rb_define_singleton_method(module, "reset", reset, 0);
     rb_define_singleton_method(module, "serialized", serialized, 0);

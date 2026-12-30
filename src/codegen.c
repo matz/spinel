@@ -22702,7 +22702,8 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
     Buf ib = {0};
     (void)emit_native_ctor(c, id, root, sac, sav, &ib);
     g_cg.fn.native_into = sv;
-    buf_printf(b, "((void)(%s), %s)", ib.p, default_value_from_compiler(c, repr_as_ty(c, id)));
+    TyKind vt = repr_as_ty(c, id);
+    buf_printf(b, "((void)(%s), %s)", ib.p, vt == ty_object(s->class_id) ? g_cg.self.self : default_value_from_compiler(c, vt));
     free(ib.p);
     return;
   }

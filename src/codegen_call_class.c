@@ -3364,10 +3364,13 @@ void emit_native_assign_read(Compiler *c, int id, const char *href, Buf *b) {
 static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
   int saved = g_cg.fn.setter_stmt_id;
   if (shr) g_cg.fn.setter_stmt_id = id;
+  int saved_effect = g_cg.fn.setter_effect_id;
+  g_cg.fn.setter_effect_id = id;
   g_cg.arm.setter_value_inner++;
   Buf call = {0};
   emit_call_body(c, id, &call);
   g_cg.arm.setter_value_inner--;
+  g_cg.fn.setter_effect_id = saved_effect;
   g_cg.fn.setter_stmt_id = saved;
   /* (what the writer returns is discarded: no TypeError for the nil it may be) */
   const char *s = call.p ? call.p : "";
@@ -8308,7 +8311,9 @@ static void emit_sibling_cmethod_call(Compiler *c, int id, Scope *encl, int smi,
   Repr slot_tr = repr_of(c, id);
   TyKind slot_t = slot_tr.as_ty;
   TyKind kr = (TyKind)ms->ret;
-  if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
+  /* (a writer's return nothing reads fills no slot, and may not fit it) */
+  if (!arm && id == g_cg.fn.setter_effect_id) buf_puts(b, cb.p ? cb.p : "");
+  else if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
       !method_is_void(ms))
     emit_boxed_ret_call(c, ms, cb.p ? cb.p : "", b);
   /* ...and the other way: a user `self.new` answers a boxed object

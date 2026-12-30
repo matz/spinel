@@ -1953,13 +1953,14 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          value is the argument as written, whatever the body returns (codegen
          passes the argument through a temp that is the expression's value).
          An argument not yet typed leaves the call to the method rule below,
-         which the next round revisits. */
+         which the next round revisits; an empty literal leaves it untyped
+         (an_setter_empty_open). */
       int smi = argc == 1 && call_is_setter_assign(c->nt, id)
                 ? call_target(c, id, cid, name, 0, NULL) : -1;
       if (smi >= 0) {
         TyKind rhsk = infer_type(c, argv[0]);
         /* (String handle slot stays TY_STRING) */
-        if (rhsk != TY_UNKNOWN) {
+        if (rhsk != TY_UNKNOWN || an_setter_empty_open(c, id, smi)) {
           an_user_call_record(c, id, smi, UC_INST, cid);
           *out = rhsk; return 1;
         }

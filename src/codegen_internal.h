@@ -515,6 +515,7 @@ typedef struct {
   const unsigned char *poly_new_only; /* classes admitted for boxed `new` arms (emit_call_new_arms) */
   int           poly_new_only_id;
   int           setter_stmt_id;    /* setter call (`obj.x = v`) whose value emit_stmt discards */
+  int           setter_effect_id;  /* setter call emitted for its effect: its value is the argument (emit_setter_call_for_effect) */
   int           cls_tag_skip;
   int           hc_cob_off;
   int           expr_depth;

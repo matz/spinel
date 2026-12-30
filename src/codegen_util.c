@@ -1118,6 +1118,7 @@ CgEmitState g_cg = {
     .res = { .ty = TY_UNKNOWN },
     .fn_ret_type = TY_UNKNOWN,
     .setter_stmt_id = -1,
+    .setter_effect_id = -1,
     .cls_tag_skip = -1,
     .stmt_cur = -1,
     .stmt_prev = -1,

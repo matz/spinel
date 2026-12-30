@@ -19377,6 +19377,11 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
     int pg = src_walk_poly_call(c, v, cn, apply, st, depth);
     return pg >= 0 ? pg : 0;
   }
+  /* `x = (o.v = a)`: the value is the argument, whatever the writer returns */
+  if (call_is_setter_assign(nt, v) && !c->scopes[mi].yields) {
+    int an; const int *av = nt_call_args(nt, v, &an);
+    if (an == 1) return array_src_walk(c, av[0], pinned, apply, st, depth + 1);
+  }
   int ch = 0, got = src_method_values(c, v, mi, apply, 1, st, depth, &ch, src_leaf_walk, NULL);
   return got < 0 ? !apply : got && apply ? ch : got;
 }
@@ -25636,6 +25641,37 @@ static void widen_boxed_param_arg(Compiler *c, LocalVar *p, int anode, TyKind at
   if (p->type == TY_POLY && p->boxed_dproc_store && anode >= 0 && (ty_is_hash(at) || at == TY_POLY))
     *changed |= widen_boxed_hash_sources(c, anode, 0);
 }
+
+/* The value of `obj.x = []` is the container the writer was handed, so where something reads it the literal needs a
+   kind of its own: that of the parameter p it binds, or the general one where no parameter takes it alone (a rest),
+   the parameter is boxed or an object Array, two calls' parameters differ, or nothing types it once the rounds settle.
+   Where the run picks the writer the value is boxed, and the literal takes a kind only from a parameter narrower than
+   the general one, which would be handed a copy. If an attr writer may answer too, which builds the literal at its own
+   slot's kind, the parameter is boxed instead. */
+static int setter_empty_value_want(Compiler *c, int call_id, LocalVar *p, int anode) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call_id, "receiver");
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN, pt = p ? p->type : TY_POLY;
+  int run_picks = rt == TY_POLY || (rt == TY_CLASS && nt_kind(nt, recv) != NK_SelfNode && class_recv_is_dynamic(c, recv));
+  int lit = nt_paren_single(nt, anode);
+  if (lit < 0 || lit >= c->node_cap) return 0;
+  int is_arr = an_empty_container_kind(c, lit) == 1;
+  TyKind cur = is_arr ? c->arr_want[lit] : c->hash_want[lit];
+  TyKind general = is_arr ? TY_POLY_ARRAY : TY_POLY_POLY_HASH, want = general;
+  if (is_arr ? ty_is_array(pt) : ty_is_hash(pt)) want = pt;
+  else if (pt == TY_UNKNOWN ? !c->an.final_bind_pass : g_infer_optimistic) return 0;
+  if (cur != TY_UNKNOWN && cur != want) want = general;
+  if (cur == want || (run_picks && cur == TY_UNKNOWN && want == general)) return 0;
+  const char *base = run_picks && cur == TY_UNKNOWN && !p->rbs_seeded ? setter_base(nt_str(nt, call_id, "name")) : NULL;
+  if (base && comp_name_writer_any(c, base)) {
+    slot_rule(c, p, TY_POLY, anode, "an empty literal whose value is read, through a writer the run picks among attribute writers: only the boxed slot shares it");
+    return 1;
+  }
+  if (is_arr) comp_set_arr_want(c, lit, want);
+  else comp_set_hash_want(c, lit, want);
+  return 1;
+}
+
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -25721,6 +25757,12 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       rlv->range_held = 1; comp_touch_scope(rlv->owner);
       changed = 1;
     }
+  }
+  if (an_setter_empty_read(c, call_id, mi)) {
+    int at = 0;
+    while (at < m->nparams && (at == m->rest_idx || layout_plain_arg(c, m, argv, &L, at) != argv[0])) at++;
+    changed |= setter_empty_value_want(c, call_id, at < m->nparams && m->pnames[at] ? scope_local(m, m->pnames[at]) : NULL,
+                                       argv[0]);
   }
   for (int i = 0; i < m->nparams; i++) {
     ArgFrom from = L.from[i];

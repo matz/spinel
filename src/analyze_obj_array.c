@@ -6046,7 +6046,11 @@ static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int
       /* (not the rows for an Enumerable copy's receiver: the round start
          puts a table there back on the poly array, and narrowed again
          from its literal it traded the parameter every round) */
-      if (oa_array_operand(c, ctx, T, a, !(M->name && strncmp(M->name, "__enum_", 7) == 0))) {
+      if (a >= 0 && an_setter_empty_read(c, id, oa_tmi)) {
+        /* (the value of `o.v = []` is the general Array the writer was handed: narrowed, the parameter took another) */
+        sl[T].alive = 0;
+      }
+      else if (oa_array_operand(c, ctx, T, a, !(M->name && strncmp(M->name, "__enum_", 7) == 0))) {
       }
       /* no argument reaches it (`m("d")`): its default does, which
          oa_param_defaults classifies as it does every default. Only where

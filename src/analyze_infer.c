@@ -5946,11 +5946,31 @@ void an_user_call_record(Compiler *c, int id, int mi, int via, int owner_ci) {
   c->ucall_inf[id].via = (unsigned char)via;
 }
 
+/* Is call id `obj.x = []` (or `{}`, a bare Array.new / Hash.new) through the writer mi (-1: one the run picks)? A
+   writer that yields is spliced in, and answers its body. */
+static int setter_empty_assign(Compiler *c, int id, int mi) {
+  if (!call_is_setter_assign(c->nt, id) || (mi >= 0 && c->scopes[mi].yields)) return 0;
+  int ac; const int *av = nt_call_args(c->nt, id, &ac);
+  return ac == 1 && an_bare_empty_container(c, av[0]);
+}
+/* ...whose literal has no kind yet: the assignment's value has none either until the binding gives the literal one
+   (setter_empty_value_want), and is never what the writer returns. */
+int an_setter_empty_open(Compiler *c, int id, int mi) {
+  return setter_empty_assign(c, id, mi) && infer_type(c, nt_call_args(c->nt, id, &(int){0})[0]) == TY_UNKNOWN;
+}
+/* ...whose value something reads or tests */
+int an_setter_empty_read(Compiler *c, int id, int mi) {
+  if (!setter_empty_assign(c, id, mi)) return 0;
+  const int *par = nt_parents((NodeTable *)c->nt);
+  return par && !an_value_dropped(c, par, id);
+}
+
 /* `Klass.x = v` through the class's writer is an assignment: its value
    is v as written, whatever the body returns (emit_cmethod_setter_assign),
    as an instance writer's is. TY_UNKNOWN for any other call, and for an
    argument not yet typed, which leaves the call to the method's return
-   until the next round revisits it. */
+   until the next round revisits it (but for an empty literal, whose call
+   stays open: an_setter_empty_open). */
 static TyKind cmethod_setter_assign_ty(Compiler *c, int id, int mi) {
   if (!c->scopes[mi].is_cmethod || nt_ref(c->nt, id, "block") >= 0 ||
       !call_is_setter_assign(c->nt, id)) return TY_UNKNOWN;
@@ -5971,6 +5991,7 @@ static TyKind cmethod_receiver_ret(Compiler *c, int mi, int ci) {
 TyKind an_user_call(Compiler *c, int id, int mi, int via, int owner_ci) {
   an_user_call_record(c, id, mi, via, owner_ci);
   if (via == UC_CMETH) {
+    if (an_setter_empty_open(c, id, mi)) return TY_UNKNOWN;
     TyKind rk = cmethod_setter_assign_ty(c, id, mi);
     if (rk == TY_UNKNOWN) rk = cmethod_receiver_ret(c, mi, owner_ci);
     if (rk != TY_UNKNOWN) return rk;
@@ -7862,8 +7883,9 @@ static int infer_poly_plain_setter(Compiler *c, int id, const char *name, int ar
   if (at != TY_UNKNOWN) { *out = at; return 1; }
   /* an empty `[]` / `{}` (or a bare Array.new / Hash.new) through an
      attr writer is built at each arm's slot kind, and the value is
-     that arm's container, boxed (emit_boxed_writer_arms) */
-  if (owned && has_writer && an_bare_empty_container(c, argv[0])) { *out = TY_POLY; return 1; }
+     that arm's container, boxed (emit_boxed_writer_arms); through a
+     `def x=` it is the boxed argument, not what the writer returns */
+  if (owned && (has_writer || call_is_setter_assign(nt, id)) && an_bare_empty_container(c, argv[0])) { *out = TY_POLY; return 1; }
   return 0;
 }
 
@@ -10171,6 +10193,7 @@ static int infer_class_value_cmethod_call(Compiler *c, int id, const NodeTable *
   }
   if ((nc > 0 || nwrong > 0) && !has_blk && argc == 1 && call_is_setter_assign(nt, id)) {
     TyKind at = infer_type(c, argv[0]);
+    if (at == TY_UNKNOWN && recv_is_var && an_setter_empty_open(c, id, -1)) at = TY_POLY;
     if (at != TY_UNKNOWN) { *out = at; return 1; }
   }
   int has_wrong_fallback = nc == 0 && nwrong > 0 && core_method_vis("Class", name, 1, NULL) != 1;

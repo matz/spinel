@@ -6127,7 +6127,9 @@ static int emit_array_new(Compiler *c, int id, int argc, const int *argv, Buf *b
     anblk = -1;
   if (argc == 0 && anblk < 0) {
     if (an_eff) emit_array_new_blk_effect(c, id);
-    buf_puts(b, "sp_PolyArray_new()");
+    /* (at the kind its use gave it, infer_empty_array_kind) */
+    const char *k = array_kind(repr_as_ty(c, id));
+    buf_printf(b, "sp_%sArray_new()", k ? k : "Poly");
     return 1;
   }
   if (argc == 1 && (anblk < 0 || array_new_copies(repr_as_ty(c, argv[0])) || is_empty_array_lit(nt, argv[0])) &&

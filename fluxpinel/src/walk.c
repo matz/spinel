@@ -1089,6 +1089,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
                                     fx_object_core(self, name, argc, argv, &out)
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
       return out;
+    if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum_b(self, argc, argv, blk);
     /* a function of Kernel (puts, format, ...) under an alias */
     const int no_blk = !blk || fx_kernel_drops_block(name);
     if (no_blk && fx_kernel(name, argc, argv, &out)) return out;
@@ -2992,6 +2993,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       m->owner != L.object && !fx_super_has(f, name) && !fx_builtin_above(m->owner->name, name))
     return fx_super_missing(f->self, name, argc, argv, blk);
   /* Kernel#require_relative goes by the file that holds the super */
+  if ((!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) && fx_super_has(f, name))
+    return fx_to_enum_b(f->self, argc, argv, blk);
   if (!strcmp(name, "require_relative") && fx_super_has(f, name)) {
     if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     if (fx_load_call(n, f->self, 1, name, argc, argv, &out)) return out;

@@ -90,6 +90,7 @@ void sp_cext_set_errinfo(VALUE value) {
     sp_cext_errinfo = value;
 }
 int (*sp_cext_data_class_fn)(int);
+int (*sp_cext_package_data_fn)(int);
 static sp_cext_handle **table;
 static size_t capacity, count;
 static SP_TLS sp_cext_handle **arena;

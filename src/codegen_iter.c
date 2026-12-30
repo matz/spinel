@@ -4812,7 +4812,8 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   int block = nt_ref(nt, id, "block");
   int recv = nt_ref(nt, id, "receiver");
   if (block < 0 || recv < 0) return 0;
-  if (nt_kind(nt, block) != NK_BlockNode) return 0;
+  int rfb = resolve_forwarded_block(c, block);
+  if (rfb < 0 || nt_kind(nt, rfb) != NK_BlockNode) return 0;
   /* the value: the inline walk's answer or the dispatch's */
   if (each_split_applies(c, id)) return emit_each_split(c, id, 1, b, 0);
   /* `e.each { }` over an Enumerator answers what its underlying each does:
@@ -4834,7 +4835,7 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
        program that makes none needs no arm for) */
     if (is_each_name(name) && an_program_makes_bsearch_enum(c)) {
       Buf eb; memset(&eb, 0, sizeof eb); emit_boxed(c, enum_node, &eb);
-      Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+      Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, rfb, &pb);
       int tenum = ++g_tmp, tproc = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p && ((sp_Enumerator *)_t%d.v.p)->is_bsearch) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d = sp_enum_bsearch_each_proc((sp_Enumerator *)_t%d.v.p, _t%d); } else { %s } _t%d; })",
                  tenum, eb.p ? eb.p : "sp_box_nil()", tenum,

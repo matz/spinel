@@ -6542,23 +6542,7 @@ static void emit_poly_bm_invoker(Compiler *c, int t, int with_self, int mabi_pol
 static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, CallableOp cop,
                                      int is_aref0, int recv, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* (a splat's count is the run's: any method of the name may take it) */
-  /* (but beside `&blk` the general dispatch refuses a splat that is not
-     the last positional, so such a call keeps the count check) */
-  int splatted = call_args_need_spread(nt, argv, argc);
-  if (splatted && nt_call_has_block_arg(nt, id)) {
-    int npos = argc - (nt_argv_kwh(nt, argv, argc) >= 0);
-    for (int a = 0; a < npos - 1; a++)
-      if (nt_kind(nt, argv[a]) == NK_SplatNode) splatted = 0;
-  }
-  for (int k = 0; k < c->nclasses; k++) {
-    int umi = cplan_method_target(c, id, k, name, CT_OWN, NULL);
-    int cmi = g_cg.fn.cls_tag_skip != id ? cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) : -1;
-    if ((umi >= 0 && (is_aref0 || splatted || argc >= c->scopes[umi].nrequired)) ||
-        (cmi >= 0 && (is_aref0 || splatted || argc >= c->scopes[cmi].nrequired)) ||
-        (argc == 0 && call_attr_target(c, id, k, name, CT_ATTR, NULL)))
-      return 0;
-  }
+  if (cplan_poly_callable_declines(c, id, name, is_aref0, argc, argv)) return 0;
   /* A call of any count: the slots are sized for it, and an argument past
      the channel's slots is published into the call's wide store, opened
      for it (sp_proc_wide_open). A call of more than 16 declined to the

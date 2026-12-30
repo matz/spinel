@@ -2388,6 +2388,10 @@ int cplan_iter_arm_reopened(Compiler *c, int id, const char *name);
    held and keyed (the plan's slice of emit_poly_method_dispatch so far).
    Pure; kept per node where the node is read as itself. */
 PolyPlan cplan_poly(Compiler *c, int id);
+/* Does emit_poly_callable_invoke decline call id to the general poly method
+   dispatch because a program class defines a matching method, class method,
+   or zero-arg attr reader of the same name? */
+int cplan_poly_callable_declines(Compiler *c, int id, const char *name, int is_aref0, int argc, const int *argv);
 /* The same plan, as far as emission reads it: the class arms (and the
    receiver form). Cheaper: the builtin families and trials, which only the
    --plan-check shadow compares, are left out. */

@@ -758,7 +758,7 @@ static const char *fx_exe_path(const char *argv0) {
 }
 
 int main(int argc, char **argv) {
-  fx_proctitle_init(argc, argv);
+  sp_proctitle_init(argc, argv);
   fx_exe_real = fx_exe_path(argv[0]);
 #if defined(FX_KERNEL_PROGRAM) && defined(FX_PROGRAM_NAME)
   /* the program is the kernel of the binary: no option, as below for a
@@ -834,7 +834,7 @@ int main(int argc, char **argv) {
   L.args = argv + i;
   L.nargs = argc - i;
 #endif
-  fx_argv0 = L.path;
+  sp_proctitle_set_argv0(L.path);
   sp_main_stack_run(fx_body);
   return fx_main_rc;
 }

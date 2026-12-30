@@ -84,3 +84,25 @@ begin
 rescue SystemCallError => e
   p e.class, e.message
 end
+# CRuby converts soft, then hard (defaulting nil/omitted hard to soft), then resource
+begin
+  Process.setrlimit(:NOPE, :BAD_CUR, :BAD_MAX)
+rescue ArgumentError => e
+  p e.message
+end
+calls = 0
+cur_obj = Object.new
+cur_obj.define_singleton_method(:to_int) { calls += 1; c_soft }
+Process.setrlimit(:CORE, cur_obj)
+p [:setrlimit_to_int_calls, calls]
+res_obj = Object.new
+res_obj.define_singleton_method(:to_str) { "CORE" }
+p [:getrlimit_to_str, Process.getrlimit(res_obj) == Process.getrlimit(:CORE)]
+# non-finite floats raise RangeError instead of UB
+[Float::NAN, Float::INFINITY, -Float::INFINITY].each do |f|
+  begin
+    Process.setrlimit(:CORE, f)
+  rescue RangeError => e
+    p e.class
+  end
+end

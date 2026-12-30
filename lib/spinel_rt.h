@@ -12678,7 +12678,9 @@ sp_IntArray *sp_process_groups(void);
 sp_int sp_process_getpgid(sp_int pid);
 sp_int sp_process_setpgid(sp_int pid, sp_int pgid);
 sp_int sp_process_setsid(void);
+sp_int sp_process_getsid(sp_int pid);
 void sp_proctitle_init(int argc, char **argv);
+void sp_proctitle_set_argv0(const char *s);
 sp_RbVal sp_process_setproctitle(sp_String *title);
 const char *sp_process_argv0(void);
 /* Process.getrlimit / setrlimit (lib/sp_cold.c). A Symbol or String names
@@ -12688,6 +12690,7 @@ sp_RbVal sp_process_rlim_const(int k);
 int sp_process_rlim_defined(int k);
 sp_int sp_process_rlimit_id(const char *name);
 int sp_process_rlimit_defined(const char *name);
+int sp_process_rlimit_entry(size_t idx, const char **name, int *id);
 sp_int sp_process_clock_id(const char *name);
 int sp_process_clock_defined(const char *name);
 unsigned long long sp_process_rlimit_value(sp_RbVal v, const char *name);

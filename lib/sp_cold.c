@@ -2069,6 +2069,12 @@ int sp_process_rlimit_defined(const char *name) {
   int id;
   return sp_rlimit_lookup(name, &id);
 }
+int sp_process_rlimit_entry(size_t idx, const char **name, int *id) {
+  if (idx >= sizeof sp_rlimit_names / sizeof sp_rlimit_names[0]) return 0;
+  *name = sp_rlimit_names[idx].name;
+  *id = sp_rlimit_names[idx].id;
+  return 1;
+}
 
 /* the clocks of some platforms' <time.h>: CLOCK_MONOTONIC_RAW on Linux
    and macOS, the rest on macOS */
@@ -2235,6 +2241,11 @@ sp_int sp_process_setsid(void) {
   if (r < 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
   return (sp_int)r;
 }
+sp_int sp_process_getsid(sp_int pid) {
+  pid_t r = getsid((pid_t)pid);
+  if (r < 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+  return (sp_int)r;
+}
 
 /* Process.setproctitle writes the title over the memory of the command
    line, the strings of argv and the environment strings after them, as
@@ -2273,8 +2284,10 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
   /* h: the String, or what its to_str answered (the emitter converts), which is what CRuby answers too */
   SP_GC_ROOT(h);
   const char *t = h->data;
+  if (memchr(t, 0, (size_t)h->len))
+    sp_raise_cls("ArgumentError", "string contains null byte");
   if (sp_title_len) {
-    size_t len = strlen(t);
+    size_t len = (size_t)h->len;
     if (len > 1023) len = 1023;
     size_t n = len < sp_title_len ? len : sp_title_len - 1;
     memcpy(sp_title_mem, t, n);
@@ -2300,6 +2313,7 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
 #endif
   return sp_box_obj(h, SP_BUILTIN_STRBUF);
 }
+void sp_proctitle_set_argv0(const char *s) { sp_title_argv0 = s ? s : ""; }
 const char *sp_process_argv0(void) { return sp_env_str(sp_title_argv0); }
 
 sp_PolyArray *sp_process_getrlimit_at(sp_RbVal res, const char *name) {

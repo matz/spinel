@@ -1,14 +1,15 @@
 # frozen_string_literal: true
 
 st = GC.stat
-p has_key: (st.key?(:total_allocated_objects) || st.key?("total_allocated_objects"))
-val = st[:total_allocated_objects] || st["total_allocated_objects"]
+p has_key: st.key?(:total_allocated_objects)
+p symbol_keys: st.keys.all? { |key| key.is_a?(Symbol) }
+val = st[:total_allocated_objects]
 p stat_val_ok: (val.is_a?(Integer) && val >= 0)
 
-out = {}
+out = { "total_allocated_objects" => :unchanged, total_allocated_objects: :replaced }
 ret = GC.stat(out)
-out_val = out[:total_allocated_objects] || out["total_allocated_objects"]
-p hash_arg: [ret.equal?(out), out.key?(:total_allocated_objects) || out.key?("total_allocated_objects"), out_val.is_a?(Integer)]
+out_val = out[:total_allocated_objects]
+p hash_arg: [ret.equal?(out), out_val.is_a?(Integer), out["total_allocated_objects"]]
 
 before = GC.stat(:total_allocated_objects)
 a = []
@@ -30,9 +31,9 @@ p bignum: [GC.stat(:total_allocated_objects) - b0 >= 100, c]
 
 # GC.stat(nil), GC.stat with keywords, and the argument errors
 sn = GC.stat(nil)
-p stat_nil: [sn.class, sn.key?(:total_allocated_objects) || sn.key?("total_allocated_objects")]
+p stat_nil: [sn.class, sn.key?(:total_allocated_objects)]
 kw = GC.stat(foo: 1)
-p stat_kw: [kw.class, kw[:foo], kw.key?(:total_allocated_objects) || kw.key?("total_allocated_objects")]
+p stat_kw: [kw.class, kw[:foo], kw.key?(:total_allocated_objects)]
 [[{}, :total_allocated_objects], [1], [:nope], [{}.freeze]].each do |args|
   GC.stat(*args)
 rescue => e

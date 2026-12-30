@@ -9,3 +9,7 @@ names: [:c]
 [:c, :other]
 :a
 :c
+1
+true
+[:x, :y]
+"[:x, :z]"

@@ -39,3 +39,25 @@ class Printed
   LIST << :other
 end
 p Printed::LIST, Printed.new.a, Printed.new.c
+
+# one that an argument of a puts stores, or that a lambda made in the macro
+# reads later, is the same object too
+class Saved
+  def self.make
+    names = [:x]
+    puts(($saved = names).size)
+    define_method(:get) { :ok }
+    names
+  end
+  def self.later
+    names = [:x]
+    $later = -> { "#{names}" }
+    define_method(:also) { :ok }
+    names
+  end
+  RESULT = make
+  LATER = later
+end
+Saved::RESULT << :y
+Saved::LATER << :z
+p Saved::RESULT.equal?($saved), $saved, $later.call

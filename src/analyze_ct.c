@@ -5795,26 +5795,44 @@ static int ct_answer_scalar(Mv v) {
   return v.k == MV_NIL || v.k == MV_TRUE || v.k == MV_FALSE || v.k == MV_SYM || v.k == MV_INT || v.k == MV_FLT ||
          (v.k == MV_STR && v.frozen && v.lit);
 }
-/* May code `id` hold on to the object its local nm holds? Text that interpolates it does not. */
+/* May code `id` hold on to the object its local nm holds? Text that interpolates it does not, nor does a plain question
+   about it (`names.size`); a lambda or a block that reads it may run later. */
+typedef struct { Compiler *c; const char *nm; } CtHold;
 static NtWalkAction ct_may_hold_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
-  if (nt_kind(nt, id) == NK_EmbeddedStatementsNode) {
+  const CtHold *h = ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_LambdaNode || nt_is_block_kind(k)) return ct_reads_name(nt, id, h->nm) ? NT_WALK_STOP : NT_WALK_SKIP;
+  if (k == NK_EmbeddedStatementsNode) {
     int st = nt_ref(nt, id, "statements"), n = 0;
     const int *b = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
     if (n == 1 && nt_kind(nt, b[0]) == NK_LocalVariableReadNode) return NT_WALK_SKIP;
   }
-  return nt_kind(nt, id) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, id, "name"), (const char *)ud) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  if (k == NK_CallNode && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_LocalVariableReadNode && nt_ref(nt, id, "arguments") < 0 &&
+      nt_ref(nt, id, "block") < 0 && str_in(nt_str(nt, id, "name"), (const char *const[]){ "size", "length", "empty?", "inspect", NULL }) &&
+      !an_user_defines_method(h->c, nt_str(nt, id, "name"))) return NT_WALK_SKIP;
+  return k == NK_LocalVariableReadNode && sp_streq(nt_str(nt, id, "name"), h->nm) ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
-/* ...effect x, a statement left as written, which runs once, there: nor does a puts, print or p on self */
-static int ct_fx_may_hold(const NodeTable *nt, const CtFx *x, const char *nm) {
-  int code = ct_fx_code(x, nt);
+/* ...effect x, a statement left as written, which runs once, there: nor does a puts, print or p on self given it */
+static int ct_fx_may_hold(Compiler *c, const CtFx *x, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int code = ct_fx_code(x, nt), an = 0;
   if (x->k != CT_FX_RESIDUAL) return ct_reads_name(nt, code, nm);
-  if (nt_kind(nt, code) == NK_CallNode && nt_ref(nt, code, "receiver") < 0 && nt_ref(nt, code, "block") < 0 && is_stmt_output_name(nt_str(nt, code, "name"))) return 0;
-  return nt_walk_preorder(nt, code, ct_may_hold_cb, (void *)nm);
+  CtHold h = { c, nm };
+  const char *cn = nt_kind(nt, code) == NK_CallNode ? nt_str(nt, code, "name") : NULL;
+  if (!cn || nt_ref(nt, code, "receiver") >= 0 || nt_ref(nt, code, "block") >= 0 || !is_stmt_output_name(cn) || an_user_defines_method(c, cn))
+    return nt_walk_preorder(nt, code, ct_may_hold_cb, &h);
+  const int *av = nt_call_args(nt, code, &an);
+  for (int i = 0; i < an; i++) {
+    int a = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i];
+    if (nt_kind(nt, a) != NK_LocalVariableReadNode && nt_walk_preorder(nt, a, ct_may_hold_cb, &h)) return 1;
+  }
+  return 0;
 }
 /* Is v, what a macro answered, a value a literal in the call's place gives: a scalar, or an Array of them that nothing
    else holds (no local that a kept block, a lambda or a statement left as written may hold on to, no instance variable)? */
-static int ct_answer_literal(const NodeTable *nt, const CtEnv *e, const CtVal *v) {
+static int ct_answer_literal(Compiler *c, const CtEnv *e, const CtVal *v) {
+  const NodeTable *nt = c->nt;
   if (v->k != CT_VALUE || v->stale) return 0;
   if (v->mv.k != MV_ARR) return ct_answer_scalar(v->mv);
   if (v->shared || v->tmp || v->mv.frozen) return 0;
@@ -5826,7 +5844,7 @@ static int ct_answer_literal(const NodeTable *nt, const CtEnv *e, const CtVal *v
     if (x->k != CT_FX_DEFINE_METHOD && x->k != CT_FX_RESIDUAL && x->k != CT_FX_LOCAL) return 0;
     const CtFrame *fr = &e->frames[x->frame];
     for (int i = 0; i < fr->nloc; i++)
-      if (fr->loc[i].v.k == CT_VALUE && mv_shares(fr->loc[i].v.mv, v->mv) && ct_fx_may_hold(nt, x, fr->loc[i].name)) return 0;
+      if (fr->loc[i].v.k == CT_VALUE && mv_shares(fr->loc[i].v.mv, v->mv) && ct_fx_may_hold(c, x, fr->loc[i].name)) return 0;
   }
   return 1;
 }
@@ -5917,7 +5935,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   CtVal answer; memset(&answer, 0, sizeof answer);
   int core = is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name) ||
              (is_attr_name(name) && elab_method_at(c, cls, name, 1, p, NULL) == ELAB_NO);   /* (Object's, ct_macro_def) */
-  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(nt, &e, &answer))), ok = ran && (!more || (!e.dead && (mh.by_alias || ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e, core) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
+  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(c, &e, &answer))), ok = ran && (!more || (!e.dead && (mh.by_alias || ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e, core) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);

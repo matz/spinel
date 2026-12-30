@@ -2314,6 +2314,8 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
   par_link(nt, id, child);
 }
 
+int g_nt_ref_views = 0;
+
 int nt_ref_view_push(NodeTable *nt, int id, const char *key, int val) {
   int slot = nt_hot_ref_slot(key);
   if (slot < 0) {
@@ -2323,6 +2325,7 @@ int nt_ref_view_push(NodeTable *nt, int id, const char *key, int val) {
   SP_VEC_ENSURE(nt->ref_views, nt->ref_views_cap, nt->ref_views_n + 1, 8);
   int idx = nt->ref_views_n++;
   nt->ref_views[idx] = (NtRefView){ id, slot, val };
+  g_nt_ref_views++;
   return idx;
 }
 
@@ -2332,6 +2335,7 @@ void nt_ref_view_pop(NodeTable *nt, int idx) {
     exit(1);
   }
   nt->ref_views_n = idx;
+  g_nt_ref_views--;
 }
 
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n) {
@@ -2508,6 +2512,7 @@ void nt_free(NodeTable *nt) {
   free(nt->pass_flags);
   free(nt->const_id);
   free(nt->dropped_targets);
+  g_nt_ref_views -= nt->ref_views_n;
   free(nt->ref_views);
   nki_drop(nt);
   free(nt->kind_gen);

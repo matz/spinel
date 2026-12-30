@@ -1398,6 +1398,8 @@ NT_INLINE int nt_hot_ref_slot(const char *key) {
   if (nt_key_eq(key, "value"))      return 5;
   return -1;
 }
+extern int g_nt_ref_views;
+NT_INLINE int nt_ref_views_active(void) { return __builtin_expect(g_nt_ref_views > 0, 0); }
 NT_COLD int nt_ref_view_get(const NodeTable *nt, int id, int slot, int *out) {
   for (int i = nt->ref_views_n - 1; i >= 0; i--) {
     if (nt->ref_views[i].id == id && nt->ref_views[i].slot == slot) {

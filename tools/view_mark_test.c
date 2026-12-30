@@ -46,12 +46,14 @@ int main(void) {
 
   assert(nt_subtree_has_kind(nt, call, NK_BreakNode));
   assert(nt_subtree_contains(nt, call, brk));
+  assert(!nt_ref_views_active());
 
   ViewMark rmark = view_mark();
   int t_args = view_push_ref(c, call, "arguments", args1);
   int t_blk = view_push_ref(c, call, "block", -1);
   int t_body = view_push_ref(c, blk, "body", -1);
   assert(nt->edits == edits_before);
+  assert(nt_ref_views_active());
   assert(nt_ref(nt, call, "arguments") == args1);
   assert(nt_ref(nt, call, "block") == -1);
   assert(nt_ref(nt, blk, "body") == -1);
@@ -99,11 +101,34 @@ int main(void) {
   /* Unwind restores all open ref views and leaves edits untouched. */
   (void)t_args; (void)t_blk; (void)t_body;
   view_unwind(rmark);
-  assert(view_depth() == 0 && nt->ref_views_n == 0 && nt->edits == edits_before);
+  assert(view_depth() == 0 && nt->ref_views_n == 0 && !nt_ref_views_active() && nt->edits == edits_before);
   assert(nt_ref(nt, call, "arguments") == args0);
   assert(nt_ref(nt, call, "block") == blk);
   assert(nt_ref(nt, blk, "body") == body);
   assert(nt_subtree_has_kind(nt, call, NK_BreakNode));
+
+  /* Inference under a ref view must neither read stale pre-view memo entries
+     nor pollute the memo for subsequent post-pop lookups. */
+  int int_lit = nt_new_kind(nt, NK_IntegerNode);
+  int str_lit = nt_new_kind(nt, NK_StringNode);
+  int st_int = nt_new_kind(nt, NK_StatementsNode);
+  int st_str = nt_new_kind(nt, NK_StatementsNode);
+  int par_warm = nt_new_kind(nt, NK_ParenthesesNode);
+  int par_cold = nt_new_kind(nt, NK_ParenthesesNode);
+  nt_node_set_arr(nt, st_int, "body", &int_lit, 1);
+  nt_node_set_arr(nt, st_str, "body", &str_lit, 1);
+  nt_node_set_ref(nt, par_warm, "body", st_int);
+  nt_node_set_ref(nt, par_cold, "body", st_int);
+  assert(infer_type(c, par_warm) == TY_INT);
+  int t_warm = view_push_ref(c, par_warm, "body", st_str);
+  int t_cold = view_push_ref(c, par_cold, "body", st_str);
+  assert(infer_type(c, par_warm) == TY_STRING);
+  assert(infer_type(c, par_cold) == TY_STRING);
+  view_pop(c, t_cold);
+  view_pop(c, t_warm);
+  assert(!nt_ref_views_active());
+  assert(infer_type(c, par_warm) == TY_INT);
+  assert(infer_type(c, par_cold) == TY_INT);
 
   /* Capacity exhaustion on view_push_ref during a recovering refusal must not
      leak an unowned ref_views entry or abort view_unwind. */

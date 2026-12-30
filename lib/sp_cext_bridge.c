@@ -1605,6 +1605,15 @@ void rb_iter_break(void) { rb_iter_break_value(Qnil); }
 #endif
 
 #ifdef SP_CEXT
+extern const char *sp_poly_inspect(sp_RbVal);
+VALUE rb_to_symbol(VALUE v) {
+    if(SYMBOL_P(v))return v;
+    VALUE name=rb_check_string_type(v);
+    if(!NIL_P(name))return rb_str_intern(name);
+    const char *text=sp_poly_inspect(sp_cext_rbval(v));
+    SP_GC_ROOT_STR(text);
+    rb_raise(rb_eTypeError,"%s is not a symbol nor a string",text);
+}
 VALUE rb_str_intern(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);
     if (sp_rbval_is_string(r)) {

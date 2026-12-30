@@ -68146,6 +68146,15 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
   nt_node_set_ref(nt, par, "body", st);
   comp_stamp_nodes_from(c, base, id);
 }
+/* The program class whose method holds bare call id with the method's own self, where desugar_bare_kernel_split may
+   part the selves of the call; -1 for none */
+static int bare_kernel_split_class(Compiler *c, int id) {
+  const Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  if (!sc || !sc->name || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 || c->classes[k].is_native_class ||
+      ie_block_self_class_of(c, id) >= 0) return -1;
+  return k;
+}
 /* self.kfn(a) -> kfn(a): one of Kernel's module functions (private, as
    Kernel makes them), or a top-level def of the program (Object's private method, which the bare-call owner
    answers as BA_TOP), called on `self.`. CRuby lets a private method be
@@ -68212,7 +68221,8 @@ int desugar_self_kernel_call(Compiler *c) {
         rows += row;
         keep = !row && !cplan_bare_renders(c, id, sel[j]);
       }
-      if (ns > 0 && !rows) keep = 1;
+      /* (...where it takes the call: in an instance_eval block, whose self is not the method's, nothing would) */
+      if (ns > 0 && (!rows || (rows < ns && bare_kernel_split_class(c, id) < 0))) keep = 1;
     }
     if (keep) continue;
     if (nt_safe_nav(nt, id)) {
@@ -68384,10 +68394,9 @@ int desugar_bare_kernel_split(Compiler *c) {
     if (nt_int(nt, id, "kernel_recv", 0) || nt_pass_flag(nt, id, NT_PF_MM_SPLIT) ||
         nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "main_split", 0) ||
         nt_int(nt, id, "bare_kernel_split", 0)) continue;
+    int k = bare_kernel_split_class(c, id);
+    if (k < 0) continue;
     Scope *sc = comp_scope_of(c, id);
-    int k = sc ? sc->class_id : -1;
-    if (!sc || !sc->name || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 ||
-        c->classes[k].is_native_class || ie_block_self_class_of(c, id) >= 0) continue;
     /* In a class method the body is the class's own: a subclass that defines the name as a class method runs a
        copy of the method of its own (specialize_cmethod_for), so here the call is Kernel's function, which the
        typing took for the subclasses' class methods (the C of a `format` typed by a subclass's Symbol did not

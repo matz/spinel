@@ -44,3 +44,5 @@ nil
 in
 m
 [:j, "m\n"]
+[:own, "e"]
+[:own, "x1"]

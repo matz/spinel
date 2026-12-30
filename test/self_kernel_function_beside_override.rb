@@ -76,3 +76,14 @@ class J
   def print(x) = p([:j, x])
 end
 [I.new, J.new].each(&:say)
+
+# in a block that instance_eval or instance_exec runs on self
+class Base
+  def evaled = instance_eval { self.puts("e") }
+  def execed = instance_exec(1) { |i| self.puts("x#{i}") }
+end
+class Own < Base
+  def puts(x) = p([:own, x])
+end
+Own.new.evaled
+Own.new.execed

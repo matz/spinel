@@ -70,6 +70,7 @@ VALUE rb_block_call(VALUE, ID, int, const VALUE *, rb_block_call_func_t, VALUE);
 VALUE rb_iv_get(VALUE, const char *);
 VALUE rb_iv_set(VALUE, const char *, VALUE);
 VALUE rb_ivar_get(VALUE, ID);
+#define rb_attr_get rb_ivar_get
 VALUE rb_ivar_set(VALUE, ID, VALUE);
 VALUE rb_ivar_defined(VALUE, ID);
 VALUE rb_const_get(VALUE, ID);

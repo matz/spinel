@@ -5833,12 +5833,19 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
     d->frozen = e->frozen;
     return d;
   }
-  /* A Hash Enumerator keeps its external generator in the tail. */
-  sp_Enumerator *run = e && e->str_tail && sp_enum_str(e)->ary_hash ? sp_enum_str(e)->ext : e;
-  if (!run || !run->gen || !run->fib) return sp_Enumerator_dup(e);
-  if (!run->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
+  /* Array walks use an index, Hash walks can store their generator in
+     the tail. A successful last next is still suspended until the
+     caller observes StopIteration. Copies always start without a feed. */
+  if (e && e->str_tail && sp_enum_str(e)->has_ary) {
+    sp_EnumStr *t = sp_enum_str(e);
+    sp_Enumerator *run = t->ary_hash && t->ext ? t->ext : e;
+    if (!run->gen_finished && (run->fib || run->cursor || run->peeked))
+      sp_raise_cls("TypeError", "can't copy execution context");
+    return sp_enum_ary_rewound(e);
+  }
+  if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
+  if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
-  if (run != e) sp_enum_str(d)->ext = NULL;
   d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;

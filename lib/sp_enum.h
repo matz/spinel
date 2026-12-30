@@ -198,6 +198,7 @@ void sp_enum_direct_generate(sp_Fiber *fiber);
 sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size);
 sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
 sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e);
+sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e);
 sp_bool sp_enum_hash_each(sp_Enumerator *e);
 sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e);
 int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out);

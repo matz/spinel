@@ -360,7 +360,7 @@ static void sp_enum_ary_sync(sp_Enumerator *e) {
   t->ary_snap = snap; e->items = items;
 }
 /* A copy of e at its start, with no #next run of its own */
-static sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
+sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
   e = sp_enum_str_dup(e);
   e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE; sp_enum_run_clear(e);
   e->feed = sp_box_nil(); e->has_feed = FALSE;

@@ -542,6 +542,8 @@ VALUE sp_cext_obj_write(VALUE o,VALUE *s,VALUE v) { (void)o;(void)s;(void)v;DENI
 void sp_cext_obj_written(VALUE o,VALUE v) { (void)o;(void)v;DENIED("RB_OBJ_WRITTEN"); }
 VALUE rb_sym2str(VALUE v) { (void)v;DENIED("rb_sym2str"); }
 VALUE rb_str_plus(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_plus"); }
+int rb_str_cmp(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_cmp"); }
+VALUE rb_str_equal(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_equal"); }
 int rb_proc_arity(VALUE v) { (void)v;DENIED("rb_proc_arity"); }
 VALUE sp_cext_to_str(VALUE v,VALUE c) { (void)v;(void)c;DENIED("StringValue"); }
 int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) { (void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args"); }

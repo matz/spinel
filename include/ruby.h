@@ -322,6 +322,8 @@ VALUE rb_str_buf_append(VALUE, VALUE);
 void rb_warn(const char *, ...);
 void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);
+int rb_str_cmp(VALUE, VALUE);
+VALUE rb_str_equal(VALUE, VALUE);
 VALUE rb_sym2str(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);

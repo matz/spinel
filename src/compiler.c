@@ -1243,8 +1243,13 @@ static void cpk_insert_one(int *slot, int cap, const char *key, int k) {
   }
   slot[j] = k;
 }
+/* (a class no path of the program names) */
+static int cpk_hidden(const Compiler *c, int k) {
+  return c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1) ||
+         comp_basic_standin(c, k);
+}
 static void cpk_insert_class(Compiler *c, int k) {
-  if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) return;
+  if (cpk_hidden(c, k)) return;
   char kp[512];
   int have_kp = class_path_key(c, k, kp, sizeof kp);
   if (have_kp) cpk_insert_one(cpk_tab.slot, cpk_tab.cap, kp, k);
@@ -1296,7 +1301,7 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
   int fallback = -1;
   for (unsigned j = sp_strhash(key) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
     int k = cpk_tab.slot[j];
-    if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) continue;
+    if (cpk_hidden(c, k)) continue;
     char kp[512];
     if (class_path_key(c, k, kp, sizeof kp) && sp_streq(kp, key)) {
       const char *rn = class_ruby_name(c, k);
@@ -2803,6 +2808,10 @@ void comp_class_set_def(Compiler *c, int k, int node) {
 /* The first-created class of core slot k, or -1 before it is made. */
 int comp_core_class(const Compiler *c, int k) {
   return k < 0 ? -1 : c->core_cls[k];
+}
+/* See compiler.h */
+int comp_basic_standin(const Compiler *c, int k) {
+  return c->basic_standin_def && k >= 0 && k < c->nclasses && c->classes[k].def_node == c->basic_standin_def - 1;
 }
 /* See compiler.h */
 const char *comp_queue_wrapper(const Compiler *c, int ci) {
@@ -5034,6 +5043,22 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
   return v;
 }
 
+/* Is `name` a required or optional parameter of method s, whose place among the caller's arguments is its own? One
+   after an optional or a rest, a rest itself and a keyword take a place the call decides. */
+static int param_is_leading(const NodeTable *nt, const Scope *s, const char *name) {
+  int ps = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+  if (ps < 0 || !name) return 0;
+  static const char *const lists[] = { "requireds", "optionals", NULL };
+  for (int l = 0; lists[l]; l++) {
+    int n = 0; const int *p = nt_arr(nt, ps, lists[l], &n);
+    for (int i = 0; i < n; i++) {
+      const char *pn = nt_str(nt, p[i], "name");
+      if (pn && sp_streq(pn, name)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* Detect an instance_eval/exec trampoline method: a method whose body is a
    single `instance_eval(&block)` / `instance_exec(args, &block)` that forwards
    the method's own `&block` parameter. A call `recv.M(args) { ... }` to such a
@@ -5069,6 +5094,7 @@ int comp_trampoline_kind(Compiler *c, int mi) {
   for (int i = 0; i < tac; i++) {
     int a = nt_kind(nt, tav[i]) == NK_SplatNode ? nt_ref(nt, tav[i], "expression") : tav[i];
     if (a >= 0 && nt_kind(nt, a) != NK_LocalVariableReadNode && nt_subtree_has_kind(nt, a, NK_LocalVariableReadNode)) return 0;
+    if (a == tav[i] && nt_kind(nt, a) == NK_LocalVariableReadNode && !param_is_leading(nt, s, nt_str(nt, a, "name"))) return 0;
   }
   return kind;
 }
@@ -9383,7 +9409,8 @@ int comp_super_is_class_new(Compiler *c, int id) {
   if (!nt_is_super_kind(k)) return 0;
   Scope *s = comp_scope_of(c, id);
   if (!s || !s->is_cmethod || s->class_id < 0 || !s->name) return 0;
-  if (!sp_streq(comp_scope_user_name(s), "new")) return 0;
+  const char *u = comp_scope_user_name(s);
+  if (!sp_streq(u, "new") && !(s->is_proc_form && sp_streq(u, "new#pf"))) return 0;
   if (comp_super_shadow(c, s)) return 0;
   return cplan_super_target(c, id, s, NULL) < 0;
 }
@@ -9710,7 +9737,7 @@ const char *poly_enum_op_for(const char *name) {
        receiver reaching a user class's yielding method of the name was folded
        to the builtin walk, which reads the object as an empty container and
        never runs the method. */
-    {"each_entry","SP_PENUM_EACH"}, {"each_pair","SP_PENUM_EACH_PAIR"},
+    {"each_entry","SP_PENUM_EACH_ENTRY"}, {"each_pair","SP_PENUM_EACH_PAIR"},
     {"each_key","SP_PENUM_EACH_KEY"}, {"each_value","SP_PENUM_EACH_VALUE"},
     {"reverse_each","SP_PENUM_REVERSE_EACH"}, {"uniq","SP_PENUM_UNIQ"},
     {"to_h","SP_PENUM_TO_H"},
@@ -10340,6 +10367,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
   /* a synthesized singleton subclass answers with its parent's name (CRuby's
      singleton class is invisible to #class / inspect / #name). */
   ci = singleton_visible_ci(c, ci);
+  if (comp_basic_standin(c, ci)) return "BasicObject";
   /* a native_struct declared under a qualified name ("IO::Buffer") carries
      it here directly -- the class is leaf-keyed and has no enclosing-class
      chain to rebuild the path from (see register_ffi_decls) */

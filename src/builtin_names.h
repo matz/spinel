@@ -167,6 +167,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
 int builtin_splat_forward_bounded(const char *m, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
+void builtin_span_join_block(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int builtin_method_names(const char *cls, const char **out, int cap);
 int builtin_cmethod_known(const char *cls, const char *name);
@@ -314,6 +315,7 @@ static inline int is_slice_alias(const char *n) { return n && (sp_streq(n, "[]")
 static inline int is_seq_index_call(const char *n) { return is_slice_alias(n) || sp_streq(n, "[]=") || sp_streq(n, "slice!") || sp_streq(n, "byteslice"); } /* [] []= slice slice! byteslice: an Array or String index */
 static inline int is_shift_op(const char *n) { return n && (sp_streq(n, "<<") || sp_streq(n, ">>")); } /* << >> */
 static inline int is_hash_merge_bang(const char *n) { return n && (sp_streq(n, "merge!") || sp_streq(n, "update")); } /* merge! update */
+static inline int is_hash_merge(const char *n) { return n && (sp_streq(n, "merge") || is_hash_merge_bang(n)); } /* merge merge! update */
 static inline int is_membership_alias(const char *n) { return n && (sp_streq(n, "include?") || sp_streq(n, "member?")); } /* include? member? */
 static inline int is_each_gen_reader(const char *n) { return n && (is_each_window(n) || sp_streq(n, "each_with_index") || sp_streq(n, "find_index")); }  /* each_slice each_cons each_with_index find_index */
 static inline int is_eql_or_equal(const char *n) { return n && (sp_streq(n, "equal?") || sp_streq(n, "eql?")); } /* eql? equal? */
@@ -899,6 +901,8 @@ int builtin_method_answers(const char *cls, const char *name, int certain);
    it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
    check) */
 int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+/* Does the builtin method need a library the program has not loaded? */
+int builtin_name_unloaded(const char *m);
 
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
@@ -1063,7 +1067,7 @@ enum {
   LR_BLOCK = 1,          /* a block, literal or `&arg` */
   LR_BLOCK_LITERAL = 2,  /* a literal block */
   LR_NO_BLOCK = 4,
-  LR_BREAKS = 8,         /* the literal block's body breaks out of it */
+  LR_BREAKS = 8,         /* the literal block's body breaks out of it, or returns from the method around it */
   LR_KWHASH = 16,        /* an argument is a keyword hash */
   LR_NO_SPLAT = 32,      /* no argument is a splat */
   LR_PLAIN_ARGS = 64,    /* no argument is a splat, a keyword hash or a block argument */

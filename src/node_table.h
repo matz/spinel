@@ -1297,6 +1297,38 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
 #define NT_PF_COND_LONE           (UINT64_C(1) << 29)
 #define NT_PF_SYM_PROC_BLOCK      (UINT64_C(1) << 30)
 #define NT_PF_BAM_ACCESSOR        (UINT64_C(1) << 31)
+#define NT_PF_FWD_YIELD            (UINT64_C(1) << 32)
+#define NT_PF_CMX_BI               (UINT64_C(1) << 33)
+#define NT_PF_NIL_SPLIT_KEPT       (UINT64_C(1) << 34)
+#define NT_PF_IMPLIED_CONV         (UINT64_C(1) << 35)
+#define NT_PF_BODY_MIXIN_DECLINED  (UINT64_C(1) << 36)
+#define NT_PF_ENUM_OWN_DEF         (UINT64_C(1) << 37)
+#define NT_PF_RSELF_MAKER          (UINT64_C(1) << 38)
+#define NT_PF_BX_OPAQUE            (UINT64_C(1) << 39)
+#define NT_PF_ALIAS_RECV           (UINT64_C(1) << 40)
+#define NT_PF_KERNEL_MOD_CALL      (UINT64_C(1) << 41)
+#define NT_PF_DSEND_MM             (UINT64_C(1) << 42)
+#define NT_PF_BLOCK_MADE_BODY      (UINT64_C(1) << 43)
+#define NT_PF_COND_RAISE_ELS       (UINT64_C(1) << 44)
+#define NT_PF_ENUM_STREAM_SPLIT    (UINT64_C(1) << 45)
+#define NT_PF_COND_DEF_REFL        (UINT64_C(1) << 46)
+#define NT_PF_SELF_REBOUND         (UINT64_C(1) << 47)
+#define NT_PF_ATTR_NAME            (UINT64_C(1) << 48)
+#define NT_PF_ATTR_SPLAT           (UINT64_C(1) << 49)
+#define NT_PF_DYN_CBT              (UINT64_C(1) << 50)
+#define NT_PF_CLASS_TEST           (UINT64_C(1) << 51)
+#define NT_PF_BS_LOWERED           (UINT64_C(1) << 52)
+#define NT_PF_BODY_EXTEND_DECLINED (UINT64_C(1) << 53)
+#define NT_PF_MM_SUPER_RAISE       (UINT64_C(1) << 54)
+#define NT_PF_OSTRUCT_KEPT         (UINT64_C(1) << 55)
+#define NT_PF_RTM_OR               (UINT64_C(1) << 56)
+#define NT_PF_DTB_INNER            (UINT64_C(1) << 57)
+#define NT_PF_ENV_KEY              (UINT64_C(1) << 58)
+#define NT_PF_DYN_SEND_COMPLETE    (UINT64_C(1) << 59)
+#define NT_PF_DISP_RECV_DESC       (UINT64_C(1) << 60)
+#define NT_PF_RAISE_EXC_CALL       (UINT64_C(1) << 61)
+#define NT_PF_FWD_NIL_TESTED       (UINT64_C(1) << 62)
+#define NT_PF_PRINTF_WAIT         (UINT64_C(1) << 63)  /* a splatted bare printf whose self may have one of its own */
 void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */
@@ -1325,7 +1357,7 @@ static inline void nt_mark_builtin_call(NodeTable *nt, int id) {
    self leaves it, and `def warn(m) = Kernel.warn(m)` did not call itself). */
 static inline void nt_set_kernel_fn_call(NodeTable *nt, int id) {
   nt_node_set_ref(nt, id, "receiver", -1);
-  nt_node_set_int(nt, id, "kernel_mod_call", 1);
+  nt_pass_flag_set(nt, id, NT_PF_KERNEL_MOD_CALL);
   nt_node_set_int(nt, id, "kernel_recv", 1);
   nt_mark_builtin_call(nt, id);
 }

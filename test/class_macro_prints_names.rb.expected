@@ -1,0 +1,16 @@
+Macro: [:id]
+[:id]
+kept 1
+[:id, :zz]
+[:id]
+Macro: [:x, "y"]
+[:x, "y"]
+kept 2
+[:x, "y", :zz]
+[:id, :x, "y"]
+1
+nil
+2
+false
+Changed
+nil

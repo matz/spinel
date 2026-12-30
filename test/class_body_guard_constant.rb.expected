@@ -1,0 +1,10 @@
+:slow
+:slow
+false
+false
+false
+true
+1
+[:a, :both, :c, :z, :z=]
+"uninitialized constant LateB::LATE"
+false

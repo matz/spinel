@@ -1,0 +1,9 @@
+["a", "own x"]
+Outer::Doc
+true
+[:error]
+"parse y"
+Outer::Deep::Doc
+["doc", "quiet LOUD x"]
+["plain", "quiet x"]
+"deep y"

@@ -76,8 +76,9 @@ class Delegator
     __getobj__ <=> other
   end
 
-  def hash
-    __getobj__.hash
+  # A target can define hash with arguments, keywords and a block.
+  def hash(...)
+    __getobj__.hash(...)
   end
 
   def ==(obj)

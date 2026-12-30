@@ -1,0 +1,10 @@
+[:module, "A", :zork, [0]]
+undefined method 'zork' for an instance of Integer
+[:inst, :zork, [2]]
+[:module, "String", :zork, [3]]
+[:module, "Mo", :zork, [4]]
+[:own, :zork, [5]]
+undefined method 'zork' for an instance of String
+undefined method 'zork' for nil
+[:module, "B", :zork, [8]]
+[:module, "StandardError", :zork, [9]]

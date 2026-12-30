@@ -1626,6 +1626,7 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
     buf_printf(b, "int _root%d = _cr%d.cls_id != %d; ", t, t, builtin_class_id("BasicObject"));
   buf_puts(b, "switch (");
   emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
+  int own = key ? const_get_leaves_open(c) : 0;
   for (int k = 0; k < c->nclasses; k++) {
     int kc = -1;
     const char *kk = key && c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
@@ -1637,11 +1638,18 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
     if (match) buf_printf(b, " _ok%d = 1;", t);
     buf_puts(b, " break;");
   }
+  if (own) const_get_leaves_end();
   buf_puts(b, " default: break; } ");
   if (library_slot && const_has_flag(library_slot)) buf_printf(b, "_ok%d &= cst_%s__set; ", t, key);
   buf_printf(b, "if (!_ok%d", t);
   if (root) buf_printf(b, " && !_root%d", t);
-  buf_printf(b, ") { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
+  /* A matching name on another class still misses on this receiver.
+     The enclosing const_get has the receiver's const_missing dispatch. */
+  if (g_cg.arm.cget_miss) {
+    buf_printf(b, ") goto _cgmiss%d; ", g_cg.arm.cget_miss);
+    g_cg.arm.cget_miss = 0;   /* tell emit_dynamic_const_get to write the label */
+  }
+  else buf_printf(b, ") { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
                 "sp_exc_stage_recv(sp_box_class(_cr%d)); "
                 "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                 "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
@@ -1790,6 +1798,24 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
   run |= run_ia;
   buf_printf(b, boxed ? "sp_box_bool(%d)" : "%d", ans);
   if (run) buf_puts(b, "; })");
+  return 1;
+}
+
+/* An Enumerator slot that may hold one of Enumerator's own subclasses, where they answer qm otherwise than
+   Enumerator does: the answer read from the value's flags (cplan_respond_to_enum_split). */
+static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+                                         const CplanRespondTo *rto, int boxed, Buf *b) {
+  int ans[5];
+  if (recv < 0 || rto->nil_obj || rto->by_cls >= 0 || rto->exc || !cplan_respond_to_enum_split(c, rt, qm, argc, rto->ans, ans))
+    return 0;
+  int t = ++g_tmp;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  buf_printf(b, "({ sp_Enumerator *_t%d = ", t);
+  emit_expr(c, recv, b);
+  /* (a slot that may hold nil holds it as NULL; the flags in #class's order) */
+  buf_printf(b, "; !_t%d ? %d : _t%d->is_chain ? %d : _t%d->is_product ? %d : _t%d->is_aseq ? %d : %d; })", t, ans[0], t,
+             ans[2], t, ans[3], t, ans[1], ans[4]);
+  if (boxed) buf_puts(b, ")");
   return 1;
 }
 
@@ -2022,9 +2048,20 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
          until then (and in a #dup) */
       MethodLookup dl = { .def_class = -1 };
       int dk = cplan_method_target(c, -1, k, qm, CT_METHODS, &dl) >= 0 ? dl.def_class : -1;
-      if (dk >= 0 && c->classes[dk].is_singleton_of && !c->classes[dk].is_value_type)
-        buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d}))",
-                   first ? "" : " || ", tv, k, tv, dk);
+      /* (one its class answers publicly too is answered whatever has run) */
+      int up = dk >= 0 && c->classes[dk].is_singleton_of ? c->classes[dk].is_singleton_of - 1 : -1;
+      CplanPresence upr = { 0 };
+      if (up >= 0) cplan_table_presence(c, up, 0, qm, &upr);
+      int above = up >= 0 && cplan_method_target(c, -1, up, qm, CT_METHODS, NULL) >= 0 && !upr.undef && upr.vis == SP_VIS_PUBLIC;
+      if (up >= 0 && !above && !c->classes[dk].is_value_type) {
+        char obj[24];
+        Buf run = {0};
+        snprintf(obj, sizeof obj, "_t%d.v.p", tv);
+        int bits = emit_sg_name_run(c, k, qm, obj, &run);
+        buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d})%s%s)",
+                   first ? "" : " || ", tv, k, tv, dk, bits ? " && " : "", bits ? run.p : "");
+        free(run.p);
+      }
       else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
     }
     first = 0;
@@ -2126,6 +2163,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   if (emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
 
   CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
+  if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, &rto, boxed, b)) return 1;
   if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
   if (emit_respond_to_flag_split(c, id, recv, rt, qm, argc, argv, b)) return 1;
@@ -4601,7 +4639,7 @@ static int emit_class_value_new_args_arms(Compiler *c, int id, Buf *b, const Nod
 static int emit_class_value_new_zero_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv) {
   if (!nt_type(nt, recv) ||
       (nt_is_const_ref_kind(nt_kind(nt, recv)) && !class_recv_is_dynamic(c, recv)) ||
-      class_var_static_ci(c, recv) >= 0 || self_class_static_ci(c, recv) >= 0)
+      (!nt_int(nt, id, "bcv_kept", 0) && class_var_static_ci(c, recv) >= 0) || self_class_static_ci(c, recv) >= 0)
     return 0;
   int kt = ++g_tmp, rt2 = ++g_tmp;
   buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
@@ -4680,7 +4718,7 @@ static void emit_poly_new_ctor_arms(Compiler *c, int id, Buf *b, const NodeTable
   }
   SwitchRtId sid; emit_class_value_new_switch(c, id, recv, rt2, kt, 1, &sid, b);
   const char *rtid = sid.text;
-  char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
+  char kv[40]; snprintf(kv, sizeof kv, "sp_unbox_class(_t%d)", kt);
   CtorArityArms aerr = {0};
   const unsigned char *only = poly_new_only_for(id);
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -5697,7 +5735,8 @@ static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const
   }
   /* a reopened builtin's own singleton methods, asked of the constant or
      of self in the reopening's body */
-  const char *bcn = cn2 ? cn2 : ci2 >= 0 ? c->classes[ci2].name : NULL;
+  int nested = nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0;
+  const char *bcn = cn2 ? cn2 : ci2 >= 0 && !nested ? c->classes[ci2].name : NULL;
   if (bcn && !priv) refl_builtin_singleton_methods(bcn, all, &r);
   buf_puts(b, "sp_box_poly_array(");
   refl_emit_sym_array(c, -1, &r, b);
@@ -6937,7 +6976,7 @@ static int emit_class_value_equality(Compiler *c, int id, Buf *b, const char *na
      a method with a mixed receiver is specialized. */
   int identity = is_equal_name(name);
   if (identity) {
-    if (at != TY_CLASS && at != TY_POLY && !cplan_builtin_call(c, id)) return 0;
+    if (at != TY_CLASS && at != TY_POLY && !cplan_builtin_call(c, id) && class_value_eq_own(c, id, recv, name, 0) == 1) return 0;
   }
   else {
     /* A class's own comparison takes precedence over Module's, for the
@@ -7519,6 +7558,14 @@ static int emit_cls_value_kind_query(Compiler *c, const NodeTable *nt, const cha
   const char *cn2 = ak2 == NK_ConstantReadNode ? nt_str(nt, arg, "name")
                   : (ak2 == NK_ConstantPathNode && nt_ref(nt, arg, "parent") < 0)
                     ? nt_str(nt, arg, "name") : NULL;
+  if (!nt_is_const_ref_kind(ak2)) {   /* (a class the run gives: the boxed query, which refuses a value that is none) */
+    if (nt_is_nonpos_arg_kind(ak2)) return 0;
+    buf_printf(b, "({ sp_Class _cl%d = ", clt); emit_expr(c, recv, b);
+    buf_printf(b, "; sp_RbVal _ck%d = ", clt); emit_boxed(c, arg, b);
+    buf_printf(b, "; %s(sp_class_nil_p(_cl%d) ? sp_box_nil() : sp_box_class(_cl%d), sp_isa_class_arg(_ck%d)); })",
+               exact ? "sp_poly_instance_of" : "sp_poly_is_a", clt, clt, clt);
+    return 1;
+  }
   if (!bcn2 && aci2 < 0 && !cn2) return 0;
   if (!bcn2 && aci2 < 0) bcn2 = cn2;
   buf_printf(b, "({ sp_Class _cl%d = ", clt); emit_expr(c, recv, b); buf_puts(b, "; ");
@@ -7848,6 +7895,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         if (slot9 == TY_POLY) buf_puts(b, ")");
         buf_puts(b, "; break; }");
       }
+      else if (!rdef9 && slot9 == TY_POLY && is_allocate_name(name) && cplan_class_value_allocate_own(c, id))
+        buf_printf(b, " default: _t%d = sp_cls_allocate(sp_box_class(_t%d)); break;", tr9, tk9);
       else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9.p);
       free(rraise9.p);
       emit_cls_switch_slot_close(c, id, tr9, slot9_h, b);
@@ -8449,8 +8498,8 @@ static void emit_bare_cmethod_new_arm(Compiler *c, int id, const NodeTable *nt, 
   emit_bare_cmethod_new_body(c, id, nt, encl, new_cls, skey, scls, argc, argv, b);
 }
 
-/* Bare call inside a class method (`allocate`, `new`, or a sibling class method). */
-static int emit_bare_sibling_cmethod_arm(Compiler *c, int id, const NodeTable *nt, const char *name,
+/* Bare call inside a class method (`allocate`, `new`, or a sibling class method). (codegen_internal.h) */
+int emit_bare_sibling_cmethod_arm(Compiler *c, int id, const NodeTable *nt, const char *name,
                                          int argc, const int *argv, Buf *b) {
   if (ie_recv_answers(c, id, name)) return 0;
   Scope *encl = comp_scope_of(c, id);
@@ -10048,8 +10097,14 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* A core class's own methods and its included modules precede any
      definition the program adds to Object or Kernel. A module or a
      BasicObject never reaches those definitions. */
-  buf_puts(b, "  int core = -1, via_object = 0;\n"
-              "  if (k.cls_id < 0) {\n"
+  buf_puts(b, "  int core = -1, via_object = 0;\n");
+  /* (where the program changes Enumerator's or its subclasses' methods, the runtime's table of a subclass carried
+     by name does not see the change: such a class is left to the rows below, as before the table had it) */
+  if (cplan_enum_subs_edited(c))
+    buf_puts(b, "  if (k.cls_id < 0 && k.name && (!strcmp(k.name, \"Enumerator::ArithmeticSequence\") ||\n"
+                "      !strcmp(k.name, \"Enumerator::Chain\") || !strcmp(k.name, \"Enumerator::Product\"))) {}\n"
+                "  else\n");
+  buf_puts(b, "  if (k.cls_id < 0) {\n"
               "    core = sp_core_method_vis(sp_class_to_s(k), name, inherit, &via_object);\n"
               "    if (core >= 0 && !via_object) return (core & mask) != 0;\n"
               "  }\n");

@@ -650,6 +650,10 @@ typedef struct {
      its name to a later one in its class (comp_scope_pf_clone) */
   int pf_clone;
   int pf_source;
+  /* a method of an object's singleton class: 1 + which of the class's statements (`def o.m`, `class << o`,
+     `o.extend(M)`) makes it, 0 for none known. Where a class has several, an object keeps which of them have run
+     (sg_def_bits). */
+  int sg_def;
   int pf_by_name;
   /* a proc-form clone made only because a block of the body reads the `&b`,
      of a method no other path reaches the clone of (pf_blk_cell_only_ok):
@@ -1242,6 +1246,7 @@ typedef struct {
                           masquerade as its parent everywhere Ruby-visible
                           (#class, inspect, name), like CRuby's hidden
                           singleton class. See singleton_visible_ci. */
+  int sg_ndefs;        /* of an is_singleton_of class, the statements that put methods on it (Scope.sg_def) */
   int kw_init;         /* Struct#keyword_init?: 0 unspecified (nil), 1 true,
                           -1 explicit false. */
   /* Native-bound class (Path B typed object): C-backed, declared by a package
@@ -1477,7 +1482,7 @@ typedef struct { char *mod; char *name; FfiField *fields; int nfields; char *hea
 enum { FFI_SM_NONE = 0, FFI_SM_NEW, FFI_SM_GET, FFI_SM_SET };
 typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib names, or "" */
 typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags, or "" */
-typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
+typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inline C translation-unit fragment; node: its call */
 
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
@@ -1967,6 +1972,7 @@ typedef struct {
   int *class_def_head, *class_def_next;   /* def node -> class index (comp_class_of_def), same buckets */
   int *class_cname_slots, class_cname_cap, class_cname_n; /* c_name -> class index + 1 (comp_class_mangled_name_exists) */
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
+  int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers
@@ -2101,7 +2107,7 @@ typedef struct {
   int uses_blk_conv;
   int has_chain;   /* an Enumerator::Chain that holds its sources is made: its size asks a program class's own */
   int md_array_own;
-  int io_array_own;      /* sp_io_array_own */
+  int io_array_own;      /* sp_io_array_own (8: an Enumerator is wrapped) */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
@@ -2664,6 +2670,9 @@ typedef struct {
     int pivs_hold_ready;
     int io_consts_mixed;   /* bit k: the program writes IO_NEW_CONSTS[k] into the class or a module it mixes in (io_const_mixed) */
     int inc_did_clone;
+    /* which time a splatted bare printf is met (splat_printf_as_format): as the splats are first spread, with the
+       parents and mixins known, or once the calls a subclass may answer are parted */
+    enum { PRINTF_EARLY, PRINTF_SETTLED, PRINTF_REST } printf_wait;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
     int ie_rself_done;
@@ -2712,6 +2721,7 @@ static inline int comp_node_plain(const Compiler *c, int id) {
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
+extern int g_cmr_opt;
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_drop_typed(Compiler *c);
@@ -2775,6 +2785,9 @@ void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_n
 const char *comp_node_tag(Compiler *c, int id);
 void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes share a tag */
 void comp_name_locals(Compiler *c, int from);
+/* Why a def of an object's own tests at its head whether it has run (its "sg_guarded"): the class's method of the name
+   takes other parameters, or, where the class has none, Kernel's answers */
+enum { SG_GUARD_PARAMS = 1, SG_GUARD_KERNEL = 2, SG_GUARD_STRUCT = 4 };
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */
 
@@ -3243,6 +3256,9 @@ static inline int singleton_visible_ci(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return ci;
   return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
 }
+/* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
+   (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */
+int        comp_basic_standin(const Compiler *c, int k);
 int        comp_class_anonymous(Compiler *c, int ci);
 int        comp_has_sclass_values(Compiler *c);
 const char *comp_class_display_fn(Compiler *c);
@@ -3279,6 +3295,7 @@ int        const_writes_may_hold_class(Compiler *c, int node); /* ...by its writ
 int        const_writes_hold_value(Compiler *c, const char *key);
 int        const_class_value_only(Compiler *c, int node); /* constant slot that may hold a class known only at run time */
 int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *name); /* call's user class method of the name on it */
+int        class_self_user_cmethod(Compiler *c, int call, int node, const char *name); /* ...a class method's self, too */
 /* May the class value `node` answer Class's superclass, ancestors, subclasses or included_modules by a class method of the
    program's own: the class it names has one, or some class does and the run decides which class it is? */
 int        class_relatives_own(Compiler *c, int call, int node, const char *name);
@@ -3427,6 +3444,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);
+int        const_get_leaves_open(Compiler *c);   /* begin unless it is up: 1 where the asker ends it */
 int        const_defined_known(Compiler *c, int rk, const char *cgn);
 int        const_defined_top_level(Compiler *c, const char *n);   /* every class sees N: top-level, well-known or builtin */
 int        const_defined_basic_object_misses(Compiler *c, int recv, const char *cgn);   /* BasicObject.const_defined?(builtin name): false */
@@ -3700,6 +3718,7 @@ int        comp_method_vis_in_chain(Compiler *c, int class_id, const char *name)
    call by name through the exported method table (fixed positional
    parameters whose types and whose result cross the boundary). */
 int        ext_class_exported(Compiler *c, int class_id);
+int        ext_class_of_program(Compiler *c, int class_id);   /* a class the program itself opens, listed or not */
 /* The classes ext_class_exported can export that one name of the list,
    item, names: their count, with the first two in *a and *b (-1 for none) */
 int        ext_item_classes(Compiler *c, const char *item, int *a, int *b);
@@ -3943,6 +3962,7 @@ int        comp_comparable_precedes(Compiler *c, int id, int cid, const char *na
 int        comp_comparable_closed(Compiler *c, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
+int        struct_walks_own_each(Compiler *c, int k);   /* do Enumerable's methods on an object of class k walk an #each the program writes, k a Struct? */
 int        struct_each_hand_written(Compiler *c, int ci);   /* is Struct class ci's #each one the program writes, that does not yield the members? */
 int        comp_enum_prepended(Compiler *c, int cid);   /* Enumerable prepended by it or a superclass */
 int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask an object's own size */
@@ -3995,6 +4015,7 @@ int        core_ancestry_contains(const char *ancestors, const char *name);   /*
 int        core_vis_of_bit(int bit);   /* builtin_names.c: SP_VIS_* of a core_method_vis bit */
 int        core_bit_of_vis(int vis);   /* ...and the bit of an SP_VIS_* */
 int        core_method_undefined(const char *cls, const char *m);   /* builtin_names.c: does core class cls undefine an ancestor's m itself (Complex#round)? */
+void       core_enum_subs_hide(int on);   /* builtin_names.c: hide the Enumerator subclasses' rows (a program that changes their methods) */
 int        comp_is_writer(ClassInfo *ci, const char *name);
 int        comp_any_class_accessor(Compiler *c, const char *name);   /* any class declares a reader or writer of the name */
 int        name_is_plain_setter(const char *name);

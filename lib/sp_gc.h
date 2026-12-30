@@ -1004,10 +1004,17 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
-/* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
+/* A program with --ext-class, whose host makes classes of its own under Array,
+   Hash, String or Time: sp_ext_sub_live once there is one, and the host's
+   function raises where the class of v has a method of the name that the call
+   ahead would not run. */
+extern int sp_ext_sub_live;
+extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name);
+extern int sp_enum_sub_edited;
+/* the program's own <=> of a reopened Hash, Array or Time (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
    order in *c and whether it compares in *ok, 0 for a value whose class the
-   program gives none. NULL in a program that reopens neither with one. */
+   program gives none. NULL in a program that defines no such method. */
 extern int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);
 /* the hash of an instance of a Time subclass by the class's own hash: TRUE
    with it in *h, FALSE where the instant decides. Raises for an uninitialized

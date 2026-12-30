@@ -28,7 +28,7 @@ cd "$ROOT" || exit 2
 # obj_each_gen_text (its `__to_enum_each`)
 # and an_phase_procs, for every class an `__enum_to_a` call may reach (its `each` and `__enum_to_a`), whose call is a
 # synthesized node that names no method of the program's. The singleton-override readers (sg_delegate_scope,
-# sg_override_ret, sg_override_nullable_rets, sg_override_parent and emit_method's early-call arm): the delegate they build answers a call that runs on an object
+# sg_override_ret, sg_override_nullable_rets, sg_override_parent, sg_object_default_ret, sg_body_guards and emit_method's early-call arm): the delegate they build answers a call that runs on an object
 # without the override (a dup, or the object before its def ran), after any later redefinition of the parent's method, so
 # no point of the load is that call's own; the table's method is the answer until the entries of step 4.
 # The stream writer's reader (widen_stream_writer_params): the write of an object stored into
@@ -69,7 +69,8 @@ FUNCS="
 src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
 src/analyze.c:an_enum_stream_behind
-src/analyze.c:an_mixin_behind
+src/analyze.c:an_behind_on
+src/analyze.c:an_own_behind
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -88,13 +89,14 @@ src/analyze.c:synth_state_dumps
 src/analyze.c:synth_struct_each
 src/analyze.c:struct_iter_written
 src/analyze.c:synth_to_enum_generators
-src/analyze.c:bsu_own_method
-src/analyze.c:desugar_builtin_method_obj
-src/analyze.c:bam_desugar_receiverless
-src/analyze.c:bam_make_kernel_wrapper
+src/analyze_method_obj.c:bsu_own_method
+src/analyze_method_obj.c:desugar_builtin_method_obj
+src/analyze_method_obj.c:bam_desugar_receiverless
+src/analyze_method_obj.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
 src/analyze_desugar.c:desugar_enum_walk_calls
+src/analyze_desugar.c:enum_walk_mark_sum_steps
 src/analyze_desugar.c:desugar_unpack_block
 src/analyze_desugar.c:desugar_interp_reopened_to_s
 src/analyze_desugar.c:interp_reopened_to_s_owners
@@ -134,10 +136,12 @@ src/codegen.c:cls_record_obj_fallback
 src/codegen.c:user_aset_absent
 src/codegen.c:emit_exc_text_tail
 src/codegen.c:sg_delegate_scope
+src/codegen_stmt.c:sg_body_guards
 src/codegen.c:emit_method
 src/analyze_pass.c:sg_override_ret
 src/analyze_nullable.c:sg_override_nullable_rets
 src/analyze_pass.c:sg_override_parent
+src/analyze_pass.c:sg_object_default_ret
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze_obj_array.c:oa_copy_name
@@ -162,10 +166,10 @@ src/codegen.c:emit_cycle_size_arm
 src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
-src/analyze.c:desugar_conv_to_hash_question
+src/analyze_method_obj.c:desugar_conv_to_hash_question
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
-src/analyze.c:desugar_conv_method_missing
+src/analyze_method_obj.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
 . "$ROOT/tools/lib_test.sh"

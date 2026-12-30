@@ -2692,8 +2692,16 @@ static void bi_names_init(void) {
   bi_names_ready = 1;
 }
 
+int builtin_name_unloaded(const char *m) {
+  if (!m) return 0;
+  if (m[0] == 't' && m[1] == 'o' && m[2] == '_') {
+    if (sp_streq(m, "to_json")) return !sp_feature_required("json");
+    return sp_streq(m, "to_csv") && !sp_feature_required("csv");
+  }
+  return m[0] == 'p' && sp_streq(m, "parse_csv") && !sp_feature_required("csv");
+}
 int builtin_instance_method_known(const char *cls, const char *m) {
-  if (!cls || !m) return 0;
+  if (!cls || !m || builtin_name_unloaded(m)) return 0;
   if (!bi_names_ready) bi_names_init();
   unsigned h = bi_pair_hash(cls, m) & bi_names_mask;
   for (int i; (i = bi_names_ht[h]) >= 0; h = (h + 1) & bi_names_mask)
@@ -2702,14 +2710,14 @@ int builtin_instance_method_known(const char *cls, const char *m) {
 }
 /* Does any builtin class have an instance method of this name? */
 int builtin_instance_name_known(const char *m) {
-  if (!m) return 0;
+  if (!m || builtin_name_unloaded(m)) return 0;
   if (!bi_names_ready) bi_names_init();
   return sp_strset_has(&bi_mname_set, m);
 }
 /* does a builtin class below Object (Integer, String, Array, ...) answer m?
    A lookup reaches its method before a top-level def, which is Object's */
 int builtin_name_below_object(const char *m) {
-  if (!m) return 0;
+  if (!m || builtin_name_unloaded(m)) return 0;
   if (!bi_names_ready) bi_names_init();
   return sp_strset_has(&bi_below_set, m);
 }
@@ -3158,7 +3166,7 @@ static void bi_spec_init(void) {
 }
 
 static const SpAritySpec *bi_ispec_core(const char *cls, const char *m) {
-  if (!cls || !m) return NULL;
+  if (!cls || !m || builtin_name_unloaded(m)) return NULL;
   if (!bi_spec_ready) bi_spec_init();
   if (!bi_ispec_ht) return NULL;
   unsigned h = bi_pair_hash(cls, m) & bi_ispec_mask;
@@ -3305,7 +3313,7 @@ int builtin_io_method_known(const char *m) {
    row for it (skip_kernel: but Kernel's, whose functions no call with a
    receiver reaches). */
 static int builtin_arity_span_rows(const char *name, int with_block, int skip_kernel, int *lo, int *hi) {
-  if (!name) return 0;
+  if (!name || builtin_name_unloaded(name)) return 0;
   if (!bi_arity_ready) bi_arity_init();
   if (!bi_spec_ready) bi_spec_init();
   int found = 0, l = 0, h = 0;
@@ -3339,11 +3347,19 @@ int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi) 
 int builtin_recv_arity_span(const char *name, int *lo, int *hi) {
   return builtin_arity_span_rows(name, 0, 1, lo, hi);
 }
+/* A blockless span lo..hi widened to the counts `name` takes with a block (inject takes 1..2 without one and 0..2
+   with one). A span with a block past two counts, or none proved, leaves it. */
+void builtin_span_join_block(const char *name, int *lo, int *hi) {
+  int l, h;
+  if (!builtin_name_arity_span(name, 1, &l, &h) || h < 0 || h > 2 || l > h) return;
+  if (l < *lo) *lo = l;
+  if (h > *hi) *hi = h;
+}
 /* The classes with a row for `name` that a call with a receiver reaches
    (Kernel's aside), each once, into out (up to cap): how many, or -1 where
    Object or BasicObject has one, which every value answers. */
 int builtin_recv_owner_classes(const char *name, const char **out, int cap) {
-  if (!name) return 0;
+  if (!name || builtin_name_unloaded(name)) return 0;
   if (!bi_arity_ready) bi_arity_init();
   if (!bi_spec_ready) bi_spec_init();
   int n = 0;
@@ -3543,7 +3559,7 @@ int builtin_self_method_known(const char *name, int kind) {
   enum { N = sizeof self_fact_rows / sizeof self_fact_rows[0] };
   static const char *names[BSELF_N][N];
   static int n[BSELF_N] = { -1, -1, -1 };
-  if (!name || kind < 0 || kind >= BSELF_N) return 0;
+  if (!name || kind < 0 || kind >= BSELF_N || builtin_name_unloaded(name)) return 0;
   if (is_kernel_module_function(name) || builtin_object_method_known(name) ||
       (kind == BSELF_MAIN && main_self_method(name))) return 1;
   if (n[kind] < 0) {
@@ -4474,8 +4490,19 @@ static int core_own_vis(const char *cls, size_t cl, const char *m, const char **
 
 /* CRuby's ancestors of core class or module `cls`, nearest first and
    separated by spaces, or NULL where the table does not hold it */
+/* Set when the program changes the methods of Enumerator, Enumerable or one of Enumerator's own subclasses
+   (cplan_enum_subs_edited): the table then does not hold those subclasses, as the compiler's other answers
+   about them stay as they were before the table had their rows. */
+static int core_enum_subs_hidden;
+void core_enum_subs_hide(int on) { core_enum_subs_hidden = on; }
+static int core_enum_sub_name(const char *cls) {
+  return sp_streq(cls, "Enumerator::ArithmeticSequence") || sp_streq(cls, "Enumerator::Chain") ||
+         sp_streq(cls, "Enumerator::Product");
+}
+
 const char *core_class_ancestors(const char *cls) {
   if (!cls) return NULL;
+  if (core_enum_subs_hidden && core_enum_sub_name(cls)) return NULL;
   if (!core_tables_ready) core_tables_init();
   unsigned h = sp_strhash(cls) & core_anc_mask;
   for (int i; (i = core_anc_ht[h]) >= 0; h = (h + 1) & core_anc_mask)
@@ -4566,7 +4593,8 @@ int core_bit_of_vis(int vis) {
 }
 
 int core_method_undefined(const char *cls, const char *m) {
-  return cls && m && core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
+  return cls && m && !(core_enum_subs_hidden && core_enum_sub_name(cls)) &&
+         core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
 }
 
 int is_pure_numeric_const(const char *mod, const char *name) {

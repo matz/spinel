@@ -103,7 +103,10 @@ static const FxMethod *fx_prelude_find(sp_RbVal r, const char *name) {
     }
     return NULL;
   }
-  const char *cls = sp_poly_class_name(r);
+  /* The prelude indexes an inherited method by its builtin class. */
+  const FxClass *base = r.tag == SP_TAG_OBJ && r.v.p ? fx_lookup_class(r) : NULL;
+  while (base && base->cls_id >= FX_CLS_BASE) base = base->super;
+  const char *cls = base ? base->name : sp_poly_class_name(r);
   int num = fx_is_integer(r) || r.tag == SP_TAG_FLT || (!strcmp(name, "step") && fx_is_numeric_obj(r));
   int io = r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_IO && r.v.p;
   for (int i = 0; i < fx_prelude.n; i++) {

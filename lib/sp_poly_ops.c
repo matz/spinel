@@ -369,7 +369,7 @@ sp_RbVal sp_poly_shl_m(sp_RbVal a, sp_RbVal b, int ov_mode) {
       return a;
     }
     if (a.cls_id == SP_BUILTIN_STRBUF && a.v.p) return sp_poly_str_shl(a, b);
-    if (a.cls_id == SP_BUILTIN_IO && a.v.p) {
+    if (a.cls_id == SP_BUILTIN_IO && a.v.p && !sp_poly_io_is_stat(a)) {
       SP_GC_ROOT_RBVAL(a);
       if (sp_rbval_is_string(b)) sp_File_write_bin((sp_File *)a.v.p, sp_rbval_string_bytes(b));
       else sp_File_write((sp_File *)a.v.p, sp_poly_to_s(b));
@@ -494,7 +494,7 @@ sp_int sp_poly_cmp_slow(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
     if (sp_poly_bsub_cmp(a, b, &_sr, comparable)) return _sr;
   }
   if (SP_UNLIKELY(sp_builtin_cmp_fn != NULL) && a.tag == SP_TAG_OBJ &&
-      (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id)) &&
+      (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id) || a.cls_id == SP_BUILTIN_TIME) &&
       !sp_poly_recur_seen_val(SP_POLY_RECUR_BCMP_PAIR, a.v.p, b)) {
     int _hm = sp_poly_recur_push_val(SP_POLY_RECUR_BCMP_PAIR, a.v.p, b);
     sp_int _hc = 0; sp_bool _hok = FALSE;
@@ -835,7 +835,10 @@ sp_RbVal sp_orange_send_m(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0, 
 
 sp_RbVal sp_poly_struct_enum_proc_m(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
-  sp_RbVal values = sp_poly_struct_values(recv); SP_GC_ROOT_RBVAL(values);
+  /* (Enumerable's walk an #each the program writes; select is Struct's own) */
+  sp_RbVal values = op == SP_PENUM_SELECT ? sp_box_nil() : sp_obj_each_elems(recv); SP_GC_ROOT_RBVAL(values);
+  if (values.tag == SP_TAG_OBJ) return sp_poly_enum_proc_add(values, op, blk, add);
+  values = sp_poly_struct_values(recv);
   if (!blk) return sp_poly_enum_proc_add(values, op, blk, add);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_PolyArray *keys = sp_PolyArray_new(); SP_GC_ROOT(keys);

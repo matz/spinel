@@ -663,10 +663,10 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     else buf_puts(&d, wn);
   }
   /* the block parameter, last, as CRuby renders it (`&blk`; `&` anonymous);
-     not the one a proc-form clone, a builtin's wrapper or a super's block forwarding takes, which the
-     program never wrote */
+     not the one a proc-form clone, a builtin's wrapper, a super's block forwarding or a mixin's method behind an
+     object's own takes, which the program never wrote */
   if (m->blk_param && !bam && !sp_streq(m->blk_param, "__pf_blk") && !sp_streq(m->blk_param, "__bam_b") &&
-      !sp_streq(m->blk_param, "__sblk__")) {
+      !sp_streq(m->blk_param, "__sblk__") && !sp_streq(m->blk_param, "__sg_blk")) {
     const LocalVar *blv = m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
     buf_printf(&d, "%s&%s", m->nparams ? ", " : "", (blv ? lv_wname(c->nt, blv) : m->blk_param));
   }

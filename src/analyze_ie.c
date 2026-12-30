@@ -225,7 +225,7 @@ int ie_on_main(Compiler *c, int call) {
   const int *par = elab_node_parents(c, &n);
   for (int at = call; at >= 0 && at < n && !nt_is_class_mod_def_kind(nt_kind(nt, at)); at = par[at]) {
     /* (one on a class, spliced where its call was) */
-    if (nt_kind(nt, at) == NK_ParenthesesNode && nt_int(nt, at, "self_rebound", 0)) return 0;
+    if (nt_kind(nt, at) == NK_ParenthesesNode && nt_pass_flag(nt, at, NT_PF_SELF_REBOUND)) return 0;
     if (at == call || nt_kind(nt, at) != NK_CallNode || !is_instance_eval_family(nt_str(nt, at, "name"))) continue;
     int r = nt_ref(nt, at, "receiver");
     if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 0;
@@ -401,7 +401,8 @@ int ie_call_kwhash(Compiler *c, int id) {
    `def m(p..., &b); instance_exec(tbody..., &b); end`, the node to bind/emit
    for the block's p-th parameter: the p-th trampoline-body arg, with a read of
    one of the trampoline's own positional params rewritten to the matching
-   caller argument. Returns -1 when out of range, when not such a trampoline, or
+   caller argument, or to its default where the caller passed none. Returns -1 when
+   out of range, when not such a trampoline, or
    when tbody uses a splat (the existing 1:1 forwarding path handles that).
    ie_tramp_effective_argc returns the tbody arg count (or -1 to bail). */
 static int ie_tramp_body_args(Compiler *c, int caller_id, const int **tav_out, Scope **ms_out) {
@@ -440,7 +441,8 @@ int ie_tramp_effective_arg(Compiler *c, int caller_id, int p) {
     for (int j = 0; j < ms->nparams; j++) {
       if (ms->pnames[j] && an && sp_streq(ms->pnames[j], an)) {
         int cac; const int *cav = nt_call_args(nt, caller_id, &cac);
-        return j < cac ? cav[j] : -1;
+        if (j < cac) return cav[j];
+        return ms->pdefault ? ms->pdefault[j] : -1;
       }
     }
   }
@@ -461,6 +463,7 @@ static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
+static int ie_forward_split;    /* the forward depends on block.arity <= 0 */
 static int ie_forward_object;   /* the trace went through a method of Object's */
 
 /* Not re-walked per call: a poly receiver re-walks every class's method at every hop, exponential in the hop depth. */
@@ -514,12 +517,50 @@ static int ie_join_class_fwd(int acc, int f) {
   return IE_FWD_CLASS - (2 * (tc + 1) + ((ea | eb) & 1));
 }
 
+/* A builder can run a block of nonpositive arity on itself and pass
+   itself to a block of positive arity. Match the two arms together. */
+static int ie_arity_arm(const NodeTable *nt, int node, const char *blk) {
+  int pred = nt_ref(nt, node, "predicate");
+  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || !sp_streq(nt_str(nt, pred, "name"), "<=")) return -1;
+  int n, r = nt_ref(nt, pred, "receiver");
+  const int *args = nt_call_args(nt, pred, &n);
+  if (n != 1 || nt_kind(nt, args[0]) != NK_IntegerNode || nt_int(nt, args[0], "value", -1) != 0 ||
+      r < 0 || nt_kind(nt, r) != NK_CallNode || !sp_streq(nt_str(nt, r, "name"), "arity")) return -1;
+  int b = nt_ref(nt, r, "receiver");
+  if (b < 0 || nt_kind(nt, b) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, b, "name"), blk)) return -1;
+  int sub = nt_ref(nt, node, "subsequent"), st = nt_ref(nt, node, "statements");
+  if (sub < 0 || nt_kind(nt, sub) != NK_ElseNode || st < 0) return -1;
+  const int *body = nt_arr(nt, st, "body", &n);
+  if (n != 1 || nt_kind(nt, body[0]) != NK_CallNode || !sp_streq(nt_str(nt, body[0], "name"), "instance_eval")) return -1;
+  int eval = body[0], es = nt_ref(nt, sub, "statements");
+  int arg = nt_ref(nt, eval, "block");
+  if (es < 0 || arg < 0 || nt_kind(nt, arg) != NK_BlockArgumentNode) return -1;
+  int expr = nt_ref(nt, arg, "expression");
+  if (expr < 0 || nt_kind(nt, expr) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, expr, "name"), blk)) return -1;
+  body = nt_arr(nt, es, "body", &n);
+  if (n != 1) return -1;
+  int y = body[0];
+  if (nt_kind(nt, y) == NK_CallNode && sp_streq(nt_str(nt, y, "name"), "call")) {
+    int recv = nt_ref(nt, y, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, recv, "name"), blk)) return -1;
+  } else if (nt_kind(nt, y) != NK_YieldNode) return -1;
+  args = nt_call_args(nt, y, &n);
+  return n == 1 && nt_kind(nt, args[0]) == NK_SelfNode ? eval : -1;
+}
+
 /* (*rb set when a hop hands the block to a receiver other than its own self) */
 static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, int depth, int *rb, int *yielded) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 64) return -1;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_class_mod_def_kind(k)) return -1;
+  if (k == NK_IfNode && !yielded && s->blk_param[0]) {
+    int arm = ie_arity_arm(nt, node, s->blk_param);
+    if (arm >= 0) {
+      ie_forward_split = 1;
+      return ie_forward_find(c, arm, s, self_cls, depth + 1, rb, yielded);
+    }
+  }
   /* An ordinary yield invokes the same block with its lexical self.
      A sibling instance_exec cannot supply self for both invocations. */
   if (k == NK_YieldNode) {
@@ -666,15 +707,17 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
   int *memo = ie_forward_memo_slot(c, mi, (cls + 1) * 16 + ie_forward_hops);
   if (*memo != INT_MIN) {
     int val = *memo, *by = ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops));
-    if (*by == 1) ie_forward_object = 1;
+    if (*by > 0) { ie_forward_object |= *by & 1; ie_forward_split |= *by >> 1; }
     if (val >= 0) *rb |= val & 1;
     return val < 0 ? val : val >> 1;
   }
-  int other = 0, object = ie_forward_object;
-  ie_forward_object = 0;
+  int other = 0, object = ie_forward_object, split = ie_forward_split;
+  ie_forward_object = ie_forward_split = 0;
   int t = ie_forward_find(c, s->body, s, cls, 0, &other, NULL);
   if (t == IE_FWD_AMBIG) t = -1;
-  if (ie_forward_object) *ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) = 1;
+  int flags = ie_forward_object | (ie_forward_split << 1);
+  if (flags) *ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) = flags;
+  ie_forward_split |= split;
   ie_forward_object |= object;
   *ie_forward_memo_slot(c, mi, (cls + 1) * 16 + ie_forward_hops) = t < 0 ? t : 2 * t + other;
   if (t >= 0) *rb |= other;
@@ -686,8 +729,14 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
 static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
   if (ie_forward_hops > 0) return ie_forward_target_at(c, call, cls, cm, name, receiverless, rb);
   int other = 0;
-  ie_forward_object = 0;
+  ie_forward_object = ie_forward_split = 0;
   int t = ie_forward_target_at(c, call, cls, cm, name, receiverless, &other);
+  if (t != -1 && ie_forward_split) {
+    int blk = nt_ref(c->nt, call, "block"), body = blk >= 0 ? ie_block_body(c, blk) : -1;
+    int bp = ie_body_params(c, body);
+    if (bp >= 0 && (nt_kind(c->nt, bp) != NK_BlockParametersNode ||
+                    an_each_parameter(c->nt, nt_ref(c->nt, bp, "parameters"), 0, NULL, NULL) > 0)) return -1;
+  }
   if (t != -1 && ie_forward_object) {
     int recv = nt_ref(c->nt, call, "receiver"), blk = nt_ref(c->nt, call, "block");
     int rebound = t >= 0 ? other : ((t <= IE_FWD_POLY ? IE_FWD_POLY : IE_FWD_CLASS) - t) & 1;
@@ -1769,7 +1818,7 @@ static int ie_rself_cmethod_call(Compiler *c, int n) {
   const char *nm = nt_str(nt, n, "name");
   /* (a top-level def of the name answers where the block runs on its
      maker's self: ie_rself_give_self keeps that call beside self's) */
-  if (!nm || is_kernel_module_function(nm) || nt_int(nt, n, "rself_maker", 0)) return 0;
+  if (!nm || is_kernel_module_function(nm) || nt_pass_flag(nt, n, NT_PF_RSELF_MAKER)) return 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0 && c->scopes[s].is_cmethod && sp_streq(c->scopes[s].name, nm)) return 1;
   /* (and a class-side alias's new name: `class << self; alias saved orig; end`) */
@@ -1831,7 +1880,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
   if (n < 0) return;
   if (ie_rself_boundary(c, n)) return;
   int bare = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-             !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n);
+             !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) && !ie_call_stays_bare(c, n);
   /* (a builtin's name: the call as written where no binding is, which
      answers there as it did, a NameError on main among the answers) */
   int builtin = bare && !ie_rself_cmethod_call(c, n) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
@@ -1888,7 +1937,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       }
       if (c->node_cbody) for (int i = base; i < nt->count && i < c->node_cap; i++) c->node_cbody[i] = n < c->node_cap ? c->node_cbody[n] : -1;
       nt_node_set_str(nt, pred, "name", "__rself_bound");
-      nt_node_set_int(nt, pred, "rself_maker", 1);
+      nt_pass_flag_set(nt, pred, NT_PF_RSELF_MAKER);
       nt_node_set_ref(nt, pred, "receiver", -1);
       nt_node_set_ref(nt, pred, "arguments", -1);
       nt_node_set_ref(nt, pred, "block", -1);
@@ -1896,7 +1945,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       /* (a self that answers none raises CRuby's NameError for the bare name, emit_poly_last_default) */
       if (nt_vcall(nt, n)) nt_pass_flag_set(nt, on_self, NT_PF_RSELF_VCALL);
       nt_set_vcall(nt, on_self, 0);
-      nt_node_set_int(nt, on_maker, "rself_maker", 1);
+      nt_pass_flag_set(nt, on_maker, NT_PF_RSELF_MAKER);
       nt_node_set_arr(nt, st1, "body", &on_self, 1);
       nt_node_set_arr(nt, st2, "body", &on_maker, 1);
       nt_node_set_ref(nt, els, "statements", st2);
@@ -2008,7 +2057,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
      even when it is the only use and has a lexical fallback. */
   int builtin = (direct || nested == IE_IN_LAMBDA) && k == NK_CallNode &&
                 nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-                !nt_int(nt, n, "rself_maker", 0) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
+                !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
   /* An iterator reads the outer holder. A saved block captures the
      current receiver and can still be rebound when called. */
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
@@ -2022,7 +2071,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
   /* A method of the rebound object called in an iterator's block goes through the holder too. (`binding` is the
      block's own and takes no receiver; a name a top-level def answers too asks the object first, ie_rself_nested_ask;
      one that only class methods have is not held, one that a class method has beside an object's is) */
-  int held = selfish && nested == IE_IN_ITERATOR && !nt_int(nt, n, "rself_maker", 0) &&
+  int held = selfish && nested == IE_IN_ITERATOR && !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) &&
              (!ie_rself_cmethod_call(c, n) || (nt_ref(nt, n, "receiver") < 0 && ie_rself_name_selfish(c, nt_str(nt, n, "name")))) &&
              !sp_streq(nt_str(nt, n, "name"), "binding");
   int held_top = held && ie_rself_top_only(c, n);
@@ -2229,7 +2278,7 @@ static void ie_rself_nested_ask(Compiler *c, int n, const char *holder) {
   nt_set_self_receiver(nt, own, ie_rself_holder_read(c, n, holder));
   if (nt_vcall(nt, own)) nt_pass_flag_set(nt, own, NT_PF_RSELF_VCALL);
   nt_set_vcall(nt, own, 0);
-  nt_node_set_int(nt, top, "rself_maker", 1);
+  nt_pass_flag_set(nt, top, NT_PF_RSELF_MAKER);
   nt_node_set_arr(nt, st1, "body", &own, 1);
   nt_node_set_arr(nt, st2, "body", &top, 1);
   nt_node_set_ref(nt, els, "statements", st2);
@@ -2901,7 +2950,7 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
     }
   }
   const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
-  if (nm && !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
+  if (nm && !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) && !ie_call_stays_bare(c, n) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
     int sn = nt_new_node(nt, "SelfNode");
     if (sn >= 0) {
       comp_grow_node_arrays(c);
@@ -3319,7 +3368,7 @@ int ie_caller_class_value(Compiler *c, int id) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
     /* (an instance_eval block spliced where its call was, `(body).itself`: self there is the class the splice
        names, an unknown one where it names none) */
-    if (nt_kind(c->nt, at) == NK_ParenthesesNode && nt_int(c->nt, at, "self_rebound", 0))
+    if (nt_kind(c->nt, at) == NK_ParenthesesNode && nt_pass_flag(c->nt, at, NT_PF_SELF_REBOUND))
       return nt_int(c->nt, at, "self_rebound_cls", 0) - 1;
     if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];

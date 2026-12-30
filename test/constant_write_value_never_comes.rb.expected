@@ -1,0 +1,17 @@
+uninitialized constant TOP
+nil
+NameError: uninitialized constant Own::SUM
+NameError: uninitialized constant Own::LIST
+RuntimeError: no value
+said
+ArgumentError: after
+[]
+false
+nil
+NameError: uninitialized constant Own::NONE
+uninitialized constant Kind::COUNT
+uninitialized constant Kind::FLAG
+[]
+6
+"constant"
+[:SET]

@@ -1,0 +1,22 @@
+t0 none
+f1 none
+t0 2
+t0 5
+f2 2
+f0 none
+t0 none
+f1 0
+t0 none
+f0 none
+f1 111
+t0 none
+t1 5
+f0 none
+f1 5
+:no_block
+3
+undefined method 'only' for false
+receiver
+argument
+block
+4

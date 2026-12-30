@@ -236,6 +236,20 @@ int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf
   return 1;
 }
 
+/* The ParametersNode of a method's definition, a def or the block of a `define_method(:initialize) { |a| }`; -1 for
+   none. *known 0 for a block with numbered parameters or `it`, or a body the call was handed */
+static int def_param_list(const NodeTable *nt, int def, int *known) {
+  *known = 1;
+  if (nt_kind(nt, def) == NK_CallNode) {
+    def = nt_ref(nt, def, "block");
+    if (def < 0 || nt_kind(nt, def) != NK_BlockNode) { *known = 0; return -1; }
+  }
+  int pn = nt_ref(nt, def, "parameters");
+  if (pn < 0 || nt_kind(nt, pn) == NK_ParametersNode) return pn;
+  *known = nt_kind(nt, pn) == NK_BlockParametersNode;
+  return *known ? nt_ref(nt, pn, "parameters") : -1;
+}
+
 /* Positional-arity bounds initialize initm accepts (the one a `new` runs,
    cplan_hook_target), for the `.new` arity check. Returns 1 and fills
    [*pmin,*pmax] only when the arity is a fixed positional window we can
@@ -248,7 +262,8 @@ static int class_new_pos_arity(Compiler *c, int initm, int *pmin, int *pmax) {
   if (initm < 0) { *pmin = 0; *pmax = 0; return 1; }
   int def = c->scopes[initm].def_node;
   if (def < 0) return 0;
-  int pn = nt_ref(c->nt, def, "parameters");
+  int known, pn = def_param_list(c->nt, def, &known);
+  if (!known) return 0;
   if (pn < 0) { *pmin = 0; *pmax = 0; return 1; }
   /* Any rest / keyword / kwrest / forwarding param makes the count variable. */
   if (nt_ref(c->nt, pn, "rest") >= 0 || nt_ref(c->nt, pn, "keyword_rest") >= 0)
@@ -266,7 +281,7 @@ static int class_new_pos_arity(Compiler *c, int initm, int *pmin, int *pmax) {
 int class_new_arity_window(Compiler *c, int initm, int *pmin, int *pmax) {
   if (class_new_pos_arity(c, initm, pmin, pmax)) return 1;
   int def = c->scopes[initm].def_node;
-  int pn = def >= 0 ? nt_ref(c->nt, def, "parameters") : -1;
+  int known, pn = def >= 0 ? def_param_list(c->nt, def, &known) : -1;
   int rn = 0, on = 0, postn = 0;
   if (pn < 0) { *pmin = *pmax = 0; return 0; }
   nt_arr(c->nt, pn, "requireds", &rn);
@@ -1595,13 +1610,7 @@ static int subtree_sees_block(const NodeTable *nt, int node, const char *bname) 
   NodeKind k = nt_kind(nt, node);
   switch (k) {
     case NK_NONE: case NK_DefNode: case NK_ClassNode: case NK_ModuleNode:
-    case NK_SingletonClassNode:
-    /* the kinds that had no enumerator while this arm read them as NK_NONE */
-    case NK_ArgumentsNode: case NK_BlockLocalVariableNode: case NK_CallOperatorWriteNode: case NK_EnsureNode:
-    case NK_FindPatternNode: case NK_ForwardingParameterNode: case NK_ImplicitNode: case NK_ImplicitRestNode:
-    case NK_ItLocalVariableReadNode: case NK_ItParametersNode: case NK_MatchWriteNode:
-    case NK_NoKeywordsParameterNode: case NK_ProgramNode: case NK_RequiredKeywordParameterNode:
-    case NK_UnsupportedNode: case NK_WhenNode: return 0;
+    case NK_SingletonClassNode: return 0;
     case NK_BlockArgumentNode: case NK_YieldNode: case NK_SuperNode:
     case NK_ForwardingSuperNode: case NK_ForwardingArgumentsNode: return 1;
     case NK_CallNode: {
@@ -2493,7 +2502,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
   if (mn >= 0) buf_printf(b, "%s_t%d, _t%d); })", raise_fn("sp_raise_poly_msg_h"), kt, mt);
   /* (the answer of the `exception` call a raise of an object made, the desugar's mark: only an exception object
      raises, anything else, a class too, is CRuby's "exception object expected") */
-  else if (nt_int(c->nt, nt_paren_single(c->nt, kn), "raise_exc_call", 0))
+  else if (nt_pass_flag(c->nt, nt_paren_single(c->nt, kn), NT_PF_RAISE_EXC_CALL))
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
                   "%s_t%d); sp_raise_cls(\"TypeError\", \"exception object expected\"); })", kt, kt, kt, kt, raise_fn("sp_raise_poly"), kt);
   else buf_printf(b, "%s_t%d); })", raise_fn("sp_raise_poly"), kt);
@@ -3284,8 +3293,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   const unsigned char *only = poly_new_only_for(id);
   int argc; const int *argv = call_args(nt, id, &argc);
   int kt = ++g_tmp, rt2 = ++g_tmp;
-  /* (the value the switch is on, which an arm's object is built for) */
-  char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
+  /* (the value the switch is on, as the class it holds: which an arm's object is built for, or its own `new` runs on) */
+  char kv[40]; snprintf(kv, sizeof kv, boxed ? "sp_unbox_class(_t%d)" : "_t%d", kt);
   buf_printf(b, "({ %s _t%d = ", boxed ? "sp_RbVal" : "sp_Class", kt); emit_expr(c, recv, b);
   buf_puts(b, "; ");
   int kw_hash;
@@ -4888,7 +4897,7 @@ int emit_try_convert_boxed(Compiler *c, const char *cname, int arg, Buf *b) {
 /* A user exception subclass with no initialize: the generated constructor,
    its first argument the message. Klass.new(...) and a bare new(...) in a
    class method both build with it. */
-void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
+static void emit_exc_new_no_init_body(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
   if (class_is_sysexit(c, ci)) { emit_sysexit_new(c, id, ci, argc, argv, b); return; }
   /* a splat's count is the run time's: sp_exc_attrs_super reads the
      gathered arguments as the class's initialize does, and a class of none
@@ -4941,6 +4950,28 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
   if (hm) buf_printf(b, ", %s))", mh.p);
   if (hm) exc_msg_release(b, mk);
   free(mh.p);
+}
+
+void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
+  int fe = call_unchecked_block_arg(c, id);
+  if (fe >= 0) {
+    ViewMark operands = view_mark();
+    Buf val = {0};
+    buf_puts(b, "({ ");
+    CgPre pre = cg_pre_enter(b, 0);
+    if (argc > 0) {
+      if (nt_argv_kwh(c->nt, argv, argc) >= 0) emit_args_run_before(c, argv, argc, nt_ref(c->nt, id, "block"));
+      else emit_args_before_raising(c, argv, argc, &fe, 1, b);
+    }
+    emit_block_arg_operand(c, id, fe, b);
+    emit_exc_new_no_init_body(c, id, ci, argc, argv, &val);
+    cg_pre_leave(pre);
+    buf_drain_to(&val, b);
+    buf_puts(b, "; })");
+    view_unwind(operands);
+    return;
+  }
+  emit_exc_new_no_init_body(c, id, ci, argc, argv, b);
 }
 
 static void emit_creation_site(Compiler *c, int id, Buf *b) {
@@ -6268,7 +6299,7 @@ static void emit_native_exception_new(Compiler *c, int id, const char *cn, int a
     emit_sysexit_new(c, id, -1, argc, argv, b);
     return;
   }
-  if (argc >= 2 && is_name_error_class(cn) && !nt_int(nt, argv[0], "disp_recv_desc", 0)) {
+  if (argc >= 2 && is_name_error_class(cn) && !nt_pass_flag(nt, argv[0], NT_PF_DISP_RECV_DESC)) {
     if (argc <= 4 && nt_argv_kwh(nt, argv, argc) < 0)
       emit_named_exception_new(c, cn, argc, argv, b);
     else
@@ -6376,11 +6407,11 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   int raw_blk = nt_ref(nt, id, "block");
   int hblk = resolve_forwarded_block(c, raw_blk);
   int fwd_self = (hblk >= 0 && hblk != raw_blk && hblk == g_cg.yield.block_id);
-  CgSelfBind sv_fwd = {0};
+  CgCallerBind sv_fwd = {0};
   RenHide fwd_bh;
   int fwd_hid = 0, sv_nren = g_ren.n;
   if (fwd_self) {
-    sv_fwd = cg_self_bind(g_cg.yield.self_fallback, g_cg.yield.self_deref_fallback, g_cg.yield.emitting_class_fallback);
+    sv_fwd = cg_caller_bind();
     if (g_cg.yield.block_nren < g_ren.n) { ren_hide(&fwd_bh, g_cg.yield.block_nren); fwd_hid = 1; }
   }
   const char *hp = block_param_name(c, hblk, 0);
@@ -6473,7 +6504,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
   free(dp_self_at);
   if (fwd_hid) ren_unhide(&fwd_bh);
-  if (fwd_self) { cg_self_unbind(sv_fwd); g_ren.n = sv_nren; }
+  if (fwd_self) { cg_caller_unbind(sv_fwd); g_ren.n = sv_nren; }
 }
 
 static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {
@@ -6593,29 +6624,62 @@ static int emit_planned_constructor(Compiler *c, int id, int ci, CtorPlan cp, in
   char rcb[256];
   const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
   if (cp.is_native && emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
-  if (nt_kind(c->nt, recv) == NK_LocalVariableReadNode && !cp.is_struct) {
-    emit_local_constructor(c, id, ci, cp, rcls, argc, argv, b);
-    return 1;
-  }
+  int local_box = nt_kind(c->nt, recv) == NK_LocalVariableReadNode && !cp.is_struct &&
+                  repr_of(c, id).kind == RK_BOXED;
   if (cp.is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
   switch (cp.kind) {
   case CK_RECORD: return emit_struct_new_call(c, id, ci, argc, argv, b);
   case CK_EXC:
+    if (local_box) buf_puts(b, "sp_box_obj(");
     emit_exception_sub_constructor(c, id, ci, cp, argc, argv, b);
+    if (local_box) { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
     return 1;
-  case CK_USER_NEW:
+  case CK_USER_NEW: {
     /* user-defined def self.new takes precedence over the constructor:
        the receiving class rides in when the body reads it (#4217) */
-    buf_puts(b, mc_method(c, &c->scopes[cp.user_new]));
-    buf_puts(b, "(");
-    { const char *ld = emit_cmethod_self_cls_arg(c, cp.user_new, ci, rcls, b);
-      emit_ctor_bound_args(c, id, cp.user_new, ld, b); }
-    buf_puts(b, ")");
+    int umi = cp.user_new;
+    if (c->scopes[umi].yields) {
+      int pfi = scope_unspliced_fn(c, umi);
+      if (pfi >= 0) umi = pfi;
+    }
+    Buf cb = {0};
+    Buf *dst = local_box ? &cb : b;
+    buf_puts(dst, mc_method(c, &c->scopes[umi]));
+    buf_puts(dst, "(");
+    { const char *ld = emit_cmethod_self_cls_arg(c, umi, ci, rcls, dst);
+      emit_ctor_bound_args(c, id, umi, ld, dst); }
+    buf_puts(dst, ")");
+    if (local_box) {
+      Scope *ks = &c->scopes[umi];
+      TyKind kr = (TyKind)ks->ret;
+      if (ty_is_nil_or_void(kr) || method_is_void(ks))
+        buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "0");
+      else if (ty_is_untyped(kr))
+        buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
+      else
+        emit_boxed_ret_call(c, ks, cb.p ? cb.p : "", b);
+      free(cb.p);
+    }
     return 1;
+  }
   case CK_NATIVE_SUB:
-    if (emit_native_sub_constructor(c, id, ci, argc, argv, b)) return 1;
+    if (local_box) {
+      Buf nb = {0};
+      if (emit_native_sub_constructor(c, id, ci, argc, argv, &nb)) {
+        buf_puts(b, "sp_box_obj("); buf_puts(b, nb.p); buf_puts(b, ", ");
+        arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")");
+        free(nb.p);
+        return 1;
+      }
+      free(nb.p);
+    }
+    else if (emit_native_sub_constructor(c, id, ci, argc, argv, b)) return 1;
     /* fall through when no native overload matches */
   case CK_OBJECT:
+    if (local_box) {
+      emit_local_constructor(c, id, ci, cp, rcls, argc, argv, b);
+      return 1;
+    }
     if (emit_ctor_yield_inline(c, id, ci, rcls, b) || emit_ctor_new_with_proc(c, id, ci, rcls, b)) return 1;
     emit_new_arity_check(c, id, ci, argc, argv, g_pre);
     emit_object_constructor(c, id, ci, cp, rcls, argc, argv, b);

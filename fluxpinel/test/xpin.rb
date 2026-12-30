@@ -458,7 +458,8 @@ end
 # is gone.
 def section_compile(checks, root, _prefix, _sources)
   dir = project(root, "compile")
-  args = ["Ruby", "1 + 2", "[3, 4].sum"]
+  args = ["Ruby", "1 + 2", "[3, 4].sum",
+          "Class.new { alias_method :add, :define_singleton_method }.new.tap { |x| x.add(:two) { 2 } }.two"]
   want, = Open3.capture2("ruby", "bin/calc.rb", *args, chdir: dir)
   want_plain, = Open3.capture2("ruby", "bin/plain.rb", "x", chdir: dir)
   out, err, st = run(XPIN, "compile", dir: dir)
@@ -515,6 +516,9 @@ def section_compile(checks, root, _prefix, _sources)
   told = head.lines.first(2).join + "xpin: the interpreter runs all of the program: no rule for lib/formula.rb:2: eval is not supported\n"
   checks << ["compile: --select has no choice for a place that spinel compiles to a raise and that has no rule",
              st.success? && out == told && err.empty?, out + err]
+  fallback = "h = { a: 1 }; h.find(-> { h[:b] = 2 }) { false }"
+  out, err, st = run(calc, "Ruby", fallback, dir: File.dirname(calc))
+  checks << ["compile: a find fallback adds a Hash key", st.success? && out.lines.include?("#{fallback} = 2\n") && err.empty?, out + err]
   # the same warning with another name: the program passes by the place,
   # and the binary of spinel alone is right
   File.write(File.join(dir, "bin/passed.rb"), "def never(flag)\n  return 1 unless flag\n  local_variables\nend\np never(false)\n")
@@ -523,16 +527,31 @@ def section_compile(checks, root, _prefix, _sources)
            "(raises NotImplementedError when reached)\nbin/passed.rb -> passed\n"
   checks << ["compile: a raise of spinel with another name is a warning, and spinel makes the binary",
              st.success? && err == warned, err]
+  stop = "Thread.new { Thread.exit; :later }.value.nil?"
+  out, err, st = run(calc, "Ruby", stop, dir: File.dirname(calc))
+  checks << ["compile: Thread.exit ends the calling thread", st.success? && out.lines.include?("#{stop} = true\n") && err.empty?, out + err]
   out, err, st = run(passed, dir: File.dirname(passed))
   checks << ["compile: the binary of that program gives its output", st.success? && out == "1\n" && err.empty?, out + err]
   FileUtils.rm_rf(dir)
+  copy = "class Copy; def dup = super; end; Copy.new.dup { raise }.class == Copy"
+  out, err, st = run(calc, "Ruby", copy, dir: File.dirname(calc))
+  checks << ["compile: super forwards a block to Object#dup",
+             st.success? && out.lines.include?("#{copy} = true\n") && err.empty?, out + err]
   out, err, st = run(plain, "x", dir: File.dirname(plain))
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))
   checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  writer = "require 'ostruct'; OpenStruct.new(a: 1).respond_to?(:a=)"
+  out, err, st = run(calc, "Ruby", writer, dir: File.dirname(calc))
+  checks << ["compile: OpenStruct reports the writer of a member",
+             st.success? && out.lines.include?("#{writer} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
   checks << ["compile: the binary has no option, each argument is in ARGV",
              st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]
+  endpoints = "[(1...2.5).exclude_end?, (1..Float::INFINITY).max]"
+  out, err, st = run(calc, "Ruby", endpoints, dir: File.dirname(calc))
+  checks << ["compile: a Range keeps the Float end and its exclusion",
+             st.success? && out.lines.include?("#{endpoints} = [true, Infinity]\n") && err.empty?, out + err]
 end
 
 # xpin compile: the binary with the interpreter reads the libraries and
@@ -562,15 +581,24 @@ def section_compile_reads(checks, root, _prefix, _sources)
   # two runs
   plug = File.join(File.dirname(where), "plug")
   FileUtils.mkdir_p(plug)
+  File.write(File.join(plug, "cmp.rb"), "class Item; include Comparable; def <=>(other) = super; end\np Item.new == 1\n")
+  out, err, st = run(where, "plug/cmp.rb", dir: File.dirname(where))
+  checks << ["compile: Comparable equality through super", st.success? && out.end_with?("false\n") && err.empty?, out + err]
   File.write(File.join(plug, "part.rb"), "PART = 2\n")
   File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
+  File.write(File.join(plug, "key.rb"), "class Key; def value = hash; end\np Key.new.value.class\n")
+  out, err, st = run(where, "plug/key.rb", dir: File.dirname(where))
+  checks << ["compile: a bare hash on self", st.success? && out.end_with?("Integer\n") && err.empty?, out + err]
   File.write(File.join(plug, "query.rb"), "p [:query, 2]\n")
   out, err, st = run(where, File.join(plug, "query.rb"), dir: File.dirname(where))
   checks << ["compile: a change of that file takes effect with no build",
              st.success? && out.lines.last == "[:query, 2]\n" && err.empty?, out + err]
+  File.write(File.join(plug, "format.rb"), "f = method(:format)\nmodule Kernel; remove_method :format; end\nputs f.call('%03d', 7)\n")
+  out, err, st = run(where, "plug/format.rb", dir: File.dirname(where))
+  checks << ["compile: a saved Kernel method survives removal", st.success? && out.end_with?("007\n") && err.empty?, out + err]
 end
 
 # xpin compile: which lines of spinel are refused places. A warning is not
@@ -600,12 +628,22 @@ def section_compile_places(checks, root, _prefix, _sources)
   checks << ["compile: a warning of spinel is not a refused place, in a file with : and = in its name",
              st.success? && err.start_with?(refused + "xpin: built #{binary} with the interpreter in ") &&
              err.lines.size == 3, err]
+  unique = "class List < Array; end; List.new([1, 3, 2]).uniq! { |i| i % 2 }"
+  values, errors, status = run(File.join(dir, binary), unique + ".inspect", dir: dir)
+  checks << ["compile: Array subclass inherits uniq! with a block",
+             status.success? && values == "[1, 2]\n" && errors.empty?, values + errors]
   checks << ["compile: the Ruby file with the name of the binary and .tmp stays, and the binary is the one new file",
              File.read(File.join(dir, odd)) == text &&
              Dir.children(File.join(dir, "bin")).sort == (before + [File.basename(binary)]).sort,
              Dir.children(File.join(dir, "bin")).sort.inspect]
+  code = "Thread.new { Fiber.new { Thread.current.kill }.resume; :later }.value.nil?"
+  out, err, st = run(File.join(dir, binary), code, dir: dir)
+  checks << ["compile: a thread ends inside a fiber", st.success? && out == "true\n" && err.empty?, out + err]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
+  body = "define_singleton_method(:answer, -> { 42 }); answer"
+  out, err, st = run(File.join(dir, binary), body, dir: dir)
+  checks << ["compile: define_singleton_method on self takes a Proc", st.success? && out == "42\n" && err.empty?, out + err]
 end
 
 # xpin compile --with-irb: the binary with the interpreter has IRB too.
@@ -633,10 +671,18 @@ def section_compile_irb(checks, root, _prefix, _sources)
   checks << ["compile: --with-irb makes the binary with the interpreter and IRB",
              st.success? && err.lines.last.start_with?("xpin: built shell with the interpreter and IRB in "), err]
   FileUtils.rm_rf(dir)
+  reversed = "class ::Time; def <=>(other) = other.to_i <=> to_i; end; [Time.at(1), Time.at(2)].min.to_i"
+  out, err, st = run(binary, "Ruby", reversed, dir: away)
+  checks << ["compile: min calls a reopened Time comparison", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)
+  checks << ["compile: Process.warmup in the binary", st.success? && out == "hello, Ruby\ntrue\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "2", "--irb", dir: away)
   checks << ["compile: --irb is an option as the first argument only", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
+  query = "class Items < Enumerator; def extra = 1; end; Items.new {}.respond_to?(:extra)"
+  out, err, st = run(binary, "Ruby", query, dir: away)
+  checks << ["compile: respond_to? sees an Enumerator subclass method", st.success? && out == "hello, Ruby\ntrue\n" && err.empty?, out + err]
   input = "Greet.hello(\"irb\")\nFormula.value(\"6 * 7\")\n$0\nTOP.equal?(TOPLEVEL_BINDING)\n" \
           "($LOAD_PATH + $LOADED_FEATURES).reject { |f| f.start_with?(\"/@fluxpinel/\") }\n"
   out, err, st = run(binary, "--irb", *IRB_OPTIONS.drop(1), dir: away, input: input)
@@ -1370,9 +1416,39 @@ end
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
+# A script that the program loads defines a compiled method again: an error.
+# The compiled file itself, loaded again, is none, until its content
+# changes.
+def section_redefine(checks, root, _prefix, _sources)
+  dir = project(root, "redefine")
+  _, err, st = run(XPIN, "compile", "--select", "bin/acc.rb", "-o", "acc", dir: dir)
+  checks << ["redefine: compile --select makes the binary", st.success?, err]
+  acc = File.join(dir, "acc")
+  ["lib/acc.rb", "plugins/fresh.rb", "plugins/sort.rb"].each do |file|
+    want, = Open3.capture2("ruby", "bin/acc.rb", file, chdir: dir)
+    out, err, st = run(acc, file, dir: dir)
+    checks << ["redefine: #{file} runs as under CRuby", st.success? && out == want && err.empty?, out + err]
+  end
+  ["plugins/twice.rb", "plugins/hidden.rb"].each do |file|
+    out, err, st = run(acc, file, dir: dir)
+    name = File.basename(file, ".rb")
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine Acc##{name}: Acc is compiled, and compiled code keeps the old method"), out + err]
+  end
+  { "top" => "Object#label: it", "top_object" => "Object#label: it", "top_class" => "Acc#label: Acc" }.each do |file, what|
+    out, err, st = run(acc, "plugins/#{file}.rb", dir: dir)
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine #{what} is compiled, and compiled code keeps the old method"), out + err]
+  end
+  File.write(File.join(dir, "lib/acc.rb"), File.read(File.join(dir, "lib/acc.rb")).sub("* 2", "* 3"))
+  out, err, st = run(acc, "lib/acc.rb", dir: dir)
+  checks << ["redefine: the compiled file with another content is an error",
+             !st.success? && out == "4\n" && err.include?("cannot redefine Acc#"), out + err]
+end
+
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
               section_executables section_commands section_compile section_compile_reads section_compile_places
-              section_compile_irb section_compile_gems section_select].freeze
+              section_compile_irb section_compile_gems section_select section_redefine].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

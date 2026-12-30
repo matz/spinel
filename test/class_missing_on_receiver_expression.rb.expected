@@ -1,0 +1,30 @@
+pick 0
+[:base, 0, nil]
+pick 0
+[:base, 0, 0]
+pick 1
+[:ghost, "Miss", :go, [1], nil]
+pick 1
+[:ghost, "Miss", :go, [1], 2]
+pick 2
+[:ghost, "Kid", :go, [2], nil]
+pick 2
+[:ghost, "Kid", :go, [2], 4]
+pick 3
+undefined method 'go' for class None
+[:base, 1, nil]
+[:ghost, "Miss", :go, [2], nil]
+[:ghost, "Miss", :go, [3], nil]
+[:ghost, "Miss", :go, [4], nil]
+[:ghost, "Miss", :go, [5], nil]
+[:base, 6, nil]
+[:ghost, "Miss", :go, [7], nil]
+[[:ghost, "Kid", :go, [1], nil], [:ghost, "Kid", :go, [2], nil]]
+[:ghost, "Miss", :go, [8], nil]
+pick 1
+pick 0
+pick 1
+pick 2
+[:ghost, "Miss", :go, [[:base, 1, nil]], nil]
+Class
+"Kid"

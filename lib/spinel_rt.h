@@ -575,6 +575,8 @@ int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char
 void sp_command_ask(void);   /* lib/sp_system.c: before system's argv is made or a spawn's redirections are opened */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
 int sp_process_open_redirect(const char *path, int slot, int *owned);
+void sp_process_spawn_redir_clear(void);
+sp_bool sp_process_system_redir_err(void);
 void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond);   /* lib/sp_poly_cold.c: as below, with the ArgumentError message of the position */
 void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned);   /* lib/sp_poly_cold.c: [:child, n] for a standard slot names a descriptor the options redirect */
 void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */
@@ -1330,36 +1332,13 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    host too: sp_proc_call_blk, inlined into the host's TU, and the kernel's
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
-void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
-void sp_mark_rt_late_roots(const char *program_name, const char *ors);   /* lib/sp_exc.c */
-/* SP_COLD: every program compiles this hook, and it runs once per collection,
-   not once per object. Hot, the sub-markers inline into it at full size: 4,334
-   of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
-   sp_mark_string and sp_mark_rbval out of line (1,312 lines), and cc1 runs ~15%
-   fewer instructions on that program. */
+/* Every root of the runtime, and of this unit its frozen-string table, its
+   Symbol names, `$0` and `$\`, static in each unit so passed in
+   (lib/sp_exc.c). */
+void sp_mark_rt_globals(sp_fstr_table *fstr, sp_sym_name_cache *syms,
+                        const char *program_name, const char *ors);
 SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
-  /* The sub-markers below are static and inline away, so a fault in one of
-     them reports as this frame with nothing to distinguish them. Under verify,
-     name the group being walked: `phase=globals` alone cannot say whether the
-     bad pointer came from the regex registers, the exception stack, a
-     proc-return home, a break value or fiber storage (#3404). Costs a store
-     per group and only when verify is on. */
-#define SP_GLB_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
-  /* the regex registers, ARGV and ARGF, the top-level self and the proc
-     calling convention's side channel: lib/sp_cold.c, compiled once rather
-     than in every program */
-  sp_mark_rt_roots();
-  SP_GLB_PHASE("globals:fstrings");
-  sp_fstr_mark(&sp_fstr_tab);
-  SP_GLB_PHASE("globals:symbol-names");
-  sp_sym_name_cache_mark(&sp_sym_name_tab);
-  SP_GLB_PHASE("globals:exceptions");
-  /* the exception stack, the proc-return homes, the break values, the main
-     fiber's storage, the global Strings (this unit's $0 and $\ among them),
-     and the at_exit hooks: lib/sp_exc.c */
-  sp_mark_rt_late_roots(sp_program_name, sp_ors);
-  SP_GLB_PHASE("globals");
-#undef SP_GLB_PHASE
+  sp_mark_rt_globals(&sp_fstr_tab, &sp_sym_name_tab, sp_program_name, sp_ors);
 }
 
 /* Hand the collector (lib/sp_gc.c) this TU's root-marking hook.
@@ -2905,6 +2884,11 @@ static SP_O0_INLINE int sp_poly_to_ary_cls(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_obj_to_ary_fn) return -1;
   if (v.cls_id >= 0) return (int)v.cls_id;
   return SP_LIKELY(sp_bsub_cls_fn == NULL) || sp_poly_is_array_kind(v.cls_id) ? -1 : sp_bsub_cls_fn(v);
+}
+/* the receiver of a call of the name, in a program with --ext-class (sp_ext_sub_live) */
+static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *name) {
+  if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name);
+  return v;
 }
 /* Whether that class (sp_poly_to_ary_cls) has a #to_ary: the hook's answer to a value with no payload */
 static SP_O0_INLINE int sp_poly_cls_has_to_ary(int cls) {
@@ -4954,10 +4938,14 @@ static SP_O0_INLINE sp_RbVal sp_re_encoding_box(void *pat) {
                          : k == 1 ? sp_encoding_utf8()
                          : sp_encoding_us_ascii());
 }
+static inline sp_RbVal sp_str_encoding_box(const char *s) {
+  return sp_box_encoding(sp_str_is_binary(s) ? sp_encoding_binary()
+                         : sp_str_ascii_name(s) ? sp_encoding_us_ascii() : sp_encoding_utf8());
+}
 /* String#encoding / Symbol#encoding / Regexp#encoding on a boxed receiver: a
    Symbol is US-ASCII when its name is all ASCII and UTF-8 otherwise, as the
    typed Symbol arm answers; a Regexp answers its compiled encoding; a String
-   is ASCII-8BIT or UTF-8; anything else raises NoMethodError. */
+   is ASCII-8BIT, US-ASCII or UTF-8; anything else raises NoMethodError. */
 static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   if (v.tag == SP_TAG_SYM) {
     for (const char *p = sp_sym_to_s((sp_sym)v.v.i); *p; p++)
@@ -4966,7 +4954,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)
     return sp_re_encoding_box(v.v.p);
-  return sp_box_encoding(sp_str_is_binary(sp_poly_recv_s(v, "encoding")) ? sp_encoding_binary() : sp_encoding_utf8());
+  return sp_str_encoding_box(sp_poly_recv_s(v, "encoding"));
 }
 
 /* Encoding.compatible?(a, b): the encoding a concatenation of the two would
@@ -6171,8 +6159,6 @@ static SP_O0_INLINE sp_int sp_poly_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparab
 }
 /* Lexicographic <=> between two boxed int arrays (Array#<=> over int elems),
    so Array#max/min/sort work on an array of int pairs ([delta, idx] tuples). */
-/* sp_poly_cmp_int_arrays: moved to lib/sp_cold.c */
-sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
 /* CRuby's Comparable operators raise on incomparable operands ("comparison
    of Float with nil failed"), they do not answer false. */
 const char *sp_poly_class_name(sp_RbVal v);
@@ -7313,6 +7299,28 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_shl_builtin(sp_RbVal a, sp_RbVal 
     return sp_poly_str_shl_builtin(a, b);
   return sp_poly_shl(a, b);
 }
+static SP_O0_INLINE SP_UNUSED sp_bool sp_poly_shl_has_builtin(sp_RbVal a) {
+  if (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) return TRUE;
+  if (a.tag != SP_TAG_OBJ || !a.v.p || sp_poly_is_user_obj(a)) return FALSE;
+  if (a.cls_id == SP_BUILTIN_PROC || a.cls_id == SP_BUILTIN_YIELDER ||
+      a.cls_id == SP_BUILTIN_STRBUF || a.cls_id == SP_BUILTIN_QUEUE ||
+      sp_poly_is_array_kind(a.cls_id))
+    return TRUE;
+  if (a.cls_id == SP_BUILTIN_IO) return !sp_poly_io_is_stat(a);
+  if (a.cls_id == SP_BUILTIN_METHOD) return !((sp_BoundMethod *)a.v.p)->unbound;
+  return FALSE;
+}
+int sp_poly_queue_push_n(sp_RbVal v, int argc, const sp_RbVal *args);
+static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_shl_builtin_n(sp_RbVal a, sp_int argc, sp_RbVal *argv) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_QUEUE && a.v.p) {
+    sp_poly_queue_push_n(a, (int)argc, argv);
+    return a;
+  }
+  if (!sp_poly_shl_has_builtin(a))
+    sp_raise_nomethod(sp_nomethod_msg_args("<<", a, argc, argv));
+  sp_arity_check(argc, 1, 1, NULL);
+  return sp_poly_shl_builtin(a, argv[0]);
+}
 static inline sp_bool sp_poly_frozen(sp_RbVal v);
 /* sp_arr_for_store for a store on the fast path: an Integer for an
    Integer array and a Float for a Float array that are still typed need no
@@ -7577,6 +7585,8 @@ static inline void sp_PolyArray_set(sp_PolyArray *a, sp_int i, sp_RbVal v);   /*
    whose kind v is, fill in place; anything else fills a boxed copy and
    writes it back. Answers the receiver. */
 sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oint len);
+sp_RbVal sp_poly_split_ws_proc(sp_RbVal str, sp_Proc *blk);
+sp_RbVal sp_poly_fill_proc(sp_RbVal recv, sp_Proc *blk, int argc, sp_RbVal a0, sp_RbVal a1, sp_RbVal a2);
 /* One element such a loop stores, in the original's own representation and
    under the write-back's checks: a typed Array cannot take an element of
    another kind, and cannot be re-laid from here. The check is per store, so
@@ -7626,7 +7636,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
 extern int sp_io_array_own;   /* the program's own to_ary or to_a, which Array() raises for ahead of
-                                 reading the value: 1 File's, 2 IO's, 4 Dir's */
+                                 reading the value: 1 File's, 2 IO's, 4 Dir's; 8: an Enumerator is
+                                 wrapped, not walked (the program may change its to_a or to_ary) */
 extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
                                  to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
@@ -9218,6 +9229,9 @@ sp_RbVal sp_poly_range_walker(sp_RbVal v);
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
 /* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
 int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_PolyArray *a);
+/* ...and of a typed Range: where its walk by windows starts, -1 for one with an end */
+sp_int sp_range_open_at(sp_Range r);
+int sp_range_open_window(sp_Range r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_IntArray *a);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
@@ -10137,12 +10151,18 @@ extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
 #endif
 /* a class method `===` of the program's own: 1 when the class has one, and
    its answer, boxed, in *out (set by sp_tu_init via SP_INSTALL_HOOK) */
+/* the program defines a to_str that a builtin value may have (`class Integer; def to_str`): set at start,
+   beside sp_builtin_to_str_lib for the runtime's own units */
 #ifdef SPINEL_EXT_HOST
 extern int (*sp_cmeth_eqq_hook_lib)(sp_RbVal, sp_Class, sp_RbVal *);
 #define sp_cmeth_eqq_hook sp_cmeth_eqq_hook_lib
+extern sp_bool sp_builtin_to_str_lib;
+#define sp_builtin_to_str sp_builtin_to_str_lib
 #else
 static int (*sp_cmeth_eqq_hook)(sp_RbVal, sp_Class, sp_RbVal *) = NULL;
 extern int (*sp_cmeth_eqq_hook_lib)(sp_RbVal, sp_Class, sp_RbVal *);
+static SP_UNUSED sp_bool sp_builtin_to_str = 0;
+extern sp_bool sp_builtin_to_str_lib;
 #endif
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn);
 /* the gap test of a call no arm was written for (sp_poly_cold.c) */
@@ -12705,6 +12725,7 @@ sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, 
    stdio handle the sp_File surface expects (#2788). */
 sp_File *sp_File_open_flags(const char *path, sp_int fl);
 sp_File *sp_File_open_flags_perm(const char *path, sp_int fl, sp_oint perm);
+sp_File *sp_File_open_extra(const char *path, const char *mode, sp_oint perm, sp_int flags);
 sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
 /* The same open, with a mode whose kind only the run time knows: a value read
    out of a mixed container, or a flags word a caller computed into a boxed
@@ -12713,11 +12734,14 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
    argument's static type, and this is the arm for when there is none to pick
    by (#4596). A nil mode is CRuby's default "r". A nil perm is 0666, which
    both callees read it as. */
-static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
+static SP_O0_INLINE sp_File *sp_File_open_val_flags(const char *path, sp_RbVal mode, sp_oint perm, sp_oint flags) {
+  sp_int extra = flags.nil ? 0 : flags.v;
   if (mode.tag == SP_TAG_INT || mode.tag == SP_TAG_BIGINT)
-    return sp_File_open_flags_perm(path, sp_poly_to_i(mode), perm);
-  if (mode.tag == SP_TAG_NIL) return sp_File_open_perm(path, "r", perm);
-  return sp_File_open_perm(path, sp_poly_arg_str_chk(mode), perm);
+    return sp_File_open_flags_perm(path, sp_poly_to_i(mode) | extra, perm);
+  return sp_File_open_extra(path, mode.tag == SP_TAG_NIL ? "r" : sp_poly_arg_str_chk(mode), perm, extra);
+}
+static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
+  return sp_File_open_val_flags(path, mode, perm, sp_oint_nil());
 }
 /* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
    (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
@@ -13427,6 +13451,7 @@ sp_RbVal sp_poly_srange_pct(sp_RbVal a, sp_RbVal b);
    through an Enumerator over it, and a value that is none raises
    NoMethodError naming lazy. */
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v);
+sp_int sp_lazy_range_first(sp_RbVal lo, int hi_int, int read);   /* the Integer a lazy chain over `lo..hi` starts from */
 /* Stamp the iterated receiver and creating method onto a fresh Enumerator so
    #inspect shows the true origin (`#<Enumerator: "abc":each_char>`), not the
    materialized snapshot. Returns the enumerator for ctor-expression chaining. */
@@ -13436,6 +13461,7 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e);
 /* the call a generator stands for, for its #inspect (sp_Enumerator.insp_meth) */
 sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg);
+sp_Enumerator *sp_enum_given_arg(sp_Enumerator *e, const char *meth, sp_RbVal arg);
 sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v);
 int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
@@ -13823,6 +13849,16 @@ static SP_O0_INLINE sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
     sp_bool h = FALSE;
     sp_RbVal r = sp_user_binop_hook("===", upat, e, &h);
     if (h) return sp_poly_truthy(r);
+  }
+  /* String#=== (a String subclass's too, past its own ===): two Strings compare their bytes, and the
+     pattern's own == does not run; a builtin value that is no String has no to_str, so it is not equal
+     (where the program gives a builtin a to_str, String#=== calls the pattern's ==, as the path below does) */
+  if (sp_rbval_is_string(pat)) {
+    if (sp_rbval_is_string(e)) {
+      const char *pb = sp_rbval_string_bytes(pat), *eb = sp_rbval_string_bytes(e);
+      return sp_str_eq(pb ? pb : sp_str_empty, eb ? eb : sp_str_empty);
+    }
+    if (!sp_builtin_to_str && !sp_poly_is_user_obj(sp_poly_bsub_obj(e))) return FALSE;
   }
   /* Equality reads String handles directly; a program's == keeps its
      original argument when Object#=== calls it. */
@@ -14553,58 +14589,25 @@ void sp_sig_thread_dispatch(void) {
 #endif
 /* The default of SIGINT and SIGTERM, as CRuby's: an Interrupt (a SignalException
    "SIGTERM", #signo 15) raised where the signal arrived, so rescue and ensure
-   run. The handler is left by a jump, so its signal is unblocked first (as
-   sp_trap_call does). A trap the program sets replaces it (sp_signal_trap). Armed
-   by a program that starts no thread: the signal may arrive on any OS thread of a
-   scheduler, and the raise has to land in the main Ruby thread (#7202). */
+   run. The handler and its installer are lib/sp_cold.c's: they read only the
+   runtime's state, so no program compiles them. A trap the program sets
+   replaces it (sp_signal_trap). Armed by a program that starts no thread: the
+   signal may arrive on any OS thread of a scheduler, and the raise has to land
+   in the main Ruby thread (#7202). */
 #ifndef SPINEL_EXT_HOST
 extern volatile int sp_sig_pending_flag;
 extern volatile int sp_sig_default_pending[2];
 extern void (*sp_sig_default_raiser)(int);
 void sp_sig_poll_raise(void);   /* returns while sp_sig_default_pending[0] and sp_sig_default_pending[1] are 0, as after a collection a safe point was asked to run (sp_gc_poll_due) */
 SP_NORETURN void sp_sig_default_raise(int no);   /* lib/sp_cold.c */
-/* Raised at once only inside a blocking call (SP_SIG_BLOCKING): anywhere
-   else the program may be inside malloc, the collector or stdio, whose state
-   a raise would leave half-updated (#9222), so the signal is recorded for
-   the next safe point (sp_sig_poll_raise, sp_sig_run_pending).
-   sp_sig_default_pending has a slot for SIGINT and a slot for SIGTERM
-   (sp_sig_default_take). */
-static SP_O0_INLINE SP_UNUSED void sp_sig_default_handler(int no) {
-  if (!sp_sig_async_ok || SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) {
-    sp_sig_default_pending[no == SIGTERM] = 1;
-    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
-    return;
-  }
-  sp_sig_unblock(no, 0);
-  sp_sig_default_raise(no);
-}
+void sp_sig_default_handler(int no);   /* lib/sp_cold.c */
+void sp_sig_install_defaults(void);
 /* A program that starts threads: the same two raises, taken as a trap is
    and raised in the main thread (lib/sp_cold.c: sp_sig_threads_default). */
 void sp_sig_threads_default(void (*raiser)(int));
 static SP_UNUSED void sp_sig_install_thread_defaults(void) {
 #ifndef SP_NO_SIGNALS
   sp_sig_threads_default(sp_sig_default_raise);
-#endif
-}
-extern void (*sp_sig_default_handler_fn)(int);
-static SP_O0_INLINE SP_UNUSED void sp_sig_install_defaults(void) {
-#ifndef SP_NO_SIGNALS   /* a target with no signals (bare metal): nothing to install, and
-                           no handler reference keeps Interrupt / SignalException linked */
-  static const int sigs[] = { SIGINT, SIGTERM };
-  sp_sig_default_raiser = sp_sig_default_raise;
-  sp_sig_default_handler_fn = sp_sig_default_handler;
-  for (int i = 0; i < 2; i++) {
-    int no = sigs[i];
-    if (sp_trap_proc[no] || sp_trap_state[no]) continue;
-    /* a signal the process started with ignored (nohup, a job a shell
-       runs in the background) stays ignored, as CRuby's does */
-    struct sigaction sa;
-    if (sigaction(no, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) continue;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = sp_sig_default_handler;
-    sigemptyset(&sa.sa_mask);
-    sigaction(no, &sa, NULL);
-  }
 #endif
 }
 #endif
@@ -14692,7 +14695,8 @@ enum {
   /* a blockless bsearch_index's and chunk's Enumerator, run with the block
      its each is given: the index the search ends at, and an Enumerator of
      the [key, run] pairs */
-  SP_PENUM_BSEARCH_INDEX, SP_PENUM_CHUNK
+  SP_PENUM_BSEARCH_INDEX, SP_PENUM_CHUNK,
+  SP_PENUM_EACH_ENTRY   /* each, whose block takes a step's values as one Array */
 };
 /* Call `blk` with one element. Both channels are filled, as every other
    proc-driving site does: a poly parameter reads the boxed side-channel, a
@@ -14809,7 +14813,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk);
 /* A generator Enumerator's each with a block (SP_ENUM_GEN_OP): the run the
    typed each makes, each step's value handed to the block and the block's
    value back to the step; it answers the body's value */
-sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk);
+sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk, int view);   /* view: SP_STEP_YIELD or SP_STEP_ITEM */
 /* A blockless map!, collect!, select!, filter!, reject!, keep_if, delete_if
    or sort_by! (an Array's, or the selecting ones a Hash's), or a Hash's
    transform_values or transform_keys: an Enumerator over the receiver's
@@ -14820,13 +14824,13 @@ void sp_poly_bang_recv_check(sp_RbVal recv, const char *meth);
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
   if (op == SP_ENUM_GSUB_OP) return sp_enum_gsub_each((sp_Enumerator *)v.v.p, blk);
-  if (op == SP_ENUM_GEN_OP || op == SP_ENUM_FIND_IFNONE_OP) return sp_enum_gen_each((sp_Enumerator *)v.v.p, blk);
+  if (op == SP_ENUM_GEN_OP || op == SP_ENUM_FIND_IFNONE_OP) return sp_enum_gen_each((sp_Enumerator *)v.v.p, blk, SP_STEP_YIELD);
   if (op == SP_ENUM_EWO_OP) {
     /* the memo is the value the walk answers (sp_enum_pairs_ewo); each
        item is the [element, memo] pair a step yields */
     sp_Enumerator *e = (sp_Enumerator *)v.v.p;
     /* an Array's reads the Array at each step (sp_enum_ewo_live) */
-    if (e->gen) return sp_enum_gen_each(e, blk);
+    if (e->gen) return sp_enum_gen_each(e, blk, SP_STEP_YIELD);
     sp_RbVal memo = e->gen_result; SP_GC_ROOT_RBVAL(memo);
     sp_PolyArray *items = sp_Enumerator_to_a(e); SP_GC_ROOT(items);
     for (sp_int i = 0; i < items->len; i++) sp_penum_call2(blk, sp_poly_arr_get(items->data[i], 0), memo);

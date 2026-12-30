@@ -548,7 +548,7 @@ static int oa_filter_call(Compiler *c, int id) {
   int args = nt_ref(nt, id, "arguments"), argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
   if (argc != 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
-  if (nt_int(nt, blk, "bs_lowered", 0)) return 0;
+  if (nt_pass_flag(nt, blk, NT_PF_BS_LOWERED)) return 0;
   /* a comparator takes the two elements it orders, each a plain parameter:
      sort answers a new array of them, sort! the array itself */
   if (is_sort_family(nm))
@@ -2101,7 +2101,7 @@ const char *bw_enum_copy_of(Compiler *c, int mi) {
   int d = m ? m->def_node : -1;
   if (d < 0 || m->nparams < 1 || !m->pnames[0] || !is_reopen_self_name(m->pnames[0])) return NULL;
   int bi = (int)nt_int(nt, d, "enum_bi", -1);
-  if (bi < 0 || bi >= sp_builtin_enum_names_n || nt_int(nt, d, "enum_own_def", 0) ||
+  if (bi < 0 || bi >= sp_builtin_enum_names_n || nt_pass_flag(nt, d, NT_PF_ENUM_OWN_DEF) ||
       nt_pass_flag(nt, d, NT_PF_ENUM_PROG_DEF) || nt_str(nt, d, "enum_walk_as"))
     return NULL;
   return sp_builtin_enum_names[bi];
@@ -6413,7 +6413,7 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
      answers its own value */
   else if (name && is_minmax_query(name) && argc == 0 && has_block &&
            nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
-           !nt_int(nt, nt_ref(nt, id, "block"), "bs_lowered", 0) &&
+           !nt_pass_flag(nt, nt_ref(nt, id, "block"), NT_PF_BS_LOWERED) &&
            oa_comparator_block(c, nt_ref(nt, id, "block"))) {
     claimed[recv] = 1;
     sl[S].removes = 1;

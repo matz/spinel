@@ -82,6 +82,7 @@ module OpenSSL
     native_func :fixed_length_secure_compare, [:string, :string], :int, "sp_openssl_fixed_length_secure_compare"
     native_func :last_error,   [],                    :string, "sp_ssl_last_error"
     native_func :library_version, [],                 :string, "sp_openssl_library_version"
+    native_func :x509_default, [:int],                :string, "sp_x509_default"
     native_func :header_version, [],                  :string, "sp_openssl_header_version"
     native_func :header_version_number, [],           :int,    "sp_openssl_header_version_number"
     native_func :want,         [],                    :int,    "sp_ssl_want"
@@ -277,6 +278,15 @@ module OpenSSL
 
   # CRuby's: the version text of the library the program runs with.
   OPENSSL_LIBRARY_VERSION = Native.library_version.b.freeze
+
+  module X509
+    DEFAULT_CERT_AREA = Native.x509_default(0).b.freeze
+    DEFAULT_CERT_DIR = Native.x509_default(1).b.freeze
+    DEFAULT_CERT_FILE = Native.x509_default(2).b.freeze
+    DEFAULT_CERT_DIR_ENV = Native.x509_default(3).b.freeze
+    DEFAULT_CERT_FILE_ENV = Native.x509_default(4).b.freeze
+    DEFAULT_PRIVATE_DIR = Native.x509_default(5).b.freeze
+  end
 
   module SSL
     VERIFY_NONE = 0

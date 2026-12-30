@@ -11895,14 +11895,32 @@ static int rrs_program_names_reduce(const NodeTable *nt) {
 }
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, own = -1, n0 = nt->count;
+  int changed = 0, own = -1, missing = -1, n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "receiver") < 0) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_reduce_alias(nm) || an_enum_reopen_ran(c, id)) continue;
+    int literal_block = nt_ref(nt, id, "block");
     int argn = nt_ref(nt, id, "arguments"), an = 0;
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
     if (!av || an < 1 || an > 2) continue;
+    /* Enumerable ignores a literal block when both seed and method are
+       supplied. Keep &expr evaluation and calls that may dispatch to user code. */
+    if (literal_block >= 0) {
+      if (an != 2 || nt_kind(nt, literal_block) != NK_BlockNode ||
+          nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[1]) == NK_SplatNode ||
+          nt_kind(nt, av[1]) == NK_ForwardingArgumentsNode) continue;
+      if (own < 0) own = rrs_program_names_reduce(nt);
+      if (own) break;
+      if (missing < 0) {
+        missing = 0;
+        NT_FOREACH_KIND(nt, NK_DefNode, d)
+          if (sp_streq(nt_str(nt, d, "name"), "method_missing")) { missing = 1; break; }
+      }
+      if (missing) continue;
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+    }
     int s = av[an - 1];
     /* (a String literal names the method as the Symbol does) */
     const char *lit = reduce_string_name(nt, s);
@@ -29172,13 +29190,33 @@ int an_time_kwsplat_split(Compiler *c, int call) {
   nt_subtree_blank(nt, orphan);
   return 1;
 }
-/* The defs of the program, up to 4096, a call to the builtins this row splits is left alone beside a def of the name of */
+/* A literal alias can take different keywords from the builtin of the same name. */
+static void kwb_note_alias(LowerCtx *lc, const char *name) {
+  int row = kwb_row(name), opt = kwo_row(name);
+  if (row < 0 && opt < 0) return;
+  name = row >= 0 ? kwb_rows[row][0] : kwo_rows[opt][0];
+  for (int i = 0; i < lc->naliases; i++) if (sp_streq(lc->aliases[i], name)) return;
+  lc->aliases = sp_xrealloc(lc->aliases, sizeof *lc->aliases * (size_t)(lc->naliases + 1));
+  lc->aliases[lc->naliases++] = name;
+}
+static int kwb_defined(const NodeTable *nt, const LowerCtx *lc, const char *name) {
+  for (int i = 0; i < lc->naliases; i++) if (sp_streq(lc->aliases[i], name)) return 1;
+  for (int i = 0; i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), name)) return 1;
+  return 0;
+}
 int desugar_builtin_kwsplat_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   int nd = 0;
   const int *defs = nt_nodes_of_kind(nt, NK_DefNode, &nd);
   lc->ids = sp_xmalloc(sizeof(int) * (size_t)(nd < 4096 ? (nd > 0 ? nd : 1) : 4096));
   for (int i = 0; i < nd && lc->nids < 4096; i++) lc->ids[lc->nids++] = defs[i];
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id)
+    kwb_note_alias(lc, an_literal_name(nt, nt_ref(nt, id, "new_name")));
+  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
+    int n;
+    const int *av = nt_call_args(nt, id, &n);
+    if (n == 2) kwb_note_alias(lc, an_literal_name(nt, av[0]));
+  }
   return 1;
 }
 /* The call a split replaced is at `orphan` now, no tree's. Nothing under it is
@@ -29195,7 +29233,7 @@ static void kwb_drop_orphan(Compiler *c, LowerCtx *lc, int orphan) {
 int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int orow = nt_kind(nt, id) == NK_CallNode ? kwo_row(nt_str(nt, id, "name")) : -1;
-  for (int i = 0; orow >= 0 && i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), kwo_rows[orow][0])) orow = -1;
+  if (orow >= 0 && kwb_defined(nt, lc, kwo_rows[orow][0])) orow = -1;
   if (orow >= 0 && kwo_leaves(nt, id)) kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwo_rows[orow], NULL, NULL));
   int trow = nt_kind(nt, id) == NK_CallNode ? kwt_row(c, lc, id) : -1;
   if (trow >= 0) {
@@ -29203,7 +29241,7 @@ int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
     return 1;
   }
   int row = nt_kind(nt, id) == NK_CallNode ? kwb_row(nt_str(nt, id, "name")) : -1;
-  for (int i = 0; row >= 0 && i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), kwb_rows[row][0])) row = -1;
+  if (row >= 0 && kwb_defined(nt, lc, kwb_rows[row][0])) row = -1;
   int an = row >= 0 ? nt_ref(nt, id, "arguments") : -1, n = 0, en = 0, args[16];
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
   if (n < 1 || n > 16 || nt_argv_kwh(nt, av, n) < 0) return 0;
@@ -38544,6 +38582,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_inline_struct_blocks", desugar_inline_struct_blocks(c));      /* Struct.new(:x) { .. } -> (__spinel_struct_1 = Struct.new(:x) { .. }) */
   AN_STEP_V("desugar_record_to_h_super", desugar_record_to_h_super(c));            /* forward a record's to_h block through super */
   lower_run(c, &lc, LW_BUILDER_BLOCK_PARAM);        /* ...whose block's |k| is the class too, now that a write holds it */
+  AN_STEP_V("desugar_hook_param_defs", desugar_hook_param_defs(c));   /* def base.m in def self.included(base) -> base.extend of a module of them */
   lower_run(c, &lc, LW_BODY_SINGLETON_CLASS_META);   /* Foo.singleton_class.attr_accessor :a -> class << Foo; attr_accessor :a; end */
   AN_STEP_V("desugar_singleton_body_ivars", desugar_singleton_body_ivars(c));   /* class << self; @v = 1 -> a global of the singleton's */
   AN_STEP_V("desugar_singleton_reflect_attrs", desugar_singleton_reflect_attrs(c));   /* class << self; attr_accessor :name -> def name, def name= */

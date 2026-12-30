@@ -19361,6 +19361,10 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
              is_class_name_name(rn) || is_to_s_name(rn) || is_inspect_name(rn) ? "Module" : builtin_method_owner("Module", rn);
     if (*bname) return -1;
   }
+  if (m->is_cmethod && m->class_id >= 0 && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) {
+    *sg = !unbound;
+    return m->class_id;
+  }
   *sg = method_owner_singleton(c, mi, unbound);
   /* (an include's copy of a module's copy: the module that defines it, however many includes deep) */
   int dm = m->is_include_copy ? mixin_def_module(c, &c->scopes[mi]) : -1;
@@ -31897,6 +31901,10 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
   if (at < 0) at = id;
   int framed = elab_plan_enter(c, at);
   *un = elab_class_unsettled(c, k, kinds, at, cplan_plain_ctx());
+  if ((*un & ELAB_GAIN_METHODS) && an == 1 && is_instance_method_list(name) &&
+      (nt_kind(c->nt, argv[0]) == NK_FalseNode || nt_kind(c->nt, argv[0]) == NK_NilNode) &&
+      elab_class_whole_held(c, k, at))
+    *un &= ~(unsigned)ELAB_GAIN_METHODS;
   if (framed) elab_plan_leave(c);
   return 1;
 }
@@ -36126,8 +36134,11 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
       int em = elab_mixin_module(c, &mx[i]);
       if (em < 0 || !cplan_mod_reaches(c, em, mod)) continue;
       if (!mx[i].body) {
-        if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied) { free(seen); return 0; }
         int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
+        if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied && !(cell && elab_extend_asked(c, k, &mx[i]))) {
+          free(seen);
+          return 0;
+        }
         if (!cell || cell > c->n_prepend_cells) continue;
         if (seen[cell]) continue;
         seen[cell] = 1;

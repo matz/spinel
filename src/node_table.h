@@ -747,6 +747,7 @@ static inline int nt_sym_has(const NodeTable *nt, SpSymId sym, unsigned bit) {
 static inline int nt_name_has(const NodeTable *nt, int id, unsigned bit) {
   return nt_sym_has(nt, nt_name_sym(nt, id), bit);
 }
+#ifndef SP_CODEGEN_TU
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind);
 void nt_put_pm_flags(NodeTable *nt, int id, unsigned flags);
 void nt_put_name_sym(NodeTable *nt, int id, SpSymId sym);
@@ -756,6 +757,7 @@ void nt_put_int(NodeTable *nt, int id, const char *key, long long val);
 void nt_put_ref(NodeTable *nt, int id, const char *key, int child);
 void nt_put_arr(NodeTable *nt, int id, const char *key, int *ids /*owned*/, int n);
 void nt_put_content(NodeTable *nt, int id, const char *content);  /* copied */
+#endif
 /* Record the source path, or the path of file id `fid` (copied). */
 void nt_put_source_file(NodeTable *nt, const char *path);
 void nt_put_file(NodeTable *nt, int fid, const char *path);
@@ -771,10 +773,13 @@ void nt_dump(const NodeTable *nt, FILE *out);
 /* A hash of every node's type, content and fields (SPINEL_LOWER_CHECK). */
 unsigned long long nt_content_hash(const NodeTable *nt);
 
+#ifndef SP_CODEGEN_TU
 void nt_add_load_cands(NodeTable *nt, int node, const int *files, int n);
+#endif
 const int *nt_load_cands(const NodeTable *nt, int node, int *out_n);
 void nt_free(NodeTable *nt);
 
+#ifndef SP_CODEGEN_TU
 /* Deep-clone the subtree rooted at `root`; returns the new root id (or -1).
    Appends nodes and grows nt->count -- parallel per-node arrays must be
    resized to match afterward. */
@@ -784,6 +789,7 @@ int nt_clone_subtree(NodeTable *nt, int root);
 int nt_clone_outer(NodeTable *nt, int root);
 /* The one node, whose copy holds the children it has: for a change to a node that another parent may hold too. */
 int nt_clone_node(NodeTable *nt, int id);
+#endif
 /* Does any node under `root` have kind `k`? (descends every ref and array field) */
 int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k);
 /* Does any node under `root` have a kind in ks[0..nk)? */
@@ -821,6 +827,7 @@ int nt_origin(const NodeTable *nt, int id, char *how, int *a, unsigned *pass, in
 int nt_clone_source(const NodeTable *nt, int id);
 void nt_track_origins(NodeTable *nt);   /* from the nodes appended next on */
 const char *nt_set_pass(NodeTable *nt, const char *pass);   /* the one before */
+#ifndef SP_CODEGEN_TU
 void nt_subtree_blank(NodeTable *nt, int id);   /* every node of the subtree a NilNode */
 void nt_swap_nodes(NodeTable *nt, int a, int b);
 /* Copy the subtree at root of src into dst; the new root's id, or -1. */
@@ -830,6 +837,7 @@ int nt_import_subtree(NodeTable *dst, const NodeTable *src, int root);
    before it is linked (a grafted text's statement, from the class_eval that
    held the text) */
 void nt_origin_set(NodeTable *nt, int node, int from, char how, int a);
+#endif
 /* Are a call's arguments all positional -- no splat, no block argument? (A
    braceless trailing hash is one positional argument to the builtin surface.)
    The face table's rows describe positional calls, and the two halves that
@@ -845,6 +853,7 @@ int str_literal_ascii(const NodeTable *nt, int id);
    nt_new_node grows nt->count; like nt_clone_subtree, callers must resize the
    parallel per-node arrays (comp_grow_node_arrays) afterward. The set_* helpers
    overwrite a field of the same key if present, else append it. */
+#ifndef SP_CODEGEN_TU
 int  nt_new_kind(NodeTable *nt, NodeKind kind);                    /* new id, -1 on OOM */
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
 void nt_node_set_kind(NodeTable *nt, int id, NodeKind kind);       /* retype in place */
@@ -859,8 +868,13 @@ void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
 void nt_node_set_name_sym(NodeTable *nt, int id, SpSymId sym);
 void nt_node_set_int(NodeTable *nt, int id, const char *key, long long val);
+#endif
+#if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_NODE_MUT)
 void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child);
+#endif
+#ifndef SP_CODEGEN_TU
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n);
+#endif
 /* see NodeTable.edited */
 static inline void nt_edited_reset(NodeTable *nt) { nt->nedited = 0; nt->edited_over = 0; }
 void nt_version_bump_unnoted(NodeTable *nt);
@@ -869,7 +883,9 @@ static inline void nt_watch_start(NodeTable *nt) { nt->watching = 1; nt->nwatche
 void nt_watch_stop(NodeTable *nt);
 /* Point parent's references to child old, in its ref fields and its array
    fields, at with instead. */
+#ifndef SP_CODEGEN_TU
 void nt_replace_child(NodeTable *nt, int parent, int old, int with);
+#endif
 /* Each node's parent (-1 for a root and for a node no slot holds), the same
    map an_parent_map makes, kept on the table and updated by its edits
    rather than rebuilt after each. Borrowed: it changes under a caller that
@@ -884,6 +900,7 @@ void       nt_parents_unpin(const NodeTable *nt);
 /* Fresh heap copy of the maintained parent map (populating nt->par if absent
    without freeing par_old). Caller frees the returned array. */
 int       *nt_parents_copy(const NodeTable *nt);
+#ifndef SP_CODEGEN_TU
 /* Drop the nodes from `count` on, which nothing may hold. */
 void nt_truncate(NodeTable *nt, int count);
 /* Record target node id of a dropped constant path write (self-alias). */
@@ -908,6 +925,7 @@ int  nt_new_str_like(NodeTable *nt, int like, const char *s);
 int  nt_str_freeze(NodeTable *nt, int n);
 /* nt_new_str_like, frozen (nt_str_freeze). */
 int  nt_new_frozen_str_like(NodeTable *nt, int like, const char *s);
+#endif
 /* Are the nodes appended at or after id `from` all local variable reads?
    Such a read is a leaf, so a whole-tree index built before it was appended
    (one that reads no local variable read) is still the index of the table. */
@@ -961,9 +979,11 @@ void nt_elab_ext_watch(NodeTable *nt);
    by-name scan of the constant reads looks for (program_has_basic_object's
    BasicObject) names the node by nt_node_set_str instead, which bumps it.
    -1 on OOM. */
+#ifndef SP_CODEGEN_TU
 int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
 /* ...and a new ConstantReadNode `name`, on the same terms. */
 int  nt_new_const_read(NodeTable *nt, const char *name);
+#endif
 /* The table's version when an index was built. */
 typedef struct { unsigned version; } NtStamp;
 NtStamp nt_stamp(const NodeTable *nt);
@@ -1036,7 +1056,9 @@ NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
 }
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
+#ifndef SP_CODEGEN_TU
 int         nt_set_str(NodeTable *nt, int id, const char *key, const char *val);
+#endif
 NT_COLD size_t nt_str_len_cold(const SpNode *nd, const char *key, unsigned d) {
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val_len;
@@ -1163,11 +1185,13 @@ static inline int nt_range_excl(const NodeTable *nt, int id) {
    nil raises ArgumentError (`1.."a"`); an end that is no literal makes the
    call nt_implied_calls lists. */
 int nt_range_lit_builds(const NodeTable *nt, int id);
+#ifndef SP_CODEGEN_TU
 /* A range a desugar builds says whether it excludes its end the way the
    parser does. */
 static inline void nt_range_set_excl(NodeTable *nt, int id, int excl) {
   nt_node_set_int(nt, id, "flags", excl ? NT_RANGE_EXCLUDE_END : 0);
 }
+#endif
 /* A `while` or `until` loop that tests after its body (`begin ... end while
    c`): the body runs once before the first test. */
 static inline int nt_loop_post(const NodeTable *nt, int id) {
@@ -1190,9 +1214,11 @@ static inline int nt_regexp_opts(const NodeTable *nt, int id) {
 static inline int nt_safe_nav(const NodeTable *nt, int id) {
   return nt_int(nt, id, "safe_nav", 0) != 0;
 }
+#ifndef SP_CODEGEN_TU
 static inline void nt_set_safe_nav(NodeTable *nt, int id, int on) {
   if (on || nt_safe_nav(nt, id)) nt_node_set_int(nt, id, "safe_nav", on ? 1 : 0);
 }
+#endif
 /* PM_CALL_NODE_FLAGS_VARIABLE_CALL: the call is a bare identifier (`foo`,
    no receiver, no parentheses, no arguments), which Ruby resolves as a local
    variable first and only then as a method. The parser exports it as the
@@ -1202,9 +1228,11 @@ static inline void nt_set_safe_nav(NodeTable *nt, int id, int on) {
 static inline int nt_vcall(const NodeTable *nt, int id) {
   return nt_int(nt, id, "vcall", 0) != 0;
 }
+#ifndef SP_CODEGEN_TU
 static inline void nt_set_vcall(NodeTable *nt, int id, int on) {
   if (on || nt_vcall(nt, id)) nt_node_set_int(nt, id, "vcall", on ? 1 : 0);
 }
+#endif
 /* PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY: a receiverless call or a literal
    `self` receiver may call a private method. Parenthesized self does not.
    Index targets deny it: CRuby refuses private []= in masgn and for.
@@ -1213,17 +1241,21 @@ static inline void nt_set_vcall(NodeTable *nt, int id, int on) {
 static inline int nt_ignore_visibility(const NodeTable *nt, int id) {
   return nt_int(nt, id, "ignore_visibility", 0) != 0;
 }
+#ifndef SP_CODEGEN_TU
 static inline void nt_set_ignore_visibility(NodeTable *nt, int id, int on) {
   nt_node_set_int(nt, id, "ignore_visibility", on ? 1 : 0);
 }
+#endif
 /* Visibility-enforcing rewrite (e.g., `recv.public_send(:m)`): enforces
    public visibility even on implicit/explicit `self`. */
 static inline int nt_vis_enforce(const NodeTable *nt, int id) {
   return nt_int(nt, id, "vis_enforce", 0) != 0;
 }
+#ifndef SP_CODEGEN_TU
 static inline void nt_set_vis_enforce(NodeTable *nt, int id, int on) {
   if (on || nt_vis_enforce(nt, id)) nt_node_set_int(nt, id, "vis_enforce", on ? 1 : 0);
 }
+#endif
 /* Visibility-bypassing rewrite (e.g., `recv.send(:m)`): reaches private
    methods on explicit receivers and routes through send-blind dispatch. */
 static inline int nt_send_blind(const NodeTable *nt, int id) {
@@ -1234,6 +1266,7 @@ static inline int nt_send_blind(const NodeTable *nt, int id) {
 static inline int nt_send_marks(const NodeTable *nt, int id, unsigned mask) {
   return id >= 0 && id < nt->count && (nt->nodes[id].cflags & mask) != 0;
 }
+#ifndef SP_CODEGEN_TU
 static inline void nt_set_send_blind(NodeTable *nt, int id, int on) {
   if (on || nt_send_blind(nt, id)) nt_node_set_int(nt, id, "send_blind", on ? 1 : 0);
 }
@@ -1246,6 +1279,7 @@ static inline void nt_set_self_receiver(NodeTable *nt, int id, int receiver) {
   nt_set_ignore_visibility(nt, id, nt_ignore_visibility(nt, id));
   nt_node_set_int(nt, id, "self_made", 1);
 }
+#endif
 static inline int nt_self_receiver_made(const NodeTable *nt, int id) {
   return nt_int(nt, id, "self_made", 0) != 0;
 }
@@ -1259,9 +1293,11 @@ static inline int nt_self_receiver_made(const NodeTable *nt, int id) {
 static inline int nt_attr_write(const NodeTable *nt, int id) {
   return nt_int(nt, id, "attr_write", 0) != 0;
 }
+#ifndef SP_CODEGEN_TU
 static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
   if (on || nt_attr_write(nt, id)) nt_node_set_int(nt, id, "attr_write", on ? 1 : 0);
 }
+#endif
 /* Typed compiler-pass boolean annotations stored in NodeTable.pass_flags
    (64-bit per node) instead of string-keyed SpNode.i entries. Cloned, swapped,
    imported, and reset automatically alongside the node. */
@@ -1329,21 +1365,26 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
 #define NT_PF_RAISE_EXC_CALL       (UINT64_C(1) << 61)
 #define NT_PF_FWD_NIL_TESTED       (UINT64_C(1) << 62)
 #define NT_PF_PRINTF_WAIT         (UINT64_C(1) << 63)  /* a splatted bare printf whose self may have one of its own */
+#ifndef SP_CODEGEN_TU
 void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */
 void nt_pass_flags_copy(NodeTable *nt, int dst, int src);
+#endif
 static inline int nt_pass_flag(const NodeTable *nt, int id, uint64_t flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;
 }
+#ifndef SP_CODEGEN_TU
 void nt_const_id_set(NodeTable *nt, int id, int cid);
 void nt_const_id_clear(NodeTable *nt);
+#endif
 static inline int nt_const_id(const NodeTable *nt, int id) {
   if (!nt || id < 0 || id >= nt->const_id_cap || !nt->const_id) return -1;
   return nt->const_id[id] - 1;
 }
 
+#ifndef SP_CODEGEN_TU
 /* The call binds the builtin's own method of its name, whatever the program
    defines: a call a desugar wrote for the compiler's own use, or an alias
    that captured the builtin. The desugars write the record through these two,
@@ -1361,10 +1402,12 @@ static inline void nt_set_kernel_fn_call(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "kernel_recv", 1);
   nt_mark_builtin_call(nt, id);
 }
+#endif
 /* Is some call marked (nt_mark_builtin_call)? 0 says none is. */
 static inline int nt_any_builtin_call(const NodeTable *nt) {
   return nt->builtin_marks != 0;
 }
+#ifndef SP_CODEGEN_TU
 static inline void nt_clear_builtin_call(NodeTable *nt, int id) {
   nt_pass_flag_clear(nt, id, NT_PF_BUILTIN_ONLY);
 }
@@ -1379,6 +1422,7 @@ static inline void nt_set_itself_call(NodeTable *nt, int id) {
   nt_mark_builtin_call(nt, id);
   if (nt_int(nt, id, "bx_copy", -1) >= 0) nt_node_set_int(nt, id, "bx_copy", -1);
 }
+#endif
 #define NT_HREF_COUNT 6
 extern const char *const NT_HREF_KEYS[NT_HREF_COUNT];
 /* The inline slot a hot ref key is held in (SpNode.href), -1 for any other
@@ -1763,7 +1807,9 @@ static inline int nt_ladder_next(const NodeTable *nt, int n) {
    nothing, so no walk by id and no parent map (an_parent_map) still finds
    the expression in them. For a desugar that puts the expression in their
    place. */
+#ifndef SP_CODEGEN_TU
 int nt_paren_peel(NodeTable *nt, int n);
+#endif
 /* A def's receiver `recv` as written inside its parentheses: `def (expr).m`,
    where Prism gives the receiver's own parentheses the expression itself
    as body; parentheses inside it hold statements as usual (nt_paren_single) */
@@ -1803,8 +1849,10 @@ static inline const char *nt_str_val_at(const NodeTable *nt, int id, int i) {
   int j = i - has_name;
   return j < (int)nd->ns ? nd->s[j].val : NULL;
 }
+#ifndef SP_CODEGEN_TU
 void       nt_copy_strs(NodeTable *nt, int dst_id, int src_id);
 void       nt_copy_ints(NodeTable *nt, int dst_id, int src_id);
+#endif
 /* Structural equality of two subtrees, ignoring source-location int values
    (pos[] values and cold "node_*" int values). */
 int        nt_nodes_equal(const NodeTable *nt, int a, int b);
@@ -1838,9 +1886,11 @@ static inline int nt_ref_at(const NodeTable *nt, int id, int i) {
   return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
 }
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
+#ifndef SP_CODEGEN_TU
 void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
 void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);
 void       nt_replace_ref_in_place(NodeTable *nt, int parent, int old_child, int new_child);
+#endif
 static inline int nt_num_arrs(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return 0;
   const SpNode *nd = &nt->nodes[id];
@@ -1868,9 +1918,11 @@ static inline const char *nt_arr_key_at(const NodeTable *nt, int id, int i) {
   }
   return i < nd->na ? nd->a[i].key : NULL;
 }
+#ifndef SP_CODEGEN_TU
 void       nt_set_arr_elem_at(NodeTable *nt, int id, int arr_i, int elem_j, int child);
 void       nt_copy_arrs(NodeTable *nt, int dst_id, int src_id);
 void       nt_replace_arr_in_place(NodeTable *nt, int parent, int old_child, int new_child);
+#endif
 
 /* Flat iterator over a node's non-negative children (refs first, then each
    array field's elements in field order). Function-based so break, continue
@@ -1978,8 +2030,10 @@ extern SpCliOpts g_opt;
 const char *const *nt_scope_locals(const NodeTable *nt, int id, int *out_n);
 /* Does scope node id list a local named name? */
 int nt_scope_has_local(const NodeTable *nt, int id, const char *name);
+#ifndef SP_CODEGEN_TU
 /* Replace scope node id's locals with the n names given. */
 void nt_scope_locals_set(NodeTable *nt, int id, const char *const *names, int n);
+#endif
 /* Does a parameter in the subtree at id, a block's or def's parameters,
    bind name, spelled so (a renamed parameter's node holds its new spelling)?
    A block-local does not bind it as a parameter. */
@@ -2018,10 +2072,13 @@ int nt_slot_minted(const NodeTable *nt, const char *name);
 /* Local node id's name is `name` from now on, its written name kept (`wname`, the name it has now when it has
    none yet): the one entry for a pass that gives a slot a name of its own (a repeated `_`'s, a snippet's own
    locals) and for the bridge's naming of the table (comp_name_locals). */
+#ifndef SP_CODEGEN_TU
 void nt_set_local_name(NodeTable *nt, int id, const char *name);
+#endif
 /* The slot scope node `scope` holds for the local its program wrote as `written` (a name in scope's `locals`),
    NULL when it declares none. */
 const char *nt_scope_slot_of(const NodeTable *nt, int scope, const char *written);
+#ifndef SP_CODEGEN_TU
 /* A new node of `type` for the variable local or parameter node `model` is one of: its name, written name and
    decl. A pass that makes a read, write or target of a program's variable makes it so, not from a bare name. */
 int nt_new_local_of(NodeTable *nt, const char *type, int model);
@@ -2034,6 +2091,7 @@ void nt_decl_in(NodeTable *nt, int id, int scope);
    block whose parameters and body a pass makes a def's (define_method's) holds plain names there, so
    each takes the name the program wrote (nt_wname) and `to` as its decl. */
 void nt_rekey_scope(NodeTable *nt, int id, int from, int to);
+#endif
 
 /* Is e the read of the temp a boxed `&x`'s conversion is held in ahead of its call (`__tpconv_`): a Proc, or nil for a
    nil x, which nothing converts again? */

@@ -1,0 +1,16 @@
+tick 1
+tick 2
+body
+tick 3
+{level: 0, escape: :html, owner: First, kind: Comparable}
+First
+{by: First, size: 2}
+[First, 3]
+[1, [2]]
+true
+[1, [2, 5]]
+{level: 3}
+First
+[Second, {owner: Second, level: 2}]
+{level: 0}
+3

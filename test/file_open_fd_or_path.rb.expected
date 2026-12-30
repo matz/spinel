@@ -1,0 +1,10 @@
+"line\n"
+"line\n"
+"line\n"
+"named"
+"line\n"
+"line\n"
+true
+true
+"no implicit conversion of Symbol into String"
+TypeError

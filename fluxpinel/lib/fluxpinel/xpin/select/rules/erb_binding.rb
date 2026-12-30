@@ -144,16 +144,18 @@ module Fluxpinel
             names = down.select { |n| HOLDERS.include?(n.class) }.flat_map { |n| n.locals.map(&:to_s) }.uniq
             names = names.grep(NAME)
             return [Skip.new("a local with the name #{SRC}"), nil] if names.include?(SRC)
-            # the end of the call in the text, with the body of a heredoc
-            # of its arguments: the code of that body runs ahead of it
-            finish = last_offset(call)
+            # A write runs ahead of the binding when its place is before
+            # the end of the call (place).
+            finish = place(down.take_while { |n| !n.equal?(call) }, call.location.end_offset)
             values = names.map do |name|
               return [Skip.new("the parameter #{name} of a block around it"), nil] if name.match?(NUMBERED)
               return [Skip.new("the local #{name}, whose name is a reserved word"), nil] if RESERVED.include?(name)
-              writes = writes_of(down, name)
+              places = writes_of(down, name)
+              writes = places.map(&:first)
               method = writes.find { |w| method?(w) }
               return [Skip.new("the local #{name} that is a Method of the compiled part"), nil] if method
-              next name if parameter?(down, name) || writes.any? { |w| w.location.start_offset < finish }
+              ahead = places.any? { |_, place| (place <=> finish).negative? }
+              next name if parameter?(down, name) || ahead
               # CRuby has such a local as nil. A loop, a `retry` or a
               # block that does not have the local as its own can have
               # written it in an earlier run.
@@ -164,21 +166,29 @@ module Fluxpinel
             [names, values]
           end
 
-          # the last offset of a node and of the nodes under it
-          def last_offset(node)
-            [node.location.end_offset, *node.compact_child_nodes.map { |child| last_offset(child) }].max
+          # The place of an offset of the text in the order in which Ruby
+          # reads the code. Ruby reads the body of a heredoc where the
+          # heredoc starts, and the body is after the end of that line
+          # in the text. So the place is the start of each heredoc
+          # around the offset, from the outer one, and then the offset.
+          # above: the nodes around the offset.
+          def place(above, offset)
+            heredocs = above.select { |n| n.respond_to?(:heredoc?) && n.heredoc? }
+            heredocs.map { |n| n.location.start_offset } + [offset]
           end
 
-          # The writes of a local of the place: the ones whose local is
-          # one of a node of down. A block beside the place can have a
-          # local of its own with the same name.
+          # The writes of a local of the place, each with its place
+          # (place): the ones whose local is one of a node of down. A
+          # block beside the place can have a local of its own with the
+          # same name.
           def writes_of(down, name)
             found = []
             EvalWith.writes(down.first, nil) do |w, above|
               next unless w.name.to_s == name && w.respond_to?(:depth)
               holders = above.select { |n| HOLDERS.include?(n.class) }
               holder = holders[-1 - w.depth]
-              found << w if holder && down.any? { |n| n.equal?(holder) }
+              next unless holder && down.any? { |n| n.equal?(holder) }
+              found << [w, place(above, w.location.start_offset)]
             end
             found
           end

@@ -244,7 +244,7 @@ const CtLocal *ct_frame_local(const CtEnv *e, int frame, const char *name);
 /* macro mode: run class-body call `call` of a macro on self in a frame of
    its own, the def self_macro names with its parameters bound to the call's
    values; 1 when every statement was followed or left as written */
-int ct_macro_call(const NodeTable *nt, CtEnv *e, int call);
+int ct_macro_call(const NodeTable *nt, CtEnv *e, int call, CtVal *value);
 /* macro mode: self's instance variable `name` holds v before the call
    (an MV_UNDEF value: not known) */
 void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v);

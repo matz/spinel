@@ -1207,17 +1207,25 @@ static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
 }
 
 static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *ud);
-/* The Hash of the keywords not taken, by their Symbols in the call's order. 0 where one's value is not known. */
+/* Argument v as an element of the Hash or Array a parameter takes: its value, or, where the run does not know it,
+   the hidden local that holds it. 0 for another. */
+static int ct_arg_element(CtVal v, Mv *out) {
+  if (v.k == CT_VALUE) { *out = v.mv; return 1; }
+  if (v.k != CT_CODE || !v.tmp) return 0;
+  memset(out, 0, sizeof *out);
+  out->k = MV_REF; out->i = -(long long)v.tmp;
+  return 1;
+}
+/* The Hash of the keywords not taken, by their Symbols in the call's order. 0 where one's value has no element. */
 static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken, CtVal *h) {
   memset(h, 0, sizeof *h);
   h->mv = mv_hash(nk); h->mv.n = 0;
   int any_shared = 0;
   for (int q = 0; q < nk; q++) {
     if (taken[q]) continue;
-    if (kv[q].k != CT_VALUE) return 0;
+    if (!ct_arg_element(kv[q], &h->mv.a[2 * h->mv.n + 1])) return 0;
     h->mv.a[2 * h->mv.n] = mv_str(kn[q], strlen(kn[q]), MV_SYM);
-    h->mv.a[2 * h->mv.n + 1] = kv[q].mv;
-    any_shared |= kv[q].shared || kv[q].tmp != 0;
+    any_shared |= kv[q].k == CT_VALUE && (kv[q].shared || kv[q].tmp != 0);
     h->mv.n++;
   }
   h->shared = any_shared && mv_holds_mutable(h->mv);   /* (as a literal Hash: ct_eval) */
@@ -1264,9 +1272,8 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     r.mv = mv_nil(); r.mv.k = MV_ARR; r.mv.n = cnt;
     r.mv.a = sp_xcalloc((size_t)cnt + 1, sizeof(Mv));
     for (int i = 0; i < cnt; i++) {
-      if (pv[from + i].k != CT_VALUE) return 0;
-      r.mv.a[i] = pv[from + i].mv;
-      r.shared |= pv[from + i].shared || pv[from + i].tmp != 0;
+      if (!ct_arg_element(pv[from + i], &r.mv.a[i])) return 0;
+      r.shared |= pv[from + i].k == CT_VALUE && (pv[from + i].shared || pv[from + i].tmp != 0);
     }
     r.shared = r.shared && mv_holds_mutable(r.mv);   /* (a new Array: the elements alone are another's) */
     if (!ct_env_set(e, rname, r)) return 0;
@@ -1349,6 +1356,26 @@ static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *u
   (void)depth; (void)ud;
   return nt_kind(nt, id) == NK_YieldNode ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
+static Mv ct_attr_answer(const CtFx *f);
+/* What the frame's last statement, which has run, answers: the names an attr_* word or a super that reaches Module's
+   declared, nil for a puts, or its value */
+static int ct_frame_answer(const NodeTable *nt, CtEnv *e, int st, CtVal *value) {
+  int n = 0;
+  if (nt_kind(nt, st) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, st, "body");
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n) return ct_frame_answer(nt, e, b[n - 1], value);
+  }
+  const CtFx *f = e->nfx ? &e->fx[e->nfx - 1] : NULL;
+  if (f && f->site == st && ((f->k == CT_FX_ATTR && is_attr_name(f->name) && !f->sg) ||
+                             (f->k == CT_FX_RESIDUAL && nt_kind(nt, st) == NK_CallNode && !strcmp(nt_str(nt, st, "name"), "puts") &&
+                              ct_self_core(nt, e, st, "puts")))) {
+    memset(value, 0, sizeof *value);
+    value->mv = f->k == CT_FX_ATTR ? ct_attr_answer(f) : mv_nil();
+    return 1;
+  }
+  return ct_eval(nt, e, st, value);
+}
 static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtVal *value) {
   int body = nt_ref(nt, def, "body"), np = 0, nk = 0, blk0 = e->blk;
   CtVal pv[CT_ARGS], kv[CT_ARGS];
@@ -1388,7 +1415,7 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
     const int *ss = body >= 0 ? nt_arr(nt, body, "body", &sn) : NULL;
     if (e->returning) *value = e->ret;
     else if (!sn) { memset(value, 0, sizeof *value); value->mv = mv_nil(); }
-    else ok = ct_eval(nt, e, ss[sn - 1], value);
+    else ok = ct_frame_answer(nt, e, ss[sn - 1], value);
   }
   e->returning = returning;
   e->ret = ret;
@@ -1417,14 +1444,14 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   return ok;
 }
 
-int ct_macro_call(const NodeTable *nt, CtEnv *e, int call) {
+int ct_macro_call(const NodeTable *nt, CtEnv *e, int call, CtVal *value) {
   const char *name = nt_str(nt, call, "name");
   int rv = nt_ref(nt, call, "receiver");
   int blk = nt_ref(nt, call, "block");
   if (!e->self_macro || !name || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) ||
       (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_int(nt, call, "self_call", 0))) return 0;
   int def = e->self_macro(e->host, name);
-  return def >= 0 && ct_run_macro(nt, e, call, def);
+  return def >= 0 && ct_run_macro_as(nt, e, call, def, value);
 }
 
 /* name argument `arg` is written as the Symbol `name` where f's code runs */
@@ -1656,6 +1683,8 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
         /* (several parameters take an Array's elements apart) */
         Mv x = hash ? arr.a[2 * i + k] : arr.a[i];
         int apart = !hash && !wi && rn > 1;
+        /* (one not known may be an Array) */
+        if (apart && x.k == MV_REF) return 0;
         /* (another value is asked for to_ary, which the program may define) */
         if (apart && x.k != MV_ARR && ct_class_of(x)) ct_env_ran(e, ct_class_of(x), "to_ary");
         if (apart) x = x.k == MV_ARR ? (k < x.n ? x.a[k] : mv_nil()) : k ? mv_nil() : x;

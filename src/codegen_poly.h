@@ -78,7 +78,6 @@ int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int
                           const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h);
 /* The temp a String dispatch whose answer a pickup takes keeps a user arm's
    publication in, set while its user arms are written (0: none) */
-int  poly_pred_kind(const char *name, int argc);
 int  poly_exc_cand(Compiler *c, const char *name);
 int  hoist_block_proc(Compiler *c, int cblk);
 int  emit_held_block_proc(Compiler *c, int blk, Buf *b);
@@ -219,8 +218,6 @@ enum {
   PCR_BOOL      = 1 << 5, /* helper answers a bool, not an Array */
 };
 const PolyNameArm *poly_cls_reflect_find(const char *s);
-int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
-int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b);
 int  emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                             int *blk_tmp0, Buf *b);

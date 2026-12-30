@@ -4056,6 +4056,7 @@ fifo_read_writer_close
 fifo_second_reader_writer_close
 fifo_ungetbyte_after_writer_close
 fifo_ungetbyte_at_end
+fifo_write_waits_for_reader
 file_basename_extname_rooted
 file_basename_gc
 file_close_without_dev_null
@@ -4113,6 +4114,7 @@ file_string_consts_frozen
 file_unlink_rename
 file_utime_nanoseconds
 file_write_at_tail_position
+file_write_offset_error
 file_write_perm
 file_write_perm_nil_evaluated
 fill_row_store_through_local

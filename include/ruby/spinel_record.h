@@ -48,6 +48,12 @@ VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
 /* a send whose argument count is the Array's, known only when it runs */
 VALUE rb_apply(VALUE, ID, VALUE);
+#define rb_struct_size(s) rb_funcall((s), rb_intern("size"), 0)
+#define rb_struct_members(s) rb_funcall((s), rb_intern("members"), 0)
+#define rb_struct_s_members(k) rb_funcall((k), rb_intern("members"), 0)
+#define rb_struct_aref(s, key) rb_funcall((s), rb_intern("[]"), 1, (key))
+#define rb_struct_aset(s, key, v) rb_funcall((s), rb_intern("[]="), 2, (key), (v))
+#define rb_struct_getmember(s, id) rb_struct_aref((s), ID2SYM(id))
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
 #define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))

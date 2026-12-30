@@ -17,3 +17,11 @@
 [:gone, NoMethodError, "undefined method 'each_slice' for an instance of Gone"]
 3
 [:nil, NoMethodError, "undefined method 'each_slice' for nil"]
+[:raises, ZeroDivisionError, "divided by 0"]
+[:runs, NoMethodError, "undefined method 'find' for an instance of Gone"]
+:made
+[:made, NoMethodError, "undefined method 'find' for an instance of Gone"]
+2
+:made
+[:order, NoMethodError, "undefined method 'each_slice' for an instance of Gone"]
+[:method, NoMethodError, "undefined method 'find' for an instance of Gone"]

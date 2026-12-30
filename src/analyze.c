@@ -15595,8 +15595,7 @@ static int enum_undef_answer(Compiler *c, int id, int k, const char *name, const
 /* Call id, an Enumerable name on a receiver of class k whose undef has taken the name away before the call: made what
    it answers, `(r = recv; raise NoMethodError)`. Written as it is, a walk that knows the call by its name alone would
    serve it (each_with_index, find, group_by). A subclass's object is named by its own class. 0 where the call has a
-   form left to the dispatch: more than one argument beside a method_missing, a splat, keywords, a `&expr` that does
-   something, `&.` */
+   form left to the dispatch: more than one argument beside a method_missing, a splat, keywords, `&.` */
 #define ENUM_UNDEF_SUBS 8
 static int enum_undef_call(Compiler *c, int id, int k, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -15604,9 +15603,7 @@ static int enum_undef_call(Compiler *c, int id, int k, TyKind rt) {
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), an = 0, nd = 0, sub[ENUM_UNDEF_SUBS], ns = 0;
   const int *av = nt_call_args(nt, id, &an);
   if (recv < 0 || !name || an > 8 || nt_safe_nav(nt, id) || enum_sub_defines(c, k, name)) return 0;
-  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode &&
-      !(nt_kind(nt, blk) == NK_BlockArgumentNode && (nt_ref(nt, blk, "expression") < 0 ||
-        !subtree_has_side_effect(c, nt_ref(nt, blk, "expression"))))) return 0;
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   for (int i = 0; i < an; i++)
     if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
   if (an > 1 && call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
@@ -15621,28 +15618,42 @@ static int enum_undef_call(Compiler *c, int id, int k, TyKind rt) {
   char rn[72];
   snprintf(rn, sizeof rn, "__undefr_%s", comp_node_tag(c, id));
   for (int i = 0; i < an; i++) args[i] = av[i];
-  int stmts[12], n = 0;
+  int stmts[13], n = 0;
   stmts[n++] = te_lvwrite(nt, rn, recv);
-  /* (`&x` of a value that may be no Proc is converted ahead of the lookup, after the arguments: `proc(&x)`, whose
-     to_proc runs or whose TypeError is raised) */
+  /* (`&x` runs ahead of the lookup, after the arguments, and once; a value that may be no Proc is converted there,
+     `proc(&x)`, whose to_proc runs or whose TypeError is raised) */
   int given = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   TyKind gt = given >= 0 ? infer_type(c, given) : TY_PROC;
-  if (gt != TY_PROC && gt != TY_NIL) {
+  int read = given < 0 || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, given)) || nt_kind(nt, given) == NK_NilNode;
+  if (!read || (gt != TY_PROC && gt != TY_NIL)) {
     Scope *as = comp_scope_of(c, id);
+    char hn[80];
     if (!as) return 0;
     for (int i = 0; i < an; i++) {
-      char hn[80];
       snprintf(hn, sizeof hn, "__undefa%d_%s", i, comp_node_tag(c, id));
       stmts[n++] = te_lvwrite(nt, hn, args[i]);
       lv_set_type(scope_local_intern(as, hn), infer_type(c, args[i]));
       args[i] = te_lvread(nt, hn);
     }
-    int none = te_call(nt, nt_clone_subtree(nt, given), "nil?", -1, -1), pass = nt_new_node(nt, "BlockArgumentNode");
-    nt_node_set_ref(nt, pass, "expression", nt_clone_subtree(nt, given));
-    int conv = te_call(nt, -1, "proc", -1, pass);
-    nt_mark_builtin_call(nt, none);
-    nt_mark_builtin_call(nt, conv);
-    stmts[n++] = disp_choose(nt, none, nt_new_node(nt, "NilNode"), conv);
+    if (!read) {
+      snprintf(hn, sizeof hn, "__undefb_%s", comp_node_tag(c, id));
+      stmts[n++] = te_lvwrite(nt, hn, given);
+      lv_set_type(scope_local_intern(as, hn), gt == TY_PROC ? TY_PROC : TY_POLY);
+      given = te_lvread(nt, hn);
+    }
+    if (gt != TY_PROC && gt != TY_NIL) {
+      int none = te_call(nt, nt_clone_subtree(nt, given), "nil?", -1, -1), pass = nt_new_node(nt, "BlockArgumentNode");
+      nt_node_set_ref(nt, pass, "expression", given);
+      int conv = te_call(nt, -1, "proc", -1, pass);
+      nt_mark_builtin_call(nt, none);
+      nt_mark_builtin_call(nt, conv);
+      snprintf(hn, sizeof hn, "__undefp_%s", comp_node_tag(c, id));
+      stmts[n++] = te_lvwrite(nt, hn, disp_choose(nt, none, nt_new_node(nt, "NilNode"), conv));
+      lv_set_type(scope_local_intern(as, hn), TY_POLY);
+      given = te_lvread(nt, hn);
+    }
+    blk = nt_new_node(nt, "BlockArgumentNode");
+    nt_node_set_ref(nt, blk, "expression", given);
   }
   for (int i = -1; i < ns; i++) {
     int of = i < 0 ? k : sub[i], no;

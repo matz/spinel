@@ -69,3 +69,14 @@ class Late
   undef_method :group_by
 end
 try(:late) { l.group_by { |v| v.odd? } }
+
+# ...with the block, whose expression runs once
+class Took
+  include Enumerable
+  def each = yield(1)
+  undef_method :group_by
+  def method_missing(n, *a, &b) = [:mm, n, a, b&.call(3)]
+  def respond_to_missing?(*) = true
+end
+def made = (p :made; proc { |v| v + 1 })
+try(:took) { Took.new.group_by(&made) }

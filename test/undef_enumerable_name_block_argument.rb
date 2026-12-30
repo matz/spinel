@@ -13,7 +13,7 @@ end
 def say(x) = (p x; x)
 def given(n)
   p [n, yield]
-rescue NoMethodError, TypeError => e
+rescue NoMethodError, TypeError, ZeroDivisionError => e
   p [n, e.class, e.message]
 end
 
@@ -39,3 +39,12 @@ given(:gone) { on(Gone.new) }
 given(:nil) { on(nil) }
 given(:gone) { slices(Gone.new) }
 given(:nil) { slices(nil) }
+
+# the block argument's expression runs once, after the arguments
+zero = ARGV.length
+given(:raises) { g.find(&((1 / zero); nil)) }
+given(:runs) { g.find(&((1 / (zero + 1)); nil)) }
+def made = (p :made; proc { |v| v })
+given(:made) { g.find(&made) }
+given(:order) { g.each_slice(say(2), &made) }
+given(:method) { g.find(&method(:say)) }

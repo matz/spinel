@@ -22,3 +22,5 @@
 [:mm_ewi, [:mm, :each_with_index, []]]
 [:late, {true => [1], false => [2]}]
 [:late, "undefined method 'group_by' for an instance of Late", :group_by, [], Late]
+:made
+[:took, [:mm, :group_by, [], 4]]

@@ -117,6 +117,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "hidden ivar during Init" => ['rb_iv_set(rb_cObject, "-state", Qnil);', "rb_iv_set"],
     "Ruby ivar defined?" => ['rb_ivar_defined(rb_cObject, rb_intern("@x"));', "hidden instance variable"],
     "bad hidden ivar" => ['rb_iv_get(rb_cObject, "-");', "invalid literal instance variable"],
+    "protected class query" => ['int state; rb_protect(rb_obj_class, rb_cObject, &state);', "rb_obj_class"],
     "catch during Init" => ['rb_catch("tag", 0, Qnil);', "rb_catch"],
     "vector call during Init" => ['rb_funcallv(rb_cObject, rb_intern("name"), 0, 0);', "rb_funcallv"],
     "API address" => ['ID (*intern)(const char *) = rb_intern; intern("strip");', "rb_intern"],

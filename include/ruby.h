@@ -236,6 +236,8 @@ VALUE rb_obj_frozen_p(VALUE);
 /* the class of the value; a singleton class is not told apart */
 #define rb_class_of(v) rb_obj_class((VALUE)(v))
 const char *rb_obj_classname(VALUE);
+VALUE rb_obj_is_instance_of(VALUE, VALUE);
+VALUE rb_obj_is_proc(VALUE);
 VALUE rb_obj_is_kind_of(VALUE, VALUE);
 VALUE rb_class_inherited_p(VALUE, VALUE);
 /* a literal name and length, as rb_intern2; the encoding is not kept */

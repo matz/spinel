@@ -13041,10 +13041,17 @@ void sp_PolyArray_rotate_bang(sp_PolyArray*a,sp_int n){
   if (SP_UNLIKELY(!a)) sp_nil_recv("rotate!");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;}
   if(a->len<=0)return;
-  n=((n%a->len)+a->len)%a->len;
+  if(n<0||n>=a->len){
+    n%=a->len;
+    if(n<0)n+=a->len;
+  }
   if(n==0)return;
   sp_RbVal*d=a->data;
   sp_int rest=a->len-n;
+  if(n==rest){
+    for(sp_int i=0;i<n;i++){sp_RbVal t=d[i];d[i]=d[i+n];d[i+n]=t;}
+    return;
+  }
   sp_int keep=n<rest?n:rest;
   sp_RbVal stackbuf[32];
   sp_RbVal*t=keep<=32?stackbuf:(sp_RbVal*)malloc(sizeof(sp_RbVal)*(size_t)keep);

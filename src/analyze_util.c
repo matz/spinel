@@ -11410,13 +11410,18 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
 /* Is the class method the family's rows lower to defined: its library spliced
    by the parser, which matched a call of the row's shape? Only the library's
    def answers (node_bi: a node of a builtins/ file), not a program's of the
-   same name. */
+   same name. (The rows of a family can lower to methods of their own, and
+   the parser splices the ones the calls name: IO.pipe with a block and
+   IO.pipe with encodings.) */
 int lower_row_spliced(const NodeTable *nt, int family) {
-  const char *target = lower_row_of(family)->target;
-  NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name") &&
-        sp_streq(nt_str(nt, d, "name"), target))
-      return 1;
+  const LowerRow *r;
+  for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
+    if (r->family != family) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, d)
+      if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name") &&
+          sp_streq(nt_str(nt, d, "name"), r->target))
+        return 1;
+  }
   return 0;
 }
 

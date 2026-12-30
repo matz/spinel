@@ -5240,6 +5240,19 @@ int promote_boxed_var_read(Compiler *c, int v) {
     LocalVar *lv = s ? scope_local(s, nm) : NULL;
     return (lv && lv->type == TY_POLY) || comp_ntype(c, v) == TY_POLY;
   }
+  case NK_CallNode: {
+    /* the ivar read through its reader (`yield low`, `yield self.low`) */
+    const char *nm = nt_str(c->nt, v, "name");
+    int recv = nt_ref(c->nt, v, "receiver"), cid = -1;
+    if (!nm || nt_ref(c->nt, v, "arguments") >= 0) return 0;
+    if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+      Scope *s = comp_scope_of(c, v);
+      if (s && !s->is_cmethod) cid = s->class_id;
+    }
+    else if (ty_is_object(infer_type(c, recv))) cid = ty_object_class(infer_type(c, recv));
+    TyKind t;
+    return cid >= 0 && attr_reader_ty(c, v, cid, nm, &t) && t == TY_POLY;
+  }
   default: return 0;
   }
 }

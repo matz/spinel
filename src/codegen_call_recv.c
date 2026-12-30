@@ -9022,8 +9022,6 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     else if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, "), sp_box_nil())");
     else buf_printf(b, "), %s)", raise_tail_value(repr_as_ty(c, id)));
   }
-  /* encode with no argument is the receiver; with a destination it is a
-     transcode between the two encodings the runtime models (#4439) */
   else if (sp_streq(name, "encode") && argc <= 3) emit_str_encode_call(c, r, recv, argv, argc, b);
   else if ((is_casecmp_family(name)) && argc == 1 &&
            repr_as_ty(c, argv[0]) != TY_STRING && !repr_of(c, argv[0]).untyped) {

@@ -25628,6 +25628,7 @@ static int splat_scope_on_kernel(const Compiler *c, const Scope *s) {
    the receiver has, and a delegator's forward of the name to the same name
    (`def_delegators :@stat, :directory?`) hands its list on to what it
    reaches, whose counts decide. */
+static int splat_scope_class_tells(Compiler *c, const Scope *s);
 static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
   const NodeTable *nt = c->nt;
   int on_kernel = splat_call_on_kernel(nt, id);
@@ -25636,6 +25637,8 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
     if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (splat_fw_same_scope(nt, s)) continue;
+    /* (nor a method with a rest the test around this copy of the call told apart: splat_rest_owner_split) */
+    if (s->rest_idx >= 0 && nt_int(nt, id, "splat_rest_out", 0) && splat_scope_class_tells(c, s)) continue;
     if (splat_class_reader_entry(s, name)) {
       int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, si, to, NULL), other = 0;
       for (int k = 0; k < n && !other; k++)
@@ -25665,6 +25668,8 @@ static int splat_recv_nil_own(Compiler *c, int id, const char *name) {
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
    or one taking any number, which keeps its splat call. */
+/* The counts a name taking any number has arms for: a longer list keeps the splat call */
+#define SPLAT_OPEN_COUNTS 3
 static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *lo, int *hi) {
   const NodeTable *nt = c->nt;
   int l, h;
@@ -25727,7 +25732,11 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if (!with_block && splat_find_name(name)) return 0;
   /* (the probe that makes the tables skips Kernel#display, which writes; one the program has may take any count) */
   if (sp_streq(name, "display") && an_name_binder_free(c, name)) l = 0, h = 1;
-  else if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
+  else if (!builtin_name_arity_span(name, with_block, &l, &h)) return 0;
+  else if (h < 0 || h > l + SPLAT_OPEN_COUNTS) {
+    if (!nt_int(nt, id, "splat_rest_out", 0)) return 0;
+    h = l + SPLAT_OPEN_COUNTS;
+  }
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;
@@ -27153,7 +27162,13 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
               !splat_counts_block(nt, cnm, blk) && !splat_class_block(c, id, blk) &&
               (!string_edit_ignores_block(nt, id, cnm) || splat_blk_other_local(c, id, blk))) ||
              !splat_builtin_spec_range(c, id, cnm, &P->lo, &P->hi)) return 0;
-    else P->spec = 1;
+    else {
+      int l, h;
+      P->spec = 1;
+      /* (a name taking any number, split beside a class's own: a longer list keeps the splat call) */
+      if (nt_int(nt, id, "splat_rest_out", 0) && builtin_name_arity_span(cnm, blk >= 0, &l, &h) && (h < 0 || h > P->hi))
+        P->variadic = 2;
+    }
   }
   /* index, rindex and find_index take a value or a block: the empty splat is
      the block's form and one element the value's. A `&b` of a local may hold
@@ -27535,6 +27550,8 @@ static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *
   nt_node_set_ref(nt, call, "arguments", ast_args(nt, args, P->argc));
   nt_node_set_ref(nt, call, "block", P->blk >= 0 ? nt_clone_subtree(nt, P->blk) : -1);
   nt_node_set_int(nt, call, "splat_rest_kept", 1);
+  /* (a call desugar_iter_splat_args keeps stays kept, or the two would rewrite each other's without end) */
+  if (nt_int(nt, P->id, "isp_kept", 0)) nt_node_set_int(nt, call, "isp_kept", 1);
   for (int k = 0; vals[k]; k++) {
     int lo = 0, hi = 0; const char *le = NULL, *he = NULL;
     if (!builtin_class_arity_spec(vals[k], P->cnm, &lo, &hi, &le, &he)) continue;
@@ -27652,6 +27669,7 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
     nt_node_set_ref(nt, whole, "arguments", ast_args(nt, args, P->argc));
     nt_node_set_ref(nt, whole, "block", P->blk >= 0 ? nt_clone_subtree(nt, P->blk) : -1);
     nt_node_set_int(nt, whole, "spl_over", P->hi - P->fixed + 1);
+    if (nt_int(nt, P->id, "isp_kept", 0)) nt_node_set_int(nt, whole, "isp_kept", 1);
     int alen = sd_bcall(nt, "length", splat_operand_read(c, nt, P->anm, P->adepth, P->aview), NULL, 0);
     arm = sd_if(nt, sd_bcall(nt, ">", alen, &cap, 1), whole, arm);
   }
@@ -27735,6 +27753,12 @@ static int splat_sole_kwrest(Compiler *c, int id) {
   return s && nm && s->kwrest_idx >= 0 && s->pnames[s->kwrest_idx] && sp_streq(s->pnames[s->kwrest_idx], nm) &&
          !an_block_param_written(c, s, nm) ? v : -1;
 }
+/* Does a class have nm by an alias? That is a method with no scope of its own: a test for the classes would miss it */
+int splat_name_aliased(const Compiler *c, const char *nm) {
+  for (int k = 0; k < c->nclasses; k++)
+    for (int i = 0; i < c->classes[k].naliases; i++) if (sp_streq(c->classes[k].alias_new[i], nm)) return 1;
+  return 0;
+}
 /* A method of the name with a rest keeps the splat call whole, so a value of any other class had no arm for it: a
    Delegator's `target.__send__(m, *args, &block)`, in a program where one class does `extend Enumerable`. Where the
    receiver is a variable of any class, the classes that have such a method are told apart first, and only they take the
@@ -27755,6 +27779,7 @@ static int splat_rest_owner_split(Compiler *c, int id) {
       (rt != TY_POLY && !(rt == TY_UNKNOWN && nt_int(nt, id, "dyn_arm", 0))) ||
       (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode &&
        !(nt_kind(nt, blk) == NK_BlockNode && nt_pass_flag(nt, blk, NT_PF_FWD_YIELD)))) return -1;
+  if (splat_name_aliased(c, nm)) return -1;
   /* the classes to tell apart, each once: by a class method's receiver (cm) or an instance of it */
   int own[SPLAT_REST_OWNERS], cm[SPLAT_REST_OWNERS], n = 0;
   for (int si = 0; si < c->nscopes; si++) {
@@ -27823,6 +27848,35 @@ static int splat_rest_owner_split(Compiler *c, int id) {
   return copy[1];
 }
 
+/* The call split by splat_rest_owner_split, and its second copy by its count */
+static int splat_rest_owner_apart(Compiler *c, int id, int sp_at, const int *range) {
+  int other = splat_rest_owner_split(c, id), on = 0;
+  if (other < 0) return 0;
+  const int *oa = call_args(c->nt, other, &on);
+  splat_dispatch_on_length(c, other, oa, on, sp_at, nt_ref(c->nt, oa[sp_at], "expression"), range);
+  return 1;
+}
+/* ...where a method of the name with a rest is what keeps the call whole: without those it would be split by its count */
+static int splat_rest_owner_dispatch(Compiler *c, int id, const int *argv, int argc, int sp_at, int ex, const int *range) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || nt_int(nt, id, "splat_rest_out", 0) || splat_name_aliased(c, nm)) return 0;
+  int rest = 0;
+  for (int si = an_scopes_named_first(c, nm); si >= 0 && !rest; si = an_scopes_named_next(c, nm, si))
+    rest = c->scopes[si].rest_idx >= 0;
+  if (!rest) return 0;
+  SplatDispPlan Q;
+  nt_node_set_int(nt, id, "splat_rest_out", 1);
+  int serves = splat_disp_resolve(c, id, argv, argc, sp_at, ex, range, &Q) && splat_disp_widen_user_scopes(c, &Q);
+  nt_node_set_int(nt, id, "splat_rest_out", 0);
+  if (!serves) return 0;
+  if (splat_rest_owner_apart(c, id, sp_at, range)) return 1;
+  /* (a receiver not typed yet: looked at again once it is, desugar_builtin_splat_forward) */
+  if (nt_ref(nt, id, "receiver") >= 0 && infer_type(c, nt_ref(nt, id, "receiver")) == TY_UNKNOWN &&
+      !nt_int(nt, id, "spl_recv_typed", 0)) nt_node_set_int(nt, id, "spl_typed_wait", 2);
+  return 0;
+}
+
 int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                              int sp_at, int ex, const int *range) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -27841,17 +27895,16 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
   }
   int whole = !splat_disp_widen_user_scopes(c, &P);
   if (whole || (P.npass && splat_sole_kwrest(c, id) != -2)) {
+    if (whole) {
+      /* (only where the call would then be split) */
+      SplatDispPlan Q;
+      nt_node_set_int(nt, id, "splat_rest_out", 1);
+      int serves = splat_disp_resolve(c, id, argv, argc, sp_at, ex, range, &Q) && splat_disp_widen_user_scopes(c, &Q);
+      nt_node_set_int(nt, id, "splat_rest_out", 0);
+      if (!serves) return 0;
+    }
     if (nt_int(nt, id, "splat_rest_out", 0)) return 0;
-    /* (only where the call would then be split) */
-    SplatDispPlan Q;
-    nt_node_set_int(nt, id, "splat_rest_out", 1);
-    int serves = !whole || (splat_disp_resolve(c, id, argv, argc, sp_at, ex, range, &Q) && splat_disp_widen_user_scopes(c, &Q));
-    nt_node_set_int(nt, id, "splat_rest_out", 0);
-    int other = serves ? splat_rest_owner_split(c, id) : -1;
-    if (other < 0) return 0;
-    int on = 0; const int *oa = call_args(nt, other, &on);
-    splat_dispatch_on_length(c, other, oa, on, sp_at, nt_ref(nt, oa[sp_at], "expression"), range);
-    return 1;
+    return splat_rest_owner_apart(c, id, sp_at, range);
   }
   /* A send of a name shared by builtin and user methods still needs
      receiver lookup outside the fixed counts. Keep the splat there so
@@ -28265,7 +28318,15 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
           !splat_static_len_known(c, id, argv[sp_at]) && !string_edit_ignores_block(nt, id, cnm) &&
           !splat_bam_block(nt, nt_ref(nt, id, "block")) && !splat_counts_block(nt, cnm, nt_ref(nt, id, "block")) &&
           !splat_class_block(c, id, nt_ref(nt, id, "block"))) ||
-         !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) continue;
+         !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) {
+      /* (a class of the program with a method of the name that takes a rest may be all that keeps it whole: a method of
+         Enumerable's, as the builtin's generic entry spreads the others' lists itself) */
+      int sx = nt_ref(nt, argv[sp_at], "expression");
+      if (sx >= 0 && core_method_vis("Enumerable", cnm, 0, NULL) > 0 && nt_ref(nt, id, "receiver") >= 0 && nt_ref(nt, id, "block") < 0 &&
+          !splat_static_len_known(c, id, argv[sp_at]))
+        splat_rest_owner_dispatch(c, id, argv, argc, sp_at, sx, NULL);
+      continue;
+    }
     /* ...but the name has to BE the builtin. A receiverless call to a
        top-level `def count(*args)` is the user's own variadic method, and
        expanding its splat to the builtin's arity handed it one element where

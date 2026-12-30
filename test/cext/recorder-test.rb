@@ -15,10 +15,11 @@ ids, arities, bridge = CextRecord.scan(<<~C)
   rb_block_call(obj, id, 1, argv, callback, data);
   rb_iv_get(obj, "@flags"); rb_iv_set(obj, "@paths", value);
   rb_ivar_get(obj, rb_intern("@other"));
+  rb_intern("@@count");
   rb_const_get(klass, rb_intern("Error"));
   rb_eval_string("ENV['FLAG']");
 C
-check(ids == %w[@other Error split strip], "bridge literal IDs")
+check(ids == %w[@@count @other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,

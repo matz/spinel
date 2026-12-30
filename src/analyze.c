@@ -25173,6 +25173,7 @@ static int splat_write_sure(Compiler *c, int w, int x, const char *nm) {
   /* (the last statement of a parenthesis or a `begin` is its value: `b = begin a = [1, 2] end`) */
   for (; p >= 0; top = p, p = par[p]) {
     NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BeginNode && nt_ref(nt, p, "rescue_clause") >= 0) return 0;   /* (may have left ahead of it) */
     if (pk == NK_ParenthesesNode || pk == NK_BeginNode) continue;
     if (pk != NK_StatementsNode) break;
     int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);

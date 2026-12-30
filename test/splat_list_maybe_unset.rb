@@ -73,3 +73,11 @@ b14 = begin
 end
 b14 << 2
 p [3, 4, 5].slice(*a14)
+if begin
+  raise "x" if ARGV.empty?
+  a15 = %w[x x a]
+rescue
+  true
+end
+  p "abc".start_with?(*a15)
+end

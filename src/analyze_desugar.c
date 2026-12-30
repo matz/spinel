@@ -29143,6 +29143,82 @@ static int fwd_poly_split_on_builtin(Compiler *c, int id, int recv, const char *
   return 1;
 }
 
+/* cond || test, or test alone where there is no cond yet (-1) */
+static int fwd_or(NodeTable *nt, int cond, int test) {
+  if (cond < 0) return test;
+  int either = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, either, "left", cond);
+  nt_node_set_ref(nt, either, "right", test);
+  return either;
+}
+/* The classes and modules that define `name` (side 0), define it for themselves, `def self.then` (side 1), or undefine
+   it (side 0 too), into ks; their count, or -1 past max or for a def of no class. */
+static int fwd_name_owners(Compiler *c, const char *name, int side, int *ks, int max) {
+  int n = 0;
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (!s->name || !sp_streq(s->name, name) || !s->is_cmethod != !side) continue;
+    int seen = 0;
+    for (int q = 0; q < n && !seen; q++) seen = ks[q] == s->class_id;
+    if (seen) continue;
+    if (n == max || s->class_id < 0) return -1;
+    ks[n++] = s->class_id;
+  }
+  for (int k = 0; !side && k < c->nclasses; k++) {
+    if (!name_list_has(c->classes[k].undefs, c->classes[k].nundefs, name)) continue;
+    if (n == max) return -1;
+    ks[n++] = k;
+  }
+  return n;
+}
+/* A callable forwarded to tap or then on a boxed receiver, where a class or module of the program's has a method
+   of the name: its instances take the callable as it is, and any other value runs it with the receiver, as Kernel's
+   method does, where no arm of the dispatch takes it in its `&` form. The call becomes
+     (t = v).is_a?(K1) || ... || t.is_a?(Module) && t <= C1 || ... ? t.then(&pr) : t.then(&pr)
+   over the classes and modules K1, ... that define or undefine the name and the C1, ... that have one of their own
+   (`def self.then`), the second arm marked as Kernel's. Not where Object or Kernel has one, which every value answers,
+   nor where the program has a BasicObject, which no Kernel method answers. 1 when made. */
+static int fwd_poly_split_on_own(Compiler *c, int id, int recv, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!is_tap_alias(name) || nt_int(nt, id, "fwd_bi_arm", 0) || nt_int(nt, id, "fwd_bi_kept", 0) || cplan_builtin_call(c, id) ||
+      nt_ref(nt, id, "arguments") >= 0 || !program_defines_method_named(c, name) || cplan_object_method_named(c, name) ||
+      program_has_basic_object(c)) return 0;
+  int own[32], of[32], n = fwd_name_owners(c, name, 0, own, 32), m = fwd_name_owners(c, name, 1, of, 32);
+  if (n < 1 || m < 0) return 0;
+  int base = nt->count, cond = -1, call;
+  for (int q = 0; q < n; q++) if ((own[q] = sus_class_const(c, own[q])) < 0) return 0;
+  for (int q = 0; q < m; q++) if ((of[q] = sus_class_const(c, of[q])) < 0) return 0;
+  char temp[64];
+  int saved = fwd_split_receiver(c, id, recv, "__sp_fwd_own", temp, &call);
+  int arm = nt_clone_subtree(nt, call);
+  nt_node_set_int(nt, arm, "fwd_bi_arm", 1);
+  nt_mark_builtin_call(nt, arm);
+  nt_node_set_int(nt, arm, "bx_big_call", -1);   /* (a reopened Integer's own method answers no part of it) */
+  nt_node_set_int(nt, call, "fwd_bi_kept", 1);
+  for (int q = 0; q < n; q++) {
+    int isa = fwd_new_call(nt, q ? ast_lvar_read(nt, temp) : saved, "is_a?", own[q]);
+    nt_mark_builtin_call(nt, isa);
+    cond = fwd_or(nt, cond, isa);
+  }
+  for (int q = 0; q < m; q++) {
+    int mod = ast_const_read(nt, "Module"), both = nt_new_node(nt, "AndNode");
+    nt_node_set_int(nt, mod, "root_anchored", 1);
+    int isa = fwd_new_call(nt, ast_lvar_read(nt, temp), "is_a?", mod), below = fwd_new_call(nt, ast_lvar_read(nt, temp), "<=", of[q]);
+    nt_mark_builtin_call(nt, isa);
+    nt_mark_builtin_call(nt, below);
+    nt_node_set_ref(nt, both, "left", isa);
+    nt_node_set_ref(nt, both, "right", below);
+    cond = fwd_or(nt, cond, both);
+  }
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &arm, 1));
+  nt_node_set_ref(nt, id, "predicate", cond);
+  nt_node_set_ref(nt, id, "statements", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, id, "subsequent", els);
+  comp_stamp_nodes_from(c, base, id);
+  return 1;
+}
+
 /* A callable forwarded to an Array iterator no Hash has (map!, rindex,
    uniq, ...) on a boxed receiver that may be an object whose class answers
    the name itself (an Array subclass's own method, or a class that is no
@@ -30104,6 +30180,9 @@ int desugar_value_callable_forwards(Compiler *c) {
       changed = 1; continue;
     }
     if (rt == TY_POLY && !fi.anon && fwd_poly_split_on_builtin(c, id, recv, name)) {
+      changed = 1; continue;
+    }
+    if (rt == TY_POLY && fwd_poly_split_on_own(c, id, recv, name)) {
       changed = 1; continue;
     }
 
@@ -49958,7 +50037,7 @@ static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an
    emits it over the box's Bignum (emit_poly_bigint_prearm). */
 static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (bx != SP_BX_INTEGER || rt != TY_POLY || (int)nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
+  if (bx != SP_BX_INTEGER || rt != TY_POLY || cplan_builtin_call(c, id) || (int)nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
   int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
   if (od < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
   const char *gn = nt_str(nt, copy, "name");

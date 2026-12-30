@@ -8918,6 +8918,7 @@ static struct {
                                                                     names ("Object" on main) */
   SpAuReachOf *ro;
   SpAuPlace *place; int nplace, cplace;
+  unsigned char *known;   /* registrations with a resolved path, by Prism node id in the current file */
   SpAuStmt *stmt; int nstmt, cstmt;        /* the statements asked so far in the file at hand, by address (sp_au_stmt_kept) */
   int nflag;
 } g_aur;
@@ -9219,6 +9220,27 @@ static int sp_au_path_only(const pm_node_t *n) {
   for (size_t i = 0; i < argc; i++) if (!sp_au_path_only(q->arguments->arguments.nodes[i])) return 0;
   return 1;
 }
+/* The load graph resolved this path. Keep calls to the named methods
+   visible without treating a String or File call as a missing method. */
+static int sp_au_known_path(SpAuBody *b, const pm_node_t *n) {
+  if (PM_NODE_TYPE(n) == PM_LOCAL_VARIABLE_READ_NODE || PM_NODE_TYPE(n) == PM_STRING_NODE ||
+      PM_NODE_TYPE(n) == PM_SOURCE_FILE_NODE) return 1;
+  if (PM_NODE_TYPE(n) != PM_CALL_NODE) return 0;
+  const pm_call_node_t *q = (const pm_call_node_t *)n;
+  if (q->block) return 0;
+  if (sp_pm_name_is(g_parser, q->name, "+")) {
+    if (!q->receiver || !sp_au_known_path(b, q->receiver)) return 0;
+  }
+  else {
+    SpPmPathCall kind = sp_pm_path_call(g_parser, q);
+    if (kind == SP_PM_PATH_NONE || kind == SP_PM_PATH_FREEZE) return 0;
+  }
+  sp_au_body_call(b, sp_au_sym(q->name));
+  size_t argc = q->arguments ? q->arguments->arguments.size : 0;
+  for (size_t i = 0; i < argc; i++)
+    if (!sp_au_known_path(b, q->arguments->arguments.nodes[i])) return 0;
+  return 1;
+}
 /* Can the arguments of a call on self be asked anything by a builtin? */
 static int sp_au_args_quiet(const pm_call_node_t *n, int mixer) {
   size_t argc = n->arguments ? n->arguments->arguments.size : 0;
@@ -9354,9 +9376,11 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
       /* (an autoload's own registration runs Module#autoload, which no
          hook stands in for: it counts only where the program defines a
          method of the name) */
-      if (named && plain && !n->receiver && strcmp(name, "autoload") == 0) {
+      if (named && !n->receiver && strcmp(name, "autoload") == 0 &&
+          (plain || (g_aur.known && node->node_id <= g_parser->node_id && g_aur.known[node->node_id] &&
+                     !n->block && argc == 2 && sp_au_known_path(b, n->arguments->arguments.nodes[1])))) {
         sp_au_body_call(b, sp_au_sym(n->name));
-        return true;
+        return plain;
       }
       if (sp_au_path_only(node)) { sp_au_body_call(b, sp_au_sym(n->name)); return true; }   /* (methods of a builtin's: no hook takes them) */
       int mixer = named && sp_au_name_in(name, sp_au_mixers);
@@ -9822,6 +9846,18 @@ static void sp_au_place_ahead(const pm_node_t *root, const pm_node_t *call, cons
       return;
     }
 }
+static void sp_au_known_paths(const SpLoadGraph *g, const SpGraphFile *r) {
+  free(g_aur.known);
+  g_aur.known = NULL;
+  for (int i = 0; i < r->nsite; i++) {
+    const SpGraphSite *st = &r->site[i];
+    if (!st->au || !g->edge[st->edge].nauto || st->call->node_id > r->src.parser.node_id) continue;
+    const pm_call_node_t *call = (const pm_call_node_t *)st->call;
+    if (PM_NODE_TYPE(call->arguments->arguments.nodes[0]) != PM_SYMBOL_NODE) continue;
+    if (!g_aur.known) g_aur.known = sp_xcalloc((size_t)r->src.parser.node_id + 1, 1);
+    g_aur.known[st->call->node_id] = 1;
+  }
+}
 static void sp_au_place_sites(SpLoadGraph *g) {
   const pm_parser_t *saved = g_parser;
   /* the names registered at file level */
@@ -9868,6 +9904,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     SpGraphFile *r = g->gf[f];
     if (!r || !r->read || !r->src.root) continue;
     g_parser = &r->src.parser;
+    sp_au_known_paths(g, r);
     SpAuWalk w = { &g_aur.top[f], -1, NULL, 0, 0, 0, 0, AU_OWN_ANY, NULL };
     pm_visit_node(r->src.root, sp_au_reach_visit, &w);
   }
@@ -9878,6 +9915,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     for (int i = 0; r && i < r->nsite; i++) cands |= r->site[i].au_place;
     if (!cands) continue;
     g_parser = &r->src.parser;
+    sp_au_known_paths(g, r);
     const pm_node_t *root = r->src.root;
     const pm_statements_node_t *prog = PM_NODE_TYPE_P(root, PM_PROGRAM_NODE) ? ((const pm_program_node_t *)root)->statements : NULL;
     /* (a `return` of the file's own may end the file before a later place: its loads stay at the calls) */
@@ -9986,6 +10024,8 @@ static void sp_au_place_sites(SpLoadGraph *g) {
   for (int m = 0; m < g_aur.nmeth; m++) sp_au_body_free(&g_aur.meth[m]);
   for (int f = 0; f < g_aur.ntop; f++) sp_au_body_free(&g_aur.top[f]);
   for (int k = 0; k < g_aur.ncls; k++) free(g_aur.cls[k].in);
+  free(g_aur.known);
+  g_aur.known = NULL;
   free(g_aur.cls); free(g_aur.mix); free(g_aur.head); free(g_aur.next); free(g_aur.hook);
   g_aur.cls = NULL; g_aur.mix = NULL; g_aur.head = g_aur.next = g_aur.hook = NULL;
   g_aur.ncls = g_aur.nmix = g_aur.cmix = g_aur.nhead = g_aur.nhook = 0;

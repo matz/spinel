@@ -38715,6 +38715,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_kernel_method_block_arg, ANPF_NONE),  /* m(&method(:Integer)) -> m { |x| Integer(x) } */
   FP_TREE(desugar_empty_block_body),  /* m { } -> m { nil } */
   FP_MUT(desugar_hash_block_arg, ANPF_NONE),  /* m(&hash) -> m { |x| hash[x] } */
+  FP_MUT(desugar_send_splat_name, ANPF_NONE),  /* r.send(*list, x) -> r.send((all = [*list, x])[0], *all.drop(1)) */
   FP_TREE(desugar_method_call_runtime_name),  /* method(var).call(a) -> send(var, a) */
   FP_MUT(desugar_method_missing_super, ANPF_NONE),  /* super in the one method_missing -> raise NoMethodError naming the call */
   FP_MUT(desugar_super_method_missing, ANPF_MM_MARK),  /* super no method above answers -> method_missing(:name, args, &blk) */

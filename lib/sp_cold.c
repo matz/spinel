@@ -5924,6 +5924,11 @@ sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth
   e->insp_meth = meth;
   return e;
 }
+/* e, which a blockless meth(arg) answered with arg made an Integer, inspects with arg as it was given (each_slice(2.7)) */
+sp_Enumerator *sp_enum_given_arg(sp_Enumerator *e, const char *meth, sp_RbVal arg) {
+  if (!e || (!e->insp_meth && e->source.tag == SP_TAG_NIL)) return e;
+  return sp_enum_set_insp(e, e->insp_meth ? e->insp_src : e->source, meth, 1, arg);
+}
 /* e, which a blockless call on v's member Array answered, inspects as the call on v, with the arguments e shows */
 sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v) {
   if (!e) return e;

@@ -11613,11 +11613,11 @@ static int desugar_str_range_methods(Compiler *c) {
     { int eb = nt_ref(nt, id, "block");
       /* a block passed as `&callable` keeps the member Array's route */
       if (an == 0 && (is_each_name(nm) || is_each_entry(nm)) && (eb < 0 || nt_kind(nt, eb) == NK_BlockNode)) native = 1; }
-    /* the blockless windows, each_with_index, each_entry and find_index(value)
+    /* the blockless windows, cycle(n), each_with_index, each_entry and find_index(value)
        are Enumerator walks over the Range, which the rows build (so an endless range streams, and a
        Range typed after this pass ran gets the same) */
     if (nt_ref(nt, id, "block") < 0 &&
-        ((an == 1 && (is_each_window(nm) || is_find_index(nm))) ||
+        ((an == 1 && (is_each_window(nm) || is_find_index(nm) || sp_streq(nm, "cycle"))) ||
          (an == 0 && (is_with_index_alias(nm) || is_each_entry(nm))))) native = 1;
     /* ... and so are the blockless walks that answer an Enumerator over the
        members (map, select, min_by, ...), whose rows name the Range as the

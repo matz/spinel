@@ -23937,6 +23937,45 @@ static int emit_kind_query_const_read(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A blockless each_slice(n), each_cons(n) or cycle(n) whose n is not known to be an Integer: the walk takes it made one,
+   and the Enumerator inspects with n as given. n runs once, into a temp both read. */
+static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int argc, recv = nt_ref(nt, id, "receiver");
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (!nm || argc != 1 || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) ||
+      !(is_each_window(nm) || sp_streq(nm, "cycle")) || repr_as_ty(c, id) != TY_ENUMERATOR ||
+      repr_of(c, id).kind == RK_BOXED || an_user_defines_method(c, nm)) return 0;
+  TyKind at = repr_as_ty(c, argv[0]);
+  if (at != TY_FLOAT && at != TY_POLY) return 0;
+  if (at == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) return 0;
+  for (int i = g_argov.n - 1; i >= 0; i--) if (g_argov.node[i] == argv[0]) return 0;
+  if (!subtree_is_pure_read(c, argv[0]) && nt_kind(nt, argv[0]) != NK_FloatNode) return 0;
+  buf_puts(b, "({ ");
+  /* (a receiver that runs code may write what n reads: it runs first) */
+  int first = nt_kind(nt, argv[0]) != NK_FloatNode && !subtree_is_pure_read(c, recv), vr = 0;
+  if (first) {
+    int tr = ++g_tmp;
+    TyKind rt = repr_as_ty(c, recv);
+    emit_repr_ctype(c, repr_of(c, recv), b);
+    buf_printf(b, " _t%d = ", tr);
+    emit_expr(c, recv, b);
+    buf_puts(b, "; ");
+    if (needs_root(rt)) { emit_gc_root_tmp(c, rt, tr, b); buf_puts(b, " "); }
+    vr = view_bind(recv, "_t%d", tr);
+  }
+  int t = ++g_tmp;
+  if (at == TY_POLY) emit_root_boxed_node(c, argv[0], t, " ", b);
+  else { buf_printf(b, "sp_float _t%d = ", t); emit_float_expr(c, argv[0], b); buf_puts(b, "; "); }
+  int vs = view_bind(argv[0], "_t%d", t);
+  buf_puts(b, "sp_enum_given_arg(");
+  emit_call(c, id, b);
+  view_unbind(vs);
+  if (first) view_unbind(vr);
+  buf_printf(b, at == TY_POLY ? ", SPL(\"%s\"), _t%d); })" : ", SPL(\"%s\"), sp_box_float(_t%d)); })", nm, t);
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_regexp_mixin_raise(c, id, b)) return;
   CgClassArg saved = class_arg_enter();
@@ -24322,6 +24361,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (nt_name_is(c->nt, id, SYM_CASE_EQ) &&
       emit_undefined_const_test(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), b)) return;
   if (emit_kind_query_const_read(c, id, b)) return;
+  if (emit_enum_given_arg(c, id, b)) return;
   /* a String, Integer or Float that may be nil, for a name the program's
      NilClass has (cplan_nil_scalar_reach): boxed, the poly dispatch runs
      NilClass's method for nil, and for the rest Object's public method of

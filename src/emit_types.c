@@ -1535,6 +1535,27 @@ static void why_chain(WhyOut *o, const SlotWhy *w, const char *first) {
   }
 }
 
+/* Why slot `w` widened, for both readers. A slot whose signature (--rbs or
+   inline) says `untyped` did not widen: the program declared it. */
+#define WHY_DECLARED_NOTE "declared: the signature says untyped"
+static void why_widened_slot(WhyOut *o, const WidenedSlot *w) {
+  if (!w->param) {
+    if (w->s->ret_rbs_seeded && w->s->ret_rbs_parsed_type == TY_POLY &&
+        w->s->ret_rbs_type == TY_POLY && !w->s->ret_why.reason && w->s->ret_why.node < 0)
+      why_plain(o, WHY_DECLARED_NOTE);
+    else why_chain(o, &w->s->ret_why, "returned");
+    return;
+  }
+  LocalVar *p = scope_local(w->s, w->param);
+  int kwrest = w->s->kwrest_idx >= 0 && w->s->pnames[w->s->kwrest_idx] && sp_streq(w->s->pnames[w->s->kwrest_idx], w->param);
+  if (kwrest) why_plain(o, "by construction: a splat parameter holds the extra keywords of every call, untyped");
+  else if (p && p->type == TY_UNKNOWN) why_plain(o, "never bound: no call site gives it a type");
+  /* (rbs_parsed_type: the declaration as written. A container a subclass
+     value can reach is taken boxed too, and that is not the program's word.) */
+  else if (p && p->rbs_seeded && p->rbs_decl_type == TY_POLY && p->rbs_parsed_type == TY_POLY) why_plain(o, WHY_DECLARED_NOTE);
+  else if (p) why_chain(o, &p->why, "passed");
+}
+
 /* --warn-widen: the widened slots on stderr as `spinel: file:line:col:
    warning: ...` (the other warnings' form, with the column added, 1-based as
    a compiler's warning is read by an editor), one per slot, at the slot. A
@@ -1548,17 +1569,12 @@ static void warn_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
   if (w->param) {
     fprintf(stderr, "spinel: %s:%d:%d: warning: parameter `%s` of `%s` widened to untyped (boxed poly slow path)\n",
             emit_file_path(c, w->fid), w->line, w->col + 1, w->param, mname);
-    LocalVar *p = scope_local(w->s, w->param);
-    int kwrest = w->s->kwrest_idx >= 0 && w->s->pnames[w->s->kwrest_idx] && sp_streq(w->s->pnames[w->s->kwrest_idx], w->param);
-    if (kwrest) why_plain(&o, "by construction: a splat parameter holds the extra keywords of every call, untyped");
-    else if (p && p->type == TY_UNKNOWN) why_plain(&o, "never bound: no call site gives it a type");
-    else if (p) why_chain(&o, &p->why, "passed");
   }
   else {
     fprintf(stderr, "spinel: %s:%d:%d: warning: the return of `%s` widened to untyped (boxed poly slow path)\n",
             emit_file_path(c, w->fid), w->line, w->col + 1, mname);
-    why_chain(&o, &w->s->ret_why, "returned");
   }
+  why_widened_slot(&o, w);
 }
 
 /* ---- --warn-boxed-builtin: a builtin method called on a boxed receiver ----
@@ -1820,14 +1836,7 @@ static void json_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
   free(msg.p);
   buf_puts(b, "\",\"why\":[");
   { WhyOut o = { c, b, 0 };
-    if (w->param) {
-      LocalVar *p = scope_local(w->s, w->param);
-      int kwrest = w->s->kwrest_idx >= 0 && w->s->pnames[w->s->kwrest_idx] && sp_streq(w->s->pnames[w->s->kwrest_idx], w->param);
-      if (kwrest) why_plain(&o, "by construction: a splat parameter holds the extra keywords of every call, untyped");
-      else if (p && p->type == TY_UNKNOWN) why_plain(&o, "never bound: no call site gives it a type");
-      else if (p) why_chain(&o, &p->why, "passed");
-    }
-    else why_chain(&o, &w->s->ret_why, "returned"); }
+    why_widened_slot(&o, w); }
   buf_puts(b, "]}");
   j->n++;
 }
@@ -2042,6 +2051,9 @@ char *build_types_json(Compiler *c) {
           json_escape_into(&b, sig.p ? sig.p : "");
           buf_puts(&b, "\"");
           if (degraded) buf_puts(&b, ",\"widened\":true");
+          /* (a method no call reaches has no function in the C, so nothing
+             below says a word about its calls) */
+          if (!scope_written(c, s) && !comp_scope_copied_away(c, si)) buf_puts(&b, ",\"compiled\":false");
           { int nullable = 0;
             if (types_json_return_nullable(c, s, &nullable))
               buf_puts(&b, nullable ? ",\"return_nullable\":true" : ",\"return_nullable\":false"); }
@@ -2092,6 +2104,10 @@ char *build_types_json(Compiler *c) {
     int ln = (int)nt_int(nt, id, "node_line", 0);
     if (ln <= 0) continue;
     if (node_in_unwritten_method(c, id)) continue;
+    /* An undecided block in a method with no C body was never inlined. */
+    int si = c->nscope ? c->nscope[id] : -1;
+    if (is_blk && si > 0 && si < c->nscopes && !scope_written(c, &c->scopes[si]) &&
+        !comp_scope_copied_away(c, si)) continue;
     int col = (int)nt_int(nt, id, "node_col", 0);
     int fid = (int)nt_int(nt, id, "node_file", 0);
     if (cn > 0) buf_puts(&b, ",\n");

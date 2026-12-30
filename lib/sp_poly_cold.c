@@ -21436,7 +21436,8 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
   if (r.nobeg) {
     if (r.noend) sp_raise_cls("ArgumentError", "comparison of NilClass with 0 failed");
     if (r.last < 0) return 0;
-    sp_int w = r.last + (r.excl ? 0 : 1);
+    /* (the width taken unsigned: an inclusive end at INTPTR_MAX must not wrap) */
+    uintptr_t w = (uintptr_t)r.last + (r.excl ? 0 : 1);
     uint64_t mask = w >= 64 ? ~(uint64_t)0 : (((uint64_t)1 << w) - 1);
     if (((uint64_t)n & mask) == 0) return 0;
     sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
@@ -21445,9 +21446,11 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
 }
 sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
   SP_GC_ROOT(n);
-  /* (a field below bit 0 holds only the zeros a left shift brings in; the
-     most negative start has no positive shift, and CRuby raises for it) */
+  /* (a field below bit 0 holds only the zeros a left shift brings in, and 0
+     has no set bit; the most negative start has no positive shift, and CRuby
+     raises for it on any other value) */
   if (start < 0 && len >= 0 && (uintptr_t)len <= (uintptr_t)0 - (uintptr_t)start) return sp_bigint_new_int(0);
+  if (sp_bigint_sign(n) == 0) return sp_bigint_new_int(0);
   if (start == INTPTR_MIN) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
   sp_Bigint *s = start >= 0 ? sp_bigint_shr(n, (int64_t)start) : sp_bigint_shl(n, -(int64_t)start);
   if (len < 0) return s;

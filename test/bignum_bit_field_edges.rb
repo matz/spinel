@@ -17,3 +17,6 @@ p((n[0...mx] rescue [$!.class, $!.message]))
 # a beginless range up to a negative and a positive value's top bit
 b = -(2**70)
 p(b[..69], (b[..70] rescue $!.class), (2**70)[..69], ((2**70)[..70] rescue $!.class))
+# a zero held as a Bignum at the most negative start
+z = 2**70 - 2**70
+p z[mn, -1], z[mn..], z[mn, 4]

@@ -2156,6 +2156,16 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) && recv.tag == SP_TAG_NIL)
       return recv;
   }
+  /* A cached public reader needs only the receiver. Leave calls that
+     could select a refinement or singleton method to the usual lookup. */
+  if (c->receiver && !c->arguments && !c->block && cc->gen == fx_methods_gen &&
+      cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC &&
+      cc->cls_id == recv.cls_id && fx_is_fx_object(recv) &&
+      (!L.nusing || cc->no_using == L.nusing) && !(fx_singletons && fx_singleton_of(recv, 0))) {
+    L.kwhash = fx_flagged_kw = NULL;
+    f->fs->tr[f->depth].at = (const pm_node_t *)c;
+    return fx_ivar_get_c(fx_bsub_unview(recv), cc->m->ivar, &cc->m->ic);
+  }
   FX_ARGS_DYN(f, c->arguments, cc->dyn, argc, argv, kw, ok);
   if (!ok) return sp_box_nil();
   FxBlock lit;

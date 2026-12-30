@@ -1292,10 +1292,14 @@ static int json_program_gives(Compiler *c, const char *nm, int json, int pkg) {
 }
 /* Does the program hide, undefine or remove JSON.nm (class id json) at some time, or perhaps? A call may raise
    NoMethodError then. The load record tells, but for a word a method body runs (`def self.on; class << JSON; private
-   :generate; ...`): a Symbol of the name anywhere outside json.rb counts, whatever it is for. */
+   :generate; ...`): a Symbol or a String of the name anywhere outside json.rb counts, whatever it is for. */
 static int json_program_hides(Compiler *c, const char *nm, int json, int pkg) {
   NT_FOREACH_KIND(c->nt, NK_SymbolNode, y) {
     const char *v = nt_str(c->nt, y, "value");
+    if (v && sp_streq(v, nm) && (int)nt_int(c->nt, y, "node_file", 0) != pkg) return 1;
+  }
+  NT_FOREACH_KIND(c->nt, NK_StringNode, y) {
+    const char *v = vis_arg_name(c->nt, y);
     if (v && sp_streq(v, nm) && (int)nt_int(c->nt, y, "node_file", 0) != pkg) return 1;
   }
   int n = 0, r = c->classes[json].has_cm_undef_remove;

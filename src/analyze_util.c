@@ -10707,10 +10707,50 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
   return r;
 }
 
+/* The call whose literal block has vn, the name of local read `node` in it, as a required parameter; -1 for none */
+static int block_param_call(Compiler *c, int node, const char *vn) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = node, up; n >= 0 && (up = par[n]) >= 0; n = up) {
+    if (nt_kind(nt, n) == NK_DefNode) return -1;
+    if (nt_kind(nt, n) != NK_BlockNode) continue;
+    int ps = nt_ref(nt, n, "parameters"), nr = 0;
+    if (ps >= 0 && nt_kind(nt, ps) == NK_BlockParametersNode) ps = nt_ref(nt, ps, "parameters");
+    const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+    for (int i = 0; i < nr; i++)
+      if (sp_streq(nt_str(nt, req[i], "name"), vn)) return nt_kind(nt, up) == NK_CallNode ? up : -1;
+  }
+  return -1;
+}
+static int block_builds_list(const char *nm) {
+  static const char *const maps[] = { "map", "collect", "flat_map", "collect_concat", "filter_map", "to_h" };
+  for (size_t i = 0; nm && i < sizeof maps / sizeof maps[0]; i++) if (sp_streq(nm, maps[i])) return 1;
+  return 0;
+}
+/* Does what `call` hands its block come out of a container the program is seen to fill with names no literal spells
+   (`[:"on_#{ev}"].each { |n| ... }`, `evs.map { |e| "on_#{e}" }.each`, a Hash's keys or values)? One it only gets from
+   elsewhere is taken to hold literals, as the element of an unknown container is. */
+static int block_list_holds_computed(VoWalk *w, Compiler *c, int call, int depth) {
+  const NodeTable *nt = c->nt;
+  for (int guard = 0; call >= 0 && nt_kind(nt, call) == NK_CallNode && guard < 16; guard++) {
+    int r = nt_ref(nt, call, "receiver");
+    NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+    if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || nt_is_const_ref_kind(rk))
+      return container_read_holds_computed(c, call) || (rk == NK_LocalVariableReadNode && vo_walk_node(w, r, depth + 1));
+    if (rk != NK_CallNode) return r >= 0 && subtree_builds_name(nt, r, 0);
+    /* (a map's block builds what the next call of the chain hands on) */
+    int b = nt_ref(nt, r, "block");
+    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && block_builds_list(nt_str(nt, r, "name")) && subtree_builds_name(nt, b, 0)) return 1;
+    call = r;
+  }
+  return 0;
+}
 static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
+  /* (a container handed to a method whose block parameter is asked about: no name itself, it holds them) */
+  if (k == NK_ArrayNode || k == NK_HashNode) return subtree_builds_name(nt, node, 0) ? VO_STOP_1 : VO_STOP_0;
   /* an instance variable holds what its writes store (`@name = name` in
      initialize, then `send(@name)`, #12025): one that stores a computed
      name, or a variable handed one, holds a name no literal spells */
@@ -10748,7 +10788,11 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
     /* a parameter no statement of the method rebinds: the names its callers hand it */
-    if (first_w < 0) return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
+    if (first_w < 0) {
+      int site = block_param_call(c, node, vn);
+      if (site >= 0) return block_list_holds_computed(w, c, site, depth) ? VO_STOP_1 : VO_STOP_0;
+      return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
+    }
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;

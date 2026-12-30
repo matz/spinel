@@ -177,6 +177,7 @@ module CextRecord
     rb_range_new rb_range_values
     rb_get_kwargs
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
+    rb_hash_update_by
     rb_id2name rb_include_module rb_prepend_module rb_integer_pack rb_integer_unpack
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
@@ -254,7 +255,7 @@ module CextRecord
     rb_define_class_id
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
-  HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
+  HOST_API_TYPES = %w[rb_block_call_func rb_hash_update_func rb_unblock_function_t].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/

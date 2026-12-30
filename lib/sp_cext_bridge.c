@@ -1950,6 +1950,22 @@ void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
         else if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_REPLACE is not supported");
     }
 }
+typedef struct { VALUE target; rb_hash_update_func *merge; } HashUpdate;
+static int update_entry(VALUE key,VALUE incoming,VALUE arg) {
+    HashUpdate *update=(HashUpdate *)(uintptr_t)arg;
+    if(update->merge) {
+        VALUE old=rb_hash_lookup2(update->target,key,Qundef);
+        if(old!=Qundef)incoming=update->merge(key,old,incoming);
+    }
+    rb_hash_aset(update->target,key,incoming);
+    return ST_CONTINUE;
+}
+VALUE rb_hash_update_by(VALUE target,VALUE source,rb_hash_update_func *merge) {
+    sp_cext_hash_check_write(sp_cext_rbval(target));
+    HashUpdate update={target,merge};
+    rb_hash_foreach(source,update_entry,(VALUE)(uintptr_t)&update);
+    return target;
+}
 VALUE rb_ary_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative array size");
     /* Capacity is a reservation hint; clamp huge hints safely while honoring normal pre-sizing. */

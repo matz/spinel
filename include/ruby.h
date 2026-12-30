@@ -610,6 +610,8 @@ VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
 void rb_hash_bulk_insert(long, const VALUE *, VALUE);
+typedef VALUE rb_hash_update_func(VALUE, VALUE, VALUE);
+VALUE rb_hash_update_by(VALUE, VALUE, rb_hash_update_func *);
 VALUE rb_ary_new_capa(long);
 #define rb_ary_new2 rb_ary_new_capa
 VALUE rb_ary_new_from_args(long, ...);

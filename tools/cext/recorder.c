@@ -612,6 +612,7 @@ VALUE rb_hash_set_ifnone(VALUE hash, VALUE value) { (void)hash; (void)value; DEN
 VALUE rb_extract_keywords(VALUE *hash) { (void)hash;DENIED("rb_extract_keywords"); }
 VALUE rb_hash_clear(VALUE h) { (void)h;DENIED("rb_hash_clear"); }
 VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
+VALUE rb_hash_update_by(VALUE h,VALUE other,rb_hash_update_func *f) { (void)h;(void)other;(void)f;DENIED("rb_hash_update_by"); }
 void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }
 size_t sp_cext_hash_size(VALUE h) { (void)h;DENIED("RHASH_SIZE"); }
 size_t rb_hash_size_num(VALUE h) { (void)h;DENIED("rb_hash_size_num"); }

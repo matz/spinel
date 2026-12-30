@@ -18929,7 +18929,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
   int tk_map = argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
                (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"));
-  int sum_init = g_spread_blk_arm && argc == 1 && sp_streq(name, "sum");
+  int sum_init = g_spread_blk_arm && argc == 1 && is_sum_name(name);
   if (literal && ((argc && !tk_map && !sum_init) || rt != TY_POLY || comp_safe_nav(c, id))) return 0;
   if (!literal && argc && !tk_map && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
@@ -27771,7 +27771,7 @@ static int emit_const_user_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (yields) return emit_inline_expr(c, id, b);
-  if (own >= 0) {
+  if (own >= 0 && class_body_self_ci(c, recv) < 0) {
     int argc;
     const int *argv = call_args(nt, id, &argc);
     return emit_bare_sibling_cmethod_arm(c, id, nt, view_swap_name(c, id), argc, argv, b);

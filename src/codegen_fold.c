@@ -2235,17 +2235,10 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     }
   }
   emit_indent(g_pre, g_indent);
-  if (trv) {
-    if (tsm)
-      buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", ts, trv);
-    else
-      buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", ts, trv);
-  }
+  if (trv)
+    buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", ts, trv);
   else {
-    if (tsm)
-      buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "sp_str_empty");
-    else
-      buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
+    buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "sp_str_empty");
     free(rb.p);
   }
   /* The SUBJECT is walked across every turn of the loop below, and every turn
@@ -2257,16 +2250,16 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      since it was written; the subject never was (#4369's rule, at the one site
      that walks a STRING rather than an array). */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", ts);
-  /* (one representation: when the program reads the match registers, every
-     turn's match keeps its target, sp_re_set_captures, and a live payload
-     is kept as a copy; the subject is kept once here, not copied per match,
-     as the scan loop does. 80,000 matches over a 600 KB subject copied 33 GB.) */
-  if (g_cgp.reads_match_regs) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_str_keep(_t%d);\n", ts, ts); }
+  /* Read the encoding before keeping the bytes: a copy made by concatenating
+     an empty String can lose the US-ASCII name. */
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_sub_buffer(_t%d); SP_GC_ROOT(_t%d);\n", tout, ts, tout);
+  /* Keep a mutable subject across block calls and for the match registers.
+     A transform that does not need the registers can borrow its payload. */
+  if (!tsm || g_cgp.reads_match_regs) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_str_keep(_t%d);\n", ts, ts); }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = 0;\n", tpos);
   /* the SUBJECT's length bounds the scan, and strlen stops at an embedded
      NUL: `"a\0b".gsub(/./m) { }` walked one character and stopped. */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tslen, ts);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new(\"\"); _t%d->binary = sp_str_is_binary(_t%d); SP_GC_ROOT(_t%d);\n", tout, tout, ts, tout);
   /* `$~` is each turn's match inside the block and the last one after the
      call, or nil when nothing matched: the registers start cleared, every
      match sets them, and the miss that ends the loop leaves them alone
@@ -2296,7 +2289,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   /* the tail after the last match by its byte count: a NUL in it ends a C
      string, and the tail was cut there */
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_slice(_t%d, _t%d, _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, tpos, tslen, tpos);
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_n(_t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, tpos, tslen, tpos);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_re_sub_matched = 1;\n");   /* the bang forms' nil contract */
   if (tsm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = 1;\n", tsm); }
   if (polypat) {
@@ -2324,7 +2317,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = sp_re_caps[1] - _t%d;\n", tme, tpos);
   }
   if (tkm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_re_keep_match(&_t%d);\n", tkm); }
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_slice(_t%d, _t%d, _t%d, _t%d);\n", tout, ts, tpos, tms);
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d, _t%d));\n", tout, ts, tpos, tms);
   if (p0) {
     Scope *ps = comp_scope_of(c, block);
     LocalVar *plv = ps ? scope_local(ps, block_param_name(c, block, 0)) : NULL;
@@ -2385,17 +2378,21 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_slice(_t%d, _t%d, _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_n(_t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
   }
   else {
     /* an empty match keeps the character after it and steps past the
        whole of it: one byte at a time split a multibyte character */
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d == _t%d) { sp_int _cl = _t%d + _t%d < _t%d && !sp_str_is_binary(_t%d) ? sp_utf8_advance(_t%d + _t%d + _t%d) : 1; if (_t%d + _t%d < _t%d) sp_String_append_slice(_t%d, _t%d, _t%d + _t%d, _cl); _t%d += _t%d + _cl; }\n",
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d == _t%d) { sp_int _cl = _t%d + _t%d < _t%d && !sp_str_is_binary(_t%d) ? sp_utf8_advance(_t%d + _t%d + _t%d) : 1; if (_t%d + _t%d < _t%d) sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d + _t%d, _cl)); _t%d += _t%d + _cl; }\n",
                tme, tms, tpos, tme, tslen, ts, ts, tpos, tme, tpos, tme, tslen, tout, ts, tpos, tme, tpos, tme);
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "else { _t%d += _t%d; }\n", tpos, tme);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tkm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_re_put_back_match(&_t%d);\n", tkm); }
+  /* the result of a binary subject is binary, as CRuby's gsub and the
+     non-block form's (sp_re_gsub) */
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { _t%d->binary = 1; sp_fd_publish(_t%d); }\n", ts, tout, tout, tout);
   buf_printf(b, "_t%d->data", tout);
   if (tsm) transform->matched = tsm;
   return 1;

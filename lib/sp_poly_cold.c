@@ -11818,8 +11818,7 @@ void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   if (!re && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
   const char *cur = sp_poly_to_s(e->source);
   const char *s = sp_str_keep(cur); SP_GC_ROOT_STR(s);
-  sp_String *out = sp_String_new("");
-  out->binary = sp_str_is_binary(s);
+  sp_String *out = sp_String_sub_buffer(cur);
   w->pat = pat; w->re = re; w->bang = e->meth[4] == '!';
   w->live = sp_rbval_is_string(e->source);
   w->ob = cur; w->s = s; w->len = (sp_int)sp_str_byte_len(s); w->out = out;
@@ -11842,6 +11841,22 @@ static sp_str_hdr *sp_enum_gsub_walk_hdr(sp_GsubWalk *w, const char *cur) {
   if (!w->live || w->len <= SP_GSUB_WALK_SNAP) return NULL;
   unsigned char m = ((const unsigned char *)cur)[-1];
   return m == SP_STR_MARKER_PAYLOAD || m == SP_STR_MARKER_HEAP ? ((sp_str_hdr *)(cur - 1)) - 1 : NULL;
+}
+/* n bytes of the subject s from off, appended to the result. The encodings are compared as an append of s
+   compares them (sp_String_append_enc), by s's own mark: s + off has no header to read one from. */
+static void sp_enum_gsub_walk_sub(sp_GsubWalk *w, const char *s, sp_int off, sp_int n) {
+  if (n <= 0) return;
+  sp_String *o = w->out;
+  int tb = sp_str_is_binary(s);
+  if ((int)o->binary != tb)
+    for (sp_int i = 0; i < n; i++)
+      if ((unsigned char)s[off + i] >= 0x80) {
+        if (!sp_str_ascii_only(o->data)) sp_str_enc_incompatible((int)o->binary);
+        if (tb) o->binary = 1;
+        else { o->binary = 0; sp_str_as_text(o->data); }
+        break;
+      }
+  sp_fd_append_len(o, s + off, (int64_t)n);
 }
 /* The next match at or after w->pos: *out is the block's first argument (the match's text, or for a String
    pattern the pattern, the object CRuby passes), and the match registers are set to the match. 0 once the
@@ -11877,7 +11892,7 @@ static int sp_enum_gsub_walk_match(sp_GsubWalk *w, sp_RbVal *out) {
     if (!sp_str_hash_word_load(hd)) { uint64_t h = sp_str_hash(s); sp_str_hash_word_store(hd, h ? h : 1); }
     w->hv = sp_str_hash_word_load(hd); w->hv_gen = 0;
   }
-  sp_String_append_slice(w->out, s, w->pos, st - w->pos);
+  sp_enum_gsub_walk_sub(w, s, w->pos, st - w->pos);
   *out = w->re ? sp_box_str_new(sp_str_substr(s, st, en - st)) : w->pat;
   return 1;
 }
@@ -11912,7 +11927,7 @@ void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v) {
     if (w->st < w->len) {
       if (!sp_str_is_binary(cur)) cn = (sp_int)sp_utf8_advance(cur + w->st);
       if (cn > w->len - w->st) cn = w->len - w->st;
-      sp_String_append_slice(w->out, cur, w->st, cn);
+      sp_enum_gsub_walk_sub(w, cur, w->st, cn);
     }
     w->pos = w->en + cn;
   }
@@ -11927,7 +11942,7 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
   else if (w->re) (void)sp_re_match_next((mrb_regexp_pattern *)w->pat.v.p, w->s, w->from);
   else sp_re_set_lit_match(w->s, w->st, w->en);
   const char *s = sp_enum_gsub_walk_text(w);
-  if (w->pos <= w->len) sp_String_append_slice(w->out, s, w->pos, w->len - w->pos);
+  sp_enum_gsub_walk_sub(w, s, w->pos, w->len - w->pos);
   const char *res = sp_str_dup(w->out->data); SP_GC_ROOT_STR(res);
   if (!w->bang) return sp_box_str_new(res);
   if (!w->matched) return sp_box_nil();

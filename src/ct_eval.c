@@ -1469,9 +1469,11 @@ static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
 static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *ud);
 /* Argument v as an element of the Hash or Array a parameter takes: its value, or, where the run does not know it,
    the hidden local that holds it. 0 for another. */
-static int ct_arg_element(CtVal v, Mv *out) {
+static int ct_arg_element(CtEnv *e, CtVal v, Mv *out) {
   if (v.k == CT_VALUE) { *out = v.mv; return 1; }
   if (v.k != CT_CODE || !v.tmp) return 0;
+  /* (a constant's too: the element reads the local, whose write then stays) */
+  for (int i = 0; i < e->nfx; i++) if (e->fx[i].k == CT_FX_CODE && e->fx[i].cls == v.tmp) e->fx[i].names = 0;
   memset(out, 0, sizeof *out);
   out->k = MV_REF; out->i = -(long long)v.tmp;
   return 1;
@@ -1485,13 +1487,13 @@ static CtVal ct_element_val(CtVal v) {
   return v;
 }
 /* The Hash of the keywords not taken, by their Symbols in the call's order. 0 where one's value has no element. */
-static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken, CtVal *h) {
+static int ct_kw_hash(CtEnv *e, const char **kn, const CtVal *kv, int nk, const int *taken, CtVal *h) {
   memset(h, 0, sizeof *h);
   h->mv = mv_hash(nk); h->mv.n = 0;
   int any_shared = 0;
   for (int q = 0; q < nk; q++) {
     if (taken[q]) continue;
-    if (!ct_arg_element(kv[q], &h->mv.a[2 * h->mv.n + 1])) return 0;
+    if (!ct_arg_element(e, kv[q], &h->mv.a[2 * h->mv.n + 1])) return 0;
     h->mv.a[2 * h->mv.n] = mv_str(kn[q], strlen(kn[q]), MV_SYM);
     any_shared |= kv[q].k == CT_VALUE && (kv[q].shared || kv[q].tmp != 0);
     h->mv.n++;
@@ -1547,7 +1549,7 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
   CtVal pk[CT_ARGS + 1];
   if (nk && !kw && krest < 0) {
     if (np) memcpy(pk, pv, (size_t)np * sizeof *pv);
-    if (!ct_kw_hash(kn, kv, nk, taken, &pk[np])) return 0;
+    if (!ct_kw_hash(e, kn, kv, nk, taken, &pk[np])) return 0;
     pv = pk; np++; nk = 0;
   }
   if (pn || (rest >= 0 && !rname) || (krest >= 0 && !kwrest) || (bp >= 0 && !bname) ||
@@ -1571,7 +1573,7 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     r.mv = mv_nil(); r.mv.k = MV_ARR; r.mv.n = cnt;
     r.mv.a = sp_xcalloc((size_t)cnt + 1, sizeof(Mv));
     for (int i = 0; i < cnt; i++) {
-      if (!ct_arg_element(pv[from + i], &r.mv.a[i])) return 0;
+      if (!ct_arg_element(e, pv[from + i], &r.mv.a[i])) return 0;
       r.shared |= pv[from + i].k == CT_VALUE && (pv[from + i].shared || pv[from + i].tmp != 0);
     }
     r.shared = r.shared && mv_holds_mutable(r.mv);   /* (a new Array: the elements alone are another's) */
@@ -1592,7 +1594,7 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
   }
   if (kwrest) {   /* the keywords no keyword parameter took, in the call's order */
     CtVal h;
-    if (!ct_kw_hash(kn, kv, nk, taken, &h) || !ct_env_set(e, kwrest, h)) return 0;
+    if (!ct_kw_hash(e, kn, kv, nk, taken, &h) || !ct_env_set(e, kwrest, h)) return 0;
     ct_param_holder(e, krest, kwrest, h);
   }
   if (bname) {

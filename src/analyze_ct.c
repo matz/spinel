@@ -3878,6 +3878,19 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   case NK_LocalVariableAndWriteNode: case NK_LocalVariableTargetNode:
     if (here) return 0;
     break;
+  /* `defined?(type)`, in parentheses too, asks what a local of the macro's is, not what it holds */
+  case NK_DefinedNode: {
+    int asked = nt_ref(nt, id, "value");
+    if (asked >= 0) asked = nt_paren_single(nt, asked);
+    int ad = nt_kind(nt, asked) == NK_LocalVariableReadNode ? (int)nt_int(nt, asked, "depth", 0) : -1;
+    if (ad < lv || ad > lv + up) break;
+    if (b->apply) {
+      nt_node_reset_keep_loc(nt, id, "StringNode");
+      nt_node_set_str(nt, id, "content", "local-variable");
+      nt_node_set_int(nt, id, "fzl", 1);
+    }
+    return 1;
+  }
   /* a scope of its own, which may read the frame in its header; the
      macro's block; a read of the frame by name */
   case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode:

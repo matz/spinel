@@ -68,6 +68,16 @@ class Options
       "#{e.class}: #{e.message}"
     end
   end
+  # what the parameter is, not what it holds
+  def self.asked(name, type, limit = 3)
+    define_method(name) { [defined?(type), defined?((type)), defined?(((limit))), defined?(type.name), defined?(nope)] }
+  end
+  asked :what, String
+
+  # a list of constants
+  def self.kinds(name, *types) = define_method(name) { types }
+  kinds :both, String, Integer
+
   guard :check, OptionError
   guard :verify, ArgumentError
 end
@@ -90,4 +100,4 @@ end
 p o.a?("s"), o.b?(1), o.c?("s"), o.c?(nil)
 p o.part, o.inner, o.other, o.big?(4), o.big?(3), o.top
 p o.first, o.second, o.third, o.third_too
-p o.check(true), o.check(false), o.verify(true)
+p o.check(true), o.check(false), o.verify(true), o.what, o.both

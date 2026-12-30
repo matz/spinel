@@ -22,3 +22,5 @@ Symbol
 "OptionError: bad"
 "fine"
 "ArgumentError: bad"
+["local-variable", "local-variable", "local-variable", "method", nil]
+[String, Integer]

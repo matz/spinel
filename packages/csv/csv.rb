@@ -1661,11 +1661,20 @@ class CSV
   # One CSV line (with its row separator) for `row`.
   def self.generate_line(row, col_sep: ",", quote_char: "\"", row_sep: "\n",
                          force_quotes: false, quote_empty: true, write_converters: nil,
-                         write_nil_value: nil, write_empty_value: "")
+                         write_nil_value: nil, write_empty_value: "", encoding: nil)
     raise NoMethodError, "undefined method 'collect' for nil" if row.is_a?(Hash)
     converter = write_converter(write_converters, write_nil_value, write_empty_value)
     fields = convert_row(fields_to_write(row, "each"), converter, nil, 1)
-    format_line(fields, col_sep, quote_char, row_sep, force_quotes_columns(force_quotes, nil), quote_empty)
+    line = format_line(fields, col_sep, quote_char, row_sep, force_quotes_columns(force_quotes, nil), quote_empty)
+    encoding.nil? ? line : line.force_encoding(output_encoding(encoding))
+  end
+
+  def self.output_encoding(encoding) # :nodoc:
+    target = Encoding.find(encoding)
+    unless target == Encoding::BINARY || target == Encoding::UTF_8
+      raise NotImplementedError, "CSV: unsupported encoding #{target}"
+    end
+    target
   end
 
   def self.format_line(fields, col_sep, quote_char, row_sep, force_quotes, quote_empty) # :nodoc:
@@ -1693,13 +1702,15 @@ class CSV
   def self.generate(str = +"", col_sep: ",", quote_char: "\"", row_sep: "\n",
                     force_quotes: false, quote_empty: true,
                     headers: false, write_headers: nil, write_converters: nil,
-                    write_nil_value: nil, write_empty_value: "")
+                    write_nil_value: nil, write_empty_value: "", encoding: nil)
+    target = encoding.nil? ? nil : output_encoding(encoding)
+    str.force_encoding(target) if target
     csv = new(str, col_sep: col_sep, quote_char: quote_char,
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
               headers: headers, write_converters: write_converters,
               write_nil_value: write_nil_value, write_empty_value: write_empty_value)
     # the rows go onto the String handed in, which the call answers
-    csv.append_to(str, write_headers)
+    csv.append_to(str, write_headers, target)
     yield csv
     str
   end
@@ -1872,7 +1883,8 @@ class CSV
   end
 
   # generate's writer: after what the String holds.
-  def append_to(str, write_headers) # :nodoc:
+  def append_to(str, write_headers, target) # :nodoc:
+    @write_encoding = target
     @write_pos = str.bytesize
     @write_headers = write_headers
     return if !write_headers || @write_header_list.nil?
@@ -2162,6 +2174,7 @@ class CSV
     @force_columns = CSV.force_quotes_columns(@force_quotes, @write_header_list) if @force_columns.nil?
     fields = CSV.convert_row(CSV.fields_to_write(fields), @write_converter, nil, (@write_lineno || 0) + 1)
     line = CSV.format_line(fields, @col_sep, @quote_char, @row_sep, @force_columns, @quote_empty)
+    line.force_encoding(@write_encoding) if @write_encoding
     if !@io.nil?
       @io.write(line)
     elsif @closed || @string.frozen?

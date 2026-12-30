@@ -1867,7 +1867,13 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     if (pop == P0_SPLIT &&
         (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY)) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_SPLIT, -1, TY_UNKNOWN, PC_SAME);
+      /* (with a block the pieces go to it, and the answer is the String) */
+      int bp = ret == TY_POLY && nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
       buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+      if (bp >= 0) {
+        buf_printf(b, ") _t%d = sp_poly_split_ws_proc(_t%d, _t%d);\nelse ", tr, tv, bp);
+        return;
+      }
       buf_printf(b, ") { _t%d = ", tr);
       if (ret == TY_STR_ARRAY) buf_printf(b, "sp_str_split_ws(sp_rbval_string_bytes(_t%d))", tv);
       else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_StrArray_to_poly_fmt(sp_str_split_ws(sp_rbval_string_bytes(_t%d)))", tv);
@@ -4939,6 +4945,13 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
     const PolyNameArm *la = POLY_NAME_FIND(k_last_def, name);
     int lop = la ? la->op : LD_NONE;
     if (!counted) buf_puts(b, " default:");
+    /* (a Hash's merge of nothing: a copy, or the Hash itself, and no conflict for a block to answer) */
+    if (ret == TY_POLY && argc == 0 && is_hash_merge(name)) {
+      buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)) { ", tv, tv);
+      if (sp_streq(name, "merge"))
+        buf_printf(b, "_t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH); break; }", tr, tv);
+      else buf_printf(b, "sp_poly_hash_check_mutable(_t%d); _t%d = _t%d; break; }", tv, tr, tv);
+    }
     if (lop == LD_SHL)
       buf_printf(b, " (void)sp_poly_shl_builtin_n(_t%d, 0, NULL); break;", tv);
     else if (!(lop == LD_EACH && emit_enum_copy_miss_raise(c, id, name, tv, b)))

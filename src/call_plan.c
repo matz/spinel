@@ -30104,7 +30104,9 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       } }
     /* call_target ranks a def and a reader by which class defines
        them nearer; the reader below takes the arm when it wins (#7248). */
-    if (mi >= 0 && c->scopes[mi].nrequired == 0 &&
+    /* (a def of the top level where k's own is not defined yet, found on no class of the program: the default arm
+       answers it, as for the classes with no method of the name) */
+    if (mi >= 0 && defcls >= 0 && c->scopes[mi].nrequired == 0 &&
         (!call_attr_target(c, id, k, name, 0, NULL)) &&
         (scope_has_callable_symbol(c, mi) || scope_needs_proc_form(c, mi)) &&
         !(c->classes[defcls].name && sp_streq(c->classes[defcls].name, "Class"))) {
@@ -30655,7 +30657,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     /* an attr reader given arguments reads its ivar once the run finds
        them empty (spreads), and raises ArgumentError otherwise */
     if (mi < 0 && reader_args && cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap)) continue;
-    if (mi < 0) continue;
+    if (mi < 0 || defcls < 0) continue;   /* (a def of the top level: the default arm's, cpoly_user_arms0) */
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
     if (arm_fit == 0) continue;

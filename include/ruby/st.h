@@ -2,6 +2,27 @@
 #define SPINEL_RUBY_ST_H
 #include <ruby.h>
 #include <string.h>
+
+static inline int rb_st_locale_insensitive_strncasecmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];
+        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
+        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) break;
+    }
+    return 0;
+}
+static inline int rb_st_locale_insensitive_strcasecmp(const char *a, const char *b) {
+    return rb_st_locale_insensitive_strncasecmp(a, b, SIZE_MAX);
+}
+#define st_locale_insensitive_strcasecmp rb_st_locale_insensitive_strcasecmp
+#define st_locale_insensitive_strncasecmp rb_st_locale_insensitive_strncasecmp
+#define st_strcasecmp st_locale_insensitive_strcasecmp
+#define st_strncasecmp st_locale_insensitive_strncasecmp
+#define STRCASECMP st_locale_insensitive_strcasecmp
+#define STRNCASECMP st_locale_insensitive_strncasecmp
+
 /* CRuby's st hash functions: an extension that buckets by
  * st_hash (jaro_winkler's adjacency matrix) gets CRuby's values, so its
  * collisions, and what it answers, are the same. Ported from CRuby's st.c

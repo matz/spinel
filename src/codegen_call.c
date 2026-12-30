@@ -13983,6 +13983,7 @@ void emit_wrong_count_value(Compiler *c, int id, const char *exp, int given, con
 static int splat_binding_call(Compiler *c, NativeMethod *m, int cid, int kind, int tv, int ta,
                               Buf *cb) {
   memset(cb, 0, sizeof *cb);
+  Buf pre; memset(&pre, 0, sizeof pre);
   if (kind) emit_native_ctor_head(c, m->csym, cid, cb);
   else buf_printf(cb, "%s((%s *)_t%d.v.p", m->csym, c->classes[cid].c_struct, tv);
   for (int a = 0; a < m->nargs; a++) {
@@ -13993,17 +13994,28 @@ static int splat_binding_call(Compiler *c, NativeMethod *m, int cid, int kind, i
     if (sp_streq(spec, "text")) { buf_printf(cb, "sp_poly_to_s(%s)", el); continue; }
     TyKind aw = ffi_spec_to_ty(spec);
     if (sp_streq(spec, "regexp") || (aw != TY_STRING && aw != TY_INT && aw != TY_FLOAT && aw != TY_BOOL)) {
-      free(cb->p); memset(cb, 0, sizeof *cb); return 0;
+      free(cb->p); free(pre.p); memset(cb, 0, sizeof *cb); return 0;
     }
-    /* (converted and checked, as emit_native_value_arg does one written out; a nil String to a constructor
-       whose nil makes an object that holds none is its NULL) */
-    if (aw == TY_STRING || aw == TY_INT)
-      buf_printf(cb, "%s(%s)", aw == TY_INT ? "sp_poly_arg_int_chk" :
-                 a == 0 && kind && (m->share & NSH_NONE) ? "sp_poly_arg_str_or_null" : "sp_poly_arg_str_chk", el);
+    /* (converted and checked, as emit_native_value_arg does one written out, ahead of the call: #to_str and #to_int
+       run in the arguments' order, and a String one answers stays rooted; a nil String to a constructor whose nil
+       makes an object that holds none is its NULL) */
+    if (aw == TY_STRING || aw == TY_INT) {
+      int t = ++g_tmp;
+      if (aw == TY_INT) buf_printf(&pre, "sp_int _t%d = sp_poly_arg_int_chk(%s); ", t, el);
+      else
+        buf_printf(&pre, "const char *_t%d = %s(%s); SP_GC_ROOT_STR(_t%d); ", t,
+                   a == 0 && kind && (m->share & NSH_NONE) ? "sp_poly_arg_str_or_null" : "sp_poly_arg_str_chk", el, t);
+      buf_printf(cb, "_t%d", t);
+    }
     else emit_unbox_text(c, aw, el, cb);
   }
   if (m->rest) buf_printf(cb, ", _t%d->len - %d, _t%d->data + %d", ta, m->nargs, ta, m->nargs);
   buf_puts(cb, ")");
+  if (pre.p) {
+    Buf wb; memset(&wb, 0, sizeof wb);
+    buf_printf(&wb, "({ %s%s; })", pre.p, cb->p);
+    free(cb->p); free(pre.p); *cb = wb;
+  }
   if (sp_streq(m->ret, "string?")) {
     Buf wb; memset(&wb, 0, sizeof wb);
     buf_printf(&wb, "sp_box_str_new(%s)", cb->p);

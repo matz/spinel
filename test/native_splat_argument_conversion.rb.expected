@@ -14,3 +14,12 @@ nil
 "abc"
 "56789"
 no implicit conversion of String into Integer
+to_int -3
+to_int 2
+"789"
+to_int 1
+no implicit conversion of String into Integer
+to_str ab
+80
+to_str cd
+80

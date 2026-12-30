@@ -45,3 +45,26 @@ io = StringIO.new(+"0123456789")
 io.seek(*[Five.new])
 p io.read
 err { io.seek(*["x"]) }
+
+# the conversions run in the arguments' order, ahead of the call
+class Loud
+  def initialize(v) = @v = v
+
+  def to_int
+    puts "to_int #{@v}"
+    @v
+  end
+
+  def to_str
+    puts "to_str #{@v}"
+    GC.start
+    "#{@v}" * 40
+  end
+end
+def seek(io, *a) = io.seek(*a)
+seek(io, Loud.new(-3), Loud.new(2))
+p io.read
+err { seek(io, Loud.new(1), "x") }
+def open(*a) = StringIO.new(*a)
+p open(Loud.new("ab"), "r").read.size
+p Rest.new(Loud.new("cd"), "r").read.size

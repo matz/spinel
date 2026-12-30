@@ -27,6 +27,45 @@ int main(void) {
   }
   view_unwind(outer);
   assert(view_depth() == 0 && !g_argov.n);
+
+  /* Ref views override nt_ref and nt_ref_at without mutating NodeTable storage
+     or edits, support nested shadowing, and unwind cleanly on refusal. */
+  int call = nt_new_kind(nt, NK_CallNode);
+  int blk = nt_new_kind(nt, NK_BlockNode);
+  int body = nt_new_kind(nt, NK_StatementsNode);
+  int args0 = nt_new_kind(nt, NK_ArgumentsNode);
+  int args1 = nt_new_kind(nt, NK_ArgumentsNode);
+  nt_node_set_ref(nt, call, "arguments", args0);
+  nt_node_set_ref(nt, call, "block", blk);
+  nt_node_set_ref(nt, blk, "body", body);
+  unsigned long edits_before = nt->edits;
+
+  ViewMark rmark = view_mark();
+  int t_args = view_push_ref(c, call, "arguments", args1);
+  int t_blk = view_push_ref(c, call, "block", -1);
+  int t_body = view_push_ref(c, blk, "body", -1);
+  assert(nt->edits == edits_before);
+  assert(nt_ref(nt, call, "arguments") == args1);
+  assert(nt_ref(nt, call, "block") == -1);
+  assert(nt_ref(nt, blk, "body") == -1);
+  assert(nt_ref_at(nt, call, 0) == args1);
+  assert(nt_ref_at(nt, call, 1) == -1);
+  assert(nt_ref_at(nt, blk, 0) == -1);
+
+  /* Nested shadow on same (id, key) restores prior override on pop. */
+  int t_blk2 = view_push_ref(c, call, "block", body);
+  assert(nt_ref(nt, call, "block") == body);
+  view_pop(c, t_blk2);
+  assert(nt_ref(nt, call, "block") == -1);
+
+  /* Unwind restores all open ref views and leaves edits untouched. */
+  (void)t_args; (void)t_blk; (void)t_body;
+  view_unwind(rmark);
+  assert(view_depth() == 0 && nt->ref_views_n == 0 && nt->edits == edits_before);
+  assert(nt_ref(nt, call, "arguments") == args0);
+  assert(nt_ref(nt, call, "block") == blk);
+  assert(nt_ref(nt, blk, "body") == body);
+
   comp_free(c);
   nt_free(nt);
   return 0;

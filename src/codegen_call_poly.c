@@ -2644,7 +2644,6 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     else if (gx >= 0 && nt_kind(nt, gx) == NK_LocalVariableReadNode && repr_as_ty(c, gx) == TY_PROC) emit_expr(c, gx, &held);
   }
   if (blk >= 0 && !pat_only && !keep_blk && !fwd_absent && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
-  int sargs = nt_ref(nt, id, "arguments");
   const BuiltinSpread *prepared = cplan_spread(c, id);
   /* A call synthesized after analysis has no source entry. Keep its
      private operands out of the settled table. */
@@ -2714,7 +2713,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     }
     int slot = g_argov.n;
     for (int k = 0; k < n; k++) view_bind(el[k], "sp_PolyArray_get(_t%d, %d)", atmp[0], k);
-    nt_node_set_ref(nt, id, "arguments", an[n]);
+    int atok = view_push_ref(c, id, "arguments", an[n]);
     int eatmp[3] = { atmp[0], atmp[0], 0 }, eargv[3] = { el[0], el[1], -1 }, en = n;
     TyKind ety[3] = { TY_POLY, TY_POLY, TY_UNKNOWN };
     if (kw >= 0) { eargv[n] = kw; eatmp[n] = 0; ety[n] = TY_UNKNOWN; en++; }
@@ -2730,16 +2729,16 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int unread = (n == 1 && is_find_index(name)) || (n == 2 && poly_pair_unreads_block(name));
     for (int w = bare && gone; w < 1 + (bare && !blk_only); w++) {
       g_spread_blk_arm = keep_blk && !w && !unread;
-      if (!g_spread_blk_arm) nt_node_set_ref(nt, id, "block", -1);
+      int btok = !g_spread_blk_arm ? view_push_ref(c, id, "block", -1) : -1;
       /* (an Enumerator, in a call typed as the program's method answers: no builtin value is among its receivers) */
-      if (w && ret != TY_POLY && ret != TY_ENUMERATOR && enum_call_blockless_enumerator(nt, id)) continue;
-      ok[w] = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
-                                           en ? ety : NULL, NULL, ret, tv, tr, 0, &one[w]) && one[w].p;
+      if (!(w && ret != TY_POLY && ret != TY_ENUMERATOR && enum_call_blockless_enumerator(nt, id)))
+        ok[w] = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
+                                             en ? ety : NULL, NULL, ret, tv, tr, 0, &one[w]) && one[w].p;
+      if (btok >= 0) view_pop(c, btok);
     }
     g_spread_blk_arm = sv_sb;
     g_arm.count_arm = sv_ca;
-    nt_node_set_ref(nt, id, "arguments", sargs);
-    nt_node_set_ref(nt, id, "block", blk);
+    view_pop(c, atok);
     view_unbind(slot);
     if (ok[1]) buf_printf(&arms, " if (_t%d->len == %d && !(%s)) {%s }", atmp[0], n, gone ? "0" : held.p, one[1].p);
     if (ok[0] && blk_only && held.p) buf_printf(&arms, " if (_t%d->len == %d && (%s)) {%s }", atmp[0], n, held.p, one[0].p);
@@ -3116,13 +3115,13 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   int dblk = nt_ref(nt, id, "block");
   int drop_blk = root_mi >= 0 ? 0 : omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name) &&
                                                     !poly_default_is_root(c, id, name));
-  if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
+  int btok = drop_blk ? view_push_ref(c, id, "block", -1) : -1;
   /* Array#at, kept by name where a program class owns it */
   int as_at = at_index_view(c, id, name, argc, argv);
   int ok = poly_arm_probe(c, id, builtin_default_probe_fn, &pr, nb, arm_pre);
   if (result) *result = pr.result;
-  if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", dblk);
   if (as_at >= 0) view_pop(c, as_at);
+  if (btok >= 0) view_pop(c, btok);
   *box_o = pr.box_o;
   view_pop(c, vw);
   view_pop(c, va);
@@ -3339,13 +3338,13 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   { int blk = nt_ref(nt, id, "block");
     int body = own_raise && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
     if (body >= 0) {
-      nt_node_set_ref((NodeTable *)nt, blk, "body", -1);
+      int btok = view_push_ref(c, blk, "body", -1);
       Buf *nb2 = sp_xcalloc(1, sizeof *nb2);
       char *pre2 = NULL;
       int box2 = 0;
       int ok2 = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, bt, slot_o, omit_block, gathered, tv, -1,
                                  nb2, &pre2, &box2, NULL);
-      nt_node_set_ref((NodeTable *)nt, blk, "body", body);
+      view_pop(c, btok);
       if (ok2 && nb2->p && !arm_raises_nomethod_for(nb2->p, name)) own_raise = 0;
       free(nb2->p); free(nb2); free(pre2);
     } }

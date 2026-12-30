@@ -2314,6 +2314,26 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
   par_link(nt, id, child);
 }
 
+int nt_ref_view_push(NodeTable *nt, int id, const char *key, int val) {
+  int slot = nt_hot_ref_slot(key);
+  if (slot < 0) {
+    fprintf(stderr, "spinel: internal error: view_push_ref requires a hot ref key (got %s)\n", key ? key : "(null)");
+    exit(1);
+  }
+  SP_VEC_ENSURE(nt->ref_views, nt->ref_views_cap, nt->ref_views_n + 1, 8);
+  int idx = nt->ref_views_n++;
+  nt->ref_views[idx] = (NtRefView){ id, slot, val };
+  return idx;
+}
+
+void nt_ref_view_pop(NodeTable *nt, int idx) {
+  if (idx < 0 || nt->ref_views_n != idx + 1) {
+    fprintf(stderr, "spinel: internal error: ref view popped out of order\n");
+    exit(1);
+  }
+  nt->ref_views_n = idx;
+}
+
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n) {
   nt_elab_touch(nt, id);
   nt_sof_touch_ref(nt, id, -1);
@@ -2488,6 +2508,7 @@ void nt_free(NodeTable *nt) {
   free(nt->pass_flags);
   free(nt->const_id);
   free(nt->dropped_targets);
+  free(nt->ref_views);
   nki_drop(nt);
   free(nt->kind_gen);
   free(nt->kind_join_ver);

@@ -3188,9 +3188,9 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
   view_push_builtin_probe(id, &gap);
   view_push_typed_face(c, recv, TY_CLASS, 0);
   int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : g_core_arm_bid ? view_push_core_class_is(c, recv, g_core_arm_bid) : -1;
-  if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
+  int btok = block >= 0 ? view_push_ref(c, id, "block", -1) : -1;
   int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->result.as_ty != TY_UNKNOWN && !gap;
-  if (block >= 0) nt_node_set_ref(nt, id, "block", block);
+  if (btok >= 0) view_pop(c, btok);
   if (ok && vk >= 0) {
     unsigned reads = view_class_is_read(vk);
     ok = pr->result.as_ty != TY_VOID && reads && !(reads & unsettled);
@@ -28034,11 +28034,9 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
      the emitters of a boxed receiver's builtins take no block, and the call fell through to a Hash's face) */
   { int r = nt_ref(c->nt, id, "receiver");
     if (r >= 0 && repr_as_ty(c, r) == TY_POLY && call_ignored_block_drops(c, id)) {
-      NodeTable *wnt = (NodeTable *)c->nt;
-      int blk = nt_ref(wnt, id, "block");
-      nt_node_set_ref(wnt, id, "block", -1);
+      int btok = view_push_ref(c, id, "block", -1);
       if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
-      nt_node_set_ref(wnt, id, "block", blk);
+      view_pop(c, btok);
       return;
     } }
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);

@@ -5746,9 +5746,9 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
       int blk0 = nt_ref(nt0, id, "block"), drop0 = blk0 >= 0 && call_unused_block(c, id) >= 0;
       if (recv0 >= 0 && an0 == 1 && ty_is_array(repr_as_ty(c, recv0)) && (blk0 < 0 || drop0)) {
         int tgt0 = view_push_target(c, id, "[]", TARGET_SWAP);
-        if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", -1);
+        int btok0 = drop0 ? view_push_ref(c, id, "block", -1) : -1;
         int h = emit_array_call(c, id, b);
-        if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", blk0);
+        if (btok0 >= 0) view_pop(c, btok0);
         view_pop(c, tgt0);
         if (h) return 1;
       }
@@ -22255,9 +22255,9 @@ int emit_boxed_recv_call(Compiler *c, int id, Buf *b) {
   int sblk = recv >= 0 && name && sp_streq(name, "slice") && comp_recv_type(c, recv) == TY_POLY &&
              !user_defines_or_reads(c, "slice") ? call_unused_block(c, id) : -1;
   if (sblk < 0) return emit_poly_call(c, id, b);
-  nt_node_set_ref((NodeTable *)nt, id, "block", -1);
+  int btok = view_push_ref(c, id, "block", -1);
   int h = emit_poly_call(c, id, b);
-  nt_node_set_ref((NodeTable *)nt, id, "block", sblk);
+  view_pop(c, btok);
   return h;
 }
 

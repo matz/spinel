@@ -3,6 +3,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
+#include "sp_str.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -983,6 +984,18 @@ VALUE rb_str_resize(VALUE v,long len) {
     cext_mark_str_ext_writable(s);
     sp_fd_publish(s);
     return v;
+}
+VALUE rb_str_times(VALUE str,VALUE count) {
+    long n=NUM2LONG(count);
+    const char *text=sp_str_repeat(RSTRING_PTR(str),n);
+    SP_GC_ROOT_STR(text);
+    return sp_cext_value(sp_box_str_new(text));
+}
+extern sp_PolyArray *sp_StrArray_to_poly_handles(sp_StrArray *);
+VALUE rb_str_split(VALUE str,const char *sep) {
+    VALUE delim=rb_utf8_str_new_cstr(sep);
+    sp_StrArray *parts=sp_str_split_drop_trailing(RSTRING_PTR(str),RSTRING_PTR(delim));
+    return sp_cext_value(sp_box_poly_array(sp_StrArray_to_poly_handles(parts)));
 }
 void rb_str_modify(VALUE v) {
     sp_String *s=writable_string(v);

@@ -38871,6 +38871,7 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("an_spread_waiting_printf", an_spread_waiting_printf(c, 0));   /* printf(*a) beside a class's own printf */
   AN_STEP_V("split_queries_before_undef", split_queries_before_undef(c));   /* o.respond_to?(:sort) ahead of a later `undef_method :sort` */
   AN_STEP_V("desugar_const_method_calls", desugar_const_method_calls(c));
+  AN_STEP_V("desugar_dynamic_new_kwrest", desugar_dynamic_new_kwrest(c));
   AN_STEP_V("rewrite_array_subclass_calls", rewrite_array_subclass_calls(c));
   AN_STEP_V("lower_builtin_supers", lower_builtin_supers(c));   /* super with no program method -> the builtin's call on self */
   AN_STEP_V("lower_zsuper_assigned_rest", lower_zsuper_assigned_rest(c));   /* a bare super after the rest was assigned passes its current value */

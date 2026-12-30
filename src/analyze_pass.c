@@ -15009,6 +15009,42 @@ int dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid) {
   return 0;
 }
 
+/* Does a Struct or Data class with no initialize of its own build with npos positionals and no more, so that a `**k`
+   behind them must be empty? */
+static int record_new_takes_no_more(Compiler *c, int npos) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->is_struct || !(ci->is_data ? ci->nmembers == npos : ci->kw_init <= 0 && ci->nmembers <= npos)) continue;
+    if (cplan_hook_target(c, -1, k, "initialize", NULL) < 0) return 1;
+  }
+  return 0;
+}
+/* `klass.new(x, **k)` on a Class value, where such a record may be the class -> `klass.new(*[x], **k)`: whether k holds
+   a keyword, and so whether one more argument is given, only the run tells, and the spread's arms count them there. */
+void desugar_dynamic_new_kwrest(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "new", NULL };
+  int *calls, n = an_calls_named_any(c, names, nt->count, &calls);
+  for (int q = 0; q < n; q++) {
+    int id = calls[q], argc = 0;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    const int *av = nt_call_args(nt, id, &argc);
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, recv)) || argc < 2 ||
+        nt_kind(nt, av[argc - 1]) != NK_KeywordHashNode || !kwh_only_spreads(nt, av[argc - 1]) ||
+        nt_argv_has(nt, av, argc - 1, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK) ||
+        !record_new_takes_no_more(c, argc - 1)) continue;
+    int base = nt->count, kwh = av[argc - 1];
+    int arr = nt_new_node(nt, "ArrayNode");
+    nt_node_set_arr(nt, arr, "elements", nt_call_args(nt, id, &argc), argc - 1);
+    int two[2] = { nt_new_node(nt, "SplatNode"), kwh };
+    nt_node_set_ref(nt, two[0], "expression", arr);
+    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", two, 2);
+    comp_stamp_scope_from(c, base, id);
+  }
+  free(calls);
+}
+
 /* `klass.new(a, b)` on a Class value the analysis cannot pin, or a
    `klass[a, b]` that builds a Struct or Data class as `new` does
    (cplan_as_new): the codegen switch has an arm for every class whose

@@ -900,21 +900,37 @@ static FxClass *fx_builtin_in(const FxClass *scope, sp_sym name) {
 
 static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a);
 
-/* The names of the builtin classes and modules at the top level, for
-   Object.constants: those of the table, without the nested ones
-   (Thread::Mutex), the ones that fx_builtin makes by name, and the
-   classes of the kernel. */
+/* Top-level names without a slot of their own, including aliases for
+   the nested thread classes. */
+static const char *const fx_builtin_top_names[] = {
+  "Process", "GC", "Errno", "Marshal", "FileTest", "Encoding", "Method", "UnboundMethod",
+  "Queue", "SizedQueue", "Mutex", "ConditionVariable", "LoadError", "NoMemoryError", "SystemStackError", NULL
+};
+
+/* ObjectSpace needs the full registry, including nested classes without
+   a hierarchy row. Leave optional classes lazy until their feature loads.
+   Kernel classes are already in L.builtins. */
+static void fx_materialize_builtins(void) {
+  for (int i = 0; i < FX_BUILTIN_NAME_SLOTS; i++) {
+    const char *name = fx_builtin_name_at(i);
+    if (!name) continue;
+    if (!strcmp(name, "Socket::Option") && !fx_feature_required("socket")) continue;
+    fx_builtin(name);
+  }
+  for (int i = 0; fx_builtin_top_names[i]; i++) fx_builtin(fx_builtin_top_names[i]);
+}
+
+/* Object.constants lists only the top-level names still in scope. */
 static void fx_builtin_const_names(sp_PolyArray *a) {
-  static const char *const more[] = { "Process", "GC", "Errno", "Marshal", "FileTest", "Encoding", "Method", "UnboundMethod",
-                                      "Queue", "SizedQueue", "Mutex", "ConditionVariable", "LoadError",
-                                      "NoMemoryError", "SystemStackError", NULL };
   for (int i = 0; i < FX_BUILTIN_NAME_SLOTS; i++) {
     const char *nm = fx_builtin_name_at(i);
     if (nm && !strstr(nm, "::") && !fx_const_gone(L.object, sp_sym_intern(nm)))
       fx_names_push(a, sp_sym_intern(nm));
   }
-  for (int i = 0; more[i]; i++)
-    if (!fx_const_gone(L.object, sp_sym_intern(more[i]))) fx_names_push(a, sp_sym_intern(more[i]));
+  for (int i = 0; fx_builtin_top_names[i]; i++) {
+    sp_sym sym = sp_sym_intern(fx_builtin_top_names[i]);
+    if (!fx_const_gone(L.object, sym)) fx_names_push(a, sym);
+  }
   fx_kernel_const_names(NULL, a);
 }
 
@@ -981,7 +997,6 @@ static FxClass *fx_class_value(sp_RbVal v) {
   return fx_class_by_id(v.cls_id);
 }
 
-static void fx_builtin_const_names(sp_PolyArray *a);
 static int fx_class_inherits(const FxClass *k, const FxClass *o);
 
 static int fx_class_unfinished(const FxClass *c) {
@@ -990,16 +1005,12 @@ static int fx_class_unfinished(const FxClass *c) {
 
 /* The classes and modules that are a kind of mod, for
    ObjectSpace.each_object (lib/fluxpinel/object_space.rb binds it with
-   native_func). fx_builtin makes a builtin class at its first use, so each
-   one is asked for first. */
+   native_func). */
 __attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
   const FxClass *of = fx_class_value(mod);
+  fx_materialize_builtins();
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  for (size_t i = 0; i < sizeof fx_builtin_tree / sizeof fx_builtin_tree[0]; i++) fx_builtin(fx_builtin_tree[i].name);
-  fx_builtin_const_names(a);
-  for (sp_int i = 0; i < a->len; i++) fx_builtin(sp_sym_to_s((sp_sym)a->data[i].v.i));
-  a = sp_PolyArray_new();
   /* the class of each one, and not its singleton class (fx_is_a), which
      would be made here and join the list */
   const FxClass *cls = fx_builtin("Class"), *module = fx_builtin("Module");

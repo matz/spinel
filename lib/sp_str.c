@@ -1150,13 +1150,14 @@ sp_int sp_str_length(const char *s) {
   if (!s) return 0;
   size_t bytes;
   if (sp_str_fixed_width(s, &bytes)) return (sp_int)bytes;
-  if (sp_str_is_binary(s)) return (sp_int)sp_str_byte_len(s);
+  if (sp_str_encoding_mode_of(s) != SP_STR_UTF8) return (sp_int)sp_str_byte_len(s);
   return sp_str_measure(s, NULL);
 }
 
 sp_bool sp_str_valid_encoding(const char *s) {
   if (!s) sp_nil_recv("valid_encoding?");
   if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return TRUE;
+  if (sp_str_ascii_name(s)) return sp_str_ascii_only(s);
   int valid;
   (void)sp_str_measure(s, &valid);
   return valid;
@@ -1171,6 +1172,7 @@ sp_int sp_str_ord(const char*s){if(!s)sp_nil_recv("ord");
   /* a BINARY String's character is its first byte; a UTF-8 one whose first
      bytes are no character is CRuby's ArgumentError, not their lead byte */
   if((unsigned char)s[0]<0x80||sp_str_is_binary(s))return(sp_int)(unsigned char)s[0];
+  if(sp_str_ascii_name(s))sp_raise_cls("ArgumentError","invalid byte sequence in US-ASCII");
   if(!sp_utf8_valid_len((const unsigned char*)s,n))sp_raise_cls("ArgumentError","invalid byte sequence in UTF-8");
   uint32_t cp;sp_utf8_decode(s,&cp);return(sp_int)cp;}
 /* The byte offset of character char_idx of a valid UTF-8 string: that of its
@@ -1798,15 +1800,15 @@ sp_StrArray*sp_str_scan(const char*s,const char*pat){if(!s)sp_nil_recv("scan");
 /* `s.index(sub)` -- leftmost occurrence; returns a codepoint offset (not a
    byte offset), or -1 if not found. */
 /* The characters from `from` up to `to` inside s, and the byte offset of
-   character n: one unit per byte for a BINARY string, whatever its bytes
+   character n: one unit per byte for BINARY and US-ASCII, whatever its bytes
    spell in UTF-8, so `"\xC3\xA9\xFF".b.index("\xFF".b)` is 2 (#5535). */
 static sp_int sp_str_units_between(const char *s, const char *from, const char *to) {
-  if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return (sp_int)(to - from);
+  if (sp_str_is_ascii7(s) || sp_str_encoding_mode_of(s) != SP_STR_UTF8) return (sp_int)(to - from);
   if (to <= from) return 0;
   return sp_str_count_chars(from, (size_t)(to - from));
 }
 static size_t sp_str_unit_offset(const char *s, sp_int n) {
-  return (sp_str_is_binary(s) || sp_str_is_ascii7(s)) ? (size_t)n : sp_utf8_byte_offset(s, n);
+  return (sp_str_is_ascii7(s) || sp_str_encoding_mode_of(s) != SP_STR_UTF8) ? (size_t)n : sp_utf8_byte_offset(s, n);
 }
 sp_int sp_str_index(const char*s,const char*sub){if(!s)sp_nil_recv("index");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");const char*f=sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub));if(!f)return -1;return sp_str_units_between(s,s,f);}
 /* Issue #758: NULL guard + bound the start so a negative result from
@@ -1905,7 +1907,7 @@ static const char *sp_str_sub_range_impl(const char *s, sp_int cl, sp_int start,
   int a7 = (flags & SP_STR_SIZE_ASCII7) != 0 || sp_str_is_ascii7(s);
   if (!fixed) {
     blen_total = sp_str_byte_len(s);
-    if (bin) fixed = 1;
+    if (bin || sp_str_ascii_name(s)) fixed = 1;
   }
   size_t boff = fixed ? ((size_t)start < blen_total ? (size_t)start : blen_total)
                       : sp_utf8_byte_offset(s, start);

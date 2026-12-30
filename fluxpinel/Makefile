@@ -731,8 +731,8 @@ host: $(HOST)/$(HOST_NAME)
 HOST_REQUIRES = --require kernel/fluxpinel_cruby.rb --require $(KERNEL)
 
 test-host: $(HOST)/fluxpinel ensure-kit
-	ruby test/run.rb $(HOST_REQUIRES) $(HOST)/fluxpinel $(TEST_DIRS) test/host
-	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(HOST_REQUIRES) $(HOST)/fluxpinel $(TEST_DIRS) test/host
+	ruby test/run.rb $(HOST_REQUIRES) --refused test/host_refused.txt $(HOST)/fluxpinel $(TEST_DIRS) test/host
+	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(HOST_REQUIRES) --refused test/host_refused.txt $(HOST)/fluxpinel $(TEST_DIRS) test/host
 	# a kernel with no entry
 	$(MAKE) host HOST=$(BUILD)/host_bare KERNEL=test/kernel/bare.rb
 	ruby test/run.rb --require kernel/fluxpinel_cruby.rb --require test/kernel/bare.rb \

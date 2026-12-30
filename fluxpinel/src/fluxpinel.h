@@ -721,6 +721,7 @@ enum { FX_OVER_ALL, FX_OVER_BEHIND, FX_OVER_OWN };
 static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const pm_node_t *at, int over);
 static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const pm_node_t *at, int over);
 static const pm_node_t *fx_const_here(void);   /* object.c */
+static int fx_irb_library(const char *path);   /* main.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
 static void fx_bt_land(sp_Exception *e, const char *cls);

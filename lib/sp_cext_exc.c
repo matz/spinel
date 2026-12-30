@@ -83,6 +83,25 @@ VALUE rb_exc_new(VALUE klass, const char *message, long length) {
     SP_GC_ROOT_STR(copy);
     return new_exception(name, copy);
 }
+VALUE rb_make_exception(int argc, const VALUE *argv) {
+    if (argc < 0 || argc > 3) rb_error_arity(argc, 0, 3);
+    if (!argc) return Qnil;
+    VALUE obj = argv[0];
+    if (argc == 1) {
+        VALUE message = rb_check_string_type(obj);
+        if (!NIL_P(message))
+            return rb_exc_new_str(rb_eRuntimeError, message);
+    }
+    ID id = rb_intern("exception");
+    sp_RbVal given = sp_cext_rbval(obj);
+    int known = given.tag == SP_TAG_CLASS ? rb_class_inherited_p(obj, rb_eException) == Qtrue
+                                          : sp_cext_exception_p(given);
+    if (!known && !rb_obj_respond_to(obj, id, 1)) rb_raise(rb_eTypeError, "exception class/object expected");
+    VALUE result = rb_funcallv(obj, id, argc > 1, argv + 1);
+    if (!sp_cext_exception_p(sp_cext_rbval(result))) rb_raise(rb_eTypeError, "exception object expected");
+    if (argc == 3) rb_funcall(result, rb_intern("set_backtrace"), 1, argv[2]);
+    return result;
+}
 VALUE rb_exc_new_cstr(VALUE klass, const char *message) {
     return rb_exc_new(klass, message, (long)strlen(message));
 }

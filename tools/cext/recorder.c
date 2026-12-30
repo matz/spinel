@@ -357,6 +357,9 @@ void ruby_malloc_size_overflow(size_t c,size_t n) { (void)c;(void)n;DENIED("ruby
 void rb_raise(VALUE v,const char *s,...) { (void)v;(void)s;DENIED("rb_raise"); }
 void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_make_backtrace(void) { DENIED("rb_make_backtrace"); }
+VALUE rb_make_exception(int n, const VALUE *args) {
+    (void)n; (void)args; DENIED("rb_make_exception");
+}
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }
 void rb_set_errinfo(VALUE v) { (void)v;DENIED("rb_set_errinfo"); }
 

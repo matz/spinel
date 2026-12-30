@@ -326,6 +326,9 @@ VALUE rb_ary_new_from_args(long, ...);
 VALUE rb_ary_new_from_values(long, const VALUE *);
 #define rb_ary_new4 rb_ary_new_from_values
 VALUE rb_ary_subseq(VALUE, long, long);
+VALUE rb_ary_plus(VALUE, VALUE);
+VALUE rb_ary_concat(VALUE, VALUE);
+VALUE rb_ary_replace(VALUE, VALUE);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);

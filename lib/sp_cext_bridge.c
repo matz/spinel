@@ -1107,6 +1107,24 @@ VALUE rb_ary_subseq(VALUE v,long begin,long length) {
     slice->len=(sp_int)length;
     return sp_cext_value(sp_box_poly_array(slice));
 }
+extern sp_PolyArray *sp_poly_set_operand(sp_RbVal);
+extern sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *,sp_PolyArray *);
+extern sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *,sp_PolyArray *);
+extern sp_PolyArray *sp_PolyArray_replace_from(sp_PolyArray *,sp_RbVal);
+VALUE rb_ary_plus(VALUE a,VALUE b) {
+    sp_PolyArray *other=sp_poly_set_operand(sp_cext_rbval(b));
+    return sp_cext_value(sp_box_poly_array(sp_PolyArray_concat(array(a),other)));
+}
+VALUE rb_ary_concat(VALUE a,VALUE b) {
+    sp_PolyArray *other=sp_poly_set_operand(sp_cext_rbval(b));
+    SP_GC_ROOT(other);
+    if(other->len)sp_PolyArray_append_all(array(a),other);
+    return a;
+}
+VALUE rb_ary_replace(VALUE a,VALUE b) {
+    sp_PolyArray_replace_from(array(a),sp_cext_rbval(b));
+    return a;
+}
 VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
 VALUE rb_ary_entry(VALUE v,long i) { sp_PolyArray *a=array(v);if(i<0)i+=a->len;return i<0||i>=a->len?Qnil:sp_cext_value(a->data[i]); }
 long sp_cext_array_len(VALUE v) { return (long)array(v)->len; }

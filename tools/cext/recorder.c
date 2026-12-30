@@ -505,6 +505,8 @@ VALUE rb_filesystem_str_new_cstr(const char *s) { (void)s;DENIED("rb_filesystem_
 VALUE rb_external_str_new_with_enc(const char *s,long n,rb_encoding *e) {
     (void)s;(void)n;(void)e;DENIED("rb_external_str_new_with_enc");
 }
+VALUE rb_usascii_str_new(const char *s,long len) { (void)s;(void)len;DENIED("rb_usascii_str_new"); }
+VALUE rb_usascii_str_new_cstr(const char *s) { (void)s;DENIED("rb_usascii_str_new_cstr"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
 VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;(void)s;(void)n;(void)e;DENIED("rb_enc_str_buf_cat"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }

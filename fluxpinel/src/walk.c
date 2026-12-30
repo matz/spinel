@@ -2722,6 +2722,11 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     if ((!strcmp(name, "lazy") || !strcmp(name, "chain")) && fx_is_a(self, fx_builtin("Enumerable")))
       return fx_send_b(self, name, argc, argv, blk);
   }
+  /* define_singleton_method of self with a Proc or a Method as the body
+     (with a block it is among the methods that take the block, below) */
+  if (argc == 2 && !blk && !strcmp(name, "define_singleton_method") && !fx_undef_hides(self, s) &&
+      fx_singleton_core(self, name, argc, argv, blk, &out))
+    return out;
   /* singleton_class of self in a method of an object */
   if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;

@@ -619,6 +619,9 @@ def section_compile_places(checks, root, _prefix, _sources)
              Dir.children(File.join(dir, "bin")).sort.inspect]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
+  body = "define_singleton_method(:answer, -> { 42 }); answer"
+  out, err, st = run(File.join(dir, binary), body, dir: dir)
+  checks << ["compile: define_singleton_method on self takes a Proc", st.success? && out == "42\n" && err.empty?, out + err]
 end
 
 # xpin compile --with-irb: the binary with the interpreter has IRB too.

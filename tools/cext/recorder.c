@@ -584,6 +584,7 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     DENIED("rb_funcallv");
 }
 VALUE rb_io_path(VALUE io) { (void)io; DENIED("rb_io_path"); }
+VALUE rb_io_print(int n,const VALUE *a,VALUE io) { (void)n;(void)a;(void)io;DENIED("rb_io_print"); }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
 VALUE rb_iv_set(VALUE v, const char *s, VALUE a) {
     Node *n=owner(v,"rb_iv_set");

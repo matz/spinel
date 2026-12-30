@@ -1924,6 +1924,13 @@ VALUE rb_ivar_defined(VALUE receiver, ID id) {
         rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
+VALUE rb_io_print(int argc, const VALUE *argv, VALUE io) {
+    if (!argc) rb_raise(rb_eNotImpError, "rb_io_print: the caller's $_ is unavailable");
+    ID write = rb_intern("write");
+    for (int i = 0; i < argc; i++) rb_funcall(io, write, 1, argv[i]);
+    if (sp_ors) rb_funcall(io, write, 1, sp_cext_value(sp_box_str_new(sp_ors)));
+    return Qnil;
+}
 static long init_constant_slot(VALUE receiver, ID id) {
     char *full = qualified(receiver, required_id_name(id));
     long slot = -1;

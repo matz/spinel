@@ -132,6 +132,7 @@ end
 cruby_oracle('display')
 cruby_oracle('proccall')
 cruby_oracle('cstreams')
+cruby_oracle('ioprint')
 cruby_oracle('dispatch')
 cruby_oracle('numnew')
 cruby_oracle('objmethod')

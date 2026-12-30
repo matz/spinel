@@ -78,3 +78,22 @@ end
 rescue ArgumentError => e
   puts e.message
 end
+
+# the block runs as #each yields: a break ends the walk, and an error comes after the elements before it
+class Late
+  include Enumerable
+  def each(n = 1)
+    n.times { |i| yield i }
+    raise "late"
+  end
+end
+[Late.new, Ones.new].each do |t|
+  p t.each_with_index(1) { break :done }
+  p t.each_entry(2) { |v| break [:entry, v] }
+  p t.to_h(2) { |v| break [:pair, v] }
+  begin
+    t.each_with_index(2) { |v, i| p [v, i] }
+  rescue => e
+    p e.message
+  end
+end

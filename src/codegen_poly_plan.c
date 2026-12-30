@@ -960,6 +960,9 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
     buf_puts(b, cb.p);
     /* A nil result replaces a builtin default (#8200). A setter keeps its argument. */
     if (!U->is_setter_val && U->ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", U->tr);
+    else if (!U->is_setter_val && plan_slot_oint(c, id, U->ret)) buf_printf(b, "; _t%d = %s", U->tr, oint_nil(U->ret));
+    else if (!U->is_setter_val && (ty_null_is_nil(U->ret) || (ty_is_object(U->ret) && !comp_ty_value_obj(c, U->ret))))
+      buf_printf(b, "; _t%d = NULL", U->tr);
   }
   else {
     buf_printf(b, "_t%d = ", U->tr);

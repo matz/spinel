@@ -14360,9 +14360,15 @@ static int class_overrides_allocate(Compiler *c) {
 }
 int cplan_class_value_allocate(Compiler *c, int id) { return class_value_allocate_site(c, id) && !class_overrides_allocate(c); }
 /* See call_plan.h. */
+int cplan_allocate_own_class(Compiler *c, int id) {
+  int oc = allocate_on_own_class(c, id);
+  return oc >= 0 && !class_is_exc_subclass(c, oc);   /* (an exception's own class is a class value's) */
+}
+/* See call_plan.h. */
 int cplan_class_value_allocate_own(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && class_value_allocate_site(c, id) && class_overrides_allocate(c);
+  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && class_value_allocate_site(c, id) && class_overrides_allocate(c) &&
+         !cplan_allocate_own_class(c, id);
 }
 /* See call_plan.h. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags) {
@@ -42505,6 +42511,7 @@ int cplan_class_value_falls_back(Compiler *c, int id, const char *name) {
   if (!name || is_new_name(name) || is_name_reader(name) || is_respond_to_name(name) || is_send_family(name) ||
       is_instance_eval_family(name) || is_class_eval_family(name) || sp_streq(name, "instance_variables") || !isalpha((unsigned char)name[0])) return 0;
   if (core_method_vis("Class", name, 1, NULL) != 1) return 0;
+  if (is_allocate_name(name) && cplan_allocate_own_class(c, id)) return 0;   /* (an object of the method's class) */
   int ncc = 0;
   if (!comp_cmethod_candidates(c, name, &ncc) || !ncc) return 0;
   static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS_REOPEN, CORE_KERNEL, CORE_BASIC_OBJECT };

@@ -9934,6 +9934,17 @@ int allocate_super_reaches_class(Compiler *c, int id) {
    class method, `self.class.allocate` in an instance method. Returns that
    class -- the base of what it builds, since a subclass receiving the class
    method, or a subclass instance, builds its own class -- or -1. */
+int cls_value_sg_accessor_any(Compiler *c, const char *name);   /* call_plan.c */
+/* Is `self.class.allocate` in a method of class cid something else than an object of cid or of a class below it: does one
+   of those answer `class`, or allocate, by a method or a singleton accessor of its own? */
+static int own_class_allocate_answered(Compiler *c, int id, int cid) {
+  if (cls_value_sg_accessor_any(c, "allocate")) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if ((k == cid || is_descendant(c, k, cid)) &&
+        (call_target(c, id, k, "class", 0, NULL) >= 0 || call_attr_target(c, id, k, "class", CT_ATTR, NULL) ||
+         call_target(c, id, k, "allocate", CT_CMETHOD, NULL) >= 0)) return 1;
+  return 0;
+}
 int allocate_on_own_class(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
@@ -9953,7 +9964,7 @@ int allocate_on_own_class(Compiler *c, int id) {
      cplan_class_value_allocate) */
   if (is_builtin_reopen(c->classes[cid].name)) return -1;
   if (s->is_cmethod) return (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? cid : -1;
-  return self_class_base_ci(c, recv);
+  return self_class_base_ci(c, recv) >= 0 && !own_class_allocate_answered(c, id, cid) ? cid : -1;
 }
 
 /* The class `self.class` at `recv` is based on: the instance method's own

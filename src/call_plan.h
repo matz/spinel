@@ -4446,6 +4446,9 @@ int cplan_class_value_allocate(Compiler *c, int id);
 /* ...the same call in a program where some class has: that class's method
    answers for it, by class id, and sp_cls_allocate for every other class. */
 int cplan_class_value_allocate_own(Compiler *c, int id);
+/* Is call id an `allocate` that builds an object of its method's own class, or of the class below that runs the method
+   (allocate_on_own_class)? Not an exception's, whose class is a class value there. */
+int cplan_allocate_own_class(Compiler *c, int id);
 /* The class method of program class ci that call id, named name, runs:
    for a `new` the one cplan_user_new answers (none where the builtin
    constructor answers a call before the class's `def self.new`), for any

@@ -10436,6 +10436,10 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
+  /* (`self.class.allocate`, ahead of the class methods of the name: none of them is this class's) */
+  if (rt == TY_CLASS && is_allocate_name(name) && cplan_allocate_own_class(c, id)) {
+    *out = ty_object(allocate_on_own_class(c, id)); return 1;
+  }
   if (rt == TY_CLASS && is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) {
     *out = TY_POLY; return 1;
   }

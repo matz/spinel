@@ -2061,9 +2061,8 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
     if (recv >= 0 && g_arm.ext_recv != recv) {
       int ahead = ext_sub_ahead(c, recv);
       if (ahead) {
-        buf_puts(b, "({ (void)sp_ext_sub_recv(");
-        emit_expr(c, recv, b);
-        buf_printf(b, ", \"%s\"); ", name);
+        buf_puts(b, "({ ");
+        emit_ext_sub_ahead(c, recv, name, b);
       }
       int tok = view_push_ext_recv(recv, ahead ? NULL : name);
       emit_expr_mode(c, id, want_o, b);

@@ -17249,9 +17249,9 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
     if (recv >= 0 && g_arm.ext_recv != recv) {
       int ahead = ek != NK_LocalVariableWriteNode && ext_sub_ahead(c, recv);
       if (ahead) {
-        emit_indent(b, indent); buf_puts(b, "(void)sp_ext_sub_recv(");
-        emit_expr(c, recv, b);
-        buf_printf(b, ", \"%s\");\n", name);
+        emit_indent(b, indent);
+        emit_ext_sub_ahead(c, recv, name, b);
+        buf_puts(b, "\n");
       }
       int tok = view_push_ext_recv(recv, ahead ? NULL : name);
       emit_stmt_held(c, id, b, indent);

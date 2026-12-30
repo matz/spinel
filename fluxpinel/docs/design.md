@@ -2902,10 +2902,15 @@ owns the socket, and gives each line to the session.
     of a String): a hook of the runtime runs the method of the script.
   - These run the builtin method, and give no error:
     - a call whose receiver has a static type, such as a parameter that
-      only Strings reach
-    - a conversion that no call names: `[*x]`, `f(&x)`, and `x.hash` and
-      `x.eql?` of a key of a Hash
-    - a call that the runtime makes on an element: `sort`, `sum`, `join`
+      only Strings reach (a local that a `case` or an `is_a?` tells to be
+      a String is checked)
+    - a call in a package of spinel (`set`, `json`), as CRuby has most of
+      them in C
+    - a method that a builtin one is made of: `x.each_slice(2)` where the
+      class has its own `each`
+    - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
+      pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
+      a key of a Hash
   - A method that only the script's class has (`Title#shout`) is a
     NoMethodError in AOT code, and `respond_to?` answers false there.
 

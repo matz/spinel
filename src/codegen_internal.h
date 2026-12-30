@@ -18,6 +18,7 @@
 #include "holder.h"
 #include "repr.h"
 #include "order_plan.h"
+#include "param_layout.h"
 #include "../lib/sp_sym_names.h"
 
 #include <stdio.h>

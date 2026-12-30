@@ -1636,6 +1636,13 @@ static inline int nt_argv_has_forwarding(const NodeTable *nt, const int *argv, i
 static inline int nt_argv_kwh(const NodeTable *nt, const int *argv, int argc) {
   return argv && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
 }
+/* Split trailing KeywordHashNode (if any) from positional arguments; writes
+   positional count to *pos_argc and returns the kwh node id or -1. */
+static inline int nt_argv_split_kwh(const NodeTable *nt, const int *argv, int argc, int *pos_argc) {
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (pos_argc) *pos_argc = kwh >= 0 ? argc - 1 : argc;
+  return kwh;
+}
 /* Value node for keyword `kname` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);

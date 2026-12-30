@@ -7699,6 +7699,11 @@ static int cf_exec_call(CF *f, const char *nm) {
   if (cf_exec_name(nm)) return 1;
   if (!nm) return 0;
   CFByName *b = cf_byname(f, nm);
+  /* A missing call such as builder.top { mid.low } can hand its block
+     to method_missing and on to instance_eval. Keep known names like
+     each on their own path. */
+  if (!b->n && !b->ncm && !bop_any_answers(nm) && !builtin_method_known_any(nm) && !builtin_cmethod_name_any(nm))
+    b = cf_byname(f, METHOD_MISSING_NAME);
   for (int i = 0; i < b->n; i++) if (f->exec_esc[b->mi[i]]) return 1;
   for (int i = 0; i < b->ncm; i++) if (f->exec_esc[b->cmi[i]]) return 1;
   /* `new` hands its block to initialize */

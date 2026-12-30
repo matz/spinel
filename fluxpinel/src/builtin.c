@@ -86,7 +86,17 @@ static int fx_kind_fits(unsigned long long mask, sp_RbVal v) {
 /* The rows of the generated table with a wrapper, sorted by name. A
    lookup reads only the rows of one name. */
 static const FxBop **fx_bop_index;
-static int fx_bop_nindex;
+typedef struct { int first, count; } FxBopGroup;
+static FxBopGroup *fx_bop_groups;
+static size_t fx_bop_mask;
+
+static FxBopGroup *fx_bop_group(const char *name) {
+  int high;
+  size_t i = sp_str_hash_n(name, strlen(name), &high) & fx_bop_mask;
+  while (fx_bop_groups[i].count && strcmp(fx_bop_index[fx_bop_groups[i].first]->name, name))
+    i = (i + 1) & fx_bop_mask;
+  return &fx_bop_groups[i];
+}
 
 /* By name, then in the order of the table: the first row that fits wins. */
 static int fx_bop_cmp(const void *a, const void *b) {
@@ -98,22 +108,29 @@ static int fx_bop_cmp(const void *a, const void *b) {
 /* Builds the index at the start, before a Thread can run a lookup. */
 static void fx_bop_init(void) {
   fx_bop_index = malloc(sizeof *fx_bop_index * (fx_bop_count + 1));
+  if (!fx_bop_index) sp_oom_die();
+  int nrows = 0;
   for (int i = 0; i < fx_bop_count; i++)
-    if (fx_bop_table[i].fn) fx_bop_index[fx_bop_nindex++] = &fx_bop_table[i];
-  qsort(fx_bop_index, fx_bop_nindex, sizeof *fx_bop_index, fx_bop_cmp);
+    if (fx_bop_table[i].fn) fx_bop_index[nrows++] = &fx_bop_table[i];
+  qsort(fx_bop_index, nrows, sizeof *fx_bop_index, fx_bop_cmp);
+
+  size_t cap = 1;
+  while (cap < 2 * (size_t)nrows) cap <<= 1;
+  fx_bop_mask = cap - 1;
+  fx_bop_groups = calloc(cap, sizeof *fx_bop_groups);
+  if (!fx_bop_groups) sp_oom_die();
+  for (int i = 0; i < nrows; i++) {
+    FxBopGroup *group = fx_bop_group(fx_bop_index[i]->name);
+    if (!group->count) group->first = i;
+    group->count++;
+  }
 }
 
 /* The first row of the index with this name; *n is the count of them. */
 static const FxBop **fx_bop_rows(const char *name, int *n) {
-  int lo = 0, hi = fx_bop_nindex;
-  while (lo < hi) {
-    int mid = (lo + hi) / 2;
-    if (strcmp(fx_bop_index[mid]->name, name) < 0) lo = mid + 1; else hi = mid;
-  }
-  int end = lo;
-  while (end < fx_bop_nindex && !strcmp(fx_bop_index[end]->name, name)) end++;
-  *n = end - lo;
-  return fx_bop_index + lo;
+  const FxBopGroup *group = fx_bop_group(name);
+  *n = group->count;
+  return fx_bop_index + group->first;
 }
 
 /* Whether a row answers for the program: a row of a library (io/console)

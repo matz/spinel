@@ -4113,6 +4113,7 @@ file_string_consts_frozen
 file_unlink_rename
 file_utime_nanoseconds
 file_write_at_tail_position
+file_write_offset_error
 file_write_perm
 file_write_perm_nil_evaluated
 fill_row_store_through_local

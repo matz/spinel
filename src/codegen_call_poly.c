@@ -1938,10 +1938,7 @@ static void emit_builtin_proc_test(Compiler *c, int id, const char *name, int tv
     buf_puts(b, "0");
     return;
   }
-  int oc = comp_core_class(c, CORE_OBJECT);
-  int mi = nt_int(c->nt, id, "wr_call", 0) && root_guard_marked(c, name) && root_guard_admits(c, oc, name, core_class_name(CORE_PROC))
-         ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1;
-  const char *ran = mi >= 0 ? nt_str(c->nt, c->scopes[mi].def_node, "mo_proc_ran") : NULL;
+  const char *ran = cplan_proc_guard_ran(c, id, name);
   if (ran && (*ran == ',' || strstr(ran, ",,"))) { buf_puts(b, "0"); return; }
   if (ran) {
     buf_puts(b, "(!(0");
@@ -3001,7 +2998,6 @@ static int arm_calls_boxed_reopen(Compiler *c, int id, const char *name, const c
    bound to _t<tv> (emit_poly_builtin_default_at): the arm's text into nb,
    what it hoists into *arm_pre. 0 when the probe declined. */
 static int poly_default_is_root(Compiler *c, int id, const char *name);
-static int poly_default_obj_spreads(Compiler *c, int id, const char *name);
 /* Does the typed emitter behind the boxed face spread this call's operands
    itself, in a row for the spread call alone (PF_SPREAD_ONLY: merge)? The
    default arm then re-enters it over the list the dispatch holds, ahead of
@@ -3057,10 +3053,10 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   view_bind_temp(recv, tv);
   /* (the temp is boxed; `self`, whose class an infer_type of the arm's records over the box, is pinned so) */
   if (nt_kind(nt, recv) == NK_SelfNode) view_push_typed_face(c, recv, TY_POLY, 0);
-  /* a splat into Object's own method (poly_default_obj_spreads) spreads the
+  /* a splat into Object's own method (cplan_poly_default_obj_spreads) spreads the
      list the dispatch already flattened into its temp, a boxed Array: its
      operand is not read a second time */
-  int spread = gathered || poly_default_obj_spreads(c, id, name) || root_mi >= 0;
+  int spread = gathered || cplan_poly_default_obj_spreads(c, id, name) || root_mi >= 0;
   int last_splat = spread ? poly_last_splat(nt, argc, argv) : -1;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, name, argv[a]))) {
@@ -3129,17 +3125,6 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
    of (cplan_root_default leaves it to that default)? */
 static int poly_default_is_root(Compiler *c, int id, const char *name) {
   return cplan_object_default(c, id, name) >= 0 && !builtin_object_method_known(name) && !cplan_builtin_row_ahead(c, id, name);
-}
-/* Does the re-entered emission of call id land on a method the program
-   adds to Object itself, of a name no builtin has? That method's binder
-   spreads a splat operand as the ordinary call does, so the default arm
-   of a boxed receiver spreads it again. */
-static int poly_default_obj_spreads(Compiler *c, int id, const char *name) {
-  int oc = comp_core_class(c, CORE_OBJECT);
-  MethodLookup ml = { .def_class = -1 };
-  int omi = oc >= 0 ? call_target(c, id, oc, name, 0, &ml) : -1;
-  return omi >= 0 && ml.def_class == oc && !builtin_object_method_known(name) &&
-         !builtin_instance_name_known(name);
 }
 static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const char *name,
                                      int argc, const int *argv, const int *atmp,
@@ -3218,7 +3203,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      same value -- a constant, a local -- so one with a side effect still
      declines. Any other emitter takes a splat as one boxed argument
      (`pop(*a)` handed the whole PolyArray), and declines too. */
-  int obj_spread = poly_default_obj_spreads(c, id, name);
+  int obj_spread = cplan_poly_default_obj_spreads(c, id, name);
   int ns_obj = 0;
   if (obj_spread) {
     for (int a = 0; a < argc; a++) ns_obj += nt_kind(nt, argv[a]) == NK_SplatNode;

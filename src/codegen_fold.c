@@ -15112,7 +15112,7 @@ static int disp_delegated_oint(Compiler *c, int cid, const char *name, int is_vi
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     if (c->classes[ds[i]].unreferenced) continue;
-    int kmi = call_target(c, call_id, ds[i], name, 0, NULL);
+    int kmi = cplan_method_target(c, call_id, ds[i], name, 0, NULL);
     if (kmi >= 0 && disp_arm_oint_or_nil(&c->scopes[kmi])) return 1;
   }
   return 0;

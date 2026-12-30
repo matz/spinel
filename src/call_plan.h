@@ -4468,6 +4468,12 @@ int cplan_class_or_sub_defines(Compiler *c, int id, int rcls, const char *name);
 /* Does class constant node `const_node` resolve to a class with a custom
    class-level `===` method at `const_node`? */
 int cplan_const_has_custom_eqq(Compiler *c, int const_node);
+/* The comma-separated `$mark` guard string ("mo_proc_ran") on Object's own
+   guarded Proc method `name` for call `id`, or NULL if none applies. */
+const char *cplan_proc_guard_ran(Compiler *c, int id, const char *name);
+/* Does re-entering call `id` land on a program-defined method on Object
+   whose name no builtin has (so its binder already spreads a splat)? */
+int cplan_poly_default_obj_spreads(Compiler *c, int id, const char *name);
 /* Is block-carrying call `id` (`name`, receiver `recv`) a call to an
    instance_eval/exec trampoline method (1 = eval, 2 = exec, 0 = none)?
    For receiverless calls inside an instance method, sets *self_cls_out to

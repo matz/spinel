@@ -391,6 +391,9 @@ module JSON
       # (json's test, with a Struct's class counted as answering json_create:
       # see below)
       struct = klass.is_a?(Class) && klass < Struct && Struct.respond_to?(:json_create)
+      # (the String may be one on_load has handed the program, whose
+      # json_creatable? below could change it)
+      path = path.dup if struct
       creatable = klass.respond_to?(:json_creatable?) ? klass.json_creatable? : (klass.respond_to?(:json_create) || struct)
       return v unless creatable
       return klass.json_create(v) if klass.respond_to?(:json_create)

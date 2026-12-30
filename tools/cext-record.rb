@@ -156,7 +156,7 @@ module CextRecord
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
-    rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_intern rb_intern2 rb_isalnum rb_isalpha rb_isdigit rb_islower rb_isspace rb_isupper rb_isxdigit rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
@@ -177,7 +177,7 @@ module CextRecord
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror
     rb_to_symbol
-    rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_thread_call_without_gvl rb_thread_fd_select rb_tolower rb_toupper rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr

@@ -395,6 +395,23 @@ VALUE rb_str_inspect(VALUE str);
 VALUE rb_str_dump(VALUE str);
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
 static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
+static inline int rb_isupper(int c) { return 'A' <= c && c <= 'Z'; }
+static inline int rb_islower(int c) { return 'a' <= c && c <= 'z'; }
+static inline int rb_isalpha(int c) { return rb_isupper(c) || rb_islower(c); }
+static inline int rb_isdigit(int c) { return '0' <= c && c <= '9'; }
+static inline int rb_isalnum(int c) { return rb_isalpha(c) || rb_isdigit(c); }
+static inline int rb_isxdigit(int c) { return rb_isdigit(c) || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'); }
+static inline int rb_tolower(int c) { return rb_isupper(c) ? c + ('a' - 'A') : c; }
+static inline int rb_toupper(int c) { return rb_islower(c) ? c - ('a' - 'A') : c; }
+#define ISSPACE rb_isspace
+#define ISUPPER rb_isupper
+#define ISLOWER rb_islower
+#define ISALPHA rb_isalpha
+#define ISDIGIT rb_isdigit
+#define ISALNUM rb_isalnum
+#define ISXDIGIT rb_isxdigit
+#define TOLOWER rb_tolower
+#define TOUPPER rb_toupper
 char *sp_cext_string_cstr(VALUE);
 #define StringValuePtr(v) sp_cext_string_ptr((v))
 #define StringValueCStr(v) sp_cext_string_cstr((v))

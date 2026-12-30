@@ -561,7 +561,7 @@ else if (conv == 'c') {
         if (cp < INT32_MIN || cp > INT32_MAX) {
           sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
         }
-        if (cp < 0 || cp > 0x10FFFF) { sp_raise_cls("ArgumentError", "invalid character"); }
+        if (cp < 0 || (!enc && cp > 0x10FFFF)) { sp_raise_cls("ArgumentError", "invalid character"); }
         if (enc) {
           if (cp > 255) sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", cp));
           cbuf[0] = (char)cp;

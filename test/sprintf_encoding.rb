@@ -47,7 +47,7 @@ end
 def formatted_bytes(fmt, args)
   result = fmt % args
   p [result.bytes, result.encoding.name]
-rescue Encoding::CompatibilityError, RangeError => e
+rescue Encoding::CompatibilityError, RangeError, ArgumentError => e
   p e.class.name
 end
 formatted_bytes("%.0s%s", ["é", "\xff".b])
@@ -65,3 +65,6 @@ formatted_bytes("%c%.0s", [233, "\xff".b])
 formatted_bytes("%3c", [""])
 formatted_bytes("%-3c".b, ["".b])
 formatted_bytes("%3c", ["\0"])
+formatted_bytes("%c".b, [-1])
+formatted_bytes("%c".b, [0x110000])
+formatted_bytes("%c", [0x110000])

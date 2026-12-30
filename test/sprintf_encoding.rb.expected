@@ -38,3 +38,6 @@
 [[32, 32, 32], "UTF-8"]
 [[32, 32, 32], "ASCII-8BIT"]
 [[32, 32, 0], "UTF-8"]
+"ArgumentError"
+"RangeError"
+"ArgumentError"

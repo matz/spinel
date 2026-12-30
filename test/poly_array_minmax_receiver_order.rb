@@ -1,6 +1,6 @@
-# Array#minmax asks the extreme so far (`best <=> v`); #min and #max ask the
-# new element (`v <=> best`). CRuby runs the min and max passes in an order
-# its C compiler picks, so the calls are compared as a sorted list.
+# Array#minmax asks the extreme so far (best <=> v). A literal's min
+# and max ask the new element. Compare the two passes as a sorted list
+# because CRuby's C compiler can choose which pass runs first.
 
 $calls = []
 

@@ -2394,6 +2394,23 @@ static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const cha
   return !vf->method || (vf->parent && vf->method == vf->parent->method);
 }
 
+/* `[a, b].min` and `[a, b].max`: CRuby compares the elements of a literal
+   with no splat without a call of the method, unless the program has one
+   of its own. */
+static int fx_literal_extreme(const pm_call_node_t *c, sp_RbVal recv, const char *name, sp_RbVal *out) {
+  const pm_node_t *r = c->receiver;
+  while (r && PM_NODE_TYPE_P(r, PM_PARENTHESES_NODE)) {
+    const pm_node_t *b = ((const pm_parentheses_node_t *)r)->body;
+    if (!b || !PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) return 0;
+    const pm_node_list_t *l = &((const pm_statements_node_t *)b)->body;
+    r = l->size ? l->nodes[l->size - 1] : NULL;
+  }
+  if (!r || !PM_NODE_TYPE_P(r, PM_ARRAY_NODE) || PM_NODE_FLAG_P(r, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT) ||
+      PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) || name[0] != 'm') return 0;
+  sp_sym s = fx_sym(c->name);
+  if ((fx_reopened_builtins && fx_find_method(fx_lookup_class(recv), s)) || fx_undef_hides(recv, s)) return 0;
+  return fx_newest_extreme(recv, name, 0, NULL, out);
+}
 static sp_RbVal fx_dispatch_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym,
                                  sp_RbVal recv, int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk) {
   const char *name = sp_sym_to_s(sym);
@@ -2404,6 +2421,7 @@ static sp_RbVal fx_dispatch_call(FxFrame *f, const pm_call_node_t *c, FxCallCach
      the program defines its own */
   if (L.nusing && cc->no_using != L.nusing &&
       fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
+  } else if (c->receiver && !c->arguments && !c->block && fx_literal_extreme(c, recv, name, &v)) {
   } else if (c->receiver && !blk && !kw && !(cc->dyn && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_STRBUF) &&
              fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (!blk && !kw && fx_eval_string_call(f, c, c->receiver ? recv : f->self, sym, argc, argv, &v)) {

@@ -4139,9 +4139,12 @@ int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b) {
   const char *name = x->name;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   /* Enumerable's materialized members compare in the same order as a
-     literal, including the operands named when comparison fails. */
+     literal, including the operands named when comparison fails: a class's,
+     and a Hash's, a Range's or an Enumerator's behind a to_a the compiler
+     put in (one that spells a splat is the program's own Array). */
   int enum_members = nt_kind(nt, recv) == NK_CallNode &&
-      nt_name_is(nt, recv, SYM_U_ENUM_TO_A);
+      (nt_name_is(nt, recv, SYM_U_ENUM_TO_A) || nt_str(nt, recv, "enum_hop") ||
+       (nt_int(nt, recv, "made_to_a", 0) && !nt_int(nt, recv, "splat_to_a", 0)));
   if (cplan_array_lit_plain(c, recv) || enum_members) {
     buf_puts(b, "sp_PolyArray_minmax_lit("); emit_expr(c, recv, b);
     buf_printf(b, ", %d)", sp_streq(name, "max"));
@@ -15582,6 +15585,14 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
     int ok = emit_collect_expr(c, id, b);
     view_unwind(v);
     return ok;
+  }
+  /* ...or its min and max, which ask the extreme so far of the next element
+     where Enumerable's ask the next one */
+  int argc; call_args(nt, id, &argc);
+  if (is_minmax_query(name) && argc == 0 && nt_ref(nt, id, "block") < 0) {
+    buf_printf(b, "sp_PolyArray_minmax_lit(_t%d, %d)", ta, sp_streq(name, "max"));
+    view_unwind(v);
+    return 1;
   }
   if ((nt_name_is(nt, id, SYM_EACH_WITH_INDEX) || (sp_streq(name, "reverse_each") && ty_is_hash(repr_as_ty(c, id)))) &&
       nt_ref(nt, id, "block") >= 0) {

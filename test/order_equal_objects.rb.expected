@@ -1,0 +1,12 @@
+true
+2
+false
+[true]
+[nil, nil]
+{a: 1}
+2
+1
+ArgumentError
+ArgumentError
+:error
+false

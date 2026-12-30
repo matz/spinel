@@ -6133,7 +6133,12 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    the runtime archive cannot call directly. The generated TU installs
    sp_obj_cmp_hook to dispatch `<=>` by cls_id; sp_poly_cmp consults it for two
    user objects so no-block sort/min/max/clamp compare correctly. A nil `<=>`
-   result clears *comparable, which the callers turn into an ArgumentError. */
+   result clears *comparable, which the callers turn into an ArgumentError.
+   The answer beside a cleared *comparable is 0, or SP_CMP_UNASKED where the
+   receiver's class has no `<=>` of the program and two objects are not the
+   same one: Object's `<=>` would go on to ask ==, which is left to the
+   callers that order by `<=>` (sp_poly_order_cmp). */
+#define SP_CMP_UNASKED 1
 typedef sp_int (*sp_obj_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
 #ifdef SPINEL_EXT_HOST
 extern sp_obj_cmp_fn sp_obj_cmp_hook_lib;
@@ -8355,7 +8360,10 @@ sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a);
 /* The comparison ORDERING uses: sp_poly_cmp with the int-array fallback, plus
    the nil pair. nil defines #<=> and not #<=, so CRuby answers `nil <=> nil`
    with 0 -- [nil, nil].min is nil and .sort is the identity -- while
-   `nil <= nil` stays a NoMethodError on the operator path (#4006). */
+   `nil <= nil` stays a NoMethodError on the operator path (#4006). true and
+   false take Object#<=> the same way, 0 for the value itself, and so does
+   an object whose class has no <=> where no comparison hook answered for
+   it: 0 for an operand that is ==, so equal elements order. */
 sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok);
 /* One sort's state: whether it met a pair it cannot order, and which. Held
    by the call, not in a static: threads sorting at once read each other's
@@ -8379,9 +8387,10 @@ void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void *, sp_s
    minmax do not). */
 sp_RbVal sp_PolyArray_max(sp_PolyArray *a);
 sp_RbVal sp_PolyArray_min(sp_PolyArray *a);
-/* One side of Array#minmax: CRuby asks the extreme so far, `best <=> v`, where
-   Array#min and #max ask the new element (`v <=> best`). A user `<=>` that is
-   not antisymmetric sees the difference. */
+/* One side of Array#minmax: CRuby asks the extreme so far, `best <=> v`, as
+   Array#min and #max do, where Enumerable's and a literal's ask the new element
+   (`v <=> best`, sp_PolyArray_minmax_lit). A user `<=>` that is not
+   antisymmetric sees the difference. */
 sp_RbVal sp_PolyArray_minmax_side(sp_PolyArray *a, int want_max);
 void sp_PolyArray_sort_bang(sp_PolyArray *a);
 sp_PolyArray *sp_PolyArray_sort(sp_PolyArray *a);
@@ -8391,6 +8400,9 @@ sp_PolyArray *sp_PolyArray_sort(sp_PolyArray *a);
    `[1, nil].max` says "comparison of NilClass with 1 failed" where
    `a = [1, nil]; a.max` says "comparison of Integer with nil failed". */
 sp_RbVal sp_PolyArray_minmax_lit(sp_PolyArray *a, int want_max);
+/* Enumerable#minmax: CRuby orders each two elements, then asks the lesser
+   against the least and the greater against the greatest. */
+sp_PolyArray *sp_PolyArray_minmax_enum(sp_PolyArray *a);
 /* ... and the nil check of a literal Integer or Float array's, in that
    order: a new nil against a number names the number, a new number against
    a nil extreme names its class, and nil against nil compares equal. */

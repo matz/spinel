@@ -1317,6 +1317,23 @@ static int fx_takes_to_int(sp_RbVal recv, const char *name) {
 
 static int fx_enumerable_name(const char *name);
 
+/* min and max with no argument and no block, where CRuby asks the new
+   element (`v <=> best`): of an Array literal and of Enumerable. Array#min
+   and Array#max ask the extreme so far (sp_poly_min, sp_poly_max). */
+static int fx_newest_extreme(sp_RbVal a, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
+  if (argc || blk || (strcmp(name, "min") && strcmp(name, "max"))) return 0;
+  if (a.tag != SP_TAG_OBJ || a.cls_id != SP_BUILTIN_POLY_ARRAY || !a.v.p) return 0;
+  *out = sp_PolyArray_minmax_lit((sp_PolyArray *)a.v.p, name[1] == 'a');
+  return 1;
+}
+/* A method of Enumerable over a, the Array of the elements. */
+static sp_RbVal fx_send_items(sp_RbVal a, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  sp_RbVal out;
+  if (!argc && !blk && !strcmp(name, "minmax") && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_POLY_ARRAY && a.v.p)
+    return sp_box_poly_array(sp_PolyArray_minmax_enum((sp_PolyArray *)a.v.p));
+  return fx_newest_extreme(a, name, argc, blk, &out) ? out : fx_send_b(a, name, argc, argv, blk);
+}
+
 /* A method of Enumerable with no block, on an Enumerator that no builtin
    of Fluxpinel takes it for: the Array of the elements takes it. */
 static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -1333,7 +1350,7 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
-  *out = fx_send(a, name, argc, argv);
+  *out = fx_send_items(a, name, argc, argv, NULL);
   return 1;
 }
 

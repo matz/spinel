@@ -1563,7 +1563,7 @@ static int fx_range_via_array(sp_RbVal r, const char *name, int argc, sp_RbVal *
     *out = fx_pair(lo, hi);
     return 1;
   }
-  *out = fx_send_b(a, name, argc, argv, blk);
+  *out = fx_send_items(a, name, argc, argv, blk);
   return 1;
 }
 
@@ -2161,7 +2161,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
   /* each_with_index { } and its kin answer the receiver, as CRuby does;
      each_with_object answers the memo */
-  sp_RbVal v = fx_send_b(a, FX_IS("each_entry") ? "each" : name, argc, argv, blk);
+  sp_RbVal v = fx_send_items(a, FX_IS("each_entry") ? "each" : name, argc, argv, blk);
   *out = blk && ((!strncmp(name, "each_", 5) && !FX_IS("each_with_object")) || FX_IS("reverse_each")) ? r : v;
   return 1;
 }
@@ -2645,6 +2645,39 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_poly_array(a);
     return 1;
   }
+  /* minmax: the min and the max of the Range, as CRuby makes the pair */
+  if (argc == 0 && !blk && FX_IS("minmax")) {
+    sp_RbVal lo = fx_send(r, "min", 0, NULL);
+    SP_GC_ROOT_RBVAL(lo);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    sp_RbVal hi = fx_send(r, "max", 0, NULL);
+    SP_GC_ROOT_RBVAL(hi);
+    *out = L.ctl != FX_CTL_NONE ? sp_box_nil() : fx_pair(lo, hi);
+    return 1;
+  }
+  if (!blk && FX_IS("max") && g->last.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+  /* min(n) and max(n): the first and the last elements of the walk, which
+     CRuby does not compare; max(n) of a Range that leaves its end out is
+     the one of Enumerable */
+  if (argc == 1 && !blk && (FX_IS("min") || (FX_IS("max") && !g->excl))) {
+    if (FX_IS("min") && g->first.tag == SP_TAG_NIL)
+      sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+    sp_int n = sp_poly_arg_int_chk(argv[0]);
+    if (n < 0) sp_raise_cls("ArgumentError", "negative array size (or size too big)");
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    if (FX_IS("min")) {
+      fx_orange_walks(r);
+      fx_orange_walk(r, NULL, a, n, sp_box_nil());
+    } else {
+      sp_PolyArray *all = fx_orange_array(r);
+      SP_GC_ROOT(all);
+      for (sp_int i = all->len; i-- > 0 && a->len < n;) sp_PolyArray_push(a, all->data[i]);
+    }
+    *out = sp_box_poly_array(a);
+    return 1;
+  }
   /* the methods of Enumerable, and last(n), min and max with an argument
      or a block: the same call on the Array of the elements */
   int listed = fx_orange_enumerable(name) || (argc == 1 && FX_IS("last")) ||
@@ -2663,7 +2696,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   if (FX_IS("zip") && fx_zip_empty(sp_poly_length(av), argc, argv, blk, out)) return 1;
-  *out = fx_send_b(av, name, argc, argv, blk);
+  *out = fx_send_items(av, name, argc, argv, blk);
   return 1;
 }
 

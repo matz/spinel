@@ -14370,7 +14370,7 @@ sp_RbVal sp_poly_min(sp_RbVal v) { v = sp_arr_res(v);
      #min in CRuby; answering nil hid the call entirely (#4192 follow-up). */
   if (v.tag != SP_TAG_OBJ) return sp_raise_nomethod(sp_nomethod_msg("min", v));
   /* Enumerable#min on a boxed hash: the least [k, v] pair by pair comparison (a File's or an IO's: its lines). */
-  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_min(sp_poly_to_a_arr(v));
+  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_minmax_lit(sp_poly_to_a_arr(v), 0);
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  return sp_box_oint(sp_IntArray_min_o(sp_IntArray_nil_cmp_ck((sp_IntArray *)v.v.p)));
     case SP_BUILTIN_FLT_ARRAY:  return sp_box_ofloat(sp_FloatArray_min_o(sp_FloatArray_nil_cmp_ck((sp_FloatArray *)v.v.p)));
@@ -14388,8 +14388,8 @@ sp_RbVal sp_poly_min(sp_RbVal v) { v = sp_arr_res(v);
        nil, an open side raises, and nothing is materialized */
     case SP_BUILTIN_RANGE: return sp_box_oint(sp_range_min_v(*(sp_Range *)v.v.p));
     case SP_BUILTIN_STR_RANGE: { if (!v.v.p) return sp_box_nil(); sp_StrRange r = sp_srange_value(v.v.p); return sp_srange_box_end(r, sp_srange_min_v(r)); }
-    /* an Enumerator walks its items, as sort and sum on one already do */
-    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_min(sp_enum_to_a_boxed(v));
+    /* an Enumerator walks its items, as sort and sum on one already do; Enumerable asks the new element */
+    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_minmax_lit(sp_enum_to_a_boxed(v), 0);
       /* fallthrough */
     default: { sp_PolyArray *ue = sp_poly_user_elems(v);
                /* User Enumerable extrema name new element, then accumulator. */
@@ -14403,7 +14403,7 @@ sp_RbVal sp_poly_max(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_max((*(sp_FloatRange *)v.v.p));
   if (v.tag != SP_TAG_OBJ) return sp_raise_nomethod(sp_nomethod_msg("max", v));
   if (v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return sp_box_int(sp_queue_max_reader((sp_queue *)v.v.p));   /* SizedQueue#max; NoMethodError for a Queue */
-  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_max(sp_poly_to_a_arr(v));
+  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_minmax_lit(sp_poly_to_a_arr(v), 1);
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  return sp_box_oint(sp_IntArray_max_o(sp_IntArray_nil_cmp_ck((sp_IntArray *)v.v.p)));
     case SP_BUILTIN_FLT_ARRAY:  return sp_box_ofloat(sp_FloatArray_max_o(sp_FloatArray_nil_cmp_ck((sp_FloatArray *)v.v.p)));
@@ -14412,8 +14412,8 @@ sp_RbVal sp_poly_max(sp_RbVal v) { v = sp_arr_res(v);
     case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_max((sp_PolyArray *)v.v.p);
     case SP_BUILTIN_RANGE: return sp_range_max_box(*(sp_Range *)v.v.p);
     case SP_BUILTIN_STR_RANGE: { if (!v.v.p) return sp_box_nil(); sp_StrRange r = sp_srange_value(v.v.p); return sp_srange_box_end(r, sp_srange_max_v(r)); }
-    /* an Enumerator walks its items, as sort and sum on one already do */
-    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_max(sp_enum_to_a_boxed(v));
+    /* an Enumerator walks its items, as sort and sum on one already do; Enumerable asks the new element */
+    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_minmax_lit(sp_enum_to_a_boxed(v), 1);
       /* fallthrough */
     default: { sp_PolyArray *ue = sp_poly_user_elems(v);
                /* User Enumerable extrema name new element, then accumulator. */
@@ -22528,31 +22528,13 @@ sp_MatchData *sp_re_matchdata_splat_arg(mrb_regexp_pattern *pattern, sp_PolyArra
 }
 
 sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len == 0) return sp_box_nil();
-  SP_GC_ROOT(a);  /* sp_poly_cmp can allocate; keep a (and best, which is one of
-                     its elements) reachable across the comparisons. */
-  sp_RbVal best = a->data[0];
-  for (sp_int i = 1; i < a->len; i++) {
-    sp_bool ok = FALSE;
-    sp_int r = sp_poly_order_cmp(a->data[i], best, &ok);
-    if (!ok) sp_order_cmp_fail(best, a->data[i]);
-    if (r > 0) best = a->data[i];
-  }
-  return best;
+  if (SP_UNLIKELY(!a)) sp_nil_recv("max");
+  return sp_PolyArray_minmax_side(a, 1);
 }
 
 sp_RbVal sp_PolyArray_min(sp_PolyArray *a) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("min"); if (a->len == 0) return sp_box_nil();
-  SP_GC_ROOT(a);  /* sp_poly_cmp can allocate; keep a (and best, which is one of
-                     its elements) reachable across the comparisons. */
-  sp_RbVal best = a->data[0];
-  for (sp_int i = 1; i < a->len; i++) {
-    sp_bool ok = FALSE;
-    sp_int r = sp_poly_order_cmp(a->data[i], best, &ok);
-    if (!ok) sp_order_cmp_fail(best, a->data[i]);
-    if (r < 0) best = a->data[i];
-  }
-  return best;
+  if (SP_UNLIKELY(!a)) sp_nil_recv("min");
+  return sp_PolyArray_minmax_side(a, 0);
 }
 
 sp_RbVal sp_PolyArray_minmax_lit(sp_PolyArray *a, int want_max) {
@@ -22566,6 +22548,37 @@ sp_RbVal sp_PolyArray_minmax_lit(sp_PolyArray *a, int want_max) {
     if (want_max ? r > 0 : r < 0) best = a->data[i];
   }
   return best;
+}
+
+static sp_int sp_order_cmp_ck(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_bool ok = FALSE;
+  sp_int r = sp_poly_order_cmp(a, b, &ok);
+  if (!ok) sp_order_cmp_fail(a, b);
+  return r;
+}
+sp_PolyArray *sp_PolyArray_minmax_enum(sp_PolyArray *a) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("minmax");
+  SP_GC_ROOT(a);
+  sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
+  SP_GC_ROOT_RBVAL(lo); SP_GC_ROOT_RBVAL(hi);
+  for (sp_int i = 0; i < a->len; i += 2) {
+    sp_RbVal x = a->data[i], y = x;
+    SP_GC_ROOT_RBVAL(x); SP_GC_ROOT_RBVAL(y);
+    if (i + 1 < a->len) {
+      y = a->data[i + 1];
+      sp_int r = sp_order_cmp_ck(x, y);
+      if (r == 0) y = x;
+      else if (r > 0) { sp_RbVal t = x; x = y; y = t; }
+    }
+    if (i == 0) { lo = x; hi = y; continue; }
+    if (sp_order_cmp_ck(x, lo) < 0) lo = x;
+    if (sp_order_cmp_ck(y, hi) > 0) hi = y;
+  }
+  sp_PolyArray *p = sp_PolyArray_new();
+  SP_GC_ROOT(p);
+  sp_PolyArray_push(p, lo); sp_PolyArray_push(p, hi);
+  return p;
 }
 
 sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id, int dyn) {
@@ -25525,11 +25538,18 @@ sp_RbVal sp_poly_reverse(sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_str_new(sp_str_reverse(sp_poly_recv_s(v, "reverse")));
 }
 sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle"); sp_PolyArray *b = sp_PolyArray_dup(a); sp_PolyArray_shuffle_bang(b); return b; }
+/* Has sp_poly_cmp left Object#<=> to the ordering comparison? */
+static int sp_order_cmp_unasked(sp_RbVal a, sp_int first) {
+  if (a.tag == SP_TAG_BOOL || a.tag == SP_TAG_NIL || a.tag == SP_TAG_ENCODING) return 1;
+  if (a.tag != SP_TAG_OBJ || !a.v.p || (sp_obj_cmp_hook && first != SP_CMP_UNASKED)) return 0;
+  if (a.cls_id >= 0) return !(sp_blank_slate_fn && sp_blank_slate_fn(a.cls_id, "<=>"));
+  return sp_poly_kernel_op_recv(a, "<=>");
+}
 sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
   sp_poly_bsub_ran = 0;
-  sp_int r = sp_poly_cmp(a, b, ok);
+  sp_int r = sp_poly_cmp(a, b, ok), first = r;
   if (!*ok && a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL) { *ok = TRUE; r = 0; }
   /* a Complex orders by its <=>, which sp_poly_cmp leaves to the operator */
   if (!*ok && sp_poly_complex_cmp_p(a, b)) {
@@ -25559,6 +25579,11 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
     sp_bool asked;
     sp_oint o = sp_poly_str_invcmp(a, b, &asked);
     if (asked && !o.nil) { *ok = TRUE; r = o.v; }
+  }
+  /* As for sort_by keys, Object#<=> returns zero for equal operands. */
+  if (!*ok && !sp_poly_bsub_ran && sp_order_cmp_unasked(a, first)) {
+    sp_oint o = sp_sort_key_cmp(a, b);
+    if (!o.nil) { *ok = TRUE; r = o.v; }
   }
   return r;
 }
@@ -25983,7 +26008,7 @@ sp_RbVal sp_orange_max(const sp_ObjRange *r) {
   if (r->last.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
   if (r->excl) {
     if (r->first.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of beginless range with custom comparison method");
-    return sp_PolyArray_max(SP_ORANGE_WALK(r));
+    return sp_PolyArray_minmax_lit(SP_ORANGE_WALK(r), 1);
   }
   if (r->first.tag != SP_TAG_NIL && !sp_orange_le(r->first, r->last, 0)) return sp_box_nil();
   return r->last;

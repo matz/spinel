@@ -294,6 +294,21 @@ difference in a program that ran to its end as its case's own), then reduce
 one op at a time (`--ops`, which also confirms). Like the other probes it is a
 probe to run by hand, not a gate.
 
+## opseq_gen
+
+`ruby tools/opseq_gen.rb --kind array_int --seed 1 --ops 20 --cases 2`
+prints a Ruby program with two sequences of array operations. Each step
+prints a case and step number, the result when requested, and both arrays.
+Run the program with `ruby --enable-frozen-string-literal` and compare the
+output with the compiled program.
+
+Use `--list` to see the element types. The generator runs candidate steps
+on CRuby and keeps the arrays within the selected type and size limits.
+The seed advances by one per case. Use `--holder` to place the arrays in
+method locals (`local`), instance variables (`ivar`), captured locals
+(`block`), globals (`global`), accessors (`attr`) or top-level locals
+(`top`). Run `ruby tools/opseq_gen_test.rb` to check the generator.
+
 ## share_probe
 
 `ruby tools/share_probe.rb [--strength T | --random N] [--seed S]

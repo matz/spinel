@@ -84,11 +84,11 @@ class IO
     end
     pid = begin
       if both
-        env ? Process.spawn(env, *args, in: child, out: child, __sp_popen: true, **opts) : Process.spawn(*args, in: child, out: child, __sp_popen: true, **opts)
+        env ? Process.spawn(env, *args, in: child, out: child, **opts, __sp_popen: true) : Process.spawn(*args, in: child, out: child, **opts, __sp_popen: true)
       elsif env
-        writes ? Process.spawn(env, *args, in: child, __sp_popen: true, **opts) : Process.spawn(env, *args, out: child, __sp_popen: true, **opts)
+        writes ? Process.spawn(env, *args, in: child, **opts, __sp_popen: true) : Process.spawn(env, *args, out: child, **opts, __sp_popen: true)
       else
-        writes ? Process.spawn(*args, in: child, __sp_popen: true, **opts) : Process.spawn(*args, out: child, __sp_popen: true, **opts)
+        writes ? Process.spawn(*args, in: child, **opts, __sp_popen: true) : Process.spawn(*args, out: child, **opts, __sp_popen: true)
       end
     rescue Exception
       # (any failure to start it: a redirect it refuses too)

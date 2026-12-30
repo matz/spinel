@@ -10,7 +10,7 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
-#include "analyze_internal.h"   /* an_prog_touches_method */
+#include "analyze_internal.h"   /* an_literal_name */
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -2696,13 +2696,15 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
    dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
    CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
    out, as before it. */
-static int spawn_opts_name(const NodeTable *nt, int n) {
+static int spawn_opts_listed(const char *s) {
   static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
-    "update", "key?", "each_key", "each", "each_pair", "pop", "[]=", "store", NULL };
-  const char *s = an_literal_name(nt, n);
-  if (!s) return 1;   /* (a name made at run time may be any of them) */
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", NULL };
   for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
   return 0;
+}
+static int spawn_opts_name(const NodeTable *nt, int n) {
+  const char *s = an_literal_name(nt, n);
+  return !s || spawn_opts_listed(s);   /* (a name made at run time may be any of them) */
 }
 /* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
    attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
@@ -2718,9 +2720,7 @@ static int spawn_opts_methods_touched(Compiler *c) {
     if (k == NK_DefNode) {
       const char *n = nt_str(nt, id, "name");
       if (nt_str(nt, id, "synth")) continue;   /* (a Struct's each, which the compiler writes) */
-      static const char *const one[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge",
-        "merge!", "update", "key?", "each_key", "each", "each_pair", "pop", "[]=", "store", NULL };
-      for (int i = 0; n && one[i] && !v; i++) v = sp_streq(n, one[i]);
+      v = n && spawn_opts_listed(n);
     }
     else if (k == NK_UndefNode) {
       int argc = 0;

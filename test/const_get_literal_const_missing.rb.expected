@@ -28,6 +28,10 @@ missing Area
 uninitialized constant Hooked::Unknown
 :Unknown
 NameError
+missing Aé
+missing Aé
+[Shape, :Aé]
+[Shape, :Aé]
 [:plan, :Gone]
 3
 plans

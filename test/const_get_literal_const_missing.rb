@@ -58,6 +58,12 @@ rescue NameError => e
   p e.class
 end
 
+# ...and one past ASCII is
+class Shape
+  def self.look_accent = const_get(:"Aé")
+end
+p Shape.look_accent, Shape.const_get("Aé")
+
 # the receiver runs once
 module Plans
   class Plan

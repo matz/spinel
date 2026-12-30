@@ -501,6 +501,18 @@ long long rb_big2ll(VALUE value) {
     return negative ? (long long)(0ULL-low) : (long long)low;
 }
 unsigned long long rb_big2ull(VALUE value) { integer(value); return num2unsigned(value,"unsigned long long"); }
+/* Keep the Bignum tag until rb_big_norm, including for a small integer. */
+VALUE rb_int2big(intptr_t n) {
+    return sp_cext_value((sp_RbVal){SP_TAG_BIGINT,0,{.p=sp_bigint_new_int(n)}});
+}
+VALUE rb_uint2big(uintptr_t n) {
+    return n<=INTPTR_MAX ? rb_int2big((intptr_t)n) : ULL2NUM(n);
+}
+VALUE rb_big_norm(VALUE v) {
+    sp_RbVal number=integer(v);
+    return number.tag==SP_TAG_BIGINT ? sp_cext_value(sp_box_bigint(number.v.p)) : v;
+}
+VALUE rb_dbl2big(double d) { return sp_cext_value(sp_cext_double_to_integer(d)); }
 unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
 unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {
@@ -845,6 +857,17 @@ VALUE rb_str_freeze(VALUE v) {
 }
 VALUE rb_utf8_str_new(const char *bytes,long length) {
     return cext_str_new(bytes,length,0);
+}
+extern const char *sp_bigint_to_s_base(sp_Bigint *,sp_int);
+VALUE rb_big2str(VALUE v,int base) {
+    sp_RbVal number=integer(v);
+    sp_Bigint *big=number.tag==SP_TAG_BIGINT ? number.v.p : sp_bigint_new_int(number.v.i);
+    SP_GC_ROOT(big);
+    const char *text=sp_bigint_to_s_base(big,base);
+    SP_GC_ROOT_STR(text);
+    VALUE str=rb_utf8_str_new_cstr(text);
+    sp_String_force_encoding(string(str),SP_STR_US_ASCII);
+    return str;
 }
 VALUE rb_enc_associate(VALUE value,rb_encoding *encoding) {
     if(encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)rb_raise(rb_eArgError,"unsupported C extension encoding");

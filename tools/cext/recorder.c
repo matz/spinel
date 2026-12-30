@@ -474,6 +474,11 @@ int sp_cext_integer_sign(VALUE v) { (void)v;DENIED("RBIGNUM_POSITIVE_P"); }
 size_t rb_absint_size(VALUE v,int *z) { (void)v;(void)z;DENIED("rb_absint_size"); }
 long long rb_big2ll(VALUE v) { (void)v;DENIED("rb_big2ll"); }
 unsigned long long rb_big2ull(VALUE v) { (void)v;DENIED("rb_big2ull"); }
+VALUE rb_int2big(intptr_t n) { (void)n;DENIED("rb_int2big"); }
+VALUE rb_uint2big(uintptr_t n) { (void)n;DENIED("rb_uint2big"); }
+VALUE rb_big_norm(VALUE v) { (void)v;DENIED("rb_big_norm"); }
+VALUE rb_dbl2big(double d) { (void)d;DENIED("rb_dbl2big"); }
+VALUE rb_big2str(VALUE v,int base) { (void)v;(void)base;DENIED("rb_big2str"); }
 VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }

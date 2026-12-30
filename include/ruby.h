@@ -145,6 +145,11 @@ int sp_cext_integer_sign(VALUE);
 size_t rb_absint_size(VALUE, int *);
 long long rb_big2ll(VALUE);
 unsigned long long rb_big2ull(VALUE);
+VALUE rb_int2big(intptr_t);
+VALUE rb_uint2big(uintptr_t);
+VALUE rb_big_norm(VALUE);
+VALUE rb_dbl2big(double);
+VALUE rb_big2str(VALUE, int);
 double rb_num2dbl(VALUE);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
 /* CRuby's integer pack flags; rb_integer_pack takes two's complement in the

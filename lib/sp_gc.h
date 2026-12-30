@@ -891,6 +891,7 @@ typedef struct sp_DsymTab {
   { (names), (htab), (hmask), (base), (syms0), SP_DYN_SYMS_MAX, 0, (ix0), (ix0) }
 #endif
 /* The Symbol named by s[0,n), added to the pool when new. */
+sp_sym sp_dsym_lookup(sp_DsymTab *t, const char *s, size_t n);
 sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n);
 /* the first id of a Symbol the run made, whose name the program's code does not hold; INT_MAX until there is one */
 extern int sp_dsym_first;

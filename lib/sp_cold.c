@@ -12813,8 +12813,7 @@ static inline uint32_t sp_dsym_hash(const char *s, size_t n) {
    and its id + 1 in its low half (0 is empty); the compiler laid the table
    out at most half full, so every probe ends at an empty slot. */
 int sp_dsym_first = INT_MAX;
-sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
-  uint32_t h = sp_dsym_hash(s, n);
+static inline sp_sym sp_dsym_static(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
   if (t->htab) {
     uint32_t m = t->hmask, i = h & m;
     uint64_t e;
@@ -12827,6 +12826,21 @@ sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
       i = (i + 1) & m;
     }
   }
+  return -1;
+}
+
+sp_sym sp_dsym_lookup(sp_DsymTab *t, const char *s, size_t n) {
+  uint32_t h = sp_dsym_hash(s, n);
+  sp_sym id = sp_dsym_static(t, s, n, h);
+  if (id >= 0) return id;
+  int f = sp_dsym_find(t, s, n, h);
+  return f < 0 ? -1 : (sp_sym)(t->base + f);
+}
+
+sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
+  uint32_t h = sp_dsym_hash(s, n);
+  sp_sym id = sp_dsym_static(t, s, n, h);
+  if (id >= 0) return id;
   int f = sp_dsym_find(t, s, n, h);
   __atomic_store_n(&sp_dsym_first, t->base, __ATOMIC_RELAXED);
   return (sp_sym)(t->base + (f >= 0 ? f : sp_dsym_add(t, s, n, h)));

@@ -3414,6 +3414,14 @@ int builtin_recv_owner_classes(const char *name, const char **out, int cap) {
   }
   return n;
 }
+void builtin_each_method_name(void (*fn)(void *, const char *), void *data) {
+  for (size_t i = 0; i < sizeof sp_builtin_arity_tbl / sizeof sp_builtin_arity_tbl[0]; i++)
+    if (sp_builtin_arity_tbl[i].m) fn(data, sp_builtin_arity_tbl[i].m);
+  for (size_t i = 0; i < sizeof sp_builtin_arity_spec_tbl / sizeof sp_builtin_arity_spec_tbl[0]; i++)
+    if (sp_builtin_arity_spec_tbl[i].m) fn(data, sp_builtin_arity_spec_tbl[i].m);
+  for (size_t i = 0; i < sizeof sp_builtin_cmeth_arity_spec_tbl / sizeof sp_builtin_cmeth_arity_spec_tbl[0]; i++)
+    if (sp_builtin_cmeth_arity_spec_tbl[i].m) fn(data, sp_builtin_cmeth_arity_spec_tbl[i].m);
+}
 int builtin_method_names(const char *cls, const char **out, int cap) {
   if (!cls) return 0;
   if (!bi_arity_ready) bi_arity_init();

@@ -1,6 +1,9 @@
 #ifndef SPINEL_RUBY_ENCODING_H
 #define SPINEL_RUBY_ENCODING_H
 #include <ruby.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Encoding operations arrive with the runtime API; no CRuby layout leaks. */
 typedef struct sp_cext_encoding rb_encoding;
 enum { ENC_CODERANGE_UNKNOWN = 0, ENC_CODERANGE_7BIT = 1,
@@ -18,6 +21,7 @@ rb_encoding *rb_enc_compatible(VALUE, VALUE);
 rb_encoding *rb_enc_check(VALUE, VALUE);
 rb_encoding *rb_enc_get(VALUE);
 rb_encoding *rb_enc_find(const char *);
+VALUE rb_check_symbol_cstr(const char *, long, rb_encoding *);
 int rb_enc_find_index(const char *);
 rb_encoding *rb_enc_from_index(int);
 int rb_enc_to_index(rb_encoding *);
@@ -64,4 +68,7 @@ int rb_enc_mbmaxlen(rb_encoding *);
 /* the character at p before e and its byte length, raising ArgumentError on an
  * empty or invalid sequence as CRuby does */
 unsigned int rb_enc_codepoint_len(const char *, const char *, int *, rb_encoding *);
+#ifdef __cplusplus
+}
+#endif
 #endif

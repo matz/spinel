@@ -80,6 +80,7 @@ void sp_cext_yield_last(sp_Proc *, int);
 extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
+extern sp_DsymTab *sp_cext_symbols;
 extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);

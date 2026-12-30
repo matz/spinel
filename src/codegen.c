@@ -32800,8 +32800,95 @@ static int cext_package_data(Compiler *c, int k) {
   return 0;
 }
 
+/* Is `s` made of the marks the compiler renames a method with: a conditional
+   def's arm (#__cond1, #__conda1) or an inherited initialize (#__alias1_2)? */
+static int cext_renamed_mark(const char *s) {
+  while (*s) {
+    int alias = !strncmp(s, "#__alias", 8);
+    if (!alias && strncmp(s, "#__cond", 7)) return 0;
+    s += alias ? 8 : 7;
+    if (!alias && *s == 'a') s++;
+    size_t digits = strspn(s, "0123456789");
+    if (!digits) return 0;
+    s += digits;
+    if (alias) {
+      if (*s != '_' || !(digits = strspn(s + 1, "0123456789"))) return 0;
+      s += 1 + digits;
+      if (!strncmp(s, "_super", 6)) s += 6;
+    }
+  }
+  return 1;
+}
+static void cext_symbol_name(void *data, const char *name) {
+  if (!name) return;
+  /* (a method the compiler renamed is the program's name up to the mark; a
+     String's define_method may spell a "#" of its own) */
+  const char *mark = strstr(name, "#__");
+  size_t len = mark && cext_renamed_mark(mark) ? (size_t)(mark - name) : strlen(name);
+  if (!len) return;
+  char *own = sp_xstrdup(name);
+  own[len] = '\0';
+  comp_sym_intern((Compiler *)data, own);
+  free(own);
+}
+/* (ivars[0..nmembers) back a Struct's or Data's members, which are no instance variables) */
+static int cext_member_name(const ClassInfo *ci, const char *name) {
+  for (int i = 0; i < ci->nmembers && i < ci->nivars; i++)
+    if (ci->ivars[i] && ci->ivars[i][0] == '@' && sp_streq(ci->ivars[i] + 1, name)) return 1;
+  return 0;
+}
+/* (the methods made for a Struct or Data read a member as "@name") */
+static int cext_member_ivar(const Compiler *c, const char *name) {
+  if (name[0] != '@') return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (cext_member_name(&c->classes[k], name + 1)) return 1;
+  return 0;
+}
+/* attr_reader and attr_writer name the method and the instance variable */
+static void cext_symbol_attrs(Compiler *c, const ClassInfo *members, char **names, int n, int writer) {
+  for (int i = 0; i < n; i++) {
+    Buf b = {0};
+    if (!members || !cext_member_name(members, names[i])) { buf_printf(&b, "@%s", names[i]); cext_symbol_name(c, b.p); b.len = 0; }
+    buf_printf(&b, "%s%s", names[i], writer ? "=" : ""); cext_symbol_name(c, b.p);
+    free(b.p);
+  }
+}
+/* The Symbols CRuby already has for rb_check_symbol_cstr to find, as far as
+   the compiler knows them: the program's names, its classes' methods and
+   instance variables, and the builtins' method names. */
+static void intern_cext_symbols(Compiler *c) {
+  if (!c->cext_symbol_lookup) return;
+  /* (not the recorded declarations' own names, which the program never wrote) */
+  for (int id = 0; id < c->nt->count; id++) {
+    /* (a block's own local has a slot name; take the one the program wrote) */
+    const char *name = nt_str(c->nt, id, "name");
+    const char *written = name ? nt_slot_written(c->nt, name) : NULL;
+    if (written) name = written;
+    else if (name) name = nt_wname(c->nt, id);
+    if (!nt_int(c->nt, id, "cext_synthetic", 0) &&
+        !(name && (sp_streq(name, "__cext_args") || sp_streq(name, "__cext_block") || cext_member_ivar(c, name))))
+      cext_symbol_name(c, name);
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    /* (each name of the path is a Symbol; the path is none) */
+    const char *path = class_ruby_name(c, k), *leaf = path;
+    for (const char *s = path; s && *s; s++) if (s[0] == ':' && s[1] == ':') leaf = s + 2;
+    if (!ci->is_anon_struct) cext_symbol_name(c, leaf);   /* (StructAnon_<n> is the compiler's) */
+    for (int i = ci->nmembers; i < ci->nivars; i++) cext_symbol_name(c, ci->ivars[i]);
+    cext_symbol_attrs(c, ci, ci->readers, ci->nreaders, 0);
+    cext_symbol_attrs(c, ci, ci->writers, ci->nwriters, 1);
+    cext_symbol_attrs(c, NULL, ci->sg_readers, ci->nsg_readers, 0);
+    cext_symbol_attrs(c, NULL, ci->sg_writers, ci->nsg_writers, 1);
+  }
+  /* (a method a String names, as define_method's) */
+  for (int i = 0; i < c->nscopes; i++)
+    if (!scope_is_detached(&c->scopes[i])) cext_symbol_name(c, c->scopes[i].name);
+  builtin_each_method_name(cext_symbol_name, c);
+}
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
+  intern_cext_symbols(c);
     buf_puts(b, "static const char *_sp_cext_mod_name(sp_Class c) { return sp_str_frozen_name(sp_class_name_or_nil(c)); }\n");
     int package_data = 0;
     for (int k = 0; k < c->nclasses; k++) if (cext_package_data(c, k)) {
@@ -32885,6 +32972,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "static void _sp_cext_setup(void) {\n"
                  "sp_cext_catch_fn = _sp_cext_catch;\n"
                  "sp_cext_throw_fn = _sp_cext_throw;\n"
+                 "sp_cext_symbols = &sp_dsym_tab;\n"
                  "sp_cext_dispatch_fn = _sp_cext_dispatch;\n"
                  "sp_cext_exception_new_fn = _sp_cext_exception_new;\n"
                  "sp_cext_class_lookup_fn = _sp_cext_class_lookup;\n"

@@ -393,8 +393,10 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 2); owner_open(c, site, &b, text(c, site, av[0]));
         const char *mod = text(c, site, av[1]); path(c, site, mod);
         buf_printf(&b, "%s %s\nend\n", name + 7, mod);
-      } else if (sp_streq(name, "__cext_ivar") || sp_streq(name, "__cext_eval") || sp_streq(name, "__cext_constant_reads")) {
-        need(c, site, ac, sp_streq(name, "__cext_constant_reads") ? 0 : 1);
+      } else if (sp_streq(name, "__cext_ivar") || sp_streq(name, "__cext_eval") || sp_streq(name, "__cext_constant_reads") ||
+                 sp_streq(name, "__cext_symbol_lookup")) {
+        if (sp_streq(name, "__cext_symbol_lookup")) c->cext_symbol_lookup = 1;
+        need(c, site, ac, sp_streq(name, "__cext_constant_reads") || sp_streq(name, "__cext_symbol_lookup") ? 0 : 1);
         buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_link")) {
         /* A bundled package's extension, built by make (packages/<pkg>/

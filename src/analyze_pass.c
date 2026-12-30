@@ -14342,6 +14342,7 @@ typedef struct {
   signed char unnamed;  /* may a local be read by no name? -1 unasked */
   signed char plain_eq; /* scv_class_compares_builtin's answer: -1 unasked */
   SpStrSet defs;        /* the names of the program's defs, filled at the scan's start */
+  SpStrSet kept, moved; /* the constant names scv_const_stays was asked: a builtin's, and not */
 } Scv;
 
 /* The node that holds the scope `u` is in: a def, class, module, singleton
@@ -14530,6 +14531,15 @@ static int scv_class_compares_builtin(Scv *s) {
   s->plain_eq = 1;
   return 1;
 }
+/* elab_const_stays_builtin, asked once a name: each ask reads every call of
+   the program */
+static int scv_const_stays(Scv *s, const char *n) {
+  if (sp_strset_has(&s->kept, n)) return 1;
+  if (sp_strset_has(&s->moved, n)) return 0;
+  int ok = elab_const_stays_builtin(s->c, n);
+  sp_strset_add_ref(ok ? &s->kept : &s->moved, n, 16);
+  return ok;
+}
 /* Is every value of expression e a class or a module: a constant naming one
    of the program's classes or a builtin one, `x.class`, or a local all of
    whose writes are such? */
@@ -14544,7 +14554,7 @@ static int scv_leaf_no_class(const VpLeaf *leaf, void *ud) {
   if (nt_is_const_ref_kind(k)) {
     const char *n = nt_str(nt, x, "name");
     return const_node_class_index(a->s->c, x) < 0 &&
-           !(k == NK_ConstantReadNode && is_builtin_class_name(n) && elab_const_stays_builtin(a->s->c, n));
+           !(k == NK_ConstantReadNode && is_builtin_class_name(n) && scv_const_stays(a->s, n));
   }
   if (k == NK_CallNode)
     return !nt_name_is(nt, x, SYM_CLASS) || nt_ref(nt, x, "receiver") < 0 || nt_ref(nt, x, "arguments") >= 0 ||
@@ -14870,7 +14880,7 @@ static int class_value_sealed(Compiler *c, int cid) {
       const char *rn = nt_str(nt, rc, "name");
       /* (json's loader is Ruby source this scan reads, where JSON is the module that source opens) */
       int jm = rn && sp_streq(rn, "JSON") ? const_node_class_index(c, rc) : -1;
-      if (jm >= 0 && comp_class_is_module(c, &c->classes[jm]) && elab_const_stays_builtin(c, "JSON")) continue;
+      if (jm >= 0 && comp_class_is_module(c, &c->classes[jm]) && scv_const_stays(&s, "JSON")) continue;
       if (rn && (sp_streq(rn, "Marshal") || sp_streq(rn, "YAML") || sp_streq(rn, "Psych") || sp_streq(rn, "JSON"))) { s.all = 1; break; }
     }
     if (str_in(un, scv_producers)) {
@@ -14936,6 +14946,7 @@ static int class_value_sealed(Compiler *c, int cid) {
   if (s.all) memset(s.unseal, 1, (size_t)c->nclasses);
   free(parent); free(seen); free(s.core_names); free(s.given);
   free(s.home); free(s.loc.lref_tab); free(s.loc.read_next); sp_strset_free_refs(&s.defs);
+  sp_strset_free_refs(&s.kept); sp_strset_free_refs(&s.moved);
   ap->scv.count = nt->count; ap->scv.ver = nt->version; ap->scv.n = c->nclasses;
   ap->scv.unseal = s.unseal;
   return !s.unseal[cid];

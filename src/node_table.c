@@ -3165,7 +3165,8 @@ int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud) {
     if (act == NT_WALK_SKIP) continue;
     const SpNode *nd = &nt->nodes[cur.id];
     int nrefs = nt_node_ref_count(nd);
-    int need = nrefs + (NT_HARR_TAG(nd) ? nd->harr_n : 0);
+    int need = nrefs + (NT_HARR_TAG(nd) ? nd->harr_n : 0) +
+               (__builtin_expect(nt->ref_views_n > 0, 0) ? NT_HREF_COUNT : 0);
     for (int i = 0; i < nd->na; i++) need += nd->a[i].n;
     if (need == 0) continue;
     if (top + need > cap) {
@@ -3192,9 +3193,27 @@ int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud) {
         if (ids[j] >= 0) stk[top++] = (NtWalkItem){ ids[j], ndepth };
       }
     }
+    if (__builtin_expect(nt->ref_views_n > 0, 0)) {
+      unsigned extra = 0;
+      for (int vi = nt->ref_views_n - 1; vi >= 0; vi--) {
+        if (nt->ref_views[vi].id != cur.id) continue;
+        int sl = nt->ref_views[vi].slot;
+        if (((nd->rmask >> sl) & 1) || ((extra >> sl) & 1)) continue;
+        extra |= (1u << sl);
+        if (nt->ref_views[vi].val >= 0) stk[top++] = (NtWalkItem){ nt->ref_views[vi].val, ndepth };
+      }
+    }
     for (int i = nrefs - 1; i >= 0; i--) {
       int loc = nt_node_ref_locate(nd, i);
-      int ch = loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+      int ch;
+      if (loc >= 0) {
+        if (__builtin_expect(nt->ref_views_n > 0, 0) && nt_ref_view_get(nt, cur.id, loc, &ch))
+          ;
+        else
+          ch = nd->href[loc];
+      } else {
+        ch = nd->r[-loc - 1].ref;
+      }
       if (ch >= 0) stk[top++] = (NtWalkItem){ ch, ndepth };
     }
   }

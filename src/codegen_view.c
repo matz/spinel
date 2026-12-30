@@ -693,8 +693,8 @@ int view_push_sn_hide(Compiler *c, int id) {
    one nested emission without mutating NodeTable storage, edits, or parent
    maps. Unwound automatically on refusal via view_unwind. */
 int view_push_ref(Compiler *c, int id, const char *key, int child) {
-  int idx = nt_ref_view_push((NodeTable *)c->nt, id, key, child);
-  int tok = view_open_mark(VK_REF, id, idx, key);
+  int tok = view_open_mark(VK_REF, id, -1, key);
+  view_stack[tok].saved = nt_ref_view_push((NodeTable *)c->nt, id, key, child);
   view_stack[tok].c = c;
   view_nodes++;
   return tok;

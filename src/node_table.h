@@ -1903,10 +1903,11 @@ void       nt_replace_arr_in_place(NodeTable *nt, int parent, int old_child, int
 typedef struct {
   int id, phase, i, j, nr, na, n;
   const int *arr;
+  uint8_t extra_mask;
 } NtChildIter;
 
 static inline NtChildIter nt_children(const NodeTable *nt, int id) {
-  NtChildIter it = { id, 0, 0, 0, nt_num_refs(nt, id), nt_num_arrs(nt, id), 0, NULL };
+  NtChildIter it = { id, 0, 0, 0, nt_num_refs(nt, id), nt_num_arrs(nt, id), 0, NULL, 0 };
   return it;
 }
 
@@ -1916,7 +1917,24 @@ static inline int nt_child_next(const NodeTable *nt, NtChildIter *it, int *out) 
       int ch = nt_ref_at(nt, it->id, it->i++);
       if (ch >= 0) { *out = ch; return 1; }
     }
-    it->phase = 1;
+    if (nt->ref_views_n > 0 && it->id >= 0 && it->id < nt->count) {
+      it->phase = 1;
+      it->i = nt->ref_views_n - 1;
+      it->extra_mask = nt->nodes[it->id].rmask;
+    } else {
+      it->phase = 2;
+      it->i = 0;
+    }
+  }
+  if (it->phase == 1) {
+    while (it->i >= 0) {
+      const NtRefView *rv = &nt->ref_views[it->i--];
+      if (rv->id != it->id) continue;
+      if ((it->extra_mask >> rv->slot) & 1u) continue;
+      it->extra_mask |= (uint8_t)(1u << rv->slot);
+      if (rv->val >= 0) { *out = rv->val; return 1; }
+    }
+    it->phase = 2;
     it->i = 0;
   }
   for (;;) {

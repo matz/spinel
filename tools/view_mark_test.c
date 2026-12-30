@@ -28,17 +28,24 @@ int main(void) {
   view_unwind(outer);
   assert(view_depth() == 0 && !g_argov.n);
 
-  /* Ref views override nt_ref and nt_ref_at without mutating NodeTable storage
-     or edits, support nested shadowing, and unwind cleanly on refusal. */
+  /* Ref views override nt_ref, nt_ref_at, and preorder walks without mutating
+     NodeTable storage or edits, support nested shadowing, and unwind cleanly
+     on refusal. */
   int call = nt_new_kind(nt, NK_CallNode);
   int blk = nt_new_kind(nt, NK_BlockNode);
   int body = nt_new_kind(nt, NK_StatementsNode);
+  int brk = nt_new_kind(nt, NK_BreakNode);
   int args0 = nt_new_kind(nt, NK_ArgumentsNode);
   int args1 = nt_new_kind(nt, NK_ArgumentsNode);
+  int bare_call = nt_new_kind(nt, NK_CallNode);
+  nt_node_set_arr(nt, body, "body", &brk, 1);
   nt_node_set_ref(nt, call, "arguments", args0);
   nt_node_set_ref(nt, call, "block", blk);
   nt_node_set_ref(nt, blk, "body", body);
   unsigned long edits_before = nt->edits;
+
+  assert(nt_subtree_has_kind(nt, call, NK_BreakNode));
+  assert(nt_subtree_contains(nt, call, brk));
 
   ViewMark rmark = view_mark();
   int t_args = view_push_ref(c, call, "arguments", args1);
@@ -51,12 +58,43 @@ int main(void) {
   assert(nt_ref_at(nt, call, 0) == args1);
   assert(nt_ref_at(nt, call, 1) == -1);
   assert(nt_ref_at(nt, blk, 0) == -1);
+  assert(!nt_subtree_has_kind(nt, call, NK_BreakNode));
+  assert(!nt_subtree_contains(nt, call, brk));
 
-  /* Nested shadow on same (id, key) restores prior override on pop. */
+  /* Nested shadow on same (id, key) restores prior override on pop, and
+     preorder walk observes both the shadowed ref and restored hidden ref. */
   int t_blk2 = view_push_ref(c, call, "block", body);
   assert(nt_ref(nt, call, "block") == body);
+  assert(nt_subtree_has_kind(nt, call, NK_BreakNode));
+  assert(nt_subtree_contains(nt, call, brk));
   view_pop(c, t_blk2);
   assert(nt_ref(nt, call, "block") == -1);
+  assert(!nt_subtree_has_kind(nt, call, NK_BreakNode));
+
+  /* Ref view on a hot slot not originally present in nd->rmask is walked by
+     both nt_walk_preorder and nt_children, and inner -1 shadows outer view. */
+  assert(!nt_subtree_has_kind(nt, bare_call, NK_BreakNode));
+  int t_bare = view_push_ref(c, bare_call, "block", body);
+  assert(nt_subtree_has_kind(nt, bare_call, NK_BreakNode));
+  {
+    int ch = -1, nch = 0, saw_body = 0;
+    for (NtChildIter it = nt_children(nt, bare_call); nt_child_next(nt, &it, &ch); ) {
+      nch++;
+      if (ch == body) saw_body = 1;
+    }
+    assert(nch == 1 && saw_body == 1);
+  }
+  int t_bare_hide = view_push_ref(c, bare_call, "block", -1);
+  assert(!nt_subtree_has_kind(nt, bare_call, NK_BreakNode));
+  {
+    int ch = -1, nch = 0;
+    for (NtChildIter it = nt_children(nt, bare_call); nt_child_next(nt, &it, &ch); ) nch++;
+    assert(nch == 0);
+  }
+  view_pop(c, t_bare_hide);
+  assert(nt_subtree_has_kind(nt, bare_call, NK_BreakNode));
+  view_pop(c, t_bare);
+  assert(!nt_subtree_has_kind(nt, bare_call, NK_BreakNode));
 
   /* Unwind restores all open ref views and leaves edits untouched. */
   (void)t_args; (void)t_blk; (void)t_body;
@@ -65,6 +103,27 @@ int main(void) {
   assert(nt_ref(nt, call, "arguments") == args0);
   assert(nt_ref(nt, call, "block") == blk);
   assert(nt_ref(nt, blk, "body") == body);
+  assert(nt_subtree_has_kind(nt, call, NK_BreakNode));
+
+  /* Capacity exhaustion on view_push_ref during a recovering refusal must not
+     leak an unowned ref_views entry or abort view_unwind. */
+  ViewMark cap_mark = view_mark();
+  view_push_ref(c, call, "block", -1);
+  while (view_depth() < 256) view_push_sn_hide(c, call);
+  assert(nt->ref_views_n == 1);
+  int recovered = 0;
+  g_unsup.probe = 1;
+  if (setjmp(g_unsup.recover) == 0) {
+    view_push_ref(c, call, "arguments", args1);
+  } else {
+    recovered = 1;
+  }
+  g_unsup.probe = 0;
+  assert(recovered == 1);
+  assert(nt->ref_views_n == 1);
+  view_unwind(cap_mark);
+  assert(view_depth() == 0 && nt->ref_views_n == 0);
+  assert(nt_ref(nt, call, "block") == blk);
 
   comp_free(c);
   nt_free(nt);

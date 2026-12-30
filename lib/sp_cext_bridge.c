@@ -663,6 +663,12 @@ void *ruby_xrealloc2(void *pointer,size_t count,size_t size) {
     if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"realloc: possible integer overflow");
     return ruby_xrealloc(pointer,count*size);
 }
+ID rb_sym2id(VALUE symbol) {
+    Check_Type(symbol,T_SYMBOL);
+    return SYM2ID(symbol);
+}
+VALUE rb_id2sym(ID id) { return ID2SYM(id); }
+VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
 VALUE rb_sym2str(VALUE symbol) {
     if(!SYMBOL_P(symbol))rb_raise(rb_eTypeError,"expected a Symbol");
     return sp_cext_value(sp_cext_sym2str((sp_sym)SYM2ID(symbol)));

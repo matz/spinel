@@ -556,6 +556,9 @@ VALUE rb_path2class(const char *path) {
 VALUE rb_ary_delete(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_delete"); }
 VALUE sp_cext_obj_write(VALUE o,VALUE *s,VALUE v) { (void)o;(void)s;(void)v;DENIED("RB_OBJ_WRITE"); }
 void sp_cext_obj_written(VALUE o,VALUE v) { (void)o;(void)v;DENIED("RB_OBJ_WRITTEN"); }
+ID rb_sym2id(VALUE v) { (void)v;DENIED("rb_sym2id"); }
+VALUE rb_id2sym(ID id) { (void)id;DENIED("rb_id2sym"); }
+VALUE rb_id2str(ID id) { (void)id;DENIED("rb_id2str"); }
 VALUE rb_sym2str(VALUE v) { (void)v;DENIED("rb_sym2str"); }
 VALUE rb_str_plus(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_plus"); }
 int rb_str_cmp(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_cmp"); }

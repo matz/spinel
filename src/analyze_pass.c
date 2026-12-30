@@ -32508,7 +32508,7 @@ int desugar_class_eval_value(Compiler *c) {
   int n0 = nt->count;
   int *calls, ncalls = an_calls_named_if(c, is_eval_exec_family, n0, &calls);
   int *parent_map = NULL;
-  int own_ie = -1, own_iexec = -1;
+  int own_ie = -1, own_iexec = -1, own_ieval = -1;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -32598,6 +32598,17 @@ int desugar_class_eval_value(Compiler *c) {
       if (sp_streq(nm, "instance_exec") || !own_iexec) {
         nt_node_set_str(nt, id, "name", "instance_exec");
         changed = changed || !sp_streq(nm, "instance_exec");
+        continue;
+      }
+    }
+    /* (an eval's block takes the class as its one argument: instance_eval's splice binds such parameters to it, and
+       runs a body that puts nothing on a class as class_eval does) */
+    else if (block_has_defaulted_params(nt, blk)) {
+      if (ie) continue;
+      if (own_ieval < 0) own_ieval = program_may_name_method(nt, "instance_eval");
+      if (!own_ieval && !nt_subtree_has_kind(nt, body, NK_AliasMethodNode) && !nt_subtree_has_kind(nt, body, NK_UndefNode)) {
+        nt_node_set_str(nt, id, "name", "instance_eval");
+        changed = 1;
         continue;
       }
     }
@@ -33214,6 +33225,12 @@ static int ie_subtree_needs_self(Compiler *c, int node, const char *rcls, int de
   return 0;
 }
 
+/* The receiverless calls of an instance_eval's block, in its body and its parameters' defaults, on the rebound self
+   (ie_subtree_self_calls). */
+static int ie_block_self_calls(Compiler *c, int blk, int body, const char *rcls) {
+  int prms = nt_ref(c->nt, blk, "parameters");
+  return ie_subtree_self_calls(c, body, rcls, 0) | (prms >= 0 ? ie_subtree_self_calls(c, prms, rcls, 0) : 0);
+}
 /* instance_eval / instance_exec with a block on a BUILTIN receiver: splice the
    body inline with self bound to a temp (#2634). User-object receivers keep
    the dedicated codegen path (ie_direct), which handles their ivars/methods.
@@ -33286,7 +33303,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
       int blk = nt_ref(nt, id, "block");
       int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
       if (body >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode))
-        changed |= ie_subtree_self_calls(c, body, rt == TY_NIL ? "NilClass" : NULL, 0);
+        changed |= ie_block_self_calls(c, blk, body, rt == TY_NIL ? "NilClass" : NULL);
       continue;
     }
     /* builtin value receivers only; user objects ride ie_direct, and an
@@ -33311,7 +33328,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
       changed |= ie_exc_ivars(c, nt_ref(nt, blk, "parameters"), 0);
     }
     if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) {
-      changed |= ie_subtree_self_calls(c, body, NULL, 0);
+      changed |= ie_block_self_calls(c, blk, body, NULL);
       continue;
     }
     const char *ie_rcls = NULL;
@@ -33323,7 +33340,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
                        : rt == TY_PROC ? "Proc" : rt == TY_METHOD ? "Method"
                        : rt == TY_MATCHDATA ? "MatchData" : builtin_class_of_type(rt);
       ie_rcls = rcls;
-      changed |= ie_subtree_self_calls(c, body, rcls, 0);
+      changed |= ie_block_self_calls(c, blk, body, rcls);
       if (ie_subtree_needs_self(c, nt_ref(nt, blk, "parameters"), rcls, 0) ||
           ie_subtree_needs_self(c, body, rcls, 0))
         continue;

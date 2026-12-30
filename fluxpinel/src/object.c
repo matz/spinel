@@ -4995,9 +4995,18 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       /* (a to_str runs once, and before the text of the class is made, which it could free) */
       a = sp_box_sym(sp_sym_intern(fx_name_arg(a)));
       if (fx_method_value_new(r, a, name[0] == 'p', out)) return 1;
-      const char *on = r.tag == SP_TAG_CLASS ? sp_sprintf("#<Class:%s>", fx_class_value(r)->name)
-                                            : fx_class_of(r)->name;
-      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", sp_sym_to_s((sp_sym)a.v.i), on));
+      FxClass *on = r.tag == SP_TAG_CLASS ? fx_meta_of(fx_class_value(r)) : fx_lookup_class(r);
+      sp_sym sym = (sp_sym)a.v.i;
+      const char *mn = sp_sym_to_s(sym);
+      const FxMethod *hidden = NULL;
+      if (name[0] == 'p')
+        hidden = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), sym) : fx_find_method(on, sym);
+      sp_exc_stage_recv(fx_class_box(on));
+      sp_exc_stage_name(mn);
+      if (hidden && hidden->vis != FX_VIS_PUBLIC)
+        sp_raise_cls("NameError", sp_sprintf("method '%s' for class '%s' is %s", mn, on->name,
+                                             hidden->vis == FX_VIS_PRIVATE ? "private" : "protected"));
+      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", mn, on->name));
     }
     if (!strcmp(name, "singleton_method")) {
       sp_sym s = sp_sym_intern(fx_name_arg(a));

@@ -16819,6 +16819,7 @@ int cmr_opt_begin(Compiler *c) {
   if (on) container_memo_drop_typed(c);
   g_cmr_opt = on;
   cl_stale_reset();
+  cplan_new_initializers_drop();
   return on;
 }
 void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
@@ -16826,7 +16827,8 @@ void cmr_opt_drop_typed(Compiler *c) { container_memo_drop_typed(c); }
 int cmr_opt_exit(Compiler *c, int *opt) {
   if (!*opt) return 1;
   *opt = 0; g_cmr_opt = 0;
-  int ok = cl_stale_hold(c);
+  int ok = cplan_new_initializers_hold(c) && cl_stale_hold(c);
+  cplan_new_initializers_drop();
   cl_stale_reset();
   container_memo_drop_typed(c);
   /* (and what was inferred off an answer that no longer holds: the iteration afresh derives it again) */
@@ -16836,6 +16838,7 @@ int cmr_opt_exit(Compiler *c, int *opt) {
 void cmr_opt_end(Compiler *c, int *opt) {
   if (!*opt) return;
   *opt = 0; g_cmr_opt = 0;
+  cplan_new_initializers_drop();
   cl_stale_reset();
   container_memo_drop_typed(c);
 }

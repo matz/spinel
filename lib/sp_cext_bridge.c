@@ -1792,6 +1792,8 @@ static const char *required_id_name(ID id) {
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
 }
+int rb_cloexec_pipe(int fds[2]) { return sp_io_make_pipe(fds); }
+int rb_pipe(int *fds) { return rb_cloexec_pipe(fds); }
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }

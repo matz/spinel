@@ -141,6 +141,7 @@ module CextRecord
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
     rb_check_typeddata rb_class2name rb_class_real rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_cloexec_pipe
     rb_const_set
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
@@ -178,6 +179,7 @@ module CextRecord
     rb_check_frozen rb_error_frozen_object rb_error_frozen
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_pipe
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
     rb_str_tmp_new
     rb_str_conv_enc

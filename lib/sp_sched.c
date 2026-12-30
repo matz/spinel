@@ -6066,6 +6066,18 @@ int sp_cext_native_register(void (*unblock)(void *), void *data,int repeat) {
   SCHED_UNLOCK();
   return !pending;
 }
+int sp_cext_native_restore(void (*unblock)(void *), void *data, int repeat) {
+  SCHED_LOCK();
+  sp_thread *t = g_current;
+  int pending = t && t->fiber && sp_fiber_inject_pending(t->fiber);
+  if (t) {
+    t->cext_unblock = unblock;
+    t->cext_unblock_data = data;
+    t->cext_repeat_unblock = repeat;
+  }
+  SCHED_UNLOCK();
+  return !pending;
+}
 void sp_cext_native_unregister(void) {
   SCHED_LOCK();
   if (g_current) {

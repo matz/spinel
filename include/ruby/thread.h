@@ -11,5 +11,6 @@ int rb_thread_fd_select(int, rb_fdset_t *, rb_fdset_t *, rb_fdset_t *, struct ti
 typedef void rb_unblock_function_t(void *);
 #define RUBY_UBF_IO ((rb_unblock_function_t *)(intptr_t)-1)
 #define RUBY_UBF_PROCESS RUBY_UBF_IO
+void *rb_thread_call_with_gvl(void *(*)(void *), void *);
 void *rb_thread_call_without_gvl(void *(*)(void *), void *, rb_unblock_function_t *, void *);
 #endif

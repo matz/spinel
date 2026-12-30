@@ -25,6 +25,25 @@ static VALUE io_unlocked(VALUE self) {
     (void)self;rb_thread_call_without_gvl(pause_native,NULL,RUBY_UBF_IO,NULL);
     return INT2FIX(2);
 }
+static VALUE yield_again(VALUE self) {
+    return rb_yield(serialized(self));
+}
+static void *reentered(void *data) {
+    int *result = data;
+    int state;
+    VALUE value = rb_protect(yield_again, Qnil, &state);
+    if (!state && FIXNUM_P(value)) *result = FIX2INT(value);
+    return data;
+}
+static void *enter_ruby(void *data) {
+    return rb_thread_call_with_gvl(reentered, data);
+}
+static VALUE reenter(VALUE self) {
+    (void)self;
+    int result = 0;
+    void *ptr = rb_thread_call_without_gvl(enter_ruby, &result, NULL, NULL);
+    return ptr == &result ? INT2FIX(result) : Qnil;
+}
 static VALUE callback(VALUE self) { (void)self; return rb_yield(INT2FIX(3)); }
 static VALUE string_callback(VALUE self) {
     (void)self;
@@ -46,6 +65,23 @@ static VALUE protected_callback(VALUE self) {
     return result;
 }
 static int waiting, interrupted;
+static void *gvl_pause_native(void *data) {
+    (void)data;
+    poll(NULL, 0, 30);
+    return NULL;
+}
+static void *io_wait_after_gvl_native(void *data) {
+    __atomic_store_n(&waiting, 1, __ATOMIC_RELEASE);
+    rb_thread_call_with_gvl(gvl_pause_native, data);
+    pause_native(NULL);
+    poll(NULL, 0, -1);
+    return NULL;
+}
+static VALUE wait_io_after_gvl(VALUE self) {
+    (void)self;
+    rb_thread_call_without_gvl(io_wait_after_gvl_native, NULL, RUBY_UBF_IO, NULL);
+    return Qnil;
+}
 static void *io_wait_native(void *data) {
     (void)data;__atomic_store_n(&waiting,1,__ATOMIC_RELEASE);
     poll(NULL,0,-1);return NULL;
@@ -138,9 +174,11 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "wait_select", wait_select, 0);
     rb_define_singleton_method(module, "wait_io", wait_io, 0);
     rb_define_singleton_method(module, "wait_process", wait_process, 0);
+    rb_define_singleton_method(module, "wait_io_after_gvl", wait_io_after_gvl, 0);
     rb_define_singleton_method(module, "waiting?", waiting_p, 0);
     rb_define_singleton_method(module, "reset", reset, 0);
     rb_define_singleton_method(module, "serialized", serialized, 0);
+    rb_define_singleton_method(module, "reenter", reenter, 0);
     rb_define_singleton_method(module, "unlocked", unlocked, 0);
     rb_define_singleton_method(module, "io_unlocked", io_unlocked, 0);
     rb_define_singleton_method(module, "callback", callback, 0);

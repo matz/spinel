@@ -712,6 +712,10 @@ VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n
 /* a constant of the build, as the bridge answers it */
 int rb_ascii8bit_encindex(void) { return 0; }
 
+void *rb_thread_call_with_gvl(void *(*fn)(void *), void *data) {
+    (void)fn; (void)data;
+    DENIED("rb_thread_call_with_gvl");
+}
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {
     (void)fn; (void)data; (void)ubf; (void)ubf_data;

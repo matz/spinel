@@ -139,6 +139,36 @@ unsigned sp_cext_lock_suspend(void) { return 0; }
 void sp_cext_lock_resume(unsigned depth) { (void)depth; }
 #endif
 
+typedef struct {
+    unsigned depth;
+    rb_unblock_function_t *unblock;
+    void *data;
+    int repeat;
+} NativeCall;
+
+static SP_TLS NativeCall *native_call;
+
+void *rb_thread_call_with_gvl(void *(*function)(void *), void *data) {
+    NativeCall *call = native_call;
+    if (!call) return function(data);
+    native_call = NULL;
+    int depth = sp_native_callback_enter();
+#ifdef SP_THREADS
+    sp_cext_native_unregister();
+#endif
+    sp_cext_lock_resume(call->depth);
+    void *result = function(data);
+    sp_cext_lock_suspend();
+#ifdef SP_THREADS
+    /* A nested native call may have installed its own unblock function. */
+    if (!sp_cext_native_restore(call->unblock, call->data, call->repeat) && call->unblock)
+        call->unblock(call->data);
+#endif
+    sp_native_callback_leave(depth);
+    native_call = call;
+    return result;
+}
+
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
                                   rb_unblock_function_t *unblock, void *unblock_data) {
     void *result = NULL;
@@ -160,12 +190,16 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     int run = sp_cext_native_register(unblock, unblock_data,repeat);
 #else
     int run = 1;
-    (void)unblock; (void)unblock_data;
+    int repeat = 0;
 #endif
     if (run) {
+        NativeCall call = {depth, unblock, unblock_data, repeat};
+        NativeCall *outer = native_call;
+        native_call = &call;
         sp_native_enter();
         result = function(data);
         sp_native_leave();
+        native_call = outer;
 #ifdef SP_THREADS
         sp_cext_native_unregister();
 #endif

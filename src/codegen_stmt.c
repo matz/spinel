@@ -24262,8 +24262,18 @@ int next_value_emitted_boxed(Compiler *c, int id) {
 /* A `next` or `break` value emitted boxed, converted to the typed slot it
    is stored in: the call that makes it may be one inference gave no type,
    in an arm that cannot run. 0 for any other value or slot. */
-static int emit_jump_unboxed(Compiler *c, int node, TyKind slot, Buf *b) {
+static int emit_jump_unboxed(Compiler *c, int node, TyKind slot, const char *var, Buf *b) {
   Repr r = repr_of(c, node);
+  /* (a slot whose kind the loop state does not tell, var: a call that raises, `next x[0].zork`, is no value of it) */
+  if (slot == TY_UNKNOWN && nt_kind(c->nt, node) == NK_CallNode) {
+    Buf t; memset(&t, 0, sizeof t);
+    emit_expr(c, node, &t);
+    int never = t.p && text_diverges(t.p);
+    if (never) buf_printf(b, "({ (void)(%s); (__typeof__(%s)){0}; })", t.p, var);
+    else buf_puts(b, t.p ? t.p : "0");
+    free(t.p);
+    return 1;
+  }
   if (slot == TY_UNKNOWN || slot == TY_POLY || ty_is_untyped(slot) ||
       (r.kind != RK_BOXED && !(r.as_ty == TY_UNKNOWN && nt_kind(c->nt, node) == NK_CallNode)))
     return 0;
@@ -24379,7 +24389,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
            the cast, by the slot's kind; not every value, as a nil one into a
            plain Integer slot would take an oint's nil there) */
         else if (slot_takes_subclass(c, g_cg.loop.break_ty, repr_as_ty(c, bvargs[0]))) emit_expr_slot(c, bvargs[0], g_cg.loop.break_ty, b);
-        else if (emit_jump_unboxed(c, bvargs[0], g_cg.loop.break_ty, b)) { }
+        else if (emit_jump_unboxed(c, bvargs[0], g_cg.loop.break_ty, g_cg.loop.break_var, b)) { }
         else emit_expr(c, bvargs[0], b);
         buf_puts(b, ";\n");
       }
@@ -24442,7 +24452,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
           buf_puts(b, "sp_strface_b_box("); emit_expr(c, nv[0], b); buf_puts(b, ")");
         }
         else if (g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty)) emit_oint_expr(c, nv[0], g_cg.loop.next_ty, b);
-        else if (emit_jump_unboxed(c, nv[0], g_cg.loop.next_ty, b)) { }
+        else if (emit_jump_unboxed(c, nv[0], g_cg.loop.next_ty, g_cg.loop.next_var, b)) { }
         else if (ty_is_int_or_float(g_cg.loop.next_ty)) {
           /* a plain slot never holds a nil: the backstop */
           if (node_may_be_nil(c, nv[0])) refuse_nil_store(c, nv[0], g_cg.loop.next_ty, "a `next` value into a plain slot");

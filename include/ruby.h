@@ -379,6 +379,7 @@ VALUE rb_block_proc(void);
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
 VALUE rb_struct_new(VALUE, ...);
+#define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
 #define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
 #define NORETURN(x) __attribute__((__noreturn__)) x

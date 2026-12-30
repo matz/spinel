@@ -120,16 +120,27 @@ VALUE sp_cext_value(sp_RbVal value);
 sp_RbVal sp_cext_rbval(VALUE value);
 sp_RbVal sp_cext_held_value(VALUE value);
 VALUE sp_cext_small_bignum(sp_int n);
+int sp_cext_handle_p(VALUE value);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
 /* Restore depth but leave handles pinned for the enclosing C call. */
 #define SP_CEXT_KEEP_PINS ((size_t)-1)
-typedef struct { void *entries; size_t length, capacity, depth; sp_cext_frame frame; VALUE errinfo; sp_cext_jump jumped; } sp_cext_arena_context;
+typedef struct { void *entries; size_t length, capacity, depth, calls; void *kept; sp_cext_frame frame; VALUE errinfo; sp_cext_jump jumped; } sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
 void sp_cext_arena_context_load(const sp_cext_arena_context *);
 void sp_cext_arena_context_dispose(sp_cext_arena_context *);
 sp_cext_arena_mark sp_cext_arena_enter(void);
 sp_cext_arena_mark sp_cext_arena_snapshot(void);
 void sp_cext_arena_restore(sp_cext_arena_mark mark);
+/* The handles a callback with foreign data saved, held for the call of C
+   that owns the callback. */
+typedef struct sp_cext_kept sp_cext_kept;
+size_t sp_cext_call_enter(void);
+void sp_cext_call_leave(size_t level);
+sp_cext_kept *sp_cext_kept_current(void);
+void sp_cext_kept_release(sp_cext_kept *kept);
+int sp_cext_keep(sp_cext_kept *owner, sp_cext_arena_mark mark, int direct);
+int sp_cext_keep_calls(sp_cext_arena_context *ctx, sp_cext_arena_mark mark);
+void sp_cext_keep_strays(sp_cext_arena_mark mark);
 size_t sp_cext_handle_count(void);
 size_t sp_cext_handle_capacity(void);
 void sp_cext_mark_roots(void);

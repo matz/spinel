@@ -20,6 +20,7 @@ ids, arities, bridge = CextRecord.scan(<<~C)
   rb_eval_string("ENV['FLAG']");
 C
 check(ids == %w[@@count @other Error split strip], "bridge literal IDs")
+check(CextRecord.scan('rb_gv_get("$ab" "c"); rb_gv_set("abc", v);')[2]["globals"] == [["abc", 0], ["abc", 1]], "global names")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
@@ -33,7 +34,7 @@ check(CextRecord.scan("rb_path2class(name); rb_const_get(k, id);")[2]["host_open
 host = ->(api, paths: [], open: [], computed: false, ctors: []) { CextRecord.host_facts(api, paths, open, computed, ctors) }
 check(host.(%w[rb_ary_new rb_funcall rb_cObject rb_eArgError rb_path2class sqlite3_step]) == {"closed" => true},
       "closed host: builtin makers, a literal call, class objects, a library")
-check(host.(%w[rb_ary_new rb_gv_get]) == {"closed" => false, "open" => ["rb_gv_get"]}, "an unlisted function opens the host")
+check(host.(%w[rb_ary_new rb_unlisted]) == {"closed" => false, "open" => ["rb_unlisted"]}, "an unlisted function opens the host")
 check(host.(%w[rb_eval_string rb_catch]) == {"closed" => false, "open" => %w[rb_catch rb_eval_string]}, "listed open functions")
 check(host.(%w[rb_obj_class rb_class2name]) == {"closed" => true}, "rb_obj_class without an allocation")
 check(host.(%w[rb_obj_class rb_obj_alloc]) == {"closed" => false, "open" => ["rb_obj_class beside an allocation"]},
@@ -55,6 +56,11 @@ check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a 
   'rb_block_call(obj, id, 1, argv)' => "argument count",
   'rb_iv_get(obj, name)' => "literal",
   'rb_iv_set(obj, "@@bad", value)' => "instance variable",
+  'rb_gv_get(name)' => "literal",
+  'rb_gv_set("a; b", value)' => "global variable",
+  'rb_gv_get("$$name")' => "global variable",
+  'rb_gv_set("_", value)' => "$_ belongs to a method's frame",
+  'rb_gv_get("$LAST_READ_LINE")' => "$LAST_READ_LINE belongs to a method's frame",
   'rb_eval_string(code)' => "literal",
   'rb_to_id(value)' => "runtime-computed",
   'rb_check_id(&value)' => "runtime-computed",

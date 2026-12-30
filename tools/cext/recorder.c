@@ -345,6 +345,8 @@ int rb_const_defined(VALUE value,ID id) {
     Binding *b=binding(rb_cObject,name);
     return b && owner(b->value,"rb_const_defined")->builtin;
 }
+VALUE rb_gv_get(const char *s) { (void)s;DENIED("rb_gv_get"); }
+VALUE rb_gv_set(const char *s,VALUE v) { (void)s;return v; }
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
 VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {

@@ -14597,58 +14597,25 @@ void sp_sig_thread_dispatch(void) {
 #endif
 /* The default of SIGINT and SIGTERM, as CRuby's: an Interrupt (a SignalException
    "SIGTERM", #signo 15) raised where the signal arrived, so rescue and ensure
-   run. The handler is left by a jump, so its signal is unblocked first (as
-   sp_trap_call does). A trap the program sets replaces it (sp_signal_trap). Armed
-   by a program that starts no thread: the signal may arrive on any OS thread of a
-   scheduler, and the raise has to land in the main Ruby thread (#7202). */
+   run. The handler and its installer are lib/sp_cold.c's: they read only the
+   runtime's state, so no program compiles them. A trap the program sets
+   replaces it (sp_signal_trap). Armed by a program that starts no thread: the
+   signal may arrive on any OS thread of a scheduler, and the raise has to land
+   in the main Ruby thread (#7202). */
 #ifndef SPINEL_EXT_HOST
 extern volatile int sp_sig_pending_flag;
 extern volatile int sp_sig_default_pending[2];
 extern void (*sp_sig_default_raiser)(int);
 void sp_sig_poll_raise(void);   /* returns while sp_sig_default_pending[0] and sp_sig_default_pending[1] are 0, as after a collection a safe point was asked to run (sp_gc_poll_due) */
 SP_NORETURN void sp_sig_default_raise(int no);   /* lib/sp_cold.c */
-/* Raised at once only inside a blocking call (SP_SIG_BLOCKING): anywhere
-   else the program may be inside malloc, the collector or stdio, whose state
-   a raise would leave half-updated (#9222), so the signal is recorded for
-   the next safe point (sp_sig_poll_raise, sp_sig_run_pending).
-   sp_sig_default_pending has a slot for SIGINT and a slot for SIGTERM
-   (sp_sig_default_take). */
-static SP_O0_INLINE SP_UNUSED void sp_sig_default_handler(int no) {
-  if (!sp_sig_async_ok || SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) {
-    sp_sig_default_pending[no == SIGTERM] = 1;
-    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
-    return;
-  }
-  sp_sig_unblock(no, 0);
-  sp_sig_default_raise(no);
-}
+void sp_sig_default_handler(int no);   /* lib/sp_cold.c */
+void sp_sig_install_defaults(void);
 /* A program that starts threads: the same two raises, taken as a trap is
    and raised in the main thread (lib/sp_cold.c: sp_sig_threads_default). */
 void sp_sig_threads_default(void (*raiser)(int));
 static SP_UNUSED void sp_sig_install_thread_defaults(void) {
 #ifndef SP_NO_SIGNALS
   sp_sig_threads_default(sp_sig_default_raise);
-#endif
-}
-extern void (*sp_sig_default_handler_fn)(int);
-static SP_O0_INLINE SP_UNUSED void sp_sig_install_defaults(void) {
-#ifndef SP_NO_SIGNALS   /* a target with no signals (bare metal): nothing to install, and
-                           no handler reference keeps Interrupt / SignalException linked */
-  static const int sigs[] = { SIGINT, SIGTERM };
-  sp_sig_default_raiser = sp_sig_default_raise;
-  sp_sig_default_handler_fn = sp_sig_default_handler;
-  for (int i = 0; i < 2; i++) {
-    int no = sigs[i];
-    if (sp_trap_proc[no] || sp_trap_state[no]) continue;
-    /* a signal the process started with ignored (nohup, a job a shell
-       runs in the background) stays ignored, as CRuby's does */
-    struct sigaction sa;
-    if (sigaction(no, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) continue;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = sp_sig_default_handler;
-    sigemptyset(&sa.sa_mask);
-    sigaction(no, &sa, NULL);
-  }
 #endif
 }
 #endif

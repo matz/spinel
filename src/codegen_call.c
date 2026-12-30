@@ -17475,6 +17475,8 @@ static int vis_call_operands(Compiler *c, int id, int *ops, char *spread, int ca
     if (k == NK_SplatNode) {
       int e = nt_ref(nt, argv[i], "expression"), later = 0;
       for (int j = i + 1; j < argc && !later; j++) later = vis_operand_may_run(c, argv[j]);
+      /* (the binder's own rule: such a splat is read after what follows it) */
+      if (later && call_reads_splat_late(c, argv, argc)) later = 0;
       if (e < 0) continue;
       TyKind at = repr_of(c, e).as_ty;
       if (later && ty_is_array(at) && !splat_copy_fn(at)) return -1;

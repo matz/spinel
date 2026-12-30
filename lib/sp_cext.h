@@ -75,6 +75,8 @@ extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const s
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
+extern sp_Class (*sp_cext_superclass_fn)(sp_Class);
+extern sp_PolyArray *(*sp_cext_ancestors_fn)(sp_Class);
 extern void *(*sp_cext_class_alloc_fn)(int);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern const char *(*sp_cext_mod_name_fn)(sp_Class);

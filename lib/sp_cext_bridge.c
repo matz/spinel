@@ -46,6 +46,8 @@ sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 const char *(*sp_cext_mod_name_fn)(sp_Class);
 void *(*sp_cext_object_alloc_fn)(int);
 void *(*sp_cext_class_alloc_fn)(int);
+sp_Class (*sp_cext_superclass_fn)(sp_Class);
+sp_PolyArray *(*sp_cext_ancestors_fn)(sp_Class);
 static sp_cext_extension *binding;
 static size_t next_function, next_constant, next_anonymous;
 /* Volatile journal fields survive longjmp; each nested Init owns only its
@@ -615,6 +617,19 @@ VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {
     if(sp_poly_is_a_hook_lib && k.cls_id!=SP_CLASS_BY_NAME &&
        sp_poly_is_a_hook_lib(sp_cext_rbval(value),(sp_Class){k.cls_id,NULL}))return Qtrue;
     return rb_class_inherited_p(rb_obj_class(value),klass)==Qtrue ? Qtrue : Qfalse;
+}
+extern sp_Class sp_builtin_superclass(sp_Class);
+static sp_Class checked_class(VALUE v) {
+    sp_RbVal value=sp_cext_rbval(v);
+    if(value.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"class or module required");
+    return sp_unbox_class(value);
+}
+VALUE rb_class_superclass(VALUE v) {
+    sp_Class k=checked_class(v);
+    return sp_cext_value(sp_box_class(k.cls_id>=0 ? sp_cext_superclass_fn(k) : sp_builtin_superclass(k)));
+}
+VALUE rb_mod_ancestors(VALUE v) {
+    return sp_cext_value(sp_box_poly_array(sp_cext_ancestors_fn(checked_class(v))));
 }
 VALUE rb_class_inherited_p(VALUE a,VALUE b) {
     sp_RbVal x=sp_cext_rbval(a),y=sp_cext_rbval(b);

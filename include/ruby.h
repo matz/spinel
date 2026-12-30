@@ -266,6 +266,8 @@ const char *rb_obj_classname(VALUE);
 VALUE rb_obj_is_instance_of(VALUE, VALUE);
 VALUE rb_obj_is_proc(VALUE);
 VALUE rb_obj_is_kind_of(VALUE, VALUE);
+VALUE rb_class_superclass(VALUE);
+VALUE rb_mod_ancestors(VALUE);
 VALUE rb_class_inherited_p(VALUE, VALUE);
 /* a literal name and length, as rb_intern2; the encoding is not kept */
 #define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))

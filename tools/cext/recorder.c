@@ -369,6 +369,8 @@ const char *rb_obj_classname(VALUE v) { (void)v;DENIED("rb_obj_classname"); }
 VALUE rb_obj_is_instance_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_instance_of"); }
 VALUE rb_obj_is_proc(VALUE v) { (void)v;DENIED("rb_obj_is_proc"); }
 VALUE rb_obj_is_kind_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_kind_of"); }
+VALUE rb_class_superclass(VALUE v) { (void)v;DENIED("rb_class_superclass"); }
+VALUE rb_mod_ancestors(VALUE v) { (void)v;DENIED("rb_mod_ancestors"); }
 VALUE rb_class_inherited_p(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_class_inherited_p"); }
 void rb_gc_mark_movable(VALUE v) { (void)v;DENIED("rb_gc_mark_movable"); }
 VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }

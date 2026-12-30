@@ -34596,6 +34596,8 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_mod_name_fn = _sp_cext_mod_name;\n"
                  "sp_cext_object_alloc_fn = _sp_cext_object_alloc;\n"
                  "sp_cext_data_class_fn = _sp_cext_data_class;\n"
+                 "sp_cext_superclass_fn = sp_class_superclass;\n"
+                 "sp_cext_ancestors_fn = sp_class_ancestors;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");

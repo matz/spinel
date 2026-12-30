@@ -232,13 +232,23 @@ void rb_undef_alloc_func(VALUE o) {
     if (owner(o,"rb_undef_alloc_func")->module == 1) refuse("rb_undef_alloc_func","expected a class");
     event("undef_allocator",o); end();
 }
+/* Keep ordinary IDs above the character IDs used by compiled extensions. */
+static const char *const operators[128] = {
+    ['+']="+", ['-']="-", ['*']="*", ['/']="/", ['%']="%", ['<']="<", ['>']=">",
+    ['!']="!", ['~']="~", ['^']="^", ['&']="&", ['|']="|", ['`']="`"
+};
 ID rb_intern(const char *s) {
-    for (size_t i=0;i<symbol_count;i++) if (!strcmp(s,symbols[i])) return i+1;
+    unsigned ch = (unsigned char)s[0];
+    if (ch < 128 && operators[ch] && !s[1]) return ch;
+    for (size_t i=0;i<symbol_count;i++) if (!strcmp(s,symbols[i])) return i+128;
     char **next = realloc(symbols,(symbol_count+1)*sizeof(*next));
     if (!next) refuse("rb_intern","out of memory");
-    symbols=next; symbols[symbol_count++]=copy(s); return symbol_count;
+    symbols=next; symbols[symbol_count++]=copy(s); return symbol_count+127;
 }
-const char *rb_id2name(ID id) { return id && id<=symbol_count ? symbols[id-1] : NULL; }
+const char *rb_id2name(ID id) {
+    if (id < 128 && operators[id]) return operators[id];
+    return id>=128 && id-128<symbol_count ? symbols[id-128] : NULL;
+}
 static const char *required_id_name(ID id) {
     const char *name=rb_id2name(id);
     if (!name) refuse("rb_id2name","unknown ID");

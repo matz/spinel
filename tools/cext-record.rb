@@ -226,6 +226,17 @@ module CextRecord
   # Ruby sends a computed name, over the methods the program defines.
   SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
 
+  OPERATOR_ID = /\A[-+*\/%<>!~^&|`]\z/
+
+  # The operator a C character literal spells, escaped or not, else nil.
+  def operator_id(token)
+    return unless token.start_with?("'")
+    char = c_string([%("#{token[1...-1]}")])
+    char if char.match?(OPERATOR_ID)
+  rescue Refusal
+    nil
+  end
+
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
     names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
@@ -263,6 +274,8 @@ module CextRecord
         end
         names << value
       when "rb_funcall", "rb_funcallv", "rb_block_call"
+        # A single-character operator ID can be written as a C character.
+        Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         a = args[2]
         # rb_funcallv with a count it computes (sqlite3's aggregator hands on
         # what SQLite gave it) is a spread send: the stub takes the arguments
@@ -289,6 +302,7 @@ module CextRecord
         names << "each"
         arities << 0
       when "rb_apply"
+        Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true
       when "rb_iv_get", "rb_iv_set"
@@ -330,6 +344,7 @@ module CextRecord
     end
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
+      "operator_ids" => (true if tokens.any? { |token| operator_id(token) }),
       "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?),
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
   end
@@ -514,7 +529,7 @@ module CextRecord
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
       objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
-      paths = []; host_open = []
+      paths = []; host_open = []; operators = false
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -538,6 +553,7 @@ module CextRecord
         ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
+        operators ||= bridge["operator_ids"]
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
@@ -637,6 +653,7 @@ module CextRecord
       end
       manifest["constructors"] = constructors.uniq.sort unless constructors.empty?
       manifest["computed_ids"] = true if computed_ids
+      manifest["operator_ids"] = true if operators
       manifest["spread_sends"] = true if spread_sends
       # (the Ruby API the extension calls: what its own objects leave undefined, not what the recorder defines)
       manifest["host"] = host_facts(undefined.uniq - own, paths, host_open, computed_ids, constructors)
@@ -730,6 +747,7 @@ module CextRecord
       literal = args.map { |a| a.is_a?(String) ? a.dump : a.inspect }.join(", ")
       lines << "__cext_#{d['kind']}(#{literal})"
     end
+    lines << "__cext_operator_ids()" if manifest["operator_ids"]
     manifest["literal_ids"].each { |id| lines << "__cext_literal_id(#{id.dump})" }
     manifest["funcall_arities"].each { |arity| lines << "__cext_funcall_arity(#{arity})" }
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }

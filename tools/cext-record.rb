@@ -155,6 +155,7 @@ module CextRecord
     rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_each
     rb_cloexec_dup rb_cloexec_fcntl_dupfd rb_cloexec_open rb_fd_fix_cloexec
+    rb_data_object_wrap rb_data_object_zalloc
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method

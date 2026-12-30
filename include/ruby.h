@@ -481,6 +481,12 @@ typedef struct rb_data_type_struct {
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
 
+VALUE rb_data_object_wrap(VALUE, void *, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
+VALUE rb_data_object_zalloc(VALUE, size_t, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
+#define Data_Wrap_Struct(k,m,f,p) rb_data_object_wrap((k),(p),(RUBY_DATA_FUNC)(m),(RUBY_DATA_FUNC)(f))
+#define Data_Make_Struct(k,T,m,f,p) ({ VALUE _v=rb_data_object_zalloc((k),sizeof(T),(RUBY_DATA_FUNC)(m),(RUBY_DATA_FUNC)(f)); (p)=(T *)DATA_PTR(_v); _v; })
+#define Data_Get_Struct(v,T,p) ((p)=(T *)DATA_PTR(v))
+
 VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
 void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
 int rb_typeddata_is_kind_of(VALUE, const rb_data_type_t *);

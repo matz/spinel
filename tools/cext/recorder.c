@@ -441,6 +441,12 @@ VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
 
 /* Body-only APIs: definitions may reference these, but Init cannot execute
  * them. The runtime archive supplies their real implementations. */
+VALUE rb_data_object_wrap(VALUE k,void *p,RUBY_DATA_FUNC m,RUBY_DATA_FUNC f) {
+    (void)k;(void)p;(void)m;(void)f;DENIED("Data_Wrap_Struct");
+}
+VALUE rb_data_object_zalloc(VALUE k,size_t n,RUBY_DATA_FUNC m,RUBY_DATA_FUNC f) {
+    (void)k;(void)n;(void)m;(void)f;DENIED("Data_Make_Struct");
+}
 VALUE rb_data_typed_object_wrap(VALUE k,void *p,const rb_data_type_t *t) { (void)k;(void)p;(void)t;DENIED("TypedData_Wrap_Struct"); }
 void *rb_data_typed_object_zalloc(VALUE k,size_t n,const rb_data_type_t *t,VALUE *v) { (void)k;(void)n;(void)t;(void)v;DENIED("TypedData_Make_Struct"); }
 int rb_typeddata_is_kind_of(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENIED("rb_typeddata_is_kind_of"); }

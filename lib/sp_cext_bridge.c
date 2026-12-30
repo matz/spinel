@@ -394,10 +394,32 @@ void *rb_data_typed_object_zalloc(VALUE klass,size_t size,const rb_data_type_t *
 static const char *type_word(VALUE value) {
     return value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_obj_classname(value);
 }
+/* Extension entry holds the extension lock. Share one descriptor per callback pair. */
+static const rb_data_type_t *untyped_data_type(RUBY_DATA_FUNC mark, RUBY_DATA_FUNC dfree) {
+    struct descriptor { rb_data_type_t type; struct descriptor *next; };
+    static struct descriptor *types;
+    for (struct descriptor *d = types; d; d = d->next)
+        if (d->type.function.dmark == mark && d->type.function.dfree == dfree) return &d->type;
+    struct descriptor *d = ZALLOC(struct descriptor);
+    d->type.function.dmark = mark;
+    d->type.function.dfree = dfree;
+    d->next = types;
+    types = d;
+    return &d->type;
+}
+VALUE rb_data_object_wrap(VALUE klass, void *data, RUBY_DATA_FUNC mark, RUBY_DATA_FUNC dfree) {
+    return rb_data_typed_object_wrap(klass, data, untyped_data_type(mark, dfree));
+}
+VALUE rb_data_object_zalloc(VALUE klass, size_t size, RUBY_DATA_FUNC mark, RUBY_DATA_FUNC dfree) {
+    VALUE obj;
+    rb_data_typed_object_zalloc(klass, size, untyped_data_type(mark, dfree), &obj);
+    return obj;
+}
 void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
     sp_cext_data *o=data_if_typed(value);
     if(o && sp_cext_data_is_kind_of(o,type))return o->cext_data;
-    const char *actual=o && o->cext_type ? o->cext_type->wrap_struct_name : type_word(value);
+    const char *actual=o && o->cext_type ? o->cext_type->wrap_struct_name : NULL;
+    if(!actual)actual=type_word(value);   /* (an untyped wrapper's type has no name) */
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",actual,type->wrap_struct_name);
 }
 void **sp_cext_data_slot(VALUE value) { return &data_object(value)->cext_data; }

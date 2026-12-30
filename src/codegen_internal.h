@@ -3426,7 +3426,8 @@ typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, facts_call, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; int at_checked; int root_split; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; int at_checked; int root_split;
+                 int ext_recv; const char *ext_name; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */
@@ -3445,6 +3446,12 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 int view_push_native_handle(int node);
 /* The builtin index read already guarded for #at or an endpoint query. */
 int view_push_at_checked(int id);
+/* the arm context with the boxed receiver of a call of the name asked for a host's own method (sp_ext_sub_recv);
+   -1 and NULL for none */
+int view_push_ext_recv(int recv, const char *name);
+int ext_sub_receiver(Compiler *c, int id, const char **name);
+int ext_sub_ahead(Compiler *c, int recv);
+void emit_ext_sub_ahead(Compiler *c, int recv, const char *name, Buf *b);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
 void view_push_builtin_probe(int id, int *hit);
 int view_push_gap_watch(int id, int *hit);

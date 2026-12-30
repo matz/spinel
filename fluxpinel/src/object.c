@@ -986,8 +986,13 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
   return NULL;
 }
 
+static const FxClass *fx_builtin_base(const FxClass *k);
+
 static FxClass *fx_class_new(const char *name, int is_module, FxClass *super, FxClass *lexical) {
   FxClass *c = fx_class_alloc(FX_CLS_BASE + L.nclasses, name, is_module, super, lexical);
+  const FxClass *b = is_module ? NULL : fx_builtin_base(c);
+  if (b && (!strcmp(b->name, "Array") || !strcmp(b->name, "Hash") || !strcmp(b->name, "String") || !strcmp(b->name, "Time")))
+    sp_ext_sub_live = 1;   /* (fx_hook_ext_sub) */
   fx_push_class(&L.classes, &L.nclasses, &L.classes_cap, c);
   fx_set_subclass_compat(c);
   return c;
@@ -2962,6 +2967,37 @@ static int fx_hook_bsub_cls(sp_RbVal v) {
   return k;
 }
 
+/* A call in compiled code of a method that has a name of a builtin one
+   (sp_ext_sub_recv): it runs the builtin method. Where a class of the script
+   under Array, Hash, String or Time has its own, or has none by an undef,
+   that is another answer than CRuby's, so it is an error. */
+static int fx_rs_in(const char *const *list, const char *mn);
+static void fx_hook_ext_sub_u(sp_RbVal v, const char *name) {
+  /* the operators whose hook runs the script's method, beside those that no call asks of (ext_sub_receiver) */
+  static const char *const text_or_time[] = { "<", "<=", ">", ">=", NULL };
+  static const char *const time[] = { "eql?", "hash", NULL };
+  const FxClass *k = fx_class_of(v);
+  if (!k || k->cls_id < FX_CLS_BASE) return;
+  if (!strcmp(name, "[] []=")) {   /* `r[i] op= v` */
+    fx_hook_ext_sub_u(v, "[]");
+    fx_hook_ext_sub_u(v, "[]=");
+    return;
+  }
+  const int text = v.cls_id == SP_BUILTIN_STRBUF, at = v.cls_id == SP_BUILTIN_TIME;
+  if (((text || at) && fx_rs_in(text_or_time, name)) || (at && fx_rs_in(time, name)) || (text && !strcmp(name, "<<"))) return;
+  const sp_sym nm = sp_sym_intern(name);
+  const FxMethod *m = fx_find_method(k, nm);
+  if (m ? m->owner->cls_id < FX_CLS_BASE : !fx_undef_in(k, nm, 0)) return;
+  const char *base = fx_builtin_base(k)->name;
+  sp_raise_cls("NotImplementedError",
+               m ? sp_sprintf("compiled code runs %s#%s on an object of %s, not %s#%s of the script: give the method of the script another name",
+                              base, name, k->name, m->owner->name, name)
+                 : sp_sprintf("compiled code runs %s#%s on an object of %s, where the script has the method undefined", base, name, k->name));
+}
+static void fx_hook_ext_sub(sp_RbVal v, const char *name) {
+  FX_HOOKED(fx_hook_ext_sub_u(v, name));
+}
+
 /* The builtin class under k other than Object and BasicObject, or NULL. */
 static const FxClass *fx_builtin_base(const FxClass *k) {
   for (const FxClass *s = k->super; s; s = s->super)
@@ -4397,6 +4433,7 @@ static void fx_object_init(void) {
   fx_mark_hook = fx_hook_mark;
   sp_obj_cls_name_fn = fx_hook_obj_cls_name;
   sp_bsub_cls_fn = fx_hook_bsub_cls;
+  sp_ext_sub_check_fn = fx_hook_ext_sub;
   sp_time_hash_fn = fx_hook_time_hash;
   sp_time_cmp_check_fn = fx_hook_time_cmp_check;
   sp_obj_to_s_fn = fx_hook_obj_to_s;

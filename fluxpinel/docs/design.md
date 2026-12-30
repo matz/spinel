@@ -2885,6 +2885,34 @@ owns the socket, and gives each line to the session.
       redefines each builtin method.
   - `private`, `public` and `protected` on a method of the kernel are no
     error. The new visibility is that of a call of a script alone.
+- **A class of the script under String, Array, Hash or Time.** Its object
+  is a String, an Array, a Hash or a Time to the runtime, so a call in AOT
+  code runs the builtin method.
+  - Where the class has a method of the name (its own, one of a module, or
+    an `undef`), the call is an error (`fx_hook_ext_sub`):
+    `NotImplementedError`, with the message "compiled code runs
+    String#upcase on an object of Title, not Title#upcase of the script:
+    give the method of the script another name". A call of any other name
+    runs the builtin method, as in CRuby.
+  - spinel writes the check ahead of each call on a boxed receiver, when
+    the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
+    It costs one test of a flag, which the first class of this kind sets.
+  - No check is there for `to_s`, `inspect`, `==`, `===` and `<=>` (and `<`
+    and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
+    of a String): a hook of the runtime runs the method of the script.
+  - These run the builtin method, and give no error:
+    - a call whose receiver has a static type, such as a parameter that
+      only Strings reach (a local that a `case` or an `is_a?` tells to be
+      a String is checked)
+    - a call in a package of spinel (`set`, `json`), as CRuby has most of
+      them in C
+    - a method that a builtin one is made of: `x.each_slice(2)` where the
+      class has its own `each`
+    - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
+      pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
+      a key of a Hash
+  - A method that only the script's class has (`Title#shout`) is a
+    NoMethodError in AOT code, and `respond_to?` answers false there.
 
 ### 5.2 eval
 

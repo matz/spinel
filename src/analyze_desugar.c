@@ -47953,6 +47953,7 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
     return -1;
   nt_node_set_str(nt, w, "name", rn); nt_node_set_int(nt, w, "depth", 0);
   nt_node_set_ref(nt, w, "value", s->recv);
+  if (g_ext_classes && s->qn) nt_node_set_str(nt, w, "ext_name", s->qn);   /* (ext_sub_receiver) */
   if (an_call_vis_exempt(nt, id, s->recv)) nt_set_ignore_visibility(nt, own, 1);
   nt_node_set_str(nt, ownr, "name", rn); nt_node_set_int(nt, ownr, "depth", 0);
   nt_node_set_str(nt, genr, "name", rn); nt_node_set_int(nt, genr, "depth", 0);

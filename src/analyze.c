@@ -15649,6 +15649,7 @@ static int to_set_split(Compiler *c, int id, TyKind rt) {
   }
   free(late); free(late_own);
   int stmts[2] = { te_lvwrite(nt, rn, recv), pick };
+  if (g_ext_classes) nt_node_set_str(nt, stmts[0], "ext_name", "to_set");   /* (ext_sub_receiver) */
   for (int j = base; j < nt->count; j++)
     if ((nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) &&
         strncmp(nt_str(nt, j, "name"), "__tosetr", 8) == 0) nt_node_set_int(nt, j, "depth", 0);

@@ -2908,6 +2908,11 @@ static SP_O0_INLINE int sp_poly_to_ary_cls(sp_RbVal v) {
   if (v.cls_id >= 0) return (int)v.cls_id;
   return SP_LIKELY(sp_bsub_cls_fn == NULL) || sp_poly_is_array_kind(v.cls_id) ? -1 : sp_bsub_cls_fn(v);
 }
+/* the receiver of a call of the name, in a program with --ext-class (sp_ext_sub_live) */
+static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *name) {
+  if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name);
+  return v;
+}
 /* Whether that class (sp_poly_to_ary_cls) has a #to_ary: the hook's answer to a value with no payload */
 static SP_O0_INLINE int sp_poly_cls_has_to_ary(int cls) {
   return cls >= 0 && sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = cls }).tag == SP_TAG_BOOL;

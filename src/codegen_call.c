@@ -23977,6 +23977,67 @@ static int emit_kind_query_const_read(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Does receiver recv hold a value that can be of any class: a boxed one, or a local whose slot is boxed, read as what a
+   test ahead found in it (`case x when String then x.size`)? */
+static int ext_sub_boxed(Compiler *c, int recv) {
+  if (repr_of(c, recv).kind == RK_BOXED) return !enum_call_blockless_enumerator(c->nt, recv);
+  if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode) return 0;
+  LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(c->nt, recv, "name"));
+  return lv && repr_of_slot(c, lv).kind == RK_BOXED;
+}
+/* A class that a host of the program makes under Array, Hash, String or Time can have its own method of a builtin
+   name, which no call here reaches: the boxed receiver of a call is asked first (sp_ext_sub_recv). The receiver to ask
+   for node id, with the name in *name, or -1: a call emitted with the ones it is made on (`x.each_with_index.to_a`)
+   has the receiver of the nearest that is boxed. Not asked: a name no builtin class has, whose call raises for such a
+   value already; one whose method the host's hooks run (==, <=>, to_s); a call of the compiler's own; one in a package,
+   and in a builtins/ file any but `each`, as the C of CRuby calls no other; and one on the temp of a split walk, asked
+   where the temp is written (ext_name). */
+int ext_sub_receiver(Compiler *c, int id, const char **name) {
+  static const char *const unasked[] = { "==", "===", "<=>", "to_s", "inspect", NULL };
+  static const char *const compared[] = { "between?", "clamp", "!~", NULL };
+  const NodeTable *nt = c->nt;
+  if (!g_ext_classes || !*g_ext_classes || id < 0) return -1;
+  NodeKind k = nt_kind(nt, id);
+  int call = k == NK_CallNode;
+  if (!call && k != NK_IndexOrWriteNode && k != NK_IndexAndWriteNode && k != NK_IndexOperatorWriteNode) return -1;
+  int builtins = ext_def_in_builtins(nt, id);
+  if (an_file_in_package(nt, (int)nt_int(nt, id, "node_file", 0))) return -1;
+  if (!call) {
+    int recv = nt_ref(nt, id, "receiver");
+    *name = "[] []=";   /* (either of the two) */
+    return !builtins && recv >= 0 && ext_sub_boxed(c, recv) ? recv : -1;
+  }
+  for (; id >= 0 && nt_kind(nt, id) == NK_CallNode; id = nt_ref(nt, id, "receiver")) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || !ext_sub_boxed(c, recv)) continue;
+    const char *rn = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
+    if (rn && (strncmp(rn, "__enumrecv_", 11) == 0 || strncmp(rn, "__tosetr_", 9) == 0)) return -1;
+    const char *as = nt_str(nt, id, "orig_name");
+    if (!as) as = nt_str(nt, id, "written_name");
+    *name = as ? as : nt_str(nt, id, "name");
+    if (!*name || nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY) || str_in(*name, unasked)) return -1;
+    if (builtins && strcmp(*name, "each") != 0) return -1;
+    return builtin_method_known_any(*name) || builtin_object_method_known(*name) ||
+           extend_enumerable_name_index(*name) >= 0 || str_in(*name, compared) ? recv : -1;
+  }
+  return -1;
+}
+/* The check of receiver recv ahead of the call, which can write it (`x.squeeze!`): the boxed value a local holds, or
+   the variable as it is read */
+void emit_ext_sub_ahead(Compiler *c, int recv, const char *name, Buf *b) {
+  buf_puts(b, "(void)sp_ext_sub_recv(");
+  if (nt_kind(c->nt, recv) == NK_LocalVariableReadNode && repr_of(c, recv).kind != RK_BOXED)
+    emit_local_ref(c, recv, nt_str(c->nt, recv, "name"), b);
+  else emit_expr(c, recv, b);
+  buf_printf(b, ", \"%s\"); ", name);
+}
+/* Is receiver recv a variable? It is asked ahead of the call, which can write it (`x.squeeze!`). */
+int ext_sub_ahead(Compiler *c, int recv) {
+  NodeKind k = nt_kind(c->nt, recv);
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||
+         k == NK_GlobalVariableReadNode || k == NK_ConstantReadNode || k == NK_SelfNode;
+}
+
 /* A blockless each_slice(n), each_cons(n) or cycle(n) whose n is not known to be an Integer: the walk takes it made one,
    and the Enumerator inspects with n as given. n runs once, into a temp both read. */
 static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
@@ -24017,6 +24078,20 @@ static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
   return 1;
 }
 void emit_call(Compiler *c, int id, Buf *b) {
+  const char *ext_name = NULL;
+  int ext_recv = ext_sub_receiver(c, id, &ext_name);
+  if (ext_recv >= 0 && g_arm.ext_recv != ext_recv) {
+    int ahead = ext_sub_ahead(c, ext_recv);
+    if (ahead) {
+      buf_puts(b, "({ ");
+      emit_ext_sub_ahead(c, ext_recv, ext_name, b);
+    }
+    int tok = view_push_ext_recv(ext_recv, ahead ? NULL : ext_name);
+    emit_call(c, id, b);
+    view_pop(c, tok);
+    if (ahead) buf_puts(b, "; })");
+    return;
+  }
   if (emit_regexp_mixin_raise(c, id, b)) return;
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);

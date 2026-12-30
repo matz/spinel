@@ -5509,6 +5509,16 @@ static int ct_more_needed(const NodeTable *nt, const CtEnv *e) {
    more: the second try (CtEnv.more); whole: CT_LEFT_MACRO, and nothing
    changed, where the run leaves a call of another macro as written that
    the second try may follow (ct_left_macro) */
+/* Is v, what a macro answered, a value a literal in the call's place gives: a scalar, or an Array of them made there? */
+static int ct_answer_literal(const CtVal *v) {
+  if (v->k != CT_VALUE || v->stale) return 0;
+  int n = v->mv.k == MV_ARR ? v->mv.n : 1;
+  for (int i = 0; i < n; i++) {
+    MvKind k = v->mv.k == MV_ARR ? v->mv.a[i].k : v->mv.k;
+    if (k != MV_NIL && k != MV_TRUE && k != MV_FALSE && k != MV_SYM && k != MV_INT) return 0;
+  }
+  return 1;
+}
 static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain, int more, int whole) {
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);
@@ -5516,16 +5526,19 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int rv = nt_ref(nt, call, "receiver"), bn = 0, frame = -1;
   const int *bb = nt_arr(nt, list, "body", &bn);
   int cblk = nt_ref(nt, call, "block");
+  /* (the statement the call is, or the local write whose value it is, `made = field :a`) */
+  int stmt = j < bn ? bb[j] : -1, valued = stmt >= 0 && stmt != call;
   if (!h || !name || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_int(nt, call, "self_call", 0)) ||
-      (cblk >= 0 && nt_kind(nt, cblk) != NK_BlockNode) || j >= bn || bb[j] != call || elab_stmt_list(c, call, &frame) != list ||
+      (cblk >= 0 && nt_kind(nt, cblk) != NK_BlockNode) || stmt < 0 ||
+      (valued && (nt_kind(nt, stmt) != NK_LocalVariableWriteNode || nt_ref(nt, stmt, "value") != call)) || elab_stmt_list(c, stmt, &frame) != list ||
       !class_def_opens_frame(nt, frame) || !ct_body_arm(nt, class_def_body(nt, frame), list))
     return -1;
   /* the class, and what its call can meet at its point */
-  int cls = elab_self_at(c, call), opaque_writes = 0;
-  LoadPoint p = elab_point_of(c, call);
-  if (cls >= 0 && ct_ffi_decl_note(c, h, call, cls, p)) return -1;
+  int cls = elab_self_at(c, stmt), opaque_writes = 0;
+  LoadPoint p = elab_point_of(c, stmt);
+  if (cls >= 0 && !valued && ct_ffi_decl_note(c, h, call, cls, p)) return -1;
   if (cls < 0 || (!elab_class_provisional(c, cls) && (is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name))) ||
-      elab_opaque_before_bar_state(c, cls, p, name, &opaque_writes) != ELAB_NO || elab_body_visibility_at(c, call) != BVIS_PUBLIC ||
+      elab_opaque_before_bar_state(c, cls, p, name, &opaque_writes) != ELAB_NO || elab_body_visibility_at(c, stmt) != BVIS_PUBLIC ||
       elab_method_at(c, cls, "method_added", 1, p, NULL) != ELAB_NO)
     return -1;
   /* run it: self the class, the parameters the call's values; the macros
@@ -5545,7 +5558,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   e.raise_plain = raise_plain;
   /* self's state as the class's statements before the call leave it */
   CtIvs st;
-  ct_class_state(c, ct_macro_facts(c, h), cls, call, list, j, &st);
+  ct_class_state(c, ct_macro_facts(c, h), cls, stmt, list, j, &st);
   /* (code ahead of the call the record does not follow wrote variables:
      none of self's is known) */
   if (opaque_writes) ct_ivs_open(&st, 0);
@@ -5560,7 +5573,8 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int *seed_nw = sp_xmalloc(sizeof(int) * ((size_t)seeded + 1));
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
-  int ran = ct_macro_call(nt, &e, call), ok = ran && (!more || (!e.dead && (ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e)))), defs = 0;
+  CtVal answer; memset(&answer, 0, sizeof answer);
+  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e)))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);
@@ -5610,9 +5624,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   /* (only where the body's value is read: a class statement whose value is
      dropped, as nearly every one is, has its last statement's value read
      by no one) */
-  int read = j == bn - 1 && !(list == class_def_body(nt, frame) && ct_frame_dropped(c, frame));
+  int read = !valued && j == bn - 1 && !(list == class_def_body(nt, frame) && ct_frame_dropped(c, frame));
   if (ok && read && !e.raised) ok = last >= 0 && ct_fx_answers(nt, &e, &e.fx[last]);
-  if (!ok && e.raised) {   /* (a check that a macro it calls makes, `check(mode)`, may be left as that call) */
+  if (!ok && e.raised && !valued) {   /* (a check that a macro it calls makes, `check(mode)`, may be left as that call) */
     free(seed_nw);
     ct_macro_drop(nt, &b, &e, tid, tn, 0);
     return ct_macro_form_as(c, call, list, j, 1, more, whole);
@@ -5620,7 +5634,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int left = ok && whole && ct_left_macro(nt, &e);
   if (left) ok = 0;
   if (!ok) {
-    if (ran && !more && !left) ct_state_note(c, h, call, &e, seeded, seed_nw);
+    if (ran && !more && !left && !valued) ct_state_note(c, h, call, &e, seeded, seed_nw);
     free(seed_nw);
     ct_macro_drop(nt, &b, &e, tid, tn, 0);
     return left ? CT_LEFT_MACRO : -1;
@@ -5636,15 +5650,24 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     else if (ct_fx_kept(&b, &e.fx[f])) {
       for (int i = 0; i < b.nguard; i++)
         if (b.guard[i].fx == f) out[o++] = ct_guard_stmt(nt, call, b.guard[i].as, b.guard[i].bytes, e.fx[f].name);
-      out[o++] = ct_fx_stmt(&b, c, list, call, &e.fx[f]);
+      int st = ct_fx_stmt(&b, c, list, call, &e.fx[f]), *defs = NULL, nd = 0;
+      /* (an accessor whose visibility the run decides is the def it stands for, desugar_cond_visibility_attrs) */
+      if (e.fx[f].k == CT_FX_ATTR && !e.fx[f].sg && !read && attr_cond_worded_defs(c, st, &defs, &nd) && nd) {
+        nout += nd - 1;
+        out = sp_xrealloc(out, sizeof(int) * (size_t)(bn + nout + 1));
+        for (int i = 0; i < nd; i++) out[o++] = defs[i];
+      }
+      else out[o++] = st;
+      free(defs);
     }
-  if (!nout) { out[j] = ct_node_at(nt, "NilNode", call); nout = 1; }
+  if (valued) nt_node_set_ref(nt, stmt, "value", ct_value_node(nt, &e, answer));
+  if (!nout && !valued) { out[j] = ct_node_at(nt, "NilNode", call); nout = 1; }
   bb = nt_arr(nt, list, "body", &bn);
-  memcpy(out + j + nout, bb + j + 1, sizeof(int) * (size_t)(bn - j - 1));
-  nt_node_set_arr(nt, list, "body", out, bn - 1 + nout);
+  memcpy(out + j + nout, bb + j + !valued, sizeof(int) * (size_t)(bn - j - !valued));
+  nt_node_set_arr(nt, list, "body", out, bn - !valued + nout);
   free(out);
   comp_grow_node_arrays(c);
-  host_splice(c, h, frame, list, j, nout, NULL, NULL);
+  if (nout) host_splice(c, h, frame, list, j, nout, NULL, NULL);   /* (the write's local is the body's) */
   comp_grow_node_arrays(c);
   /* what the walk defined since the facts' map (ct_macro_core_changed) */
   for (int f = 0; f < e.nfx; f++) ct_fx_each_name(&e.fx[f], ct_name_made, h->ct);
@@ -5657,7 +5680,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
      now on, as a table loop's are (ct_table_loop_form) */
   for (int k = j; k < j + nout && k < bn; k++) elab_note_spliced_const_write(c, bb[k]);
   int first = bb[j];
-  elab_walk_replace(c, call, first);
+  if (first != stmt) elab_walk_replace(c, stmt, first);
   nt_subtree_blank(nt, call);
   return first;
 }

@@ -13228,14 +13228,29 @@ int attr_words_to_defs(Compiler *c, const ANameHash *h) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+static const char *const cva_words[] = { "public", "private", "protected", NULL };
+/* See analyze_internal.h. */
+int attr_cond_worded_defs(Compiler *c, int call, int **defs, int *nd) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!cvb_attr_word_value(nt, call)) return 0;
+  for (int w = 0; cva_words[w]; w++)
+    for (int id = an_calls_named_first(c, cva_words[w]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_ref(nt, id, "receiver") >= 0) continue;
+      ANameHash h = {0};
+      cva_names(nt, id, &h);
+      int hit = cva_named(nt, call, &h);
+      anh_free(&h);
+      if (hit && cva_under_condition(nt, comp_parent_map(c), id)) return biv_attr_defs(nt, call, defs, nd);
+    }
+  return 0;
+}
 int desugar_cond_visibility_attrs(Compiler *c) {
   const NodeTable *nt = c->nt;
-  static const char *const words[] = { "public", "private", "protected", NULL };
   ANameHash h = {0};
   const int *par = NULL;
   int any = 0;
-  for (int w = 0; words[w]; w++)
-    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+  for (int w = 0; cva_words[w]; w++)
+    for (int id = an_calls_named_first(c, cva_words[w]); id >= 0; id = an_calls_named_next(id)) {
       int an = 0;
       nt_call_args(nt, id, &an);
       if (!an || nt_ref(nt, id, "receiver") >= 0) continue;
@@ -66914,10 +66929,10 @@ static int vn_named_literal(const NodeTable *nt, const int *st, int k, int arg) 
   return -1;
 }
 /* Which of the three words the program gives a method of its own (bit i of
-   the answer), and, in bit 3, whether Array may have an each of its own. A
+   the answer; bits 4 and 5, the class-method words), and, in bit 3, whether Array may have an each of its own. A
    word so taken, or an each, may do anything with the list: left as written. */
 static int vn_taken(const NodeTable *nt, int n0) {
-  static const char *const W[] = { "private", "protected", "public" };
+  static const char *const W[] = { "private", "protected", "public", NULL, "private_class_method", "public_class_method" };
   int taken = 0;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -66940,8 +66955,8 @@ static int vn_taken(const NodeTable *nt, int n0) {
       if (!on && an && sp_streq(nm, "refine") && nt_kind(nt, av[0]) == NK_ConstantReadNode) on = nt_str(nt, av[0], "name");
       if (on && sp_streq(on, "Array")) taken |= 8;
     }
-    for (int i = 0; own && i < 3; i++)
-      if (sp_streq(own, W[i])) taken |= 1 << i;
+    for (int i = 0; own && i < 6; i++)
+      if (W[i] && sp_streq(own, W[i])) taken |= 1 << i;
   }
   return taken;
 }
@@ -88377,11 +88392,112 @@ static int vwa_runtime_splat_arg(const NodeTable *nt, int x) {
   }
   return vwa_runtime_arg(nt, x);
 }
-/* A `when` of the case vwa_runtime_case builds for the name of def d, written to src */
-static void vwa_when_def(const NodeTable *nt, int d, const char *w, Buf *src) {
-  const char *nm = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
-  if (nm && !strchr(nm, '"') && !strchr(nm, '\\'))
-    buf_printf(src, "when :\"%s\", \"%s\" then %s :\"%s\"\n", nm, nm, w, nm);
+/* Is argument x an attr_* call the program has a method of its own for (`private attr_reader :v` under a
+   `def self.attr_reader`), whose answer the word takes? */
+static int vwa_own_attr(const NodeTable *nt, int x) {
+  const char *cn = nt_kind(nt, x) == NK_CallNode && nt_ref(nt, x, "receiver") < 0 && nt_ref(nt, x, "block") < 0 ? nt_str(nt, x, "name") : NULL;
+  if (!cn || !is_attr_name(cn)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_ref(nt, d, "receiver") >= 0 && sp_streq(nt_str(nt, d, "name"), cn)) return 1;
+  return 0;
+}
+/* An argument that is a literal but no name: `private nil`, `private 3` */
+static int vwa_no_name(const NodeTable *nt, int x) {
+  NodeKind k = nt_kind(nt, x);
+  return k != NK_SymbolNode && k != NK_StringNode && nt_is_simple_literal_kind(k);
+}
+/* ...and a literal Array, the one argument of its word, that holds one or a value: `private [:a, nil]` */
+static int vwa_runtime_array(const NodeTable *nt, int x) {
+  int n = 0;
+  const int *ev = nt_kind(nt, x) == NK_ArrayNode ? nt_arr(nt, x, "elements", &n) : NULL;
+  for (int k = 0; k < n; k++) if (vwa_no_name(nt, ev[k])) return 1;
+  return 0;
+}
+/* The names a word can give a visibility to: those of the methods the statements ahead of it define (the class side's
+   with cm, a class-method word's) */
+typedef struct { const char **v; int n, cap; } VwaNames;
+/* a statement's place: statement i of list body, inside statement up->i of up->body (`begin; private pick; end`) */
+typedef struct VwaAt { int body, i; const struct VwaAt *up; } VwaAt;
+static void vwa_name_add(VwaNames *out, const char *nm) {
+  if (!nm || strchr(nm, '"') || strchr(nm, '\\') || strchr(nm, '#')) return;
+  for (int k = 0; k < out->n; k++) if (sp_streq(out->v[k], nm)) return;
+  SP_VEC_ENSURE(out->v, out->cap, out->n + 1, 16);
+  out->v[out->n++] = sp_xstrdup(nm);
+}
+static void vwa_names_free(VwaNames *nm) {
+  for (int k = 0; k < nm->n; k++) free((char *)nm->v[k]);
+  free(nm->v);
+}
+/* The statement lists of a statement that run where it stands: a begin's, an if's */
+static int vwa_inner_lists(const NodeTable *nt, int st, int *out, int cap) {
+  int n = 0;
+  for (int hop = 0; st >= 0 && hop < 64; hop++) {
+    NodeKind k = nt_kind(nt, st);
+    if (k != NK_BeginNode && k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode) break;
+    int l = nt_ref(nt, st, "statements");
+    if (l >= 0 && nt_kind(nt, l) == NK_StatementsNode && n < cap) out[n++] = l;
+    if (k != NK_IfNode && k != NK_UnlessNode) break;
+    st = nt_ref(nt, st, k == NK_IfNode ? "subsequent" : "else_clause");
+  }
+  return n;
+}
+static void vwa_names_of(const NodeTable *nt, int st, int cm, int upto, VwaNames *out) {
+  NodeKind k = nt_kind(nt, st);
+  int n = 0;
+  if (k == NK_StatementsNode) {
+    const int *bb = nt_arr(nt, st, "body", &n);
+    for (int j = 0; j < n && (upto < 0 || j < upto); j++) vwa_names_of(nt, bb[j], cm, -1, out);
+  }
+  else if (k == NK_DefNode) {
+    int r = nt_ref(nt, st, "receiver");
+    if (cm ? r >= 0 && nt_kind(nt, r) == NK_SelfNode : r < 0) vwa_name_add(out, nt_str(nt, st, "name"));
+  }
+  else if (k == NK_SingletonClassNode && cm && nt_kind(nt, nt_ref(nt, st, "expression")) == NK_SelfNode)
+    vwa_names_of(nt, nt_ref(nt, st, "body"), 0, -1, out);
+  else if (k == NK_LocalVariableWriteNode) vwa_names_of(nt, nt_ref(nt, st, "value"), cm, -1, out);   /* (`made = attr_reader :v`) */
+  else if (k == NK_CallNode && nt_ref(nt, st, "receiver") < 0) {   /* (`private def m`, `attr_reader :v`) */
+    const char *cn = nt_str(nt, st, "name");
+    if (!cm && is_attr_name(cn)) {
+      const int *names = nt_call_args(nt, st, &n);
+      for (int j = 0; j < n; j++) {
+        const char *v = sym_or_str_literal(nt, names[j]);
+        char buf[256];
+        if (!v || strlen(v) > 200) continue;
+        if (is_attr_reader_family(cn) || !is_attr_writer_family(cn)) vwa_name_add(out, v);
+        snprintf(buf, sizeof buf, "%s=", v);
+        if (is_attr_writer_family(cn)) vwa_name_add(out, buf);
+      }
+      return;
+    }
+    const int *av = visibility_of_name(cn) || class_method_vis_of_name(cn) ? nt_call_args(nt, st, &n) : NULL;
+    for (int j = 0; j < n; j++) if (nt_kind(nt, av[j]) == NK_DefNode) vwa_names_of(nt, av[j], cm, -1, out);
+  }
+  else {
+    int l[8];
+    n = vwa_inner_lists(nt, st, l, 8);
+    for (int j = 0; j < n; j++) vwa_names_of(nt, l[j], cm, -1, out);
+  }
+}
+/* The names a word's argument x itself names: an attr_* call's, and those given to a method of the class's own that
+   may define them, `private field(:a)` */
+static void vwa_names_of_arg(const NodeTable *nt, int x, VwaNames *out) {
+  int n = 0;
+  if (x < 0 || nt_kind(nt, x) != NK_CallNode || nt_ref(nt, x, "receiver") >= 0) return;
+  if (is_attr_name(nt_str(nt, x, "name"))) { vwa_names_of(nt, x, 0, -1, out); return; }
+  const int *av = nt_call_args(nt, x, &n);
+  for (int k = 0; k < n; k++) {
+    const char *v = sym_or_str_literal(nt, av[k]);
+    char buf[256];
+    if (!v || !*v || strlen(v) > 200 || name_is_plain_setter(v)) continue;
+    vwa_name_add(out, v);
+    snprintf(buf, sizeof buf, "%s=", v);
+    if (isalnum((unsigned char)v[strlen(v) - 1]) || v[strlen(v) - 1] == '_') vwa_name_add(out, buf);
+  }
+}
+static VwaNames vwa_names_at(const NodeTable *nt, const VwaAt *at, int cm) {
+  VwaNames nm = {0};
+  if (at->up) nm = vwa_names_at(nt, at->up, cm);
+  vwa_names_of(nt, at->body, cm, at->i, &nm);
+  return nm;
 }
 /* The def that argument x runs first, through the first argument of calls on self (`private memoize def m`,
    `private deco(def m)`, `public private def m`), or -1; *holder: the node whose list holds it */
@@ -88400,64 +88516,13 @@ static int vwa_first_def(const NodeTable *nt, int x, int *holder) {
   }
   return -1;
 }
-static int vwa_runtime_case(Compiler *c, const int *bb, int i, int word, int x, int held) {
+/* Statements of text src (freed), a word's own, imported in its place into out (at most cap): their count, or 0. Their
+   locals are the body's (scope), named as its others are (comp_name_locals) */
+static int vwa_import(Compiler *c, int scope, int word, Buf *src, int *out, int cap) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *w = nt_str(nt, word, "name");
-  Buf src = {0};
-  buf_printf(&src, "case nil\n");
-  for (int j = 0; j < i; j++) {
-    int d = bb[j], dn = 0;
-    const int *dv = nt_kind(nt, d) == NK_CallNode && visibility_of_name(nt_str(nt, d, "name")) ? nt_call_args(nt, d, &dn) : NULL;
-    if (dn == 1) d = dv[0];   /* (`private def m`) */
-    vwa_when_def(nt, d, w, &src);
-  }
-  if (held) buf_printf(&src, "else nil\nend\n");
-  else buf_printf(&src, "else Kernel.raise(NotImplementedError, \"%s of a method whose name is known only at run time "
-                   "(use a literal Symbol or String)\")\nend\n", w);
   SnipFrame sf; memset(&sf, 0, sizeof sf); sf.line = 1;
-  NodeTable *tmp = sp_parse_snippet_in(src.p, &sf);
-  free(src.p);
-  if (!tmp) return -1;
-  int ss = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
-  const int *ts = ss >= 0 ? nt_arr(tmp, ss, "body", &tn) : NULL;
-  int from = nt->count, cs = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
-  nt_free(tmp);
-  if (cs < 0 || nt_kind(nt, cs) != NK_CaseNode) return -1;
-  for (int id = from; id < nt->count; id++) nt_copy_loc(nt, id, word);
-  nt_node_set_ref(nt, cs, "predicate", x);
-  return cs;
-}
-/* ...and for a splat of a run-time value, `private *instance_methods(false).grep(/\An/)`: statements that test the
-   Array for each def ahead of it (word i of body bb), after one that raises where it holds a name none of them is.
-   Their count, written to out (at most cap), or 0. Their local is the body's (scope), named as its others are
-   (comp_name_locals) */
-static int vwa_runtime_splat(Compiler *c, int scope, const int *bb, int i, int word, int x, int serial, int *out, int cap) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  const char *w = nt_str(nt, word, "name");
-  Buf src = {0}, names = {0};
-  buf_printf(&src, "__sp_vwa%d = [*nil]\n", serial);
-  for (int j = 0; j < i; j++) {
-    int d = bb[j], dn = 0;
-    const int *dv = nt_kind(nt, d) == NK_CallNode && visibility_of_name(nt_str(nt, d, "name")) ? nt_call_args(nt, d, &dn) : NULL;
-    if (dn == 1) d = dv[0];   /* (`private def m`) */
-    const char *nm = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
-    if (!nm || strchr(nm, '"') || strchr(nm, '\\')) continue;
-    buf_printf(&names, "%s:\"%s\", \"%s\"", names.p ? ", " : "", nm, nm);
-  }
-  buf_printf(&src, "Kernel.raise(NotImplementedError, \"%s of a method whose name is known only at run time "
-                   "(use a literal Symbol or String)\") unless (__sp_vwa%d - [%s]).empty?\n", w, serial, names.p ? names.p : "");
-  for (int j = 0; j < i; j++) {
-    int d = bb[j], dn = 0;
-    const int *dv = nt_kind(nt, d) == NK_CallNode && visibility_of_name(nt_str(nt, d, "name")) ? nt_call_args(nt, d, &dn) : NULL;
-    if (dn == 1) d = dv[0];
-    const char *nm = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
-    if (!nm || strchr(nm, '"') || strchr(nm, '\\')) continue;
-    buf_printf(&src, "%s :\"%s\" if __sp_vwa%d.include?(:\"%s\") || __sp_vwa%d.include?(\"%s\")\n", w, nm, serial, nm, serial, nm);
-  }
-  free(names.p);
-  SnipFrame sf; memset(&sf, 0, sizeof sf); sf.line = 1;
-  NodeTable *tmp = sp_parse_snippet_in(src.p, &sf);
-  free(src.p);
+  NodeTable *tmp = sp_parse_snippet_in(src->p, &sf);
+  free(src->p);
   if (!tmp) return 0;
   int ss = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
   const int *ts = ss >= 0 ? nt_arr(tmp, ss, "body", &tn) : NULL;
@@ -88468,124 +88533,274 @@ static int vwa_runtime_splat(Compiler *c, int scope, const int *bb, int i, int w
     out[n++] = s;
   }
   nt_free(tmp);
-  if (n != tn || n < 2) return 0;
-  const char *slot = NULL;
+  if (n != tn) return 0;
   for (int id = from; id < nt->count; id++) {
     nt_copy_loc(nt, id, word);
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode && nt_kind(nt, id) != NK_LocalVariableReadNode) continue;
     const char *wr = nt_str(nt, id, "name");
     char *w = wr ? sp_xstrdup(wr) : NULL;
     if (!w) continue;
-    slot = nt_slot_name(nt, w, comp_node_tag(c, scope));
+    const char *slot = nt_slot_name(nt, w, comp_node_tag(c, scope));
     nt_node_set_str(nt, id, "wname", w);
     nt_node_set_str(nt, id, "name", slot);
     nt_node_set_int(nt, id, "decl", scope);
     free(w);
-  }
-  if (slot) {
-    int ln = 0;
+    int ln = 0, has = 0;
     const char *const *ls = nt_scope_locals(nt, scope, &ln);
+    for (int k = 0; k < ln && !has; k++) has = sp_streq(ls[k], slot);
+    if (has) continue;
     const char **all = sp_xmalloc(sizeof *all * (size_t)(ln + 1));
     for (int k = 0; k < ln; k++) all[k] = ls[k];
     all[ln] = slot;
     nt_scope_locals_set(nt, scope, all, ln + 1);
     free(all);
   }
-  /* (the first one's `[*nil]`: the splat takes the word's value) */
-  int arr = nt_ref(nt, out[0], "value"), en = 0;
-  const int *ev = arr >= 0 && nt_kind(nt, arr) == NK_ArrayNode ? nt_arr(nt, arr, "elements", &en) : NULL;
-  if (en != 1 || nt_kind(nt, ev[0]) != NK_SplatNode) return 0;
-  nt_node_set_ref(nt, ev[0], "expression", x);
   return n;
 }
-int desugar_vis_word_args(Compiler *c) {
+static void vwa_unknown(Buf *src, const char *w) {
+  buf_printf(src, "Kernel.raise(NotImplementedError, \"%s of a method whose name is known only at run time "
+                  "(use a literal Symbol or String)\")", w);
+}
+/* The Array __sp_vwa<serial>, each of its names in turn: a value that is no name raises after the names ahead of it have
+   changed, and a name none of nm is before any has (held: it leaves the visibility as it was) */
+static void vwa_list_text(Buf *src, const char *w, int serial, const VwaNames *nm, int held) {
+  buf_printf(src, "__sp_vwl%d = [*__sp_vwa%d]\n__sp_vwi%d = 0\n"
+                  "__sp_vwi%d += 1 while __sp_vwi%d < __sp_vwl%d.size && (::Symbol === __sp_vwl%d[__sp_vwi%d] || ::String === __sp_vwl%d[__sp_vwi%d])\n"
+                  "__sp_vwn%d = __sp_vwl%d.first(__sp_vwi%d)\n",
+             serial, serial, serial, serial, serial, serial, serial, serial, serial, serial, serial, serial, serial);
+  if (!held) {
+    vwa_unknown(src, w);
+    buf_printf(src, " unless (__sp_vwn%d - [", serial);
+    for (int k = 0; k < nm->n; k++) buf_printf(src, "%s:\"%s\", \"%s\"", k ? ", " : "", nm->v[k], nm->v[k]);
+    buf_puts(src, "]).empty?\n");
+  }
+  for (int k = 0; k < nm->n; k++)
+    buf_printf(src, "%s :\"%s\" if __sp_vwn%d.include?(:\"%s\") || __sp_vwn%d.include?(\"%s\")\n", w, nm->v[k], serial, nm->v[k], serial, nm->v[k]);
+  buf_printf(src, "Kernel.raise(::TypeError, \"#{__sp_vwl%d[__sp_vwi%d].inspect} is not a symbol nor a string\") if __sp_vwi%d < __sp_vwl%d.size\n",
+             serial, serial, serial, serial);
+}
+/* A word's argument the run evaluates, held in __sp_vwa<serial>: each name of nm it may be is the word's literal
+   argument in an arm of its own. one: the word's only argument, which may be an Array of names */
+static void vwa_value_text(Buf *src, const char *w, int serial, const VwaNames *nm, int held, int one) {
+  buf_printf(src, "case __sp_vwa%d\n", serial);
+  for (int k = 0; k < nm->n; k++) buf_printf(src, "when :\"%s\", \"%s\" then %s :\"%s\"\n", nm->v[k], nm->v[k], w, nm->v[k]);
+  buf_puts(src, "when ::Symbol, ::String then ");
+  if (held) buf_puts(src, "nil"); else vwa_unknown(src, w);
+  buf_puts(src, "\n");
+  if (one) {
+    buf_puts(src, "when ::Array\n");
+    vwa_list_text(src, w, serial, nm, held);
+  }
+  buf_printf(src, "else Kernel.raise(::TypeError, \"#{__sp_vwa%d.inspect} is not a symbol nor a string\")\nend\n", serial);
+}
+/* The statements word st, statement at->i of at->body, is written as where the run gives an argument of it, in *out
+   (the caller frees it): their count, or 0. held: a name none of the statements ahead defines leaves the visibility as it was */
+static int vwa_runtime_word(Compiler *c, int scope, const VwaAt *at, int st, int held, int *serial, int **out) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count, splats = 0;
-  for (int d = 0; d < n0; d++) {
-    NodeKind dk = nt_kind(nt, d);
-    if (dk != NK_ClassNode && dk != NK_ModuleNode && dk != NK_SingletonClassNode) continue;
-    int body = dk == NK_SingletonClassNode ? nt_ref(nt, d, "body") : class_def_body(nt, d), bn = 0;
-    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int i = 0; i < bn; i++) {
-      int st = bb[i], a = -1, an = 0;
-      if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0 ||
-          !visibility_of_name(nt_str(nt, st, "name")) || (a = nt_ref(nt, st, "arguments")) < 0) continue;
-      const int *av = nt_arr(nt, a, "arguments", &an);
-      for (int k = 0; k < an; k++) {
-        int x = av[k];
-        if (nt_kind(nt, x) == NK_LocalVariableReadNode) {
-          int lit = vwa_local_literal(nt, bb, i, x);
-          if (lit < 0) continue;
-          int cp = nt_clone_subtree(nt, lit);
-          if (cp < 0) continue;
-          nt_replace_child(nt, a, x, cp);
-          changed = 1;
-        }
-        else if (nt_kind(nt, x) == NK_ParenthesesNode) {
-          int pb = nt_ref(nt, x, "body"), pn = 0;
-          const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-          if (pn < 1) continue;
-          int inert = 1;
-          for (int q = 0; q + 1 < pn && inert; q++) {
-            NodeKind qk = nt_kind(nt, ps[q]);
-            inert = nt_is_simple_literal_kind(qk) || qk == NK_SelfNode || qk == NK_LocalVariableReadNode;
-          }
-          if (!inert && k > 0) continue;
-          int last = ps[pn - 1], nlead = inert ? 0 : pn - 1;
-          int *lead = nlead ? sp_xmalloc(sizeof(int) * (size_t)nlead) : NULL;
-          if (nlead) memcpy(lead, ps, sizeof(int) * (size_t)nlead);
-          nt_replace_child(nt, a, x, last);
-          if (nlead) {
-            nt_arr_splice(nt, body, "body", i, 0, lead, nlead);
-            bb = nt_arr(nt, body, "body", &bn);
-            i += nlead;
-          }
-          free(lead);
-          changed = 1;
-        }
+  const char *w = nt_str(nt, st, "name");
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  if (an < 1 || an > 16) return 0;
+  VwaNames nm = vwa_names_at(nt, at, class_method_vis_of_name(w) != 0);
+  for (int k = 0; k < an; k++) vwa_names_of_arg(nt, nt_kind(nt, av[k]) == NK_SplatNode ? nt_ref(nt, av[k], "expression") : av[k], &nm);
+  int args[16], sn[16], nh = 0, hold[16];
+  Buf src = {0};
+  for (int k = 0; k < an; k++) {   /* (every argument is evaluated ahead of the first change) */
+    NodeKind ak = nt_kind(nt, av[k]);
+    args[k] = av[k];
+    sn[k] = 0;
+    if (ak == NK_SymbolNode || ak == NK_StringNode) continue;
+    sn[k] = ++*serial;
+    hold[nh++] = k;
+    buf_printf(&src, "__sp_vwa%d = nil\n", sn[k]);
+  }
+  for (int k = 0; k < an; k++) {
+    if (nt_kind(nt, args[k]) == NK_SplatNode || (an == 1 && nt_kind(nt, args[k]) == NK_ArrayNode)) vwa_list_text(&src, w, sn[k], &nm, held);
+    else if (sn[k]) vwa_value_text(&src, w, sn[k], &nm, held, an == 1);
+    else {
+      buf_printf(&src, "%s :\"", w);
+      emit_c_escaped(&src, nt_str(nt, args[k], "value") ? nt_str(nt, args[k], "value") : nt_str(nt, args[k], "content"));
+      buf_puts(&src, "\"\n");
+    }
+  }
+  int cap = (an + 1) * (nm.n + 9);
+  int *o = *out = sp_xmalloc(sizeof(int) * (size_t)cap);
+  vwa_names_free(&nm);
+  int n = vwa_import(c, scope, st, &src, o, cap);
+  for (int k = 0; k < nh && n; k++) {
+    int x = args[hold[k]];
+    nt_node_set_ref(nt, o[k], "value", nt_kind(nt, x) == NK_SplatNode ? nt_ref(nt, x, "expression") : x);
+  }
+  return n;
+}
+/* Does a statement ahead of at, in its list or one around it, write constant x, or the program's one write of it give
+   names of methods made ahead (cm: the class side's)? (Another's may be of methods made elsewhere: the word stays) */
+static int vwa_const_written(const NodeTable *nt, const VwaAt *at, int x, int cm) {
+  const char *nm = nt_kind(nt, x) == NK_ConstantReadNode ? nt_str(nt, x, "name") : NULL;
+  if (!nm) return 0;
+  for (const VwaAt *a = at; a; a = a->up) {
+    int n = 0;
+    const int *b = nt_arr(nt, a->body, "body", &n);
+    for (int i = 0; i < a->i && i < n; i++)
+      if (nt_kind(nt, b[i]) == NK_ConstantWriteNode && sp_streq(nt_str(nt, b[i], "name"), nm)) return 1;
+  }
+  int val = -1, writes = 0, en = 1;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (sp_streq(nt_str(nt, w, "name"), nm)) { writes++; val = nt_ref(nt, w, "value"); }
+  if (writes != 1 || !vn_literal(nt, val)) return 0;
+  const int *ev = nt_kind(nt, val) == NK_ArrayNode ? nt_arr(nt, val, "elements", &en) : &val;
+  VwaNames made = vwa_names_at(nt, at, cm);
+  int all = en > 0;
+  for (int i = 0; i < en && all; i++) {
+    const char *v = sym_or_str_literal(nt, ev[i]);
+    all = 0;
+    for (int k = 0; v && k < made.n && !all; k++) all = sp_streq(made.v[k], v);
+  }
+  vwa_names_free(&made);
+  return all;
+}
+/* Does word st, statement at->i of at->body, have an argument vwa_runtime_word serves? 1, or 2 for one that names what no
+   statement ahead of it defines without a word, as a name from elsewhere (an inherited method's, a delegator's) may:
+   a word inside a begin or an if, one of several arguments, a class-method word, or a constant desugar_visibility_names
+   does not read */
+static int vwa_word_runs(const NodeTable *nt, const VwaAt *at, int st) {
+  const char *w = nt_str(nt, st, "name");
+  int an = 0, bn = 0, runs = 0, cm = class_method_vis_of_name(w) != 0;
+  const int *av = nt_call_args(nt, st, &an), *bb = nt_arr(nt, at->body, "body", &bn);
+  if (!(visibility_of_name(w) > BVIS_MODULE_FUNCTION || cm)) return 0;
+  int soft = at->up || cm || an > 1 ? 2 : 1;
+  if (an == 1) {
+    int splat = nt_kind(nt, av[0]) == NK_SplatNode, x = splat ? nt_ref(nt, av[0], "expression") : av[0];
+    if (x >= 0 && nt_is_const_ref_kind(nt_kind(nt, x)))
+      return !vwa_const_written(nt, at, x, cm) || (!cm && !at->up && vn_named_literal(nt, bb, at->i, x) >= 0) ? 0 : 2;
+    if (splat) return x < 0 ? 0 : vwa_own_attr(nt, x) ? 2 : vwa_runtime_splat_arg(nt, x) ? soft : 0;
+    if (vwa_runtime_array(nt, x)) return 2;
+  }
+  for (int k = 0; k < an; k++) {
+    if (vwa_own_attr(nt, av[k])) runs = 2;
+    else if (vwa_no_name(nt, av[k]) || vwa_runtime_arg(nt, av[k])) runs = runs ? runs : soft;
+    else if (nt_kind(nt, av[k]) != NK_SymbolNode && nt_kind(nt, av[k]) != NK_StringNode) return 0;
+  }
+  return runs;
+}
+/* Has the program a method of its own named as word w (vn_taken)? */
+static int vwa_taken(const NodeTable *nt, const char *w, int *taken) {
+  if (*taken < 0) *taken = vn_taken(nt, nt->count);
+  int bit = sp_streq(w, "private") ? 0 : sp_streq(w, "protected") ? 1 : sp_streq(w, "public") ? 2 : sp_streq(w, "private_class_method") ? 4 : 5;
+  return *taken >> bit & 1;
+}
+/* The literal local read rd holds at statement at->i of at->body (vwa_local_literal), written there or in a list
+   around it */
+static int vwa_local_literal_at(const NodeTable *nt, const VwaAt *at, int rd) {
+  for (; at; at = at->up) {
+    int n = 0;
+    const int *bb = nt_arr(nt, at->body, "body", &n);
+    int lit = vwa_local_literal(nt, bb, at->i, rd);
+    if (lit >= 0 || !at->up) return lit;
+    const int *ub = nt_arr(nt, at->up->body, "body", &n);
+    if (!nt_str(nt, rd, "name") || vwa_writes_local(nt, ub[at->up->i], nt_str(nt, rd, "name"))) return -1;
+  }
+  return -1;
+}
+/* The words of statement list body, of class or module d's body (up: where the list stands in it) */
+static int vwa_list(Compiler *c, int d, int body, const VwaAt *up, int *serial, int *taken) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    VwaAt at = { body, i, up };
+    int st = bb[i], a = -1, an = 0;
+    int inner[8], ni = vwa_inner_lists(nt, st, inner, 8);
+    for (int k = 0; k < ni; k++) changed |= vwa_list(c, d, inner[k], &at, serial, taken);
+    if (ni) bb = nt_arr(nt, body, "body", &bn);
+    if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0 ||
+        !(visibility_of_name(nt_str(nt, st, "name")) || class_method_vis_of_name(nt_str(nt, st, "name"))) || (a = nt_ref(nt, st, "arguments")) < 0) continue;
+    const int *av = nt_arr(nt, a, "arguments", &an);
+    /* (`private_class_method(*[:a, :b])`: its names) */
+    int lx = an == 1 && nt_kind(nt, av[0]) == NK_SplatNode && class_method_vis_of_name(nt_str(nt, st, "name")) ? nt_ref(nt, av[0], "expression") : -1;
+    if (nt_kind(nt, lx) == NK_ArrayNode) {
+      int en = 0;
+      const int *ev = nt_arr(nt, lx, "elements", &en);
+      if (en > 0 && !nt_argv_has(nt, ev, en, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+        int *el = sp_xmalloc(sizeof(int) * (size_t)en);
+        memcpy(el, ev, sizeof(int) * (size_t)en);
+        nt_node_set_arr(nt, a, "arguments", el, en);
+        free(el);
         av = nt_arr(nt, a, "arguments", &an);
-      }
-      const char *w = nt_str(nt, st, "name");
-      if (an == 1 && (sp_streq(w, "private") || sp_streq(w, "public") || sp_streq(w, "protected")) &&
-          vwa_runtime_arg(nt, av[0])) {
-        /* (a def the argument runs first, `private memoize def m`, runs ahead of the statement, its place holding
-           the name it answers: the case's candidates then name it, and a name none of them is, a decorator's own
-           answer, leaves the visibility as it was, not to stop the program) */
-        int holder = -1, hd = vwa_first_def(nt, av[0], &holder), held = 0;
-        if (hd >= 0 && holder >= 0 && nt_str(nt, hd, "name")) {
-          int sym = fwd_new_node_like(nt, hd, "SymbolNode");
-          nt_node_set_str(nt, sym, "value", nt_str(nt, hd, "name"));
-          if (hd == av[0]) nt_replace_child(nt, a, hd, sym);
-          else nt_replace_child(nt, holder, hd, sym);
-          nt_arr_insert(nt, body, "body", i, hd);
-          bb = nt_arr(nt, body, "body", &bn);
-          i++;
-          av = nt_arr(nt, a, "arguments", &an);
-          held = 1;
-        }
-        int cs = vwa_runtime_case(c, bb, i, st, av[0], held);
-        if (cs < 0) continue;
-        nt_node_reset_keep_loc(nt, st, "NilNode");   /* (the word it replaces: no pass that scans the table meets it) */
-        nt_arr_replace(nt, body, "body", i, cs);
-        bb = nt_arr(nt, body, "body", &bn);
         changed = 1;
       }
-      else if (an == 1 && (sp_streq(w, "private") || sp_streq(w, "public") || sp_streq(w, "protected")) &&
-               nt_kind(nt, av[0]) == NK_SplatNode && nt_ref(nt, av[0], "expression") >= 0 &&
-               vwa_runtime_splat_arg(nt, nt_ref(nt, av[0], "expression"))) {
-        int ns = i + 2;
-        int *ss = sp_xmalloc(sizeof(int) * (size_t)ns);
-        int n = vwa_runtime_splat(c, d, bb, i, st, nt_ref(nt, av[0], "expression"), ++splats, ss, ns);
-        if (n > 0) {
-          nt_node_reset_keep_loc(nt, st, "NilNode");   /* (the word it replaces: no pass that scans the table meets it) */
-          nt_arr_splice(nt, body, "body", i, 1, ss, n);
-          bb = nt_arr(nt, body, "body", &bn);
-          i += n - 1;
-          changed = 1;
-        }
-        free(ss);
-      }
     }
+    for (int k = 0; k < an; k++) {
+      int x = av[k];
+      if (nt_kind(nt, x) == NK_LocalVariableReadNode) {
+        at.i = i;
+        int lit = vwa_local_literal_at(nt, &at, x);
+        if (lit < 0) continue;
+        int cp = nt_clone_subtree(nt, lit);
+        if (cp < 0) continue;
+        nt_replace_child(nt, a, x, cp);
+        changed = 1;
+      }
+      else if (nt_kind(nt, x) == NK_ParenthesesNode && (!up || an == 1)) {
+        int pb = nt_ref(nt, x, "body"), pn = 0;
+        const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+        if (pn < 1) continue;
+        int inert = 1;
+        for (int q = 0; q + 1 < pn && inert; q++) {
+          NodeKind qk = nt_kind(nt, ps[q]);
+          inert = nt_is_simple_literal_kind(qk) || qk == NK_SelfNode || qk == NK_LocalVariableReadNode;
+        }
+        if (!inert && k > 0) continue;
+        int last = ps[pn - 1], nlead = inert ? 0 : pn - 1;
+        int *lead = nlead ? sp_xmalloc(sizeof(int) * (size_t)nlead) : NULL;
+        if (nlead) memcpy(lead, ps, sizeof(int) * (size_t)nlead);
+        nt_replace_child(nt, a, x, last);
+        if (nlead) {
+          nt_arr_splice(nt, body, "body", i, 0, lead, nlead);
+          bb = nt_arr(nt, body, "body", &bn);
+          i += nlead;
+        }
+        free(lead);
+        changed = 1;
+      }
+      av = nt_arr(nt, a, "arguments", &an);
+    }
+    at.i = i;
+    int runs = vwa_word_runs(nt, &at, st);
+    if (!runs || vwa_taken(nt, nt_str(nt, st, "name"), taken)) continue;
+    /* (a def the argument runs first, `private memoize def m`, runs ahead of the statement, its place holding
+       the name it answers: the case's candidates then name it, and a name none of them is, a decorator's own
+       answer, leaves the visibility as it was, not to stop the program) */
+    int holder = -1, hd = an == 1 && nt_kind(nt, av[0]) != NK_SplatNode ? vwa_first_def(nt, av[0], &holder) : -1, held = 0;
+    if (hd >= 0 && holder >= 0 && nt_str(nt, hd, "name")) {
+      int sym = fwd_new_node_like(nt, hd, "SymbolNode");
+      nt_node_set_str(nt, sym, "value", nt_str(nt, hd, "name"));
+      if (hd == av[0]) nt_replace_child(nt, a, hd, sym);
+      else nt_replace_child(nt, holder, hd, sym);
+      nt_arr_insert(nt, body, "body", i, hd);
+      i++;
+      held = 1;
+    }
+    at.i = i;
+    int *out = NULL, n = vwa_runtime_word(c, d, &at, st, held || runs == 2, serial, &out);
+    if (n > 0) {
+      nt_node_reset_keep_loc(nt, st, "NilNode");   /* (the word it replaces: no pass that scans the table meets it) */
+      nt_arr_splice(nt, body, "body", i, 1, out, n);
+      i += n - 1;
+    }
+    free(out);
+    bb = nt_arr(nt, body, "body", &bn);
+    changed |= n > 0 || held;
+  }
+  return changed;
+}
+int desugar_vis_word_args(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0, serial = 0, taken = -1;
+  for (int d = 0, n0 = nt->count; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    if (dk == NK_ClassNode || dk == NK_ModuleNode || dk == NK_SingletonClassNode)
+      changed |= vwa_list(c, d, dk == NK_SingletonClassNode ? nt_ref(nt, d, "body") : class_def_body(nt, d), NULL, &serial, &taken);
   }
   if (changed) comp_grow_node_arrays(c);
   return changed;

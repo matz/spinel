@@ -1349,6 +1349,26 @@ static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *u
   (void)depth; (void)ud;
   return nt_kind(nt, id) == NK_YieldNode ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
+static Mv ct_attr_answer(const CtFx *f);
+/* What the frame's last statement, which has run, answers: the names an attr_* word or a super that reaches Module's
+   declared, nil for a puts, or its value */
+static int ct_frame_answer(const NodeTable *nt, CtEnv *e, int st, CtVal *value) {
+  int n = 0;
+  if (nt_kind(nt, st) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, st, "body");
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n) return ct_frame_answer(nt, e, b[n - 1], value);
+  }
+  const CtFx *f = e->nfx ? &e->fx[e->nfx - 1] : NULL;
+  if (f && f->site == st && ((f->k == CT_FX_ATTR && is_attr_name(f->name) && !f->sg) ||
+                             (f->k == CT_FX_RESIDUAL && nt_kind(nt, st) == NK_CallNode && !strcmp(nt_str(nt, st, "name"), "puts") &&
+                              ct_self_core(nt, e, st, "puts")))) {
+    memset(value, 0, sizeof *value);
+    value->mv = f->k == CT_FX_ATTR ? ct_attr_answer(f) : mv_nil();
+    return 1;
+  }
+  return ct_eval(nt, e, st, value);
+}
 static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtVal *value) {
   int body = nt_ref(nt, def, "body"), np = 0, nk = 0, blk0 = e->blk;
   CtVal pv[CT_ARGS], kv[CT_ARGS];
@@ -1388,7 +1408,7 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
     const int *ss = body >= 0 ? nt_arr(nt, body, "body", &sn) : NULL;
     if (e->returning) *value = e->ret;
     else if (!sn) { memset(value, 0, sizeof *value); value->mv = mv_nil(); }
-    else ok = ct_eval(nt, e, ss[sn - 1], value);
+    else ok = ct_frame_answer(nt, e, ss[sn - 1], value);
   }
   e->returning = returning;
   e->ret = ret;
@@ -1417,14 +1437,14 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   return ok;
 }
 
-int ct_macro_call(const NodeTable *nt, CtEnv *e, int call) {
+int ct_macro_call(const NodeTable *nt, CtEnv *e, int call, CtVal *value) {
   const char *name = nt_str(nt, call, "name");
   int rv = nt_ref(nt, call, "receiver");
   int blk = nt_ref(nt, call, "block");
   if (!e->self_macro || !name || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) ||
       (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_int(nt, call, "self_call", 0))) return 0;
   int def = e->self_macro(e->host, name);
-  return def >= 0 && ct_run_macro(nt, e, call, def);
+  return def >= 0 && ct_run_macro_as(nt, e, call, def, value);
 }
 
 /* name argument `arg` is written as the Symbol `name` where f's code runs */

@@ -14534,7 +14534,7 @@ static int lr_code_ahead_of(Compiler *c, int cls, const LrDef *d) {
 /* Does a class answer `name` on itself with no argument, as an entry's else arm calls it (ver_named_kind's VK_BUILTIN):
    a class operation, or superclass, which has no row there and no module answers? */
 static int lr_class_reader(const char *name, int mod) {
-  return bop_class_answers(name, 0, 0) || (!mod && sp_streq(name, "superclass"));
+  return bop_class_answers(name, 0, 0) || bop_class_reader(name, 0) || bop_class_reader(name, 1) || (!mod && sp_streq(name, "superclass"));
 }
 enum { LR_ASK_SUPER = 2 };   /* (*maker: asked of a super alone, no call or reader of the name) */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {

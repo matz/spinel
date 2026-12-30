@@ -658,6 +658,16 @@ static int emit_file_chown_chmod_arm(Compiler *c, const NodeTable *nt, const cha
   return 1;
 }
 
+static void emit_file_write_offset(Compiler *c, const int *argv, Buf *b) {
+  TyKind t = repr_as_ty(c, argv[2]);
+  int optional = t == TY_POLY || (t == TY_INT && repr_opt_producer(c, argv[2]));
+  emit_file_write_head(c, optional ? "sp_file_write_from" : "sp_file_write_at", argv, b);
+  buf_puts(b, ", ");
+  if (optional) emit_perm_expr(c, argv[2], b);
+  else emit_int_expr(c, argv[2], b);
+  buf_puts(b, ")");
+}
+
 static int emit_file_write_arm(Compiler *c, int id, const NodeTable *nt, int argc, const int *argv, Buf *b) {
   if ((argc == 3 || argc == 4) && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
     int kwh = argv[argc - 1];
@@ -680,8 +690,7 @@ static int emit_file_write_arm(Compiler *c, int id, const NodeTable *nt, int arg
     if (argc == 4 && !nil_off) {
       if (mv >= 0 || pv >= 0)
         unsupported_feature(c, id, "File.write with an offset and mode: or perm: is not supported");
-      emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
-      emit_int_expr(c, argv[2], b); buf_puts(b, ")");
+      emit_file_write_offset(c, argv, b);
       return 1;
     }
     if (nil_off) { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b); buf_puts(b, "); "); }
@@ -708,8 +717,7 @@ static int emit_file_write_arm(Compiler *c, int id, const NodeTable *nt, int arg
       buf_puts(b, "); "); emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, "); })");
       return 1;
     }
-    emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
-    emit_int_expr(c, argv[2], b); buf_puts(b, ")");
+    emit_file_write_offset(c, argv, b);
     return 1;
   }
   if (argc == 2) {

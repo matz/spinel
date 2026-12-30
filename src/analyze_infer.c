@@ -5452,8 +5452,12 @@ TyKind infer_call(Compiler *c, int id) {
      builtin's answer alone (an_builtin_answer), which the dispatch's builtin
      arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
      a Symbol was read as the box and assigned its Boolean to the slot. */
-  /* The module's own method can return a different type from Enumerable's. */
-  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) return TY_POLY;
+  /* The module's own method can return a different type from Enumerable's. (A receiver typed since as an Array is no
+     module: the arm is Array's own loop, as below.) */
+  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) {
+    int crv = nt_ref(c->nt, id, "receiver");
+    if (crv < 0 || !ty_is_array(comp_ntype(c, crv)) || face_active() || view_depth() != 0) return TY_POLY;
+  }
   if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
@@ -11794,7 +11798,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      answers (and the dispatch's, for a boxed receiver that may hold one) */
   if (is_then_alias(name) &&
       !(recv >= 0 && ty_is_object(rt) && call_target(c, id, ty_object_class(rt), name, 0, NULL) >= 0) &&
-      !(recv >= 0 && rt == TY_POLY && an_user_defines_or_reads(c, name))) {
+      !(recv >= 0 && rt == TY_POLY && !cplan_builtin_call(c, id) && an_user_defines_or_reads(c, name))) {
     int blk_id = nt_ref(nt, id, "block");
     /* with NO block it is an enumerator of one element, the receiver (#4028) */
     if (blk_id < 0 && nt_ref(nt, id, "arguments") < 0) { *out = TY_ENUMERATOR; return 1; }

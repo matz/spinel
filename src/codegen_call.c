@@ -15290,7 +15290,14 @@ static int emit_enum_labeled(Compiler *c, int id, Buf *b) {
   buf_drain_to(&pre, b);
   buf_printf(b, "sp_Enumerator *_t%d = ", tv);
   buf_drain_to(&call, b);
-  buf_printf(b, "; sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
+  buf_puts(b, "; ");
+  /* (a value-type object's box is allocated) */
+  if (ty_is_object(repr_as_ty(c, obj)) && comp_ty_value_obj(c, repr_as_ty(c, obj))) {
+    char tn[24]; snprintf(tn, sizeof tn, "_t%d", tv);
+    emit_gc_root_var(c, TY_ENUMERATOR, tn, b);
+    buf_puts(b, " ");
+  }
+  buf_printf(b, "sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
   view_unbind(mark);
   return 1;
 }

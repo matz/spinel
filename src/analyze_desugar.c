@@ -18528,18 +18528,32 @@ static int dsend_mm_name_late(Compiler *c, int k, int mm, const char *nm) {
   return nv < 0;
 }
 static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
-  for (int k = 0; k < c->nclasses; k++) {
-    int mm = comp_class_is_module(c, &c->classes[k]) ? -1 : cplan_mm_owner(c, -1, k, 0).hook;
-    if (mm < 0 || c->scopes[mm].def_node < 0) continue;
-    for (int s = 0; s < c->nscopes; s++) {
-      const Scope *sc = &c->scopes[s];
-      if (!sc->name || sc->is_cmethod || sc->class_id != k || sc->def_node < 0 || is_method_missing_name(sc->name) ||
-          !dsend_method_name_shaped(sc->name) || an_calls_named_first(c, sc->name) < 0 || !dsend_mm_name_late(c, k, mm, sc->name)) continue;
-      dsend_add_name(names, n, cap, seen, sc->name);
-      for (int id = blocks ? an_calls_named_first(c, sc->name) : -1; id >= 0; id = an_calls_named_next(id))
-        if (nt_ref(c->nt, id, "block") >= 0) { dsend_mm_note_block(blocks, sc->name); break; }
-    }
+  /* the methods of each class with a hook, in one walk of the scopes: head by class, next by scope, in program order */
+  int nk = c->nclasses, any = 0;
+  int *hook = sp_xmalloc(sizeof(int) * (size_t)(nk + 1)), *head = sp_xmalloc(sizeof(int) * (size_t)(nk + 1));
+  for (int k = 0; k < nk; k++) {
+    hook[k] = comp_class_is_module(c, &c->classes[k]) ? -1 : cplan_mm_owner(c, -1, k, 0).hook;
+    if (hook[k] >= 0 && c->scopes[hook[k]].def_node < 0) hook[k] = -1;
+    head[k] = -1;
+    any |= hook[k] >= 0;
   }
+  int *next = any ? sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1)) : NULL;
+  for (int s = any ? c->nscopes - 1 : -1; s >= 0; s--) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id < 0 || sc->class_id >= nk || hook[sc->class_id] < 0 || !sc->name || sc->is_cmethod || sc->def_node < 0) continue;
+    next[s] = head[sc->class_id];
+    head[sc->class_id] = s;
+  }
+  for (int k = 0; k < nk; k++)
+    for (int s = head[k]; s >= 0; s = next[s]) {
+      const char *nm = c->scopes[s].name;
+      if (is_method_missing_name(nm) || !dsend_method_name_shaped(nm) || an_calls_named_first(c, nm) < 0 ||
+          !dsend_mm_name_late(c, k, hook[k], nm)) continue;
+      dsend_add_name(names, n, cap, seen, nm);
+      for (int id = blocks ? an_calls_named_first(c, nm) : -1; id >= 0; id = an_calls_named_next(id))
+        if (nt_ref(c->nt, id, "block") >= 0) { dsend_mm_note_block(blocks, nm); break; }
+    }
+  free(hook); free(head); free(next);
 }
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
    on its method_missing's own) */

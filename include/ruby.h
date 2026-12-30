@@ -148,6 +148,9 @@ size_t rb_absint_size(VALUE, int *);
 long long rb_big2ll(VALUE);
 unsigned long long rb_big2ull(VALUE);
 double rb_num2dbl(VALUE);
+VALUE rb_str_to_inum(VALUE, int, int);
+VALUE rb_cstr_to_inum(const char *, int, int);
+VALUE rb_cstr2inum(const char *, int);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
 VALUE rb_rational_num(VALUE);
 VALUE rb_rational_den(VALUE);

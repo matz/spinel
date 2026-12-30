@@ -536,6 +536,32 @@ int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));
     return sp_cext_integer_pack(number,words,numwords,wordsize);
 }
+extern sp_RbVal sp_str_to_i_promote(const char *,sp_int,int);
+extern sp_int sp_int_negative_base(const char *,sp_int);
+VALUE rb_str_to_inum(VALUE str,int base,int strict) {
+    const char *s=RSTRING_PTR(str);
+    if(strict && memchr(s,0,(size_t)RSTRING_LEN(str)))
+        rb_raise(rb_eArgError,"invalid value for Integer(): %+"PRIsVALUE,str);
+    return sp_cext_value(sp_str_to_i_promote(s,sp_int_negative_base(s,base),strict ? 1 : 0));
+}
+VALUE rb_cstr_to_inum(const char *s,int base,int strict) {
+    VALUE text=rb_utf8_str_new_cstr(s);
+    /* CRuby's C string parser skips prefix detection for a nonpositive radix. */
+    if(base<=0) {
+        if(base==INT_MIN)rb_raise(rb_eArgError,"invalid radix %d",base);
+        base=base < -1 ? -base : 10;
+        const char *p=RSTRING_PTR(text);
+        p+=strspn(p," \t\n\r\v\f");
+        if(*p=='+' || *p=='-')p++;
+        char mark=base==16 ? 'x' : base==10 ? 'd' : base==8 ? 'o' : base==2 ? 'b' : 0;
+        if(mark && *p=='0' && (p[1]|0x20)==mark) {
+            if(strict)rb_raise(rb_eArgError,"invalid value for Integer(): %+"PRIsVALUE,text);
+            return INT2FIX(0);
+        }
+    }
+    return rb_str_to_inum(text,base,strict);
+}
+VALUE rb_cstr2inum(const char *s,int base) { return rb_cstr_to_inum(s,base,base==0); }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {

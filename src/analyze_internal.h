@@ -1544,6 +1544,10 @@ void lower_finish(Compiler *c, LowerCtx *lc);   /* frees; under the check, repor
 /* the rows' functions, in the files that own the rewrites */
 LowerFn desugar_nil_block_arg_at, desugar_nil_block_arg_left;               /* analyze_desugar.c */
 LowerFn desugar_guarded_include_at, desugar_guarded_include_left;         /* analyze_desugar.c */
+/* the def, class, module or file whose locals node id names, by the parent map par (analyze_desugar_sce.c) */
+int dmu_local_frame(const NodeTable *nt, const int *par, int id);
+/* does every read of constant name that finds one find the builtin's class, reopened or not (analyze_elab.c)? */
+int elab_const_stays_builtin(Compiler *c, const char *name);
 LowerFn desugar_undef_rescued_at, desugar_undef_rescued_left;           /* analyze_desugar_sce.c */
 LowerFn desugar_const_local_mixin_at, desugar_const_local_mixin_left;     /* analyze_desugar_sce.c */
 /* A def made for a builtin class's reopening named cn after the step ran (a

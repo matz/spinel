@@ -95,6 +95,14 @@ part_1a() {
   assert_struct Holder dnu.c 'sp_Base * iv_model;' "a new on an unpinned receiver bound the initialize of a class it cannot reach"
   compile_c test/dynamic_new_unreached_initialize_any.rb dna.c
   assert_struct Holder dna.c 'sp_Base * iv_model;' "a new on a receiver the walk knows nothing of bound the initialize of a class it cannot reach"
+  compile_c test/dynamic_new_class_in_local.rb dcl.c
+  assert_struct Holder dcl.c 'sp_Base * iv_model;' "a class held in a local that is only inspected bound every initialize to a new on an unpinned receiver"
+  compile_c test/dynamic_new_class_compared.rb dcc.c
+  assert_struct Holder dcc.c 'sp_Base * iv_model;' "a class compared with another bound every initialize to a new on an unpinned receiver"
+  compile_c test/dynamic_new_const_get_in_local.rb dcg.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcg.c" || { echo "infer-test: FAIL (a computed const_get whose class is only inspected boxed an Integer of the program's)"; ok=0; };
+  compile_c test/dynamic_new_beside_json.rb dbj.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dbj.c" || { echo "infer-test: FAIL (require \"json\" alone boxed an Integer of the program's)"; ok=0; };
   compile_c test/never_returning_receiver_typed_store.rb nrts.c
   assert_struct Helper nrts.c 'sp_SymPolyHash * iv_options;' "a call no method answers boxed the ivar its method reads"
   [ "$(struct_body Helper nrts.c | grep -cE '^  (sp_StrArray \* iv_names|sp_String \* iv_label);')" = 2 ] || { echo "infer-test: FAIL (the value of a call no method answers boxed @names or @label, the slots it is stored into)"; ok=0; };

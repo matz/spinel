@@ -13185,7 +13185,11 @@ typedef struct {
   const char *name;
   unsigned hash;
   int head_read;
+  int head_write;            /* its plain writes, chained as the reads are */
   unsigned char has_opw;
+  unsigned char has_other;   /* a parameter, a target or a block-local declares or sets it */
+  signed char scv_state;     /* scv_local_safe's answer for scv_cid: 0 unasked, 1 safe or being asked, -1 not */
+  int scv_cid;
 } VhoLocalBucket;
 
 static const char *const vho_compares[] = {
@@ -13207,7 +13211,7 @@ typedef struct {
   int lref_built;
   VhoLocalBucket *lref_tab;
   int lref_cap, lref_n;
-  int *read_next;
+  int *read_next;            /* by node id: the next read, or write, of the same local */
 } VhoCtx;
 
 /* Is the value of node `u` handed on -- stored, passed, returned -- rather
@@ -13257,8 +13261,9 @@ static VhoLocalBucket *vho_lref_slot(VhoCtx *ctx, int home, const char *nm, int 
   b->home = home;
   b->name = nm;
   b->hash = h;
-  b->head_read = -1;
-  b->has_opw = 0;
+  b->head_read = b->head_write = -1;
+  b->has_opw = b->has_other = 0;
+  b->scv_state = 0;
   ctx->lref_n++;
   return b;
 }
@@ -13277,6 +13282,23 @@ static void vho_build_local_refs(VhoCtx *ctx) {
       if (h < 0 || !nm) continue;
       vho_lref_slot(ctx, h, nm, 1)->has_opw = 1;
     }
+  }
+  static const NodeKind other[] = {
+    NK_LocalVariableTargetNode, NK_RequiredParameterNode, NK_OptionalParameterNode, NK_RestParameterNode,
+    NK_RequiredKeywordParameterNode, NK_OptionalKeywordParameterNode, NK_KeywordRestParameterNode,
+    NK_BlockParameterNode, NK_BlockLocalVariableNode };
+  for (size_t t = 0; t < sizeof other / sizeof *other; t++) {
+    NT_FOREACH_KIND(nt, other[t], x) {
+      const char *nm = nt_str(nt, x, "name");
+      if (ctx->parent[x] >= 0 && ctx->home[x] >= 0 && nm) vho_lref_slot(ctx, ctx->home[x], nm, 1)->has_other = 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *nm = nt_str(nt, w, "name");
+    if (ctx->parent[w] < 0 || ctx->home[w] < 0 || !nm) continue;
+    VhoLocalBucket *b = vho_lref_slot(ctx, ctx->home[w], nm, 1);
+    ctx->read_next[w] = b->head_write;
+    b->head_write = w;
   }
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     if (ctx->parent[r] < 0) continue;
@@ -13348,8 +13370,8 @@ static int vho_def_ignores_arg(const NodeTable *nt, const Scope *sc) {
 }
 static int vho_reads_locals_unnamed(VhoCtx *ctx) {
   if (ctx->reads_unnamed >= 0) return ctx->reads_unnamed;
-  static const char *const rd[] = { "binding", "local_variables", "eval", "instance_eval", "class_eval",
-                                    "module_eval", NULL };
+  static const char *const rd[] = { "binding", "local_variables", "local_variable_get", "eval", "instance_eval",
+                                    "class_eval", "module_eval", NULL };
   int found = 0;
   for (int i = 0; rd[i]; i++)
     if (an_calls_named_first(ctx->c, rd[i]) >= 0) { found = 1; break; }
@@ -14227,7 +14249,9 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
     ap->rcs.call = call_id; ap->rcs.n = c->nclasses; ap->rcs.count = nt->count;
   }
   if (ap->rcs.ok && cid >= 0 && cid < c->nclasses) return ap->rcs.set[cid];
-  return class_value_escapes(c, cid);
+  /* (the class-fact walk's answer holds here too: that walk bound no
+     initialize of a class it does not reach) */
+  return class_value_escapes(c, cid) && dynamic_new_may_reach_untyped(c, call_id, cid);
 }
 
 /* Is the Class value of class `cid` sealed: can it reach nothing but the
@@ -14239,8 +14263,8 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
 
    Where a value of a class is made: a constant naming it, `self` in its
    class body, and `self` in a class method of it or of an ancestor (which
-   also makes a descendant), and an anonymous builder's call
-   (`Class.new(...)` not written to a constant). A call of a reader that
+   also makes a descendant), and a builder's call (`Class.new(...)`) or the
+   constant write that names what it makes. A call of a reader that
    answers a class from something else (scv_producers: `x.class`,
    `superclass`, `owner`, `const_get`...) makes a value of any class.
 
@@ -14250,12 +14274,17 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
    a class method of the program's (whose `self` is asked); an argument of a
    comparison or type test the program does not define (scv_arg); `K::X`, a
    superclass, a `when`, `rescue` or pattern, `defined?`, an interpolation,
-   and a statement whose value is dropped. A class-level scope's call
+   and a statement whose value is dropped. A conditional, a `begin` or a
+   logic operator passes the value on, and a local variable holds it
+   (scv_local_safe): there every read of the local is asked the same, and
+   `new` is no safe place, as the call's receiver no longer shows that it
+   may be any class. A class-level scope's call
    without a receiver passes `self` too: only declarations, Kernel functions
    and class methods of the program's are allowed there (scv_implicit_ok).
 
    And the program must call no method by a name it does not spell: no
-   send, method maker, alias or const_get with a computed name, no string
+   send, method maker or alias with a computed name (a const_get's answer
+   is asked as a value of any class instead), no string
    eval, no load by a name read at run time (`Marshal.load`), no hook
    handed a class (`inherited`, `included`...), and no Symbol or String
    naming a reader, a name-taker (`send(:const_get, :K)`) or the class
@@ -14294,6 +14323,7 @@ static const char *const scv_implicit_ok[] = {
   "srand", "sleep", "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex", "warn",
   "abort", "exit", "at_exit", "block_given?", "catch", "throw", NULL };
 
+enum { SCV_LOCALS = 64 };   /* the locals one value may go through */
 typedef struct {
   Compiler *c;
   const NodeTable *nt;
@@ -14305,6 +14335,13 @@ typedef struct {
   int core_mixin;   /* a module is included, prepended or extended into Object, Module, Class, Kernel or the top level */
   const char **given;   /* names define_method, define_singleton_method, alias_method or alias give anywhere */
   int ngiven;
+  VhoCtx loc;           /* the locals' reads and writes, by name and frame */
+  int *home;            /* loc.home, filled for the nodes that name a local */
+  int asked[SCV_LOCALS], nasked;   /* the locals (slots of loc) the value being asked about went through */
+  long reads_left;      /* the reads the whole scan may still ask */
+  signed char unnamed;  /* may a local be read by no name? -1 unasked */
+  signed char plain_eq; /* scv_class_compares_builtin's answer: -1 unasked */
+  SpStrSet defs;        /* the names of the program's defs, filled at the scan's start */
 } Scv;
 
 /* The node that holds the scope `u` is in: a def, class, module, singleton
@@ -14388,12 +14425,7 @@ static int scv_given(const Scv *s, const char *nm) {
 }
 /* Does the program define a method of this name anywhere (either side)? */
 static int scv_user_has(const Scv *s, const char *nm) {
-  if (scv_given(s, nm)) return 1;
-  NT_FOREACH_KIND(s->nt, NK_DefNode, d) {
-    const char *dn = nt_str(s->nt, d, "name");
-    if (dn && sp_streq(dn, nm)) return 1;
-  }
-  return scv_core_has(s, nm);
+  return sp_strset_has(&s->defs, nm) || scv_given(s, nm) || scv_core_has(s, nm);
 }
 /* Does a class answer this name only with a class method of the
    program's (whose self is asked): one is defined, no method a Class value
@@ -14415,9 +14447,132 @@ static int scv_lit(const NodeTable *nt, int a, const char **out) {
   return *out != NULL;
 }
 
+/* The slot of the local node x reads or writes, its index built at the first
+   ask; NULL where it has none. */
+static VhoLocalBucket *scv_local(Scv *s, int x) {
+  const NodeTable *nt = s->nt;
+  if (!s->loc.lref_built) {
+    static const NodeKind K[] = {
+      NK_LocalVariableReadNode, NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+      NK_LocalVariableOperatorWriteNode, NK_LocalVariableTargetNode, NK_RequiredParameterNode,
+      NK_OptionalParameterNode, NK_RestParameterNode, NK_RequiredKeywordParameterNode,
+      NK_OptionalKeywordParameterNode, NK_KeywordRestParameterNode, NK_BlockParameterNode, NK_BlockLocalVariableNode };
+    s->home = (int *)sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    for (int i = 0; i < nt->count; i++) s->home[i] = -1;
+    for (size_t k = 0; k < sizeof K / sizeof *K; k++)
+      NT_FOREACH_KIND(nt, K[k], n) if (s->parent[n] >= 0) s->home[n] = dmu_local_frame(nt, s->parent, n);
+    s->loc.c = s->c; s->loc.nt = nt; s->loc.parent = s->parent; s->loc.home = s->home; s->loc.reads_unnamed = -1;
+    vho_build_local_refs(&s->loc);
+  }
+  const char *nm = nt_str(nt, x, "name");
+  return nm && s->home[x] >= 0 ? vho_lref_slot(&s->loc, s->home[x], nm, 0) : NULL;
+}
+/* May the program read a local by no name of its own: a Binding, an eval,
+   or one of those named by a literal (`method(:binding)`)? */
+static int scv_reads_unnamed(Scv *s) {
+  if (s->unnamed >= 0) return s->unnamed;
+  s->unnamed = (signed char)vho_reads_locals_unnamed(&s->loc);
+  for (int pass = 0; pass < 2 && !s->unnamed; pass++)
+    NT_FOREACH_KIND(s->nt, pass ? NK_StringNode : NK_SymbolNode, l) {
+      const char *v;
+      if (scv_lit(s->nt, l, &v) && (sp_streq(v, "binding") || sp_streq(v, "local_variable_get"))) { s->unnamed = 1; break; }
+    }
+  return s->unnamed;
+}
+static int scv_value_at(Scv *s, int u, int cid, int held);
+/* May the local that write w sets hold a value of class cid: is every read
+   of it, in its def, class body or file, a place where one may stand? Not
+   where it is written through its own value (`||=`), where a bare `super`
+   may hand it on as a parameter, or where the program may read it by no
+   name. A local met again while it is asked adds nothing of its own. */
+static int scv_local_safe(Scv *s, int w, int cid) {
+  VhoLocalBucket *b = scv_local(s, w);
+  if (!b || b->has_opw || scv_reads_unnamed(s)) return 0;
+  if (b->scv_state && b->scv_cid == cid) return b->scv_state > 0;
+  if (s->nasked >= SCV_LOCALS) return 0;
+  if (b->has_other)
+    NT_FOREACH_KIND(s->nt, NK_ForwardingSuperNode, z)
+      if (s->parent[z] >= 0 && dmu_local_frame(s->nt, s->parent, z) == b->home) return 0;
+  b->scv_state = 1;
+  b->scv_cid = cid;
+  s->asked[s->nasked++] = (int)(b - s->loc.lref_tab);
+  for (int r = b->head_read; r >= 0; r = s->loc.read_next[r])
+    if (--s->reads_left < 0 || !scv_value_at(s, r, cid, 1)) return 0;
+  return 1;
+}
 /* May a value of a class (cid >= 0; any class: -1) or an answer holding
    classes (-3: an Array of them, any object) stand at `u`? */
-static int scv_pos_safe(const Scv *s, int u, int cid) {
+static int scv_pos_safe(Scv *s, int u, int cid) {
+  s->nasked = 0;
+  int ok = scv_value_at(s, u, cid, 0);
+  /* (a local asked on the way to a place that is not safe was taken as safe
+     while the others were asked) */
+  for (int i = 0; i < s->nasked && !ok; i++) s->loc.lref_tab[s->asked[i]].scv_state = -1;
+  return ok;
+}
+/* Does no class of the program's compare a Class value its own way: every
+   `==`, `!=` and `<=>` it defines is an instance method of a plain class
+   (no module's, no class method, no alias, none of Object's, Module's...,
+   nor nil's, which a local not written yet holds)? */
+static int scv_class_compares_builtin(Scv *s) {
+  if (s->plain_eq >= 0) return s->plain_eq;
+  s->plain_eq = 0;
+  static const char *const N[] = { "==", "!=", "<=>", NULL };
+  for (int i = 0; N[i]; i++) if (scv_core_has(s, N[i]) || scv_given(s, N[i])) return 0;
+  NT_FOREACH_KIND(s->nt, NK_DefNode, d) {
+    const char *dn = nt_str(s->nt, d, "name");
+    if (!dn || !str_in(dn, N)) continue;
+    int h = scv_holder(s, d);
+    if (scv_def_is_cmethod(s, d) || h < 0 || nt_kind(s->nt, h) != NK_ClassNode) return 0;
+    int ci = elab_header_class(s->c, h, NULL, NULL);
+    if (ci < 0 || sp_streq(s->c->classes[ci].name, "NilClass")) return 0;
+  }
+  s->plain_eq = 1;
+  return 1;
+}
+/* Is every value of expression e a class or a module: a constant naming one
+   of the program's classes or a builtin one, `x.class`, or a local all of
+   whose writes are such? */
+typedef struct { Scv *s; int depth; } ScvClassAsk;
+static int scv_always_class(Scv *s, int e, int depth);
+static int scv_leaf_no_class(const VpLeaf *leaf, void *ud) {
+  ScvClassAsk *a = (ScvClassAsk *)ud;
+  const NodeTable *nt = a->s->nt;
+  if (leaf->kind != VPK_EXPR) return 1;
+  int x = leaf->node;
+  NodeKind k = nt_kind(nt, x);
+  if (nt_is_const_ref_kind(k)) {
+    const char *n = nt_str(nt, x, "name");
+    return const_node_class_index(a->s->c, x) < 0 &&
+           !(k == NK_ConstantReadNode && is_builtin_class_name(n) && elab_const_stays_builtin(a->s->c, n));
+  }
+  if (k == NK_CallNode)
+    return !nt_name_is(nt, x, SYM_CLASS) || nt_ref(nt, x, "receiver") < 0 || nt_ref(nt, x, "arguments") >= 0 ||
+           nt_safe_nav(nt, x) || scv_user_has(a->s, "class") || scv_user_has(a->s, "method_missing");
+  if (k == NK_LocalVariableReadNode) {
+    VhoLocalBucket *b = scv_local(a->s, x);
+    if (!b || b->has_opw || b->has_other || b->head_write < 0 || a->depth >= 4) return 1;
+    for (int w = b->head_write; w >= 0; w = a->s->loc.read_next[w])
+      if (!scv_always_class(a->s, nt_ref(nt, w, "value"), a->depth + 1)) return 1;
+    return 0;
+  }
+  return 1;
+}
+static int scv_always_class(Scv *s, int e, int depth) {
+  ScvClassAsk a = { s, depth };
+  return e >= 0 && --s->reads_left >= 0 && !for_each_value_position(s->nt, e, VPS_ALL | VP_AND_LEFT | VP_BEGIN_BOTH, scv_leaf_no_class, &a);
+}
+/* Does call `call` throw away what its literal block answers: a Hash's own
+   each_key and its kin, which no Enumerator has (one hands an `each`'s block
+   value to the program)? */
+static int scv_drops_block_value(const Scv *s, int call) {
+  const char *n = call >= 0 && nt_kind(s->nt, call) == NK_CallNode ? nt_str(s->nt, call, "name") : NULL;
+  return n && is_hash_key_value_each(n) && nt_ref(s->nt, call, "receiver") >= 0 && !scv_user_has(s, n) &&
+         !scv_user_has(s, "method_missing");
+}
+/* scv_pos_safe for a value that came through a local (`held`) or stands
+   where it is made. */
+static int scv_value_at(Scv *s, int u, int cid, int held) {
   const NodeTable *nt = s->nt;
   for (int guard = 0; guard < 64; guard++) {
     int p = s->parent[u];
@@ -14435,7 +14590,18 @@ static int scv_pos_safe(const Scv *s, int u, int cid) {
           (qk == NK_BeginNode && nt_ref(nt, q, "rescue_clause") < 0 && nt_ref(nt, q, "ensure_clause") < 0)) {
         u = q; continue;
       }
-      return 0;
+      if (qk == NK_WhileNode || qk == NK_UntilNode || qk == NK_EnsureNode) return 1;   /* a body run for its effect */
+      if (qk == NK_BlockNode && s->parent[q] >= 0 && nt_ref(nt, s->parent[q], "block") == q)
+        return scv_drops_block_value(s, s->parent[q]);
+      if (!vp_is_value_edge(nt, q, p, HANDED_CLIMB)) return 0;
+      u = q; held = 1; continue;
+    }
+    if (vp_is_value_edge(nt, p, u, HANDED_CLIMB)) { u = p; held = 1; continue; }
+    if ((pk == NK_IfNode || pk == NK_UnlessNode) && nt_ref(nt, p, "predicate") == u) return 1;
+    /* a local holds it, and the write answers it */
+    if (pk == NK_LocalVariableWriteNode) {
+      if (!scv_local_safe(s, p, cid)) return 0;
+      u = p; held = 1; continue;
     }
     if (pk == NK_ConstantPathNode) return nt_ref(nt, p, "parent") == u;
     if (pk == NK_ClassNode) return nt_ref(nt, p, "superclass") == u || nt_ref(nt, p, "constant_path") == u;
@@ -14446,14 +14612,22 @@ static int scv_pos_safe(const Scv *s, int u, int cid) {
       return (pk != NK_RescueNode || nt_ref(nt, p, "reference") != u) && !scv_core_has(s, "===") && !scv_given(s, "===");
     if (pk == NK_CapturePatternNode) return nt_ref(nt, p, "value") == u;
     if (pk == NK_CallNode) {
-      if (nt_ref(nt, p, "receiver") != u) return 0;   /* a block or something else */
       const char *n = nt_str(nt, p, "name");
       if (!n) return 0;
+      /* an arm desugar_dynamic_const_get_arms gave the call: it answers what
+         the call does, which is asked as a value of any class */
+      if ((sp_streq(n, "const_get") || sp_streq(n, "const_defined?")) && nt_ref(nt, p, "receiver") != u &&
+          nt_ref(nt, p, "block") != u) return 1;
+      if (nt_ref(nt, p, "receiver") != u) return 0;   /* a block or something else */
       if (str_in(n, scv_producers)) return 1;      /* its answer is asked as a value of any class */
+      if (held && sp_streq(n, "new")) return 0;   /* (dynamic_new_may_reach_untyped reads the receiver's shape) */
+      if (sp_streq(n, "respond_to?"))
+        return !scv_core_has(s, n) && !scv_given(s, n) && !scv_core_has(s, "respond_to_missing?") &&
+               !scv_given(s, "respond_to_missing?");
       if (str_in(n, scv_inspect))
         return !scv_core_has(s, n) && !scv_given(s, n) &&
                (!sp_streq(n, "!=") || (!scv_core_has(s, "==") && !scv_given(s, "==")));
-      return cid != -3 && scv_only_cmethods(s, n);
+      return cid != -3 && (scv_only_cmethods(s, n) || runtime_value_lacks_method(s->c, n));
     }
     if (pk == NK_ArgumentsNode) {
       int call = s->parent[p];
@@ -14462,6 +14636,9 @@ static int scv_pos_safe(const Scv *s, int u, int cid) {
       if (!n) return 0;
       if (str_in(n, scv_arg))
         return !scv_user_has(s, n) && !scv_user_has(s, "method_missing") && !scv_user_has(s, "respond_to_missing?");
+      /* (Module's own `==` reads nothing of the other side) */
+      if (sp_streq(n, "==") || sp_streq(n, "!="))
+        return scv_class_compares_builtin(s) && scv_always_class(s, nt_ref(nt, call, "receiver"), 0);
       return 0;   /* (`raise K, x` builds K with x where no walk binds it) */
     }
     return 0;
@@ -14545,13 +14722,14 @@ static int class_value_sealed(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   if (cid < 0 || cid >= c->nclasses) return 0;
   AnPassCaches *ap = an_pass_caches(c);
-  if (ap->scv.unseal && ap->scv.count == nt->count && ap->scv.ver == nt->version &&
-      ap->scv.n == c->nclasses)
+  /* (codegen's edits of the tree for one emission change no answer) */
+  if (ap->scv.unseal && ap->scv.n == c->nclasses &&
+      (c->repr_sealed || (ap->scv.count == nt->count && ap->scv.ver == nt->version)))
     return !ap->scv.unseal[cid];
   free(ap->scv.unseal);
   ap->scv.unseal = NULL;
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
-  Scv s = { c, nt, NULL, NULL, 0, NULL, 0, 0, NULL, 0 };
+  Scv s = { .c = c, .nt = nt, .unnamed = -1, .plain_eq = -1, .reads_left = 8L * nt->count + 4096 };
   int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
   int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
   char *seen = (char *)sp_xcalloc(nn, 1);
@@ -14588,6 +14766,7 @@ static int class_value_sealed(Compiler *c, int cid) {
      or Class, and aliases or define_methods made there */
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
+    if (dn) sp_strset_add_ref(&s.defs, dn, 64);
     if (dn && seen[d] && !scv_def_is_cmethod(&s, d) && scv_core_holder(&s, scv_holder(&s, d))) s.core_names[s.ncore++] = dn;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
@@ -14619,6 +14798,9 @@ static int class_value_sealed(Compiler *c, int cid) {
       const char *lit = NULL;
       scv_lit(nt, u, &lit);
       if (!lit || !lit[0]) continue;
+      /* (the name in an arm of a computed const_get, whose answer is asked) */
+      int ca = parent[u] >= 0 && nt_kind(nt, parent[u]) == NK_ArgumentsNode ? parent[parent[u]] : -1;
+      if (ca >= 0 && nt_int(nt, ca, "dyn_arm", 0)) continue;
       if (str_in(lit, scv_producers) || str_in(lit, scv_name_takers) || str_in(lit, scv_hooks)) { s.all = 1; break; }
       const char *leaf = strrchr(lit, ':');
       leaf = leaf ? leaf + 1 : lit;
@@ -14678,7 +14860,7 @@ static int class_value_sealed(Compiler *c, int cid) {
     int an = 0; const int *av = nt_call_args(nt, u, &an);
     int rc = nt_ref(nt, u, "receiver");
     /* a name read at run time */
-    if (str_in(un, scv_name_takers) && !str_in(un, scv_evals) && an > 0) {
+    if (str_in(un, scv_name_takers) && !str_in(un, scv_evals) && !sp_streq(un, "const_get") && an > 0) {
       const char *lit;
       if (!scv_lit(nt, av[0], &lit)) { s.all = 1; break; }
     }
@@ -14686,6 +14868,9 @@ static int class_value_sealed(Compiler *c, int cid) {
     if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode && (sp_streq(un, "load") || sp_streq(un, "restore") ||
         sp_streq(un, "unsafe_load") || sp_streq(un, "load_file") || sp_streq(un, "unsafe_load_file"))) {
       const char *rn = nt_str(nt, rc, "name");
+      /* (json's loader is Ruby source this scan reads, where JSON is the module that source opens) */
+      int jm = rn && sp_streq(rn, "JSON") ? const_node_class_index(c, rc) : -1;
+      if (jm >= 0 && comp_class_is_module(c, &c->classes[jm]) && elab_const_stays_builtin(c, "JSON")) continue;
       if (rn && (sp_streq(rn, "Marshal") || sp_streq(rn, "YAML") || sp_streq(rn, "Psych") || sp_streq(rn, "JSON"))) { s.all = 1; break; }
     }
     if (str_in(un, scv_producers)) {
@@ -14697,13 +14882,6 @@ static int class_value_sealed(Compiler *c, int cid) {
     if (rc >= 0 && scv_builder_recv(nt, rc)) {
       int blk = nt_ref(nt, u, "block");
       if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) { s.all = 1; break; }
-    }
-    /* an anonymous builder's class not written to a constant */
-    if ((sp_streq(un, "new") || sp_streq(un, "define")) && rc >= 0) {
-      for (int d = 0; d < c->nclasses; d++) {
-        int w = c->classes[d].def_node;
-        if (w == u && !scv_pos_safe(&s, u, d)) s.unseal[d] = 1;
-      }
     }
     /* a call without a receiver in a class-level scope passes self on */
     /* (`class << K; include R; end` gives K R's methods as class methods,
@@ -14737,8 +14915,27 @@ static int class_value_sealed(Compiler *c, int cid) {
       }
     }
   }
+  /* a class no class statement opens is made where its builder's value stands:
+     the write of the constant that names it, whose own value is one too, or
+     the builder's call. One whose call the tree does not show is not sealed.
+     (An object's singleton class is no builder's: `singleton_class` alone
+     answers it.) */
+  for (int d = 0; d < c->nclasses && !s.all; d++) {
+    int w = c->classes[d].def_node;
+    if (w < 0 || w >= nt->count || c->classes[d].is_singleton_of) continue;
+    if (nt_is_class_or_mod_kind(nt_kind(nt, w))) {
+      /* (the site class of a `Class.new` evaluated more than once: the call
+         stays, and names no class) */
+      if (nt_int(nt, w, "class_new_anonymous", 0) == 3) s.unseal[d] = 1;
+      continue;
+    }
+    NodeKind wk = nt_kind(nt, w);
+    int made = wk == NK_CallNode || wk == NK_ConstantWriteNode || wk == NK_ConstantPathWriteNode ? w : nt_ref(nt, w, "value");
+    if (made < 0 || !seen[made] || !scv_pos_safe(&s, made, d)) s.unseal[d] = 1;
+  }
   if (s.all) memset(s.unseal, 1, (size_t)c->nclasses);
   free(parent); free(seen); free(s.core_names); free(s.given);
+  free(s.home); free(s.loc.lref_tab); free(s.loc.read_next); sp_strset_free_refs(&s.defs);
   ap->scv.count = nt->count; ap->scv.ver = nt->version; ap->scv.n = c->nclasses;
   ap->scv.unseal = s.unseal;
   return !s.unseal[cid];

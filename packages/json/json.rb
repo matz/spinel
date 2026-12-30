@@ -397,9 +397,10 @@ module JSON
       # json/add/struct's Struct.json_create, which a class Struct.new
       # makes does not inherit in spinel: delegate to json/add/struct so
       # requiring json alone does not carry a dynamic splat `klass.new(*v)`
-      # that widens every user class's initialize parameters.
+      # that widens every user class's initialize parameters. It takes the
+      # path: a class handed to a method may be any class.
       if struct
-        return Struct.__json_create_for(klass, v)
+        return Struct.__json_create_for(path, v)
       end
       v
     end

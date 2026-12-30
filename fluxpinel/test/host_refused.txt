@@ -21,6 +21,7 @@ class_sort_undef_class
 comparable_clamp_order
 const_missing
 defined_super_private
+each_byte_mutation
 enum_stream_aliased_helpers
 enum_stream_own_array_methods
 extend_no_receiver_undefined

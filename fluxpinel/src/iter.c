@@ -1130,7 +1130,20 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 /* String#each_char: one String per UTF-8 character. String#each_grapheme_cluster:
    one per match of \X (re.c). */
 static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
-  if (!fx_is_string(r) || argc != 0 || !blk) return 0;
+  if (!fx_is_string(r) || !blk) return 0;
+  if (FX_IS("each_byte")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    SP_GC_ROOT_RBVAL(r);
+    for (size_t i = 0;; i++) {
+      const char *s = sp_poly_recv_s(r, name);
+      if (i >= sp_str_byte_len(s)) break;
+      fx_y1(blk, sp_box_int((unsigned char)s[i]));
+      FX_STOP();
+    }
+    *out = r;
+    return 1;
+  }
+  if (argc) return 0;
   if (!FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
   SP_GC_ROOT_RBVAL(r);
   /* scrub { |bad| } and scrub! { }: the block answers the replacement of

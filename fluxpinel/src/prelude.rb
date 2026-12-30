@@ -507,11 +507,6 @@ class Numeric
 end
 
 class String
-  def each_byte
-    self.bytes.each { |b| yield b }
-    self
-  end
-
   # The methods that answer an Array give its elements to a block, and
   # answer the receiver.
   def split(*args)

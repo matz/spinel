@@ -6,7 +6,9 @@
 #include "analyze.h"
 #include "value_pos.h"
 #include "ffi_spec.h"
+#ifndef SP_CODEGEN_TU
 #include "ast_build.h"
+#endif
 #include "implied_calls.h"
 #include "sp_strtab.h"
 
@@ -652,7 +654,9 @@ TyKind proc_node_ret(Compiler *c, int create);
 TyKind proc_ret_of(Compiler *c, int node);
 /* The return type of a proc-typed expression's `.call`; poly when unknown. */
 TyKind proc_call_ret(Compiler *c, int recv);
+#ifndef SP_CODEGEN_TU
 TyKind infer_call(Compiler *c, int id);
+#endif
 TyKind infer_uncached(Compiler *c, int id);
 void scope_reserve_param(Scope *s);
 void scope_add_param(Scope *s, const char *name, const char *wname, int defnode);
@@ -877,7 +881,9 @@ unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is 
 int infer_memo_usable(void);                       /* ... and whether it is in use */
 void infer_memo_recursion_cut(void);
 unsigned an_infer_tree_gen(void);                  /* the open top-level inference tree's generation, 0 outside one */
+#ifndef SP_CODEGEN_TU
 TyKind an_builtin_answer(Compiler *c, int id);
+#endif
 void an_prepare_builtin_entries(Compiler *c);
 void an_builtin_arm_facts(Compiler *c);
 /* the kind of a value of class self_cls: a reopened builtin's own (Time -> TY_TIME),
@@ -1294,6 +1300,12 @@ int desugar_index_assign_value(Compiler *c);
 int desugar_io_console_modes(Compiler *c);
 int desugar_io_nonblock_block(Compiler *c);
 int desugar_blockless_tap(Compiler *c);
+/* Is a tap on a boxed receiver Kernel's wherever no class of the program defines or undefines the name: no OpenStruct
+   may have a member of it, no attribute reader answers it, and no BasicObject lacks it? */
+int an_kernel_tap_alone(Compiler *c);
+/* A call of tap or then on a boxed receiver, split by whether a class of the program answers the name for it: the
+   other values' arm is marked as Kernel's. 1 when made. */
+int an_split_own_kernel_call(Compiler *c, int id, int recv, const char *name);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
 int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
@@ -1713,6 +1725,7 @@ int desugar_called_visibility_block(Compiler *c);
 int desugar_cond_visibility_attrs(Compiler *c);
 int desugar_reopened_visibility_words(Compiler *c);
 /* Write each attr word of a class body that makes a name of h as its defs, `def e = @e`: 1 where one is written so */
+int attr_cond_worded_defs(Compiler *c, int call, int **defs, int *nd);   /* the defs attr_* call `call` stands for, where a visibility word under a condition names one of them; 0 for none */
 int attr_words_to_defs(Compiler *c, const ANameHash *h);
 int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
@@ -1745,6 +1758,7 @@ int block_rest_unbound_name(const char *nm);   /* a builtin walk whose emitter b
 int desugar_dynamic_send(Compiler *c);
 int desugar_kind_query_nonclass(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
+int splat_name_aliased(const Compiler *c, const char *nm);
 void expand_static_splat_args(Compiler *c, int from, int count);
 int an_spread_waiting_printf(Compiler *c, int rest);
 /* May a call of nm on recv, a variable's or a call's value, be a builtin class's own class method: one the program reads as
@@ -1758,12 +1772,16 @@ int fwd_fixed_call_arity(const NodeTable *nt, const char *name);   /* the one po
 int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi);   /* the counts the calls of a `...` forwarder pass, *lo..*hi (*lo > *hi for none); with kw_one literal keywords are one Hash; 0 for a splat, a `...`, keywords without kw_one, or a `**` */
 int desugar_dynamic_method(Compiler *c);
 /* analyze_method_obj.c: `x.method(..)` on a boxed x split on the classes with a `method` of their own (sym NULL: a run-time name) */
+/* `k.method(n)` on a value that may be a class with a `def self.method`: that class's call apart; 1 when split */
+int bam_split_class_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
 int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
 void bsu_tab_free(void);
 int desugar_method_call_runtime_name(Compiler *c);
+int desugar_send_splat_name(Compiler *c);
 int desugar_later_undefs(Compiler *c, int cond);   /* analyze_desugar.c (cond: the bodies under a condition, else the others) */
 int desugar_builtin_method_defined_conds(Compiler *c);
 int desugar_engine_branches(Compiler *c);
+int desugar_const_later_alias(Compiler *c);
 void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
@@ -1808,7 +1826,7 @@ int disp_case(NodeTable *nt, const int *when, const int *then, int n, int els);
 int disp_self_class_is(Compiler *c, int ci);
 int disp_self_is_class(Compiler *c, int ci);
 int disp_class_method_missing_call(Compiler *c, int ci, const char *name, int ar, int why);
-void cplan_cside_mm_note(int ci, const char *name);
+void cplan_cside_mm_note(Compiler *c, int ci, const char *name);
 int cplan_cside_mm_hook_ok(Compiler *c, int ci);
 int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
 /* The operands of call id that run code held in locals in CRuby's order,
@@ -1976,6 +1994,7 @@ int an_reach_skip_on(void);
 void an_reach_live_update(Compiler *c);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
+int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi);
 int sym_block_open(Compiler *c, int id);
 int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
 int desugar_open_sym_block(Compiler *c);
@@ -2287,7 +2306,9 @@ extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
 int call_answer_may_be_nil(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
+#ifndef SP_CODEGEN_TU
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
+#endif
 
 /* Shared query helpers currently defined in codegen*.c */
 int class_is_comparable(Compiler *c, int cid);

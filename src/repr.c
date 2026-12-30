@@ -1105,7 +1105,7 @@ int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, 
   return nt_is_cond_kind(k) || k == NK_CaseNode || k == NK_CaseMatchNode ||
          k == NK_OrNode || k == NK_AndNode || k == NK_ParenthesesNode ||
          k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_YieldNode ||
-         k == NK_CallNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+         k == NK_CallNode || nt_is_super_kind(k) || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
          nt_is_write_kind(k);
 }
 

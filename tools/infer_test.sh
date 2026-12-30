@@ -1767,7 +1767,8 @@ run_pool() {
       trap '[ -n "$child_pid" ] && { kill_tree "$child_pid"; wait "$child_pid" 2>/dev/null || :; }; exit 130' INT
       i=1
       while [ "$i" -le "$njobs" ]; do
-        if mkdir "$pool/claim_$i" 2>/dev/null; then
+        # (one worker creates the file: some mkdirs, uutils' for one, tell several callers at once that they made it)
+        if ( set -C; : > "$pool/claim_$i" ) 2>/dev/null; then
           if ! IFS= read -r _spec < "$pool/spec_$i"; then
             _spec=
           fi

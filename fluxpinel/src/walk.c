@@ -1132,7 +1132,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
   fx_bind_params(&f, def->parameters, argc, argv, m->r2k && *m->r2k);
-  sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
+  sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, def->body, FX_TP_CALL, FX_TP_RETURN)
+                                     : def->body ? fx_eval(&f, def->body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
   return v;
@@ -1228,7 +1229,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
-      v = body ? fx_eval(&bf, body) : sp_box_nil();
+      if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
+      else v = body ? fx_eval(&bf, body) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
     }
@@ -3037,7 +3039,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       blk = NULL;
     }
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
-  } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
+  } else if (fx_bsub_tail(f->self) && (argc == 1 ? !strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?")
+                                                 : argc == 0 && !strcmp(name, "hash"))) {
     /* the builtin operator reads the values: on the instance it would run
        the operator of the program again */
     FxFrameStack *fs = fx_fs();
@@ -3046,9 +3049,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     FX_TRY_PUSH();
     if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
       fs->plain[0] = f->self.v.p;
-      fs->plain[1] = fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
+      fs->plain[1] = argc && fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
       fx_plain_live++;
-      int done = fx_builtin_call(f->self, name, 1, argv, NULL, &out);
+      int done = fx_builtin_call(f->self, name, argc, argv, NULL, &out);
       sp_exc_top--;
       fx_plain_live--;
       fs->plain[0] = saved[0];
@@ -3554,7 +3557,7 @@ static int fx_pattern(FxFrame *f, FxPat *p, const pm_node_t *n, sp_RbVal v);
 /* The Array that v.deconstruct gives, or nil when v has no deconstruct.
    An Array is its own. */
 static sp_RbVal fx_pat_deconstruct(FxPat *p, sp_RbVal v) {
-  if (fx_is_array_value(v)) return v;
+  if (fx_is_array_value(v) && !fx_bsub_has(v, "deconstruct")) return v;
   SP_GC_ROOT_RBVAL(v);
   if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("deconstruct")), sp_box_bool(0)))) {
     fx_pat_fail_on(p, v, " does not respond to #deconstruct");
@@ -3651,7 +3654,7 @@ static int fx_pat_hash(FxFrame *f, FxPat *p, const pm_hash_pattern_node_t *n, sp
   int named_rest = rest && PM_NODE_TYPE_P(rest, PM_ASSOC_SPLAT_NODE) && ((const pm_assoc_splat_node_t *)rest)->value;
   sp_RbVal d = v;
   SP_GC_ROOT_RBVAL(d);
-  if (!fx_is_hash(v)) {
+  if (!fx_is_hash(v) || fx_bsub_has(v, "deconstruct_keys")) {
     if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("deconstruct_keys")), sp_box_bool(0))))
       return fx_pat_fail_on(p, v, " does not respond to #deconstruct_keys");
     /* the keys of the pattern, or nil for `**rest` and for no keys, as in

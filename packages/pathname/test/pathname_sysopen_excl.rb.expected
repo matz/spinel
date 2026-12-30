@@ -1,0 +1,34 @@
+Errno::EEXIST
+Errno::EEXIST
+Errno::EEXIST
+Errno::EEXIST
+Errno::EEXIST
+Errno::EEXIST
+Errno::EEXIST
+"orig"
+ArgumentError: invalid access mode rx
+ArgumentError: invalid access mode r+x
+ArgumentError: invalid access mode ax
+ArgumentError: invalid access mode a+x
+ArgumentError: invalid access mode wX
+ArgumentError: invalid access mode wxz
+ArgumentError: invalid access mode wbt
+ArgumentError: invalid access mode wtb
+ArgumentError: invalid access mode rbt
+ArgumentError: invalid access mode rw
+ArgumentError: invalid access mode wfoo
+ArgumentError: invalid access mode w 
+ArgumentError: string contains null byte
+ArgumentError: invalid access mode 
+ArgumentError: invalid access mode :UTF-8
+"orig"
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of BadIntLike into String
+"orig"
+"orig"
+"orig"
+Errno::EEXIST
+Errno::EEXIST
+"created"
+"rw"

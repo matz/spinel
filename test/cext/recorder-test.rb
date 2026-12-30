@@ -40,6 +40,7 @@ check(host.(%w[rb_obj_class rb_obj_alloc]) == {"closed" => false, "open" => ["rb
 check(host.(%w[rb_errinfo], paths: %w[A]) == {"closed" => true, "paths" => %w[A], "errinfo" => true}, "rb_errinfo's rule")
 check(host.(%w[rb_funcall], computed: true) == {"closed" => false, "open" => ["a method ID the extension computed"]},
       "a computed ID opens the host")
+check(CextRecord.scan("rb_funcall(obj, rb_sym2id(name), 0);")[2]["computed_ids"], "rb_sym2id marks computed IDs")
 check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["computed_ids"], "SYM2ID marks computed IDs")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")
@@ -56,7 +57,6 @@ check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a 
   'rb_eval_string(code)' => "literal",
   'rb_to_id(value)' => "runtime-computed",
   'rb_check_id(&value)' => "runtime-computed",
-  'rb_sym2id(value)' => "runtime-computed"
 }.each do |source, diagnostic|
   begin
     CextRecord.scan(source)
@@ -93,6 +93,9 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   check(status.success? && syntax.include?("Syntax OK"), "invalid declaration Ruby")
 
   refusals = {
+    "allocation overflow during Init" => ["ruby_xmalloc2(SIZE_MAX, 2);", "allocation: integer overflow"],
+    "zeroed allocation overflow during Init" => ["ruby_xcalloc(SIZE_MAX, 2);", "allocation: integer overflow"],
+    "reallocation overflow during Init" => ["ruby_xrealloc2(NULL, SIZE_MAX, 2);", "allocation: integer overflow"],
     "object class during Init" => ['rb_obj_class(rb_cObject);', "rb_obj_class"],
     "class name during Init" => ['rb_class2name(rb_cObject);', "rb_class2name"],
     "number conversion during Init" => ['NUM2LONG(INT2FIX(1));', "NUM2LONG"],

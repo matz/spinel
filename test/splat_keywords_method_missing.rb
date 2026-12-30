@@ -78,3 +78,26 @@ p Missing.new.first(*value([]), k: value(2), &BLOCK)
   p Missing.new.send(name, *value([]), k: value(2))
   p Missing.new.send(name, *value([1, 2]), k: value(3), &BLOCK)
 end
+
+# Receiver types that widen after the optimistic fixpoint round (nil -> object,
+# builtin Array -> poly beside a rest method) keep keyword forwarding intact.
+class Box
+  def initialize(v) = @v = v
+  def get = @v
+end
+class RestFirst
+  def first(*r) = [:rest, r]
+end
+def widened_from_nil(b, a)
+  r = nil
+  r = b.get
+  r.first(*a, k: value(4))
+end
+def widened_to_poly(r, *a, **k) = r.first(*a, **k)
+
+box_m = Box.new(Missing.new)
+p widened_from_nil(box_m, a0)
+p widened_from_nil(box_m, a1)
+p widened_to_poly([10, 20], 1)
+p widened_to_poly(Box.new(RestFirst.new).get, 1, 2)
+p widened_to_poly(box_m.get, 1, k: value(4))

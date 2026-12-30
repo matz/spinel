@@ -28,3 +28,8 @@
 [:first, [1, 2], {k: 3}, 4]
 [:last, [], {k: 2}, nil]
 [:last, [1, 2], {k: 3}, 4]
+[:first, [], {k: 4}, nil]
+[:first, [1], {k: 4}, nil]
+[10]
+[:rest, [1, 2]]
+[:first, [1], {k: 4}, nil]

@@ -27110,20 +27110,29 @@ static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc,
   }
   if (k < 0 || call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0 ||
       call_target(c, id, k, name, 0, NULL) >= 0) return 0;
-  if (splat_undef_at(c, id, k, name)) return 1;
-  const char *root = comp_super_builtin_root(c, k, NULL);
-  if (root && !sp_streq(root, "BasicObject") && !comp_chain_core_answers(c, k, name)) {
-    int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
-    if ((oc >= 0 && splat_undef_at(c, id, oc, name) && !builtin_answers_ahead_of(root, name, "Object")) ||
-        (kc >= 0 && splat_undef_at(c, id, kc, name) && !builtin_answers_ahead_of(root, name, "Kernel")))
-      return 1;
+  int missed = 0;
+  if (splat_undef_at(c, id, k, name)) missed = 1;
+  else {
+    const char *root = comp_super_builtin_root(c, k, NULL);
+    if (root && !sp_streq(root, "BasicObject") && !comp_chain_core_answers(c, k, name)) {
+      int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+      if ((oc >= 0 && splat_undef_at(c, id, oc, name) && !builtin_answers_ahead_of(root, name, "Object")) ||
+          (kc >= 0 && splat_undef_at(c, id, kc, name) && !builtin_answers_ahead_of(root, name, "Kernel")))
+        missed = 1;
+    }
+    if (!missed && !comp_chain_builtin_answers(c, k, name)) {
+      int priv_ok = recv < 0 || nt_send_blind(c->nt, id) ||
+                    (nt_kind(c->nt, recv) == NK_SelfNode && nt_ignore_visibility(c->nt, id));
+      if (!priv_ok || (root && !builtin_answers_ahead_of(root, name, NULL)))
+        missed = 1;
+    }
   }
-  if (comp_chain_builtin_answers(c, k, name)) return 0;
-  if (recv < 0 || nt_send_blind(c->nt, id) ||
-      (nt_kind(c->nt, recv) == NK_SelfNode && nt_ignore_visibility(c->nt, id))) {
-    if (!root || builtin_answers_ahead_of(root, name, NULL)) return 0;
-  }
-  return 1;
+  /* If a concrete object receiver widens during or after optimistic rounds,
+     let desugar_builtin_splat_forward re-check via wait == 2 (which releases
+     early on TY_POLY or on any settled type once !g_infer_optimistic). */
+  if (missed && recv >= 0 && g_infer_optimistic && !nt_int(c->nt, id, "spl_typed_wait", 0))
+    nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", 2);
+  return missed;
 }
 /* Resolve the builtin/constructor/dynamic-send count range, block-forwarding
    mode, splat-operand locality, and receiverless Kernel eligibility for

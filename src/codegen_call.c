@@ -18958,6 +18958,10 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
                                int argc, const int *argv, int literal, Buf *b) {
   /* (a Class value viewed boxed: its class method's, no walk of a collection) */
   if (recv >= 0 && recv == g_cg.arm.cls_value_recv) return 0;
+  /* (a boxed receiver that may hold a Class whose class method answers `name`:
+     defer to emit_unresolved_class_value, which dispatches SP_TAG_CLASS first
+     and re-enters here with cls_tag_skip set for non-Class values) */
+  if (rt == TY_POLY && cls_value_owns_name(c, id, name)) return 0;
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
@@ -18967,7 +18971,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (literal && ((argc && !tk_map && !sum_init) || rt != TY_POLY || comp_safe_nav(c, id))) return 0;
   if (!literal && argc && !tk_map && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
-               !user_defines_or_reads(c, name) && !cls_value_owns_name(c, id, name);
+               !user_defines_or_reads(c, name);
   const char *op = window ? NULL : poly_enum_op_for(name);
   if (!window && (!op || (rt != TY_POLY && !fwd_typed_ary_to_driver(c, id)))) return 0;
   /* (the driver takes no argument: a call written with one is the dispatch's, as a literal block's is) */

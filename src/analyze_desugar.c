@@ -46136,31 +46136,31 @@ int desugar_builtin_splat_forward(Compiler *c) {
     }
     /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
        builtin that reaches no such method takes the builtin's counts; wait == 2 is a deferral from
-       splat_keywords_missed until class structure and receiver type are known) */
+       splat_keywords_missed until class structure and receiver type are known — during optimistic rounds only
+       release wait == 2 when recv < 0 or recv is already TY_POLY so transient non-poly types cannot widen later) */
     int wait = (int)nt_int(nt, id, "spl_typed_wait", 0);
-    if (wait && !g_infer_optimistic) {
-      if (wait == 2) {
-        if (recv < 0 || infer_type(c, recv) != TY_UNKNOWN) {
-          nt_node_set_int(nt, id, "spl_typed_wait", 0);
-          expand_static_splat_args(c, id, id + 1);
-          changed = 1;
-          continue;
-        }
-      } else if (recv >= 0) {
-        TyKind wt = infer_type(c, recv);
-        /* (a String's start_with? and end_with? spread a list of any length themselves) */
-        int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
-        /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
-           splat's had no builtin arm) */
-        if (wt == TY_POLY ||
-            ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
-             !recv_may_reach_program_method(c, id, wt, nm))) {
-          nt_node_set_int(nt, id, "spl_typed_wait", 0);
-          nt_node_set_int(nt, id, "spl_recv_typed", 1);
-          expand_static_splat_args(c, id, id + 1);
-          changed = 1;
-          continue;
-        }
+    if (wait == 2 && c->class_structure_done) {
+      if (recv < 0 || (!g_infer_optimistic ? infer_type(c, recv) != TY_UNKNOWN
+                                           : infer_type(c, recv) == TY_POLY)) {
+        nt_node_set_int(nt, id, "spl_typed_wait", 0);
+        expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+        continue;
+      }
+    } else if (wait == 1 && !g_infer_optimistic && recv >= 0) {
+      TyKind wt = infer_type(c, recv);
+      /* (a String's start_with? and end_with? spread a list of any length themselves) */
+      int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
+      /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
+         splat's had no builtin arm) */
+      if (wt == TY_POLY ||
+          ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
+           !recv_may_reach_program_method(c, id, wt, nm))) {
+        nt_node_set_int(nt, id, "spl_typed_wait", 0);
+        nt_node_set_int(nt, id, "spl_recv_typed", 1);
+        expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+        continue;
       }
     }
     if (recv < 0) continue;

@@ -6,6 +6,7 @@ class App
 end
 app = App.new
 cmd = ARGV[0]
+ENV.clear   # (an inherited variable may hold the same name)
 ENV["SPINEL_SEND"] = cmd
 ENV[cmd] = "1"
 

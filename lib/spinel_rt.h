@@ -7081,6 +7081,15 @@ static SP_O0_INLINE sp_RbVal sp_poly_bxor(sp_RbVal a, sp_RbVal b) {
    plain handle with the same contents */
 static inline sp_String *sp_String_uplus(sp_String *h) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("+@"); if (!sp_String_is_frozen(h)) return h;
+  if (h->len == 0) {
+    /* Keep short lines inside the handle. With headers this fills 160 bytes on arm64. */
+    const char *s = sp_String_cstr(h);
+    int binary = sp_str_is_binary(s), ascii_name = sp_str_ascii_name(s);
+    sp_String *r = sp_String_new_inline_cap("", 0, 54);
+    r->ascii_name = ascii_name;
+    if (binary) { r->binary = 1; sp_fd_publish(r); sp_fd_mark_ascii7(r); }
+    return r;
+  }
   return sp_String_new_shared(sp_str_dup(sp_String_cstr(h)));
 }
 /* +s: s itself unless it is frozen, else a plain copy (CRuby) */

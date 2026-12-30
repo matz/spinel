@@ -188,10 +188,9 @@ static inline void sp_String_init_embedded(sp_String*r){
    bytes are read into a stack copy first, for the reason sp_String_new_len
    copies before it allocates. */
 #define SP_FD_INLINE_MAX 192
-static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
-  int64_t cap=(len*2)+16;
+static inline sp_String*sp_String_new_inline_cap(const char*s,int64_t len,int64_t cap){
   size_t sz=sizeof(sp_String)+SP_FD_OVH+(size_t)cap;
-  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len(s,len);
+  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len_cap(s,len,cap);
   char tmp[SP_FD_INLINE_MAX];
   memcpy(tmp,s,(size_t)len);
   sp_String*r=(sp_String*)sp_gc_alloc(sz,NULL,NULL);
@@ -201,6 +200,9 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   ((sp_str_hdr *)sp_fd_base(data))->len = (uint32_t)len;
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
+}
+static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
+  return sp_String_new_inline_cap(s,len,(len*2)+16);
 }
 /* A copy of a known size (String#b): the bytes and their NUL, rounded to a
    word, as sp_str_dup sizes dup's copy; a small one still goes inside its

@@ -71,7 +71,7 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     sp_int port = 0;
     if (argv[1].tag != SP_TAG_NIL) FX_UNLOCKED(port = sp_sock_port_arg_st(argv[1], st));
     sp_PolyArray *list;
-    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
+    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, argv[1], hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
     *out = sp_box_poly_array(list);
     return 1;
   } else if (FX_IS("new") && argc >= 1 && argc <= 4) {

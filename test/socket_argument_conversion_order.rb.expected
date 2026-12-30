@@ -4,6 +4,7 @@ UDPSocket#bind: 127.0.0.1
 Socket.sockaddr_in: [80, "127.0.0.1"]
 Addrinfo.getaddrinfo: 127.0.0.1
 Addrinfo.tcp: 127.0.0.1
+Addrinfo#family_addrinfo: 127.0.0.1
 host: RuntimeError converting host
 port: RuntimeError converting port
 local host: RuntimeError converting local host

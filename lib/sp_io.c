@@ -4927,7 +4927,8 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
   }
   if (argc != 2) sp_raise_cls("ArgumentError", sp_sprintf("IP address needs host and port but %d arguments given", argc));
   if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
-  const char *host = sp_rbval_string_bytes(x);
+  const char *host = sp_sock_host_arg(x);
+  SP_GC_ROOT_STR(host);
   /* the service for the receiver's socket type, the address for its
      protocol family (PF_UNSPEC, a packed receiver's, takes either) */
   sp_int port = sp_sock_port_arg_st(y, a->socktype);

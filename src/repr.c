@@ -2572,3 +2572,226 @@ int repr_cell_capturable(const Compiler *c, const LocalVar *lv) {
          lv->type == TY_PROC || lv->type == TY_FLOAT || lv->type == TY_POLY || cell_value_struct(lv->type) != NULL ||
          (proc_slot_is_ptr(lv->type) && !comp_ty_value_obj((Compiler *)c, lv->type));
 }
+
+/* ---- Pure slot, ivar nil-byte, and nilability queries ---- */
+
+static int ivar_has_nilbit_own(Compiler *c, int cid, int iv);
+static int ivar_has_nilbit_walk(Compiler *c, int cid, int iv);
+
+static const int *class_family(Compiler *c, int root, int *n) {
+  static const NodeTable *m_nt = NULL;
+  static int m_ncls = -1;
+  static unsigned m_gen = 0;
+  static int *start = NULL, *members = NULL;
+  if (m_nt != c->nt || m_ncls != c->nclasses || m_gen != comp_class_shape_gen()) {
+    int nc = c->nclasses;
+    free(start); free(members);
+    start = sp_xcalloc((size_t)nc + 2, sizeof *start);
+    members = sp_xmalloc(sizeof *members * (size_t)(nc > 0 ? nc : 1));
+    int *roots = sp_xmalloc(sizeof *roots * (size_t)(nc > 0 ? nc : 1));
+    for (int k = 0; k < nc; k++) { roots[k] = comp_class_root(c, k); start[roots[k] + 1]++; }
+    for (int r = 0; r < nc; r++) start[r + 1] += start[r];
+    int *fill = sp_xcalloc((size_t)nc + 1, sizeof *fill);
+    for (int k = 0; k < nc; k++) members[start[roots[k]] + fill[roots[k]]++] = k;
+    free(fill); free(roots);
+    m_nt = c->nt; m_ncls = nc; m_gen = comp_class_shape_gen();
+  }
+  if (root < 0 || root >= m_ncls) { *n = 0; return NULL; }
+  *n = start[root + 1] - start[root];
+  return members + start[root];
+}
+
+int ivar_has_nilbit(Compiler *c, int cid, int iv) {
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  ClassInfo *ci = &c->classes[cid];
+  if (iv < 0 || iv >= ci->nivars || !oint_kind(ci->ivar_types[iv])) return 0;
+  if (!g_scopes_settled) return ivar_has_nilbit_walk(c, cid, iv);
+  static signed char **memo = NULL;
+  static int *memo_n = NULL, memo_ncls = -1;
+  static unsigned memo_shape, memo_flush;
+  if (memo_ncls != c->nclasses || memo_shape != comp_class_shape_gen() || memo_flush != ivs_flush_gen(c)) {
+    for (int k = 0; k < memo_ncls; k++) free(memo[k]);
+    free(memo); free(memo_n);
+    memo_ncls = c->nclasses; memo_shape = comp_class_shape_gen(); memo_flush = ivs_flush_gen(c);
+    memo = sp_xcalloc((size_t)(memo_ncls > 0 ? memo_ncls : 1), sizeof *memo);
+    memo_n = sp_xcalloc((size_t)(memo_ncls > 0 ? memo_ncls : 1), sizeof *memo_n);
+  }
+  if (memo_n[cid] != ci->nivars) {
+    free(memo[cid]);
+    memo[cid] = sp_xmalloc((size_t)(ci->nivars > 0 ? ci->nivars : 1));
+    memset(memo[cid], -1, (size_t)(ci->nivars > 0 ? ci->nivars : 1));
+    memo_n[cid] = ci->nivars;
+  }
+  if (memo[cid][iv] >= 0) return memo[cid][iv];
+  unsigned gen = ivs_flush_gen(c);
+  int v = ivar_has_nilbit_walk(c, cid, iv);
+  if (gen == ivs_flush_gen(c) && memo_n[cid] == ci->nivars) memo[cid][iv] = (signed char)v;
+  return v;
+}
+
+static int ivar_has_nilbit_walk(Compiler *c, int cid, int iv) {
+  ClassInfo *ci = &c->classes[cid];
+  if (ivar_has_nilbit_own(c, cid, iv)) return 1;
+  int root = comp_class_root(c, cid), nfam = 0;
+  const int *fam = class_family(c, root, &nfam);
+  for (int fi = 0; fi < nfam; fi++) {
+    int k = fam[fi];
+    if (k == cid) continue;
+    ClassInfo *ck = &c->classes[k];
+    if (iv >= ck->nivars || !ck->ivars[iv] || !ci->ivars[iv] || strcmp(ck->ivars[iv], ci->ivars[iv]) != 0) continue;
+    if (comp_class_root(c, k) != root) continue;
+    if (ivar_has_nilbit_own(c, k, iv)) return 1;
+  }
+  return 0;
+}
+
+static int class_is_allocated(Compiler *c, int cid) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = 0, any = 0;
+  static unsigned char *named = NULL;
+  const NodeTable *nt = c->nt;
+  if (memo_nt != nt || memo_n != c->nclasses) {
+    memo_nt = nt; memo_n = c->nclasses; any = 0;
+    free(named);
+    named = sp_xcalloc((size_t)(memo_n > 0 ? memo_n : 1), 1);
+    int overridden = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, u) {
+      const char *nm = nt_str(nt, u, "name");
+      if (!nm || !sp_streq(nm, "allocate")) continue;
+      int r = nt_ref(nt, u, "receiver");
+      int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
+      if (rc < 0) any = 1;
+      else if (cplan_own_allocate(c, u, rc)) overridden = 1;
+      else named[rc] = 1;
+    }
+    static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int i = 0; overridden && !any && i < 2; i++) NT_FOREACH_KIND(nt, supers[i], u) {
+      if (!allocate_super_reaches_class(c, u)) continue;
+      Scope *sc = comp_scope_of(c, u);
+      if (sc && sc->class_id >= 0 && sc->class_id < memo_n) named[sc->class_id] = 1;
+    }
+  }
+  if (any) return 1;
+  for (int k = cid, hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
+    if (named[k]) return 1;
+  return 0;
+}
+
+static int ivar_has_nilbit_own(Compiler *c, int cid, int iv) {
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  ClassInfo *ci = &c->classes[cid];
+  if (!comp_ivar_on(ci, iv, IVS_INST) || !oint_kind(ci->ivar_types[iv])) return 0;
+  if (ci->ivar_nullable_int && ci->ivar_nullable_int[iv]) return 1;
+  if (class_is_allocated(c, cid)) return 1;
+  if ((ci->is_struct || ci->is_data) && iv < ci->nmembers) return 0;
+  if (c->pres.seen && ci->presence_family > 0 && ivs_kind(c, cid, ci->ivars[iv]) == 1) return 1;
+  return !ivar_assigned_in_initialize(c, cid, ci->ivars[iv]);
+}
+
+typedef struct { int *map; int n; int count; } NilByteMap;
+static const NilByteMap *class_nilbyte_map(Compiler *c, int cid) {
+  static NilByteMap *memo = NULL;
+  static int memo_n = -1;
+  static const Compiler *memo_c = NULL;
+  static const NilByteMap none = { NULL, 0, 0 };
+  if (cid < 0 || cid >= c->nclasses) return &none;
+  if (memo_n != c->nclasses || memo_c != c) {
+    if (memo) for (int i = 0; i < memo_n; i++) free(memo[i].map);
+    free(memo);
+    memo_n = c->nclasses; memo_c = c;
+    memo = sp_xcalloc((size_t)(memo_n > 0 ? memo_n : 1), sizeof(NilByteMap));
+    for (int i = 0; i < memo_n; i++) memo[i].count = -1;
+  }
+  int root = comp_class_root(c, cid);
+  NilByteMap *m = &memo[root];
+  if (m->count >= 0) return m;
+  int nmem = 0;
+  const int *mem = class_family(c, root, &nmem);
+  int maxn = 0;
+  for (int j = 0; j < nmem; j++)
+    if (c->classes[mem[j]].nivars > maxn) maxn = c->classes[mem[j]].nivars;
+  m->n = maxn;
+  m->map = sp_xmalloc(sizeof(int) * (size_t)(maxn > 0 ? maxn : 1));
+  for (int iv = 0; iv < maxn; iv++) m->map[iv] = -1;
+  int count = 0;
+  for (int iv = 0; iv < maxn; iv++) {
+    for (int j = 0; j < nmem; j++) {
+      int k = mem[j];
+      if (iv >= c->classes[k].nivars) continue;
+      if (ivar_has_nilbit(c, k, iv)) { m->map[iv] = count++; break; }
+    }
+  }
+  m->count = count;
+  return m;
+}
+int ivar_nilbit_index(Compiler *c, int cid, int iv) {
+  const NilByteMap *m = class_nilbyte_map(c, cid);
+  return iv >= 0 && iv < m->n ? m->map[iv] : -1;
+}
+int class_nilbyte_count(Compiler *c, int cid) { return class_nilbyte_map(c, cid)->count; }
+
+int ivar_read_slot_is_oint(Compiler *c, int node) {
+  int cid, iv;
+  int kind = ivar_node_slot(c, node, &cid, &iv);
+  if (kind == 1) return ivar_has_nilbit(c, cid, iv);
+  if (kind == 2) return civ_is_oint(c, cid, iv);
+  return 0;
+}
+
+TyKind cg_natural_type(Compiler *c, int id) {
+  an_pure_read_begin();
+  TyKind t = infer_uncached(c, id);
+  an_pure_read_end();
+  return t;
+}
+
+int ivar_value_carries_nil(Compiler *c, TyKind t, int v) {
+  Repr r = repr_of(c, v);
+  return repr_has_opt(c, v) || r.kind == RK_BOXED || ty_is_nil_or_void(r.as_ty) ||
+         r.as_ty == TY_UNKNOWN || (oint_kind(r.as_ty) && r.as_ty != t);
+}
+
+int node_may_be_nil(Compiler *c, int node) {
+  if (node < 0) return 0;
+  int slot = view_slot_for(node);
+  if (slot >= 0 && !(g_argov.flag[slot] & ARGOV_OINT)) return 0;
+  if (nt_kind(c->nt, node) == NK_NilNode) return 1;
+  TyKind t = repr_as_ty(c, node);
+  if (t == TY_NIL) return 1;
+  if (!oint_kind(t)) return 0;
+  if (slot >= 0) return nullable_int_value(c, node);
+  return repr_of(c, node).opt_producer && nullable_int_value(c, node);
+}
+
+int sb_shadowed_reader(const Compiler *c, int node) {
+  return view_str_shadow(c, node) != 0;
+}
+
+static int jump_may_be_nil(const NodeTable *nt, int jump, void *ud) {
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  return an == 0 || (an == 1 && node_may_be_nil((Compiler *)ud, av[0]));
+}
+int block_jump_may_be_nil(Compiler *c, int body, unsigned kind) {
+  return vp_each_jump(c->nt, body, kind, jump_may_be_nil, c);
+}
+
+int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int recv = nt_ref(nt, id, "receiver");
+  const char *attr = nt_str(nt, id, "name");
+  if ((k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) || recv < 0 || !attr || nt_ref(nt, id, "value") < 0) return 0;
+  TyKind rt = repr_as_ty(c, recv);
+  const char *ivn = NULL;
+  char wn[300];
+  if (!ty_is_object(rt) || (size_t)snprintf(wn, sizeof wn, "%s=", attr) >= sizeof wn) return 0;
+  int rc = ty_object_class(rt);
+  if (!call_attr_target(c, -1, rc, attr, 0, NULL) || !call_attr_target(c, -1, rc, attr, CT_WRITER, NULL))
+    return 0;
+  if (!comp_ignore_visibility(c, id) && (method_vis_for_caller(c, id, rc, attr) != SP_VIS_PUBLIC ||
+                                        method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
+    return 0;
+  ivn = ivar_name_of(attr);
+  return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
+}

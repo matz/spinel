@@ -4451,6 +4451,7 @@ int class_is_exc_reopen(Compiler *c, int ci);
 int any_exc_reopen(Compiler *c);
 const int *comp_exc_reopenings(Compiler *c, int *n);
 int comp_class_is_module(Compiler *c, const ClassInfo *ci);
+int comp_class_root(Compiler *c, int cid);
 int scope_is_initialize(const Scope *s);
 
 #if defined(SP_TY_GUARD) && !defined(SP_NODE_FACT_OWNER)

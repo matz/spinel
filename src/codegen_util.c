@@ -1585,87 +1585,7 @@ int cg_block_owner(Compiler *c, int blk) {
   return (blk >= 0 && blk < u->bo_count) ? u->bo_owner[blk] : -1;
 }
 
-struct CgMemoEnt { char *key; int tag; int val; CgMemoEnt *next; };
-#define CG_MEMO_BUCKETS 1024
-static unsigned cg_memo_hash(const char *s, int tag) {
-  return sp_strhash(s) ^ ((unsigned)tag * 2654435761u);
-}
-int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
-  /* appended nodes the answers do not depend on (codegen's own to_s calls)
-     keep the memo */
-  if (m->tab && m->touches && m->nt == c->nt && m->nscopes == c->nscopes && c->nt->count > m->count) {
-    int hit = 0;
-    for (int id = m->count; id < c->nt->count && !hit; id++) hit = m->touches(c, id);
-    if (!hit) m->count = c->nt->count;
-  }
-  if (m->tab && (m->nt != c->nt || m->count != c->nt->count || m->nscopes != c->nscopes)) {
-    for (int b = 0; b < CG_MEMO_BUCKETS; b++)
-      for (CgMemoEnt *e = m->tab[b]; e; ) { CgMemoEnt *nx = e->next; free(e->key); free(e); e = nx; }
-    free(m->tab); m->tab = NULL;
-  }
-  if (!m->tab) {
-    m->tab = sp_xcalloc(CG_MEMO_BUCKETS, sizeof *m->tab);
-    m->nt = c->nt; m->count = c->nt->count; m->nscopes = c->nscopes;
-  }
-  for (CgMemoEnt *e = m->tab[cg_memo_hash(key, tag) % CG_MEMO_BUCKETS]; e; e = e->next)
-    if (e->tag == tag && sp_streq(e->key, key)) { *val = e->val; return 1; }
-  return 0;
-}
-void cg_memo_put(CgMemo *m, const char *key, int tag, int val) {
-  if (!m->tab) return;
-  CgMemoEnt *e = sp_xmalloc(sizeof *e);
-  e->key = sp_xstrdup(key); e->tag = tag; e->val = val;
-  unsigned b = cg_memo_hash(key, tag) % CG_MEMO_BUCKETS;
-  e->next = m->tab[b]; m->tab[b] = e;
-}
-
-static int re_lit_write_node(Compiler *c, int id) {
-  NodeKind k = nt_kind(c->nt, id);
-  return k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_LocalVariableWriteNode ||
-         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode;
-}
-int re_lit_node(Compiler *c, int nid) {
-  if (nid < 0) return -1;
-  const NodeTable *nt = c->nt;
-  NodeKind ty_k = nt_kind(nt, nid);
-  if (ty_k == NK_NONE) return -1;
-  if (ty_k == NK_RegularExpressionNode) return nid;
-  int want_const = nt_kind_is_constant(ty_k);
-  int want_local = ty_k == NK_LocalVariableReadNode && repr_as_ty(c, nid) == TY_REGEX;
-  if (!want_const && !want_local) return -1;
-  const char *nm = want_const ? const_key_at(c, nid) : nt_str(nt, nid, "name");
-  if (!nm) return -1;
-  /* a constant's answer is fixed by its name, a local's by its scope and
-     name: one scan per key, not per use */
-  static CgMemo memo = { .touches = re_lit_write_node };
-  Scope *sc = want_local ? comp_scope_of(c, nid) : NULL;
-  int tag = want_const ? 1 : sc ? 2 + (int)(sc - c->scopes) : 0;
-  int got;
-  if (cg_memo_get(c, &memo, nm, tag, &got)) return got;
-  int found = -1;
-  if (want_local) found = an_regex_local_lit(c, nid);
-  /* (the first write of the name in node order whose value is a literal:
-     the table's kind index, not a walk of every node per name, which made
-     a program of N constants N^2) */
-  for (int w = 0, at = -1, nk = 0; want_const && w < 2; w++) {
-    /* (the ids ascend, so a write past the one found ends the kind's search; the body reads the table alone, so
-       its id array stands while the loop reads it, and a break leaves the loop) */
-    const int *ks = nt_nodes_of_kind(nt, w ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, &nk);
-    for (int i = 0; i < nk; i++) {
-      int k = ks[i];
-      if (at >= 0 && k > at) break;
-      const char *kn = const_key_at(c, k);
-      if (!kn || !sp_streq(kn, nm)) continue;
-      int v = nt_ref(nt, k, "value");
-      const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-      if (vn && is_freeze_name(vn)) v = nt_ref(nt, v, "receiver");
-      if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) { found = v; at = k; break; }
-    }
-  }
-  cg_memo_put(&memo, nm, tag, found);
-  return found;
-}
+/* cg_memo_get, cg_memo_put, re_lit_node, and re_lit_src are defined in analyze_util.c. */
 int re_lit_index(Compiler *c, int nid) {
   nid = re_lit_node(c, nid);
   if (nid < 0) return -1;
@@ -1718,10 +1638,6 @@ const char *re_pat_name(int i) {
   static char bad[32];
   if (i < 0 || i >= g_re.count) { snprintf(bad, sizeof bad, "sp_re_pat_%d()", i); return bad; }
   return g_re.call[i];
-}
-const char *re_lit_src(Compiler *c, int nid) {
-  nid = re_lit_node(c, nid);
-  return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
 }
 
 static void re_once_intern(int nid) {
@@ -3055,12 +2971,7 @@ int str_mut_var_recv(Compiler *c, int recv) {
     return 0;
   }
 }
-/* A String receiver read as a copy of a handle's bytes that its mutator
-   writes back to (view_str_shadow, a view around the call): the value arms
-   may rebind it as they would a local. */
-int sb_shadowed_reader(const Compiler *c, int node) {
-  return view_str_shadow(c, node) != 0;
-}
+/* sb_shadowed_reader is defined in repr.c. */
 /* The arguments of the String mutator `id` that a shim re-runs on its
    shadow copy, run ahead of the copy into rooted temps the arm reads
    (emit_args_run): CRuby evaluates them before the method reads the String,
@@ -7826,201 +7737,7 @@ void emit_slot_ctype(Compiler *c, const LocalVar *lv, Buf *b) {
   else emit_storage_ctype(c, lv ? lv->type : TY_UNKNOWN, b);
 }
 
-/* An instance ivar carries its nil as a byte of the object's iv__nilb (1:
-   nil) when a write can leave nil in it (ivar_nullable_int) or initialize
-   does not assign it (an unset ivar reads nil). A byte of its own, not a bit
-   of a shared word: a store to one ivar's nil is a plain byte store, with no
-   read-modify-write of the word its neighbours' bits share. A subclass
-   shares its parent's ivar indexes (inherit_members keeps the prefix), and
-   the bytes are numbered over the ivar indexes the whole hierarchy keeps a
-   nil for (class_nilbyte_map), so the array sits at the same offset and with
-   the same numbering in every struct of it and is no longer than it needs. */
-static int class_root(Compiler *c, int cid);
-static int ivar_has_nilbit_own(Compiler *c, int cid, int iv);
-/* The classes whose root is `root`, in index order, into *n: built for all
-   roots in one pass and kept while the classes and their parent links stay
-   (the count, comp_class_shape_gen), so a question asked of every ivar
-   walks its family, not every class of the program */
-static const int *class_family(Compiler *c, int root, int *n) {
-  static const NodeTable *m_nt = NULL;
-  static int m_ncls = -1;
-  static unsigned m_gen = 0;
-  static int *start = NULL, *members = NULL;
-  if (m_nt != c->nt || m_ncls != c->nclasses || m_gen != comp_class_shape_gen()) {
-    int nc = c->nclasses;
-    free(start); free(members);
-    start = sp_xcalloc((size_t)nc + 2, sizeof *start);
-    members = sp_xmalloc(sizeof *members * (size_t)(nc > 0 ? nc : 1));
-    int *roots = sp_xmalloc(sizeof *roots * (size_t)(nc > 0 ? nc : 1));
-    for (int k = 0; k < nc; k++) { roots[k] = class_root(c, k); start[roots[k] + 1]++; }
-    for (int r = 0; r < nc; r++) start[r + 1] += start[r];
-    int *fill = sp_xcalloc((size_t)nc + 1, sizeof *fill);
-    for (int k = 0; k < nc; k++) members[start[roots[k]] + fill[roots[k]]++] = k;
-    free(fill); free(roots);
-    m_nt = c->nt; m_ncls = nc; m_gen = comp_class_shape_gen();
-  }
-  if (root < 0 || root >= m_ncls) { *n = 0; return NULL; }
-  *n = start[root + 1] - start[root];
-  return members + start[root];
-}
-/* A field is one slot down its class family (a subclass lays the parent's
-   fields first): a nil bit any class of the family keeps for it, every
-   class keeps, so a parent's method that writes the field clears the bit a
-   subclass's constructor seeded */
-static int ivar_has_nilbit_walk(Compiler *c, int cid, int iv);
-/* (once the analysis is done the answer holds: kept per class and ivar, as
-   the emitters ask it of every read and write of a field, and each ask
-   walked the field's whole family) */
-int ivar_has_nilbit(Compiler *c, int cid, int iv) {
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  ClassInfo *ci = &c->classes[cid];
-  if (iv < 0 || iv >= ci->nivars || !oint_kind(ci->ivar_types[iv])) return 0;
-  if (!g_scopes_settled) return ivar_has_nilbit_walk(c, cid, iv);
-  static signed char **memo = NULL;
-  static int *memo_n = NULL, memo_ncls = -1;
-  static unsigned memo_shape, memo_flush;
-  if (memo_ncls != c->nclasses || memo_shape != comp_class_shape_gen() || memo_flush != ivs_flush_gen(c)) {
-    for (int k = 0; k < memo_ncls; k++) free(memo[k]);
-    free(memo); free(memo_n);
-    memo_ncls = c->nclasses; memo_shape = comp_class_shape_gen(); memo_flush = ivs_flush_gen(c);
-    memo = sp_xcalloc((size_t)(memo_ncls > 0 ? memo_ncls : 1), sizeof *memo);
-    memo_n = sp_xcalloc((size_t)(memo_ncls > 0 ? memo_ncls : 1),
-                        sizeof *memo_n);
-  }
-  if (memo_n[cid] != ci->nivars) {
-    free(memo[cid]);
-    memo[cid] = sp_xmalloc((size_t)(ci->nivars > 0 ? ci->nivars : 1));
-    memset(memo[cid], -1, (size_t)(ci->nivars > 0 ? ci->nivars : 1));
-    memo_n[cid] = ci->nivars;
-  }
-  if (memo[cid][iv] >= 0) return memo[cid][iv];
-  /* (a cycle the walk runs into drops the memo, ivs_kind: the answer of
-     an ask that saw it go is not kept) */
-  unsigned gen = ivs_flush_gen(c);
-  int v = ivar_has_nilbit_walk(c, cid, iv);
-  if (gen == ivs_flush_gen(c) && memo_n[cid] == ci->nivars) memo[cid][iv] = (signed char)v;
-  return v;
-}
-static int ivar_has_nilbit_walk(Compiler *c, int cid, int iv) {
-  ClassInfo *ci = &c->classes[cid];
-  if (ivar_has_nilbit_own(c, cid, iv)) return 1;
-  int root = class_root(c, cid), nfam = 0;
-  const int *fam = class_family(c, root, &nfam);
-  for (int fi = 0; fi < nfam; fi++) {
-    int k = fam[fi];
-    if (k == cid) continue;
-    ClassInfo *ck = &c->classes[k];
-    if (iv >= ck->nivars || !ck->ivars[iv] || !ci->ivars[iv] || strcmp(ck->ivars[iv], ci->ivars[iv]) != 0) continue;
-    if (class_root(c, k) != root) continue;
-    if (ivar_has_nilbit_own(c, k, iv)) return 1;
-  }
-  return 0;
-}
-/* Class#allocate runs no initialize, so every field of the instance it
-   makes starts nil: the classes some `allocate` can make (a constant
-   receiver names its class and the subclasses; any other receiver, every
-   class). Memo per node table: -1 none, -2 every class, else a bitmap. */
-static int class_is_allocated(Compiler *c, int cid) {
-  static const NodeTable *memo_nt = NULL;
-  static int memo_n = 0, any = 0;
-  static unsigned char *named = NULL;
-  const NodeTable *nt = c->nt;
-  if (memo_nt != nt || memo_n != c->nclasses) {
-    memo_nt = nt; memo_n = c->nclasses; any = 0;
-    free(named);
-    named = sp_xcalloc((size_t)(memo_n > 0 ? memo_n : 1), 1);
-    int overridden = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, u) {
-      const char *nm = nt_str(nt, u, "name");
-      if (!nm || !sp_streq(nm, "allocate")) continue;
-      int r = nt_ref(nt, u, "receiver");
-      int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
-      if (rc < 0) any = 1;
-      else if (cplan_own_allocate(c, u, rc)) overridden = 1;
-      else named[rc] = 1;
-    }
-    /* An override can reenter Class#allocate through its parent's allocator. */
-    static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
-    for (int i = 0; overridden && !any && i < 2; i++) NT_FOREACH_KIND(nt, supers[i], u) {
-      if (!allocate_super_reaches_class(c, u)) continue;
-      Scope *sc = comp_scope_of(c, u);
-      if (sc && sc->class_id >= 0 && sc->class_id < memo_n) named[sc->class_id] = 1;
-    }
-  }
-  if (any) return 1;
-  for (int k = cid, hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
-    if (named[k]) return 1;
-  return 0;
-}
-static int ivar_has_nilbit_own(Compiler *c, int cid, int iv) {
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  ClassInfo *ci = &c->classes[cid];
-  /* (a class-level ivar is the class object's: its civ_ static, civ_is_oint) */
-  if (!comp_ivar_on(ci, iv, IVS_INST) || !oint_kind(ci->ivar_types[iv])) return 0;
-  if (ci->ivar_nullable_int && ci->ivar_nullable_int[iv]) return 1;
-  if (class_is_allocated(c, cid)) return 1;
-  /* a Struct / Data member is assigned by the generated constructor */
-  if ((ci->is_struct || ci->is_data) && iv < ci->nmembers) return 0;
-  /* in a class whose presence the program reads (presence_family), an ivar
-     whose presence is read off its value (ivs_kind 1: one a module's
-     initialize between super calls leaves unset, as well as one initialize
-     never assigns) reads nil until written */
-  if (c->pres.seen && ci->presence_family > 0 && ivs_kind(c, cid, ci->ivars[iv]) == 1) return 1;
-  return !ivar_assigned_in_initialize(c, cid, ci->ivars[iv]);
-}
-static int class_root(Compiler *c, int cid) {
-  int hop = 0;
-  while (cid >= 0 && c->classes[cid].parent >= 0 && hop++ < 64) cid = c->classes[cid].parent;
-  return cid;
-}
-/* A class family's nil bytes: the ivar indexes some class of the family
-   keeps a nil byte for, numbered in order. Every struct of the family gets
-   the same numbering, so a byte sits at one offset across it whichever class
-   writes it. Memo per family root: map[iv] is the byte (-1: none), n its
-   length; count the bytes. */
-typedef struct { int *map; int n; int count; } NilByteMap;
-static const NilByteMap *class_nilbyte_map(Compiler *c, int cid) {
-  static NilByteMap *memo = NULL;
-  static int memo_n = -1;
-  static const Compiler *memo_c = NULL;
-  static const NilByteMap none = { NULL, 0, 0 };
-  if (cid < 0 || cid >= c->nclasses) return &none;
-  if (memo_n != c->nclasses || memo_c != c) {
-    if (memo) for (int i = 0; i < memo_n; i++) free(memo[i].map);
-    free(memo);
-    memo_n = c->nclasses; memo_c = c;
-    memo = sp_xcalloc((size_t)(memo_n > 0 ? memo_n : 1), sizeof(NilByteMap));
-    for (int i = 0; i < memo_n; i++) memo[i].count = -1;
-  }
-  int root = class_root(c, cid);
-  NilByteMap *m = &memo[root];
-  if (m->count >= 0) return m;
-  /* the family's own classes, in class order (class_family), not every
-     class once per family (#10546) */
-  int nmem = 0;
-  const int *mem = class_family(c, root, &nmem);
-  int maxn = 0;
-  for (int j = 0; j < nmem; j++)
-    if (c->classes[mem[j]].nivars > maxn) maxn = c->classes[mem[j]].nivars;
-  m->n = maxn;
-  m->map = sp_xmalloc(sizeof(int) * (size_t)(maxn > 0 ? maxn : 1));
-  for (int iv = 0; iv < maxn; iv++) m->map[iv] = -1;
-  int count = 0;
-  for (int iv = 0; iv < maxn; iv++) {
-    for (int j = 0; j < nmem; j++) {
-      int k = mem[j];
-      if (iv >= c->classes[k].nivars) continue;
-      if (ivar_has_nilbit(c, k, iv)) { m->map[iv] = count++; break; }
-    }
-  }
-  m->count = count;
-  return m;
-}
-int ivar_nilbit_index(Compiler *c, int cid, int iv) {
-  const NilByteMap *m = class_nilbyte_map(c, cid);
-  return iv >= 0 && iv < m->n ? m->map[iv] : -1;
-}
-int class_nilbyte_count(Compiler *c, int cid) { return class_nilbyte_map(c, cid)->count; }
+/* ivar_has_nilbit, ivar_nilbit_index, and class_nilbyte_count are defined in repr.c. */
 void ivar_nilbit_test(Compiler *c, int cid, int iv, const char *obj, char *out, size_t cap) {
   int k = ivar_nilbit_index(c, cid, iv);
   if (k < 0) { snprintf(out, cap, "(0)"); return; }   /* no nil byte: never nil */
@@ -8106,28 +7823,8 @@ void emit_int_lit(Buf *b, long long v) {
   else buf_printf(b, "%lldLL", v);
 }
 
-int ivar_read_slot_is_oint(Compiler *c, int node) {
-  int cid, iv;
-  int kind = ivar_node_slot(c, node, &cid, &iv);
-  if (kind == 1) return ivar_has_nilbit(c, cid, iv);
-  if (kind == 2) return civ_is_oint(c, cid, iv);
-  return 0;
-}
+/* ivar_read_slot_is_oint, cg_natural_type, and ivar_value_carries_nil are defined in repr.c. */
 
-/* gvar_is_oint is defined in analyze_scope.c; civ_is_oint and cvar_is_oint in compiler.c. */
-
-/* The type the analysis would give node `id` with no view open: what an
-   emitter asks while a view, or a hoisted argument's temp, overrides the
-   node or one inside it. Asked as a pure read (an_pure_read_begin), as
-   repr_of asks, so the answer is not recorded over the view: a hoisted
-   argument's boxed view was overwritten with the argument's own String
-   type, and the arm after it boxed the boxed temp again as a String. */
-TyKind cg_natural_type(Compiler *c, int id) {
-  an_pure_read_begin();
-  TyKind t = infer_uncached(c, id);
-  an_pure_read_end();
-  return t;
-}
 /* The type an arm's own text of call `id` has (cg_natural_type): inside the
    call's break wrapper the values the block's breaks carry go to the
    wrapper's slot (emit_brk_wrapped_call), so they are left out. */
@@ -8137,14 +7834,6 @@ TyKind cg_arm_type(Compiler *c, int id) {
   TyKind t = cg_natural_type(c, id);
   c->an.infer_ignore_brk = sv;
   return t;
-}
-
-/* Value v stored into a field of type t takes its nil along (an oint form,
-   a boxed value, a nil); otherwise it is a plain value that clears the bit */
-int ivar_value_carries_nil(Compiler *c, TyKind t, int v) {
-  Repr r = repr_of(c, v);
-  return repr_has_opt(c, v) || r.kind == RK_BOXED || ty_is_nil_or_void(r.as_ty) ||
-         r.as_ty == TY_UNKNOWN || (oint_kind(r.as_ty) && r.as_ty != t);
 }
 
 /* The right-hand side of a store into ivar iv of class cid (an object
@@ -8254,25 +7943,7 @@ __attribute__((noreturn)) void refuse_nil_store(Compiler *c, int node, TyKind t,
            t == TY_FLOAT ? "Float" : "Integer", where ? where : "a store");
   unsupported_feature(c, node, msg);
 }
-/* The node's value can be nil: a nil literal, a nil-typed value, or an
-   Integer / Float producer whose nil is still beside the value (node_is_oint,
-   unless the node is bound to a hoisted plain temp). */
-int node_may_be_nil(Compiler *c, int node) {
-  if (node < 0) return 0;
-  /* a node bound to a hoisted temp is that temp: a plain one holds no nil
-     (a strict parameter's argument, checked at the call: emit_strict_args) */
-  int slot = view_slot_for(node);
-  if (slot >= 0 && !(g_argov.flag[slot] & ARGOV_OINT)) return 0;
-  if (nt_kind(c->nt, node) == NK_NilNode) return 1;
-  TyKind t = repr_as_ty(c, node);
-  if (t == TY_NIL) return 1;
-  if (!oint_kind(t)) return 0;
-  if (slot >= 0) return nullable_int_value(c, node);
-  /* an oint producer the analysis proved never nil (`[a].first`: the
-     runtime function's form, not a nil) is unwrapped at the store, which
-     keeps the proof honest at run time (sp_oint_arg) */
-  return repr_of(c, node).opt_producer && nullable_int_value(c, node);
-}
+/* node_may_be_nil is defined in repr.c. */
 
 /* A conditional's result slot (an if / case / begin / `||` in value
    position): an Integer or Float one holds its nil when an arm can answer

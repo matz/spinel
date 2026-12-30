@@ -15811,3 +15811,80 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
   if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
   return 1;
 }
+
+struct CgMemoEnt { char *key; int tag; int val; CgMemoEnt *next; };
+#define CG_MEMO_BUCKETS 1024
+static unsigned cg_memo_hash(const char *s, int tag) {
+  return sp_strhash(s) ^ ((unsigned)tag * 2654435761u);
+}
+int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
+  if (m->tab && m->touches && m->nt == c->nt && m->nscopes == c->nscopes && c->nt->count > m->count) {
+    int hit = 0;
+    for (int id = m->count; id < c->nt->count && !hit; id++) hit = m->touches(c, id);
+    if (!hit) m->count = c->nt->count;
+  }
+  if (m->tab && (m->nt != c->nt || m->count != c->nt->count || m->nscopes != c->nscopes)) {
+    for (int b = 0; b < CG_MEMO_BUCKETS; b++)
+      for (CgMemoEnt *e = m->tab[b]; e; ) { CgMemoEnt *nx = e->next; free(e->key); free(e); e = nx; }
+    free(m->tab); m->tab = NULL;
+  }
+  if (!m->tab) {
+    m->tab = sp_xcalloc(CG_MEMO_BUCKETS, sizeof *m->tab);
+    m->nt = c->nt; m->count = c->nt->count; m->nscopes = c->nscopes;
+  }
+  for (CgMemoEnt *e = m->tab[cg_memo_hash(key, tag) % CG_MEMO_BUCKETS]; e; e = e->next)
+    if (e->tag == tag && sp_streq(e->key, key)) { *val = e->val; return 1; }
+  return 0;
+}
+void cg_memo_put(CgMemo *m, const char *key, int tag, int val) {
+  if (!m->tab) return;
+  CgMemoEnt *e = sp_xmalloc(sizeof *e);
+  e->key = sp_xstrdup(key); e->tag = tag; e->val = val;
+  unsigned b = cg_memo_hash(key, tag) % CG_MEMO_BUCKETS;
+  e->next = m->tab[b]; m->tab[b] = e;
+}
+
+static int re_lit_write_node(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  return k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_LocalVariableWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode;
+}
+int re_lit_node(Compiler *c, int nid) {
+  if (nid < 0) return -1;
+  const NodeTable *nt = c->nt;
+  NodeKind ty_k = nt_kind(nt, nid);
+  if (ty_k == NK_NONE) return -1;
+  if (ty_k == NK_RegularExpressionNode) return nid;
+  int want_const = nt_kind_is_constant(ty_k);
+  int want_local = ty_k == NK_LocalVariableReadNode && repr_as_ty(c, nid) == TY_REGEX;
+  if (!want_const && !want_local) return -1;
+  const char *nm = want_const ? const_key_at(c, nid) : nt_str(nt, nid, "name");
+  if (!nm) return -1;
+  static CgMemo memo = { .touches = re_lit_write_node };
+  Scope *sc = want_local ? comp_scope_of(c, nid) : NULL;
+  int tag = want_const ? 1 : sc ? 2 + (int)(sc - c->scopes) : 0;
+  int got;
+  if (cg_memo_get(c, &memo, nm, tag, &got)) return got;
+  int found = -1;
+  if (want_local) found = an_regex_local_lit(c, nid);
+  for (int w = 0, at = -1, nk = 0; want_const && w < 2; w++) {
+    const int *ks = nt_nodes_of_kind(nt, w ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, &nk);
+    for (int i = 0; i < nk; i++) {
+      int k = ks[i];
+      if (at >= 0 && k > at) break;
+      const char *kn = const_key_at(c, k);
+      if (!kn || !sp_streq(kn, nm)) continue;
+      int v = nt_ref(nt, k, "value");
+      const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+      if (vn && is_freeze_name(vn)) v = nt_ref(nt, v, "receiver");
+      if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) { found = v; at = k; break; }
+    }
+  }
+  cg_memo_put(&memo, nm, tag, found);
+  return found;
+}
+const char *re_lit_src(Compiler *c, int nid) {
+  nid = re_lit_node(c, nid);
+  return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
+}

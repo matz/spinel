@@ -8866,14 +8866,7 @@ int obj_cmp_by_identity(TyKind t) {
    slot a nil: a bare one, one of nil, or a value that can be nil? A `next`
    gives the block's value; a `break` leaves the call the block was given
    to, with its value. */
-static int jump_may_be_nil(const NodeTable *nt, int jump, void *ud) {
-  int a = nt_ref(nt, jump, "arguments"), an = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  return an == 0 || (an == 1 && node_may_be_nil((Compiler *)ud, av[0]));
-}
-int block_jump_may_be_nil(Compiler *c, int body, unsigned kind) {
-  return vp_each_jump(c->nt, body, kind, jump_may_be_nil, c);
-}
+/* block_jump_may_be_nil is defined in repr.c. */
 
 /* Does the program define `<=>` on Object itself? Every class that has none of
    its own then answers it. */

@@ -2847,4 +2847,15 @@ int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
 
+/* Node-table-keyed int memo and pure regex-literal resolution (analyze_util.c). */
+typedef struct CgMemoEnt CgMemoEnt;
+typedef struct {
+  CgMemoEnt **tab; const NodeTable *nt; int count; int nscopes;
+  int (*touches)(Compiler *c, int id);
+} CgMemo;
+int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val);
+void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
+int re_lit_node(Compiler *c, int nid);
+const char *re_lit_src(Compiler *c, int nid);
+
 #endif

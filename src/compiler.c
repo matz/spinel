@@ -10611,3 +10611,10 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
     if (subtree_writes_var(c, ch, nm, kind)) return 1;
   return 0;
 }
+
+int comp_class_root(Compiler *c, int cid) {
+  int hop = 0;
+  while (cid >= 0 && cid < c->nclasses && c->classes[cid].parent >= 0 && hop++ < 64)
+    cid = c->classes[cid].parent;
+  return cid;
+}

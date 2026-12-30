@@ -46329,3 +46329,11 @@ int cplan_poly_default_obj_spreads(Compiler *c, int id, const char *name) {
   return omi >= 0 && ml.def_class == oc && !builtin_object_method_known(name) &&
          !builtin_instance_name_known(name);
 }
+
+int dedit_sdef_receiver(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_SINGLETON_CLASS)) return 0;
+  const int *par = comp_parent_map(c);
+  int p = par ? par[id] : -1;
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
+}

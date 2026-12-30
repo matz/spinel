@@ -9298,6 +9298,11 @@ static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
   return sp_poly_range_walks(v) && ((sp_Range *)v.v.p)->noend;
 }
 sp_RbVal sp_poly_range_walker(sp_RbVal v);
+/* ...and an endless String Range (a Range of Symbols too), by succ */
+sp_RbVal sp_srange_endless_walker(sp_RbVal box);
+static SP_O0_INLINE sp_bool sp_poly_srange_endless(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last;
+}
 /* What sum and zip walk by index: an Array or an endless Integer Range as it is, else its members as an Array */
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
 /* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
@@ -9310,6 +9315,7 @@ int sp_range_open_window(sp_Range r, sp_int *at, sp_int *i, sp_int step, sp_int 
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_walker_boxed(v);
   if (sp_poly_range_endless(v)) return sp_poly_range_walker(v);
+  if (sp_poly_srange_endless(v)) return sp_srange_endless_walker(v);
   return sp_box_nil();
 }
 /* sp_poly_iter_subject, but a generator or endless Enumerator as its walker
@@ -9321,9 +9327,9 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_iter_subject_w(sp_RbVal v) {
     if (w.tag != SP_TAG_NIL) return w;
   }
   if (sp_poly_range_endless(v)) return sp_poly_range_walker(v);
+  if (sp_poly_srange_endless(v)) return sp_srange_endless_walker(v);
   return sp_poly_iter_subject(v);
 }
-sp_RbVal sp_srange_endless_walker(sp_RbVal box);
 sp_RbVal sp_poly_iter_walk(sp_RbVal v);
 void sp_poly_iter_check(sp_RbVal v, const char *m);
 /* Dir is streamed by the block walk of `each` (codegen emits this check

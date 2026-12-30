@@ -9567,7 +9567,11 @@ sp_StrArray *sp_srange_first_n(sp_RbVal box, sp_int n, int take) {
     sp_str_upto_each(cur, last, r.excl, sp_srange_take_push, &st);
     return a;
   }
-  for (; a->len < n; cur = sp_str_succ(cur)) sp_StrArray_push_e(a, sp_String_new_shared(sp_str_from_bytes(cur, sp_str_byte_len(cur))));
+  for (; a->len < n; cur = sp_str_succ(cur)) {
+    size_t len = sp_str_byte_len(cur);
+    sp_StrArray_push_e(a, sp_String_new_shared(sp_str_from_bytes(cur, len)));
+    if (len == 0) break;   /* (the empty String has no successor) */
+  }
   return a;
 }
 sp_bool sp_srange_eq(sp_StrRange a, sp_StrRange b) {
@@ -9717,8 +9721,10 @@ static void sp_endless_srange_gen(sp_Fiber *f) {
   SP_GC_ROOT_STR(cur);
   for (;;) {
     /* a Range of Symbols yields the Symbol of the name */
-    if (cap->sym) sp_Fiber_yield(sp_box_sym(sp_json_sym_intern_fn(cur)));   /* the program's interner */
+    size_t len = sp_str_byte_len(cur);
+    if (cap->sym) sp_Fiber_yield(sp_box_sym(sp_sym_intern_n_fn(cur, len)));   /* the program's interner */
     else sp_Fiber_yield(sp_box_obj(sp_String_new_unfrozen(cur), SP_BUILTIN_STRBUF));
+    if (len == 0) return;   /* (the empty String has no successor: it is the only member) */
     cur = sp_str_succ_n(cur, cap->step);
   }
 }

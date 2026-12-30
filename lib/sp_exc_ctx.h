@@ -80,6 +80,7 @@ typedef struct {
   int exc_top;
   int recur_mark;                    /* walk-path depth (sp_catch_recur_mark) */
   int root_mark;                     /* GC-root watermark (sp_catch_rootmark) */
+  int brk_top;                       /* break scopes at catch entry */
   unsigned char tag_kind;
 } sp_catch_saved_frame;
 

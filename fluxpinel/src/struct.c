@@ -224,6 +224,12 @@ static int fx_record_find(const FxClass *rk, sp_RbVal key) {
   return i >= 0 && i < rk->nmembers ? (int)i : -1;
 }
 
+static int64_t fx_record_offset(sp_RbVal key) {
+  if (key.tag == SP_TAG_BOOL)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", key.v.b ? "true" : "false"));
+  return key.tag == SP_TAG_INT ? key.v.i : fx_num_to_long(key);
+}
+
 /* The member that a keyword names: a Symbol or a String, or for a Struct
    an index, converted as CRuby's rb_struct_pos converts it (a Float
    truncates, an object answers to_int). -1 for none; *shown is the key as
@@ -233,14 +239,7 @@ static int fx_record_kw_index(const FxClass *rk, sp_RbVal key, sp_RbVal *shown) 
   if (key.tag == SP_TAG_SYM || fx_is_string(key)) return fx_record_find(rk, key);
   if (fx_record_kind(rk) == FX_REC_DATA)
     sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(key)));
-  if (key.tag == SP_TAG_FLT) key = sp_box_int((sp_int)key.v.f);
-  else if (key.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
-  else if (key.tag == SP_TAG_BOOL)
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", key.v.b ? "true" : "false"));
-  else if (fx_is_fx_object(key) && fx_find_method(fx_lookup_class(key), sp_sym_intern("to_int")))
-    key = fx_send(key, "to_int", 0, NULL);
-  if (key.tag != SP_TAG_INT)
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(key)));
+  key = sp_box_int(fx_record_offset(key));
   *shown = key;
   return fx_record_find(rk, key);
 }
@@ -476,19 +475,21 @@ static const char *fx_record_inspect(sp_RbVal self) {
   return sp_str_dup(sp_String_cstr(b));
 }
 
+static int fx_record_position(const FxClass *rk, sp_RbVal key) {
+  int64_t i = fx_record_offset(key), n = rk->nmembers;
+  if (i < INT_MIN || i > INT_MAX)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)i, i < 0 ? "small" : "big"));
+  if (i < -n)
+    sp_raise_cls("IndexError", sp_sprintf("offset %lld too small for struct(size:%d)", (long long)i, rk->nmembers));
+  if (i >= n)
+    sp_raise_cls("IndexError", sp_sprintf("offset %lld too large for struct(size:%d)", (long long)i, rk->nmembers));
+  return (int)(i < 0 ? i + n : i);
+}
+
 /* The member that s[key] names: an index, a Symbol or a String. */
 static int fx_record_key(const FxClass *rk, sp_RbVal key) {
-  if (key.tag == SP_TAG_INT) {
-    sp_int i = key.v.i, n = rk->nmembers;
-    if (i < -n)
-      sp_raise_cls("IndexError", sp_sprintf("offset %lld too small for struct(size:%d)", (long long)i, rk->nmembers));
-    if (i >= n)
-      sp_raise_cls("IndexError", sp_sprintf("offset %lld too large for struct(size:%d)", (long long)i, rk->nmembers));
-    return (int)(i < 0 ? i + n : i);
-  }
-  const char *s = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : fx_is_string(key) ? sp_poly_recv_s(key, "[]")
-                                                                                          : NULL;
-  if (!s) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(key)));
+  if (key.tag != SP_TAG_SYM && !fx_is_string(key)) return fx_record_position(rk, key);
+  const char *s = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : sp_poly_recv_s(key, "[]");
   int i = fx_rec_index(rk, sp_sym_intern(s));
   if (i < 0) sp_raise_cls("NameError", sp_sprintf("no member '%s' in struct", s));
   return i;
@@ -610,7 +611,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   /* dig answers nil for a member that does not exist */
   if (FX_IS("dig") && argc >= 1 && !data) {
     sp_RbVal k0 = argv[0];
-    if (k0.tag != SP_TAG_INT && k0.tag != SP_TAG_SYM && !fx_is_string(k0)) fx_record_key(rk, k0);   /* raises */
+    if (k0.tag != SP_TAG_SYM && !fx_is_string(k0)) k0 = sp_box_int(fx_record_offset(k0));
     int i = fx_record_find(rk, k0);
     v = i < 0 ? sp_box_nil() : fx_rec_get(r, rk, i);
     *out = argc == 1 || v.tag == SP_TAG_NIL ? v : fx_send(v, "dig", argc - 1, argv + 1);
@@ -677,9 +678,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         for (sp_int j = beg; j < end; j++) sp_PolyArray_push(a, j < rk->nmembers ? fx_rec_get(r, rk, (int)j) : sp_box_nil());
         continue;
       }
-      if (argv[i].tag != SP_TAG_INT)
-        sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(argv[i])));
-      sp_PolyArray_push(a, fx_rec_get(r, rk, fx_record_key(rk, argv[i])));
+      sp_PolyArray_push(a, fx_rec_get(r, rk, fx_record_position(rk, argv[i])));
     }
     *out = sp_box_poly_array(a);
     return 1;

@@ -906,6 +906,18 @@ VALUE rb_str_new_frozen(VALUE value) {
     sp_String_freeze(copy);
     return sp_cext_value(sp_box_obj(copy,SP_BUILTIN_STRBUF));
 }
+extern const char *sp_str_inspect(const char *);
+extern const char *sp_str_dump(const char *);
+VALUE rb_str_inspect(VALUE str) {
+    const char *text=sp_str_inspect(RSTRING_PTR(str));
+    SP_GC_ROOT_STR(text);
+    return sp_cext_value(sp_box_str_new(text));
+}
+VALUE rb_str_dump(VALUE str) {
+    const char *text=sp_str_dump(RSTRING_PTR(str));
+    SP_GC_ROOT_STR(text);
+    return sp_cext_value(sp_box_str_new(text));
+}
 VALUE rb_enc_interned_str(const char *bytes,long len,rb_encoding *encoding) {
     sp_String *str=cext_str_alloc(bytes,len,len,new_str_binary(bytes,len,encoding));
     sp_String_freeze(str);

@@ -27768,6 +27768,11 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   stm[ns++] = disp_choose(nt, has, cpar, ne);
   return raise_kw_finish(c, nt, id, base, stm, ns);
 }
+/* A sent raise, `x.send(:raise, K, m)`, that runs Kernel's: of a program with no raise of its own, on a receiver known
+   to reach Kernel's or a boxed one that may also be a Thread or a Fiber, whose raise asks `K.exception(m)` too */
+static int raise_sent_to_kernel(Compiler *c, int id) {
+  return nt_send_blind(c->nt, id) && (cplan_send_kernel_fn(c, id) || cplan_send_kernel_fiber_split(c, id));
+}
 int desugar_raise_own_exception(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -27776,9 +27781,9 @@ int desugar_raise_own_exception(Compiler *c) {
   int owned[2] = { -1, -1 };   /* does the program define raise / fail */
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
-    if (id >= c->node_cap || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||
-        nt_ref(nt, id, "block") >= 0)
-      continue;
+    if (id >= c->node_cap || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    int sent = nt_ref(nt, id, "receiver") >= 0;
+    if (sent && !raise_sent_to_kernel(c, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int args = nt_ref(nt, id, "arguments"), ac = 0;
@@ -27791,6 +27796,8 @@ int desugar_raise_own_exception(Compiler *c) {
     int fi = nm[0] == 'f';
     if (owned[fi] < 0) owned[fi] = raise_name_program_defined(c, nm);
     int own = owned[fi] && !cplan_builtin_call(c, id) && !nt_int(nt, id, "kernel_recv", 0) && !an_kernel_fn_own_call(c, id, nm);
+    /* (a sent one of the plain forms: the lowerings of the others write a raise without a receiver) */
+    if (sent && (owned[fi] || npos < 1 || npos > 2 || (kw && !raise_kw_cause_only(nt, av[ac - 1])))) continue;
     /* keywords and no positional operand */
     if (kw && npos == 0) {
       if (!own && raise_kw_only(c, id, av[0])) changed = 1;
@@ -27845,6 +27852,10 @@ int desugar_raise_own_exception(Compiler *c) {
       continue;
     }
     if (!constant) {
+      /* (the arms' test reads the class ahead of the receiver: one whose reading runs nothing) */
+      NodeKind rk = sent ? nt_kind(nt, nt_ref(nt, id, "receiver")) : NK_SelfNode;
+      if (rk != NK_SelfNode && rk != NK_IntegerNode && rk != NK_NilNode && rk != NK_SymbolNode &&
+          !nt_is_lvar_or_ivar_read_kind(rk)) continue;
       if (raise_value_own_exception(c, id, npos)) changed = 1;
       continue;
     }

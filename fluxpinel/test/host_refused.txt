@@ -29,6 +29,7 @@ fast_calls_reopen
 gem_deprecate
 hash_subclass_each
 ignored_block_dup_super
+index_op_single
 instance_eval_undef_alias
 integer_successor
 kernel_drops_block

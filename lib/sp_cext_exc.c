@@ -273,6 +273,7 @@ void rb_exc_raise(VALUE value) {
     sp_fiber_reraise(e->cls_name, sp_exc_raise_msg(e), e);
     abort();
 }
+VALUE rb_make_backtrace(void) { return sp_cext_value(sp_cext_backtrace()); }
 VALUE rb_errinfo(void) { return errinfo; }
 void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);

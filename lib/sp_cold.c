@@ -3410,6 +3410,7 @@ static int sp_bt_is_runtime(const char *n) {
     "poly_case_eq", "obj_conv", "poly_kernel_rational1", 0
   };
   static const char *exact[] = {
+    "cext_backtrace", "cext_invoke",
     "File_reopen_poly", "catch_tag_of", "throw", "throw_boxed",
     "brk_stack_init", "brk_throw", "proc_return", "cmperr_desc",
     "time_clamped", "cmp_eq_outer", "poly_slice_groups", "poly_Integer_big",

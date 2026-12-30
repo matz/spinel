@@ -478,6 +478,9 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
 
 
 #ifdef SP_CEXT
+sp_RbVal sp_cext_backtrace(void) {
+  return sp_box_poly_array(sp_poly_to_poly_array(sp_box_str_array(sp_caller_now())));
+}
 sp_RbVal sp_cext_object_class(sp_RbVal object) {
   return sp_box_class(sp_poly_class_val(object));
 }

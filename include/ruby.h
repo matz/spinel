@@ -516,6 +516,7 @@ VALUE rb_exc_new_cstr(VALUE, const char *);
 #define rb_exc_new2 rb_exc_new_cstr
 VALUE rb_exc_new_str(VALUE, VALUE);
 #define rb_exc_new3 rb_exc_new_str
+VALUE rb_make_backtrace(void);
 VALUE rb_errinfo(void);
 void rb_set_errinfo(VALUE);
 #if defined(__GNUC__) || defined(__clang__)

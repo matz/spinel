@@ -8275,14 +8275,16 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       buf_printf(b, "; sp_aseq_new(_t%d, _t%d, _t%d, %d); })", t0, t1, t2, (int)nt_int(nt, id, "aseq_form", 0));
       return 1;
     }
-    if (sp_streq(name, "__enum_as_call") && argc == 3 &&
+    if (sp_streq(name, "__enum_as_call") && (argc == 3 || argc == 4) &&
         repr_as_ty(c, argv[0]) == TY_ENUMERATOR && nt_kind(nt, argv[2]) == NK_SymbolNode) {
-      int ts = ++g_tmp;
+      int ts = ++g_tmp, ta = argc == 4 ? ++g_tmp : 0;
       buf_puts(b, "({ "); emit_root_boxed_node(c, argv[1], ts, " ", b);
+      if (ta) emit_root_boxed_node(c, argv[3], ta, " ", b);   /* (the argument it inspects with) */
       buf_puts(b, "sp_enum_set_insp("); emit_expr(c, argv[0], b);
       buf_printf(b, ", _t%d, ", ts);
       emit_str_literal(b, nt_str(nt, argv[2], "value"));
-      buf_puts(b, ", 0, sp_box_nil()); })");
+      if (ta) buf_printf(b, ", 1, _t%d); })", ta);
+      else buf_puts(b, ", 0, sp_box_nil()); })");
       return 1;
     }
     if (sp_streq(name, "__enum_sizeless") && argc == 3) {

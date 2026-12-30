@@ -14903,7 +14903,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) return TY_SYMBOL;
     { TyKind ed; if (infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
     if (argc >= 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
-    if (argc == 3 && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
+    if ((argc == 3 || argc == 4) && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
     if (argc == 0 && sp_streq(name, "__enum_each_answer")) {
       LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
       return sv ? sv->type : TY_UNKNOWN;

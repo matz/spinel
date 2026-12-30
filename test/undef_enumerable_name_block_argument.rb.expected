@@ -1,0 +1,19 @@
+[:int, TypeError, "no implicit conversion of Integer into Proc"]
+2
+:conv
+[:conv, NoMethodError, "undefined method 'each_slice' for an instance of Gone"]
+[:none, NoMethodError, "undefined method 'find' for an instance of Gone"]
+[:symbol, NoMethodError, "undefined method 'find' for an instance of Gone"]
+[:held, TypeError, "no implicit conversion of Integer into Proc"]
+:conv
+[:held, NoMethodError, "undefined method 'find' for an instance of Gone"]
+[:held, NoMethodError, "undefined method 'find' for an instance of Gone"]
+[:held, NoMethodError, "undefined method 'find' for an instance of Gone"]
+[:anon, NoMethodError, "undefined method 'find' for an instance of Gone"]
+[:anon_none, NoMethodError, "undefined method 'find' for an instance of Gone"]
+[:gone, NoMethodError, "undefined method 'each_with_index' for an instance of Gone"]
+[:nil, NoMethodError, "undefined method 'each_with_index' for nil"]
+3
+[:gone, NoMethodError, "undefined method 'each_slice' for an instance of Gone"]
+3
+[:nil, NoMethodError, "undefined method 'each_slice' for nil"]

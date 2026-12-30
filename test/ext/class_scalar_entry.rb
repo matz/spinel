@@ -8,8 +8,12 @@ class Text
   def initialize(s) = @s = s
   def size = @s.size
 end
+class Other
+  def initialize(a) = @a = a
+end
 module ExtClassScalarEntry
   def self.make(k, v) = k.new(v)
+  def self.look(n) = Object.const_get("Oth" + n).name
   #: (Integer) -> Integer
   def self.run(a) = Item.new(a).n + make([Text, nil].first, "ab").size
 end

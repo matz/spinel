@@ -185,6 +185,11 @@ typedef struct { int nv; int np; } sp_gc_frame_hdr;
    which a null pointer passes). SP_GC_SLOT_PTR(NULL) clears it where the
    scope opens and closes. */
 #define SP_GC_SLOT_PTR(ptr) ((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = SP_BUILTIN_OBJECT, .v = { .p = (void *)(ptr) } })
+/* The same for a String temporary (`const char *`), marked as its root was,
+   through sp_mark_string. The tag is one no boxed value has: only a frame's
+   mark reads it (sp_gc_mark_frame). Cleared as a pointer's slot is. */
+#define SP_GC_SLOT_STR_TAG (-1)
+#define SP_GC_SLOT_STR(ptr) ((sp_RbVal){ .tag = SP_GC_SLOT_STR_TAG, .v = { .s = (ptr) } })
 #define SP_GC_ROOT_FRAME(f) ((void)_sp_gc_root_push((void**)((uintptr_t)&(f) | (uintptr_t)3)))
 #define SP_GC_ENTRY_PTR(v)   ((void**)((uintptr_t)&(v) | _SP_GC_SLOT_TAG(v)))
 #define SP_GC_ENTRY_RBVAL(v) ((void**)((uintptr_t)&(v) | (uintptr_t)1))
@@ -1166,7 +1171,10 @@ static inline void sp_gc_mark_root_entry_flat(void **e) {
    the zero the frame started with, and is skipped. */
 static inline void sp_gc_mark_frame(const sp_gc_frame_hdr *h) {
   const sp_RbVal *v = (const sp_RbVal *)(h + 1);
-  for (int i = 0; i < h->nv; i++) sp_mark_rbval(v[i]);
+  for (int i = 0; i < h->nv; i++) {
+    if (v[i].tag == SP_GC_SLOT_STR_TAG) sp_mark_string(v[i].v.s);
+    else sp_mark_rbval(v[i]);
+  }
   void **const *p = (void **const *)(v + h->nv);
   for (int i = 0; i < h->np; i++) if (p[i]) sp_gc_mark_root_entry_flat(p[i]);
 }

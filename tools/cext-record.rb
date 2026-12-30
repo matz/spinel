@@ -224,6 +224,7 @@ module CextRecord
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_funcallv_kw rb_proc_call_kw
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id
   ].freeze
@@ -634,11 +635,13 @@ module CextRecord
         names << "each"
         arities << 0
       end
+      names << "call" if undefined.include?("rb_proc_call_kw")
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["keyword_send"] = true if undefined.include?("rb_funcallv_kw") || undefined.include?("rb_proc_call_kw")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -765,6 +768,7 @@ module CextRecord
       lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
       lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
     end
+    lines << '__cext_stub(14, "__send__", 3)' if manifest["keyword_send"]
     if manifest["spread_sends"]
       manifest["literal_ids"].each do |name|
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)

@@ -1910,6 +1910,18 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     return dispatch(0, name, receiver, argc, args, NULL);
 }
 VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NULL); }
+static VALUE keyword_send(VALUE obj, ID id, VALUE list, int kw) {
+    VALUE keys = kw && RB_TYPE_P(rb_ary_entry(list, -1), T_HASH) ? rb_ary_pop(list) : rb_hash_new();
+    VALUE args[] = {ID2SYM(id), list, keys};
+    return dispatch(14, "__send__", obj, 3, args, NULL);
+}
+VALUE rb_funcallv_kw(VALUE obj, ID id, int argc, const VALUE *argv, int kw) {
+    return keyword_send(obj, id, rb_ary_new_from_values(argc, argv), kw);
+}
+VALUE rb_proc_call_kw(VALUE proc, VALUE args, int kw) {
+    VALUE list = rb_ary_subseq(args, 0, RARRAY_LEN(args));
+    return keyword_send(proc, rb_intern("call"), list, kw);
+}
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {

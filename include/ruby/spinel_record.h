@@ -83,6 +83,8 @@ VALUE rb_to_symbol(VALUE);
 #define rb_to_id(v) SYM2ID(rb_to_symbol(v))
 #define rb_intern_str(v) SYM2ID(rb_str_intern(v))
 VALUE rb_funcall(VALUE, ID, int, ...);
+VALUE rb_proc_call_kw(VALUE, VALUE, int);
+VALUE rb_funcallv_kw(VALUE, ID, int, const VALUE *, int);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
 /* a send whose argument count is the Array's, known only when it runs */

@@ -126,6 +126,7 @@ module CextBuild
               end
               plain['constant_reads'] ||= manifest['constant_reads']
               plain['spread_sends'] = true if manifest['spread_sends']
+              plain['keyword_send'] = true if manifest['keyword_send']
             else
               plain = manifest
             end

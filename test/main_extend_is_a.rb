@@ -54,3 +54,24 @@ rescue => e
 end
 extend Hooked
 p is_a?(Hooked)
+
+# of two modules in one extend, the last is given first; where its hook raises,
+# main never gets the other
+module Near; end
+module Far
+  def self.extended(base) = puts("far: #{base.is_a?(Near)} #{base.is_a?(Far)}")
+end
+begin
+  extend Near, Far
+end
+p is_a?(Near), is_a?(Far)
+module Missed; end
+module Raises
+  def self.extended(base) = raise("no")
+end
+begin
+  extend Missed, Raises
+rescue => e
+  p e.message
+end
+p is_a?(Missed), is_a?(Raises)

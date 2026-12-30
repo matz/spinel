@@ -2061,7 +2061,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
   /* An iterator reads the outer holder. A saved block captures the
      current receiver and can still be rebound when called. */
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
-                (direct || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
+                (direct || nested == IE_IN_ITERATOR || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
   if (mark && missing && nested == IE_IN_ITERATOR) nt_node_set_int((NodeTable *)nt, n, "ie_nested_missing", 1);
   /* A call of a protected method on another receiver is open where self is kind_of its owner: the test is of the
      rebound self, which the call reads at run time (protected_rself_cond) */
@@ -2312,7 +2312,8 @@ static void ie_rself_nested_uses(Compiler *c, int n, int in_nested, const char *
       (nt_int(nt, n, "ie_nested_missing", 0) || nt_int(nt, n, "ie_nested_call", 0))) {
     if (nt_int(nt, n, "ie_nested_call", 0) == 2) { ie_rself_nested_ask(c, n, holder); return; }
     nt_set_self_receiver(nt, n, ie_rself_holder_read(c, n, holder));
-    if (nt_vcall(nt, n) || nt_int(nt, n, "ie_nested_missing", 0)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
+    if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
+    else if (nt_int(nt, n, "ie_nested_missing", 0)) nt_node_set_int(nt, n, "rself_missing", 1);
     nt_set_vcall(nt, n, 0);
     return;
   }

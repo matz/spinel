@@ -363,6 +363,7 @@ typedef struct rb_data_type_struct {
 
 VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
 void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
+int rb_typeddata_is_kind_of(VALUE, const rb_data_type_t *);
 void *rb_check_typeddata(VALUE, const rb_data_type_t *);
 void *sp_cext_data_ptr(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);

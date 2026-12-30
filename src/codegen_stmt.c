@@ -19639,6 +19639,18 @@ static int nil_eq_only_def(Compiler *c, int ci, int def) {
   return own;
 }
 
+static int runs_ahead_of_freeze(Compiler *c, int id);
+/* Does statement s of a class body define, alias, close or mix in something, which a frozen class refuses? */
+static int class_body_changes_class(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_DefNode) { int r = nt_ref(nt, s, "receiver"); return r < 0 || nt_kind(nt, r) == NK_SelfNode; }
+  if (k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  if (k != NK_CallNode || nt_ref(nt, s, "receiver") >= 0) return 0;
+  const char *n = nt_str(nt, s, "name");
+  int argc = 0;
+  nt_call_args(nt, s, &argc);   /* (a visibility word alone changes nothing yet) */
+  return n && argc > 0 && (is_class_declaration_call(n) || is_define_method_name(n) || is_define_singleton_method_name(n));
+}
 /* The statement list of a class body with rescue, else or ensure clauses
    (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,
    while emit_class_body_stmts has emit_begin emit that body: emit_stmts
@@ -19663,6 +19675,8 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
   for (int k = 0; k < n; k++) {
     NodeKind sk = nt_kind(nt, stmts[k]);
     if (sk == NK_NONE) continue;
+    if (ci >= 0 && class_body_changes_class(nt, stmts[k]) && program_freezes_class(c) && !runs_ahead_of_freeze(c, stmts[k]))
+      emit_frozen_class_raise(c, ci, 0, b, indent);
     /* a `def VALUE.m` / `class << VALUE` on an object the body holds is
        where that object's singleton methods start, as at top level */
     if (sk == NK_DefNode) {
@@ -22119,7 +22133,7 @@ static void collect_class_freezers(Compiler *c, ANameHash *freezers) {
 static int mark_ahead_of_freeze(Compiler *c, int id, const ANameHash *freezers, char *mark) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_DefNode) return 1;
+  if (k == NK_DefNode) { if (mark) mark[id] = 1; return 1; }
   int ch, again = k == NK_BlockNode || k == NK_LambdaNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BeginNode;
   if (again && mark && !mark_ahead_of_freeze(c, id, freezers, NULL)) return 0;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
@@ -22128,9 +22142,9 @@ static int mark_ahead_of_freeze(Compiler *c, int id, const ANameHash *freezers, 
   if (mark) mark[id] = 1;
   return 1;
 }
-/* Does constant write `id` run ahead of anything that may freeze its class: in
+/* Does constant write or class-body statement `id` run ahead of anything that may freeze its class: in
    the program, or in the first opening of the class? It needs no check then. */
-static int const_write_ahead_of_freeze(Compiler *c, int id) {
+static int runs_ahead_of_freeze(Compiler *c, int id) {
   static Compiler *seen; static char *mark; static int n;
   if (seen != c || n != c->nt->count) {
     free(mark); seen = c; n = c->nt->count; mark = sp_xcalloc(n ? n : 1, 1);
@@ -22166,7 +22180,7 @@ static void emit_const_write_undo(Compiler *c, int id, const char *key, Buf *und
   Buf guard = {0};
   int tgt = nt_ref(c->nt, id, "target"), own = elab_const_write_owner(c, id);   /* a path's owner is its target's */
   if (own < 0 && tgt >= 0) own = elab_const_write_owner(c, tgt);
-  if (!const_write_ahead_of_freeze(c, id) && emit_class_write_guard(c, own, &guard)) {
+  if (!runs_ahead_of_freeze(c, id) && emit_class_write_guard(c, own, &guard)) {
     int t = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "__auto_type _t%d = cst_%s;\n", t, key);
@@ -23412,7 +23426,7 @@ static void emit_gvar_or_const_write_stmt(Compiler *c, int id, Buf *b, int inden
   emit_indent(b, indent);
   buf_printf(b, "%s_%s = ", pfx, key);
   Buf frozen = {0};
-  int fz = !isg && !const_write_ahead_of_freeze(c, id) && emit_class_write_guard(c, elab_const_write_owner(c, id), &frozen) ? ++g_tmp : 0;
+  int fz = !isg && !runs_ahead_of_freeze(c, id) && emit_class_write_guard(c, elab_const_write_owner(c, id), &frozen) ? ++g_tmp : 0;
   if (fz) {
     buf_printf(b, "({ __auto_type _t%d = ", fz);
     buf_printf(&frozen, "_t%d; })", fz);

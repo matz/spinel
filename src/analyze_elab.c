@@ -39835,6 +39835,14 @@ int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
   return m->asked && (m->kind == LR_INCLUDE || m->kind == LR_PREPEND) && cls >= 0 && cls < c->nclasses && c->classes[cls].def_node >= 0 &&
          m->open >= 0 ? 1 : lr_mixin_late(c, cls, m);
 }
+/* See analyze.h. */
+int elab_extend_asked(Compiler *c, int cls, const LrMixin *m) {
+  return (m->asked && m->kind == LR_EXTEND) || elab_extend_reopened(c, cls, m);
+}
+int elab_extend_reopened(Compiler *c, int cls, const LrMixin *m) {
+  int made = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1;
+  return (m->kind == LR_EXTEND || m->kind == LR_SG_PREPEND) && made >= 0 && m->open >= 0 && m->open != made;
+}
 /* ...but for one that is late only as the class's own body asks ahead of it (LrMixin.asked) */
 static int lr_mixin_late(Compiler *c, int cls, const LrMixin *m) {
   int made = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1;

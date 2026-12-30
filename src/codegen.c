@@ -32581,7 +32581,7 @@ static AncRawEv *anc_collect_raw_events(Compiler *c, int *n_raw_out, int *any_gu
       int prep = mx[g].kind == LR_PREPEND;
       int cell = 0;
       for (int x = g; x < ge; x++) {
-        if (!elab_mixin_anc_late(c, ci, &mx[x])) continue;
+        if (!elab_mixin_anc_late(c, ci, &mx[x]) && !elab_extend_asked(c, ci, &mx[x])) continue;
         cell = (int)nt_int(c->nt, mx[x].node, "mixin_anc_cell", 0);
         break;
       }

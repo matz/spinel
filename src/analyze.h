@@ -1160,6 +1160,10 @@ int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one 
    body that did not make cls (a reopening, `K.include(M)`), which a query on cls itself (`K.ancestors`, `K < M`) can
    run ahead of with no object of cls */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m);
+/* Is m an extend in a reopening of class cls, which a query can run ahead of? */
+int elab_extend_reopened(Compiler *c, int cls, const LrMixin *m);
+/* ...or one behind code of the class's own body that may ask for it (LrMixin.asked)? */
+int elab_extend_asked(Compiler *c, int cls, const LrMixin *m);
 /* Does a superclass of class cls surely have module mod, and its methods (elab_mixin_lost), where statement stmt runs?
    asked: only where code ahead of an
    include or prepend among the superclasses' may ask about it (LrMixin.asked) */

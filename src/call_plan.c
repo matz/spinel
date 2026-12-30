@@ -36067,8 +36067,11 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
       int em = elab_mixin_module(c, &mx[i]);
       if (em < 0 || !cplan_mod_reaches(c, em, mod)) continue;
       if (!mx[i].body) {
-        if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied) { free(seen); return 0; }
         int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
+        if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied && !(cell && elab_extend_asked(c, k, &mx[i]))) {
+          free(seen);
+          return 0;
+        }
         if (!cell || cell > c->n_prepend_cells) continue;
         if (seen[cell]) continue;
         seen[cell] = 1;

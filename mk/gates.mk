@@ -32,6 +32,11 @@ check:
 	+@$(MAKE) --no-print-directory respond-to-audit
 	+@$(MAKE) --no-print-directory gen-respond-to-tables-test
 	+@$(MAKE) --no-print-directory boxed-methods-check
+	+@$(MAKE) --no-print-directory ty-setter-check
+	+@$(MAKE) --no-print-directory node-fields-check
+	+@$(MAKE) --no-print-directory route-audit
+	+@$(MAKE) --no-print-directory entry-names-check
+	+@$(MAKE) --no-print-directory arch-kpi-check
 	+@$(MAKE) --no-print-directory spin-check
 
 # tools/gen_respond_to_tables.rb's own unit tests (dedup, false-positive

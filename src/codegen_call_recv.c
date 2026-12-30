@@ -15813,6 +15813,25 @@ static int emit_face_array_pre_fast(Compiler *c, int id, const char *name, int r
     view_unbind(saved);
     if (ok) return 1;
   }
+  /* (a block handed on as a Proc, `t.fill(0, 1, &b)`: the runtime calls it, or fills by the value where it is nil) */
+  int fblk = is_fill_name(name) ? nt_ref(nt, id, "block") : -1;
+  if (fblk >= 0 && nt_kind(nt, fblk) == NK_BlockArgumentNode &&
+      (resolve_forwarded_block(c, fblk) >= 0 || forwarded_real_proc(fblk, -1))) {
+    int argc = 0;
+    const int *argv = call_args(nt, id, &argc);
+    if (argc <= 3 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+      int ta[3] = { 0, 0, 0 };
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, t, rs, "\n");
+      buf_puts(val, "({ ");
+      for (int k = 0; k < argc; k++) { ta[k] = ++g_tmp; emit_root_boxed_node(c, argv[k], ta[k], " ", val); }
+      int tp = emit_block_proc_temp(c, fblk, val);
+      buf_printf(val, "sp_poly_fill_proc(_t%d, _t%d, %d", t, tp, argc);
+      for (int k = 0; k < 3; k++) if (k < argc) buf_printf(val, ", _t%d", ta[k]); else buf_puts(val, ", sp_box_nil()");
+      buf_puts(val, "); })");
+      return 1;
+    }
+  }
   if (face_fill_in_place(c, id)) {
     int argc = 0;
     const int *argv = call_args(nt, id, &argc);

@@ -186,6 +186,8 @@ static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
     case TY_RATIONAL:              buf_puts(b, "Rational"); break;
     case TY_PROC: case TY_CURRY:   buf_puts(b, "Proc"); break;
     case TY_FIBER:                 buf_puts(b, "Fiber"); break;
+    /* $? starts nil and a nonblocking wait can return no status. */
+    case TY_PROCESS_STATUS:        buf_puts(b, "Process::Status?"); break;
     case TY_THREAD:                buf_puts(b, "Thread"); break;
     case TY_QUEUE:                 buf_puts(b, "Thread::Queue"); break;
     case TY_MUTEX:                 buf_puts(b, "Thread::Mutex"); break;

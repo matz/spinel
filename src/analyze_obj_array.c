@@ -608,7 +608,6 @@ typedef struct {
   struct OaSpelled *named;   /* the round's names (oa_call_value_dropped), from step 4 on */
 } OaCtx;
 static int oa_ignores_block_value(Compiler *c, int call);
-static int oa_value_dropped(Compiler *c, int id);
 static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc);
 static inline void oa_set_read_slot(OaCtx *ctx, int nid, int si) {
   if (si < 0 || nid < 0 || nid >= ctx->nc) return;
@@ -4809,7 +4808,7 @@ static int oa_yield_write_value_dropped(Compiler *c, int w) {
   }
   return seen > 0;
 }
-static int oa_value_dropped(Compiler *c, int id) {
+int oa_value_dropped(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   VpUp up;

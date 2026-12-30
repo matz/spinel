@@ -25228,8 +25228,11 @@ void sp_hash_wb_want_string(sp_RbVal v, int nil_ok, const char *what, const char
   sp_raise_hash_writeback_kind(v, what, into);
 }
 sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys) {
-  /* (`h.transform_values!(&b)` with b nil: the copy's Enumerator, where the receiver's own is the answer) */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id))
+  /* (`h.transform_values!(&b)` with b nil: the copy's Enumerator, where the receiver's own is the answer. Any other
+     Enumerator is what a `break` in the block answered) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id) &&
+      ((sp_Enumerator *)v.v.p)->has_src && ((sp_Enumerator *)v.v.p)->source.tag == SP_TAG_OBJ && ((sp_Enumerator *)v.v.p)->source.v.p == recv.v.p &&
+      ((sp_Enumerator *)v.v.p)->meth && !strcmp(((sp_Enumerator *)v.v.p)->meth, keys ? "transform_keys" : "transform_values"))
     return sp_box_obj(sp_enum_bang_new(recv, keys ? SPL("transform_keys!") : SPL("transform_values!")), SP_BUILTIN_ENUMERATOR);
   if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_hash_kind(v.cls_id)) return v;
   if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)) {

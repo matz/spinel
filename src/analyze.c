@@ -9887,6 +9887,11 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   }
   return 1;
 }
+/* A variable's read: evaluating it runs nothing, and twice answers the same */
+static int tf_plain_read(NodeKind k) {
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ConstantReadNode ||
+         k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_SelfNode;
+}
 /* transform_values! / transform_keys! { } on recv: build the transformed
    hash, then splice it back into the receiver (aliases observe the
    mutation). `late`: asked in the inference rounds (desugar_transform_wait),
@@ -9933,11 +9938,25 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
   if (transform_bang_walk(c, id, recv, late)) return;
   int blk = nt_ref(nt, id, "block");
   /* `&b`, a local (or the anonymous `&`), can be nil when the call runs, and the answer is then the receiver's own
-     Enumerator: `b.nil? ? h.transform_values! : <the splice>` */
+     Enumerator: `b.nil? ? h.transform_values! : <the splice>`. On a variable alone, or an assignment to one
+     (`(@h ||= {}).transform_values!(&b)`), which runs once, ahead: another receiver runs before CRuby reads b,
+     and may assign it. */
   int fwd = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  NodeKind rk = nt_kind(nt, recv);
+  int iv = rk == NK_InstanceVariableOrWriteNode || rk == NK_InstanceVariableWriteNode;
+  int lv = rk == NK_LocalVariableOrWriteNode || rk == NK_LocalVariableWriteNode;
   if (nt_kind(nt, blk) == NK_BlockArgumentNode && (fwd < 0 || nt_kind(nt, fwd) == NK_LocalVariableReadNode) &&
+      (iv || lv || tf_plain_read(rk)) &&
       !nt_safe_nav(nt, id) && !nt_int(nt, id, "dyn_arm", 0) && nt_ref(nt, id, "arguments") < 0) {
-    int base = nt->count;
+    int base = nt->count, first = -1;
+    int rd = iv || lv ? nt_new_node(nt, iv ? "InstanceVariableReadNode" : "LocalVariableReadNode") : -1;
+    if (rd >= 0) {
+      nt_node_set_str(nt, rd, "name", nt_str(nt, recv, "name"));
+      if (lv) nt_node_set_int(nt, rd, "depth", nt_int(nt, recv, "depth", 0));
+      nt_copy_loc(nt, rd, id);
+      first = recv;
+      recv = rd;
+    }
     int bare = te_call(nt, nt_clone_subtree(nt, recv), nm, -1, -1);
     int x = te_call(nt, recv, nm, -1, blk);
     int pred = fwd >= 0 ? te_call(nt, nt_clone_subtree(nt, fwd), "nil?", -1, -1) : te_call(nt, -1, "block_given?", -1, -1);
@@ -9952,7 +9971,7 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
       nt_node_set_ref(nt, els, "statements", te_stmts1(nt, fwd >= 0 ? x : bare));
       nt_node_set_ref(nt, ifn, "subsequent", els);
       nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-      nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
+      nt_node_set_ref(nt, id, "body", first >= 0 ? ast_stmts(nt, (int[2]){ first, ifn }, 2) : te_stmts1(nt, ifn));
       comp_grow_node_arrays(c);
       if (late) comp_stamp_nodes_from(c, base, id);
       id = x;

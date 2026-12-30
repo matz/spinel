@@ -1,0 +1,71 @@
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:own, "1.25"]
+7
+[:own_both, 1, [], 2]
+[:own_both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:own, "1.25"]
+7
+[:own_both, 1, [], 2]
+[:own_both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:instance, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:mod, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:kernel, "1.25"]
+:kernel
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, "1.25"]
+:object
+[:both, 1, [], 1]
+[:both, 1, [2], 3]
+[:object, 2]
+[:own, 2]
+[:object, 2]

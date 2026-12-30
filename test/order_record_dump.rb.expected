@@ -110,7 +110,7 @@ b4.rb:7 call proc: none (pure)
 b4.rb:8 call f: 0 @a HOLD(by 1) across | 1 InterpolatedString AHEAD code | guard=call steps=0
 b4.rb:8 interp: none (tail)
 b4.rb:9 call f: 0 @a HOLD(by 1) across | 1 AssocSplat AHEAD code | guard=call steps=0
-b4.rb:10 call f: 0 @a HOLD(by 1) across | 1 BlockArgument AHEAD code | guard=call steps=0
+b4.rb:10 call f: 0 __fwdo_p1C_2g3_2_1 INLINE across | 1 BlockArgument AHEAD code | guard=call steps=0
 b4.rb:11 array: 0 @a HOLD(by 1) across | 1 InterpolatedString AHEAD code | guard=call steps=0
 b4.rb:11 interp: none (tail)
 b4.rb:12 hash: 0 Symbol INLINE across | 1 @a HOLD(by 3) across | 2 Symbol INLINE across | 3 InterpolatedString AHEAD code | guard=call steps=0

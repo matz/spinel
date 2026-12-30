@@ -1,0 +1,158 @@
+any? 0: true 
+any? 1: false 
+any? 2: true 
+any? 3: true 
+any? 4: true [nil, 2]
+any? 5: true [1]
+any? 6: false []
+any? 7: true [[nil, nil]]
+any? 8: true [[], 5]
+any? 9: true [[1, 2]]
+any? 10: true [1]
+any? 11: [RuntimeError, "read too far"] [nil, :far]
+any? 12: true [1, :closed]
+any? 13: true [nil, 2, :closed]
+any? 14: false [:closed]
+any? 15: :own 
+any? 16: true 
+all? 0: false 
+all? 1: true 
+all? 2: true 
+all? 3: true 
+all? 4: false [nil]
+all? 5: false [1, nil]
+all? 6: true []
+all? 7: true [[nil, nil], 4]
+all? 8: false [[]]
+all? 9: true [[1, 2], [3, 4]]
+all? 10: [RuntimeError, "read too far"] [1, 2, :far]
+all? 11: false [nil]
+all? 12: true [1, 2, 3, :closed]
+all? 13: false [nil, :closed]
+all? 14: true [:closed]
+all? 15: false 
+all? 16: false 
+none? 0: false 
+none? 1: true 
+none? 2: false 
+none? 3: false 
+none? 4: false [nil, 2]
+none? 5: false [1]
+none? 6: true []
+none? 7: false [[nil, nil]]
+none? 8: false [[], 5]
+none? 9: false [[1, 2]]
+none? 10: false [1]
+none? 11: [RuntimeError, "read too far"] [nil, :far]
+none? 12: false [1, :closed]
+none? 13: false [nil, 2, :closed]
+none? 14: true [:closed]
+none? 15: true 
+none? 16: false 
+one? 0: true 
+one? 1: false 
+one? 2: true 
+one? 3: false 
+one? 4: false [nil, 2, 3]
+one? 5: false [1, nil, 3]
+one? 6: false []
+one? 7: false [[nil, nil], 4]
+one? 8: true [[], 5]
+one? 9: false [[1, 2], [3, 4]]
+one? 10: false [1, 2]
+one? 11: [RuntimeError, "read too far"] [nil, :far]
+one? 12: false [1, 2, :closed]
+one? 13: false [nil, 2, 3, :closed]
+one? 14: false [:closed]
+one? 15: false 
+one? 16: false 
+any?(2) 0: true 
+any?(2) 1: false 
+any?(2) 2: false 
+any?(2) 3: true 
+any?(2) 4: true [nil, 2]
+any?(2) 5: false [1, nil, 3]
+any?(2) 6: false []
+any?(2) 7: false [[nil, nil], 4]
+any?(2) 8: false [[], 5]
+any?(2) 9: false [[1, 2], [3, 4]]
+any?(2) 10: true [1, 2]
+any?(2) 11: [RuntimeError, "read too far"] [nil, :far]
+any?(2) 12: true [1, 2, :closed]
+any?(2) 13: true [nil, 2, :closed]
+any?(2) 14: false [:closed]
+any?(2) 16: true 
+all?(Integer) 0: false 
+all?(Integer) 1: true 
+all?(Integer) 2: false 
+all?(Integer) 3: true 
+all?(Integer) 4: false [nil]
+all?(Integer) 5: false [1, nil]
+all?(Integer) 6: true []
+all?(Integer) 7: false [[nil, nil]]
+all?(Integer) 8: false [[]]
+all?(Integer) 9: false [[1, 2]]
+all?(Integer) 10: [RuntimeError, "read too far"] [1, 2, :far]
+all?(Integer) 11: false [nil]
+all?(Integer) 12: true [1, 2, 3, :closed]
+all?(Integer) 13: false [nil, :closed]
+all?(Integer) 14: true [:closed]
+all?(Integer) 15: false 
+all?(Integer) 16: false 
+none?(1..2) 0: false 
+none?(1..2) 1: true 
+none?(1..2) 2: true 
+none?(1..2) 3: false 
+none?(1..2) 4: false [nil, 2]
+none?(1..2) 5: false [1]
+none?(1..2) 6: true []
+none?(1..2) 7: true [[nil, nil], 4]
+none?(1..2) 8: true [[], 5]
+none?(1..2) 9: true [[1, 2], [3, 4]]
+none?(1..2) 10: false [1]
+none?(1..2) 11: [RuntimeError, "read too far"] [nil, :far]
+none?(1..2) 12: false [1, :closed]
+none?(1..2) 13: false [nil, 2, :closed]
+none?(1..2) 14: true [:closed]
+none?(1..2) 15: true 
+none?(1..2) 16: false 
+one?(Array) 0: false 
+one?(Array) 1: false 
+one?(Array) 2: true 
+one?(Array) 3: false 
+one?(Array) 4: false [nil, 2, 3]
+one?(Array) 5: false [1, nil, 3]
+one?(Array) 6: false []
+one?(Array) 7: true [[nil, nil], 4]
+one?(Array) 8: false [[], 5]
+one?(Array) 9: false [[1, 2], [3, 4]]
+one?(Array) 10: [RuntimeError, "read too far"] [1, 2, :far]
+one?(Array) 11: [RuntimeError, "read too far"] [nil, :far]
+one?(Array) 12: false [1, 2, 3, :closed]
+one?(Array) 13: false [nil, 2, 3, :closed]
+one?(Array) 14: false [:closed]
+one?(Array) 15: false 
+one?(Array) 16: false 
+true
+false
+false
+true
+true
+false
+false
+true
+false
+false
+true
+false
+false
+false
+true
+false
+true
+true
+true
+false
+true
+false
+[true, true]

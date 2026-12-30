@@ -76,7 +76,7 @@ static sp_RbVal fx_each_answer(sp_RbVal r) {
     if (!strcmp(e->meth, by_block[k])) return r;
   /* the label of a sequence holds its arguments: "step(5, 2)", "%(2)" */
   if (e->meth && (!strncmp(e->meth, "step", 4) || e->meth[0] == '%')) return r;
-  return e->source;
+  return sp_enum_source_answer(e);
 }
 
 /* The same after a walk to the end, whose Enumerator is src: that of

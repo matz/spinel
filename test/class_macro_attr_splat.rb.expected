@@ -1,0 +1,36 @@
+lead f [:g, :h]
+lead i []
+1
+"two"
+[3]
+4.5
+nil
+6
+6
+6
+:i
+[:a, :b, :c]
+26
+private method 'z' called for an instance of Model
+"Ann"
+30
+"Bo"
+[:name, :age]
+[:boss]
+false
+true
+1
+2
+3
+4
+5
+6
+7
+false
+[:@a, :@b, :@c, :@c2, :@d, :@extra, :@g, :@tail]
+1
+2
+3
+4
+9
+false

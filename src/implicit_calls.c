@@ -350,7 +350,8 @@ int ic_held_rows_name(Compiler *c, int id, const char *name) {
    port, a loaded object, a name asked through rb_check_funcall), or by a
    node's syntax. */
 int ic_core_callback(const char *name, int class_side) {
-  unsigned roles = bop_callback_roles(name) & BCR_HANDED;   /* (an object it makes is no value it is handed) */
+  /* (an object it makes is no value it is handed; json's generator calls to_json only where the program has json) */
+  unsigned roles = builtin_name_unloaded(name) ? 0 : bop_callback_roles(name) & BCR_HANDED;
   if (class_side) return (roles & (BCR_CLASS | BCR_HOOK)) != 0 || (nt_implied_name_sides(name) & NTS_CLASS) != 0;
   return (roles & ~(unsigned)(BCR_CLASS | BCR_HOOK)) != 0 || (nt_implied_name_sides(name) & NTS_INST) != 0;
 }

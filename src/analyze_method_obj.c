@@ -2646,6 +2646,21 @@ static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out)
 static int bam_main_guarded_capture(Compiler *c, int id, const char *sym);
 /* Receiverless `method(:sym)` capture: Kernel builtin forwarding wrappers, class-method
    `const_get`/`const_defined?`, or attaching an implicit `SelfNode` for Object/Module readers. */
+/* A bare `method :get` in the body of a class with its own `def self.method`: written on self, it calls that. */
+static int bam_body_own_method(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!cplan_any_cmethod_at(c, id, "method")) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  if ((s && s->def_node >= 0) || id >= c->node_cap || c->node_cbody[id] < 0) return 0;
+  int sn = nt_new_node(nt, "SelfNode");
+  if (sn < 0) return 0;
+  comp_grow_node_arrays(c);
+  c->nscope[sn] = c->nscope[id];
+  c->node_cbody[sn] = c->node_cbody[id];
+  if (class_self_user_cmethod(c, id, sn, "method") < 0) return 0;
+  nt_set_self_receiver(nt, id, sn);
+  return 1;
+}
 static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst_pre) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *ksym = method_sym_arg(c, id);
@@ -3717,6 +3732,8 @@ int desugar_builtin_method_obj(Compiler *c) {
     if (!nm || !(sp_streq(nm, "method") || imcap)) continue;
     if (nt_int(nt, id, "bam_typed_arm", 0) || nt_int(nt, id, "mm_target", 0)) continue;
     int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 && nm[0] == 'm' && bam_body_own_method(c, id)) { changed = 1; continue; }
+    if (cplan_self_user(c, id, recv) >= 0 || (recv >= 0 && cplan_const_user(c, id, recv, 1).mi >= 0)) continue;   /* (the class's own method of the name) */
     if (recv < 0 && !imcap) {
       if (bam_desugar_receiverless(c, id, nm, kst_of[q])) changed = 1;
       continue;
@@ -3927,7 +3944,7 @@ static int missing_cmethod_obj(Compiler *c, int id) {
   nt_node_set_ref(nt, ifn, "predicate", ask);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
   nt_node_set_ref(nt, ifn, "subsequent", el);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
@@ -4030,7 +4047,8 @@ static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const 
     nt_node_set_ref(nt, cap, "arguments", ca); }
   nt_node_set_int(nt, orig, "mm_poly", 1);
   int qa = nt_new_node(nt, "ArgumentsNode");
-  int qv = te_const(nt, c->classes[k].name);
+  int qv = te_class_test(nt, c->classes[k].name);
+  comp_node_set_class(c, qv, k);
   nt_node_set_arr(nt, qa, "arguments", &qv, 1);
   int ask = te_call(nt, nt_clone_subtree(nt, recv), "instance_of?", qa, -1);
   int el = nt_new_node(nt, "ElseNode");
@@ -4039,7 +4057,7 @@ static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const 
   nt_node_set_ref(nt, ifn, "predicate", ask);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
   nt_node_set_ref(nt, ifn, "subsequent", el);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);

@@ -1,0 +1,10 @@
+[:b, C, false, true]
+[:a, C, true, true]
+[C, A, B]
+[:b, D, false, true]
+[:a, D, true, true]
+[D, A, B]
+[:append_features, E]
+:ensured
+"TopLow"
+[E, Top, Low]

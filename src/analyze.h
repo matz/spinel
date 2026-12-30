@@ -165,6 +165,7 @@ int an_subtree_has_ivar(const NodeTable *nt, int node, int depth);
    (analyze_const.c). Runs once the constants are registered, ahead of the
    folds that decide `defined?(K)`. */
 void an_const_presence(Compiler *c);
+void an_consts_never_set(Compiler *c);
 /* Whether the read at node id finds constant name assigned: the load
    record's answer at the read's point, the one an_const_presence asks of
    every read (analyze_const.c). */
@@ -890,8 +891,9 @@ int elab_method_edit_unrecorded(Compiler *c, const char *name);
    module's private one and a class's public one)? */
 int elab_method_vis_varies(Compiler *c, const char *name);
 /* May a visibility word name the method on the chain of cls (sg: its singleton's), whatever the point: a word in an
-   ancestor's body, or any word of the name where the record does not hold the chain? */
-int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name);
+   ancestor's body, or any word of the name where the record does not hold the chain?
+   With inherited_only, skip owners with a definition. elab_version_vis checks the visibility of each definition. */
+int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int inherited_only);
 /* ...is every entry of `name` a def or a visibility word that runs whenever
    the program does (on a straight-line path, under no condition, not cut
    short by a raise, in no body), so that the record's answer at a point is
@@ -1400,6 +1402,11 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* ...the def the super in def `node`, a version of cls's singleton method `name`, reaches at point p, while the walk
+   makes the record too: the next one on the chain, where each def of the name on it surely ran before p; ELAB_ABOVE_NONE
+   where no other class or module on it has one */
+enum { ELAB_ABOVE_NONE = -2, ELAB_ABOVE_UNKNOWN = -1 };
+int elab_cmethod_above_at(Compiler *c, int cls, const char *name, int node, LoadPoint p);
 /* ...those a super in the def `node` may reach, cls the class it looks from: none past a class whose one def of the
    name surely ran before node did, which hides them for good. A mixin's def hides nothing, as its include may come
    later. */
@@ -2476,6 +2483,8 @@ int is_proc_literal(Compiler *c, int id);
    branch taken only with it (`blk ? a.map(&blk) : x`), and the method
    writes no other value into it. */
 int an_fwd_block_may_be_nil(Compiler *c, int id);
+/* May builtin `name`, called at `id`, run a method the program gives a builtin class? */
+int an_prog_reopens_into(Compiler *c, int id, const char *name);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
@@ -2547,6 +2556,8 @@ int an_user_recv_defines_method(Compiler *c, const char *name);
 /* Can a value the program makes answer lazy with a method of the program's (a class of it that has one is
    instantiated, a module, a reopened builtin or the top level)? A boxed source's lazy chain fuses where not. */
 int an_lazy_user_live(Compiler *c);
+/* ...one that `src.lazy` may reach (not where desugar_lazy_values found it to be the builtin's) */
+int an_lazy_user_live_at(Compiler *c, int src);
 /* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
    program has a `binding` of its own: the fused read answers a Proc's
    alone (proc_binding_selves) */
@@ -2587,6 +2598,8 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written);
 /* Visit the public parameters of a ParametersNode in Ruby reflection order.
    The name is NULL for a nameless slot. Return the Proc arity for this view. */
 typedef void (*ParamVisitor)(void *data, const char *kind, const char *name);
+/* Is nm one of Struct's own instance methods that a super from an object's own def reaches (sg_guard_params)? */
+int struct_own_method(const char *nm);
 int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visit, void *data);
 
 int ie_kwhash_value(Compiler *c, int kwhash, const char *name);

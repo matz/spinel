@@ -2434,6 +2434,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_through_an_alias.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_through_an_alias.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_run_by_instance_eval_send.rb [default] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_run_by_instance_eval_send.rb [promote] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_string_parameter_a_default_holds.rb [default] rc=1
 spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -3871,10 +3875,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [default] rc=1
-spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
+spinel: test/reject/file_read_other_options.rb:6: unsupported File.read options
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [promote] rc=1
-spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
+spinel: test/reject/file_read_other_options.rb:6: unsupported File.read options
 spinel: 1 refusal, nothing written
 == test/reject/forward_args_builtin_destructure.rb [default] rc=1
 spinel: test/reject/forward_args_builtin_destructure.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
@@ -5720,18 +5724,6 @@ spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initiali
 == test/reject/struct_aset_reader_method_and_attr.rb [promote] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [default] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [promote] rc=0
-== test/reject/struct_base_each_enumerable.rb [default] rc=1
-spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_enumerable.rb [promote] rc=1
-spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_map_splat.rb [default] rc=1
-spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_map_splat.rb [promote] rc=1
-spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_member_def.rb [default] rc=1
-spinel: test/reject/struct_base_each_member_def.rb:11: Enumerable#each_with_index on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_member_def.rb [promote] rc=1
-spinel: test/reject/struct_base_each_member_def.rb:11: Enumerable#each_with_index on a Struct whose each the program writes is not supported
 == test/reject/struct_base_each_super.rb [default] rc=1
 spinel: test/reject/struct_base_each_super.rb:11: super in a Struct's each below an each the program writes is not supported
 == test/reject/struct_base_each_super.rb [promote] rc=1
@@ -6018,6 +6010,14 @@ spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass misma
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
 == test/reject/superclass_mismatch_send_const_set.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
+== test/reject/superclass_path_multi_assigned.rb [default] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/superclass_path_multi_assigned.rb [promote] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1
@@ -6410,6 +6410,18 @@ spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is no
 spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_interpolated_ambiguous_const.rb [promote] rc=1
 spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_array_to_s_redefined.rb [default] rc=1
+spinel: test/reject/undef_interpolated_array_to_s_redefined.rb:9: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_array_to_s_redefined.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_array_to_s_redefined.rb:9: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias.rb [default] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias.rb:10: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias.rb:10: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias_call.rb [default] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias_call.rb:8: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias_call.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias_call.rb:8: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_interpolated_dynamic_send_const.rb [default] rc=1
 spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_interpolated_dynamic_send_const.rb [promote] rc=1

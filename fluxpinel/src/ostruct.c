@@ -38,20 +38,33 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   sp_OpenStruct *o = (sp_OpenStruct *)r.v.p;
   SP_GC_ROOT(o);
   if (blk) {
-    if (FX_IS("each_pair") && argc == 0) {
-      sp_SymPolyHash *t = sp_OpenStruct_to_h(o);
-      SP_GC_ROOT(t);
-      for (sp_int i = 0; i < t->len; i++) {
-        sp_RbVal pair[2] = { sp_box_sym(t->order[i]), sp_SymPolyHash_get(t, t->order[i]) };
-        fx_yield(blk, 2, pair);
+    /* the member table itself is walked: a member the block adds raises, a
+       value is the one the member has when its turn comes, and one the block
+       deletes is not met. The block takes the name and the value as two. */
+    int pairs = FX_IS("each_pair");
+    if ((pairs || FX_IS("to_h")) && argc == 0) {
+      sp_PolyPolyHash *h = pairs ? NULL : sp_PolyPolyHash_new();
+      SP_GC_ROOT(h);
+      *out = pairs ? r : sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+      if (!o->tbl) return 1;
+      sp_RbVal t = sp_box_obj(o->tbl, SP_BUILTIN_SYM_POLY_HASH);
+      SP_GC_ROOT_RBVAL(t);
+      FX_HASH_WALK(mark, o->tbl);
+      sp_hash_cursor cur = {0};
+      SP_GC_ROOT(cur.hashes);
+      sp_PolyArray *ks = sp_hash_snapshot_begin(t, &cur);
+      SP_GC_ROOT(ks);
+      for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
+        sp_RbVal pair[2] = { ks->data[i], sp_box_nil() };
+        SP_GC_ROOT_RBVAL(pair[1]);
+        if (!sp_hash_snapshot_value(t, &cur, pair[0], &pair[1])) continue;
+        sp_RbVal y = fx_yield(blk, 2, pair);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        if (pairs) continue;
+        SP_GC_ROOT_RBVAL(y);
+        y = fx_to_h_pair(y, -1);
+        sp_PolyPolyHash_set(h, sp_poly_arr_get(y, 0), sp_poly_arr_get(y, 1));
       }
-      *out = r;
-      return 1;
-    }
-    if (FX_IS("to_h") && argc == 0) {
-      sp_RbVal h = fx_box_poly_hash(sp_box_obj(sp_OpenStruct_to_h(o), SP_BUILTIN_SYM_POLY_HASH));
-      SP_GC_ROOT_RBVAL(h);
-      *out = fx_send_b(h, "to_h", 0, NULL, blk);
       return 1;
     }
     /* delete_field(name) { default }: the block answers for a member the
@@ -69,9 +82,9 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     if (FX_IS("to_h")) { *out = fx_box_poly_hash(sp_box_obj(sp_OpenStruct_to_h(o), SP_BUILTIN_SYM_POLY_HASH)); return 1; }
     /* each_pair with no block: an Enumerator over the pairs of the table */
     if (FX_IS("each_pair")) {
-      sp_RbVal h = sp_box_obj(sp_OpenStruct_to_h(o), SP_BUILTIN_SYM_POLY_HASH);
+      sp_RbVal h = sp_box_obj(sp_ostruct_table(r, sp_box_nil()), SP_BUILTIN_SYM_POLY_HASH);
       SP_GC_ROOT_RBVAL(h);
-      *out = sp_box_obj(sp_Enumerator_new_from(h), SP_BUILTIN_ENUMERATOR);
+      *out = sp_ostruct_pair_enum(sp_box_obj(sp_Enumerator_new_from(h), SP_BUILTIN_ENUMERATOR), r);
       return 1;
     }
     if (FX_IS("dup") || FX_IS("clone")) { *out = sp_box_openstruct(sp_OpenStruct_dup(o, FX_IS("clone"))); return 1; }

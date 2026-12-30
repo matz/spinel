@@ -1,0 +1,14 @@
+[[:get, "/a", nil], [:post, "/", 3], [:patch, "/p", 4], [:put, "/c", nil], [:head, "/", nil], [:options, "/o", nil]]
+2
+[[:trace, "/s", nil]]
+8
+10
+12
+1
+[:tap, [:a]]
+[:tap, [:b]]
+7
+2
+[:then, [:c]]
+1
+[:tap, [:d]]

@@ -2127,6 +2127,7 @@ void sp_io_check_writable(sp_File *f) {
    use and keeps the call's errno. */
 int sp_io_fd_use(sp_File *f) {
   SP_IO_OPEN(f);
+  sp_stack_ask(0);
   return fileno(sp_io_use(f));
 }
 void sp_io_fd_unuse(sp_File *f) {
@@ -6953,26 +6954,34 @@ static const char *sp_sock_accepted_kind(sp_File *f) {
 /* The peer of a connection a Socket accepted, as the Addrinfo CRuby's
    Socket#accept pairs it with: an IP address and port, or a UNIX path
    (empty for an unbound client), of the connection's socket type. */
-static sp_RbVal sp_sock_peer_addrinfo(int fd) {
+/* Read peer sockaddr and socket type from fd into caller storage. */
+static int sp_sock_peer_sa(int fd, struct sockaddr_storage *ss, int *st) {
   extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
+  socklen_t sl = sizeof *st;
+  int n = sp_net_sock_name(fd, 1, ss, (int)sizeof *ss);
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, st, &sl) != 0) *st = SOCK_STREAM;
+  return n;
+}
+static sp_RbVal sp_sock_sa_addrinfo(const struct sockaddr_storage *ss, int n, int st) {
   extern int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
-  struct sockaddr_storage ss;
   char buf[256];
-  int st = 0;
-  socklen_t sl = sizeof st;
-  int n = sp_net_sock_name(fd, 1, &ss, (int)sizeof ss);
-  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) != 0) st = SOCK_STREAM;
   if (n <= 0) return sp_box_addrinfo(sp_addrinfo_empty(st));
-  int port = sp_net_unpack_sockaddr_in(&ss, n, buf, (int)sizeof buf);
+  int port = sp_net_unpack_sockaddr_in(ss, n, buf, (int)sizeof buf);
   if (port >= 0)
     return sp_box_addrinfo(sp_addrinfo_new(sp_str_dup_external(buf), (sp_int)port, st, 0));
-  int plen = sp_net_unpack_sockaddr_un(&ss, n, buf, (int)sizeof buf);
+  int plen = sp_net_unpack_sockaddr_un(ss, n, buf, (int)sizeof buf);
   if (plen >= 0)
     return sp_box_addrinfo(sp_addrinfo_new(sp_str_from_bytes(buf, (size_t)plen), 0, st, 1));
   return sp_box_addrinfo(sp_addrinfo_empty(st));
+}
+static sp_RbVal sp_sock_peer_addrinfo(int fd) {
+  struct sockaddr_storage ss;
+  int st = 0;
+  int n = sp_sock_peer_sa(fd, &ss, &st);
+  return sp_sock_sa_addrinfo(&ss, n, st);
 }
 /* What accept and accept_nonblock answer for the connection conn that
    server srv took, in a program where a Socket server can meet a TCPServer
@@ -6982,8 +6991,11 @@ sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP
   sp_RbVal io = sp_box_nullable_obj(conn, SP_BUILTIN_IO);
   if (!conn || !srv || strcmp(sp_io_kind_name(srv), "Socket") != 0) return io;
   SP_GC_ROOT_RBVAL(io);
-  sp_RbVal ai = sp_sock_peer_addrinfo(sp_io_fd_use(conn));
+  struct sockaddr_storage ss;
+  int st = 0;
+  int n = sp_sock_peer_sa(sp_io_fd_use(conn), &ss, &st);
   sp_io_fd_unuse(conn);
+  sp_RbVal ai = sp_sock_sa_addrinfo(&ss, n, st);
   SP_GC_ROOT_RBVAL(ai);
   sp_PolyArray *pair = sp_PolyArray_new();
   SP_GC_ROOT(pair);
@@ -8805,7 +8817,7 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* a closed handle on either side is CRuby's IOError, not a quiet no-op */
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
-  SP_STACK_ASK(2048);
+  sp_stack_ask(2048);
   fflush(sp_io_enter(f));
   sp_io_leave(f);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));

@@ -1595,13 +1595,7 @@ static int subtree_sees_block(const NodeTable *nt, int node, const char *bname) 
   NodeKind k = nt_kind(nt, node);
   switch (k) {
     case NK_NONE: case NK_DefNode: case NK_ClassNode: case NK_ModuleNode:
-    case NK_SingletonClassNode:
-    /* the kinds that had no enumerator while this arm read them as NK_NONE */
-    case NK_ArgumentsNode: case NK_BlockLocalVariableNode: case NK_CallOperatorWriteNode: case NK_EnsureNode:
-    case NK_FindPatternNode: case NK_ForwardingParameterNode: case NK_ImplicitNode: case NK_ImplicitRestNode:
-    case NK_ItLocalVariableReadNode: case NK_ItParametersNode: case NK_MatchWriteNode:
-    case NK_NoKeywordsParameterNode: case NK_ProgramNode: case NK_RequiredKeywordParameterNode:
-    case NK_UnsupportedNode: case NK_WhenNode: return 0;
+    case NK_SingletonClassNode: return 0;
     case NK_BlockArgumentNode: case NK_YieldNode: case NK_SuperNode:
     case NK_ForwardingSuperNode: case NK_ForwardingArgumentsNode: return 1;
     case NK_CallNode: {
@@ -3284,8 +3278,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   const unsigned char *only = poly_new_only_for(id);
   int argc; const int *argv = call_args(nt, id, &argc);
   int kt = ++g_tmp, rt2 = ++g_tmp;
-  /* (the value the switch is on, which an arm's object is built for) */
-  char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
+  /* (the value the switch is on, as the class it holds: which an arm's object is built for, or its own `new` runs on) */
+  char kv[40]; snprintf(kv, sizeof kv, boxed ? "sp_unbox_class(_t%d)" : "_t%d", kt);
   buf_printf(b, "({ %s _t%d = ", boxed ? "sp_RbVal" : "sp_Class", kt); emit_expr(c, recv, b);
   buf_puts(b, "; ");
   int kw_hash;
@@ -4952,7 +4946,7 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
     CgPre pre = cg_pre_enter(b, 0);
     if (argc > 0) {
       if (nt_argv_kwh(c->nt, argv, argc) >= 0) emit_args_run_before(c, argv, argc, nt_ref(c->nt, id, "block"));
-      else emit_args_before(c, argv, argc, &fe, 1, b);
+      else emit_args_before_raising(c, argv, argc, &fe, 1, b);
     }
     emit_block_arg_operand(c, id, fe, b);
     emit_exc_new_no_init_body(c, id, ci, argc, argv, &val);

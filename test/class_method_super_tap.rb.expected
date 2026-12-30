@@ -1,0 +1,25 @@
+tap
+"h"
+tap
+"Conf"
+Conf
+tap
+"s"
+"h"
+then
+then
+[Conf, 1]
+"Sub"
+ys
+4
+true
+true
+false
+true
+false
+true
+true
+false
+false
+[:pro, true]
+[:pub, false]

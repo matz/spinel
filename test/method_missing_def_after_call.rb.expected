@@ -1,0 +1,18 @@
+"undefined method 'zork' for an instance of I"
+"undefined method 'zork' for an instance of I"
+"undefined method 'zork' for an instance of I"
+"undefined method 'zork' for an instance of J"
+[:late, :zork, [1]]
+[:late, :zork, [1]]
+[:late, :zork, [1]]
+"undefined method 'zork' for an instance of J"
+"undefined method 'blorp' for class A"
+"undefined method 'blorp' for class A"
+["undefined method 'blorp' for class A", [:b, :blorp, [1, {k: 2}]], "undefined method 'blorp' for class C", "undefined method 'blorp' for module M", "undefined method 'blorp' for an instance of A", "undefined method 'blorp' for an instance of Integer", "undefined method 'blorp' for nil"]
+[:a, A, :blorp, [1], {}]
+[:a, A, :blorp, [2], {}]
+[[:a, A, :blorp, [1], {k: 2}], [:b, :blorp, [1, {k: 2}]], [:a, C, :blorp, [1], {k: 2}], "undefined method 'blorp' for module M", "undefined method 'blorp' for an instance of A", "undefined method 'blorp' for an instance of Integer", "undefined method 'blorp' for nil"]
+[:m, :blorp, [1], {}]
+[[:a, A, :blorp, [1], {k: 2}], [:b, :blorp, [1, {k: 2}]], [:a, C, :blorp, [1], {k: 2}], [:m, :blorp, [1], {k: 2}], "undefined method 'blorp' for an instance of A", "undefined method 'blorp' for an instance of Integer", "undefined method 'blorp' for nil"]
+["super: no superclass method 'i' for an instance of S", "super: no superclass method 'j' for an instance of S", "super: no superclass method 'k' for class S"]
+[[:late, :i, [1, 2], nil], [:late, :j, [1, 2, 9], 3], [:side, :k, [4]]]

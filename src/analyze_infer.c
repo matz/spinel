@@ -880,6 +880,7 @@ static void prepare_spread(Compiler *c, int id) {
   /* The caller can forward &b to a program method even when the
      builtin reader takes no block. Measure the actual builtin form. */
   if (sp.block >= 0 && builtin_read_ignores_block(name)) sp.block = -1;
+  if (sp.block >= 0) builtin_span_join_block(name, &lo, &hi);
   int counted = sp.kw >= 0 && spread_keywords_count(name);
   sp.lo = lo - counted < 0 ? 0 : lo - counted;
   sp.hi = hi - counted;
@@ -3919,7 +3920,7 @@ static int range_each_is_external(Compiler *c, int id) {
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
               sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
-              ((sp_streq(m, "slice_before") || sp_streq(m, "slice_after")) && nt_ref(nt, n, "block") < 0 &&
+              ((sp_streq(m, "slice_before") || sp_streq(m, "slice_after")) &&
                an_range_shape_may_be_open(c, nt_ref(nt, id, "receiver"))) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
@@ -4287,7 +4288,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
     ci = const_node_class_index(c, recv);
     if (!priv) return 1;
   } else {
-    ci = class_body_self_ci(c, recv);
+    /* (`Outer::Inner.singleton_methods`: a class or module of the program's by its path) */
+    ci = nt_kind(nt, recv) == NK_ConstantPathNode ? class_recv_static_ci(c, recv) : class_body_self_ci(c, recv);
     if (ci < 0 || !class_method_list_listable(c, ci, name)) return 0;
   }
   return !priv || (ci >= 0 && !comp_class_is_module(c, &c->classes[ci]));
@@ -5441,6 +5443,8 @@ TyKind infer_call(Compiler *c, int id) {
      builtin's answer alone (an_builtin_answer), which the dispatch's builtin
      arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
      a Symbol was read as the box and assigned its Boolean to the slot. */
+  /* The module's own method can return a different type from Enumerable's. */
+  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) return TY_POLY;
   if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
@@ -6706,7 +6710,7 @@ static int an_spread_takes_counts(const char *name) {
    it is handed (`<=>` for sort, to_str for center: builtin_callbacks.inc)?
    json's to_json or an Integer#minutes is neither. A builtin the table does
    not cover may call anything. */
-static int an_prog_reopens_into(Compiler *c, int id, const char *name) {
+int an_prog_reopens_into(Compiler *c, int id, const char *name) {
   const BopCallback *cbs;
   int n = bop_name_callbacks(name, &cbs);
   if (n < 0 || !bop_core_name(name)) return 1;
@@ -6853,7 +6857,9 @@ static TyKind an_splat_count_join(Compiler *c, int id, TyKind bt) {
   const char *name = nt_str(nt, id, "name");
   int lo = 0, hi = 0;
   if (!name || poly_splat_keyed(name) ||
-      !builtin_name_arity_span(name, 0, &lo, &hi) || lo != 0 || hi < 1) return bt;
+      !builtin_name_arity_span(name, 0, &lo, &hi)) return bt;
+  if (nt_ref(nt, id, "block") >= 0 && hi >= 0 && hi <= 2) builtin_span_join_block(name, &lo, &hi);
+  if (lo != 0 || hi < 1) return bt;
   NtRefProbe probe;
   nt_ref_probe_begin(&probe, nt, id, "arguments");
   TyKind t0 = an_builtin_answer(c, id);
@@ -7044,8 +7050,12 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
     if (argc == 0 && nt_ref(nt, id, "block") < 0 && is_indexed_each(name))
       return an_poly_concrete(c, id, name, an_user_ret_disagrees(c, id, name, TY_ENUMERATOR) ? TY_POLY : TY_ENUMERATOR);
     if (argc == 0 && nt_ref(nt, id, "block") < 0 && poly_reaches_struct_pairs(c, id, name)) return TY_POLY;
-    if (sp_streq(name, "merge") && nt_ref(nt, id, "block") < 0 && argc >= 1)
+    /* (a Hash's `update` with neither an argument nor a block is left to the program's own, whose name it mostly is) */
+    if (sp_streq(name, "merge") || (is_hash_merge_bang(name) &&
+        (sp_streq(name, "merge!") || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc))))
       return an_poly_concrete(c, id, name, TY_POLY);
+    /* (with a block a String's split answers the String) */
+    if (sp_streq(name, "split") && nt_ref(nt, id, "block") >= 0) return an_poly_concrete(c, id, name, TY_POLY);
     if (argc == 0 && poly_numeric_read_p(name) && nt_ref(nt, id, "block") < 0)
       return an_poly_concrete(c, id, name, TY_POLY);
   }
@@ -7298,7 +7308,7 @@ static int infer_poly_io_fallback(Compiler *c, int id, const NodeTable *nt,
     { "syswrite",          0, APR_AC_ANY, 0,                          TY_INT       },
     { "close",             0, 0,          0,                          TY_POLY      },
     { "close",             0, APR_AC_ANY, 0,                          TY_NIL       },
-    { "flush",             0, APR_AC_ANY, 0,                          TY_NIL       },
+    { "flush",             0, APR_AC_ANY, 0,                          TY_IO        },
     { "fileno",            0, APR_AC_ANY, 0,                          TY_INT       },
     { "getbyte",           0, 0,          0,                          TY_POLY      },
     { "external_encoding", 0, 0,          0,                          TY_POLY      },
@@ -7328,9 +7338,8 @@ static int infer_poly_io_fallback(Compiler *c, int id, const NodeTable *nt,
   };
   static AnPolyRuleTable io_tbl = { .rules = AN_POLY_IO_RULES };
   if (an_poly_rule_match(c, id, &io_tbl, name, nh, argc, argv, has_blk, out)) return 1;
-  if ((((sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) && argc == 1) ||
-       ((sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) && argc >= 1 && argc <= 2) ||
-       (sp_streq(name, "advise") && argc >= 1 && argc <= 3))) {
+  if (((sp_streq(name, "pos=") || sp_streq(name, "lineno=")) && argc == 1) ||
+      is_io_desc_control(name)) {
     int owned = 0;
     char wbase[16] = "";
     if (sp_streq(name, "pos=")) memcpy(wbase, "pos", 4);
@@ -8577,6 +8586,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_PROCESS, "__sp_fork_result", 2, 2, 0, TY_POLY },
         { CORE_PROCESS, "__sp_popen_attach", 2, 2, 0, TY_IO },
         { CORE_PROCESS, "__sp_popen_duplex", 0, 0, 0, TY_POLY_ARRAY },
+        { CORE_PROCESS, "__sp_system_redir_err", 0, 0, 0, TY_BOOL },
         { CORE_PROCESS, "times", 0, 0, 0, TY_TMS },
         CM0(CORE_PROCESS, "pid", TY_INT), CM0(CORE_PROCESS, "ppid", TY_INT), CM0(CORE_PROCESS, "uid", TY_INT),
         CM0(CORE_PROCESS, "gid", TY_INT), CM0(CORE_PROCESS, "euid", TY_INT), CM0(CORE_PROCESS, "egid", TY_INT),
@@ -9325,7 +9335,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
           st == TY_POLY_ARRAY || st == TY_STR_ARRAY || st == TY_FLOAT_ARRAY) { *out = res; return 1; }
       /* a source only known at run time streams as an Enumerator over it
          (sp_poly_lazy_src), unless the program defines a lazy of its own */
-      if (st == TY_POLY && !an_lazy_user_live(c)) { *out = res; return 1; }
+      if (st == TY_POLY && !an_lazy_user_live_at(c, lazy_src)) { *out = res; return 1; }
       /* an empty array literal has no element type and so types UNKNOWN, but
          the pipeline over it is still well defined -- it yields [] (#2996) */
       if (st == TY_UNKNOWN &&
@@ -10412,6 +10422,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
+  if (rt == TY_CLASS && is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) {
+    *out = TY_POLY; return 1;
+  }
   if (recv >= 0 && rt == TY_CLASS && !sp_streq(name, "new") &&
       infer_class_recv_call(c, id, nt, name, recv, argc, argv, out))
     return 1;
@@ -12079,9 +12092,13 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
   }
   /* a method a reopening of a builtin exception class defined, reached on a
      base-typed exception or on a user subclass instance whose own chain
-     lacks it (`class Exception; def as_json`) */
-  if (recv >= 0 && (rt == TY_EXCEPTION ||
-                    (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
+     lacks it (`class Exception; def as_json`). Zero-argument #message and
+     #to_s run through sp_user_exc_message_v / sp_user_exc_to_s_v instead,
+     which return the stored String for exception classes outside the
+     reopening. */
+  if (recv >= 0 && !(is_exception_message(name) && argc == 0 && nt_ref(nt, id, "block") < 0) &&
+      (rt == TY_EXCEPTION ||
+       (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
     /* the runtime class picks among several definers, so the call answers
        what they all do, or a boxed value when they disagree */
     int n;
@@ -12113,7 +12130,7 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
     /* On a receiver whose class is only known at run time, any exception in the
        program may be the one answering: when some subclass carries a non-String
        out of #message, the query is a union and rides the boxed dispatcher. */
-    if (rt == TY_EXCEPTION && (is_exception_message(name)) &&
+    if ((rt == TY_EXCEPTION || ty_is_object(rt)) && (is_exception_message(name)) &&
         exc_has_nonstring_msg_override(c))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "message") || sp_streq(name, "to_s") ||
@@ -12480,8 +12497,10 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
       if (prt == TY_INT_ARRAY || prt == TY_POLY_ARRAY || prt == TY_STR_ARRAY ||
           prt == TY_FLOAT_ARRAY ||
           /* a boxed receiver walks whatever sp_poly_arr_recv renders -- a
-             hash's [key, value] pairs, an array's elements (#3451) */
-          prt == TY_POLY ||
+             hash's [key, value] pairs, an array's elements (#3451); not where
+             a class of the program has a method of the name, which the call
+             asks for first */
+          (prt == TY_POLY && !an_user_defines_method(c, nt_str(nt, recv, "name"))) ||
           (prt == TY_UNKNOWN && nt_kind(nt, pr) == NK_ArrayNode) ||
           (prt == TY_RANGE && range_enum_redispatch(c, recv)))
         { *out = TY_POLY_ARRAY; return 1; }
@@ -14743,6 +14762,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
   if (nt_pass_flag(nt, id, NT_PF_DYN_CBT) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
+  /* a class method's self, for a name the compiler answers for every class: the class's own method */
+  const int smi = an_builtin_only ? -1 : cplan_self_user(c, id, recv);
+  if (smi >= 0) return an_user_call(c, id, smi, UC_CMETH, c->scopes[smi].class_id);
 
   int bonly = 0;
   int args = nt_ref(nt, id, "arguments");
@@ -14892,7 +14914,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) return TY_SYMBOL;
     { TyKind ed; if (infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
     if (argc >= 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
-    if (argc == 3 && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
+    if ((argc == 3 || argc == 4) && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
     if (argc == 0 && sp_streq(name, "__enum_each_answer")) {
       LocalVar *sv = scope_local(comp_scope_of(c, id), "__self");
       return sv ? sv->type : TY_UNKNOWN;
@@ -17227,7 +17249,12 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     return TY_POLY;
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
-  case BSUP_NATIVE_CTOR: return TY_NIL;
+  case BSUP_NATIVE_CTOR: {
+    int root = c->classes[s->class_id].nsub_root - 1;
+    if (sp_streq(c->classes[root].name, "StringIO") && !repr_self_boxed(c, (int)(s - c->scopes)))
+      return ty_object(s->class_id);
+    return TY_NIL;
+  }
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
     {

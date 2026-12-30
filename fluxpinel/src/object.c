@@ -455,7 +455,7 @@ static void fx_class_set_name(FxClass *c, const char *name) {
   /* a singleton class made before the name names the class by it now, as
      CRuby's #<Class:B> does (first, as what can raise comes before the
      change of c) */
-  if (c->meta && c->meta->name && old && old != name && strncmp(c->meta->name, "#<Class:", 8) == 0) {
+  if (c->meta && c->meta != c && c->meta->name && old && old != name && strncmp(c->meta->name, "#<Class:", 8) == 0) {
     size_t n = strlen(old);
     const char *mn = c->meta->name + 8;
     if (strncmp(mn, old, n) == 0 && mn[n] == '>' && mn[n + 1] == 0)
@@ -986,8 +986,13 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
   return NULL;
 }
 
+static const FxClass *fx_builtin_base(const FxClass *k);
+
 static FxClass *fx_class_new(const char *name, int is_module, FxClass *super, FxClass *lexical) {
   FxClass *c = fx_class_alloc(FX_CLS_BASE + L.nclasses, name, is_module, super, lexical);
+  const FxClass *b = is_module ? NULL : fx_builtin_base(c);
+  if (b && (!strcmp(b->name, "Array") || !strcmp(b->name, "Hash") || !strcmp(b->name, "String") || !strcmp(b->name, "Time")))
+    sp_ext_sub_live = 1;   /* (fx_hook_ext_sub) */
   fx_push_class(&L.classes, &L.nclasses, &L.classes_cap, c);
   fx_set_subclass_compat(c);
   return c;
@@ -1007,6 +1012,10 @@ static FxClass *fx_class_value(sp_RbVal v) {
 static void fx_builtin_const_names(sp_PolyArray *a);
 static int fx_class_inherits(const FxClass *k, const FxClass *o);
 
+static int fx_class_unfinished(const FxClass *c) {
+  return !c->name || c->copying || (c->attached && (!c->attached->name || c->attached->copying));
+}
+
 /* The classes and modules that are a kind of mod, for
    ObjectSpace.each_object (lib/fluxpinel/object_space.rb binds it with
    native_func). fx_builtin makes a builtin class at its first use, so each
@@ -1025,6 +1034,7 @@ __attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
   for (int i = 0; i < L.nbuiltins + L.nclasses; i++) {
     const FxClass *c = i < L.nbuiltins ? L.builtins[i] : L.classes[i - L.nbuiltins];
     if (i >= L.nbuiltins && c == L.object) continue;   /* Object is in both tables */
+    if (fx_class_unfinished(c)) continue;
     const FxClass *k = c->mod_class ? c->mod_class : c->is_module ? module : cls;
     if (of->attached ? fx_class_inherits(c, of->attached) : fx_class_inherits(k, of)) sp_PolyArray_push(a, fx_class_box(c));
   }
@@ -1290,12 +1300,12 @@ static int fx_is_module_subclass(const FxClass *k) {
 
 static FxClass *fx_meta_of(FxClass *k) {
   if (k->meta) return k->meta;
-  FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("#<Class:%s>", k->name)), 0, NULL, L.object);
+  FxClass *sup = k->super ? fx_meta_of(k->super)
+                          : k->mod_class ? k->mod_class : fx_builtin(k->is_module ? "Module" : "Class");
+  FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("#<Class:%s>", k->name)), 0, sup, L.object);
   m->singleton = 1;
   m->attached = k;
   k->meta = m;
-  fx_class_set_super(m, k->super ? fx_meta_of(k->super)
-                                 : k->mod_class ? k->mod_class : fx_builtin(k->is_module ? "Module" : "Class"));
   return m;
 }
 
@@ -2957,6 +2967,37 @@ static int fx_hook_bsub_cls(sp_RbVal v) {
   return k;
 }
 
+/* A call in compiled code of a method that has a name of a builtin one
+   (sp_ext_sub_recv): it runs the builtin method. Where a class of the script
+   under Array, Hash, String or Time has its own, or has none by an undef,
+   that is another answer than CRuby's, so it is an error. */
+static int fx_rs_in(const char *const *list, const char *mn);
+static void fx_hook_ext_sub_u(sp_RbVal v, const char *name) {
+  /* the operators whose hook runs the script's method, beside those that no call asks of (ext_sub_receiver) */
+  static const char *const text_or_time[] = { "<", "<=", ">", ">=", NULL };
+  static const char *const time[] = { "eql?", "hash", NULL };
+  const FxClass *k = fx_class_of(v);
+  if (!k || k->cls_id < FX_CLS_BASE) return;
+  if (!strcmp(name, "[] []=")) {   /* `r[i] op= v` */
+    fx_hook_ext_sub_u(v, "[]");
+    fx_hook_ext_sub_u(v, "[]=");
+    return;
+  }
+  const int text = v.cls_id == SP_BUILTIN_STRBUF, at = v.cls_id == SP_BUILTIN_TIME;
+  if (((text || at) && fx_rs_in(text_or_time, name)) || (at && fx_rs_in(time, name)) || (text && !strcmp(name, "<<"))) return;
+  const sp_sym nm = sp_sym_intern(name);
+  const FxMethod *m = fx_find_method(k, nm);
+  if (m ? m->owner->cls_id < FX_CLS_BASE : !fx_undef_in(k, nm, 0)) return;
+  const char *base = fx_builtin_base(k)->name;
+  sp_raise_cls("NotImplementedError",
+               m ? sp_sprintf("compiled code runs %s#%s on an object of %s, not %s#%s of the script: give the method of the script another name",
+                              base, name, k->name, m->owner->name, name)
+                 : sp_sprintf("compiled code runs %s#%s on an object of %s, where the script has the method undefined", base, name, k->name));
+}
+static void fx_hook_ext_sub(sp_RbVal v, const char *name) {
+  FX_HOOKED(fx_hook_ext_sub_u(v, name));
+}
+
 /* The builtin class under k other than Object and BasicObject, or NULL. */
 static const FxClass *fx_builtin_base(const FxClass *k) {
   for (const FxClass *s = k->super; s; s = s->super)
@@ -4392,6 +4433,7 @@ static void fx_object_init(void) {
   fx_mark_hook = fx_hook_mark;
   sp_obj_cls_name_fn = fx_hook_obj_cls_name;
   sp_bsub_cls_fn = fx_hook_bsub_cls;
+  sp_ext_sub_check_fn = fx_hook_ext_sub;
   sp_time_hash_fn = fx_hook_time_hash;
   sp_time_cmp_check_fn = fx_hook_time_cmp_check;
   sp_obj_to_s_fn = fx_hook_obj_to_s;
@@ -5350,7 +5392,7 @@ static int fx_class_copyable(const FxClass *k) {
   for (const FxClass *c = k; c && c != L.object && strcmp(c->name, "BasicObject"); c = c->super)
     if (c->ext_rec || c->native) return 0;
   /* (with a prepend into the singleton class CRuby's copy shares the source's methods there) */
-  if (k->meta && k->meta->chain->origin != k->meta->chain) return 0;
+  if (k->meta && (k->meta == k || k->meta->chain->origin != k->meta->chain)) return 0;
   /* (a method_added of Module itself is not run on the copy) */
   if ((k->methods.n || (!k->is_module && k->smethods.n)) && fx_find_hook(fx_class_box(k), "method_added") &&
       !fx_find_smethod(k, sp_sym_intern("method_added")))
@@ -5442,6 +5484,61 @@ static void fx_copy_added(sp_RbVal dv, const FxMethodTable *t) {
   }
 }
 
+/* Copy instance variables from src to dst (both class or module values). */
+static void fx_copy_class_ivars(sp_RbVal src, sp_RbVal dst) {
+  sp_RbVal from = fx_ivar_holder(src);
+  SP_GC_ROOT_RBVAL(from);
+  if (fx_is_fx_object(from) && ((FxObject *)from.v.p)->iv) {
+    sp_RbVal to = fx_ivar_holder(dst);
+    SP_GC_ROOT_RBVAL(to);
+    sp_PolyArray *iv = sp_PolyArray_dup(((FxObject *)from.v.p)->iv);
+    sp_gc_wb(to.v.p);
+    ((FxObject *)to.v.p)->iv = iv;
+    ((FxObject *)to.v.p)->iv_order = NULL;   /* (a hook can have written an ivar) */
+    if (((FxObject *)from.v.p)->iv_order) {
+      sp_IntArray *ord = sp_IntArray_dup(((FxObject *)from.v.p)->iv_order);
+      sp_gc_wb(to.v.p);
+      ((FxObject *)to.v.p)->iv_order = ord;
+    }
+  }
+}
+
+/* For a copied class's singleton methods, CRuby calls method_added on the new
+   singleton class before it is marked singleton, with lookup walking the
+   copied class's singleton chain. */
+static void fx_copy_added_meta(FxClass *d) {
+  if (d->is_module || !d->smethods.n) return;
+  FxMethod *hook = fx_find_smethod(d, sp_sym_intern("method_added"));
+  if (!hook) return;
+  FxClass *dm = fx_meta_of(d);
+  sp_RbVal dmv = fx_class_box(dm);
+  SP_GC_ROOT_RBVAL(dmv);
+  sp_PolyArray *names = sp_PolyArray_new();
+  SP_GC_ROOT(names);
+  for (int i = 0; i < d->smethods.n; i++) sp_PolyArray_push(names, sp_box_sym(d->smethods.items[i]->name));
+  FxClass *prev_meta = dm->meta;
+  int prev_singleton = dm->singleton;
+  dm->meta = dm;
+  dm->singleton = 0;
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    for (sp_int i = 0; i < names->len; i++) {
+      sp_RbVal arg = names->data[i];
+      fx_invoke(hook, dmv, 1, &arg);
+    }
+    sp_exc_top--;
+    dm->meta = prev_meta;
+    dm->singleton = prev_singleton;
+  } else {
+    FX_TRY_LANDED(depth);
+    dm->meta = prev_meta;
+    dm->singleton = prev_singleton;
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+}
+
 /* The path of a pending autoload is freed with its entry, so that of the copy
    is its own. A copy made while the file runs shares its loading state until
    the file ends (fx_loading_end). */
@@ -5462,6 +5559,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   SP_GC_ROOT_RBVAL(fz);
   SP_GC_ROOT_RBVAL(kw);
   FxClass *d = fx_class_anon(k->is_module, k->super, k->lexical);
+  d->copying = 1;
   if (k->mod_class) fx_module_instance(d, k->mod_class);
   sp_RbVal dv = fx_class_box(d);
   SP_GC_ROOT_RBVAL(dv);
@@ -5491,27 +5589,15 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     FX_ANCESTRY_UNLOCK();
     fx_copy_vars(&dm->consts, &dm->nconsts, &dm->consts_cap, k->meta->consts, k->meta->nconsts);
     fx_copy_autoloads(dm);
+    fx_copy_class_ivars(fx_class_box(k->meta), fx_class_box(dm));
   }
   fx_methods_gen++;
   fx_fast_dirty = 1;
   /* (CRuby copies the singleton class before the ivars, and the methods after them) */
-  if (!d->is_module) fx_copy_added(dv, &d->smethods);
-  sp_RbVal from = fx_ivar_holder(r);
-  SP_GC_ROOT_RBVAL(from);
-  if (fx_is_fx_object(from) && ((FxObject *)from.v.p)->iv) {
-    sp_RbVal to = fx_ivar_holder(dv);
-    SP_GC_ROOT_RBVAL(to);
-    sp_PolyArray *iv = sp_PolyArray_dup(((FxObject *)from.v.p)->iv);
-    sp_gc_wb(to.v.p);
-    ((FxObject *)to.v.p)->iv = iv;
-    ((FxObject *)to.v.p)->iv_order = NULL;   /* (a hook can have written an ivar) */
-    if (((FxObject *)from.v.p)->iv_order) {
-      sp_IntArray *ord = sp_IntArray_dup(((FxObject *)from.v.p)->iv_order);
-      sp_gc_wb(to.v.p);
-      ((FxObject *)to.v.p)->iv_order = ord;
-    }
-  }
+  fx_copy_added_meta(d);
+  fx_copy_class_ivars(r, dv);
   fx_copy_added(dv, &d->methods);
+  d->copying = 0;
   const char *hook = clone ? "initialize_clone" : "initialize_dup";
   if (fx_find_hook(dv, hook)) {
     sp_RbVal av[2] = { r, kw };
@@ -6049,7 +6135,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (!kc->singleton) {
       for (int i = L.nclasses - 1; i >= 0; i--) {
         const FxClass *c = L.classes[i];
-        if (c->super == kc && !c->is_module && !c->singleton) sp_PolyArray_push(a, fx_class_box((FxClass *)c));
+        if (c->super == kc && !c->is_module && !c->singleton && !fx_class_unfinished(c))
+          sp_PolyArray_push(a, fx_class_box((FxClass *)c));
       }
     }
     *out = sp_box_poly_array(a);

@@ -538,7 +538,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
   unsupported node read it.
-- **Paths.** `require_relative` resolves from the real path of the file of
+- **Paths.** `require` and `require_relative` accept a String or an object
+  with `to_path` or `to_str`. `require_relative` resolves from the real path of the file of
   the call, and adds `.rb`. A file with a real path that is loaded already
   answers false. `require` of a path (`./x`, `../x`, `/x`) resolves from the
   current directory. After a file runs, `$LOADED_FEATURES` has its real
@@ -2541,8 +2542,16 @@ same program runs there for the answer of a test.
   that the kernel gives it with `Fluxpinel.constant`. Fluxpinel does not
   read the rows of a method that the kernel adds to the builtin class. A
   call of such a method from Fluxpinel raises NoMethodError.
-- A script does not replace or hide a method of the kernel: the change is
-  an error (section 5.1).
+- A script does not replace or hide a method of the kernel, or a builtin
+  method: the change is an error (section 5.1). This is so for the methods
+  that CRuby lets a program replace too: `Warning.warn`, `Process._fork`
+  and `Kernel#require`. A gem that replaces one of them (zeitwerk and
+  RubyGems replace `require`) does not load as a script of a program with
+  a kernel.
+- AOT code that gets an object of a class of the script under String or
+  Array calls the builtin method, not the one of the class (`class Title <
+  String; def upcase`). It does not call the `method_missing` of a class of
+  the script either.
 
 ## 4. Use 2: oracle
 
@@ -2852,9 +2861,59 @@ owns the socket, and gives each line to the session.
     - a file that spinel compiled, when a script loads it and its content
       is the same (`sp_ext_compiled_source`)
     - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes
-    - a package of spinel, and `lib/` of Fluxpinel
+    - a package of spinel, `lib/` of Fluxpinel, and the libraries of
+      `--irb`
+  - **A builtin method.** The same changes are an error on a builtin class
+    or module, and on one value of such a class (`def str.upcase`). The
+    message is "cannot redefine String#upcase: it is a builtin method, and
+    compiled code keeps the old one. Give the method another name".
+    - The methods are those of CRuby 4.0 (`fx_rs_redefines`,
+      `src/responds.c`), from the table that `tools/responds_gen.rb`
+      writes. Private methods count, and so does a method that a library
+      adds (`Time.parse`), with the library loaded or not. It does not
+      matter whether the kernel calls the method: the same script has the
+      same answer under each kernel.
+    - A method from a superclass or a module counts: `class String; def
+      tap` hides the one of Kernel. A `def` of the top level defines a
+      method of Object, so `def format` and `def to_s` are errors.
+    - `method_missing`, `respond_to_missing?`, `initialize` and the like
+      are errors on Object: compiled code does not call the new one.
+      `Warning.warn`, `Process._fork` and `Kernel#require` are errors too.
+    - A new name is no error. Neither is a method of a class of the script
+      (also of one under a builtin class), of an object that `Object.new`
+      makes, or of a refinement.
+    - Fluxpinel with no kernel has no compiled code, and there a script
+      redefines each builtin method.
   - `private`, `public` and `protected` on a method of the kernel are no
     error. The new visibility is that of a call of a script alone.
+- **A class of the script under String, Array, Hash or Time.** Its object
+  is a String, an Array, a Hash or a Time to the runtime, so a call in AOT
+  code runs the builtin method.
+  - Where the class has a method of the name (its own, one of a module, or
+    an `undef`), the call is an error (`fx_hook_ext_sub`):
+    `NotImplementedError`, with the message "compiled code runs
+    String#upcase on an object of Title, not Title#upcase of the script:
+    give the method of the script another name". A call of any other name
+    runs the builtin method, as in CRuby.
+  - spinel writes the check ahead of each call on a boxed receiver, when
+    the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
+    It costs one test of a flag, which the first class of this kind sets.
+  - No check is there for `to_s`, `inspect`, `==`, `===` and `<=>` (and `<`
+    and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
+    of a String): a hook of the runtime runs the method of the script.
+  - These run the builtin method, and give no error:
+    - a call whose receiver has a static type, such as a parameter that
+      only Strings reach (a local that a `case` or an `is_a?` tells to be
+      a String is checked)
+    - a call in a package of spinel (`set`, `json`), as CRuby has most of
+      them in C
+    - a method that a builtin one is made of: `x.each_slice(2)` where the
+      class has its own `each`
+    - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
+      pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
+      a key of a Hash
+  - A method that only the script's class has (`Title#shout`) is a
+    NoMethodError in AOT code, and `respond_to?` answers false there.
 
 ### 5.2 eval
 

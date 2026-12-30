@@ -3024,7 +3024,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       if (fx_iter(f->self, name, argc, argv, blk, &out) || fx_eval_block(f->self, name, argc, argv, blk, &out) ||
           fx_kernel_block(f, name, argc, argv, blk, &out) || fx_singleton_core(f->self, name, argc, argv, blk, &out))
         return out;
-      fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+      if (!fx_object_no_block(name)) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+      blk = NULL;
     }
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
   } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {

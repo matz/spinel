@@ -29726,8 +29726,6 @@ sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk, con
   sp_SumTotal total = { &st, step };
   sp_sum_init(&st, init);
   SP_GC_ROOT_RBVAL(st.acc);
-  /* (an Array adds to a Float it starts from by +, where the others keep the error) */
-  if (st.phase == 1 && sp_poly_is_array_kind(recv.cls_id)) st.phase = 2;
   sp_poly_enum_proc_total(recv, SP_PENUM_MAP, blk, ops->add, &total);
   return sp_sum_result(&st);
 }

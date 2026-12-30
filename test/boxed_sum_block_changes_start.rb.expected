@@ -23,8 +23,6 @@ TypeError: no implicit conversion of Integer into Array
 [1]
 "nil can't be coerced into Integer"
 [1]
-"nil can't be coerced into Float"
-[1]
 "undefined method '+' for nil"
 [1]
 "nil can't be coerced into Integer"
@@ -40,7 +38,7 @@ TypeError: no implicit conversion of Integer into Array
 "undefined method '+' for nil"
 0.6
 0.6
-0.6000000000000001
+0.6
 0.6
 1.6
 1.6

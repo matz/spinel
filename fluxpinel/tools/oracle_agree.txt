@@ -11120,6 +11120,7 @@ string_embedded_nul_transform
 string_empty_leading_nul
 string_encode_bang_options_result
 string_encode_binary_utf8
+string_encode_newline_options
 string_encode_replacement_conversion
 string_encoding
 string_encoding_eq_binary_tag

@@ -28100,6 +28100,7 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
   comp_stamp_nodes_from(c, base, id);
 }
 
+#define SPLAT_SPREAD_MAX 24   /* the longest list of a length known here that is spread, one argument per element */
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
@@ -28218,11 +28219,11 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (exk == NK_NONE) continue;
     /* (a literal holding a splat, `[*e, 1]`, is of the run time's length too) */
     int is_lit = exk == NK_ArrayNode && splat_lit_len(c, ex) >= 0;
-    int lit_n = 0, lit_el[24];
+    int lit_n = 0, lit_el[SPLAT_SPREAD_MAX];
     int n;
     if (is_lit) {
       n = splat_lit_len(c, ex);
-      if (n < 0 || n > 24) continue;
+      if (n < 0 || n > SPLAT_SPREAD_MAX) continue;
       const int *el0 = nt_arr(nt, ex, "elements", &lit_n);
       if ((n > 0 && !el0) || lit_n != n) continue;
       for (int i = 0; i < n; i++) lit_el[i] = el0[i];
@@ -28298,7 +28299,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
                                    "into a fixed-arity builtin");
       }
     }
-    if (n > 8) continue;                 /* keep the synthesized list small */
+    /* (left whole, the array would be the builtin's one argument, whose C type it is not) */
+    if (n > SPLAT_SPREAD_MAX) continue;
     /* A user method of the same name can own the call, and these names are
        ordinary ones to define (`index`, `count`, `include?`). Expanding is
        still right when that method takes exactly this many positional
@@ -28311,7 +28313,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (!n_static && splat_user_method_rejects(c, cnm, n) && !splat_recv_is_builtin_literal(nt, id)) continue;
     const char *lnm = is_lit ? NULL : nt_str(nt, ex, "name");
     if (!is_lit && !lnm) continue;
-    int nargs[32];
+    int nargs[24 + SPLAT_SPREAD_MAX];   /* (the call's other arguments are under 24) */
     int m = 0;
     for (int k = 0; k < sp_at; k++) nargs[m++] = argv[k];
     for (int i = 0; i < n; i++) {

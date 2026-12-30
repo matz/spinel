@@ -387,6 +387,11 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
+/* Does v have the conversion method, a private one too? The stub answers as
+ * CRuby's rb_check_funcall looks (analyze_cext.c). */
+static int has_conversion(VALUE v,ID id) {
+    return RTEST(rb_funcall(v,rb_intern("__cext_respond_to?"),1,ID2SYM(id)));
+}
 /* CRuby's float_out_of_range */
 static void float_out_of_range(double d,const char *type) {
     char text[32];
@@ -1283,6 +1288,29 @@ VALUE rb_enc_from_encoding(rb_encoding *encoding) {
     sp_RbVal v={SP_TAG_ENCODING,0,{.s=encoding->name}};
     return sp_cext_value(v);
 }
+static int encoding_index(VALUE value,int strict) {
+    sp_RbVal r=sp_cext_rbval(value);
+    const char *name;
+    if(r.tag==SP_TAG_ENCODING)name=r.v.s;
+    else {
+        if(!sp_rbval_is_string(r)) {
+            ID id=rb_intern("to_str");
+            VALUE converted=has_conversion(value,id) ? rb_funcall(value,id,0) : Qundef;
+            if(!strict && (converted==Qundef || NIL_P(converted)))return -1;
+            value=sp_cext_to_str(value,converted);
+        }
+        name=RSTRING_PTR(value);
+        if(memchr(name,0,(size_t)RSTRING_LEN(value))) {
+            if(strict)rb_raise(rb_eArgError,"invalid encoding name (NUL byte)");
+            return -1;
+        }
+    }
+    int index=rb_enc_find_index(name);
+    if(index<0 && strict)rb_raise(rb_eArgError,"unknown encoding name - %s",name);
+    return index;
+}
+int rb_to_encoding_index(VALUE value) { return encoding_index(value,0); }
+rb_encoding *rb_to_encoding(VALUE value) { return rb_enc_from_index(encoding_index(value,1)); }
 static rb_encoding *encoding_of(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     const char *name=r.tag==SP_TAG_ENCODING ? r.v.s : sp_rbval_string_bytes(r);

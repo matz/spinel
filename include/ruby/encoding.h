@@ -18,6 +18,8 @@ rb_encoding *rb_enc_compatible(VALUE, VALUE);
 rb_encoding *rb_enc_check(VALUE, VALUE);
 rb_encoding *rb_enc_get(VALUE);
 rb_encoding *rb_enc_find(const char *);
+int rb_to_encoding_index(VALUE);
+rb_encoding *rb_to_encoding(VALUE);
 int rb_enc_find_index(const char *);
 rb_encoding *rb_enc_from_index(int);
 int rb_enc_to_index(rb_encoding *);

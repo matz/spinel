@@ -1792,6 +1792,23 @@ static const char *required_id_name(ID id) {
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
 }
+extern sp_File *sp_File_set_timeout(sp_File *, sp_RbVal);
+static sp_File *timeout_io(VALUE io) {
+    rb_check_type(io, T_FILE);
+    sp_File *f = sp_cext_rbval(io).v.p;
+    if (!f) rb_raise(rb_eTypeError, "expected IO");
+    /* a File::Stat shares the handle and has no stream, as in CRuby */
+    if (f->stat_snap || (f->mode && (!strcmp(f->mode, "stat") || !strcmp(f->mode, "lstat"))))
+        sp_raise_cls("IOError", "uninitialized stream");
+    return f;
+}
+VALUE rb_io_timeout(VALUE io) {
+    return sp_cext_value(sp_File_timeout(timeout_io(io)));
+}
+VALUE rb_io_set_timeout(VALUE io, VALUE timeout) {
+    sp_File_set_timeout(timeout_io(io), sp_cext_rbval(timeout));
+    return io;
+}
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }

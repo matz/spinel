@@ -1366,11 +1366,21 @@ int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
   return 0;
 }
 
+/* Is call id a bare or self call of a method the class around it defines itself under name nm, one of Object's
+   public lookups (public_method, public_send)? It is that method, so a private one runs. A capture desugared
+   to `method` is not. */
+static int cplan_own_public_lookup(Compiler *c, int id, const char *nm) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (!nm || nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) || (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  return s && s->class_id >= 0 && call_target(c, -1, s->class_id, nm, s->is_cmethod ? CT_CMETHOD : CT_METHODS, NULL) >= 0;
+}
 /* Is call id a public_method or public_instance_method lookup, as written or once desugared? Public whatever its
    receiver, self included. */
 static int cplan_public_lookup(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  return nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) || (nm && is_public_method_lookup(nm));
+  return nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) ||
+         (nm && is_public_method_lookup(nm) && !cplan_own_public_lookup(c, id, nm));
 }
 /* Does call id enforce visibility: public_send, a public lookup, or a call with an explicit
    receiver that is not self (`send`, a call on self and one that skips
@@ -1381,7 +1391,7 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
   unsigned short cf = nt_cflags(nt, id);
   if (cf & NT_CF_VIS_ENFORCE) return 1;
   const char *nm = nt_str(nt, id, "name");
-  if ((nm && is_public_send(nm)) || cplan_public_lookup(c, id)) return 1;
+  if ((nm && is_public_send(nm) && !cplan_own_public_lookup(c, id, nm)) || cplan_public_lookup(c, id)) return 1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   return !(cf & (NT_CF_SEND_BLIND | NT_CF_DYN_ARM | NT_CF_SELF_CALL)) &&

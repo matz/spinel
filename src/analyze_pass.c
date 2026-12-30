@@ -41433,7 +41433,11 @@ static CrImplied *cr_implied_slot(Compiler *c, int id, const char *nm, int k, un
 static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   CrMarks *m = arg;
   if (m->on_instance && (flags & CT_CMETHOD)) return;   /* (one of the name may be the macro that defined the method it does reach) */
-  if (nt_kind(c->nt, id) == NK_CallNode && nt_name_has(c->nt, id, BN_METHOD_OBJECT_MAKER)) flags |= CT_CAPTURE;
+  /* (a Method maker's target is captured; its own name is called, where the program defines `method` or a kin
+     itself, and binds that method's version entry) */
+  if (nt_kind(c->nt, id) == NK_CallNode && nt_name_has(c->nt, id, BN_METHOD_OBJECT_MAKER) &&
+      !sp_streq(nm, nt_str(c->nt, id, "name")))
+    flags |= CT_CAPTURE;
   CrImplied want, *e = cr_implied_slot(c, id, nm, k, flags, &want);
   int mi, w = -1;
   if (e && e->name) { mi = e->mi; w = e->show; }

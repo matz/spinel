@@ -5676,7 +5676,9 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
      program's has, a builtin's capture, `Foo.method(:new)`, is the arm as it resolved) */
   int arm_recv = nt_ref(nt, arm, "receiver");
   int cls_arm = arm_recv >= 0 && repr_as_ty(c, arm_recv) == TY_CLASS;
-  if (mo && method_obj_target_mi(c, arm) < 0 && (!cls_arm || an_user_defines_method(c, nm) || comp_cmethod_defined(c, nm))) {
+  /* (a capture a pass made a test of the receiver around, `r.instance_of?(K) ? ... : ...`, is an arm as it stands) */
+  if (mo && nt_kind(nt, arm) == NK_CallNode && method_obj_target_mi(c, arm) < 0 &&
+      (!cls_arm || an_user_defines_method(c, nm) || comp_cmethod_defined(c, nm))) {
     int *fc = NULL, *fm = NULL, nf = method_obj_self_family(c, arm, &fc, &fm);
     free(fc); free(fm);
     if (!nf) return;

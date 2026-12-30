@@ -10488,7 +10488,13 @@ static int proc_ret_write_cmp(const void *a, const void *b) {
    join; the last write's alone was read at the first call's type. What counts
    as a change is the value the pass leaves against the one it found. Comparing
    write by write reported both writes of `sh = ->(x) { x }; sh = ->(a, b, c) {
-   a + b + c }` as changes every round, and the fixpoint ran to its cap (#4962). */
+   a + b + c }` as changes every round, and the fixpoint ran to its cap (#4962).
+   A parameter written in the method still answers what its callers' procs do (its proc_ret so far, which
+   bind_call_params joins), and a method's own `&b` whatever the block it is given does: of no kind known here. */
+/* Is lv the `&b` of method s? */
+static int proc_ret_block_param(const Scope *s, const LocalVar *lv) {
+  return s && lv && lv->is_param && s->blk_param && lv->name && sp_streq(s->blk_param, lv->name);
+}
 int join_local_proc_rets(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes, nproc = 0, any_cross = 0;
@@ -10517,7 +10523,10 @@ int join_local_proc_rets(Compiler *c) {
     if (!lv || lv->type != TY_PROC) continue;
     int vnode = nt_ref(nt, id, "value");
     TyKind pr = vnode >= 0 ? proc_ret_of(c, vnode) : TY_UNKNOWN;
+    Scope *vs = vnode >= 0 && pr == TY_UNKNOWN && nt_kind(nt, vnode) == NK_LocalVariableReadNode ? comp_scope_of(c, vnode) : NULL;
+    if (vs && proc_ret_block_param(vs, scope_local(vs, nt_str(nt, vnode, "name")))) pr = TY_POLY;
     if (pr == TY_UNKNOWN) continue;
+    if (proc_ret_block_param(comp_scope_of(c, id), lv)) pr = TY_POLY;
     SP_VEC_ENSURE(ws, cap, n + 1, 16);
     ws[n].lv = lv; ws[n].pr = (int)pr; ws[n].seq = n; n++;
   }
@@ -10525,6 +10534,7 @@ int join_local_proc_rets(Compiler *c) {
   if (n > 1) qsort(ws, (size_t)n, sizeof(ProcRetWrite), proc_ret_write_cmp);
   for (int i = 0; i < n; ) {
     int j = i, joined = ws[i].pr;
+    if (ws[i].lv->is_param && ws[i].lv->proc_ret != TY_UNKNOWN) joined = (int)ty_unify((TyKind)ws[i].lv->proc_ret, (TyKind)joined);
     while (++j < n && ws[j].lv == ws[i].lv) joined = (int)ty_unify((TyKind)joined, (TyKind)ws[j].pr);
     if (ws[i].lv->proc_ret != joined) { lv_set_proc_ret(ws[i].lv, joined); changed = 1; }
     i = j;

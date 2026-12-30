@@ -18570,6 +18570,15 @@ static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const cha
       !(sp_streq(nt_str(nt, recv, "name"), "each_index") && demr_runs_to_a_args(c, id))) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
+  /* (sum's `&callable` over the pairs takes the Array's forward, which hands it each pair; a start value that runs
+     code is held ahead of the walk) */
+  if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+      is_sum_name(nm) && !enum_lazy_driven &&
+      !an_enum_reopen_serves(c, id, rt, nm) &&
+      (nt_ref(nt, id, "arguments") < 0 || demr_slice_args_pure(nt, id) || demr_slice_arg_holdable(nt, id))) {
+    if (nt_ref(nt, id, "arguments") >= 0 && !demr_slice_args_pure(nt, id) && !demr_hold_slice_arg(c, id)) return 1;
+    if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
+  }
   if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&
       !sp_streq(nm, "size") && !an_enum_reopen_serves(c, id, rt, nm)) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;

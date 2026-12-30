@@ -846,9 +846,11 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
   if (missing->len)
     sp_raise_cls("ArgumentError", sp_sprintf("missing keyword%s: %s", missing->len > 1 ? "s" : "",
                                              fx_key_list(missing)));
-  sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
+  const int own = kw.tag != SP_TAG_NIL && fx_hashsub_of(kw) != NULL;   /* (`**h` of a class of the script: so is the rest) */
+  sp_PolyPolyHash *rest = own ? sp_poly_as_poly_poly_hash(fx_bsub_copy(kw, 0)) : sp_PolyPolyHash_new();
   SP_GC_ROOT(rest);
-  for (sp_int i = 0; h && i < SP_HLEN(h); i++) {
+  for (sp_int i = 0; own && i < used->len; i++) sp_PolyPolyHash_delete(rest, used->data[i]);
+  for (sp_int i = 0; !own && h && i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];
     if (!sp_PolyArray_include(used, k)) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
   }
@@ -2821,7 +2823,12 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
     pm_constant_id_t rn = ((const pm_keyword_rest_parameter_node_t *)kr)->name;
     kwrest = rn ? *fx_local(f, n, rn, 0) : f->anon[1];
   }
-  sp_PolyPolyHash *r = kwrest.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kwrest);
+  const int own = kwrest.tag != SP_TAG_NIL && fx_hashsub_of(kwrest) != NULL;   /* (`**k` of a class of the script stays of it) */
+  if (own) {
+    kwrest = ps->keywords.size ? fx_send(kwrest, "dup", 0, NULL) : fx_bsub_copy(kwrest, 0);
+    h = sp_poly_as_poly_poly_hash(kwrest);
+  }
+  sp_PolyPolyHash *r = own || kwrest.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kwrest);
   for (sp_int i = 0; r && i < SP_HLEN(r); i++) sp_PolyPolyHash_set(h, r->keys[r->order[i]], r->vals[r->order[i]]);
   for (size_t i = 0; i < ps->keywords.size; i++) {
     const pm_node_t *p = ps->keywords.nodes[i];
@@ -2831,8 +2838,8 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
     sp_PolyPolyHash_set(h, sp_box_sym(fx_sym(name)), *fx_local(f, n, name, 0));
   }
   if (h->len == 0) return NULL;
-  sp_PolyArray_push(out, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
-  return h;
+  sp_PolyArray_push(out, own ? kwrest : sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
+  return own ? kwrest.v.p : (void *)h;
 }
 
 static int fx_builtin_above(const char *cls, const char *name);
@@ -4058,8 +4065,9 @@ static sp_RbVal fx_array(FxFrame *f, const pm_array_node_t *n) {
 /* A Hash literal, or the keyword arguments of a call (`m(a: 1)`), as a
    poly Hash. `**h` copies the entries of h. The table has the size of the
    entries in the source, as the table of compiled code has. An empty literal
-   keeps the default size: a program fills it later. */
-static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
+   keeps the default size: a program fills it later. The keywords of `**h`
+   alone (kw) are a copy of h, of its class, as in CRuby. */
+static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts, int kw) {
   sp_PolyPolyHash *h = elts->size ? sp_PolyPolyHash_new_cap((sp_int)elts->size) : sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil();
@@ -4073,6 +4081,7 @@ static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
       if (v.tag == SP_TAG_NIL) continue;
       if (fx_is_fx_object(v)) v = fx_send(v, "to_hash", 0, NULL);
+      if (kw && elts->size == 1 && fx_hashsub_of(v)) return fx_bsub_copy(v, 0);
       sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
       if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
       for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
@@ -5635,9 +5644,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_RANGE_NODE:
     return fx_range(f, (const pm_range_node_t *)n);
   case PM_HASH_NODE:
-    return fx_hash_lit(f, &((const pm_hash_node_t *)n)->elements);
+    return fx_hash_lit(f, &((const pm_hash_node_t *)n)->elements, 0);
   case PM_KEYWORD_HASH_NODE:
-    return fx_hash_lit(f, &((const pm_keyword_hash_node_t *)n)->elements);
+    return fx_hash_lit(f, &((const pm_keyword_hash_node_t *)n)->elements, 1);
   case PM_INDEX_OR_WRITE_NODE:
   case PM_INDEX_AND_WRITE_NODE:
     return fx_index_logic_write(f, n);

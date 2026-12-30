@@ -339,6 +339,8 @@ VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
 }
 VALUE rb_enc_sprintf(rb_encoding *e,const char *s,...) { (void)e;(void)s;DENIED("rb_enc_sprintf"); }
 void rb_enc_raise(rb_encoding *e,VALUE v,const char *s,...) { (void)e;(void)v;(void)s;DENIED("rb_enc_raise"); }
+void rb_memerror(void) { DENIED("rb_memerror"); }
+void ruby_malloc_size_overflow(size_t c,size_t n) { (void)c;(void)n;DENIED("ruby_malloc_size_overflow"); }
 void rb_raise(VALUE v,const char *s,...) { (void)v;(void)s;DENIED("rb_raise"); }
 void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }
@@ -582,12 +584,16 @@ int rb_proc_arity(VALUE v) { (void)v;DENIED("rb_proc_arity"); }
 VALUE sp_cext_to_str(VALUE v,VALUE c) { (void)v;(void)c;DENIED("StringValue"); }
 int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) { (void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args"); }
 void *ruby_xmalloc(size_t n) { return alloc(n); }
-void *ruby_xmalloc2(size_t c,size_t n) { return alloc(c*n); }
+static size_t allocation_size(size_t c,size_t n) {
+    if(n && c>SIZE_MAX/n)refuse("allocation","integer overflow");
+    return c*n;
+}
+void *ruby_xmalloc2(size_t c,size_t n) { return alloc(allocation_size(c,n)); }
 double ruby_strtod(const char *s, char **end) { (void)s;(void)end;DENIED("ruby_strtod"); }
 char *ruby_strdup(const char *s) { size_t n=strlen(s)+1; char *copy=alloc(n); memcpy(copy,s,n); return copy; }
-void *ruby_xcalloc(size_t c,size_t n) { return alloc(c*n); }
+void *ruby_xcalloc(size_t c,size_t n) { return alloc(allocation_size(c,n)); }
 void *ruby_xrealloc(void *p,size_t n) { void *q=realloc(p,n); if(!q)refuse("xrealloc","out of memory"); return q; }
-void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,c*n); }
+void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,allocation_size(c,n)); }
 int rb_enc_get_index(VALUE v) { (void)v;DENIED("rb_enc_get_index"); }
 /* a constant of the build, as the bridge answers it */
 int rb_utf8_encindex(void) { return 1; }

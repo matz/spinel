@@ -697,9 +697,13 @@ void sp_cext_obj_written(VALUE object,VALUE value) {
 VALUE sp_cext_obj_write(VALUE object,VALUE *slot,VALUE value) {
     *slot=value;sp_cext_obj_written(object,value);return value;
 }
+void rb_memerror(void) { rb_raise(rb_eNoMemError,"failed to allocate memory"); }
+void ruby_malloc_size_overflow(size_t count,size_t size) {
+    rb_raise(rb_eArgError,"malloc: possible integer overflow (%zu*%zu)",count,size);
+}
 void *ruby_xmalloc(size_t size) {
     void *p=malloc(size?size:1);
-    if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
+    if(!p)rb_memerror();
     return p;
 }
 double ruby_strtod(const char *text, char **end) {
@@ -716,23 +720,26 @@ char *ruby_strdup(const char *text) {
     char *copy=ruby_xmalloc(length);
     memcpy(copy,text,length);return copy;
 }
+static size_t allocation_size(size_t count,size_t size) {
+    if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"integer overflow: %zu * %zu > %zu",count,size,SIZE_MAX);
+    return count*size;
+}
 void *ruby_xmalloc2(size_t count,size_t size) {
-    if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"malloc: possible integer overflow");
-    return ruby_xmalloc(count*size);
+    return ruby_xmalloc(allocation_size(count,size));
 }
 void *ruby_xcalloc(size_t count,size_t size) {
-    void *p=calloc(count?count:1,size?size:1);
-    if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
+    size_t bytes=allocation_size(count,size);
+    void *p=calloc(1,bytes?bytes:1);
+    if(!p)rb_memerror();
     return p;
 }
 void *ruby_xrealloc(void *pointer,size_t size) {
     void *p=realloc(pointer,size?size:1);
-    if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
+    if(!p)rb_memerror();
     return p;
 }
 void *ruby_xrealloc2(void *pointer,size_t count,size_t size) {
-    if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"realloc: possible integer overflow");
-    return ruby_xrealloc(pointer,count*size);
+    return ruby_xrealloc(pointer,allocation_size(count,size));
 }
 ID rb_sym2id(VALUE symbol) {
     Check_Type(symbol,T_SYMBOL);

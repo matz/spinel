@@ -232,12 +232,32 @@ void rb_loaderror(const char *fmt, ...) {
     rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
-void rb_warn(const char *fmt, ...) {
-    va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args, NULL); va_end(args);
+static void print_warning(const char *fmt, va_list args) {
+    const char *message = format(fmt, args, NULL);
     fprintf(stderr, "warning: %s\n", message);
 }
+void rb_warn(const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    print_warning(fmt, args); va_end(args);
+}
 void rb_warning(const char *fmt, ...) { (void)fmt; }
+sp_bool sp_warning_enabled(const char *);
+void rb_category_warn(rb_warning_category_t category, const char *fmt, ...) {
+    const char *name;
+    switch(category) {
+    case RB_WARN_CATEGORY_DEPRECATED: name="deprecated"; break;
+    case RB_WARN_CATEGORY_EXPERIMENTAL: name="experimental"; break;
+    case RB_WARN_CATEGORY_PERFORMANCE: name="performance"; break;
+    case RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK: name="strict_unused_block"; break;
+    default: name=NULL; break;
+    }
+    if(name && !sp_warning_enabled(name))return;
+    va_list args; va_start(args, fmt);
+    print_warning(fmt, args); va_end(args);
+}
+void rb_category_warning(rb_warning_category_t category, const char *fmt, ...) {
+    (void)category; (void)fmt;
+}
 void rb_error_arity(int argc, int min, int max) {
     if (min == max) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, min);
     if (max == UNLIMITED_ARGUMENTS) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d+)", argc, min);

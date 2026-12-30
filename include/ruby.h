@@ -363,6 +363,12 @@ VALUE rb_str_buf_new(long);
 VALUE rb_str_append(VALUE, VALUE);
 VALUE rb_str_buf_append(VALUE, VALUE);
 /* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
+typedef enum {
+    RB_WARN_CATEGORY_NONE, RB_WARN_CATEGORY_DEPRECATED, RB_WARN_CATEGORY_EXPERIMENTAL,
+    RB_WARN_CATEGORY_PERFORMANCE, RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK
+} rb_warning_category_t;
+void rb_category_warn(rb_warning_category_t, const char *, ...);
+void rb_category_warning(rb_warning_category_t, const char *, ...);
 void rb_warn(const char *, ...);
 void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);

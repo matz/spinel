@@ -176,6 +176,7 @@ module CextRecord
     rb_Rational rb_complex_new
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
+    rb_category_warn rb_category_warning
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
     ruby_scan_digits ruby_scan_hex ruby_scan_oct
     ruby_strtod

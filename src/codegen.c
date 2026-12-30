@@ -10096,7 +10096,9 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
    barriers are: many emitters write the accesses and the calls. */
 typedef struct { const char *name; size_t len; int is_void; } NpFn;
 typedef struct { NpFn *fn; size_t n, cap; } NpFns;
-static int np_ident(char ch) { return ch == '_' || (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); }
+/* Generated identifiers retain UTF-8 bytes. Both the definition scan
+   and call scan must include them when walking back from '('. */
+static int np_ident(char ch) { return (unsigned char)ch >= 0x80 || poll_is_ident(ch); }
 static int np_fn_cmp(const void *a, const void *b) {
   const NpFn *x = a, *y = b;
   int d = memcmp(x->name, y->name, x->len < y->len ? x->len : y->len);

@@ -2821,8 +2821,11 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     const char *fn = sp_streq(op, "&") ? "intersect" : (sp_streq(op, "|") ? "union" : "difference");
     size_t pre_mark = g_pre ? g_pre->len : 0;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (vt == TY_UNKNOWN) buf_puts(&rb, "NULL");
-    else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
+    /* An empty Array takes the slot's kind. Another unknown operand (`{}`)
+       stays NULL, which raises TypeError. */
+    if (vt == TY_UNKNOWN) {
+      if (!emit_empty_literal_as(c, v, t, &rb)) buf_puts(&rb, "NULL");
+    } else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
     else emit_expr(c, v, &rb);
     char tn[32];
     const char *src = array_op_assign_src(c, lval, k, v, pre_mark, tn, sizeof tn, b);

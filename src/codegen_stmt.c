@@ -22816,9 +22816,12 @@ static void emit_class_definition(Compiler *c, int id, Buf *b, int indent) {
   const char *name = cp >= 0 ? key_name(c, cp) : NULL;
   int ci = name ? elab_header_class(c, id, NULL, NULL) : g_cg.self.class_body_id;
   emit_class_presence_store(c, id, b, indent);
+  int built = nt_int(nt, id, "class_new_anonymous", 0);
+  /* a header that runs in place of the builder (each in a file of its own,
+     one of which is loaded) makes a class that has its name from the start */
+  if (cp >= 0 && !built && comp_class_anonymous(c, ci)) emit_class_assign_name(c, ci, class_ruby_name(c, ci), b, indent);
   emit_class_body_stmts(c, ci, nt_ref(nt, id, "body"), b, indent);
-  if (nt_int(nt, id, "class_new_anonymous", 0) == 1)
-    emit_class_assign_name(c, ci, class_ruby_name(c, ci), b, indent);
+  if (built == 1) emit_class_assign_name(c, ci, class_ruby_name(c, ci), b, indent);
 }
 
 /* order_operand_inert is defined in order_plan.c. */

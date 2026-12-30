@@ -1221,10 +1221,10 @@ static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int rec
              rb.p ? rb.p : (self_is_val ? "{0}" : "NULL"));
   free(rb.p);
   /* (a local's receiver and a method's own self too where the parameters are bound first: a default may assign the
-     variable that holds it) */
+     variable that holds it; and a variable's where the body, or what it calls, may) */
   if (!self_is_val && g_cg.arm.ie_poly_node != id &&
-      ((ie_self_cls < 0 && operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv) &&
-        fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) ||
+      ((ie_self_cls < 0 && fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk) &&
+        ((operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv)) || read_rebound_by(c, recv, blk_body))) ||
        (!(ie_tramp ? ie_tramp == 2 : ieop == IEOP_EXEC) && ie_binds_before_recv(nt, blk)))) {
     emit_indent(g_pre, g_indent); emit_gc_root_tmp(c, rtype, tr, g_pre); buf_puts(g_pre, "\n");
   }

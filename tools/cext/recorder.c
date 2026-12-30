@@ -440,6 +440,8 @@ VALUE rb_hash_clear(VALUE h) { (void)h;DENIED("rb_hash_clear"); }
 VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
 void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }
 size_t sp_cext_hash_size(VALUE h) { (void)h;DENIED("RHASH_SIZE"); }
+size_t rb_hash_size_num(VALUE h) { (void)h;DENIED("rb_hash_size_num"); }
+VALUE rb_hash_size(VALUE h) { (void)h;DENIED("rb_hash_size"); }
 
 int rb_block_given_p(void) { DENIED("rb_block_given_p"); }
 VALUE rb_block_proc(void) { DENIED("rb_block_proc"); }

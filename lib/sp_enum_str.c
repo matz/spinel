@@ -280,6 +280,14 @@ sp_Enumerator *sp_enum_derive(sp_Enumerator *e, unsigned char kind, sp_int arg) 
    sp_enum_der_items pairs or groups them */
 static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, sp_int arg) {
   if (kind == SP_ENUM_ARY_EACH) return snap;
+  if (kind == SP_ENUM_HASH_KEYS || kind == SP_ENUM_HASH_VALUES) {
+    SP_GC_ROOT(snap);
+    sp_PolyArray *items = sp_PolyArray_new_cap(snap->len);
+    for (sp_int i = 0; i < snap->len; i++)
+      items->data[i] = sp_enum_ary_at(snap->data[i], kind == SP_ENUM_HASH_VALUES);
+    items->len = snap->len;
+    return items;
+  }
   if (kind != SP_ENUM_ARY_REV && kind != SP_ENUM_ARY_BSEARCH) return sp_enum_der_items(snap, kind, arg);
   SP_GC_ROOT(snap);
   if (kind == SP_ENUM_ARY_BSEARCH) {
@@ -383,10 +391,15 @@ sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e) {
   return e;
 }
 sp_Enumerator *sp_enum_hash_each_run(sp_Enumerator *e);
-static sp_bool sp_enum_hash_each(sp_Enumerator *e) {
+sp_bool sp_enum_hash_each(sp_Enumerator *e) {
+  if (!e || !e->str_tail) return FALSE;
   sp_EnumStr *t = sp_enum_str(e);
-  return t->has_ary && t->ary_hash && t->ary_kind == SP_ENUM_ARY_EACH && e->meth &&
-         (!strcmp(e->meth, "each") || !strcmp(e->meth, "each_pair") || !strcmp(e->meth, "each_entry"));
+  if (!t->has_ary || !t->ary_hash || !e->meth) return FALSE;
+  if (t->ary_kind == SP_ENUM_HASH_KEYS || t->ary_kind == SP_ENUM_HASH_VALUES) return TRUE;
+  if (t->ary_kind == SP_ENUM_ARY_PAIRS) return !strcmp(e->meth, "each_with_index");
+  return t->ary_kind == SP_ENUM_ARY_EACH &&
+         (!strcmp(e->meth, "each") || !strcmp(e->meth, "each_pair") || !strcmp(e->meth, "each_entry") ||
+          !strcmp(e->meth, "map") || !strcmp(e->meth, "collect"));
 }
 sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e) {
   if (sp_enum_hash_each(e)) return sp_enum_hash_each_run(e);
@@ -449,9 +462,12 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
         t->ext = run;
       }
       sp_Enumerator *run = t->ext;
-      /* Hash#each ignores the block result. Consume a feed only when
-         resuming a yield, not when reading an already peeked pair. */
+      /* Forward the block result only when resuming a yield. A peeked
+         pair has already been yielded and may still be consumed. */
       if (e->has_feed && !run->peeked && run->fib && sp_Fiber_alive(run->fib)) {
+        sp_gc_wb(run);
+        run->feed = e->feed;
+        run->has_feed = TRUE;
         e->has_feed = FALSE;
         e->feed = sp_box_nil();
       }

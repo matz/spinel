@@ -1824,11 +1824,45 @@ void *sp_exc_ctx_new(void) {
 static sp_exc_ctx_t *hash_contexts;
 static int hash_context_lock, hash_context_count;
 
+/* Discarding a Fiber suspended inside Hash iteration never runs the
+   iteration's ensure in CRuby. Keep one weak guard per such Hash until
+   its finalizer forgets it, without retaining the Fiber or its stack. */
+typedef struct sp_hash_guard {
+  const void *hash;
+  struct sp_hash_guard *next;
+} sp_hash_guard;
+static sp_hash_guard *abandoned_hashes[256];
+
 static void hash_context_lock_take(void) {
   while (SP_ATOMIC_EXCHANGE(&hash_context_lock, 1, __ATOMIC_ACQUIRE)) {}
 }
 static void hash_context_lock_drop(void) {
   SP_ATOMIC_STORE(&hash_context_lock, 0, __ATOMIC_RELEASE);
+}
+static sp_hash_guard **hash_guard_slot(const void *h) {
+  sp_hash_guard **p = &abandoned_hashes[((uintptr_t)h >> 4) & 255];
+  while (*p && (*p)->hash != h) p = &(*p)->next;
+  return p;
+}
+static void hash_context_abandon(sp_exc_ctx_t *x) {
+  if (!x->hash_linked) return;
+  for (int i = 0; i < x->rrn; i++) {
+    if (x->rrf[i].kind != SP_POLY_RECUR_HASH_ITER) continue;
+    sp_hash_guard *g = malloc(sizeof *g);
+    if (!g) sp_oom_die();
+    hash_context_lock_take();
+    const void *h = x->rrf[i].a;  /* already NULL if the Hash was swept first */
+    sp_hash_guard **slot = hash_guard_slot(h);
+    if (h && !*slot) {
+      g->hash = h;
+      g->next = NULL;
+      *slot = g;
+      SP_ATOMIC_ADD_FETCH(&hash_context_count, 1, __ATOMIC_RELEASE);
+      g = NULL;
+    }
+    hash_context_lock_drop();
+    free(g);
+  }
 }
 static void hash_context_remove(sp_exc_ctx_t *x) {
   if (!x->hash_linked) return;
@@ -1856,6 +1890,17 @@ static int hash_context_visit(const void *h, int forget, sp_int (*next)(sp_int, 
   if (!SP_ATOMIC_LOAD(&hash_context_count, __ATOMIC_ACQUIRE)) return 0;
   hash_context_lock_take();
   int found = 0;
+  sp_hash_guard *removed = NULL;
+  if (!next) {
+    sp_hash_guard **slot = hash_guard_slot(h);
+    if (*slot) {
+      found = 1;
+      if (!forget) goto done;
+      removed = *slot;
+      *slot = removed->next;
+      SP_ATOMIC_ADD_FETCH(&hash_context_count, -1, __ATOMIC_RELEASE);
+    }
+  }
   for (sp_exc_ctx_t *x = hash_contexts; x; x = x->hash_next) {
     for (int i = 0; i < x->rrn; i++) {
       if (x->rrf[i].kind != SP_POLY_RECUR_HASH_ITER || x->rrf[i].a != h) continue;
@@ -1867,6 +1912,7 @@ static int hash_context_visit(const void *h, int forget, sp_int (*next)(sp_int, 
   }
 done:
   hash_context_lock_drop();
+  free(removed);
   return found;
 }
 int sp_hash_iter_suspended(const void *h) { return hash_context_visit(h, 0, NULL, NULL); }
@@ -1882,6 +1928,7 @@ void sp_hash_iter_relocate(const void *h, sp_int (*next)(sp_int, const void *), 
 void sp_exc_ctx_free(void *p) {
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
   if (!x) return;
+  hash_context_abandon(x);
   hash_context_remove(x);
 #ifdef SP_CEXT
   sp_cext_arena_context_dispose(&x->cext_arena);

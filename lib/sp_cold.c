@@ -6806,15 +6806,17 @@ sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool 
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   /* one over a String handle pairs its items again at each walk */
   if (sp_enum_live(e)) return sp_enum_derive(e, SP_ENUM_DER_PAIRS, off);
+  /* A Hash cursor can skip deleted keys. Count the yielded entries. */
+  sp_bool hash_walk = sp_enum_hash_each(e);
   /* ...and one over an Array pairs the Array's elements as it is walked */
-  if (SP_UNLIKELY(e && e->str_tail) && sp_enum_str(e)->has_ary && sp_enum_str(e)->ary_kind == SP_ENUM_ARY_EACH) {
+  if (SP_UNLIKELY(e && e->str_tail) && !hash_walk && sp_enum_str(e)->has_ary && sp_enum_str(e)->ary_kind == SP_ENUM_ARY_EACH) {
     SP_GC_ROOT(e);
     const char *m = off ? sp_sprintf("with_index(%lld)", (long long)off) : SPL("with_index");
     sp_Enumerator *r = sp_enum_ary_new(sp_enum_str(e)->ary, SP_ENUM_ARY_PAIRS, off, m);
     r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return sp_enum_inherit_size(r, e);
   }
-  if (e && (e->gen || e->endless)) {
+  if (e && (e->gen || e->endless || hash_walk)) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
     sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));

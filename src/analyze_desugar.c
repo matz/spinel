@@ -44641,7 +44641,7 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
       return VO_STOP_0;
     /* A block may change an element the walk has yet to yield. A saved
        Enumerator follows the same origin walk as a generator. */
-    if (blk < 0 && r >= 0 && (is_each_name(nm) || sp_streq(nm, "each_pair"))) {
+    if (blk < 0 && r >= 0 && (is_each_or_pair(nm) || is_hash_key_value_each(nm))) {
       int argc;
       nt_call_args(nt, n, &argc);   /* to_enum may have an empty argument node */
       TyKind t = infer_type(c, r);

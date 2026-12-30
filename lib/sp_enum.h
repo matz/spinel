@@ -198,6 +198,7 @@ void sp_enum_direct_generate(sp_Fiber *fiber);
 sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size);
 sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
 sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e);
+sp_bool sp_enum_hash_each(sp_Enumerator *e);
 sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e);
 int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out);
 static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {
@@ -338,7 +339,7 @@ enum { SP_ENUM_DER_PAIRS, SP_ENUM_DER_SLICES, SP_ENUM_DER_CONS };
    same numbers; has_ary tells the two apart) */
 enum { SP_ENUM_ARY_PAIRS = SP_ENUM_DER_PAIRS, SP_ENUM_ARY_SLICES = SP_ENUM_DER_SLICES,
        SP_ENUM_ARY_CONS = SP_ENUM_DER_CONS, SP_ENUM_ARY_EACH, SP_ENUM_ARY_REV,
-       SP_ENUM_ARY_BSEARCH };
+       SP_ENUM_ARY_BSEARCH, SP_ENUM_HASH_KEYS, SP_ENUM_HASH_VALUES };
 /* An Enumerator over the Array arr (boxed) that reads it as it is walked:
    its items, laid out from the Array as the kind (SP_ENUM_ARY_*) lays them
    out (the offset or the group size arg), again whenever the Array has

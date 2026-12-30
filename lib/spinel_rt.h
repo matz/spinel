@@ -13455,10 +13455,6 @@ static inline const char *sp_re_gsub_own(mrb_regexp_pattern *pat, const char *s,
 static inline const char *sp_poly_pat_gsub_own(sp_RbVal pat, const char *s, const char *rep, int once) { sp_re_sub_matched = 0; return sp_poly_pat_gsub(pat, s, rep, once); }
 sp_PolyArray *sp_poly_uniq(sp_RbVal v);
 void sp_Enumerator_scan(void *p);
-/* Blockless Hash#each_value / #each_key: an external Enumerator over the
-   hash's values / keys (each pair from the generic walker, second/first
-   element taken). */
-sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 typedef struct { const char *cls; const char *msg; const char *name; } sp_enum_raise_cap;
 void sp_enum_raise_gen(sp_Fiber *f);
@@ -13617,7 +13613,6 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w);
    answered unlabeled */
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m);
 sp_RbVal sp_enum_with_index_copy(int mode, sp_RbVal v);
-sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside);
 
 /* Like sp_Enumerator_new_from but over a reversed snapshot, for a blockless
    Array#reverse_each. sp_enum_items_from always returns a fresh, owned poly

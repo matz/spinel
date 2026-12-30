@@ -11468,7 +11468,9 @@ sp_bool sp_enum_hash_holds(sp_RbVal h, sp_int i, sp_RbVal pair) {
 /* Use the same key cursor and insertion guard as a direct Hash walk.
    A suspended yield keeps the guard active across external #next calls. */
 static void sp_enum_hash_each_gen(sp_Fiber *f) {
-  sp_RbVal h = sp_enum_str((sp_Enumerator *)f->user_data)->ary;
+  sp_Enumerator *e = f->user_data;
+  sp_EnumStr *t = sp_enum_str(e);
+  sp_RbVal h = t->ary;
   SP_GC_ROOT_RBVAL(h);
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, h.v.p, NULL);
   sp_hash_cursor cursor = {0};
@@ -11477,13 +11479,21 @@ static void sp_enum_hash_each_gen(sp_Fiber *f) {
   SP_GC_ROOT(keys);
   sp_RbVal value = sp_box_nil();
   SP_GC_ROOT_RBVAL(value);
+  sp_PolyArray *mapped = !strcmp(e->meth, "map") || !strcmp(e->meth, "collect") ? sp_PolyArray_new() : NULL;
+  SP_GC_ROOT(mapped);
+  sp_int index = t->ary_arg;
   for (sp_int i = 0; i < sp_PolyArray_length(keys); i++) {
     sp_RbVal key = keys->data[i];
-    if (sp_hash_snapshot_value(h, &cursor, key, &value))
-      sp_Fiber_yield(sp_poly_entry_pair(key, value));
+    if (!sp_hash_snapshot_value(h, &cursor, key, &value)) continue;
+    sp_RbVal item = t->ary_kind == SP_ENUM_HASH_KEYS ? key : t->ary_kind == SP_ENUM_HASH_VALUES ? value :
+                    sp_poly_entry_pair(key, value);
+    SP_GC_ROOT_RBVAL(item);
+    if (t->ary_kind == SP_ENUM_ARY_PAIRS) item = sp_poly_entry_pair(item, sp_box_int(index++));
+    sp_RbVal answer = sp_Fiber_yield(item);
+    if (mapped) sp_PolyArray_push(mapped, answer);
   }
   sp_gc_wb(f);
-  f->yielded_value = sp_enum_source_answer((sp_Enumerator *)f->user_data);
+  f->yielded_value = mapped ? sp_box_poly_array(mapped) : sp_enum_source_answer(e);
 }
 sp_Enumerator *sp_enum_hash_each_run(sp_Enumerator *e) {
   SP_GC_ROOT(e);
@@ -25738,15 +25748,6 @@ void sp_srange_sym_begin_step_gen(sp_Fiber *f) {
 }
 sp_RbVal sp_poly_srange_pct(sp_RbVal a, sp_RbVal b) {
   return sp_box_obj(sp_srange_step_enum(a, b, SPL("%")), SP_BUILTIN_ENUMERATOR);
-}
-sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside) {
-  sp_int n = sp_poly_length(h);
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  for (sp_int i = 0; i < n; i++) {
-    sp_RbVal pair = sp_poly_each_elem(h, i); SP_GC_ROOT_RBVAL(pair);
-    sp_PolyArray_push(r, sp_poly_arr_get(pair, keyside ? 0 : 1));
-  }
-  return r;
 }
 sp_Enumerator *sp_poly_enum_for_each(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.v.p) {

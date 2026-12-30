@@ -3272,7 +3272,7 @@ int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
    it counts its arguments (RETURN_SIZED_ENUMERATOR ahead of rb_check_arity),
    so a count it does not take raises only when the Enumerator is walked? */
 int builtin_counts_when_walked(const char *cls, const char *m) {
-  return cls && m && sp_streq(cls, "Array") && sp_streq(m, "permutation");
+  return cls && m && sp_streq(cls, "Array") && (sp_streq(m, "permutation") || sp_streq(m, "each_with_index"));
 }
 /* Does every one of Array, Hash, String and Range that has a method `m`
    take at most cap arguments, with a block and without, and some one of

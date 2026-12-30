@@ -223,6 +223,12 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   FxMethod *c;
   if (m) {
     c = fx_method_copy(m, m->vis);
+    /* A visibility change gives a builtin an entry under its own name. The
+       alias keeps the to_h of a Data as it is now, as below. */
+    if (c->kind == FX_M_BUILTIN && c->builtin == FX_NO_SYM) {
+      c->builtin = from;
+      c->data_to_h = fx_data_to_h_choice(k, singleton, sp_sym_to_s(from));
+    }
     /* as in CRuby, an alias of a method that comes from a module is not ==
        to it when another class makes the alias */
     if (m->owner->is_module && m->owner != k) fx_method_defn(c);

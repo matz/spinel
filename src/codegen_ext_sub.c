@@ -130,6 +130,12 @@ int ext_sub_class_views(Compiler *c, int id, int recv, int *views) {
     if (!str_in(nt_str(nt, id, "name"), ext_class_asks)) continue;
     int copy = on != recv && ext_plain_copy_call(c, on) && nt_ref(nt, on, "receiver") == recv;
     if (on != recv && !copy) return 0;
+    int from = ext_plain_copy_call(c, recv) ? nt_ref(nt, recv, "receiver") : -1;   /* (the copy itself is the receiver) */
+    if (on == recv && from >= 0 && ext_sub_ahead(c, from)) {
+      views[0] = from;
+      views[1] = recv;
+      return 2;
+    }
     if (!ext_sub_ahead(c, recv)) return -1;
     views[0] = recv;
     views[1] = on;

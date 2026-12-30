@@ -1,0 +1,19 @@
+# the readers of a Range from an Integer to a Float, infinite too
+def t; p yield; rescue => e; p e.class, e.message; end
+t {(1...2.5).max}
+t {(1...2.5).end}
+t {(1...2.5).exclude_end?}
+t {(1..Float::INFINITY).end}
+t {(1...Float::INFINITY).end}
+t {(1...Float::INFINITY).exclude_end?}
+t {(1...Float::INFINITY).max}
+t {(1...Float::INFINITY).minmax}
+t {(1..Float::INFINITY).last}
+t {(1..Float::INFINITY).size}
+t {(1..Float::INFINITY).count}
+t {(1...2.5).min}
+t {(1..-Float::INFINITY).exclude_end?}
+t {(1..-Float::INFINITY).minmax}
+t {(1...3.0).exclude_end?}
+t {(1..3.0).exclude_end?}
+t {(1...3.0).last}

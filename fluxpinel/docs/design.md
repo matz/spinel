@@ -2113,7 +2113,7 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   runtime writes a Complex with Float parts, so `Complex(1.0, 2.0)` loads
   as `(1+2i)`.
 - **Singleton class.** `def obj.m`, `class << obj`, `extend` and
-  `define_singleton_method` on a heap value give it a singleton class: an
+  `define_singleton_method` (including aliases) on a heap value give it a singleton class: an
   anonymous class under its class, in a table keyed by the heap pointer
   (`fx_singleton_of`). The object keeps its class id, so `class`,
   `inspect` and the ivar slots do not change; the lookup of a method of

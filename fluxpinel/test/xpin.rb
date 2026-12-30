@@ -458,7 +458,8 @@ end
 # is gone.
 def section_compile(checks, root, _prefix, _sources)
   dir = project(root, "compile")
-  args = ["Ruby", "1 + 2", "[3, 4].sum"]
+  args = ["Ruby", "1 + 2", "[3, 4].sum",
+          "Class.new { alias_method :add, :define_singleton_method }.new.tap { |x| x.add(:two) { 2 } }.two"]
   want, = Open3.capture2("ruby", "bin/calc.rb", *args, chdir: dir)
   want_plain, = Open3.capture2("ruby", "bin/plain.rb", "x", chdir: dir)
   out, err, st = run(XPIN, "compile", dir: dir)
@@ -523,16 +524,31 @@ def section_compile(checks, root, _prefix, _sources)
            "(raises NotImplementedError when reached)\nbin/passed.rb -> passed\n"
   checks << ["compile: a raise of spinel with another name is a warning, and spinel makes the binary",
              st.success? && err == warned, err]
+  stop = "Thread.new { Thread.exit; :later }.value.nil?"
+  out, err, st = run(calc, "Ruby", stop, dir: File.dirname(calc))
+  checks << ["compile: Thread.exit ends the calling thread", st.success? && out.lines.include?("#{stop} = true\n") && err.empty?, out + err]
   out, err, st = run(passed, dir: File.dirname(passed))
   checks << ["compile: the binary of that program gives its output", st.success? && out == "1\n" && err.empty?, out + err]
   FileUtils.rm_rf(dir)
+  copy = "class Copy; def dup = super; end; Copy.new.dup { raise }.class == Copy"
+  out, err, st = run(calc, "Ruby", copy, dir: File.dirname(calc))
+  checks << ["compile: super forwards a block to Object#dup",
+             st.success? && out.lines.include?("#{copy} = true\n") && err.empty?, out + err]
   out, err, st = run(plain, "x", dir: File.dirname(plain))
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))
   checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  writer = "require 'ostruct'; OpenStruct.new(a: 1).respond_to?(:a=)"
+  out, err, st = run(calc, "Ruby", writer, dir: File.dirname(calc))
+  checks << ["compile: OpenStruct reports the writer of a member",
+             st.success? && out.lines.include?("#{writer} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
   checks << ["compile: the binary has no option, each argument is in ARGV",
              st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]
+  endpoints = "[(1...2.5).exclude_end?, (1..Float::INFINITY).max]"
+  out, err, st = run(calc, "Ruby", endpoints, dir: File.dirname(calc))
+  checks << ["compile: a Range keeps the Float end and its exclusion",
+             st.success? && out.lines.include?("#{endpoints} = [true, Infinity]\n") && err.empty?, out + err]
 end
 
 # xpin compile: the binary with the interpreter reads the libraries and
@@ -604,8 +620,14 @@ def section_compile_places(checks, root, _prefix, _sources)
              File.read(File.join(dir, odd)) == text &&
              Dir.children(File.join(dir, "bin")).sort == (before + [File.basename(binary)]).sort,
              Dir.children(File.join(dir, "bin")).sort.inspect]
+  code = "Thread.new { Fiber.new { Thread.current.kill }.resume; :later }.value.nil?"
+  out, err, st = run(File.join(dir, binary), code, dir: dir)
+  checks << ["compile: a thread ends inside a fiber", st.success? && out == "true\n" && err.empty?, out + err]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
+  body = "define_singleton_method(:answer, -> { 42 }); answer"
+  out, err, st = run(File.join(dir, binary), body, dir: dir)
+  checks << ["compile: define_singleton_method on self takes a Proc", st.success? && out == "42\n" && err.empty?, out + err]
 end
 
 # xpin compile --with-irb: the binary with the interpreter has IRB too.
@@ -635,8 +657,13 @@ def section_compile_irb(checks, root, _prefix, _sources)
   FileUtils.rm_rf(dir)
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)
+  checks << ["compile: Process.warmup in the binary", st.success? && out == "hello, Ruby\ntrue\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "2", "--irb", dir: away)
   checks << ["compile: --irb is an option as the first argument only", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
+  query = "class Items < Enumerator; def extra = 1; end; Items.new {}.respond_to?(:extra)"
+  out, err, st = run(binary, "Ruby", query, dir: away)
+  checks << ["compile: respond_to? sees an Enumerator subclass method", st.success? && out == "hello, Ruby\ntrue\n" && err.empty?, out + err]
   input = "Greet.hello(\"irb\")\nFormula.value(\"6 * 7\")\n$0\nTOP.equal?(TOPLEVEL_BINDING)\n" \
           "($LOAD_PATH + $LOADED_FEATURES).reject { |f| f.start_with?(\"/@fluxpinel/\") }\n"
   out, err, st = run(binary, "--irb", *IRB_OPTIONS.drop(1), dir: away, input: input)

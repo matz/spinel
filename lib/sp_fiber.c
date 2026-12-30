@@ -1380,8 +1380,8 @@ static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span
 /* Thread #kill / #raise support: the scheduler sets a pending inject on a target
    thread's fiber, then fires it (sp_fiber_fire_inject_if_pending) when that
    thread next runs -- in its own context, so its ensure blocks unwind on its own
-   stack. sp_fiber_raise_kill_self raises the kill signal in the running fiber
-   (a thread killing itself).
+   stack. sp_fiber_raise_kill_main unwinds a thread that kills itself
+   through the fibers it resumed.
    A thread raise is inject==3, NOT 1: the trampoline must not consume it at
    body entry. A Thread#raise that lands before the body has run (the target
    was picked up but not yet started) would otherwise raise ahead of the body's
@@ -1555,7 +1555,7 @@ static void sp_fiber_fire_inject_at(int blocking){sp_Fiber*f=sp_fiber_current;if
   if(f->thread_main||f==&sp_fiber_root)return;
   sp_Fiber*m=sp_thread_inject_home();if(!m||!SP_INJECT_PEEK(m)||sp_fiber_masked(f,m,blocking))return;
   SP_GC_ROOT(m);int kind=sp_fiber_inject_lock(m);const char*cl=m->inj_cls;const char*ms=m->inj_msg;void*ob=m->inj_obj;struct sp_fiber_inj*nx=NULL;sp_fiber_inject_unlock(m,sp_fiber_inject_next(m,&nx));free(nx);
-  if(kind==2){sp_sched_kill_taken(m);sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));}else sp_fiber_reraise(cl,ms,ob);}
+  if(kind==2){sp_sched_kill_taken(m);sp_fiber_raise_kill_main();}else sp_fiber_reraise(cl,ms,ob);}
 /* at a blocking wait (sleep, a join, a lock, a Queue, I/O) */
 void sp_fiber_fire_inject_if_pending(void){sp_fiber_fire_inject_at(1);}
 /* anywhere else the thread looks (Thread.pass, a preemption, a
@@ -1563,6 +1563,7 @@ void sp_fiber_fire_inject_if_pending(void){sp_fiber_fire_inject_at(1);}
 void sp_fiber_fire_inject_at_check(void){sp_fiber_fire_inject_at(0);}
 /* Lock-free peek for the scheduler's pre-park checks (sp_sched_block etc.). */
 int sp_fiber_inject_pending(sp_Fiber*f){return SP_INJECT_PEEK(f)!=0;}
+SP_NORETURN void sp_fiber_raise_kill_main(void){sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));}
 SP_NORETURN void sp_fiber_raise_kill_self(void){sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));}
 /* A fiber that just terminated cannot release its own stack while still running
    on it; park it in this TLS slot across the final sp_ctx_swap and reclaim it
@@ -1704,7 +1705,7 @@ sp_Fiber*sp_Fiber_kill(sp_Fiber*f){SP_GC_ROOT(f);
   /* Killing the main fiber of the program or of a Thread ends that program
      or thread, as in CRuby: the signal unwinds every fiber on the way. */
   if(main_fiber&&ours)
-    sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));
+    sp_fiber_raise_kill_main();
   /* Another thread's fiber is refused before anything is queued on it,
      with CRuby's messages. */
   if(main_fiber)sp_raise_cls("FiberError","attempt to resume a transferring fiber");

@@ -5990,7 +5990,7 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
       }
       return;
     }
-    if (is_kill) { t->aborting = 1; sp_fiber_raise_kill_self(); }   /* noreturn */
+    if (is_kill) { t->aborting = 1; sp_fiber_raise_kill_main(); }   /* noreturn */
     sp_fiber_reraise_inject(cls, msg, obj);    /* noreturn */
   }
   sp_wait_room();

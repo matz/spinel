@@ -4161,25 +4161,28 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   const sp_Range *g = (const sp_Range *)r.v.p;
   sp_int last = g->excl ? g->last - 1 : g->last;
   sp_int size = g->nobeg || g->noend ? -1 : last >= g->first ? last - g->first + 1 : 0;
+  /* a Float end keeps its exclusion in fe: 2 for `...`, where excl is of the walk (sp_range_new_fend) */
+  const int excl = g->fe ? g->fe == 2 : g->excl != 0;
   if (argc == 0) {
     if (FX_IS("begin") || (FX_IS("first") && !g->nobeg)) {
       *out = g->nobeg ? sp_box_nil() : sp_box_int(g->first);
       return 1;
     }
     if (FX_IS("end")) {
-      *out = g->noend ? sp_box_nil() : g->fe ? sp_box_float(g->fend) : sp_box_int(g->last);
+      *out = g->fe ? sp_box_float(g->fend) : g->noend ? sp_box_nil() : sp_box_int(g->last);
       return 1;
     }
-    if (FX_IS("exclude_end?")) { *out = sp_box_bool(g->excl); return 1; }
+    if (FX_IS("exclude_end?")) { *out = sp_box_bool(excl); return 1; }
     /* min and max of an open Range or of a Float end, as CRuby's range_min
        and range_max; minmax calls max first, as CRuby does */
     if (FX_IS("min") || FX_IS("max") || FX_IS("minmax")) {
       sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
       if (!FX_IS("min")) {
-        if (g->noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+        /* (a Float end of infinity is an end, and the maximum) */
+        if (g->noend && !g->fe) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
         if (g->fe) {
           if (g->nobeg || (double)g->first <= g->fend) {
-            if (g->excl) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
+            if (excl) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
             hi = sp_box_float(g->fend);
           }
         } else if (g->nobeg || size > 0) {
@@ -4189,7 +4192,7 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       SP_GC_ROOT_RBVAL(hi);
       if (!FX_IS("max")) {
         if (g->nobeg) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
-        int empty = g->noend ? 0 : g->fe ? ((double)g->first > g->fend || (g->excl && (double)g->first == g->fend))
+        int empty = g->noend ? 0 : g->fe ? ((double)g->first > g->fend || (excl && (double)g->first == g->fend))
                                          : size <= 0;
         if (!empty) lo = sp_box_int(g->first);
       }
@@ -4197,10 +4200,13 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = FX_IS("minmax") ? fx_pair(lo, hi) : FX_IS("min") ? lo : hi;
       return 1;
     }
+    /* an infinite Float end: the size has no bound, and last is the end */
+    if (g->noend && g->fe && !g->nobeg && (FX_IS("size") || FX_IS("count"))) { *out = sp_box_float(HUGE_VAL); return 1; }
+    if (g->fe && FX_IS("last")) { *out = sp_box_float(g->fend); return 1; }
     if (size < 0) return 0;
     if (FX_IS("to_a") || FX_IS("entries")) { *out = sp_box_poly_array(fx_seq_array(r)); return 1; }
     if (FX_IS("size") || FX_IS("count")) { *out = sp_box_int(size); return 1; }
-    if (FX_IS("last")) { *out = g->fe ? sp_box_float(g->fend) : sp_box_int(g->last); return 1; }
+    if (FX_IS("last")) { *out = sp_box_int(g->last); return 1; }
     /* the runtime has the sum of a Range of Integers with no Array of its
        elements, which a long Range has no memory for */
     if (FX_IS("sum")) {

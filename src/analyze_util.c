@@ -10798,11 +10798,35 @@ static int rest_first_read(const NodeTable *nt, int arg) {
   }
   return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? r : -1;
 }
-int an_scope_is_mm(const Scope *sc) {
-  return sc && sc->name && (sp_streq(sc->name, "method_missing") || !strncmp(sc->name, "method_missing#", 15));
+int an_scope_is_mm(Compiler *c, const Scope *sc) {
+  if (!sc || !sc->name || strncmp(sc->name, "method_missing", 14)) return 0;
+  const char *copy = sc->name + 14;
+  if (!*copy) return 1;
+  /* (an arm's def has the name it was written with, "cond_base") */
+  const char *base = sc->def_node >= 0 ? nt_str(c->nt, sc->def_node, "cond_base") : NULL;
+  return sp_streq(copy, "#pf") || (*copy == '#' && base && sp_streq(base, "method_missing"));
+}
+/* Is node v the name method_missing, or a copy's, which an alias of a conditional one was given? */
+static int mm_name_node(const NodeTable *nt, int v) {
+  const char *n = an_literal_name(nt, v);
+  return n && !strncmp(n, "method_missing", 14) && (!n[14] || n[14] == '#');
+}
+/* Does an alias give a method_missing another name, which a call hands any name (`alias relay method_missing`)? */
+static int mm_aliased(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (c->mm_alias_made) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id)
+    if (mm_name_node(nt, nt_ref(nt, id, "old_name"))) return 1;
+  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    if (n == 2 && mm_name_node(nt, av[1])) return 1;
+  }
+  return 0;
 }
 int an_scope_dispatches_mm(Compiler *c, const Scope *sc) {
-  return an_scope_is_mm(sc) && sc->def_node >= 0 && nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_DISPATCH);
+  return an_scope_is_mm(c, sc) && sc->def_node >= 0 && nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_DISPATCH) &&
+         !mm_aliased(c);
 }
 /* See analyze.h */
 static int missing_name_param_of(Compiler *c, int arg, int pf) {
@@ -10813,7 +10837,7 @@ static int missing_name_param_of(Compiler *c, int arg, int pf) {
   const char *vn = nt_str(nt, arg, "name");
   Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
   if (!sc || !sc->name || sc->def_node < 0 || sc->is_cmethod ||
-      !(pf ? an_scope_is_mm(sc) : sp_streq(sc->name, "method_missing")))
+      !(pf ? an_scope_is_mm(c, sc) : sp_streq(sc->name, "method_missing")))
     return 0;
   int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
@@ -10840,7 +10864,7 @@ static int missing_name_param_of(Compiler *c, int arg, int pf) {
     const char *n2 = nt_str(nt, id, "name");
     if (n2 && sp_streq(n2, vn) && comp_scope_of(c, id) == sc) return 0;
   }
-  return 1;
+  return !mm_aliased(c);
 }
 
 int an_missing_name_param(Compiler *c, int arg) { return missing_name_param_of(c, arg, 0); }

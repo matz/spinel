@@ -17699,7 +17699,7 @@ static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
   const NodeTable *nt = c->nt;
   if (si < 0 || si >= c->nscopes) return 0;
   const Scope *sc = &c->scopes[si];
-  if (!an_scope_is_mm(sc) || sc->nparams < 1 || sc->def_node < 0 ||
+  if (!an_scope_is_mm(c, sc) || sc->nparams < 1 || sc->def_node < 0 ||
       !sc->pnames[0]) return 0;
   const char *vn = sc->pnames[0];
   int ps = nt_ref(nt, sc->def_node, "parameters"), nr = 0;
@@ -17823,7 +17823,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
     if (!ok) break;
     const Scope *ss = comp_scope_of(c, fs);
-    if (an_scope_is_mm(ss) && !dsend_mm_scope_keeps_name(c, c->nscope[fs]) && !an_scope_dispatches_mm(c, ss)) ok = 0;
+    if (an_scope_is_mm(c, ss) && !dsend_mm_scope_keeps_name(c, c->nscope[fs]) && !an_scope_dispatches_mm(c, ss)) ok = 0;
     if (nt_ref(nt, fs, "block") >= 0) blocks->all = 1;
   }
   for (int id = an_calls_named_first(c, "method_missing"); ok && id >= 0; id = an_calls_named_next(id)) {
@@ -17847,7 +17847,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   NT_FOREACH_KIND(nt, NK_SuperNode, su) {
     if (!ok) break;
     const Scope *ss = comp_scope_of(c, su);
-    if (!an_scope_is_mm(ss)) continue;
+    if (!an_scope_is_mm(c, ss)) continue;
     int an = 0; const int *av = nt_call_args(nt, su, &an);
     if (an < 1 || !av) continue;
     NodeKind xk = nt_kind(nt, av[0]);
@@ -40407,6 +40407,7 @@ static int cdef_alias_snapshot(Compiler *c, const CondDef *g0, const CondDef *g,
   snprintf(msg, sizeof msg, "undefined method '%s' for an instance of %s", nn, cls ? cls : "Object");
   int def = disp_def_build(nt, g->def, nn, 0, ar, blk, arm, narm, disp_raise_no_method(c, nn, msg, ar, 0));
   free(cn);
+  if (sp_streq(base, "method_missing")) c->mm_alias_made = 1;
   int body[4] = { w, chk, def, -1 }, nb = 3;
   if (svis != sect) {
     int sym = ast_sym(nt, nn);

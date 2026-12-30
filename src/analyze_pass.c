@@ -42318,7 +42318,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
           p = e ? e + 1 : NULL;
         }
   }
-  if (nt_kind(nt, id) == NK_SuperNode && an_scope_is_mm(sc)) {
+  if (nt_kind(nt, id) == NK_SuperNode && an_scope_is_mm(c, sc)) {
     int man = 0;
     const int *mav = nt_call_args(nt, id, &man);
     if (man < 1 || (nt_kind(nt, mav[0]) != NK_SymbolNode && !an_missing_name_param_any(c, mav[0]) &&

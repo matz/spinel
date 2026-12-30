@@ -223,7 +223,7 @@ sp_cext_arena_mark sp_cext_arena_snapshot(void) {
     sp_cext_arena_mark mark = {arena_n, arena_depth}; return mark;
 }
 void sp_cext_arena_restore(sp_cext_arena_mark mark) {
-    if (mark.depth > arena_depth || mark.handles > arena_n) abort();
+    if (mark.depth > arena_depth || (mark.handles != SP_CEXT_KEEP_PINS && mark.handles > arena_n)) abort();
     while (arena_n > mark.handles) handle_unpin(arena[--arena_n]);
     arena_depth = mark.depth;
 }

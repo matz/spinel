@@ -140,6 +140,7 @@ int main(int argc, char **argv) {
     sp_exc_ctx_free(context_b);
     rb_set_errinfo(Qnil);
     sp_cext_arena_restore(arena);
+    assert(sp_cext_arena_snapshot().handles == arena.handles);
     sp_exc_ctx_save(context_a);
     sp_cext_arena_context empty = {0}; sp_cext_arena_context_load(&empty);
     sp_exc_ctx_free(context_a);

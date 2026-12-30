@@ -17261,13 +17261,15 @@ static int module_prepend_list_from(Compiler *c, int mod_id, int *out, int n, in
 }
 
 /* Conditional non-body `extend` / singleton `prepend` calls that may not run,
-   and an `extend` behind code that may ask for it (LrMixin.asked), carry
+   and an `extend` behind code that may ask for it (LrMixin.asked, or one in a
+   reopening, elab_extend_reopened, where the program asks for an ancestry), carry
    their own ancestry cell (`mixin_anc_cell`), matching
    `mixin_ancestry_cells` for `include`/`prepend`, so leaf classes that also
    method-body-extend an overlapping module combine ancestor and leaf runtime
    guards rather than omitting the ancestor extension. */
 static void extend_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int asks = -1;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
     if (!k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
@@ -17276,13 +17278,14 @@ static void extend_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
+      int again = elab_extend_reopened(c, ci, m) && (asks >= 0 ? asks : (asks = program_asks_ancestry(c)));
       if ((m->kind != LR_EXTEND && m->kind != LR_SG_PREPEND) || m->body > 0 ||
-          !(m->cond || m->may || !m->applied || (m->asked && m->kind == LR_EXTEND)) || m->unplaced || m->node < 0 ||
+          !(m->cond || m->may || !m->applied || again || (m->asked && m->kind == LR_EXTEND)) || m->unplaced || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
       int list = elab_conditional_mixin_list(c, m);
-      if (list < 0 && m->asked) list = elab_stmt_list(c, m->node, NULL);
+      if (list < 0 && (m->asked || again)) list = elab_stmt_list(c, m->node, NULL);
       if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
       int tf = -1, tr = 0;
       elab_top_place(c, m->node, &tf, &tr);

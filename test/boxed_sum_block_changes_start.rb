@@ -1,3 +1,4 @@
+# spinel: int64
 # sum with a starting value and a block passed on: each answer is added before the block runs for the next element.
 class Bag
   def sum(*r) = [:bag, r]

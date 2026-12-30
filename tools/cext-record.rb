@@ -220,6 +220,8 @@ module CextRecord
       case t
       when "rb_exc_new_str"
         # StringValue in the bridge can send both calls.
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_str_append", "rb_str_buf_append"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])

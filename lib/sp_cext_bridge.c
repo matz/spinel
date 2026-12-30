@@ -1309,6 +1309,19 @@ VALUE rb_str_conv_enc(VALUE value,rb_encoding *from,rb_encoding *to) {
     if(current==to)return value;
     return rb_enc_associate(rb_str_dup(value),to);
 }
+VALUE rb_str_export(VALUE value) {
+    rb_encoding *to = rb_default_external_encoding();
+    const char *bytes = RSTRING_PTR(value);
+    rb_encoding *from = sp_str_ascii_name(bytes) ? &usascii : rb_enc_get(value);
+    if (from == to) return value;
+    if (to != &ascii8bit && to != &utf8 && to != &usascii)
+        rb_raise(rb_eNotImpError, "converting a String to %s is not supported", to->name);
+    /* Binary export preserves bytes. A failed conversion keeps the input. */
+    if (to != &ascii8bit && !sp_str_ascii_only(bytes)) return value;
+    VALUE exported = cext_str_new(bytes, RSTRING_LEN(value), to == &ascii8bit);
+    if (to == &usascii) sp_String_force_encoding(string(exported), SP_STR_US_ASCII);
+    return exported;
+}
 VALUE rb_str_export_to_enc(VALUE value,rb_encoding *to) { return rb_str_conv_enc(value,NULL,to); }
 static sp_String *string(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);

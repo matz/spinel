@@ -392,8 +392,9 @@ module JSON
       # see below)
       struct = klass.is_a?(Class) && klass < Struct && Struct.respond_to?(:json_create)
       # (the String may be one on_load has handed the program, whose
-      # json_creatable? below could change it)
-      path = path.dup if struct
+      # json_creatable? below could change it; written so, the copy runs no
+      # initialize_copy of a String subclass's)
+      path = "#{path}" if struct
       creatable = klass.respond_to?(:json_creatable?) ? klass.json_creatable? : (klass.respond_to?(:json_create) || struct)
       return v unless creatable
       return klass.json_create(v) if klass.respond_to?(:json_create)

@@ -62,3 +62,44 @@ class Loud < StringScanner
   def scan(re) = super&.upcase
 end
 p Loud.new("ab cd").word, StringScanner.new("ab cd").word
+
+# they pass their arguments on as they are, and raise where read answers nil
+class Logged < StringIO
+  def read(*a)
+    p a
+    super
+  end
+end
+class Filled < StringIO
+  def read(n, buf)
+    super(n, buf)
+    buf.upcase!
+    buf
+  end
+end
+class Ended < StringIO
+  def read(*a) = nil
+end
+def try
+  p yield
+rescue EOFError, ArgumentError, TypeError => e
+  puts "#{e.class}: #{e.message}"
+end
+l = Logged.new("abcdefgh")
+b = +"zz"
+try { l.readpartial(2) }
+try { l.sysread(2, b) }
+try { l.sysread(0) }
+try { l.sysread(-1) }
+try { l.readpartial("x") }
+try { l.readpartial(nil, b) }
+try { l.sysread }
+try { l.sysread(1, b) }
+p b
+b = +"zz"
+r = Filled.new("abc").readpartial(2, b)
+p b, r.equal?(b)
+try { Ended.new("ab").sysread }
+try { Ended.new("ab").readpartial(nil, b) }
+try { Ended.new("ab").sysread(1, b) }
+p b

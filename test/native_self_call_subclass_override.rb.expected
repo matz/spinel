@@ -35,3 +35,26 @@ true
 [97, 98]
 "AB"
 "ab"
+[2]
+"ab"
+[2, "zz"]
+"cd"
+[0]
+""
+[-1]
+ArgumentError: negative length -1 given
+["x"]
+TypeError: no implicit conversion of String into Integer
+[nil, "cd"]
+"efgh"
+[]
+""
+[1, "efgh"]
+EOFError: end of file reached
+""
+"AB"
+true
+EOFError: end of file reached
+EOFError: end of file reached
+EOFError: end of file reached
+"AB"

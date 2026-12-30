@@ -336,6 +336,8 @@ VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
     (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
 }
+VALUE rb_enc_sprintf(rb_encoding *e,const char *s,...) { (void)e;(void)s;DENIED("rb_enc_sprintf"); }
+void rb_enc_raise(rb_encoding *e,VALUE v,const char *s,...) { (void)e;(void)v;(void)s;DENIED("rb_enc_raise"); }
 void rb_raise(VALUE v,const char *s,...) { (void)v;(void)s;DENIED("rb_raise"); }
 void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }

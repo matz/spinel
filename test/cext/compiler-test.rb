@@ -140,6 +140,7 @@ cruby_oracle('block_self')
 cruby_oracle('formats')
 cruby_oracle('hidden_ivars')
 cruby_oracle('raise_program_class')
+cruby_oracle('encraise')
 cruby_oracle('conversions')
 # A builtin class is keyed by its name's characters, so a program built by the other compiler family than the runtime keeps CLASS_OF(v) == rb_cString
 def compiler_family(cc)

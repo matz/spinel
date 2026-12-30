@@ -40,6 +40,8 @@ rb_encoding *rb_default_internal_encoding(void);
 int sp_cext_enc_coderange(VALUE);
 #define ENC_CODERANGE(v) sp_cext_enc_coderange((VALUE)(v))
 #define ENC_CODERANGE_ASCIIONLY(v) (ENC_CODERANGE(v) == ENC_CODERANGE_7BIT)
+VALUE rb_enc_sprintf(rb_encoding *, const char *, ...);
+void rb_enc_raise(rb_encoding *, VALUE, const char *, ...) SP_CEXT_NORETURN;
 VALUE rb_enc_str_new(const char *, long, rb_encoding *);
 const char *rb_enc_name(rb_encoding *);
 /* UTF-8 and UTF-16 take up to 4 bytes a character; ASCII-8BIT and US-ASCII one */

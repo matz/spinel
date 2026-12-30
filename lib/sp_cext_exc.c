@@ -2,6 +2,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_exc.h"
+#include <ruby/encoding.h>
 #include "sp_setjmp.h"
 #include <stdarg.h>
 #include <stdlib.h>
@@ -187,6 +188,26 @@ VALUE rb_sprintf(const char *fmt, ...) {
     va_end(args);
     SP_GC_ROOT_STR(s);
     return rb_str_new(s, (long)bytes);
+}
+static VALUE encoded_format(rb_encoding *encoding, const char *fmt, va_list args) {
+    size_t bytes;
+    const char *s = format(fmt, args, &bytes);
+    SP_GC_ROOT_STR(s);
+    return rb_enc_str_new(s, (long)bytes, encoding);
+}
+VALUE rb_enc_sprintf(rb_encoding *encoding, const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    VALUE result = encoded_format(encoding, fmt, args); va_end(args);
+    return result;
+}
+void rb_enc_raise(rb_encoding *encoding, VALUE klass, const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    VALUE message = encoded_format(encoding, fmt, args); va_end(args);
+    const char *text = sp_exc_msg_given(RSTRING_PTR(message));
+    SP_GC_ROOT_STR(text);
+    VALUE error = new_exception(class_name(klass), text);
+    sp_exc_attach_msg(exception(error), sp_cext_rbval(message).v.p);
+    rb_exc_raise(error);
 }
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);

@@ -599,6 +599,18 @@ struct timespec rb_time_timespec_interval(VALUE v) { return time_parts(v, 1); }
 struct timeval rb_time_timeval(VALUE v) { return as_timeval(time_parts(v, 0)); }
 struct timeval rb_time_interval(VALUE v) { return as_timeval(time_parts(v, 1)); }
 
+extern double sp_poly_Float(sp_RbVal);
+VALUE rb_Float(VALUE v) {
+    if(RB_TYPE_P(v,T_OBJECT) && rb_obj_respond_to(v,rb_intern("to_f"),1)) {
+        VALUE result=rb_funcall(v,rb_intern("to_f"),0);
+        if(RB_TYPE_P(result,T_FLOAT))return result;
+        const char *name=rb_obj_classname(v);
+        rb_raise(rb_eTypeError,"can't convert %s to Float (%s#to_f gives %s)",name,name,rb_obj_classname(result));
+    }
+    return DBL2NUM(sp_poly_Float(sp_cext_rbval(v)));
+}
+double rb_big2dbl(VALUE v) { return rb_num2dbl(v); }
+double rb_float_value(VALUE v) { return rb_num2dbl(v); }
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_cext_rbval(v))); }
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }

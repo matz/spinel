@@ -594,6 +594,9 @@ struct timespec rb_time_timespec(VALUE v) { (void)v;DENIED("rb_time_timespec"); 
 struct timespec rb_time_timespec_interval(VALUE v) { (void)v;DENIED("rb_time_timespec_interval"); }
 struct timeval rb_time_timeval(VALUE v) { (void)v;DENIED("rb_time_timeval"); }
 struct timeval rb_time_interval(VALUE v) { (void)v;DENIED("rb_time_interval"); }
+VALUE rb_Float(VALUE v) { (void)v;DENIED("rb_Float"); }
+double rb_big2dbl(VALUE v) { (void)v;DENIED("rb_big2dbl"); }
+double rb_float_value(VALUE v) { (void)v;DENIED("rb_float_value"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
 VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }

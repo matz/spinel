@@ -615,6 +615,11 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  if (argc == 0 && (FX_IS("bsearch") || FX_IS("bsearch_index")) && fx_is_array(r)) {
+    sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
+    *out = fx_to_enum(r, 1, &meth);
+    return 1;
+  }
   if (fx_is_array(r) && argc == 0 && FX_IS("each_index")) {
     *out = sp_box_obj(sp_Enumerator_new_indices(r), SP_BUILTIN_ENUMERATOR);
     return 1;
@@ -751,6 +756,32 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (FX_IS("combination") && fx_is_array(r)) return fx_array_combination(r, argc, argv, blk, out);
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
+  if ((FX_IS("bsearch") || FX_IS("bsearch_index")) && fx_is_array(r)) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    sp_int lo = 0, hi = sp_poly_length(r);
+    int found = 0;
+    while (lo < hi) {
+      sp_int mid = lo + (hi - lo) / 2;
+      y = fx_y1(blk, sp_poly_arr_get(r, mid));
+      FX_STOP();
+      if (y.tag == SP_TAG_BOOL || y.tag == SP_TAG_NIL) {
+        if (sp_poly_truthy(y)) { found = 1; hi = mid; }
+        else lo = mid + 1;
+        continue;
+      }
+      sp_int side;
+      if (y.tag == SP_TAG_INT) side = y.v.i;
+      else if (y.tag == SP_TAG_FLT && !isnan(y.v.f)) side = (y.v.f > 0) - (y.v.f < 0);
+      else if (fx_is_a(y, fx_builtin("Numeric"))) side = fx_cmp(y, sp_box_int(0));
+      else sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must be numeric, true, false or nil)",
+                                               sp_poly_class_name(y)));
+      if (!side) { found = 1; lo = mid; break; }
+      if (side > 0) lo = mid + 1;
+      else hi = mid;
+    }
+    *out = !found ? sp_box_nil() : FX_IS("bsearch_index") ? sp_box_int(lo) : sp_poly_arr_get(r, lo);
+    return 1;
+  }
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
      with_index and with_object run the block and collect as the method does */
   int memo = FX_IS("with_object") || FX_IS("each_with_object");

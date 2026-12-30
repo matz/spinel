@@ -181,7 +181,7 @@ static int callee_params_past_binder(Compiler *c, int id, Scope *tm) {
   int an = 0, argsn = nt_ref(nt, id, "arguments");
   const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
   const char *cn = nt_str(nt, id, "name");
-  int sh = cn && sp_streq(cn, "bind_call") && an > 0 ? 1 : 0;
+  int sh = cn && is_bind_call(cn) && an > 0 ? 1 : 0;
   const int *argv = av ? av + sh : NULL;
   int argc = an - sh;
   for (int i = 0; i < argc; i++) {
@@ -1107,7 +1107,7 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
     int an = 0, argsn = nt_ref(c->nt, id, "arguments");
     const int *av = argsn >= 0 ? nt_arr(c->nt, argsn, "arguments", &an) : NULL;
     const char *cn = nt_str(c->nt, id, "name");
-    int sh = cn && sp_streq(cn, "bind_call") && an > 0 ? 1 : 0;
+    int sh = cn && is_bind_call(cn) && an > 0 ? 1 : 0;
     emit_args_filled_argv(c, target, av ? av + sh : NULL, an - sh, argsn, lead, &args);
   }
   arm_dflt_leave(sv_arm);

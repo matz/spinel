@@ -74,7 +74,7 @@ int emit_nil_logic_open(Compiler *c, int id, Buf *b) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc;
   const int *argv = call_args(nt, id, &argc);
-  if (!nm || (!sp_streq(nm, "&") && !sp_streq(nm, "|") && !sp_streq(nm, "^")) || recv < 0 || argc != 1 ||
+  if (!nm || (!is_bit_op(nm)) || recv < 0 || argc != 1 ||
       nt_ref(nt, id, "block") >= 0 || nt_kind(nt, argv[0]) == NK_SplatNode || subtree_has_side_effect(c, argv[0]))
     return 0;
   NodeKind rk = nt_kind(nt, nt_paren_single(nt, recv));
@@ -817,15 +817,15 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
       return is_to_s_name(nm) ? "sp_strface_h_bytes(sp_str_frozen_empty)" : "sp_poly_as_strbuf(sp_poly_inspect_box(sp_box_nil()))";
     return is_to_s_name(nm) ? "sp_str_frozen_empty" : "(&(\"\\xff\" \"nil\")[1])";
   }
-  if (sp_streq(nm, "to_i") && t == TY_INT && an == 0) return "0LL";
-  if (sp_streq(nm, "hash") && t == TY_INT && an == 0) return "sp_rbval_hash_key(sp_box_nil())";
-  if (sp_streq(nm, "to_f") && t == TY_FLOAT && an == 0) return "SP_FLT(0.0)";
+  if (is_to_i_name(nm) && t == TY_INT && an == 0) return "0LL";
+  if (is_hash_name(nm) && t == TY_INT && an == 0) return "sp_rbval_hash_key(sp_box_nil())";
+  if (is_to_f_name(nm) && t == TY_FLOAT && an == 0) return "SP_FLT(0.0)";
   /* a number the call holds boxed (promote's Integer-or-Bignum): boxed here */
   if (is_to_i_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_int(0LL)";
   if (is_hash_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_int(sp_rbval_hash_key(sp_box_nil()))";
   if (is_to_f_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_float(SP_FLT(0.0))";
   /* nil.to_a is a fresh empty Array, of the call's kind */
-  if (sp_streq(nm, "to_a") && an == 0) {
+  if (is_to_a_name(nm) && an == 0) {
     if (t == TY_ENUMERATOR && nil_enum_walk(nt, id)) return "sp_Enumerator_new_from_items(sp_PolyArray_new())";
     if (t == TY_POLY_ARRAY) return "sp_PolyArray_new()";
     if (tr.kind == RK_BOXED) return "sp_box_poly_array(sp_PolyArray_new())";
@@ -845,21 +845,21 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
   /* NilClass#=~ answers nil, whatever the pattern */
   if (sp_streq(nm, "=~") && an == 1) return tr.kind == RK_BOXED ? "sp_box_nil()" : NULL;
   if (t != TY_BOOL) return NULL;
-  if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return "1";
-  if ((is_kind_query(nm)) && an == 1) {
+  if ((is_nil_query(nm) || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return "1";
+  if (is_kind_query(nm) && an == 1) {
     /* nil is an instance of NilClass, Object and BasicObject, and of the
        Kernel module; of nothing else */
     NodeKind ak = nt_kind(nt, av[0]);
     const char *k = ak == NK_ConstantReadNode ? nt_str(nt, av[0], "name") : NULL;
     if (!k) return NULL;
     if (sp_streq(k, "NilClass")) return "1";
-    if (sp_streq(nm, "instance_of?")) return "0";
+    if (is_instance_of_query(nm)) return "0";
     return sp_streq(k, "Object") || sp_streq(k, "BasicObject") || sp_streq(k, "Kernel") ? "1" : "0";
   }
-  if ((is_eq_or_eqq_name(nm)) && an == 1) {
+  if (is_eq_or_eqq_name(nm) && an == 1) {
     Buf ab; memset(&ab, 0, sizeof ab);
     emit_boxed(c, av[0], &ab);
-    snprintf(buf, cap, "(%ssp_poly_nil_p(%s))", sp_streq(nm, "!=") ? "!" : "", ab.p ? ab.p : "sp_box_nil()");
+    snprintf(buf, cap, "(%ssp_poly_nil_p(%s))", is_neq_name(nm) ? "!" : "", ab.p ? ab.p : "sp_box_nil()");
     free(ab.p);
     return buf;
   }
@@ -877,7 +877,7 @@ int cplan_nil_answer_served(Compiler *c, int id) {
   if ((is_to_s_name(nm) || is_inspect_name(nm)) && an == 0) return t == TY_STRING;
   if ((is_to_i_name(nm) || is_hash_name(nm)) && an == 0) return t == TY_INT || tr.kind == RK_BOXED;
   if (is_to_f_name(nm) && an == 0) return t == TY_FLOAT || tr.kind == RK_BOXED;
-  if (sp_streq(nm, "to_a") && an == 0)
+  if (is_to_a_name(nm) && an == 0)
     return t == TY_POLY_ARRAY || tr.kind == RK_BOXED || (ty_is_array(t) && array_kind(t) != NULL) ||
            (t == TY_ENUMERATOR && nil_enum_walk(nt, id));
   if (sp_streq(nm, "to_h") && an == 0 && nt_ref(nt, id, "block") < 0)
@@ -885,10 +885,10 @@ int cplan_nil_answer_served(Compiler *c, int id) {
   if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED || t == TY_BOOL;
   if (sp_streq(nm, "=~") && an == 1) return tr.kind == RK_BOXED;
   if (t != TY_BOOL) return 0;
-  if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return 1;
-  if ((is_kind_query(nm)) && an == 1)
+  if ((is_nil_query(nm) || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return 1;
+  if (is_kind_query(nm) && an == 1)
     return nt_kind(nt, av[0]) == NK_ConstantReadNode && key_name(c, av[0]) != NULL;
-  return (is_eq_or_eqq_name(nm)) && an == 1;
+  return is_eq_or_eqq_name(nm) && an == 1;
 }
 /* the receiver's text for the test or the answer: the temp the head held,
    or its slot */
@@ -1215,7 +1215,7 @@ static int emit_onum_nil_eq_call(Compiler *c, int id, Buf *b) {
   const char *name = nt_str(nt, id, "bx_name");
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  if ((bx != 0 && bx != 1) || !name || !sp_streq(name, "==") || an != 2) return 0;
+  if ((bx != 0 && bx != 1) || !name || !is_eqeq_name(name) || an != 2) return 0;
   int r = av[0];
   TyKind rt = repr_as_ty(c, r);
   Repr want = repr_of(c, id);

@@ -7030,7 +7030,7 @@ static int read_is_held(Compiler *c, int node) {
     if (call_is_field_read(c, node)) return 1;
     const char *nm = nt_str(nt, node, "name");
     int ac; const int *av = nt_call_args(nt, node, &ac);
-    if (!nm || !sp_streq(nm, "[]") || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
+    if (!nm || !is_aref_name(nm) || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
         !(ty_is_array(repr_as_ty(c, recv)) || ty_is_obj_array(repr_as_ty(c, recv))) ||
         repr_as_ty(c, av[0]) != TY_INT || cplan_array_index_is_own(c))
       return 0;
@@ -7934,7 +7934,7 @@ static int class_is_allocated(Compiler *c, int cid) {
     int overridden = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *nm = nt_str(nt, u, "name");
-      if (!nm || !sp_streq(nm, "allocate")) continue;
+      if (!nm || !is_allocate_name(nm)) continue;
       int r = nt_ref(nt, u, "receiver");
       int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
       if (rc < 0) any = 1;

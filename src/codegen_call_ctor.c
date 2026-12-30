@@ -6905,7 +6905,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   /* Hash[] with no arguments constructs an empty hash. */
-  if (recv >= 0 && sp_streq(name, "[]") && argc == 0 &&
+  if (recv >= 0 && is_aref_name(name) && argc == 0 &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_name_is(nt, recv, SYM_HASH_CLS)) {
     buf_puts(b, "sp_StrPolyHash_new()");

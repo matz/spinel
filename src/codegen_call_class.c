@@ -6816,8 +6816,8 @@ static int cm_place(const NodeTable *nt, int root, int id, int in) {
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
     int r = nt_ref(nt, root, "receiver");
-    if (nm && (((sp_streq(nm, "lambda") || sp_streq(nm, "proc")) && r < 0) ||
-               (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+    if (nm && ((is_proc_constructor(nm) && r < 0) ||
+               (is_new_name(nm) && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
                 nt_name_is(nt, r, SYM_PROC))))
       lit = nt_ref(nt, root, "block");
   }
@@ -6854,7 +6854,7 @@ static int proc_value_may_rebind_self(Compiler *c) {
     int blk = nt_ref(nt, ids[i], "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return 1;
     int ac = 0; nt_call_args(nt, ids[i], &ac);
-    if (ac >= (sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") ? 2 : 1) &&
+    if (ac >= (is_define_method_name(cn) || is_define_singleton_method_name(cn) ? 2 : 1) &&
         !(sp_streq(cn, "instance_eval") || sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval"))) return 1;
   }
   return 0;
@@ -6986,7 +6986,7 @@ static int emit_class_value_ne_by_eq(Compiler *c, int id, Buf *b, int ci, int mi
    the nil class sentinel returned by BasicObject.superclass. */
 static int emit_class_value_equality(Compiler *c, int id, Buf *b, const char *name, int recv, int arg, int t) {
   TyKind at = repr_as_ty(c, arg);
-  int neg = sp_streq(name, "!=");
+  int neg = is_neq_name(name);
   /* A compiler identity guard can acquire a typed operand when
      a method with a mixed receiver is specialized. */
   int identity = is_equal_name(name);
@@ -7681,7 +7681,7 @@ static void emit_cls_value_cmethod_default_respond_to(Compiler *c, int id, const
    compares by identity (Module#== / BasicObject#!=). */
 static void emit_cls_value_eq_default(Compiler *c, int id, Buf *b, const char *name,
                                       int recv, int arg, int tk9, int tr9, TyKind slot9) {
-  int neg = sp_streq(name, "!=");
+  int neg = is_neq_name(name);
   int cl = ++g_tmp, rv = ++g_tmp, av = ++g_tmp;
   buf_printf(b, "({ sp_Class _cl%d = _t%d; sp_RbVal _t%d = sp_box_class(_cl%d); SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ",
              cl, tk9, rv, cl, rv, av);
@@ -7717,10 +7717,10 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
   *ncand_out = ncand9;
   /* (a public_method capture made a public_send: no arms name the method here, and a class's own public_send is not
      what the capture reaches) */
-  if ((ncand9 || nwrong9) && nt_int(nt, id, "public_method_call", 0) && sp_streq(name, "public_send"))
+  if ((ncand9 || nwrong9) && nt_int(nt, id, "public_method_call", 0) && is_public_send(name))
     unsupported_feature(c, id, "a public_method name only the run knows, called on a class value in a program where a class "
                                "defines its own self.public_send");
-  int eqsw9 = argc == 1 && (sp_streq(name, "==") || sp_streq(name, "!=")) &&
+  int eqsw9 = argc == 1 && is_eq_or_ne(name) &&
               !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
               (repr_as_ty(c, id) == TY_BOOL || repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY);
   if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
@@ -7899,7 +7899,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       }
       /* A class without its own == answers Module's identity comparison. */
       else if (!rdef9 && argc == 1 && !splat9 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
-               (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?")) &&
+               (is_eqeq_name(name) || is_neq_name(name) || sp_streq(name, "eql?")) &&
                (slot9 == TY_BOOL || slot9 == TY_POLY)) {
         int eqv = ++g_tmp;
         buf_printf(b, " default: { sp_RbVal _t%d = ", eqv);
@@ -7908,7 +7908,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         if (slot9 == TY_POLY) buf_puts(b, "sp_box_bool(");
         buf_printf(b, "%s(_t%d.tag == SP_TAG_NIL ? _t%d.cls_id == SP_CLASS_NIL_ID "
                       ": _t%d.tag == SP_TAG_CLASS && sp_class_eq(_t%d, sp_unbox_class(_t%d)))",
-                   sp_streq(name, "!=") ? "!" : "", eqv, tk9, eqv, tk9, eqv);
+                   is_neq_name(name) ? "!" : "", eqv, tk9, eqv, tk9, eqv);
         if (slot9 == TY_POLY) buf_puts(b, ")");
         buf_puts(b, "; break; }");
       }
@@ -8055,7 +8055,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     emit_class_frozen_call(c, id, recv, -1, is_freeze_name(name), b);
     return 1;
   }
-  if (sp_streq(name, "const_defined?")) {
+  if (is_const_defined_name(name)) {
     int cd = emit_cls_value_const_defined(c, id, nt, name, recv, argc, argv, b);
     if (cd != 0) return cd > 0;
   }
@@ -8078,7 +8078,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       return 1;
     }
   }
-  if (sp_streq(name, "constants") && emit_cls_value_constants_call(c, id, nt, name, recv, argc, argv, b))
+  if (is_constants_list_name(name) && emit_cls_value_constants_call(c, id, nt, name, recv, argc, argv, b))
     return 1;
   if (emit_class_own_instance_methods(c, id, b, nt, name, recv, argc, argv)) return 1;
   if (emit_class_value_singleton_methods(c, id, b, nt, name, recv, argc, argv)) return 1;
@@ -10237,7 +10237,7 @@ static int dedit_lister_call(const char *nm) {
 }
 /* ...or runs the method a name the run gives names */
 static int dedit_sender_call(const char *nm) {
-  return sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send");
+  return is_send_family(nm);
 }
 static void dedit_note(ANameHash *h, const char *n) {
   if (n && !anh_has(h, n)) anh_add(h, sp_xstrdup(n));
@@ -10610,7 +10610,7 @@ static int dedit_observer_kind(Compiler *c, int id) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return 0;
   }
-  if (sp_streq(nm, "respond_to?")) return an == 1 ? 1 : 0;
+  if (is_respond_to_name(nm)) return an == 1 ? 1 : 0;
   if (is_method_defined_query(nm))
     return (an == 1 || an == 2) && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode) &&
            dedit_flag_arg(c, an == 2 ? av[1] : -1) >= 0 ? 2 : 0;
@@ -10621,7 +10621,7 @@ static int dedit_observer_kind(Compiler *c, int id) {
            !(sp_streq(nm, "methods") && an == 1 && !dedit_flag_arg(c, av[0])) ? 3 : 0;
   /* (a method an edit closed is no public one) */
   /* (a literal public_method is a `method` that captures a public one, desugar_public_method) */
-  if ((sp_streq(nm, "public_method") || sp_streq(nm, "public_instance_method") ||
+  if ((is_public_method_lookup(nm) ||
        ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))) && an == 1 &&
       (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)))
     return 4;
@@ -11232,7 +11232,7 @@ static void dedit_survey(Compiler *c, DeditSurvey *sv) {
         const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
         if (lit) { dedit_note(&sv->seen, lit); if (!read) dedit_note(&sv->obs, lit); }
         /* (a name the run gives: any method; a method_defined? of one reads the log) */
-        else if ((i == 0 || (i == 1 && sp_streq(nm, "alias_method"))) && !is_method_defined_query(nm) && !read)
+        else if ((i == 0 || (i == 1 && is_alias_method_name(nm))) && !is_method_defined_query(nm) && !read)
           sv->every_b = 1;
       }
     } else if (k == NK_BlockArgumentNode) {
@@ -11560,7 +11560,7 @@ static void dedit_refuse_unsupported(Compiler *c, const DeditSurvey *sv) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
-    if (!cn || !(!strncmp(cn, "attr", 4) || sp_streq(cn, "new") || sp_streq(cn, "define"))) continue;
+    if (!cn || !(!strncmp(cn, "attr", 4) || is_new_name(cn) || sp_streq(cn, "define"))) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     for (int i = 0; av && i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);

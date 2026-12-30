@@ -1028,7 +1028,7 @@ static const char *const nil_compare_ops[] = { "<", "<=", ">", ">=" };
 
 /* the operators a definition or an alias of `name` may give nil, a bit each: all for `<=>` and method_missing */
 static unsigned nil_compare_bits(const char *name) {
-  if (sp_streq(name, "<=>") || sp_streq(name, "method_missing")) return 15;
+  if (is_spaceship_name(name) || is_method_missing_method(name)) return 15;
   for (int i = 0; i < 4; i++) if (sp_streq(name, nil_compare_ops[i])) return 1u << i;
   return 0;
 }
@@ -1066,7 +1066,7 @@ static unsigned nil_compare_given(Compiler *c) {
     unsigned bits = nil_compare_bits(s->name);
     if (!bits || comp_scope_is_prelude(c, i)) continue;
     const char *cn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
-    if (s->class_id < 0 || (cn && (sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject"))))
+    if (s->class_id < 0 || (cn && is_object_root(cn)))
       given |= bits;
   }
   return given;
@@ -2079,7 +2079,7 @@ int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, in
   int bit_code = -1, is_shl = 0, is_shr = 0;
   if (po && (po->flags & PBO_REOPEN)) pfn = po->fn;
   else if (po && (po->flags & PBO_POW)) pfn = poly_pow_fn(repr_has_opt(c, recv) ? TY_POLY : repr_as_ty(c, recv));
-  else if (sp_streq(name, "<<")) is_shl = 1;
+  else if (is_shovel_name(name)) is_shl = 1;
   else if (sp_streq(name, ">>")) is_shr = 1;
   else if (sp_streq(name, "&")) bit_code = 0;
   else if (sp_streq(name, "|")) bit_code = 1;
@@ -2632,7 +2632,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       rt != TY_TIME && rt != TY_STR_RANGE &&
       !(rt == TY_STRING && is_add_or_mul(name)) &&
       !((ty_is_array(rt) || rt == TY_POLY_ARRAY) && (is_mul_op(name) || is_minus_op(name)))) {
-    if (rt == TY_POLY && sp_streq(name, "!=") && class_ne_uses_poly_dispatch(c, id) &&
+    if (rt == TY_POLY && is_neq_name(name) && class_ne_uses_poly_dispatch(c, id) &&
         emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && poly_binop_reopened_elsewhere(c, id, name) && emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;

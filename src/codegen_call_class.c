@@ -4710,7 +4710,7 @@ static void emit_poly_new_ctor_arms(Compiler *c, int id, Buf *b, const NodeTable
   }
   SwitchRtId sid; emit_class_value_new_switch(c, id, recv, rt2, kt, 1, &sid, b);
   const char *rtid = sid.text;
-  char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
+  char kv[40]; snprintf(kv, sizeof kv, "sp_unbox_class(_t%d)", kt);
   CtorArityArms aerr = {0};
   const unsigned char *only = poly_new_only_for(id);
   for (int ci = 0; ci < c->nclasses; ci++) {

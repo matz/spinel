@@ -1,0 +1,24 @@
+"x"
+2
+[1]
+String
+Integer
+Array
+size wants Integer
+true
+false
+true
+false
+"part"
+"inner"
+"part"
+true
+false
+9
+String
+Float
+Integer
+Symbol
+"OptionError: bad"
+"fine"
+"ArgumentError: bad"

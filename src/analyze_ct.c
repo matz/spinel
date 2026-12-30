@@ -1689,7 +1689,7 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
 }
 
 /* the frame the macro runs in: self is class cls at point p */
-typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth, more, past, by_alias; } CtMacroHost;   /* past: a call the record does not follow ran in the class ahead (elab_opaque_before_bar_state); by_alias: the run reached a macro by an alias, which only the second try follows */
+typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth, more, past, call, by_alias; } CtMacroHost;   /* past: a call the record does not follow ran in the class ahead (elab_opaque_before_bar_state); by_alias: the run reached a macro by an alias, which only the second try follows */
 static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h);
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
 static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
@@ -2816,6 +2816,29 @@ static int ct_macro_core_class(void *host, int node, int eqq) {
   return !(f->core[i].says & (eqq ? 3 : 1));
 }
 
+/* Does the read `node` of a constant the macro was handed, or a default of
+   its (`opt :a, String`, `type: String`), read the same object where the
+   call stands, whenever the code there runs (CtEnv.self_const_stays)? A
+   builtin class the program writes no constant of the name of, or a
+   constant both scopes find at the call's point and nothing else in the
+   program writes or removes. A path (`A::B`) is left out. */
+static int ct_macro_const_stays(void *host, int node) {
+  const CtMacroHost *m = host;
+  Compiler *c = m->c;
+  const char *nm = nt_kind(c->nt, node) == NK_ConstantReadNode ? nt_str(c->nt, node, "qc_orig_name") : NULL;
+  if (!nm && nt_kind(c->nt, node) == NK_ConstantReadNode) nm = nt_str(c->nt, node, "name");
+  if (!nm) return 0;
+  if (elab_builtin_class_stays(c, nm)) return 1;
+  /* (the record places the call and the macros' defs, not what stands in them) */
+  const int *par = comp_parent_map(c);
+  int site = node;
+  while (site >= 0 && site != m->call && nt_kind(c->nt, site) != NK_DefNode) site = par[site];
+  if (site < 0 || elab_scopes_hold_builtin_consts(c, site) || elab_scopes_hold_builtin_consts(c, m->call)) return 0;
+  const LrDef *at_site = NULL, *at_call = NULL;
+  return elab_const_at(c, site, nm, m->p, &at_site) == ELAB_YES && elab_const_at(c, m->call, nm, m->p, &at_call) == ELAB_YES &&
+         at_site && at_site == at_call && elab_const_written_only_by(c, nm, at_call);
+}
+
 /* The code a macro's effect becomes, read in macro frame `frame` at block
    level lv (the frame's statements are level 0): a define_method's block,
    a statement the evaluator left as written (residual), or the value of a
@@ -3610,6 +3633,18 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   if (v && v->v.k == CT_METHOD && nt_kind(nt, par) != NK_DefinedNode) {
     if (!ct_promote(b, l, nm)) return 0;
     if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
+    return 1;
+  }
+  /* (a constant the macro was handed: a read of it) */
+  if (v && (v->v.k == CT_CONST || (v->v.k == CT_CODE && v->v.node >= 0)) &&
+      nt_kind(nt, par) != NK_DefinedNode && nt_kind(nt, par) != NK_BlockArgumentNode &&
+      b->e->self_const_stays && b->e->self_const_stays(b->e->host, v->v.node)) {
+    if (b->apply) {
+      const char *cn = nt_str(nt, v->v.node, "qc_orig_name");
+      if (!cn) cn = nt_str(nt, v->v.node, "name");
+      nt_node_reset_keep_loc(nt, id, "ConstantReadNode");
+      nt_node_set_str(nt, id, "name", cn);
+    }
     return 1;
   }
   /* (a value the run does not know, read by a define_method's block or a statement left as written: the hidden local
@@ -5931,7 +5966,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     return -1;
   /* run it: self the class, the parameters the call's values; the macros
      it calls in turn run in frames of their own */
-  CtMacroHost mh = { c, cls, p, h, 0, more, opaque_writes > 1 };
+  CtMacroHost mh = { c, cls, p, h, 0, more, opaque_writes > 1, call };
   if (ct_macro_def(&mh, name) < 0) {
     /* (the second try follows an alias to its def; -2: no macro to run on either try) */
     CtMacroHost wide = mh;
@@ -5941,6 +5976,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_read = ct_macro_self_read; e.self_class = ct_macro_class; e.self_class_below = ct_macro_class_below; e.self_class_plain = ct_macro_class_plain; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
+  e.self_const_stays = ct_macro_const_stays;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;

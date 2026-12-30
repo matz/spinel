@@ -46,7 +46,8 @@ typedef enum {
   CT_VALUE = 0,  /* mv */
   CT_CONST,      /* the constant the node `node` reads (ConstantRead / ConstantPath) */
   CT_CLASS,      /* the class `cls` the evaluation made (CtEnv.cls) */
-  CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE) */
+  CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE); node: the read of a constant
+                    that stays (CtEnv.self_const_stays) whose value it is, or -1 */
   CT_PLACE,      /* `caller_locations(1, 1).first` in the frame call `node` runs, read only for a text's file and line */
   CT_METHOD,     /* an object the write that keeps it makes: `instance_method(name)` of self, name one the run knows, which the
                     write names (CtFx.foldv), or a lambda or a proc written there */
@@ -178,6 +179,10 @@ typedef struct {
   /* macro mode: is constant read `node` the core class or module of its name (`Symbol`), and no constant of the
      program's? eqq: and has it the core Module#===, no singleton method of its own? */
   int (*self_core_class)(void *host, int node, int eqq);
+  /* ...and whether constant read `node`, left a name, reads the same object
+     where the call stands, whenever the code there runs (`opt :a, String`):
+     a kept block may then read it for the parameter that holds it */
+  int (*self_const_stays)(void *host, int node);
   /* macro mode: may statement or code `stmt`, run as written, reach a send
      of a computed name, which may run any method of the program's: one that
      changes any object the run holds (ct_residual_opaque) */

@@ -1172,7 +1172,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
     CtFx *f = ct_fx(e, CT_FX_CODE, node);
     f->block = blk;
     f->cls = ++e->ntmp;
-    out->k = CT_CODE; out->tmp = f->cls;
+    out->k = CT_CODE; out->tmp = f->cls; out->node = -1;
     ct_ivars_open(e);
     return 1;
   }
@@ -1287,25 +1287,29 @@ static int ct_step(CtEnv *e) {
    positional ones into pv (*np), a trailing keyword hash's into kn / kv
    (*nk), CT_ARGS of each at most. 0 for one not known, or of another kind
    (a splat, `**`, a block argument, a repeated key) */
+/* is v a constant the run knows by its read alone, one that reads the same where the call stands (CtEnv.self_const_stays) */
+static int ct_const_stays(const CtEnv *e, const CtVal *v) {
+  return v->k == CT_CONST && e->self_const_stays && e->self_const_stays(e->host, v->node);
+}
 /* argument node's value into *v. With CtEnv.more, one of the class body's
    call that the run does not know, or that is an object two class variables
    may share, is a hidden local's, written where the call stands */
 static int ct_arg_value(const NodeTable *nt, CtEnv *e, int node, CtVal *v) {
   int eval_ok = ct_eval(nt, e, node, v);
-  int known = eval_ok && v->k == CT_VALUE;
-  if (!e->more) return known;
+  int known = eval_ok && v->k == CT_VALUE, stays = eval_ok && ct_const_stays(e, v);
+  if (!e->more) return known || stays;
   if (known && (v->mv.k != MV_ARR && v->mv.k != MV_HASH && v->mv.k != MV_REF && (v->mv.k != MV_STR || (v->mv.frozen && v->mv.lit)))) return 1;
-  if (e->depth) return eval_ok && (v->k == CT_VALUE || v->k == CT_CODE || v->k == CT_PLACE);
+  if (e->depth) return eval_ok && (v->k == CT_VALUE || v->k == CT_CODE || v->k == CT_PLACE || stays);
   if (!known) {
     int cls = eval_ok && ct_named(e, v, &(CtNamed){0});   /* (a class's name: its read runs nothing) */
-    memset(v, 0, sizeof *v);
-    v->k = CT_CODE;
-    if (!cls) ct_ivars_open(e);
+    int read = stays ? v->node : -1;
+    memset(v, 0, sizeof *v); v->k = CT_CODE; v->node = read;
+    if (!stays && !cls) ct_ivars_open(e);
   }
   CtFx *f = ct_fx(e, CT_FX_CODE, node);
   f->block = node;
   f->cls = v->tmp = ++e->ntmp;
-  f->names = known;
+  f->names = known || stays;
   return 1;
 }
 static int ct_call_values(const NodeTable *nt, CtEnv *e, int call, CtVal *pv, int *np, const char **kn, CtVal *kv, int *nk) {
@@ -1498,7 +1502,7 @@ static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken
 /* *d: the hidden local that holds expression node's value, written where the call stands */
 static void ct_hidden_value(CtEnv *e, int node, CtVal *d) {
   memset(d, 0, sizeof *d);
-  d->k = CT_CODE;
+  d->k = CT_CODE; d->node = -1;
   CtFx *f = ct_fx(e, CT_FX_CODE, node);
   f->block = node;
   f->cls = d->tmp = ++e->ntmp;
@@ -1509,7 +1513,7 @@ static void ct_hidden_value(CtEnv *e, int node, CtVal *d) {
    class there. */
 static int ct_default_value(const NodeTable *nt, CtEnv *e, int node, CtVal *d) {
   if (!ct_eval(nt, e, node, d)) return 0;
-  if (d->k == CT_VALUE) return 1;
+  if (d->k == CT_VALUE || ct_const_stays(e, d)) return 1;
   if (!e->more || d->k != CT_CONST || nt_kind(nt, node) != NK_ConstantReadNode) return 0;
   ct_hidden_value(e, node, d);
   return 1;

@@ -547,6 +547,10 @@ VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
 VALUE rb_Rational(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_Rational"); }
 VALUE rb_complex_new(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_complex_new"); }
+struct timespec rb_time_timespec(VALUE v) { (void)v;DENIED("rb_time_timespec"); }
+struct timespec rb_time_timespec_interval(VALUE v) { (void)v;DENIED("rb_time_timespec_interval"); }
+struct timeval rb_time_timeval(VALUE v) { (void)v;DENIED("rb_time_timeval"); }
+struct timeval rb_time_interval(VALUE v) { (void)v;DENIED("rb_time_interval"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
 VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }

@@ -552,6 +552,44 @@ VALUE rb_Rational(VALUE a,VALUE b) {
 VALUE rb_complex_new(VALUE a,VALUE b) {
     return sp_cext_value(sp_marv_box_complex(sp_cext_rbval(a),sp_cext_rbval(b)));
 }
+static struct timespec time_parts(VALUE value, int interval) {
+    sp_RbVal v = sp_cext_rbval(value);
+    int64_t sec;
+    long ns = 0;
+    if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) {
+        sec = NUM2LL(value);
+    } else if (v.tag == SP_TAG_FLT) {
+        double whole, frac = modf(v.v.f, &whole);
+        if (interval && v.v.f < 0) rb_raise(rb_eArgError, "time interval must not be negative");
+        if (!(whole >= -0x1p63 && whole < 0x1p63)) rb_raise(rb_eRangeError, "%f out of Time range", v.v.f);
+        sec = (int64_t)whole;
+        ns = (long)round(frac * 1e9);
+        if (ns < 0) { ns += 1000000000; sec--; }
+        if (ns == 1000000000) { ns = 0; sec++; }
+    } else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL) {
+        sp_Rational *r = v.v.p;
+        sp_Time t = sp_timev_at_div(r->num, r->den);
+        sec = t.tv_sec;
+        ns = t.tv_nsec;
+    } else if (!interval && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME) {
+        sp_Time *t = v.v.p;
+        sec = t->tv_sec;
+        ns = t->tv_nsec;
+    } else {
+        rb_raise(rb_eTypeError, "can't convert %s into %s", rb_obj_classname(value), interval ? "time interval" : "time");
+    }
+    if (interval && sec < 0) rb_raise(rb_eArgError, "time interval must not be negative");
+    if ((int64_t)(time_t)sec != sec) rb_raise(rb_eRangeError, "time out of range");
+    return (struct timespec){.tv_sec = (time_t)sec, .tv_nsec = ns};
+}
+static struct timeval as_timeval(struct timespec t) {
+    return (struct timeval){.tv_sec = t.tv_sec, .tv_usec = t.tv_nsec / 1000};
+}
+struct timespec rb_time_timespec(VALUE v) { return time_parts(v, 0); }
+struct timespec rb_time_timespec_interval(VALUE v) { return time_parts(v, 1); }
+struct timeval rb_time_timeval(VALUE v) { return as_timeval(time_parts(v, 0)); }
+struct timeval rb_time_interval(VALUE v) { return as_timeval(time_parts(v, 1)); }
+
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_cext_rbval(v))); }
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }

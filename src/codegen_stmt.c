@@ -2194,7 +2194,7 @@ static void emit_unbound_strbuf_value(Compiler *c, int v, Buf *b) {
      that it takes a copy of the receiver's variables, as CRuby's does
      (sp_String_dup_h); wrapped fresh below, the copy had no object to land
      on */
-  if (c->bivar_table && (call == CSV_DUP || call == CSV_CLONE) &&
+  if ((c->bivar_table || ext_classes_on()) && (call == CSV_DUP || call == CSV_CLONE) &&
       ty_is_string(repr_as_ty(c, nt_ref(c->nt, inner, "receiver")))) {
     buf_puts(b, "sp_String_dup_h(");
     emit_strbuf_handle_of(c, nt_ref(c->nt, inner, "receiver"), b);
@@ -4148,7 +4148,7 @@ int static_isa_cond(Compiler *c, int pred) {
       (rt == TY_INT || rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_BOOL ||
        rt == TY_SYMBOL || rt == TY_STRING) &&
       target_name && !is_builtin_class_name(target_name)) {
-    if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return -1;
+    if (nt_kind(nt, recv) != NK_LocalVariableReadNode || ty_matches_class(c, rt, target_name, target, 0) < 0) return -1;
     for (int k = 0; k < c->nclasses; k++) {
       if (!c->classes[k].name || !is_builtin_class_name(c->classes[k].name)) continue;
       for (int m = 0; m < c->classes[k].nincluded_mods; m++)

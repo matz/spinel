@@ -10463,8 +10463,13 @@ sp_bool sp_poly_eql_strict_slow(sp_RbVal a, sp_RbVal b) {
   return sp_eql_strict_inner(a, b, 0);
 }
 
+sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k) {
+  v = sp_arr_res(v);
+  return sp_ext_cls_le_fn && sp_ext_object_p(v) && sp_ext_cls_le_fn(sp_poly_class_val(v), k);
+}
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) { v = sp_arr_res(v);
   if (!cn) return FALSE;
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && sp_ext_object_is_a(v, (sp_Class){SP_CLASS_BY_NAME, cn})) return TRUE;
   if (strcmp(cn, "BasicObject") == 0) return TRUE;
   /* a BasicObject.new is no Object and no Kernel */
   if (strcmp(cn, "Object") == 0 || strcmp(cn, "Kernel") == 0) {

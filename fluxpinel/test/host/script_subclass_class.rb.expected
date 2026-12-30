@@ -1,0 +1,73 @@
+-- a copy
+arr| [true, true, false, true]
+arr to_a| [true, true, false, true]
+responds| [true, false]
+responds to_a| [true, false]
+responds_top| NotImplementedError FxAsks.responds_top takes a copy of an object of Stack, and can ask it for respond_to?(:top), which the script changes: give it a plain Array (to_a)
+responds_top to_a| false
+comparable| NotImplementedError FxAsks.comparable takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+comparable to_a| false
+chosen| 2
+chosen to_a| 2
+chosen_by| NotImplementedError FxAsks.chosen_by takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+chosen_by to_a| 2
+tags| NotImplementedError FxAsks.tags takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+tags to_a| false
+named| NotImplementedError FxAsks.named takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+named to_a| "Array"
+via| NotImplementedError FxAsks.via takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+via to_a| "Array"
+copied| NotImplementedError FxAsks.copied takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+copied to_a| "Array"
+field| NotImplementedError FxAsks.field takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+field to_a| nil
+total| 3
+total to_a| 3
+-- the object, of a static type
+text| ["Name", "Name", "Name", true, false, 7]
+text plain| ["String", "String", "String", true, true, nil]
+text_dup| [Name, "ab", 7, false]
+mixed| ["Stack", "Stack", "Stack", true, false, [:@v]]
+mixed plain| ["Array", "Array", "Array", true, true, []]
+text_tags| [[true, true, false, true, 1, 1], [false, false, false, false, 2, 2], [false, false, true, false, 2, 2]]
+mixed_tags| [[true, true, false, false, 1, 1], [false, false, false, true, 2, 2], [false, false, true, false, 2, 2]]
+mixed_dup| [Stack, [1, "a", nil, 3], 7, [1, "a", nil]]
+-- the object, boxed
+Stack| ["Stack", "Stack", "Stack", false, 7, [:@v], true]
+Stack dup| Stack
+Stack isa| ["1111", "1010", "0000", "0000", "0000", "0000", "1010", "1010"]
+Conf| ["Conf", "Conf", "Conf", false, 7, [:@v], true]
+Conf dup| Conf
+Conf isa| ["1111", "0000", "1010", "0000", "0000", "0000", "1010", "0000"]
+Name| ["Name", "Name", "Name", false, 7, [:@v], true]
+Name dup| Name
+Name isa| ["1111", "0000", "0000", "1010", "0000", "0000", "1010", "1010"]
+Moment| ["Moment", "Moment", "Moment", false, 7, [:@v], true]
+Moment dup| Moment
+Moment isa| ["1111", "0000", "0000", "0000", "1010", "0000", "1010", "1010"]
+Plain| ["Plain", "Plain", "Plain", false, 7, [:@v], true]
+Plain dup| Plain
+Plain isa| ["1111", "0000", "0000", "0000", "0000", "1111", "1010", "0000"]
+Under| ["Under", "Under", "Under", false, 7, [:@v], true]
+Under dup| Under
+Under isa| ["1111", "0000", "0000", "0000", "0000", "1010", "1010", "0000"]
+Array| ["Array", "Array", "Array", false, nil, [], false]
+Array dup| Array
+Array isa| ["1111", "1111", "0000", "0000", "0000", "0000", "1010", "0000"]
+Hash| ["Hash", "Hash", "Hash", false, nil, [], false]
+Hash dup| Hash
+Hash isa| ["1111", "0000", "1111", "0000", "0000", "0000", "1010", "0000"]
+String| ["String", "String", "String", false, nil, [], false]
+String dup| String
+String isa| ["1111", "0000", "0000", "1111", "0000", "0000", "1010", "1010"]
+Integer| ["Integer", "Integer", "Integer", true, nil, [], false]
+Integer dup| Integer
+Integer isa| ["1111", "0000", "0000", "0000", "0000", "0000", "1010", "1010"]
+NilClass| ["NilClass", "NilClass", "NilClass", true, nil, [], false]
+NilClass dup| NilClass
+NilClass isa| ["1111", "0000", "0000", "0000", "0000", "0000", "1010", "0000"]
+set| [5, 5, [:@w]]
+set array| [5, 5, [:@w]]
+set frozen| FrozenError
+set frozen array| FrozenError
+anonymous| nil

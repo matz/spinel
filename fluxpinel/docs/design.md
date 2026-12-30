@@ -2934,7 +2934,24 @@ owns the socket, and gives each line to the session.
       it is an error as one that the method keeps.
     - The changes of a method that answers something else, or that raises,
       stay in the copy, as with a plain Array.
+    - It can ask the copy for its class, or for what only the object has
+      (`class`, `instance_of?`, `is_a?` or a `when` with a module or a class
+      that is not one of the builtin ones, `dup.class`, an instance
+      variable): `NotImplementedError`, "... can ask it for its class or for
+      what the class has, which a plain Array does not: give it a plain
+      Array (to_a)" (`ext_asks_copy`). `is_a?(Array)` is no such question,
+      and `respond_to?(:size)` is one only where the script's class has a
+      method of that name.
   - A plain Array or Hash passes as before.
+  - An object that AOT code has as itself (boxed, a String, an Array or Hash
+    of mixed elements) answers for its own class: `class`, `is_a?`, `===`,
+    `case`, `instance_of?`, `superclass`, `dup` and `clone`, and the instance
+    variables. The runtime asks Fluxpinel for them (`sp_ext_cls_name_fn`,
+    `sp_ext_cls_super_fn`, `sp_ext_cls_le_fn`, `sp_ext_object_fn`). The same
+    hooks answer for an object of any other class of the script. Where AOT
+    code asks this of a String or an Array of mixed elements that is in no
+    variable, and it is such an object, it is a `NotImplementedError`: "put
+    it in a local variable first".
   - A method that only the script's class has (`Title#shout`) is a
     NoMethodError in AOT code, and `respond_to?` answers false there.
 

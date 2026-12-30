@@ -2894,6 +2894,8 @@ static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *
 static inline sp_bool sp_ext_sub_p(sp_RbVal v) {
   return SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn(v) >= 0;
 }
+/* Is v an object of a class of the host whose ancestors have k? */
+sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);
 /* Is v an object of a class of the host, of any superclass? */
 static inline sp_bool sp_ext_object_p(sp_RbVal v) {
   sp_bool ok = FALSE;
@@ -10130,6 +10132,11 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_copy_obj(const void *from, const voi
 SP_UNUSED static SP_O0_INLINE sp_String *sp_String_dup_h(sp_String *src, int clone) {
   if (!src) return NULL;
   SP_GC_ROOT(src);
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL)) {   /* an object of a host's class is copied as one */
+    sp_bool ok = FALSE;
+    sp_RbVal r = sp_ext_object_fn(sp_box_obj(src, SP_BUILTIN_STRBUF), clone ? "clone" : "dup", 0, NULL, &ok);
+    if (ok) return sp_poly_as_strbuf(r);
+  }
   const char *bytes = sp_str_dup(sp_String_cstr(src));
   SP_GC_ROOT_STR(bytes);
   if (clone && sp_String_is_frozen(src)) bytes = sp_str_freeze_val(bytes);

@@ -2979,6 +2979,14 @@ static void fx_hook_ext_sub_u(sp_RbVal v, const char *name, int typed, const cha
   static const char *const time[] = { "eql?", "hash", NULL };
   const FxClass *k = fx_class_of(v);
   if (!k || k->cls_id < FX_CLS_BASE) return;
+  if (name[0] == '?' && at) {   /* `respond_to?` of a copy (ext_asks_copy) */
+    const FxMethod *own = fx_find_method(k, sp_sym_intern(name + 1));
+    if (own ? own->owner->cls_id >= FX_CLS_BASE : fx_undef_in(k, sp_sym_intern(name + 1), 0))
+      sp_raise_cls("NotImplementedError",
+                   sp_sprintf("%s takes a copy of an object of %s, and can ask it for respond_to?(:%s), which the script changes: give it a plain %s (%s)",
+                              at, k->name, name + 1, fx_builtin_base(k)->name, v.cls_id == SP_BUILTIN_POLY_POLY_HASH ? "to_h" : "to_a"));
+    return;
+  }
   if (name[0] == '?')   /* the class of a value that is in no variable (ext_sub_class_views) */
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("compiled code asks an object of %s for its class where it has it as %s: put it in a local variable first",
@@ -3019,6 +3027,10 @@ static sp_RbVal fx_ext_sub_pass_u(sp_RbVal v, sp_RbVal copy, const char *at, con
   if (!k || k->cls_id < FX_CLS_BASE) return sp_box_nil();
   for (; *names; names++) fx_hook_ext_sub_u(v, *names, 1, at);
   const int hash = v.cls_id == SP_BUILTIN_POLY_POLY_HASH;
+  if (kept == 2)
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("%s takes a copy of an object of %s, and can ask it for its class or for what the class has, which a plain %s does not: give it a plain %s (%s)",
+                            at, k->name, fx_builtin_base(k)->name, fx_builtin_base(k)->name, hash ? "to_h" : "to_a"));
   if (kept) {
     const char *base = fx_builtin_base(k)->name;
     sp_raise_cls("NotImplementedError",
@@ -3604,7 +3616,7 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(h);
   FxObject *o = (FxObject *)h.v.p;
   /* a frozen object: an ivar, an attr writer or a Struct member */
-  if (fx_is_fx_object(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
+  if (fx_is_fx_object(self) ? sp_gc_is_frozen(self.v.p) : sp_poly_frozen(self)) fx_raise_frozen(self);
   int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 1);
   int old_len = o->iv ? (int)o->iv->len : 0;
   int was_absent = slot >= old_len || fx_ivar_gone(o->iv->data[slot]);

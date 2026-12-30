@@ -33704,7 +33704,10 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
       }
       else if (!is_builtin_reopen(c->classes[i].name) && c->classes[i].is_anon_struct)
         buf_printf(b, "case %d:return NULL;", i);
-    buf_puts(b, "default:break;} return sp_class_to_s(c); }\n\n");
+    buf_puts(b, "default:break;} ");
+    /* (a class of the host with no name has a display that is no constant's) */
+    if (ext_classes_on()) buf_puts(b, "if (sp_ext_cls_name_fn) { const char *n = sp_class_to_s(c); return *n == '#' ? NULL : n; } ");
+    buf_puts(b, "return sp_class_to_s(c); }\n\n");
     if (c->has_anonymous_classes) {
       /* a value carrying a name that is no Class.new class's names nothing */
       if (temporary_names)

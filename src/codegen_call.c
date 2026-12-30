@@ -20806,6 +20806,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
       emit_exc_box_isa_arms(c, cid, v, exact, &first, b);
       if (first) buf_puts(b, "0");
       buf_puts(b, "))");
+      if (!exact && ext_classes_on()) buf_printf(b, " || sp_ext_object_is_a(%s, (sp_Class){%d})", v, cid);
       if (ext) {
         buf_printf(b, " || (%s.tag == SP_TAG_CLASS && (", v);
         int any = 0;

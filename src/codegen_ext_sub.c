@@ -189,7 +189,9 @@ typedef struct {
   ExtLocal *v; int n, cap;
   ExtCall *calls; int ncalls, ccap;
   SpNameList names;   /* called on a copy */
-  int kept;           /* a copy goes where the host can meet it, or where this walk does not follow */
+  SpNameList responds; /* the names a copy is asked respond_to? for */
+  int kept;           /* bit 0: a copy goes where the host can meet it, or where this walk does not follow; bit 1: it is
+                         asked for its class, or for what only the object has (ext_asks_copy) */
   unsigned answers;   /* bits of what the method itself can answer: 1 << EXT_* */
 } ExtWalk;
 
@@ -300,6 +302,46 @@ static void ext_walk_answer(ExtWalk *w, int id, int at, int holds) {
       ext_walk_value(w, w->calls[i].call, holds);
     }
 }
+/* Is node id the name of a class that a copy is one of exactly when the object is? (a module such as Comparable, which
+   the host's class can include, is none) */
+static int ext_builtin_const(Compiler *c, int id) {
+  static const char *const names[] = { "Array", "Hash", "Enumerable", "Object", "Kernel", "BasicObject", "String", "Symbol",
+    "Integer", "Float", "Numeric", "Rational", "Complex", "NilClass", "TrueClass", "FalseClass", "Range", "Regexp", "Proc",
+    "Struct", "Time", "Class", "Module", "Exception", "StandardError", "IO", "Set", NULL };
+  if (id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode || !str_in(nt_str(c->nt, id, "name"), names)) return 0;
+  int k = const_node_class_index(c, id);
+  return k < 0 || class_is_builtin_reopen(c, k);
+}
+/* Call id on a copy: does it answer otherwise than on the object? `is_a?(Array)` does not, and `respond_to?(:size)`
+   only where the host's class has the name (?size, for the pass) */
+static void ext_asks_copy(ExtWalk *w, int id, const char *name) {
+  static const char *const of_class[] = { "is_a?", "kind_of?", NULL };
+  static const char *const responds[] = { "respond_to?", NULL };
+  Compiler *c = ext_reads.c;
+  int n = 0;
+  const int *av = nt_call_args(c->nt, id, &n);
+  if (!str_in(name, ext_class_asks) || (n == 1 && str_in(name, of_class) && ext_builtin_const(c, av[0]))) return;
+  if (n == 1 && str_in(name, responds) && nt_kind(c->nt, av[0]) == NK_SymbolNode) {
+    sp_namelist_add(&w->responds, nt_str(c->nt, av[0], "value"), 8);
+    sp_namelist_add(&w->names, "respond_to_missing?", 8);
+    return;
+  }
+  w->kept |= 2;
+}
+static int ext_when_plain(NodeKind k) {
+  return nt_is_simple_literal_kind(k) || k == NK_RangeNode || k == NK_RegularExpressionNode || k == NK_ArrayNode || k == NK_HashNode;
+}
+/* Does a `when` of case id ask for a class that only the object is one of? */
+static int ext_when_asks(Compiler *c, int id) {
+  int nw = 0, n = 0;
+  const int *ws = nt_arr(c->nt, id, "conditions", &nw);
+  for (int i = 0; i < nw; i++) {
+    const int *cs = nt_arr(c->nt, ws[i], "conditions", &n);
+    for (int j = 0; j < n; j++)
+      if (!ext_builtin_const(c, cs[j]) && !ext_when_plain(nt_kind(c->nt, cs[j]))) return 1;
+  }
+  return 0;
+}
 /* The value of node id, which holds the host's object: what its place does with it */
 static void ext_walk_value(ExtWalk *w, int id, int holds) {
   /* the methods that answer their receiver */
@@ -310,7 +352,7 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
   /* ...and those that keep it, or call any name on it */
   static const char *const keeps[] = { "to_enum", "enum_for", "lazy", "method", "public_method", "extend",
     "instance_variable_set", "singleton_class", "define_singleton_method", "instance_eval", "instance_exec", "then",
-    "yield_self", "tap", "send", "__send__", "public_send", "cycle", NULL };
+    "yield_self", "tap", "send", "__send__", "public_send", "cycle", "equal?", NULL };
   /* a copy, and what is plain in CRuby too */
   static const char *const copies[] = { "dup", "clone", NULL };
   static const char *const hash_copies[] = { "merge", NULL };
@@ -325,6 +367,9 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
   const int copied = holds == EXT_COPY || holds == EXT_RECOPY;
   for (int up = ext_reads.par[id]; up >= 0; id = up, up = ext_reads.par[id]) {
     int n = 0;
+    /* (a receiver that the probes of its respond_to? share) */
+    int probe = nt_kind(nt, up) == NK_ArgumentsNode && ext_reads.par[up] >= 0 ? ext_reads.par[up] : up;
+    if (nt_pass_flag(nt, probe, NT_PF_RT_PROBE) && ext_reads.par[probe] >= 0) up = ext_reads.par[probe];
     switch (nt_kind(nt, up)) {
       case NK_StatementsNode: {
         const int *b = nt_arr(nt, up, "body", &n);
@@ -346,7 +391,10 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
         continue;
       }
       case NK_CaseNode:
-        if (nt_ref(nt, up, "predicate") == id) return;
+        if (nt_ref(nt, up, "predicate") == id) {
+          if (copied && ext_when_asks(c, up)) w->kept |= 2;
+          return;
+        }
         continue;
       case NK_ForNode:
         if (nt_ref(nt, up, "collection") != id) return;
@@ -377,6 +425,7 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
         if (!name) name = nt_str(nt, up, "name");
         if (nt_ref(nt, up, "receiver") != id || !name || str_in(name, keeps) || cplan_user(c, up).mi >= 0) break;
         if (copied) sp_namelist_add(&w->names, name, 8);
+        if (copied) ext_asks_copy(w, up, nt_str(nt, up, "name"));
         size_t len = strlen(name);
         if (str_in(name, copies) || (str_in(name, hash_copies) && ty_is_hash(repr_as_ty(c, id)))) {
           if (copied) { ext_walk_value(w, up, EXT_RECOPY); return; }
@@ -423,7 +472,7 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
           ext_walk_local(w, mi, pn, holds);
           return;
         }
-        if (holds == EXT_SELF && repr_as_ty(c, id) != TY_STRING && ext_call_copies(c, call)) w->kept = 1;
+        if (holds == EXT_SELF && repr_as_ty(c, id) != TY_STRING && ext_call_copies(c, call)) w->kept |= 1;
         if (nt_kind(nt, call) != NK_CallNode || cplan_user(c, call).mi >= 0) break;
         const char *name = nt_str(nt, call, "name");
         int recv = nt_ref(nt, call, "receiver");
@@ -435,6 +484,7 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
           if (nt_arr(nt, up, "arguments", &n), n == 1) { id = call; up = call; continue; }
           break;
         }
+        if (sp_streq(name, "===") && ext_builtin_const(c, recv)) return;
         if (str_in(name, reads) && (recv < 0 ? *name == 'p' && name[1] == 'u' : repr_of(c, recv).kind != RK_BOXED)) return;
         break;
       }
@@ -459,14 +509,14 @@ static ExtWalk ext_walk_param(Compiler *c, int si, const char *name) {
       NodeKind k = nt_kind(c->nt, id);
       if (k == NK_ForwardingSuperNode) { w.kept |= copied; continue; }
       if (!sp_streq(nt_str(c->nt, id, "name"), l.name)) continue;
-      if (copied && ext_in_kept_block(c, id)) w.kept = 1;
+      if (copied && ext_in_kept_block(c, id)) w.kept |= 1;
       if (k != NK_LocalVariableOperatorWriteNode) ext_walk_value(&w, id, l.holds);
       else if (copied) sp_namelist_add(&w.names, nt_str(c->nt, id, "binary_operator"), 8);
     }
   }
   /* only the thunk's own copy goes back as the object: one made on the way cannot, nor one that can be `to_a`'s */
-  if (w.answers & (1u << EXT_RECOPY)) w.kept = 1;
-  if ((w.answers & (1u << EXT_COPY)) && (w.answers & (1u << EXT_PLAIN))) w.kept = 1;
+  if (w.answers & (1u << EXT_RECOPY)) w.kept |= 1;
+  if ((w.answers & (1u << EXT_COPY)) && (w.answers & (1u << EXT_PLAIN))) w.kept |= 1;
   free(w.v);
   free(w.calls);
   return w;
@@ -479,12 +529,13 @@ int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const ch
   ExtWalk w = ext_walk_param(c, si, name);
   const Scope *sc = &c->scopes[si];
   int back = slot && !w.kept && (w.answers & (1u << EXT_COPY));
-  if (!slot && (w.answers & (1u << EXT_COPY))) w.kept = 1;
+  if (!slot && (w.answers & (1u << EXT_COPY))) w.kept |= 1;
   LocalVar *lv = scope_local(&c->scopes[si], name);
-  if (w.names.n || w.kept || back) {
+  if (w.names.n || w.responds.n || w.kept || back) {
     if (back) buf_printf(b, "  sp_RbVal _w%d = sp_box_nil();\n  SP_GC_ROOT_RBVAL(_w%d);\n", p, p);
     buf_puts(b, "  if (SP_UNLIKELY(sp_ext_sub_live)) {\n    static const char *const _names[] = { ");
     for (int i = 0; i < w.names.n; i++) { buf_puts(b, "\""); emit_c_escaped(b, w.names.v[i]); buf_puts(b, "\", "); }
+    for (int i = 0; i < w.responds.n; i++) { buf_puts(b, "\"?"); emit_c_escaped(b, w.responds.v[i]); buf_puts(b, "\", "); }
     buf_puts(b, "NULL };\n    ");
     if (back) buf_printf(b, "_w%d = ", p);
     buf_printf(b, "sp_ext_sub_pass_fn(%s, ", ex);
@@ -495,6 +546,7 @@ int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const ch
     buf_printf(b, "\", _names, %d);\n  }\n", w.kept);
   }
   sp_namelist_free(&w.names);
+  sp_namelist_free(&w.responds);
   return back != 0;
 }
 /* The same for the keywords of the call, in the Hash kw, that method scope si takes as copies */

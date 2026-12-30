@@ -1010,7 +1010,8 @@ extern int (*sp_bsub_cls_fn)(sp_RbVal v);
    ahead would not run. */
 extern int sp_ext_sub_live;
 extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed);   /* (typed: the call asks no hook, `s == "a"` of a String) */
-/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it. The
+/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it (bit 0),
+   or ask it for its class (bit 1). The
    answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
    value that is no such object */
 extern sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept);

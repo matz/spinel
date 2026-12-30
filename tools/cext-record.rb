@@ -102,6 +102,7 @@ module CextRecord
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append rb_Float
+               rb_reg_match
                rb_to_symbol
                rb_range_values
                rb_ary_each].freeze
@@ -190,6 +191,7 @@ module CextRecord
     rb_str_inspect rb_str_dump
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
+    rb_reg_match
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
     rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
@@ -303,6 +305,9 @@ module CextRecord
       when "rb_Float"
         names.concat(%w[respond_to? to_f])
         arities.concat([0, 2])
+      when "rb_reg_match"
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1, 2])
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true

@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_re.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -968,6 +969,18 @@ ID rb_sym2id(VALUE symbol) {
 }
 VALUE rb_id2sym(ID id) { return ID2SYM(id); }
 VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
+VALUE rb_reg_match(VALUE regexp, VALUE text) {
+    sp_RbVal re = sp_cext_rbval(regexp);
+    if (re.tag != SP_TAG_OBJ || re.cls_id != SP_BUILTIN_REGEX)
+        rb_raise(rb_eTypeError, "expected Regexp");
+    if (SYMBOL_P(text)) text = rb_sym2str(text);
+    if (!NIL_P(text) && !RB_TYPE_P(text, T_STRING)) {
+        ID to_str = rb_intern("to_str");
+        int converts = rb_respond_to(text, to_str) || rb_obj_respond_to(text, to_str, 1);
+        text = sp_cext_to_str(text, converts ? rb_funcall(text, to_str, 0) : Qundef);
+    }
+    return sp_cext_value(sp_re_match_poly(re.v.p, NIL_P(text) ? NULL : RSTRING_PTR(text)));
+}
 VALUE rb_sym2str(VALUE symbol) {
     if(!SYMBOL_P(symbol))rb_raise(rb_eTypeError,"expected a Symbol");
     return sp_cext_value(sp_cext_sym2str((sp_sym)SYM2ID(symbol)));

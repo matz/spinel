@@ -672,6 +672,7 @@ ID rb_sym2id(VALUE v) { (void)v;DENIED("rb_sym2id"); }
 VALUE rb_id2sym(ID id) { (void)id;DENIED("rb_id2sym"); }
 VALUE rb_id2str(ID id) { (void)id;DENIED("rb_id2str"); }
 VALUE rb_sym_to_s(VALUE v) { (void)v;DENIED("rb_sym_to_s"); }
+VALUE rb_reg_match(VALUE re, VALUE text) { (void)re;(void)text;DENIED("rb_reg_match"); }
 VALUE rb_sym2str(VALUE v) { (void)v;DENIED("rb_sym2str"); }
 VALUE rb_str_plus(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_plus"); }
 int rb_str_cmp(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_cmp"); }

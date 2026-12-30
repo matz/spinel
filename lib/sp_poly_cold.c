@@ -23475,11 +23475,13 @@ sp_Enumerator *sp_lazy_zip_src(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_each_only(v)) return sp_Enumerator_new_from(v);
   return sp_poly_lazy_src(v);
 }
-/* (hi_int: the other end is surely an Integer, which no String or Symbol makes a Range with) */
-sp_int sp_lazy_range_first(sp_RbVal lo, int hi_int) {
+/* (hi_int: the other end is surely an Integer, which no String or Symbol makes a Range with. read: a member is
+   asked for; where none is, as by first(0), a start that can't be walked from is no error) */
+sp_int sp_lazy_range_first(sp_RbVal lo, int hi_int, int read) {
+  if (hi_int && (lo.tag == SP_TAG_SYM || sp_rbval_is_string(lo))) sp_raise_cls("ArgumentError", "bad value for range");
+  if (!read) return 0;
   if (lo.tag == SP_TAG_FLT) sp_raise_cls("TypeError", "can't iterate from Float");
   if (lo.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
-  if (hi_int && (lo.tag == SP_TAG_SYM || sp_rbval_is_string(lo))) sp_raise_cls("ArgumentError", "bad value for range");
   return sp_poly_arg_int_chk(lo);
 }
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v) { v = sp_arr_res(v);

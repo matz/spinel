@@ -17,3 +17,11 @@ def evens(from, to) = (from..to).lazy.select(&:even?).first(2)
 try { evens(1, 9) }
 try { evens(1.0, 9) }
 try { evens(nil, 9) }
+
+# where nothing is read, only a String or a Symbol beside an Integer end is
+# wrong: no Range is made of those
+[1, 1.5, nil, "a", :a].each do |x|
+  try { (x..3).lazy.map { |v| v }.first(0) }
+  try { (x...3).lazy.select { |v| v }.take(0).to_a }
+  try { (x..3).lazy.map { |v| v }.take(1).first(1) }
+end

@@ -1021,12 +1021,22 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
   Compiler *c = P->c;
   P->tloop = ++g_tmp; P->tv = ++g_tmp;
   Buf lo_b = {0};
+  P->cbuf[0] = 0;
+  if (P->has_count) snprintf(P->cbuf, sizeof P->cbuf, " && sp_PolyArray_length(_t%d) < _t%d", P->tres, P->tn);
+  /* The last accepted item still passes through downstream stages and
+     the tail flush. Only the next read depends on all take limits. */
+  Buf source_limit = {0};
+  buf_puts(&source_limit, P->cbuf);
+  for (int oi = 0; oi < P->nops; oi++)
+    if (P->ops[oi].kind == OP_TAKE)
+      buf_printf(&source_limit, " && _t%d < _t%d", P->ops[oi].cnt, P->ops[oi].lim);
+  const char *limit = source_limit.p ? source_limit.p : "";
   /* the bounds are C ints: a poly endpoint (a lazy block param) unboxes (#3583) */
   if (P->src_is_range && P->lo_bind >= 0) {
     Buf lb = {0};
     if (repr_of(c, P->left_n).kind == RK_BOXED) {
       buf_puts(&lb, "sp_lazy_range_first("); emit_boxed(c, P->left_n, &lb);
-      buf_printf(&lb, ", %d)", P->right >= 0 && repr_of(c, P->right).kind != RK_BOXED);
+      buf_printf(&lb, ", %d, 1%s)", P->right >= 0 && repr_of(c, P->right).kind != RK_BOXED, limit);
     }
     else emit_int_expr(c, P->left_n, &lb);
     P->tlo = ++g_tmp; emit_indent(g_pre, g_indent);
@@ -1045,16 +1055,6 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
     if (P->src_range_literal) buf_printf(&lo_b, "_t%d", P->tlo);
     else buf_printf(&lo_b, "_t%d.first", P->trange);
   }
-  P->cbuf[0] = 0;
-  if (P->has_count) snprintf(P->cbuf, sizeof P->cbuf, " && sp_PolyArray_length(_t%d) < _t%d", P->tres, P->tn);
-  /* The last accepted item still passes through downstream stages and
-     the tail flush. Only the next read depends on all take limits. */
-  Buf source_limit = {0};
-  buf_puts(&source_limit, P->cbuf);
-  for (int oi = 0; oi < P->nops; oi++)
-    if (P->ops[oi].kind == OP_TAKE)
-      buf_printf(&source_limit, " && _t%d < _t%d", P->ops[oi].cnt, P->ops[oi].lim);
-  const char *limit = source_limit.p ? source_limit.p : "";
 
   if (P->src_is_range) {
     emit_indent(g_pre, g_indent);

@@ -6199,9 +6199,16 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
     if (!part) part = is_array ? sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1)
                                : sp_poly_to_s(e);
     if (part) {
-      /* A first String from to_str or to_s selects its encoding even if
-         empty. A nested Array (including to_ary) starts in US-ASCII. */
-      if (i == 0) st = is_array ? SP_STR_US_ASCII : sp_str_encoding_mode_of(part);
+      /* Nested arrays and built-in scalar text start in US-ASCII.
+         A high byte (e.g. in a Symbol) can still change it below.
+         A user conversion supplies its own encoding even when empty. */
+      if (i == 0) {
+        if (is_array || e.tag == SP_TAG_BOOL || e.tag == SP_TAG_FLT ||
+            e.tag == SP_TAG_BIGINT || e.tag == SP_TAG_SYM)
+          st = SP_STR_US_ASCII;
+        else
+          st = sp_str_encoding_mode_of(part);
+      }
       size_t plen = sp_str_byte_len(part);
       if (plen > 0) {
         sp_join_enc_step(&st, &acc_non_ascii, part, plen,

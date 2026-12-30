@@ -56,3 +56,15 @@ p [EmptyAscii.new, "x"].join.encoding.name
 p [EmptyBinary.new, "é"].join.encoding.name
 p [EmptyBinary.new, "x"].join("é").encoding.name
 p ["a", EmptyBinary.new].join.encoding.name
+
+# The first built-in conversion sets the encoding of a mixed Array.
+def mixed(value, tail)
+  p [value, tail].join.encoding.name
+end
+mixed(true, "a")
+mixed(false, "a".b)
+mixed(1.0, "a")
+mixed(:foo, "a".b)
+mixed(:é, "a")
+mixed(:foo, "é")
+mixed(false, "\xff".b)

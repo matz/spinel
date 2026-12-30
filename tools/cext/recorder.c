@@ -473,10 +473,23 @@ VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) {
 VALUE rb_any_to_s(VALUE v) { (void)v;DENIED("rb_any_to_s"); }
 VALUE sp_cext_obj_as_string(VALUE v,VALUE c) { (void)v;(void)c;DENIED("rb_obj_as_string"); }
 void rb_error_arity(int a,int mn,int mx) { (void)a;(void)mn;(void)mx;DENIED("rb_error_arity"); }
-VALUE rb_ary_new(void) { DENIED("rb_ary_new"); }
 VALUE rb_range_new(VALUE a,VALUE b,int x) { (void)a;(void)b;(void)x;DENIED("rb_range_new"); }
 int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;(void)x;DENIED("rb_range_values"); }
-VALUE rb_hash_new(void) { DENIED("rb_hash_new"); }
+/* Init builds the contents again at runtime. Keep the identity and kind
+ * here for writes and constant bindings, and refuse reads. */
+static VALUE collection(int kind,long size,const char *api) {
+    if (size<0) refuse(api,"negative size");
+    Node *n=new_node();
+    n->opaque=kind;
+    return (VALUE)n;
+}
+static void check_write(VALUE v,int kind,const char *api) {
+    Node *n=node(v,api);
+    if (n->opaque!=kind) refuse(api,"wrong collection type");
+    if (n->frozen) refuse(api,"frozen collection");
+}
+VALUE rb_ary_new(void) { return collection(T_ARRAY,0,"rb_ary_new"); }
+VALUE rb_hash_new(void) { return collection(T_HASH,0,"rb_hash_new"); }
 char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
 void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
@@ -490,8 +503,8 @@ VALUE rb_enc_associate(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_enc_
 int rb_enc_str_asciicompat_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciicompat_p"); }
 int rb_enc_str_asciionly_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciionly_p"); }
 int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
-VALUE rb_hash_new_capa(long n) { (void)n;DENIED("rb_hash_new_capa"); }
-VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k;(void)v;DENIED("rb_hash_aset"); }
+VALUE rb_hash_new_capa(long n) { return collection(T_HASH,n,"rb_hash_new_capa"); }
+VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)k;check_write(h,T_HASH,"rb_hash_aset");return v; }
 void rb_hash_bulk_insert(long n,const VALUE *v,VALUE h) { (void)n;(void)v;(void)h;DENIED("rb_hash_bulk_insert"); }
 int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }
 long rb_num2long(VALUE v) { (void)v;DENIED("NUM2LONG"); }
@@ -523,16 +536,16 @@ VALUE rb_float_new(double n) {
     x->opaque=T_FLOAT;
     return (VALUE)x;
 }
-VALUE rb_ary_new_capa(long n) { (void)n;DENIED("rb_ary_new_capa"); }
-VALUE rb_ary_push(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_push"); }
+VALUE rb_ary_new_capa(long n) { return collection(T_ARRAY,n,"rb_ary_new_capa"); }
+VALUE rb_ary_push(VALUE v,VALUE i) { (void)i;check_write(v,T_ARRAY,"rb_ary_push");return v; }
 VALUE rb_ary_cat(VALUE a,const VALUE *v,long n) { (void)a;(void)v;(void)n;DENIED("rb_ary_cat"); }
-VALUE rb_ary_new_from_args(long n,...) { (void)n;DENIED("rb_ary_new_from_args"); }
-VALUE rb_ary_new_from_values(long n,const VALUE *v) { (void)n;(void)v;DENIED("rb_ary_new_from_values"); }
+VALUE rb_ary_new_from_args(long n,...) { return collection(T_ARRAY,n,"rb_ary_new_from_args"); }
+VALUE rb_ary_new_from_values(long n,const VALUE *v) { (void)v;return collection(T_ARRAY,n,"rb_ary_new_from_values"); }
 VALUE rb_ary_pop(VALUE v) { (void)v;DENIED("rb_ary_pop"); }
 VALUE rb_ary_shift(VALUE ary) { (void)ary; DENIED("rb_ary_shift"); }
 VALUE rb_ary_unshift(VALUE ary, VALUE item) { (void)ary; (void)item; DENIED("rb_ary_unshift"); }
 VALUE rb_ary_clear(VALUE ary) { (void)ary; DENIED("rb_ary_clear"); }
-void rb_ary_store(VALUE v,long i,VALUE item) { (void)v;(void)i;(void)item;DENIED("rb_ary_store"); }
+void rb_ary_store(VALUE v,long i,VALUE item) { (void)i;(void)item;check_write(v,T_ARRAY,"rb_ary_store"); }
 VALUE rb_ary_resize(VALUE ary, long size) { (void)ary; (void)size; DENIED("rb_ary_resize"); }
 VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("rb_ary_delete_at"); }
 VALUE rb_ary_aref(int n,const VALUE *args,VALUE v) { (void)n;(void)args;(void)v;DENIED("rb_ary_aref"); }
@@ -553,7 +566,10 @@ VALUE rb_hash_delete(VALUE hash, VALUE key) { (void)hash; (void)key; DENIED("rb_
 VALUE rb_hash_dup(VALUE h) { (void)h;DENIED("rb_hash_dup"); }
 VALUE rb_hash_set_ifnone(VALUE hash, VALUE value) { (void)hash; (void)value; DENIED("rb_hash_set_ifnone"); }
 VALUE rb_hash_clear(VALUE h) { (void)h;DENIED("rb_hash_clear"); }
-VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
+VALUE rb_hash_freeze(VALUE h) {
+    if (node(h,"rb_hash_freeze")->opaque!=T_HASH) refuse("rb_hash_freeze","expected hash");
+    return rb_obj_freeze(h);
+}
 void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }
 size_t sp_cext_hash_size(VALUE h) { (void)h;DENIED("RHASH_SIZE"); }
 size_t rb_hash_size_num(VALUE h) { (void)h;DENIED("rb_hash_size_num"); }
@@ -643,7 +659,13 @@ VALUE rb_integer_unpack(const void *words,size_t n,size_t size,size_t nails,int 
     (void)words;(void)n;(void)size;(void)nails;(void)flags;DENIED("rb_integer_unpack");
 }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
-VALUE rb_obj_freeze(VALUE v) { (void)v;DENIED("rb_obj_freeze"); }
+VALUE rb_obj_freeze(VALUE v) {
+    Node *n=node(v,"rb_obj_freeze");
+    if (n->bytes) return rb_str_freeze(v);
+    if (n->opaque!=T_ARRAY && n->opaque!=T_HASH) DENIED("rb_obj_freeze");
+    n->frozen=1;
+    return v;
+}
 VALUE rb_path2class(const char *path) {
     VALUE v=rb_cObject;
     char *names=copy(path);

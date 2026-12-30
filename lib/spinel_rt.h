@@ -2887,9 +2887,26 @@ static SP_O0_INLINE int sp_poly_to_ary_cls(sp_RbVal v) {
 }
 /* the receiver of a call of the name, in a program with --ext-class (sp_ext_sub_live) */
 static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *name) {
-  if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name);
+  if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name, 0);
   return v;
 }
+/* ...of a String's bytes: those of a handle lead back to it */
+static inline SP_ALWAYS_INLINE const char *sp_ext_sub_text(const char *s, const char *name) {
+  if (SP_UNLIKELY(sp_ext_sub_live)) {
+    sp_String *o = sp_str_fd_owner(s);
+    if (o) sp_ext_sub_check_fn(sp_box_obj(o, SP_BUILTIN_STRBUF), name, 1);
+  }
+  return s;
+}
+static inline SP_ALWAYS_INLINE void sp_ext_sub_typed(void *p, int cls, const char *name) {
+  if (SP_UNLIKELY(sp_ext_sub_live) && p) sp_ext_sub_check_fn(sp_box_nullable_obj(p, cls), name, 1);
+}
+static inline SP_ALWAYS_INLINE sp_String *sp_ext_sub_handle(sp_String *h, const char *name) {
+  sp_ext_sub_typed(h, SP_BUILTIN_STRBUF, name);
+  return h;
+}
+/* (an element read answers the handle, other expressions the bytes) */
+#define sp_ext_sub_str(e, name) _Generic((e), sp_String *: sp_ext_sub_handle, default: sp_ext_sub_text)((e), (name))
 /* Whether that class (sp_poly_to_ary_cls) has a #to_ary: the hook's answer to a value with no payload */
 static SP_O0_INLINE int sp_poly_cls_has_to_ary(int cls) {
   return cls >= 0 && sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = cls }).tag == SP_TAG_BOOL;

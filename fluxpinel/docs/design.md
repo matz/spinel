@@ -2902,16 +2902,39 @@ owns the socket, and gives each line to the session.
     and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
     of a String): a hook of the runtime runs the method of the script.
   - These run the builtin method, and give no error:
-    - a call whose receiver has a static type, such as a parameter that
-      only Strings reach (a local that a `case` or an `is_a?` tells to be
-      a String is checked)
+    - a call on what `dup`, `clone` or `-s` makes of a String, and one by a
+      Method object (`s.method(:size).call`)
     - a call in a package of spinel (`set`, `json`), as CRuby has most of
       them in C
-    - a method that a builtin one is made of: `x.each_slice(2)` where the
-      class has its own `each`
+    - a method that a builtin one is made of (an `each` of the class under a
+      method of Enumerable is told: `x.each_slice(2)`)
     - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
       pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
       a key of a Hash
+  - A String is checked where the call is, also in a parameter that only
+    Strings reach: the bytes that a call reads lead back to the object
+    (`sp_ext_sub_text`).
+  - A parameter that only Arrays with elements of one kind reach, or only
+    Hashes with keys of one kind, takes a copy of the object, which has no
+    class of the script. The call from the script is checked instead
+    (`emit_ext_param_check`, `fx_hook_ext_sub_pass`), by what the method can
+    do with the parameter, also in the methods that it passes it to:
+    - It can call a method that the class has: `NotImplementedError`,
+      "Item.push takes a copy of an object of Stack, and can run Array#size
+      on it, not Stack#size of the script: give the method of the script
+      another name".
+    - It can keep the copy or hand it on (in an Array, a Hash, a variable
+      that is no local, a Proc, a Thread, a `yield`, an exception), or spinel
+      cannot follow it: `NotImplementedError`, "... can keep it or hand it on
+      as a plain Array, with no class Stack: give it a plain Array (to_a)".
+    - The copy itself is the answer: the script gets its own object back,
+      with the changes that the method made (`fx_ext_sub_back_u`). Where the
+      object changed too, in a block of the script, it is a
+      `NotImplementedError`. A copy that a keyword took is not given back:
+      it is an error as one that the method keeps.
+    - The changes of a method that answers something else, or that raises,
+      stay in the copy, as with a plain Array.
+  - A plain Array or Hash passes as before.
   - A method that only the script's class has (`Title#shout`) is a
     NoMethodError in AOT code, and `respond_to?` answers false there.
 

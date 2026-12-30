@@ -515,6 +515,7 @@ SPINEL_MEMBERS = \
 	codegen_str \
 	codegen_util \
 	codegen_view \
+	codegen_ext_sub \
 	compiler \
 	csplit \
 	ct_eval \

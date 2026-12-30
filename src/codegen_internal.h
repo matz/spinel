@@ -3451,7 +3451,11 @@ int view_push_at_checked(int id);
 int view_push_ext_recv(int recv, const char *name);
 int ext_sub_receiver(Compiler *c, int id, const char **name);
 int ext_sub_ahead(Compiler *c, int recv);
-void emit_ext_sub_ahead(Compiler *c, int recv, const char *name, Buf *b);
+int ext_sub_receiver_now(Compiler *c, int recv);
+int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b);
+void emit_ext_keyword_checks(Compiler *c, int ci, int si, const char *kw, Buf *b);
+void emit_ext_param_back(unsigned long long back, const char *const *slots, const char *res, Buf *b);
+void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
 void view_push_builtin_probe(int id, int *hit);
 int view_push_gap_watch(int id, int *hit);

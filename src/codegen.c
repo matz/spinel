@@ -31050,6 +31050,11 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
                   "  for (int _i = %d; _i < argc; _i++) sp_PolyArray_push(_rest, argv[_i]);\n"
                   "  sp_RbVal _restv = sp_box_poly_array(_rest);\n", rest_at);
   else fw_rest = 0;
+  int fwd = ext_fwd_callee(c, ci, s, NULL);
+  if (fw_kw && fwd >= 0) emit_ext_keyword_checks(c, ci, fwd, "_kw", b);
+  unsigned long long back = 0;   /* the arguments whose copy can be the result (emit_ext_param_back) */
+  char slots[64][16];
+  TyKind kinds[64] = {0};   /* of the Arrays and the Hashes among them */
   for (int p = 0; p < sc->nparams; p++) {
     LocalVar *lv = scope_local(sc, sc->pnames[p]);
     char ex[32], nm[16];
@@ -31063,6 +31068,9 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       char cn[16];
       snprintf(cn, sizeof cn, "_c%d", p);
       ext_thunk_arg(c, fill, ex, cn, b);
+      snprintf(slots[p < 64 ? p : 63], sizeof slots[0], "%s", cn);
+      if (p < 64 && (ty_is_array(fill->type) || ty_is_hash(fill->type))) kinds[p] = fill->type;
+      if (emit_ext_param_check(c, ci, fwd, c->scopes[fwd].pnames[p], ex, p < 64 ? cn : NULL, p, b)) back |= 1ull << p;
       buf_printf(b, "  sp_RbVal %s = ", nm);
       if (slot_is_oint(fill)) buf_printf(b, "%s(%s)", oint_box(fill->type), cn);
       else emit_boxed_repr(c, repr_of_slot(c, fill), cn, b);
@@ -31070,6 +31078,17 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       continue;
     }
     ext_thunk_arg(c, lv, ex, nm, b);
+    snprintf(slots[p < 64 ? p : 63], sizeof slots[0], "%s", nm);
+    if (p < 64 && (ty_is_array(lv->type) || ty_is_hash(lv->type))) kinds[p] = lv->type;
+    if (emit_ext_param_check(c, ci, s, sc->pnames[p], ex, p < 64 ? nm : NULL, p, b)) back |= 1ull << p;
+  }
+  for (int p = 0; p < sc->nparams && p < 64; p++) {   /* (one object given twice is one copy) */
+    for (int q = 0; (back >> p & 1) && q < sc->nparams && q < 64; q++) {
+      if (q == p || (q < p && (back >> q & 1)) || !kinds[q] || kinds[q] != kinds[p]) continue;
+      buf_printf(b, "  if (_w%d.tag != SP_TAG_NIL && argv[%d].tag == SP_TAG_OBJ && argv[%d].v.p == argv[%d].v.p) {\n    %s = %s;\n", p, q, q, p, slots[q], slots[p]);
+      if (slots[q][1] == 'c') buf_printf(b, "    _a%d = _a%d;\n", q, p);
+      buf_puts(b, "  }\n");
+    }
   }
   /* the call */
   Buf call; memset(&call, 0, sizeof call);
@@ -31086,7 +31105,16 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
   }
   for (int p = 0; p < sc->nparams; p++) { buf_printf(&call, "%s_a%d", sep, p); sep = ", "; }
   buf_puts(&call, ")");
-  if (method_is_void(sc)) buf_printf(b, "  %s;\n  return sp_box_nil();\n}\n", call.p);
+  if (back && !method_is_void(sc) && !method_ret_is_oint(sc)) {
+    Buf r; memset(&r, 0, sizeof r);
+    const char *at[64];
+    for (int p = 0; p < 64; p++) at[p] = slots[p];
+    if (sc->ret == TY_POLY) buf_puts(&r, call.p);
+    else emit_boxed_repr(c, repr_rendered(c, sc->ret, repr_method_ret_is_handle(sc)), call.p, &r);
+    emit_ext_param_back(back, at, r.p, b);
+    free(r.p);
+  }
+  else if (method_is_void(sc)) buf_printf(b, "  %s;\n  return sp_box_nil();\n}\n", call.p);
   else if (method_ret_is_oint(sc))
     buf_printf(b, "  return %s(%s);\n}\n", oint_box(sc->ret), call.p);
   else if (sc->ret == TY_POLY) buf_printf(b, "  return %s;\n}\n", call.p);   /* boxed already */

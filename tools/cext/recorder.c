@@ -483,7 +483,19 @@ VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
 VALUE rb_obj_freeze(VALUE v) { (void)v;DENIED("rb_obj_freeze"); }
-VALUE rb_path2class(const char *p) { (void)p;DENIED("rb_path2class"); }
+VALUE rb_path2class(const char *path) {
+    VALUE v=rb_cObject;
+    char *names=copy(path);
+    for (char *at=names; at; ) {
+        char *next=strstr(at,"::");
+        if (next) *next=0;
+        v=rb_const_get(v,rb_intern(at));
+        at=next ? next+2 : NULL;
+    }
+    free(names);
+    owner(v,"rb_path2class");
+    return v;
+}
 VALUE rb_ary_delete(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_delete"); }
 VALUE sp_cext_obj_write(VALUE o,VALUE *s,VALUE v) { (void)o;(void)s;(void)v;DENIED("RB_OBJ_WRITE"); }
 void sp_cext_obj_written(VALUE o,VALUE v) { (void)o;(void)v;DENIED("RB_OBJ_WRITTEN"); }

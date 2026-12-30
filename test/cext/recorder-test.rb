@@ -100,6 +100,8 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "hash read during Init" => ['rb_hash_aref(rb_cObject, Qnil);', "rb_hash_aref"],
     "Ruby execution" => ['rb_funcall(rb_cObject, rb_intern("name"), 0);', "rb_funcall"],
     "invalid constant lookup" => ['rb_const_get(rb_cObject, rb_intern("lower"));', "ASCII constant names"],
+    "invalid class path" => ['rb_path2class("Shop::lower");', "ASCII constant names"],
+    "path to a boolean" => ['rb_define_const(rb_cObject,"Enabled",Qtrue); rb_path2class("Enabled");', "rb_path2class"],
     "eval" => ['rb_eval_string("ENV[\\\"HOME\\\"]");', "rb_eval_string"],
     "runtime state" => ['rb_errinfo();', "rb_errinfo"],
     "environment" => ['getenv("HOME");', "getenv"],

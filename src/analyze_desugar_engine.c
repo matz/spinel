@@ -2685,21 +2685,41 @@ typedef struct {
 /* Where each node stands: its parent, and its place in the order the program runs its bodies */
 typedef struct {
   int *par; int *ord; int n, ran;   /* ran: the last place the load order reaches */
+  int *load_at; int *file_ret_ord; int nroots;  /* per file root: its LoadNode and earliest top-level return ord */
   PickEnt *ent; int nent, cent;
   int any_unnamed, any_reached;     /* a name nothing says; a definer that may reach any module */
 } PickTree;
 
-static void pick_walk(NodeTable *nt, PickTree *t, int id, int par, int *next) {
+static void pick_free(PickTree *t) {
+  free(t->ord);
+  free(t->par);
+  free(t->load_at);
+  free(t->file_ret_ord);
+  free(t->ent);
+}
+
+static void pick_walk(NodeTable *nt, PickTree *t, int id, int par, int file_idx, int top_scope, int *next) {
   if (id < 0 || id >= t->n || t->ord[id]) return;
   t->par[id] = par;
   t->ord[id] = ++*next;
+  NodeKind k = nt_kind(nt, id);
+  if (top_scope && k == NK_ReturnNode && file_idx > 0 && file_idx < t->nroots && !t->file_ret_ord[file_idx])
+    t->file_ret_ord[file_idx] = t->ord[id];
   /* (the file a require loads runs where the require stands, the first time) */
-  if (nt_kind(nt, id) == NK_LoadNode) {
+  if (k == NK_LoadNode) {
     int f = (int)nt_int(nt, id, "target_file", -1);
-    if (f > 0 && f < nt_nroots(nt)) pick_walk(nt, t, nt_root(nt, f), -1, next);
+    if (f > 0 && f < t->nroots) {
+      int r = nt_root(nt, f);
+      if (r >= 0 && r < t->n && !t->ord[r]) {
+        t->load_at[f] = id;
+        pick_walk(nt, t, r, -1, f, 1, next);
+      }
+    }
   }
+  int child_top = top_scope && k != NK_DefNode && k != NK_LambdaNode && k != NK_BlockNode;
   int ch;
-  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) pick_walk(nt, t, ch, id, next);
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);)
+    pick_walk(nt, t, ch, id, file_idx, child_top, next);
 }
 
 /* `A::B` as the constant `id` is written, 0 when it is not a plain path */
@@ -2719,15 +2739,19 @@ static int pick_const_text(NodeTable *nt, int id, char *out, size_t cap) {
 /* The full name of the module or class body `id` opens */
 static int pick_full_name(NodeTable *nt, const PickTree *t, int id, char *out, size_t cap) {
   char own[256], head[256] = "";
-  if (!pick_const_text(nt, nt_ref(nt, id, "constant_path"), own, sizeof own)) {
+  int rooted = 0;
+  if (!pre_nt_const_path_str(nt, nt_ref(nt, id, "constant_path"), own, sizeof own, &rooted)) {
     const char *nm = class_def_name(nt, id);
     if (!nm || snprintf(own, sizeof own, "%s", nm) >= (int)sizeof own) return 0;
   }
-  for (int up = t->par[id]; up >= 0; up = t->par[up])
-    if (nt_kind(nt, up) == NK_ModuleNode || nt_kind(nt, up) == NK_ClassNode) {
-      if (!pick_full_name(nt, t, up, head, sizeof head)) return 0;
-      break;
-    }
+  if (!rooted) {
+    for (int up = t->par[id]; up >= 0; up = t->par[up])
+      if (nt_kind(nt, up) == NK_ModuleNode || nt_kind(nt, up) == NK_ClassNode) {
+        if (!pick_full_name(nt, t, up, head, sizeof head)) return 0;
+        if (sp_streq(head, "Object")) head[0] = 0;   /* (Object's own are the top level's) */
+        break;
+      }
+  }
   return snprintf(out, cap, "%s%s%s", head, *head ? "::" : "", own) < (int)cap;
 }
 
@@ -3076,10 +3100,15 @@ static void pick_make(NodeTable *nt, PickTree *t) {
   t->ord = sp_xcalloc((size_t)t->n, sizeof *t->ord);
   t->par = sp_xmalloc(sizeof *t->par * (size_t)t->n);
   for (int i = 0; i < t->n; i++) t->par[i] = -1;
+  t->nroots = nt_nroots(nt);
+  size_t nr = (size_t)(t->nroots > 0 ? t->nroots : 1);
+  t->load_at = sp_xmalloc(sizeof *t->load_at * nr);
+  for (size_t i = 0; i < nr; i++) t->load_at[i] = -1;
+  t->file_ret_ord = sp_xcalloc(nr, sizeof *t->file_ret_ord);
   int next = 0;
-  pick_walk(nt, t, nt_root(nt, 0), -1, &next);
+  pick_walk(nt, t, nt_root(nt, 0), -1, 0, 1, &next);
   t->ran = next;
-  for (int f = 1; f < nt_nroots(nt); f++) pick_walk(nt, t, nt_root(nt, f), -1, &next);
+  for (int f = 1; f < t->nroots; f++) pick_walk(nt, t, nt_root(nt, f), -1, f, 1, &next);
   pick_index(nt, t);
 }
 
@@ -3114,17 +3143,357 @@ static int pick_method_guard(Compiler *c, NodeTable *nt, PickTree *t, int pred, 
   return 0;
 }
 
+/* The innermost class or module body `id` stands in, -1 at the top level; *code: a block or a method stands between */
+static int pick_scope_of(const NodeTable *nt, const PickTree *t, int id, int *code) {
+  *code = 0;
+  for (int up = t->par[id]; up >= 0; up = t->par[up]) {
+    NodeKind k = nt_kind(nt, up);
+    if (k == NK_ModuleNode || k == NK_ClassNode) return up;
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_SingletonClassNode) *code = 1;
+  }
+  return -1;
+}
+/* May `Object` be another constant than ::Object somewhere: a class or module of the name in a scope, or an assignment? */
+static int pick_object_nested(NodeTable *nt, const PickTree *t) {
+  char full[256];
+  if (pick_has(t, "Object", PICK_CWRITE) || pick_has(t, "Object", PICK_PWRITE)) return 1;
+  int at = pick_first(t, "Object", PICK_SCOPE, "", -1);
+  for (; at >= 0 && at < t->nent && t->ent[at].kind == PICK_SCOPE && sp_streq(t->ent[at].name, "Object"); at++)
+    if (!pick_full_name(nt, t, t->ent[at].node, full, sizeof full) || !sp_streq(full, "Object")) return 1;
+  return 0;
+}
+/* pre_nt_const_path_str, where a `::A` read that was made a plain one is rooted too, and `Object::A` is `::A` (0 where
+   a nested Object leaves that open) */
+static int pick_path_str(NodeTable *nt, const PickTree *t, int id, char *out, size_t cap, int *rooted) {
+  if (!pre_nt_const_path_str(nt, id, out, cap, rooted)) return 0;
+  while (nt_kind(nt, id) == NK_ConstantPathNode && nt_ref(nt, id, "parent") >= 0) id = nt_ref(nt, id, "parent");
+  if (nt_int(nt, id, "root_anchored", 0)) *rooted = 1;
+  if (!strncmp(out, "Object::", 8)) {
+    if (!*rooted && pick_object_nested(nt, t)) return 0;
+    memmove(out, out + 8, strlen(out + 8) + 1);
+    *rooted = 1;
+  }
+  return 1;
+}
+/* The constant path a write, a class or a module names, as written */
+static int pick_written_text(NodeTable *nt, const PickTree *t, int e, char *out, size_t cap, int *rooted) {
+  NodeKind k = nt_kind(nt, e);
+  int path = nt_ref(nt, e, k == NK_ModuleNode || k == NK_ClassNode ? "constant_path" : "target");
+  *rooted = 0;
+  if (path >= 0) return pick_path_str(nt, t, path, out, cap, rooted);
+  if (k == NK_ConstantPathTargetNode) {
+    const char *nm = nt_str(nt, e, "name");
+    int up = nt_ref(nt, e, "parent");
+    char head[256];
+    if (!nm) return 0;
+    if (up < 0) { *rooted = 1; return snprintf(out, cap, "%s", nm) < (int)cap; }
+    if (!pick_path_str(nt, t, up, head, sizeof head, rooted)) return 0;
+    if (sp_streq(head, "Object") && !*rooted && pick_object_nested(nt, t)) return 0;
+    if (sp_streq(head, "Object")) return *rooted = 1, snprintf(out, cap, "%s", nm) < (int)cap;
+    return snprintf(out, cap, "%s::%s", head, nm) < (int)cap;
+  }
+  const char *nm = engine_written(nt, e);
+  return nm && snprintf(out, cap, "%s", nm) < (int)cap;
+}
+/* May the write `e` be to the constant of the full name `full`? The head of a path is looked up from its scope outwards. */
+static int pick_write_is(NodeTable *nt, const PickTree *t, int e, const char *full) {
+  char text[256], scope[256], name[600];
+  int rooted, code;
+  if (!pick_written_text(nt, t, e, text, sizeof text, &rooted)) return 1;
+  int path = strstr(text, "::") != NULL, up = rooted ? -1 : pick_scope_of(nt, t, e, &code);
+  for (; up >= 0; up = pick_scope_of(nt, t, up, &code)) {
+    if (!pick_full_name(nt, t, up, scope, sizeof scope)) return 1;
+    if (sp_streq(scope, "Object")) break;
+    snprintf(name, sizeof name, "%s::%s", scope, text);
+    if (sp_streq(name, full)) return 1;
+    if (!path) return 0;
+  }
+  return sp_streq(text, full);
+}
+/* A search among the ancestors: for the class or module of the full name `owner`, or for a last name of it where !exact */
+typedef struct { NodeTable *nt; const PickTree *t; const EngineAbsIx *ix; const char *owner; int exact; } PickKin;
+static int pick_may_inherit(const PickKin *k, const char *cls, int depth);
+static int pick_ref_inherits(const PickKin *k, int ref, const char *cls, int depth);
+static int pick_is_written(const PickKin *k, const char *leaf) {
+  int i = ani_first(&k->ix->written_leaf, leaf);
+  return i < k->ix->written_leaf.n && sp_streq(k->ix->written_leaf.e[i].name, leaf);
+}
+/* Does the superclass or the value `v` make a class that brings no constant of the program's: Struct.new, Data.define, a Class.new of no class? */
+static int pick_makes_plain(const PickKin *k, int v) {
+  NodeTable *nt = k->nt;
+  int recv = nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1, argc = 0;
+  const char *rn = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? nt_str(nt, recv, "name") : NULL, *m = nt_str(nt, v, "name");
+  if (!rn || !m || pick_is_written(k, rn)) return 0;
+  nt_call_args(nt, v, &argc);
+  return (sp_streq(rn, "Struct") && sp_streq(m, "new")) || (sp_streq(rn, "Data") && sp_streq(m, "define")) ||
+         (sp_streq(rn, "Class") && sp_streq(m, "new") && !argc);
+}
+/* May the class that the superclass or value `v` gives be the one searched for, or have it among its ancestors? */
+static int pick_value_inherits(const PickKin *k, int v, const char *cls, int depth) {
+  NodeTable *nt = k->nt;
+  int argc = 0;
+  if (depth > 8) return 1;
+  if (nt_is_const_ref_kind(nt_kind(nt, v))) return pick_ref_inherits(k, v, cls, depth);
+  if (pick_makes_plain(k, v)) return 0;
+  int recv = nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+  const char *rn = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? nt_str(nt, recv, "name") : NULL, *m = nt_str(nt, v, "name");
+  const int *av = nt_call_args(nt, v, &argc);
+  return !(rn && m && sp_streq(rn, "Class") && sp_streq(m, "new") && !pick_is_written(k, rn) && argc == 1 &&
+           nt_is_const_ref_kind(nt_kind(nt, av[0])) && !pick_ref_inherits(k, av[0], cls, depth));
+}
+/* May a class or module whose last name is `leaf` be an ancestor of another? */
+static int pick_is_mixed(const PickKin *k, const char *leaf) {
+  for (int i = 0; i < k->t->nent; i++) {
+    if (k->t->ent[i].kind != PICK_SCOPE || nt_kind(k->nt, k->t->ent[i].node) != NK_ClassNode) continue;
+    int sup = nt_ref(k->nt, k->t->ent[i].node, "superclass");
+    if (sup < 0 || pick_makes_plain(k, sup)) continue;
+    const char *sn = nt_is_const_ref_kind(nt_kind(k->nt, sup)) ? nt_str(k->nt, sup, "name") : NULL;
+    if (!sn || sp_streq(sn, leaf) || pick_has(k->t, sn, PICK_CWRITE) || pick_has(k->t, sn, PICK_PWRITE)) return 1;
+  }
+  if (k->ix->n_opaque_mix) return 1;
+  for (int i = 0; i < k->ix->mix_calls.n; i++) {
+    const char *mn = k->ix->mix_calls.e[i].name;
+    if (sp_streq(mn, leaf) || pick_has(k->t, mn, PICK_CWRITE) || pick_has(k->t, mn, PICK_PWRITE)) return 1;
+  }
+  return 0;
+}
+/* May the constant read `ref` be the class or module of the full name `full`? */
+static int pick_ref_is(const PickKin *k, int ref, const char *full) {
+  NodeTable *nt = k->nt;
+  char text[256], scope[256], name[600], head[256], other[256];
+  int rooted, code;
+  if (!pick_path_str(nt, k->t, ref, text, sizeof text, &rooted)) return 1;
+  if (rooted) return sp_streq(text, full);
+  size_t hl = strcspn(text, ":");
+  snprintf(head, sizeof head, "%.*s", (int)hl, text);
+  const ANameIndex *wl = &k->ix->written_leaf;
+  /* the scopes outwards, the first that holds the path's head */
+  for (int up = pick_scope_of(nt, k->t, ref, &code); up >= 0; up = pick_scope_of(nt, k->t, up, &code)) {
+    if (!pick_full_name(nt, k->t, up, scope, sizeof scope)) return 1;
+    snprintf(name, sizeof name, "%s::%s", scope, head);
+    for (int i = ani_first(wl, head); i < wl->n && sp_streq(wl->e[i].name, head); i++)
+      if (pick_write_is(nt, k->t, wl->e[i].v, name))
+        return !nt_is_class_or_mod_kind(nt_kind(nt, wl->e[i].v)) || (snprintf(name, sizeof name, "%s::%s", scope, text), sp_streq(name, full));
+  }
+  if (sp_streq(text, full)) return 1;
+  /* (then an ancestor's, or a head that a write gave another name) */
+  for (int i = ani_first(wl, head); i < wl->n && sp_streq(wl->e[i].name, head); i++) {
+    int w = wl->e[i].v, in = pick_scope_of(nt, k->t, w, &code);
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return 1;
+    if (!pick_full_name(nt, k->t, w, other, sizeof other)) return 1;
+    if (!strstr(other, "::")) continue;
+    if (in < 0 || !class_def_name(nt, in) || pick_is_mixed(k, class_def_name(nt, in))) return 1;
+  }
+  return 0;
+}
+/* May the constant read `ref` name the class searched for, or one that has it among its ancestors? */
+static int pick_ref_inherits(const PickKin *k, int ref, const char *cls, int depth) {
+  const char *leaf = nt_str(k->nt, ref, "name");
+  const ANameIndex *wl = &k->ix->written_leaf;
+  if (!leaf) return 1;
+  for (int i = ani_first(wl, leaf); i < wl->n && sp_streq(wl->e[i].name, leaf); i++) {
+    int e = wl->e[i].v;
+    char full[256];
+    if (!nt_is_class_or_mod_kind(nt_kind(k->nt, e))) {
+      int v = nt_ref(k->nt, e, "value");
+      if (v < 0 || nt_kind(k->nt, e) == NK_MultiWriteNode || pick_value_inherits(k, v, cls, depth + 1)) return 1;
+      continue;
+    }
+    if (!pick_full_name(k->nt, k->t, e, full, sizeof full)) return 1;
+    if (sp_streq(full, cls) || !pick_ref_is(k, ref, full)) continue;
+    if (sp_streq(k->exact ? full : pick_leaf(full), k->owner) || pick_may_inherit(k, full, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* May the class or module of the full name `cls` have the one searched for among its ancestors? */
+static int pick_may_inherit(const PickKin *k, const char *cls, int depth) {
+  NodeTable *nt = k->nt;
+  const PickTree *t = k->t;
+  const EngineAbsIx *ix = k->ix;
+  const char *leaf = pick_leaf(cls);
+  char full[256];
+  if (depth > 8) return 1;
+  for (int at = pick_first(t, leaf, PICK_SCOPE, "", -1); at >= 0 && at < t->nent; at++) {
+    if (t->ent[at].kind != PICK_SCOPE || !sp_streq(t->ent[at].name, leaf)) break;
+    int d = t->ent[at].node, sup = nt_kind(nt, d) == NK_ClassNode ? nt_ref(nt, d, "superclass") : -1;
+    if (sup < 0) continue;
+    if (pick_full_name(nt, t, d, full, sizeof full) && !sp_streq(full, cls)) continue;
+    if (pick_value_inherits(k, sup, cls, depth)) return 1;
+  }
+  for (int i = 0; i < ix->mix_calls.n + ix->n_opaque_mix; i++) {
+    int named = i < ix->mix_calls.n;
+    const char *mn = named ? ix->mix_calls.e[i].name : NULL;
+    int call = named ? ix->mix_calls.e[i].v : ix->opaque_mix_calls[i - ix->mix_calls.n], code = 0, argc = 0, seen = 0;
+    const char *sent = call_sent_name(nt, call, NULL);
+    if (sent && sp_streq(sent, "extend")) continue;
+    int recv = nt_ref(nt, call, "receiver");
+    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      const char *rn = nt_str(nt, recv, "name");
+      if (rn && !sp_streq(rn, leaf) && !pick_has(t, rn, PICK_CWRITE) && !pick_has(t, rn, PICK_PWRITE)) continue;
+      if (rn && sp_streq(rn, leaf) && !pick_ref_is(k, recv, cls)) continue;
+    }
+    else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      int up = pick_scope_of(nt, t, call, &code);
+      if (up < 0 && !code) continue;   /* (into Object, whose own constants come first) */
+      if (!code && pick_full_name(nt, t, up, full, sizeof full) && !sp_streq(full, cls)) continue;
+    }
+    if (!mn) return 1;
+    const int *av = nt_call_args(nt, call, &argc);
+    for (int a = 0; a < argc; a++) {
+      const char *an = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? nt_str(nt, av[a], "name") : NULL;
+      if (!an || !sp_streq(an, mn)) continue;
+      seen = 1;
+      if (pick_ref_inherits(k, av[a], cls, depth)) return 1;
+    }
+    if (!seen) return 1;
+  }
+  return 0;
+}
+/* Does the file that `use` stands in run where the load order has it: is no load on the way there deferred? */
+static int pick_file_placed(const NodeTable *nt, const PickTree *t, int use) {
+  for (int at = use, hops = 0; hops <= t->nroots; hops++) {
+    while (t->par[at] >= 0) at = t->par[at];
+    if (at == nt_root(nt, 0)) return 1;
+    int f = 1;
+    while (f < t->nroots && nt_root(nt, f) != at) f++;
+    if (f >= t->nroots || t->load_at[f] < 0 || nt_int(nt, t->load_at[f], "req_deferred", 0)) return 0;
+    at = t->load_at[f];
+  }
+  return 0;
+}
+/* Does the write `e` run after `use` in each run of the program? */
+static int pick_runs_after(const NodeTable *nt, const PickTree *t, int e, int use) {
+  if (!t->ord[e] || t->ord[e] <= t->ord[use]) return 0;
+  for (int up = t->par[e]; up >= 0; up = t->par[up])
+    if (nt_kind(nt, up) == NK_PreExecutionNode) return 0;
+  for (int up = t->par[use]; up >= 0; up = t->par[up]) {
+    NodeKind k = nt_kind(nt, up);
+    if (k != NK_StatementsNode && k != NK_ProgramNode && k != NK_ClassNode && k != NK_ModuleNode && !nt_is_cond_kind(k) &&
+        k != NK_ElseNode) return 0;
+  }
+  return pick_file_placed(nt, t, use);
+}
+/* Does the assignment `e` leave the truth of a constant whose value is the node `val`: `||=` on a true one, `&&=` on a
+   false one, arithmetic on a number? */
+static int pick_keeps_truth(const NodeTable *nt, int e, int val) {
+  NodeKind k = nt_kind(nt, e), v = nt_kind(nt, val);
+  int number = v == NK_IntegerNode || v == NK_FloatNode;
+  if (k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode)
+    return number || v == NK_TrueNode || v == NK_StringNode || v == NK_SymbolNode;
+  if (k == NK_ConstantAndWriteNode || k == NK_ConstantPathAndWriteNode) return v == NK_FalseNode || v == NK_NilNode;
+  if (k != NK_ConstantOperatorWriteNode && k != NK_ConstantPathOperatorWriteNode) return 0;
+  const char *op = nt_str(nt, e, "binary_operator");
+  if (!op) op = nt_str(nt, e, "operator");
+  return number && op && (sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*"));
+}
+/* The read at `id` finds the constant `name` as `full`, w its write (-1: a module or class, the head of a path). May
+   another write change what it finds by the time of `use`: one to `full`, or one to a constant that hides it, of a scope
+   between or, where `full` is Object's, of an ancestor? bare: the name is looked up from the read's scope. */
+static int pick_other_write(NodeTable *nt, const PickTree *t, const EngineAbsIx *ix, int id, int use, const char *name,
+                            const char *full, int w, int bare) {
+  int code, in = pick_scope_of(nt, t, id, &code);
+  for (int wi = ani_first(&ix->written_leaf, name);
+       wi < ix->written_leaf.n && sp_streq(ix->written_leaf.e[wi].name, name); wi++) {
+    int e = ix->written_leaf.e[wi].v;
+    if (e == w || pick_runs_after(nt, t, e, use)) continue;
+    if (w >= 0 && t->ord[w] < t->ord[e] && pick_keeps_truth(nt, e, nt_ref(nt, w, "value"))) continue;
+    if (pick_write_is(nt, t, e, full)) {
+      if (w >= 0 || !nt_is_class_or_mod_kind(nt_kind(nt, e))) return 1;
+      continue;
+    }
+    if (!bare) continue;
+    char scope[256], hide[600], text[256];
+    int up = in;
+    for (; up >= 0; up = pick_scope_of(nt, t, up, &code)) {
+      if (!pick_full_name(nt, t, up, scope, sizeof scope)) return 1;
+      snprintf(hide, sizeof hide, "%s::%s", scope, name);
+      if (sp_streq(hide, full)) break;
+      if (pick_write_is(nt, t, e, hide)) return 1;
+    }
+    if (up >= 0 || in < 0) continue;
+    int rooted, own = pick_scope_of(nt, t, e, &code);
+    if (!pick_written_text(nt, t, e, text, sizeof text, &rooted)) return 1;
+    char *cut = strrchr(text, ':');
+    if (cut) cut[-1] = '\0';
+    if (!cut && (rooted || own < 0)) continue;
+    char owner[256];
+    int exact = !cut && pick_full_name(nt, t, own, owner, sizeof owner);
+    PickKin k = { nt, t, ix, cut ? pick_leaf(text) : exact ? owner : class_def_name(nt, own), exact };
+    if (!k.owner || !pick_full_name(nt, t, in, scope, sizeof scope) || pick_may_inherit(&k, scope, 0)) return 1;
+  }
+  return 0;
+}
+
+static int pick_is_const_set(const EngineAbsIx *ix, const char *name) {
+  int i = ani_first(&ix->const_set_names, name);
+  return i < ix->const_set_names.n && sp_streq(ix->const_set_names.e[i].name, name);
+}
+/* May a module on the way to the constant `path` be another by the time of `use`? head: how much of `path` the lookup of
+   the read's first name gives, 0 where the read is rooted. */
+static int pick_way_changes(NodeTable *nt, const PickTree *t, const EngineAbsIx *ix, int id, int use, const char *path, size_t head) {
+  for (const char *end = strstr(path, "::"); end; end = strstr(end + 2, "::")) {
+    char part[600];
+    size_t n = (size_t)(end - path);
+    if (n >= sizeof part) return 1;
+    memcpy(part, path, n);
+    part[n] = '\0';
+    const char *leaf = pick_leaf(part);
+    if (pick_is_const_set(ix, leaf) || pick_other_write(nt, t, ix, id, use, leaf, part, -1, n == head)) return 1;
+  }
+  return 0;
+}
+/* The names of the bodies around `id` and its own, joined as they are written */
+static int pick_written_name(NodeTable *nt, const PickTree *t, int id, char *out, size_t cap) {
+  char own[256], head[256] = "";
+  int rooted;
+  if (!pre_nt_const_path_str(nt, nt_ref(nt, id, "constant_path"), own, sizeof own, &rooted)) {
+    const char *nm = class_def_name(nt, id);
+    if (!nm || snprintf(own, sizeof own, "%s", nm) >= (int)sizeof own) return 0;
+  }
+  for (int up = t->par[id]; up >= 0; up = t->par[up])
+    if (nt_is_class_or_mod_kind(nt_kind(nt, up))) {
+      if (!pick_written_name(nt, t, up, head, sizeof head)) return 0;
+      break;
+    }
+  return snprintf(out, cap, "%s%s%s", head, *head ? "::" : "", own) < (int)cap;
+}
+/* Is the read `id` spelled as the constant `nm` of the body `owner` is? Another spelling is left to the run time. */
+static int pick_spelled_as(NodeTable *nt, const PickTree *t, int id, int owner, const char *nm) {
+  char text[256], full[256], scope[256], name[600], want[600];
+  int rooted;
+  if (!pre_nt_const_path_str(nt, id, text, sizeof text, &rooted)) return 0;
+  if (nt_kind(nt, owner) == NK_ProgramNode) return sp_streq(text, nm);
+  if (!pick_written_name(nt, t, owner, full, sizeof full)) return 0;
+  snprintf(want, sizeof want, "%s::%s", full, nm);
+  if (sp_streq(text, want)) return 1;
+  for (int up = rooted ? -1 : t->par[id]; up >= 0; up = t->par[up]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, up))) continue;
+    if (!pick_written_name(nt, t, up, scope, sizeof scope)) return 0;
+    snprintf(name, sizeof name, "%s::%s", scope, text);
+    if (sp_streq(name, want)) return 1;
+  }
+  return 0;
+}
+
 /* The one write of the constant the read `id` finds, run ahead of node `use` with the bodies it stands in; else -1 */
 static int pick_const_write(NodeTable *nt, const PickTree *t, const EngineAbsIx *ix, int id, int use) {
   const char *nm = nt_str(nt, id, "name");
   int at = nm ? pick_first(t, nm, PICK_CWRITE, "", -1) : -1;
   if (at < 0 || (at + 1 < t->nent && t->ent[at + 1].kind == PICK_CWRITE && sp_streq(t->ent[at + 1].name, nm)) ||
       pick_has(t, nm, PICK_PWRITE) || pick_has(t, nm, PICK_SCOPE) || ix->has_dyn_const_set || comp_is_wellknown_const(nm)) return -1;
-  int set = ani_first(&ix->const_set_names, nm);
-  if (set < ix->const_set_names.n && sp_streq(ix->const_set_names.e[set].name, nm)) return -1;
+  if (pick_is_const_set(ix, nm)) return -1;
   int w = t->ent[at].node, owner = -1;
   if (!t->ord[w] || t->ord[w] > t->ran || t->ord[w] > t->ord[use]) return -1;
-  for (int at2 = w; t->par[at2] >= 0;) {
+  for (int at2 = w; ; ) {
+    if (t->par[at2] < 0) {
+      if (at2 == nt_root(nt, 0)) break;
+      int fi = -1;
+      for (int f = 1; f < t->nroots; f++) if (nt_root(nt, f) == at2) { fi = f; break; }
+      if (fi < 0 || t->load_at[fi] < 0) return -1;
+      if (t->file_ret_ord[fi] > 0 && t->file_ret_ord[fi] < t->ord[w]) return -1;
+      at2 = t->load_at[fi];
+      continue;
+    }
     int list = t->par[at2], body = nt_kind(nt, list) == NK_StatementsNode ? t->par[list] : -1;
     NodeKind k = body >= 0 ? nt_kind(nt, body) : NK_NONE;
     if (k != NK_ProgramNode && k != NK_ModuleNode && k != NK_ClassNode) return -1;
@@ -3133,18 +3502,26 @@ static int pick_const_write(NodeTable *nt, const PickTree *t, const EngineAbsIx 
   }
   char full[256], text[256], want[600];
   int rooted;
-  if (owner < 0 || !pre_nt_const_path_str(nt, id, text, sizeof text, &rooted)) return -1;
-  if (nt_kind(nt, owner) == NK_ProgramNode) return sp_streq(text, nm) ? w : -1;
+  if (owner < 0 || !pick_spelled_as(nt, t, id, owner, nm) || !pick_path_str(nt, t, id, text, sizeof text, &rooted)) return -1;
+  if (nt_kind(nt, owner) == NK_ProgramNode)
+    return sp_streq(text, nm) && !pick_other_write(nt, t, ix, id, use, nm, nm, w, !rooted) ? w : -1;
   if (!pick_full_name(nt, t, owner, full, sizeof full)) return -1;
   size_t fl = strlen(full);
-  if (!strncmp(text, full, fl) && !strncmp(text + fl, "::", 2) && sp_streq(text + fl + 2, nm)) return w;
+  const char *sep = strstr(text, "::");
+  if (!strncmp(text, full, fl) && !strncmp(text + fl, "::", 2) && sp_streq(text + fl + 2, nm)) {
+    return pick_other_write(nt, t, ix, id, use, nm, text, w, 0) ||
+           pick_way_changes(nt, t, ix, id, use, text, rooted ? 0 : (size_t)(sep - text)) ? -1 : w;
+  }
   if (rooted) return -1;
   for (int up = t->par[id]; up >= 0; up = t->par[up]) {
     if (nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_ClassNode) continue;
     char scope[256];
     if (!pick_full_name(nt, t, up, scope, sizeof scope)) return -1;
     snprintf(want, sizeof want, "%s::%s", scope, text);
-    if (!strncmp(want, full, fl) && !strncmp(want + fl, "::", 2) && sp_streq(want + fl + 2, nm)) return w;
+    if (!strncmp(want, full, fl) && !strncmp(want + fl, "::", 2) && sp_streq(want + fl + 2, nm)) {
+      return pick_other_write(nt, t, ix, id, use, nm, want, w, !sep) ||
+             pick_way_changes(nt, t, ix, id, use, want, sep ? strlen(scope) + 2 + (size_t)(sep - text) : 0) ? -1 : w;
+    }
   }
   return -1;
 }
@@ -3163,7 +3540,8 @@ static int pick_guard_truth(Compiler *c, const PickTree *t, EngineAbsIx *ix, con
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
     return n == 1 ? pick_guard_truth(c, t, ix, ctx, st[0], use, read, depth + 1) : -1;
   }
-  if (k == NK_CallNode && nt_name_is(nt, id, SYM_NOT_OP) && nt_ref(nt, id, "arguments") < 0) {
+  if (k == NK_CallNode && !nt_safe_nav(nt, id) && nt_ref(nt, id, "block") < 0 &&
+      nt_name_is(nt, id, SYM_NOT_OP) && nt_ref(nt, id, "arguments") < 0) {
     int in = pick_guard_truth(c, t, ix, ctx, nt_ref(nt, id, "receiver"), use, read, depth + 1);
     return in < 0 ? -1 : !in;
   }
@@ -3201,7 +3579,8 @@ static int desugar_const_guards(Compiler *c, const PreNtCtx *ctx, const unsigned
   for (int id = 0; id < n0; id++) {
     if (!nt_is_cond_kind(nt_kind(nt, id)) || in_pat[id] || in_bo[id]) continue;
     int pred = nt_ref(nt, id, "predicate"), e = pred;
-    while (e >= 0 && (nt_is_logical_op_kind(nt_kind(nt, e)) || (nt_kind(nt, e) == NK_CallNode && nt_name_is(nt, e, SYM_NOT_OP))))
+    while (e >= 0 && (nt_is_logical_op_kind(nt_kind(nt, e)) ||
+                      (nt_kind(nt, e) == NK_CallNode && !nt_safe_nav(nt, e) && nt_name_is(nt, e, SYM_NOT_OP))))
       e = nt_ref(nt, e, nt_kind(nt, e) == NK_CallNode ? "receiver" : "left");
     if (e < 0 || !nt_is_const_ref_kind(nt_kind(nt, e)) || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
     if (!pick_arms_define(nt, nt_ref(nt, id, "statements")) &&
@@ -3217,9 +3596,7 @@ static int desugar_const_guards(Compiler *c, const PreNtCtx *ctx, const unsigned
     changed = 1;
   }
   engine_abs_ix_free(&ix);
-  free(t.ord);
-  free(t.par);
-  free(t.ent);
+  pick_free(&t);
   return changed;
 }
 
@@ -3304,9 +3681,7 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
       free(nb);
     }
   }
-  free(t.ord);
-  free(t.par);
-  free(t.ent);
+  pick_free(&t);
   return changed;
 }
 

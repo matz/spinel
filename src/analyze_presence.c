@@ -65,6 +65,7 @@ static int ivs_init_sets(Compiler *c, int cid, const char *ivn, int depth, int s
    levels it follows, or on a call back into a method being walked, it
    answers that it may. */
 static int ivs_never_nil(Compiler *c, int v);
+static int ivs_print_arg_safe(Compiler *c, int v);
 static int ivs_may_observe(Compiler *c, int n, int mi, int depth, int lvl);
 /* ... in the body of method scope mi. The answer depends on the method
    alone, not on the ivar asked about, so it is kept per scope
@@ -126,8 +127,7 @@ static int ivs_may_observe(Compiler *c, int n, int mi, int depth, int lvl) {
       if (is_ivar_presence_read(nm) && !is_inspect_print(nm)) return 1;
       if (is_inspect_print(nm) && r < 0) {
         int ac; const int *av = nt_call_args(nt, n, &ac);
-        for (int i = 0; i < ac; i++) if (!ivs_never_nil(c, av[i]) || nt_kind(nt, av[i]) == NK_ArrayNode ||
-                                         nt_kind(nt, av[i]) == NK_HashNode) return 1;
+        for (int i = 0; i < ac; i++) if (!ivs_print_arg_safe(c, av[i])) return 1;
       }
       break;
     }
@@ -285,56 +285,75 @@ static int ivs_order_walk(Compiler *c, int body, int mi, int leaf, int *ord, int
 }
 /* A value that is never nil: a literal, a constructor of a class with no
    `new` of its own, an interpolation, an operator on a builtin number or
-   String (which answers one or raises). */
-static int ivs_never_nil(Compiler *c, int v) {
+   String (which answers one or raises), or a branching expression whose
+   reachable value positions are all such. With for_print != 0 (used to check
+   arguments to p/puts/print), containers, Class.new, and VPR_TRUTHY bypasses
+   are rejected because inspect/to_s on them could observe self's ivars. */
+static int ivs_never_nil_atom(Compiler *c, int v, int for_print) {
   const NodeTable *nt = c->nt;
+  if (v < 0) return 0;
+  NodeKind vk = nt_kind(nt, v);
+  if (vk == NK_NilNode) return 0;
   /* nil out of band: an Integer or Float value the analysis does not mark
      nullable is never nil (a plain slot cannot hold one) */
-  if (v >= 0 && nt_kind(nt, v) != NK_NilNode && ty_is_int_or_float(repr_as_ty(c, v)) && !nullable_int_value(c, v) &&
+  if (ty_is_int_or_float(repr_as_ty(c, v)) && !nullable_int_value(c, v) &&
       !repr_has_opt(c, v))
     return 1;
   /* under --int-overflow=promote an Integer slot is widened to the box
      after the analysis (comp_ntype answers poly, infer_type the Integer it
      settled on): a value the analysis proved non-nil is still never nil */
-  if (v >= 0 && nt_kind(nt, v) != NK_NilNode && repr_as_ty(c, v) == TY_POLY) {
+  if (repr_as_ty(c, v) == TY_POLY) {
     an_pure_read_begin();
     TyKind it = infer_type(c, v);
     int nn = ty_is_int_or_float(it) && !nullable_int_value(c, v);
     an_pure_read_end();
     if (nn) return 1;
   }
-  switch (nt_kind(nt, v)) {
-    case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode: case NK_IntegerNode:
-    case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode: case NK_SymbolNode:
-    case NK_InterpolatedSymbolNode: case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
-    case NK_RegularExpressionNode: case NK_InterpolatedRegularExpressionNode: case NK_TrueNode:
-    case NK_FalseNode: case NK_LambdaNode:
-      return 1;
-    case NK_ParenthesesNode: {
-      int b = nt_ref(nt, v, "body"), n = 0;
-      const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
-      return n > 0 && ivs_never_nil(c, st[n - 1]);
+  if (for_print && (vk == NK_ArrayNode || vk == NK_HashNode || vk == NK_RangeNode))
+    return 0;
+  if (nt_is_never_nil_expr_kind(vk) || vk == NK_XStringNode || vk == NK_InterpolatedXStringNode)
+    return 1;
+  if (vk == NK_CallNode && !nt_safe_nav(nt, v)) {
+    const char *nm = nt_str(nt, v, "name");
+    int r = nt_ref(nt, v, "receiver");
+    if (!nm || r < 0) return 0;
+    if (!for_print && sp_streq(nm, "new") && nt_kind(nt, r) == NK_ConstantReadNode) {
+      int ci = const_node_class_index(c, r);
+      return ci < 0 ? 1 : cplan_user_new(c, v, ci) < 0;
     }
-    case NK_CallNode: {
-      const char *nm = nt_str(nt, v, "name");
-      int r = nt_ref(nt, v, "receiver");
-      if (!nm || r < 0) return 0;
-      if (sp_streq(nm, "new") && nt_kind(nt, r) == NK_ConstantReadNode) {
-        int ci = const_node_class_index(c, r);
-        return ci < 0 ? 1 : cplan_user_new(c, v, ci) < 0;
-      }
-      if (is_unary_sign(nm)) return nt_kind(nt, r) == NK_StringNode;
-      TyKind rt = repr_as_ty(c, r);
-      static const char *const OPS[] = { "+", "-", "*", "/", "%", "**", "<<", "to_s", "to_i", "to_f",
-                                         "to_a", "to_sym", "dup", NULL };
-      if (rt != TY_INT && rt != TY_FLOAT && rt != TY_STRING) return 0;
-      for (int i = 0; OPS[i]; i++) if (sp_streq(nm, OPS[i])) return 1;
-      return 0;
-    }
-    default:
-      return 0;
+    if (is_unary_sign(nm)) return nt_kind(nt, r) == NK_StringNode;
+    TyKind rt = repr_as_ty(c, r);
+    static const char *const OPS[] = { "+", "-", "*", "/", "%", "**", "<<", "to_s", "to_i", "to_f",
+                                       "to_a", "to_sym", "dup", NULL };
+    if (rt != TY_INT && rt != TY_FLOAT && rt != TY_STRING) return 0;
+    for (int i = 0; OPS[i]; i++) if (sp_streq(nm, OPS[i])) return 1;
   }
+  return 0;
 }
+typedef struct { Compiler *c; int root, for_print, ok; } IvsNilWalk;
+static int ivs_never_nil_leaf(const VpLeaf *lf, void *ud) {
+  IvsNilWalk *w = ud;
+  if (!w->for_print && (lf->reach & VPR_TRUTHY)) return 0;
+  if (lf->kind == VPK_JUMP) return 0;
+  if (lf->kind == VPK_NIL || lf->kind == VPK_GAVE_UP || lf->node == w->root) {
+    w->ok = 0;
+    return 1;
+  }
+  if (!ivs_never_nil_atom(w->c, lf->node, w->for_print)) {
+    w->ok = 0;
+    return 1;
+  }
+  return 0;
+}
+static int ivs_never_nil_core(Compiler *c, int v, int for_print) {
+  if (v < 0) return 0;
+  if (ivs_never_nil_atom(c, v, for_print)) return 1;
+  IvsNilWalk w = { c, v, for_print, 1 };
+  for_each_value_position(c->nt, v, VPS_ALL | VP_AND_LEFT, ivs_never_nil_leaf, &w);
+  return w.ok;
+}
+static int ivs_never_nil(Compiler *c, int v) { return ivs_never_nil_core(c, v, 0); }
+static int ivs_print_arg_safe(Compiler *c, int v) { return ivs_never_nil_core(c, v, 1); }
 /* Does the subtree under `n` write ivar `ivn`? Past the depth it follows,
    it answers that it may. */
 static int ivs_subtree_writes(const NodeTable *nt, int n, const char *ivn, int depth) {

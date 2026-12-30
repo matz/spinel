@@ -620,6 +620,24 @@ static inline int nt_is_simple_literal_kind(NodeKind k) {
 static inline int nt_is_read_or_lit_kind(NodeKind k) {
   return (nt_kind_traits(k) & (NTK_READ | NTK_SIMPLE_LIT)) != 0 || k == NK_SelfNode;
 }
+/* Expression node kinds that syntactically always evaluate to a non-nil
+   value (or raise before producing one): non-nil literals, container/range/
+   lambda/def constructors, and interpolated string/symbol/regexp literals.
+   Excludes NK_SelfNode (nil inside NilClass) and NK_XStringNode /
+   NK_InterpolatedXStringNode (which dispatch Kernel#`). */
+static inline int nt_is_never_nil_expr_kind(NodeKind k) {
+  if (k == NK_NilNode) return 0;
+  if (nt_kind_traits(k) & NTK_LITERAL) return 1;
+  switch (k) {
+  case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+  case NK_InterpolatedStringNode: case NK_InterpolatedSymbolNode:
+  case NK_InterpolatedRegularExpressionNode:
+  case NK_LambdaNode: case NK_DefNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
 
 /* Node ids of a given kind, in ascending id order (the table's kind index).
    Lets a pass iterate only the nodes it cares about instead of scanning the

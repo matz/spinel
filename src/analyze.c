@@ -24328,48 +24328,45 @@ static int ts_tests_class(const NodeTable *nt, int root, const char *pn, int *co
    copy of s keyed by it, or TY_UNKNOWN. A parameter the call leaves to its
    `= nil` default is keyed TY_NIL. */
 int nullable_int_value(Compiler *c, int v);
-/* Can the value v be nil: a nil leaf of it (an if's or a ternary's arm,
-   the last statement of a body, either side of && or ||), or a value the
-   analysis already says may hold one? Conservative: a leaf it does not
-   know says yes only through nullable_int_value. */
-static int ts_value_may_nil(Compiler *c, int v, int depth) {
-  const NodeTable *nt = c->nt;
-  if (v < 0) return 1;   /* (an if with no else answers nil) */
-  if (depth > 8) return 1;
-  switch (nt_kind(nt, v)) {
-  case NK_NilNode: return 1;
-  case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_RangeNode:
-  case NK_TrueNode: case NK_FalseNode: return 0;
-  case NK_IfNode: case NK_UnlessNode: {
-    int st = nt_ref(nt, v, "statements"), el = nt_ref(nt, v, nt_kind(nt, v) == NK_IfNode ? "subsequent" : "else_clause");
-    if (el < 0 && nt_kind(nt, v) == NK_IfNode) el = nt_ref(nt, v, "else_clause");
-    return ts_value_may_nil(c, st, depth + 1) || ts_value_may_nil(c, el, depth + 1);
-  }
-  case NK_ElseNode: return ts_value_may_nil(c, nt_ref(nt, v, "statements"), depth + 1);
-  case NK_StatementsNode: case NK_ParenthesesNode: case NK_BeginNode: {
-    int body = nt_kind(nt, v) == NK_StatementsNode ? v : nt_ref(nt, v, nt_kind(nt, v) == NK_BeginNode ? "statements" : "body");
-    if (body < 0) return 1;
-    if (nt_kind(nt, body) != NK_StatementsNode) return ts_value_may_nil(c, body, depth + 1);
-    int n = 0; const int *b = nt_arr(nt, body, "body", &n);
-    return n == 0 || ts_value_may_nil(c, b[n - 1], depth + 1);
-  }
-  case NK_AndNode: case NK_OrNode:
-    return ts_value_may_nil(c, nt_ref(nt, v, "left"), depth + 1) || ts_value_may_nil(c, nt_ref(nt, v, "right"), depth + 1);
-  case NK_CallNode: {
+/* Can the value v be nil: any reachable value position of it (an if/unless/
+   case/begin arm, the last statement of a body, either side of && or the right
+   side of ||), or a value the analysis already says may hold one? Conservative:
+   a leaf it does not know says yes unless proven non-nil. */
+typedef struct { Compiler *c; int depth, may_nil; } TsMayNilWalk;
+static int ts_value_may_nil(Compiler *c, int v, int depth);
+static int ts_may_nil_leaf(const VpLeaf *lf, void *ud) {
+  TsMayNilWalk *w = ud;
+  const NodeTable *nt = w->c->nt;
+  if (lf->reach & VPR_TRUTHY) return 0;   /* left of `||`: never nil */
+  if (lf->kind == VPK_JUMP) return 0;     /* no value reaches the call from a jump */
+  if (lf->kind == VPK_NIL || lf->kind == VPK_GAVE_UP) { w->may_nil = 1; return 1; }
+  int v = lf->node;
+  NodeKind vk = nt_kind(nt, v);
+  if (vk == NK_NilNode) { w->may_nil = 1; return 1; }
+  if (nt_is_never_nil_expr_kind(vk)) return 0;
+  if (vk == NK_CallNode && w->depth < 8 && !nt_safe_nav(nt, v)) {
     /* An operator on operands that hold no nil answers none (10**6, n + 1);
        any other call's answer may become nil after the rounds (a method
        whose ivar a later write widens), so it is taken as one */
     static const char *const ops[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "-@", "+@", "~", NULL };
     const char *nm = nt_str(nt, v, "name");
-    if (!nm || !str_in(nm, ops) || nt_ref(nt, v, "block") >= 0) return 1;
-    if (ts_value_may_nil(c, nt_ref(nt, v, "receiver"), depth + 1)) return 1;
-    int an; const int *av = nt_call_args(nt, v, &an);
-    for (int j = 0; j < an; j++) if (ts_value_may_nil(c, av[j], depth + 1)) return 1;
-    return nullable_int_value(c, v);
+    if (nm && str_in(nm, ops) && nt_ref(nt, v, "block") < 0 &&
+        !ts_value_may_nil(w->c, nt_ref(nt, v, "receiver"), w->depth + 1)) {
+      int an; const int *av = nt_call_args(nt, v, &an);
+      int arg_nil = 0;
+      for (int j = 0; j < an && !arg_nil; j++)
+        arg_nil = ts_value_may_nil(w->c, av[j], w->depth + 1);
+      if (!arg_nil && !nullable_int_value(w->c, v)) return 0;
+    }
   }
-  default:
-    return 1;
-  }
+  w->may_nil = 1;
+  return 1;
+}
+static int ts_value_may_nil(Compiler *c, int v, int depth) {
+  if (v < 0 || depth > 8) return 1;
+  TsMayNilWalk w = { c, depth, 0 };
+  for_each_value_position(c->nt, v, VPS_ALL | VP_AND_LEFT, ts_may_nil_leaf, &w);
+  return w.may_nil;
 }
 static int ts_subtree_has(const NodeTable *nt, int n, int id, int depth) {
   if (n < 0 || depth > 512) return 0;

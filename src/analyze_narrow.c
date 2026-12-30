@@ -133,31 +133,23 @@ static int isa_captured_write(Compiler *c, int root, Scope *s, const char *pn) {
   return isa_captured_write_in(c, root, pn, 0);
 }
 
-/* `return <expr> if p.nil?` (modifier or block form, no else) on a poly
-   param of scope `s`: returns the param name, else NULL. */
-static const char *nng_guard_param(Compiler *c, Scope *s, int st) {
-  const NodeTable *nt = c->nt;
+/* `return <expr> if/unless <pred>` (modifier or block form, no else):
+   extracts `pred` into *out_pred and the truthiness that falls through into
+   *out_want_truthy (0 for `if`, 1 for `unless`). Returns 1 on match. */
+static int nng_guard_cond(const NodeTable *nt, int st, int *out_pred, int *out_want_truthy) {
   NodeKind k = nt_kind(nt, st);
-  if (k != NK_IfNode) return NULL;
-  if (nt_ref(nt, st, "subsequent") >= 0) return NULL;
+  if (!nt_is_cond_kind(k)) return 0;
+  int els = nt_ref(nt, st, k == NK_IfNode ? "subsequent" : "else_clause");
+  if (els >= 0) return 0;
   int pred = nt_ref(nt, st, "predicate");
-  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return NULL;
-  const char *cn = nt_str(nt, pred, "name");
-  if (!cn || !sp_streq(cn, "nil?")) return NULL;
-  if (nt_ref(nt, pred, "arguments") >= 0) return NULL;
-  int recv = nt_ref(nt, pred, "receiver");
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return NULL;
-  const char *pn = nt_str(nt, recv, "name");
-  if (!pn) return NULL;
-  LocalVar *lv = scope_local(s, pn);
-  if (!lv || !lv->is_param || lv->is_block_param || lv->type != TY_POLY) return NULL;
+  if (pred < 0) return 0;
   int thb = nt_ref(nt, st, "statements");
   int n = 0;
   const int *a = thb >= 0 ? nt_arr(nt, thb, "body", &n) : NULL;
-  if (!a || n != 1) return NULL;
-  NodeKind rt2_k = nt_kind(nt, a[0]);
-  if (rt2_k != NK_ReturnNode) return NULL;
-  return pn;
+  if (!a || n != 1 || nt_kind(nt, a[0]) != NK_ReturnNode) return 0;
+  *out_pred = pred;
+  *out_want_truthy = (k == NK_UnlessNode);
+  return 1;
 }
 
 /* ---- `if v.is_a?(K)` occurrence typing ------------------------------------
@@ -504,42 +496,21 @@ static TyKind scope_poly_nil_base(Compiler *c, int mi) {
   return (ok && saw_nil && base == TY_TIME) ? base : TY_UNKNOWN;
 }
 
-/* predicate shape: `A.nil?` (returns 1) or bare `A` truthiness (returns 2) */
-static int spnb_pred_shape(Compiler *c, int pred, Scope *s, const char *nm) {
-  const NodeTable *nt = c->nt;
-  const char *ty = pred >= 0 ? nt_type(nt, pred) : NULL;
-  NodeKind k = nt_kind(nt, pred);
-  if (!ty) return 0;
-  if (k == NK_LocalVariableReadNode) {
-    const char *pn = nt_str(nt, pred, "name");
-    return pn && sp_streq(pn, nm) && comp_scope_of(c, pred) == s ? 2 : 0;
-  }
-  if (k == NK_CallNode) {
-    const char *cn = nt_str(nt, pred, "name");
-    if (!cn || !sp_streq(cn, "nil?")) return 0;
-    int recv = nt_ref(nt, pred, "receiver");
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) return 0;
-    const char *pn = nt_str(nt, recv, "name");
-    return pn && sp_streq(pn, nm) && comp_scope_of(c, recv) == s ? 1 : 0;
-  }
-  return 0;
-}
-
 static void spnb_mark_guards(Compiler *c, int root, Scope *s, const char *nm, TyKind base) {
   if (root < 0) return;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, root);
   if (nt_is_cond_kind(k)) {
     int is_unless = k == NK_UnlessNode;
-    int shape = spnb_pred_shape(c, nt_ref(nt, root, "predicate"), s, nm);
-    int branch = -1;
-    if (shape == 1)       /* A.nil?  -> the falsy arm is non-nil */
-      branch = nt_ref(nt, root, is_unless ? "statements" : "subsequent");
-    else if (shape == 2)  /* bare A  -> the truthy arm is non-nil */
-      branch = nt_ref(nt, root, is_unless ? "else_clause" : "statements");
-    if (branch >= 0 && !nng_has_write(c, branch, nm))
-      nng_mark_reads(c, branch, s, nm, base);
+    int pred = nt_ref(nt, root, "predicate");
+    int then_b = nt_ref(nt, root, "statements");
+    int else_b = nt_ref(nt, root, is_unless ? "else_clause" : "subsequent");
+    if (then_b >= 0 && an_pred_implies_nonnil(c, pred, s, nm, !is_unless, 1) &&
+        !nng_has_write(c, then_b, nm))
+      nng_mark_reads(c, then_b, s, nm, base);
+    if (else_b >= 0 && an_pred_implies_nonnil(c, pred, s, nm, is_unless, 1) &&
+        !nng_has_write(c, else_b, nm))
+      nng_mark_reads(c, else_b, s, nm, base);
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) spnb_mark_guards(c, _ch, s, nm, base); }
 }
@@ -617,44 +588,51 @@ void narrow_nil_guard_params(Compiler *c) {
     const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (!bb || bn < 2) continue;
     for (int g = 0; g < bn - 1; g++) {
-      const char *pn = nng_guard_param(c, s, bb[g]);
-      if (!pn) break;               /* leading guards only */
-      int k = -1;
-      for (int i = 0; i < s->nparams; i++) if (sp_streq(s->pnames[i], pn)) { k = i; break; }
-      if (k < 0 || (s->rest_idx >= 0 && k >= s->rest_idx)) continue;
-      if (nng_has_write(c, body, pn)) continue;
-      /* non-nil unify over every name-matched plain call's argument for
-         parameter k, as the call's layout hands it; any caller shape this
-         cannot see through (super, a splat, the gather or a keyword hash
-         funding it, no argument) bails */
-      TyKind t = TY_UNKNOWN;
-      int ok = 1;
-      for (int id = 0; id < nt->count && ok; id++) {
-        NodeKind ty2_k = nt_kind(nt, id);
-        if (ty2_k == NK_NONE) continue;
-        if (nt_is_super_kind(ty2_k)) {
-          Scope *cs = comp_scope_of(c, id);
-          if (cs && cs->name && sp_streq(cs->name, s->name)) ok = 0;
-          continue;
+      int pred = -1, want_truthy = 0;
+      if (!nng_guard_cond(nt, bb[g], &pred, &want_truthy)) break;  /* leading guards only */
+      int matched = 0;
+      int lim = s->rest_idx >= 0 ? s->rest_idx : s->nparams;
+      for (int k = 0; k < lim; k++) {
+        const char *pn = s->pnames[k];
+        LocalVar *lv = pn ? scope_local(s, pn) : NULL;
+        if (!lv || !lv->is_param || lv->is_block_param || lv->type != TY_POLY) continue;
+        if (!an_pred_implies_nonnil(c, pred, s, pn, want_truthy, 0)) continue;
+        matched = 1;
+        if (nng_has_write(c, body, pn)) continue;
+        /* non-nil unify over every name-matched plain call's argument for
+           parameter k, as the call's layout hands it; any caller shape this
+           cannot see through (super, a splat, the gather or a keyword hash
+           funding it, no argument) bails */
+        TyKind t = TY_UNKNOWN;
+        int ok = 1;
+        for (int id = 0; id < nt->count && ok; id++) {
+          NodeKind ty2_k = nt_kind(nt, id);
+          if (ty2_k == NK_NONE) continue;
+          if (nt_is_super_kind(ty2_k)) {
+            Scope *cs = comp_scope_of(c, id);
+            if (cs && cs->name && sp_streq(cs->name, s->name)) ok = 0;
+            continue;
+          }
+          if (ty2_k != NK_CallNode) continue;
+          const char *cn2 = nt_str(nt, id, "name");
+          if (!cn2 || !sp_streq(cn2, s->name)) continue;
+          int an; const int *av = nt_call_args(nt, id, &an);
+          int a = call_param_arg(c, s, av, an, k);
+          if (a < 0) { ok = 0; break; }
+          if (nt_kind(nt, a) == NK_NilNode) continue;
+          TyKind at = infer_type(c, a);
+          if (at == TY_NIL) continue;
+          if (at == TY_UNKNOWN || at == TY_POLY || at == TY_VOID) { ok = 0; break; }
+          t = (t == TY_UNKNOWN) ? at : ty_unify(t, at);
         }
-        if (ty2_k != NK_CallNode) continue;
-        const char *cn2 = nt_str(nt, id, "name");
-        if (!cn2 || !sp_streq(cn2, s->name)) continue;
-        int an; const int *av = nt_call_args(nt, id, &an);
-        int a = call_param_arg(c, s, av, an, k);
-        if (a < 0) { ok = 0; break; }
-        if (nt_kind(nt, a) == NK_NilNode) continue;
-        TyKind at = infer_type(c, a);
-        if (at == TY_NIL) continue;
-        if (at == TY_UNKNOWN || at == TY_POLY || at == TY_VOID) { ok = 0; break; }
-        t = (t == TY_UNKNOWN) ? at : ty_unify(t, at);
+        if (!ok || t == TY_UNKNOWN || t == TY_POLY || t == TY_NIL) continue;
+        /* the read-site unbox must be expressible for T */
+        if (!(t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_SYMBOL ||
+              t == TY_STRING || t == TY_TIME || ty_is_object(t) ||
+              ty_is_array(t) || ty_is_hash(t))) continue;
+        for (int j = g + 1; j < bn; j++) nng_mark_reads(c, bb[j], s, pn, t);
       }
-      if (!ok || t == TY_UNKNOWN || t == TY_POLY || t == TY_NIL) continue;
-      /* the read-site unbox must be expressible for T */
-      if (!(t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_SYMBOL ||
-            t == TY_STRING || t == TY_TIME || ty_is_object(t) ||
-            ty_is_array(t) || ty_is_hash(t))) continue;
-      for (int j = g + 1; j < bn; j++) nng_mark_reads(c, bb[j], s, pn, t);
+      if (!matched) break;
     }
   }
   anh_free(&dupn);

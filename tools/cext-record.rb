@@ -178,6 +178,7 @@ module CextRecord
     rb_check_frozen rb_error_frozen_object rb_error_frozen
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_proc_call_with_block
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
     rb_str_tmp_new
     rb_str_conv_enc
@@ -638,6 +639,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["proc_call_with_block"] = true if undefined.include?("rb_proc_call_with_block")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -769,6 +771,9 @@ module CextRecord
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)
         lines << "__cext_stub(6, #{name.dump}, 1)"
       end
+    end
+    if manifest["proc_call_with_block"] && !lines.include?('__cext_stub(6, "call", 1)')
+      lines << '__cext_stub(6, "call", 1)'
     end
     if manifest["computed_ids"]
       manifest["funcall_arities"].each { |arity| lines << "__cext_stub(5, \"\", #{arity})" }

@@ -27696,7 +27696,7 @@ static int emit_const_user_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (yields) return emit_inline_expr(c, id, b);
-  if (own >= 0) {
+  if (own >= 0 && class_body_self_ci(c, recv) < 0) {
     int argc;
     const int *argv = call_args(nt, id, &argc);
     return emit_bare_sibling_cmethod_arm(c, id, nt, view_swap_name(c, id), argc, argv, b);

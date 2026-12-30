@@ -18705,12 +18705,12 @@ static const char *cls_call_name(Compiler *c, int id) {
   return sym ? sym : nm;
 }
 
-/* Does call id, written as `send`, `__send__` or `public_send`, run the
+/* Does call id, written as `send`, `__send__`, `public_send` or `method`, run the
    class method s on cls by that name (a program's own `def self.send`)? */
 static int cls_call_runs_written(Compiler *c, int id, int cls, int s) {
   if (nt_kind(c->nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(c->nt, id, "name");
-  if (!nm || !is_send_family(nm) || !c->scopes[s].name || !sp_streq(c->scopes[s].name, nm)) return 0;
+  if (!nm || !is_send_or_method(nm) || !c->scopes[s].name || !sp_streq(c->scopes[s].name, nm)) return 0;
   return call_target(c, id, cls, nm, CT_CMETHOD, NULL) == s;
 }
 
@@ -18731,7 +18731,10 @@ static int cls_call_computed_send(Compiler *c, int id) {
    name of each class method of cls and its ancestors, and with raw for a
    `method(name)` too. NULL past the last. */
 static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw) {
-  const char *own = raw ? nt_str(c->nt, id, "name") : cls_call_name(c, id);
+  const char *nm = nt_str(c->nt, id, "name");
+  /* (a class's own `def self.method` is what `method :get` calls) */
+  int mine = !raw && nm && sp_streq(nm, "method") && call_target(c, id, cls, nm, CT_CMETHOD, NULL) >= 0;
+  const char *own = raw || mine ? nm : cls_call_name(c, id);
   int taken = raw && cm_call_takes_method(c, id, cls);
   const char *lit = taken ? method_sym_arg(c, id) : NULL;
   if (lit) own = lit;
@@ -18837,7 +18840,7 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
     /* (`k.public_send(:m)` runs a program's own `public_send` by the name
        as written) */
     const char *wn = nt_str(nt, id, "name");
-    int written = wn && is_send_family(wn) && c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn);
+    int written = wn && is_send_or_method(wn) && c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn);
     if (!written && (!nm || !(cls_call_computed_send(c, id) || cm_call_names(c, nm, mi, from, nfrom, an, memo)))) continue;
     int r = nt_ref(nt, id, "receiver");
     if (r < 0) {

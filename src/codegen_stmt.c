@@ -1206,13 +1206,20 @@ static const char *warn_plain_category(const NodeTable *nt, int val) {
 }
 
 /* Are the keywords (a KeywordHashNode) read at run time: a `**` among them,
-   or a keyword that warn lacks? */
+   a keyword that warn lacks, or an uplevel value that is not an Integer
+   literal? */
 static int warn_opts_run_time(const NodeTable *nt, int kws) {
   int en = 0; const int *elems = nt_arr(nt, kws, "elements", &en);
   for (int e = 0; e < en; e++) {
     if (nt_kind(nt, elems[e]) != NK_AssocNode) return 1;
     const char *k = warn_plain_category(nt, nt_ref(nt, elems[e], "key"));
-    if (!k || (!sp_streq(k, "uplevel") && !sp_streq(k, "category"))) return 1;
+    int is_up = k && sp_streq(k, "uplevel");
+    int is_cat = k && sp_streq(k, "category");
+    if (!is_up && !is_cat) return 1;
+    if (is_up) {
+      int val = nt_ref(nt, elems[e], "value");
+      if (val < 0 || nt_kind(nt, val) != NK_IntegerNode) return 1;
+    }
   }
   return 0;
 }
@@ -1227,6 +1234,27 @@ static void emit_warn_upl_prefix(Compiler *c, int id, long long upn, Buf *out) {
   else if (wu == 2) emit_str_literal(out, "warning: ");
   else if (wu == 3) emit_str_literal(out, nt_str(c->nt, id, "warn_upl_text"));
   else buf_printf(out, "sp_upl_prefix(%lld)", nt_int(c->nt, id, "warn_upl_level", upn));
+}
+/* The prefix of a warn whose uplevel is computed at run time (dyn 1: a def
+   frame follows the blocks, 2: the main program ends the stack). A level
+   within the site's blocks prints the iterator's line, as for a literal. */
+static void emit_warn_upl_dyn_prefix(Compiler *c, int id, int lv, int dyn, Buf *out) {
+  int nblk = (int)nt_int(c->nt, id, "warn_upl_blk_n", 0);
+  const char *bt = nblk > 0 ? nt_str(c->nt, id, "warn_upl_blk_text") : NULL;
+  if (bt) {
+    const char *p = bt;
+    for (int j = 0; j < nblk; j++) {
+      const char *e = strchr(p, '\x01');
+      size_t n = e ? (size_t)(e - p) : strlen(p);
+      buf_printf(out, "_t%d <= %d ? ", lv, 2 * (j + 1));
+      emit_str_literal_n(out, p, n, 0);
+      buf_puts(out, " : ");
+      p = e ? e + 1 : p + n;
+    }
+  }
+  if (dyn == 2) emit_str_literal(out, "warning: ");
+  else if (bt) buf_printf(out, "sp_upl_prefix(_t%d - %d)", lv, 2 * nblk);
+  else buf_printf(out, "sp_upl_prefix(_t%d)", lv);
 }
 /* Kernel#warn's messages, evaluated in order into one new rooted Array: its temp */
 static int emit_warn_messages(Compiler *c, const int *argv, int argc, int kw_idx, Buf *b, int indent) {
@@ -1395,6 +1423,8 @@ static void emit_output_warn_kw(Compiler *c, int id, const int *argv, int argc,
   w->kw_idx = argc - 1;
   int en = 0; const int *elems = nt_arr(c->nt, last, "elements", &en);
   if (!w->to_text && warn_opts_run_time(c->nt, last)) {
+    if (nt_int(c->nt, id, "warn_upl_dyn", 0) < 0)
+      refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
     for (int e = 0; e < en; e++) {
       const char *k = nt_kind(c->nt, elems[e]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[e], "key")) : NULL;
       int val = nt_ref(c->nt, elems[e], "value");
@@ -1551,7 +1581,10 @@ static void emit_output_warn(Compiler *c, int id, const int *argv, int argc, Buf
       emit_warn_upl_prefix(c, id, w.upn, &up_pre);
       buf_puts(&up_pre, " : ");
     }
-    buf_puts(&up_pre, "sp_warn_upl_unknown())");
+    int wd = (int)nt_int(c->nt, id, "warn_upl_dyn", 0);
+    if (wd > 0) emit_warn_upl_dyn_prefix(c, id, w.opt_lv, wd, &up_pre);
+    else buf_puts(&up_pre, "sp_warn_upl_unknown()");
+    buf_puts(&up_pre, ")");
   }
   if (!up_pre.p && !w.bad_cat[0] && !w.to_text) {
     int seen = 0;

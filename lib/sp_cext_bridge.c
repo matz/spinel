@@ -1444,6 +1444,15 @@ VALUE rb_ary_replace(VALUE a,VALUE b) {
     return a;
 }
 VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
+extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal,sp_RbVal);
+extern sp_RbVal sp_poly_slice_or_call(sp_RbVal,sp_RbVal,sp_RbVal);
+VALUE rb_ary_aref(int argc,const VALUE *argv,VALUE v) {
+    if(argc<1 || argc>2)rb_error_arity(argc,1,2);
+    (void)array(v);
+    sp_RbVal receiver=sp_cext_rbval(v), index=sp_cext_rbval(argv[0]);
+    if(argc==1)return sp_cext_value(sp_poly_index_poly_cold(receiver,index));
+    return sp_cext_value(sp_poly_slice_or_call(receiver,index,sp_cext_rbval(argv[1])));
+}
 VALUE rb_ary_entry(VALUE v,long i) { sp_PolyArray *a=array(v);if(i<0)i+=a->len;return i<0||i>=a->len?Qnil:sp_cext_value(a->data[i]); }
 long sp_cext_array_len(VALUE v) { return (long)array(v)->len; }
 ID rb_intern(const char *name) {

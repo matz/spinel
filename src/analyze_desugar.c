@@ -48207,11 +48207,13 @@ static int bec_finish_rewrite(Compiler *c, NodeTable *nt, int id, const BecSite 
   free(na);
   nt_node_set_ref(nt, generic, "receiver", -1);
   { char gnb[256]; snprintf(gnb, sizeof gnb, "%s", s->gn); nt_node_set_str(nt, generic, "name", gnb); }
+  an_reach_called(c, s->gn);
   if (nt_pass_flag(nt, generic, NT_PF_ENUM_SUPER) || s->bi_marked) nt_clear_builtin_call(nt, generic);
   if (s->own_arm && own_stmts != -1) {
     int g2 = nt_clone_subtree(nt, generic);
     if (g2 >= 0) {
       nt_node_set_str(nt, g2, "name", nt_str(nt, s->own_copy, "name"));
+      an_reach_called(c, nt_str(nt, g2, "name"));
       if (own_stmts >= 0) nt_node_set_arr(nt, own_stmts, "body", &g2, 1);
       else {
         int st = -3 - own_stmts;
@@ -48383,7 +48385,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
   /* (in the fixpoint this is a pass of its own, ahead of the splits by the receiver's class) */
   int changed = g_enum_late ? undo_enum_direct_calls(c) : 0;
   changed |= desugar_builtin_enum_calls_held(c);
-  if (changed) an_reach_live_update(c);   /* (the copies the calls run now, typed in this round as the calls are) */
+  an_reach_wake_called(c);   /* (the copies the calls run now, typed in this round as the calls are) */
   nt_work_step("desugar_builtin_enum_calls", work);
   c->an.vsite_hold = hold;
   c->an.vsite_hold_ready = 0;

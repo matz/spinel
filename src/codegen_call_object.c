@@ -1101,7 +1101,6 @@ static int emit_ie_nonobj_block_arg(Compiler *c, int id, const NodeTable *nt, in
 static void emit_ie_obj_binds(Compiler *c, int id, const NodeTable *nt, int recv, int blk,
                               uint8_t ieop, int ie_tramp, int cls_id, int tr) {
   int is_exec = ie_tramp ? (ie_tramp == 2) : (ieop == IEOP_EXEC);
-  if (nt_ref(nt, blk, "parameters") < 0) return;
   int iac; const int *iav = nt_call_args(nt, id, &iac);
   int ie_kwhash = ie_call_kwhash(c, id);
   if (ie_kwhash >= 0) iac -= 1;
@@ -1115,7 +1114,7 @@ static void emit_ie_obj_binds(Compiler *c, int id, const NodeTable *nt, int recv
     emit_block_binds(c, blk, tav ? tav : iav, tav ? yc : iac + (ie_kwhash >= 0), &bb, g_indent, 0, NULL);
     free(tav);
   }
-  else {
+  else if (nt_ref(nt, blk, "parameters") >= 0) {
     /* (instance_eval's one argument is the receiver, which has run: the call stands for a self that is not written) */
     int arg = recv >= 0 ? recv : id;
     ViewMark vm = view_bind_typed_temp(c, arg, tr, ty_object(cls_id));
@@ -1183,6 +1182,21 @@ static void emit_ie_obj_body(Compiler *c, int id, const NodeTable *nt, int blk_b
   g_cg.self.ie_discard_value = saved_discard;
 }
 
+/* May binding the parameters of an instance_eval block blk run or allocate something before the receiver, its one
+   argument, is held by the one that takes it: a default, a rest's Array, a to_ary? Not for a plain parameter alone. */
+static int ie_binds_before_recv(const NodeTable *nt, int blk) {
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 0;
+  if (nt_kind(nt, bp) == NK_NumberedParametersNode) return nt_int(nt, bp, "maximum", 0) > 1;
+  int pn = nt_ref(nt, bp, "parameters"), nr = 0, no = 0, np = 0, nk = 0;
+  if (pn < 0) return 0;
+  const int *rq = nt_arr(nt, pn, "requireds", &nr);
+  nt_arr(nt, pn, "optionals", &no);
+  nt_arr(nt, pn, "posts", &np);
+  nt_arr(nt, pn, "keywords", &nk);
+  return !(nr == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode && !no && !np && !nk && nt_ref(nt, pn, "rest") < 0 &&
+           nt_ref(nt, pn, "keyword_rest") < 0);
+}
 /* Object-receiver instance_eval/exec block splice with rebound self & ivars. */
 static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int recv,
                                uint8_t ieop, int ie_tramp, int ie_self_cls, int blk,
@@ -1209,7 +1223,8 @@ static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int rec
   free(rb.p);
   if (!self_is_val && ie_self_cls < 0 && g_cg.arm.ie_poly_node != id &&
       operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv) &&
-      fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) {
+      ((fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) ||
+       (!(ie_tramp ? ie_tramp == 2 : ieop == IEOP_EXEC) && ie_binds_before_recv(nt, blk)))) {
     emit_indent(g_pre, g_indent); emit_gc_root_tmp(c, rtype, tr, g_pre); buf_puts(g_pre, "\n");
   }
   int res_h = scalar_res && body_ty == TY_STRING && native_handle_wanted(c, id);

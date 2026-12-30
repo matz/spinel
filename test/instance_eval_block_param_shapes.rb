@@ -37,3 +37,21 @@ p c.inner, B.new(8).inner, B.new(9).inner_rest
 Pair.new.instance_eval { |a, b| p a, b, @v }
 Pair.new.ev { |a, (b, d), e = 4| p a, b, d, e }
 Pair.new.ev { |a| p a.v }
+
+# a receiver made for the call is held until its parameter has it
+def fill(i) = [i.to_s * 3, "y#{i}"].map { |s| s + "z" }
+def made(i) = C.new([i, i.to_s])
+bad = 0
+50.times do |i|
+  made(i).instance_eval { |a = fill(i), b| bad += 1 unless b.v == [i, i.to_s] && a.size == 2 }
+  made(i).instance_eval { |*r| bad += 1 unless r[0].v == [i, i.to_s] }
+  made(i).instance_eval { |*r, z| bad += 1 unless z.v == [i, i.to_s] }
+  made(i).instance_eval { |b, c = fill(i)| bad += 1 unless b.v == [i, i.to_s] && c.size == 2 }
+end
+p bad
+
+# instance_exec converts a splatted argument for a block without parameters too
+class Listed
+  def to_a = (puts "to_a"; [1])
+end
+c.instance_exec(*[Listed.new, 0].first) { p @v }

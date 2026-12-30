@@ -458,7 +458,7 @@ class StringIO
     elsif e == 6
       Encoding::UTF_32BE
     else
-      string.encoding
+      string&.encoding
     end
   end
 
@@ -466,11 +466,14 @@ class StringIO
     nil
   end
 
-  # An Encoding or its name ("ext:int" takes the first); nil is the default
-  # external, UTF-8. Spinel's Strings are UTF-8 or BINARY, so another
-  # encoding raises rather than read as one of them.
+  # The first name of "ext:int" selects the external encoding.
   def set_encoding(ext, int = nil, **opts)
-    name = ext.nil? ? "UTF-8" : ext.to_s.split(":").first.to_s.upcase
+    ext = Encoding.default_external if ext.nil?
+    name = ext.is_a?(Encoding) ? ext.name : __str_arg(ext)
+    unless name.is_a?(String)
+      raise TypeError, "can't convert #{ext.class} to String (#{ext.class}#to_str gives #{name.class})"
+    end
+    name = name.split(":").first.to_s.upcase
     if name == "UTF-8"
       __set_enc(2)
     elsif name == "ASCII-8BIT" || name == "BINARY"

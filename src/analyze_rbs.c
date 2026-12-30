@@ -873,10 +873,11 @@ typedef struct {
   int dynp, dyniv, dynm, thrown;
   SdMap alias_to;
   int ready, nt_cls;
-  unsigned char *cls_memo;  /* by scope: whether its value may be a class (sd_scope_answers_class) */
-  SdMap cls_ivars;          /* by instance variable: the same, 1 while read, 2 no, 3 yes */
-  int cls_prov;             /* reads of an entry still being read: a no that saw one is not kept */
-  int cls_locals[64][2], cls_nlocals;  /* the (def, name node) locals being read */
+  /* whether a value may be a class (sd_cls_solve): by scope (its answer), by
+     instance variable, and by a def's local ("<def>:<name>"); 1 yes */
+  unsigned char *cls_scope;
+  int cls_nscope, cls_ready, cls_iv_any;
+  SdMap cls_iv, cls_loc;
 } SdTaint;
 static SdTaint g_sd;
 
@@ -939,8 +940,14 @@ static int sd_class_kind(Compiler *c, int k) {
    method of the program whose answer may be such a call's or whose body the
    pass does not read. A literal, an operator, a conversion, a constructor of
    a program class or another builtin's call answers a value, whose kinds the
-   pass reads from its receiver and arguments. */
-static int sd_value_may_be_class(Compiler *c, int id, int def);
+   pass reads from its receiver and arguments.
+
+   The answers of the program's methods, instance variables and locals are
+   one least fixpoint (sd_cls_solve): each starts at no and turns yes when
+   one of its values may be a class by the answers so far, until none
+   turns. A value reads the others' answers, never their bodies, so the
+   order of the questions does not decide them, and a round costs one walk
+   of the program. */
 static int sd_reflective_name(const char *nm) {
   static const char *const names[] = {
     "class", "singleton_class", "superclass", "const_get", "class_variable_get", "constants", "ancestors",
@@ -950,106 +957,97 @@ static int sd_reflective_name(const char *nm) {
   for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
-/* the answer of def scope si may be a class: memoized by scope; a method
-   being read (a recursion) answers no class through itself */
-static int sd_scope_answers_class(Compiler *c, int si) {
-  const Scope *s = &c->scopes[si];
-  if (s->def_node < 0) return 1;
-  if (!g_sd.cls_memo) g_sd.cls_memo = sp_xcalloc((size_t)c->nscopes + 1, 1);
-  if (si > c->nscopes) return 1;
-  if (g_sd.cls_memo[si] == 1) { g_sd.cls_prov++; return 0; }
-  if (g_sd.cls_memo[si]) return g_sd.cls_memo[si] == 3;
-  g_sd.cls_memo[si] = 1;
-  int prov = g_sd.cls_prov;
-  const NodeTable *nt = c->nt;
-  int body = nt_ref(nt, s->def_node, "body"), r = 0;
-  if (body >= 0) {
-    r = sd_value_may_be_class(c, body, s->def_node);
-    /* (and the value of each `return` in it, not in a def or a lambda inside it) */
-    int stack[64], sp = 0;
-    stack[sp++] = body;
-    while (sp && !r) {
-      int x = stack[--sp], ch;
-      NodeKind k = nt_kind(nt, x);
-      if (k == NK_DefNode || k == NK_LambdaNode) continue;
-      if (k == NK_ReturnNode) { r = sd_value_may_be_class(c, x, s->def_node); continue; }
-      for (NtChildIter it = nt_children(nt, x); nt_child_next(nt, &it, &ch); ) {
-        if (sp == 64) { r = 1; break; }
-        stack[sp++] = ch;
-      }
-    }
-  }
-  /* (a no that rests on an entry still being read is that entry's to settle: asked again later) */
-  g_sd.cls_memo[si] = r ? 3 : g_sd.cls_prov != prov ? 0 : 2;
-  return r;
-}
-static int sd_call_may_be_class(Compiler *c, int call) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, call, "name");
-  if (!nm || sd_reflective_name(nm)) return 1;
-  int recv = nt_ref(nt, call, "receiver");
-  /* `new` makes an instance of the class it is sent to: a program class (not a module or a builtin's reopening) or
-     a builtin other than Class and Module; on anything else (`Kind = Class; Kind.new(String)`, a class in a
-     variable) it may make a class */
-  if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
-    if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 1;
-    const char *rn = nt_str(nt, recv, "name");
-    int ci = const_node_class_index(c, recv);
-    int prog = ci >= 0 && ci < c->nclasses && !comp_class_is_module(c, &c->classes[ci]) && !is_builtin_reopen(c->classes[ci].name);
-    int bi = !prog && rn && !sp_streq(rn, "Class") && !sp_streq(rn, "Module") && builtin_class_id(rn) != 0 &&
-             nt_kind(nt, recv) == NK_ConstantReadNode;
-    if (!prog && !bi) return 1;
-  }
-  for (int si = an_scopes_named_first(c, nm); si >= 1; si = an_scopes_named_next(c, nm, si))
-    if (sd_scope_answers_class(c, si)) return 1;
-  return 0;
-}
 /* the def node around node x, -1 at the top level */
 static int sd_def_of(Compiler *c, int x) {
   const int *par = comp_parent_map(c);
   for (int a = par[x]; a >= 0; a = par[a]) if (nt_kind(c->nt, a) == NK_DefNode) return a;
   return -1;
 }
-/* may instance variable iv hold a class: one of the values the program
-   writes into a variable of the name (by name, as the pass keys them), or
-   gives the writer of its name? A variable being read answers no class
-   through itself. */
-static int sd_ivar_may_be_class(Compiler *c, const char *iv) {
-  if (!iv) return 1;
-  int i = sd_find(&g_sd.cls_ivars, iv);
-  if (i >= 0 && g_sd.cls_ivars.val[i] == 1) { g_sd.cls_prov++; return 0; }
-  if (i >= 0 && g_sd.cls_ivars.val[i]) return g_sd.cls_ivars.val[i] == 3;
-  if (i >= 0) g_sd.cls_ivars.val[i] = 1;
-  else sd_or(&g_sd.cls_ivars, iv, 1);
-  int prov = g_sd.cls_prov;
+/* The class or module body around def node def: its node kind into *kind
+   (NK_NONE for none), and whether self in def is the class side (a `def
+   self.x`, a def in `class << self`) */
+static const char *sd_def_owner(Compiler *c, int def, NodeKind *kind, int *class_side) {
   const NodeTable *nt = c->nt;
-  const char *base = iv[0] == '@' ? iv + 1 : iv;
-  size_t bl = strlen(base);
-  int r = 0;
-  for (int x = 0; x < nt->count && !r; x++) {
-    NodeKind k = nt_kind(nt, x);
-    if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode) {
-      if (sp_streq(nt_str(nt, x, "name"), iv)) r = sd_value_may_be_class(c, nt_ref(nt, x, "value"), sd_def_of(c, x));
-    }
-    else if (k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableTargetNode) {
-      if (sp_streq(nt_str(nt, x, "name"), iv)) r = 1;
-    }
-    else if (k == NK_CallNode) {
-      const char *nm = nt_str(nt, x, "name");
-      if (!nm) continue;
-      int argc = 0; const int *argv = nt_call_args(nt, x, &argc);
-      /* (the writer of the name, and a set by name) */
-      if (strlen(nm) == bl + 1 && nm[bl] == '=' && !strncmp(nm, base, bl))
-        for (int a = 0; a < argc && !r; a++) r = sd_value_may_be_class(c, argv[a], sd_def_of(c, x));
-      else if (sp_streq(nm, "instance_variable_set") && argc >= 2) r = 1;
+  const int *par = comp_parent_map(c);
+  *kind = NK_NONE; *class_side = nt_ref(nt, def, "receiver") >= 0;
+  for (int a = par[def]; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_SingletonClassNode) *class_side = 1;
+    if (ak == NK_ClassNode || ak == NK_ModuleNode) {
+      *kind = ak;
+      int cp = nt_ref(nt, a, "constant_path");
+      return cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     }
   }
-  i = sd_find(&g_sd.cls_ivars, iv);
-  g_sd.cls_ivars.val[i] = (unsigned char)(r ? 3 : g_sd.cls_prov != prov ? 0 : 2);
-  return r;
+  return NULL;
 }
-/* may the value of node id, in the def node def (-1: the top level), be a class? */
-static int sd_value_may_be_class(Compiler *c, int id, int def) {
+static int sd_name_is_class_like(const char *n) {
+  return n && (sp_streq(n, "Class") || sp_streq(n, "Module"));
+}
+static int sd_name_is_root(const char *n) {
+  return n && (sp_streq(n, "Object") || sp_streq(n, "BasicObject"));
+}
+/* May self in def node def be a class? On a class side, at the top level
+   (conservatively), in a module (it may be extended into a class), and in
+   an instance method of Class, Module, Object or BasicObject (a class is one
+   of their instances); not in an instance method of another program class. */
+static int sd_self_may_be_class(Compiler *c, int def) {
+  if (def < 0) return 1;
+  NodeKind k; int cs;
+  const char *on = sd_def_owner(c, def, &k, &cs);
+  if (cs || k == NK_NONE || k == NK_ModuleNode) return 1;
+  return sd_name_is_class_like(on) || sd_name_is_root(on);
+}
+/* May a receiverless or self `new` in def node def make a class: where self
+   may be Class or Module itself (a method of Class or Module, of a module, of
+   Object or BasicObject, or at the top level)? */
+static int sd_self_new_may_be_class(Compiler *c, int def) {
+  if (def < 0) return 1;
+  NodeKind k; int cs;
+  const char *on = sd_def_owner(c, def, &k, &cs);
+  if (k == NK_NONE || k == NK_ModuleNode) return 1;
+  return sd_name_is_class_like(on) || (!cs && sd_name_is_root(on));
+}
+static int sd_cls_local(Compiler *c, int def, const char *name) {
+  char kb[300];
+  snprintf(kb, sizeof kb, "%d:%s", def, name ? name : "");
+  return sd_get(&g_sd.cls_loc, kb) != 0;
+}
+static int sd_cls_ivar(const char *iv) {
+  return g_sd.cls_iv_any || !iv || sd_get(&g_sd.cls_iv, iv) != 0;
+}
+static int sd_cls_scope(Compiler *c, int si) {
+  return si < 1 || si >= g_sd.cls_nscope || !g_sd.cls_scope || g_sd.cls_scope[si];
+}
+static int sd_cls_val(Compiler *c, int id, int def);
+/* May call node `call` (in def node def) answer a class, by the answers so far? */
+static int sd_cls_call(Compiler *c, int call, int def) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || sd_reflective_name(nm)) return 1;
+  int recv = nt_ref(nt, call, "receiver");
+  /* `new` makes an instance of the class it is sent to: a program class (not a module or a builtin's reopening) or
+     a builtin other than Class and Module; on anything else (`Kind = Class; Kind.new(String)`, a class in a
+     variable) it may make a class, and so may a receiverless one where self may be Class or Module */
+  if (sp_streq(nm, "new")) {
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      if (sd_self_new_may_be_class(c, def)) return 1;
+    }
+    else {
+      if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 1;
+      const char *rn = nt_str(nt, recv, "name");
+      int ci = const_node_class_index(c, recv);
+      int prog = ci >= 0 && ci < c->nclasses && !comp_class_is_module(c, &c->classes[ci]) && !is_builtin_reopen(c->classes[ci].name);
+      int bi = !prog && rn && !sd_name_is_class_like(rn) && builtin_class_id(rn) != 0 && nt_kind(nt, recv) == NK_ConstantReadNode;
+      if (!prog && !bi) return 1;
+    }
+  }
+  for (int si = an_scopes_named_first(c, nm); si >= 1; si = an_scopes_named_next(c, nm, si))
+    if (sd_cls_scope(c, si)) return 1;
+  return 0;
+}
+/* May the value of node id, in def node def (-1: the top level), be a class, by the answers so far? */
+static int sd_cls_val(Compiler *c, int id, int def) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -1061,76 +1059,127 @@ static int sd_value_may_be_class(Compiler *c, int id, int def) {
     case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_DefNode:
       /* (a constant read carries its own kinds: a leaf's, sd_tm_node) */
       return 0;
-    case NK_SelfNode: {
-      /* an instance in an instance method; the class itself in a class-side one (`def self.me = self`, one in
-         `class << self`) and in a class body */
-      if (def < 0) return 1;
-      if (nt_ref(nt, def, "receiver") >= 0) return 1;
-      const int *par = comp_parent_map(c);
-      for (int a = par[def]; a >= 0; a = par[a]) {
-        NodeKind ak = nt_kind(nt, a);
-        if (ak == NK_SingletonClassNode) return 1;
-        if (ak == NK_ClassNode || ak == NK_ModuleNode) break;
-      }
-      return 0;
-    }
+    case NK_SelfNode:
+      return sd_self_may_be_class(c, def);
     case NK_CallNode:
-      return sd_call_may_be_class(c, id);
+      return sd_cls_call(c, id, def);
     case NK_StatementsNode: {
       int n = 0; const int *v = nt_arr(nt, id, "body", &n);
-      return n ? sd_value_may_be_class(c, v[n - 1], def) : 0;
+      return n ? sd_cls_val(c, v[n - 1], def) : 0;
     }
-    case NK_LocalVariableReadNode: {
+    case NK_LocalVariableReadNode:
       /* the values the def writes into the local (a parameter's are its
          callers', whose kinds sd_tm reads); at the top level, any local */
-      const char *ln = nt_str(nt, id, "name");
-      if (!ln) return 1;
-      if (def < 0) return 1;
-      /* (a local whose writes are being read answers no class through itself: `x = y; y = x`) */
-      for (int q = 0; q < g_sd.cls_nlocals; q++)
-        if (g_sd.cls_locals[q][0] == def && sp_streq(nt_str(nt, g_sd.cls_locals[q][1], "name"), ln)) return 0;
-      if (g_sd.cls_nlocals == 64) return 1;
-      g_sd.cls_locals[g_sd.cls_nlocals][0] = def; g_sd.cls_locals[g_sd.cls_nlocals][1] = id; g_sd.cls_nlocals++;
-      int cap = 256, sp = 0, hit = 0, *stack = sp_xmalloc(sizeof *stack * (size_t)cap);
-      int body = nt_ref(nt, def, "body");
-      if (body >= 0) stack[sp++] = body;
-      while (sp && !hit) {
-        int x = stack[--sp], ch;
-        NodeKind xk = nt_kind(nt, x);
-        if (xk == NK_DefNode) continue;   /* (another def's locals) */
-        if ((xk == NK_LocalVariableWriteNode || xk == NK_LocalVariableOrWriteNode || xk == NK_LocalVariableAndWriteNode) &&
-            sp_streq(nt_str(nt, x, "name"), ln) && nt_ref(nt, x, "value") != id)
-          hit = sd_value_may_be_class(c, nt_ref(nt, x, "value"), def);
-        for (NtChildIter it = nt_children(nt, x); nt_child_next(nt, &it, &ch); ) {
-          if (sp == cap) { cap *= 2; stack = sp_xrealloc(stack, sizeof *stack * (size_t)cap); }
-          stack[sp++] = ch;
-        }
-      }
-      free(stack);
-      g_sd.cls_nlocals--;
-      return hit;
-    }
+      return def < 0 || sd_cls_local(c, def, nt_str(nt, id, "name"));
     case NK_InstanceVariableReadNode:
-      return sd_ivar_may_be_class(c, nt_str(nt, id, "name"));
+      return sd_cls_ivar(nt_str(nt, id, "name"));
     case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
     case NK_ParenthesesNode:
-      return sd_value_may_be_class(c, nt_ref(nt, id, k == NK_ParenthesesNode ? "body" : "value"), def);
+      return sd_cls_val(c, nt_ref(nt, id, k == NK_ParenthesesNode ? "body" : "value"), def);
     case NK_IfNode: case NK_UnlessNode: {
       int t = nt_ref(nt, id, "statements"), e = nt_ref(nt, id, k == NK_IfNode ? "subsequent" : "else_clause");
-      return sd_value_may_be_class(c, t, def) || sd_value_may_be_class(c, e, def);
+      return sd_cls_val(c, t, def) || sd_cls_val(c, e, def);
     }
     case NK_ElseNode:
-      return sd_value_may_be_class(c, nt_ref(nt, id, "statements"), def);
+      return sd_cls_val(c, nt_ref(nt, id, "statements"), def);
     case NK_AndNode: case NK_OrNode:
-      return sd_value_may_be_class(c, nt_ref(nt, id, "left"), def) || sd_value_may_be_class(c, nt_ref(nt, id, "right"), def);
+      return sd_cls_val(c, nt_ref(nt, id, "left"), def) || sd_cls_val(c, nt_ref(nt, id, "right"), def);
     case NK_ReturnNode: {
       int a = nt_ref(nt, id, "arguments"), n = 0;
       const int *v = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
-      return n == 1 ? sd_value_may_be_class(c, v[0], def) : 0;
+      return n == 1 ? sd_cls_val(c, v[0], def) : 0;
     }
     default:
       return 1;
   }
+}
+/* (one round: turn each answer that is no to yes where one of its values may be a class; whether one turned) */
+static int sd_cls_round(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  char kb[300];
+  for (int x = 0; x < nt->count; x++) {
+    NodeKind k = nt_kind(nt, x);
+    const char *nm;
+    switch (k) {
+      case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode: {
+        int def = sd_def_of(c, x);
+        nm = nt_str(nt, x, "name");
+        if (def < 0 || !nm || sd_cls_local(c, def, nm)) break;
+        if (sd_cls_val(c, nt_ref(nt, x, "value"), def)) {
+          snprintf(kb, sizeof kb, "%d:%s", def, nm);
+          sd_or(&g_sd.cls_loc, kb, 1); changed = 1;
+        }
+        break;
+      }
+      case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+        nm = nt_str(nt, x, "name");
+        if (nm && !sd_cls_ivar(nm) && sd_cls_val(c, nt_ref(nt, x, "value"), sd_def_of(c, x))) { sd_or(&g_sd.cls_iv, nm, 1); changed = 1; }
+        break;
+      case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
+        nm = nt_str(nt, x, "name");
+        if (nm && !sd_cls_ivar(nm)) { sd_or(&g_sd.cls_iv, nm, 1); changed = 1; }
+        break;
+      case NK_CallNode: {
+        nm = nt_str(nt, x, "name");
+        if (!nm) break;
+        int argc = 0; const int *argv = nt_call_args(nt, x, &argc);
+        size_t l = strlen(nm);
+        /* (the writer of a name is a write of its variable; a set by name may write any) */
+        if (sp_streq(nm, "instance_variable_set") && argc >= 2) {
+          if (!g_sd.cls_iv_any) { g_sd.cls_iv_any = 1; changed = 1; }
+        }
+        else if (l > 1 && nm[l - 1] == '=' && argc >= 1 && l < 250) {
+          char iv[256];
+          snprintf(iv, sizeof iv, "@%.*s", (int)(l - 1), nm);
+          if (sd_cls_ivar(iv)) break;
+          int def = sd_def_of(c, x);
+          for (int a = 0; a < argc; a++)
+            if (sd_cls_val(c, argv[a], def)) { sd_or(&g_sd.cls_iv, iv, 1); changed = 1; break; }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  for (int si = 1; si < g_sd.cls_nscope; si++) {
+    if (g_sd.cls_scope[si]) continue;
+    const Scope *s = &c->scopes[si];
+    int body = nt_ref(nt, s->def_node, "body"), r = 0;
+    if (body < 0) continue;
+    r = sd_cls_val(c, body, s->def_node);
+    /* (and the value of each `return` in it, not in a def or a lambda inside it) */
+    int cap = 64, sp = 0, *stack = sp_xmalloc(sizeof *stack * (size_t)cap);
+    stack[sp++] = body;
+    while (sp && !r) {
+      int x = stack[--sp], ch;
+      NodeKind k = nt_kind(nt, x);
+      if (k == NK_DefNode || k == NK_LambdaNode) continue;
+      if (k == NK_ReturnNode) { r = sd_cls_val(c, x, s->def_node); continue; }
+      for (NtChildIter it = nt_children(nt, x); nt_child_next(nt, &it, &ch); ) {
+        if (sp == cap) { cap *= 2; stack = sp_xrealloc(stack, sizeof *stack * (size_t)cap); }
+        stack[sp++] = ch;
+      }
+    }
+    free(stack);
+    if (r) { g_sd.cls_scope[si] = 1; changed = 1; }
+  }
+  return changed;
+}
+static void sd_cls_solve(Compiler *c) {
+  if (g_sd.cls_ready) return;
+  g_sd.cls_ready = 1;
+  g_sd.cls_nscope = c->nscopes;
+  g_sd.cls_scope = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  /* (a method whose body the pass does not read may answer anything) */
+  for (int si = 1; si < c->nscopes; si++) if (c->scopes[si].def_node < 0) g_sd.cls_scope[si] = 1;
+  while (sd_cls_round(c)) { }
+}
+/* May the value of the constant write's call `call` be a class? */
+static int sd_call_may_be_class(Compiler *c, int call) {
+  sd_cls_solve(c);
+  return sd_cls_call(c, call, sd_def_of(c, call));
 }
 
 static int sd_safe_name(const char *nm) {
@@ -1511,8 +1560,8 @@ static int sd_returns(Compiler *c, int id) {
 static void sd_prepare(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_sd.ready && g_sd.nt == nt && g_sd.edits == (unsigned)nt->edits && g_sd.count == nt->count && g_sd.nt_cls == c->nclasses) return;
-  free(g_sd.memo); free(g_sd.cls_memo);
-  sd_free_map(&g_sd.vars); sd_free_map(&g_sd.meths); sd_free_map(&g_sd.leaves); sd_free_map(&g_sd.alias_to); sd_free_map(&g_sd.cls_ivars);
+  free(g_sd.memo); free(g_sd.cls_scope);
+  sd_free_map(&g_sd.vars); sd_free_map(&g_sd.meths); sd_free_map(&g_sd.leaves); sd_free_map(&g_sd.alias_to); sd_free_map(&g_sd.cls_iv); sd_free_map(&g_sd.cls_loc);
   memset(&g_sd, 0, sizeof g_sd);
   g_sd.nt = nt; g_sd.edits = (unsigned)nt->edits; g_sd.count = nt->count; g_sd.nt_cls = c->nclasses; g_sd.ready = 1;
   for (int k = 0; k < c->nclasses; k++) {

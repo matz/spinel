@@ -67,6 +67,12 @@ static void mv_containers(Mv v, MvSet *s) {
   for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) mv_containers(v.a[i], s);
 }
 
+int mv_holds_float(Mv v) {
+  if (v.k == MV_FLT) return 1;
+  int n = v.k == MV_ARR ? v.n : v.k == MV_HASH ? 2 * v.n : 0;
+  for (int i = 0; i < n; i++) if (mv_holds_float(v.a[i])) return 1;
+  return 0;
+}
 int mv_holds_container(Mv v) {
   for (int i = 0; (v.k == MV_ARR || v.k == MV_HASH) && i < (v.k == MV_HASH ? 2 : 1) * v.n; i++)
     if (v.a[i].k == MV_ARR || v.a[i].k == MV_HASH || v.a[i].k == MV_REF) return 1;
@@ -201,7 +207,7 @@ int mv_eq(Mv a, Mv b) {
   if (a.k != b.k) return 0;
   switch (a.k) {
   case MV_INT: return a.i == b.i;
-  case MV_STR: case MV_SYM: return a.slen == b.slen && (a.slen == 0 || memcmp(a.s, b.s, a.slen) == 0);
+  case MV_STR: case MV_SYM: case MV_FLT: return a.slen == b.slen && (a.slen == 0 || memcmp(a.s, b.s, a.slen) == 0);
   case MV_ARR:
     if (a.n != b.n) return 0;
     for (int i = 0; i < a.n; i++) if (!mv_eq(a.a[i], b.a[i])) return 0;
@@ -314,7 +320,8 @@ typedef enum {
   MVOP_SIZE, MVOP_FIRST, MVOP_LAST, MVOP_JOIN, MVOP_CMP, MVOP_EQ, MVOP_ADD, MVOP_MUL, MVOP_POW, MVOP_SUB, MVOP_AREF,
   MVOP_INCLUDE, MVOP_FETCH, MVOP_EMPTY, MVOP_KEYS, MVOP_VALUES, MVOP_TO_H, MVOP_ANY, MVOP_FREEZE,
   MVOP_FLATTEN, MVOP_UNIQ, MVOP_SORT, MVOP_TO_A, MVOP_UNION, MVOP_INTERSECT, MVOP_MERGE, MVOP_EXCEPT, MVOP_SLICE, MVOP_TAKE, MVOP_DROP,
-  MVOP_ZIP, MVOP_STARTS, MVOP_ENDS, MVOP_CUT_PREFIX, MVOP_CUT_SUFFIX
+  MVOP_ZIP, MVOP_STARTS, MVOP_ENDS, MVOP_CUT_PREFIX, MVOP_CUT_SUFFIX,
+  MVOP_DELETE, MVOP_CHOMP, MVOP_STRIP, MVOP_SPLIT, MVOP_DUP, MVOP_INDEX, MVOP_COUNT
 } MvOp;
 static const struct { const char *name; int argc; MvOp op; } mv_ops[] = {
   { "nil?", 0, MVOP_NIL_P }, { "!", 0, MVOP_NOT }, { "to_s", 0, MVOP_TO_S }, { "to_sym", 0, MVOP_TO_SYM },
@@ -334,6 +341,8 @@ static const struct { const char *name; int argc; MvOp op; } mv_ops[] = {
   { "except", 1, MVOP_EXCEPT }, { "slice", 1, MVOP_SLICE }, { "first", 1, MVOP_TAKE }, { "take", 1, MVOP_TAKE }, { "drop", 1, MVOP_DROP },
   { "zip", 1, MVOP_ZIP }, { "start_with?", 1, MVOP_STARTS }, { "end_with?", 1, MVOP_ENDS },
   { "delete_prefix", 1, MVOP_CUT_PREFIX }, { "delete_suffix", 1, MVOP_CUT_SUFFIX },
+  { "delete", 1, MVOP_DELETE }, { "chomp", 0, MVOP_CHOMP }, { "chomp", 1, MVOP_CUT_SUFFIX }, { "strip", 0, MVOP_STRIP },
+  { "split", 1, MVOP_SPLIT }, { "dup", 0, MVOP_DUP }, { "index", 1, MVOP_INDEX }, { "find_index", 1, MVOP_INDEX }, { "count", 0, MVOP_COUNT },
 };
 
 /* r's elements joined, with sep between them (NULL: none); 0 for a nested
@@ -416,6 +425,11 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
   if (mv_holds_ref(r) &&
       !(op == MVOP_AREF || op == MVOP_FETCH || op == MVOP_SIZE || op == MVOP_EMPTY || op == MVOP_KEYS ||
         op == MVOP_VALUES || op == MVOP_FIRST || op == MVOP_LAST || ((op == MVOP_INCLUDE || op == MVOP_ANY) && r.k == MV_HASH)))
+    return 0;
+  if ((argc == 1 && op != MVOP_MERGE && mv_holds_float(a0)) ||
+      (mv_holds_float(r) &&
+       !(op == MVOP_NIL_P || op == MVOP_NOT || op == MVOP_AREF || op == MVOP_FETCH || op == MVOP_SIZE || op == MVOP_EMPTY || op == MVOP_KEYS ||
+         op == MVOP_VALUES || op == MVOP_FIRST || op == MVOP_LAST || op == MVOP_DUP || op == MVOP_MERGE || (op == MVOP_INCLUDE && r.k == MV_HASH))))
     return 0;
   switch (op) {
   case MVOP_NIL_P: *out = mv_nil(); out->k = r.k == MV_NIL ? MV_TRUE : MV_FALSE; return 1;
@@ -544,6 +558,11 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
       if (!mv_hash_get(r, a0, out)) *out = mv_nil();
       return 1;
     }
+    if (a0.k == MV_INT && (r.k == MV_STR || r.k == MV_SYM) && mv_ascii(r.s) && strlen(r.s) == r.slen) {   /* (the character there, a new String) */
+      long long at = a0.i < 0 ? (long long)r.slen + a0.i : a0.i;
+      *out = at >= 0 && at < (long long)r.slen ? mv_str(r.s + at, 1, MV_STR) : mv_nil();
+      return 1;
+    }
     if (r.k != MV_ARR || a0.k != MV_INT) return 0;
     long long ix = a0.i < 0 ? r.n + a0.i : a0.i;
     *out = (ix >= 0 && ix < r.n) ? r.a[ix] : mv_nil();
@@ -655,6 +674,7 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
   }
   /* (a String's or a Symbol's own text, by bytes: ASCII alone) */
   case MVOP_STARTS: case MVOP_ENDS: case MVOP_CUT_PREFIX: case MVOP_CUT_SUFFIX: {
+    if (name[0] == 'c' && (!a0.slen || !strcmp(a0.s, "\n"))) return 0;   /* (chomp of a line's end) */
     int cut = op == MVOP_CUT_PREFIX || op == MVOP_CUT_SUFFIX, front = op == MVOP_STARTS || op == MVOP_CUT_PREFIX;
     if ((r.k != MV_STR && (cut || r.k != MV_SYM)) || a0.k != MV_STR || !mv_ascii(r.s) || !mv_ascii(a0.s)) return 0;
     int hit = a0.slen <= r.slen && memcmp(front ? r.s : r.s + (r.slen - a0.slen), a0.s, a0.slen) == 0;
@@ -662,6 +682,61 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     else { *out = mv_nil(); out->k = hit ? MV_TRUE : MV_FALSE; }
     return 1;
   }
+  /* (the characters of a set that names no range, no complement and no escape) */
+  case MVOP_DELETE: {
+    if (r.k != MV_STR || a0.k != MV_STR || !mv_ascii(r.s) || !mv_ascii(a0.s) || strlen(r.s) != r.slen || strlen(a0.s) != a0.slen ||
+        strpbrk(a0.s, "^-\\")) return 0;
+    MvBuf b = {0};
+    for (const char *p = r.s; *p; p++) if (!strchr(a0.s, *p)) mvb_putn(&b, p, 1);
+    *out = mv_str(b.p ? b.p : "", b.len, MV_STR); free(b.p);
+    return 1;
+  }
+  case MVOP_CHOMP: case MVOP_STRIP: {
+    if (r.k != MV_STR || !mv_ascii(r.s) || strlen(r.s) != r.slen) return 0;
+    size_t from = 0, n = r.slen;
+    if (op == MVOP_CHOMP) {   /* (one "\n", "\r\n" or "\r") */
+      int nl = n && r.s[n - 1] == '\n';
+      n -= nl;
+      if (n && r.s[n - 1] == '\r') n--;
+    }
+    else {
+      while (from < n && isspace((unsigned char)r.s[from])) from++;
+      while (n > from && isspace((unsigned char)r.s[n - 1])) n--;
+    }
+    *out = mv_str(r.s + from, n - from, MV_STR);
+    return 1;
+  }
+  case MVOP_SPLIT: {   /* (at a separator that is no single space, which splits as awk does: the empty fields at the end go) */
+    if (r.k != MV_STR || a0.k != MV_STR || !mv_ascii(r.s) || !mv_ascii(a0.s) || !a0.slen || strlen(r.s) != r.slen || strlen(a0.s) != a0.slen ||
+        !strcmp(a0.s, " ")) return 0;
+    Mv v = mv_arr((int)r.slen + 1);
+    const char *p = r.s;
+    for (const char *q; (q = strstr(p, a0.s)); p = q + a0.slen) v.a[v.n++] = mv_str(p, (size_t)(q - p), MV_STR);
+    v.a[v.n++] = mv_str(p, strlen(p), MV_STR);
+    while (v.n && !v.a[v.n - 1].slen) v.n--;
+    *out = v;
+    return 1;
+  }
+  case MVOP_DUP:
+    if (r.k == MV_STR) { *out = mv_str(r.s, r.slen, MV_STR); return 1; }
+    if (r.k == MV_ARR || r.k == MV_HASH) {
+      Mv v = r.k == MV_ARR ? mv_arr(r.n) : mv_hash(r.n);
+      v.n = r.n;
+      memcpy(v.a, r.a, sizeof(Mv) * (size_t)(r.k == MV_ARR ? r.n : 2 * r.n));
+      *out = v;
+      return 1;
+    }
+    return 0;
+  case MVOP_INDEX: {
+    if (r.k != MV_ARR) return 0;
+    *out = mv_nil();
+    for (int i = 0; i < r.n && out->k == MV_NIL; i++) if (mv_eq(r.a[i], a0)) { out->k = MV_INT; out->i = i; }
+    return 1;
+  }
+  case MVOP_COUNT:
+    if (r.k != MV_ARR && r.k != MV_HASH) return 0;
+    *out = mv_nil(); out->k = MV_INT; out->i = r.n;
+    return 1;
   default: return 0;
   }
 }

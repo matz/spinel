@@ -2090,8 +2090,10 @@ int desugar_blk_param_writes_at(Compiler *c, LowerCtx *lc, int id) {
   bpw_walk(nt, body, bp, nn);
   int rd = nt_new_node(nt, "LocalVariableReadNode"); if (rd < 0) return 0;
   nt_node_set_str(nt, rd, "name", bp);
+  nt_node_set_int(nt, rd, "depth", 0);
   int wr = nt_new_node(nt, "LocalVariableWriteNode"); if (wr < 0) return 0;
   nt_node_set_str(nt, wr, "name", nn);
+  nt_node_set_int(nt, wr, "depth", 0);
   nt_node_set_ref(nt, wr, "value", rd);
   nt_arr_prepend(nt, body, "body", wr);
   comp_grow_node_arrays(c);

@@ -1806,7 +1806,10 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
-                   ANameHash lits; } dsn;
+                   ANameHash lits;
+                   /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
+                      hands on, the calls that take a name which is no literal, and whether C or a script calls */
+                   ANameHash handed; int *by_name; int nby_name, by_name_cap, foreign; } dsn;
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
      set, or a computed name's list after its prefix and suffix filter),

@@ -1,5 +1,5 @@
 # defined?(base::NAME) on a value asks the value, also for a constant
-# that Spinel keeps no presence flag for (set once, at the top level).
+# that Spinel kept no presence flag for (set once, in a class body).
 def chk(base) = defined?(base::VERSION)
 class A; VERSION = 1; end
 class B; end

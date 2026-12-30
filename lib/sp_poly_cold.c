@@ -747,6 +747,7 @@ const char *(*sp_class_name_fn)(sp_Class);
 const char *(*sp_class_display_fn)(sp_Class);
 sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+sp_RbVal (*sp_class_user_to_path_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_name_fn)(sp_Class, int *);
@@ -30426,6 +30427,12 @@ SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
     SP_GC_ROOT_RBVAL(v);
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
     if (r) return r;
+  }
+  if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_path_fn) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal r = sp_class_user_to_path_fn((sp_Class){v.v.i, NULL}, &found);
+    if (found) return sp_poly_arg_str_chk(r);
   }
   sp_RbVal pr;
   if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS && sp_root_conv(v, 2, &pr))

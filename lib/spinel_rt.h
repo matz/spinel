@@ -1627,6 +1627,7 @@ static inline const char *sp_class_val_display(sp_RbVal v) {
 extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+extern sp_RbVal (*sp_class_user_to_path_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 /* ...and a class method name of the program's, which a NoMethodError's text
    asks for the class it names (sp_nomethod_class_text), as CRuby does; a

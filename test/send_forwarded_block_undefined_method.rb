@@ -36,3 +36,19 @@ def m(t, &b) = t.map(&b)
   try { m(t) { |x| x + 1 } }
   try { m(t) }
 end
+# __send__ still reaches a private method of any other class
+class Priv
+  include Enumerable
+  def each = yield(7)
+  private :map, :first
+end
+class Own
+  private def select(a) = [:own, a, yield(1)]
+end
+def z(t, n, &b) = t.__send__(n, &b)
+def y(t, n, a, &b) = t.__send__(n, a, &b)
+[Priv.new, [1], Gone.new].each do |t|
+  %i[map first].each { |n| try { z(t, n) { |x| x } } }
+end
+try { y(Own.new, :select, 123) { |x| x } }
+try { y(Gone.new, :select, 123) { |x| x } }

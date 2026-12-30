@@ -4218,6 +4218,7 @@ const char *comp_resolve_alias_ex(Compiler *c, int class_id, const char *name, i
    not a yield in a spliced context. */
 extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
 extern int g_scopes_settled;   /* analysis done: scope/class query caches may stay frozen */
+extern const char *g_ext_init_name;   /* --ext-init: emit library init instead of main */
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {

@@ -500,6 +500,18 @@ int sp_cext_hash_find(sp_RbVal hash, sp_RbVal key, sp_RbVal *value) {
   *value = sp_poly_index_poly(hash, key);
   return 1;
 }
+sp_RbVal sp_cext_hash_fetch(sp_RbVal hash, sp_RbVal key) {
+  sp_RbVal value;
+  if (sp_cext_hash_find(hash, key, &value)) return value;
+  sp_exc_stage_recv(hash);
+  sp_raise_key_not_found(key);
+}
+static sp_RbVal sp_hash_remove_entry(sp_RbVal, sp_RbVal);
+/* CRuby's rb_hash_delete removes the entry even on a frozen Hash. */
+sp_RbVal sp_cext_hash_delete(sp_RbVal hash, sp_RbVal key) {
+  sp_cext_hash_check(hash);
+  return sp_hash_remove_entry(hash, key);
+}
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
 void sp_cext_hash_empty(sp_RbVal hash) {
   if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) sp_raise_cls("TypeError", "expected a widened Hash");
@@ -526,6 +538,7 @@ sp_RbVal sp_cext_integer_part(sp_RbVal v) {
     return sp_box_int(sp_bigint_to_int((sp_Bigint *)v.v.p));
   return v;
 }
+sp_RbVal sp_cext_double_to_integer(double d) { return sp_box_f_to_int(d); }
 /* CRuby's T_* number for a value: an extension data class instance is
    T_DATA, an instance of a program class that inherits from a builtin answers
    as that builtin, a Struct's or a Data's T_STRUCT. */
@@ -618,6 +631,7 @@ void sp_cext_hidden_set(sp_RbVal o, sp_sym name, sp_RbVal value) {
 sp_RbVal sp_cext_freeze(sp_RbVal v) {
   return sp_poly_freeze(v);
 }
+sp_RbVal sp_cext_ary_shift(sp_PolyArray *ary) { return sp_PolyArray_shift(ary); }
 /* rb_ary_delete: every element == item goes, and the answer is item, or nil
    when none was there */
 sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
@@ -635,6 +649,10 @@ double sp_cext_num2dbl(sp_RbVal v) {
     sp_raise_cls("TypeError", "no implicit conversion to float from string");
   return sp_poly_to_f(v);
 }
+sp_RbVal sp_cext_rational_num(sp_RbVal v) { return sp_poly_numerator(v); }
+sp_RbVal sp_cext_rational_den(sp_RbVal v) { return sp_poly_denominator(v); }
+sp_RbVal sp_cext_complex_real(sp_RbVal v) { return sp_poly_real(v); }
+sp_RbVal sp_cext_complex_imag(sp_RbVal v) { return sp_poly_imaginary(v); }
 /* rb_integer_pack for a word order and byte order of the machine's own, in
    two's complement: the words take the Integer's low bytes, and the answer
    is its sign (-1, 0, +1), or +-2 when it does not fit, as CRuby's bary_pack
@@ -714,6 +732,16 @@ void sp_cext_hash_set(sp_RbVal hash, sp_RbVal key, sp_RbVal value) {
     sp_raise_cls("TypeError", "expected a widened Hash");
   if(sp_gc_is_frozen(hash.v.p))sp_raise_frozen_hash_at(hash.v.p,SP_BUILTIN_POLY_POLY_HASH);
   sp_PolyPolyHash_set(hash.v.p,key,value);
+}
+void sp_cext_hash_set_default(sp_RbVal hash, sp_RbVal value) {
+  if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH)
+    sp_raise_cls("TypeError", "expected a widened Hash");
+  sp_PolyPolyHash *h = hash.v.p;
+  /* RHASH_SET_IFNONE writes the slot even on a frozen Hash. */
+  sp_gc_wb(h);
+  h->dproc = NULL;
+  h->dproc_self = NULL;
+  h->default_v = value;
 }
 #endif
 
@@ -5619,6 +5647,30 @@ int sp_aseq_boxed_part(sp_RbVal v, int which, sp_RbVal arg, sp_RbVal *out) {
   *out = which == 0 ? sp_aseq_begin(e) : which == 1 ? sp_aseq_end(e)
        : which == 2 ? sp_box_bool(sp_aseq_exclude_end(e)) : sp_box_poly_array(sp_aseq_last_n(e, arg));
   return 1;
+}
+
+/* String#== with a non-String operand: ask whether the operand responds
+   publicly to #to_str (row 13 when provided, else class probe), and then
+   return `operand == string`; to_str is not called. Row 13 can run the
+   respond_to? of the program, which can collect, so a and b have roots. */
+sp_bool sp_poly_str_eq_other(sp_RbVal a, sp_RbVal b) {
+  a = sp_arr_res(a);
+  b = sp_arr_res(b);
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  sp_RbVal _u;
+  int _f = 0;
+  if (sp_poly_is_user_obj(b) && b.v.p) {
+    int _has = sp_obj_conv_fn ? sp_obj_conv_fn((int)b.cls_id, b.v.p, 13, NULL) : 0;
+    if ((_has > 0 || (_has == 0 && sp_obj_to_str_fn && sp_obj_to_str_fn((int)b.cls_id, NULL, &_f).tag == SP_TAG_BOOL)) &&
+        sp_poly_user_cmp("==", b, a, &_u))
+      return sp_poly_truthy(_u);
+  } else if (b.tag == SP_TAG_CLASS && b.cls_id != SP_CLASS_BY_NAME && sp_obj_conv_fn &&
+             sp_obj_conv_fn(-1, &b, 13, NULL) > 0 && sp_class_eq_fn) {
+    sp_bool _ce = FALSE;
+    if (sp_class_eq_fn(b, a, &_ce)) return _ce;
+  }
+  return FALSE;
 }
 
 sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b);

@@ -3550,7 +3550,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   unsigned char sg_kw_h8 = 0;
   char tvn8[24]; snprintf(tvn8, sizeof tvn8, "_t%d", tv);
   /* A class without its own method can still reach Object or a top-level def. */
-  int objects8 = !eq_sw8 && cplan_class_reaches_object(c, id, name);
+  int objects8 = !eq_sw8 && (cplan_class_reaches_object(c, id, name) || (is_tap_alias(name) && cplan_class_value_falls_back(c, id, name)));
   for (int i = 0; i < nc8 && objects8; i++) objects8 = !reopen_arm_answers(c, cmi8[i], name);
   buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS", tv);
   if (objects8) {

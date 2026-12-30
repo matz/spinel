@@ -10,12 +10,16 @@ sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
 void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
 int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
+sp_RbVal sp_cext_hash_fetch(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_hash_delete(sp_RbVal, sp_RbVal);
 void sp_cext_hash_empty(sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
+void sp_cext_hash_set_default(sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
+sp_RbVal sp_cext_double_to_integer(double);
 /* How NUM2LONG and its kin convert a Rational and a Complex: by the builtin's to_int, by the program's own, sent through
    its stub, not at all where the program undefines it (a TypeError), or, where the compiler cannot send the program's, with
    a NotImplementedError. The generated setup sets it. */
@@ -27,8 +31,15 @@ int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
 void sp_cext_hidden_set(sp_RbVal, sp_sym, sp_RbVal);
 sp_RbVal sp_cext_freeze(sp_RbVal);
+sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
+void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
 sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
+sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
 double sp_cext_num2dbl(sp_RbVal);
+sp_RbVal sp_cext_rational_num(sp_RbVal);
+sp_RbVal sp_cext_rational_den(sp_RbVal);
+sp_RbVal sp_cext_complex_real(sp_RbVal);
+sp_RbVal sp_cext_complex_imag(sp_RbVal);
 int sp_cext_integer_pack(sp_RbVal, void *, size_t, size_t);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
@@ -65,6 +76,7 @@ void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
 extern void *(*sp_cext_class_alloc_fn)(int);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
+extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,

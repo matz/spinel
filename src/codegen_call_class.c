@@ -2319,6 +2319,16 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
     }
     if (nt_kind(nt, argv[0]) != NK_SplatNode) md_inherit = inherit_lit;
   }
+  /* (with no argument at all, a class's ArgumentError for the count) */
+  if (md_family && argc == 0 && recv >= 0) {
+    int r = ++g_tmp;
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, recv, r, " ", b);
+    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); sp_arity_check(0, 1, 2, NULL); %s; })",
+               r, c_lit_text(name), r, boxed ? "sp_box_nil()" : "0");
+    return 1;
+  }
   if (md_family && argc >= 1) {
     Scope *encl = comp_scope_of(c, id);
     const char *self_cls = NULL;

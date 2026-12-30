@@ -7984,6 +7984,17 @@ static int lr_body_site_on_side(Compiler *c, int n, int cls) {
     if (k == tc) return 1;
   return 0;
 }
+/* ...is site n a define_method on self standing in a class method's own body (`def self.m`, no block around it), so
+   that it makes an instance method of the class the call is on, whichever subclass that is? */
+static int lr_site_in_cmethod(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 1);
+  int rv = nt_ref(nt, n, "receiver"), d = n;
+  if (nt_kind(nt, n) != NK_CallNode || !nt_name_is(nt, n, SYM_DEFINE_METHOD) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
+      an_user_defines_method(c, "define_method")) return 0;
+  do d = d < c->lrec->n ? par[d] : -1; while (d >= 0 && !nt_is_block_kind(nt_kind(nt, d)) && !nt_is_scope_owner_kind(nt_kind(nt, d)));
+  return d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_kind(nt, nt_ref(nt, d, "receiver")) == NK_SelfNode;
+}
 /* See analyze.h. The versions a body makes enter the histories once the
    walk is done (lr_body_versions), but the walk already takes a call that
    runs such a body for one that does nothing the record misses
@@ -7991,7 +8002,7 @@ static int lr_body_site_on_side(Compiler *c, int n, int cls) {
    the version replaces. Every site of the name (a def, an alias, an attr
    form's reader or writer, a define_method or define_singleton_method)
    that may act on cls's class side is asked, wherever the body runs */
-static int lr_name_in_body(Compiler *c, const char *name, int cls, int unheld) {
+static int lr_name_in_body(Compiler *c, const char *name, int cls, int unheld, int answered) {
   LoadRecord *r = c->lrec;
   if (!r || r->recorded || !name) return 0;
   const LrSite *const sv[] = { r->defs, r->als, r->accs, r->dms };
@@ -8001,14 +8012,17 @@ static int lr_name_in_body(Compiler *c, const char *name, int cls, int unheld) {
     const LrSite *s = lr_name_range(sv[k], nv[k], sizeof *sv[k], name, &ns);
     for (int i = 0; i < ns; i++) {
       int n = s[i].node;
-      if (n < r->n && r->at[n] >= 0 && (r->bits[n] & LR_LATE) && (lr_body_held(c, n) ? lr_body_site_on_side(c, n, cls) : unheld)) return 1;
+      if (n < r->n && r->at[n] >= 0 && (r->bits[n] & LR_LATE) &&
+          (lr_body_held(c, n) || (answered && lr_site_in_cmethod(c, n)) ? lr_body_site_on_side(c, n, cls) : unheld)) return 1;
     }
   }
   return 0;
 }
-int elab_name_body_held(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 0); }
-/* ...or one the record does not hold (`def go; def C.name`), whatever class it is on */
-int elab_name_body_any(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 1); }
+int elab_name_body_held(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 0, 0); }
+/* ...or one the record does not hold (`def go; def C.name`), whatever class it is on. answered: the class's
+   instances answer the name, so a define_method that makes an instance method of it (lr_site_in_cmethod) is asked for
+   its class too: left as written, it is refused */
+int elab_name_body_any(Compiler *c, const char *name, int cls, int answered) { return lr_name_in_body(c, name, cls, 1, answered); }
 
 /* ...does class-method word id, which takes literal names only, name first one no method or accessor of the
    program's has on either side and no class or module answers as a builtin's (the word on class cls)? It raises
@@ -17963,6 +17977,7 @@ typedef struct {
   const LoadPoint *capture;
   ElabCaptureIncludes *includes;
   LrMixinPath *path;
+  ElabVersion **dyn;
 } LrVers_;
 static void lr_vv_forward(LrVers_ *v, int cls) {
   ElabCaptureIncludes *g = v->includes;
@@ -17980,6 +17995,10 @@ static int lr_vv_own(void *ud, int cls, int sg) {
      Kernel's, read once with main's, lr_table_twin) */
   if (v->from_class && !sg && cls >= 0 && cls == lr_core(v->c->lrec, CORE_OBJECT) && lr_kernel_only(v->c, h)) return 0;
   int start = v->n;
+  if (v->dyn && h && h->n > 0 && v->n + h->n > v->cap) {
+    SP_VEC_ENSURE(*v->dyn, v->cap, v->n + h->n, 64);
+    v->out = *v->dyn;
+  }
   v->n = lr_hist_versions(v->c, h, v->out, v->n, v->cap);
   if (v->n < 0) return LR_W_STOP;
   int forwarding = !sg && h && h->forwarding && h->forward_owner != cls;
@@ -18157,8 +18176,8 @@ static int lr_vv_hidden_include(void *ud, int cls, const LrMixin *m) {
   return lr_main_def_hides_include(v->c, cls, v->name, m);
 }
 static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap,
-                               const LoadPoint *capture, ElabCaptureIncludes *includes) {
-  LrVers_ v = { c, name, out, 0, cap, 0, capture, includes };
+                               const LoadPoint *capture, ElabCaptureIncludes *includes, ElabVersion **dyn) {
+  LrVers_ v = { c, name, out, 0, cap, 0, capture, includes, NULL, dyn };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .path = capture ? &v.path : NULL,
                  .phase = capture && includes && includes->placed ? lr_capture_future : NULL,
@@ -18174,7 +18193,7 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
   return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
 }
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
-  return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL);
+  return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL, NULL);
 }
 /* Check the target's owner and visibility while building the record. For
    repeated defs the choice of body waits until run points are available. */
@@ -19245,6 +19264,14 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
 }
+int elab_chain_versions_all(Compiler *c, int cls, int sg, const char *name, ElabVersion **out) {
+  LoadRecord *r = c->lrec;
+  *out = NULL;
+  if (!r || !r->recorded || !name || cls < LR_MAIN) return -1;
+  int n = lr_collect_versions(c, cls, sg, name, NULL, 0, NULL, NULL, out);
+  if (n <= 0) { free(*out); *out = NULL; }
+  return n;
+}
 int elab_cmethod_above_at(Compiler *c, int cls, const char *name, int node, LoadPoint p) {
   enum { CAP = 16 };
   ElabVersion v[CAP];
@@ -19281,7 +19308,7 @@ int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes) {
   LoadRecord *r = c->lrec;
-  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from, includes) : -1;
+  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from, includes, NULL) : -1;
 }
 
 /* Can the record answer at p: once it is made, and while the walk records

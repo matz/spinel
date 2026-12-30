@@ -349,10 +349,9 @@ static int emit_between_arm(Compiler *c, int id, Buf *b, const char *name, int r
       buf_printf(b, "({ const char *_t%d = ", tc[i]);
       emit_str_cmp_conv(c, argv[i], tb[i], b);
       buf_printf(b, "; _t%d ? sp_str_cmp_bytes(_t%d, _t%d) %s 0"
-                    " : (sp_raise_cls(\"ArgumentError\", sp_sprintf("
-                    "\"comparison of String with %%s failed\","
-                    " sp_cmperr_desc(_t%d))), FALSE); })",
-                 tc[i], tv, tc[i], op, tb[i]);
+                    " : sp_str_cmp_other(_t%d, _t%d, %d) %s 0; })",
+                 tc[i], tv, tc[i], op, tv, tb[i],
+                 repr_of(c, argv[i]).kind == RK_BOXED || str_cmp_conv_shape(c, argv[i]), op);
     }
     buf_puts(b, "); })");
     return 1;
@@ -1098,49 +1097,31 @@ static int emit_ie_nonobj_block_arg(Compiler *c, int id, const NodeTable *nt, in
 }
 
 /* Bind block parameters for an object-receiver instance_eval/exec splice. */
-static void emit_ie_obj_binds(Compiler *c, int id, const NodeTable *nt, int blk,
+static void emit_ie_obj_binds(Compiler *c, int id, const NodeTable *nt, int recv, int blk,
                               uint8_t ieop, int ie_tramp, int cls_id, int tr) {
   int is_exec = ie_tramp ? (ie_tramp == 2) : (ieop == IEOP_EXEC);
-  int bp_node = nt_ref(nt, blk, "parameters");
-  NodeKind bpk = nt_kind(nt, bp_node);
   int iac; const int *iav = nt_call_args(nt, id, &iac);
   int ie_kwhash = ie_call_kwhash(c, id);
   if (ie_kwhash >= 0) iac -= 1;
+  int sv_nargov = g_argov.n;
+  Buf bb; memset(&bb, 0, sizeof bb);
   if (is_exec) {
     /* (a trampoline's own arguments, a parameter's read as what the caller passed for it: none is a splat) */
     int tac = ie_tramp ? ie_tramp_effective_argc(c, id) : -1, yc = 0;
     int *tav = tac >= 0 ? sp_xmalloc(sizeof(int) * (size_t)(tac + 1)) : NULL;
     for (int a; yc < tac && (a = ie_tramp_effective_arg(c, id, yc)) >= 0; yc++) tav[yc] = a;
-    int sv_nargov = g_argov.n;
-    Buf bb; memset(&bb, 0, sizeof bb);
     emit_block_binds(c, blk, tav ? tav : iav, tav ? yc : iac + (ie_kwhash >= 0), &bb, g_indent, 0, NULL);
-    buf_drain_to(&bb, g_pre);
-    view_unbind(sv_nargov);
     free(tav);
-    return;
   }
-  /* instance_eval's: the first parameter is the receiver */
-  char selfsrc[32]; snprintf(selfsrc, sizeof selfsrc, "_t%d", tr);
-  int numbered = bpk == NK_NumberedParametersNode;
-  int inner = bp_node >= 0 && !numbered ? nt_ref(nt, bp_node, "parameters") : -1;
-  int pnode = inner >= 0 ? inner : bp_node;
-  int npar = 0; const int *reqs = pnode >= 0 && !numbered ? nt_arr(nt, pnode, "requireds", &npar) : NULL;
-  if (numbered) npar = (int)nt_int(nt, bp_node, "maximum", 0);
-  for (int p = 0; p < npar; p++) {
-    const char *pn = numbered ? numbered_param_name(c, bp_node, p) : nt_str(nt, reqs[p], "name");
-    if (!pn) continue;
-    /* Resolve against the param's own block scope (important for forwarded &b). */
-    LocalVar *plv = scope_local(comp_scope_of(c, numbered ? id : reqs[p]), pn);
-    int pdecl = plv && plv->type != TY_UNKNOWN;   /* #2734 */
-    emit_indent(g_pre, g_indent);
-    if (!pdecl) buf_puts(g_pre, "(void)(");
-    else buf_printf(g_pre, "lv_%s = ", rename_local(pn));
-    if (plv && plv->type == TY_POLY) emit_boxed_text(c, ty_object(cls_id), selfsrc, g_pre);
-    else buf_puts(g_pre, selfsrc);
-    buf_puts(g_pre, pdecl ? ";\n" : ");\n");
+  else if (nt_ref(nt, blk, "parameters") >= 0) {
+    /* (instance_eval's one argument is the receiver, which has run: the call stands for a self that is not written) */
+    int arg = recv >= 0 ? recv : id;
+    ViewMark vm = view_bind_typed_temp(c, arg, tr, ty_object(cls_id));
+    emit_block_binds(c, blk, &arg, 1, &bb, g_indent, 0, NULL);
+    view_unwind(vm);
   }
-  if (block_keyword_name(c, blk, 0) || block_kwrest_name(c, blk))
-    emit_block_kw_binds(c, blk, ie_kwhash, comp_scope_of(c, id), g_pre, g_indent, 0, NULL);
+  buf_drain_to(&bb, g_pre);
+  view_unbind(sv_nargov);
 }
 
 /* Emit the body of an object-receiver instance_eval/exec splice. */
@@ -1200,6 +1181,21 @@ static void emit_ie_obj_body(Compiler *c, int id, const NodeTable *nt, int blk_b
   g_cg.self.ie_discard_value = saved_discard;
 }
 
+/* May binding the parameters of an instance_eval block blk run or allocate something before the receiver, its one
+   argument, is held by the one that takes it: a default, a rest's Array, a to_ary? Not for a plain parameter alone. */
+static int ie_binds_before_recv(const NodeTable *nt, int blk) {
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 0;
+  if (nt_kind(nt, bp) == NK_NumberedParametersNode) return nt_int(nt, bp, "maximum", 0) > 1;
+  int pn = nt_ref(nt, bp, "parameters"), nr = 0, no = 0, np = 0, nk = 0;
+  if (pn < 0) return 0;
+  const int *rq = nt_arr(nt, pn, "requireds", &nr);
+  nt_arr(nt, pn, "optionals", &no);
+  nt_arr(nt, pn, "posts", &np);
+  nt_arr(nt, pn, "keywords", &nk);
+  return !(nr == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode && !no && !np && !nk && nt_ref(nt, pn, "rest") < 0 &&
+           nt_ref(nt, pn, "keyword_rest") < 0);
+}
 /* Object-receiver instance_eval/exec block splice with rebound self & ivars. */
 static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int recv,
                                uint8_t ieop, int ie_tramp, int ie_self_cls, int blk,
@@ -1224,9 +1220,12 @@ static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int rec
              self_is_val ? "" : "*", tr,
              rb.p ? rb.p : (self_is_val ? "{0}" : "NULL"));
   free(rb.p);
-  if (!self_is_val && ie_self_cls < 0 && g_cg.arm.ie_poly_node != id &&
-      operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv) &&
-      fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) {
+  /* (a local's receiver and a method's own self too where the parameters are bound first: a default may assign the
+     variable that holds it) */
+  if (!self_is_val && g_cg.arm.ie_poly_node != id &&
+      ((ie_self_cls < 0 && operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv) &&
+        fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) ||
+       (!(ie_tramp ? ie_tramp == 2 : ieop == IEOP_EXEC) && ie_binds_before_recv(nt, blk)))) {
     emit_indent(g_pre, g_indent); emit_gc_root_tmp(c, rtype, tr, g_pre); buf_puts(g_pre, "\n");
   }
   int res_h = scalar_res && body_ty == TY_STRING && native_handle_wanted(c, id);
@@ -1267,7 +1266,7 @@ static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int rec
     ie_sc->is_cmethod = 0; comp_touch_scope_shape(c, ie_sc->idx);
     ie_sc->class_id = cls_id; comp_touch_scope_shape(c, ie_sc->idx);
   }
-  emit_ie_obj_binds(c, id, nt, blk, ieop, ie_tramp, cls_id, tr);
+  emit_ie_obj_binds(c, id, nt, recv, blk, ieop, ie_tramp, cls_id, tr);
   view_unbind(ie_sv_argov);
   if (ie_bn > 0)
     emit_ie_obj_body(c, id, nt, blk_body, ie_bb, ie_bn, ie_blk_fwd, body_ty, scalar_res, res_oint, res_h, tres);

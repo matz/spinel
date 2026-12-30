@@ -289,6 +289,8 @@ void rf_drop_unactivated(Compiler *c);
 void rf_raise_conditional(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
+int prog_class_answers(Compiler *c, int id, int ci, const char *name);
+int prog_declaration_overridden(Compiler *c, int id, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
 /* The class of the value node v, a literal or one frozen (own_freeze: the program defines a freeze), as CRuby's
    "wrong argument type" names it ("Integer", "nil"); NULL for any other node */
@@ -2822,12 +2824,21 @@ int dsend_env_mode(void);
 /* Analyzer queries shared with codegen (analyze*.c) */
 const int *comp_parent_map(Compiler *c);
 int *du_parent_map(const NodeTable *nt);
+int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
+int enum_call_blockless_enumerator(const NodeTable *nt, int id);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_calls_named_first(Compiler *c, const char *name);
 int an_calls_named_next(int id);
 int ie_forwards_block_tail(Compiler *c, int node);
 int an_user_method_kinds(Compiler *c, const char *name);
 const char *builtin_class_of_type(TyKind t);
+const char *root_receiver_class(TyKind t);
+int anh_has(const ANameHash *st, const char *nm);
+int anh_find(const ANameHash *st, const char *nm);   /* insertion index, or -1 */
+void anh_add(ANameHash *st, const char *nm);
+void anh_free(ANameHash *st);
+void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
+void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
 
 /* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
    takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile

@@ -47,7 +47,6 @@
 #include <limits.h>
 #include "builtin_names.h"
 #include "call_plan.h"
-#include "codegen_call_arms.h"
 #include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"

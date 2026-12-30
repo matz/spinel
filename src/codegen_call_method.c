@@ -6616,8 +6616,8 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
        keywords as its last element where there are any, the Hash a yielder hands on) */
     char syelse[256];
     if (is_yield)
-      snprintf(syelse, sizeof syelse, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? "
-               "sp_yielder_yield_v(_t%d->len, _t%d->data) : %s)", t, t, ta, ta, yield_else + 3);
+      snprintf(syelse, sizeof syelse, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER && sp_yielder_live(_t%d)) ? "
+               "sp_yielder_yield_v(_t%d->len, _t%d->data) : %s)", t, t, t, ta, ta, yield_else + 3);
     const char *selse = is_yield ? syelse : yield_else;
     if (tblk >= 0)
       buf_printf(b, "sp_poly_callable_spread_blk(_t%d, sp_box_poly_array(_t%d), %s, _t%d)%s", t, ta, kwp, tblk, selse);
@@ -6649,7 +6649,7 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
      generator's step, ahead of the NoMethodError for any other value; its
      arguments boxed (yb) */
   int yv = is_yield;
-  if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? sp_yielder_yield_v(%d, ", t, t, argc);
+  if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER && sp_yielder_live(_t%d)) ? sp_yielder_yield_v(%d, ", t, t, t, argc);
   if (yv && !aptmp) buf_puts(&yb, "NULL");
   if (yv && aptmp) buf_puts(&yb, "(sp_RbVal[]){");
   if (aptmp) {

@@ -5392,7 +5392,7 @@ static int proc_literal_escapes_as_arg(Compiler *c, int lit);
 /* The names that run a Proc: `.call`, `.()` (which is `call`), `[]` and
    `.yield`. */
 static int proc_call_name(const char *cn) {
-  return cn && (sp_streq(cn, "call") || sp_streq(cn, "[]") || sp_streq(cn, "yield"));
+  return cn && (sp_streq(cn, "call") || sp_streq(cn, "[]") || sp_streq(cn, "yield") || sp_streq(cn, "==="));
 }
 
 /* An index of the proc and lambda literals, built once per node table (as
@@ -9531,7 +9531,8 @@ int an_bam_repin_capture(Compiler *c, int cap) {
              bsym && capture_recv_may_own(c, cap, recv, bsym);
   if (bsym && rpt != TY_UNKNOWN && (grew || (rt != rpt && bam_recv_wrapper(c, mi))) && !ty_is_nil_void_or_unknown(rt) &&
       (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY) &&
-      (grew || rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && ty_is_object(rpt) &&
+      (grew || rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && !ty_is_object(rpt)) ||
+       (rt == TY_POLY && ty_is_object(rpt) &&
         !nt_pass_flag(nt, c->scopes[mi].def_node, NT_PF_BAM_ACCESSOR))) &&   /* (an accessor's keeps its class test, its NameError) */
       !((ty_is_array(rt) && ty_is_array(rpt)) || (ty_is_hash(rt) && ty_is_hash(rpt))) && !nt_int(nt, cap, "bam_remade", 0)) {
     nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);
@@ -15006,6 +15007,42 @@ int dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid) {
   }
   if (rk == NK_CallNode && str_in(nt_str(nt, rc, "name"), scv_producers)) return 1;
   return 0;
+}
+
+/* Does a Struct or Data class with no initialize of its own build with npos positionals and no more, so that a `**k`
+   behind them must be empty? */
+static int record_new_takes_no_more(Compiler *c, int npos) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->is_struct || !(ci->is_data ? ci->nmembers == npos : ci->kw_init <= 0 && ci->nmembers <= npos)) continue;
+    if (cplan_hook_target(c, -1, k, "initialize", NULL) < 0) return 1;
+  }
+  return 0;
+}
+/* `klass.new(x, **k)` on a Class value, where such a record may be the class -> `klass.new(*[x], **k)`: whether k holds
+   a keyword, and so whether one more argument is given, only the run tells, and the spread's arms count them there. */
+void desugar_dynamic_new_kwrest(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "new", NULL };
+  int *calls, n = an_calls_named_any(c, names, nt->count, &calls);
+  for (int q = 0; q < n; q++) {
+    int id = calls[q], argc = 0;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    const int *av = nt_call_args(nt, id, &argc);
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, recv)) || argc < 2 ||
+        nt_kind(nt, av[argc - 1]) != NK_KeywordHashNode || !kwh_only_spreads(nt, av[argc - 1]) ||
+        nt_argv_has(nt, av, argc - 1, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK) ||
+        !record_new_takes_no_more(c, argc - 1)) continue;
+    int base = nt->count, kwh = av[argc - 1];
+    int arr = nt_new_node(nt, "ArrayNode");
+    nt_node_set_arr(nt, arr, "elements", nt_call_args(nt, id, &argc), argc - 1);
+    int two[2] = { nt_new_node(nt, "SplatNode"), kwh };
+    nt_node_set_ref(nt, two[0], "expression", arr);
+    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", two, 2);
+    comp_stamp_scope_from(c, base, id);
+  }
+  free(calls);
 }
 
 /* `klass.new(a, b)` on a Class value the analysis cannot pin, or a
@@ -21022,7 +21059,7 @@ static int bp_holder_out_of_sight(Compiler *c, int holder) {
   return 0;
 }
 /* The calls that may run a Proc and hand it something a store could widen: each `call`, `[]` and `yield` with a receiver
-   and an argument that is no plain literal, as widen_unseen_proc_call_args visits them. Not looked for per ask: it is
+   and an argument that is no plain literal, as unseen_proc_call_values visits them. Not looked for per ask: it is
    asked at every block parameter a walk meets, and most calls of `[]` in a program hand a literal key or index. */
 static struct {
   const NodeTable *nt; int count; unsigned ver; unsigned long edits;
@@ -21040,8 +21077,8 @@ static void upc_index(Compiler *c) {
   if (upc.nt == nt && upc.count == nt->count && upc.ver == nt->version && upc.edits == nt->edits) return;
   upc.nt = nt; upc.count = nt->count; upc.ver = nt->version; upc.edits = nt->edits;
   upc.n = 0;
-  static const char *const runs[] = { "call", "[]", "yield" };
-  for (int q = 0; q < 3; q++)
+  static const char *const runs[] = { "call", "[]", "yield", "===" };
+  for (int q = 0; q < 4; q++)
     for (int u = an_calls_named_first(c, runs[q]); u >= 0; u = an_calls_named_next(u)) {
       if (nt_ref(nt, u, "receiver") < 0 || !sp_streq(nt_str(nt, u, "name"), runs[q])) continue;
       int ac = 0, other = 0; const int *av = nt_call_args(nt, u, &ac);
@@ -21057,13 +21094,27 @@ static void upc_index(Compiler *c) {
   }
   for (int i = 0; i < upc.n; i++) upc.gen[i] = 0;
 }
-/* May entry i's receiver be a Proc? Kept for the generation, in which no type the walk reads changes (wbas_touch) */
+/* Is a Method recv holds a Proc's own call, `pr.method(:call)`? */
+static int method_runs_proc(Compiler *c, int recv) {
+  int *caps, runs = 0, n = method_recv_nodes(c, recv, &caps);
+  for (int i = 0; i < n && !runs; i++) {
+    int r = nt_ref(c->nt, caps[i], "receiver"), an = 0;
+    const int *av = nt_call_args(c->nt, caps[i], &an);
+    const char *sym = an == 1 ? nt_str(c->nt, av[0], "bam_sym") : NULL;
+    if (an == 1 && !sym) sym = method_sym_arg(c, caps[i]);
+    runs = r >= 0 && sym && is_proc_invoke(sym) && infer_type(c, r) == TY_PROC;
+  }
+  free(caps);
+  return runs;
+}
+/* May entry i's receiver be a Proc, or a Method that calls one? Kept for the generation, in which no type the walk reads changes (wbas_touch) */
 static int upc_runs_proc(Compiler *c, int i) {
   if (upc.gen[i] == wbas_gen) return upc.runs[i];
   unsigned gen = wbas_gen;
   int r = nt_ref(c->nt, upc.id[i], "receiver");
   TyKind rt = infer_type(c, r);
-  int runs = rt == TY_PROC || rt == TY_CURRY || (rt == TY_POLY && cls_fact_may_hold_builtin(c, r, CORE_PROC));
+  int runs = rt == TY_PROC || rt == TY_CURRY || (rt == TY_POLY && cls_fact_may_hold_builtin(c, r, CORE_PROC)) ||
+             (rt == TY_METHOD && method_runs_proc(c, r));
   if (gen == wbas_gen) { upc.gen[i] = gen; upc.runs[i] = (unsigned char)runs; }
   return runs;
 }
@@ -21071,27 +21122,32 @@ static int upc_runs_proc(Compiler *c, int i) {
    running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
    parameter's place are the general Array where they are built, as the arrays any path inference does not
    follow are. Which Proc a call runs is not followed: every such call hands it. */
-static int widen_unseen_proc_call_args(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth) {
+static int unseen_proc_call_values(Compiler *c, Scope *sc, const char *nm, int rest, BlockValueVisit visit, void *ctx) {
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes), pos[8], np = 0, ch = 0;
   for (int e = bp_ix_first(c, nm, si); e >= 0 && np < 8; e = bp_ix.next[e]) {
-    if (bp_ix.scope[e] != si || bp_ix.pos[e] == BLOCK_REST || !sp_streq(bp_ix.name[e], nm)) continue;
+    if (bp_ix.scope[e] != si || (bp_ix.pos[e] == BLOCK_REST) != rest || !sp_streq(bp_ix.name[e], nm)) continue;
     if (!bp_holder_out_of_sight(c, bp_ix.call[e])) continue;
-    int seen = 0;
-    for (int i = 0; i < np; i++) seen |= pos[i] == bp_ix.pos[e];
-    if (!seen) pos[np++] = bp_ix.pos[e];
+    int at = rest ? 0 : bp_ix.pos[e], seen = 0;
+    for (int i = 0; i < np; i++) seen |= pos[i] == at;
+    if (!seen) pos[np++] = at;
   }
   if (np) upc_index(c);
   for (int e = 0; np && e < upc.n; e++) {
     if (upc.gen[e] == wbas_gen && !upc.runs[e]) continue;   /* (asked in this generation: no Proc) */
     int ac = 0; const int *av = nt_call_args(nt, upc.id[e], &ac);
-    int may = 0;
+    int may = rest;
     for (int i = 0; i < np && !may; i++) may = pos[i] < ac && !upc_plain_literal(nt, av[pos[i]]);
     if (!may || !upc_runs_proc(c, e)) continue;
-    for (int i = 0; i < np; i++) {
+    /* (a rest holds any of the arguments) */
+    for (int i = 0; rest && i < ac; i++) {
+      if (nt_kind(nt, av[i]) == NK_SplatNode) ch |= visit(c, nt_ref(nt, av[i], "expression"), BV_ELEM, ctx);
+      else if (!upc_plain_literal(nt, av[i])) ch |= visit(c, av[i], BV_WHOLE, ctx);
+    }
+    for (int i = 0; !rest && i < np; i++) {
       int splat = 0;
       for (int k = 0; k <= pos[i] && k < ac; k++) splat |= nt_kind(nt, av[k]) == NK_SplatNode;
-      if (!splat && pos[i] < ac) ch |= widen_boxed_array_sources(c, av[pos[i]], elem, depth + 1);
+      if (!splat && pos[i] < ac) ch |= visit(c, av[pos[i]], BV_WHOLE, ctx);
     }
   }
   return ch;
@@ -21100,7 +21156,7 @@ static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKi
   if (depth > 6) return 0;
   WbpCtx x = { elem, depth };
   return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_array, &x) |
-         widen_unseen_proc_call_args(c, sc, nm, elem, depth);
+         unseen_proc_call_values(c, sc, nm, 0, wbp_array, &x);
 }
 /* The Hashes that bind boxed block parameter nm, written as a Hash
    (`proc { |t| t[:k] = 2 }`): each takes the key and the value, as a
@@ -21168,7 +21224,7 @@ static int widen_iter_param_hash_stores(Compiler *c, Scope *sc, const char *nm, 
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
   if (depth > 6) return 0;
   WbhCtx x = { hk, hv, depth };
-  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) |
+  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) | unseen_proc_call_values(c, sc, nm, 0, wbp_hash, &x) |
          widen_iter_param_hash_stores(c, sc, nm, hk, hv, depth);
 }
 /* The read of boxed local `nm` of scope `sc` (widen_boxed_array_sources):
@@ -22301,7 +22357,7 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
   if (!lv || lv->rbs_seeded) return 0;
   if (lv->is_block_param) {
     WbpCtx x = { elem, depth };
-    return block_param_index_values(c, sc, nm, 1, ix, wbp_array, &x) |
+    return block_param_index_values(c, sc, nm, 1, ix, wbp_array, &x) | unseen_proc_call_values(c, sc, nm, 1, wbp_array, &x) |
            block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_elem, &x);
   }
   /* a method's `**opts` records it as its rest does, for any key */
@@ -38802,6 +38858,26 @@ static int ibp_enum_pull_and_hash_new(Compiler *c, const NodeTable *nt) {
   return changed;
 }
 
+/* Type the parameters of a block that instance_eval gives its receiver, of type rt, and nothing else: the one that
+   takes it, and the others by what they are without a value. A first required parameter is left to the caller, *rnp
+   its count: 0 where to_ary may spread the receiver over the parameters. */
+static int ibp_eval_self_params(Compiler *c, int blk, int pn, TyKind rt, int *rnp) {
+  BlockSig s;
+  block_sig(c, pn, 0, &s);
+  int np = s.P + s.O + s.Q;
+  TyKind *pos = sp_xcalloc((size_t)(np + s.nk + 1), sizeof(TyKind));
+  char *absent = sp_xcalloc((size_t)np + 1, 1);
+  block_site_types(c, &s, NULL, 0, pos, absent, pos + np);
+  int spread = block_auto_splats(s.P, s.O, s.Q, s.R) && cplan_value_to_ary(c, rt);
+  int at = s.P > 0 ? 0 : s.Q > 0 ? s.O : s.O > 0 ? 0 : -1;
+  if (spread) for (int i = 0; i < np; i++) pos[i] = TY_POLY;
+  else if (at >= 0) { pos[at] = s.P > 0 ? TY_UNKNOWN : bs_join(pos[at], rt); absent[at] = 0; }
+  int changed = block_settle_types(c, blk, &s, pos, absent, pos + np);
+  free(pos); free(absent);
+  *rnp = !spread && s.P > 0 && *rnp > 0;
+  return changed;
+}
+
 /* Type block params of instance_eval / kind-1 trampolines and tap/then/yield_self. */
 static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int has_tramp1) {
   int changed = 0;
@@ -38817,11 +38893,16 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
     const char *cname = nt_str(nt, id, "name");
     if (!cname) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
     int yields_self = is_tap_alias(cname);
+    if (recv < 0 && yields_self) continue;
     if (!yields_self && !has_tramp1 && !sp_streq(cname, "instance_eval")) continue;
     mtab_push_in(c, id);
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = TY_UNKNOWN;
+    if (recv >= 0) rt = infer_type(c, recv);
+    else {
+      int sc = ie_receiverless_self_class_of(c, id);
+      if (sc >= 0) rt = ty_object(sc);
+    }
     int ver_tap_entry = 0;
     if (yields_self) {
       const CallPlan p = cplan_user_fresh(c, id);
@@ -38859,6 +38940,7 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       reqs = nt_arr(nt, pnode, "requireds", &rnp);
       if (yields_self && rnp >= 2) intern_only = 1;
     }
+    if (!yields_self) changed |= ibp_eval_self_params(c, blk, pn, rt, &rnp);
     for (int k = 0; k < rnp; k++) {
       const char *p = numbered ? numbered_param_name(c, pn, k) : nt_str(nt, reqs[k], "name");
       if (!p) continue;

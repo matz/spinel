@@ -747,6 +747,21 @@ static int prog_body_unread_definer(const NodeTable *nt, int def) {
   return def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_unread_definer_in(nt, nt_ref(nt, def, "body"), 0);
 }
 
+/* Does the program define a method `name` that class or module ci itself answers, at call id? */
+int prog_class_answers(Compiler *c, int id, int ci, const char *name) {
+  return call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0;
+}
+/* Does the program define the method that a bare declaration (`private :x`) of class ci's body reaches: the class's
+   own, a top-level def, or one of a reopened Class or Module? */
+int prog_declaration_overridden(Compiler *c, int id, int ci) {
+  const char *n = nt_str(c->nt, id, "name");
+  if (call_target(c, id, -1, n, CT_TOP, NULL) >= 0 || prog_class_answers(c, id, ci, n)) return 1;
+  for (int u = comp_class_is_module(c, &c->classes[ci]); u < 2; u++) {
+    int k = comp_builtin_class_named(c, u ? "Module" : "Class");
+    if (k >= 0 && call_target(c, id, k, n, 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 /* Does a bare call that is a statement of class ci's body run where it
    stands, not as a declaration? */
 int prog_stmt_call_executable(Compiler *c, int id, int ci) {

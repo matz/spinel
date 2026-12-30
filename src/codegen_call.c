@@ -6884,7 +6884,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     free(mc.p);
   }
   if (kv >= 0) {
-    buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (sp_pd_%s(_k%d, _t%d, ", kv, def ? "sp_bool" : "sp_RbVal", kv,
+    buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (!memchr(_t%d, 0, sp_str_byte_len(_t%d)) && sp_pd_%s(_k%d, _t%d, ",
+               kv, def ? "sp_bool" : "sp_RbVal", kv, t, t,
                builtin_const_table_fn(c), kv, t);
     if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
     if (def) buf_printf(b, ", 1, &_v%d)) _w%d = 1; else _w%d = ({ ", kv, kv, kv);
@@ -6978,6 +6979,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
   int need_miss = 0;
+  /* A name with an embedded NUL cannot match a C string by its prefix. */
+  if (narm) buf_printf(b, "if (!memchr(_t%d, 0, sp_str_byte_len(_t%d))) { ", t, t);
   for (int k = 0; k < narm; k++) {
     int arm = arms[k];
     TyKind at = repr_as_ty(c, arm);
@@ -7032,6 +7035,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     }
     free(pre.p); free(body.p);
   }
+  if (narm) buf_puts(b, "} ");
   TyKind nty = TY_STRING;
   if (def) {
     buf_printf(b, "{ if (!sp_const_name_plain_p(_t%d)) { ", t);
@@ -7342,7 +7346,7 @@ int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const 
 void emit_exc_msg_arg(Compiler *c, int arg, Buf *b) {
   if (arg < 0) buf_puts(b, "(&(\"\\xff\")[1])");
   else if (repr_as_ty(c, arg) == TY_STRING) emit_expr(c, arg, b);
-  else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, arg, b); buf_puts(b, ")"); }
+  else { buf_puts(b, "sp_exc_msg_of("); emit_boxed(c, arg, b); buf_puts(b, ")"); }
 }
 
 /* Thread#raise / Fiber#raise: deliver an exception to the thread (it fires when
@@ -14898,7 +14902,9 @@ static int emit_bivar_copy_wrap(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  if (!c->bivar_table || recv < 0 || !nm || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!c->bivar_table || recv < 0 || !nm) return 0;
+  /* (a merge is a copy with a block too: it picks between two values) */
+  if (nt_ref(nt, id, "block") >= 0 && (!is_hash_merge(nm) || is_hash_merge_bang(nm))) return 0;
   /* `x&.dup` whose nil guard is still to come: the guard reads the receiver
      into a temp it puts ahead of the statement, and held here first, the
      receiver it read was this wrap's `_tN`, assigned later in the expression
@@ -15297,7 +15303,14 @@ static int emit_enum_labeled(Compiler *c, int id, Buf *b) {
   buf_drain_to(&pre, b);
   buf_printf(b, "sp_Enumerator *_t%d = ", tv);
   buf_drain_to(&call, b);
-  buf_printf(b, "; sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
+  buf_puts(b, "; ");
+  /* (a value-type object's box is allocated) */
+  if (ty_is_object(repr_as_ty(c, obj)) && comp_ty_value_obj(c, repr_as_ty(c, obj))) {
+    char tn[24]; snprintf(tn, sizeof tn, "_t%d", tv);
+    emit_gc_root_var(c, TY_ENUMERATOR, tn, b);
+    buf_puts(b, " ");
+  }
+  buf_printf(b, "sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
   view_unbind(mark);
   return 1;
 }
@@ -25648,9 +25661,8 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi,
   free(db.p);
 }
 
-/* The statements that run the arguments of a receiverless call of an attr reader and raise CRuby's
-   ArgumentError where they come to any: a `*` or `**` counts what it holds when the call runs. */
-static void emit_reader_argument_check(Compiler *c, int id, Buf *b) {
+/* See codegen_internal.h. */
+void emit_reader_argument_check(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
   int tn = ++g_tmp;
@@ -26817,11 +26829,11 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); void *_t%d = (void *)(", ta, tb); emit_expr(c, arg, b);
     buf_printf(b, "); (void *)_t%d == _t%d ? _t%d : ", ta, tb, ta);
     if (ty_is_object(xrt0)) buf_printf(b, "(sp_%s *)", c->classes[ty_object_class(xrt0)].c_name);
-    buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d, sp_exc_msg_given(sp_poly_to_s(", ta);
+    buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d, sp_exc_msg_of(", ta);
     { Buf cb; memset(&cb, 0, sizeof cb); emit_ctype(c, at, &cb);
       char ax[160]; snprintf(ax, sizeof ax, "((%s)_t%d)", cb.p ? cb.p : "void *", tb); free(cb.p);
       emit_boxed_text(c, at, ax, b); }
-    buf_puts(b, "))); })");
+    buf_puts(b, ")); })");
     return;
   }
   /* #exception answers an instance of the RECEIVER's class -- a payload

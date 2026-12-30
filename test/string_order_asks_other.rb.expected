@@ -1,0 +1,87 @@
+-1
+true
+true
+false
+false
+ArgumentError: comparison of String with Unordered failed
+ArgumentError: comparison of String with Plain failed
+true
+false
+Later
+-1
+true
+true
+false
+false
+false
+ArgumentError: comparison of Symbol with Later failed
+Unordered
+nil
+ArgumentError: comparison of String with Unordered failed
+ArgumentError: comparison of String with Unordered failed
+ArgumentError: comparison of String with Unordered failed
+ArgumentError: comparison of String with Unordered failed
+ArgumentError: comparison of String with Unordered failed
+ArgumentError: comparison of Symbol with Unordered failed
+Plain
+nil
+ArgumentError: comparison of String with Plain failed
+ArgumentError: comparison of String with Plain failed
+ArgumentError: comparison of String with Plain failed
+ArgumentError: comparison of String with Plain failed
+ArgumentError: comparison of String with Plain failed
+ArgumentError: comparison of Symbol with Plain failed
+Text
+1
+false
+false
+true
+true
+false
+ArgumentError: comparison of Symbol with Text failed
+Integer
+nil
+ArgumentError: comparison of String with 3 failed
+ArgumentError: comparison of String with 3 failed
+ArgumentError: comparison of String with 3 failed
+ArgumentError: comparison of String with 3 failed
+ArgumentError: comparison of String with 3 failed
+ArgumentError: comparison of Symbol with 3 failed
+NilClass
+nil
+ArgumentError: comparison of String with nil failed
+ArgumentError: comparison of String with nil failed
+ArgumentError: comparison of String with nil failed
+ArgumentError: comparison of String with nil failed
+ArgumentError: comparison of String with nil failed
+ArgumentError: comparison of Symbol with nil failed
+Symbol
+nil
+ArgumentError: comparison of String with :abd failed
+ArgumentError: comparison of String with :abd failed
+ArgumentError: comparison of String with :abd failed
+ArgumentError: comparison of String with :abd failed
+ArgumentError: comparison of String with :abd failed
+true
+Later
+"abc"
+nil
+ArgumentError: comparison of String with Money failed
+ArgumentError: comparison of String with Money failed
+ArgumentError: comparison of String with Money failed
+nil
+ArgumentError: comparison of String with Money failed
+ArgumentError: comparison of String with Money failed
+ArgumentError: comparison of String with Money failed
+ArgumentError: comparison of String with Money failed
+ArgumentError: comparison of String with Asked failed
+1
+can't convert NoText to String (NoText#to_str gives Integer)
+true
+false
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+0
+true
+false
+true

@@ -541,6 +541,10 @@ def section_compile(checks, root, _prefix, _sources)
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))
   checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  expr = 'class Labels < Hash; def default(key) = key.to_s; end; Labels.new[:missing] == "missing"'
+  out, err, st = run(calc, "Ruby", expr, dir: File.dirname(calc))
+  checks << ["compile: a Hash subclass answers default for a missing key",
+             st.success? && out.lines.include?("#{expr} = true\n") && err.empty?, out + err]
   writer = "require 'ostruct'; OpenStruct.new(a: 1).respond_to?(:a=)"
   out, err, st = run(calc, "Ruby", writer, dir: File.dirname(calc))
   checks << ["compile: OpenStruct reports the writer of a member",

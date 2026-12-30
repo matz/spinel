@@ -373,7 +373,12 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   sp_RbVal v = sp_box_nil(), y = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(y);
-  if (argc == 1 && FX_IS("[]")) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
+  if (argc == 1 && FX_IS("[]")) {
+    /* A subclass may override default. A stored nil still counts as a hit. */
+    if (!fx_hashsub_of(r)) *out = sp_PolyPolyHash_get(h, argv[0]);
+    else if (!sp_PolyPolyHash_try_get(h, argv[0], out)) *out = fx_send(r, "default", 1, argv);
+    return 1;
+  }
   /* default(key): the answer of the default proc for the key, with no
      store of its own; the default value when there is no proc */
   if (argc == 1 && FX_IS("default")) {

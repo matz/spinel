@@ -130,7 +130,8 @@ module CextRecord
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
-    rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_id2name rb_include_module rb_integer_pack
+    rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_id2name rb_id2str rb_id2sym
+    rb_include_module rb_integer_pack
     rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
     rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_freeze
@@ -156,17 +157,17 @@ module CextRecord
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
     rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
-    rb_obj_class sp_cext_scanned_sym2id rb_errinfo
+    rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
   HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
-  DYNAMIC_IDS = %w[rb_to_id rb_check_id rb_sym2id].freeze
+  DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
-  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id].freeze
+  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
 
   def scan(text)
     tokens = source_only(text).scan(TOKEN)

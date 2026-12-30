@@ -94,7 +94,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
-               rb_path2class rb_str_append rb_str_buf_append].freeze
+               rb_path2class rb_str_append rb_str_buf_append rb_range_values].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
@@ -139,6 +139,7 @@ module CextRecord
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_range_new rb_range_values
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
     rb_id2name rb_include_module rb_integer_pack
     rb_hash_fetch rb_hash_delete
@@ -241,6 +242,9 @@ module CextRecord
         expected = t == "rb_funcall" ? 3 + arity : t == "rb_funcallv" ? 4 : 6
         raise Refusal, "#{t}: argument count does not match literal arity" unless args.length == expected
         arities << arity
+      when "rb_range_values"
+        names.concat(%w[respond_to? begin end exclude_end?])
+        arities.concat([0, 1])
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true

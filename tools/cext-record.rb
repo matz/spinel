@@ -100,6 +100,7 @@ module CextRecord
   end
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+               rb_hash_delete_if
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_to_symbol
@@ -161,7 +162,7 @@ module CextRecord
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
-    rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_delete_if rb_hash_dup rb_hash_foreach rb_hash_freeze
     rb_range_new rb_range_values
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
     rb_id2name rb_include_module rb_prepend_module rb_integer_pack rb_integer_unpack
@@ -303,6 +304,9 @@ module CextRecord
       when "rb_Float"
         names.concat(%w[respond_to? to_f])
         arities.concat([0, 2])
+      when "rb_hash_delete_if"
+        names << "delete_if"
+        arities << 0
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true

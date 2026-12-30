@@ -1397,7 +1397,7 @@ SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_
     timing-test shadow-check plan-check-test method-table-check repr-check-test arm-check-test \
     run-scale-test c-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
     process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
-    runtime-gvar-check frontend-link-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
+    runtime-gvar-check frontend-include-check frontend-link-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
     doctor-test bisect-test reduce-test diff-test run-test \
     $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
 ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)

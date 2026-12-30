@@ -6205,13 +6205,17 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
                         ? sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1)
                         : sp_poly_to_s(e);
     if (part) {
+      /* A leading nested Array appends to an initially textual result.
+         Its ASCII-only bytes do not select the outer encoding, even if
+         the nested join returned a nonempty BINARY String. */
+      if (st < 0 && e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)) st = 0;
       size_t plen = sp_str_byte_len(part);
       if (plen > 0) {
         sp_join_enc_step(&st, &acc_non_ascii, part, plen,
                          sp_str_is_binary(part), sp_str_is_ascii7(part));
         sp_fd_append_len(s, part, (int64_t)plen);
       } else if (st < 0) {
-        st = (nested || (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id))) ? 0 : sp_str_is_binary(part);
+        st = nested ? 0 : sp_str_is_binary(part);
       }
     }
   }

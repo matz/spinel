@@ -133,6 +133,7 @@ module CextRecord
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
+    rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method

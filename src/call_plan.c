@@ -31312,6 +31312,7 @@ static PolyPlan cpoly_keep(Compiler *c, PolyPlan p) {
   return p;
 }
 
+static int cplan_core_mixin_answers(Compiler *c, int call, int k, const char *name);
 /* The builtin classes the tables give as answering `name` ahead of Object
    (builtin_next_class_answering), with their core slots, asked of the tables
    once per name: the walk over every table is what a send's split costs, and
@@ -31343,8 +31344,8 @@ void cplan_send_owners_free(Compiler *c) {
    name against, ahead of the top-level def Object holds: each builtin class
    the tables give as answering the name ahead of Object that the receiver
    may be an instance of (cls_fact_may_hold_builtin), then each class of the
-   program under such a builtin class that its fact does not rule out
-   (cls_fact_excludes). out takes the first max names (NULL, 0 to count);
+   program under such a builtin class, or with Enumerable's or Comparable's
+   method of the name, that its fact does not rule out (cls_fact_excludes). out takes the first max names (NULL, 0 to count);
    the count of all is returned. None means no class that answers the name
    can reach the receiver: the send calls the def, as for a name no builtin
    answers. */
@@ -31358,11 +31359,13 @@ int cplan_send_split_owners(Compiler *c, int recv, const char *name, const char 
   for (int k = 0; k < c->nclasses; k++) {
     if (comp_class_is_module(c, &c->classes[k])) continue;
     int bp = class_builtin_parent(c, k), ex = cls_fact_excludes(c, recv, k);
-    if (!builtin_id_below_object_answers(bp, name)) continue;
+    int mixin = !builtin_id_below_object_answers(bp, name);
+    if (mixin && !cplan_core_mixin_answers(c, -1, k, name)) continue;
     /* An instance of a builtin class includes the instances of the program's subclasses of it, which a builtin call
        the facts do not model hands back (`MyA.new.rotate!`): the class part excludes such a class only where the
        receiver cannot be the builtin class it descends from either */
     if (ex) {
+      if (mixin) continue;
       const BuiltinClass *r = NULL;
       for (int i = 0; (r = builtin_class_at(i)) && r->id != bp; i++) {}
       if (r && !cls_fact_may_hold_builtin(c, recv, builtin_core_class_slot(r->name))) continue;
@@ -32944,6 +32947,14 @@ static int cplan_mm_may_answer(Compiler *c, int call, int k) {
   }
   return 1;
 }
+/* Does class k answer name with Enumerable's or Comparable's own method: the class has the module, and no undef took
+   the name? */
+static int cplan_core_mixin_answers(Compiler *c, int call, int k, const char *name) {
+  if (cplan_undefined(c, k, 0, name)) return 0;
+  return (core_method_vis("Enumerable", name, 0, NULL) == 1 && comp_enum_reaches(c, k) && comp_enum_answers_first(c, call, k, name)) ||
+         (core_method_vis("Comparable", name, 0, NULL) == 1 && comp_comparable_reaches(c, k) &&
+          comp_comparable_answers_first(c, call, k, name));
+}
 /* See call_plan.h. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name) {
   int oc = comp_core_class(c, CORE_OBJECT);
@@ -32953,11 +32964,7 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
   int at = -1;
   cplan_method_vis(c, call, k, name, 0, &at);
   if (at >= 0 && at != oc) return 1;
-  /* (Enumerable's or Comparable's own method, where the class has the module and no undef took the name) */
-  if (!cplan_undefined(c, k, 0, name) &&
-      ((core_method_vis("Enumerable", name, 0, NULL) == 1 && comp_enum_reaches(c, k) && comp_enum_answers_first(c, call, k, name)) ||
-       (core_method_vis("Comparable", name, 0, NULL) == 1 && comp_comparable_reaches(c, k) &&
-        comp_comparable_answers_first(c, call, k, name)))) return 1;
+  if (cplan_core_mixin_answers(c, call, k, name)) return 1;
   const char *base = NULL;
   return call_attr_target(c, -1, k, name, CT_ATTR, NULL) ||
          ((base = setter_base(name)) != NULL && call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL)) ||

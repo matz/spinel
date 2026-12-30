@@ -142,6 +142,7 @@ module CextRecord
     rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
+    rb_enc_raise rb_enc_sprintf
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
@@ -153,6 +154,7 @@ module CextRecord
     rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
     rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
+    rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_freeze
     rb_check_frozen rb_error_frozen_object rb_error_frozen
     rb_obj_is_instance_of rb_obj_is_proc
@@ -177,6 +179,7 @@ module CextRecord
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
     ruby_scan_digits ruby_scan_hex ruby_scan_oct
     ruby_strtod
+    ruby_malloc_size_overflow
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
     sp_cext_int2fix sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
@@ -220,6 +223,8 @@ module CextRecord
       case t
       when "rb_exc_new_str"
         # StringValue in the bridge can send both calls.
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_str_append", "rb_str_buf_append"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])

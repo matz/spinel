@@ -2,6 +2,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_NODE_MUT
+#define SP_CODEGEN_ALLOW_SETTLED
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "sp_strtab.h"
 #include "order_plan.h"
@@ -1839,7 +1843,7 @@ int obj_class_unrelated(Compiler *c, int a, int b) {
    reopened Integer/Float/String/Symbol/nil method still dispatches), else to a
    sentinel matching no case -- this keeps a plain scalar (cls_id 0) from
    aliasing a regular user class that happens to occupy index 0. */
-/* class_is_prim_reopen, comp_prim_reopen_classes, and comp_exc_subclasses are defined in call_plan.c. */
+/* class_is_prim_reopen and comp_exc_subclasses are defined in call_plan.c. */
 
 /* Enumerator::ArithmeticSequence.instance_methods(false): a reopened
    Enumerator's method of one of these names is not an arithmetic sequence's */

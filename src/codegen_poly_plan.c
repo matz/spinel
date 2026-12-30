@@ -3,6 +3,8 @@
    that holds the arms it writes against the resolver's (cplan_poly,
    call_plan.c; #7100 Phase C). */
 
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "call_plan.h"
@@ -3295,7 +3297,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
                                               stk >= 0 ? stk : atmp[splat_a], kwpos, blk_tmp2, tv, tr, ret, b);
   }
   else if (splat_a >= 0 && is_call_alias(name))
-    unsupported(c, id, "a splat before other arguments into a method called on a value of more than one type");
+    refuse_from_plan(c, id, CRF_POLY_SPLAT, "refuse-poly-splat");
   if (called && g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CALLABLE, -1, TY_UNKNOWN, PC_SAME);
 }
 

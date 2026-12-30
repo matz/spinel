@@ -50,6 +50,20 @@ typedef pid_t rb_pid_t;
    RACC_INFO_VERSION) */
 #define STRINGIZE(expr) STRINGIZE0(expr)
 #define STRINGIZE0(expr) #expr
+#define PRI_SIZE_PREFIX "z"
+#define PRIdSIZE PRI_SIZE_PREFIX "d"
+#define PRIiSIZE PRI_SIZE_PREFIX "i"
+#define PRIoSIZE PRI_SIZE_PREFIX "o"
+#define PRIuSIZE PRI_SIZE_PREFIX "u"
+#define PRIxSIZE PRI_SIZE_PREFIX "x"
+#define PRIXSIZE PRI_SIZE_PREFIX "X"
+#define PRI_PTRDIFF_PREFIX "t"
+#define PRIdPTRDIFF PRI_PTRDIFF_PREFIX "d"
+#define PRIiPTRDIFF PRI_PTRDIFF_PREFIX "i"
+#define PRIoPTRDIFF PRI_PTRDIFF_PREFIX "o"
+#define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
+#define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
+#define PRIXPTRDIFF PRI_PTRDIFF_PREFIX "X"
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
@@ -190,11 +204,12 @@ VALUE rb_rational_num(VALUE);
 VALUE rb_rational_den(VALUE);
 VALUE rb_complex_real(VALUE);
 VALUE rb_complex_imag(VALUE);
-/* CRuby's integer pack flags; rb_integer_pack takes two's complement in the
- * native byte order */
 enum { INTEGER_PACK_MSWORD_FIRST = 0x01, INTEGER_PACK_LSWORD_FIRST = 0x02,
        INTEGER_PACK_MSBYTE_FIRST = 0x10, INTEGER_PACK_LSBYTE_FIRST = 0x20,
-       INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80 };
+       INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80,
+       INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION = 0x400 };
+#define INTEGER_PACK_BIG_ENDIAN (INTEGER_PACK_MSWORD_FIRST | INTEGER_PACK_MSBYTE_FIRST)
+#define INTEGER_PACK_LITTLE_ENDIAN (INTEGER_PACK_LSWORD_FIRST | INTEGER_PACK_LSBYTE_FIRST)
 int rb_integer_pack(VALUE, void *, size_t, size_t, size_t, int);
 #define ID2SYM(id) (((VALUE)(id) << RUBY_SPECIAL_SHIFT) | RUBY_SYMBOL_FLAG)
 #ifdef SP_CEXT_RECORDER
@@ -304,8 +319,10 @@ typedef struct rb_data_type_struct {
     void *data;
     VALUE flags;
 } rb_data_type_t;
-#define RUBY_TYPED_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
-#define RUBY_TYPED_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
+#define RUBY_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_TYPED_DEFAULT_FREE RUBY_DEFAULT_FREE
+#define RUBY_TYPED_NEVER_FREE RUBY_NEVER_FREE
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
 
@@ -459,6 +476,8 @@ void rb_set_errinfo(VALUE);
 #else
 #define SP_CEXT_NORETURN
 #endif
+void rb_memerror(void) SP_CEXT_NORETURN;
+void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)

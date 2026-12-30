@@ -576,6 +576,15 @@ def section_compile_reads(checks, root, _prefix, _sources)
   FileUtils.rm_rf(dir)
   out, err, st = run(scope, "x", dir: File.dirname(scope))
   checks << ["compile: the binary of that program gives the output of CRuby", st.success? && out == want_scope && err.empty?, out + err]
+  File.write(File.join(File.dirname(where), "convert.rb"), <<~CODE)
+    class Count
+      def respond_to_missing?(name, priv = false) = name == :to_int
+      def method_missing(name, *) = name == :to_int ? 2 : super
+    end
+    p [1, 2, 3].first(Count.new)
+  CODE
+  out, err, st = run(where, "convert.rb", dir: File.dirname(where))
+  checks << ["compile: implicit to_int by method_missing", st.success? && out.lines.last == "[1, 2]\n" && err.empty?, out + err]
   out, err, st = run(where, dir: File.dirname(where))
   checks << ["compile: each file that the binary reads is in the binary",
              st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
@@ -609,6 +618,23 @@ def section_compile_reads(checks, root, _prefix, _sources)
   CODE
   out, err, st = run(where, "plug/dump.rb", dir: File.dirname(where))
   checks << ["compile: _dump and _load in a loaded class", st.success? && out.lines.last == "SAMPLE\n" && err.empty?, out + err]
+  File.write(File.join(plug, "udp.rb"), <<~CODE)
+    require "socket"
+    socket = UDPSocket.new
+    socket.bind("127.0.0.1", 0)
+    socket.send("ping", 0, "127.0.0.1", socket.addr[1])
+    puts socket.recvfrom(4).first
+    socket.close
+  CODE
+  out, err, st = run(where, "plug/udp.rb", dir: File.dirname(where))
+  checks << ["compile: receive a datagram", st.success? && out.lines.last == "ping\n" && err.empty?, out + err]
+  File.write(File.join(plug, "address.rb"), <<~CODE)
+    require "socket"
+    address = Addrinfo.getaddrinfo("127.0.0.1", 80, nil, :STREAM).first
+    puts Addrinfo.new(address.to_sockaddr).ip_port
+  CODE
+  out, err, st = run(where, "plug/address.rb", dir: File.dirname(where))
+  checks << ["compile: resolve and unpack an address", st.success? && out.lines.last == "80\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]

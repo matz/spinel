@@ -13,6 +13,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include "sp_setjmp.h"
+#include "sp_exc_ctx.h"
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
 const char *sp_exc_cur_cls(void);
@@ -556,14 +557,40 @@ VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_ce
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }
 VALUE rb_complex_real(VALUE v) { return sp_cext_value(sp_cext_complex_real(sp_cext_rbval(v))); }
 VALUE rb_complex_imag(VALUE v) { return sp_cext_value(sp_cext_complex_imag(sp_cext_rbval(v))); }
+static void pack_check(size_t numwords,size_t wordsize,size_t nails,int flags,int taken) {
+    int word_order=flags & (INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST);
+    int byte_order=flags & (INTEGER_PACK_MSBYTE_FIRST|INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER);
+    if(flags & ~taken)rb_raise(rb_eArgError,"unsupported flags specified");
+    if(!word_order){ if(numwords>1)rb_raise(rb_eArgError,"word order not specified"); }
+    else if(word_order & (word_order-1))rb_raise(rb_eArgError,"unexpected word order");
+    if(!byte_order)rb_raise(rb_eArgError,"byte order not specified");
+    if(byte_order & (byte_order-1))rb_raise(rb_eArgError,"unexpected byte order");
+    if(!wordsize)rb_raise(rb_eArgError,"invalid wordsize: %zu",wordsize);
+    if(wordsize>SIZE_MAX/2)rb_raise(rb_eArgError,"too big wordsize: %zu",wordsize);
+    if(wordsize<=nails/8)rb_raise(rb_eArgError,"too big nails: %zu",nails);
+    if(SIZE_MAX/wordsize<numwords)rb_raise(rb_eArgError,"too big numwords * wordsize: %zu * %zu",numwords,wordsize);
+}
+/* n units of size bytes, the last one first */
+static void bytes_reverse(unsigned char *p,size_t n,size_t size) {
+    for(size_t i=0;i<n/2;i++)
+        for(size_t j=0;j<size;j++) {
+            unsigned char b=p[i*size+j];
+            p[i*size+j]=p[(n-1-i)*size+j];
+            p[(n-1-i)*size+j]=b;
+        }
+}
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
-    if(nails || (flags & ~(INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_LSWORD_FIRST)) ||
-       !(flags & INTEGER_PACK_2COMP) || ((flags & INTEGER_PACK_NATIVE_BYTE_ORDER)!=INTEGER_PACK_NATIVE_BYTE_ORDER) ||
-       (numwords>1 && !(flags & INTEGER_PACK_LSWORD_FIRST)))
-        rb_raise(rb_eNotImpError,"rb_integer_pack supports two's complement in the native byte order only");
     sp_RbVal number=sp_cext_rbval(value);
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));
-    return sp_cext_integer_pack(number,words,numwords,wordsize);
+    pack_check(numwords,wordsize,nails,flags,INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST|INTEGER_PACK_MSBYTE_FIRST|
+                       INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION);
+    if(nails)rb_raise(rb_eNotImpError,"rb_integer_pack does not support nail bits");
+    int sign=sp_cext_integer_pack(number,words,numwords*wordsize,(flags & INTEGER_PACK_2COMP)!=0);
+    int low_first=1;
+    low_first=flags & INTEGER_PACK_NATIVE_BYTE_ORDER ? *(char *)&low_first : (flags & INTEGER_PACK_LSBYTE_FIRST)!=0;
+    if(!low_first)for(size_t i=0;i<numwords;i++)bytes_reverse((unsigned char *)words+i*wordsize,wordsize,1);
+    if(flags & INTEGER_PACK_MSWORD_FIRST)bytes_reverse(words,numwords,wordsize);
+    return sign;
 }
 extern sp_RbVal sp_str_to_i_promote(const char *,sp_int,int);
 extern sp_int sp_int_negative_base(const char *,sp_int);
@@ -670,9 +697,13 @@ void sp_cext_obj_written(VALUE object,VALUE value) {
 VALUE sp_cext_obj_write(VALUE object,VALUE *slot,VALUE value) {
     *slot=value;sp_cext_obj_written(object,value);return value;
 }
+void rb_memerror(void) { rb_raise(rb_eNoMemError,"failed to allocate memory"); }
+void ruby_malloc_size_overflow(size_t count,size_t size) {
+    rb_raise(rb_eArgError,"malloc: possible integer overflow (%zu*%zu)",count,size);
+}
 void *ruby_xmalloc(size_t size) {
     void *p=malloc(size?size:1);
-    if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
+    if(!p)rb_memerror();
     return p;
 }
 double ruby_strtod(const char *text, char **end) {
@@ -689,23 +720,26 @@ char *ruby_strdup(const char *text) {
     char *copy=ruby_xmalloc(length);
     memcpy(copy,text,length);return copy;
 }
+static size_t allocation_size(size_t count,size_t size) {
+    if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"integer overflow: %zu * %zu > %zu",count,size,SIZE_MAX);
+    return count*size;
+}
 void *ruby_xmalloc2(size_t count,size_t size) {
-    if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"malloc: possible integer overflow");
-    return ruby_xmalloc(count*size);
+    return ruby_xmalloc(allocation_size(count,size));
 }
 void *ruby_xcalloc(size_t count,size_t size) {
-    void *p=calloc(count?count:1,size?size:1);
-    if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
+    size_t bytes=allocation_size(count,size);
+    void *p=calloc(1,bytes?bytes:1);
+    if(!p)rb_memerror();
     return p;
 }
 void *ruby_xrealloc(void *pointer,size_t size) {
     void *p=realloc(pointer,size?size:1);
-    if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
+    if(!p)rb_memerror();
     return p;
 }
 void *ruby_xrealloc2(void *pointer,size_t count,size_t size) {
-    if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"realloc: possible integer overflow");
-    return ruby_xrealloc(pointer,count*size);
+    return ruby_xrealloc(pointer,allocation_size(count,size));
 }
 ID rb_sym2id(VALUE symbol) {
     Check_Type(symbol,T_SYMBOL);
@@ -1613,12 +1647,12 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
 }
 sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
 void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
-/* A C body run under a Ruby catch: its handles are released when it returns
- * and when a throw or a raise leaves it. */
+/* The caller can read handles stored through data after the catch. */
 typedef struct { rb_block_call_func_t fn; VALUE tag, data; } CatchBody;
 static sp_RbVal catch_body(void *p) {
     CatchBody *body = p;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
+    mark.handles = SP_CEXT_KEEP_PINS;
     const int roots = sp_gc_nroots;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
@@ -1627,6 +1661,7 @@ static sp_RbVal catch_body(void *p) {
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+    sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
     VALUE result = body->fn(body->tag, body->data, 0, NULL, Qnil);
     sp_RbVal value = sp_cext_rbval(result);
     sp_exc_disarm(); sp_cext_arena_restore(mark);

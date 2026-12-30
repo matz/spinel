@@ -5596,7 +5596,7 @@ static int lr_body_defines(Compiler *c, int def, int direct, int depth);
 static int lr_callbacks_define(Compiler *c, int depth);
 
 static int lr_body_def(const NodeTable *nt, const int *par, int n, int node);
-static int lr_const_seen(Compiler *c, const char *name);
+static int lr_const_seen(Compiler *c, const char *name, int reopen);
 
 /* Is constant `name` bound once, so that what it names never changes: the
    record sees every write of it (lr_const_seen), the source writes it with
@@ -5604,7 +5604,7 @@ static int lr_const_seen(Compiler *c, const char *name);
    with one write and no header, and no remove_const may take it away? */
 static const struct LrFinal *lr_final_of(Compiler *c, const char *name);
 static int lr_const_final(Compiler *c, const char *name) {
-  if (!lr_const_seen(c, name)) return 0;
+  if (!lr_const_seen(c, name, 1)) return 0;
   const struct LrFinal *f = lr_final_of(c, name);
   int writes = f ? f->writes : 0, headers = f ? f->headers : 0;
   return !(writes > 1 || (writes && headers)) && !c->lrec->fin_calls && !(f && f->removed);
@@ -7244,8 +7244,11 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       else x->copen = 1;
     }
     if ((is_send_family(cn) || is_method_object_maker(cn)) &&
-        (a0 ? is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0) : !writer && !on_inst))
-      x->copen = 1;
+        (a0 ? is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0) : !writer && !on_inst)) {
+      const char *a1 = a0 && is_remove_const_name(a0) && ac == 2 && is_send_family(cn) ? vis_arg_name(nt, av[1]) : NULL;
+      if (a1) anh_add(&x->cw, a1);
+      else x->copen = 1;
+    }
     if (is_code_eval_name(cn) && ac > 0) x->copen = 1;
     /* (the readers that read no class-side version) */
     int q = is_method_presence_query(cn);
@@ -10029,7 +10032,8 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
      the record does not follow, may define) */
   int blk = nt_ref(nt, node, "block");
   if (sent) lr_follow(c->lrec, cls);
-  if (sent && !def && !o) return LR_OPAQUE_DEFINES;   /* (a builtin's; an accessor's writes, as its call does) */
+  /* A send of the builtin remove_const changes no method definitions. */
+  if (sent && !def && !o) return is_remove_const_name(nm) ? 0 : LR_OPAQUE_DEFINES;
   if (o != LR_OPAQUE_DEFINES && def && blk >= 0)
     o = nt_kind(nt, blk) == NK_BlockNode ? lr_most(o, lr_node_defines(c, blk, 0, 0)) : LR_OPAQUE_DEFINES;
   return o;
@@ -22598,7 +22602,7 @@ static int lr_sure_const_class_at(Compiler *c, int cls, int node, int depth) {
   NodeKind k = nt_kind(nt, node);
   if (!nt_is_const_ref_kind(k)) return LR_UNKNOWN_CLASS;
   const char *nm = lr_written_name(nt, node);
-  if (!nm || !lr_const_seen(c, nm)) return LR_UNKNOWN_CLASS;
+  if (!nm || !lr_const_seen(c, nm, 0)) return LR_UNKNOWN_CLASS;
   const struct LrFinal *fin = lr_final_of(c, nm);
   if (r->fin_calls || r->fin_priv || (fin && (fin->removed || fin->priv))) return LR_UNKNOWN_CLASS;
   int at = lr_anchor(c, node);
@@ -36548,6 +36552,9 @@ static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
   return hit;
 }
 
+/* Class and module headers outside the load order, at top level in
+   region zero, or nested under a namespace. */
+enum { LR_HDR_LATE = 1, LR_HDR_SEEN = 2, LR_HDR_NESTED = 4 };
 static struct LrFinal *lr_final(LoadRecord *r, const char *name, int make) {
   unsigned b = lr_hash(0, 1, name);
   for (int k = r->fin_head[b]; k >= 0; k = r->fin[k].next)
@@ -36600,13 +36607,23 @@ static void lr_final_index(Compiler *c) {
       if (kinds[k] != NK_ConstantWriteNode && kinds[k] != NK_ConstantOrWriteNode &&
           !nt_is_class_or_mod_kind(kinds[k])) { f->unseen = 1; continue; }
       if (nt_int(nt, v[i], "const_path_write", 0)) f->unseen = 1;   /* (`Object::N = v`: desugar_top_const_path_write) */
-      int top = v[i];
+      int top = v[i], header = nt_is_class_or_mod_kind(kinds[k]), nested = 0;
+      if (header) {
+        int cp = nt_ref(nt, v[i], "constant_path");
+        nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
+      }
       for (int a = par[v[i]]; a >= 0; top = a, a = par[a]) {
         NodeKind ak = nt_kind(nt, a);
         if (nt_is_callable_kind(ak)) f->unseen = 1;
+        nested |= nt_is_class_or_mod_kind(ak);
       }
       int e = top < r->n ? r->at[top] : -1;   /* the file's root's statement */
-      if (e < 0 || r->st[e].region != 0) f->unseen = 1;
+      int late = e < 0 || r->st[e].region != 0;
+      if (late && !header) f->unseen = 1;
+      if (header) {
+        if (nested) f->hdr |= LR_HDR_NESTED;
+        f->hdr |= late ? LR_HDR_LATE : LR_HDR_SEEN;
+      }
     }
   }
   /* a remove_const, and a literal const_set/autoload (not ordered by the
@@ -36662,13 +36679,17 @@ static const struct LrFinal *lr_final_of(Compiler *c, const char *name) {
    in a file region 0 has not entered (yet, while the walk records: a file
    a later load enters, or one in a region of its own, whose points the
    record cannot order). */
-static int lr_const_seen(Compiler *c, const char *name) {
+static int lr_const_seen(Compiler *c, const char *name, int reopen) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
   if (!r->consts) r->consts = elab_runs_unseen(c) || nt->has_cext_decls || elab_consts_by_value(c, 1) ? 2 : 1;
   if (r->consts == 2) return 0;
   const struct LrFinal *f = lr_final_of(c, name);
-  return !(f && f->unseen);
+  if (!f) return 1;
+  if (f->unseen) return 0;
+  /* A later top-level header can reopen a known class or module without
+     changing the binding. Its position is still unknown to order queries. */
+  return !(f->hdr & LR_HDR_LATE) || (reopen && f->hdr == (LR_HDR_LATE | LR_HDR_SEEN));
 }
 
 /* May the constants of class cls (LR_MAIN: Object's) or of an ancestor
@@ -36836,7 +36857,7 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
     }
   int none_else = !scoped && unreached > 0 && ci < 0 && !lr_reopened(r, nm) && !lr_name_written(c, nm);
   if (!scoped && ci < 0 && unreached >= 0 && lr_unmapped_header_reached(c, nm, in)) return ELAB_UNKNOWN;
-  if (!none_else && ((ci >= 0 && (!kc || !kc->nopen)) || lr_reopened(r, nm) || !lr_const_seen(c, nm))) return ELAB_UNKNOWN;
+  if (!none_else && ((ci >= 0 && (!kc || !kc->nopen)) || lr_reopened(r, nm) || !lr_const_seen(c, nm, 0))) return ELAB_UNKNOWN;
   *miss = nm; *owner = in;
   return ELAB_NO;
 }

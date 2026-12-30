@@ -3546,7 +3546,7 @@ const char *view_held_text(int node);
    Only a ran-first slot takes it. */
 void view_hold(int slot);
 /* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc);
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
 /* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
    Array operand x ran into, binding x to it from g_argov mark start. */
 const char *splat_copy_fn(TyKind at);

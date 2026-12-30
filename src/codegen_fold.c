@@ -13379,12 +13379,12 @@ static int kw_value_plain(const NodeTable *nt, int x) {
 
 /* Does a call of argv read its splat after the positionals that follow it: keywords, one splat, and no keyword more
    than a plain read, as CRuby takes such a splat's elements (`m(*b, b.pop, k: 5)` spreads what the pop left)? */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc) {
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh) {
   const NodeTable *nt = c->nt;
-  if (argc < 1 || nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) return 0;
+  if (kwh < 0) return 0;
   int nsplat = 0, kn = 0;
   for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
-  const int *el = nt_arr(nt, argv[argc - 1], "elements", &kn);
+  const int *el = nt_arr(nt, kwh, "elements", &kn);
   for (int j = 0; j < kn; j++) {
     int key = kw_operand_key(nt, el[j]), v = nt_ref(nt, el[j], "value");
     if ((key >= 0 && !kw_value_plain(nt, key)) || (v >= 0 && !kw_value_plain(nt, v))) return 0;
@@ -13400,7 +13400,7 @@ int call_reads_splat_late(Compiler *c, const int *argv, int argc) {
    left, and `m(*b, b.pop, k: f)` what b held before it. */
 static void emit_operands_before_defaults(Compiler *c, Scope *m, const ArgLayout *L, const int *argv, int argc, int kwh) {
   const NodeTable *nt = c->nt;
-  int dflt_runs = 0, nsplat = 0, kn = 0, reads_late = call_reads_splat_late(c, argv, argc);
+  int dflt_runs = 0, nsplat = 0, kn = 0, reads_late = call_reads_splat_late(c, argv, argc, kwh);
   for (int i = 0; m->pdefault && i < m->nparams && !dflt_runs; i++)
     dflt_runs = m->pdefault[i] >= 0 && call_fills_default(c, m, L, i) && subtree_may_change_object(c, m->pdefault[i]);
   const int *el = nt_arr(nt, kwh, "elements", &kn);

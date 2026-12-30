@@ -979,6 +979,14 @@ static int string_binary(VALUE value) {
 }
 rb_encoding *rb_enc_get(VALUE value) { return string_binary(value) ? &ascii8bit : &utf8; }
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
+VALUE rb_obj_encoding(VALUE value) {
+    sp_RbVal v=sp_cext_rbval(value);
+    if(v.tag==SP_TAG_ENCODING)return value;
+    const char *name=sp_cext_encoding_name(v);
+    if(!name)rb_raise(rb_eTypeError,"unknown encoding");
+    sp_RbVal enc={SP_TAG_ENCODING,0,{.s=name}};
+    return sp_cext_value(enc);
+}
 VALUE rb_enc_from_encoding(rb_encoding *encoding) {
     if(!encoding)return Qnil;
     sp_RbVal v={SP_TAG_ENCODING,0,{.s=encoding->name}};

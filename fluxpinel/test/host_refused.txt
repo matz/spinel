@@ -3,6 +3,7 @@
 # the definition is an error there (test/run.rb --refused).
 alias_kernel_function
 array_brackets
+array_uniq_keys
 autoload_kernel_require
 autoload_prepend_require
 autoload_provided_no_hook

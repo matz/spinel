@@ -711,6 +711,30 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
     return 1;
   }
+  if (FX_IS("uniq!") && fx_is_array(r)) fx_array_mut(r);
+  if (FX_IS("uniq")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    if (fx_is_array(r) && sp_poly_length(r) < 2) {
+      *out = sp_box_poly_array(fx_seq_array(r));
+      return 1;
+    }
+    acc = sp_PolyArray_new();
+    sp_PolyPolyHash *seen = sp_PolyPolyHash_new();
+    SP_GC_ROOT(seen);
+    while (fx_seq_next(&s, &v)) {
+      y = fx_y1(blk, v);
+      FX_STOP();
+      /* A separate membership test would call hash twice for a new key. */
+      sp_int before = seen->len;
+      sp_PolyPolyHash_set(seen, y, sp_box_nil());
+      if (seen->len > before) {
+        if (sp_poly_is_pack(v)) v = sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v.v.p));
+        sp_PolyArray_push(acc, v);
+      }
+    }
+    *out = sp_box_poly_array(acc);
+    return 1;
+  }
   /* each_with_index, and Enumerator#with_index(offset) */
   if ((argc == 0 && FX_IS("each_with_index")) ||
       (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) {
@@ -2511,6 +2535,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                /* max of a Range that leaves its end out: the last element of the walk */
                (FX_IS("max") && g->excl && g->last.tag != SP_TAG_NIL);
   if (!listed) return 0;
+  if (blk && FX_IS("uniq")) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
   sp_RbVal av = sp_box_poly_array(fx_orange_array(r));
   SP_GC_ROOT_RBVAL(av);
   /* to_a and entries: the table has rows for them, which find succ only

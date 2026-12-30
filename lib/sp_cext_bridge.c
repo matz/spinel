@@ -796,6 +796,7 @@ void rb_io_check_closed(rb_io_t *io) {
     rb_io_check_initialized(io);
     if(io->fd<0)sp_raise_cls("IOError","closed stream");
 }
+VALUE rb_io_taint_check(VALUE v) { rb_check_frozen(v);return v; }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 VALUE rb_io_path(VALUE io) {
     sp_RbVal value = sp_cext_rbval(io);

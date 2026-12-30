@@ -401,6 +401,7 @@ void rb_gc_adjust_memory_usage(ssize_t n) { (void)n;DENIED("rb_gc_adjust_memory_
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }
 void rb_gc_mark_locations(const VALUE *a,const VALUE *b) { (void)a;(void)b;DENIED("rb_gc_mark_locations"); }
 void rb_check_frozen(VALUE v) { (void)v;DENIED("rb_check_frozen"); }
+VALUE rb_io_taint_check(VALUE v) { (void)v;DENIED("rb_io_taint_check"); }
 void rb_error_frozen_object(VALUE v) { (void)v;DENIED("rb_error_frozen_object"); }
 void rb_error_frozen(const char *what) { (void)what;DENIED("rb_error_frozen"); }
 VALUE rb_obj_init_copy(VALUE v,VALUE orig) { (void)v;(void)orig;DENIED("rb_obj_init_copy"); }

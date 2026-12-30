@@ -26,3 +26,10 @@ begin
 rescue FrozenError => e
   p e.message, e.receiver.equal?(thing)
 end
+p FrozenCheck.io_check(STDOUT).equal?(STDOUT)
+p FrozenCheck.io_check(+"abc")
+begin
+  FrozenCheck.io_check(thing)
+rescue FrozenError => e
+  p e.message, e.receiver.equal?(thing)
+end

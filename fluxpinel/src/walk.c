@@ -1198,6 +1198,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   if (!b->node) {
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
     if (argc == 1) L.kwhash = NULL;
+    sp_RbVal result;
+    if (!mblk && !L.kwhash && fx_fast_call(argv[0], b->sym, argc - 1, argv + 1, &result)) return result;
     return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, mblk, 2, NULL);
   }
   /* a home on the heap outlives its scope; one on the C stack does not */

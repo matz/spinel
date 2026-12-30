@@ -57,6 +57,7 @@ stdout_writer_fixes
 string_byteindex_regexp
 string_strip_bang_block
 super_object_hash
+symbol_block_dispatch
 time_compare_object
 time_copy_fresh
 time_copy_hooks

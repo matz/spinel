@@ -70518,7 +70518,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
     int om = !stop && oc >= 0 && oc < c->nclasses && mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm)
              ? elab_method_at(c, oc, nm, 0, cp, NULL) : ELAB_NO;
     if (om == ELAB_YES && cp.region < 0 && cplan_cside_mm_hook_ok(c, k) && mm_cside_hook_sure(c, k, nm))
-      cplan_cside_mm_note(k, nm);
+      cplan_cside_mm_note(c, k, nm);
     if (om == ELAB_YES) {
       /* (a private module that only a mixin into Class under a condition places on the path, `class Class; include
          Q if ...; end`, or a module of the name an extend under a condition places there, `class Object; extend Q if

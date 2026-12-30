@@ -1628,6 +1628,7 @@ typedef struct {
                         (LocalVar.obj_elem_may_nil); read through repr_of's
                         elem_nil_marked */
   int nil_fact_n;
+  unsigned nil_fact_gen; /* bumped each time nil_fact is rebuilt (analyze_nil.c) */
   unsigned char *unset_key_lit; /* [nil_fact_n] the Hash literals widened to boxed keys
                                    for a key that reads an unset ivar, which a later
                                    inference keeps (nil facts name no such key) */

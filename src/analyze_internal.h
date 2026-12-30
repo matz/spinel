@@ -1809,7 +1809,7 @@ int disp_case(NodeTable *nt, const int *when, const int *then, int n, int els);
 int disp_self_class_is(Compiler *c, int ci);
 int disp_self_is_class(Compiler *c, int ci);
 int disp_class_method_missing_call(Compiler *c, int ci, const char *name, int ar, int why);
-void cplan_cside_mm_note(int ci, const char *name);
+void cplan_cside_mm_note(Compiler *c, int ci, const char *name);
 int cplan_cside_mm_hook_ok(Compiler *c, int ci);
 int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
 /* The operands of call id that run code held in locals in CRuby's order,

@@ -2558,6 +2558,7 @@ void an_nil_facts(Compiler *c) {
   free(c->nil_fact);
   c->nil_fact = f.memo;
   c->nil_fact_n = nt->count;
+  c->nil_fact_gen++;
   /* the ivars, by class */
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];

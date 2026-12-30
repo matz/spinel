@@ -25442,6 +25442,14 @@ static void widen_boxed_param_arg(Compiler *c, LocalVar *p, int anode, TyKind at
     wbas_share_step(changed, any_changed);
     *changed |= widen_boxed_array_sources(c, anode, p->boxed_known_elem, 0);
   }
+  /* ...and a parameter of the caller handed on as it came stores a value decided at run time too: the typed arrays
+     its own callers hand it widen for one, as those handed to p do above */
+  if (p->type == TY_POLY && at == TY_POLY && p->boxed_push_elem == TY_POLY) {
+    Scope *cs = comp_scope_of(c, anode);
+    int ck = unassigned_param_or_kwarg_read(c, cs, anode);
+    LocalVar *cp = ck >= 0 ? scope_local(cs, cs->pnames[ck]) : NULL;
+    if (cp && !cp->rbs_seeded) *changed |= fold_store_kind(&cp->boxed_push_elem, TY_POLY);
+  }
   if (p->type == TY_POLY && ty_is_hash(at) && at != TY_POLY_POLY_HASH &&
       (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN || src_misfit)) {
     /* (a side nothing stored into, the kept side of a transform_keys! or

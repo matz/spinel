@@ -1043,6 +1043,10 @@ VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
     sp_cext_hash_set(sp_cext_rbval(hash),sp_cext_rbval(key),sp_cext_rbval(value));
     return value;
 }
+void rb_hash_bulk_insert(long n,const VALUE *items,VALUE hash) {
+    if(n<0 || n%2)rb_raise(rb_eArgError,"expected key-value pairs");
+    for(long i=0;i<n;i+=2)rb_hash_aset(hash,items[i],items[i+1]);
+}
 size_t sp_cext_hash_size(VALUE hash) { return (size_t)sp_cext_hash_len(sp_cext_rbval(hash)); }
 size_t rb_hash_size_num(VALUE hash) { return sp_cext_hash_size(hash); }
 VALUE rb_hash_size(VALUE hash) { return SIZET2NUM(rb_hash_size_num(hash)); }
@@ -1086,6 +1090,13 @@ VALUE rb_ary_new_capa(long capacity) {
     return sp_cext_value(sp_box_poly_array(capacity>0?sp_PolyArray_new_cap((sp_int)capacity):sp_PolyArray_new()));
 }
 VALUE rb_ary_push(VALUE v,VALUE item) { sp_PolyArray_push(array(v),sp_cext_rbval(item));return v; }
+VALUE rb_ary_cat(VALUE ary,const VALUE *items,long n) {
+    if(n<0)rb_raise(rb_eArgError,"negative array size");
+    sp_PolyArray *a=array(ary);
+    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
+    for(long i=0;i<n;i++)sp_PolyArray_push(a,sp_cext_rbval(items[i]));
+    return ary;
+}
 VALUE rb_ary_new_from_values(long n,const VALUE *values) {
     if(n<0)rb_raise(rb_eArgError,"negative array size");
     if((uintmax_t)n>SIZE_MAX/sizeof(sp_RbVal))rb_raise(rb_eArgError,"array size too big");

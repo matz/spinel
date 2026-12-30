@@ -117,6 +117,7 @@ module CextRecord
   # lists.
   HOST_CLOSED_API = %w[
     rb_absint_size rb_apply rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_ary_cat rb_hash_bulk_insert
     rb_ary_new_from_values rb_ary_pop rb_ary_push rb_ary_store rb_ary_subseq rb_ascii8bit_encindex
     rb_ary_dup rb_ary_freeze rb_assoc_new
     rb_ary_resize rb_ary_delete_at

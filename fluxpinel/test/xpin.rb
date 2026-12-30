@@ -690,6 +690,8 @@ def section_compile_irb(checks, root, _prefix, _sources)
              st.success? && err.empty? && !out.include?("hello, world") &&
              ["=> \"hello, irb\"\n", "=> 42\n", "=> \"irb\"\n", "=> true\n", "=> []\n"].all? { |line| out.include?(line) },
              out + err]
+  out, err, st = run(binary, "Ruby", 'require "random/formatter"; Random.hex(3).size', dir: away)
+  checks << ["compile: the binary includes random/formatter", st.success? && out == "hello, Ruby\n6\n" && err.empty?, out + err]
 end
 
 # xpin compile of a program with a gem of RubyGems (gems.rb): the command

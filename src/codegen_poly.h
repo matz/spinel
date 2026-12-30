@@ -78,7 +78,6 @@ int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int
                           const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h);
 /* The temp a String dispatch whose answer a pickup takes keeps a user arm's
    publication in, set while its user arms are written (0: none) */
-int  poly_pred_kind(const char *name, int argc);
 int  poly_exc_cand(Compiler *c, const char *name);
 int  hoist_block_proc(Compiler *c, int cblk);
 int  emit_held_block_proc(Compiler *c, int blk, Buf *b);
@@ -138,8 +137,6 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
                              int *atmp, TyKind *atmp_ty, const PolyKw *kw, const int *htmp, int is_setter_val,
                              int splat_a, int splat_last, int stk, int blk_tmp2, Buf *b);
 void emit_kwh_sym_hash(Compiler *c, const PolyKw *kw, Scope *skip_kw, Buf *out);
-void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, int dty_h,
-                            int key_node, TyKind ret, TyKind trt, Buf *b);
 void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                        const PolyKw *kw, int splat_a, int is_aref, int is_fetch, Buf *b);
 void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const PolySpecialsN *ps,
@@ -221,8 +218,6 @@ enum {
   PCR_BOOL      = 1 << 5, /* helper answers a bool, not an Array */
 };
 const PolyNameArm *poly_cls_reflect_find(const char *s);
-int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
-int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b);
 int  emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                             int *blk_tmp0, Buf *b);

@@ -3,8 +3,8 @@
 # are alive, and a thread added to one group leaves the group it was in.
 # Every thread not added elsewhere is in ThreadGroup::Default. webrick's
 # GenericServer#start gathers its request threads in one and joins them on
-# shutdown. Thread#group and enclosing (#enclose answers nothing here; a
-# group is never enclosed) are absent.
+# shutdown. Fluxpinel uses __of for Thread#group. Groups cannot be
+# enclosed.
 class ThreadGroup
   @groups = []
 
@@ -38,4 +38,10 @@ class ThreadGroup
   def __member?(thread) = @__sp_threads.any? { |t| t.equal?(thread) }
 
   Default = new
+
+  # the group of a thread, which a dead one keeps
+  def self.__of(thread)
+    @groups.each { |group| return group if group.__member?(thread) }
+    Default
+  end
 end

@@ -1,0 +1,12 @@
+before: false false Shape Integer Integer
+  Class Shape [:LIMIT] [:@@made]
+  true true false
+  false [:LIMIT] false [:UNIT] [Tools]
+Shape
+in: false true Integer [:LIMIT]
+after: :own_frozen :own_nil :own_itself String String
+  :own_class :own_ancestor [:OWN] [:@@own]
+  :own_respond [true, Class] :own_instance
+  :own_frozen [:OWN] [false, :tools] [:UNIT, :MORE] [:tools]
+own display
+in: own_frozen false String [:OWN]

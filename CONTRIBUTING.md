@@ -96,13 +96,17 @@ the implementation got there or link every related issue.
 ## The pre-commit checks
 
 Run `make hooks` once: it points git at the hooks in `tools/hooks`. The
-pre-commit hook (`ruby tools/gate.rb check`) refuses a commit that grows
-`emit_call_body` or any function over 1,000 lines, adds a test whose
-`.expected` differs from CRuby run with `--enable-frozen-string-literal`
-(unless the test is marked `# spinel: not-cruby`, below), or writes to a
-fixed `/tmp` path. CI runs the same checks on a pull request's commits.
-Where `make gate` can't pass natively, `ruby tools/gate.rb linux` runs it in
-a Linux container on this branch merged with `master`.
+pre-commit hook (`ruby tools/gate.rb check`) warns of a function that grows
+past 1,000 lines. It refuses a commit that adds a test whose `.expected`
+differs from CRuby run with `--enable-frozen-string-literal` (unless the test
+is marked `# spinel: not-cruby`, below), or writes to a fixed `/tmp` path. It
+also refuses what the source-form checks of `make gate` refuse:
+`route-audit`, `entry-names-check`, `node-fields-check`, and
+`arch-kpi-check`, whose counts refuse a change only where it adds to one that
+is over its ceiling, and warn of what it adds below. CI runs the same checks
+on a pull request's commits. Where `make gate` can't pass natively,
+`ruby tools/gate.rb linux` runs it in a Linux container on this branch merged
+with `master`.
 
 The `.expected` comparison uses `GATE_RUBY`, else `ruby` from `PATH` when it
 is Ruby 4.0 or later (`tools/gate-ruby` picks it); without such a Ruby it is

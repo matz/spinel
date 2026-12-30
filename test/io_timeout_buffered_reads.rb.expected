@@ -1,0 +1,17 @@
+read: [IO::TimeoutError, "Blocking operation timed out!"]
+after: "q"
+gets: [IO::TimeoutError, "Blocking operation timed out!"]
+after: "q\n"
+getc: "a"
+getc: [IO::TimeoutError, "Blocking operation timed out!"]
+getbyte: 97
+getbyte: [IO::TimeoutError, "Blocking operation timed out!"]
+read n: [IO::TimeoutError, "Blocking operation timed out!"]
+after: "q"
+eof?: [IO::TimeoutError, "Blocking operation timed out!"]
+"a"
+each_char: [IO::TimeoutError, "Blocking operation timed out!"]
+readlines: [IO::TimeoutError, "Blocking operation timed out!"]
+gets limit: [IO::TimeoutError, "Blocking operation timed out!"]
+readpartial: "lat"
+sysread: "lat"

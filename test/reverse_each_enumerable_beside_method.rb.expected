@@ -1,0 +1,50 @@
+[[1, 2], 2, 1]
+true
+nil
+[1, 2]
+"stop"
+[[1, 2], "x"]
+true
+nil
+[1, 2]
+"stop"
+[:mine]
+false
+:lone
+:mine
+"stop"
+[1]
+false
+:named
+1
+"stop"
+[9]
+true
+nil
+9
+"stop"
+[4, 3]
+true
+nil
+4
+"stop"
+[2, 1]
+true
+nil
+2
+"stop"
+[[:a, 1]]
+true
+nil
+[:a, 1]
+"stop"
+[3, 2, 1]
+true
+nil
+3
+"stop"
+[[1, 2]]
+true
+nil
+[1, 2]
+"stop"

@@ -337,6 +337,7 @@ typedef struct FxFrameStack {
   const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
   int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */
+  int in_tp;                       /* trace.c: suppress events inside the hook */
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
   int mm_why;                     /* the current fiber's last miss (FX_MISS_*) */
   int asking;                     /* a to_path of $LOAD_PATH runs (fx_load_path_as) */
@@ -750,6 +751,10 @@ static FxCaught fx_caught_slot(void);
 #define fx_caught() (_fx_landed)
 static sp_Exception *fx_caught_obj(FxCaught *c);
 static void fx_run_main_source(const FxSource *s);   /* load.c */
+/* Event bits shared with lib/fluxpinel/trace_point.rb. */
+enum { FX_TP_CALL = 8, FX_TP_RETURN = 16, FX_TP_B_CALL = 256, FX_TP_B_RETURN = 512 };
+static int fx_tp_on;
+static sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *body, int in, int out);
 static __attribute__((noreturn)) void fx_reraise(FxCaught c);
 
 /* Pushes a rescue handler and pops it, as the code that spinel emits
@@ -966,6 +971,7 @@ static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name);
 /* random.c */
 static int fx_random_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_random_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_responds(sp_RbVal v, const char *name);   /* time.c */
 static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all);
 static int fx_responds_to_conv(sp_RbVal v, const char *name);
 static const char *fx_default_to_s(int cls_id, void *p);
@@ -1091,6 +1097,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
 static int fx_class_copyable(const FxClass *k);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_kernel_drops_block(const char *name);
+static int fx_object_no_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */

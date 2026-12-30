@@ -1,0 +1,62 @@
+[:blk, 2]
+[:own_then, [:blk, 1]]
+[:own_tap, [:blk, 2]]
+[:own_ys, [:blk, 3]]
+[:blk, 2]
+[:b, [:own_then, [:blk, 101]]]
+[:own_tap, [:blk, 2]]
+[:own_ys, [:blk, 3]]
+[:blk, C]
+[:blk, C]
+C
+[:blk, C]
+[:blk, D]
+[:blk, D]
+D
+[:blk, D]
+[:own_then, Integer]
+"2"
+[:own_tap, "2"]
+Class
+"C"
+C
+Integer
+"5"
+5
+String
+"s"
+"s"
+NilClass
+""
+nil
+[:own_then, 1]
+[:b, [:own_then, 101]]
+"C"
+[:own_then, 1]
+[:b, [:own_then, 101]]
+"C"
+:out
+[:own_then, :nx]
+[:ret, 1]
+:out
+:nx
+[:ret, C]
+:out
+:nx
+[:ret, 5]
+33
+[:own_then, [1]]
+[C]
+[:own_then, "1"]
+"C"
+"3"
+[:own_then, [1]]
+[C]
+[:own_then, [1]]
+[C]
+[:own_then, [1]]
+[C]
+nil
+[3]
+Enumerator
+no block given (yield)

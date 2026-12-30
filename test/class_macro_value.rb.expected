@@ -1,0 +1,16 @@
+field id
+:id
+readers [:a, :b]
+[:a, :b]
+field secret
+"nil is not a symbol nor a string"
+[:w=]
+3
+private method 'a' called for an instance of Model
+private method 'b' called for an instance of Model
+private method 'secret' called for an instance of Model
+[:a, :b, :secret]
+[:v]
+[:v=]
+[:b=]
+[:a, :a=, :b]

@@ -3,6 +3,7 @@
    process environment. Each function holds a run of arms, in their order, and answers 1 when one emitted the
    call (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"
@@ -297,36 +298,7 @@ int emit_dispatch_row_answer(Compiler *c, int id, const int *atmp, int natmp, Ty
 /* Does Kernel's function `name` answer call id (the answer cplan_kernel_fn gives for the emission): receiverless,
    or, for a conversion, on a receiver the program defines no method of the name on? */
 static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
-  const NodeTable *nt = c->nt;
-  /* Kernel conversions. These are private Kernel methods available on every
-     object, so an explicit-receiver form (obj.send(:Float, x), desugared to
-     obj.Float(x)) dispatches here too when the receiver is a plain user object
-     whose chain does not define the name. Only a side-effect-free receiver
-     (a local/ivar read or self) is accepted, since it is discarded. */
-  /* ...and the enclosing chain's own method, which `comp_method_index`
-     does not see: only a TOP-LEVEL def registers there, so a module's
-     `module_function; def format(...)` beside a sibling that calls it
-     bare lost to Kernel#format (#4592). Nor where the bare-call owner
-     answers Kernel's row on none of the selves it lists (a public_send's of
-     a private function raises). Where Kernel's answers some of them, the
-     dispatch on self has no Kernel arm for these hand-lowered functions, so
-     the class this emits decides. */
-  if (recv < 0) {
-    switch (cplan_kernel_fn(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) {
-    case KF_ALL: case KF_SOME: case KF_HELD: return 1;
-    case KF_NONE: case KF_TOP: case KF_MISS: return 0;
-    }
-  }
-  /* (a public_send is held to the function's visibility: Kernel's are private) */
-  if (nt_vis_enforce(nt, id)) return 0;
-  /* (nor a send's arm on self that its guard picks for the subclasses defining the name: the function is its
-     other branch, dsend_kernel_else, desugar_dynamic_send) */
-  if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  /* (a nil/poly/untyped receiver, e.g. an unassigned @object in specs, still reaches Kernel in CRuby where no class
-     defines the name: the plan's answer) */
-  return (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode) &&
-         is_kernel_conversion_name(name) && cplan_kernel_conv_reaches(c, id, repr_as_ty(c, recv), name);
+  return cplan_kernel_fn_reaches(c, id, recv, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
 }
 
 /* Kernel#Integer, #Float, #Array and #Hash (BOPE_KERNEL_CONV) */
@@ -744,7 +716,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         return 1;
       }
       int hfn = scope_unspliced_fn(c, hmi);   /* (a yielding one's clone, given no block) */
-      if (hfn < 0 || c->scopes[hfn].ret != c->scopes[hmi].ret) unsupported(c, id, "Hash() of an object whose #to_hash yields");
+      if (hfn < 0 || c->scopes[hfn].ret != c->scopes[hmi].ret) {
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+        return 0;
+      }
       if (hfn == hmi && sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
       else { buf_puts(b, mc_method(c, &c->scopes[hfn])); buf_puts(b, "("); }
       Buf hs = {0}, hbox = {0};
@@ -1322,7 +1297,7 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     if (body >= 0 || (scid >= 0 && s->is_cmethod)) {
       int levels;
       if (body >= 0 && elab_word_singleton(c, id, &levels) >= 0) {
-        unsupported(c, id, "the receiver of freeze or frozen? is a singleton class");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         return 1;
       }
       if (cplan_has_method(c, id, body >= 0 ? body : scid, name, CT_CMETHOD)) return 0;
@@ -2007,9 +1982,11 @@ static int emit_kflow_trap(Compiler *c, int id, int recv, int argc, const int *a
   }
   if (!is_trap) return 0;
   g_cgp.uses_symbols = 1;   /* :INT designators resolve through the sym table */
-  buf_puts(b, "sp_signal_trap(");
-  emit_boxed(c, argv[0], b);
-  buf_puts(b, ", ");
+  /* (the signal first and rooted: C runs a call's arguments in no fixed order, and either one may allocate) */
+  int ts = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, argv[0], ts, " ", b);
+  buf_printf(b, "sp_signal_trap(_t%d, ", ts);
   if (nt_ref(nt, id, "block") >= 0) {
     buf_puts(b, "sp_box_proc(");
     emit_proc_literal(c, id, b);
@@ -2017,7 +1994,7 @@ static int emit_kflow_trap(Compiler *c, int id, int recv, int argc, const int *a
   }
   else if (argc >= 2) emit_boxed(c, argv[1], b);
   else buf_puts(b, "sp_box_str_new((&(\"\\xff\" \"DEFAULT\")[1]))");
-  buf_puts(b, ")");
+  buf_puts(b, "); })");
   return 1;
 }
 
@@ -2429,22 +2406,21 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             int bt = nt_call_has_block_arg(nt, id) ? poly_call_blk_proc(c, id, -1) : -1;
             /* a hash of any other variant (a shared String value, nil, an
                Integer, `{}`), or something a hash may be, goes boxed, as the
-               blockless arm below takes it; rooted, as building the proc after
-               it allocates */
+               blockless arm below takes it; either way rooted, as building the
+               proc after it allocates */
             int boxed = !repr_hash_is(repr_of(c, eav[0]), TY_STRING, TY_STRING);
-            int tn = boxed ? ++g_tmp : 0;
+            int tn = ++g_tmp;
             if (boxed) {
               buf_puts(b, "({ "); emit_root_boxed_node(c, eav[0], tn, " ", b);
               buf_printf(b, "sp_env_update_v_blk(_t%d, ", tn);
             }
             else {
-              buf_puts(b, "sp_env_update_h_blk(");
-              emit_expr(c, eav[0], b);
-              buf_puts(b, ", ");
+              buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_StrStrHash", eav[0], tn, " ", b);
+              buf_printf(b, "sp_env_update_h_blk(_t%d, ", tn);
             }
             if (bt >= 0) buf_printf(b, "_t%d", bt);
             else emit_proc_literal(c, id, b);
-            buf_puts(b, boxed ? "); })" : ")");
+            buf_puts(b, "); })");
             return 1;
           }
           else {

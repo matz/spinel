@@ -47,6 +47,7 @@ static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
     Mv lit;
     if (!pev_eval(c, args->nodes[0], &lit) || lit.k != MV_STR) return 0;
     if (lit.s[0] == '/') { *out = lit; return 1; }
+    if (strcmp(lit.s, "..") == 0) { *out = mv_str(c->dir, strlen(c->dir), MV_STR); return 1; }
     if (strncmp(lit.s, "../", 3) != 0) return 0;
     Mv pair[2] = { mv_str(c->dir, strlen(c->dir), MV_STR), mv_str(lit.s + 3, strlen(lit.s + 3), MV_STR) };
     return pev_file_join(pair, 2, out);

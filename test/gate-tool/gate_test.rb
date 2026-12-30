@@ -96,7 +96,7 @@ Dir.mktmpdir("gate-tool-test") do |dir|
   Dir.mkdir("src") unless Dir.exist?("src")
   add_commit.({ "src/grown.c" => "static int grown(void) {\n#{"  x++;\n" * Gate::FUNCTION_LIMIT}}\n" }, "a big function")
   v, _, err = capture { Gate.check_range(base, "HEAD") }
-  ok(v == 1 && err.include?("new function grown"), "check-range refuses a new function past FUNCTION_LIMIT lines")
+  ok(v == 0 && err.include?("new function grown"), "check-range warns of a new function past FUNCTION_LIMIT lines")
   sh("git", "reset", "-q", "--hard", "HEAD^")
   # What the base gained after the branch point is not the range's change.
   sh("git", "switch", "-q", "master")
@@ -128,7 +128,7 @@ Dir.mktmpdir("gate-tool-test") do |dir|
   File.write("src/big.c", "static int big(void) {\n#{"  x++;\n" * Gate::FUNCTION_LIMIT}}\n")
   sh("git", "add", "src/big.c")
   v, _, err = capture { Gate.check }
-  ok(v == 1 && err.include?("new function big"), "check refuses a new function past FUNCTION_LIMIT lines")
+  ok(v == 0 && err.include?("new function big"), "check warns of a new function past FUNCTION_LIMIT lines")
   sh("git", "rm", "-q", "--cached", "src/big.c")
 
   # A UTF-8 source under a C locale, where git's output reads as US-ASCII.

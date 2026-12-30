@@ -111,7 +111,12 @@ static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_STR(path);
   const char *data = sp_poly_to_s(argv[1]);
   SP_GC_ROOT_STR(data);
-  if (argc == 2 || argv[2].tag == SP_TAG_NIL) { *out = sp_box_int(sp_file_write(path, data)); return 1; }
+  if (argc == 2 || argv[2].tag == SP_TAG_NIL) {
+    sp_int n;
+    FX_UNLOCKED(n = sp_file_write(path, data));   /* an open of a FIFO waits */
+    *out = sp_box_int(n);
+    return 1;
+  }
   if (!fx_is_kwargs(argv[2])) {
     *out = sp_box_int(sp_file_write_at(path, data, sp_poly_arg_int_chk(argv[2])));
     return 1;
@@ -248,6 +253,25 @@ static long long fx_file_size_of(sp_RbVal v) {
   return stat(path, &st) == 0 ? (long long)st.st_size : -1;
 }
 
+/* 1 when the keywords of File.read or File.readlines ask for binary text:
+   a mode with b, binmode, or a BINARY encoding */
+static int fx_read_kwargs_bin(sp_RbVal kwargs) {
+  int bin = 0;
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kwargs);
+  sp_RbVal mode = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("mode")));
+  sp_RbVal enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("external_encoding")));
+  if (enc.tag == SP_TAG_NIL) enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("encoding")));
+  SP_GC_ROOT_RBVAL(mode);
+  SP_GC_ROOT_RBVAL(enc);
+  if (mode.tag != SP_TAG_NIL && strchr(sp_poly_arg_str_chk(mode), 'b')) bin = 1;
+  if (sp_poly_truthy(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("binmode"))))) bin = 1;
+  if (enc.tag != SP_TAG_NIL) {
+    const char *e = fx_is_string(enc) ? sp_poly_arg_str_chk(enc) : sp_poly_to_s(enc);
+    if (!strncasecmp(e, "BINARY", 6) || !strncasecmp(e, "ASCII-8BIT", 10)) bin = 1;
+  }
+  return bin;
+}
+
 static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (FX_IS("join")) {
     sp_PolyArray *parts = sp_PolyArray_new();
@@ -256,15 +280,18 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     *out = sp_box_str_new(sp_file_join_vals(parts->data, (int)parts->len));
     return 1;
   }
-  /* File.readlines(path[, sep[, limit]], chomp:): the lines as IO#readlines
-     reads them (sp_io_line_args) */
+  /* File.readlines(path[, sep[, limit]], chomp:, mode:, encoding:, ...): the
+     lines as IO#readlines reads them (sp_io_line_args), and the keywords of
+     the encoding as File.read takes them */
   if (FX_IS("readlines") && argc >= 1) {
-    static const char *const keys[] = { "chomp", NULL };
-    int chomp = 0;
+    static const char *const keys[] = { "chomp", "mode", "encoding", "external_encoding", "internal_encoding",
+                                        "binmode", NULL };
+    int chomp = 0, bin = 0;
     if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
       if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
       chomp = sp_poly_truthy(sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[argc - 1]),
                                                  sp_box_sym(sp_sym_intern("chomp"))));
+      bin = fx_read_kwargs_bin(argv[argc - 1]);
       argc--;
     }
     sp_PolyArray *rest = sp_PolyArray_new();
@@ -276,13 +303,13 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(sep);
     const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
-    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, 0, "readlines");
+    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, bin, "readlines");
     if (lines) {
       *out = fx_box_poly_arr(sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     sp_File *f;
-    FX_UNLOCKED_ROOT(f = sp_File_open(path, SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+    FX_UNLOCKED_ROOT(f = sp_File_open(path, bin ? SPL("rb") : SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
     SP_GC_ROOT(f);
     sp_StrArray *a = sp_StrArray_new();
     SP_GC_ROOT(a);
@@ -306,17 +333,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     int bin = name[0] == 'b';
     if (fx_is_kwargs(argv[argc - 1])) {
       if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
-      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-      sp_RbVal mode = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("mode")));
-      sp_RbVal enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("encoding")));
-      SP_GC_ROOT_RBVAL(mode);
-      SP_GC_ROOT_RBVAL(enc);
-      if (mode.tag != SP_TAG_NIL && strchr(sp_poly_arg_str_chk(mode), 'b')) bin = 1;
-      if (sp_poly_truthy(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("binmode"))))) bin = 1;
-      if (enc.tag != SP_TAG_NIL) {
-        const char *e = fx_is_string(enc) ? sp_poly_arg_str_chk(enc) : sp_poly_to_s(enc);
-        if (!strncasecmp(e, "BINARY", 6) || !strncasecmp(e, "ASCII-8BIT", 10)) bin = 1;
-      }
+      if (fx_read_kwargs_bin(argv[argc - 1])) bin = 1;
       argc--;
     }
     if (argc > 3) return 0;
@@ -1356,7 +1373,7 @@ static void fx_popen_opts_into(sp_PolyPolyHash *h, sp_RbVal hv, sp_RbVal opts) {
    stream or option named in both, or the stream of the pipe, is an
    ArgumentError, as CRuby raises. The IO of the parent's end goes into
    L.popens with the pid (fx_popen_pid): close waits for the child and sets
-   $?. The mode is that of CRuby (fx_popen_mode). A mode of both sides
+   $?. The mode is that of CRuby (fx_io_mode). A mode of both sides
    ("r+") and the command "-" stop as gaps. */
 /* The mode of an open descriptor, for an IO made on it with no mode: its
    access mode, and "a" for O_APPEND, as CRuby reads the flags of the
@@ -1385,22 +1402,21 @@ static void fx_io_encoding_kw(sp_File *f, sp_RbVal kw) {
   sp_File_set_encoding(f, ext, in);
 }
 
-static const char *fx_fd_mode(int fd) {
-  int fl = fcntl(fd, F_GETFL);
-  int acc = fl < 0 ? O_RDONLY : fl & O_ACCMODE, app = fl >= 0 && (fl & O_APPEND);
+static const char *fx_fd_mode(int fl) {
+  int acc = fl & O_ACCMODE, app = fl >= 0 && (fl & O_APPEND);
   if (acc == O_RDONLY) return SPL("r");
   if (acc == O_WRONLY) return app ? SPL("a") : SPL("w");
   return app ? SPL("a+") : SPL("r+");
 }
 
-/* The mode of IO.popen, as CRuby reads it: "r", "w" or "a", then "b" or
+/* The mode of IO.popen or a descriptor, as CRuby reads it: "r", "w" or "a", then "b" or
    "t" and "+" in any order and any number of times, then an encoding
    after ":". *write is 1 for the stdin of the child, *bin is 1 for "b",
    *plus is 1 for "+". A mode that CRuby does not know, or one with both
    "b" and "t", is its ArgumentError, with the whole mode in the message,
    before anything is opened; so is "x" of a "w" mode, which a pipe does
    not take. The answer is the name of the encoding, or NULL for none. */
-static const char *fx_popen_mode(const char *mode, int *write, int *bin, int *plus) {
+static const char *fx_io_mode(const char *mode, int popen, int *write, int *bin, int *plus) {
   int text = 0, excl = 0, ok = mode[0] == 'r' || mode[0] == 'w' || mode[0] == 'a';
   const char *q = mode + (ok ? 1 : 0);
   *write = mode[0] != 'r';
@@ -1413,7 +1429,7 @@ static const char *fx_popen_mode(const char *mode, int *write, int *bin, int *pl
     else ok = 0;
   }
   if (!ok || (*bin && text)) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
-  if (excl) sp_raise_cls("ArgumentError", "exclusive access mode is not supported");
+  if (popen && excl) sp_raise_cls("ArgumentError", "exclusive access mode is not supported");
   return *q == ':' ? q + 1 : NULL;
 }
 
@@ -1476,7 +1492,7 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
                                                            : SPL("r");   /* rooted: a marked literal */
   SP_GC_ROOT_STR(mode);
   int write, bin, plus;
-  const char *enc = fx_popen_mode(mode, &write, &bin, &plus);
+  const char *enc = fx_io_mode(mode, 1, &write, &bin, &plus);
   if (plus) fx_gap(sp_sprintf("IO.popen with the mode %s", mode));
   if (fx_is_string(cmd) && !strcmp(sp_poly_recv_s(cmd, "popen"), "-")) fx_gap("IO.popen(\"-\"), a fork");
   /* the options of spawn, plus the child's stream on the pipe. The pipe
@@ -1583,30 +1599,43 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   int fd = (int)argv[0].v.i;
   /* a descriptor that is not open is CRuby's Errno::EBADF, before the
      stream is made (the runtime's fdopen would say IOError) */
-  if (fd < 0 || fcntl(fd, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+  int fl = fd < 0 ? -1 : fcntl(fd, F_GETFL);
+  if (fl < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
   sp_io_check_fd(fd);
   /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
      write-only descriptor would fail to open */
-  const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
+  const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fl);
+  SP_GC_ROOT_STR(mode);
+  /* path: is read before the descriptor is taken, so one that is no String
+     leaves the caller's descriptor alone, as in CRuby */
+  const int file = !strcmp(k->name, "File");
+  const char *path = NULL;
+  SP_GC_ROOT_STR(path);
+  if (file && kw.tag != SP_TAG_NIL) {
+    sp_bool found;
+    sp_RbVal pv = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("path")), &found);
+    if (found && pv.tag != SP_TAG_NIL) path = sp_str_dup(sp_poly_arg_str_chk(pv));
+  }
+  /* a mode the descriptor cannot serve is CRuby's Errno::EINVAL, and the
+     descriptor stays the caller's (fdopen would refuse it, and the
+     runtime's helper would close it) */
+  int write, bin, plus, acc = fl & O_ACCMODE;
+  fx_io_mode(mode, 0, &write, &bin, &plus);
+  if (((write || plus) && acc == O_RDONLY) || ((!write || plus) && acc == O_WRONLY))
+    sp_raise_cls("Errno::EINVAL", "Invalid argument");
   sp_File *f;
   if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
   else {
-    f = sp_io_fdopen_ex(fd, mode, fd > 2);
+    f = sp_io_fdopen_ex(fd, mode, 0);
     if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
   }
   SP_GC_ROOT(f);
-  const int file = !strcmp(k->name, "File");
   f->is_file = file;
-  if (kw.tag != SP_TAG_NIL) {
-    fx_io_encoding_kw(f, kw);
-    sp_bool found;
-    sp_RbVal path = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("path")), &found);
-    if (file && found && path.tag != SP_TAG_NIL) {
-      const char *text = sp_str_dup(sp_poly_arg_str_chk(path));
-      sp_gc_wb(f);
-      f->path = text;
-      if (!text[0]) f->is_file = 2;   /* (an empty path is one, and not none) */
-    }
+  if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+  if (path) {
+    sp_gc_wb(f);
+    f->path = path;
+    if (!path[0]) f->is_file = 2;   /* (an empty path is one, and not none) */
   }
   /* a terminal sees each write at once, as CRuby's IO flushes a write to
      a tty and as the runtime keeps stdout: stdio would hold the bytes of

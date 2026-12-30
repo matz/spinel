@@ -1459,7 +1459,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
             int rt2 = ++g_tmp;
             buf_printf(b, "({ sp_RbVal _t%d = ", rt2); emit_boxed(c, av[1], b);
             buf_printf(b, "; %s\"%s\", _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                          " : sp_exc_msg_given(sp_poly_to_s(_t%d))); })", raise_fn("sp_raise_cls_u"), effn, rt2, rt2);
+                          " : sp_exc_msg_of(_t%d)); })", raise_fn("sp_raise_cls_u"), effn, rt2, rt2);
           }
         }
       }

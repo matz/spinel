@@ -1568,13 +1568,25 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
   SP_GC_SAVE();
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  /* Keep the name and a short argument list in one root frame. A splat
+     can be arbitrarily long, so larger calls still use a heap Array. */
+  sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
   /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
   fx_fs()->mm_why = why;
-  *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
+  if (argc < 4) {
+    struct { sp_gc_frame_hdr h; sp_RbVal v[4]; } args;
+    args.h = (sp_gc_frame_hdr){argc + 1, 0};
+    args.v[0] = sym;
+    for (int i = 0; i < argc; i++) args.v[i + 1] = argv[i];
+    SP_GC_ROOT_FRAME(args);
+    *out = fx_invoke_b(m, r, argc + 1, args.v, blk);
+  } else {
+    sp_PolyArray *a = sp_PolyArray_new_cap(argc + 1);
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, sym);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
+  }
   return 1;
 }
 

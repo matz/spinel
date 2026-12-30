@@ -1568,6 +1568,7 @@ module Zlib
 
     def sync=(v)
       @sync = v ? true : false
+      v
     end
 
     def closed?
@@ -1651,16 +1652,19 @@ module Zlib
     def mtime=(t)
       __before_header
       @mtime = t.to_i
+      t
     end
 
     def orig_name=(s)
       __before_header
       @orig_name = __field(s)
+      s
     end
 
     def comment=(s)
       __before_header
       @comment = __field(s)
+      s
     end
 
     def mtime
@@ -1848,6 +1852,7 @@ module Zlib
 
     def sync=(v)
       @sync = v ? true : false
+      v
     end
 
     def closed?

@@ -2612,6 +2612,7 @@ static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
       { "pop",         0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "shift",       0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "insert",      1, APR_AC_ANY, APR_NO_BLOCK, TY_POLY       },
+      { "set_backtrace", 1, 1,        APR_NO_BLOCK, TY_POLY       },
       { "to_sym",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "intern",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "reduce",      0, 1,          APR_REQ_BLOCK, TY_POLY      },

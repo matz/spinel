@@ -632,13 +632,18 @@ const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(va
 VALUE rb_obj_is_instance_of(VALUE value,VALUE klass) {
     sp_RbVal k=sp_cext_rbval(klass);
     if(k.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"class or module required");
-    if(!sp_class_cmp_fn)sp_raise_cls("RuntimeError","C extension class hook is missing");
-    sp_RbVal order=sp_class_cmp_fn(sp_cext_object_class(sp_cext_rbval(value)),k);
-    return order.tag==SP_TAG_INT && order.v.i==0 ? Qtrue : Qfalse;
+    sp_RbVal c=sp_cext_object_class(sp_cext_rbval(value));
+    if(c.tag!=SP_TAG_CLASS)return Qfalse;
+    if(c.cls_id!=SP_CLASS_BY_NAME && k.cls_id!=SP_CLASS_BY_NAME)
+        return c.cls_id==k.cls_id ? Qtrue : Qfalse;
+    if(sp_sclass_id_p(c.cls_id) || sp_sclass_id_p(k.cls_id))return Qfalse;
+    const char *cn=c.cls_id==SP_CLASS_BY_NAME ? c.v.s : sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)c.v.i) : NULL;
+    const char *kn=k.cls_id==SP_CLASS_BY_NAME ? k.v.s : sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)k.v.i) : NULL;
+    return cn && kn && !strcmp(cn,kn) ? Qtrue : Qfalse;
 }
 VALUE rb_obj_is_proc(VALUE value) {
     sp_RbVal v=sp_cext_rbval(value);
-    return v.tag==SP_TAG_OBJ && v.cls_id==SP_BUILTIN_PROC ? Qtrue : Qfalse;
+    return v.tag==SP_TAG_OBJ && (v.cls_id==SP_BUILTIN_PROC || v.cls_id==SP_BUILTIN_CURRY) ? Qtrue : Qfalse;
 }
 VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {
     sp_RbVal k=sp_cext_rbval(klass);

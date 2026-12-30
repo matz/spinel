@@ -116,6 +116,7 @@ VALUE rb_ivar_defined(VALUE, ID);
 VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);
+int rb_const_defined_at(VALUE, ID);
 VALUE rb_eval_string(const char *);
 /* The recorder collects the literal global reads for the compiler. */
 #define rb_stdin rb_eval_string("$stdin")

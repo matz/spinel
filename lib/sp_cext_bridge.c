@@ -266,13 +266,12 @@ const char *sp_cext_builtin_name(const char *name) {
 static const char *const recorder_builtins[] = {"Exception","StandardError","RuntimeError","TypeError",
     "ArgumentError","RangeError","NoMemoryError","SystemCallError","NotImplementedError","LoadError","EOFError",
     "FrozenError",NULL};
-int rb_const_defined(VALUE outer,ID id) {
+static int init_const_defined(VALUE outer,ID id,int inherit) {
     const char *name=rb_id2name(id);
     if(!name)rb_raise(rb_eArgError,"unknown constant ID");
-    if(!binding)rb_raise(rb_eRuntimeError,"rb_const_defined outside Init is unsupported");
-    if(sp_cext_builtin_name(name))return 1;
-    for(int i=0;recorder_builtins[i];i++)if(!strcmp(recorder_builtins[i],name))return 1;
-    char *full=qualified(outer,name);int found=0;
+    if(!binding)rb_raise(rb_eRuntimeError,"%s outside Init is unsupported",inherit?"rb_const_defined":"rb_const_defined_at");
+    char *full=qualified(outer,name);int found=sp_cext_builtin_name(inherit?name:full)!=NULL;
+    for(int i=0;recorder_builtins[i] && !found;i++)found=!strcmp(recorder_builtins[i],inherit?name:full);
     for(size_t i=0;i<init_path_count && !found;i++)found=!strcmp(init_paths[i].path,full);
     free(full);return found;
 }
@@ -281,6 +280,8 @@ void rb_const_set(VALUE owner,ID id,VALUE value) {
     if(!name)rb_raise(rb_eArgError,"unknown constant ID");
     rb_define_const(owner,name,value);
 }
+int rb_const_defined(VALUE outer,ID id) { return init_const_defined(outer,id,1); }
+int rb_const_defined_at(VALUE outer,ID id) { return init_const_defined(outer,id,0); }
 void rb_define_const(VALUE o,const char *n,VALUE v) {
     if(!binding || next_constant>=binding->constant_count)sp_raise_cls("RuntimeError","C constant definitions outside Init are unsupported");
     check_recorded("constant", n, binding->constant_names, next_constant);

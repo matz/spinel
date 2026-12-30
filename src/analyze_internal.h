@@ -1578,7 +1578,7 @@ LowerFn desugar_builtin_reopen_self_calls_at, desugar_builtin_ivars_at;      /* 
 LowerFn desugar_body_self_ivar_access_at, desugar_body_singleton_class_meta_at, desugar_body_inherited_alias_at, desugar_const_ivar_call_at;
 LowerFn desugar_const_set_write_at, desugar_const_set_write_left;            /* analyze.c */
 LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;  /* analyze_desugar.c */
-LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar.c */
+LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar_reopen.c */
 LowerFn desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left;   /* analyze_body_desugar.c */
 LowerFn refuse_superclass_exprs_at;
 LowerFn desugar_sym_to_proc_call_at, desugar_sym_to_proc_lambda_at, desugar_builtin_kwsplat_at;   /* analyze.c */

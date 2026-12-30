@@ -306,11 +306,17 @@ static int fx_sock_core(sp_File *f, const char *name, int argc, sp_RbVal *argv, 
     *out = sp_box_int(sp_sock_shutdown(f, argc == 1 ? sp_poly_arg_int_chk(argv[0]) : 2));
     return 1;
   }
-  if (FX_IS("recv") && argc == 1) {
-    const char *s;
-    sp_int len = sp_poly_arg_int_chk(argv[0]);
-    FX_UNLOCKED_ROOT(s = sp_sock_recv(f, len), SP_GC_ROOT_STR(s));
-    *out = sp_box_str_new(s);
+  if ((FX_IS("recv") || FX_IS("recvfrom")) && (argc == 1 || argc == 2)) {
+    sp_int len = sp_poly_arg_int_chk(argv[0]), flags = argc == 2 ? sp_poly_arg_int_chk(argv[1]) : 0;
+    if (FX_IS("recvfrom")) {
+      sp_PolyArray *pair;
+      FX_UNLOCKED_ROOT(pair = sp_sock_recvfrom_flags(f, len, flags), SP_GC_ROOT(pair));
+      *out = sp_box_poly_array(pair);
+    } else {
+      const char *s;
+      FX_UNLOCKED_ROOT(s = sp_sock_recv_flags(f, len, flags), SP_GC_ROOT_STR(s));
+      *out = sp_box_str_new(s);
+    }
     return 1;
   }
   /* send(msg, flags) and send(msg, flags, host, port): the bytes sent;

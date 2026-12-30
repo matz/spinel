@@ -55,4 +55,7 @@ static inline unsigned long ruby_scan_hex(const char *s, size_t len, size_t *use
 }
 #define scan_oct(s, l, e) ((int)ruby_scan_oct((s), (l), (e)))
 #define scan_hex(s, l, e) ((int)ruby_scan_hex((s), (l), (e)))
+double ruby_strtod(const char *, char **);
+#undef strtod
+#define strtod(s, e) ruby_strtod((s), (e))
 #endif

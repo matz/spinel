@@ -675,6 +675,15 @@ void *ruby_xmalloc(size_t size) {
     if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
     return p;
 }
+double ruby_strtod(const char *text, char **end) {
+    const char *p=text;
+    while(rb_isspace(*p))p++;
+    if(*p=='+' || *p=='-')p++;
+    if(*p=='.')p++;
+    if(*p>='0' && *p<='9')return strtod(text,end);
+    if(end)*end=(char *)text;
+    return 0.0;
+}
 char *ruby_strdup(const char *text) {
     size_t length=strlen(text)+1;
     char *copy=ruby_xmalloc(length);

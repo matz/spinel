@@ -322,6 +322,7 @@ end
 cruby_oracle('integer_conversions', program: 'numeric_subclass_to_int')
 cruby_oracle('integer_conversions', program: 'numeric_undef_to_int')
 cruby_oracle('string_constants')
+cruby_oracle('safeval')
 cruby_oracle('strappend')
 cruby_oracle('rangec')
 cruby_oracle('constid')

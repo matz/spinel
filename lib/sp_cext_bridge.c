@@ -2257,6 +2257,10 @@ static VALUE constant_get(VALUE receiver, ID id, int inherit) {
 VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
+static VALUE protected_eval(VALUE code) { return rb_eval_string((const char *)code); }
+VALUE rb_eval_string_protect(const char *code, int *state) {
+    return rb_protect(protected_eval, (VALUE)code, state);
+}
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");
     if (len > 0 && !s) rb_raise(rb_eArgError, "missing symbol name");

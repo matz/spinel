@@ -137,6 +137,8 @@ VALUE rb_ull2inum(unsigned long long);
 VALUE rb_int2inum(intptr_t n);
 VALUE rb_uint2inum(uintptr_t n);
 VALUE rb_Rational(VALUE, VALUE);
+#define rb_rational_new rb_Rational
+#define rb_rational_new2(a, b) rb_rational_new((a), (b))
 VALUE rb_complex_new(VALUE, VALUE);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))

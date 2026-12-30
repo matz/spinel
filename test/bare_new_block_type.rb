@@ -27,3 +27,23 @@ class One
   end
 end
 puts One.make(1).v.upcase
+
+# a factory a subclass has its own of never runs the subclass's initialize
+class Kept
+  attr_reader :v
+  def initialize = @v = [0, yield]
+  def self.make = new { 7 }
+end
+class Other < Kept
+  def initialize = @v = [1, yield]
+  def self.make = :own
+end
+p Kept.make.v, Other.make, Other.new { :child }.v
+
+# nor does one run on another class the initialize of the class it is written in
+class Host
+  attr_reader :v
+  def initialize = @v = [1, yield]
+  def self.run = One.instance_eval { new(1) { "7" } }
+end
+p Host.run.v, Host.new { :host }.v

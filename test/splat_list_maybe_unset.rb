@@ -1,0 +1,37 @@
+# A splat of a local whose one write may not have run spreads what the local holds then: nothing where it is nil.
+def m(*r) = r.size
+if ARGV.size > 3
+  a = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  b = [1, 2]
+end
+p m(*a), m(*b)
+p [5].first(*b)
+p [5].first(*a)
+
+# sure to have run: in the same branch, ahead of a block, as a write's value
+if ARGV.empty?
+  d = [1, 2]
+  p [3, 4, 5].slice(*d)
+  1.times { p [3, 4, 5].slice(*d) }
+end
+e = (g = [0, 2])
+p [3, 4, 5].slice(*g), e.size
+(ARGV.size > 3 and h = [2])
+p [3, 4, 5].first(*h)
+
+# two writes in a branch, and a list set to nil
+if ARGV.size > 3
+  x = [1, 2]
+  x = [3]
+end
+p [5].first(*x)
+p [5, 6].first(*x) if x
+y = [0, 2]
+y = nil if ARGV.empty?
+p [5].first(*y)
+i = 0
+while i < 2
+  z = [2] if i == 1
+  p [5, 6, 7].first(*z)
+  i += 1
+end

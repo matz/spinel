@@ -1,3 +1,4 @@
+# spinel: int64
 # A service's name is looked up for the socket's type: one that only UDP has is no port of a TCPSocket or TCPServer.
 # A local port of any negative number is refused, and a timeout that is an object is read after the host converts.
 require "socket"

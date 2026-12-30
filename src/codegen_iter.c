@@ -4957,6 +4957,16 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
     emit_unbox_text(c, repr_as_ty(c, id), box, b);
     buf_puts(b, "; })");
   }
+  /* an unboxed receiver beside a boxed result (the enum-own arm of a boxed
+     receiver's dispatch, where the arm's receiver narrowed to an Array): the
+     iteration answers the receiver, boxed into the result's slot */
+  else if (rr.kind != RK_BOXED && repr_of(c, id).kind == RK_BOXED && !ty_is_untyped(rr.as_ty) &&
+           !ty_is_unknown_or_void(rr.as_ty) && !ty_is_nil_or_void(rr.as_ty)) {
+    char box[24]; snprintf(box, sizeof box, "_t%d", ta);
+    buf_puts(b, " ");
+    emit_boxed_repr(c, rr, box, b);
+    buf_puts(b, "; })");
+  }
   else buf_printf(b, " _t%d; })", ta);
   if (to) view_unbind(g_argov.n - 1);
   return 1;

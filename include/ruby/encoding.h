@@ -15,6 +15,7 @@ int rb_utf8_encindex(void);
 int rb_usascii_encindex(void);
 int rb_enc_get_index(VALUE);
 rb_encoding *rb_enc_get(VALUE);
+rb_encoding *rb_enc_find(const char *);
 int rb_enc_find_index(const char *);
 rb_encoding *rb_enc_from_index(int);
 int rb_enc_to_index(rb_encoding *);
@@ -42,6 +43,8 @@ int sp_cext_enc_coderange(VALUE);
 #define ENC_CODERANGE_ASCIIONLY(v) (ENC_CODERANGE(v) == ENC_CODERANGE_7BIT)
 VALUE rb_enc_str_new(const char *, long, rb_encoding *);
 const char *rb_enc_name(rb_encoding *);
+int rb_enc_mbminlen(rb_encoding *);
+#define rb_enc_asciicompat(enc) (rb_enc_mbminlen(enc) == 1)
 /* UTF-8 and UTF-16 take up to 4 bytes a character; ASCII-8BIT and US-ASCII one */
 int rb_enc_mbmaxlen(rb_encoding *);
 /* the character at p before e and its byte length, raising ArgumentError on an

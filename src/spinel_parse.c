@@ -5808,8 +5808,9 @@ static bool sp_param_binds(const pm_node_t *n, void *data) {
    names it by that depth. A plain write is counted (its value and the write
    kept); any other form that assigns it (a target, an operator write) is
    `other`. It `escapes` where the String it holds may change: a call on it
-   but a reader of String's (`path << "x"`), and any read but such a
-   receiver and `self`, the read being resolved (`alias = path`, `m(path)`). */
+   but a reader of String's or `+` (`path << "x"`), and any read but such a
+   receiver, an argument of File.join (`File.join(path, "x")`) and `self`, the
+   read being resolved (`alias = path`, `m(path)`). */
 typedef struct {
   pm_constant_id_t name; int lvl, nwrite, other, escapes;
   const pm_node_t *val, *write, *self, *reader;
@@ -5850,9 +5851,17 @@ static bool sp_local_scan(const pm_node_t *n, void *data) {
         else {
           memcpy(name, m->start, m->length);
           name[m->length] = '\0';
-          if (!is_string_read_only_method(name)) s->escapes = 1;
+          if (!is_string_read_only_method(name) && strcmp(name, "+") != 0) s->escapes = 1;
           else s->reader = c->receiver;   /* (visited next) */
         }
+      }
+      if (sp_pm_path_call(g_parser, c) == SP_PM_PATH_JOIN) {
+        const pm_node_list_t *a = &c->arguments->arguments;
+        for (size_t i = 0; i < a->size; i++) {
+          if (PM_NODE_TYPE(a->nodes[i]) == PM_LOCAL_VARIABLE_READ_NODE) s->reader = a->nodes[i];
+          pm_visit_node(a->nodes[i], sp_local_scan, s);
+        }
+        return false;
       }
       return true;
     }

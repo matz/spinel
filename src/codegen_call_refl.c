@@ -597,7 +597,9 @@ static void refl_extended_vis_unsure(Compiler *c, int cid, ReflNames *out) {
   int *mods = NULL, cap = 0, n = class_mixin_set(c, cid, &mods, &cap);
   for (int i = 0; i < all.n; i++) {
     if (elab_method_vis_words_sure(c, all.v[i])) continue;
+    mtab_enter(c);   /* (a question about the name, not an answer the list gives) */
     int si = comp_method_in_class(c, cid, all.v[i]);
+    mtab_leave(c);
     if (si >= 0 && c->scopes[si].origin_module_ci == 0) continue;   /* (the object's own def) */
     for (int j = 0; j < n; j++)
       if (elab_history_vis_word(c, mods[j], 0, all.v[i])) { refl_note(out, all.v[i], 1); break; }

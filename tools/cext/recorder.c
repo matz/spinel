@@ -1,6 +1,6 @@
 /* Standalone definition recorder, never part of the program runtime. */
 #include "ruby.h"
-#include "ruby/encoding.h"
+#include "../../lib/sp_cext_encoding.h"
 #include "ruby/io.h"
 #include "ruby/thread.h"
 #include "recorder.h"
@@ -463,7 +463,13 @@ VALUE rb_str_new_shared(VALUE v) { (void)v;DENIED("rb_str_new_shared"); }
 VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
 VALUE rb_str_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_subseq"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
-VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
+VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) {
+    if (e && e!=&utf8 && e!=&ascii8bit && e!=&usascii) refuse("rb_enc_str_new","unsupported encoding");
+    if (s && e==&usascii) {
+        for (long i=0;i<n;i++) if ((unsigned char)s[i]>=0x80) refuse("rb_enc_str_new","non-ASCII byte");
+    }
+    return rb_str_new(s,n);
+}
 VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;(void)s;(void)n;(void)e;DENIED("rb_enc_str_buf_cat"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
 int rb_enc_mbminlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbminlen"); }
@@ -486,7 +492,6 @@ void rb_fd_set(int fd,rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_set"); }
 int rb_fd_isset(int fd,const rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_isset"); }
 int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct timeval *t) { (void)n;(void)r;(void)w;(void)e;(void)t;DENIED("rb_thread_fd_select"); }
 void *sp_cext_allocv(VALUE *v,size_t s,size_t n) { (void)v;(void)s;(void)n;DENIED("RB_ALLOCV_N"); }
-rb_encoding *rb_ascii8bit_encoding(void) { DENIED("rb_ascii8bit_encoding"); }
 VALUE rb_enc_associate(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_enc_associate"); }
 int rb_enc_str_asciicompat_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciicompat_p"); }
 int rb_enc_str_asciionly_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciionly_p"); }
@@ -688,14 +693,7 @@ void *ruby_xrealloc(void *p,size_t n) { void *q=realloc(p,n); if(!q)refuse("xrea
 void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,allocation_size(c,n)); }
 int rb_enc_get_index(VALUE v) { (void)v;DENIED("rb_enc_get_index"); }
 /* a constant of the build, as the bridge answers it */
-int rb_utf8_encindex(void) { return 1; }
-int rb_usascii_encindex(void) { return 2; }
 rb_encoding *rb_enc_find(const char *n) { (void)n;DENIED("rb_enc_find"); }
-int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
-rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
-rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
-rb_encoding *rb_enc_from_index(int i) { (void)i;DENIED("rb_enc_from_index"); }
-int rb_enc_to_index(rb_encoding *e) { (void)e;DENIED("rb_enc_to_index"); }
 rb_encoding *rb_enc_compatible(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_enc_compatible"); }
 rb_encoding *rb_enc_check(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_enc_check"); }
 rb_encoding *rb_enc_get(VALUE v) { (void)v;DENIED("rb_enc_get"); }
@@ -714,7 +712,6 @@ rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_en
 VALUE rb_enc_interned_str_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_interned_str_cstr"); }
 VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_interned_str"); }
 /* a constant of the build, as the bridge answers it */
-int rb_ascii8bit_encindex(void) { return 0; }
 
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {

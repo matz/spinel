@@ -567,6 +567,8 @@ VALUE rb_yield(VALUE v) { (void)v;DENIED("rb_yield"); }
 VALUE rb_yield_values(int n,...) { (void)n;DENIED("rb_yield_values"); }
 VALUE rb_yield_values2(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_yield_values2"); }
 void rb_gc(void) { DENIED("rb_gc"); }
+VALUE rb_gc_disable(void) { DENIED("rb_gc_disable"); }
+VALUE rb_gc_enable(void) { DENIED("rb_gc_enable"); }
 void rb_gc_start(void) { DENIED("rb_gc_start"); }
 
 ID rb_intern2(const char *s, long len) {

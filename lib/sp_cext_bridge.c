@@ -1724,6 +1724,8 @@ static const char *required_id_name(ID id) {
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
 }
+VALUE rb_gc_disable(void) { return sp_gc_set_disabled(1) ? Qtrue : Qfalse; }
+VALUE rb_gc_enable(void) { return sp_gc_set_disabled(0) ? Qtrue : Qfalse; }
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }

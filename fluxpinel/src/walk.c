@@ -918,7 +918,7 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     *fx_local(f, (const pm_node_t *)p, p->name, 0) = v;
   }
   if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
-    sp_PolyArray *a = sp_PolyArray_new();
+    sp_PolyArray *a = sp_PolyArray_new_cap(argc - npost - ai);
     SP_GC_ROOT(a);
     /* a ruby2_keywords method takes the keywords of the call as a flagged Hash at the end */
     int flagkw = r2k && kwp && !npost && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
@@ -4033,10 +4033,11 @@ static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts) {
   return acc;
 }
 
-/* An Array literal. `*x` spreads x (fx_spread), and a bare `*` the
-   anonymous rest of the method. */
+/* An Array literal. Reserve space for the elements unless a splat changes the count. `*x` spreads x
+   (fx_spread), and a bare `*` the anonymous rest of the method. */
 static sp_RbVal fx_array(FxFrame *f, const pm_array_node_t *n) {
-  sp_PolyArray *a = sp_PolyArray_new();
+  const int splat = PM_NODE_FLAG_P(n, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT);
+  sp_PolyArray *a = splat ? sp_PolyArray_new() : sp_PolyArray_new_cap((sp_int)n->elements.size);
   SP_GC_ROOT(a);
   for (size_t i = 0; i < n->elements.size; i++) {
     const pm_node_t *e = n->elements.nodes[i];

@@ -6967,7 +6967,7 @@ static int emit_class_value_equality(Compiler *c, int id, Buf *b, const char *na
      a method with a mixed receiver is specialized. */
   int identity = is_equal_name(name);
   if (identity) {
-    if (at != TY_CLASS && at != TY_POLY && !cplan_builtin_call(c, id)) return 0;
+    if (at != TY_CLASS && at != TY_POLY && !cplan_builtin_call(c, id) && class_value_eq_own(c, id, recv, name, 0) == 1) return 0;
   }
   else {
     /* A class's own comparison takes precedence over Module's, for the
@@ -7549,6 +7549,14 @@ static int emit_cls_value_kind_query(Compiler *c, const NodeTable *nt, const cha
   const char *cn2 = ak2 == NK_ConstantReadNode ? nt_str(nt, arg, "name")
                   : (ak2 == NK_ConstantPathNode && nt_ref(nt, arg, "parent") < 0)
                     ? nt_str(nt, arg, "name") : NULL;
+  if (!nt_is_const_ref_kind(ak2)) {   /* (a class the run gives: the boxed query, which refuses a value that is none) */
+    if (nt_is_nonpos_arg_kind(ak2)) return 0;
+    buf_printf(b, "({ sp_Class _cl%d = ", clt); emit_expr(c, recv, b);
+    buf_printf(b, "; sp_RbVal _ck%d = ", clt); emit_boxed(c, arg, b);
+    buf_printf(b, "; %s(sp_class_nil_p(_cl%d) ? sp_box_nil() : sp_box_class(_cl%d), sp_isa_class_arg(_ck%d)); })",
+               exact ? "sp_poly_instance_of" : "sp_poly_is_a", clt, clt, clt);
+    return 1;
+  }
   if (!bcn2 && aci2 < 0 && !cn2) return 0;
   if (!bcn2 && aci2 < 0) bcn2 = cn2;
   buf_printf(b, "({ sp_Class _cl%d = ", clt); emit_expr(c, recv, b); buf_puts(b, "; ");
@@ -8479,8 +8487,8 @@ static void emit_bare_cmethod_new_arm(Compiler *c, int id, const NodeTable *nt, 
   emit_bare_cmethod_new_body(c, id, nt, encl, new_cls, skey, scls, argc, argv, b);
 }
 
-/* Bare call inside a class method (`allocate`, `new`, or a sibling class method). */
-static int emit_bare_sibling_cmethod_arm(Compiler *c, int id, const NodeTable *nt, const char *name,
+/* Bare call inside a class method (`allocate`, `new`, or a sibling class method). (codegen_internal.h) */
+int emit_bare_sibling_cmethod_arm(Compiler *c, int id, const NodeTable *nt, const char *name,
                                          int argc, const int *argv, Buf *b) {
   if (ie_recv_answers(c, id, name)) return 0;
   Scope *encl = comp_scope_of(c, id);

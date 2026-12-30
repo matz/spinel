@@ -1223,6 +1223,9 @@ const char *cplan_const_builtin(Compiler *c, int id, int recv);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* The class's own method, or -1, that call id on a class method's self (recv, or -1 for a bare call) runs, for a name the
+   compiler answers for every class otherwise (is_a?, then, instance_method, ...) */
+int cplan_self_user(Compiler *c, int id, int recv);
 /* Does the record prove that visibility blocks this builtin constructor? */
 int cplan_builtin_new_closed(Compiler *c, int call, int recv);
 /* A deferred constructor can still supply its layout. Emission must

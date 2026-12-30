@@ -1301,6 +1301,12 @@ int desugar_index_assign_value(Compiler *c);
 int desugar_io_console_modes(Compiler *c);
 int desugar_io_nonblock_block(Compiler *c);
 int desugar_blockless_tap(Compiler *c);
+/* Is a tap on a boxed receiver Kernel's wherever no class of the program defines or undefines the name: no OpenStruct
+   may have a member of it, no attribute reader answers it, and no BasicObject lacks it? */
+int an_kernel_tap_alone(Compiler *c);
+/* A call of tap or then on a boxed receiver, split by whether a class of the program answers the name for it: the
+   other values' arm is marked as Kernel's. 1 when made. */
+int an_split_own_kernel_call(Compiler *c, int id, int recv, const char *name);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
 int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);

@@ -1812,13 +1812,14 @@ static int to_h_pairs_walked(Compiler *c, int id) {
   }
   return 0;
 }
-/* Does to_h call id refuse an element in Enumerable#to_h's words, which name no index? The block form of a receiver
-   that is no Array (NT_PF_TO_H_PAIRS), and a call on the members a hop of the compiler's own listed. */
-static int to_h_enumerable_words(Compiler *c, int id) {
+/* Is receiver r of a call typed as an Array the members of another value (a Hash, a Range, an Enumerator, an object with
+   #each), read into one for the call? */
+static int g_hash_pairs_recv = -1;   /* the receiver whose pairs emit_hash_enum_redispatch bound in its place */
+int recv_holds_members(Compiler *c, int r) {
   const NodeTable *nt = c->nt;
-  if (to_h_pairs_walked(c, id)) return 1;
-  int r = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
-  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS)) return 0;
+  if (r >= 0 && r == g_hash_pairs_recv) return 1;
+  r = nt_paren_single(nt, r);
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode) return 0;
   const char *rn = nt_str(nt, r, "name");
   /* (a blockless each typed as the Array it walks is an Enumerator in Ruby, as desugar_to_h_block reads it) */
   if (rn && nt_ref(nt, r, "block") < 0 && nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "receiver") >= 0 &&
@@ -1826,6 +1827,13 @@ static int to_h_enumerable_words(Compiler *c, int id) {
       cplan_user(c, r).mi < 0) return 1;
   return nt_str(nt, r, "enum_hop") != NULL || nt_int(nt, r, "made_to_a", 0) || (rn && (sp_streq(rn, "__enum_to_a") || sp_streq(rn, "__enum_to_a_raw") || sp_streq(rn, "__enum_to_a_args"))) ||
          repr_as_ty(c, r) == TY_ENUMERATOR;
+}
+/* Does to_h call id refuse an element in Enumerable#to_h's words, which name no index? The block form of a receiver
+   that is no Array (NT_PF_TO_H_PAIRS), and a call on the members a hop of the compiler's own listed. */
+static int to_h_enumerable_words(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (to_h_pairs_walked(c, id)) return 1;
+  return !nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) && recv_holds_members(c, nt_ref(nt, id, "receiver"));
 }
 /* to_h on an Array of Integers, Floats or Strings: no element is a pair, so
    the call raises CRuby's TypeError, or answers {} when the Array is empty.
@@ -15402,7 +15410,10 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
     emit_expr(c, recv, b);   /* each_with_index and reverse_each return the original Hash */
     buf_puts(b, "; })");
   } else {
+    int sv = g_hash_pairs_recv;
+    g_hash_pairs_recv = recv;
     emit_call(c, id, b);
+    g_hash_pairs_recv = sv;
     view_unwind(v);
   }
   return 1;

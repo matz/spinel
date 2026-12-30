@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # The body of an instance_eval block gives the variable its receiver was read from another object: self stays the first
 # one, which nothing else holds then (SPINEL_GC_STRESS=2 frees it).
 class C

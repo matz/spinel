@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # The default of an instance_exec block's parameter gives the variable its receiver was read from another object: self
 # stays the first one, which nothing else holds then (SPINEL_GC_STRESS=2 frees it).
 class C

@@ -29893,6 +29893,8 @@ static int splat_disp_else_as_written(Compiler *c, SplatDispPlan *P, const int *
   nt_node_set_ref(nt, call, "arguments", ast_args(nt, args, P->argc));
   nt_node_set_ref(nt, call, "block", P->blk >= 0 ? nt_clone_subtree(nt, P->blk) : -1);
   nt_node_set_int(nt, call, "splat_rest_kept", 1);
+  /* (a call desugar_iter_splat_args keeps stays kept, or the two would rewrite each other's without end) */
+  if (nt_int(nt, P->id, "isp_kept", 0)) nt_node_set_int(nt, call, "isp_kept", 1);
   for (int k = 0; vals[k]; k++) {
     int lo = 0, hi = 0; const char *le = NULL, *he = NULL;
     if (!builtin_class_arity_spec(vals[k], P->cnm, &lo, &hi, &le, &he)) continue;
@@ -30010,6 +30012,7 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
     nt_node_set_ref(nt, whole, "arguments", ast_args(nt, args, P->argc));
     nt_node_set_ref(nt, whole, "block", P->blk >= 0 ? nt_clone_subtree(nt, P->blk) : -1);
     nt_node_set_int(nt, whole, "spl_over", P->hi - P->fixed + 1);
+    if (nt_int(nt, P->id, "isp_kept", 0)) nt_node_set_int(nt, whole, "isp_kept", 1);
     int alen = sd_bcall(nt, "length", splat_operand_read(c, nt, P->anm, P->adepth, P->aview), NULL, 0);
     arm = sd_if(nt, sd_bcall(nt, ">", alen, &cap, 1), whole, arm);
   }

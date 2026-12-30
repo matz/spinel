@@ -1286,6 +1286,15 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
   { *out = ty_array_elem(rt); return 1; }
 }
 
+/* Infer the empty operand's kind before a method ending in a splice
+   settles on a void return. mark_empty_array_operands runs later. */
+static TyKind splice_value_type(Compiler *c, int v) {
+  TyKind t = infer_type(c, v);
+  if (t == TY_UNKNOWN && an_bare_empty_container(c, v) && an_empty_container_kind(c, v) == 1)
+    return TY_POLY_ARRAY;
+  return t;
+}
+
 int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
@@ -1559,11 +1568,11 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        infers TY_POLY; a typed receiver's emitter yields the raw RHS value. */
     if (sp_streq(name, "[]=") && argc == 2) {
       if (infer_type(c, argv[0]) == TY_RANGE || infer_type(c, argv[0]) == TY_FLOAT_RANGE)
-        { *out = rt == TY_POLY_ARRAY ? TY_POLY : infer_type(c, argv[1]); return 1; }
+        { *out = rt == TY_POLY_ARRAY ? TY_POLY : splice_value_type(c, argv[1]); return 1; }
       { *out = ty_array_elem(rt); return 1; }
     }
     if (sp_streq(name, "[]=") && argc == 3)
-      { *out = rt == TY_POLY_ARRAY ? TY_POLY : infer_type(c, argv[2]); return 1; }
+      { *out = rt == TY_POLY_ARRAY ? TY_POLY : splice_value_type(c, argv[2]); return 1; }
     /* assoc / rassoc given a number of arguments but one (an ArgumentError)
        on a poly array: the row states the call with one */
     if ((sp_streq(name, "assoc") || sp_streq(name, "rassoc")) && argc != 1 && rt == TY_POLY_ARRAY)

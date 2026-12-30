@@ -326,6 +326,7 @@ src/call_plan.c cplan_capture_guard comp_method_in_chain whether an exception cl
 src/analyze_method_obj.c mm_capture_wrapper comp_method_in_class the compiler-made `__mm <sym>` wrapper on the class from an earlier round, not a Ruby call's target
 src/analyze_nullable.c nn_program_defines whole-program survey asking whether any class or side defines the name at all, so non-nil String methods with no program definition cannot run Ruby code
 src/analyze.c lower_super_call comp_method_in_chain survey of a builtin subclass's descendants for a method of the name, which no single call stands behind
+src/analyze.c class_or_below_defines comp_method_in_chain whether the class or one below it has a method of the name at all, for the Enumerator an alias makes
 src/analyze_desugar.c desugar_unused_block_arg comp_method_in_chain whole-program survey asking whether any user class defines the name, so a dropped block is restored on a boxed receiver
 src/analyze_infer.c infer_poly_op_or_cmp comp_name_responders candidate-class survey for boxed comparison and `==` return typing (falls back to call_target when the responder index is absent)
 src/analyze_pass.c infer_bp_resolve_user_target comp_name_responders candidate-class survey for boxed/untyped receiver block-parameter resolution (falls back to call_target when the responder index is absent)

@@ -34597,6 +34597,14 @@ static void enum_super_calls_again(Compiler *c, int id, int n, const char *mn) {
   comp_stamp_nodes_from(c, base, id);
   if (!anh_has(&c->enum_again, mn)) anh_add(&c->enum_again, sp_xstrdup(mn));
 }
+/* May the Enumerator of a blockless super in s call the method again (enum_super_calls_again)? Not in what stands behind
+   another method until that one's include or extend has run, which is Enumerable's own; nor in an object's own method,
+   which must stay one that is spliced in: its function hands a call ahead of its def or extend on only to a method
+   behind it of the same parameters, and has no other answer than NoMethodError. */
+static int super_may_call_again(Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && !s->super_behind && !c->classes[s->class_id].is_singleton_of &&
+         !(s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0)) && comp_enum_reaches(c, s->class_id);
+}
 /* Is blk, the block of a super in s, the method's own (`&`, or `&b` for its `&b`, never assigned)? */
 static int super_hands_own_block(Compiler *c, const Scope *s, int blk) {
   const NodeTable *nt = c->nt;
@@ -34768,7 +34776,7 @@ static void lower_builtin_supers(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     /* (the method's own block, which it may have been given none of: the call with none is an Enumerator's) */
-    int calls_again = enum_super && !reopen_enum && !prog_enum && st->class_id >= 0 && comp_enum_reaches(c, st->class_id) &&
+    int calls_again = enum_super && !reopen_enum && !prog_enum && super_may_call_again(c, st) &&
                       (enum_blockless_enumerates(mname, 0) || enum_blockless_enumerates(mname, 1)) &&
                       (sp_streq(mname, comp_scope_user_name(st)) || class_or_below_defines(c, st->class_id, mname));
     if (calls_again && super_hands_own_block(c, s, blk)) blk = -1;

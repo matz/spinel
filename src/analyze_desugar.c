@@ -10598,6 +10598,7 @@ int desugar_public_method(Compiler *c) {
     }
     if (public_method_own_def(c, id)) continue;
     nt_node_set_str(nt, id, "name", "method");
+    if (an_scopes_named_first(c, "method") >= 0) nt_mark_builtin_call(nt, id);   /* (the program's `method` is not it) */
     /* (respond_to_missing? is asked with include_private false for it:
        desugar_missing_method_obj) */
     nt_pass_flag_set(nt, id, NT_PF_PUBLIC_CAPTURE);
@@ -21132,7 +21133,9 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     }
     TyKind rt = infer_type(c, recv);
     /* (the builtin's half, a node past n0, gets its arms in this pass too) */
+    if (bam_split_class_method(c, id, recv, NULL, rt)) { changed = 1; n0 = nt->count; continue; }
     if (rt == TY_POLY && bam_split_user_method(c, id, recv, NULL, rt)) { changed = 1; n0 = nt->count; continue; }
+    if (nt_int(nt, id, "bcm_kept", 0) && !cplan_builtin_call(c, id)) nt_mark_builtin_call(nt, id);
     int cls = ty_is_object(rt) ? ty_object_class(rt) : -1, own_method = 0;
     if (cls >= 0) own_method = call_target(c, id, cls, "method", CT_METHODS, NULL) >= 0;
     /* the builtin's own (a program `method`'s super, builtin_only): its arms
@@ -38453,7 +38456,47 @@ static int dmo_other_method(const NodeTable *nt, int n0, const int *parent, int 
   }
   return 0;
 }
-/* A program's own `def method(n)` in a class or module body (#10719): its
+/* May the super of a `method` in class node `owner` (on its class side, cm) reach a `method` of the program's: one written
+   in a class or module its bodies name as the superclass, or mix in there, or in one of theirs? By the written names, the
+   last segment alone: the walk that knows the classes comes later. */
+static int dmo_body_has(const NodeTable *nt, int owner, int cm) {
+  int n = 0; const int *st = nt_arr(nt, class_def_body(nt, owner), "body", &n);
+  for (int i = 0; i < n; i++) {
+    int d = fwd_body_def(nt, st[i]);
+    if (d >= 0 && nt_name_is(nt, d, SYM_METHOD) && (nt_kind(nt, nt_ref(nt, d, "receiver")) == NK_SelfNode) == cm) return 1;
+    if (cm && nt_kind(nt, st[i]) == NK_SingletonClassNode && dmo_body_has(nt, st[i], 0)) return 1;
+  }
+  return 0;
+}
+static int dmo_named_has(const NodeTable *nt, const char *name, int cm, int depth);
+static int dmo_super_in_program(const NodeTable *nt, const char *name, int cm, int depth) {
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
+  for (int q = 0; q < 2 && name && depth < 16; q++) NT_FOREACH_KIND(nt, kinds[q], k) {
+    const char *kn = class_def_name(nt, k);
+    if (!kn || !sp_streq(kn, name)) continue;
+    int sup = q == 0 ? nt_ref(nt, k, "superclass") : -1, n = 0;
+    if (sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) && dmo_named_has(nt, nt_str(nt, sup, "name"), cm, depth)) return 1;
+    const int *st = nt_arr(nt, class_def_body(nt, k), "body", &n);
+    for (int i = 0; i < n; i++) {
+      const char *w = nt_kind(nt, st[i]) == NK_CallNode ? nt_str(nt, st[i], "name") : NULL;
+      if (!w || !(cm ? is_extend_name(w) : is_include_name(w))) continue;
+      int an = 0; const int *av = nt_call_args(nt, st[i], &an);
+      for (int a = 0; a < an; a++)
+        if (nt_is_const_ref_kind(nt_kind(nt, av[a])) && dmo_named_has(nt, nt_str(nt, av[a], "name"), 0, depth)) return 1;
+    }
+  }
+  return 0;
+}
+/* ...does a class or module of the name have one, or its own super reach one? */
+static int dmo_named_has(const NodeTable *nt, const char *name, int cm, int depth) {
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
+  for (int q = 0; q < 2 && name; q++) NT_FOREACH_KIND(nt, kinds[q], k) {
+    const char *kn = class_def_name(nt, k);
+    if (kn && sp_streq(kn, name) && dmo_body_has(nt, k, cm)) return 1;
+  }
+  return dmo_super_in_program(nt, name, cm, depth + 1);
+}
+/* A program's own `def method(n)` in a class or module body (#10719), or `def self.method(n)` in a class's: its
    `super` is Object#method, the Method of self that the builtin makes,
    which a call reaches by name only when nothing of the program answers
    it. A module's def is taken only where the program has no other
@@ -38496,7 +38539,8 @@ int desugar_method_override_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    int cm = nt_kind(nt, id) == NK_DefNode && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode;
+    if (nt_kind(nt, id) != NK_DefNode || (nt_ref(nt, id, "receiver") >= 0 && !cm)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "method")) continue;
     /* a statement of a class or module body (StatementsNode, then the
@@ -38519,7 +38563,8 @@ int desugar_method_override_super(Compiler *c) {
       for (int i = 0; i < npreq && ok; i++) ok = nt_kind(nt, preq[i]) == NK_RequiredParameterNode && nt_str(nt, preq[i], "name");
       if (!ok) continue;
     }
-    if (nt_kind(nt, owner) == NK_ModuleNode) {
+    if (nt_kind(nt, owner) == NK_ClassNode && dmo_super_in_program(nt, class_def_name(nt, owner), cm, 0)) continue;
+    if (nt_kind(nt, owner) == NK_ModuleNode && !cm) {
       parent = nt_parents_pin(nt);
       int other = dmo_other_method(nt, n0, parent, id);
       nt_parents_unpin(nt);

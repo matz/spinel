@@ -14889,7 +14889,9 @@ static int emit_bivar_copy_wrap(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  if (!c->bivar_table || recv < 0 || !nm || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!c->bivar_table || recv < 0 || !nm) return 0;
+  /* (a merge is a copy with a block too: it picks between two values) */
+  if (nt_ref(nt, id, "block") >= 0 && (!is_hash_merge(nm) || is_hash_merge_bang(nm))) return 0;
   /* `x&.dup` whose nil guard is still to come: the guard reads the receiver
      into a temp it puts ahead of the statement, and held here first, the
      receiver it read was this wrap's `_tN`, assigned later in the expression

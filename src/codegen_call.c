@@ -13995,16 +13995,15 @@ static int splat_binding_call(Compiler *c, NativeMethod *m, int cid, int kind, i
     if (sp_streq(spec, "regexp") || (aw != TY_STRING && aw != TY_INT && aw != TY_FLOAT && aw != TY_BOOL)) {
       free(cb->p); memset(cb, 0, sizeof *cb); return 0;
     }
-    emit_unbox_text(c, aw, el, cb);
+    /* (converted and checked, as emit_native_value_arg does one written out; a nil String to a constructor
+       whose nil makes an object that holds none is its NULL) */
+    if (aw == TY_STRING || aw == TY_INT)
+      buf_printf(cb, "%s(%s)", aw == TY_INT ? "sp_poly_arg_int_chk" :
+                 a == 0 && kind && (m->share & NSH_NONE) ? "sp_poly_arg_str_or_null" : "sp_poly_arg_str_chk", el);
+    else emit_unbox_text(c, aw, el, cb);
   }
   if (m->rest) buf_printf(cb, ", _t%d->len - %d, _t%d->data + %d", ta, m->nargs, ta, m->nargs);
   buf_puts(cb, ")");
-  /* (a subclass's construction from a nil String: the empty stream it was allocated with stays) */
-  if (kind && g_cg.fn.native_into && m->nargs > 0 && m->args[0] && sp_streq(m->args[0], "string")) {
-    Buf wb; memset(&wb, 0, sizeof wb);
-    buf_printf(&wb, "_t%d->data[0].tag == SP_TAG_NIL ? (void)0 : %s", ta, cb->p);
-    free(cb->p); *cb = wb;
-  }
   if (sp_streq(m->ret, "string?")) {
     Buf wb; memset(&wb, 0, sizeof wb);
     buf_printf(&wb, "sp_box_str_new(%s)", cb->p);

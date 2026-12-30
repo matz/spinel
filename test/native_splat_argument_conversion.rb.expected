@@ -1,0 +1,16 @@
+"abc"
+no implicit conversion of Integer into String
+nil
+"a"
+no implicit conversion of Integer into String
+"abc"
+nil
+"a"
+no implicit conversion of Integer into String
+"abc"
+nil
+no implicit conversion of Integer into String
+nil
+"abc"
+"56789"
+no implicit conversion of String into Integer

@@ -592,6 +592,10 @@ static inline const char *sp_str_apply_encoding(const char *s, int mode) {
   }
   return mode == SP_STR_BINARY ? sp_str_as_binary(s) : sp_str_as_text(s);
 }
+/* (an empty join is never BINARY: a String of that name keeps it when UTF-8 text goes in) */
+static inline const char *sp_join_result(const char *r, size_t len, int mode) {
+  return sp_str_apply_encoding(r, len || mode != SP_STR_BINARY ? mode : SP_STR_UTF8);
+}
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}
 /* Borrow the current bytes of a nullable handle (NULL for nil). */
 static inline const char*sp_String_cstr_nil(sp_String*s){return s?s->data:NULL;}

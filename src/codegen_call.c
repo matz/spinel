@@ -2,6 +2,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_NODE_MUT
+#define SP_CODEGEN_ALLOW_SETTLED
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "sp_strtab.h"
 #include "order_plan.h"
@@ -1839,7 +1843,7 @@ int obj_class_unrelated(Compiler *c, int a, int b) {
    reopened Integer/Float/String/Symbol/nil method still dispatches), else to a
    sentinel matching no case -- this keeps a plain scalar (cls_id 0) from
    aliasing a regular user class that happens to occupy index 0. */
-/* class_is_prim_reopen, comp_prim_reopen_classes, and comp_exc_subclasses are defined in call_plan.c. */
+/* class_is_prim_reopen and comp_exc_subclasses are defined in call_plan.c. */
 
 /* Enumerator::ArithmeticSequence.instance_methods(false): a reopened
    Enumerator's method of one of these names is not an arithmetic sequence's */
@@ -13128,14 +13132,17 @@ void emit_cmethod_block_arg(Compiler *c, int id, Scope *cm, int blk_tmp, Buf *b)
      forwards the caller's own blk param (#2444). */
   if (nt_kind(c->nt, blk_node) == NK_BlockArgumentNode) {
     int fe = nt_ref(c->nt, blk_node, "expression");
-    if (fe >= 0 && emit_block_arg_proc(c, fe, b)) return;
-    if (fe < 0) {
-      Scope *caller9 = comp_scope_of(c, id);
-      if (caller9 && caller9->blk_param && caller9->blk_param[0] && !caller9->yields) {
-        buf_printf(b, "lv_%s", caller9->blk_param); return;
-      }
+    /* (a proc made here is held while the arguments beside it are: C evaluates them in any order, and one that
+       allocates after it freed the proc before the method had it) */
+    int hold = fe >= 0 && g_pre && ctor_block_fresh(c, id);
+    if (hold) emit_ctor_block_hold_open(b);
+    if (fe < 0 || !emit_block_arg_proc(c, fe, b)) {
+      Scope *caller9 = fe < 0 ? comp_scope_of(c, id) : NULL;
+      if (caller9 && caller9->blk_param && caller9->blk_param[0] && !caller9->yields) buf_printf(b, "lv_%s", caller9->blk_param);
+      else buf_puts(b, "NULL");
     }
-    buf_puts(b, "NULL"); return;
+    if (hold) buf_puts(b, ")");
+    return;
   }
   buf_printf(b, "_t%d", hoist_block_proc(c, blk_node));
 }
@@ -24070,6 +24077,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
     if (ahead) buf_puts(b, "; })");
     return;
   }
+  if (ext_classes_on() && emit_ext_sub_literal_max(c, id, b)) return;
   if (emit_regexp_mixin_raise(c, id, b)) return;
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);

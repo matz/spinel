@@ -13129,6 +13129,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
         continue;
       }
     }
+    int lo = 1, hi = 0;
+    if (!is_toproc && nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") &&
+        sym_block_override_counts(c, id, &lo, &hi) < 0) continue;
     /* `&s` and `s.to_proc` take the Symbol s holds where they are evaluated:
        the block sends the local __svs_N bound there, not s, which a later
        write -- after the call, or between two of its yields -- would have
@@ -13166,8 +13169,8 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
                    sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
                    !enum_pair_source_call(nt, recv0);
-    int open = is_toproc || hop_rest ? 0 : sym_block_open(c, id);
-    if (open >= 2 && sym_block_arms(c, id, NULL, sym, 1, open)) npar = 0;
+    int open = is_toproc || hop_rest ? 0 : hi ? hi : sym_block_open(c, id);
+    if (open >= 2 && sym_block_arms(c, id, NULL, sym, lo, open)) npar = 0;
     else if (hop_rest) {
       npar = 0;
       snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));
@@ -17660,6 +17663,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   nt_node_set_int(nt, grecv, "fact_like", nt_int(nt, recv, "fact_like", 0) ? nt_int(nt, recv, "fact_like", 0) : recv + 1);
   int gen = te_call(nt, grecv, nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
   nt_pass_flag_set(nt, gen, NT_PF_ENUM_STREAM_SPLIT);
+  nt_set_send_blind(nt, gen, nt_send_blind(nt, id));   /* (a `__send__` reaches a private method in each arm too) */
   if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, gen, "enum_copy", nt_int(nt, id, "enum_copy", -1));
   if (takes) nt_node_set_int(nt, gen, "enum_in_copy", (int)nt_int(nt, id, "enum_in_copy", -1));
   int *hcalls = sp_xmalloc(sizeof(int) * (size_t)narms);
@@ -17694,6 +17698,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
       nt_node_set_str(nt, hc, "enum_stream_from", nm);
     }
     nt_pass_flag_set(nt, hc, NT_PF_ENUM_STREAM_SPLIT);
+    if (written) nt_set_send_blind(nt, hc, nt_send_blind(nt, id));
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     /* (the site's copy of the Enumerable method serves the arm's call too: desugar_builtin_enum_calls takes only a
        call a copy was made for) */
@@ -17923,7 +17928,11 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
   int to_each = an > 0 && enum_each_args_name(nm);
-  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) return 0;
+  /* (a forwarded `&b`, a local, is read again by each arm: a send by a run-time name keeps the one its caller gave) */
+  int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  /* (not where the send picks between the method and Kernel's function, `select`: it tests the receiver itself) */
+  int fwd = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && nt_ref(nt, id, "dsend_kernel_guard") < 0;
+  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && !fwd)) return 0;
   /* (enum_lazy_source's) */
   if (sp_streq(nm, "lazy")) return 0;
   if (an == 1 && (nt_kind(nt, av[0]) == NK_KeywordHashNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode)) return 0;
@@ -30227,7 +30236,7 @@ typedef struct {
   PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess;
   int spec; int spec_call;
   int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy;
-  int nvguess; int hash;
+  int nvguess; int hash; int any_name;
   const char *opv[PSB_MAX]; int op;   /* the operators' literals (`:+`, `:[]`), which `&:name` lowers to no block; op past PSB_MAX: more */
   /* wide: follow a reader on a boxed receiver or beside a method of the name; widened: one was */
   int wide; int widened;
@@ -30240,7 +30249,7 @@ typedef struct {
 static const char psb_blk_prefix[] = "__psblk_";
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
-  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0;
+  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->any_name = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0;
   vo_memo_init_collect(&s->memo);
 }
 /* a value the walk does not read may be a Symbol made at run time. Not where it is only a part of what a block takes
@@ -30285,7 +30294,7 @@ static void psb_add(PsbSyms *s, const char *v) {
   while (v[i] == '_' || (v[i] >= 'a' && v[i] <= 'z') || (v[i] >= 'A' && v[i] <= 'Z') ||
          (v[i] >= '0' && v[i] <= '9')) i++;
   if (i > 0 && (v[i] == '?' || v[i] == '!')) i++;
-  if ((i == 0 || v[i]) && !sp_streq(v, "-@") && !sp_streq(v, "+@") && !sp_streq(v, "~")) {
+  if (!s->any_name && (i == 0 || v[i]) && !sp_streq(v, "-@") && !sp_streq(v, "+@") && !sp_streq(v, "~")) {
     if (s->spec || s->op > PSB_MAX) return;
     for (int k = 0; k < s->op; k++) if (sp_streq(s->opv[k], v)) return;
     if (s->op < PSB_MAX) s->opv[s->op] = v;
@@ -30695,7 +30704,8 @@ static int psb_new_may_run(Compiler *c, int call, int cls) {
   if (!nt_is_const_ref_kind(nt_kind(c->nt, rv))) return 1;
   int k = const_node_class_index(c, rv);
   if (k >= 0) return cr_class_is_ancestor(c, cls, k);
-  return const_node_builtin_name(c, rv) == NULL;
+  /* A constant holding an instance calls its own [] without constructing a Struct. */
+  return const_node_builtin_name(c, rv) == NULL && !ty_is_object(infer_type(c, rv));
 }
 /* Can a call of sc's name reach sc's def? A call that cannot passes it
    nothing: one on a receiver of a known class, or on self in an instance
@@ -32020,8 +32030,14 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (et == TY_UNKNOWN && ek == NK_CallNode && psb_runtime_named_send(nt, ex)) et = TY_POLY;
     if (et != TY_POLY &&
         (et != TY_SYMBOL || (ek == NK_LocalVariableReadNode && !mk) || ek == NK_SymbolNode)) continue;
+    int varying = 0;
+    if (!mk && et == TY_POLY && k == NK_CallNode) {
+      int targets[CPT_MAX];
+      varying = cplan_targets(c, id, targets, CPT_MAX) > 1;
+    }
     PsbSyms syms;
     psb_syms_init(&syms);
+    syms.any_name = varying;
     syms.wide = 1;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
@@ -32035,6 +32051,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (syms.widened && (et == TY_SYMBOL || syms.dyn)) {
       psb_syms_free(&syms);
       psb_syms_init(&syms);
+      syms.any_name = varying;
       psb_collect(c, ex, 0, &syms, 0);
       if (et != TY_POLY && !mk) unread |= syms.dyn, syms.dyn = 0;
     }
@@ -32138,7 +32155,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       for (int j = syms.n - 1; j >= 0; j--) {
         char pfx[64];
         snprintf(pfx, sizeof pfx, "__psym_%s_%d", comp_node_tag(c, id), j);
-        int pr = mk ? psb_symbol_lambda(c, sc, id, syms.v[j]) : psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
+        int pr = mk || varying ? psb_symbol_lambda(c, sc, id, syms.v[j]) : psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
         if (!mk) nt_node_set_int(nt, nt_ref(nt, pr, "block"), "sym_arm", 1);
         /* :name == __psym_N */
         int sy = ast_sym(nt, syms.v[j]);

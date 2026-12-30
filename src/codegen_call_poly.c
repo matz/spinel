@@ -6,6 +6,8 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_NODE_MUT
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"

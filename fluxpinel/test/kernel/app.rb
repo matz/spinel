@@ -769,3 +769,42 @@ class FxAsks
       [1, "a", :b, [1], { a: 1 }, Time.at(0), Object.new].sum { |x| any(x).size + isa(x, String).size + isa(x, Array).size + [any_dup(x)].size }
   end
 end
+
+# Methods that run a builtin method of an argument by no call of its name
+class FxHidden
+  def self.first_of(x)
+    case x
+    in [a, *] then a
+    else nil
+    end
+  end
+  def self.a_of(x)
+    case x
+    in { a: } then a
+    else nil
+    end
+  end
+  def self.dug(x) = [x].dig(0, 0)
+  def self.folded(xs) = xs.inject(:+)
+  def self.pairs(h) = [*h]
+  def self.mapped(f) = [1, 2].map(&f)
+  def self.each_of(a) = a.each { |x| x }
+  def self.key(k, l) = { k => 1 }[l]
+  def self.uniq(k, l) = [k, l].uniq.size
+  def self.dup_size(s) = s.dup.size
+  def self.clone_size(s) = s.clone.size
+  def self.minus_size(s) = (-s).size
+  def self.size_method(s) = s.method(:size).call
+  def self.dup_list(a) = a.dup.concat([3])
+  def self.text_key(s) = { "abc" => 1 }.key?(s)
+  def self.text_uniq(s) = ["abc", s].uniq.size
+  def self.text_minus(s) = ([s] - ["abc"]).size
+  def self.text_max(s) = ["b", s].max.length
+  def self.text_minmax(s) = ["b", s].minmax.size
+  def self.warm
+    m = [1, "a", nil]
+    [first_of(m), first_of("a"), a_of({ a: 1 }), a_of(1), dug(m), dug({ 0 => "a", b: 1 }), folded([1, 2, 0.5]), folded([[1], ["a"], [nil]]), pairs({ a: 1, "b" => 2 }), pairs(1),
+     mapped(:to_s), mapped(proc { 1 }), each_of(m), key([1], m), key("a", 1), uniq([1], m), uniq("a", 1), dup_size(+"a"), clone_size(+"a"), minus_size(+"a"),
+     size_method(+"a"), dup_list(m), text_key(+"a"), text_uniq(+"a"), text_minus(+"a"), text_max(+"a"), text_minmax(+"a")].size
+  end
+end

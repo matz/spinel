@@ -93,6 +93,9 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   check(status.success? && syntax.include?("Syntax OK"), "invalid declaration Ruby")
 
   refusals = {
+    "allocation overflow during Init" => ["ruby_xmalloc2(SIZE_MAX, 2);", "allocation: integer overflow"],
+    "zeroed allocation overflow during Init" => ["ruby_xcalloc(SIZE_MAX, 2);", "allocation: integer overflow"],
+    "reallocation overflow during Init" => ["ruby_xrealloc2(NULL, SIZE_MAX, 2);", "allocation: integer overflow"],
     "object class during Init" => ['rb_obj_class(rb_cObject);', "rb_obj_class"],
     "class name during Init" => ['rb_class2name(rb_cObject);', "rb_class2name"],
     "number conversion during Init" => ['NUM2LONG(INT2FIX(1));', "NUM2LONG"],

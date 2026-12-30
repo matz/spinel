@@ -337,6 +337,10 @@ VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
     (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
 }
+VALUE rb_enc_sprintf(rb_encoding *e,const char *s,...) { (void)e;(void)s;DENIED("rb_enc_sprintf"); }
+void rb_enc_raise(rb_encoding *e,VALUE v,const char *s,...) { (void)e;(void)v;(void)s;DENIED("rb_enc_raise"); }
+void rb_memerror(void) { DENIED("rb_memerror"); }
+void ruby_malloc_size_overflow(size_t c,size_t n) { (void)c;(void)n;DENIED("ruby_malloc_size_overflow"); }
 void rb_raise(VALUE v,const char *s,...) { (void)v;(void)s;DENIED("rb_raise"); }
 void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }
@@ -369,6 +373,8 @@ const char *rb_obj_classname(VALUE v) { (void)v;DENIED("rb_obj_classname"); }
 VALUE rb_obj_is_instance_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_instance_of"); }
 VALUE rb_obj_is_proc(VALUE v) { (void)v;DENIED("rb_obj_is_proc"); }
 VALUE rb_obj_is_kind_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_kind_of"); }
+VALUE rb_class_superclass(VALUE v) { (void)v;DENIED("rb_class_superclass"); }
+VALUE rb_mod_ancestors(VALUE v) { (void)v;DENIED("rb_mod_ancestors"); }
 VALUE rb_class_inherited_p(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_class_inherited_p"); }
 void rb_gc_mark_movable(VALUE v) { (void)v;DENIED("rb_gc_mark_movable"); }
 VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
@@ -411,6 +417,7 @@ VALUE rb_str_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
+int rb_enc_mbminlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbminlen"); }
 int rb_enc_mbmaxlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbmaxlen"); }
 unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *n,rb_encoding *enc) { (void)p;(void)e;(void)n;(void)enc;DENIED("rb_enc_codepoint_len"); }
 VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_check_convert_type"); }
@@ -429,6 +436,8 @@ int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct t
 void *sp_cext_allocv(VALUE *v,size_t s,size_t n) { (void)v;(void)s;(void)n;DENIED("RB_ALLOCV_N"); }
 rb_encoding *rb_ascii8bit_encoding(void) { DENIED("rb_ascii8bit_encoding"); }
 VALUE rb_enc_associate(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_enc_associate"); }
+int rb_enc_str_asciicompat_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciicompat_p"); }
+int rb_enc_str_asciionly_p(VALUE v) { (void)v;DENIED("rb_enc_str_asciionly_p"); }
 int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
 VALUE rb_hash_new_capa(long n) { (void)n;DENIED("rb_hash_new_capa"); }
 VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k;(void)v;DENIED("rb_hash_aset"); }
@@ -436,6 +445,8 @@ void rb_hash_bulk_insert(long n,const VALUE *v,VALUE h) { (void)n;(void)v;(void)
 int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }
 long rb_num2long(VALUE v) { (void)v;DENIED("NUM2LONG"); }
 VALUE rb_obj_class(VALUE v) { (void)v;DENIED("rb_obj_class"); }
+VALUE rb_class_name(VALUE v) { (void)v;DENIED("rb_class_name"); }
+VALUE rb_class_path(VALUE v) { (void)v;DENIED("rb_class_path"); }
 const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
 VALUE rb_mod_name(VALUE klass) { (void)klass; DENIED("rb_mod_name"); }
 void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
@@ -573,15 +584,21 @@ int rb_proc_arity(VALUE v) { (void)v;DENIED("rb_proc_arity"); }
 VALUE sp_cext_to_str(VALUE v,VALUE c) { (void)v;(void)c;DENIED("StringValue"); }
 int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) { (void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args"); }
 void *ruby_xmalloc(size_t n) { return alloc(n); }
-void *ruby_xmalloc2(size_t c,size_t n) { return alloc(c*n); }
+static size_t allocation_size(size_t c,size_t n) {
+    if(n && c>SIZE_MAX/n)refuse("allocation","integer overflow");
+    return c*n;
+}
+void *ruby_xmalloc2(size_t c,size_t n) { return alloc(allocation_size(c,n)); }
+double ruby_strtod(const char *s, char **end) { (void)s;(void)end;DENIED("ruby_strtod"); }
 char *ruby_strdup(const char *s) { size_t n=strlen(s)+1; char *copy=alloc(n); memcpy(copy,s,n); return copy; }
-void *ruby_xcalloc(size_t c,size_t n) { return alloc(c*n); }
+void *ruby_xcalloc(size_t c,size_t n) { return alloc(allocation_size(c,n)); }
 void *ruby_xrealloc(void *p,size_t n) { void *q=realloc(p,n); if(!q)refuse("xrealloc","out of memory"); return q; }
-void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,c*n); }
+void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,allocation_size(c,n)); }
 int rb_enc_get_index(VALUE v) { (void)v;DENIED("rb_enc_get_index"); }
 /* a constant of the build, as the bridge answers it */
 int rb_utf8_encindex(void) { return 1; }
 int rb_usascii_encindex(void) { return 2; }
+rb_encoding *rb_enc_find(const char *n) { (void)n;DENIED("rb_enc_find"); }
 int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
 rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }

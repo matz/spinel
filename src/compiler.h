@@ -560,7 +560,8 @@ typedef struct {
   int gets_default_proc;  /* the program writes default_proc= on this local (demr_note_default_procs) */
 } LocalVar;
 
-/* Record a binding's type. */
+#ifndef SP_CODEGEN_TU
+/* Record a binding's type (Layer 1 only; cg_type_mut == 0). */
 static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
   if (lv->type != t) {
     *(TyKind *)&lv->type = t;
@@ -573,6 +574,7 @@ static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
 static inline TyKind lv_set_type(LocalVar *lv, TyKind t) {
   return lv_set_storage_type(lv, t);
 }
+#endif
 static inline int lv_set_proc_ret(LocalVar *lv, int t) {
   if (lv->proc_ret != t) {
     *(int *)&lv->proc_ret = t;
@@ -2796,7 +2798,9 @@ void comp_name_locals(Compiler *c, int from);
 /* Why a def of an object's own tests at its head whether it has run (its "sg_guarded"): the class's method of the name
    takes other parameters, or, where the class has none, Kernel's answers */
 enum { SG_GUARD_PARAMS = 1, SG_GUARD_KERNEL = 2, SG_GUARD_STRUCT = 4 };
+#ifndef SP_CODEGEN_TU
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
+#endif
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */
 
 /* If `id` is a ternary `cond ? A : B` -- an IfNode whose then- and else-clauses
@@ -3083,13 +3087,17 @@ int comp_iob_ty_signed(int t);
 int comp_iob_ty_reads_boxed(int t);
 
 /* Global variables and top-level constants. *_intern finds or creates. */
+#ifndef SP_CODEGEN_TU
 LocalVar *comp_gvar(Compiler *c, const char *name);
+#endif
 LocalVar *comp_gvar_intern(Compiler *c, const char *name);
 const char *comp_resolve_gvar(Compiler *c, const char *name); /* alias resolution */
 void comp_add_gvar_alias(Compiler *c, const char *from, const char *to);
 /* 1 for $VERBOSE and $DEBUG, the interpreter's flags: false before any write */
 int comp_gvar_is_interp_flag(const char *name);
+#ifndef SP_CODEGEN_TU
 LocalVar *comp_const(Compiler *c, const char *name);
+#endif
 int comp_const_tail_cands(Compiler *c, const char *nm, int **out);
 int comp_class_owned_const(Compiler *c, int k, const char *nm, const int *cands, int ncands);
 const LocalVar *const_aside_slot(Compiler *c, const char *nm, const char *tail);   /* compiler.c: a constant held aside (vpw_aside) */
@@ -3498,18 +3506,24 @@ int        class_value_reopened(Compiler *c, const char *name);
 int        reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own);   /* a reopening's copy of a Class or Module instance method, not its `def self.x` */   /* the `class Module` reopening, or -1 */
 int        class_reopen_own_cmethod(Compiler *c, int si);   /* scope si is either reopening's own copy of its method */
 int        module_const_class_cmethod(Compiler *c, int call, int ci, const char *name);   /* `Module.x`: Class's copy where both reopenings give x */
+#ifndef SP_CODEGEN_TU
 int        comp_attr_ivar_index(ClassInfo *ci, const char *base);
 int        comp_ivar_index(ClassInfo *ci, const char *name);  /* -1 if none */
+#endif
 /* The objects an ivar of a class can be held by (ClassInfo.ivar_side) */
 enum { IVS_INST = 1, IVS_CLASS = 2 };
 int        comp_ivar_intern(ClassInfo *ci, const char *name, int side); /* find or add, on side (IVS_*); returns index */
 int        comp_ivar_on(const ClassInfo *ci, int iv, int side);   /* is ivar iv held on side (IVS_*)? */
+#ifndef SP_CODEGEN_TU
 int        comp_inst_ivar_index(ClassInfo *ci, const char *name); /* an instance's field for name, -1 if none */
 int        comp_class_ivar_index(ClassInfo *ci, const char *name); /* the class object's own ivar, -1 if none */
+#endif
 int        comp_inst_ivar_count(const ClassInfo *ci);             /* how many ivars an instance lays out */
 int        comp_member_intern(ClassInfo *ci, const char *name);
 int        comp_member_index(ClassInfo *ci, const char *name);
+#ifndef SP_CODEGEN_TU
 int        comp_cvar_index(ClassInfo *ci, const char *name);  /* class var; -1 if none */
+#endif
 int        comp_cvar_intern(ClassInfo *ci, const char *name); /* find or add; returns index */
 int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the class whose slot holds @@name */
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
@@ -4274,10 +4288,12 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
       digested);
     - for a stamp that tells when the type moved;
     - for a report of what the analysis concluded. */
+#if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_SETTLED)
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
   return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
 }
+#endif
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);
 static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nilnarrow[id] : TY_UNKNOWN; }
 static inline TyKind comp_nilnarrow_of(const Compiler *c, int id) {
@@ -4323,6 +4339,7 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
   return h;
 }
 
+#ifndef SP_CODEGEN_TU
 static inline TyKind comp_set_ntype(Compiler *c, int id, TyKind t) {
   /* An independent arm check can replay inference inside an outer
      binding. Its snapshot and restore address the same visible slot. */
@@ -4333,6 +4350,7 @@ static inline TyKind comp_set_ntype(Compiler *c, int id, TyKind t) {
   if (*slot != t) { *slot = t; comp_touch_node(c, id); }
   return t;
 }
+#endif
 static inline char comp_set_empty_arr_recv(Compiler *c, int id, char v) {
   if (c->empty_arr_recv[id] != v) { ((char *)c->empty_arr_recv)[id] = v; comp_touch_node(c, id); }
   return v;
@@ -4381,7 +4399,9 @@ static inline TyKind comp_set_nilnarrow(Compiler *c, int id, TyKind t) {
 /* repr.c: the representation decisions the inline readers below defer to */
 int repr_value_obj(const Compiler *c, TyKind t);
 
-/* A node's type here (the other reader is comp_ntype_settled, above). */
+#ifndef SP_CODEGEN_TU
+/* A node's type here (the other reader is comp_ntype_settled, above).
+   Hidden in codegen TUs (cg_comp_ntype == 0); emitters use repr_of(). */
 static inline TyKind comp_ntype(const Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* (the node's type is its scope's slot: noted for infer_type's memo) */
@@ -4392,6 +4412,7 @@ static inline TyKind comp_ntype(const Compiler *c, int id) {
   }
   return comp_ntype_settled(c, id);
 }
+#endif
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,
    not a heap pointer). See detect_value_types / reference_legacy_value_type_logic. */

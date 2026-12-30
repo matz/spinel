@@ -576,6 +576,15 @@ def section_compile_reads(checks, root, _prefix, _sources)
   FileUtils.rm_rf(dir)
   out, err, st = run(scope, "x", dir: File.dirname(scope))
   checks << ["compile: the binary of that program gives the output of CRuby", st.success? && out == want_scope && err.empty?, out + err]
+  File.write(File.join(File.dirname(where), "convert.rb"), <<~CODE)
+    class Count
+      def respond_to_missing?(name, priv = false) = name == :to_int
+      def method_missing(name, *) = name == :to_int ? 2 : super
+    end
+    p [1, 2, 3].first(Count.new)
+  CODE
+  out, err, st = run(where, "convert.rb", dir: File.dirname(where))
+  checks << ["compile: implicit to_int by method_missing", st.success? && out.lines.last == "[1, 2]\n" && err.empty?, out + err]
   out, err, st = run(where, dir: File.dirname(where))
   checks << ["compile: each file that the binary reads is in the binary",
              st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
@@ -591,6 +600,13 @@ def section_compile_reads(checks, root, _prefix, _sources)
   File.write(File.join(plug, "cmp.rb"), "class Item; include Comparable; def <=>(other) = super; end\np Item.new == 1\n")
   out, err, st = run(where, "plug/cmp.rb", dir: File.dirname(where))
   checks << ["compile: Comparable equality through super", st.success? && out.end_with?("false\n") && err.empty?, out + err]
+  File.write(File.join(plug, "stream.rb"), <<~CODE)
+    require "stringio"
+    stream = StringIO.new(Marshal.dump(3) + "tail")
+    p [Marshal.load(stream), stream.read]
+  CODE
+  out, err, st = run(where, "plug/stream.rb", dir: File.dirname(where))
+  checks << ["compile: Marshal.load reads one record", st.success? && out.lines.last.chomp == '[3, "tail"]' && err.empty?, out + err]
   File.write(File.join(plug, "part.rb"), "PART = 2\n")
   File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
   File.write(File.join(plug, "dump.rb"), <<~CODE)
@@ -602,6 +618,23 @@ def section_compile_reads(checks, root, _prefix, _sources)
   CODE
   out, err, st = run(where, "plug/dump.rb", dir: File.dirname(where))
   checks << ["compile: _dump and _load in a loaded class", st.success? && out.lines.last == "SAMPLE\n" && err.empty?, out + err]
+  File.write(File.join(plug, "udp.rb"), <<~CODE)
+    require "socket"
+    socket = UDPSocket.new
+    socket.bind("127.0.0.1", 0)
+    socket.send("ping", 0, "127.0.0.1", socket.addr[1])
+    puts socket.recvfrom(4).first
+    socket.close
+  CODE
+  out, err, st = run(where, "plug/udp.rb", dir: File.dirname(where))
+  checks << ["compile: receive a datagram", st.success? && out.lines.last == "ping\n" && err.empty?, out + err]
+  File.write(File.join(plug, "address.rb"), <<~CODE)
+    require "socket"
+    address = Addrinfo.getaddrinfo("127.0.0.1", 80, nil, :STREAM).first
+    puts Addrinfo.new(address.to_sockaddr).ip_port
+  CODE
+  out, err, st = run(where, "plug/address.rb", dir: File.dirname(where))
+  checks << ["compile: resolve and unpack an address", st.success? && out.lines.last == "80\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
@@ -667,11 +700,22 @@ def section_compile_places(checks, root, _prefix, _sources)
   code = "Thread.new { Fiber.new { Thread.current.kill }.resume; :later }.value.nil?"
   out, err, st = run(File.join(dir, binary), code, dir: dir)
   checks << ["compile: a thread ends inside a fiber", st.success? && out == "true\n" && err.empty?, out + err]
+  probe = 'ErrorHighlight.spot(NameError.new("missing")).nil?'
+  out, err, st = run(File.join(dir, binary), probe, dir: dir)
+  checks << ["compile: ErrorHighlight loads in the binary", st.success? && out == "true\n" && err.empty?, out + err]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
   body = "define_singleton_method(:answer, -> { 42 }); answer"
   out, err, st = run(File.join(dir, binary), body, dir: dir)
   checks << ["compile: define_singleton_method on self takes a Proc", st.success? && out == "42\n" && err.empty?, out + err]
+  trace = <<~'RUBY'
+    def twice(n) = n * 2
+    seen = []
+    TracePoint.new(:return) { |tp| seen << tp.return_value if tp.method_id == :twice }.enable { twice(5) }
+    seen
+  RUBY
+  out, err, st = run(File.join(dir, binary), trace, dir: dir)
+  checks << ["compile: TracePoint sees a method return in eval", st.success? && out == "10\n" && err.empty?, out + err]
 end
 
 # xpin compile --with-irb: the binary with the interpreter has IRB too.

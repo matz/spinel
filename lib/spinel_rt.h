@@ -2890,9 +2890,17 @@ static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *
   if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name, 0);
   return v;
 }
+/* ...of an Array that an array pattern takes apart (keys: a Hash and a hash pattern), which CRuby does by the methods */
+void sp_ext_sub_pattern(sp_RbVal v, int keys);
 /* Is v such an object? It is no instance of the builtin class itself. */
 static inline sp_bool sp_ext_sub_p(sp_RbVal v) {
   return SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn(v) >= 0;
+}
+/* What `dup`, `clone` or `-@` makes of such an object */
+static inline sp_RbVal sp_ext_sub_copy(sp_RbVal v, const char *name) {
+  sp_bool ok = FALSE;
+  sp_RbVal r = sp_ext_object_fn ? sp_ext_object_fn(v, name, 0, NULL, &ok) : v;
+  return ok ? r : v;
 }
 /* Is v an object of a class of the host whose ancestors have k? */
 sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);
@@ -15212,6 +15220,20 @@ static SP_INLINE sp_BoundMethod *sp_method_proc_thunk_of(sp_Proc *p) {
    the typed `curry[x]` path does. */
 /* kwpos: what the call site's trailing argument is, for a Proc's keyword
    parameters (_sp_proc_kwpos); 0 when the caller does not say */
+/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
+   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
+   block. Only the Method's thunk reads them, and it takes both off their
+   channels first thing (emit_method_tramp_fn); the stamped lanes never
+   look. So they are set only when sp_method_proc_tramp is about to take
+   the thunk, and cleared otherwise: a flag or block set for a lane that
+   does not consume it stayed behind -- through a raise, too -- for the next
+   body entered without one of its own. */
+static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
+  int thunk = m && m->fn && m->thunk && !m->unbound;
+  _sp_proc_kwpos = thunk ? kwpos : 0;
+  _sp_proc_blk = thunk ? blk : NULL;
+  sp_method_proc_tramp((void *)m, n, slots);
+}
 static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *args, int kwpos) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CURRY)
     return sp_curry_call_channel((sp_Curry *)v.v.p, n, NULL);
@@ -15227,8 +15249,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_METHOD) {
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
-    _sp_proc_blk = NULL;
-    sp_method_proc_tramp((void *)v.v.p, n, slots);
+    sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, NULL);
     return _sp_proc_poly_ret;
   }
   /* anything else that is not a Proc is CRuby's NoMethodError -- the raw
@@ -15262,20 +15283,6 @@ static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e) {
   return sp_poly_callable_call(pat, 1, a);
 }
 
-/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
-   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
-   block. Only the Method's thunk reads them, and it takes both off their
-   channels first thing (emit_method_tramp_fn); the stamped lanes never
-   look. So they are set only when sp_method_proc_tramp is about to take
-   the thunk, and cleared otherwise: a flag or block set for a lane that
-   does not consume it stayed behind -- through a raise, too -- for the next
-   body entered without one of its own. */
-static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
-  int thunk = m && m->fn && m->thunk && !m->unbound;
-  _sp_proc_kwpos = thunk ? kwpos : 0;
-  _sp_proc_blk = thunk ? blk : NULL;
-  sp_method_proc_tramp((void *)m, n, slots);
-}
 /* A boxed callable called with a block (`slot.call(x) { }`): a bound
    Method enters its thunk with the block, a Proc takes it on the block
    channel as sp_proc_call_blk hands it, and a curried Proc takes it only

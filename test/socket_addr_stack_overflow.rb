@@ -26,7 +26,8 @@ def run_depth(srv, depth, &blk)
     free = begin
       IO.for_fd(fd, autoclose: false)
       false
-    rescue Errno::EBADF
+    rescue Errno::EBADF, ArgumentError
+      # (ArgumentError: the scheduler opened its own pipe at the number just freed)
       true
     end
     ready << [r, free]

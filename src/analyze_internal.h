@@ -6,7 +6,9 @@
 #include "analyze.h"
 #include "value_pos.h"
 #include "ffi_spec.h"
+#ifndef SP_CODEGEN_TU
 #include "ast_build.h"
+#endif
 #include "implied_calls.h"
 #include "sp_strtab.h"
 
@@ -653,7 +655,9 @@ TyKind proc_node_ret(Compiler *c, int create);
 TyKind proc_ret_of(Compiler *c, int node);
 /* The return type of a proc-typed expression's `.call`; poly when unknown. */
 TyKind proc_call_ret(Compiler *c, int recv);
+#ifndef SP_CODEGEN_TU
 TyKind infer_call(Compiler *c, int id);
+#endif
 TyKind infer_uncached(Compiler *c, int id);
 void scope_reserve_param(Scope *s);
 void scope_add_param(Scope *s, const char *name, const char *wname, int defnode);
@@ -878,7 +882,9 @@ unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is 
 int infer_memo_usable(void);                       /* ... and whether it is in use */
 void infer_memo_recursion_cut(void);
 unsigned an_infer_tree_gen(void);                  /* the open top-level inference tree's generation, 0 outside one */
+#ifndef SP_CODEGEN_TU
 TyKind an_builtin_answer(Compiler *c, int id);
+#endif
 void an_prepare_builtin_entries(Compiler *c);
 void an_builtin_arm_facts(Compiler *c);
 /* the kind of a value of class self_cls: a reopened builtin's own (Time -> TY_TIME),
@@ -1979,6 +1985,7 @@ void an_reach_live_update(Compiler *c);
 int an_reach_woken(void);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
+int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi);
 int sym_block_open(Compiler *c, int id);
 int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
 int desugar_open_sym_block(Compiler *c);
@@ -2291,7 +2298,9 @@ extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
 int call_answer_may_be_nil(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
+#ifndef SP_CODEGEN_TU
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
+#endif
 
 /* Shared query helpers currently defined in codegen*.c */
 int class_is_comparable(Compiler *c, int cid);

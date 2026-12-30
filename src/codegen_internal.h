@@ -1786,7 +1786,7 @@ int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv);
    the expected range (max < 0 for no upper bound), the whole message, the
    callee's "; required keyword(s): ..." suffix, and the run-time raise and
    check of a count only the run time knows (sp_raise_arity). */
-void arity_expected(char *out, size_t n, int min, int max);
+/* arity_expected is declared in builtin_names.h. */
 void arity_message(char *out, size_t n, int given, int min, int max, const char *kw);
 void arity_kw_suffix(const Compiler *c, int params, char *out, size_t n);
 void scope_arity_kw_suffix(Compiler *c, const Scope *m, char *out, size_t n);

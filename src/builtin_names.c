@@ -3209,6 +3209,14 @@ const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, in
   return NULL;
 }
 
+/* CRuby's expected-count text: `N` for an exact count, `N..M` with optionals,
+   and `N+` past a rest (`max < 0`). */
+void arity_expected(char *out, size_t n, int min, int max) {
+  if (min == max) snprintf(out, n, "%d", min);
+  else if (max < 0) snprintf(out, n, "%d+", min);
+  else snprintf(out, n, "%d..%d", min, max);
+}
+
 /* CRuby's message for `given` arguments where exp, a row's text, is taken */
 void arity_exp_message(char *out, size_t n, int given, const char *exp) {
   if (sp_streq(exp, ARITY_EXP_BOTH)) snprintf(out, n, "both pattern and block are given");

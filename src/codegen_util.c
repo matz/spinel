@@ -7664,12 +7664,9 @@ void emit_retf_return(int eid, int has_retval, Buf *b) {
    copies drifted: the splat and gather counts, lambdas and the poly arms
    left the keywords out. The counts the compiler knows are written here;
    those only the run time knows go through sp_raise_arity (lib/sp_exc.c),
-   which takes the same suffix. max < 0 is no upper bound. */
-void arity_expected(char *out, size_t n, int min, int max) {
-  if (min == max) snprintf(out, n, "%d", min);
-  else if (max < 0) snprintf(out, n, "%d+", min);
-  else snprintf(out, n, "%d..%d", min, max);
-}
+   which takes the same suffix. max < 0 is no upper bound.
+   arity_expected itself lives in builtin_names.c so call_plan.c can format
+   expected ranges without pulling codegen_util.o into the frontend. */
 void arity_message(char *out, size_t n, int given, int min, int max, const char *kw) {
   char exp[48];
   arity_expected(exp, sizeof exp, min, max);

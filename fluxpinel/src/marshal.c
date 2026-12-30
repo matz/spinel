@@ -665,9 +665,10 @@ static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (!fx_is_string(src)) {
       sp_RbVal str = fx_try_convert_by(src, "to_str", "String", fx_is_string);
       if (str.tag == SP_TAG_NIL) {
-        if (!fx_responds(src, "getbyte") || !fx_responds(src, "read"))
+        if (!fx_responds_to_conv(src, "getbyte") || !fx_responds_to_conv(src, "read"))
           sp_raise_cls("TypeError", "instance of IO needed");
-        if (fx_responds(src, "binmode")) fx_send(src, "binmode", 0, NULL);
+        if (fx_find_hook(src, "respond_to?") ? fx_responds_to_conv(src, "binmode") : fx_responds(src, "binmode"))
+          fx_send(src, "binmode", 0, NULL);
         *out = sp_marshal_load_io(&src, fx_marshal_fill, e.freeze || e.proc.tag != SP_TAG_NIL ? fx_marshal_each : NULL, &e);
         return 1;
       }

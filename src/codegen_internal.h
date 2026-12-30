@@ -1947,7 +1947,6 @@ int proc_slot_via_poly(Compiler *c, TyKind t);
 int cell_is_typed_ptr(Compiler *c, LocalVar *lv);
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int recv_may_be_sentinel(Compiler *c, int node);
-int nil_answers_name(const char *n);
 /* 1 iff node n is a Bignum pointer that can be NULL, a nil. */
 int bigint_node_may_nil(Compiler *c, int n);
 int emit_nil_object_own(Compiler *c, int id, Buf *b);

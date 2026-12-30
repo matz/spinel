@@ -27257,7 +27257,7 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b) {
 /* Emit the per-exception-class respond_to? answer requested by
    CplanRespondTo.exc: true for exception classes of the program that answer
    qm, else the builtin exception surface. */
-int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc,
+int emit_respond_to_exc_cls(Compiler *c, int id, int recv, const char *qm, int argc,
                             const int *argv, Buf *b) {
   int include_all = argc >= 2 && nt_kind(c->nt, argv[1]) == NK_TrueNode;
   int t = ++g_tmp, own = 0;
@@ -27282,7 +27282,7 @@ int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc,
   emit_boxed_text(c, TY_EXCEPTION, xv, b);
   buf_puts(b, ", ");
   emit_str_literal(b, qm);
-  buf_printf(b, ") : %d)); })", nil_answers_name(qm));
+  buf_printf(b, ") : %d)); })", cplan_nil_responds_static(c, id, qm, include_all ? 2 : 1, argv, &(int){0}));
   return 1;
 }
 /* Emit the per-class respond_to? answer requested by CplanRespondTo.by_cls:
@@ -27324,7 +27324,7 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
   }
   if (!any) buf_puts(b, "0");
   buf_puts(b, ")");
-  if (nil_slot) buf_printf(b, " : %d", nil_answers_name(qm) || sp_streq(qm, "rationalize"));
+  if (nil_slot) buf_printf(b, " : %d", cplan_nil_responds_static(c, id, qm, include_all ? 2 : 1, argv, &(int){0}));
   buf_puts(b, "; })");
   return 1;
 }

@@ -2196,7 +2196,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   /* an exception whose class may be one that defines the name */
   if (rto.exc) {
     if (boxed) buf_puts(b, "sp_box_bool(");
-    emit_respond_to_exc_cls(c, recv, qm, argc, argv, b);
+    emit_respond_to_exc_cls(c, id, recv, qm, argc, argv, b);
     if (boxed) buf_puts(b, ")");
     return 1;
   }

@@ -68074,10 +68074,11 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
    answers as BA_TOP), called on `self.`. CRuby lets a private method be
    called on `self.`, and on any self that call runs the method the bare one
    does (it is no variable-like call, which the bare node is not marked
-   either); the bare call is the form the Kernel arms render. A send or
-   public_send's retargeted call keeps its form, as does a function that
-   reads the calling frame (the bare call's lowering reads the frame it is
-   made in), and one where the bare-call owner does not answer with
+   either); the bare call is the form the Kernel arms render. A send's call
+   of a Kernel function is one too (`self.send(:puts, a)`), as it is without
+   the `self.`. A send's call of a top-level def keeps its form, as do a
+   public_send's retargeted call, a function that reads the calling frame
+   (the bare call's lowering reads the frame it is made in), and one where the bare-call owner does not answer with
    Kernel's row on every self the tree lists (a program def, a late one, or
    a builtin class above self's chain, an undef), or where it lists no
    selves and the program defines the name or an object of it may lack
@@ -68107,13 +68108,12 @@ int desugar_self_kernel_call(Compiler *c) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !nm || is_frame_reading_function(nm) ||
-        nt_self_receiver_made(nt, id) || nt_int(nt, id, "self_kfn", 0) || nt_vis_enforce(nt, id) ||
-        nt_send_blind(nt, id)) continue;
+        nt_self_receiver_made(nt, id) || nt_int(nt, id, "self_kfn", 0) || nt_vis_enforce(nt, id)) continue;
     /* (a Kernel function, or a top-level def of the program: Object's private methods, which a bare call and a
        `self.` call reach alike; not a setter or an operator, whose form is its own; only the written `self.`, which the parser marks to
        ignore visibility: `(self).m` is a call on another receiver) */
     int kfn = is_kernel_module_function(nm);
-    int top = is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) &&
+    int top = is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) && !nt_send_blind(nt, id) &&
               call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
     if (!kfn && !top) continue;
     int sel[64], ns = cplan_bare_selves(c, id, sel, 64), keep = 0;

@@ -14778,6 +14778,11 @@ static int lr_hook_defs_tell(Compiler *c, const LrVers *x, int cls) {
   }
   return 1;
 }
+/* (one answer for the history, whichever `super` asks: kept until the late bits are made again, lr_late_make) */
+static int lr_hook_tells(Compiler *c, const LrVers *x, LrHist *y) {
+  if (!y->hook_tell) y->hook_tell = lr_hook_defs_tell(c, x, y->a) ? 2 : 1;
+  return y->hook_tell == 2;
+}
 /* Does a call at node id run on history y before its first version that surely runs, its window *w opened the first
    time it is asked (*win: -1 not yet, 0 none, 1 open)? 1 where it does, 0 where it does not or the record places no
    such version, -1 where the call has no window. With conv, an implied conversion's: one on an object of a class
@@ -14818,6 +14823,7 @@ static void lr_late_make(Compiler *c) {
     for (int h = x->first; h >= 0; h = r->hist[h].nlink) {
       LrHist *y = &r->hist[h];
       int maker = 0;
+      y->hook_tell = 0;
       /* (a method_missing's is asked by every call that misses, past any reader of its name) */
       int mm = !y->b && is_method_missing_method(x->name) && lr_first_version(y);
       /* (a compiler-made helper is no Ruby method: no send or reader of a run-time name meets it. One a send
@@ -14975,7 +14981,7 @@ static void lr_late_make(Compiler *c) {
         LrHist *y = &r->hist[h];
         if ((y->late != 1 && y->late != 5) || !lr_super_may_reach(c, site, y)) continue;
         LoadPoint q = elab_point_of(c, lr_first_version(y)->node);
-        if (q.region >= 0 && w.from.region == q.region && w.from.seq < q.seq && (y->late != 5 || lr_hook_defs_tell(c, x, y->a))) {
+        if (q.region >= 0 && w.from.region == q.region && w.from.seq < q.seq && (y->late != 5 || lr_hook_tells(c, x, y))) {
           y->late = x->late = 2;
           x->pend--;
         }
@@ -26411,7 +26417,9 @@ void elab_names_add(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !name) return;
   int had = lr_named(c, name);
-  if (r->lated >= 0) {
+  /* (only an Enumerable helper has a window of its own, elab_call_window: any other name a pass makes, a captured
+     method's wrapper, leaves the late bits as they are) */
+  if (r->lated >= 0 && lr_is_enum_helper(name)) {
     /* (the run points and what an instance's initialize may be read no late bit: with no new name they stand, where each
        helper that joins made them again) */
     if (had && r->runs_hgen == r->hgen) r->runs_hgen++;

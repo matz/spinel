@@ -638,9 +638,9 @@ static void fx_start_steps(void) {
   fx_binding_init();
   fx_location_init();
   fx_marshal_init();
-  /* a fiber runs the walker, whose frames are larger than those of AOT
-     code: the size that codegen asks for an unoptimised build */
-  sp_fiber_stack_hint((size_t)1 << 20);
+  /* Recursive calls through a block keep several walker frames live.
+     Keep the smaller reservation on a 32-bit address space. */
+  sp_fiber_stack_hint(sizeof(void *) >= 8 ? (size_t)8 << 20 : (size_t)1 << 20);
 #ifndef FX_KERNEL
   /* The fewest workers, also for a thread of the runtime itself (see
      Thread.new in fiber.c). */

@@ -473,9 +473,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`sp_fiber_current`). A fiber that Fluxpinel did not start is a root fiber,
   and it shares the frame stack of the main program. The runtime swaps
   the GC roots and the rescue handlers itself.
-- **Stack size.** Fluxpinel asks the runtime for fiber stacks of 1 MB, the size
-  that codegen asks for an unoptimised build. The walker uses more C stack
-  for each Ruby call than AOT code does.
+- **Stack size.** Fluxpinel requests 8 MiB per fiber stack on 64-bit targets
+  and 1 MiB on 32-bit targets. Recursive calls through a block keep several
+  walker frames live per Ruby call. `SPINEL_FIBER_STACK` overrides the request.
 - **Runtime variant.** spinel links a program that uses threads with the
   threaded runtime (`libspinel_rt_mt.a`, `-DSP_THREADS`). Only that
   variant has the full scheduler: `sleep` and I/O park a green thread,

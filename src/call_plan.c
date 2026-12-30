@@ -12778,9 +12778,12 @@ static int ver_first_stmt(const NodeTable *nt, int stmts);
 
 /* The selector made by conditional def lowering uses positive arm
    numbers. Before any definition runs the slot has no arm selected. */
-/* (the selector global the first arm of dispatcher def `def` tests) */
+/* (the selector global the first arm of dispatcher def `def` tests: a method_missing's arms may stand after the
+   __mm_why_enter its body was given) */
 static const char *disp_arms_selector(const NodeTable *nt, int def) {
-  int first = ver_first_stmt(nt, nt_ref(nt, def, "body"));
+  int body = nt_ref(nt, def, "body"), first = ver_first_stmt(nt, body), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n > 1 && nt_kind(nt, first) == NK_CallNode && sp_streq(nt_str(nt, first, "name"), "__mm_why_enter")) first = st[1];
   int predicate = nt_ref(nt, first, "predicate");
   int selector = nt_ref(nt, predicate, "receiver");
   return nt_kind(nt, selector) == NK_GlobalVariableReadNode ? nt_str(nt, selector, "name") : NULL;

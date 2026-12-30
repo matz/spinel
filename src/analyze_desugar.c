@@ -8147,7 +8147,9 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
           continue;
         }
       }
-      if (!flagged) continue;
+      /* The own-only arm on a class value takes a literal Symbol and false
+         (emit_cls_value_const_defined). Each candidate supplies the Symbol. */
+      if (!flagged && !(rvk0 == NK_LocalVariableReadNode && fk == NK_FalseNode)) continue;
     }
     if (nrest > 8) continue;
     CgShared *got = shareable ? cg_share_find(&sh, &key) : NULL;

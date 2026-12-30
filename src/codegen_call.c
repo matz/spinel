@@ -3192,9 +3192,22 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
   view_push_builtin_probe(id, &gap);
   view_push_typed_face(c, recv, TY_CLASS, 0);
   int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : g_core_arm_bid ? view_push_core_class_is(c, recv, g_core_arm_bid) : -1;
-  if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
+  unsigned long e0 = nt->edits, n1 = 0, r1 = 0;
+  unsigned v0 = nt->version;
+  if (block >= 0) {
+    g_nt_probe_depth++;
+    nt_node_set_ref(nt, id, "block", -1);
+    n1 = an_nt_net_edits(nt); r1 = nt->edits;
+  }
   int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->result.as_ty != TY_UNKNOWN && !gap;
-  if (block >= 0) nt_node_set_ref(nt, id, "block", block);
+  if (block >= 0) {
+    unsigned long n2 = an_nt_net_edits(nt), r2 = nt->edits;
+    unsigned v2 = nt->version;
+    nt_node_set_ref(nt, id, "block", block);
+    g_nt_probe_depth--;
+    if (n2 == n1 && v2 == v0 && nt->version == v0)
+      g_nt_transient_edits += (r1 - e0) + (nt->edits - r2);
+  }
   if (ok && vk >= 0) {
     unsigned reads = view_class_is_read(vk);
     ok = pr->result.as_ty != TY_VOID && reads && !(reads & unsettled);

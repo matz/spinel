@@ -27994,6 +27994,10 @@ typedef struct EmitUnitState {
   /* the call being emitted past its read through ENV (emit_call_env_box_read): a refusal in a call inside that one
      left the inner call's id, and the outer call was read through ENV again without end */
   int env_skip;
+  /* call_plan global override ids/flags that must unwind on longjmp */
+  int prot_declared, prot_rself_open;
+  int kernel_send_arm, kernel_send_default;
+  int dedit_send_refusal, cplan_inferring;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -28005,6 +28009,12 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
   s->env_skip = env_read_skip_mark();
+  s->prot_declared = g_prot_declared;
+  s->prot_rself_open = g_prot_rself_open;
+  s->kernel_send_arm = g_kernel_send_arm;
+  s->kernel_send_default = g_kernel_send_default;
+  s->dedit_send_refusal = g_dedit_send_refusal;
+  s->cplan_inferring = g_cplan_inferring;
   s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
@@ -28021,6 +28031,12 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
   env_read_skip_reset(s->env_skip);
+  g_prot_declared = s->prot_declared;
+  g_prot_rself_open = s->prot_rself_open;
+  g_kernel_send_arm = s->kernel_send_arm;
+  g_kernel_send_default = s->kernel_send_default;
+  g_dedit_send_refusal = s->dedit_send_refusal;
+  g_cplan_inferring = s->cplan_inferring;
   cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;

@@ -15063,6 +15063,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       /* The call on the constant has its own return type, as in GC.count. */
       nt_node_set_int(nt, arm, "enum_own", 0);
       nt_node_set_int(nt, arm, "enum_cls_own", 0);
+      /* (and its splat is split by the count of the constant's method, where the call was kept whole for a class of the
+         program whose method takes a rest: splat_rest_owner_split) */
+      nt_node_set_int(nt, arm, "splat_rest_kept", 0);
       /* (an arm that is there on the chance, a boxed value's or one beside another receiver that can answer the
          call: one the emitter has no form for, Encoding.find's of `rows.find { |r| .. }` with no name or GC.config,
          raises where it runs, emit_call_builtin_split_arm) */

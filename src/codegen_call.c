@@ -13606,6 +13606,7 @@ static int toplevel_def(Compiler *c, int id, const char *name) {
   return mi >= 0 && !c->scopes[mi].is_cmethod;
 }
 
+static int arity_call_args(Compiler *c, int id, int *argc, int *kwh);
 static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kwh) {
   const NodeTable *nt = c->nt;
   *kwh = 0;
@@ -13626,7 +13627,13 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
     if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) return -1; }
     else with_block = 1;
   }
+  return arity_call_args(c, id, argc, kwh) ? with_block : -1;
+}
+/* The count of call id's arguments, a trailing keyword hash among them. 0 where only the run knows it. */
+static int arity_call_args(Compiler *c, int id, int *argc, int *kwh) {
+  const NodeTable *nt = c->nt;
   int anode = nt_ref(nt, id, "arguments");
+  *kwh = 0;
   const int *argv = anode >= 0 ? nt_arr(nt, anode, "arguments", argc) : NULL;
   for (int i = 0; i < *argc; i++) {
     const char *at = nt_type(nt, argv[i]);
@@ -13642,9 +13649,9 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
     if (at && (ak == NK_SplatNode || ak == NK_KeywordHashNode ||
                nt_kind(nt, argv[i]) == NK_ForwardingArgumentsNode ||
                ak == NK_BlockArgumentNode))
-      return -1;
+      return 0;
   }
-  return with_block;
+  return 1;
 }
 
 /* The guard's decision: a builtin call whose positional count CRuby rejects.
@@ -13854,19 +13861,19 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
 #define POLY_ARITY_EVERY 9
 #define POLY_ARITY_MAX (POLY_ARITY_BUILTINS + 7)
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
-                           char exps[][32]);
+                           char exps[][32], char ntst[][64]);
 static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
-                           const char **tests, char exps[][32]);
+                           const char **tests, char exps[][32], char ntst[][64]);
 int builtin_arity_violation(Compiler *c, int id, int non_nil) {
   char exp[32]; int eval_recv, given;
   if (arity_violation(c, id, non_nil, exp, sizeof exp, &eval_recv, &given)) return 1;
-  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
-  return poly_arity_plan(c, id, non_nil, 0, 0, tests, exps) > 0 ? 2 : 0;
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32]; char ntst[POLY_ARITY_MAX][64];
+  return poly_arity_plan(c, id, non_nil, 0, 0, tests, exps, ntst) > 0 ? 2 : 0;
 }
 /* See codegen_internal.h. */
 int builtin_count_refused_boxed(Compiler *c, int id) {
-  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
-  return poly_arity_plan(c, id, 0, 1, 0, tests, exps) > 0;
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32]; char ntst[POLY_ARITY_MAX][64];
+  return poly_arity_plan(c, id, 0, 1, 0, tests, exps, ntst) > 0;
 }
 
 /* The operands of the raise for a count a method refuses, for their
@@ -14272,7 +14279,7 @@ static int only_paramless_cmethods(Compiler *c, const char *name) {
   return n > 0;
 }
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
-                           char exps[][32]) {
+                           char exps[][32], char ntst[][64]) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
@@ -14294,16 +14301,16 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int p
   if (comp_any_class_accessor(c, name)) return 0;
   for (int k = 0; nmm < 0 && k < c->nclasses; k++)
     if (call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
-  return poly_arity_rows(c, id, name, with_block, argc, kwh, partial, tests, exps);
+  return poly_arity_rows(c, id, name, with_block, argc, kwh, partial, tests, exps, ntst);
 }
 
 /* The builtin and native classes a boxed receiver of `name` can be, each
    with its runtime test and CRuby's range, when every one of them refuses
    `argc` arguments: how many, or 0 where one takes the count or a reopened
    class may. `partial`: the classes that refuse it, beside others that
-   take it. */
+   take it, and beside a reopened class, whose values the dispatch takes. */
 static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
-                           const char **tests, char exps[][32]) {
+                           const char **tests, char exps[][32], char ntst[][64]) {
   static const char *const CLS[POLY_ARITY_BUILTINS] = {
     "String", "Integer", "Float", "Symbol", "Array", "Hash", "Range",
     "NilClass", "TrueClass", "Time", "Rational", "Complex", "Regexp", "MatchData",
@@ -14357,7 +14364,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
        captures. Other singleton-side calls can have class-specific
        counts and cannot use this shared tag test. */
     if (sp_streq(CLS[q], "Module") && !is_instance_method_name(name)) continue;
-    if (!is_obj && reopened_owns(c, id, CLS[q], name)) return 0;
+    if (!is_obj && reopened_owns(c, id, CLS[q], name)) { if (partial) continue; return 0; }
     char exp[32]; exp[0] = 0;
     int row = !is_obj && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp);
     if (!row && obj_row) {
@@ -14410,7 +14417,6 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
      count; with bindings of other counts only, the arm the dispatch has
      none of is CRuby's ArgumentError, in the class's own range where the
      spec rows know it, else the declared counts' */
-  static char ntst[POLY_ARITY_MAX][64];
   for (int k = 0; k < c->nclasses && n < POLY_ARITY_MAX && !kwh; k++) {
     if (!c->classes[k].is_native_class || !c->classes[k].instantiated) continue;
     int mn = -1, mx = -1, takes = 0;
@@ -14427,7 +14433,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
         (argc < mn || argc > mx))
       arity_expected(exp, sizeof exp, mn, mx);
     if (!exp[0]) continue;
-    snprintf(ntst[n], sizeof ntst[n], "_t%%d.tag == SP_TAG_OBJ && _t%%d.cls_id == %d", k);
+    snprintf(ntst[n], 64, "_t%%d.tag == SP_TAG_OBJ && _t%%d.cls_id == %d", k);
     tests[n] = ntst[n];
     snprintf(exps[n], 32, "%s", exp);
     n++;
@@ -14440,8 +14446,8 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
    own range, as CRuby words it, and `fallback` (when set) raises with the
    counts the classes take together. */
 void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b) {
-  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
-  int nr = rep >= 0 ? poly_arity_rows(c, -1, name, 0, rep, 0, 1, tests, exps) : 0;
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32]; char ntst[POLY_ARITY_MAX][64];
+  int nr = rep >= 0 ? poly_arity_rows(c, -1, name, 0, rep, 0, 1, tests, exps, ntst) : 0;
   for (int q = 0; q < nr; q++) {
     buf_puts(b, q ? " else if (" : " if (");
     buf_printf(b, tests[q], tv, tv, tv);
@@ -14449,6 +14455,84 @@ void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, cons
                   "expected %s)\", (long long)_sp_bi_argc));", exps[q]);
   }
   if (fallback) buf_printf(b, "%s%s", nr ? " else " : " ", fallback);
+}
+
+/* Is call id emitted under another name than the program called it by? */
+static int call_renamed(Compiler *c, int id) {
+  return view_swap_target(c, id, 1) != NULL;
+}
+typedef struct {
+  const char *tests[POLY_ARITY_MAX];
+  char ntst[POLY_ARITY_MAX][64];
+  char exps[POLY_ARITY_MAX][32];
+  char bexps[POLY_ARITY_MAX][32];
+  int argc;
+  int may_be_bare;
+  int n;
+} PolyCountRows;
+
+static int poly_count_rows(Compiler *c, int id, const char *name, PolyCountRows *out) {
+  out->n = 0;
+  out->argc = 0;
+  out->may_be_bare = 0;
+  int kwh = 0, blk = nt_ref(c->nt, id, "block");
+  int has_barg = blk >= 0 && nt_call_has_block_arg(c->nt, id);
+  int rblk = has_barg ? resolve_forwarded_block(c, blk) : blk;
+  int rblk_is_barg = rblk >= 0 && nt_kind(c->nt, rblk) == NK_BlockArgumentNode;
+  int rblk_fe = rblk_is_barg ? nt_ref(c->nt, rblk, "expression") : -1;
+  int rblk_nil = rblk_fe >= 0 && ty_is_nil_or_void(repr_as_ty(c, rblk_fe));
+  int bare_only = has_barg && (block_arg_typed_nil(c, id) || rblk_nil ||
+                               (rblk < 0 && !g_cg.yield.proc_ref));
+  int with_block = blk >= 0 && !bare_only;
+  if (!arity_call_args(c, id, &out->argc, &kwh) || call_renamed(c, id) ||
+      (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
+  /* (`&t` may be nil, the bare call: the classes that refuse the count either way,
+     using separate native-test storage so the second query does not clobber `bare`) */
+  const char *raw_tests[POLY_ARITY_MAX]; char raw_exps[POLY_ARITY_MAX][32];
+  const char *bare[POLY_ARITY_MAX]; char bare_exps[POLY_ARITY_MAX][32]; char bare_ntst[POLY_ARITY_MAX][64];
+  int may_be_bare = with_block && has_barg &&
+                    (rblk < 0 || rblk_is_barg || nt_int(c->nt, rblk, "fwd_step", 0));
+  out->may_be_bare = may_be_bare;
+  int nb = may_be_bare ? poly_arity_rows(c, id, name, 0, out->argc, kwh, 1, bare, bare_exps, bare_ntst) : 0;
+  int nr = poly_arity_rows(c, id, name, with_block, out->argc, kwh, 1, raw_tests, raw_exps, out->ntst);
+  for (int q = 0; q < nr; q++) {
+    int bk = -1;
+    if (may_be_bare) {
+      for (int k = 0; k < nb && bk < 0; k++)
+        if (sp_streq(bare[k], raw_tests[q])) bk = k;
+      if (bk < 0) continue;
+    }
+    int o = out->n++;
+    out->tests[o] = raw_tests[q];
+    memcpy(out->exps[o], raw_exps[q], sizeof out->exps[o]);
+    if (bk >= 0) memcpy(out->bexps[o], bare_exps[bk], sizeof out->bexps[o]);
+    else out->bexps[o][0] = 0;
+  }
+  return out->n;
+}
+/* See codegen_poly.h. */
+int poly_count_needs_blk(Compiler *c, int id, const char *name) {
+  PolyCountRows r;
+  if (!poly_count_rows(c, id, name, &r) || !r.may_be_bare) return 0;
+  for (int q = 0; q < r.n; q++)
+    if (!sp_streq(r.bexps[q], r.exps[q])) return 1;
+  return 0;
+}
+/* See codegen_poly.h. */
+void emit_poly_count_raises(Compiler *c, int id, const char *name, int tv, int blk_tmp, Buf *b) {
+  PolyCountRows r;
+  if (!poly_count_rows(c, id, name, &r)) return;
+  for (int q = 0; q < r.n; q++) {
+    char msg[96]; arity_exp_message(msg, sizeof msg, r.argc, r.exps[q]);
+    buf_puts(b, " if (");
+    buf_printf(b, r.tests[q], tv, tv, tv);
+    if (r.may_be_bare && blk_tmp >= 0 && !sp_streq(r.bexps[q], r.exps[q])) {
+      char bmsg[96]; arity_exp_message(bmsg, sizeof bmsg, r.argc, r.bexps[q]);
+      buf_printf(b, ") sp_raise_cls(\"ArgumentError\", _t%d ? \"%s\" : \"%s\");", blk_tmp, msg, bmsg);
+    } else {
+      buf_printf(b, ") sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
+    }
+  }
 }
 
 /* The raise is only for the classes the plan names: a boxed value of any
@@ -14461,14 +14545,11 @@ void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, cons
    counted the name the program called, kept the classes that take it, and
    holds the receiver in a temp of its own statement, which this guard, run
    ahead in g_pre, would read before it is set. */
-static int call_renamed(Compiler *c, int id) {
-  return view_swap_target(c, id, 1) != NULL;
-}
 static int g_poly_arity_node = -1;
 static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
   if (g_poly_arity_node == id || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
-  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
-  int n = poly_arity_plan(c, id, 0, 0, !call_renamed(c, id), tests, exps);
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32]; char ntst[POLY_ARITY_MAX][64];
+  int n = poly_arity_plan(c, id, 0, 0, !call_renamed(c, id), tests, exps, ntst);
   if (n == 0) return 0;
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");

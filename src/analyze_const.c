@@ -656,6 +656,31 @@ static void an_const_removals(Compiler *c) {
   free(calls); free(names); free(supers);
 }
 
+/* Does a module that a class mixes in own a constant of leaf lf? Then which
+   holder answers depends on when the mixin runs (`include M if ...`), which
+   the reads choose at run time with flags of their own: such a name is left
+   as it was. */
+static int cw_leaf_in_mixin(Compiler *c, const char *lf) {
+  for (int j = 0; j < c->nclasses; j++) {
+    const ClassInfo *ji = &c->classes[j];
+    if (ji->nprepended_mods) return 1;
+    for (int i = 0; i < ji->nincluded_mods; i++) {
+      int m = ji->included_mods[i];
+      if (m >= 0 && m < c->nclasses && const_owned_by_class(c, m, lf)) return 1;
+    }
+    for (int i = 0; i < ji->nextended_mods; i++) {
+      int m = ji->extended_mods[i];
+      if (m >= 0 && m < c->nclasses && const_owned_by_class(c, m, lf)) return 1;
+    }
+    /* (and every mixin the load record holds, a conditional one too) */
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, j, &n);
+    for (int i = 0; i < n; i++)
+      if (mx[i].mod >= 0 ? mx[i].mod < c->nclasses && const_owned_by_class(c, mx[i].mod, lf)
+                         : mx[i].ref < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, mx[i].ref))) return 1;
+  }
+  return 0;
+}
 void an_const_presence(Compiler *c) {
   const NodeTable *nt = c->nt;
   ConstWalk w = { .c = c, .nt = nt, .clean = 1, .par = comp_parent_map(c) };
@@ -741,7 +766,7 @@ void an_const_presence(Compiler *c) {
     int par = nt_ref(nt, v, "parent");
     if (par < 0 || nt_is_const_ref_kind(nt_kind(nt, par))) continue;
     const char *lf = nt_str(nt, v, "name");
-    if (!lf) continue;
+    if (!lf || cw_leaf_in_mixin(c, lf)) continue;
     for (int i = 0; i < c->nconsts; i++) {
       const char *kn = c->consts[i].name;
       if (kn && sp_streq(const_key_leaf(kn), lf) && !an_const_read_finds(c, v, kn)) early_reads[i] |= 1;

@@ -173,7 +173,10 @@ if has_pty
     end
     m.write("done\n")
     p [:restored_after_unwind, s.gets]
+  end
 
+  # Use a fresh PTY so no earlier echo can make the master readable.
+  PTY.open do |m, s|
     # A closed wrapper cannot restore even if the slave is still open.
     wrapper = IO.for_fd(s.fileno, autoclose: false)
     begin

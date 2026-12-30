@@ -613,6 +613,10 @@ static int object_call_ivar(Compiler *c, int call, ClassInfo **out, int *mi) {
   }
   defc = ml.def_class;
   if (ml.kind != ML_ATTR || defc < 0) {
+    if (sp_streq(nm, "instance_variable_get") || is_ivar_remove_name(nm)) {
+      int an; const int *av = nt_call_args(nt, call, &an);
+      if (an == 1) return nullable_elem_ivar_in(c, cid, an_literal_name(nt, av[0]), out);
+    }
     /* a Struct / Data member's reader */
     ClassInfo *sci = NULL;
     int siv = struct_member_slot(c, cid, nm, &sci);

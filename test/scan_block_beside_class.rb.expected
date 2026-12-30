@@ -1,0 +1,45 @@
+[:bag, [/l/]]
+[:bag, ["l"]]
+[:bag, [/(l)(.)/]]
+[:bag, [/(l)(.)/]]
+[:bag, [/l/]]
+[:bag, [/(l)(.)/]]
+[:bag, [/(l)(.)/]]
+[:bag, [/l./]]
+[:bag, ["l"]]
+[:bag, [/l./]]
+[:bag, ["l"]]
+[:bag, ["l"]]
+[:bag, [/(l)/]]
+"l"
+"l"
+"l"
+"l"
+"l"
+"l"
+["l", "l"]
+["l", "a"]
+["l", "l"]
+["a", "l"]
+"hello lad"
+"hello lad"
+"hello lad"
+"hello lad"
+"l"
+"l"
+"l"
+["l", "l"]
+["a", "l"]
+"hello lad"
+"hello lad"
+"ll"
+"la"
+"l"
+"l"
+"l"
+"hello lad"
+"hello lad"
+["ll", "la"]
+["l", "l", "l"]
+["l", "l", "l"]
+[["l"], ["l"], ["l"]]

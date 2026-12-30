@@ -1,0 +1,39 @@
+true
+false
+true
+false
+false
+true
+false
+false
+[true, false, true, false, 1, 2, true, false, "Integer"]
+true
+false
+false
+#<ArgumentError: made>
+[ArgumentError, "raised"]
+false
+true
+true
+false
+true
+Integer
+"Integer"
+"Integer"
+true
+false
+#<ArgumentError: y>
+true
+false
+true
+true
+true
+1
+true
+false
+Integer
+true
+["Integer", "ArgumentError", "String"]
+"uninitialized constant Late"
+"Float"
+true

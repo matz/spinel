@@ -1,0 +1,48 @@
+val 3
+val 4
+4
+3
+3
+3
+false
+val 7
+7
+7
+6
+val w
+"W"
+"w"
+2
+3
+3
+3
+false
+10
+3
+10
+10
+"p1"
+"p2"
+[1, 2]
+"z"
+{a: 1}
+{"b" => [2]}
+[]
+6
+9
+1
+2
+true
+9
+"ab"
+TypeError: #<O:XX> is not a class/module
+NameError: uninitialized constant M::NONE
+TypeError: 3 is not a class/module
+"assignment"
+"assignment"
+"assignment"
+"assignment"
+1
+[:X]
+6
+[300]

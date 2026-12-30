@@ -1,0 +1,23 @@
+Rows == "NotImplementedError: cannot redefine FxKernel::Rows#==: FxKernel::Rows is compiled, and compiled code keeps the old method"
+Rows <=> "NotImplementedError: cannot redefine FxKernel::Rows#<=>: FxKernel::Rows is compiled, and compiled code keeps the old method"
+Rows + "NotImplementedError: cannot redefine FxKernel::Rows#+: FxKernel::Rows is compiled, and compiled code keeps the old method"
+Rows coerce :coerce
+Opts <=> "NotImplementedError: cannot redefine FxKernel::Opts#<=>: FxKernel::Opts is compiled, and compiled code keeps the old method"
+Opts == "NotImplementedError: cannot redefine FxKernel::Opts#==: FxKernel::Opts is compiled, and compiled code keeps the old method"
+Word <=> "NotImplementedError: cannot redefine FxKernel::Word#<=>: FxKernel::Word is compiled, and compiled code keeps the old method"
+Word == "NotImplementedError: cannot redefine FxKernel::Word#==: FxKernel::Word is compiled, and compiled code keeps the old method"
+Counter == "NotImplementedError: cannot redefine FxKernel::Counter#==: FxKernel::Counter is compiled, and compiled code keeps the old method"
+Counter <=> "NotImplementedError: cannot redefine FxKernel::Counter#<=>: FxKernel::Counter is compiled, and compiled code keeps the old method"
+one object "NotImplementedError: cannot redefine FxKernel::Word#==: FxKernel::Word is compiled, and compiled code keeps the old method"
+before [false, false, nil, false, 1]
+rows + 6
+plain [false, true]
+kernel word 2
+direct [true, 1]
+include? [true, 0, true]
+delete [true, 0]
+sort [[2, 1], 2]
+rows sum [:plus, :plus]
+opts [[2, 1], false, 1]
+word [[3, 1], true]
+singleton [:mine, true]

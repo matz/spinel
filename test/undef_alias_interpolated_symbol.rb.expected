@@ -1,0 +1,16 @@
+2
+2
+2
+2
+[:abcd, :undef]
+[:efgh, :undef]
+[:m3, :undef]
+[:x, :undef]
+[:y, :undef]
+[:abxy, :undef]
+[:gone, :undef]
+:sub_undef
+[NameError, "no_such_method"]
+[:outer_m, :undef]
+[:inner_m, :undef]
+:own_undef

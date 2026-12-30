@@ -1,0 +1,9 @@
+"rt_d:1:false"
+"rt_d:1:true"
+"rt_f:1:2:bottom"
+["ArgumentError", "wrong number of arguments (given 0, expected 1)"]
+["ArgumentError", "wrong number of arguments (given 1, expected 0)"]
+["ArgumentError", "wrong number of arguments (given 1, expected 0)"]
+"idx (IndexError)"
+"idx (IndexError)"
+true

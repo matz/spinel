@@ -1,0 +1,5 @@
+[:priv_def, :no_method]
+[:priv_attr, :no_method]
+[:prot_def, :no_method]
+[:prot_attr, :no_method]
+[:prep_priv, :no_method]

@@ -1888,16 +1888,16 @@ static int emit_kind_query_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, inst_of);
     else if (inst_of) {
-      buf_printf(b, "sp_poly_instance_of(_t%d, _t%d)", t, k);
+      int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;
+      const char *skip = nt_str(nt, id, "iof_skip");
+      buf_printf(b, "%s(_t%d, _t%d)", (target >= 0 || skip) ? "sp_poly_instance_of" : "sp_poly_instance_of_vis", t, k);
       NodeKind ak = nt_kind(nt, argv[0]);
       int kc = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? const_node_class_index(c, argv[0]) : -1;
       if (kc >= 0 && cplan_rt_site(c, kc) && sp_streq(nt_str(nt, argv[0], "name"), c->classes[kc].name))
         buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, kc);
       /* A boxed receiver keeps its singleton class id. Count it with
          its visible class unless the singleton itself answers the call. */
-      int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;
       if (target >= 0) {
-        const char *skip = nt_str(nt, id, "iof_skip");
         for (int ci = 0; ci < c->nclasses; ci++)
           if (c->classes[ci].is_singleton_of == target + 1 && !iof_skip_has(skip, ci))
             buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, ci);
@@ -2016,6 +2016,15 @@ static int emit_bool_and_eq_tail_arms(Compiler *c, Buf *b, const NodeTable *nt, 
   return 0;
 }
 
+/* Is argument v a keyword hash that is an operand whatever it holds: one with a key of its own? One of `**h` alone is
+   no argument where h is empty. */
+static int kwh_is_operand(const NodeTable *nt, int v) {
+  int n = 0;
+  const int *el = nt_kind(nt, v) == NK_KeywordHashNode ? nt_arr(nt, v, "elements", &n) : NULL;
+  for (int i = 0; i < n; i++) if (nt_kind(nt, el[i]) == NK_AssocNode) return 1;
+  return 0;
+}
+
 int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (emit_compare_lead_arms(c, id, name, recv, argc, argv, rt, b)) return 1;
   if (emit_builtin_recv_cmp_raise(c, name, recv, argc, argv, rt, b)) return 1;
@@ -2025,7 +2034,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
      count the truthy ones, the way the typed-array arms do (#3967). */
   if (recv >= 0 && nt_ref(nt, id, "block") < 0 && rt == TY_POLY &&
       (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-                     nt_kind(nt, argv[0]) != NK_KeywordHashNode)) &&
+                     (nt_kind(nt, argv[0]) != NK_KeywordHashNode || kwh_is_operand(nt, argv[0])))) &&
       is_quantifier(name) &&
       !user_defines_or_reads(c, name)) {
     int ta = ++g_tmp, tn = ++g_tmp, tcnt = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;
@@ -2058,15 +2067,24 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   return 0;
 }
 
-/* `x + y` on a boxed x where the program reopens Integer or Float with
-   that operator (`class Integer; alias_method :+, :plus_tenfold; end`): a
-   value of the reopened class calls the program's method, any other the
-   runtime helper, which knows only the builtin operator. Answers 0 when no
-   Integer / Float reopening defines the name. */
-static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b) {
+/* `x op y` on a boxed x where the program reopens Integer or Float with
+   that operator (`+ - * / % ** << >> & | ^`): a value of the reopened class
+   calls the program's method, any other the runtime helper, which knows only
+   the builtin operator. Answers 0 when no Integer / Float reopening defines
+   the name. */
+int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b) {
+  if (cplan_builtin_call(c, id)) return 0;
   const PolyBinOp *po = find_poly_binop(name);
-  if (!po || !(po->flags & PBO_REOPEN)) return 0;
-  const char *pfn = po->fn;
+  const char *pfn = NULL;
+  int bit_code = -1, is_shl = 0, is_shr = 0;
+  if (po && (po->flags & PBO_REOPEN)) pfn = po->fn;
+  else if (po && (po->flags & PBO_POW)) pfn = poly_pow_fn(repr_has_opt(c, recv) ? TY_POLY : repr_as_ty(c, recv));
+  else if (sp_streq(name, "<<")) is_shl = 1;
+  else if (sp_streq(name, ">>")) is_shr = 1;
+  else if (sp_streq(name, "&")) bit_code = 0;
+  else if (sp_streq(name, "|")) bit_code = 1;
+  else if (sp_streq(name, "^")) bit_code = 2;
+  else return 0;
   int mis[2] = { -1, -1 };
   static const int cn[2] = { CORE_INTEGER, CORE_FLOAT };
   for (int i = 0; i < 2; i++) {
@@ -2109,7 +2127,19 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     free(cb.p);
     buf_puts(b, "; } else ");
   }
-  buf_printf(b, "_t%d = %s(_t%d, _t%d); ", tr, pfn, ta, tb);
+  if (is_shl) {
+    char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
+    buf_printf(b, "_t%d = ", tr);
+    emit_poly_shl_call(c, id, &arg, ta, tbn, b);
+    buf_puts(b, "; ");
+  } else if (is_shr) {
+    buf_printf(b, "_t%d = sp_poly_shr(_t%d, _t%d); ", tr, ta, tb);
+  } else if (bit_code >= 0) {
+    buf_printf(b, "_t%d = %s(_t%d, _t%d, %d); ", tr,
+               bsub_op_call(c, id, name) ? "sp_poly_bsub_bitop" : "sp_poly_bitop", ta, tb, bit_code);
+  } else {
+    buf_printf(b, "_t%d = %s(_t%d, _t%d); ", tr, pfn, ta, tb);
+  }
   /* the consumer's form: the boxed value, or unboxed into its slot */
   Repr wr = repr_of(c, id);
   TyKind want = wr.as_ty;
@@ -2557,6 +2587,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   switch (ok) {
   case OPK_SHL:
     if (rt == TY_POLY && argc == 1) {
+      if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) { c->args_in_call = recv; return 1; }
       buf_puts(b, cplan_builtin_call(c, id) ? "sp_poly_shl_builtin("
                 : bsub_op_call(c, id, name) ? "sp_poly_bsub_op(\"<<\", sp_poly_shl, "
                                             : "sp_poly_shl(");
@@ -2601,6 +2632,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       rt != TY_TIME && rt != TY_STR_RANGE &&
       !(rt == TY_STRING && is_add_or_mul(name)) &&
       !((ty_is_array(rt) || rt == TY_POLY_ARRAY) && (is_mul_op(name) || is_minus_op(name)))) {
+    if (rt == TY_POLY && sp_streq(name, "!=") && class_ne_uses_poly_dispatch(c, id) &&
+        emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && poly_binop_reopened_elsewhere(c, id, name) && emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;
     const PolyBinOp *po = find_poly_binop(name);

@@ -1818,7 +1818,7 @@ static int poly_kind_answers_held(TyKind k, const char *name, int argc, int blk)
 /* Does poly_kind_arms_open open for call id: is there a kind whose row, or whose class's public method, it asks? */
 int poly_kind_arms_wanted(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   if (!name || nt_ref(nt, id, "receiver") < 0 || nt_call_has_block_arg(nt, id) || g_argov.n + 8 > MAX_ARG_OVERRIDE) return 0;
   int argc; const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
@@ -1844,7 +1844,7 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   const NodeTable *nt = c->nt;
   memset(pa, 0, sizeof *pa);
   if (!poly_kind_arms_wanted(c, id)) return 0;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block") >= 0;
   int argc; (void)call_args(nt, id, &argc);
   int tv = hoist_boxed_rooted(c, recv);

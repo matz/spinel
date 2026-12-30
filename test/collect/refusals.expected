@@ -216,6 +216,10 @@ spinel: test/reject/alias_inherited_def_undefined_below/sub.rb:2: load model: th
 spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_private_between.rb [promote] rc=1
 spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_interpolated_dynamic_symbol.rb [default] rc=1
+spinel: test/reject/alias_interpolated_dynamic_symbol.rb:6: `alias` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/alias_interpolated_dynamic_symbol.rb [promote] rc=1
+spinel: test/reject/alias_interpolated_dynamic_symbol.rb:6: `alias` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/alias_kept_shadowed_by_prepend.rb [default] rc=1
 spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
 == test/reject/alias_kept_shadowed_by_prepend.rb [promote] rc=1
@@ -1191,11 +1195,9 @@ spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a P
 == test/reject/class_eval_proc_own_module_new.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_respond_guard_alias_receiver.rb [default] rc=1
-spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_respond_guard_alias_receiver.rb [promote] rc=1
-spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_respond_guard_attr_receiver.rb [default] rc=1
@@ -2432,6 +2434,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_through_an_alias.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_through_an_alias.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_run_by_instance_eval_send.rb [default] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_run_by_instance_eval_send.rb [promote] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_string_parameter_a_default_holds.rb [default] rc=1
 spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2502,6 +2508,102 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_method_missing_class_include_under_if.rb:12: a class-side call of `x` with a class-side method_missing, where a private `x` of module Q, mixed into Class under a condition, may hide the public method
 == test/reject/class_method_missing_class_include_under_if.rb [promote] rc=1
 spinel: test/reject/class_method_missing_class_include_under_if.rb:12: a class-side call of `x` with a class-side method_missing, where a private `x` of module Q, mixed into Class under a condition, may hide the public method
+== test/reject/class_method_missing_object_extend_after_cond_include.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_after_cond_include.rb:4: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_after_cond_include.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_after_cond_include.rb:4: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_body_arg_call.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_arg_call.rb:7: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_arg_call.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_arg_call.rb:7: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_class_word.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_class_word.rb:6: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_class_word.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_class_word.rb:6: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_hook_dsm.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_hook_dsm.rb:8: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_hook_dsm.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_hook_dsm.rb:8: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_hook_later.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_hook_later.rb:6: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_hook_later.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_hook_later.rb:6: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_inherited.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_inherited.rb:8: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_inherited.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_inherited.rb:8: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_later_include.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_later_include.rb:9: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_later_include.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_later_include.rb:9: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_method_added.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_method_added.rb:7: a class-side call of `zorp` with a class-side method_missing, where the `zorp` of module R, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_method_added.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_method_added.rb:7: a class-side call of `zorp` with a class-side method_missing, where the `zorp` of module R, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_removed.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_removed.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_removed.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_removed.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_cond_include_through.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_cond_include_through.rb:7: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_cond_include_through.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_cond_include_through.rb:7: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_hook_later_def.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_hook_later_def.rb:7: a class-side call of `blorp` that an extended module's private `blorp` sends to a class-side method_missing the record cannot show is defined at the call
+== test/reject/class_method_missing_object_extend_hook_later_def.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_hook_later_def.rb:7: a class-side call of `blorp` that an extended module's private `blorp` sends to a class-side method_missing the record cannot show is defined at the call
+== test/reject/class_method_missing_object_extend_hook_later_extend.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_hook_later_extend.rb:7: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_hook_later_extend.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_hook_later_extend.rb:7: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_own_extend_object.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_own_extend_object.rb:8: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_own_extend_object.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_own_extend_object.rb:8: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_prepend_later.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_prepend_later.rb:8: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_prepend_later.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_prepend_later.rb:8: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_prepend_repeat.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_prepend_repeat.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_prepend_repeat.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_prepend_repeat.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_private_meets_uncertain.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_private_meets_uncertain.rb:17: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets another extended module whose `x` the record cannot tell at the call
+== test/reject/class_method_missing_object_extend_private_meets_uncertain.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_private_meets_uncertain.rb:17: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets another extended module whose `x` the record cannot tell at the call
+== test/reject/class_method_missing_object_extend_protected.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_protected.rb:8: a class-side call of `blorp` with a class-side method_missing, where the protected `blorp` of module Q, which an extend places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_protected.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_protected.rb:8: a class-side call of `blorp` with a class-side method_missing, where the protected `blorp` of module Q, which an extend places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_public.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_public.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
+== test/reject/class_method_missing_object_extend_public.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_public.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
+== test/reject/class_method_missing_object_extend_public_class_method.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_public_class_method.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets a class-side entry of the name on K
+== test/reject/class_method_missing_object_extend_public_class_method.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_public_class_method.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets a class-side entry of the name on K
+== test/reject/class_method_missing_object_extend_send.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_send.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
+== test/reject/class_method_missing_object_extend_send.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_send.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
+== test/reject/class_method_missing_object_extend_under_if_rescued.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_under_if_rescued.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_under_if_rescued.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_under_if_rescued.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_vis_unknown.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_vis_unknown.rb:12: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_vis_unknown.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_vis_unknown.rb:12: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_word_var_class.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+== test/reject/class_method_missing_object_extend_word_var_class.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+== test/reject/class_method_missing_object_extend_word_var_cond.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+== test/reject/class_method_missing_object_extend_word_var_cond.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
@@ -3773,10 +3875,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [default] rc=1
-spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
+spinel: test/reject/file_read_other_options.rb:6: unsupported File.read options
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [promote] rc=1
-spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
+spinel: test/reject/file_read_other_options.rb:6: unsupported File.read options
 spinel: 1 refusal, nothing written
 == test/reject/forward_args_builtin_destructure.rb [default] rc=1
 spinel: test/reject/forward_args_builtin_destructure.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
@@ -4524,6 +4626,12 @@ spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that ass
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
 == test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb [promote] rc=1
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
+== test/reject/mixin_ivar_instance_method_bind_call.rb [default] rc=1
+spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
+== test/reject/mixin_ivar_instance_method_bind_call.rb [promote] rc=1
+spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
 == test/reject/module_clone_copy_local.rb [default] rc=1
 spinel: test/reject/module_clone_copy_local.rb:5: dup or clone of a Class or Module (a new anonymous copy of it)
 spinel: 1 refusal, nothing written
@@ -4584,18 +4692,50 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/native_struct_bare_leaf_collision.rb:10: this class shares its name with a native class declared under a qualified path (constant lookups are leaf-keyed, so the two would merge); rename the class
 == test/reject/native_struct_bare_leaf_collision.rb [promote] rc=1
 spinel: test/reject/native_struct_bare_leaf_collision.rb:10: this class shares its name with a native class declared under a qualified path (constant lookups are leaf-keyed, so the two would merge); rename the class
+== test/reject/nested_define_method_replaces_attr_reader.rb [default] rc=1
+spinel: test/reject/nested_define_method_replaces_attr_reader.rb:8: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_define_method_replaces_attr_reader.rb [promote] rc=1
+spinel: test/reject/nested_define_method_replaces_attr_reader.rb:8: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_define_method_replaces_attr_writer.rb [default] rc=1
+spinel: test/reject/nested_define_method_replaces_attr_writer.rb:5: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_define_method_replaces_attr_writer.rb [promote] rc=1
+spinel: test/reject/nested_define_method_replaces_attr_writer.rb:5: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_define_method_replaces_instance_reader.rb [default] rc=1
 spinel: test/reject/nested_define_method_replaces_instance_reader.rb:5: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_define_method_replaces_instance_reader.rb [promote] rc=1
 spinel: test/reject/nested_define_method_replaces_instance_reader.rb:5: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_define_method_replaces_module_alias_attr.rb [default] rc=1
+spinel: test/reject/nested_define_method_replaces_module_alias_attr.rb:12: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_define_method_replaces_module_alias_attr.rb [promote] rc=1
+spinel: test/reject/nested_define_method_replaces_module_alias_attr.rb:12: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_define_method_replaces_subclass_attr.rb [default] rc=1
+spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_define_method_replaces_subclass_attr.rb [promote] rc=1
+spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [default] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [promote] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [default] rc=1
 spinel: test/reject/nested_definer_replaces_class_reader.rb:7: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [promote] rc=1
 spinel: test/reject/nested_definer_replaces_class_reader.rb:7: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_replaces_extended_alias_attr.rb [default] rc=1
+spinel: test/reject/nested_definer_replaces_extended_alias_attr.rb:14: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_replaces_extended_alias_attr.rb [promote] rc=1
+spinel: test/reject/nested_definer_replaces_extended_alias_attr.rb:14: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_inherited_reader.rb [default] rc=1
 spinel: test/reject/nested_definer_replaces_inherited_reader.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_inherited_reader.rb [promote] rc=1
 spinel: test/reject/nested_definer_replaces_inherited_reader.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_replaces_module_alias_past_64_names.rb [default] rc=1
+spinel: test/reject/nested_definer_replaces_module_alias_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_replaces_module_alias_past_64_names.rb [promote] rc=1
+spinel: test/reject/nested_definer_replaces_module_alias_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_replaces_singleton_attr_reader.rb [default] rc=1
+spinel: test/reject/nested_definer_replaces_singleton_attr_reader.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_replaces_singleton_attr_reader.rb [promote] rc=1
+spinel: test/reject/nested_definer_replaces_singleton_attr_reader.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nilable_integer_aset_in_masgn.rb [default] rc=1
 spinel: test/reject/nilable_integer_aset_in_masgn.rb:4: unsupported multiple assignment index target non-array/hash: node N (MultiWriteNode)
 spinel: 1 refusal, nothing written
@@ -5250,12 +5390,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/sclass_prepend_module_new_nesting.rb [promote] rc=1
 spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
-== test/reject/self_class_new_before_extend.rb [default] rc=1
-spinel: test/reject/self_class_new_before_extend.rb:5: self.class.new that may run before a module with another `new` is mixed into the class
-spinel: 1 refusal, nothing written
-== test/reject/self_class_new_before_extend.rb [promote] rc=1
-spinel: test/reject/self_class_new_before_extend.rb:5: self.class.new that may run before a module with another `new` is mixed into the class
-spinel: 1 refusal, nothing written
 == test/reject/send_class_side_super_does_more.rb [default] rc=1
 spinel: test/reject/send_class_side_super_does_more.rb:9: Logged.send: unsupported `super` in a program-defined `send`: it reaches Object#send, which a program method cannot call yet (only a `send` that passes its parameters straight to `super` is supported, in a program with no other `send` of its own)
 spinel: 1 refusal, nothing written
@@ -5450,6 +5584,48 @@ spinel: 1 refusal, nothing written
 == test/reject/string_split_local_each_rescue_modifier_retry.rb [promote] rc=1
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_alias_respond_to_missing_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_alias_respond_to_missing_subject.rb:12: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_alias_respond_to_missing_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_alias_respond_to_missing_subject.rb:12: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_alias_to_str_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_alias_to_str_subject.rb:12: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_alias_to_str_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_alias_to_str_subject.rb:12: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_class_to_str_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_class_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_class_to_str_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_class_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_exception_to_str_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_exception_to_str_subject.rb:15: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_exception_to_str_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_exception_to_str_subject.rb:15: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_respond_to_missing_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_respond_to_missing_subject.rb:13: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_respond_to_missing_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_respond_to_missing_subject.rb:13: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_rest_eqq_descendant.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_rest_eqq_descendant.rb:8: a String subclass value as a case matcher where a class below it has a === that the boxed match cannot call
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_rest_eqq_descendant.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_rest_eqq_descendant.rb:8: a String subclass value as a case matcher where a class below it has a === that the boxed match cannot call
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_to_str_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_to_str_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
 == test/reject/stringio_clone_hook_freeze.rb [default] rc=1
 spinel: test/reject/stringio_clone_hook_freeze.rb:7: clone with arguments of a StringIO subclass that has a copy hook
 spinel: 1 refusal, nothing written
@@ -5548,18 +5724,6 @@ spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initiali
 == test/reject/struct_aset_reader_method_and_attr.rb [promote] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [default] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [promote] rc=0
-== test/reject/struct_base_each_enumerable.rb [default] rc=1
-spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_enumerable.rb [promote] rc=1
-spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_map_splat.rb [default] rc=1
-spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_map_splat.rb [promote] rc=1
-spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_member_def.rb [default] rc=1
-spinel: test/reject/struct_base_each_member_def.rb:11: Enumerable#each_with_index on a Struct whose each the program writes is not supported
-== test/reject/struct_base_each_member_def.rb [promote] rc=1
-spinel: test/reject/struct_base_each_member_def.rb:11: Enumerable#each_with_index on a Struct whose each the program writes is not supported
 == test/reject/struct_base_each_super.rb [default] rc=1
 spinel: test/reject/struct_base_each_super.rb:11: super in a Struct's each below an each the program writes is not supported
 == test/reject/struct_base_each_super.rb [promote] rc=1
@@ -5732,6 +5896,14 @@ spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclas
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later_module.rb [promote] rc=1
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_constant_path_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_path_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_from_maker_arg_later.rb [default] rc=1
 spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_from_maker_arg_later.rb [promote] rc=1
@@ -5838,6 +6010,14 @@ spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass misma
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
 == test/reject/superclass_mismatch_send_const_set.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
+== test/reject/superclass_path_multi_assigned.rb [default] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/superclass_path_multi_assigned.rb [promote] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1
@@ -6226,6 +6406,34 @@ spinel: test/reject/toplevel_include_yield_ivar_target.rb:8: an instance variabl
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
 == test/reject/undef_in_lambda_or_proc_body.rb [promote] rc=1
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
+== test/reject/undef_interpolated_ambiguous_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_ambiguous_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_array_to_s_redefined.rb [default] rc=1
+spinel: test/reject/undef_interpolated_array_to_s_redefined.rb:9: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_array_to_s_redefined.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_array_to_s_redefined.rb:9: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias.rb [default] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias.rb:10: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias.rb:10: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias_call.rb [default] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias_call.rb:8: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias_call.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias_call.rb:8: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_send_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_send_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_symbol.rb [default] rc=1
+spinel: test/reject/undef_interpolated_dynamic_symbol.rb:6: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_symbol.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_dynamic_symbol.rb:6: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_forwarding_send_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_forwarding_send_const.rb:11: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_forwarding_send_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_forwarding_send_const.rb:11: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_runtime_name_attr.rb [default] rc=1
 spinel: test/reject/undef_runtime_name_attr.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
 spinel: 1 refusal, nothing written

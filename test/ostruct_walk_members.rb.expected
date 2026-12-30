@@ -1,0 +1,80 @@
+{name: "John", age: 70, h: {a: [1, {b: 2}]}}
+{"name" => "John", "age" => "70", "h" => "{a: [1, {b: 2}]}"}
+{name: 1, age: 1, h: 1}
+[:name, :age, :h]
+wrong element type Symbol (expected array)
+element has wrong array length (expected 2, was 1)
+name="John"
+age=70
+h={a: [1, {b: 2}]}
+true
+OpenStruct
+[:name, "John"]
+[:age, 70]
+[:h, {a: [1, {b: 2}]}]
+{name: "John"}
+{age: 70}
+{h: {a: [1, {b: 2}]}}
+70
+nil
+true
+:name
+:h
+["John", :name]
+[70, :age]
+[{a: [1, {b: 2}]}, :h]
+Enumerator
+3
+[:name, "John"]
+true
+[[:name, "John"], [:age, 70], [:h, {a: [1, {b: 2}]}]]
+[:name, :age, :h]
+[[0, :name], [1, :age], [2, :h]]
+{name: String, age: Integer, h: Hash}
+#<OpenStruct>
+{}
+RuntimeError
+"70"
+"John"
+"John"
+nil
+nil
+2
+6
+5
+1
+1 is not a symbol nor a string
+String does not have #dig method
+6
+"John"
+name h o 
+true
+{"name" => 0, "h" => 0, "o" => 0}
+:name
+q 
+true
+{"q" => 0}
+:q
+a b 
+true
+{"a" => 0, "b" => 0}
+:a
+own 
+:answer
+{"own" => 0}
+:own
+3
+"John"
+1
+7
+2
+true
+undefined method 'each_pair' for an instance of Integer
+nil
+nil
+{name: 1, h: 1, o: 1}
+true
+1
+2
+true
+true

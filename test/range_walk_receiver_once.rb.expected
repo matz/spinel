@@ -1,0 +1,10 @@
+slice: 1
+cons: 1
+inject: 1
+inject0: 1
+sum: 1
+sum br: 1
+find_index: 1
+sort_by: 1
+1..5
+slice v: 1

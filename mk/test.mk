@@ -1,4 +1,11 @@
 # ---- Test ----
+.PHONY: \
+	backtrace-test bench check-stores-test clean-test-results cli-opts-test defer-refusals-test \
+	ext-cruby-test ext-test gap-check gc-locality-test gc-minor-test gc-phases-test gc-stress-test \
+	inline-rbs-test int-min-test link-names-test no-alloc-report-test no-bigint-test \
+	rbs-seed-test rbs-test re-lit-test reach-test regen-expected regen-expected-err regen-rbs-expected \
+	reject-test share-strings-test test test-corpus test-corpus-summary test-run \
+	thread-puts-test threaded-render-test
 
 TESTS := $(wildcard test/*.rb)
 # Build-incompatible: regexp_unicode_casefold, regexp_unicode_ctype and
@@ -469,7 +476,7 @@ BENCH_PJOBS = $(if $(filter -j%,$(MAKEFLAGS)),1,$(NPROC))
 test-run: tag-check-test
 tag-check-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-tagcheck.XXXXXX); ok=1; n=0; \
-	for t in $$(grep -l 'require_relative' test/*.rb) $(wildcard test/*/main.rb); do \
+	for t in $(call rb_grep,-l 'require_relative',test) $(wildcard test/*/main.rb); do \
 	  n=$$((n + 1)); \
 	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
 	  if ! grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err"; then \
@@ -680,6 +687,14 @@ dropped-file-ivar-set-test: $(SPINEL)
 	@SPINEL="$(SPINEL)" sh tools/dropped_file_ivar_set_test.sh
 
 test-run: dropped-file-ivar-set-test
+
+# A chain of 80 autoloads registered subclass first loads superclass first.
+# One of test-run's legs.
+.PHONY: autoload-long-chain-test
+autoload-long-chain-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/autoload_long_chain_test.sh
+
+test-run: autoload-long-chain-test
 
 # A super's Object#inspect shows the ivars only of a class an inspect reaches:
 # one never inspected keeps no ivar rank. One of test-run's legs.

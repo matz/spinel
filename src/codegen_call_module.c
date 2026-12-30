@@ -398,7 +398,7 @@ static int kwh_enc_value(const NodeTable *nt, int v) {
   return KWH_ENC_NONE;
 }
 
-static int kwh_read_encoding(const NodeTable *nt, int kwh) {
+static int kwh_read_options(const NodeTable *nt, int kwh, int *universal) {
   if (kwh < 0 || nt_kind(nt, kwh) != NK_KeywordHashNode) return KWH_ENC_NONE;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   if (en == 0) return KWH_ENC_NONE;
@@ -408,6 +408,16 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
     if (nt_kind(nt, els[i]) != NK_AssocNode) return KWH_ENC_NONE;
     int k = nt_ref(nt, els[i], "key"), v = nt_ref(nt, els[i], "value");
     const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+    if (en == 1 && kn && sp_streq(kn, "mode") && v >= 0 && nt_kind(nt, v) == NK_StringNode) {
+      const char *mode = nt_str(nt, v, "content");
+      if (mode && sp_streq(mode, "rb")) return KWH_ENC_BINARY;
+      if (mode && sp_streq(mode, "r")) return KWH_ENC_DEFAULT;
+    }
+    if (en == 1 && universal && kn && sp_streq(kn, "universal_newline") && v >= 0 &&
+        (nt_kind(nt, v) == NK_TrueNode || nt_kind(nt, v) == NK_FalseNode)) {
+      *universal = nt_kind(nt, v) == NK_TrueNode;
+      return KWH_ENC_DEFAULT;
+    }
     if (!kn || (!sp_streq(kn, "encoding") && !sp_streq(kn, "external_encoding") &&
                 !sp_streq(kn, "internal_encoding"))) return KWH_ENC_NONE;
     int e = kwh_enc_value(nt, v);
@@ -432,7 +442,7 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
    encoding: a literal one (enc_lit, KWH_ENC_*) or the node read at run time
    (enc_rt, -1 for none). */
 typedef struct {
-  int path, mode, str_mode, perm, int_mode, poly_mode, enc_lit, enc_rt;
+  int path, mode, str_mode, perm, flags, int_mode, poly_mode, enc_lit, enc_rt;
 } FileOpenSite;
 
 /* The permission bits, an sp_oint (nil is CRuby's default) */
@@ -446,11 +456,15 @@ static void emit_perm_expr(Compiler *c, int n, Buf *b) {
 
 /* The open itself, an sp_File * */
 static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
-  if (s->poly_mode) {
-    buf_puts(b, "sp_File_open_val(");
+  if (s->poly_mode || s->flags >= 0) {
+    buf_puts(b, s->flags >= 0 ? "sp_File_open_val_flags(" : "sp_File_open_val(");
     emit_path_expr(c, s->path, b); buf_puts(b, ", ");
-    emit_boxed(c, s->mode, b); buf_puts(b, ", ");
+    if (s->int_mode) { buf_puts(b, "sp_box_int("); emit_int_expr(c, s->mode, b); buf_puts(b, ")"); }
+    else if (s->str_mode >= 0) emit_boxed(c, s->str_mode, b);
+    else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ", ");
     if (s->perm >= 0) emit_perm_expr(c, s->perm, b); else buf_puts(b, "sp_oint_nil()");
+    if (s->flags >= 0) { buf_puts(b, ", "); emit_perm_expr(c, s->flags, b); }
     buf_puts(b, ")");
   }
   else if (s->int_mode) {
@@ -515,10 +529,16 @@ static int emit_file_read_arm(Compiler *c, int id, const NodeTable *nt, int is_b
                               int argc, const int *argv, Buf *b) {
   int read_bin = 0, read_utf8 = 0;
   if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
-    int enc = kwh_read_encoding(nt, argv[argc - 1]);
+    int universal = 0;
+    int enc = kwh_read_options(nt, argv[argc - 1], argc == 2 ? &universal : NULL);
+    if (universal) {
+      buf_puts(b, "sp_str_newline_apply(");
+      emit_file_read_arm(c, id, nt, 0, 1, argv, b);
+      buf_puts(b, ", 1)");
+      return 1;
+    }
     if (enc == KWH_ENC_NONE) {
-      unsupported_feature(c, id, "File.read with options other than an "
-                          "encoding (UTF-8 or BINARY) is not supported");
+      unsupported_feature(c, id, "unsupported File.read options");
       buf_puts(b, "\"\"");
       return 1;
     }
@@ -826,7 +846,7 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
     buf_puts(b, ")");
     return;
   }
-  FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
+  FileOpenSite fo = { .flags = -1, .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
   int kw_mode = -1;
   if (argc >= 2 && kwh >= 0) {
     int ev = kwh_lookup(nt, kwh, "external_encoding");
@@ -835,6 +855,7 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
     NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
     if (!fo.enc_lit && (repr_var_read_kind(evk) || evk == NK_StringNode)) fo.enc_rt = ev;
     kw_mode = struct_kwarg_value(c, kwh, "mode");
+    fo.flags = struct_kwarg_value(c, kwh, "flags");
   }
   int mnode = kw_mode >= 0 ? kw_mode : argc >= 2 ? argv[1] : -1;
   fo.mode = mnode;
@@ -1898,6 +1919,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     {"daemon",            PROCOP_DAEMON,       0, -1, NULL,                             0},
     {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
     {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
+    {"__sp_system_redir_err", MOD_LIT0,        0,  0, "sp_process_system_redir_err()",  0},
   };
   const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
   if (!arm) return 0;
@@ -2961,7 +2983,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       const char *view = nt_str(nt, id, "enum_yield_view");
       if (view) {
         buf_puts(b, "sp_Enumerator_to_a_yielded("); emit_expr(c, recv, b);
-        buf_printf(b, ", %d)", sp_streq(view, "args")); return 1;
+        buf_printf(b, ", %d)", !sp_streq(view, "first")); return 1;
       }
       buf_puts(b, "sp_Enumerator_to_a("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1;
     }

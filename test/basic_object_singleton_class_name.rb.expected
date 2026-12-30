@@ -1,0 +1,30 @@
+none
+undefined method 'foo' for #<BasicObject:XX>
+BasicObject
+undefined method 'foo' for an instance of BasicObject
+undefined method 'foo' for #<BasicObject:XX>
+undefined method '%' for #<BasicObject:XX>
+undefined method '%s' for #<BasicObject:XX>
+undefined method 'foo' for an instance of Blank
+undefined method 'foo' for #<Blank:XX>
+undefined method '%' for #<Blank:XX>
+undefined method 'foo' for #<Object:XX>
+undefined method 'foo' for an instance of Blank
+BasicObject
+Blank
+Object
+BasicObject
+true
+"BasicObject"
+nil
+true
+true
+true
+true
+#<BasicObject:XX>
+true
+false
+true
+false
+"BasicObject__blank"
+Object

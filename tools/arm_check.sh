@@ -19,8 +19,7 @@ SP=$ROOT/bin/spinel
 JOBS=${ARM_CHECK_JOBS:-$(sp_nproc)}
 OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-arm-check.XXXXXX")
 PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-arm-check-parts.XXXXXX")
-{ ls test/*.rb benchmark/*.rb packages/*/test/*.rb 2>/dev/null
-  [ -f build/optcarrot-single.rb ] && echo build/optcarrot-single.rb; } |
+tools/corpus.sh |
   xargs -P "$JOBS" -I{} sh -c '
     k=$(printf %s "$1" | tr / _)
     "$2" -c --no-line-map --arm-check "$1" -o "$3/$k.on.c" 2>"$3/$k.err" >/dev/null

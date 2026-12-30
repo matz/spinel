@@ -1,0 +1,40 @@
+3
+3
+3
+[:put, 1, nil]
+[:put, 2, 10]
+[[1], :walked]
+[[1], :walked]
+:bag
+:bag
+:bag
+[:put2, 1, nil]
+[:put2, 2, 10]
+[[2, 3], :walked2]
+[[2, 3], :walked2]
+9
+9
+[:bag, :own]
+[:bag, :own]
+"q"
+[:mine, 1]
+[[9], :own]
+[[2, 3], :walked2]
+:bag
+:bag
+:bag
+[:put2, 4, nil]
+[[2, 3], :walked2]
+9
+9
+[:kid, :own]
+:kid
+:kid
+9
+[:kid, :own]
+"again"
+"again"
+:kid
+[:first, :put, :walk]
+[:first, :other]
+[:first, :log, :put, :walk]

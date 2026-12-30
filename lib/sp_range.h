@@ -396,6 +396,7 @@ static inline sp_StrRange sp_srange_value(const void *box) { return *(const sp_S
 static inline const char *sp_srange_first(sp_StrRange r) { return r.first ? r.first->data : NULL; }
 static inline const char *sp_srange_last(sp_StrRange r) { return r.last ? r.last->data : NULL; }
 sp_StrArray *sp_srange_to_a(sp_StrRange r);
+sp_StrArray *sp_srange_members(const char *first, const char *last, sp_int excl);
 sp_StrArray *sp_srange_first_n(sp_RbVal box, sp_int n, int take);
 sp_bool sp_srange_eq(sp_StrRange a, sp_StrRange b);
 sp_bool sp_srange_cover(sp_StrRange r, const char *x);

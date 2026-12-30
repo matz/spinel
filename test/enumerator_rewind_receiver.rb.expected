@@ -1,0 +1,16 @@
+min_by n: 3
+max_by n: 3
+each_slice: 3
+each_cons: 3
+map: 3
+select: 3
+min_by: 3
+with_index: 3
+each_with_index: 3
+nested: 3
+cycle: 3
+g min_by n: 3
+g each_slice: 3
+g map: 3
+walk: 1
+walk2: 1

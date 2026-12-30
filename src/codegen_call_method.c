@@ -571,7 +571,9 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     return;
   }
   const char *ow = "Object"; char sep = '#';
-  int om = m->origin_module_ci - 1, owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
+  int om = m->origin_module_ci - 1;
+  if (m->is_cmethod && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) om = -1;
+  int owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
   /* an alias of an inherited def is a method of its own class made of the
      def, whose owner (as CRuby renders it) is the def's class */
   int ali = 0;
@@ -663,10 +665,10 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     else buf_puts(&d, wn);
   }
   /* the block parameter, last, as CRuby renders it (`&blk`; `&` anonymous);
-     not the one a proc-form clone, a builtin's wrapper or a super's block forwarding takes, which the
-     program never wrote */
+     not the one a proc-form clone, a builtin's wrapper, a super's block forwarding or a mixin's method behind an
+     object's own takes, which the program never wrote */
   if (m->blk_param && !bam && !sp_streq(m->blk_param, "__pf_blk") && !sp_streq(m->blk_param, "__bam_b") &&
-      !sp_streq(m->blk_param, "__sblk__")) {
+      !sp_streq(m->blk_param, "__sblk__") && !sp_streq(m->blk_param, "__sg_blk")) {
     const LocalVar *blv = m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
     buf_printf(&d, "%s&%s", m->nparams ? ", " : "", (blv ? lv_wname(c->nt, blv) : m->blk_param));
   }
@@ -5280,7 +5282,7 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
        receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
        too, as the wrapper's plan says it may lack the name) */
     if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || (repr_as_ty(c, recv) == TY_CLASS && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))))
+                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
       emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);

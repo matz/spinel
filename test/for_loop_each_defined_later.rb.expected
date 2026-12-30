@@ -1,0 +1,29 @@
+3
+9
+[1, 2]
+[9]
+[1, 2]
+[3, 4]
+[[1, 2], [3, 4]]
+[9, 8]
+[6, nil]
+[[9, 8], [6, nil]]
+[9, [8, 7]]
+[6, []]
+1
+[1]
+2
+[2]
+"undefined method 'each' for an instance of Bag5"
+[7]
+1
+[1]
+7
+1
+[7, 1]
+[1, 2]
+[1, 2]
+"undefined method 'each' for an instance of Bag7"
+"undefined method 'each' for an instance of Bag7"
+nil
+8

@@ -1,0 +1,25 @@
+class PrrhShop
+  def create: (Hash[String, untyped] body) -> String
+  def open: (Hash[String, untyped] body) -> String
+  def merge_into: (Hash[String, untyped] body) -> Integer
+  def create_any: (Hash[untyped, untyped] body) -> String
+  def create_arr: (Array[untyped] items) -> String
+  def create_kw: (body: Hash[String, untyped]) -> String
+  def create_kw_arr: (items: Array[untyped]) -> String
+  def take_num: (n: Integer) -> Integer
+  def self.s_create: (Hash[String, untyped] body) -> String
+  def self.s_create_kw: (body: Hash[String, untyped]) -> String
+end
+
+class PrrhOther
+  def create: (Hash[String, String] body) -> String
+  def create_arr: (Array[Integer] items) -> String
+  def self.s_create: (Hash[String, String] body) -> String
+end
+
+class PrrhProd
+  def self.make_ss: () -> Hash[String, String]
+  def self.make_si: () -> Hash[String, Integer]
+  def self.make_sp: () -> Hash[String, untyped]
+  def self.make_ia: () -> Array[Integer]
+end

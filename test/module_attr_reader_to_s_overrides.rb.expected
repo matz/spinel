@@ -1,0 +1,4 @@
+[[:priv, [[:to_s]]], [:reader, [:to_s]], :custom_meval, [:mm, :attr, [:to_s]]]
+[:method_missing, :run]
+true
+["still_desugared", "still_desugared"]

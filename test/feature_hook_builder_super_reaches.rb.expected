@@ -1,0 +1,18 @@
+Ret.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Ret in a class body
+Empty.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Empty in a class body
+Ext.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Ext in a class body
+Dflt.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Dflt in a class body
+[]
+[:a, :b, :c, :d, :e]
+[:qa, :qb, :qc, :qd, :qe, :qf, :qg]
+[]
+Bo.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Bo in a class body
+Bk.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Bk in a class body
+Po.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Po in a class body
+Ol.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Ol in a class body
+Rs.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Rs in a class body
+[:ra, :rb, :rc]
+Rn.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Rn in a class body
+Sr.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Sr in a class body
+Cd.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Cd in a class body
+:dv

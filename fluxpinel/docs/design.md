@@ -196,7 +196,7 @@ This gives these risks:
   gap until Fluxpinel writes it. `make regress` finds this for the methods
   that its tests use, and for no other method.
 - **The build depends on the internals of spinel.** `bop_gen` links
-  `src/types.c` and `src/builtin_names.c` of spinel. When these files use
+  `src/types.c`, `src/sp_xalloc.c` and `src/builtin_names.c` of spinel. When these files use
   more of the analysis, `bop_gen` needs a stand-in for each new symbol
   (`builtin_class_id`, `g_one_string`). The console depends on the internal
   structs of prism (`src/load.c`). The build of Fluxpinel finds each break.
@@ -538,7 +538,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
   unsupported node read it.
-- **Paths.** `require_relative` resolves from the real path of the file of
+- **Paths.** `require` and `require_relative` accept a String or an object
+  with `to_path` or `to_str`. `require_relative` resolves from the real path of the file of
   the call, and adds `.rb`. A file with a real path that is loaded already
   answers false. `require` of a path (`./x`, `../x`, `/x`) resolves from the
   current directory. After a file runs, `$LOADED_FEATURES` has its real
@@ -1390,7 +1391,9 @@ option `--select`.
     `instance_eval`, `class_eval`, `module_eval`, `binding`,
     `Kernel#binding`. spinel
     compiles such a place to a raise. The command counts the place as a
-    refused place. With `--select`, the interpreter then runs all of the
+    refused place. With `--select`, a `binding` for an ERB has a rule
+    ("The rule of `ERB.new(...).result(binding)`" below). Any other
+    such place has no rule, and the interpreter then runs all of the
     program.
   - The same warning with another name stays a warning. spinel tells it
     for a place that the program can pass by.
@@ -1765,6 +1768,58 @@ spinel refuses. spinel compiles the rest of the program. With no
   - A limit stays. The value of a constant of the file can be an object
     of a class of the file. The compiled part reads the constant, and a
     call of a method of the object fails there.
+- **The rule of `ERB.new(...).result(binding)`.** spinel compiles a
+  `binding` as an object to a raise, with a warning. Its
+  `docs/limitations.md` has the limit in the fundamental ones.
+  - The rule is `select/rules/erb_binding.rb`. It takes a `binding`
+    that is the one argument of `result` or `run`, on an
+    `ERB.new(...)` of the same expression.
+  - The compiled part makes the Ruby source of the template, with
+    `ERB#src` of the erb package of spinel. The interpreter runs one
+    `eval` of that source. The text of the place has a
+    `require "erb/compiler"`, as `src` needs that file.
+  - The template is a String of the run, so the build does not know
+    its names. The `eval` gets each local of the place: the locals of
+    the method and of the blocks around the place. A local that the
+    place writes only after the call is `nil`, as in CRuby.
+  - The rule leaves these forms, and the interpreter then runs all of
+    the program:
+    - a `binding` in a local, or as an argument of another call
+    - an ERB in a local (`e.result(binding)`)
+    - an `ERB.new` with a `trim_mode` that is not the literal `nil` or
+      `"-"`, with keywords that the text does not show, or with more
+      than one positional argument (the package has no other mode)
+    - a local that is a Method of the compiled part
+      (`m = method(:name)`), a local with the name of a reserved word,
+      and a local that a loop, a `retry` or a block around the call
+      writes after the call
+    - a call with a block, or on more than one line
+    - a call in the default value of a parameter
+    - a place in the body of `class << self`
+  - The text calls `::Kernel.eval` and `::Kernel.print`, as the class of
+    the place can have a method `eval` or `print`.
+  - The template does not have all that a binding of CRuby has. The
+    command tells it on the line of the place. These cases give a
+    result that is not the result of CRuby, with no error:
+    - A write of a local in the template does not change the local of
+      the method.
+    - `block_given?` is false, and `__method__` is `nil`.
+    - A global variable of the program is `nil`, but the ones that the
+      two parts share (`eval_with.rb`).
+    - A block that the method keeps and calls later sees the value of
+      a local at the call.
+  - These cases stop with an error:
+    - `yield` and `return` (`LocalJumpError`)
+    - a class variable (`NameError`)
+    - a write of an instance variable that the compiled class names
+      (`NotImplementedError`)
+    - a call of a private method or a protected method of the class,
+      or of a method of the top level, before the first `load` of a
+      file (`NoMethodError`). That `load` defines these methods in the
+      interpreter (section 3.3.19), and the call then works. A private
+      `attr_reader` raises in the 2 cases.
+    - a name that is no local and no method (`NoMethodError`, where
+      CRuby raises `NameError`)
 - **A constant of the interpreter alone.** The code that the
   interpreter runs can define a constant: the file of a `load`, or the
   file of an `autoload`. The compiled part does not have such a
@@ -2058,7 +2113,7 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   runtime writes a Complex with Float parts, so `Complex(1.0, 2.0)` loads
   as `(1+2i)`.
 - **Singleton class.** `def obj.m`, `class << obj`, `extend` and
-  `define_singleton_method` on a heap value give it a singleton class: an
+  `define_singleton_method` (including aliases) on a heap value give it a singleton class: an
   anonymous class under its class, in a table keyed by the heap pointer
   (`fx_singleton_of`). The object keeps its class id, so `class`,
   `inspect` and the ivar slots do not change; the lookup of a method of
@@ -2270,6 +2325,11 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
     with none.
   - `new` has a row for each count of arguments that the `initialize` of
     the class takes.
+- **The names.** The table has no row for some methods, for example a
+  private one. A second list (`sp_ext_names`) has the name of each method
+  that the program itself wrote, with the class that has it. It has no
+  function to call. Fluxpinel reads it when a script defines a method
+  (section 5.1).
 - **The methods in Fluxpinel.** At its start, Fluxpinel makes each row a
   method of the `FxClass` of its class (`FX_M_EXTM`). A class defines the
   rows that it owns, and its ancestors give the inherited ones. The rows
@@ -2482,8 +2542,16 @@ same program runs there for the answer of a test.
   that the kernel gives it with `Fluxpinel.constant`. Fluxpinel does not
   read the rows of a method that the kernel adds to the builtin class. A
   call of such a method from Fluxpinel raises NoMethodError.
-- A script does not replace a method that AOT code calls directly
-  (section 5.1).
+- A script does not replace or hide a method of the kernel, or a builtin
+  method: the change is an error (section 5.1). This is so for the methods
+  that CRuby lets a program replace too: `Warning.warn`, `Process._fork`
+  and `Kernel#require`. A gem that replaces one of them (zeitwerk and
+  RubyGems replace `require`) does not load as a script of a program with
+  a kernel.
+- AOT code that gets an object of a class of the script under String or
+  Array calls the builtin method, not the one of the class (`class Title <
+  String; def upcase`). It does not call the `method_missing` of a class of
+  the script either.
 
 ## 4. Use 2: oracle
 
@@ -2763,10 +2831,112 @@ owns the socket, and gives each line to the session.
     - a copy by `dup` or `clone`, and a copy through Marshal
   - AOT code of a kernel with a computed `instance_variable_set` of its
     own reads the table, and sees such an ivar in each of these places.
-- **Redefinition.** A script replaces a method only through a method table.
-  AOT code that calls a method directly keeps the old method.
-  [guidelines/boundary.md](guidelines/boundary.md) lists this case under
-  "Not decided".
+- **Redefinition.** AOT code calls a method of the kernel directly, or has
+  the body of the method in place of the call. It keeps the old method when
+  a script changes the method. Thus the change is an error
+  (`fx_redefines_compiled`, `src/host.c`): `NotImplementedError`, with the
+  message "cannot redefine Item#own: Item is compiled, and compiled code
+  keeps the old method".
+  - These changes ask, when a script makes one on a class or a module of
+    the kernel, or on one object of such a class:
+    - `def`, `define_method`, `define_singleton_method`, `attr_*` and
+      `alias`
+    - `undef` and `remove_method`
+    - `prepend`, `include` and `extend`: each method of the module counts,
+      also a method that the script defines in the module later
+  - A change is an error when it replaces or hides a method that the class
+    has:
+    - a method from the source of the kernel: from the class, a
+      superclass or a module. Private and protected methods, `initialize`
+      and `attr_*` methods count. `sp_ext_names` of spinel gives the names
+      (section 3.6.3).
+    - a method from a builtin class (`==`, `to_s`)
+  - A `def` of the top level is an error when the kernel has a top-level
+    method of that name.
+  - A new name is no error, and an `include` of a module whose methods are
+    all behind the methods of the class is none. A class of the script
+    under a class of the kernel can define each method. A hook that does
+    nothing in CRuby (`inherited`, `method_added`) can be defined too.
+  - The code of the kernel itself is no error (`fx_host_own_code`):
+    - a file that spinel compiled, when a script loads it and its content
+      is the same (`sp_ext_compiled_source`)
+    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes
+    - a package of spinel, `lib/` of Fluxpinel, and the libraries of
+      `--irb`
+  - **A builtin method.** The same changes are an error on a builtin class
+    or module, and on one value of such a class (`def str.upcase`). The
+    message is "cannot redefine String#upcase: it is a builtin method, and
+    compiled code keeps the old one. Give the method another name".
+    - The methods are those of CRuby 4.0 (`fx_rs_redefines`,
+      `src/responds.c`), from the table that `tools/responds_gen.rb`
+      writes. Private methods count, and so does a method that a library
+      adds (`Time.parse`), with the library loaded or not. It does not
+      matter whether the kernel calls the method: the same script has the
+      same answer under each kernel.
+    - A method from a superclass or a module counts: `class String; def
+      tap` hides the one of Kernel. A `def` of the top level defines a
+      method of Object, so `def format` and `def to_s` are errors.
+    - `method_missing`, `respond_to_missing?`, `initialize` and the like
+      are errors on Object: compiled code does not call the new one.
+      `Warning.warn`, `Process._fork` and `Kernel#require` are errors too.
+    - A new name is no error. Neither is a method of a class of the script
+      (also of one under a builtin class), of an object that `Object.new`
+      makes, or of a refinement.
+    - Fluxpinel with no kernel has no compiled code, and there a script
+      redefines each builtin method.
+  - `private`, `public` and `protected` on a method of the kernel are no
+    error. The new visibility is that of a call of a script alone.
+- **A class of the script under String, Array, Hash or Time.** Its object
+  is a String, an Array, a Hash or a Time to the runtime, so a call in AOT
+  code runs the builtin method.
+  - Where the class has a method of the name (its own, one of a module, or
+    an `undef`), the call is an error (`fx_hook_ext_sub`):
+    `NotImplementedError`, with the message "compiled code runs
+    String#upcase on an object of Title, not Title#upcase of the script:
+    give the method of the script another name". A call of any other name
+    runs the builtin method, as in CRuby.
+  - spinel writes the check ahead of each call on a boxed receiver, when
+    the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
+    It costs one test of a flag, which the first class of this kind sets.
+  - No check is there for `to_s`, `inspect`, `==`, `===` and `<=>` (and `<`
+    and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
+    of a String): a hook of the runtime runs the method of the script.
+  - These run the builtin method, and give no error:
+    - a call on what `dup`, `clone` or `-s` makes of a String, and one by a
+      Method object (`s.method(:size).call`)
+    - a call in a package of spinel (`set`, `json`), as CRuby has most of
+      them in C
+    - a method that a builtin one is made of (an `each` of the class under a
+      method of Enumerable is told: `x.each_slice(2)`)
+    - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
+      pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
+      a key of a Hash
+  - A String is checked where the call is, also in a parameter that only
+    Strings reach: the bytes that a call reads lead back to the object
+    (`sp_ext_sub_text`).
+  - A parameter that only Arrays with elements of one kind reach, or only
+    Hashes with keys of one kind, takes a copy of the object, which has no
+    class of the script. The call from the script is checked instead
+    (`emit_ext_param_check`, `fx_hook_ext_sub_pass`), by what the method can
+    do with the parameter, also in the methods that it passes it to:
+    - It can call a method that the class has: `NotImplementedError`,
+      "Item.push takes a copy of an object of Stack, and can run Array#size
+      on it, not Stack#size of the script: give the method of the script
+      another name".
+    - It can keep the copy or hand it on (in an Array, a Hash, a variable
+      that is no local, a Proc, a Thread, a `yield`, an exception), or spinel
+      cannot follow it: `NotImplementedError`, "... can keep it or hand it on
+      as a plain Array, with no class Stack: give it a plain Array (to_a)".
+    - The copy itself is the answer: the script gets its own object back,
+      with the changes that the method made (`fx_ext_sub_back_u`). Where the
+      object changed too, in a block of the script, it is a
+      `NotImplementedError`. A copy that a keyword took is not given back:
+      it is an error as one that the method keeps.
+    - The changes of a method that answers something else, or that raises,
+      stay in the copy, as with a plain Array.
+  - A plain Array or Hash passes as before.
+  - A method that only the script's class has (`Title#shout`) is a
+    NoMethodError in AOT code, and `respond_to?` answers false there.
 
 ### 5.2 eval
 

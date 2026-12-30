@@ -14671,6 +14671,21 @@ static int cvb_self_class(const NodeTable *nt, int recv) {
          sp_streq(nt_str(nt, recv, "name"), "class");
 }
 static int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc);
+/* Would a splat call of nm, one of Kernel's private methods, on a Class value answer wrong for Kernel itself? The program
+   holds the module as a value, and its arm is no plain call (a file loaded while the program runs, code evaluated, the
+   caller's variables), is one of a function not compiled, whose NoMethodError is that of a class without it, or is of
+   pp, which the module has as no function. The call stays refused */
+static int cvb_kernel_splat_unserved(Compiler *c, const char *nm, const int *bval, int nb) {
+  static const char *const names[] = { "eval", "local_variables", "caller_locations", "pp", "syscall", "test", "trace_var",
+                                       "untrace_var", NULL };
+  int unserved = is_require_name(nm) || !cvb_splat_takes(c, "Kernel", nm, 1);
+  for (int k = 0; names[k] && !unserved; k++) unserved = sp_streq(nm, names[k]);
+  for (int i = 0; unserved && i < nb; i++) {
+    const BuiltinClass *row = builtin_class_at(bval[i]);
+    if (row && row->name && sp_streq(row->name, "Kernel")) return 1;
+  }
+  return 0;
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -14723,9 +14738,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      arguments; plain pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
   int kwh = nt_argv_kwh(nt, argv, argc);
   /* (a splat, `m.sqrt(*a)`: its count is the run's, so an arm is each builtin's class method of the name, which the
-     constant's call, `Math.sqrt(*a)`, checks as CRuby does. On a Class value not a maker's nor a private one's) */
+     constant's call, `Math.sqrt(*a)`, checks as CRuby does. On a Class value not a maker's) */
   int splat = nt_argv_has_splat(nt, argv, argc);
-  if (splat && (kwh >= 0 || reflect || carg || (cls_typed && (prv || tryc || is_new_name(nm))))) return 0;
+  if (splat && (kwh >= 0 || reflect || carg || (cls_typed && (tryc || is_new_name(nm))))) return 0;
+  if (splat && prv && cvb_kernel_splat_unserved(c, nm, bval, nb)) return 0;
   int dynamic_load = is_load_name(nm) && !splat && argc >= 1 && nt_kind(nt, argv[0]) != NK_StringNode;
   if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && nt_kwh_spreads(nt, kwh) &&
                     (!cls_typed || reflect || carg || is_new_name(nm))) ||

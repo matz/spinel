@@ -1,0 +1,99 @@
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: 6
+three: protected method 'three' called for an instance of Base
+mod: [:mod, 4]
+send: [0, true, true]
+sym: [true]
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: 6
+three: protected method 'three' called for an instance of Kid
+mod: [:mod, 4]
+send: [0, true, true]
+sym: [true]
+3
+val: private method 'val' called for an instance of Kid
+one: private method 'one' called for an instance of Kid
+one all: private method 'one' called for an instance of Kid
+two: private method 'two' called for an instance of Kid
+three: 3
+mod: private method 'mod' called for an instance of Kid
+send: [0, false, true]
+sym: private method 'ask?' called for an instance of Kid
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: 6
+three: protected method 'three' called for an instance of Base
+mod: [:mod, 4]
+send: [0, true, true]
+sym: [true]
+3
+[nil, [1, 2, [], 3, {}, nil], true]
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: private method 'two' called for an instance of Kid
+three: 3
+mod: [:mod, 4]
+send: [0, false, true]
+sym: private method 'ask?' called for an instance of Kid
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: private method 'two' called for an instance of Kid
+three: 3
+mod: [:mod, 4]
+send: [0, false, true]
+sym: private method 'ask?' called for an instance of Kid
+val: 4
+one: private method 'one' called for an instance of Base
+one all: private method 'one' called for an instance of Base
+two: private method 'two' called for an instance of Base
+three: protected method 'three' called for an instance of Base
+mod: [:mod, 4]
+send: [0, false, true]
+sym: [true]
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: 6
+three: 3
+mod: [:mod, 4]
+send: [0, true, true]
+sym: private method 'ask?' called for an instance of Kid
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: :base2
+three: 3
+mod: [:mod, 4]
+send: [:base2, true, true]
+sym: private method 'ask?' called for an instance of Kid
+val: 4
+one: [1, 2, [], 3, {}, nil]
+one all: [1, 5, [6], 4, {z: 1}, 9]
+two: [:kid, 1]
+three: 3
+mod: [:mod, 4]
+send: [[:kid, 1], true, true]
+sym: private method 'ask?' called for an instance of Kid
+[3, 3]
+[3, 3]
+[3, 7]
+[3, 3]
+[:bar, 1]
+nil
+[:bar, 1]
+nil
+[:mm, :bar, [1]]
+[:mm, :r, []]
+[:mm, :bar, [1]]
+[:mm, :r, []]
+[:mm, :bar, [1]]
+[:mm, :r, []]
+[:bar, 1]
+nil

@@ -848,14 +848,14 @@ void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKin
 /* The block-taking Enumerable methods a class with an #each that mixes in
    Enumerable answers through Enumerable, for which the builtin walk of its
    elements (sp_poly_enum_proc over the elements its #to_a or #each gives)
-   is the answer; NULL for another name: a Hash-only walk, a mutator, or a
-   walk that answers the receiver (each_with_index, reverse_each), which
-   the elements' Array would stand in for. */
+   is the answer (reverse_each's caller answers the receiver instead); NULL for
+   another name: a Hash-only walk, a mutator, or each_with_index, which answers
+   the receiver too. */
 static const char *poly_enum_includer_op(const char *name) {
   static const char *const names[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "find", "detect",
     "find_index", "sort_by", "count", "sum", "any?", "all?", "none?", "one?", "uniq", "to_h",
-    "min", "max", "min_by", "max_by" };
+    "min", "max", "min_by", "max_by", "reverse_each" };
   return POLY_NAME_IN(names, name) ? poly_enum_op_for(name) : NULL;
 }
 
@@ -880,7 +880,8 @@ void emit_poly_enum_includer_arms0(Compiler *c, int id, const char *name, TyKind
     if (armed || !comp_enum_reaches(c, k) || !comp_enum_answers_first(c, id, k, name) ||
         !obj_each_elems_text(c, k, v, elems, sizeof elems)) continue;
     char pcall[512];
-    snprintf(pcall, sizeof pcall, "sp_poly_enum_proc(%s, %s, _t%d)", elems, op, blk_tmp0);
+    snprintf(pcall, sizeof pcall, sp_streq(op, "SP_PENUM_REVERSE_EACH") ? "({ (void)sp_poly_enum_proc(%s, %s, _t%d); _t%d; })" : "sp_poly_enum_proc(%s, %s, _t%d)",
+             elems, op, blk_tmp0, tv);
     buf_printf(b, " case %d: _t%d = ", k, tr);
     plan_put_result(c, id, ret, pcall, b);
     buf_puts(b, "; break;");
@@ -1946,7 +1947,8 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
 /* Is instance of class k walked over its members where a boxed receiver's `name` takes a block: a Struct with no
    method of the program's for the name, and, but for Struct's own select and filter, no #each of its own? */
 int poly_struct_walks(Compiler *c, int id, int k, const char *name) {
-  static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject", "sort_by", NULL };
+  static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject", "sort_by",
+                                      "sum", "uniq", "min", "max", "each_entry", "reverse_each", NULL };
   const ClassInfo *ci = &c->classes[k];
   if (!name || !str_in(name, walks) || !ci->is_struct || ci->is_data || !ci->instantiated) return 0;
   /* (a method or a member of the name is the class's own) */
@@ -1967,7 +1969,10 @@ int poly_struct_walks(Compiler *c, int id, int k, const char *name) {
   MethodLookup each = { .def_class = -1 };
   int e = cplan_method_target(c, id, k, "each", 0, &each);
   if (each.kind == ML_ATTR) return 0;
-  return e < 0 || nt_int(c->nt, c->scopes[e].def_node, "node_line", 0) <= 0;
+  if (e < 0 || nt_int(c->nt, c->scopes[e].def_node, "node_line", 0) <= 0) return 1;
+  /* (no other arm takes reverse_each over an #each of the class's own; the runtime walk reads what it yields) */
+  const char *op = poly_enum_op_for(name);
+  return op && sp_streq(op, "SP_PENUM_REVERSE_EACH");
 }
 
 /* The rest of a zero-argument poly dispatch's pre-arms, after the tag
@@ -4067,6 +4072,23 @@ static void emit_poly_cases_arr_index_intersect(Compiler *c, int id, int cop, co
   }
 }
 
+/* On a miss, use the argument temps for the default and the key. A plain
+   read preserves the key object. Repeating a call would run its effects twice. */
+static void emit_poly_fetch_absent(Compiler *c, const PolyTemps *T, TyKind trt, Buf *b) {
+  char tn[32];
+  if (T->argc == 2) {
+    snprintf(tn, sizeof tn, "_t%d", T->atmp[1]);
+    if (T->ret == TY_POLY) emit_poly_temp_boxed(c, T, 1, tn, b);
+    else buf_puts(b, tn);
+    return;
+  }
+  snprintf(tn, sizeof tn, "_t%d", T->atmp[0]);
+  buf_printf(b, "(sp_exc_stage_recv(_t%d), ", T->tv);
+  emit_key_not_found_open(c, T->argv[0], b);
+  if (subtree_is_pure_read(c, T->argv[0])) emit_boxed(c, T->argv[0], b);
+  else emit_poly_temp_boxed(c, T, 0, tn, b);
+  buf_printf(b, "), %s)", T->ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));
+}
 static void emit_poly_hash_get_or_fetch(Compiler *c, const PolyTemps *T, int is_fetch, TyKind trt,
                                         const char *getx, const char *hasx, Buf *b) {
   buf_printf(b, " _t%d = ", T->tr);
@@ -4075,8 +4097,7 @@ static void emit_poly_hash_get_or_fetch(Compiler *c, const PolyTemps *T, int is_
   else emit_unbox_text(c, trt, getx, b);
   if (is_fetch) {
     buf_puts(b, " : ");
-    emit_poly_fetch_absent(c, T->argc, T->atmp, T->argc == 2 ? T->atmp_ty[1] : TY_UNKNOWN,
-                           T->argc == 2 && T->atmp_h && T->atmp_h[1], T->argv[0], T->ret, trt, b);
+    emit_poly_fetch_absent(c, T, trt, b);
   }
   buf_puts(b, "; break;");
 }
@@ -4109,8 +4130,7 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
       else if (ret == TY_POLY) emit_hash_val_box_text(c, ht, hx, strarg, b);
       else buf_puts(b, getx);
       buf_puts(b, " : ");
-      emit_poly_fetch_absent(c, T->argc, T->atmp, T->argc == 2 ? T->atmp_ty[1] : TY_UNKNOWN,
-                             T->argc == 2 && T->atmp_h && T->atmp_h[1], T->argv[0], ret, trt, b);
+      emit_poly_fetch_absent(c, T, trt, b);
       buf_puts(b, "; break;");
     }
     char getx[220], hasx[220];
@@ -4130,8 +4150,7 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
     else buf_printf(b, "sp_poly_to_i(%s)", getx);
     if (is_fetch) {
       buf_puts(b, " : ");
-      emit_poly_fetch_absent(c, T->argc, T->atmp, T->argc == 2 ? T->atmp_ty[1] : TY_UNKNOWN,
-                             T->argc == 2 && T->atmp_h && T->atmp_h[1], T->argv[0], ret, trt, b);
+      emit_poly_fetch_absent(c, T, trt, b);
     }
     buf_puts(b, "; break;");
     char getx2[220], hasx2[220];
@@ -4350,7 +4369,7 @@ static int emit_enum_copy_miss_raise(Compiler *c, int id, const char *name, int 
   if (sp_streq(wn, name)) return 0;
   Buf in; memset(&in, 0, sizeof in);
   for (int k = 0; k < c->nclasses; k++) {
-    if (comp_class_is_module(c, &c->classes[k]) || !comp_enum_reaches(c, k) || call_target(c, id, k, name, 0, NULL) >= 0) continue;
+    if (comp_class_is_module(c, &c->classes[k]) || !comp_enum_reaches(c, k) || cplan_has_method(c, id, k, name, 0)) continue;
     buf_printf(&in, "%s_t%d.cls_id == %d", in.p ? " || " : "", tv, k);
   }
   if (in.p) buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(_t%d.tag == SP_TAG_OBJ && (%s) ? \"%s\" : \"%s\", _t%d)); break;",

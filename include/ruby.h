@@ -134,19 +134,62 @@ char rb_num2chr(VALUE);
 #define NUM2USHORT(v) rb_num2ushort((VALUE)(v))
 #define NUM2CHR(v) rb_num2chr((VALUE)(v))
 VALUE rb_ull2inum(unsigned long long);
+VALUE rb_int2inum(intptr_t n);
+VALUE rb_uint2inum(uintptr_t n);
+VALUE rb_Rational(VALUE, VALUE);
+VALUE rb_complex_new(VALUE, VALUE);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
 #define UINT2NUM(v) ULL2NUM((unsigned int)(v))
 #define SIZET2NUM(v) ULL2NUM((size_t)(v))
+/* The width and signedness of mode_t and dev_t vary by platform. */
+#define SP_CEXT_NUM_TO(t, v) _Generic((t)0, \
+    short: rb_num2short, unsigned short: rb_num2ushort, \
+    int: rb_num2int, unsigned int: rb_num2uint, \
+    long: rb_num2long, unsigned long: rb_num2ulong, \
+    long long: rb_num2ll, unsigned long long: rb_num2ull)((VALUE)(v))
+#define SP_CEXT_TO_NUM(t, v) _Generic((t)0, \
+    unsigned short: rb_ull2inum, unsigned int: rb_ull2inum, \
+    unsigned long: rb_ull2inum, unsigned long long: rb_ull2inum, \
+    default: rb_ll2inum)((t)(v))
+#define NUM2PIDT(v) SP_CEXT_NUM_TO(pid_t, v)
+#define PIDT2NUM(v) SP_CEXT_TO_NUM(pid_t, v)
+#define NUM2UIDT(v) SP_CEXT_NUM_TO(uid_t, v)
+#define UIDT2NUM(v) SP_CEXT_TO_NUM(uid_t, v)
+#define NUM2GIDT(v) SP_CEXT_NUM_TO(gid_t, v)
+#define GIDT2NUM(v) SP_CEXT_TO_NUM(gid_t, v)
+#define NUM2MODET(v) SP_CEXT_NUM_TO(mode_t, v)
+#define MODET2NUM(v) SP_CEXT_TO_NUM(mode_t, v)
+#define NUM2TIMET(v) SP_CEXT_NUM_TO(time_t, v)
+#define TIMET2NUM(v) SP_CEXT_TO_NUM(time_t, v)
+#define NUM2OFFT(v) SP_CEXT_NUM_TO(off_t, v)
+#define OFFT2NUM(v) SP_CEXT_TO_NUM(off_t, v)
+#define NUM2SSIZET(v) SP_CEXT_NUM_TO(ssize_t, v)
+#define SSIZET2NUM(v) SP_CEXT_TO_NUM(ssize_t, v)
+#define NUM2DEVT(v) SP_CEXT_NUM_TO(dev_t, v)
+#define DEVT2NUM(v) SP_CEXT_TO_NUM(dev_t, v)
 /* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
    RangeError when the value does not fit */
 int sp_cext_integer_sign(VALUE);
 #define RBIGNUM_POSITIVE_P(v) (sp_cext_integer_sign((VALUE)(v)) >= 0)
 size_t rb_absint_size(VALUE, int *);
+size_t rb_absint_numwords(VALUE, size_t, size_t *);
 long long rb_big2ll(VALUE);
 unsigned long long rb_big2ull(VALUE);
+VALUE rb_int2big(intptr_t);
+VALUE rb_uint2big(uintptr_t);
+VALUE rb_big_norm(VALUE);
+VALUE rb_dbl2big(double);
+VALUE rb_big2str(VALUE, int);
 double rb_num2dbl(VALUE);
+VALUE rb_str_to_inum(VALUE, int, int);
+VALUE rb_cstr_to_inum(const char *, int, int);
+VALUE rb_cstr2inum(const char *, int);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
+VALUE rb_rational_num(VALUE);
+VALUE rb_rational_den(VALUE);
+VALUE rb_complex_real(VALUE);
+VALUE rb_complex_imag(VALUE);
 /* CRuby's integer pack flags; rb_integer_pack takes two's complement in the
  * native byte order */
 enum { INTEGER_PACK_MSWORD_FIRST = 0x01, INTEGER_PACK_LSWORD_FIRST = 0x02,
@@ -200,8 +243,14 @@ enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT 
 int rb_type(VALUE);
 #define TYPE(v) rb_type((VALUE)(v))
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
+#define RB_FLOAT_TYPE_P(v) RB_TYPE_P((v), T_FLOAT)
+static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
+#define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);
+VALUE rb_mod_name(VALUE klass);
+VALUE rb_class_name(VALUE);
+VALUE rb_class_path(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
@@ -216,7 +265,11 @@ VALUE rb_obj_frozen_p(VALUE);
 /* the class of the value; a singleton class is not told apart */
 #define rb_class_of(v) rb_obj_class((VALUE)(v))
 const char *rb_obj_classname(VALUE);
+VALUE rb_obj_is_instance_of(VALUE, VALUE);
+VALUE rb_obj_is_proc(VALUE);
 VALUE rb_obj_is_kind_of(VALUE, VALUE);
+VALUE rb_class_superclass(VALUE);
+VALUE rb_mod_ancestors(VALUE);
 VALUE rb_class_inherited_p(VALUE, VALUE);
 /* a literal name and length, as rb_intern2; the encoding is not kept */
 #define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
@@ -275,10 +328,18 @@ long sp_cext_string_len(VALUE);
     do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
 /* characters of a UTF-8 String, bytes of a binary one; nil out of range */
 VALUE rb_str_substr(VALUE, long, long);
+long rb_str_strlen(VALUE);
+VALUE rb_str_length(VALUE);
+long rb_str_offset(VALUE, long);
 VALUE rb_str_replace(VALUE, VALUE);
 VALUE rb_str_dup(VALUE);
+VALUE rb_str_new_shared(VALUE);
+VALUE rb_str_new_static(const char *, long);
+VALUE rb_str_subseq(VALUE, long, long);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
+VALUE rb_str_inspect(VALUE str);
+VALUE rb_str_dump(VALUE str);
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
 static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
 char *sp_cext_string_cstr(VALUE);
@@ -286,22 +347,33 @@ char *sp_cext_string_cstr(VALUE);
 #define StringValueCStr(v) sp_cext_string_cstr((v))
 VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
+VALUE rb_str_concat(VALUE, VALUE);
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
 /* a String filled in place through RSTRING_PTR: grown or cut to a length,
    checked writable, or set to the length the extension wrote */
 VALUE rb_str_resize(VALUE, long);
+VALUE rb_str_times(VALUE, VALUE);
+VALUE rb_str_split(VALUE, const char *);
 void rb_str_modify(VALUE);
 void rb_str_modify_expand(VALUE, long);
 void rb_str_set_len(VALUE, long);
 VALUE rb_str_buf_new(long);
+VALUE rb_str_append(VALUE, VALUE);
+VALUE rb_str_buf_append(VALUE, VALUE);
 /* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
 void rb_warn(const char *, ...);
 void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);
+int rb_str_cmp(VALUE, VALUE);
+VALUE rb_str_equal(VALUE, VALUE);
+ID rb_sym2id(VALUE);
+VALUE rb_id2sym(ID);
+VALUE rb_id2str(ID);
 VALUE rb_sym2str(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
+void rb_need_block(void);
 VALUE rb_block_proc(void);
 /* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
    NULL. rb_struct_new takes one value for each. */
@@ -310,6 +382,8 @@ VALUE rb_struct_new(VALUE, ...);
 VALUE sp_cext_struct_get(VALUE, int);
 #define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
 #define NORETURN(x) __attribute__((__noreturn__)) x
+VALUE rb_yield_splat(VALUE);
+VALUE rb_yield_block(VALUE, VALUE, int, const VALUE *, VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
@@ -319,6 +393,7 @@ VALUE rb_ary_new(void);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
+void rb_hash_bulk_insert(long, const VALUE *, VALUE);
 VALUE rb_ary_new_capa(long);
 #define rb_ary_new2 rb_ary_new_capa
 VALUE rb_ary_new_from_args(long, ...);
@@ -326,20 +401,38 @@ VALUE rb_ary_new_from_args(long, ...);
 VALUE rb_ary_new_from_values(long, const VALUE *);
 #define rb_ary_new4 rb_ary_new_from_values
 VALUE rb_ary_subseq(VALUE, long, long);
+VALUE rb_ary_dup(VALUE ary);
+VALUE rb_ary_freeze(VALUE ary);
+VALUE rb_assoc_new(VALUE key, VALUE value);
+VALUE rb_ary_plus(VALUE, VALUE);
+VALUE rb_ary_concat(VALUE, VALUE);
+VALUE rb_ary_replace(VALUE, VALUE);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);
 VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
+VALUE rb_hash_fetch(VALUE hash, VALUE key);
+VALUE rb_hash_delete(VALUE hash, VALUE key);
 VALUE rb_hash_dup(VALUE);
+VALUE rb_hash_set_ifnone(VALUE hash, VALUE value);
+#define RHASH_SET_IFNONE(h, v) rb_hash_set_ifnone((VALUE)(h), (VALUE)(v))
 VALUE rb_hash_clear(VALUE);
 VALUE rb_hash_freeze(VALUE);
 /* the callback answers ST_CONTINUE or ST_STOP */
 void rb_hash_foreach(VALUE, int (*)(VALUE, VALUE, VALUE), VALUE);
 size_t sp_cext_hash_size(VALUE);
+size_t rb_hash_size_num(VALUE);
+VALUE rb_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
 VALUE rb_ary_push(VALUE, VALUE);
+VALUE rb_ary_cat(VALUE, const VALUE *, long);
 VALUE rb_ary_pop(VALUE);
+VALUE rb_ary_shift(VALUE ary);
+VALUE rb_ary_unshift(VALUE ary, VALUE item);
+VALUE rb_ary_clear(VALUE ary);
 void rb_ary_store(VALUE, long, VALUE);
+VALUE rb_ary_resize(VALUE ary, long size);
+VALUE rb_ary_delete_at(VALUE ary, long index);
 VALUE rb_ary_entry(VALUE, long);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
@@ -348,7 +441,7 @@ long sp_cext_array_len(VALUE);
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-extern VALUE rb_eNotImpError;
+extern VALUE rb_eNotImpError, rb_eLoadError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
@@ -357,6 +450,8 @@ VALUE rb_rescue2(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE, ...);
 VALUE rb_exc_new(VALUE, const char *, long);
 VALUE rb_exc_new_cstr(VALUE, const char *);
 #define rb_exc_new2 rb_exc_new_cstr
+VALUE rb_exc_new_str(VALUE, VALUE);
+#define rb_exc_new3 rb_exc_new_str
 VALUE rb_errinfo(void);
 void rb_set_errinfo(VALUE);
 #if defined(__GNUC__) || defined(__clang__)
@@ -367,9 +462,19 @@ void rb_set_errinfo(VALUE);
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)
+void rb_check_arity(int, int, int);
 void rb_error_arity(int, int, int) SP_CEXT_NORETURN;
+void rb_check_frozen(VALUE);
+void rb_error_frozen_object(VALUE) SP_CEXT_NORETURN;
+void rb_error_frozen(const char *) SP_CEXT_NORETURN;
 void rb_jump_tag(int);
 void rb_sys_fail(const char *) SP_CEXT_NORETURN;
+VALUE rb_syserr_new(int, const char *);
+VALUE rb_syserr_new_str(int, VALUE);
+void rb_syserr_fail(int, const char *) SP_CEXT_NORETURN;
+void rb_syserr_fail_str(int, VALUE) SP_CEXT_NORETURN;
+void rb_eof_error(void) SP_CEXT_NORETURN;
+void rb_loaderror(const char *, ...) SP_CEXT_NORETURN;
 void rb_bug(const char *, ...) SP_CEXT_NORETURN;
 void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
 

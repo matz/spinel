@@ -47,3 +47,7 @@ p [marked, marked.encoding.to_s]
 p Copies.ascii_only(+"plain")
 p Copies.ascii_only(+"pl\u00e9")
 p Copies.moved
+
+["", "a\0b", "caf\u00e9", "a\0\u00e9", "abc".b, "\xff".b, +"\xff"].each do |text|
+  p Copies.ascii_flags(text)
+end

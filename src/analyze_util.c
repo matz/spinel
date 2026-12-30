@@ -3043,7 +3043,8 @@ int class_coerce_emittable(Compiler *c, int k) {
   if (mi < 0) mi = call_target(c, -1, k, "coerce", CT_METHODS | CT_SHARED, NULL);
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || scope_is_shadowed(c, mi) || m->is_transplanted_source)
+  /* (one that hands its block on is called with none, through its clone) */
+  if (!m->reachable || scope_unspliced_fn(c, mi) < 0 || scope_is_shadowed(c, mi) || m->is_transplanted_source)
     return 0;
   return conv_takes_one_arg(c, mi);
 }
@@ -15184,7 +15185,23 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   }
   return 0;
 }
+/* Can a class of a host (--ext-class) under the builtin class of t answer otherwise than that class? Its objects have
+   the type t: instance_of? the builtin class, and a module that the class can include or a class of the program that it
+   can be under, are asked of the value. */
+static int ext_sub_answers_own(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
+  static const char *const mixed[] = { "Enumerable", "Kernel", NULL };
+  const char *base = ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : ty_is_string(t) ? "String" : t == TY_TIME ? "Time" : NULL;
+  if (!g_ext_classes || !*g_ext_classes || !base || !cn) return 0;
+  if (mod >= 0 && !class_is_builtin_or_standin(c, mod)) return comp_class_is_module(c, &c->classes[mod]) || class_builtin_parent(c, mod) != 0;
+  if (exact) return sp_streq(cn, base);
+  if (t == TY_STRING || t == TY_TIME) return is_builtin_module_name(cn) && !sp_streq(cn, "Comparable") && !sp_streq(cn, "Kernel");
+  return is_builtin_module_name(cn) && !str_in(cn, mixed);
+}
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
+  return ext_sub_answers_own(c, t, cn, mod, exact) ? -1 : ty_matches_class_plain(c, t, cn, mod, exact);
+}
+/* ...of a value that is no object of a host's class (a copy of one, an Array just made) */
+int ty_matches_class_plain(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
   if (t == TY_METHOD) {
     if (mod >= 0 && mod < c->nclasses &&
         !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod)) {

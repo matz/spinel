@@ -1,0 +1,25 @@
+2
+1
+1
+6
+"abcdef"
+true
+"ab"
+"cdef"
+""
+nil
+"a"
+1
+[1]
+"wrong number of arguments (given 1, expected 0)"
+"overridden"
+"xyz"
+""
+3
+1
+2
+"xyzABCdef"
+"ab"
+false
+" 12"
+true

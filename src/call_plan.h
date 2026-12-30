@@ -820,6 +820,7 @@ int spread_keywords_count(const char *name);
 typedef struct { TyKind answer, bare, hash, array, conversion, class_value; } CallArmResults;
 void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results);
 int cplan_class_builtin_arm(Compiler *c, int id, const char *name);
+int cplan_json_class_ret_disagrees(Compiler *c, int id);
 TyKind cplan_class_arm_result(Compiler *c, int id);
 TyKind cplan_splat_conversion(Compiler *c, int id);
 TyKind cplan_builtin_result(Compiler *c, int id, int omit_block);
@@ -988,6 +989,9 @@ int cplan_recv_class(Compiler *c, int id, int recv);
 /* the classes a call of a versioned name (ct_version_named) may run on,
    each handed to fn with the flags call_target is asked with */
 int ct_version_named(Compiler *c, const char *nm);
+/* The classes of a name with several versions, as pairs of a class and its side (1: the class side), *n of them:
+   those that hold two or more, the ones a call on an unknown receiver may bind an entry for. Good until the next ask. */
+const int *ver_holders(Compiler *c, const char *nm, int *n);
 int ct_version_marked(Compiler *c, const char *nm);
 void ver_hold_free(Compiler *c);
 void ver_active_free(Compiler *c);
@@ -2685,6 +2689,10 @@ int cplan_subclass_vis_may_differ(Compiler *c, int id);
    a class held in a variable could be any builtin one. id is the call, for
    the named class's singleton accessor (cplan_sg_accessor). */
 int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name);
+/* Does a class value with no class method of `name`, which some class of the program has, answer call id by the builtin
+   every class has (hash, dup, methods), with no method of the program's on what a class is an object of in the way?
+   Not new, nor the name readers, nor instance_variables, whose list of a class's own is not made. */
+int cplan_class_value_falls_back(Compiler *c, int id, const char *name);
 int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name);
 /* ...and the analysis' reading of it, before the nullability settles: call
    id of name on recv (type rt) is answered boxed, NilClass's method for nil
@@ -4471,6 +4479,12 @@ int cplan_class_or_sub_defines(Compiler *c, int id, int rcls, const char *name);
 /* Does class constant node `const_node` resolve to a class with a custom
    class-level `===` method at `const_node`? */
 int cplan_const_has_custom_eqq(Compiler *c, int const_node);
+/* The comma-separated `$mark` guard string ("mo_proc_ran") on Object's own
+   guarded Proc method `name` for call `id`, or NULL if none applies. */
+const char *cplan_proc_guard_ran(Compiler *c, int id, const char *name);
+/* Does re-entering call `id` land on a program-defined method on Object
+   whose name no builtin has (so its binder already spreads a splat)? */
+int cplan_poly_default_obj_spreads(Compiler *c, int id, const char *name);
 /* Is block-carrying call `id` (`name`, receiver `recv`) a call to an
    instance_eval/exec trampoline method (1 = eval, 2 = exec, 0 = none)?
    For receiverless calls inside an instance method, sets *self_cls_out to

@@ -40,6 +40,7 @@ check(host.(%w[rb_obj_class rb_obj_alloc]) == {"closed" => false, "open" => ["rb
 check(host.(%w[rb_errinfo], paths: %w[A]) == {"closed" => true, "paths" => %w[A], "errinfo" => true}, "rb_errinfo's rule")
 check(host.(%w[rb_funcall], computed: true) == {"closed" => false, "open" => ["a method ID the extension computed"]},
       "a computed ID opens the host")
+check(CextRecord.scan("rb_funcall(obj, rb_sym2id(name), 0);")[2]["computed_ids"], "rb_sym2id marks computed IDs")
 check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["computed_ids"], "SYM2ID marks computed IDs")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")
@@ -56,7 +57,6 @@ check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a 
   'rb_eval_string(code)' => "literal",
   'rb_to_id(value)' => "runtime-computed",
   'rb_check_id(&value)' => "runtime-computed",
-  'rb_sym2id(value)' => "runtime-computed"
 }.each do |source, diagnostic|
   begin
     CextRecord.scan(source)
@@ -100,6 +100,8 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "hash read during Init" => ['rb_hash_aref(rb_cObject, Qnil);', "rb_hash_aref"],
     "Ruby execution" => ['rb_funcall(rb_cObject, rb_intern("name"), 0);', "rb_funcall"],
     "invalid constant lookup" => ['rb_const_get(rb_cObject, rb_intern("lower"));', "ASCII constant names"],
+    "invalid class path" => ['rb_path2class("Shop::lower");', "ASCII constant names"],
+    "path to a boolean" => ['rb_define_const(rb_cObject,"Enabled",Qtrue); rb_path2class("Enabled");', "rb_path2class"],
     "eval" => ['rb_eval_string("ENV[\\\"HOME\\\"]");', "rb_eval_string"],
     "runtime state" => ['rb_errinfo();', "rb_errinfo"],
     "environment" => ['getenv("HOME");', "getenv"],

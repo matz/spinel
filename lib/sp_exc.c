@@ -561,7 +561,7 @@ static sp_Exception *sp_exc_alloc_named(size_t sz, const char *cls_name) {
 }
 /* A method name can already be interned and contain embedded NULs.
    Its numeric id needs no additional GC root. */
-enum { SP_PENDING_SYMBOL_ID = 32 };
+enum { SP_PENDING_SYMBOL_ID = 32, SP_PENDING_NAME_BYTES = 64 };
 sp_RbVal (*sp_missing_name_fn)(sp_int) = NULL;
 static SP_TLS sp_int sp_pending_exc_name_id;
 void sp_exc_stage_name_id(sp_int id) {
@@ -578,6 +578,7 @@ SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pe
 /* ...and a NameError#name given as a String (`const_set("zz", 1)`), which
    #name answers as that String */
 SP_COLD void sp_exc_stage_name_str(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 16; }
+SP_COLD void sp_exc_stage_name_bytes(const char *nm) { sp_exc_stage_name_str(nm); sp_pending_exc_flags |= SP_PENDING_NAME_BYTES; }
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -886,7 +887,8 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {
   }
   else if (sp_pending_exc_flags & 16) {
     SP_GC_ROOT(e);
-    sp_String *name = sp_String_new(sp_pending_exc_name);
+    const char *nm = sp_pending_exc_name;
+    sp_String *name = (sp_pending_exc_flags & SP_PENDING_NAME_BYTES) ? sp_String_new_len(nm, sp_str_byte_len(nm)) : sp_String_new(nm);
     SP_GC_ROOT(name);
     e->xname = sp_box_nullable_obj(sp_String_freeze(name), SP_BUILTIN_STRBUF);
     sp_gc_wb(e);
@@ -1987,6 +1989,7 @@ SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
+SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX];
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
 #endif
@@ -2059,6 +2062,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     f->tag = sp_catch_tag[i]; f->tag_kind = sp_catch_tag_kind[i];
     f->val = sp_catch_val[i]; f->exc_top = sp_catch_exc_top[i];
     f->recur_mark = sp_catch_recur_mark[i]; f->root_mark = sp_catch_rootmark[i];
+    f->brk_top = sp_catch_brk_top[i];
   }
   x->cn = m;
   int bn = sp_brk_top;
@@ -2119,6 +2123,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     sp_catch_tag[i] = f->tag; sp_catch_tag_kind[i] = f->tag_kind;
     sp_catch_val[i] = f->val; sp_catch_exc_top[i] = f->exc_top;
     sp_catch_recur_mark[i] = f->recur_mark; sp_catch_rootmark[i] = f->root_mark;
+    sp_catch_brk_top[i] = f->brk_top;
   }
   sp_catch_top = x->cn;
   for (int i = 0; i < x->bn; i++) {
@@ -3140,6 +3145,7 @@ void sp_unwind_resume(void) {
     longjmp(sp_brk_stack[sp_unwind_target], 1);
   }
   sp_catch_top = sp_unwind_target + 1;
+  sp_brk_top = sp_catch_brk_top[sp_unwind_target];
   sp_poly_recur_pop(sp_catch_recur_mark[sp_unwind_target]);
   if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
   longjmp(sp_catch_stack[sp_unwind_target], 1);
@@ -3188,6 +3194,7 @@ SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
         sp_unwind_resume();
       }
       sp_catch_top = i + 1;
+      sp_brk_top = sp_catch_brk_top[i];
       sp_poly_recur_pop(sp_catch_recur_mark[i]);
       if (sp_re_frame_top) sp_re_unwind_hook(1, i);
       longjmp(sp_catch_stack[i], 1);

@@ -545,6 +545,10 @@ def section_compile(checks, root, _prefix, _sources)
   out, err, st = run(calc, "Ruby", writer, dir: File.dirname(calc))
   checks << ["compile: OpenStruct reports the writer of a member",
              st.success? && out.lines.include?("#{writer} = true\n") && err.empty?, out + err]
+  expr = '[(2**63 - 1).succ, (2**63 - 1).next, (-2**63).pred] == [2**63, 2**63, -2**63 - 1]'
+  out, err, st = run(calc, "Ruby", expr, dir: File.dirname(calc))
+  checks << ["compile: Integer steps promote at the int64 endpoints",
+             st.success? && out.lines.include?("#{expr} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
   checks << ["compile: the binary has no option, each argument is in ARGV",
              st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]
@@ -575,6 +579,9 @@ def section_compile_reads(checks, root, _prefix, _sources)
   out, err, st = run(where, dir: File.dirname(where))
   checks << ["compile: each file that the binary reads is in the binary",
              st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
+  File.write(File.join(File.dirname(where), "lines.rb"), 'p File.readlines("/@fluxpinel/app/lib/greet.rb", mode: "rb").first.encoding == Encoding::BINARY')
+  out, err, st = run(where, "lines.rb", dir: File.dirname(where))
+  checks << ["compile: binary lines from an embedded file", st.success? && out.lines.last == "true\n" && err.empty?, out + err]
   out, err, st = Open3.capture3(ENV_OF_RUN.merge("RUBYLIB" => "/nope"), where, chdir: File.dirname(where))
   checks << ["compile: the binary does not read RUBYLIB", st.success? && out.lines[1] == "[]\n", out + err]
   # a script of the machine, with a file next to it: no build between the
@@ -584,8 +591,24 @@ def section_compile_reads(checks, root, _prefix, _sources)
   File.write(File.join(plug, "cmp.rb"), "class Item; include Comparable; def <=>(other) = super; end\np Item.new == 1\n")
   out, err, st = run(where, "plug/cmp.rb", dir: File.dirname(where))
   checks << ["compile: Comparable equality through super", st.success? && out.end_with?("false\n") && err.empty?, out + err]
+  File.write(File.join(plug, "stream.rb"), <<~CODE)
+    require "stringio"
+    stream = StringIO.new(Marshal.dump(3) + "tail")
+    p [Marshal.load(stream), stream.read]
+  CODE
+  out, err, st = run(where, "plug/stream.rb", dir: File.dirname(where))
+  checks << ["compile: Marshal.load reads one record", st.success? && out.lines.last.chomp == '[3, "tail"]' && err.empty?, out + err]
   File.write(File.join(plug, "part.rb"), "PART = 2\n")
   File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
+  File.write(File.join(plug, "dump.rb"), <<~CODE)
+    class Token
+      def _dump(limit) = "sample"
+      def self._load(data) = data.upcase
+    end
+    puts Marshal.load(Marshal.dump(Token.new))
+  CODE
+  out, err, st = run(where, "plug/dump.rb", dir: File.dirname(where))
+  checks << ["compile: _dump and _load in a loaded class", st.success? && out.lines.last == "SAMPLE\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
@@ -593,6 +616,18 @@ def section_compile_reads(checks, root, _prefix, _sources)
   out, err, st = run(where, "plug/key.rb", dir: File.dirname(where))
   checks << ["compile: a bare hash on self", st.success? && out.end_with?("Integer\n") && err.empty?, out + err]
   File.write(File.join(plug, "query.rb"), "p [:query, 2]\n")
+  File.write(File.join(plug, "fd.rb"), <<~CODE)
+    r, w = IO.pipe
+    begin
+      File.new(r.fileno, "w")
+    rescue Errno::EINVAL
+      w.write("still open")
+      w.close
+      puts r.read
+    end
+  CODE
+  out, err, st = run(where, "plug/fd.rb", dir: File.dirname(where))
+  checks << ["compile: a refused mode leaves the pipe open", st.success? && out.lines.last == "still open\n" && err.empty?, out + err]
   out, err, st = run(where, File.join(plug, "query.rb"), dir: File.dirname(where))
   checks << ["compile: a change of that file takes effect with no build",
              st.success? && out.lines.last == "[:query, 2]\n" && err.empty?, out + err]
@@ -639,11 +674,22 @@ def section_compile_places(checks, root, _prefix, _sources)
   code = "Thread.new { Fiber.new { Thread.current.kill }.resume; :later }.value.nil?"
   out, err, st = run(File.join(dir, binary), code, dir: dir)
   checks << ["compile: a thread ends inside a fiber", st.success? && out == "true\n" && err.empty?, out + err]
+  probe = 'ErrorHighlight.spot(NameError.new("missing")).nil?'
+  out, err, st = run(File.join(dir, binary), probe, dir: dir)
+  checks << ["compile: ErrorHighlight loads in the binary", st.success? && out == "true\n" && err.empty?, out + err]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
   body = "define_singleton_method(:answer, -> { 42 }); answer"
   out, err, st = run(File.join(dir, binary), body, dir: dir)
   checks << ["compile: define_singleton_method on self takes a Proc", st.success? && out == "42\n" && err.empty?, out + err]
+  trace = <<~'RUBY'
+    def twice(n) = n * 2
+    seen = []
+    TracePoint.new(:return) { |tp| seen << tp.return_value if tp.method_id == :twice }.enable { twice(5) }
+    seen
+  RUBY
+  out, err, st = run(File.join(dir, binary), trace, dir: dir)
+  checks << ["compile: TracePoint sees a method return in eval", st.success? && out == "10\n" && err.empty?, out + err]
 end
 
 # xpin compile --with-irb: the binary with the interpreter has IRB too.
@@ -674,6 +720,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   reversed = "class ::Time; def <=>(other) = other.to_i <=> to_i; end; [Time.at(1), Time.at(2)].min.to_i"
   out, err, st = run(binary, "Ruby", reversed, dir: away)
   checks << ["compile: min calls a reopened Time comparison", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
+  expr = 'ENV["GEM_HOME"] = "/some/where"; Gem.dir'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: Gem.dir reads GEM_HOME", st.success? && out == "hello, Ruby\n/some/where\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)
@@ -690,6 +739,8 @@ def section_compile_irb(checks, root, _prefix, _sources)
              st.success? && err.empty? && !out.include?("hello, world") &&
              ["=> \"hello, irb\"\n", "=> 42\n", "=> \"irb\"\n", "=> true\n", "=> []\n"].all? { |line| out.include?(line) },
              out + err]
+  out, err, st = run(binary, "Ruby", 'require "random/formatter"; Random.hex(3).size', dir: away)
+  checks << ["compile: the binary includes random/formatter", st.success? && out == "hello, Ruby\n6\n" && err.empty?, out + err]
 end
 
 # xpin compile of a program with a gem of RubyGems (gems.rb): the command
@@ -1098,7 +1149,7 @@ def section_select(checks, root, _prefix, _sources)
   want_frame, = Open3.capture2("ruby", "bin/erb_frame.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "bin/erb_frame.rb", "-o", "erb_frame", dir: dir)
   checks << ["select: a program whose class has methods with the names of the locals of an ERB",
-             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 8 places in "), err]
+             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 11 places in "), err]
   # The template does not have the frame of the method: with an
   # argument, the program expects the differences that the build tells.
   out, err, st = run(File.join(dir, "erb_frame"), "differences", dir: dir)

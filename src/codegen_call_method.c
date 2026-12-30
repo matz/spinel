@@ -571,7 +571,9 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     return;
   }
   const char *ow = "Object"; char sep = '#';
-  int om = m->origin_module_ci - 1, owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
+  int om = m->origin_module_ci - 1;
+  if (m->is_cmethod && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) om = -1;
+  int owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
   /* an alias of an inherited def is a method of its own class made of the
      def, whose owner (as CRuby renders it) is the def's class */
   int ali = 0;
@@ -5280,7 +5282,7 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
        receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
        too, as the wrapper's plan says it may lack the name) */
     if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || (repr_as_ty(c, recv) == TY_CLASS && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))))
+                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
       emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);
@@ -6614,8 +6616,8 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
        keywords as its last element where there are any, the Hash a yielder hands on) */
     char syelse[256];
     if (is_yield)
-      snprintf(syelse, sizeof syelse, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? "
-               "sp_yielder_yield_v(_t%d->len, _t%d->data) : %s)", t, t, ta, ta, yield_else + 3);
+      snprintf(syelse, sizeof syelse, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER && sp_yielder_live(_t%d)) ? "
+               "sp_yielder_yield_v(_t%d->len, _t%d->data) : %s)", t, t, t, ta, ta, yield_else + 3);
     const char *selse = is_yield ? syelse : yield_else;
     if (tblk >= 0)
       buf_printf(b, "sp_poly_callable_spread_blk(_t%d, sp_box_poly_array(_t%d), %s, _t%d)%s", t, ta, kwp, tblk, selse);
@@ -6647,7 +6649,7 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
      generator's step, ahead of the NoMethodError for any other value; its
      arguments boxed (yb) */
   int yv = is_yield;
-  if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? sp_yielder_yield_v(%d, ", t, t, argc);
+  if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER && sp_yielder_live(_t%d)) ? sp_yielder_yield_v(%d, ", t, t, t, argc);
   if (yv && !aptmp) buf_puts(&yb, "NULL");
   if (yv && aptmp) buf_puts(&yb, "(sp_RbVal[]){");
   if (aptmp) {

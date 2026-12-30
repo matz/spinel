@@ -458,6 +458,7 @@ SPINEL_MEMBERS = \
 	analyze_elab_check \
 	analyze_elab_const \
 	analyze_elab_md \
+	analyze_empty \
 	analyze_ie \
 	analyze_infer \
 	analyze_infer_recv \
@@ -515,6 +516,7 @@ SPINEL_MEMBERS = \
 	codegen_str \
 	codegen_util \
 	codegen_view \
+	codegen_ext_sub \
 	compiler \
 	csplit \
 	ct_eval \
@@ -534,6 +536,7 @@ SPINEL_MEMBERS = \
 	repr \
 	sha256 \
 	sp_buf \
+	sp_diag \
 	sp_xalloc \
 	ty_traits_check \
 	types \

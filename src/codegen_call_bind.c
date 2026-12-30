@@ -3,7 +3,6 @@
  * split out of codegen_call.c. */
 #include "codegen_internal.h"
 #include "codegen_call_arms.h"
-#include "analyze_internal.h"
 #include "call_plan.h"
 #include "repr.h"
 

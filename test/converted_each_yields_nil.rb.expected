@@ -1,0 +1,54 @@
+[4, 5, nil]
+[4, 5, nil]
+3
+true
+true
+[4, 5]
+[nil, 4, 5]
+[4, 5, nil]
+[4, 5, nil]
+{4 => 1, 5 => 1, nil => 1}
+true
+false
+false
+false
+true
+false
+[[4, 1], [5, 2], [nil, 3]]
+[4, 5, nil]
+[nil, 5, 4]
+[[4, 5], [nil]]
+[5, nil]
+[4, 5, nil]
+[4, 0]
+[5, 1]
+[nil, 2]
+[nil]
+1
+[1]
+0
+[nil]
+[3]
+[nil]
+[3]
+3
+[4]
+{true => [nil]}
+[nil, 7.5]
+[3.25, 7.5]
+1
+10.75
+{nil => 1, 7.5 => 1}
+true
+false
+7.5
+[7.5]
+[1, nil]
+[nil, 2]
+[1, 2]
+[nil, 1, nil]
+true
+false
+true
+nil
+4

@@ -1,0 +1,39 @@
+[:own_method, :post]
+[:own_public, :post]
+[:own_private, :tear]
+[:own_protected, :post]
+[:own_const, :RATE]
+[:own_get, :RATE]
+[:own_cvar, :@@total]
+[:own_instance, :post]
+true
+true
+true
+false
+true
+3
+true
+:post
+true
+true
+false
+false
+true
+5
+false
+:post
+[:own_method, :post]
+[:own_public, :post]
+[:own_private, :tear]
+[:own_protected, :post]
+[:own_const, :RATE]
+[:own_get, :RATE]
+[:own_cvar, :@@total]
+[:own_instance, :post]
+[:own_method, :tear]
+false
+[:own_method, :post]
+true
+undefined method 'method_defined?' for an instance of Integer
+[]
+wrong number of arguments (given 0, expected 1..2)

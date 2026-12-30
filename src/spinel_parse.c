@@ -5055,7 +5055,10 @@ static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const cha
     if (i < 64 && (w->seen_rows & (1ULL << i))) continue;
     if (drop < 0) drop = sp_pm_kwsplat_may_drop(c, w->defined);
     /* (by its shape alone: a file read later may require the library the row asks for, so sp_graph_boot decides) */
-    if (sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
+    /* (`t.index(*a, &b)` is split by the list's length, an empty one the block's form: enum_block_alone) */
+    int alone = r->family == LR_INDEX_BLOCK && c->block && c->arguments && c->arguments->arguments.size == 1 &&
+                PM_NODE_TYPE(c->arguments->arguments.nodes[0]) == PM_SPLAT_NODE;
+    if (alone || sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
       if (i < 64) w->seen_rows |= 1ULL << i;
       sp_names_add(w->s, sp_names_target_tag(r->target), r->target, strlen(r->target));
     }
@@ -5745,7 +5748,7 @@ static int sp_paths_max = SP_REQ_MAX, sp_paths_over;   /* over: some were left o
    is read: it escapes or is changed (sp_local_scan), or its write is not a
    plain statement of its scope */
 typedef struct { char *v[SP_REQ_WORDS]; int n, open, unsure, per_word, derived; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside); derived: the path reads a local made of the loop's word */
-typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; } SpReqCtx;
+typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; const SpPreFileCtx *pre; int in_bo; } SpReqCtx;
 
 static void sp_paths_free(SpPaths *k) {
   for (int i = 0; i < k->n; i++) free(k->v[i]);
@@ -5808,8 +5811,9 @@ static bool sp_param_binds(const pm_node_t *n, void *data) {
    names it by that depth. A plain write is counted (its value and the write
    kept); any other form that assigns it (a target, an operator write) is
    `other`. It `escapes` where the String it holds may change: a call on it
-   but a reader of String's (`path << "x"`), and any read but such a
-   receiver and `self`, the read being resolved (`alias = path`, `m(path)`). */
+   but a reader of String's or `+` (`path << "x"`), and any read but such a
+   receiver, an argument of File.join (`File.join(path, "x")`) and `self`, the
+   read being resolved (`alias = path`, `m(path)`). */
 typedef struct {
   pm_constant_id_t name; int lvl, nwrite, other, escapes;
   const pm_node_t *val, *write, *self, *reader;
@@ -5850,9 +5854,17 @@ static bool sp_local_scan(const pm_node_t *n, void *data) {
         else {
           memcpy(name, m->start, m->length);
           name[m->length] = '\0';
-          if (!is_string_read_only_method(name)) s->escapes = 1;
+          if (!is_string_read_only_method(name) && strcmp(name, "+") != 0) s->escapes = 1;
           else s->reader = c->receiver;   /* (visited next) */
         }
+      }
+      if (sp_pm_path_call(g_parser, c) == SP_PM_PATH_JOIN) {
+        const pm_node_list_t *a = &c->arguments->arguments;
+        for (size_t i = 0; i < a->size; i++) {
+          if (PM_NODE_TYPE(a->nodes[i]) == PM_LOCAL_VARIABLE_READ_NODE) s->reader = a->nodes[i];
+          pm_visit_node(a->nodes[i], sp_local_scan, s);
+        }
+        return false;
       }
       return true;
     }
@@ -5986,6 +5998,10 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
   ev.loc = loc_buf;
   ev.loc_cap = 64;
   ev.dir = x->dir;
+  /* A path can depend on the target, as in RUBY_PLATFORM.include?("darwin"). */
+  static const PevHooks constants = { sp_pre_pev_node, NULL };
+  SpPrePev st = { x->pp, x->pre, !x->in_bo, 0 };
+  if (x->pre && !x->pre->core_ops_reopened) { ev.hooks = &constants; ev.user = &st; }
   SpReads rs = { { NULL }, 0, 0 };
   pm_visit_node(arg, sp_reads_visit, &rs);
   const pm_node_list_t *words = NULL;
@@ -7226,7 +7242,7 @@ static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
     for (int i = 0; i <= pos; i++) skip |= PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
     if (skip) continue;
     if (!name) { name = cstr(n->name); dir = sp_req_dir(w->g, w->f); }
-    SpReqCtx x = { g_parser, w->stack, w->depth, dir };
+    SpReqCtx x = { g_parser, w->stack, w->depth, dir, w->pre, w->in_bo };
     SpPaths kv = { { NULL }, 0, 0 };
     SpReqArms open = { 0 };
     sp_req_all_values(&x, args->nodes[pos], &kv, &open, &g_rw.v[k].told);
@@ -7247,7 +7263,7 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
   char *dir = strdup(g->file[w->f]), *sl = dir ? strrchr(dir, '/') : NULL;
   if (!dir) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   if (sl) *sl = 0;
-  SpReqCtx x = { g_parser, w->stack, w->depth, dir };
+  SpReqCtx x = { g_parser, w->stack, w->depth, dir, w->pre, w->in_bo };
   int auto_load = sp_pm_name_is(g_parser, n->name, "autoload");
   const pm_node_t *arg = n->arguments->arguments.nodes[auto_load ? 1 : 0];
   SpPaths kv = { { NULL }, 0, 0 };
@@ -8909,6 +8925,7 @@ static struct {
                                                                     names ("Object" on main) */
   SpAuReachOf *ro;
   SpAuPlace *place; int nplace, cplace;
+  unsigned char *known;   /* registrations with a resolved path, by Prism node id in the current file */
   SpAuStmt *stmt; int nstmt, cstmt;        /* the statements asked so far in the file at hand, by address (sp_au_stmt_kept) */
   int nflag;
 } g_aur;
@@ -9210,6 +9227,27 @@ static int sp_au_path_only(const pm_node_t *n) {
   for (size_t i = 0; i < argc; i++) if (!sp_au_path_only(q->arguments->arguments.nodes[i])) return 0;
   return 1;
 }
+/* The load graph resolved this path. Keep calls to the named methods
+   visible without treating a String or File call as a missing method. */
+static int sp_au_known_path(SpAuBody *b, const pm_node_t *n) {
+  if (PM_NODE_TYPE(n) == PM_LOCAL_VARIABLE_READ_NODE || PM_NODE_TYPE(n) == PM_STRING_NODE ||
+      PM_NODE_TYPE(n) == PM_SOURCE_FILE_NODE) return 1;
+  if (PM_NODE_TYPE(n) != PM_CALL_NODE) return 0;
+  const pm_call_node_t *q = (const pm_call_node_t *)n;
+  if (q->block) return 0;
+  if (sp_pm_name_is(g_parser, q->name, "+")) {
+    if (!q->receiver || !sp_au_known_path(b, q->receiver)) return 0;
+  }
+  else {
+    SpPmPathCall kind = sp_pm_path_call(g_parser, q);
+    if (kind == SP_PM_PATH_NONE || kind == SP_PM_PATH_FREEZE) return 0;
+  }
+  sp_au_body_call(b, sp_au_sym(q->name));
+  size_t argc = q->arguments ? q->arguments->arguments.size : 0;
+  for (size_t i = 0; i < argc; i++)
+    if (!sp_au_known_path(b, q->arguments->arguments.nodes[i])) return 0;
+  return 1;
+}
 /* Can the arguments of a call on self be asked anything by a builtin? */
 static int sp_au_args_quiet(const pm_call_node_t *n, int mixer) {
   size_t argc = n->arguments ? n->arguments->arguments.size : 0;
@@ -9345,9 +9383,11 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
       /* (an autoload's own registration runs Module#autoload, which no
          hook stands in for: it counts only where the program defines a
          method of the name) */
-      if (named && plain && !n->receiver && strcmp(name, "autoload") == 0) {
+      if (named && !n->receiver && strcmp(name, "autoload") == 0 &&
+          (plain || (g_aur.known && node->node_id <= g_parser->node_id && g_aur.known[node->node_id] &&
+                     !n->block && argc == 2 && sp_au_known_path(b, n->arguments->arguments.nodes[1])))) {
         sp_au_body_call(b, sp_au_sym(n->name));
-        return true;
+        return plain;
       }
       if (sp_au_path_only(node)) { sp_au_body_call(b, sp_au_sym(n->name)); return true; }   /* (methods of a builtin's: no hook takes them) */
       int mixer = named && sp_au_name_in(name, sp_au_mixers);
@@ -9813,6 +9853,18 @@ static void sp_au_place_ahead(const pm_node_t *root, const pm_node_t *call, cons
       return;
     }
 }
+static void sp_au_known_paths(const SpLoadGraph *g, const SpGraphFile *r) {
+  free(g_aur.known);
+  g_aur.known = NULL;
+  for (int i = 0; i < r->nsite; i++) {
+    const SpGraphSite *st = &r->site[i];
+    if (!st->au || !g->edge[st->edge].nauto || st->call->node_id > r->src.parser.node_id) continue;
+    const pm_call_node_t *call = (const pm_call_node_t *)st->call;
+    if (PM_NODE_TYPE(call->arguments->arguments.nodes[0]) != PM_SYMBOL_NODE) continue;
+    if (!g_aur.known) g_aur.known = sp_xcalloc((size_t)r->src.parser.node_id + 1, 1);
+    g_aur.known[st->call->node_id] = 1;
+  }
+}
 static void sp_au_place_sites(SpLoadGraph *g) {
   const pm_parser_t *saved = g_parser;
   /* the names registered at file level */
@@ -9859,6 +9911,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     SpGraphFile *r = g->gf[f];
     if (!r || !r->read || !r->src.root) continue;
     g_parser = &r->src.parser;
+    sp_au_known_paths(g, r);
     SpAuWalk w = { &g_aur.top[f], -1, NULL, 0, 0, 0, 0, AU_OWN_ANY, NULL };
     pm_visit_node(r->src.root, sp_au_reach_visit, &w);
   }
@@ -9869,6 +9922,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     for (int i = 0; r && i < r->nsite; i++) cands |= r->site[i].au_place;
     if (!cands) continue;
     g_parser = &r->src.parser;
+    sp_au_known_paths(g, r);
     const pm_node_t *root = r->src.root;
     const pm_statements_node_t *prog = PM_NODE_TYPE_P(root, PM_PROGRAM_NODE) ? ((const pm_program_node_t *)root)->statements : NULL;
     /* (a `return` of the file's own may end the file before a later place: its loads stay at the calls) */
@@ -9977,6 +10031,8 @@ static void sp_au_place_sites(SpLoadGraph *g) {
   for (int m = 0; m < g_aur.nmeth; m++) sp_au_body_free(&g_aur.meth[m]);
   for (int f = 0; f < g_aur.ntop; f++) sp_au_body_free(&g_aur.top[f]);
   for (int k = 0; k < g_aur.ncls; k++) free(g_aur.cls[k].in);
+  free(g_aur.known);
+  g_aur.known = NULL;
   free(g_aur.cls); free(g_aur.mix); free(g_aur.head); free(g_aur.next); free(g_aur.hook);
   g_aur.cls = NULL; g_aur.mix = NULL; g_aur.head = g_aur.next = g_aur.hook = NULL;
   g_aur.ncls = g_aur.nmix = g_aur.cmix = g_aur.nhead = g_aur.nhook = 0;

@@ -1371,6 +1371,11 @@ static FxClass *fx_class_of(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(v);
     if (k && k->mod_class) return k->mod_class;
+    if (k) {
+      static FxClass *kept[2];
+      FxClass **of = &kept[k->is_module != 0];
+      return *of ? *of : (*of = fx_builtin(k->is_module ? "Module" : "Class"));
+    }
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);

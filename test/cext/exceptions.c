@@ -5,7 +5,16 @@
 #include <assert.h>
 #include "exception-api.c"
 
+static void use_arena(sp_Fiber *fiber) {
+    sp_cext_arena_mark mark = sp_cext_arena_enter();
+    sp_RbVal value = {SP_TAG_FLT, 0, {.f = 1.5}};
+    (void)sp_cext_value(value);
+    sp_cext_arena_restore(mark);
+    fiber->yielded_value = sp_box_nil();
+}
+
 static int cleanup_calls;
+
 static sp_RbVal allocate_custom(const char *name, const char *message) {
     assert(!strcmp(name, "CextTestError"));
     sp_CextTestError *e = sp_exc_new_sub_sized(sizeof(*e), name, message);
@@ -60,6 +69,14 @@ int main(int argc, char **argv) {
     sp_cext_exceptions_init();
     if (argc > 1 && !strcmp(argv[1], "fatal")) { fatal_ensure(Qnil); assert(0); }
     sp_cext_exception_api_check();
+    {
+        sp_Fiber *fiber = sp_Fiber_new(use_arena);
+        SP_GC_ROOT(fiber);
+        sp_Fiber_transfer(fiber, sp_box_nil());
+        sp_exc_ctx_t *context = fiber->exc_ctx;
+        assert(context->cext_arena.entries && context->cext_arena.length == 0);
+    }
+
     int roots = sp_gc_nroots, state = -1;
     sp_RbVal custom_class = {SP_TAG_CLASS, SP_CLASS_BY_NAME, {.s = &("\xff" "CextTestError")[1]}};
     VALUE klass = sp_cext_value(custom_class);

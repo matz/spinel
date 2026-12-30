@@ -69055,6 +69055,18 @@ int desugar_bare_main_split(Compiler *c) {
   free(split);
   return ns > 0;
 }
+/* Does class k name nm by an instance alias of its own (`alias puts say`) that call id finds a method or an accessor
+   of the program's behind? The class's table holds no method of the name then (CT_OWN finds none). One of a builtin
+   (`alias puts p`) is none. */
+static int class_alias_answers(Compiler *c, int id, int k, const char *nm) {
+  const ClassInfo *ci = &c->classes[k];
+  for (int i = 0; i < ci->naliases; i++) {
+    if ((ci->alias_sg && ci->alias_sg[i]) || !sp_streq(ci->alias_new[i], nm)) continue;
+    MethodLookup ml; memset(&ml, 0, sizeof ml);
+    return call_target(c, id, k, nm, 0, &ml) >= 0 || ml.kind == ML_ATTR;
+  }
+  return 0;
+}
 /* The guard of a bare Kernel function's call id of nm in an instance method of class k whose chain and the top
    level do not define nm while subclasses do, or undefine it before an instance of theirs can run the call:
    `self.is_a?(D1) || ...` over those; -1 for none, or where an answer is for a body the fixpoint has not reached yet
@@ -69070,7 +69082,7 @@ static int bare_kernel_guard(Compiler *c, NodeTable *nt, int id, int k, const ch
     memset(&ml, 0, sizeof ml);
     int mi = call_target(c, id, d, nm, CT_OWN, &ml);
     if (ml.unsure) return -1;
-    if (mi < 0 && !cplan_undef_first(c, id, d, nm)) continue;
+    if (mi < 0 && !class_alias_answers(c, id, d, nm) && !cplan_undef_first(c, id, d, nm)) continue;
     const char *dn = c->classes[d].name;
     int kp = dn ? mm_path_node(nt, id, dn) : -1;
     int test = kp >= 0 ? fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "is_a?", kp) : -1;
@@ -69089,7 +69101,7 @@ static int bare_kernel_below(Compiler *c, int id, int k, const char *nm) {
   int nd = 0;
   const int *ds = comp_descendants(c, k, &nd);
   for (int i = 0; i < nd; i++)
-    if (ds[i] != k && call_target(c, id, ds[i], nm, CT_OWN, NULL) >= 0) return 1;
+    if (ds[i] != k && (call_target(c, id, ds[i], nm, CT_OWN, NULL) >= 0 || class_alias_answers(c, id, ds[i], nm))) return 1;
   return 0;
 }
 /* The bare call id made the call on self that the split's subclasses have. */

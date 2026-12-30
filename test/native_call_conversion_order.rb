@@ -95,3 +95,38 @@ class IntHolder
   end
 end
 p IntHolder.new(io).go
+
+# ...or stands in an expression, or in a local that a block assigns
+$end = 2
+io.seek(SetsInt.new, $end + 0)
+p io.read
+
+class ExprHolder
+  attr_reader :whence
+
+  def initialize(io) = (@io, @whence = io, 2)
+
+  def to_int
+    @whence = 0
+    -5
+  end
+
+  def go
+    @io.seek(self, whence)
+    @io.read
+  end
+end
+p ExprHolder.new(io).go
+
+class Calls
+  def initialize(b) = @b = b
+
+  def to_int
+    @b.call
+    -6
+  end
+end
+
+whence = 2
+io.seek(Calls.new(-> { whence = 0 }), whence)
+p io.read, whence

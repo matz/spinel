@@ -12519,12 +12519,15 @@ static int native_slot_converts(Compiler *c, const char *spec, int node) {
   Repr r = repr_of(c, node);
   return want != TY_UNKNOWN && (r.kind == RK_BOXED || r.as_ty != want);
 }
-/* Does argument node of an :int, :string or :any slot read a variable that another argument's conversion may give
-   another object: one that is no local of the caller's? */
-static int native_slot_reads_state(Compiler *c, const char *spec, int node) {
+/* May another argument's conversion change what argument node of an :int, :string or :any slot gives? Not a literal,
+   nor a local that no block assigns. */
+static int native_slot_may_change(Compiler *c, const char *spec, int node) {
+  if (!sp_streq(spec, "int") && !sp_streq(spec, "string") && !sp_streq(spec, "any")) return 0;
   NodeKind k = nt_kind(c->nt, node);
-  return (sp_streq(spec, "int") || sp_streq(spec, "string") || sp_streq(spec, "any")) &&
-         (k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode);
+  if (k != NK_LocalVariableReadNode) return !nt_is_simple_literal_kind(k) && k != NK_SelfNode;
+  Scope *s = comp_scope_of(c, node);
+  LocalVar *lv = s ? scope_local(s, nt_str(c->nt, node, "name")) : NULL;
+  return !lv || lv->is_cell;
 }
 /* The call of binding m on the receiver node recv, or on the C text
    self_text when given (a `super` reaching a native class's binding from
@@ -12552,11 +12555,11 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
   if (bin_ret) buf_printf(b, "({ const char *_t%d = ", bin_tmp);
   /* (two conversions or more run in the arguments' order, which C's of a call's arguments is not: once the receiver and
      each of those arguments are read, each into a temp ahead of the call, a String rooted while the others run; one
-     conversion does beside a variable it may change) */
+     conversion does beside an argument it may change) */
   int nconv = 0, nread = 0, tself = 0, *conv = sp_xcalloc((size_t)(m->nargs > 0 ? m->nargs : 1), sizeof *conv);
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     if (native_slot_converts(c, m->args[ai], argv[ai])) nconv++;
-    else nread += native_slot_reads_state(c, m->args[ai], argv[ai]);
+    else nread += native_slot_may_change(c, m->args[ai], argv[ai]);
   }
   int staged = nconv > 1 || (nconv && nread);
   if (staged) {
@@ -12572,7 +12575,7 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
       free(rb.p);
     }
     for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
-      if (!native_slot_converts(c, m->args[ai], argv[ai]) && !native_slot_reads_state(c, m->args[ai], argv[ai])) continue;
+      if (!native_slot_converts(c, m->args[ai], argv[ai]) && !native_slot_may_change(c, m->args[ai], argv[ai])) continue;
       conv[ai] = ++g_tmp;
       emit_root_boxed_node(c, argv[ai], conv[ai], " ", b);
     }

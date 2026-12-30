@@ -1035,6 +1035,14 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
   return fx_invoke_at(m, NULL, self, argc, argv, blk);
 }
 
+static int fx_singleton_query(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (name[0] != 's') return 0;
+  int methods = !strcmp(name, "singleton_methods");
+  if (!methods && strcmp(name, "singleton_class")) return 0;
+  if (argc > methods) fx_arity_error(argc, 0, methods, 0);
+  return fx_singleton_core(r, name, argc, argv, NULL, out);
+}
+
 /* Calls the method m. at is the entry of the ancestors where a super found
    m, and NULL for a call: a super in m goes on after that entry
    (fx_find_super). */
@@ -1068,6 +1076,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       if (argc != 1) fx_arity_error(argc, 1, 0, 0);
       return sp_box_nil();
     }
+    if (fx_singleton_query(self, name, argc, argv, &out)) return out;
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
     if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
         fx_singleton_core(self, name, argc, argv, blk, &out))
@@ -3119,6 +3128,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     return same ? sp_box_int(0) : sp_box_nil();
   }
   if (fx_super_has(f, name)) {
+    if (fx_singleton_query(f->self, name, argc, argv, &out)) return out;
     /* a builtin method that Fluxpinel lacks */
     fx_trace_missing("super#", name, argc);
     fx_no_super(f->self, name, argc, argv);

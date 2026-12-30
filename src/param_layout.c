@@ -846,7 +846,7 @@ static int gather_lead_arg(Compiler *c, Scope *m, const int *argv, int argc, int
     if (vn) rebound = subtree_writes_var(c, after, vn, VW_LOCAL) ||
                       (lv && lv->is_cell && subtree_has_side_effect(c, after));
     else if (xk == NK_InstanceVariableReadNode) rebound = subtree_has_side_effect(c, after);
-    else rebound = read_rebound_by_core(c, x, after, 0, NULL);
+    else rebound = read_rebound_by_core(c, x, after, 1, NULL);
   }
   free(dfl);
   return rebound ? -1 : i;

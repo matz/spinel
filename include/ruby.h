@@ -410,6 +410,9 @@ VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);
 VALUE rb_sprintf(const char *, ...);
+VALUE rb_vsprintf(const char *, va_list);
+VALUE rb_str_catf(VALUE, const char *, ...);
+VALUE rb_str_vcatf(VALUE, const char *, va_list);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
 VALUE rb_obj_freeze(VALUE);

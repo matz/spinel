@@ -24092,7 +24092,7 @@ int bigint_node_may_nil(Compiler *c, int n) {
 /* Does nil answer the name, so that a nil receiver is no NoMethodError? */
 static int bigint_nil_answers(Compiler *c, int id, const char *nm) {
   static const char *const own[] = { "&", "|", "^", "=~", "to_a", "to_h", "to_i", "to_f", "to_r", "to_c", "rationalize", NULL };
-  return str_in(nm, own) || builtin_object_method_known(nm) || cplan_nil_program_responds(c, id, nm, 1) >= 0;
+  return str_in(nm, own) || builtin_object_method_known(nm) || cplan_nil_program_responds(c, id, nm, 1) > 0;
 }
 /* What a NULL operand of a call does: raise ahead of the typed emission, or
    take the boxed dispatch. Only an answer true or false takes the dispatch:

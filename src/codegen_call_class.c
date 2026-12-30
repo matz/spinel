@@ -1574,9 +1574,31 @@ static int emit_undef_builtin_hides(Compiler *c, int id, int tv, const char *qm,
 static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt, const char *name,
                                            int include_all, int ia_once, const int *hide, int nhide, int root_hid, Buf *b) {
   Buf fallback = {0};
-  buf_printf(&fallback, "%s(_t%d, \"", rt == TY_IO ? "sp_io_typed_responds" : "sp_poly_responds_builtin", tv);
-  emit_c_escaped(&fallback, name);
-  buf_puts(&fallback, "\")");
+  int io_rv = rt == TY_IO && !root_hid ? root_reopen_method_vis(c, id, -1, name, "IO") : -1;
+  if (io_rv >= 0 && (io_rv == SP_VIS_PUBLIC || ia_once || include_all)) {
+    int nil_r = cplan_nil_program_responds(c, id, name, ia_once ? -1 : include_all);
+    buf_printf(&fallback, "(_t%d.tag == SP_TAG_NIL ? (", tv);
+    if (nil_r == 0 || nil_r == 1) buf_printf(&fallback, "%d", nil_r);
+    else if (nil_r == 2) buf_printf(&fallback, "_ia%d", tv);
+    else {
+      buf_printf(&fallback, "sp_poly_responds_builtin(_t%d, \"", tv);
+      emit_c_escaped(&fallback, name);
+      buf_puts(&fallback, "\")");
+    }
+    buf_puts(&fallback, ") : (");
+    if (io_rv == SP_VIS_PUBLIC || (!ia_once && include_all)) buf_puts(&fallback, "1");
+    else {
+      buf_printf(&fallback, "sp_io_typed_responds(_t%d, \"", tv);
+      emit_c_escaped(&fallback, name);
+      buf_printf(&fallback, "\") || _ia%d", tv);
+    }
+    buf_puts(&fallback, "))");
+  }
+  else {
+    buf_printf(&fallback, "%s(_t%d, \"", rt == TY_IO ? "sp_io_typed_responds" : "sp_poly_responds_builtin", tv);
+    emit_c_escaped(&fallback, name);
+    buf_puts(&fallback, "\")");
+  }
   for (int i = 0; i < nhide; i++) buf_printf(&fallback, " && _k%d != %d", tv, hide[i]);
   if (root_hid) buf_puts(&fallback, " && 0");
   if (rt == TY_POLY) emit_undef_builtin_hides(c, id, tv, name, &fallback);
@@ -1746,16 +1768,19 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
     /* (nil's answer is the include_all, read after the receiver) */
     if (nil_too == 2) {
       int st = ++g_tmp;
+      if (boxed) buf_puts(b, "sp_box_bool(");
       buf_printf(b, "({ const void *_t%d = (const void *)(", st);
       emit_expr(c, recv, b);
       buf_printf(b, "); int _ia%d = ", st);
       emit_cond(c, argv[1], b);
       buf_printf(b, "; _t%d != NULL ? %d : _ia%d; })", st, ans, st);
+      if (boxed) buf_puts(b, ")");
       return 1;
     }
     if ((ans && !nil_too) || (!ans && nil_too)) {
       /* (an include_all that acts or can raise runs once, after the receiver, though the answer is fixed) */
       int st = argc >= 2 && !order_operand_inert(c, id, argv[1], 0) ? ++g_tmp : 0;
+      if (boxed) buf_puts(b, "sp_box_bool(");
       if (st) {
         buf_printf(b, "({ const void *_t%d = (const void *)(", st);
         emit_expr(c, recv, b);
@@ -1768,6 +1793,7 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
         emit_expr(c, recv, b);
         buf_printf(b, ") %s NULL)", ans ? "!=" : "==");
       }
+      if (boxed) buf_puts(b, ")");
       return 1;
     }
   }

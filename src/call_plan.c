@@ -13201,7 +13201,7 @@ int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const c
     /* an undef here hides a lower root's method of that name; a Kernel reopening's defs land in Object's table */
     CplanPresence pr;
     PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-    if (pr.undef) return -1;
+    if (pr.undef || (id >= 0 && cplan_undef_at(c, id, k, qm) == 1)) return -1;
     if (pk != PR_ABSENT && pr.table) {
       if (cid >= 0) bcls = refl_builtin_root(c, cid);
       if (!root_guard_admits(c, k, qm, bcls)) return -1;
@@ -33351,14 +33351,38 @@ static int cplan_attr_names(Compiler *c, int k, const char *name) {
   memcpy(base, name, n - 1); base[n - 1] = 0;
   return call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL) != 0;
 }
+/* Does a true top-level def (cls == LR_MAIN, not a hoisted module Kernel def)
+   stand after Object's undef_method for `name`, restoring the method on Object?
+   register_undefs keeps `name` in Object.undefs because a top-level def has
+   cls == LR_MAIN != CORE_OBJECT. */
+static int nil_top_def_beats_obj_undef(Compiler *c, int call, int oc, const char *name) {
+  if (call >= 0 && elab_point_of(c, call).region >= 0)
+    return elab_main_def_live_at(c, call, name) == 1;
+  ElabVersion mvs[VER_MAX_ARMS], ovs[VER_MAX_ARMS];
+  int mn = elab_history_versions(c, -1 /* main */, 0, name, mvs, VER_MAX_ARMS);
+  if (mn <= 0) return 0;
+  LoadPoint mdef = { -1, -1, -1 };
+  for (int i = 0; i < mn; i++) {
+    const LrDef *v = mvs[i].v;
+    if (v->kind != LR_DEF && v->kind != LR_ALIAS) continue;
+    if (v->unplaced || v->body || v->may) continue;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region >= 0 && (mdef.region < 0 || elab_cmp(mdef, p) == PROG_BEFORE)) mdef = p;
+  }
+  if (mdef.region < 0) return 0;
+  int on = elab_history_versions(c, oc, 0, name, ovs, VER_MAX_ARMS);
+  if (on < 0) return 0;
+  for (int i = 0; i < on; i++) {
+    const LrDef *v = ovs[i].v;
+    if (v->kind != LR_UNDEF) continue;
+    if (v->unplaced || v->body) return 0;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region < 0 || elab_cmp(p, mdef) != PROG_BEFORE) return 0;
+  }
+  return 1;
+}
 int cplan_nil_program_responds(Compiler *c, int call, const char *name, int include_all) {
   static const int owners[] = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
-  /* an undef on NilClass or Object (above the first definer) hides the
-     lower owners' method */
-  int nk = comp_core_class(c, CORE_NILCLASS);
-  CplanPresence npr = { 0 };
-  if (nk >= 0) cplan_presence(c, call, nk, 0, name, &npr);
-  if (npr.undef) return 0;
   int ia = include_all < 0 ? 2 : include_all;
   /* NilClass's own public methods (CRuby's NilClass.public_instance_methods
      false): one sits below every program method of Object, Kernel and
@@ -33366,12 +33390,41 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
   for (int i = 0; owners[i] >= 0; i++) {
     if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) return 1;
     int k = comp_core_class(c, owners[i]);
+    /* an undef on NilClass, Object, Kernel or BasicObject (above the first
+       definer) hides any method from lower owners; on Object, a live
+       top-level def placed after Object's undef still answers */
+    if (k >= 0) {
+      int und = 0;
+      if (owners[i] == CORE_NILCLASS) {
+        /* NilClass's parent is Object, so only check NilClass's own undefs here;
+           Object's undefs are checked on the next iteration, after NilClass's
+           own builtin methods (like #to_s). */
+        if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, name))
+          und = call < 0 || cplan_undef_at(c, call, k, name) != 0;
+      }
+      else {
+        CplanPresence pr = { 0 };
+        cplan_presence(c, call, k, 0, name, &pr);
+        und = pr.undef || (call >= 0 && cplan_undef_at(c, call, k, name) == 1);
+      }
+      if (und) {
+        if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0 &&
+            !cplan_top_def_absent(c, call, name) &&
+            nil_top_def_beats_obj_undef(c, call, k, name)) {
+          int tv = cplan_top_def_vis(c, call, name);
+          if (tv < 0) tv = cplan_method_vis(c, call, k, name, 0, NULL);
+          return tv == SP_VIS_PUBLIC ? 1 : ia;
+        }
+        return 0;
+      }
+    }
+    int mi = k >= 0 ? call_target(c, call, k, name, CT_REACH, NULL) : -1;
     /* (an attr reader or writer whose call's value is used has no method of the table: its attr row says) */
-    if (k >= 0 && call_target(c, call, k, name, CT_REACH, NULL) < 0 && cplan_attr_names(c, k, name)) {
+    if (k >= 0 && mi < 0 && cplan_attr_names(c, k, name)) {
       if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
       return cplan_method_vis(c, call, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : ia;
     }
-    if (k < 0 || call_target(c, call, k, name, CT_REACH, NULL) < 0) {
+    if (k < 0 || mi < 0) {
       if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0)
         return cplan_top_def_vis(c, call, name) == SP_VIS_PUBLIC ? 1 : ia;
       continue;
@@ -43356,15 +43409,34 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     }
   }
   if (!resolved && recv >= 0 && rt == TY_IO) {
-    static const int roots[] = { CORE_BASIC_OBJECT, CORE_OBJECT, CORE_KERNEL, -1 };
-    for (int u = 0; roots[u] >= 0; u++) {
-      int k = comp_core_class(c, roots[u]);
-      if (k < 0 || call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
-      CplanPresence rpr;
-      cplan_table_presence(c, k, 0, qm, &rpr);
-      if (rpr.vis == SP_VIS_PUBLIC) { rto.ans = 1; return rto; }
-      rto.ans = foldable ? include_all : -1;
-      return rto;
+    /* TY_IO is the shared handle type for IO, File, File::Stat, and socket
+       subclasses; check all of their builtin surfaces before folding a
+       non-public root reopening. */
+    static const char *const io_builtin_cls[] = {
+      "File", "File::Stat", "TCPServer", "UDPSocket", "UNIXServer", "Socket", NULL
+    };
+    CplanIOArms io = cplan_io_arms(c, id, qm, IO_RESPONDS);
+    int has_io_own = io.n > 0 || io.has_undef;
+    free(io.arm);
+    if (!has_io_own) {
+      int rv = root_reopen_method_vis(c, id, -1, qm, "IO");
+      if (rv >= 0) {
+        int any_bi = 0;
+        if (rv != SP_VIS_PUBLIC && !(foldable && include_all)) {
+          for (int i = 0; io_builtin_cls[i]; i++)
+            if (builtin_answers_ahead_of(io_builtin_cls[i], qm, "Object")) { any_bi = 1; break; }
+        }
+        if (rv == SP_VIS_PUBLIC || (foldable && include_all)) {
+          rto.ans = 1;
+          if (nil_fact_node(c, recv)) rto.nil_obj = 1;
+          return rto;
+        }
+        if (!any_bi) {
+          rto.ans = foldable ? include_all : -1;
+          if (rto.ans >= 0 && nil_fact_node(c, recv)) rto.nil_obj = 1;
+          return rto;
+        }
+      }
     }
     return rto;
   }

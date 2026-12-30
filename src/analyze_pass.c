@@ -38858,6 +38858,26 @@ static int ibp_enum_pull_and_hash_new(Compiler *c, const NodeTable *nt) {
   return changed;
 }
 
+/* Type the parameters of a block that instance_eval gives its receiver, of type rt, and nothing else: the one that
+   takes it, and the others by what they are without a value. A first required parameter is left to the caller, *rnp
+   its count: 0 where to_ary may spread the receiver over the parameters. */
+static int ibp_eval_self_params(Compiler *c, int blk, int pn, TyKind rt, int *rnp) {
+  BlockSig s;
+  block_sig(c, pn, 0, &s);
+  int np = s.P + s.O + s.Q;
+  TyKind *pos = sp_xcalloc((size_t)(np + s.nk + 1), sizeof(TyKind));
+  char *absent = sp_xcalloc((size_t)np + 1, 1);
+  block_site_types(c, &s, NULL, 0, pos, absent, pos + np);
+  int spread = block_auto_splats(s.P, s.O, s.Q, s.R) && cplan_value_to_ary(c, rt);
+  int at = s.P > 0 ? 0 : s.Q > 0 ? s.O : s.O > 0 ? 0 : -1;
+  if (spread) for (int i = 0; i < np; i++) pos[i] = TY_POLY;
+  else if (at >= 0) { pos[at] = s.P > 0 ? TY_UNKNOWN : bs_join(pos[at], rt); absent[at] = 0; }
+  int changed = block_settle_types(c, blk, &s, pos, absent, pos + np);
+  free(pos); free(absent);
+  *rnp = !spread && s.P > 0 && *rnp > 0;
+  return changed;
+}
+
 /* Type block params of instance_eval / kind-1 trampolines and tap/then/yield_self. */
 static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int has_tramp1) {
   int changed = 0;
@@ -38873,11 +38893,16 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
     const char *cname = nt_str(nt, id, "name");
     if (!cname) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
     int yields_self = is_tap_alias(cname);
+    if (recv < 0 && yields_self) continue;
     if (!yields_self && !has_tramp1 && !sp_streq(cname, "instance_eval")) continue;
     mtab_push_in(c, id);
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = TY_UNKNOWN;
+    if (recv >= 0) rt = infer_type(c, recv);
+    else {
+      int sc = ie_receiverless_self_class_of(c, id);
+      if (sc >= 0) rt = ty_object(sc);
+    }
     int ver_tap_entry = 0;
     if (yields_self) {
       const CallPlan p = cplan_user_fresh(c, id);
@@ -38915,6 +38940,7 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       reqs = nt_arr(nt, pnode, "requireds", &rnp);
       if (yields_self && rnp >= 2) intern_only = 1;
     }
+    if (!yields_self) changed |= ibp_eval_self_params(c, blk, pn, rt, &rnp);
     for (int k = 0; k < rnp; k++) {
       const char *p = numbered ? numbered_param_name(c, pn, k) : nt_str(nt, reqs[k], "name");
       if (!p) continue;

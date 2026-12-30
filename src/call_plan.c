@@ -4683,7 +4683,8 @@ static int cplan_super_class_builtin(Compiler *c, const Scope *s, const MethodLo
 static int class_self_call_method(const char *uname) {
   static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
     "singleton_class", "method_defined?", "constants", "class_variables", "is_a?", "kind_of?", "instance_of?", "equal?",
-    "class", "class_variable_get", NULL };
+    "class", "class_variable_get", "public_method_defined?", "private_method_defined?", "protected_method_defined?",
+    "then", "yield_self", "tap", NULL };
   return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a

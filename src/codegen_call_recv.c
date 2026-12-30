@@ -9561,6 +9561,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int body = nt_ref(nt, blk, "body");
     int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
     int tm = ++g_tmp;
+    /* (a block handed on as a Proc, `t.scan(re, &b)`, is called with each row: it has no body to run here) */
+    int tproc = nt_kind(nt, blk) == NK_BlockArgumentNode && (resolve_forwarded_block(c, blk) >= 0 || forwarded_real_proc(blk, -1))
+                    ? emit_block_proc_temp(c, blk, g_pre) : -1;
     /* (the subject and a String pattern are Strings the block can change: each turn searches for the pattern as it is
        then in the subject as it is then, sets $~ to that turn's match, and raises when a turn changed the subject's
        length, as rb_str_scan does) */
@@ -9607,6 +9610,14 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tm, tm);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "while (sp_re_scan_next_box%s(_t%d, &_t%d, &_t%d)) {\n", boxed ? "ed" : "", trx, tit, tm);
+    }
+    if (tproc >= 0) {
+      char row[24]; snprintf(row, sizeof row, "_t%d", tm);
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "(void)sp_penum_call1(_t%d, ", tproc);
+      if (runtime_cap) buf_puts(g_pre, row);
+      else emit_boxed_text(c, has_cap ? TY_POLY_ARRAY : TY_STRING, row, g_pre);
+      buf_puts(g_pre, ");\n");
     }
     if (runtime_cap) {
       for (int pj = 0; pj < np; pj++) {

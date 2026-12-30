@@ -5207,9 +5207,8 @@ static int emit_array_new_from_value(Compiler *c, int id, int arg, int nb_id, Bu
     int th = nb_id >= 0 ? hold_operand_pre(c, arg, at, 0, ++g_tmp, 1) : -1;
     if (nb_id >= 0) emit_array_new_blk_effect(c, nb_id);
     buf_printf(b, "sp_%sArray_dup(", ar.elem == TY_POLY ? "Poly" : array_kind(at));
-    if (an_ary_viewed(c, arg)) {
-      /* an Array subclass instance viewed as its Array is a pointer that
-         holds nil as NULL (`t = c ? T.new : nil`), which is no size */
+    if (ar.may_nil || an_ary_viewed(c, arg)) {
+      /* A missing slice or a nil Array subclass value reaches Array.new as NULL. */
       int t = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", c_type_name(at), t);
       if (th >= 0) buf_printf(b, "_t%d", th);

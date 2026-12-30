@@ -344,6 +344,14 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   FxMethodTable *t = singleton ? &k->smethods : &k->methods;
   int i = 0;
   while (i < t->n && (t->items[i]->name != name || t->items[i]->kind == FX_M_UNDEF)) i++;
+  /* A private function of Kernel has no entry until the program
+     replaces it. Removing the replacement also hides the builtin.
+     The module function remains available. */
+  if (!singleton && k == fx_builtin("Kernel") && fx_kernel_private(sp_sym_to_s(name)) &&
+      (i < t->n || !fx_undef_in(k, name, 0))) {
+    fx_undef(k, 0, name);
+    return;
+  }
   if (i == t->n)
     sp_raise_cls("NameError", sp_sprintf("method '%s' not defined in %s", sp_sym_to_s(name), k->name));
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];
@@ -1590,6 +1598,21 @@ static int fx_kernel_drops_block(const char *name) {
     "Array", "Complex", "Float", "Hash", "Integer", "Rational", "String", "`", "abort", "exec", "exit", "exit!", "fail",
     "format", "gets", "p", "print", "printf", "putc", "puts", "raise", "rand", "readline", "readlines",
     "sleep", "spawn", "sprintf", "srand", "system", "throw", "warn", NULL
+  };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* The public methods of Object that take no block and ignore one: a bare
+   super hands on the block of its method (def dup; super.tap { ... }; end). */
+static int fx_object_no_block(const char *name) {
+  static const char *const names[] = {
+    "!", "!=", "!~", "<=>", "==", "===", "__id__", "class", "clone", "display", "dup", "eql?", "equal?", "extend",
+    "freeze", "frozen?", "hash", "inspect", "instance_of?", "instance_variable_defined?", "instance_variable_get",
+    "instance_variable_set", "instance_variables", "is_a?", "itself", "kind_of?", "method", "methods", "nil?",
+    "object_id", "private_methods", "protected_methods", "public_method", "public_methods",
+    "remove_instance_variable", "respond_to?", "singleton_class", "singleton_method", "singleton_methods", "to_s", NULL
   };
   for (int i = 0; names[i]; i++)
     if (!strcmp(name, names[i])) return 1;
@@ -4263,6 +4286,7 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
     return 1;
   }
   if (!fx_is_a(a, comparable)) return 0;
+  if (eq && cmp) { fx_comparable_eq(a, b, out); return 1; }
   /* no <=> in the program: Object#<=>, 0 for the same object or for an
      == of the program that answers true (Comparable#== would come back
      here), else nil */

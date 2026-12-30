@@ -42381,8 +42381,10 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
     int r = cr_collect_node(c, nt, it.id, out, n, cap, it.self);
     if (r >= 0) { CR_PUSH(r, it.self); continue; }
     if (r == CR_SKIP) continue;
-    int inner_self = it.self && !nt_is_block_kind(nt_kind(nt, it.id));
-    int m = 0;
+    NodeKind ik = nt_kind(nt, it.id);
+    int inner_self = it.self && (it.self == 2 || !nt_is_block_kind(ik));   /* (2: a block that keeps the self around it) */
+    int m = 0, keeps = inner_self && ik == NK_CallNode ? nt_ref(nt, it.id, "block") : -1;
+    if (keeps >= 0 && (nt_kind(nt, keeps) != NK_BlockNode || !elab_block_keeps_self(c, it.id))) keeps = -1;
     { int _ch; for (NtChildIter _ci = nt_children(nt, it.id); nt_child_next(nt, &_ci, &_ch); ) CR_KID(_ch); }
     /* a boxed receiver's call keeps its Bignum arm's call of the method's
        copy beside it, out of the tree (bx_big_call): the arm calls it */
@@ -42390,7 +42392,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
       int bc = (int)nt_int(nt, it.id, "bx_big_call", -1);
       if (bc >= 0) CR_KID(bc);
     }
-    while (m > 0) CR_PUSH(kids[--m], inner_self);
+    while (m > 0) { m--; CR_PUSH(kids[m], kids[m] == keeps ? 2 : inner_self != 0); }
   }
 #undef CR_KID
 #undef CR_PUSH

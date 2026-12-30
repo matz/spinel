@@ -1025,10 +1025,10 @@ extern int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b);
    ok is false for another value */
 extern sp_RbVal (*sp_ext_object_fn)(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok);
 extern int sp_enum_sub_edited;
-/* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
+/* the program's own <=> of a reopened Hash, Array or Time (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
    order in *c and whether it compares in *ok, 0 for a value whose class the
-   program gives none. NULL in a program that reopens neither with one. */
+   program gives none. NULL in a program that defines no such method. */
 extern int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);
 /* the hash of an instance of a Time subclass by the class's own hash: TRUE
    with it in *h, FALSE where the instant decides. Raises for an uninitialized

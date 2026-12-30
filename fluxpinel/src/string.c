@@ -266,6 +266,14 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
                                       invalid, undef, replace));
 }
 
+/* A field of s in the encoding of s (the shared empty String cannot be
+   marked as binary). */
+static const char *fx_str_field(const char *s, sp_int at, sp_int n) {
+  if (!sp_str_is_binary(s)) return sp_str_from_bytes(s + at, (size_t)n);
+  if (!n) return sp_str_empty_binary();
+  return sp_str_bin_like(s, (char *)sp_str_from_bytes(s + at, (size_t)n));
+}
+
 /* split on runs of whitespace, as CRuby's awk mode: the leading
    whitespace goes, a positive limit keeps the rest in the last field, and
    a negative one keeps the empty field after trailing whitespace */
@@ -282,15 +290,15 @@ static sp_StrArray *fx_str_split_ws(const char *s, sp_int limit) {
   while (i < len && isspace((unsigned char)s[i])) i++;
   while (i < len) {
     if (limit > 0 && a->len == limit - 1) {
-      fx_strs_push(a, sp_str_from_bytes(s + i, (size_t)(len - i)));
+      fx_strs_push(a, fx_str_field(s, i, len - i));
       return a;
     }
     sp_int j = i;
     while (j < len && !isspace((unsigned char)s[j])) j++;
-    fx_strs_push(a, sp_str_from_bytes(s + i, (size_t)(j - i)));
+    fx_strs_push(a, fx_str_field(s, i, j - i));
     i = j;
     while (i < len && isspace((unsigned char)s[i])) i++;
-    if (i == len && j < len && limit < 0) fx_strs_push(a, sp_str_from_bytes("", 0));
+    if (i == len && j < len && limit < 0) fx_strs_push(a, fx_str_field(s, len, 0));
   }
   return a;
 }

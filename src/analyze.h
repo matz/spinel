@@ -1628,6 +1628,9 @@ int elab_form_runs(Compiler *c, int node);
    cannot read (a computed one, a send of a definition form, an eval of a
    String)? Yes too while the record is not being made. */
 int elab_names_method(Compiler *c, const char *name);
+/* Does the literal block of call `call` run with the self around it: an iterator of the core classes, of a name neither
+   the program nor a method_missing of its own answers? */
+int elab_block_keeps_self(Compiler *c, int call);
 /* the kinds a walk for `return` asks the jump fact (vp_first_jump): VJ_RETURN,
    with VJ_BLOCKS_AS_PROCS when the program defines a method by a name whose
    builtin binds its literal block's `return` (block_return_binder_names, as

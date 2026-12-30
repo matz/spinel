@@ -236,6 +236,20 @@ int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf
   return 1;
 }
 
+/* The ParametersNode of a method's definition, a def or the block of a `define_method(:initialize) { |a| }`; -1 for
+   none. *known 0 for a block with numbered parameters or `it`, or a body the call was handed */
+static int def_param_list(const NodeTable *nt, int def, int *known) {
+  *known = 1;
+  if (nt_kind(nt, def) == NK_CallNode) {
+    def = nt_ref(nt, def, "block");
+    if (def < 0 || nt_kind(nt, def) != NK_BlockNode) { *known = 0; return -1; }
+  }
+  int pn = nt_ref(nt, def, "parameters");
+  if (pn < 0 || nt_kind(nt, pn) == NK_ParametersNode) return pn;
+  *known = nt_kind(nt, pn) == NK_BlockParametersNode;
+  return *known ? nt_ref(nt, pn, "parameters") : -1;
+}
+
 /* Positional-arity bounds initialize initm accepts (the one a `new` runs,
    cplan_hook_target), for the `.new` arity check. Returns 1 and fills
    [*pmin,*pmax] only when the arity is a fixed positional window we can
@@ -248,7 +262,8 @@ static int class_new_pos_arity(Compiler *c, int initm, int *pmin, int *pmax) {
   if (initm < 0) { *pmin = 0; *pmax = 0; return 1; }
   int def = c->scopes[initm].def_node;
   if (def < 0) return 0;
-  int pn = nt_ref(c->nt, def, "parameters");
+  int known, pn = def_param_list(c->nt, def, &known);
+  if (!known) return 0;
   if (pn < 0) { *pmin = 0; *pmax = 0; return 1; }
   /* Any rest / keyword / kwrest / forwarding param makes the count variable. */
   if (nt_ref(c->nt, pn, "rest") >= 0 || nt_ref(c->nt, pn, "keyword_rest") >= 0)
@@ -266,7 +281,7 @@ static int class_new_pos_arity(Compiler *c, int initm, int *pmin, int *pmax) {
 int class_new_arity_window(Compiler *c, int initm, int *pmin, int *pmax) {
   if (class_new_pos_arity(c, initm, pmin, pmax)) return 1;
   int def = c->scopes[initm].def_node;
-  int pn = def >= 0 ? nt_ref(c->nt, def, "parameters") : -1;
+  int known, pn = def >= 0 ? def_param_list(c->nt, def, &known) : -1;
   int rn = 0, on = 0, postn = 0;
   if (pn < 0) { *pmin = *pmax = 0; return 0; }
   nt_arr(c->nt, pn, "requireds", &rn);

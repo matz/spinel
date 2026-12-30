@@ -43386,6 +43386,15 @@ static int rebind_enum_copy_receivers(Compiler *c, const SlotTypesSnap *sn) {
   }
   return ch;
 }
+/* The scopes whose locals a reachable method reads through its environment (a define_method's block in a method body):
+   one is typed as that method is, whether a call reaches the scope itself or not */
+static unsigned char *env_hosts_read(const Compiler *c) {
+  unsigned char *h = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  for (int k = 1; k < c->nscopes; k++)
+    if (c->scopes[k].env_host && c->scopes[k].reachable) h[c->scopes[k].env_host - 1] = 1;
+  return h;
+}
+
 static void an_phase_method_backstops(Compiler *c) {
   /* Backstop step 1: a method reached only via method(:sym) is invoked through
      the bound Method ABI, which passes sp_int args -- default its untyped
@@ -43760,14 +43769,16 @@ static void an_phase_method_backstops(Compiler *c) {
       free(rc.seen); free(rc.seen_at);
     }
   }
+  unsigned char *eh = env_hosts_read(c);
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (!sc->reachable || sc->nparams == 0) continue;
+    if ((!sc->reachable && !eh[s]) || sc->nparams == 0) continue;
     for (int i = 0; i < sc->nparams; i++) {
       LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
       if (p && p->type == TY_UNKNOWN) slot_rule(c, p, TY_POLY, -1, "never bound: no call site gives it a type");
     }
   }
+  free(eh);
 
   /* The method-reference backstop and ivar up-propagation above changed param
      and ivar types after the main fixpoint, so re-run local write-type inference:
@@ -48232,11 +48243,11 @@ void analyze_program(Compiler *c) {
      those methods take the types (their reads, and the expressions over
      them). */
   {
-    unsigned char *wid = sp_xcalloc((size_t)c->nscopes + 1, 1);
+    unsigned char *wid = sp_xcalloc((size_t)c->nscopes + 1, 1), *eh = env_hosts_read(c);
     int widened = 0;
     for (int s = 0; s < c->nscopes; s++) {
       Scope *sc = &c->scopes[s];
-      if (!sc->reachable || sc->nparams == 0) continue;
+      if ((!sc->reachable && !eh[s]) || sc->nparams == 0) continue;
       for (int i = 0; i < sc->nparams; i++) {
         LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
         if (p && p->type == TY_UNKNOWN) {
@@ -48245,6 +48256,7 @@ void analyze_program(Compiler *c) {
         }
       }
     }
+    free(eh);
     /* (only those methods' nodes: a write or return re-run over the whole
        program here re-derived locals the late passes had settled, and a
        String-and-Integer Hash local of another method came back as an

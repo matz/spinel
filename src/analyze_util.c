@@ -10177,6 +10177,19 @@ static int program_has_def_named(const NodeTable *nt, const char *name) {
   }
   return anh_has(&cset, name);
 }
+/* May call n of name cn run a def of the program's? Not one on a builtin's value whose class the program gives no such
+   method: every Struct has an `each` and a `map`, and `ARGV.each` is Array's beside them. A receiver not typed yet
+   counts in send_name_waits (an_send_name_is_computed). */
+static int call_may_run_def(Compiler *c, int n, const char *cn) {
+  if (!program_has_def_named(c->nt, cn)) return 0;
+  int r = nt_ref(c->nt, n, "receiver");
+  if (r < 0) return 1;
+  TyKind t = infer_type(c, r);
+  if (t == TY_STRING || t == TY_SYMBOL || t == TY_ENUMERATOR || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t))
+    return comp_builtin_kind_reopen_mi(c, n, t, cn) >= 0;
+  if ((t == TY_UNKNOWN || t == TY_VOID || t == TY_NIL) && g_infer_optimistic) c->send_name_waits++;
+  return 1;
+}
 /* Does subtree n call a method the program defines (`tbl(key)`, `self.class.tbl(key)`, `M.tbl(key)`, inside a
    literal Array or Hash that is then read)? Such a call answers tables built where this walk does not look. */
 static int subtree_calls_program_def(const NodeTable *nt, int n, int depth) {
@@ -10371,7 +10384,7 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
     int r = nt_ref(nt, n, "receiver"), an = 0;
     const int *av = nt_call_args(nt, n, &an);
     if (!cn) return 0;
-    if (program_has_def_named(nt, cn)) {
+    if (call_may_run_def(c, n, cn)) {
       NT_FOREACH_KIND(nt, NK_DefNode, d)
         if (name_eq(nt, d, cn) && list_names_from_outside(c, body_tail_value(nt, d), depth + 2)) return 1;
       return 0;
@@ -10452,7 +10465,7 @@ static int stores_outside_name(Compiler *c, int n, int depth) {
   if (k == NK_OrNode || k == NK_AndNode)
     return stores_outside_name(c, nt_ref(nt, n, "left"), depth + 1) || stores_outside_name(c, nt_ref(nt, n, "right"), depth + 1);
   const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
-  if (!cn || program_has_def_named(nt, cn)) return 0;
+  if (!cn || call_may_run_def(c, n, cn)) return 0;
   if (str_in(cn, LINE)) return 1;
   int r = nt_ref(nt, n, "receiver");
   if (r < 0) return 0;
@@ -10688,7 +10701,7 @@ static int iter_hands_computed(VoWalk *w, Compiler *c, int n, int idx, int depth
     int r = nt_ref(nt, n, "receiver"), an = 0, blk = nt_ref(nt, n, "block");
     const int *av = nt_call_args(nt, n, &an);
     if (!cn) return 0;
-    if (program_has_def_named(nt, cn)) {
+    if (call_may_run_def(c, n, cn)) {
       NT_FOREACH_KIND(nt, NK_DefNode, d)
         if (name_eq(nt, d, cn) && iter_hands_computed(w, c, body_tail_value(nt, d), idx, depth + 2)) return 1;
       return 0;
@@ -10817,7 +10830,7 @@ static int block_param_handed_computed_name(VoWalk *w, Compiler *c, int arg, con
   if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
   const char *cn = nt_str(nt, call, "name");
   int r = nt_ref(nt, call, "receiver");
-  if (!cn || r < 0 || program_has_def_named(nt, cn)) return 0;
+  if (!cn || r < 0 || call_may_run_def(c, call, cn)) return 0;
   if (sp_streq(cn, "scan")) return 1;
   if (str_in(cn, PIECE)) return idx == 0;
   if (str_in(cn, SELF)) return idx == 0 && vo_walk_node(w, r, depth + 1);

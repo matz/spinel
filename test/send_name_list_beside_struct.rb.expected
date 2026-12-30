@@ -1,0 +1,13 @@
+started
+started
+stopped
+started
+stopped
+#<struct Box size=1, wide=1>
+#<struct Box size=5, wide=1>
+stopped
+started
+started
+stopped
+[2, 3]
+[6, 2]

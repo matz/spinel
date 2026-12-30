@@ -46718,16 +46718,47 @@ static int enum_copy_checks_arg(const char *name, int blk) {
    class with Enumerable behind it, or a boxed value, whose call first
    tests for the classes that answer the name themselves (and for an
    OpenStruct, which reads its member). Answers whether it rewrote one. */
+/* Is class k's method of qn the shipped Gem::Specification's (builtins/gem.rb), which hands the call to `all`, the
+   shipped one too: an empty registry, that runs no block? */
+static int class_walks_empty_gem_registry(Compiler *c, int k, const char *qn) {
+  const char *const nm[] = { qn, "all" };
+  for (int i = 0; i < 2; i++) {
+    int mi = comp_name_responder(c, k, nm[i], CT_CMETHOD);
+    const Scope *s = mi >= 0 ? &c->scopes[mi] : NULL;
+    if (!s || !s->is_cmethod || s->class_id < 0 || !sp_streq(c->classes[s->class_id].name, "Specification") ||
+        s->def_node < 0 || !nt_int(c->nt, s->def_node, "node_bi", 0)) return 0;
+  }
+  return 1;
+}
+/* May a class or module value answer qn with no class method of the name: a method_missing of a class's own, or a
+   method that every class or module has as an object? */
+static int class_value_answers_otherwise(Compiler *c, int id, const char *qn) {
+  static const int roots[] = { CORE_CLASS_REOPEN, CORE_OBJECT };
+  for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
+    int k = comp_core_class(c, roots[i]);
+    if (k >= 0 && (call_target(c, id, k, qn, CT_METHODS, NULL) >= 0 ||
+                   call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0)) return 1;
+  }
+  int m = module_reopen_class(c);
+  if (m >= 0 && call_target(c, id, m, qn, CT_METHODS, NULL) >= 0) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
+}
 /* Can boxed receiver `id`'s call of `qn` reach a class method of the
    program: is there a class with one of the name in its chain whose Class
-   value the receiver may hold (poly_cls_value_reaches)? */
+   value the receiver may hold (poly_cls_value_reaches)? 2: only ones that
+   run no block (class_walks_empty_gem_registry). */
 static int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
   if (!qn) return 0;
+  int gem = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].is_native_class) continue;
-    if (comp_name_responder(c, k, qn, CT_CMETHOD) >= 0 && poly_cls_value_reaches(c, id, k)) return 1;
+    if (comp_name_responder(c, k, qn, CT_CMETHOD) < 0 || !poly_cls_value_reaches(c, id, k)) continue;
+    if (!class_walks_empty_gem_registry(c, k, qn)) return 1;
+    gem = 1;
   }
-  return 0;
+  return gem ? class_value_answers_otherwise(c, id, qn) ? 1 : 2 : 0;
 }
 
 /* The classes that may take an arm of their own at a boxed receiver's call of
@@ -46901,7 +46932,7 @@ typedef struct {
   int prog_takes;
   int boxed_ran;
   int reopened;
-  int cls_arm;
+  int cls_arm;   /* a test of a class or module; 2: whose own methods run no block (poly_recv_cmethod_answers) */
   int copy;
   int bi_marked;
   int own_copy;
@@ -47261,7 +47292,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
   } else if (rt == TY_POLY) {
     const char *cq = bec_orig_name(nt, id, name);
     ok = 1;
-    if (bec_cmethod_lookup(c, nt, cm, mt_pass, calls, ncalls, q, n0, chained, id, cq)) s->cls_arm = 1;
+    s->cls_arm = bec_cmethod_lookup(c, nt, cm, mt_pass, calls, ncalls, q, n0, chained, id, cq);
   }
   if (!ok) return 0;
   if (g_enum_late) {
@@ -47463,6 +47494,41 @@ static void bec_keep_split_marks(NodeTable *nt, int id, int own) {
   int arm = (int)nt_int(nt, id, "enum_ver_arm", 0);
   if (arm) nt_node_set_int(nt, own, "enum_ver_arm", arm);
 }
+/* Where the empty gem registry alone has a class method of the name (cls_arm 2), a call with a literal block runs
+     if rn.is_a?(Module)
+       if rn.equal?(Gem::Specification) then rn = [] else raise NoMethodError, ... end
+     end
+   ahead of itself: the call's own copy answers for `[]` as the registry does, and no other class or module has the
+   method. An arm that called the registry's typed the call by a method that takes any arguments and any block, and
+   held one more copy of the block, at every level of a nested one. -1 where the call keeps that arm. */
+static int bec_gem_registry_walk(Compiler *c, const char *rn, const BecSite *s) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (s->cls_arm != 2 || s->safe_nav || s->blk < 0 || nt_kind(nt, s->blk) != NK_BlockNode ||
+      nt_argv_has(nt, s->av, s->an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING) ||
+      core_method_vis("Kernel", s->qn, 0, NULL) != 0) return -1;
+  int pred = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].is_native_class || !class_walks_empty_gem_registry(c, k, s->qn)) continue;
+    int zero = 0, eq = enum_is_a_chain(c, rn, &k, &zero, 1);
+    if (eq < 0) return -1;
+    nt_node_set_str(nt, eq, "name", "equal?");
+    pred = pred < 0 ? eq : bec_or_pred(nt, pred, eq);
+  }
+  int w = nt_new_node(nt, "LocalVariableWriteNode"), none = nt_new_node(nt, "ArrayNode"), rd = nt_new_node(nt, "LocalVariableReadNode");
+  int is_mod = enum_is_a_named(c, rn, "Module"), eqn = nt_new_node(nt, "IfNode"), modn = nt_new_node(nt, "IfNode"), eln = nt_new_node(nt, "ElseNode");
+  if (pred < 0 || w < 0 || none < 0 || rd < 0 || is_mod < 0 || eqn < 0 || modn < 0 || eln < 0) return -1;
+  nt_node_set_str(nt, w, "name", rn); nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_ref(nt, w, "value", none);
+  nt_node_set_str(nt, rd, "name", rn); nt_node_set_int(nt, rd, "depth", 0);
+  int rs = disp_missing_call(c, rd, s->qn, s->av, s->an);
+  nt_node_set_ref(nt, eln, "statements", ast_stmts(nt, &rs, 1));
+  nt_node_set_ref(nt, eqn, "predicate", pred);
+  nt_node_set_ref(nt, eqn, "statements", ast_stmts(nt, &w, 1));
+  nt_node_set_ref(nt, eqn, "subsequent", eln);
+  nt_node_set_ref(nt, modn, "predicate", is_mod);
+  nt_node_set_ref(nt, modn, "statements", ast_stmts(nt, &eqn, 1));
+  return modn;
+}
 /* Wrap `id` in `(__enumrecv = recv; if pred ... else ...)` when runtime dispatch or safe-nav is needed.
    Returns 1 on success, -1 on allocation failure. */
 static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *s,
@@ -47498,18 +47564,20 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
     pred = nq;
   }
   int own_only = s->own_arm && s->ndef == 0 && !s->safe_nav && !s->range_arm;
+  const int gem = bec_gem_registry_walk(c, rn, s), alone = gem >= 0 && s->ndef == 0;   /* (alone: no arm is left beside the copy's) */
   if (own_only) pred = enum_owner_chain(c, rn, s->qn, s->blk >= 0);
   else if (!s->safe_nav) pred = s->range_arm ? enum_is_a_named(c, rn, "Range")
                               : s->wo_arm ? bec_wo_pred(c, id, rn, s, defcls, exact)
                               : s->os_arm ? enum_is_a_named(c, rn, "OpenStruct")
-                              : s->cls_arm ? enum_is_a_named(c, rn, "Module")
+                              : s->cls_arm && gem < 0 ? enum_is_a_named(c, rn, "Module")
                               : enum_is_a_chain(c, rn, defcls, exact, s->ndef);
   if (s->os_arm && s->range_arm && pred >= 0) pred = bec_or_pred(nt, pred, enum_is_a_named(c, rn, "OpenStruct"));
   if (s->scal_arm) {
     pred = bec_build_scal_pred(c, nt, s, rn, pred);
     if (pred < 0) return -1;
   }
-  if ((s->range_arm || s->cls_arm) && s->ndef > 0 && pred >= 0)
+  if (alone) pred = enum_is_a_named(c, rn, "Module");
+  if ((s->range_arm || (s->cls_arm && gem < 0)) && s->ndef > 0 && pred >= 0)
     pred = bec_or_pred(nt, pred, enum_is_a_chain(c, rn, defcls, exact, s->ndef));
   if (pred < 0) return -1;
   int own_stmts = -1;
@@ -47540,6 +47608,9 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
     nt_node_set_ref(nt, ifc, "subsequent", celse);
     nt_node_set_arr(nt, ts, "body", &nil_n, 1);
     nt_node_set_arr(nt, es, "body", &ifc, 1);
+  } else if (alone) {
+    nt_node_set_type(nt, own, "NilNode");
+    nt_node_set_arr(nt, ts, "body", &own, 1);
   } else if (own_only) {
     nt_node_set_type(nt, own, "NilNode");
     own_stmts = ts;
@@ -47548,12 +47619,12 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
     nt_node_set_ref(nt, own, "receiver", ownr);
     bec_keep_split_marks(nt, id, own);
     nt_node_set_int(nt, own, s->range_arm ? "enum_range_own" : s->wo_arm ? "enum_wo_own" :
-                             s->os_arm ? "enum_os_own" : s->cls_arm ? "enum_cls_own" : "enum_own", 1);
+                             s->os_arm ? "enum_os_own" : s->cls_arm && gem < 0 ? "enum_cls_own" : "enum_own", 1);
     if (s->args >= 0) nt_node_set_ref(nt, own, "arguments", s->args);
     if (s->blk >= 0) nt_node_set_ref(nt, own, "block", s->blk);
     nt_node_set_arr(nt, s->wo_arm ? es : ts, "body", &own, 1);
   }
-  if (!(s->safe_nav && (s->ndef > 0 || s->wo_arm))) nt_node_set_arr(nt, s->wo_arm ? ts : es, "body", &gen, 1);
+  if (!alone && !(s->safe_nav && (s->ndef > 0 || s->wo_arm))) nt_node_set_arr(nt, s->wo_arm ? ts : es, "body", &gen, 1);
   if (s->own_arm && !own_only) {
     int cel = -1;
     if (s->safe_nav && s->ndef > 0) {
@@ -47568,8 +47639,8 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
   nt_node_set_ref(nt, ifn, "predicate", pred);
   nt_node_set_ref(nt, ifn, "statements", ts);
   nt_node_set_ref(nt, ifn, "subsequent", eln);
-  int stmts[2] = { w, ifn };
-  nt_node_set_arr(nt, body, "body", stmts, 2);
+  int stmts[3] = { w, gem >= 0 ? gem : ifn, alone ? gen : ifn };
+  nt_node_set_arr(nt, body, "body", stmts, gem >= 0 ? 3 : 2);
   nt_node_set_type(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   nt_set_safe_nav(nt, id, 0);
@@ -47577,7 +47648,7 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", -1);
   if (s->blk >= 0) {
-    int bc = nt_clone_subtree(nt, s->blk);
+    int bc = alone ? s->blk : nt_clone_subtree(nt, s->blk);
     if (bc >= 0) nt_node_set_ref(nt, gen, "block", bc);
     c->an.pivs_hold_ready = 0;
   }

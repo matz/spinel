@@ -25706,7 +25706,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (...nor a call marked as the builtin's own, a bound Method wrapper's
      call of Kernel.instance_method(:respond_to?) beside a module's def of
      the name) */
-  int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name) || splat_recv_nil_own(c, id, name);
+  int sub = kfn || nt_int(nt, id, "spl_recv_typed", 0) == 2 || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name) || splat_recv_nil_own(c, id, name);
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
      is no row of theirs */
   int r = nt_ref(nt, id, "receiver");
@@ -27441,7 +27441,8 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   P->bhi = P->hi;
   P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
   P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
-  if (P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
+  /* (2: the receiver is typed a builtin that reaches no method of the program's: desugar_builtin_splat_forward) */
+  if (P->kfn_own || P->const_own || nt_int(nt, id, "spl_recv_typed", 0) == 2 || splat_recv_is_builtin_literal(nt, id) ||
       cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm) || splat_recv_nil_own(c, id, cnm))
     return 1;
   /* (a method of the program's is reached by the name written: `detect` is find by here, which finds no def detect) */
@@ -28287,6 +28288,18 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
 }
 
 #define SPLAT_SPREAD_MAX 24   /* the longest list of a length known here that is spread, one argument per element */
+
+/* The call id keeps its splat for a method of the program's of the name: where its receiver turns out to be a builtin that
+   reaches none, it is split by the builtin's counts (desugar_builtin_splat_forward). */
+static void splat_wait_typed(Compiler *c, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  /* (a call with keywords is parted by them first, but for the names of splat_builtin_arity) */
+  if (nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) && !nt_int(nt, id, "spl_typed_wait", 0) &&
+      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && nt_argv_kwh(nt, argv, argc) < 0)))
+    nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? 1 : 3);
+}
+
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   SplatClassVals vals = { .n = -1 };
@@ -28358,8 +28371,9 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
          Enumerable's, as the builtin's generic entry spreads the others' lists itself) */
       int sx = nt_ref(nt, argv[sp_at], "expression");
       if (sx >= 0 && core_method_vis("Enumerable", cnm, 0, NULL) > 0 && nt_ref(nt, id, "receiver") >= 0 && nt_ref(nt, id, "block") < 0 &&
-          !splat_static_len_known(c, id, argv[sp_at]))
-        splat_rest_owner_dispatch(c, id, argv, argc, sp_at, sx, NULL);
+          !splat_static_len_known(c, id, argv[sp_at]) &&
+          splat_rest_owner_dispatch(c, id, argv, argc, sp_at, sx, NULL)) continue;
+      splat_wait_typed(c, id, cnm);
       continue;
     }
     /* ...but the name has to BE the builtin. A receiverless call to a
@@ -28438,9 +28452,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       /* any other operand's length is the run time's: dispatch on it, or
          leave the call as it stands */
       if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL) &&
-          !quant_splat_block_split(c, id, argv, argc, ex) && splat_builtin_arity(cnm) >= 0 &&
-          nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0))
-        nt_node_set_int(nt, id, "spl_typed_wait", 1);
+          !quant_splat_block_split(c, id, argv, argc, ex)) splat_wait_typed(c, id, cnm);
       continue;
     }
     if (keep_splat && n < 0) continue;
@@ -28454,7 +28466,10 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     }
     /* the optional-argument builtins added for the dispatch keep their old
        unexpanded form where it declines */
-    if (n < 0 && !listed) continue;
+    if (n < 0 && !listed) {
+      splat_wait_typed(c, id, cnm);
+      continue;
+    }
     if (n < 0) {
       /* The length is not static -- the usual case being a splat forwarded
          from a parameter, `def f(keys); h.fetch(*keys); end`. The builtin's

@@ -9,3 +9,12 @@ false
 nil
 false
 FrozenError
+[:@visible]
+[:@visible]
+[]
+[:masked]
+[:@real]
+[:@x, :@y]
+[:@top, :@unset]
+[:@a, :@b]
+[:@b, :@a]

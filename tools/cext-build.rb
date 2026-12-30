@@ -130,6 +130,7 @@ module CextBuild
               plain['constant_reads'] ||= manifest['constant_reads']
               plain['spread_sends'] = true if manifest['spread_sends']
               plain['operator_ids'] = true if manifest['operator_ids']
+              plain['ivar_list'] = true if manifest['ivar_list']
             else
               plain = manifest
             end

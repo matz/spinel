@@ -400,6 +400,7 @@ int main_ivars_ordered(Compiler *c) {
       int r = nt_ref(c->nt, id, "receiver");
       ans = r >= 0 && comp_ntype(c, r) == TY_POLY;
     }
+  if (an_calls_named_first(c, "__cext_ivars") >= 0) ans = 1;   /* (C may pass main) */
   seen_nt = c->nt; seen_count = c->nt->count;
   return ans;
 }
@@ -408,7 +409,7 @@ int class_ivars_ordered(Compiler *c) {
   static const NodeTable *seen_nt;
   static int seen_count = -1, ans;
   if (seen_nt == c->nt && seen_count == c->nt->count) return ans;
-  ans = 0;
+  ans = an_calls_named_first(c, "__cext_ivars") >= 0;   /* (C may pass a class) */
   for (int id = an_calls_named_first(c, "instance_variables"); id >= 0 && !ans; id = an_calls_named_next(id)) {
     int r = nt_ref(c->nt, id, "receiver");
     ans = r >= 0 && (comp_ntype(c, r) == TY_POLY || comp_ntype(c, r) == TY_CLASS);

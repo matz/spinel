@@ -2451,6 +2451,9 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     }
     return dispatch(2, name, receiver, 1, &value, NULL);
 }
+VALUE rb_obj_instance_variables(VALUE receiver) {
+    return dispatch(10, "instance_variables", receiver, 0, NULL, NULL);
+}
 VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, required_id_name(id)); }
 VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, required_id_name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {

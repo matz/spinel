@@ -45729,6 +45729,10 @@ static void an_presence_observe(Compiler *c, int id) {
     }
     if (!pct && ac > 0 && nt_kind(nt, av[0]) == NK_SplatNode) an_presence_node(c, id, nt_ref(nt, av[0], "expression"), OBS_INSPECT);
   }
+  /* rb_obj_instance_variables: C may list an object of any class */
+  else if (nt_int(nt, id, "cext_ivars", 0)) {
+    for (int i = 0; i < c->nclasses; i++) an_presence_one(c, id, i, OBS_LIST, 0);
+  }
   /* a call by a name computed at run time may be an inspect or a listing */
   else if (is_send_family(nm) && ac > 0) {
     const char *sn = call_sent_name(nt, id, NULL);

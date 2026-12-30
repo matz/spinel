@@ -662,6 +662,7 @@ VALUE rb_iv_set(VALUE v, const char *s, VALUE a) {
     if (n->module<0 || !s || s[0]!='@') DENIED("rb_iv_set");
     return a;
 }
+VALUE rb_obj_instance_variables(VALUE v) { (void)v;DENIED("rb_obj_instance_variables"); }
 VALUE rb_ivar_get(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_get"); }
 VALUE rb_ivar_set(VALUE v, ID id, VALUE a) { return rb_iv_set(v,rb_id2name(id),a); }
 VALUE rb_ivar_defined(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_defined"); }

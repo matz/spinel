@@ -28554,6 +28554,13 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       if(argc!=1 || nt_kind(c->nt,argv[0])!=NK_StringNode)unsupported_feature(c,id,"invalid C extension class key");
       buf_puts(b,"sp_cext_class_lookup(");emit_expr(c,argv[0],b);buf_puts(b,")");return 1;
     }
+    if (nt_int(c->nt, id, "cext_ivars", 0)) {
+      if (argc != 1) unsupported_feature(c, id, "invalid C extension ivar list");
+      buf_puts(b, "sp_box_obj(");
+      emit_poly_ivar_list(c, argv[0], TY_POLY, b);
+      buf_puts(b, ", SP_BUILTIN_POLY_ARRAY)");
+      return 1;
+    }
     if (cn && sp_streq(cn, "__cext_box")) {
       if (argc != 1) unsupported_feature(c, id, "invalid C extension boxed result");
       int value = nt_int(c->nt, argv[0], "cext_const_node", 0) - 1;

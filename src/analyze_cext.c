@@ -65,7 +65,10 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity, c
     if (file >= 0) nt_node_set_int(nt, i, "node_file", file);
     if (nt_kind(nt, i) == NK_CallNode) {
       const char *name = nt_str(nt, i, "name");
-      if (name && !strncmp(name, "__cext_", 7)) nt_node_set_int(nt, i, "cext_synthetic", 1);
+      if (name && !strncmp(name, "__cext_", 7)) {
+        nt_node_set_int(nt, i, "cext_synthetic", 1);
+        if (sp_streq(name, "__cext_ivars")) nt_node_set_int(nt, i, "cext_ivars", 1);
+      }
     }
     if (constant && nt_kind(nt, i) == NK_ConstantWriteNode) nt_node_set_str(nt, i, "name", constant);
     if (slot >= 0 && nt_kind(nt, i) == NK_ParametersNode) nt_node_set_int(nt, i, "cext_arity", arity);
@@ -461,7 +464,7 @@ void desugar_cext_decls(Compiler *c) {
         const char *key = text(c, site, av[1]);
         if (kind == 11) {
           if (argc != 1 || !sp_streq(key, "new")) unsupported_feature(c, site, "invalid C extension Struct allocation");
-        } else if (kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
+        } else if (kind == 9 || kind == 10 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
         c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
@@ -470,7 +473,10 @@ void desugar_cext_decls(Compiler *c) {
         if (kind == 5 || kind == 7) buf_puts(&b, ", name");
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
         buf_puts(&b, ", &block)\n__cext_box(block)\n__cext_box(");
-        if (kind == 9) {
+        if (kind == 10) {
+          /* rb_obj_instance_variables bypasses Ruby overrides. */
+          buf_puts(&b, "__cext_ivars(r)");
+        } else if (kind == 9) {
           /* A blank instance, with no arguments or forwarded block. */
           buf_puts(&b, "r.allocate");
         } else if (kind == 5) {

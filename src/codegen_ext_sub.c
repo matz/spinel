@@ -162,6 +162,30 @@ int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b) {
   buf_puts(b, " : ");
   return 1;
 }
+/* `["b", s].max` of an Array literal of Strings: the elements are asked for the `<=>` that CRuby runs. Answers 0 for
+   another call. */
+int emit_ext_sub_literal_max(Compiler *c, int id, Buf *b) {
+  static const char *const names[] = { "max", "min", NULL };
+  const NodeTable *nt = c->nt;
+  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1, n = 0;
+  if (recv < 0 || nt_kind(nt, recv) != NK_ArrayNode || !str_in(nt_str(nt, id, "name"), names) || g_arm.ext_recv == recv) return 0;
+  nt_call_args(nt, id, &n);
+  if (n || nt_ref(nt, id, "block") >= 0 || repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) != TY_STR_ARRAY) return 0;
+  int t = ++g_tmp;
+  Buf rb = {0};
+  emit_expr(c, recv, &rb);
+  buf_puts(b, "({ ");
+  emit_root_ptrf(b, "sp_StrArray", t, " ", "%s", rb.p ? rb.p : "NULL");
+  buf_printf(b, "sp_ext_sub_cmps(_t%d); ", t);
+  free(rb.p);
+  int tok = view_push_ext_recv(recv, NULL);
+  ViewMark v = view_bind_typed_temp(c, recv, t, TY_STR_ARRAY);
+  emit_call(c, id, b);
+  view_unwind(v);
+  view_pop(c, tok);
+  buf_puts(b, "; })");
+  return 1;
+}
 /* Receiver recv, asked for a method of the name (ext_sub_kind): its value, or with `ahead` the check alone, which stands
    ahead of a call that can write the variable (`x.squeeze!`) */
 void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b) {

@@ -1493,7 +1493,29 @@ static void sp_sset_free(sp_sset *t) { free(t->k); free(t->used); }
 static void sp_sset_add_all(sp_sset *t, sp_StrArray *a) {
   for (sp_int i = 0; i < a->len; i++) sp_sset_add(t, SP_SEB(a->data[i]));
 }
+/* An element of a String Array that is a host's object (sp_ext_sub_live) runs its own method of the name in CRuby */
+void sp_ext_sub_elem(const char *s, const char *name) {
+  struct sp_String_s *o = s ? sp_str_fd_owner(s) : NULL;
+  if (o) sp_ext_sub_check_fn(sp_box_obj(o, SP_BUILTIN_STRBUF), name, 1);
+}
+/* ...`eql?`, where one of a equals one of b, or an earlier one of a */
+static SP_NOINLINE void str_array_eql_ask(sp_StrArray *a, sp_StrArray *b) {
+  if (!a) return;
+  for (sp_int i = 0; i < a->len; i++) {
+    const char *v = SP_SEB(a->data[i]);
+    if (!v || !sp_str_fd_owner(v)) continue;
+    const sp_StrArray *in = b ? b : a;
+    for (sp_int j = 0; j < (b ? b->len : i); j++) {
+      const char *w = SP_SEB(in->data[j]);
+      if (w && w != v && !sp_str_cmp_bytes(w, v)) { sp_ext_sub_elem(v, "eql?"); break; }
+    }
+  }
+}
+static inline void str_array_eql_ck(sp_StrArray *a, sp_StrArray *b) {
+  if (SP_UNLIKELY(sp_ext_sub_live)) str_array_eql_ask(a, b);
+}
 void sp_StrArray_uniq_bang(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("uniq!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return;}
+  str_array_eql_ck(a, NULL);
   sp_strelem*d = a->data;
   sp_int w = 0;
   if (a->len <= SP_SETOP_LINEAR) {
@@ -1511,6 +1533,7 @@ void sp_StrArray_uniq_bang(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_
   a->len = w;
 }
 sp_StrArray*sp_StrArray_uniq(sp_StrArray*a){SP_GC_ROOT(a);sp_StrArray*b=sp_StrArray_new();if (SP_UNLIKELY(!a)) sp_nil_recv("uniq");
+  str_array_eql_ck(a, NULL);
   if (a->len > SP_SETOP_LINEAR) {
     sp_sset t; sp_sset_init(&t, a->len, 0);
     for (sp_int i = 0; i < a->len; i++) if (sp_sset_add(&t, SP_SEB(a->data[i]))) sp_StrArray_push_e(b, a->data[i]);
@@ -1570,6 +1593,7 @@ sp_bool sp_StrArray_include_e(sp_StrArray*a,sp_strelem v){SP_GC_ROOT(a);SP_GC_RO
 /* the same asked with bytes, which is not an element */
 sp_bool sp_StrArray_include(sp_StrArray*a,const char*v){SP_GC_ROOT(a);SP_GC_ROOT_STR(v);if (SP_UNLIKELY(!a)) sp_nil_recv("include?");for(sp_int i=0;i<a->len;i++)if(sp_str_eq(SP_SEB(a->data[i]),v))return TRUE;return FALSE;}
 sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+  str_array_eql_ck(a, b);
   if (sp_setop_hashes(b->len, a->len)) {
     sp_sset in_b; sp_sset_init(&in_b, b->len, 1);
     sp_sset_add_all(&in_b, b);
@@ -1579,6 +1603,7 @@ sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_
   }
   for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(sp_StrArray_include_e(b,v)&&!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}return r;}
 sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+  str_array_eql_ck(a, b);
   if (a->data[0] == b->data[0] || sp_str_eq(SP_SEB(a->data[0]), SP_SEB(b->data[0]))) return 1;
   sp_StrArray *small = a->len <= b->len ? a : b;
   sp_StrArray *large = a->len <= b->len ? b : a;
@@ -1591,6 +1616,7 @@ sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC
   }
   for(sp_int i=0;i<a->len;i++)if(sp_StrArray_include_e(b,a->data[i]))return 1;return 0;}
 sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();
+  if (SP_UNLIKELY(sp_ext_sub_live)) { str_array_eql_ask(a, NULL); if (a) str_array_eql_ask(b, a); str_array_eql_ask(b, NULL); }
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {
     sp_sset seen; sp_sset_init(&seen, n, 1);
@@ -1601,6 +1627,7 @@ sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_R
   }
   if(a)for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}if(b){for(sp_int i=0;i<b->len;i++){sp_strelem v=b->data[i];if(!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}}return r;}
 sp_StrArray*sp_StrArray_difference(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("-");if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");sp_StrArray*r=sp_StrArray_new();
+  str_array_eql_ck(a, b);
   if (sp_setop_hashes(b->len, a->len)) {
     sp_sset in_b; sp_sset_init(&in_b, b->len, 1); sp_sset_add_all(&in_b, b);
     for (sp_int i = 0; i < a->len; i++) if (!sp_sset_has(&in_b, SP_SEB(a->data[i]))) sp_StrArray_push_e(r, a->data[i]);
@@ -1622,6 +1649,12 @@ static void str_array_nil_cmp_ck(sp_StrArray *a) {
   if (ni > 0) sp_raise_cls("ArgumentError", "comparison of String with nil failed");
   for (sp_int i = 1; i < n; i++)
     if (a->data[i]) sp_raise_cls("ArgumentError", "comparison of NilClass with String failed");
+}
+/* `[a, b].max`, a literal's, where each element but the first is the receiver of a `<=>` (CRuby compares the bytes for a
+   call on any other Array of Strings) */
+void sp_ext_sub_cmps(sp_StrArray *a) {
+  if (SP_UNLIKELY(sp_ext_sub_live))
+    for (sp_int i = 1; i < a->len; i++) sp_ext_sub_elem(SP_SEB(a->data[i]), "<=>");
 }
 /* min/max by String#<=> (byte comparison via strcmp); NULL (nil) when empty
    or all nil. */

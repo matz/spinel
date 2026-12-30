@@ -3458,6 +3458,7 @@ int ext_sub_ahead(Compiler *c, int recv);
 int ext_sub_receiver_now(Compiler *c, int recv);
 int ext_sub_class_views(Compiler *c, int id, int recv, int *views);
 int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b);
+int emit_ext_sub_literal_max(Compiler *c, int id, Buf *b);
 static inline int ext_classes_on(void) { return g_ext_classes && *g_ext_classes; }
 int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b);
 void emit_ext_keyword_checks(Compiler *c, int ci, int si, const char *kw, Buf *b);

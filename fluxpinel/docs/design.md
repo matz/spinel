@@ -2913,6 +2913,9 @@ owns the socket, and gives each line to the session.
     pattern (`deconstruct`, `length` and `[]`, or `deconstruct_keys`, `key?`
     and `[]`: `sp_ext_sub_pattern`), `dig`, `inject(:+)`, `[*h]` (`to_a`) and
     `f(&x)` (`to_proc`). `x.method(:size)` is checked as a call of `size`.
+    A String that equals a key of a Hash or another element of an Array of
+    Strings (`uniq`, `&`, `|`, `-`) is checked for `eql?`, and one in
+    `["b", s].max` for `<=>`, where CRuby runs them.
   - A String is checked where the call is, also in a parameter that only
     Strings reach: the bytes that a call reads lead back to the object
     (`sp_ext_sub_text`).

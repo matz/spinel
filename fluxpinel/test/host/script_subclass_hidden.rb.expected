@@ -24,6 +24,23 @@ size_method| NotImplementedError compiled code runs String#size on an object of 
 mapped| NotImplementedError compiled code runs Array#to_proc on an object of List, not List#to_proc of the script: give the method of the script another name
 -- the script itself
 pattern| [7, 13, 1, 2]
+-- a String among Strings
+text_key PlainText| true
+text_key SameText| NotImplementedError compiled code runs String#eql? on an object of SameText, not SameText#eql? of the script: give the method of the script another name
+text_key LessText| true
+text_uniq PlainText| 1
+text_uniq SameText| NotImplementedError compiled code runs String#eql? on an object of SameText, not SameText#eql? of the script: give the method of the script another name
+text_uniq LessText| 1
+text_minus PlainText| 0
+text_minus SameText| NotImplementedError compiled code runs String#eql? on an object of SameText, not SameText#eql? of the script: give the method of the script another name
+text_minus LessText| 0
+text_max PlainText| 1
+text_max SameText| 1
+text_max LessText| NotImplementedError compiled code runs String#<=> on an object of LessText, not LessText#<=> of the script: give the method of the script another name
+text_minmax PlainText| 2
+text_minmax SameText| 2
+text_minmax LessText| 2
+text_key other| false
 -- keys
 Same key| [1, 1, 1, 1, nil]
 Same uniq| [1, 1, 1, 1]

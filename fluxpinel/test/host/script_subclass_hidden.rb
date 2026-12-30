@@ -53,6 +53,13 @@ def pat(x)
   end
 end
 t("pattern") { [pat(List.new([1])), pat(Map.new), pat(PlainList.new([1])), pat(PlainMap.new.merge!({ a: 2 }))] }
+puts "-- a String among Strings"
+class SameText < String; def eql?(o) = true; end
+class LessText < String; def <=>(o) = -1; end
+%i[text_key text_uniq text_minus text_max text_minmax].each { |m|
+  [PlainText, SameText, LessText].each { |c| t("#{m} #{c}") { FxHidden.send(m, c.new("abc")) } }
+}
+t("text_key other") { FxHidden.text_key(SameText.new("x")) }
 puts "-- keys"
 class Same < Array
   def hash = 1

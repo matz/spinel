@@ -24054,6 +24054,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
     if (ahead) buf_puts(b, "; })");
     return;
   }
+  if (ext_classes_on() && emit_ext_sub_literal_max(c, id, b)) return;
   if (emit_regexp_mixin_raise(c, id, b)) return;
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);

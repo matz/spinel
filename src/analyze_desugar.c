@@ -63975,11 +63975,16 @@ static int cn_inline_mixin_module(NodeTable *nt, int *parent, int id) {
   return 1;
 }
 /* The one statement of def d when it mixes a new module into self, `include(Module.new do ... end)`: the call, or -1.
-   (cn_inline_macro_modules leaves a nil ahead of it.) */
+   (cn_inline_macro_modules leaves a nil ahead of it.) A plain value the method answers after it is let go: the macro's
+   call is a statement of a class body at the file's top level, and nothing reads its value. */
 static int cn_module_macro_stmt(const NodeTable *nt, int d) {
   int body = nt_ref(nt, d, "body"), n = 0, ac = 0;
   const int *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  if (n == 2 && nt_kind(nt, ss[0]) == NK_NilNode) { ss++; n--; }
+  if (n >= 2 && nt_kind(nt, ss[0]) == NK_NilNode) { ss++; n--; }
+  if (n == 2) {
+    NodeKind vk = nt_kind(nt, ss[1]);
+    if (vk == NK_LocalVariableReadNode || vk == NK_SelfNode || vk == NK_NilNode || vk == NK_TrueNode || vk == NK_SymbolNode) n--;
+  }
   if (n != 1 || nt_kind(nt, ss[0]) != NK_CallNode || nt_ref(nt, ss[0], "block") >= 0) return -1;
   int recv = nt_ref(nt, ss[0], "receiver");
   const char *nm = nt_str(nt, ss[0], "name");
@@ -63991,13 +63996,13 @@ static int cn_module_macro_stmt(const NodeTable *nt, int d) {
       !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, av[0], "name")) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   return ss[0];
 }
-/* Write the module of a method that is only `mod = Module.new do ... end` and `include mod` where it is mixed in. */
+/* Write the module of a method that is `mod = Module.new do ... end` and `include mod` where it is mixed in. */
 static int cn_inline_macro_modules(NodeTable *nt) {
   int *parent = NULL, changed = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     int body = nt_ref(nt, d, "body"), n = 0;
     const int *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    int v = n == 2 && nt_kind(nt, ss[0]) == NK_LocalVariableWriteNode ? nt_ref(nt, ss[0], "value") : -1;
+    int v = (n == 2 || n == 3) && nt_kind(nt, ss[0]) == NK_LocalVariableWriteNode ? nt_ref(nt, ss[0], "value") : -1;
     int mr = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1, blk = mr >= 0 ? nt_ref(nt, v, "block") : -1;
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_kind(nt, mr) != NK_ConstantReadNode || !nt_str(nt, v, "name") ||
         !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, v, "name"))) continue;
@@ -64215,7 +64220,9 @@ static int cn_expand_module_macros(Compiler *c) {
     int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
     if (on || sn || kn || (pn >= 0 && (nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0)) ||
         (rest >= 0 ? ac < rn : ac != rn) || (rest >= 0 && !nt_str(nt, rest, "name"))) continue;
-    for (int i = 0; i < ac; i++) ok &= cn_plain_literal(nt, av[i]);
+    /* (`memoize def area = ...`: the def, and then the call with its name) */
+    for (int i = 0; i < ac; i++)
+      ok &= cn_plain_literal(nt, av[i]) || (ac == 1 && nt_kind(nt, av[i]) == NK_DefNode && nt_ref(nt, av[i], "receiver") < 0 && nt_str(nt, av[i], "name"));
     for (int i = 0; i < rn; i++) ok &= nt_kind(nt, rq[i]) == NK_RequiredParameterNode;
     if (!ok) continue;
     int np = rn + (rest >= 0);
@@ -64230,10 +64237,16 @@ static int cn_expand_module_macros(Compiler *c) {
     if (ac) memcpy(args, av, sizeof *args * (size_t)ac);
     if (cn_macro_stmt_moves(nt, st, params, np, 0) &&
         !(moved && (cn_reads_lexical_scope(nt, st) || cn_module_shadowed(nt, parent)))) {
-      int list = parent[id], ln = 0, k = 0;
+      int list = parent[id], ln = 0, k = 0, def = ac == 1 && nt_kind(nt, args[0]) == NK_DefNode ? args[0] : -1;
       int copy = nt_clone_subtree(nt, st);
       cn_macro_rename(nt, copy, 0, params, held, np);
-      int *put = sp_xmalloc(sizeof *put * (size_t)(np + 1));
+      int *put = sp_xmalloc(sizeof *put * (size_t)(np + 2));
+      if (def >= 0) {
+        args[0] = fwd_new_node_like(nt, id, "SymbolNode");
+        nt_node_set_str(nt, args[0], "value", nt_str(nt, def, "name"));
+        nt_node_set_ref(nt, id, "arguments", -1);
+        put[k++] = def;
+      }
       for (int i = 0; i < np; i++) {
         int v;
         if (i < rn) v = nt_clone_subtree(nt, args[i]);

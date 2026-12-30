@@ -1493,18 +1493,7 @@ static void sp_sset_free(sp_sset *t) { free(t->k); free(t->used); }
 static void sp_sset_add_all(sp_sset *t, sp_StrArray *a) {
   for (sp_int i = 0; i < a->len; i++) sp_sset_add(t, SP_SEB(a->data[i]));
 }
-/* An element of a String Array that is a host's object (sp_ext_sub_live) runs its own method of the name in CRuby */
-void sp_ext_sub_elem(const char *s, const char *name) {
-  struct sp_String_s *o = s ? sp_str_fd_owner(s) : NULL;
-  if (o) sp_ext_sub_check_fn(sp_box_obj(o, SP_BUILTIN_STRBUF), name, 1);
-}
-int sp_str_key_eq_rare(const char *a, const char *k, size_t len) {
-  const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1, *hk = ((const sp_str_hdr *)(k - 1)) - 1;
-  if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) != 0 && !sp_bytes_all_ascii(a, len)) return 0;
-  if (SP_UNLIKELY(sp_ext_sub_live)) sp_ext_sub_elem(k, "eql?");
-  return 1;
-}
-/* ...`eql?`, where one of a equals one of b, or an earlier one of a */
+/* `eql?` of the elements that are a host's objects (sp_ext_sub_elem), where one of a equals one of b, or an earlier one of a */
 static SP_NOINLINE void str_array_eql_ask(sp_StrArray *a, sp_StrArray *b) {
   if (!a) return;
   for (sp_int i = 0; i < a->len; i++) {

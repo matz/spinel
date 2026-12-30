@@ -52,6 +52,14 @@ p bad
 x = made(1)
 x.instance_eval { |a = (x = made(2); fill(1)), b| p a, b.v }   # a default that assigns the receiver's local
 p x.v
+class C
+  def self_last(pr) = instance_eval { |a = (pr.call; fill(1)), b| p a, b.v }
+  def self_rest(pr) = instance_eval { |a = (pr.call; fill(1)), *r, b| p a, r, b.v }
+end
+y = made(3)
+y.self_last(-> { y = made(4) })   # the same of a method's own self
+y.self_rest(-> { y = made(5) })
+p y.v
 
 # instance_exec converts a splatted argument for a block without parameters too
 class Listed

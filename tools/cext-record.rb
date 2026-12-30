@@ -127,6 +127,7 @@ module CextRecord
   # lists.
   HOST_CLOSED_API = %w[
     rb_absint_size rb_apply rb_array_const_ptr rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_alias
     rb_ary_cat rb_hash_bulk_insert
     rb_any_to_s
     rb_absint_numwords
@@ -136,7 +137,7 @@ module CextRecord
     rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ary_plus rb_ary_concat rb_ary_replace
     rb_ary_each rb_ary_includes
-    rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
+    rb_ascii8bit_encoding rb_attr rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
@@ -199,6 +200,7 @@ module CextRecord
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
+    rb_undef
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
     rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval

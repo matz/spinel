@@ -513,14 +513,40 @@ VALUE rb_ull2inum(unsigned long long number) {
     return sp_cext_value(sp_box_bigint(sp_bigint_add(twice,bit)));
 }
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
+static void pack_check(size_t numwords,size_t wordsize,size_t nails,int flags,int taken) {
+    int word_order=flags & (INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST);
+    int byte_order=flags & (INTEGER_PACK_MSBYTE_FIRST|INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER);
+    if(flags & ~taken)rb_raise(rb_eArgError,"unsupported flags specified");
+    if(!word_order){ if(numwords>1)rb_raise(rb_eArgError,"word order not specified"); }
+    else if(word_order & (word_order-1))rb_raise(rb_eArgError,"unexpected word order");
+    if(!byte_order)rb_raise(rb_eArgError,"byte order not specified");
+    if(byte_order & (byte_order-1))rb_raise(rb_eArgError,"unexpected byte order");
+    if(!wordsize)rb_raise(rb_eArgError,"invalid wordsize: %zu",wordsize);
+    if(wordsize>SIZE_MAX/2)rb_raise(rb_eArgError,"too big wordsize: %zu",wordsize);
+    if(wordsize<=nails/8)rb_raise(rb_eArgError,"too big nails: %zu",nails);
+    if(SIZE_MAX/wordsize<numwords)rb_raise(rb_eArgError,"too big numwords * wordsize: %zu * %zu",numwords,wordsize);
+}
+/* n units of size bytes, the last one first */
+static void bytes_reverse(unsigned char *p,size_t n,size_t size) {
+    for(size_t i=0;i<n/2;i++)
+        for(size_t j=0;j<size;j++) {
+            unsigned char b=p[i*size+j];
+            p[i*size+j]=p[(n-1-i)*size+j];
+            p[(n-1-i)*size+j]=b;
+        }
+}
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
-    if(nails || (flags & ~(INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_LSWORD_FIRST)) ||
-       !(flags & INTEGER_PACK_2COMP) || ((flags & INTEGER_PACK_NATIVE_BYTE_ORDER)!=INTEGER_PACK_NATIVE_BYTE_ORDER) ||
-       (numwords>1 && !(flags & INTEGER_PACK_LSWORD_FIRST)))
-        rb_raise(rb_eNotImpError,"rb_integer_pack supports two's complement in the native byte order only");
     sp_RbVal number=sp_cext_rbval(value);
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));
-    return sp_cext_integer_pack(number,words,numwords,wordsize);
+    pack_check(numwords,wordsize,nails,flags,INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST|INTEGER_PACK_MSBYTE_FIRST|
+                       INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION);
+    if(nails)rb_raise(rb_eNotImpError,"rb_integer_pack does not support nail bits");
+    int sign=sp_cext_integer_pack(number,words,numwords*wordsize,(flags & INTEGER_PACK_2COMP)!=0);
+    int low_first=1;
+    low_first=flags & INTEGER_PACK_NATIVE_BYTE_ORDER ? *(char *)&low_first : (flags & INTEGER_PACK_LSBYTE_FIRST)!=0;
+    if(!low_first)for(size_t i=0;i<numwords;i++)bytes_reverse((unsigned char *)words+i*wordsize,wordsize,1);
+    if(flags & INTEGER_PACK_MSWORD_FIRST)bytes_reverse(words,numwords,wordsize);
+    return sign;
 }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }

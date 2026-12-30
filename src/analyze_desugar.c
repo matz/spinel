@@ -44374,9 +44374,9 @@ static int enum_gsub_walk(Compiler *c, int n) {
     n = nt_paren_single(nt, r);
   }
 }
-/* Does call `id` on a gsub's Enumerator keep its emitter, where `hn` would answer otherwise? sum's helper adds
-   Floats without the compensation, zip's indexes an argument that may be no Array, each_slice's and each_cons's
-   take the size unchecked, and a helper's block has no `redo`. None of sum's and zip's blocks' values goes back to
+/* Does call `id` on a gsub's Enumerator keep its emitter, where `hn` would answer otherwise? zip's
+   indexes an argument that may be no Array, a helper's block has no `redo`, and the emitters of sum and of a size
+   that is no literal serve a substitution, which always ends, as well. None of sum's and zip's blocks' values goes back to
    the substitution. */
 static int enum_walk_gsub_kept(const NodeTable *nt, int id, const char *hn) {
   if (sp_streq(hn, "__enumw_sum0") || sp_streq(hn, "__enumw_sum1") || sp_streq(hn, "__enumw_zip1")) return 1;
@@ -44507,8 +44507,9 @@ static int enum_walk_poly_helper(const char *hn) {
      (__ewrecv = recv; __ewrecv.is_a?(Enumerator) ? __enumw_m(__ewrecv, args) { } : __ewrecv.m(args') { }')
    the Enumerator walked one step at a time, as a typed one is, and any other value taking the call as written
    (marked enum_walk_kept, which this rewrite leaves alone), with a copy of the arguments and of the block. 0 where
-   a node cannot be made. */
-static int enum_walk_poly_split(Compiler *c, int id, const char *hn) {
+   a node cannot be made. zip's boxed argument (ary_arg) is held in a local as well, and the walk taken when it is an
+   Array, which the helper reads by index. */
+static int enum_walk_poly_split(Compiler *c, int id, const char *hn, int ary_arg) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
   int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
@@ -44519,13 +44520,25 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn) {
   int ifn = nt_new_node(nt, "IfNode"), ts = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
   int eln = nt_new_node(nt, "ElseNode"), body = nt_new_node(nt, "StatementsNode"), wargs = nt_new_node(nt, "ArgumentsNode");
   int pred = enum_is_a_named(c, rn, "Enumerator");
+  char gn[64]; snprintf(gn, sizeof gn, "__ewarg_%s", comp_node_tag(c, id));
+  int aw = -1, ar = -1;
+  if (ary_arg && an == 1) {
+    int is_ary = enum_is_a_named(c, gn, "Array"), both = nt_new_node(nt, "AndNode");
+    aw = nt_new_node(nt, "LocalVariableWriteNode"); ar = nt_new_node(nt, "LocalVariableReadNode");
+    if (is_ary < 0 || both < 0 || aw < 0 || ar < 0 || pred < 0) return 0;
+    nt_node_set_str(nt, aw, "name", gn); nt_node_set_int(nt, aw, "depth", 0);
+    nt_node_set_ref(nt, aw, "value", nt_arr(nt, args, "arguments", &an)[0]);
+    nt_node_set_str(nt, ar, "name", gn); nt_node_set_int(nt, ar, "depth", 0);
+    nt_node_set_ref(nt, both, "left", pred); nt_node_set_ref(nt, both, "right", is_ary);
+    pred = both;
+  }
   if (w < 0 || r1 < 0 || r2 < 0 || walk < 0 || kept < 0 || ifn < 0 || ts < 0 || es < 0 || eln < 0 || body < 0 ||
       wargs < 0 || pred < 0) return 0;
   int *na = sp_xmalloc(sizeof(int) * (size_t)(an + 1)), *ka = sp_xmalloc(sizeof(int) * (size_t)(an ? an : 1));
   na[0] = r1;
   for (int j = 0; j < an; j++) {
-    na[j + 1] = av[j];
-    ka[j] = nt_clone_subtree(nt, av[j]);
+    na[j + 1] = ar >= 0 ? ar : av[j];
+    ka[j] = nt_clone_subtree(nt, na[j + 1]);
     if (ka[j] < 0) { free(na); free(ka); return 0; }
   }
   int kargs = -1;
@@ -44556,8 +44569,8 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn) {
   nt_node_set_ref(nt, ifn, "predicate", pred);
   nt_node_set_ref(nt, ifn, "statements", ts);
   nt_node_set_ref(nt, ifn, "subsequent", eln);
-  int stmts[2] = { w, ifn };
-  nt_node_set_arr(nt, body, "body", stmts, 2);
+  int stmts[3] = { w, aw >= 0 ? aw : ifn, ifn };
+  nt_node_set_arr(nt, body, "body", stmts, aw >= 0 ? 3 : 2);
   nt_node_set_type(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   nt_node_set_ref(nt, id, "receiver", -1);
@@ -44569,6 +44582,7 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn) {
   comp_stamp_new_nodes(c, base, c->nscope[id], c->node_cbody[id]);
   Scope *sc = comp_scope_of(c, id);
   if (sc) scope_local_intern(sc, rn);
+  if (sc && aw >= 0) scope_local_intern(sc, gn);
   return 1;
 }
 
@@ -44576,6 +44590,21 @@ static int cmp_enum_walk_cand(const void *a, const void *b) {
   return ((const EnumWalkCand *)a)->id - ((const EnumWalkCand *)b)->id;
 }
 
+/* The sum helpers' calls of the compiler's own summing steps, marked as calls the compiler made: no other call takes
+   such a row (BOPF_INTERNAL), and the helpers are parsed from a file as the program's code is. */
+static void enum_walk_mark_sum_steps(Compiler *c) {
+  static const char *const steps[] = { "__enum_sum_start", "__enum_sum_step", "__enum_sum_result" };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int s0 = call_target(c, -1, -1, "__enumw_sum0", CT_TOP | CT_SHARED, NULL);
+  int s1 = call_target(c, -1, -1, "__enumw_sum1", CT_TOP | CT_SHARED, NULL);
+  if (s0 < 0 && s1 < 0) return;
+  for (int k = 0; k < 3; k++)
+    for (int id = an_calls_named_first(c, steps[k]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || cplan_marked_builtin(c, id)) continue;
+      int sc = c->nscope[id];
+      if (sc >= 0 && (sc == s0 || sc == s1)) nt_mark_builtin_call(nt, id);
+    }
+}
 int desugar_enum_walk_calls(Compiler *c) {
   unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
@@ -44585,6 +44614,7 @@ int desugar_enum_walk_calls(Compiler *c) {
   for (int i = 0; !spliced && (fr = lower_row_at(i)) != NULL; i++)
     spliced = fr->family == LR_ENUM_WALK && call_target(c, -1, -1, fr->target, CT_TOP | CT_SHARED, NULL) >= 0;
   if (!spliced) { nt_work_step("desugar_enum_walk_calls", work); return 0; }
+  enum_walk_mark_sum_steps(c);
   AnDesugarCaches *ad = ad_caches(c);
   if (!ad_nt_fresh(&ad->ew.stamp, nt)) {
     ad->ew.n = 0;
@@ -44644,12 +44674,18 @@ int desugar_enum_walk_calls(Compiler *c) {
     ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
     /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators are all generators or
        endless ones (with a breaking block too: any other keeps its path): a test of the value at the run */
+    /* (zip's helper reads the other side by index: an Array, which the run tells of a boxed one) */
+    int ary_arg = 0;
+    if (sp_streq(hn, "__enumw_zip1") && !ty_is_array(infer_type(c, av[0]))) {
+      if (infer_type(c, av[0]) != TY_POLY || nt_int(nt, id, "enum_walk_kept", 0)) continue;
+      ary_arg = 1;
+    }
     if (rt == TY_POLY && enum_walk_poly_helper(hn) && !nt_int(nt, id, "enum_walk_kept", 0) && cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) &&
         !nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") &&
         comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) < 0 &&
         enum_walk_steps_code_poly(c, recv) &&
         call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) >= 0) {
-      if (enum_walk_poly_split(c, id, hn)) changed = 1;
+      if (enum_walk_poly_split(c, id, hn, ary_arg)) changed = 1;
       continue;
     }
     if (rt != TY_ENUMERATOR) continue;
@@ -44659,6 +44695,10 @@ int desugar_enum_walk_calls(Compiler *c) {
                     comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) >= 0 ||
                     !enum_walk_steps_code(c, recv))) continue;
     if (call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) < 0) continue;
+    if (ary_arg) {
+      if (enum_walk_poly_split(c, id, hn, 1)) changed = 1;
+      continue;
+    }
     int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
     if (!na) { nt_work_step("desugar_enum_walk_calls", work); return changed; }
     na[0] = recv; for (int j = 0; j < an; j++) na[j + 1] = av[j];

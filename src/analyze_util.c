@@ -11282,7 +11282,8 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == NK_KeywordHashNode || k == NK_BlockArgumentNode)) return 0;
   }
-  if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0) return 0;
+  if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0 &&
+      vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_RETURN | VJ_BLOCKS_AS_PROCS) < 0) return 0;
   return 1;
 }
 /* Is `n` the constant read `name` (bare or top-level rooted `::name`)? */

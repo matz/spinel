@@ -96,6 +96,7 @@ src/analyze_method_obj.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
 src/analyze_desugar.c:desugar_enum_walk_calls
+src/analyze_desugar.c:enum_walk_mark_sum_steps
 src/analyze_desugar.c:desugar_unpack_block
 src/analyze_desugar.c:desugar_interp_reopened_to_s
 src/analyze_desugar.c:interp_reopened_to_s_owners

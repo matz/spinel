@@ -13132,14 +13132,17 @@ void emit_cmethod_block_arg(Compiler *c, int id, Scope *cm, int blk_tmp, Buf *b)
      forwards the caller's own blk param (#2444). */
   if (nt_kind(c->nt, blk_node) == NK_BlockArgumentNode) {
     int fe = nt_ref(c->nt, blk_node, "expression");
-    if (fe >= 0 && emit_block_arg_proc(c, fe, b)) return;
-    if (fe < 0) {
-      Scope *caller9 = comp_scope_of(c, id);
-      if (caller9 && caller9->blk_param && caller9->blk_param[0] && !caller9->yields) {
-        buf_printf(b, "lv_%s", caller9->blk_param); return;
-      }
+    /* (a proc made here is held while the arguments beside it are: C evaluates them in any order, and one that
+       allocates after it freed the proc before the method had it) */
+    int hold = fe >= 0 && g_pre && ctor_block_fresh(c, id);
+    if (hold) emit_ctor_block_hold_open(b);
+    if (fe < 0 || !emit_block_arg_proc(c, fe, b)) {
+      Scope *caller9 = fe < 0 ? comp_scope_of(c, id) : NULL;
+      if (caller9 && caller9->blk_param && caller9->blk_param[0] && !caller9->yields) buf_printf(b, "lv_%s", caller9->blk_param);
+      else buf_puts(b, "NULL");
     }
-    buf_puts(b, "NULL"); return;
+    if (hold) buf_puts(b, ")");
+    return;
   }
   buf_printf(b, "_t%d", hoist_block_proc(c, blk_node));
 }

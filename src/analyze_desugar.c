@@ -66917,7 +66917,7 @@ void mark_path_builders(Compiler *c) {
 }
 
 /* An array of Symbol and String literals, or one such literal */
-static int vn_literal(const NodeTable *nt, int id) {
+int vn_literal(const NodeTable *nt, int id) {
   if (id < 0) return 0;
   if (nt_kind(nt, id) == NK_SymbolNode || nt_kind(nt, id) == NK_StringNode) return 1;
   if (nt_kind(nt, id) != NK_ArrayNode) return 0;
@@ -66940,7 +66940,7 @@ static int vn_quiet_arg(const NodeTable *nt, int id, const char *name) {
 /* The literal that the constant or local read `arg` names at statement k of
    st: written by an earlier statement, with nothing but defs between, so
    no code has run that could change the array. -1 when there is none. */
-static int vn_named_literal(const NodeTable *nt, const int *st, int k, int arg) {
+int vn_named_literal(const NodeTable *nt, const int *st, int k, int arg) {
   NodeKind ak = nt_kind(nt, arg);
   NodeKind wk = ak == NK_ConstantReadNode ? NK_ConstantWriteNode
               : ak == NK_LocalVariableReadNode ? NK_LocalVariableWriteNode : ak;
@@ -66964,7 +66964,7 @@ static int vn_named_literal(const NodeTable *nt, const int *st, int k, int arg) 
 /* Which of the three words the program gives a method of its own (bit i of
    the answer; bits 4 and 5, the class-method words), and, in bit 3, whether Array may have an each of its own. A
    word so taken, or an each, may do anything with the list: left as written. */
-static int vn_taken(const NodeTable *nt, int n0) {
+int vn_taken(const NodeTable *nt, int n0) {
   static const char *const W[] = { "private", "protected", "public", NULL, "private_class_method", "public_class_method" };
   int taken = 0;
   for (int id = 0; id < n0; id++) {

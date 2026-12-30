@@ -19,6 +19,9 @@ int kr_worded_def(const NodeTable *nt, int st);
 int mm_object_builtin_answers(const char *nm);
 int mo_inert_body_stmt(const NodeTable *nt, int st, int hooks);
 int mo_program_hooks(const NodeTable *nt);
+int vn_literal(const NodeTable *nt, int id);
+int vn_named_literal(const NodeTable *nt, const int *st, int k, int arg);
+int vn_taken(const NodeTable *nt, int n0);
 
 /* Defined in analyze_desugar_reopen.c */
 int body_static_value(Compiler *c, int body, const int *bb, int i, int x, int depth);

@@ -21,6 +21,8 @@ void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3
 void buf_setf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_vappendf(Buf *b, const char *fmt, va_list ap);
 void buf_vsetf(Buf *b, const char *fmt, va_list ap);
+void emit_c_escaped_n(Buf *b, const char *s, size_t len);
+void emit_c_escaped(Buf *b, const char *s);
 
 static inline void buf_drain_to(Buf *src, Buf *dst) {
   if (src->p) { buf_puts(dst, src->p); free(src->p); src->p = NULL; src->len = src->cap = 0; }

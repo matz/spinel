@@ -5498,22 +5498,6 @@ void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always,
              t, t, t, array_frozen_cls(rt));
   buf_printf(b, plain ? "_t%d; })" : "sp_poly_arg_int_chk(_t%d); })", tv);
 }
-void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
-  for (size_t i = 0; i < len; i++) {
-    unsigned char ch = (unsigned char)s[i];
-    if (ch == '\\' || ch == '"') buf_printf(b, "\\%c", ch);
-    /* (`??-` is a trigraph, another character, in strict ISO C) */
-    else if (ch == '?' && b->len && b->p[b->len - 1] == '?') buf_puts(b, "\\?");
-    else if (ch == '\n') buf_puts(b, "\\n");
-    else if (ch == '\t') buf_puts(b, "\\t");
-    else if (ch == '\r') buf_puts(b, "\\r");
-    else if (ch >= 0x20 && ch < 0x7f) buf_printf(b, "%c", ch);
-    else buf_printf(b, "\\%03o", ch);
-  }
-}
-void emit_c_escaped(Buf *b, const char *s) {
-  if (s) emit_c_escaped_n(b, s, strlen(s));
-}
 /* b's text as a name kept for the compile, one copy per distinct text */
 static const char *buf_keep(Buf *b) {
   const char *kept = sp_name_keep(b->p);

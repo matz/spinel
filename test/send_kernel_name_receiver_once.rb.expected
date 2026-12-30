@@ -1,0 +1,24 @@
+recv 0
+ran
+recv 0
+exit 0
+recv 1
+ran
+recv 1
+exit 0
+recv 2
+ran
+recv 2
+exit 0
+recv 3
+ran
+recv 3
+exit 0
+recv 4
+nome
+recv 4
+nome
+exit 3
+0
+recv 1
+0

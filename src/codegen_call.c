@@ -20810,9 +20810,9 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
         buf_puts(b, ")))");
       }
       /* a module a builtin's reopening or a guarded (conditional/method-body)
-         mixin includes: ask the ancestor walk, which reads those reopenings
-         and link cells */
-      if (!exact && (builtin_reopen_includes_module(c, cid) || guarded))
+         mixin includes, or main extends: ask the ancestor walk, which reads
+         those reopenings and link cells */
+      if (!exact && (builtin_reopen_includes_module(c, cid) || guarded || main_extends_module(c, cid)))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", v, cid);
       /* the program reopens a builtin module (`module Comparable; def m;
          end`): a builtin value that includes it (3, "s", [1]) has no

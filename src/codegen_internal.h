@@ -2655,6 +2655,7 @@ int eq_family(TyKind t);
    class_is_builtin_module_reopen, and class_is_builtin_class_reopen are declared
    in compiler.h (defined in analyze_util.c). */
 int module_has_guarded_mixin(Compiler *c, int mod);
+int main_extends_module(Compiler *c, int mod);
 int class_module_guarded(Compiler *c, int k, int mod);
 int emit_anc_forms(Compiler *c, int mod, int (*emit)(Compiler *, void *, Buf *), void *ud, Buf *b, int *wrote);
 void emit_method_call(Compiler *c, int id, Buf *b);

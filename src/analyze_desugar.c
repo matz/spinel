@@ -56727,7 +56727,7 @@ int desugar_random_number_calls(Compiler *c) {
    reaches Module's method (the program defines none of the name; a constant receiver is a class or module opened
    before it), whose every argument is a module opened before it in load order, as CRuby checks them all before it
    mixes any in. */
-typedef struct { const NodeTable *nt; ANameHash mods, classes, other; char **own; int nown; char *seen, *ok; } MixSplit;
+typedef struct { const NodeTable *nt; ANameHash mods, classes, other; char **own; int nown, may; char *seen, *ok; } MixSplit;
 /* A constant reference's path, `A::B`, into out; 0 for one that is no plain path. */
 static int mas_path(const NodeTable *nt, int id, char *out, size_t cap) {
   NodeKind k = id >= 0 ? nt_kind(nt, id) : NK__COUNT;
@@ -56755,7 +56755,8 @@ static int mas_opened(MixSplit *m, const char *in, const char *name, int classes
   }
 }
 /* Walk the statements that run in load order (a file's top level, the files it requires, class and module bodies),
-   noting each module opened and marking each mixin call of several of them. */
+   noting each module opened and marking each mixin call of several of them. Statements that may not run (`may`: a
+   begin's, an if's) have their calls marked too, but open nothing and load nothing for what follows. */
 static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
   const NodeTable *nt = m->nt;
   if (node < 0 || depth > 64) return;
@@ -56765,7 +56766,17 @@ static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
     int n = 0; const int *st = nt_arr(nt, node, "body", &n);
     for (int i = 0; i < n; i++) mas_walk(m, st[i], in, depth + 1);
   }
-  else if (k == NK_LoadNode) {
+  else if (k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode || k == NK_RescueNode || k == NK_EnsureNode) {
+    int ch;
+    m->may++;
+    for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) {
+      NodeKind ck = nt_kind(nt, ch);
+      if (ck == NK_StatementsNode || ck == NK_IfNode || ck == NK_ElseNode || ck == NK_RescueNode || ck == NK_EnsureNode)
+        mas_walk(m, ch, in, depth + 1);
+    }
+    m->may--;
+  }
+  else if (k == NK_LoadNode && !m->may) {
     const char *how = nt_str(nt, node, "method");
     int tf = (int)nt_int(nt, node, "target_file", -1);
     if (how && (sp_streq(how, "require") || sp_streq(how, "require_relative")) && !nt_int(nt, node, "autoload", 0) &&
@@ -56778,7 +56789,7 @@ static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
     char path[512], full[1100];
     if (!mas_path(nt, nt_ref(nt, node, "constant_path"), path, sizeof path)) return;
     snprintf(full, sizeof full, "%s%s%s", in, in[0] ? "::" : "", path);
-    if (!anh_has(&m->mods, full)) {
+    if (!m->may && !anh_has(&m->mods, full)) {
       m->own = sp_xrealloc(m->own, sizeof *m->own * (size_t)(m->nown + 1));
       size_t len = strlen(full) + 1;
       m->own[m->nown] = memcpy(sp_xmalloc(len), full, len);

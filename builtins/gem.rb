@@ -62,7 +62,7 @@ module Gem
       name = RUBY_PLATFORM if name == CURRENT
       parts = name.to_s.split("-")
       # "x86_64-linux-musl": the libc belongs to the OS part
-      if parts.length > 2 && !/\d+(\.\d+)?\z/.match?(parts[-1])
+      if parts.length > 2 && !/\A\d+(\.\d+)?\z/.match?(parts[-1])
         extra = parts.pop
         parts[-1] = "#{parts[-1]}-#{extra}"
       end
@@ -89,6 +89,7 @@ module Gem
       elsif (m = /darwin(\d+)?/.match(os)) then @os = "darwin"; @version = m[1]
       elsif (m = /freebsd(\d+)?/.match(os)) then @os = "freebsd"; @version = m[1]
       elsif os == "java" || os == "jruby" then @os = "java"
+      elsif (m = /\Ajava-?(\d+(?:\.\d+)*)?/.match(os)) then @os = "java"; @version = m[1]
       elsif (m = /linux-?(\w+)?/.match(os)) then @os = "linux"; @version = m[1]
       elsif os.include?("mingw32") then @os = "mingw32"
       elsif (m = /mingw-?(\w+)?/.match(os)) then @os = "mingw"; @version = m[1]
@@ -106,8 +107,10 @@ module Gem
     private :split_os
 
     def to_a = [@cpu, @os, @version]
-    def to_s = to_a.compact.join("-")
+    def to_s = to_a.compact.join(@cpu.nil? ? "" : "-")
     def ==(other) = other.is_a?(Platform) && to_a == other.to_a
+    alias eql? ==
+    def hash = to_a.hash
   end
 
   # Gem::Version: the runs of digits and of letters ("1.0.rc10" is

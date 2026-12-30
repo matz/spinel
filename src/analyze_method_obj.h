@@ -23,6 +23,8 @@ int an_reads_own_rest(Compiler *c, const Scope *s, int ex);
 void analyze_method_obj_caches_free(void);
 void bam_unbound_settle(Compiler *c);
 int desugar_builtin_method_obj(Compiler *c);
+/* `K.method(:at).call(x)` on a builtin class or one below it -> `K.at(x)`, ahead of the passes that rewrite such a call */
+void desugar_const_method_calls(Compiler *c);
 int desugar_builtin_super_method(Compiler *c);
 int desugar_conv_method_missing(Compiler *c);
 int desugar_missing_method_obj(Compiler *c);

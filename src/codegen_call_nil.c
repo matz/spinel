@@ -4,6 +4,7 @@
    answer (CN_ANSWER: emit_nil_answer_call, emit_nil_program_call).
    Moved from codegen_call.c unchanged. */
 
+#define SP_CODEGEN_ALLOW_SETTLED
 #include "codegen_internal.h"
 #include "sp_strtab.h"
 #include "order_plan.h"

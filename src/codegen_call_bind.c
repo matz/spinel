@@ -1,9 +1,9 @@
 /* codegen_call_bind.c -- Method/UnboundMethod trampolines, direct-send
  * entries, bound-method calls, and UnboundMethod#bind_call codegen,
  * split out of codegen_call.c. */
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_call_arms.h"
-#include "analyze_internal.h"
 #include "call_plan.h"
 #include "repr.h"
 

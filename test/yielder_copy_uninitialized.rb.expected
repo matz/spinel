@@ -1,0 +1,15 @@
+ArgumentError: uninitialized yielder
+ArgumentError: uninitialized yielder
+ArgumentError: uninitialized yielder
+NoMethodError: undefined method 'call' for an instance of Enumerator::Yielder
+ArgumentError: uninitialized yielder
+0
+Enumerator::Yielder
+false
+"#<Enumerator::Yielder:>"
+true
+ArgumentError: uninitialized yielder
+5
+2
+ArgumentError: uninitialized yielder
+ArgumentError: uninitialized yielder

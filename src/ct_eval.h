@@ -48,7 +48,8 @@ typedef enum {
   CT_CLASS,      /* the class `cls` the evaluation made (CtEnv.cls) */
   CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE) */
   CT_PLACE,      /* `caller_locations(1, 1).first` in the frame call `node` runs, read only for a text's file and line */
-  CT_METHOD,     /* `instance_method(name)` of self, name one the run knows: the write that keeps it names it (CtFx.foldv) */
+  CT_METHOD,     /* an object the write that keeps it makes: `instance_method(name)` of self, name one the run knows, which the
+                    write names (CtFx.foldv), or a lambda or a proc written there */
   CT_BLOCK       /* a macro's `&block` parameter: the block literal `node` the
                     class body's call passes (stale: no evaluation reads it;
                     a `&` argument of a statement left as written passes it) */
@@ -243,7 +244,7 @@ const CtLocal *ct_frame_local(const CtEnv *e, int frame, const char *name);
 /* macro mode: run class-body call `call` of a macro on self in a frame of
    its own, the def self_macro names with its parameters bound to the call's
    values; 1 when every statement was followed or left as written */
-int ct_macro_call(const NodeTable *nt, CtEnv *e, int call);
+int ct_macro_call(const NodeTable *nt, CtEnv *e, int call, CtVal *value);
 /* macro mode: self's instance variable `name` holds v before the call
    (an MV_UNDEF value: not known) */
 void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v);

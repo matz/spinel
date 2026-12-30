@@ -1,0 +1,48 @@
+calc
+42
+42
+3
+3
+[1, 2, 3]
+nil
+true
+true
+:paid
+2
+80
+"local"
+81
+check
+saved
+after 2
+true
+false
+true
+[[:verbose, "v", "talk"], [:out, "f", ""]]
+3
+nil
+true
+true
+true
+{idle: [:run], run: [:idle, :done], done: []}
+> add
+< add
+> each2
+< each2
+5
+30
+1
+2
+3
+[:a, :b, :c]
+[:a, :b]
+1.5
+1.5
+2.5
+nil
+{score: 1.5, low: 1.0, rate: 2.5, zero: nil}
+1.5
+-2000.0
+1.0
+1.5
+Float

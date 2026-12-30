@@ -1,0 +1,18 @@
+["no", {"a" => 1, "b" => "x"}]
+[:no, {"a" => 1, "b" => "x"}]
+[7, {1 => 2}]
+2
+["x", {"a" => 1, "b" => "x"}]
+[:x, {"a" => 1, "b" => "x"}]
+[1, {"a" => 1, "b" => "x"}]
+["y", "z"]
+[:y, :z]
+["q", :r, nil]
+"z"
+[]
+true
+true
+"key not found: :mine"
+true
+"key not found: :mine"
+true

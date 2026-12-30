@@ -3,6 +3,8 @@
    a run of its arms, in their order, and answers 1 when one emitted the call
    (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"
@@ -12,7 +14,6 @@
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
-#include "analyze_internal.h"   /* anh_* */
 
 /* The class value of builtin class `name`, as the compiler writes it: the
    reopening's class index when the program reopens the class, the index the
@@ -1914,6 +1915,10 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
   buf_printf(b, "sp_int _k%d = ", tv);
   emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, qm), b);
   buf_puts(b, "; ");
+  /* Bignum calls use separate copies of Integer methods, but the
+     presence query uses Integer's visibility and definition order. */
+  int ik = comp_core_class(c, CORE_INTEGER);
+  if (ik >= 0) buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) _k%d = %d; ", tv, tv, ik);
   /* an include_all only the run time knows: read once */
   NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;
@@ -2315,6 +2320,16 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
       if (qm && emit_literal_method_defined(c, id, b, recv, qm, inherit_lit, argc, argv, md_mask)) return 1;
     }
     if (nt_kind(nt, argv[0]) != NK_SplatNode) md_inherit = inherit_lit;
+  }
+  /* (with no argument at all, a class's ArgumentError for the count) */
+  if (md_family && argc == 0 && recv >= 0) {
+    int r = ++g_tmp;
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, recv, r, " ", b);
+    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); sp_arity_check(0, 1, 2, NULL); %s; })",
+               r, c_lit_text(name), r, boxed ? "sp_box_nil()" : "0");
+    return 1;
   }
   if (md_family && argc >= 1) {
     Scope *encl = comp_scope_of(c, id);
@@ -7685,6 +7700,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
                                          int recv, int argc, const int *argv, int *ncand_out, Buf *b) {
   /* `new` on a boxed or anon-Struct class value goes to the constructor dispatches below. */
   if (is_new_name(name) && (repr_of(c, id).kind == RK_BOXED || anon_struct_recv_ci(c, recv) >= 0)) return 0;
+  /* (the builtin's own arm: the program's class methods have theirs) */
+  if (g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name)) return 0;
   TyKind uret9 = TY_UNKNOWN, wret9 = TY_UNKNOWN;
   int ncand9 = 0, uret_set9 = 0, nwrong9 = 0, splat9 = nt_argv_splat_count(nt, argv, argc);
   for (int k = 0; k < c->nclasses; k++) {
@@ -8052,7 +8069,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     emit_builtin_class_value(c, "Class", b); buf_puts(b, "; })");
     return 1;
   }
-  int own_rel = argc == 0 && class_relatives_own(c, id, recv, name);
+  int own_rel = argc == 0 && !(g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name)) && class_relatives_own(c, id, recv, name);
   if (argc == 0 && !own_rel && !sp_streq(name, "subclasses")) {
     char cv[24];
     snprintf(cv, sizeof cv, "_cl%d", _clt);

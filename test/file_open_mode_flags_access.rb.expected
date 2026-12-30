@@ -1,0 +1,4 @@
+[:open_read, "hello"]
+[:after_open, "HELLO"]
+[:new_enc, "UTF-8"]
+[:new_read, "world"]

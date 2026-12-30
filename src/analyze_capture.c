@@ -1727,7 +1727,7 @@ void mark_proc_captures(Compiler *c) {
       if (aname_has(&params, nm)) continue;          /* the proc's own param */
       LocalVar *lv = scope_local(es, nm);
       if (!lv) continue;                              /* not an enclosing local */
-      int owned = lv->is_param;
+      int owned = lv->is_param || lv->is_lastline;
       int myframe = procof ? procof[id] : -1;
       int nwn = 0; const int *wns = mp_get(&wix, nm, encl, &nwn);
       for (int wi = 0; wi < nwn && !owned; wi++) {

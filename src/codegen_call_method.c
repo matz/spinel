@@ -571,7 +571,9 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     return;
   }
   const char *ow = "Object"; char sep = '#';
-  int om = m->origin_module_ci - 1, owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
+  int om = m->origin_module_ci - 1;
+  if (m->is_cmethod && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) om = -1;
+  int owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
   /* an alias of an inherited def is a method of its own class made of the
      def, whose owner (as CRuby renders it) is the def's class */
   int ali = 0;
@@ -5280,7 +5282,7 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
        receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
        too, as the wrapper's plan says it may lack the name) */
     if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || (repr_as_ty(c, recv) == TY_CLASS && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))))
+                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
       emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);
@@ -6542,23 +6544,7 @@ static void emit_poly_bm_invoker(Compiler *c, int t, int with_self, int mabi_pol
 static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, CallableOp cop,
                                      int is_aref0, int recv, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* (a splat's count is the run's: any method of the name may take it) */
-  /* (but beside `&blk` the general dispatch refuses a splat that is not
-     the last positional, so such a call keeps the count check) */
-  int splatted = call_args_need_spread(nt, argv, argc);
-  if (splatted && nt_call_has_block_arg(nt, id)) {
-    int npos = argc - (nt_argv_kwh(nt, argv, argc) >= 0);
-    for (int a = 0; a < npos - 1; a++)
-      if (nt_kind(nt, argv[a]) == NK_SplatNode) splatted = 0;
-  }
-  for (int k = 0; k < c->nclasses; k++) {
-    int umi = cplan_method_target(c, id, k, name, CT_OWN, NULL);
-    int cmi = g_cg.fn.cls_tag_skip != id ? cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) : -1;
-    if ((umi >= 0 && (is_aref0 || splatted || argc >= c->scopes[umi].nrequired)) ||
-        (cmi >= 0 && (is_aref0 || splatted || argc >= c->scopes[cmi].nrequired)) ||
-        (argc == 0 && call_attr_target(c, id, k, name, CT_ATTR, NULL)))
-      return 0;
-  }
+  if (cplan_poly_callable_declines(c, id, name, is_aref0, argc, argv)) return 0;
   /* A call of any count: the slots are sized for it, and an argument past
      the channel's slots is published into the call's wide store, opened
      for it (sp_proc_wide_open). A call of more than 16 declined to the
@@ -6614,8 +6600,8 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
        keywords as its last element where there are any, the Hash a yielder hands on) */
     char syelse[256];
     if (is_yield)
-      snprintf(syelse, sizeof syelse, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? "
-               "sp_yielder_yield_v(_t%d->len, _t%d->data) : %s)", t, t, ta, ta, yield_else + 3);
+      snprintf(syelse, sizeof syelse, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER && sp_yielder_live(_t%d)) ? "
+               "sp_yielder_yield_v(_t%d->len, _t%d->data) : %s)", t, t, t, ta, ta, yield_else + 3);
     const char *selse = is_yield ? syelse : yield_else;
     if (tblk >= 0)
       buf_printf(b, "sp_poly_callable_spread_blk(_t%d, sp_box_poly_array(_t%d), %s, _t%d)%s", t, ta, kwp, tblk, selse);
@@ -6647,7 +6633,7 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
      generator's step, ahead of the NoMethodError for any other value; its
      arguments boxed (yb) */
   int yv = is_yield;
-  if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? sp_yielder_yield_v(%d, ", t, t, argc);
+  if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER && sp_yielder_live(_t%d)) ? sp_yielder_yield_v(%d, ", t, t, t, argc);
   if (yv && !aptmp) buf_puts(&yb, "NULL");
   if (yv && aptmp) buf_puts(&yb, "(sp_RbVal[]){");
   if (aptmp) {

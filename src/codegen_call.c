@@ -16644,10 +16644,9 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       (is_hash_key_value_each(name))) {
     /* labeled with the Hash, as CRuby's #<Enumerator: {a: 1}:each_key> */
     Buf eb; memset(&eb, 0, sizeof eb);
-    int th = ++g_tmp;
-    buf_puts(&eb, "({ "); emit_root_boxed_node(c, recv, th, " ", &eb);
-    buf_printf(&eb, "sp_enum_ary_new(_t%d, %s, 0, SPL(\"%s\")); })", th,
-               sp_streq(name, "each_key") ? "SP_ENUM_HASH_KEYS" : "SP_ENUM_HASH_VALUES", name);
+    buf_puts(&eb, "sp_poly_each_enum(");
+    emit_boxed(c, recv, &eb);
+    buf_printf(&eb, ", \"%s\")", name);
     if (repr_of(c, id).kind == RK_BOXED && !(g_pp_hash_node == id && g_pp_hash_boxes)) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
     else buf_puts(b, eb.p);
     free(eb.p);
@@ -16660,7 +16659,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       nt_ref(nt, id, "block") < 0 && sp_streq(name, "with_index")) {
     buf_puts(b, "sp_Enumerator_with_index(");
     emit_expr(c, recv, b); buf_puts(b, ", ");
-    if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
+    if (argc == 1) emit_int_expr_bound(c, argv[0], "0", b); else buf_puts(b, "0");
     buf_puts(b, ")");
     return 1;
   }
@@ -18910,7 +18909,7 @@ static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name,
   /* (the program's == may change the Hash: the walk is over the Hash itself, no general copy) */
   int key = sp_streq(name, "key"), boxed = repr_of(c, id).kind == RK_BOXED;
   /* Converting to a general Hash would leave the Enumerator reading a copy. */
-  if (argc == 0 && nt_ref(c->nt, id, "block") < 0 && is_each_or_pair(name)) {
+  if (argc == 0 && nt_ref(c->nt, id, "block") < 0 && (is_each_or_pair(name) || is_hash_key_value_each(name))) {
     Buf call = {0};
     buf_puts(&call, "sp_poly_each_enum(");
     emit_boxed(c, recv, &call);

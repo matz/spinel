@@ -11497,7 +11497,9 @@ static void sp_enum_hash_each_gen(sp_Fiber *f) {
 }
 sp_Enumerator *sp_enum_hash_each_run(sp_Enumerator *e) {
   SP_GC_ROOT(e);
-  return sp_Enumerator_new_gen(sp_enum_hash_each_gen, e, sp_box_nil());
+  sp_Enumerator *run = sp_Enumerator_new_gen(sp_enum_hash_each_gen, e, sp_box_nil());
+  run->yields_pair = e->yields_pair;
+  return run;
 }
 sp_bool sp_enum_hash_recv(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && v.v.p;
@@ -11517,8 +11519,10 @@ static sp_Enumerator *sp_range_rev_noend_enum(sp_RbVal box);
    said here, from the receiver */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
-  if (strcmp(m, "each_pair") == 0) {
+  if (strcmp(m, "each_pair") == 0 || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0) {
     if (!sp_enum_hash_recv(v)) sp_raise_poly_nomethod(m, v);
+    if (strcmp(m, "each_key") == 0) return sp_enum_ary_new(v, SP_ENUM_HASH_KEYS, 0, SPL("each_key"));
+    if (strcmp(m, "each_value") == 0) return sp_enum_ary_new(v, SP_ENUM_HASH_VALUES, 0, SPL("each_value"));
     return sp_enum_ary_new(v, SP_ENUM_ARY_EACH, 0, SPL("each_pair"));
   }
   /* bsearch_index is Array's alone, no walk every collection has */
@@ -23836,7 +23840,7 @@ sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
 }
 
 sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e) {
-  if (e && (e->gen || e->endless || sp_enum_live(e))) {
+  if (e && (e->gen || e->endless || sp_enum_live(e) || sp_enum_hash_each(e))) {
     sp_Enumerator *r = sp_Enumerator_with_index(e, 0);
     r->meth = SPL("each_with_index");
     if (r->insp_meth) r->insp_meth = r->meth;

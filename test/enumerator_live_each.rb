@@ -97,3 +97,6 @@ end
 boxed_pair(1)
 boxed_pair(2)
 boxed_pair(3)
+
+a = [1, 2]
+p a.each.with_index(3).map { |v, i| a[1] = 9 if i == 3; [v, i] }

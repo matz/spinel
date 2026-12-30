@@ -24,6 +24,7 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s);
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 sp_int sp_enum_ary_len(sp_RbVal a);
 sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
+sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value);
 sp_bool sp_enum_hash_recv(sp_RbVal v);
 sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at);
 sp_bool sp_enum_hash_holds(sp_RbVal h, sp_int i, sp_RbVal pair);
@@ -405,13 +406,19 @@ sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e) {
   if (sp_enum_hash_each(e)) return sp_enum_hash_each_run(e);
   return sp_enum_ary_walk(e);
 }
+static sp_RbVal sp_enum_ary_item(sp_EnumStr *t, sp_int i) {
+  sp_RbVal v = sp_enum_ary_at(t->ary, i);
+  if (t->ary_kind != SP_ENUM_ARY_PAIRS) return v;
+  SP_GC_ROOT_RBVAL(v);
+  return sp_poly_entry_pair(v, sp_box_int(t->ary_arg + i));
+}
 /* A block walk has its own cursor. Never advance the Enumerator's #next
    cursor or consume its pending peek. Other layouts use their items. */
 int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out) {
   sp_EnumStr *t = sp_enum_str(e);
-  if (!t->has_ary || t->ary_hash || t->ary_kind != SP_ENUM_ARY_EACH) return -1;
+  if (!t->has_ary || t->ary_hash || (t->ary_kind != SP_ENUM_ARY_EACH && t->ary_kind != SP_ENUM_ARY_PAIRS)) return -1;
   if (*cursor >= sp_enum_ary_len(t->ary)) return 0;
-  *out = sp_enum_ary_at(t->ary, (*cursor)++);
+  *out = sp_enum_ary_item(t, (*cursor)++);
   return 1;
 }
 /* A copy of an Enumerator over an Array for a walk of its own that reads the Array with sp_enum_ary_pull, or NULL */
@@ -542,13 +549,7 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     e->has_feed = FALSE; e->feed = sp_box_nil();
     return FALSE;
   }
-  if (k != SP_ENUM_ARY_SLICES && k != SP_ENUM_ARY_CONS) v = sp_enum_ary_at(t->ary, i);
-  if (k == SP_ENUM_ARY_PAIRS) {
-    SP_GC_ROOT_RBVAL(v);
-    sp_PolyArray *pair = sp_PolyArray_new();
-    pair->data[0] = v; pair->data[1] = sp_box_int(t->ary_arg + i); pair->len = 2;
-    v = sp_box_poly_array(pair);
-  }
+  if (k != SP_ENUM_ARY_SLICES && k != SP_ENUM_ARY_CONS) v = sp_enum_ary_item(t, i);
   SP_GC_ROOT_RBVAL(v);
   if (t->ary_run) sp_PolyArray_push(t->ary_run, v);
   if (peek) { sp_gc_wb((void *)e); e->peek_val = v; e->peeked = TRUE; }

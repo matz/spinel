@@ -5399,7 +5399,9 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
             (nm->length == 7 && !memcmp(nm->start, "to_enum", 7)) || (nm->length == 8 && !memcmp(nm->start, "enum_for", 8)) ||
             (!cn->block && !cn->arguments &&
              (sp_pm_name_is(w->p, cn->name, "each") || sp_pm_name_is(w->p, cn->name, "each_pair") ||
-              sp_pm_name_is(w->p, cn->name, "each_key") || sp_pm_name_is(w->p, cn->name, "each_value"))) ||
+              sp_pm_name_is(w->p, cn->name, "each_key") || sp_pm_name_is(w->p, cn->name, "each_value") ||
+              sp_pm_name_is(w->p, cn->name, "each_with_index"))) ||
+            (!cn->block && sp_pm_name_is(w->p, cn->name, "with_index")) ||
             (nm->length == 10 && !memcmp(nm->start, "each_entry", 10)) || (nm->length == 5 && !memcmp(nm->start, "cycle", 5)) ||
             (cn->receiver && !cn->block && cn->arguments && cn->arguments->arguments.size == 1 &&
              ((nm->length == 4 && !memcmp(nm->start, "gsub", 4)) || (nm->length == 5 && !memcmp(nm->start, "gsub!", 5)))))

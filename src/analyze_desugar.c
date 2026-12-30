@@ -9558,7 +9558,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (!m || src < 0) continue;
     TyKind st = infer_type(c, src);
     int pair = ty_is_hash(st) &&
-               (sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
+               (is_map_alias(m) || sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
                 sp_streq(m, "find_all") || sp_streq(m, "filter_map") || sp_streq(m, "each") ||
                 sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index"));
     /* (a boxed receiver too: a Hash at run time, since no method of the
@@ -44641,11 +44641,16 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
       return VO_STOP_0;
     /* A block may change an element the walk has yet to yield. A saved
        Enumerator follows the same origin walk as a generator. */
-    if (blk < 0 && r >= 0 && (is_each_or_pair(nm) || is_hash_key_value_each(nm))) {
+    if (blk < 0 && r >= 0 && (is_each_or_pair(nm) || is_hash_key_value_each(nm) || is_with_index_alias(nm) || is_map_alias(nm))) {
       int argc;
       nt_call_args(nt, n, &argc);   /* to_enum may have an empty argument node */
       TyKind t = infer_type(c, r);
-      if (!argc && (ty_is_hash(t) || t == TY_POLY || (ty_is_array(t) && is_each_name(nm)))) return VO_STOP_0;
+      /* with_index adds a counter to the same walk, even with an offset. */
+      int with_index = sp_streq(nm, "with_index");
+      if (t == TY_ENUMERATOR && is_with_index_alias(nm) && argc <= (with_index ? 1 : 0))
+        return vo_walk_node(w, r, depth + 1) ? VO_STOP_1 : VO_STOP_0;
+      if (!with_index && !argc && (ty_is_hash(t) || (t == TY_POLY && !is_map_alias(nm)) ||
+                                   (ty_is_array(t) && is_each_name(nm)))) return VO_STOP_0;
     }
     if (!ew_no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
     if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {

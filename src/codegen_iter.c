@@ -7021,6 +7021,8 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       const char *gm = nt_str(nt, recv, "name");
       int gx = nt_ref(nt, recv, "receiver");
       TyKind gt = gx >= 0 ? repr_as_ty(c, gx) : TY_UNKNOWN;
+      /* The expression walk reads Hash keys and values as it yields. */
+      if (gm && is_hash_key_value_each(gm)) return 0;
       if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && (gt == TY_STRING || gt == TY_POLY)) return 0;
     }
     /* (nor `r.bsearch.with_index { }`: the block's answers steer the search, which the expression path's walk

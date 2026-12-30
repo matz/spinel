@@ -5988,6 +5988,7 @@ static int sp_enum_while_kind(const char *m) {
 static sp_Enumerator *sp_enum_named_src(sp_Enumerator *e);
 static int sp_enum_gsub_pairs(sp_Enumerator *e);
 int sp_enum_with_index_streams(sp_Enumerator *e) {
+  if (sp_enum_hash_each(e)) return 1;
   if (!e || !e->gen || e->items || !e->meth) return 0;
   /* (a bsearch is steered by the block's answers too, an Array's through sp_enum_ary_bsearch) */
   if (strcmp(e->meth, "bsearch") == 0) return 1;

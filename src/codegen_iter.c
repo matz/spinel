@@ -3054,6 +3054,8 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
   if (!ty_is_unknown_or_void(nxv)) bt = ty_unify(bt, nxv);
   /* (a block that answers nil alone, into a slot holding an Integer or a Float with its nil: that slot's nil) */
   if (bt == TY_NIL && ywo) bt = want_ty;
+  /* (a block whose every value is a call that only raises, `{ next x[0].zork }`: the slot its reader has) */
+  if (bt == TY_UNKNOWN && (want_poly || !ty_is_unknown_or_void(want_ty))) bt = want_poly ? TY_POLY : want_ty;
   if (want_h) { bt = TY_STRING; nx->h = 1; }
   nx->bt = bt;
   if (bn > 0) {

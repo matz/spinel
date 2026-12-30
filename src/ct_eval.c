@@ -401,6 +401,11 @@ static int ct_is_instance(const NodeTable *nt, CtEnv *e, Mv v, int cn, int eqq, 
   for (int i = 0; CLASSES[i]; i++) if (!strcmp(n, CLASSES[i])) return 0;
   return -1;
 }
+/* the class whose === a core class's or module's constant node cn runs */
+static const char *ct_eqq_owner(const NodeTable *nt, int cn) {
+  const char *n = nt_str(nt, cn, "name");
+  return n && (!strcmp(n, "Comparable") || !strcmp(n, "Enumerable")) ? "Module" : "Class";
+}
 /* the class variable name argument node spells, or NULL */
 static const char *ct_cvar_name(const NodeTable *nt, CtEnv *e, int node, Mv *m) {
   if (!ct_value(nt, e, node, m) || (m->k != MV_STR && m->k != MV_SYM) || strlen(m->s) != m->slen ||
@@ -691,7 +696,7 @@ static int ct_class_value(const NodeTable *nt, CtEnv *e, int call, const char *n
     Mv v;
     int exact = 0, is = ct_value(nt, e, eqq ? av[0] : rv, &v) ? ct_is_instance(nt, e, v, eqq ? rv : av[0], eqq, &exact) : -1;
     if (is < 0) return eqq ? -1 : 0;
-    ct_env_ran(e, eqq ? "Module" : ct_class_of(v), name);
+    ct_env_ran(e, eqq ? ct_eqq_owner(nt, rv) : ct_class_of(v), name);
     return ct_truth(out, inst ? exact : is);
   }
   return -1;
@@ -1018,7 +1023,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
 /* does `when` value w match v */
 static int ct_when_matches(const NodeTable *nt, CtEnv *e, int w, Mv v, int *hit) {
   int exact, is = ct_is_instance(nt, e, v, w, 1, &exact);
-  if (is >= 0) { ct_env_ran(e, "Module", "==="); *hit = is; return 1; }
+  if (is >= 0) { ct_env_ran(e, ct_eqq_owner(nt, w), "==="); *hit = is; return 1; }
   if (mv_holds_float(v)) return 0;
   if (nt_kind(nt, w) == NK_RangeNode) {
     Mv lo, hi;

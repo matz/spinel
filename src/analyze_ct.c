@@ -338,7 +338,9 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
 static int ct_names_one(const NodeTable *nt, int n, const char *anc) {
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_UnsupportedNode;
   if (!nt_is_const_ref_kind(k)) return 0;
-  return core_ancestry_contains(anc, nt_str(nt, n, "name"));
+  const char *nm = nt_str(nt, n, "name");
+  /* (a reopened Class is a module of its own by now: desugar_class_reopen) */
+  return core_ancestry_contains(anc, nm && sp_streq(nm, CLASS_REOPEN_NAME) ? "Class" : nm);
 }
 
 /* the class, module or singleton class whose body `node` is in, -1 at the
@@ -2592,8 +2594,21 @@ static int ct_macro_const(void *host, int node, Mv *out) {
   return 1;
 }
 
+/* Is self at node id, outside any method, the class or module named n: a statement of its body? */
+static int ct_in_body_of(const NodeTable *nt, const struct CtMacroFacts *f, int id, const char *n) {
+  if (id >= f->count) return 1;   /* (made since the map was: not told) */
+  for (int u = f->parent[id]; u >= 0; u = f->parent[u]) {
+    NodeKind k = nt_kind(nt, u);
+    if (k == NK_DefNode || k == NK_SingletonClassNode) return 0;
+    if (!nt_is_class_or_mod_kind(k)) continue;
+    const char *l = scg_const_name(nt, nt_ref(nt, u, "constant_path"));
+    return l && sp_streq(l, n);
+  }
+  return 0;
+}
 /* What node id says of core class n (CtMacroFacts.core): 1 it binds another constant of the name, 2 it may give the
-   class a === of its own (`def Symbol.===`, a `class << Symbol`, a call on the constant that may make one) */
+   class a === of its own (`def Symbol.===`, a `class << Symbol`, a call on the constant that may make one,
+   or `class << self` and such a call in the class's body) */
 static int ct_core_class_says(const NodeTable *nt, const struct CtMacroFacts *f, int id, const char *n) {
   NodeKind k = nt_kind(nt, id);
   unsigned t = nt_kind_traits(k);
@@ -2625,6 +2640,7 @@ static int ct_core_class_says(const NodeTable *nt, const struct CtMacroFacts *f,
     if (!m || !(is_extend_name(m) || is_define_singleton_method_name(m) || is_send_family(m) || sp_streq(m, "singleton_class") ||
                 sp_streq(m, "instance_eval") || sp_streq(m, "instance_exec") || sp_streq(m, "class_eval") || sp_streq(m, "class_exec"))) return 0;
   }
+  if (k != NK_DefNode && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) return ct_in_body_of(nt, f, id, n) ? 2 : 0;
   if (r < 0) return 0;
   if (nt_is_const_ref_kind(nt_kind(nt, r))) return sp_streq(nt_str(nt, r, "name"), n) ? 2 : 0;
   return k == NK_DefNode && m && sp_streq(m, "===") && nt_kind(nt, r) == NK_SelfNode ? 2 : 0;

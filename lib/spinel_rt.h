@@ -10800,25 +10800,29 @@ static SP_O0_INLINE void sp_sum_init(sp_SumState *s, sp_RbVal seed) {
   else if (seed.tag == SP_TAG_FLT) { s->phase = 1; s->f = seed.v.f; }
   else s->phase = 2;
 }
-/* (add: the + of values that are not all numbers) */
-static SP_O0_INLINE void sp_sum_step_by(sp_SumState *s, sp_RbVal e, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
+/* Add e where the total and e are numbers. FALSE leaves the + to the caller. */
+static SP_O0_INLINE sp_bool sp_sum_step_num(sp_SumState *s, sp_RbVal e) {
   if (s->phase == 0) {
-    if (sp_poly_sum_exact_p(e)) { s->acc = sp_poly_add(s->acc, e); return; }
+    if (sp_poly_sum_exact_p(e)) { s->acc = sp_poly_add(s->acc, e); return TRUE; }
     if (e.tag == SP_TAG_FLT) { s->phase = 1; s->f = sp_poly_to_f(s->acc); s->c = 0.0; }
     else s->phase = 2;
   }
   if (s->phase == 1) {
-    if (e.tag == SP_TAG_FLT || sp_poly_sum_exact_p(e)) { sp_float_sum_step(&s->f, &s->c, sp_poly_to_f(e)); return; }
+    if (e.tag == SP_TAG_FLT || sp_poly_sum_exact_p(e)) { sp_float_sum_step(&s->f, &s->c, sp_poly_to_f(e)); return TRUE; }
     /* a run that ends before the last value folds no compensation back,
        as CRuby's does not */
     s->acc = sp_box_float(s->f);
     s->phase = 2;
   }
-  s->acc = add(s->acc, e);
+  return FALSE;
 }
-static SP_O0_INLINE void sp_sum_step(sp_SumState *s, sp_RbVal e) { sp_sum_step_by(s, e, sp_poly_add); }
+static SP_O0_INLINE void sp_sum_step(sp_SumState *s, sp_RbVal e) {
+  if (!sp_sum_step_num(s, e)) s->acc = sp_poly_add(s->acc, e);
+}
 /* ...with the + of an Array's or a String's subclass where it has its own */
-static inline void sp_sum_step_bsub(sp_SumState *s, sp_RbVal e) { sp_sum_step_by(s, e, sp_poly_bsub_add); }
+static inline void sp_sum_step_bsub(sp_SumState *s, sp_RbVal e) {
+  if (!sp_sum_step_num(s, e)) s->acc = sp_poly_bsub_add(s->acc, e);
+}
 static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static SP_O0_INLINE sp_RbVal sp_sum_result(sp_SumState *s) {
   return s->phase == 1 ? sp_box_float(s->f + s->c) : s->acc;

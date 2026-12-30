@@ -167,6 +167,7 @@ module CextRecord
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
+    rb_yield_splat rb_yield_block
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size

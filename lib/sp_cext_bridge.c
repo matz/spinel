@@ -1366,6 +1366,17 @@ VALUE rb_yield_values2(int argc,const VALUE *argv) {
     }
     return sp_cext_value(call_ruby_unlocked(0,NULL,sp_box_nil(),argc,NULL,current_block,raw));
 }
+VALUE rb_yield_splat(VALUE list) {
+    long n=RARRAY_LEN(list);
+    if(n>SP_PROC_ARG_SLOTS)rb_raise(rb_eArgError,"too many block arguments");
+    VALUE values[SP_PROC_ARG_SLOTS];
+    for(long i=0;i<n;i++)values[i]=rb_ary_entry(list,i);
+    return rb_yield_values2((int)n,values);
+}
+VALUE rb_yield_block(RB_BLOCK_CALL_FUNC_ARGLIST(item,data)) {
+    (void)item;(void)data;(void)blockarg;
+    return rb_yield_values2(argc,argv);
+}
 VALUE rb_yield(VALUE v) { return rb_yield_values2(1,&v); }
 VALUE rb_yield_values(int argc,...) {
     if(argc<0 || argc>SP_PROC_ARG_SLOTS)rb_raise(rb_eArgError,"too many block arguments");

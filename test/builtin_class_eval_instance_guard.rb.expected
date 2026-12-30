@@ -1,0 +1,28 @@
+"x"
+[false, false, false]
+:parts
+:label
+[true, true, true]
+[2, 3]
+"ab"
+[1, 1]
+false
+:kind
+[true, :a]
+:kind
+:b
+:kind
+:a
+false
+:tag
+[true, :second]
+:tag
+:first
+:object
+:kernel
+:x
+:y
+:reopened
+:x
+true
+:y

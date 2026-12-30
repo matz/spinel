@@ -18684,9 +18684,11 @@ static void emit_reopen_ran_test(Compiler *c, const char *conv, const char *g, B
     const int *av = nt_call_args(nt, marked ? nt_ref(nt, pred, "left") : pred, &ac);
     if (ac != 1 || !sp_streq(nt_str(nt, av[0], "name") ? nt_str(nt, av[0], "name") : "", g) || nt_int(nt, f, "mo_builtin", 0)) continue;
     if (!marked) { free(t.p); return; }
-    av = nt_call_args(nt, nt_ref(nt, pred, "right"), &ac);
+    /* (__reopen_ran(mark) reads its mark; a version slot is the whole `$slot == n`) */
+    int ran = nt_ref(nt, pred, "right");
+    if (nt_ref(nt, ran, "receiver") < 0) ran = nt_call_args(nt, ran, &ac)[0];
     buf_printf(&t, "%s", n++ ? " || " : "");
-    buf_puts(&t, "sp_poly_truthy("); emit_boxed(c, av[0], &t); buf_puts(&t, ")");
+    buf_puts(&t, "sp_poly_truthy("); emit_boxed(c, ran, &t); buf_puts(&t, ")");
   }
   if (n) buf_printf(b, " && (%s)", t.p);
   free(t.p);

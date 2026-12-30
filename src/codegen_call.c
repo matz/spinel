@@ -11881,10 +11881,13 @@ int brk_wrapper_light(Compiler *c, int id) {
    back to the setjmp scope), so a local read across the wrapper needs
    volatile unless the iterator is one known to splice the block as a
    plain loop: a builtin container walk by name, or an inlined yielding
-   user method (whose breaks are gotos by construction). */
+   user method (whose breaks are gotos by construction). Not one that calls
+   super: the parent's body is spliced too, under its own ensure or rescue. */
 int brk_wrapper_surely_light(Compiler *c, int id) {
   if (!brk_wrapper_light(c, id)) return 0;
-  if (call_user_yield_mi(c, id) >= 0 || cplan_user(c, id).dispatch == CP_PER_ARM) return 1;
+  int mi = call_user_yield_mi(c, id);
+  if (mi >= 0) return !scope_calls_super(c, mi);
+  if (cplan_user(c, id).dispatch == CP_PER_ARM) return 1;
   const char *nm = nt_str(c->nt, id, "name");
   static const char *const plain[] = {
     "each", "each_with_index", "each_with_object", "each_index", "each_key", "each_value",
@@ -11924,10 +11927,12 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* (a lazy chain's fused each answers nil, and its receiver has no value) */
   /* A switch between reopened methods, or between a method and its
      overrides in the subclasses, also produces the selected method's
-     value, even when their return types differ. */
+     value, even when their return types differ. So does one on a boxed
+     receiver, whose each records its answer in the walk (boxed_walk below). */
   int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
                                    (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
                                    (wp.via == UC_INST && (wp.dispatch == CP_SWITCH || wp.dispatch == CP_PER_ARM)) ||
+                                   (wrecv >= 0 && repr_of(c, wrecv).kind == RK_BOXED && !is_each_name(wname)) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  !cplan_sub_over_builtin(c, id) &&

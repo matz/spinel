@@ -3352,6 +3352,7 @@ static int struct_member_set_by_super(Compiler *c, int cls, int iv) {
   return ci->is_struct && !ci->is_data && iv >= 0 && iv < ci->nmembers && cplan_hook_target(c, -1, cls, "initialize", NULL) >= 0;
 }
 
+static int const_path_value_keys(Compiler *c, int v, const char **keys, int cap);
 /* Resolves `n` into *out; 0 for a parameter or a block parameter (typed
    from their call sites), an ivar a seed pins or a narrowed int table
    holds, and any node that names no variable or reader. */
@@ -3387,6 +3388,8 @@ static int alias_side(Compiler *c, int n, AliasSide *out) {
     out->slot = ty_ref_ivar(ci, iv); out->cid = dc; out->iv = iv; out->reader = 1;
     return 1;
   }
+  /* (`m::H`, m a class value, names several: alias_value_path_slots) */
+  if (nt_kind(c->nt, n) == NK_ConstantPathNode && const_path_value_keys(c, n, NULL, 0) >= 0) return 0;
   if (!holder_of_node_slot(c, n, &h)) return 0;
   switch (h.kind) {
     case HK_LOCAL: {
@@ -3418,7 +3421,7 @@ static int alias_side(Compiler *c, int n, AliasSide *out) {
    constant: the value of a write that makes its target an alias? */
 static int alias_read_kind(NodeKind k) {
   return nt_is_lvar_or_ivar_read_kind(k) ||
-         k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode;
+         k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k);
 }
 
 static int conditional_field_write(NodeKind k) {
@@ -3476,6 +3479,20 @@ static void alias_slots_add(AliasSlots *as, const AliasSide *s) {
     as->v = sp_xrealloc(as->v, sizeof(AliasSide) * (size_t)as->cap);
   }
   as->v[as->n++] = *s;
+}
+/* `m::H` with m a class value holds each constant it can read (const_path_value_keys): their slots go to *as. 0 for
+   any other node. */
+static int alias_value_path_slots(Compiler *c, int v, AliasSlots *as) {
+  const char *keys[16];
+  int n = nt_kind(c->nt, v) == NK_ConstantPathNode ? const_path_value_keys(c, v, keys, 16) : -1;
+  if (n < 0) return 0;
+  for (int i = 0; i < n; i++) {
+    LocalVar *cv = comp_const(c, keys[i]);
+    if (!cv) continue;
+    AliasSide s = { .slot = ty_ref_lv(cv), .cid = -1, .iv = -1, .lv_sc = -1, .node = v };
+    alias_slots_add(as, &s);
+  }
+  return 1;
 }
 static void alias_call_slots(Compiler *c, int n, const AliasFrame *fr, AliasSlots *as);
 static void alias_value_slots(Compiler *c, int v, const AliasFrame *fr, AliasSlots *as);
@@ -3643,7 +3660,8 @@ static void alias_value_slots(Compiler *c, int v, const AliasFrame *fr, AliasSlo
     alias_local_writes(c, sc, nm, fr, as);
     return;
   }
-  if ((k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode ||
+  if (alias_value_path_slots(c, v, as)) return;
+  if ((k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k) ||
        (as->durable && k == NK_InstanceVariableReadNode)) && alias_side(c, v, &s))
     alias_slots_add(as, &s);
   /* (a block's `next v` or `break v` in value position: block_jump_values) */
@@ -4415,6 +4433,7 @@ static void alias_collect_write(Compiler *c, const AliasWriteEntry *e, const Ali
       }
       ac->narm++;
     }
+    else if (alias_value_path_slots(c, v, &ac->rs)) ;
     else if ((alias_read_kind(nt_kind(nt, v)) || alias_write_value_kind(nt_kind(nt, v))) && alias_side(c, v, &r))
       alias_slots_add(&ac->rs, &r);
     /* A parameter has no independent alias slot. If a global or a
@@ -10121,6 +10140,7 @@ static void iwcu_getter_call_store(Compiler *c, const NodeTable *nt, IvarWriteIn
     else
       *changed |= boxed_call_idx_widen(c, id, recv, st->is_push, st->is_idx_write, st->is_splice, st->is_fill,
                                        st->splice_arr, st->concat_scalar, st->kt, st->vt);
+    if (st->is_idx_write && !st->is_push && !st->is_splice) *changed |= widen_call_recv_hash(c, recv, st->kt, st->vt);
     return;
   }
   const char *mname = nt_str(nt, recv, "name");
@@ -18917,7 +18937,7 @@ static int const_path_value_keys(Compiler *c, int v, const char **keys, int cap)
   }
   return n;
 }
-/* array_src_walk for a path read off a class value (const_path_value_keys):
+/* array_src_walk and hash_src_walk for a path read off a class value (const_path_value_keys):
    every constant it can read is followed, each by its writes as a read of
    it is, and widened only when all of them can be. -2 when `v` is no such
    path. */
@@ -19401,6 +19421,9 @@ static int hash_src_walk_body(Compiler *c, int v, int apply, SrcWalk *st, int de
     }
     return ch;
   }
+  /* (`m::H`, m a class value: each constant it can read) */
+  int cp = k == NK_ConstantPathNode ? const_path_value_src_walk(c, v, apply, st, depth) : -2;
+  if (cp != -2) return cp;
   int fam = named_slot_family(k);
   if (fam != NS_NONE && fam != NS_IVAR) return named_src_walk(c, v, apply, st, depth);
   const char *ivn = NULL;

@@ -21482,6 +21482,9 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
        its proc), and the block's `yield` called that proc in place of the block one level out */
     g_cg.yield.lowered_fallback = g_cg.fn.current_scope_is_lowered;
     g_cg.yield.lowered_blk_fallback = g_cg.fn.lowered_blk_name;
+    /* ...while the parent's yields run the block, also where the method it is written in takes its own block as a
+       parameter (an #each written as a function for `to_a`): they called that parameter, and the block never ran */
+    g_cg.fn.current_scope_is_lowered = 0;
   }
 
   if (as_expr) buf_puts(b, "({\n");

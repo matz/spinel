@@ -1,0 +1,71 @@
+true
+1
+false
+1
+false
+2
+false
+4
+true
+2
+false
+5
+false
+2
+true
+false
+1
+true
+4
+true
+true
+false
+false
+false
+true
+true
+true
+3
+false
+true
+true
+false
+true
+true
+false
+[:two_nils, true, true, false, true, true, false, true, false]
+[:nothing, false, false, true, false, false, true, true, false]
+[:pair, true, true, false, true, true, false, true, true]
+[:array, true, true, false, true, true, false, true, false]
+[:empty, true, true, false, true, true, false, true, false]
+[:false_nil, false, false, true, false, false, false, true, false]
+true
+false
+false
+true
+RuntimeError: read too far
+true
+[:open, 1, :closed]
+false
+true
+[:open, 1, nil, :closed, :open, 1, nil, 3, :closed]
+false
+false
+[:open, 1, :closed, :open, 1, nil, 3, :closed]
+ArgumentError: asked 2
+true
+true
+[:recv, :pat]
+1
+:own
+false
+true
+false
+true
+false
+true
+false
+true
+true
+false
+true

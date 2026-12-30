@@ -926,6 +926,7 @@ static int lr_defers(Compiler *c, const int *par, int p) {
 
 static void lr_chain_bump_gen(LoadRecord *r);
 static int lr_const_set_names(const NodeTable *nt, const char *name);
+static const char *lr_const_written(const NodeTable *nt, int id);
 static int elab_static_req_target(const NodeTable *nt, int ld);
 /* stamp, stack: the files a question walks; head: the file whose leading requires brought in the libraries its constants
    may come from, or 0 */
@@ -976,7 +977,9 @@ static int elab_load_declares(const NodeTable *nt, FileAsk *a, int n) {
   switch (nt_kind(nt, n)) {
     case NK_DefNode: return nt_ref(nt, n, "receiver") < 0 || nt_kind(nt, nt_ref(nt, n, "receiver")) == NK_SelfNode;
     case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode:
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: case NK_AliasMethodNode: return 1;
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: return 1;
+    /* (a name may be written with code in it, `alias :"#{...}" m`) */
+    case NK_AliasMethodNode: return an_literal_name(nt, nt_ref(nt, n, "new_name")) && an_literal_name(nt, nt_ref(nt, n, "old_name"));
     case NK_ConstantReadNode: case NK_ConstantPathNode: return elab_library_const(nt, a, n);
     case NK_ProgramNode: return elab_load_declares(nt, a, nt_ref(nt, n, "statements"));
     case NK_StatementsNode: v = nt_arr(nt, n, "body", &m); break;
@@ -1030,13 +1033,37 @@ static int elab_head_req_first(const NodeTable *nt, FileAsk *a, int t, int f) {
   }
   return 1;
 }
-/* May a declaration call a method of the program's: does it define a hook declarations run, or a word about methods
-   itself? 1 no, 2 yes. */
+/* Does a declaration call a method named nm (a hook, a word about methods), where one is written? */
+static int elab_declaring_word(const char *nm) {
+  return nm && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added") || sp_streq(nm, "const_added") ||
+                sp_streq(nm, "const_missing") || is_attr_name(nm) || visibility_of_name(nm));
+}
+/* May a declaration call a method of the program's: does it define a hook declarations run, a word about methods
+   itself, or a `freeze` that a literal or a constant may answer (not an instance method written in a class of the
+   program's or a library's)? 1 no, 2 yes. */
 static int elab_declaring_calls(const NodeTable *nt) {
+  const int *par = nt_parents((NodeTable *)nt);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *nm = nt_str(nt, d, "name");
-    if (nm && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added") || sp_streq(nm, "const_added") ||
-               sp_streq(nm, "const_missing") || is_attr_name(nm) || visibility_of_name(nm))) return 2;
+    if (elab_declaring_word(nm)) return 2;
+    int tier = nm && sp_streq(nm, "freeze") ? nt_file_tier(nt, (int)nt_int(nt, d, "node_file", 0)) : SP_LIB_PACKAGE;
+    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;   /* (theirs load nothing of the program) */
+    int up = par[d];
+    if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
+    if (nt_ref(nt, d, "receiver") >= 0 || up < 0 || nt_kind(nt, up) != NK_ClassNode ||
+        is_builtin_toplevel_const(nt_str(nt, nt_ref(nt, up, "constant_path"), "name"))) return 2;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *nm = an_literal_name(nt, nt_ref(nt, a, "new_name"));
+    if (nm && (elab_declaring_word(nm) || sp_streq(nm, "freeze"))) return 2;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, a) {
+    const char *m = nt_str(nt, a, "name");
+    if (!m || !(sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method"))) continue;
+    int n = 0;
+    const int *v = nt_call_args(nt, a, &n);
+    const char *nm = n > 0 ? an_literal_name(nt, v[0]) : NULL;
+    if (nm && (elab_declaring_word(nm) || sp_streq(nm, "freeze"))) return 2;
   }
   return 1;
 }
@@ -1145,7 +1172,7 @@ static int elab_superclass_stmt(Compiler *c, int k, int *mod) {
   const NodeTable *nt = c->nt;
   const char *nest[24], *sup[8], *own[32];
   int top = 0, ns = elab_const_segs(nt, nt_ref(nt, k, "superclass"), sup, 8, &top);
-  int nn = ns ? elab_nest_segs(c, k, nest, 24, 1) : -1, def = -1;
+  int nn = ns ? elab_nest_segs(c, k, nest, 24, 1) : -1, def = -1, at = 0;
   if (nn < 0) return -1;
   const int *par = comp_parent_map(c);
   int in = par[k];
@@ -1153,10 +1180,17 @@ static int elab_superclass_stmt(Compiler *c, int k, int *mod) {
   *mod = ns == 1 && nt_kind(nt, in) == NK_ModuleNode;
   const char *leaf = sup[ns - 1];
   if (is_builtin_toplevel_const(leaf)) return -1;
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) if (sp_streq(nt_str(nt, id, "name"), leaf)) return -1;
-  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
-    int tg = nt_ref(nt, id, "target");
-    if (tg < 0 || sp_streq(nt_str(nt, tg, "name"), leaf)) return -1;
+  for (int i = 0; i < ns; i++) {   /* (no name of the path is assigned: a class or a module statement makes each) */
+    int nk = 0;
+    const NodeKind *wk = elab_const_write_kinds(&nk);
+    for (int q = 0; q < nk; q++) {
+      if (nt_is_class_or_mod_kind(wk[q])) continue;
+      NT_FOREACH_KIND(nt, wk[q], id) {
+        const char *w = lr_const_written(nt, id);
+        if (!w || sp_streq(w, sup[i])) return -1;
+      }
+    }
+    if (i < ns - 1 && lr_const_set_names(nt, sup[i])) return -1;
   }
   for (int q = 0; q < 2; q++)
     NT_FOREACH_KIND(nt, q ? NK_ModuleNode : NK_ClassNode, id) {
@@ -1166,11 +1200,19 @@ static int elab_superclass_stmt(Compiler *c, int k, int *mod) {
       if (!b || t) return -1;
       int no = a + b, hit = 0;
       for (int l = top ? 0 : nn; l >= 0 && !hit; l--)   /* (the names around k, l of them, then the superclass's) */
-        hit = no == l + ns && elab_segs_same(own, nest, l) && elab_segs_same(own + l, sup, ns);
+        if (no == l + ns && elab_segs_same(own, nest, l) && elab_segs_same(own + l, sup, ns)) { hit = 1; at = l; }
       if (hit) {
         if (q || def >= 0) return -1;
         def = id;
       }
+    }
+  /* (the first name of a path is looked up from the inside out: no other class or module has it) */
+  for (int q = 0; def >= 0 && ns > 1 && !top && q < 2; q++)
+    NT_FOREACH_KIND(nt, q ? NK_ModuleNode : NK_ClassNode, id) {
+      int cp = nt_ref(nt, id, "constant_path"), t = 0;
+      if (cp < 0 || !sp_streq(nt_str(nt, cp, "name"), sup[0])) continue;
+      int a = elab_nest_segs(c, id, own, 24, 1), b = a < 0 ? 0 : elab_const_segs(nt, cp, own + a, 8, &t);
+      if (!b || t || a + b != at + 1 || !elab_segs_same(own, nest, at)) return -1;
     }
   return def;
 }
@@ -2517,7 +2559,6 @@ const char *lr_written_name(const NodeTable *nt, int cp) {
 static int lr_cref(Compiler *c, int e);
 static int lr_search(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth);
 static int lr_named(Compiler *c, const char *name);
-static const char *lr_const_written(const NodeTable *nt, int id);
 
 /* Per-lookup memo / visited table keyed by module id (and optional phase).
    Stack-allocated per top-level lookup so re-entrant queries stay isolated;

@@ -21475,7 +21475,12 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
   if (r.nobeg) {
     if (r.noend) sp_raise_cls("ArgumentError", "comparison of NilClass with 0 failed");
     if (r.last < 0) return sp_bigint_new_int(0);
-    if (sp_bigint_sign(sp_bigint_bit_range(n, 0, r.last + (r.excl ? 0 : 1))) == 0) return sp_bigint_new_int(0);
+    /* (the low bits up to the end: a field wider than the value holds a set
+       bit, its top one or a negative value's sign, unless the value is 0) */
+    if (sp_bigint_sign(n) == 0) return sp_bigint_new_int(0);
+    uintptr_t w = (uintptr_t)r.last + (r.excl ? 0 : 1);
+    if (w <= (uintptr_t)sp_bigint_bit_length(n) && sp_bigint_sign(sp_bigint_bit_range(n, 0, (sp_int)w)) == 0)
+      return sp_bigint_new_int(0);
     sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
   }
   if (r.noend || r.last < r.first) return sp_bigint_bit_range(n, r.first, -1);

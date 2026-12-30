@@ -11,3 +11,7 @@
 [RangeError, "bignum too big to convert into 'long long'"]
 1180591620717411303429
 1180591620717411303429
+0
+ArgumentError
+0
+ArgumentError

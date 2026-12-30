@@ -14,3 +14,6 @@ p((n[mn...mx] rescue [$!.class, $!.message]))
 p((n[-1..mx] rescue [$!.class, $!.message]))
 p((n[0..(mx - 1)] rescue [$!.class, $!.message]))
 p((n[0...mx] rescue [$!.class, $!.message]))
+# a beginless range up to a negative and a positive value's top bit
+b = -(2**70)
+p(b[..69], (b[..70] rescue $!.class), (2**70)[..69], ((2**70)[..70] rescue $!.class))

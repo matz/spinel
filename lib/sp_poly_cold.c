@@ -500,6 +500,18 @@ int sp_cext_hash_find(sp_RbVal hash, sp_RbVal key, sp_RbVal *value) {
   *value = sp_poly_index_poly(hash, key);
   return 1;
 }
+sp_RbVal sp_cext_hash_fetch(sp_RbVal hash, sp_RbVal key) {
+  sp_RbVal value;
+  if (sp_cext_hash_find(hash, key, &value)) return value;
+  sp_exc_stage_recv(hash);
+  sp_raise_key_not_found(key);
+}
+static sp_RbVal sp_hash_remove_entry(sp_RbVal, sp_RbVal);
+/* CRuby's rb_hash_delete removes the entry even on a frozen Hash. */
+sp_RbVal sp_cext_hash_delete(sp_RbVal hash, sp_RbVal key) {
+  sp_cext_hash_check(hash);
+  return sp_hash_remove_entry(hash, key);
+}
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
 void sp_cext_hash_empty(sp_RbVal hash) {
   if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) sp_raise_cls("TypeError", "expected a widened Hash");

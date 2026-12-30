@@ -68932,14 +68932,20 @@ static int bare_kernel_split_class(Compiler *c, int id, const char *nm) {
   if (nt_int(nt, id, "kernel_recv", 0) || nt_pass_flag(nt, id, NT_PF_MM_SPLIT) || nt_int(nt, id, "defined_ask", 0) ||
       nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "main_split", 0) || nt_int(nt, id, "bare_kernel_split", 0)) return -1;
   const Scope *sc = comp_scope_of(c, id);
-  int k = sc ? sc->class_id : -1, nd = 0;
-  if (!sc || !sc->name || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 || c->classes[k].is_native_class ||
-      ie_block_self_class_of(c, id) >= 0) return -1;
+  int k = sc ? sc->class_id : -1, nd = 0, ieb = ie_block_self_class_of(c, id);
+  /* (an instance_eval block runs on its receiver, of that class or one below, where the owner lists its selves) */
+  if (ieb >= 0) {
+    int sel[64];
+    if (cplan_bare_selves(c, id, sel, 64) < 0) return -1;
+    k = ieb;
+  }
+  if (!sc || (!sc->name && ieb < 0) || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 || c->classes[k].is_native_class)
+    return -1;
   /* In a class method the body is the class's own: a subclass that defines the name as a class method runs a
      copy of the method of its own (specialize_cmethod_for), so here the call is Kernel's function, which the
      typing took for the subclasses' class methods (the C of a `format` typed by a subclass's Symbol did not
      build) */
-  if (sc->is_cmethod) return !comp_class_is_module(c, &c->classes[k]) && bare_kernel_cmethod_split(c, id, k, nm) ? k : -1;
+  if (sc->is_cmethod && ieb < 0) return !comp_class_is_module(c, &c->classes[k]) && bare_kernel_cmethod_split(c, id, k, nm) ? k : -1;
   /* (a blank slate's Kernel is the cells', whose guarded row answers by the subclasses' methods already) */
   if (!cplan_self_reaches_object(c, k)) return -1;
   comp_descendants(c, k, &nd);
@@ -69011,7 +69017,7 @@ int desugar_self_kernel_call(Compiler *c) {
         rows += row;
         keep = !row && !cplan_bare_renders(c, id, sel[j]);
       }
-      /* (...where it takes the call: in an instance_eval block, or a module method's copy in a class, nothing would) */
+      /* (...where it takes the call: in a module method's copy in a class nothing would) */
       if (ns > 0 && (!rows || (rows < ns && bare_kernel_split_class(c, id, nm) < 0))) keep = 1;
     }
     if (keep) continue;
@@ -69180,7 +69186,7 @@ int desugar_bare_kernel_split(Compiler *c) {
     if (!nm || (!is_kernel_module_function(nm) && !kernel_private_method(nm))) continue;
     int k = bare_kernel_split_class(c, id, nm);
     if (k < 0) continue;
-    if (comp_scope_of(c, id)->is_cmethod) {
+    if (comp_scope_of(c, id)->is_cmethod && ie_block_self_class_of(c, id) < 0) {
       nt_node_set_int(nt, id, "kernel_recv", 1);
       nt_node_set_int(nt, id, "bare_kernel_split", 1);
       nt_mark_builtin_call(nt, id);

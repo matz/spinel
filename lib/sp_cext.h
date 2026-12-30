@@ -75,6 +75,8 @@ extern void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
 VALUE sp_cext_value(sp_RbVal value);
 sp_RbVal sp_cext_rbval(VALUE value);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
+/* Restore depth but leave handles pinned for the enclosing C call. */
+#define SP_CEXT_KEEP_PINS ((size_t)-1)
 typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; } sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
 void sp_cext_arena_context_load(const sp_cext_arena_context *);

@@ -688,6 +688,14 @@ dropped-file-ivar-set-test: $(SPINEL)
 
 test-run: dropped-file-ivar-set-test
 
+# A chain of 80 autoloads registered subclass first loads superclass first.
+# One of test-run's legs.
+.PHONY: autoload-long-chain-test
+autoload-long-chain-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/autoload_long_chain_test.sh
+
+test-run: autoload-long-chain-test
+
 # A super's Object#inspect shows the ivars only of a class an inspect reaches:
 # one never inspected keeps no ivar rank. One of test-run's legs.
 .PHONY: inspect-super-reach-test

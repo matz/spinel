@@ -1,0 +1,19 @@
+3
+195
+["aa", "bb"]
+["a", "b"]
+["aa", "bb"]
+undefined method 'each_char' for nil
+undefined method 'each_char' for nil
+undefined method 'each_char' for nil
+undefined method 'each_line' for nil
+undefined method 'chars' for nil
+undefined method 'each_char' for nil
+undefined method 'each_char' for nil
+undefined method 'each_line' for nil
+undefined method 'each_char' for an instance of Integer
+undefined method 'each_char' for an instance of Integer
+undefined method 'each_line' for an instance of Integer
+XY
+xy
+XY

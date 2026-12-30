@@ -6178,8 +6178,6 @@ static SP_O0_INLINE sp_int sp_poly_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparab
 }
 /* Lexicographic <=> between two boxed int arrays (Array#<=> over int elems),
    so Array#max/min/sort work on an array of int pairs ([delta, idx] tuples). */
-/* sp_poly_cmp_int_arrays: moved to lib/sp_cold.c */
-sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
 /* CRuby's Comparable operators raise on incomparable operands ("comparison
    of Float with nil failed"), they do not answer false. */
 const char *sp_poly_class_name(sp_RbVal v);
@@ -13475,6 +13473,7 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e);
 /* the call a generator stands for, for its #inspect (sp_Enumerator.insp_meth) */
 sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg);
+sp_Enumerator *sp_enum_given_arg(sp_Enumerator *e, const char *meth, sp_RbVal arg);
 sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v);
 int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);

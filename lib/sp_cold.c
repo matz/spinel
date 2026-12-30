@@ -2463,20 +2463,6 @@ const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *v
   return r;
 }
 
-sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) { a = sp_arr_res(a); b = sp_arr_res(b);
-  if (a.tag != SP_TAG_OBJ || b.tag != SP_TAG_OBJ ||
-      a.cls_id != SP_BUILTIN_INT_ARRAY || b.cls_id != SP_BUILTIN_INT_ARRAY) { *comparable = FALSE; return 0; }
-  sp_IntArray *x = (sp_IntArray *)a.v.p, *y = (sp_IntArray *)b.v.p;
-  if (!x || !y) { *comparable = FALSE; return 0; }
-  sp_int n = x->len < y->len ? x->len : y->len;
-  for (sp_int i = 0; i < n; i++) {
-    sp_int xe = x->data[x->start + i], ye = y->data[y->start + i];
-    if (xe != ye) { *comparable = TRUE; return xe < ye ? -1 : 1; }
-  }
-  *comparable = TRUE;
-  return (x->len > y->len) - (x->len < y->len);
-}
-
 sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src);
 const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
 
@@ -5924,6 +5910,11 @@ sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth
   e->insp_meth = meth;
   return e;
 }
+/* e, which a blockless meth(arg) answered with arg made an Integer, inspects with arg as it was given (each_slice(2.7)) */
+sp_Enumerator *sp_enum_given_arg(sp_Enumerator *e, const char *meth, sp_RbVal arg) {
+  if (!e || (!e->insp_meth && e->source.tag == SP_TAG_NIL)) return e;
+  return sp_enum_set_insp(e, e->insp_meth ? e->insp_src : e->source, meth, 1, arg);
+}
 /* e, which a blockless call on v's member Array answered, inspects as the call on v, with the arguments e shows */
 sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v) {
   if (!e) return e;
@@ -7597,8 +7588,14 @@ sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   e->peeked = TRUE;
   return e->items->data[e->cursor];
 }
+/* (rewinding a call's Enumerator rewinds the Enumerator the call was made on, too) */
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (!e) return NULL;
+  sp_RbVal over = e->insp_meth ? e->insp_src : e->source;
+  if (over.tag == SP_TAG_OBJ && over.cls_id == SP_BUILTIN_ENUMERATOR && over.v.p && over.v.p != (void *)e) {
+    SP_GC_ROOT(e);
+    sp_Enumerator_rewind((sp_Enumerator *)over.v.p);
+  }
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
   if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
   else {

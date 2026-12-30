@@ -7033,12 +7033,12 @@ static int sg_new_class_ci(Compiler *c, int val) {
   if (!nm || !sp_streq(nm, "new")) return -1;
   int recv = nt_ref(nt, val, "receiver");
   if (recv < 0) return -1;
-  /* `K.new`, or `k.new` with a local holding one class (an anonymous
-     `k = Class.new { }` is such a local, of the class it became) */
+  /* `K.new`, `Outer::K.new`, or `k.new` with a local holding one class (an
+     anonymous `k = Class.new { }` is such a local, of the class it became) */
   const char *cn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
   if (cn && sp_streq(cn, "Object")) return -2;
   if (cn && sp_streq(cn, "BasicObject")) return -3;
-  int ci = nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv)
+  int ci = nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv)
          : nt_kind(nt, recv) == NK_LocalVariableReadNode ? class_var_static_ci(c, recv) : -1;
   if (ci < 0) return -1;
   /* Other object-base names and native/exception/struct classes do not have

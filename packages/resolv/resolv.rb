@@ -16,11 +16,12 @@
 # a VPN's split DNS included, which CRuby's resolver does not consult -- and
 # the addresses come in the system's order.
 #
-# Reverse lookup is limited to Resolv::Hosts. DNS record queries
-# (getresource and the Resource classes) and Resolv::MDNS are still absent.
-# Address lookups return Strings.
+# Resolv::DNS::Resource provides TXT, HINFO and CAA values. Reverse lookup is
+# limited to Resolv::Hosts. Record queries (getresource) and Resolv::MDNS are
+# still absent. Address lookups return Strings.
 require "socket"
 require "resolv/name"
+require "resolv/resource"
 
 class Resolv
   class ResolvError < StandardError

@@ -3446,6 +3446,27 @@ static int lr_read_misses_nested(Compiler *c, int k, int at) {
   }
   return lr_nested_out_of_reach(c, k, in);
 }
+/* Do class or module headers a and b name one constant: each a bare name, in the bodies of headers of the same bare
+   names out to the top level of a file, with nothing else between? */
+static int lr_headers_same_name(const NodeTable *nt, int a, int b) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int d = 0; d < 64; d++) {
+    int h[2] = { a, b }, top = 0;
+    const char *nm[2];
+    if (nt_kind(nt, a) != nt_kind(nt, b)) return 0;
+    for (int i = 0; i < 2; i++) {
+      int cp = nt_is_class_or_mod_kind(nt_kind(nt, h[i])) ? class_def_path(nt, h[i]) : -1;
+      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
+      nm[i] = lr_written_name(nt, cp);
+      if (par[h[i]] < 0 || nt_kind(nt, par[h[i]]) != NK_StatementsNode || (h[i] = par[par[h[i]]]) < 0) return 0;
+      top += nt_kind(nt, h[i]) == NK_ProgramNode;
+    }
+    if (!nm[0] || !nm[1] || !sp_streq(nm[0], nm[1]) || top == 1) return 0;
+    if (top) return 1;
+    a = h[0]; b = h[1];
+  }
+  return 0;
+}
 static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int pc) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -3463,6 +3484,8 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int
     if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
     int wk = elab_header_class(c, w, NULL, NULL);
     if (wk == one) continue;
+    /* (one of the same names, in a file the walk has yet to take: no class is its yet) */
+    if (wk < 0 && (w >= r->n || r->at[w] < 0) && lr_headers_same_name(nt, h, w)) continue;
     /* (a header of a class nested in a module a top-level read does not look into, `module Lhs; class Leaf`, writes
        another constant than the read's, `if c then class Leaf; end end; Leaf`) */
     if (wk >= 0 && wk < c->nclasses && !comp_class_in_namespace(c, one) && comp_class_in_namespace(c, wk) &&

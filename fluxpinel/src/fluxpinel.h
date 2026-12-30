@@ -203,6 +203,7 @@ typedef struct FxClass {
                                        FX_REC_STRUCT or FX_REC_DATA, else 0 */
   int keyword_init;                 /* Struct keyword_init: 1 true, -1 false, 0 nil */
   int frozen;                       /* the class value is frozen (C.freeze) */
+  int copying;                      /* 1 while fx_class_copy populates the copy: each_object and subclasses skip it */
   sp_sym *members;                  /* the members of a record class */
   int nmembers;
   const void *ext_rec;              /* a Struct or a Data class of the kernel: its

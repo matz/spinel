@@ -12736,6 +12736,9 @@ sp_int sp_file_lchmod(sp_int mode, const char *path);
 sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
+static SP_INLINE sp_int sp_file_write_from(const char *path, const char *data, sp_oint off) {
+  return off.nil ? sp_file_write(path, data) : sp_file_write_at(path, data, off.v);
+}
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);
 sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, sp_oint perm);
 /* File.open with integer open(2) flags: open the fd, then wrap it in the

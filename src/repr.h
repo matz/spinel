@@ -462,5 +462,9 @@ int repr_frozen_literal_ascii(Compiler *c, int n);
 int repr_frozen_literal_alone(Compiler *c, int n);
 /* A literal that can supply static bytes without executing a call. */
 int repr_static_string_literal(Compiler *c, int n);
+int implicit_self_reader_cid(Compiler *c, int id);
+int sn_guard_pending(Compiler *c, int id);
+TyKind yield_site_type(Compiler *c, int node);
+TyKind store_value_kind(Compiler *c, int node);
 
 #endif

@@ -5149,13 +5149,7 @@ static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc,
    as the bare call's (arity_call_block); the operand still runs, after the
    arguments (emit_array_new_blk_effect, emit_builtin_arity_guard). The
    analyzer's test too (infer_type of Array.new). */
-int block_arg_typed_nil(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int blk = nt_ref(nt, id, "block");
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
-  int fe = nt_ref(nt, blk, "expression");
-  return fe >= 0 && ty_is_nil_or_void(repr_as_ty(c, fe));
-}
+/* block_arg_typed_nil lives in analyze_util.c. */
 /* Does that nil-typed `&` operand of call id run anything at the arm:
    code bound as written, or a check that does not go ahead of the call
    (emit_call_non_proc_block)? */

@@ -15896,3 +15896,27 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
   if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
   return 1;
 }
+
+/* Returns 1 if the fiber body accesses instance state (ivars, self, or
+   implicit self-dispatch calls). */
+int fiber_body_uses_self(Compiler *c, int id) {
+  if (id < 0) return 0;
+  NodeKind ty_k = nt_kind(c->nt, id);
+  if (ty_k == NK_NONE) return 0;
+  if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableWriteNode ||
+      ty_k == NK_InstanceVariableOperatorWriteNode ||
+      ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode ||
+      ty_k == NK_SelfNode) return 1;
+  if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) return 1;
+  if (ty_k == NK_CallNode && sp_be_dedit_site_reads_self(c, id)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) if (_ch >= 0 && fiber_body_uses_self(c, _ch)) return 1; }
+  return 0;
+}
+
+int block_arg_typed_nil(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int fe = nt_ref(nt, blk, "expression");
+  return fe >= 0 && ty_is_nil_or_void(repr_as_ty(c, fe));
+}

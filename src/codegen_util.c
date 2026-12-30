@@ -1212,10 +1212,7 @@ CgEmitState g_cg = {
    instead of re-emitting the receiver node -- used by the poly-receiver block
    dispatch to bind self to a per-arm cast of the boxed receiver (#2448). */
 
-int emit_self_class_body(Compiler *c, int id) {
-  if (g_cg.self.class_body_id < 0 || g_cg.self.ie_class_id >= 0 || g_cg.self.ie_nil_ivars || g_cg.self.ie_rself_on) return -1;
-  return self_class_body(c, id) == g_cg.self.class_body_id ? g_cg.self.class_body_id : -1;
-}
+/* emit_self_class_body lives in call_plan.c. */
 int ie_nil_ivar_read(Compiler *c, int node) {
   return g_cg.self.ie_nil_ivars && ie_class_of(c, node) < 0;
 }
@@ -3047,46 +3044,20 @@ int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b) {
   free(sref.p);
   return 1;
 }
-/* A non-handle String receiver (e.g. a poly-face shadow copy) for a String
-   mutator (bang methods, replace/insert/...) needs an lvalue holding the
-   string: a local or ivar, and equally a global, a class
-   variable or a constant (gv_X, cvar_C_X, cst_X). A constant qualifies when
-   its read is the plain slot -- the Class.new-guarded read is a conditional
-   expression, not an lvalue, and a `klass::NAME` path whose owner is a run-time
-   value reads through a switch. Any other receiver has nowhere to put the new
-   string. */
-int str_mut_var_recv(Compiler *c, int recv) {
-  const NodeTable *nt = c->nt;
-  switch (nt_kind(nt, recv)) {
-  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-  case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode:
-    return 1;
-  case NK_ConstantReadNode: {
-    HolderRef ch;
-    return holder_const(c, -1, nt_str(nt, recv, "name"), &ch) &&
-           ch.r.as_ty != TY_UNKNOWN && !ch.lv->init_guarded;
-  }
-  case NK_ConstantPathNode: {
-    /* a call on the slot of a constant read through a receiver that runs: the
-       slot's pointer is held (emit_const_recv_wrap), and the node reads it */
-    if (view_const_slot(c, recv)) return 1;
-    /* the path's read resolves through several tables; ask it for its text */
-    if (repr_as_ty(c, recv) != TY_STRING) return 0;
-    int save = g_tmp;
-    Buf rb = expr_buf(c, recv);
-    g_tmp = save;
-    const char *t = rb.p ? rb.p : "";
-    int ok = strncmp(t, "cst_", 4) == 0 && t[4];
-    for (const char *q = t + 4; ok && *q; q++)
-      if (!(isalnum((unsigned char)*q) || *q == '_')) ok = 0;
-    /* a constant with a presence flag reads as `*(test, &cst_NAME)`: still the slot */
-    if (!ok && strncmp(t, "(*((cst_", 8) == 0) ok = 1;
-    free(rb.p);
-    return ok;
-  }
-  default:
-    return 0;
-  }
+/* Codegen callback for str_mut_var_recv (call_plan.c) on a ConstantPathNode:
+   checks whether emit_expr renders it as a plain cst_* lvalue. */
+int str_const_path_is_slot(Compiler *c, int recv) {
+  int save = g_tmp;
+  Buf rb = expr_buf(c, recv);
+  g_tmp = save;
+  const char *t = rb.p ? rb.p : "";
+  int ok = strncmp(t, "cst_", 4) == 0 && t[4];
+  for (const char *q = t + 4; ok && *q; q++)
+    if (!(isalnum((unsigned char)*q) || *q == '_')) ok = 0;
+  /* a constant with a presence flag reads as `*(test, &cst_NAME)`: still the slot */
+  if (!ok && strncmp(t, "(*((cst_", 8) == 0) ok = 1;
+  free(rb.p);
+  return ok;
 }
 /* A String receiver read as a copy of a handle's bytes that its mutator
    writes back to (view_str_shadow, a view around the call): the value arms
@@ -4533,30 +4504,7 @@ void emit_typed_sink_text(Compiler *c, int node, TyKind slot, const char *text, 
    comment; it changes nothing else in the output. The stores report through
    store_check where they write the value as it is. */
 
-/* The kind of the C value emit_expr renders for `node`: its inferred type --
-   for a `yield`, the type at this call site, since the block spliced here
-   answers its own (yield_site_type) -- except for the untyped nodes the
-   emitter still renders in a definite C type. An empty `[]` with no element
-   type is built as the method's array return kind, else as an Integer array
-   (the ArrayNode arm of emit_expr), and an empty `{}` as a String-keyed
-   boxed-value hash (its HashNode arm). */
-TyKind store_value_kind(Compiler *c, int node) {
-  if (node < 0) return TY_UNKNOWN;
-  TyKind t = yield_site_type(c, node);
-  /* a parenthesized value, `case ({})`, is rendered as its one statement */
-  if (t == TY_UNKNOWN && nt_kind(c->nt, node) == NK_ParenthesesNode) {
-    int in = nt_paren_single(c->nt, node);
-    if (in != node) return store_value_kind(c, in);
-  }
-  NodeKind k = nt_kind(c->nt, node);
-  if (t == TY_UNKNOWN && (k == NK_ArrayNode || k == NK_HashNode)) {
-    int n = 0;
-    nt_arr(c->nt, node, "elements", &n);
-    if (n == 0 && k == NK_HashNode) return TY_STR_POLY_HASH;
-    if (n == 0) return ty_is_array(g_cg.fn.ret_type) && array_kind(g_cg.fn.ret_type) ? g_cg.fn.ret_type : TY_INT_ARRAY;
-  }
-  return t;
-}
+/* store_value_kind lives in repr.c. */
 
 /* The C value class of a kind, whether a store fits as it is: repr.c
    (repr_store_class, repr_store_fits) */

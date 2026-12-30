@@ -4251,6 +4251,48 @@ const char *comp_resolve_alias_ex(Compiler *c, int class_id, const char *name, i
 extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
 extern int g_scopes_settled;   /* analysis done: scope/class query caches may stay frozen */
 extern const char *g_ext_init_name;   /* --ext-init: emit library init instead of main */
+extern int g_debug;
+
+/* Read-only backend emission context installed once when C codegen starts
+   (prepare_program_emission). When the frontend runs standalone or under a
+   non-C backend, every field is NULL and the sp_be_*() accessors return their
+   safe inactive defaults, severing frontend link edges into codegen. */
+typedef struct {
+  const int *ie_class_id;
+  const int *ie_nil_ivars;
+  const int *ie_rself_on;
+  const int *emitting_class_id;
+  const int *class_body_id;
+  const int *sn_skip;
+  const int *yield_block_id;
+  const char *const *yield_block_param_name;
+  const char *const *yield_proc_ref;
+  const TyKind *fn_ret_type;
+  const int *tmp_counter;
+  const int *gen_obj_struct_values;
+  const int *gen_cls_answers;
+  int (*inline_splice_depth)(void);
+  int (*dedit_site_reads_self)(Compiler *c, int id);
+  int (*str_const_path_is_slot)(Compiler *c, int recv);
+} SpBackendCtx;
+extern SpBackendCtx g_backend;
+
+static inline int sp_be_ie_class_id(void) { return g_backend.ie_class_id ? *g_backend.ie_class_id : -1; }
+static inline int sp_be_ie_nil_ivars(void) { return g_backend.ie_nil_ivars ? *g_backend.ie_nil_ivars : 0; }
+static inline int sp_be_ie_rself_on(void) { return g_backend.ie_rself_on ? *g_backend.ie_rself_on : 0; }
+static inline int sp_be_emitting_class_id(void) { return g_backend.emitting_class_id ? *g_backend.emitting_class_id : -1; }
+static inline int sp_be_class_body_id(void) { return g_backend.class_body_id ? *g_backend.class_body_id : -1; }
+static inline int sp_be_sn_skip(void) { return g_backend.sn_skip ? *g_backend.sn_skip : -1; }
+static inline int sp_be_yield_block_id(void) { return g_backend.yield_block_id ? *g_backend.yield_block_id : -1; }
+static inline const char *sp_be_yield_block_param_name(void) { return g_backend.yield_block_param_name ? *g_backend.yield_block_param_name : NULL; }
+static inline const char *sp_be_yield_proc_ref(void) { return g_backend.yield_proc_ref ? *g_backend.yield_proc_ref : NULL; }
+static inline TyKind sp_be_fn_ret_type(void) { return g_backend.fn_ret_type ? *g_backend.fn_ret_type : TY_UNKNOWN; }
+static inline int sp_be_tmp(void) { return g_backend.tmp_counter ? *g_backend.tmp_counter : 0; }
+static inline int sp_be_gen_obj_struct_values(void) { return g_backend.gen_obj_struct_values ? *g_backend.gen_obj_struct_values : 0; }
+static inline int sp_be_gen_cls_answers(void) { return g_backend.gen_cls_answers ? *g_backend.gen_cls_answers : 0; }
+static inline int sp_be_inline_splice_depth(void) { return g_backend.inline_splice_depth ? g_backend.inline_splice_depth() : 0; }
+static inline int sp_be_dedit_site_reads_self(Compiler *c, int id) { return g_backend.dedit_site_reads_self ? g_backend.dedit_site_reads_self(c, id) : 0; }
+static inline int sp_be_str_const_path_is_slot(Compiler *c, int recv) { return g_backend.str_const_path_is_slot ? g_backend.str_const_path_is_slot(c, recv) : 0; }
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {

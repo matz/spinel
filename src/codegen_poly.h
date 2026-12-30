@@ -223,7 +223,6 @@ int  emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyK
                             int *blk_tmp0, Buf *b);
 
 /* shared between codegen_call.c and codegen_call_poly.c */
-typedef struct { char *cn; char *name; int next; } SingletonDef;
 typedef struct { char *name; char reader, answer; } PlainKept;
 typedef struct { char *name; int fn; } BiGenericEntry;
 
@@ -239,13 +238,6 @@ typedef struct CodegenCallCaches {
   /* bi_generic_fn table */
   BiGenericEntry *bi_tab;
   int bi_n, bi_cap;
-  /* singleton_def_of index */
-  SingletonDef *sdefs;
-  int nsdefs, csdefs;
-  int *sdefs_head, sdefs_nb;
-  const NodeTable *sdefs_nt;
-  int sdefs_count;
-  unsigned sdefs_version;
   /* vis_words_always_run and vis_name_may_refuse caches */
   int vis_words_seen, vis_words_always;
   const char **pvr_name;

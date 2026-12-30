@@ -520,35 +520,7 @@ int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node) {
   return 1;
 }
 
-/* Emit a node as an sp_int, coercing a poly value through sp_poly_to_i. Used
-   where the runtime ABI demands a raw integer (array indices, etc.) but the
-   expression's static type widened to poly. */
-/* The value of a `yield` is the block's, and the block differs per call site:
-   comp_ntype answers the union over every site. An emitter that unboxes has to
-   ask the block being spliced right here, or a site whose block returns a
-   scalar gets an unbox over a value that is already one -- ill-typed C, not
-   even a silent wrong answer. Falls back to the union where there is no
-   literal block (the proc ABI) or the tail's own type does not describe the
-   emitted value (a control-flow tail can diverge or carry a `next`). */
-TyKind yield_site_type(Compiler *c, int node) {
-  TyKind u = repr_as_ty(c, node);
-  const NodeTable *nt = c->nt;
-  if (node < 0 || nt_kind(nt, node) != NK_YieldNode || g_cg.yield.block_id < 0) return u;
-  { TyKind vt; if (view_type_top(node, &vt)) return vt; }
-  int body = nt_ref(nt, g_cg.yield.block_id, "body");
-  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return u;
-  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
-  if (!st || n <= 0) return u;
-  switch (nt_kind(nt, st[n - 1])) {
-    case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
-    case NK_BeginNode: case NK_NextNode: case NK_BreakNode: case NK_ReturnNode:
-    case NK_RescueModifierNode: case NK_StatementsNode:
-      return u;
-    default: break;
-  }
-  TyKind t = repr_as_ty(c, st[n - 1]);
-  return (ty_is_nil_void_or_unknown(t)) ? u : t;
-}
+/* yield_site_type lives in repr.c. */
 
 /* A user object in a concretely-typed slot: CRuby's implicit conversion
    protocol. The argument's class is static here, so a class defining the
@@ -11894,24 +11866,7 @@ static int fiber_cap_needs_root(TyKind t) {
          t == TY_MATCHDATA || t == TY_REGEX || t == TY_TIME || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
 }
 
-/* Returns 1 if the fiber body accesses instance state (ivars, self, or
-   implicit self-dispatch calls) without crossing into nested blocks/lambdas. */
-int fiber_body_uses_self(Compiler *c, int id) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(c->nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (nt_is_ivar_kind(ty_k) || nt_is_super_kind(ty_k) || ty_k == NK_SelfNode) return 1;
-  if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) return 1;
-  if (ty_k == NK_CallNode && dedit_site_reads_self(c, id)) return 1;
-  /* A nested block is not skipped: its locals are its own, but its self is
-     this body's. Spliced in place it reads self here; lifted to a fiber of
-     its own (a Thread inside a Thread) its capture is filled from self
-     here. Stopping at the block left the outer fiber without self and the
-     inner's `_t->self_ptr = self` naming a variable the outer never had
-     (#4620). proc_body_uses_self has always walked through. */
-  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) if (_ch >= 0 && fiber_body_uses_self(c, _ch)) return 1; }
-  return 0;
-}
+/* fiber_body_uses_self lives in analyze_util.c. */
 
 /* Returns 1 if uses_self(c, chain, arg) holds for a lazy chain the body id
    forces through a local read (lazy_alias_chain, as proc_collect_alias walks
@@ -33994,6 +33949,24 @@ static void prepare_program_emission(Compiler *c) {
      not the union the node cache holds across sites (#3784). Installed after
      analysis so the fixpoint keeps seeing the cache unchanged. */
   sp_yield_site_type_hook = sp_yield_site_type;
+  g_backend = (SpBackendCtx){
+    .ie_class_id = &g_cg.self.ie_class_id,
+    .ie_nil_ivars = &g_cg.self.ie_nil_ivars,
+    .ie_rself_on = &g_cg.self.ie_rself_on,
+    .emitting_class_id = &g_cg.self.emitting_class_id,
+    .class_body_id = &g_cg.self.class_body_id,
+    .sn_skip = &g_cg.arm.sn_skip,
+    .yield_block_id = &g_cg.yield.block_id,
+    .yield_block_param_name = &g_cg.yield.block_param_name,
+    .yield_proc_ref = &g_cg.yield.proc_ref,
+    .fn_ret_type = &g_cg.fn.ret_type,
+    .tmp_counter = &g_tmp,
+    .gen_obj_struct_values = &g_cgp.gen_obj_struct_values,
+    .gen_cls_answers = &g_cgp.gen_cls_answers,
+    .inline_splice_depth = inline_splice_depth,
+    .dedit_site_reads_self = dedit_site_reads_self,
+    .str_const_path_is_slot = str_const_path_is_slot,
+  };
 
   /* `#line` directives are emitted only when the parser stamped per-node
      source lines (--line-map / --debug); the same options gate both sides

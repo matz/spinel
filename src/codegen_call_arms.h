@@ -274,9 +274,6 @@ int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b);
    Returns 1 if handled, 0 otherwise. */
 void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int indent, int expr);
 int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr);
-/* 1 when the program's reopen of the builtin class or module `cls` (its
-   chain) defines `name`, as call_target answers call id (-1: no call asks) */
-int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
 int refl_md_dynamic_used(Compiler *c);
 /* is call id the `singleton_class` a define_method by a run-time name is called on (DEDIT_SDEF)? */
 int dedit_sdef_receiver(Compiler *c, int id);

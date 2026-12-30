@@ -4083,6 +4083,14 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     nt_node_set_str(nt, dm, "name", f->name);
     nt_node_set_ref(nt, dm, "block", -1);
     if (nt_is_super_kind(nt_kind(nt, f->site))) nt_node_set_int(nt, dm, "attr_module_own", 1);
+    if (f->under) {
+      int pred = (f->under > 0 ? f->under : -f->under) - 1, arm = ct_node_at(nt, "StatementsNode", call);
+      int w = ct_node_at(nt, f->under > 0 ? "IfNode" : "UnlessNode", call);
+      nt_node_set_arr(nt, arm, "body", &dm, 1);
+      nt_node_set_ref(nt, w, "predicate", nt_clone_subtree(nt, pred));
+      nt_node_set_ref(nt, w, "statements", arm);
+      return w;
+    }
     if (!f->sg) return dm;
     int sc = ct_node_at(nt, "SingletonClassNode", call), body = ct_node_at(nt, "StatementsNode", call);
     nt_node_set_arr(nt, body, "body", &dm, 1);
@@ -5103,19 +5111,21 @@ static int ct_macro_const_set_ok(Compiler *c, const CtEnv *e, int f, int cls, Lo
   return x->vcode || ct_spellable(e, NULL, x->val);
 }
 
-/* Is statement list `list` the class body `body`, or an arm of an if or
-   unless among its statements (at any depth of arms)? */
+/* Is statement list `list` the class body `body`, an arm of an if or unless among its statements, or the body of a
+   begin there (at any depth)? */
 static int ct_body_arm(const NodeTable *nt, int body, int list) {
   if (body == list) return 1;
   int n = 0;
   const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  for (int i = 0; i < n; i++)
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, b[i]) == NK_BeginNode && ct_body_arm(nt, nt_ref(nt, b[i], "statements"), list)) return 1;
     for (int s = b[i]; s >= 0 && (nt_is_cond_kind(nt_kind(nt, s))); ) {
       int is_if = nt_kind(nt, s) == NK_IfNode, el = nt_ref(nt, s, is_if ? "subsequent" : "else_clause");
       if (ct_body_arm(nt, nt_ref(nt, s, "statements"), list)) return 1;
       if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) return ct_body_arm(nt, nt_ref(nt, el, "statements"), list);
       s = el;
     }
+  }
   return 0;
 }
 

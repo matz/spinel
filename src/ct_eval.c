@@ -697,6 +697,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     for (int i = e->nfx - 1; i >= 0; i--) {
       const CtFx *f = &e->fx[i];
       if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names)) return 0;
+      if (f->under) return 0;
       if (f->sg || (f->k != CT_FX_DEFINE_METHOD && f->k != CT_FX_ATTR)) continue;
       /* (a name a visibility word or an alias takes: not told here) */
       if (f->k == CT_FX_ATTR && !is_attr_reader_family(f->name) && !is_attr_writer_family(f->name)) {
@@ -1832,6 +1833,25 @@ static int ct_exec_super(const NodeTable *nt, CtEnv *e, int call) {
   return 1;
 }
 
+static NtWalkAction ct_frame_reads_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  NodeKind k = nt_kind(nt, id);
+  return k == NK_LocalVariableReadNode || k == NK_SelfNode || k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode || k == NK_BlockNode ||
+         k == NK_YieldNode || k == NK_DefinedNode || nt_is_super_kind(k) || (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0)
+         ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+/* `super if ENV["X"]` in the class's own attr_* method, the condition one the run decides that reads nothing of the
+   frame's: what it declares, under the condition where the call stands */
+static int ct_cond_super(const NodeTable *nt, CtEnv *e, int n) {
+  int is_if = nt_kind(nt, n) == NK_IfNode, st = nt_ref(nt, n, "statements"), sn = 0, pred = nt_ref(nt, n, "predicate"), nfx0 = e->nfx;
+  const int *ss = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+  if (!e->self_macro || e->blk || sn != 1 || !nt_is_super_kind(nt_kind(nt, ss[0])) || nt_ref(nt, n, is_if ? "subsequent" : "else_clause") >= 0 ||
+      nt_walk_preorder(nt, pred, ct_frame_reads_cb, NULL)) return 0;
+  if (!ct_exec_super(nt, e, ss[0]) || e->nfx != nfx0 + 1 || e->fx[nfx0].k != CT_FX_ATTR || e->fx[nfx0].under) return 0;
+  e->fx[nfx0].under = is_if ? pred + 1 : -(pred + 1);
+  return 1;
+}
+
 /* the statement call `call`: one of the effects the evaluator follows */
 static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   const char *name = nt_str(nt, call, "name");
@@ -2305,7 +2325,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     CtVal *pl = pnm ? ct_lookup(e, pnm) : NULL;
     if (pl && pl->k == CT_BLOCK) { memset(&pv, 0, sizeof pv); pv.k = MV_TRUE; }
     else
-    if (ct_decides_on_rstr(nt, e, nt_ref(nt, n, "predicate")) || !ct_value(nt, e, nt_ref(nt, n, "predicate"), &pv)) return 0;
+    if (ct_decides_on_rstr(nt, e, nt_ref(nt, n, "predicate")) || !ct_value(nt, e, nt_ref(nt, n, "predicate"), &pv)) return ct_cond_super(nt, e, n);
     if (mv_truthy(pv) == is_if) return ct_exec(nt, e, nt_ref(nt, n, "statements"));
     int el = nt_ref(nt, n, is_if ? "subsequent" : "else_clause");
     if (el < 0) return 1;

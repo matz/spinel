@@ -880,22 +880,27 @@ static int fx_kw_kept(sp_RbVal h) {
 static sp_PolyArray *fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVal kw) {
   sp_PolyPolyHash *h = kw.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kw);
   SP_GC_ROOT(h);
-  sp_PolyArray *missing = sp_PolyArray_new(), *used = NULL, *later = NULL;
+  sp_PolyArray *missing = NULL, *used = NULL, *later = NULL;
   SP_GC_ROOT(missing);
   SP_GC_ROOT(used);
   SP_GC_ROOT(later);
   used = sp_PolyArray_new();
   later = sp_PolyArray_new();
+  sp_int matched = 0;
   for (size_t i = 0; i < ps->keywords.size; i++) {
     const pm_node_t *p = ps->keywords.nodes[i];
     int req = PM_NODE_TYPE_P(p, PM_REQUIRED_KEYWORD_PARAMETER_NODE);
     pm_constant_id_t name = req ? ((const pm_required_keyword_parameter_node_t *)p)->name
                                 : ((const pm_optional_keyword_parameter_node_t *)p)->name;
     sp_RbVal key = sp_box_sym(fx_sym(name));
-    if (h && sp_PolyPolyHash_has_key(h, key)) {
-      *fx_local(f, p, name, 0) = sp_PolyPolyHash_get(h, key);
+    sp_int slot = sp_PolyPolyHash_find_slot(h, key);
+    if (slot >= 0) {
+      *fx_local(f, p, name, 0) = h->vals[slot];
+      /* (`_: 1, _: 2, **r`: one key for two declarations; without **r CRuby counts it twice) */
+      if (!ps->keyword_rest || *sp_sym_to_s((sp_sym)key.v.i) != '_' || !sp_PolyArray_include(used, key)) matched++;
       sp_PolyArray_push(used, key);
     } else if (req) {
+      if (!missing) missing = sp_PolyArray_new();
       sp_PolyArray_push(missing, key);
     } else {
       const pm_node_t *value = ((const pm_optional_keyword_parameter_node_t *)p)->value;
@@ -908,14 +913,16 @@ static sp_PolyArray *fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps
       }
     }
   }
-  if (missing->len)
+  if (missing)
     sp_raise_cls("ArgumentError", sp_sprintf("missing keyword%s: %s", missing->len > 1 ? "s" : "",
                                              fx_key_list(missing)));
   const int own = kw.tag != SP_TAG_NIL && fx_hashsub_of(kw) != NULL;   /* (`**h` of a class of the script: so is the rest) */
-  sp_PolyPolyHash *rest = own ? sp_poly_as_poly_poly_hash(fx_bsub_copy(kw, 0)) : sp_PolyPolyHash_new();
+  int extra = h && matched < h->len;
+  sp_PolyPolyHash *rest = !ps->keyword_rest && !extra ? NULL
+                          : own ? sp_poly_as_poly_poly_hash(fx_bsub_copy(kw, 0)) : sp_PolyPolyHash_new();
   SP_GC_ROOT(rest);
-  for (sp_int i = 0; own && i < used->len; i++) sp_PolyPolyHash_delete(rest, used->data[i]);
-  for (sp_int i = 0; !own && h && i < SP_HLEN(h); i++) {
+  for (sp_int i = 0; own && rest && i < used->len; i++) sp_PolyPolyHash_delete(rest, used->data[i]);
+  for (sp_int i = 0; !own && extra && i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];
     if (!sp_PolyArray_include(used, k)) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
   }
@@ -932,7 +939,7 @@ static sp_PolyArray *fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps
     f->anon[1] = sp_box_obj(rest, SP_BUILTIN_POLY_POLY_HASH);
     return later;
   }
-  if (rest->len) {
+  if (rest && rest->len) {
     sp_PolyArray *unknown = sp_PolyArray_new();
     SP_GC_ROOT(unknown);
     for (sp_int i = 0; i < rest->len; i++) sp_PolyArray_push(unknown, rest->keys[rest->order[i]]);

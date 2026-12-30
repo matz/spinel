@@ -591,7 +591,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (a find with no block is an Enumerator the call with its splat makes: an arm of one count has no form for a boxed
      receiver) */
   if (!with_block && splat_find_name(name)) return 0;
-  if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
+  /* (the probe that makes the tables skips Kernel#display, which writes; one the program has may take any count) */
+  if (sp_streq(name, "display") && an_name_binder_free(c, name)) l = 0, h = 1;
+  else if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;
@@ -1636,13 +1638,33 @@ int an_time_kwsplat_split(Compiler *c, int call) {
   nt_subtree_blank(nt, orphan);
   return 1;
 }
-/* The defs of the program, up to 4096, a call to the builtins this row splits is left alone beside a def of the name of */
+/* A literal alias can take different keywords from the builtin of the same name. */
+static void kwb_note_alias(LowerCtx *lc, const char *name) {
+  int row = kwb_row(name), opt = kwo_row(name);
+  if (row < 0 && opt < 0) return;
+  name = row >= 0 ? kwb_rows[row][0] : kwo_rows[opt][0];
+  for (int i = 0; i < lc->naliases; i++) if (sp_streq(lc->aliases[i], name)) return;
+  lc->aliases = sp_xrealloc(lc->aliases, sizeof *lc->aliases * (size_t)(lc->naliases + 1));
+  lc->aliases[lc->naliases++] = name;
+}
+static int kwb_defined(const NodeTable *nt, const LowerCtx *lc, const char *name) {
+  for (int i = 0; i < lc->naliases; i++) if (sp_streq(lc->aliases[i], name)) return 1;
+  for (int i = 0; i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), name)) return 1;
+  return 0;
+}
 int desugar_builtin_kwsplat_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   int nd = 0;
   const int *defs = nt_nodes_of_kind(nt, NK_DefNode, &nd);
   lc->ids = sp_xmalloc(sizeof(int) * (size_t)(nd < 4096 ? (nd > 0 ? nd : 1) : 4096));
   for (int i = 0; i < nd && lc->nids < 4096; i++) lc->ids[lc->nids++] = defs[i];
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id)
+    kwb_note_alias(lc, an_literal_name(nt, nt_ref(nt, id, "new_name")));
+  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
+    int n;
+    const int *av = nt_call_args(nt, id, &n);
+    if (n == 2) kwb_note_alias(lc, an_literal_name(nt, av[0]));
+  }
   return 1;
 }
 /* The call a split replaced is at `orphan` now, no tree's. Nothing under it is
@@ -1659,7 +1681,7 @@ static void kwb_drop_orphan(Compiler *c, LowerCtx *lc, int orphan) {
 int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int orow = nt_kind(nt, id) == NK_CallNode ? kwo_row(nt_str(nt, id, "name")) : -1;
-  for (int i = 0; orow >= 0 && i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), kwo_rows[orow][0])) orow = -1;
+  if (orow >= 0 && kwb_defined(nt, lc, kwo_rows[orow][0])) orow = -1;
   if (orow >= 0 && kwo_leaves(nt, id)) kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwo_rows[orow], NULL, NULL));
   int trow = nt_kind(nt, id) == NK_CallNode ? kwt_row(c, lc, id) : -1;
   if (trow >= 0) {
@@ -1667,7 +1689,7 @@ int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
     return 1;
   }
   int row = nt_kind(nt, id) == NK_CallNode ? kwb_row(nt_str(nt, id, "name")) : -1;
-  for (int i = 0; row >= 0 && i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), kwb_rows[row][0])) row = -1;
+  if (row >= 0 && kwb_defined(nt, lc, kwb_rows[row][0])) row = -1;
   int an = row >= 0 ? nt_ref(nt, id, "arguments") : -1, n = 0, en = 0, args[16];
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
   if (n < 1 || n > 16 || nt_argv_kwh(nt, av, n) < 0) return 0;

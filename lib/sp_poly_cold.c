@@ -24279,8 +24279,9 @@ sp_PolyArray *sp_PolyArray_concat_into(sp_PolyArray *a, sp_RbVal other) {
 }
 sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   SP_GC_ROOT(a); SP_GC_ROOT(b);
-  sp_int an = a->len, bn = b ? b->len : 0;
+  sp_int an = a->len, bn = b->len;
   if (bn > SP_ARY_MAX_SIZE - an) sp_ary_size_too_big();
   sp_int total = an + bn;
   sp_PolyArray *r = total > 0 ? sp_PolyArray_new_cap(total) : sp_PolyArray_new();

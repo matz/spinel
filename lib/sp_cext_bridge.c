@@ -800,10 +800,19 @@ int rb_proc_arity(VALUE proc) {
 void rb_ext_ractor_safe(bool safe) { (void)safe; }
 /* StringValue's conversion: what to_str answered (Qundef when the object has
  * no to_str), checked as CRuby's rb_string_value checks it */
-VALUE sp_cext_check_convert(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
-    if(converted==Qnil || rb_type(converted)==type)return converted;
+VALUE sp_cext_convert_must(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
+    if(converted==Qundef) {
+        const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+        int implicit=!strcmp(method,"to_int") || !strcmp(method,"to_ary") || !strcmp(method,"to_str") ||
+                     !strcmp(method,"to_sym") || !strcmp(method,"to_hash") || !strcmp(method,"to_proc") || !strcmp(method,"to_io");
+        rb_raise(rb_eTypeError,implicit ? "no implicit conversion of %s into %s" : "can't convert %s into %s",name,tname);
+    }
+    if(rb_type(converted)==type)return converted;
     const char *name=rb_class2name(rb_obj_class(value));
     rb_raise(rb_eTypeError,"can't convert %s to %s (%s#%s gives %s)",name,tname,name,method,rb_class2name(rb_obj_class(converted)));
+}
+VALUE sp_cext_check_convert(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
+    return NIL_P(converted) ? Qnil : sp_cext_convert_must(value,type,tname,method,converted);
 }
 VALUE rb_any_to_s(VALUE value) {
     sp_RbVal v=sp_cext_rbval(value);

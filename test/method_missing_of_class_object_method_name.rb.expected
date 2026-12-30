@@ -10,3 +10,7 @@
 [:extend, 1]
 [:extend, 1]
 [:hook, :from_other, [2]]
+"undefined method 'from_mixin' for class Crate"
+[:mixin, 1]
+[:mixin, 1]
+[:hook, :from_nowhere, [2]]

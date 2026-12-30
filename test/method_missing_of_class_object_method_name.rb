@@ -37,3 +37,23 @@ class Box
   def self.respond_to_missing?(*) = true
 end
 p ask_box, Box.from_other(2)
+
+module Shared
+  def from_mixin(x) = [:mixin, x]
+end
+class Crate; end
+def ask_crate
+  Crate.from_mixin(1)
+rescue NoMethodError => e
+  e.message
+end
+p ask_crate
+class Object
+  include Shared
+end
+p ask_crate
+class Crate
+  def self.method_missing(name, *args) = [:hook, name, args]
+  def self.respond_to_missing?(*) = true
+end
+p ask_crate, Crate.from_nowhere(2)

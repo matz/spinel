@@ -449,10 +449,7 @@ long rb_num2long(VALUE value) {
     rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",rb_class2name(rb_obj_class(value)));
 }
 int rb_num2int(VALUE value) {
-    long number=rb_num2long(value);
-    if(number>INT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'int'",number);
-    if(number<INT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'int'",number);
-    return (int)number;
+    return rb_long2int(rb_num2long(value));
 }
 /* NUM2LL: CRuby's rb_num2ll names the kind it cannot convert */
 long long rb_num2ll(VALUE value) {

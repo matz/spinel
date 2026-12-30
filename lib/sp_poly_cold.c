@@ -16397,13 +16397,13 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) { v = sp_arr_res(v);
   sp_PolyArray *a = sp_poly_to_poly_array(v); SP_GC_ROOT(a);
   if (a->len == 0) return sp_re_unfrozen(re_compile("(?!)", 4, 0));
   if (a->len == 1) return sp_re_union_one(sp_PolyArray_get(a, 0));
-  /* each converted ahead of the join, a String as its bytes stand then */
-  sp_PolyArray *ops = sp_PolyArray_new(); SP_GC_ROOT(ops);
+  const char *s = NULL; SP_GC_ROOT_STR(s);
+  uint32_t flags = 0;
   for (sp_int i = 0; i < a->len; i++) {
-    sp_RbVal e = sp_PolyArray_get(a, i);
-    sp_PolyArray_push(ops, e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_REGEX && e.v.p ? e : sp_box_str_new(sp_poly_arg_str_chk(e)));
+    const char *part = sp_re_union_operand_f(sp_PolyArray_get(a, i), &flags);
+    s = i == 0 ? part : sp_re_alt_join(s, part);
   }
-  return sp_re_union_array(ops);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
 mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args) {
   if (args && a->len == 1) return sp_re_union_boxed(sp_PolyArray_get(a, 0));

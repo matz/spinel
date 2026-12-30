@@ -45,3 +45,9 @@ TypeError: no implicit conversion of Integer into String
 /x|k/
 TypeError: no implicit conversion of Integer into String
 /(?-mix:a)|(?-mix:b)/
+/a|c/
+/k|a|c/
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>

@@ -74,3 +74,19 @@ ri = [1, 2]
 e { Regexp.union(ri) }
 rr = [/a/, /b/]
 e { Regexp.union(rr) }
+
+class Chg
+  def initialize(s) = @s = s
+  def to_str = (@s.replace("b"); "c")
+end
+sm = +"a"
+om = [sm, Chg.new(sm)]
+e { Regexp.union(om) }
+sm = +"a"
+e { Regexp.union("k", *[sm, Chg.new(sm)]) }
+bn = ["\xC3\xA9".b, /x/]
+e { Regexp.union(bn).encoding }
+bn.pop
+e { Regexp.union(bn).encoding }
+e { Regexp.union(*bn).encoding }
+e { Regexp.union(*bn, "a").encoding }

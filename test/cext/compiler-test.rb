@@ -123,7 +123,8 @@ def cruby_oracle(name, assembly: [], cc: nil, program: name, libs: nil)
     objects = ["#{name}.o", *assembly.map { |file| File.basename(file, '.*') + '.o' }]
     command(RbConfig.ruby, '-rmkmf', '-e', "$objs = #{objects.inspect}; create_makefile(#{name.dump})", chdir: native)
     command('make', "CC=#{ENV.fetch('CC', RbConfig::CONFIG['CC'])}", env: CextRecord::MAKE_ENV, chdir: native)
-    expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
+    # (the locale decides the encoding of rb_locale_str_new)
+    expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'), env: {'LC_ALL' => 'C.UTF-8'})
     raise "stale #{name} CRuby expectation" if File.file?(recorded) && File.read(recorded) != expected
     raise "CRuby differs on #{name}\nexpected:\n#{expected}\nactual:\n#{actual}" unless actual == expected
     yield tmp, archive if block_given?
@@ -131,6 +132,7 @@ def cruby_oracle(name, assembly: [], cc: nil, program: name, libs: nil)
 end
 cruby_oracle('arywrite')
 cruby_oracle('display')
+cruby_oracle('extstr')
 cruby_oracle('lenint')
 cruby_oracle('proccall')
 cruby_oracle('cstreams')

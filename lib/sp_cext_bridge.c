@@ -1285,7 +1285,10 @@ rb_encoding *rb_enc_check(VALUE a,VALUE b) {
     const char *second=right==&ascii8bit ? "BINARY (ASCII-8BIT)" : right->name;
     sp_raise_cls("Encoding::CompatibilityError",sp_sprintf("incompatible character encodings: %s and %s",first,second));
 }
-rb_encoding *rb_enc_get(VALUE value) { return string_binary(value) ? &ascii8bit : &utf8; }
+rb_encoding *rb_enc_get(VALUE value) {
+    if(string_binary(value))return &ascii8bit;
+    return sp_str_encoding_mode_of(RSTRING_PTR(value))==SP_STR_US_ASCII ? &usascii : &utf8;
+}
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
 VALUE rb_obj_encoding(VALUE value) {
     sp_RbVal v=sp_cext_rbval(value);
@@ -1385,6 +1388,37 @@ VALUE rb_big2str(VALUE v,int base) {
     sp_String_force_encoding(string(str),SP_STR_US_ASCII);
     return str;
 }
+static rb_encoding *external_encoding(const char *name) {
+    rb_encoding *enc = rb_enc_from_index(rb_enc_find_index(name));
+    if (enc != &utf8 && enc != &ascii8bit && enc != &usascii)
+        rb_raise(rb_eNotImpError, "unsupported external string encoding: %s", name);
+    return enc;
+}
+VALUE rb_external_str_new_with_enc(const char *s, long len, rb_encoding *enc) {
+    if (len < 0) rb_raise(rb_eArgError, "negative string size");
+    if (!enc || enc == &ascii8bit) return rb_str_new(s, len);
+    if (enc != &utf8 && enc != &usascii) rb_raise(rb_eNotImpError, "unsupported external string encoding");
+    /* A failed conversion leaves the bytes in their source encoding. */
+    sp_RbVal target = sp_encoding_default_internal();
+    rb_encoding *to = target.tag == SP_TAG_NIL ? enc : external_encoding(target.v.s);
+    if (s && (enc == &usascii || enc != to)) {
+        for (long i = 0; i < len; i++)
+            if ((unsigned char)s[i] >= 128) return cext_str_new(s, len, enc == &usascii);
+    }
+    VALUE result = cext_str_new(s, len, to == &ascii8bit);
+    if (to == &usascii) sp_String_force_encoding(string(result), SP_STR_US_ASCII);
+    return result;
+}
+VALUE rb_external_str_new(const char *s, long len) {
+    return rb_external_str_new_with_enc(s, len, external_encoding(sp_encoding_default_external().v.s));
+}
+VALUE rb_locale_str_new(const char *s, long len) {
+    return rb_external_str_new_with_enc(s, len, &utf8);
+}
+VALUE rb_filesystem_str_new(const char *s, long len) { return rb_external_str_new(s, len); }
+VALUE rb_external_str_new_cstr(const char *s) { return rb_external_str_new(s, (long)strlen(s)); }
+VALUE rb_locale_str_new_cstr(const char *s) { return rb_locale_str_new(s, (long)strlen(s)); }
+VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_filesystem_str_new(s, (long)strlen(s)); }
 VALUE rb_enc_associate(VALUE value,rb_encoding *encoding) {
     if(encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)rb_raise(rb_eArgError,"unsupported C extension encoding");
     sp_String_force_encoding(string(value),encoding==&ascii8bit);

@@ -481,6 +481,15 @@ VALUE rb_str_new_shared(VALUE v) { (void)v;DENIED("rb_str_new_shared"); }
 VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
 VALUE rb_str_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_subseq"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
+VALUE rb_external_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_external_str_new"); }
+VALUE rb_external_str_new_cstr(const char *s) { (void)s;DENIED("rb_external_str_new_cstr"); }
+VALUE rb_locale_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_locale_str_new"); }
+VALUE rb_locale_str_new_cstr(const char *s) { (void)s;DENIED("rb_locale_str_new_cstr"); }
+VALUE rb_filesystem_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_filesystem_str_new"); }
+VALUE rb_filesystem_str_new_cstr(const char *s) { (void)s;DENIED("rb_filesystem_str_new_cstr"); }
+VALUE rb_external_str_new_with_enc(const char *s,long n,rb_encoding *e) {
+    (void)s;(void)n;(void)e;DENIED("rb_external_str_new_with_enc");
+}
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
 VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;(void)s;(void)n;(void)e;DENIED("rb_enc_str_buf_cat"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }

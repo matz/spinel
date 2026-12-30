@@ -399,6 +399,12 @@ VALUE rb_class_path(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
+VALUE rb_external_str_new(const char *, long);
+VALUE rb_external_str_new_cstr(const char *);
+VALUE rb_locale_str_new(const char *, long);
+VALUE rb_locale_str_new_cstr(const char *);
+VALUE rb_filesystem_str_new(const char *, long);
+VALUE rb_filesystem_str_new_cstr(const char *);
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);

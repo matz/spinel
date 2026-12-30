@@ -351,19 +351,21 @@ typedef struct FxBlock {
   struct FxFrame *home;         /* the frame where the block was written */
   uint64_t serial;                /* home->serial then */
   FxFrameStack *fs;             /* the frame stack of home */
-  int depth;                      /* home->depth; the home is live while
-                                     fs->serial[depth] == serial */
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
   uint64_t call;                  /* the serial of that call; the call runs while
                                      fs->tr[depth].call == call */
-  sp_sym sym;                     /* &:sym */
+  int depth;                      /* home->depth; the home is live while
+                                     fs->serial[depth] == serial */
   int lambda;
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
      that it was given to with fx_cblock_stop. */
   sp_RbVal (*cfn)(void *ctx, int argc, sp_RbVal *argv);
-  void *ctx;
+  union {
+    void *ctx;                    /* cfn is set */
+    sp_sym sym;                   /* &:sym, with no cfn or node */
+  };
 } FxBlock;
 
 /* A Proc value. It starts with a spinel sp_Proc, so that the runtime reads

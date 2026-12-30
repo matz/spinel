@@ -22,3 +22,7 @@ block
 [true, false]
 {a: 0, "b" => 1}
 wrong number of arguments (given 1, expected 2)
+[true]
+[2]
+[true]
+[[2, 2]]

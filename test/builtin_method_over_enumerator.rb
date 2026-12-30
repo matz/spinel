@@ -42,3 +42,33 @@ begin
 rescue ArgumentError => err
   puts err.message
 end
+
+# the receiver runs before the block argument is read, which it may rebind
+class Turned
+  attr_reader :items
+  def initialize
+    @list = [1]
+    @f = proc { |x| [1, x] }
+    @items = []
+  end
+  def fill(other)
+    @items = other.items
+    self
+  end
+  def push(x)
+    @items << x
+    self
+  end
+  def turn
+    @list = [2]
+    @f = proc { |x| [2, x] }
+    @items
+  end
+  def in_list = turn.map(&@list.method(:include?))
+  def kept = turn.select(&@list.method(:include?))
+  def sliced = turn.each_slice(1).map(&[@list].method(:include?))
+  def by_proc = turn.map(&@f)
+end
+full = Turned.new.push(2)
+p Turned.new.fill(full).in_list, Turned.new.fill(full).kept
+p Turned.new.fill(full).sliced, Turned.new.fill(full).by_proc

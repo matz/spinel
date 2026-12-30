@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_exc.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -297,6 +298,7 @@ void rb_define_const(VALUE o,const char *n,VALUE v) {
 }
 static void sp_cext_init_locked(sp_cext_extension *extension) {
     if (extension->initialized) return;
+    sp_cext_builtin_id_fn = sp_builtin_id_of_name;
     sp_cext_exceptions_init();
 #define BUILTIN(var,name) do { var=lookup(name);rb_gc_register_address(&var); } while(0)
 #define SP_CEXT_INIT(var, name, module) BUILTIN(var,name);

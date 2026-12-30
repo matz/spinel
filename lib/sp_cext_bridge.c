@@ -210,6 +210,10 @@ void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) 
 void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) { (void)o;bind_function((VALUE (*)(ANYARGS))fn); }
 void rb_define_alias(VALUE o,const char *n,const char *old) { (void)o;(void)n;(void)old; }
 void rb_define_attr(VALUE o,const char *n,int r,int w) { (void)o;(void)n;(void)r;(void)w; }
+void rb_prepend_module(VALUE o,VALUE m) {
+    (void)o;(void)m;
+    if(!binding)sp_raise_cls("RuntimeError","C extension definitions outside Init are unsupported");
+}
 void rb_include_module(VALUE o,VALUE m) { (void)o;(void)m; }
 void rb_extend_object(VALUE o,VALUE m) { (void)o;(void)m; }
 void rb_undef_method(VALUE o,const char *n) { (void)o;(void)n; }

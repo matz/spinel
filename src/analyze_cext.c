@@ -382,7 +382,7 @@ void desugar_cext_decls(Compiler *c) {
         int r = boolean(c, site, av[2]), w = boolean(c, site, av[3]);
         if (r || w) { buf_printf(&b, "attr_%s ", r && w ? "accessor" : r ? "reader" : "writer"); symbol(&b, text(c, site, av[1])); }
         buf_puts(&b, "\nend\n");
-      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_extend")) {
+      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_prepend") || sp_streq(name, "__cext_extend")) {
         need(c, site, ac, 2); owner_open(c, site, &b, text(c, site, av[0]));
         const char *mod = text(c, site, av[1]); path(c, site, mod);
         buf_printf(&b, "%s %s\nend\n", name + 7, mod);

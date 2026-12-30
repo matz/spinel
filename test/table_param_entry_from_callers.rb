@@ -109,3 +109,26 @@ v = InBlock.new
 v.map(0, v.method(:peek_i))
 v.map(1, v.method(:peek_i))
 p v.fetch(0), v.fetch(1)
+
+# a caller's argument that reads the same table
+class ArgRead
+  def initialize = @t = [[1, 2], nil]
+  def put(a, row) = @t[a] = row
+  def run = put(1, @t[0][0].method(:+))
+  def read(a) = @t[a][a]
+end
+x = ArgRead.new
+x.run
+p x.read(1)
+
+# a respond_to? of the setter's name only asks of it
+class Asked
+  def initialize = @fetch = [nil] * 2
+  def peek(a) = a + 2
+  def map(a, peek) = @fetch[a] = peek
+  def fetch(a) = @fetch[a][a]
+end
+k = Asked.new
+k.map(0, [5])
+k.map(1, k.method(:peek))
+p k.respond_to?(:map), k.fetch(0) + k.fetch(1)

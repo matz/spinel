@@ -2397,6 +2397,7 @@ typedef struct {
   const LocalVar **stk; int nstk, stkcap;
   int *deps; int ndeps, depcap, dfloor;
   TlvRef *refs; int nrefs, refcap;
+  int pcycle;   /* (a parameter's walk came back to a parameter still being walked) */
 } TableWalk;
 static void table_walk_dep(TableWalk *tw, int sc) {
   if (tw->ndeps > tw->dfloor && tw->deps[tw->ndeps - 1] == sc) return;   /* (not into an outer local's) */
@@ -2744,7 +2745,7 @@ static int ivar_scope_reaches(Compiler *c, int cid, const Scope *s);
 /* (one index for the program as its nodes stand: the names a Symbol, a
    String a send-like call takes, or a def with a super in it spells, sorted;
    any, a send-like call whose name is computed or a super outside a def) */
-static struct { const NodeTable *nt; int cnt; const char **names; int n, cap, any; } g_tnru;
+static struct { const NodeTable *nt; int cnt; unsigned ver; const char **names; int n, cap, any, rebinds; } g_tnru;
 static int tnru_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void tnru_add(const char *v) {
   if (!v) { g_tnru.any = 1; return; }
@@ -2754,14 +2755,39 @@ static void tnru_add(const char *v) {
   }
   g_tnru.names[g_tnru.n++] = v;
 }
+/* (a Symbol a call takes that only asks of or marks the method, and never
+   calls it: `respond_to?(:map)`, `private :map`) */
+static int tnru_sym_only_names(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int a = par[id], call = a >= 0 ? par[a] : -1;
+  if (a < 0 || nt_kind(nt, a) != NK_ArgumentsNode || call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  static const char *const asks[] = {
+    "respond_to?", "method_defined?", "public_method_defined?", "private_method_defined?",
+    "protected_method_defined?", "private", "public", "protected", "private_class_method",
+    "public_class_method", "module_function"
+  };
+  const char *cn = nt_str(nt, call, "name");
+  for (size_t k = 0; cn && k < sizeof asks / sizeof *asks; k++)
+    if (sp_streq(cn, asks[k])) return 1;
+  return 0;
+}
 static void tnru_build(Compiler *c) {
   const NodeTable *nt = c->nt;
-  g_tnru.n = 0; g_tnru.any = 0; g_tnru.nt = nt; g_tnru.cnt = nt->count;
+  g_tnru.n = 0; g_tnru.any = 0; g_tnru.rebinds = 0; g_tnru.nt = nt; g_tnru.cnt = nt->count; g_tnru.ver = nt->version;
   NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
     const char *v = nt_str(nt, id, "value");
     if (!v) v = nt_str(nt, id, "unescaped");
-    if (v) tnru_add(v);
+    if (v && !tnru_sym_only_names(c, id)) tnru_add(v);
   }
+  /* (a call that may run a block on another self: instance_eval,
+     instance_exec and their kin, by name or by a Symbol) */
+  static const char *const rebind[] = {
+    "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+    "define_method", "define_singleton_method"
+  };
+  for (size_t k = 0; k < sizeof rebind / sizeof *rebind; k++)
+    if (an_calls_named_first(c, rebind[k]) >= 0) g_tnru.rebinds = 1;
   static const char *const by_name[] = {
     "send", "__send__", "public_send", "method", "public_method", "instance_method",
     "public_instance_method", "define_method", "alias_method", "method_missing"
@@ -2781,9 +2807,14 @@ static void tnru_build(Compiler *c) {
       tnru_add(ss ? comp_scope_user_name(ss) : NULL);
     }
   if (g_tnru.n) qsort(g_tnru.names, (size_t)g_tnru.n, sizeof *g_tnru.names, tnru_cmp);
+  for (size_t k = 0; k < sizeof rebind / sizeof *rebind && !g_tnru.rebinds; k++)
+    if (g_tnru.n && bsearch(&rebind[k], g_tnru.names, (size_t)g_tnru.n, sizeof *g_tnru.names, tnru_cmp)) g_tnru.rebinds = 1;
+}
+static void tnru_sync(Compiler *c) {
+  if (g_tnru.nt != c->nt || g_tnru.cnt != c->nt->count || g_tnru.ver != c->nt->version) tnru_build(c);
 }
 static int table_name_reached_unseen(Compiler *c, const char *nm) {
-  if (g_tnru.nt != c->nt || g_tnru.cnt != c->nt->count) tnru_build(c);
+  tnru_sync(c);
   if (g_tnru.any) return 1;
   return g_tnru.n && bsearch(&nm, g_tnru.names, (size_t)g_tnru.n, sizeof *g_tnru.names, tnru_cmp) != NULL;
 }
@@ -2812,10 +2843,11 @@ static int table_call_may_reach(Compiler *c, int id, const Scope *m, TableWalk *
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     /* (in a block, self is the def's unless an instance_eval or an
-       instance_exec runs it: any class's) */
+       instance_exec runs it, where the program has one: any class's) */
     Scope *cs = comp_scope_of(c, id);
+    tnru_sync(c);
     return !cs || cs->def_node < 0 || cs->class_id < 0 || ivar_scope_reaches(c, cid, cs) ||
-           table_call_in_block(c, id);
+           (g_tnru.rebinds && table_call_in_block(c, id));
   }
   /* (the receiver's type as the analysis holds it: inferring it here may
      ask this table's check again, `@fetch[0][0].put(0, row)`) */
@@ -2824,6 +2856,31 @@ static int table_call_may_reach(Compiler *c, int id, const Scope *m, TableWalk *
   if (!ty_is_object(rt)) return rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_NIL;
   int k = ty_object_class(rt);
   return k < 0 || k >= c->nclasses || k == cid || is_descendant(c, k, cid) || is_descendant(c, cid, k);
+}
+/* The table checks under way (ivar_array_elems_int_returning), and whether
+   one was asked again while it ran */
+static uint64_t g_tint_scan[32];
+static int g_tint_depth, g_tint_cycle;
+/* Each parameter's verdict, kept for the round over every table's check
+   (as the tables' own answers are, in the narrow memo): a verdict does not
+   depend on the table asking. Only one its walk reached cleanly is kept. */
+static struct { unsigned gen; const NodeTable *nt; int cnt; TableWalk w; } g_tpm;
+static int *table_param_memo(Compiler *c, const LocalVar *lv, int add) {
+  if (g_tpm.gen != g_narrow_gen || g_tpm.nt != c->nt || g_tpm.cnt != c->nt->count) {
+    free(g_tpm.w.hk); free(g_tpm.w.hv);
+    memset(&g_tpm.w, 0, sizeof g_tpm.w);
+    g_tpm.gen = g_narrow_gen; g_tpm.nt = c->nt; g_tpm.cnt = c->nt->count;
+  }
+  return table_walk_slot(&g_tpm.w, lv, add);
+}
+/* Does a call's argument list spread nothing (no splat, no `...`, no
+   double splat, no block argument that forwards)? */
+static int table_call_spreads_nothing(const NodeTable *nt, const int *av, int an) {
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_ForwardingArgumentsNode || k == NK_KeywordHashNode) return 0;
+  }
+  return 1;
 }
 /* A method's parameter read as a table element (`def map(a, peek) =
    @fetch[a] = peek`): the values its callers hand it. One when every call
@@ -2854,8 +2911,11 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
         sp_streq(nt_str(nt, reqs[i], "name"), nm)) req = 1;
   if (!req || tw->depth >= 64) return 0;
   int *at = table_walk_slot(tw, lv, 0);
-  if (at && *at == -2) return 0;   /* (the walk came back to it) */
-  if (at && *at <= -3) return -3 - *at;   /* (its verdict, found earlier in this table's check) */
+  if (at && *at == -2) { tw->pcycle = 1; return 0; }   /* (the walk came back to it) */
+  /* (its verdict, found earlier in this round: what it read is not this
+     walk's to note, so a local that reads it depends on every type) */
+  int *kept = an_pure_reads ? NULL : table_param_memo(c, lv, 0);
+  if (kept && *kept <= -3) { table_walk_dep(tw, TLV_ANY); return -3 - *kept; }
   /* (a write in the body, `peek = method(:s) if a == 1`, hands it a value
      no caller sees) */
   {
@@ -2873,19 +2933,30 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (table_name_reached_unseen(c, mn)) return 0;
   *table_walk_slot(tw, lv, 1) = -2;
   tw->depth++;
-  int k = 2;
+  int k = 2, outer_low = tw->low, outer_pc = tw->pcycle, outer_tc = g_tint_cycle;
+  tw->low = INT_MAX; tw->pcycle = 0; g_tint_cycle = 0;
   for (int id = an_calls_named_first(c, mn); id >= 0 && k; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode || !table_call_may_reach(c, id, m, tw)) continue;
     if (--tw->budget < 0) { k = 0; break; }
     int an; const int *av = nt_call_args(nt, id, &an);
     int a = call_param_arg(c, m, av, an, pi);
     table_walk_dep_node(c, tw, id);
+    /* (a call that hands no value there and spreads nothing, too short for
+       the method, raises ArgumentError before it binds the parameter: a
+       probe a respond_to? arm makes, `r.map`) */
+    if (a < 0 && table_call_spreads_nothing(nt, av, an)) continue;
     int ak = a >= 0 ? table_elem_int_returning_d(c, a, tw) : 0;
     if (ak == 0) k = 0;
     else if (ak == 1) k = 1;
   }
   tw->depth--;
-  *table_walk_slot(tw, lv, 0) = tw->budget >= 0 ? -3 - k : -1;
+  /* (a verdict is kept only when its walk met no local group still open,
+     no parameter still being walked and no table check asked again) */
+  int clean = tw->low == INT_MAX && !tw->pcycle && !g_tint_cycle && tw->budget >= 0;
+  if (outer_low < tw->low) tw->low = outer_low;
+  tw->pcycle |= outer_pc; g_tint_cycle |= outer_tc;
+  *table_walk_slot(tw, lv, 0) = -1;
+  if (clean && !an_pure_reads) *table_param_memo(c, lv, 1) = -3 - k;
   return k;
 }
 static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
@@ -3034,8 +3105,19 @@ static int ivar_array_elems_int_returning(Compiler *c, int cid, const char *ivna
   uint64_t k = narrow_key(0, cid, ivname);
   int hit; int v = narrow_memo_get(c, k, &hit);
   if (hit) return v;
+  /* (a check its own walk asks again, through a caller's receiver or
+     argument that reads the table, `put(1, @t[0][0].method(:+))`: no
+     Integer there, and the outer answer is kept only from the outermost) */
+  for (int i = 0; i < g_tint_depth; i++)
+    if (g_tint_scan[i] == k) { g_tint_cycle = 1; return 0; }
+  if (g_tint_depth == (int)(sizeof g_tint_scan / sizeof *g_tint_scan)) { g_tint_cycle = 1; return 0; }
+  int outer_cycle = g_tint_cycle;
+  g_tint_cycle = 0;
+  g_tint_scan[g_tint_depth++] = k;
   v = ivar_array_elems_int_returning_impl(c, cid, ivname);
-  narrow_memo_put(c, k, v);
+  g_tint_depth--;
+  if (!g_tint_cycle || g_tint_depth == 0) narrow_memo_put(c, k, v);
+  g_tint_cycle |= outer_cycle;
   return v;
 }
 

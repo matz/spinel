@@ -3,7 +3,7 @@
 	alloc-diff alloc-report-test arch-kpi-check arch-kpi-report arity-spec-check arm-check-test \
 	bop-arity-check-test bop-callbacks-check bop-callbacks-test bop-features-check-test bop-share-check-test \
 	builtin-method-tables-check builtin-method-tables-regen c-costs check cident entry-names-check \
-	gate gate-bench gate-costs gate-full gate-legs gate-optcarrot gate-rubyboy gate-test gate-tool-test \
+	frontend-link-check gate gate-bench gate-costs gate-full gate-legs gate-optcarrot gate-rubyboy gate-test gate-tool-test \
 	hooks imemo-shadow-corpus imemo-shadow-test implied-calls-test incremental-bench incremental-test \
 	line-map-check lower-rows-check magic-comment-test method-table-check node-fields-check \
 	plan-check-test poly-cold-test repr-check-test repr-diff route-audit run-scale-test c-scale-test runtime-gvar-check \
@@ -341,7 +341,7 @@ gate-test:
 # under the gate's job server (they took 181 s one after another, the
 # longest of the gate's legs; spin-check alone is 72 s).
 gate-props:
-	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test run-test traits-check-test ty-setter-check node-fields-check route-audit entry-names-check arch-kpi-check imemo-shadow-test bop-arity-check-test bop-features-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
+	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test run-test traits-check-test ty-setter-check node-fields-check route-audit entry-names-check arch-kpi-check frontend-link-check imemo-shadow-test bop-arity-check-test bop-features-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
 .PHONY: process-clock-test
 process-clock-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@CC="$(CC)" REF_RUBY="$(REF_RUBY)" ruby tools/process_clock_test.rb $(SPINEL)
@@ -409,6 +409,14 @@ arch-kpi-check:
 
 arch-kpi-report:
 	@ruby tools/arch_kpi_check.rb --report
+
+# Link-time frontend -> codegen symbol boundary (#20000): Frontend objects must
+# not reference external symbols defined in codegen*.o unless tracked in
+# tools/frontend_link.allow (catches raw extern prototypes without #include).
+FRONTEND_LINK_OBJS = $(filter %.o,$(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(INLINE_RBS_LIBS) $(PLATFORM_OBJ))
+frontend-link-check: $(FRONTEND_LINK_OBJS)
+	@NM="$(NM)" ruby tools/frontend_link_check.rb -- $(FRONTEND_LINK_OBJS)
+	@CC="$(CC)" NM="$(NM)" ruby tools/frontend_link_check_test.rb >/dev/null
 
 # Every call target lookup goes through call_target (call_plan.c), unless
 # tools/route_audit.allow records why the function surveys a name directly.

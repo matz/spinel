@@ -7596,10 +7596,17 @@ static int emit_hash_merge_general(Compiler *c, int id, int recv, int arg, TyKin
     free(rb.p); free(ab.p);
     return 1;
   }
-  buf_puts(b, "sp_poly_hash_merge("); emit_boxed(c, recv, b); buf_puts(b, ", ");
+  /* a receiver made here is held by nothing while the argument is */
+  int tm = operand_may_allocate(c, recv) && operand_may_allocate(c, arg) ? ++g_tmp : 0;
+  if (tm) {
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tm, " ", b);
+    buf_printf(b, "sp_poly_hash_merge(_t%d, ", tm);
+  }
+  else { buf_puts(b, "sp_poly_hash_merge("); emit_boxed(c, recv, b); buf_puts(b, ", "); }
   if (!ty_is_hash(at)) buf_puts(b, "sp_poly_hash_merge_arg(");
   emit_boxed(c, arg, b);
   buf_puts(b, ty_is_hash(at) ? ")" : "))");
+  if (tm) buf_puts(b, "; })");
   return 1;
 }
 

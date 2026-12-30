@@ -14124,10 +14124,11 @@ static int cvb_splat_takes(Compiler *c, const char *bn, const char *m, int cls_t
           (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m)));
 }
 /* The receivers cvb_split takes: a value read or made (a sequence's,
-   `(f; m)`, too), not a constant (its call is the class's own) nor self */
+   `(f; m)`, too), not self nor a constant that names a class (its call is
+   the class's own: cvb_split takes a constant only where it is a boxed value) */
 static int cvb_recv_kind(NodeKind k) {
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
-         k == NK_ClassVariableReadNode || k == NK_CallNode || k == NK_ParenthesesNode;
+         k == NK_ClassVariableReadNode || k == NK_CallNode || k == NK_ParenthesesNode || k == NK_ConstantReadNode;
 }
 /* No class value answers m in the dispatch of a Class-typed receiver: no
    program class has the class method, and every Class lacks the method in
@@ -14396,6 +14397,12 @@ static int cvb_ret_made_by_index(Compiler *c, TyKind t) {
   const char *root = k >= 0 && k < c->nclasses ? comp_super_builtin_root(c, k, &self) : NULL;
   return !root || sp_streq(root, "Struct") || sp_streq(root, "Data") || builtin_cmethod_known(root, "[]");
 }
+/* How many builtin classes the facts rs say the value may be an instance of */
+static int cls_set_kinds(const ClsSet *rs) {
+  int n = 0;
+  if (rs->bv) for (int i = 0; i < CORE_N; i++) n += cls_bk_has(rs, i);
+  return n;
+}
 /* May the receiver of call id, a `[]`, be an instance that `[]` indexes: by the facts rs (NULL where they say nothing) a
    Hash, a Proc, an OpenStruct or a program's own? A Class object and a Hash in one place (a Rack env held beside a page
    class, or Dir) is an index far more often than a class method's call.
@@ -14407,9 +14414,7 @@ static int cvb_may_be_indexed(Compiler *c, int id, const ClsSet *rs) {
       !cvb_ret_made_by_index(c, sc->ret_rbs_type) && !ty_is_array(sc->ret_rbs_type) && !ty_is_hash(sc->ret_rbs_type) && cvb_is_returned(c, id)) return 1;
   if (!rs) return 0;
   /* (a set of every kind of value is no evidence either: `fk = Fiber; fk = nil if x` says no more of fk) */
-  int kinds = 0;
-  if (rs->bv) for (int i = 0; i < CORE_N; i++) kinds += cls_bk_has(rs, i);
-  if (kinds > CORE_N / 2) return 0;
+  if (cls_set_kinds(rs) > CORE_N / 2) return 0;
   if (rs->os || rs->pr || (rs->bv && cls_bk_has(rs, CORE_HASH))) return 1;
   for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++)
     if (cls_set_has(rs, k) && call_target(c, id, k, "[]", 0, NULL) >= 0) return 1;
@@ -14428,13 +14433,40 @@ static int cvb_may_be_indexed(Compiler *c, int id, const ClsSet *rs) {
    class's Class object and a builtin's (a value Marshal.load answers)? No
    class value of one family is seen to reach it then. */
 static int cvb_set_any_class(Compiler *c, const ClsSet *rs) {
-  if (!rs || !rs->bc) return 0;
+  if (!rs || !rs->bc || cls_set_kinds(rs) <= CORE_N / 2) return 0;
   for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++) {
     const ClassInfo *ki = &c->classes[k];
     if (!ki->name || ki->is_singleton_of || comp_class_is_module(c, ki)) continue;
     if (!cls_set_has(rs, k + c->cls_fact_ncls)) return 0;
   }
   return 1;
+}
+/* Is recv a constant or a local written once, with a class a `Class.new` on a value makes
+   (`K = y(Class) { |v| v }.new(Sub)`, desugar_class_value_record_builders)? The facts have it as any value. */
+static int cvb_holds_made_class(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int v = recv, n = 0;
+  for (int hop = 0; hop < 4; hop++) {
+    const char *nm = nt_str(nt, v, "name");
+    if (nm && nt_kind(nt, v) == NK_ConstantReadNode) v = nt_ref(nt, const_single_write(c, nm), "value");
+    /* (the local a split of its own reads the receiver into) */
+    else if (nm && nt_kind(nt, v) == NK_LocalVariableReadNode && strncmp(nm, "__cvr_", 6) == 0)
+      v = nt_ref(nt, comp_lvw_first_sc(c, c->nscope[v], nm), "value");
+    else if (nt_kind(nt, v) == NK_LocalVariableReadNode) v = local_sole_write(c, v);
+    else break;
+    if (v < 0) return 0;
+  }
+  const int *st = nt_kind(nt, v) == NK_ParenthesesNode ? nt_arr(nt, nt_ref(nt, v, "body"), "body", &n) : NULL;
+  const char *held = n == 2 && nt_kind(nt, st[0]) == NK_LocalVariableWriteNode ? nt_str(nt, st[0], "name") : NULL;
+  if (!held || strncmp(held, "__cvr_", 6) != 0) return 0;
+  for (int f = st[1]; nt_kind(nt, f) == NK_IfNode; ) {
+    int an = 0;
+    const int *as = nt_arr(nt, nt_ref(nt, f, "statements"), "body", &an);
+    if (an > 0 && infer_type(c, as[an - 1]) == TY_CLASS) return 1;
+    const int *es = nt_arr(nt, nt_ref(nt, nt_ref(nt, f, "subsequent"), "statements"), "body", &an);
+    f = an > 0 ? es[an - 1] : -1;
+  }
+  return 0;
 }
 static int cvb_builtin_sub_takes(Compiler *c, int id, const ClsSet *rs, int k, const char *nm) {
   static const char *const roots[] = { "String", "Array", "Hash", "Range", "Time", NULL };
@@ -14710,6 +14742,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (!ty_is_untyped(dty) && dty != TY_CLASS) return 0;
   }
   TyKind rty = infer_type(c, recv);
+  if (rty != TY_POLY && nt_kind(nt, recv) == NK_ConstantReadNode) return 0;
   /* a Class-typed one only for a constant's name written out, a reflection
      its dispatch lacks, or where the dispatch answers no class value: no
      program class has the class method and no Class has the method
@@ -14763,6 +14796,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     const BuiltinClass *row = builtin_class_at(bval[i]);
     const char *bn = row ? row->name : NULL;
     if (makes && bn && !cvb_new_undispatched(bn)) continue;
+    if (bn && sp_streq(bn, "Hash") && nt_int(nt, id, "cvr_split", 0)) continue;   /* (its arm is taken) */
     /* not Kernel.gets or Kernel.readline where none of Kernel's is compiled
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
@@ -14819,7 +14853,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   int nsub = 0;
   /* (not for `[]` on a value that may be any class, as Marshal's: nearly every `x[k]` is an index, and an arm on
      each subclass at each one only grew the C and joined the maker's value to what the index answers) */
-  if (rs0 && sp_streq(nm, "[]") && cvb_set_any_class(c, rs0)) rs0 = NULL;
+  if (rs0 && sp_streq(nm, "[]") && cvb_set_any_class(c, rs0) && !cvb_holds_made_class(c, recv)) rs0 = NULL;
   for (int k = 0; rs0 && !reflect && k < c->nclasses; k++) nsub += cvb_builtin_sub_takes(c, id, rs0, k, nm);
   int nnat = 0, native = is_new_name(nm) && !reflect && !splat && nt_ref(nt, id, "block") < 0 && nt_int(nt, id, "cvb_split", 0) != 2;
   for (int k = 0; native && k < c->nclasses; k++) nnat += cvb_native_takes(c, id, rs0, k);
@@ -15047,6 +15081,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       }
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      nt_node_set_int(nt, arm, "cvr_split", 0);
       /* The call on the constant has its own return type, as in GC.count. */
       nt_node_set_int(nt, arm, "enum_own", 0);
       nt_node_set_int(nt, arm, "enum_cls_own", 0);
@@ -15285,7 +15320,8 @@ static int desugar_class_value_builtin_cmethod_run(Compiler *c) {
           SP_VEC_ENSURE(ad->cvb.cvr_calls, ad->cvb.ccvr, ad->cvb.ncvr + 1, 16);
           ad->cvb.cvr_calls[ad->cvb.ncvr++] = id;
         }
-        continue;
+        /* (past its Hash arm, `k[a: 1]` may still be on a class below a builtin) */
+        if (changed || !sp_streq(nm, "[]")) continue;
       }
       if (!cvb_recv_kind(nt_kind(nt, recv)) || cvb_block_kept(nt, id) || nt_safe_nav(nt, id)) continue;
       if (nb < 0) {

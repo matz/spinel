@@ -758,7 +758,7 @@ const char *conv_builtin_class_name(TyKind t) {
   if (t == TY_REGEX) return "Regexp";
   return "Object";
 }
-/* conv_to_ary_impossible, obj_no_to_str, and conv_to_ary_misfit are defined in call_plan.c. */
+/* obj_no_to_str and conv_to_ary_misfit are defined in call_plan.c. */
 
 /* find_index { |x| cond } / index { |x| cond } / rindex { |x| cond } on an
    array of kind `k` ("Int", ..., "Poly") - the index or nil (rindex scans

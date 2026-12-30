@@ -50,6 +50,20 @@ typedef pid_t rb_pid_t;
    RACC_INFO_VERSION) */
 #define STRINGIZE(expr) STRINGIZE0(expr)
 #define STRINGIZE0(expr) #expr
+#define PRI_SIZE_PREFIX "z"
+#define PRIdSIZE PRI_SIZE_PREFIX "d"
+#define PRIiSIZE PRI_SIZE_PREFIX "i"
+#define PRIoSIZE PRI_SIZE_PREFIX "o"
+#define PRIuSIZE PRI_SIZE_PREFIX "u"
+#define PRIxSIZE PRI_SIZE_PREFIX "x"
+#define PRIXSIZE PRI_SIZE_PREFIX "X"
+#define PRI_PTRDIFF_PREFIX "t"
+#define PRIdPTRDIFF PRI_PTRDIFF_PREFIX "d"
+#define PRIiPTRDIFF PRI_PTRDIFF_PREFIX "i"
+#define PRIoPTRDIFF PRI_PTRDIFF_PREFIX "o"
+#define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
+#define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
+#define PRIXPTRDIFF PRI_PTRDIFF_PREFIX "X"
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
@@ -305,8 +319,10 @@ typedef struct rb_data_type_struct {
     void *data;
     VALUE flags;
 } rb_data_type_t;
-#define RUBY_TYPED_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
-#define RUBY_TYPED_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
+#define RUBY_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_TYPED_DEFAULT_FREE RUBY_DEFAULT_FREE
+#define RUBY_TYPED_NEVER_FREE RUBY_NEVER_FREE
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
 

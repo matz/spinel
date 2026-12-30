@@ -134,7 +134,7 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
             size_t m = (size_t)(p - modifier);
             int integer = conversion && strchr("diuxXo", conversion);
             int real = conversion && strchr("eEfFgGaA", conversion);
-            if (!(integer && ((m == 1 && strchr("lhz", *modifier)) ||
+            if (!(integer && ((m == 1 && strchr("lhzt", *modifier)) ||
                               (m == 2 && (*modifier == 'l' || *modifier == 'h') && modifier[1] == *modifier))) &&
                 !(real && m == 1 && (*modifier == 'L' || *modifier == 'l')))
                 sp_raise_cls("ArgumentError", "unsupported rb_sprintf length");
@@ -160,7 +160,11 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
                     star == 1 ? snprintf(piece, sizeof piece, spec, widths[0], arg) : snprintf(piece, sizeof piece, spec, arg))
         switch (conversion) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
-            if (size_t_arg) n = PIECE(va_arg(args, size_t));
+            if (*modifier == 't' && (conversion == 'd' || conversion == 'i'))
+                n = PIECE(va_arg(args, ptrdiff_t));
+            else if (*modifier == 'z' && (conversion == 'd' || conversion == 'i'))
+                n = PIECE(va_arg(args, ssize_t));
+            else if (size_t_arg) n = PIECE(va_arg(args, size_t));
             else if (longs >= 2) n = PIECE(va_arg(args, long long));
             else if (longs == 1) n = PIECE(va_arg(args, long));
             else { (void)short_arg; n = PIECE(va_arg(args, int)); }

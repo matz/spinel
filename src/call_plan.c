@@ -33056,21 +33056,11 @@ int cplan_send_kernel_fn(Compiler *c, int id) { return send_kernel_fn_of(c, id, 
 
 /* May the boxed receiver recv be an instance of a class without Kernel's `name`: a blank slate, or a class that
    undefines it? A class the receiver's class facts exclude is not one (cplan_self_may_lack_kernel is the same for
-   self, whose class is any). */
+   self, whose class is any). Nor is a BasicObject made directly: emit_boxed_blank_slate_guard raises for it ahead
+   of the call. */
 static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++)
-    if ((class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, nm)) && !cls_fact_excludes(c, recv, k)) return 1;
-  int n = 0;
-  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &n);
-  for (int i = 0; i < n; i++) {
-    if (!nt_name_is(c->nt, ids[i], SYM_BASIC_OBJECT)) continue;
-    /* (the superclass of a `class X < BasicObject` is that class's blank slate, which the loop above has) */
-    int is_super = 0, nc = 0;
-    const int *cls = nt_nodes_of_kind(c->nt, NK_ClassNode, &nc);
-    for (int q = 0; q < nc && !is_super; q++) is_super = nt_ref(c->nt, cls[q], "superclass") == ids[i];
-    if (!is_super) return 1;
-  }
-  return 0;
+  int one;
+  return cplan_kernel_lacking_classes(c, recv, nm, &one, 1) != 0;
 }
 /* See call_plan.h. */
 int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap) {
@@ -33080,17 +33070,6 @@ int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *o
       if (n == cap) return -1;
       out[n++] = k;
     }
-  /* (a BasicObject made directly is no class of the program's: unknown) */
-  if (recv_may_lack_kernel(c, recv, name) && n == 0) return -1;
-  int nb = 0;
-  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &nb);
-  for (int i = 0; i < nb; i++) {
-    if (!nt_name_is(c->nt, ids[i], SYM_BASIC_OBJECT)) continue;
-    int is_super = 0, nc = 0;
-    const int *cls = nt_nodes_of_kind(c->nt, NK_ClassNode, &nc);
-    for (int q = 0; q < nc && !is_super; q++) is_super = nt_ref(c->nt, cls[q], "superclass") == ids[i];
-    if (!is_super) return -1;
-  }
   return n;
 }
 /* cplan_send_kernel_io_split's, for a function that the builtin classes base and base2 (NULL: none) and those below

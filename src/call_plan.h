@@ -2846,8 +2846,8 @@ int cplan_send_kernel_fiber_split(Compiler *c, int id);
    (`x.include?(k: 1)` on an Array)? The dispatch then holds that Hash beside the keyword values. */
 int cplan_poly_kwh_operand(const char *name, int argc);
 /* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
-   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
-   all classes of the program's (a BasicObject made directly). */
+   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap. A
+   BasicObject made directly is not among them: emit_boxed_blank_slate_guard raises for it ahead of the call. */
 int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap);
 extern int g_kernel_send_arm;
 /* The send call whose dispatch's default arm is being written (emit_poly_builtin_default), or -1: the classes of

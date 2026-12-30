@@ -14912,6 +14912,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       }
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      /* The call on the constant has its own return type, as in GC.count. */
+      nt_node_set_int(nt, arm, "enum_own", 0);
+      nt_node_set_int(nt, arm, "enum_cls_own", 0);
       /* (an arm that is there on the chance, a boxed value's or one beside another receiver that can answer the
          call: one the emitter has no form for, Encoding.find's of `rows.find { |r| .. }` with no name or GC.config,
          raises where it runs, emit_call_builtin_split_arm) */

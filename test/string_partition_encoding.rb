@@ -11,10 +11,11 @@ p "a\xffb".b.rpartition("a").map(&:encoding)
 p "a\xffb".b.partition("".b).map(&:encoding)
 p "a\xffb".b.rpartition("".b).map(&:encoding)
 
-a = "ab".b.partition("z")
-p a[1].equal?(a[2]), a[0].equal?("ab".b)
-b = "ab".b.rpartition("z")
-p b[0].equal?(b[1]), b[2].equal?("ab".b)
+receiver = "ab".b
+a = receiver.partition("z")
+p a[1].equal?(a[2]), a[0].equal?(receiver)
+b = receiver.rpartition("z")
+p b[0].equal?(b[1]), b[2].equal?(receiver)
 
 [["a\xffb".b, "é"], ["é", "\xff".b]].each do |s, sep|
   begin

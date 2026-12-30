@@ -12,7 +12,6 @@
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
-#include "analyze_internal.h"   /* anh_* */
 
 /* The class value of builtin class `name`, as the compiler writes it: the
    reopening's class index when the program reopens the class, the index the
@@ -1626,6 +1625,7 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
     buf_printf(b, "int _root%d = _cr%d.cls_id != %d; ", t, t, builtin_class_id("BasicObject"));
   buf_puts(b, "switch (");
   emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
+  int own = key ? const_get_leaves_open(c) : 0;
   for (int k = 0; k < c->nclasses; k++) {
     int kc = -1;
     const char *kk = key && c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
@@ -1637,6 +1637,7 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
     if (match) buf_printf(b, " _ok%d = 1;", t);
     buf_puts(b, " break;");
   }
+  if (own) const_get_leaves_end();
   buf_puts(b, " default: break; } ");
   if (library_slot && const_has_flag(library_slot)) buf_printf(b, "_ok%d &= cst_%s__set; ", t, key);
   buf_printf(b, "if (!_ok%d", t);
@@ -1912,6 +1913,10 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
   buf_printf(b, "sp_int _k%d = ", tv);
   emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, qm), b);
   buf_puts(b, "; ");
+  /* Bignum calls use separate copies of Integer methods, but the
+     presence query uses Integer's visibility and definition order. */
+  int ik = comp_core_class(c, CORE_INTEGER);
+  if (ik >= 0) buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) _k%d = %d; ", tv, tv, ik);
   /* an include_all only the run time knows: read once */
   NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;

@@ -243,6 +243,7 @@ struct LoadRecord {
   unsigned char names_off, off_at[15];
   unsigned char names_text_any;   /* ...a class_eval of a text the first step did not read, and names_else_any another cause */
   unsigned char names_else_any;
+  unsigned char names_code_any;   /* ...and another cause than an attr_* of a computed name, whose methods run no code */
   int code_ask;                   /* the asks elab_code_may_redefine made, and whether one is on: its memo keys */
   unsigned char code_asking;
   const ElabMade *more[2];        /* ...and while it is on, the names the walk's macros made, which names does not hold */
@@ -506,6 +507,12 @@ struct LoadRecord {
   ElabReqCache req_cache;    /* cross-region unconditional-require matrix (elab_req_before / elab_loaded_after) */
   ElabSuperCache super_cache; /* (elab_superclass_file) */
   struct { unsigned long hgen; unsigned mix; int n, ans; } kern_ahead;   /* lr_kernel_ahead_somewhere memo */
+  struct {
+    unsigned long hgen;
+    unsigned mix, shape;
+    int nhist, n;
+    struct LrInstSpan { int kept, n; const LrDef *v[8]; } *of;   /* [n] by class, its answer where kept (one of more than 8 versions is not) */
+  } init_span;               /* elab_instance_span's answers for initialize */
   struct {
     unsigned long hgen;
     unsigned shape, pgen;

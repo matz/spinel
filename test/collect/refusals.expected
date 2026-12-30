@@ -2434,6 +2434,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_through_an_alias.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_through_an_alias.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_run_by_instance_eval_send.rb [default] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_run_by_instance_eval_send.rb [promote] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_string_parameter_a_default_holds.rb [default] rc=1
 spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -6006,6 +6010,14 @@ spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass misma
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
 == test/reject/superclass_mismatch_send_const_set.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
+== test/reject/superclass_path_multi_assigned.rb [default] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/superclass_path_multi_assigned.rb [promote] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1

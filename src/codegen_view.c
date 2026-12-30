@@ -84,7 +84,7 @@ static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
 static int view_proc_params_depth;
 
-ArmCtx g_arm = { -1, -1, 0, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1 };
+ArmCtx g_arm = { -1, -1, 0, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1, 0, -1, NULL };
 
 /* Argument-hoist overrides: emit_args_filled pre-evaluates GC-hazardous
    call arguments into rooted temps; emit_expr then substitutes the temp
@@ -427,6 +427,13 @@ int view_push_root_arm(int cid) {
 int view_push_at_checked(int id) {
   int tok = view_save_arm();
   g_arm.at_checked = id;
+  return tok;
+}
+
+int view_push_ext_recv(int recv, const char *name) {
+  int tok = view_save_arm();
+  g_arm.ext_recv = recv;
+  g_arm.ext_name = name;
   return tok;
 }
 

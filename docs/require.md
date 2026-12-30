@@ -66,6 +66,7 @@ These are provided by Spinel but, like CRuby, only after their `require`:
 | `require "pathname"` | `Pathname` | uninitialized constant |
 | `require "pathname"` | `Pathname()` (the `Kernel` conversion method) | `NoMethodError` |
 | `require "io/console"` | `IO#winsize`, `IO#winsize=`, `IO#raw`, `IO#raw!`, `IO#noecho`, `IO#cooked`, `IO#cooked!`, `IO#getch`, `IO.console` (refused at compile time: `IO#echo=`, `IO#echo?`, `IO#getpass`, `IO#iflush` and the other methods io/console adds) | `NoMethodError` |
+| `require "io/console/size"` | `IO.console_size`, `IO.default_console_size` | `NoMethodError` |
 | `require "time"` | `Time#iso8601`, `Time.parse`, `Time.strptime` | `NoMethodError` |
 | `require "bigdecimal"` | `BigDecimal`, `BigDecimal()` (a minimal subset: see `packages/bigdecimal/bigdecimal.rb`) | `NoMethodError` (`BigDecimal()`) |
 

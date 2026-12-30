@@ -1507,6 +1507,9 @@ void emit_member_names(const ClassInfo *cls, Buf *b);   /* a Struct's or Data's 
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
+/* The statements that run the arguments of a call of an attr reader and raise CRuby's ArgumentError where they
+   come to any: a `*` or `**` counts what it holds when the call runs. */
+void emit_reader_argument_check(Compiler *c, int id, Buf *b);
 int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt, int argc, const int *argv, Buf *b);
 void emit_operands_for_effect_isolated(Compiler *c, int recv, int argc, const int *argv, Buf *b);
 int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b);   /* call id of an attribute's reader (takes 0) or writer (1) written with another count: its operands (recv -1 where the caller has run it), then the ArgumentError. 0 where the count fits, or only the run tells it */
@@ -2606,6 +2609,8 @@ const char *mc_ring_setf(Compiler *c, const char *fmt, ...) __attribute__((forma
 /* The scope a #deconstruct call on class cid runs, through an alias
    (codegen.c) */
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls);
+/* May an instance of class i answer an array pattern's #deconstruct through its method_missing alone? */
+int comp_deconstruct_missing(Compiler *c, int i);
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_callable(Compiler *c, int mi);
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b);
@@ -2655,6 +2660,7 @@ int eq_family(TyKind t);
    class_is_builtin_module_reopen, and class_is_builtin_class_reopen are declared
    in compiler.h (defined in analyze_util.c). */
 int module_has_guarded_mixin(Compiler *c, int mod);
+int main_extends_module(Compiler *c, int mod);
 int class_module_guarded(Compiler *c, int k, int mod);
 int emit_anc_forms(Compiler *c, int mod, int (*emit)(Compiler *, void *, Buf *), void *ud, Buf *b, int *wrote);
 void emit_method_call(Compiler *c, int id, Buf *b);
@@ -2681,6 +2687,8 @@ int emit_takewhile_with_index(Compiler *c, int id, Buf *b);
 int emit_transform_hash_expr(Compiler *c, int id, Buf *b);
 int emit_bsearch_expr(Compiler *c, int id, Buf *b);
 int emit_poly_uniq_block(Compiler *c, int id, Buf *b);
+/* Is receiver r of a call the members of another value read into an Array for it? */
+int recv_holds_members(Compiler *c, int r);
 int emit_gsub_block_expr(Compiler *c, int id, Buf *b);
 int emit_sum_block_expr(Compiler *c, int id, Buf *b);
 int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b);
@@ -3354,10 +3362,12 @@ int view_push_core_class_is(Compiler *c, int node, int bid);
 const char *view_core_class_is(Compiler *c, int node, unsigned reads);
 unsigned view_class_is_read(int tok);
 /* A String bang's builtin transform borrows its wrapper's receiver.
-   A substitution block publishes its own match temp back to that wrapper. */
+   A substitution block publishes its own match temp back to that wrapper.
+   match_decl holds the wrapper's declaration when the loop can run
+   inside a nested statement expression. */
 typedef struct {
   char plain[64];
-  int nil_tested, own_match, matched;
+  int nil_tested, own_match, matched, match_decl;
   int handle, bytes, length;
 } StrTransform;
 int view_push_str_transform(Compiler *c, int id, StrTransform *t);
@@ -3425,7 +3435,8 @@ typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, facts_call, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; int at_checked; int root_split; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; int at_checked; int root_split;
+                 int ext_recv; const char *ext_name; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */
@@ -3444,6 +3455,16 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 int view_push_native_handle(int node);
 /* The builtin index read already guarded for #at or an endpoint query. */
 int view_push_at_checked(int id);
+/* the arm context with the boxed receiver of a call of the name asked for a host's own method (sp_ext_sub_recv);
+   -1 and NULL for none */
+int view_push_ext_recv(int recv, const char *name);
+int ext_sub_receiver(Compiler *c, int id, const char **name);
+int ext_sub_ahead(Compiler *c, int recv);
+int ext_sub_receiver_now(Compiler *c, int recv);
+int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b);
+void emit_ext_keyword_checks(Compiler *c, int ci, int si, const char *kw, Buf *b);
+void emit_ext_param_back(unsigned long long back, const char *const *slots, const char *res, Buf *b);
+void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
 void view_push_builtin_probe(int id, int *hit);
 int view_push_gap_watch(int id, int *hit);
@@ -4009,6 +4030,7 @@ int brk_wrapper_light(Compiler *c, int id);
    the light wrapper `to` around the switch; t numbers the scope's names. */
 void emit_brk_arm_scope(int t, const char *to, Buf *b);
 int brk_wrapper_surely_light(Compiler *c, int id);
+int is_lazy_run_region(Compiler *c, int id);   /* a fused lazy chain's terminal whose loop may stand in an ensure region (lazy_pipe_region_open) */
 int is_enum_stream_walk(Compiler *c, int id);
 int is_enum_pull_walk(Compiler *c, int id);
 void emit_array_splice(Compiler *c, int id, int recv, TyKind rt, int start_node, int len_node, int range_node, int rhs_node, Buf *b);

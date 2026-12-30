@@ -261,4 +261,57 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
      "--rev HEAD --report reports exact counts across codegen and non-codegen files (#{err})")
 end
 
+# --base: only what the change adds is judged, and over a ceiling only.
+Dir.mktmpdir("spinel-arch-kpi-base-") do |dir|
+  git = ->(*a) { system("git", "-C", dir, "-c", "user.email=t@local", "-c", "user.name=t", "-c", "commit.gpgsign=false", *a, out: File::NULL) or raise "git #{a.first} failed" }
+  call = ->(n) { "void f(Compiler *c, int x) {\n#{"  (void)comp_ntype(c, x);\n" * n}}\n" }
+  put = lambda do |path, text|
+    File.binwrite(File.join(dir, path), text)
+    git.("add", path)
+  end
+  ceiling = ->(n) { File.binread(File.join(dir, "tools/arch_kpi.baseline")).sub(/^(cg_comp_ntype\s+)\d+/, "\\1#{n}") }
+  %w[src tools].each { |d| FileUtils.mkdir_p(File.join(dir, d)) }
+  git.("init", "-q", "-b", "master")
+  put.("src/codegen_a.c", call.(2))
+  put.("src/codegen_b.c", "int b;\n")
+  run_kpi("--root", dir, "--update")
+  put.("tools/arch_kpi.baseline", ceiling.(3))
+  git.("commit", "-q", "-m", "base")
+  staged = -> { run_kpi("--root", dir, "--staged", "--base", "HEAD") }
+
+  put.("src/codegen_b.c", call.(1))
+  _, err, st = staged.()
+  ok(st.success? && err.include?("cg_comp_ntype: this change adds 1 (src/codegen_b.c +1), 3 of 3") && !err.include?("FAIL"),
+     "--base warns of what a change adds within the ceiling (#{err})")
+  put.("src/codegen_b.c", call.(2))
+  _, err, st = staged.()
+  ok(!st.success? && err.include?("FAIL cg_comp_ntype: this change adds 2 (src/codegen_b.c +2), 4 of 3"), "--base refuses a change that goes over the ceiling (#{err})")
+  put.("src/codegen_a.c", "int a;\n")
+  _, err, st = staged.()
+  ok(st.success? && err.empty?, "--base is silent where a call moves to another file (#{err})")
+  put.("src/codegen_a.c", call.(2))
+  git.("commit", "-q", "-m", "master goes over its ceiling")
+  put.("src/codegen_c.c", "int c;\n")
+  _, err, st = staged.()
+  ok(st.success? && err.empty?, "--base passes an unrelated change on a tree over its ceiling (#{err})")
+  put.("src/codegen_c.c", call.(1))
+  _, _, st = staged.()
+  ok(!st.success?, "--base refuses a change that adds to a count already over its ceiling")
+  put.("tools/arch_kpi.baseline", ceiling.(5))
+  _, err, st = staged.()
+  ok(st.success? && err.include?("ceiling of cg_comp_ntype raised 3 -> 5"), "--base warns of a raised ceiling (#{err})")
+  git.("reset", "-q", "--hard", "HEAD")
+
+  # A merge of a master over its ceiling: what it brings is there on one side.
+  git.("switch", "-q", "-c", "side", "HEAD~1")
+  put.("src/codegen_d.c", "int d;\n")
+  git.("commit", "-q", "-m", "side")
+  git.("merge", "-q", "--no-commit", "--no-ff", "master")
+  _, _, one = staged.()
+  _, err, two = run_kpi("--root", dir, "--staged", "--base", "HEAD", "--base", "MERGE_HEAD")
+  ok(!one.success? && two.success? && err.empty?, "--base for each side passes a merge that adds nothing itself (#{err})")
+  _, err, st = run_kpi("--root", dir, "--base", "HEAD")
+  ok(!st.success? && err.include?("needs --staged or --rev"), "--base alone is refused")
+end
+
 exit($failed ? 1 : 0)

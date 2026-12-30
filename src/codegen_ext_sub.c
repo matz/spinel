@@ -1,0 +1,480 @@
+/* codegen_ext_sub.c -- calls on an object that a host's class makes.
+
+   A host of a program with --ext-class can make a class of its own under
+   Array, Hash, String or Time. Its object is the builtin value to compiled
+   code, so a call here runs the builtin method where CRuby runs the one of
+   the class. The host raises there: the receiver of the call is asked first
+   (ext_sub_receiver), and an argument that a thunk copies, which has no class
+   after that, is asked for each name the method can call on it
+   (ext_param_names). */
+#include "codegen_internal.h"
+#include "call_plan.h"
+
+int enum_call_blockless_enumerator(const NodeTable *nt, int id);   /* builtin_names.c */
+
+/* Is receiver recv a variable? It is asked ahead of the call, which can write it (`x.squeeze!`). */
+int ext_sub_ahead(Compiler *c, int recv) {
+  NodeKind k = nt_kind(c->nt, recv);
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||
+         k == NK_GlobalVariableReadNode || k == NK_ConstantReadNode || k == NK_SelfNode;
+}
+/* What receiver recv holds, where that can be an object of a host's class: EXT_BOX a boxed value, also a local whose
+   slot is boxed, read as what a test ahead found in it (`case x when String then x.size`); EXT_TEXT a String's handle,
+   EXT_BYTES the bytes of a String that can be a handle's (`(f ? s : "a").size`), which lead back to it, and EXT_LIST a
+   general Array or Hash, which the host's own object is, of a variable or a method of the program. An Array or a Hash
+   of one kind is a copy of the host's (ext_thunk_arg). */
+enum { EXT_NONE, EXT_BOX, EXT_TEXT, EXT_BYTES, EXT_LIST };
+/* Can the String that expression id answers be an object it was given? A String's own methods make a new one of no
+   class, with the bytes of the receiver at times (`to_s`), but for those that answer the receiver. */
+static int ext_answers_given(Compiler *c, int id) {
+  static const char *const self[] = { "<<", "concat", "replace", "insert", "prepend", "force_encoding", "clear", "freeze",
+    "itself", "then", "yield_self", "tap", "+@", NULL };
+  static const char *const plain[] = { "to_s", "to_str", "join", NULL };
+  const NodeTable *nt = c->nt;
+  id = nt_paren_single(nt, id);
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_InterpolatedStringNode || k == NK_StringNode) return 0;
+  if (k != NK_CallNode) return 1;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  if (cplan_user(c, id).mi >= 0 || recv < 0) return 1;
+  if (!name || str_in(name, plain)) return 0;
+  return repr_as_ty(c, recv) != TY_STRING || str_in(name, self) || name[strlen(name) - 1] == '!';
+}
+static int ext_sub_kind(Compiler *c, int recv) {
+  Repr r = repr_of(c, recv);
+  if (r.kind == RK_BOXED) return enum_call_blockless_enumerator(c->nt, recv) ? EXT_NONE : EXT_BOX;
+  if (nt_kind(c->nt, recv) == NK_LocalVariableReadNode) {
+    LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(c->nt, recv, "name"));
+    if (lv && repr_of_slot(c, lv).kind == RK_BOXED) return EXT_BOX;
+  }
+  if (r.as_ty == TY_STRING && (!ext_sub_ahead(c, recv) || !repr_is_strbuf(r)))
+    return !ext_answers_given(c, recv) ? EXT_NONE : repr_native_call_handle(c, recv) ? EXT_TEXT : EXT_BYTES;
+  if (nt_kind(c->nt, recv) == NK_CallNode) {
+    if (cplan_user(c, recv).mi < 0 && !call_is_field_read(c, recv)) return EXT_NONE;
+  }
+  else if (!ext_sub_ahead(c, recv) || nt_kind(c->nt, recv) == NK_SelfNode) return EXT_NONE;
+  if (r.as_ty == TY_STRING) return EXT_TEXT;
+  return r.as_ty == TY_POLY_ARRAY || r.as_ty == TY_POLY_POLY_HASH ? EXT_LIST : EXT_NONE;
+}
+/* Is receiver recv, as it is emitted here, one to ask? */
+int ext_sub_receiver_now(Compiler *c, int recv) {
+  int kind = ext_sub_kind(c, recv);
+  return kind == EXT_BOX ? repr_of(c, recv).kind == RK_BOXED : kind != EXT_NONE;
+}
+/* A class that a host of the program makes under Array, Hash, String or Time can have its own method of a builtin
+   name, which no call here reaches: the boxed receiver of a call is asked first (sp_ext_sub_recv). The receiver to ask
+   for node id, with the name in *name, or -1: a call emitted with the ones it is made on (`x.each_with_index.to_a`)
+   has the receiver of the nearest that is boxed. Not asked: a name no builtin class has, whose call raises for such a
+   value already; one of a boxed value whose method the host's hooks run (==, <=>, to_s); a call of the compiler's own; one in a package,
+   and in a builtins/ file any but `each`, as the C of CRuby calls no other; and one on the temp of a split walk, asked
+   where the temp is written (ext_name). */
+int ext_sub_receiver(Compiler *c, int id, const char **name) {
+  static const char *const hooked[] = { "==", "===", "<=>", "to_s", "inspect", NULL };
+  static const char *const compared[] = { "between?", "clamp", "!~", NULL };
+  const NodeTable *nt = c->nt;
+  if (!g_ext_classes || !*g_ext_classes || id < 0) return -1;
+  NodeKind k = nt_kind(nt, id);
+  int call = k == NK_CallNode;
+  if (!call && k != NK_IndexOrWriteNode && k != NK_IndexAndWriteNode && k != NK_IndexOperatorWriteNode) return -1;
+  int builtins = ext_def_in_builtins(nt, id);
+  if (an_file_in_package(nt, (int)nt_int(nt, id, "node_file", 0))) return -1;
+  if (!call) {
+    int recv = nt_ref(nt, id, "receiver");
+    *name = "[] []=";   /* (either of the two) */
+    return !builtins && recv >= 0 && ext_sub_kind(c, recv) ? recv : -1;
+  }
+  for (; id >= 0 && nt_kind(nt, id) == NK_CallNode; id = nt_ref(nt, id, "receiver")) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || !ext_sub_kind(c, recv)) continue;
+    const char *rn = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
+    if (rn && (strncmp(rn, "__enumrecv_", 11) == 0 || strncmp(rn, "__tosetr_", 9) == 0)) return -1;
+    const char *as = nt_str(nt, id, "orig_name");
+    if (!as) as = nt_str(nt, id, "written_name");
+    *name = as ? as : nt_str(nt, id, "name");
+    if (!*name || nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) return -1;
+    if (ext_sub_kind(c, recv) == EXT_BOX && str_in(*name, hooked)) return -1;
+    if (builtins && strcmp(*name, "each") != 0) return -1;
+    return builtin_method_known_any(*name) || builtin_object_method_known(*name) ||
+           extend_enumerable_name_index(*name) >= 0 || str_in(*name, compared) ? recv : -1;
+  }
+  return -1;
+}
+/* Receiver recv, asked for a method of the name (ext_sub_kind): its value, or with `ahead` the check alone, which stands
+   ahead of a call that can write the variable (`x.squeeze!`) */
+void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b) {
+  int kind = ext_sub_kind(c, recv);
+  if (kind == EXT_BOX) {
+    buf_puts(b, ahead ? "(void)sp_ext_sub_recv(" : "sp_ext_sub_recv(");
+    if (repr_of(c, recv).kind != RK_BOXED) emit_local_ref(c, recv, nt_str(c->nt, recv, "name"), b);
+    else emit_expr(c, recv, b);
+    buf_printf(b, ", \"%s\")", name);
+  }
+  else if (kind == EXT_BYTES) {
+    buf_puts(b, ahead ? "(void)sp_ext_sub_str(" : "sp_ext_sub_str(");
+    emit_expr(c, recv, b);
+    buf_printf(b, ", \"%s\")", name);
+  }
+  else {
+    int t = ++g_tmp;
+    buf_printf(b, "({ __auto_type _t%d = ", t);
+    if (kind == EXT_TEXT) emit_strbuf_handle_of(c, recv, b);
+    else emit_expr(c, recv, b);
+    buf_printf(b, "; sp_ext_sub_typed(_t%d, %s, \"%s\"); ", t,
+               kind == EXT_TEXT ? "SP_BUILTIN_STRBUF" :
+               repr_of(c, recv).as_ty == TY_POLY_ARRAY ? "SP_BUILTIN_POLY_ARRAY" : "SP_BUILTIN_POLY_POLY_HASH", name);
+    buf_printf(b, kind == EXT_TEXT && !native_handle_wanted(c, recv) ? "sp_strbuf_read(_t%d); })" : "_t%d; })", t);
+  }
+  if (ahead) buf_puts(b, "; ");
+}
+
+/* ---- what a method does with a parameter that is a copy ---- */
+
+/* the reads of each scope's locals, by scope, of the `count` nodes the program had then */
+static struct { Compiler *c; const int *par; int *head, *next, count; } ext_reads;
+
+/* What a local or a value of the walk holds of the host's object: the object itself, the thunk's copy of it, a copy
+   made on the way (a call's of another kind, `dup`), or what `to_a` and `to_h` make of a copy: a plain one in CRuby
+   too, so nothing that is done with it is another answer */
+enum { EXT_SELF, EXT_COPY, EXT_RECOPY, EXT_PLAIN };
+typedef struct { int si; const char *name; int holds; } ExtLocal;
+typedef struct { int call, si, holds; } ExtCall;
+typedef struct {
+  ExtLocal *v; int n, cap;
+  ExtCall *calls; int ncalls, ccap;
+  SpNameList names;   /* called on a copy */
+  int kept;           /* a copy goes where the host can meet it, or where this walk does not follow */
+  unsigned answers;   /* bits of what the method itself can answer: 1 << EXT_* */
+} ExtWalk;
+
+static int ext_is_copy(TyKind t) {
+  return (ty_is_array(t) && t != TY_POLY_ARRAY) || (ty_is_hash(t) && t != TY_POLY_POLY_HASH);
+}
+static int ext_def_param(const NodeTable *nt, const Scope *m, const char *what) {
+  int ps = m->def_node >= 0 && nt_kind(nt, m->def_node) == NK_DefNode ? nt_ref(nt, m->def_node, "parameters") : -1;
+  int n = 0;
+  if (ps < 0) return 0;
+  if (sp_streq(what, "block")) return nt_ref(nt, ps, what) >= 0;
+  nt_arr(nt, ps, what, &n);
+  return n;
+}
+static void ext_reads_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (ext_reads.c == c && ext_reads.count == nt->count) return;
+  free(ext_reads.head);
+  free(ext_reads.next);
+  ext_reads.c = c;
+  ext_reads.count = nt->count;
+  ext_reads.par = comp_parent_map(c);
+  ext_reads.head = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  ext_reads.next = sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+  for (int s = 0; s <= c->nscopes; s++) ext_reads.head[s] = -1;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_LocalVariableReadNode && k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
+        k != NK_LocalVariableAndWriteNode && k != NK_ForwardingSuperNode) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (!sc) continue;
+    int s = (int)(sc - c->scopes);
+    ext_reads.next[id] = ext_reads.head[s];
+    ext_reads.head[s] = id;
+  }
+}
+static void ext_walk_local(ExtWalk *w, int si, const char *name, int holds) {
+  LocalVar *lv = name ? scope_local(&ext_reads.c->scopes[si], name) : NULL;
+  if (!lv) { w->kept |= holds == EXT_COPY || holds == EXT_RECOPY; return; }
+  if (holds == EXT_SELF && ext_is_copy(lv->type)) holds = EXT_RECOPY;
+  for (int i = 0; i < w->n; i++)
+    if (w->v[i].si == si && w->v[i].holds == holds && sp_streq(w->v[i].name, name)) return;
+  if (w->n == w->cap) w->v = sp_xrealloc(w->v, sizeof *w->v * (size_t)(w->cap = w->cap ? w->cap * 2 : 8));
+  w->v[w->n++] = (ExtLocal){ si, name, holds };
+}
+/* A program method that call id surely runs, and the parameter its argument arg is: NULL where the walk cannot tell */
+static const char *ext_call_param(Compiler *c, int call, int args, int arg, int *mi) {
+  const NodeTable *nt = c->nt;
+  int n = 0, i = 0;
+  const int *av = nt_arr(nt, args, "arguments", &n);
+  if (nt_kind(nt, call) != NK_CallNode) return NULL;
+  CallPlan p = cplan_user(c, call);
+  if (p.dispatch != CP_DIRECT || p.mi < 0) return NULL;
+  const Scope *m = &c->scopes[*mi = p.mi];
+  while (i < n && av[i] != arg && nt_kind(nt, av[i]) != NK_SplatNode) i++;
+  if (i >= n || av[i] != arg || i >= m->nparams || (m->rest_idx >= 0 && i >= m->rest_idx) || ext_def_param(nt, m, "posts") ||
+      nt_kind(nt, arg) == NK_KeywordHashNode) return NULL;
+  return m->pnames[i];
+}
+/* Can a program method that call id may run, one the walk does not follow, take an argument as a copy? */
+static int ext_call_copies(Compiler *c, int call) {
+  const char *name = nt_str(c->nt, call, "name");
+  if (nt_kind(c->nt, call) != NK_CallNode || !name || cplan_user(c, call).mi < 0) return 0;
+  if (sp_streq(name, "new")) name = "initialize";
+  for (int s = 0; s < c->nscopes; s++) {
+    if (!c->scopes[s].name || !sp_streq(c->scopes[s].name, name)) continue;
+    for (int p = 0; p < c->scopes[s].nparams; p++) {
+      LocalVar *lv = scope_local(&c->scopes[s], c->scopes[s].pnames[p]);
+      if (lv && ext_is_copy(lv->type)) return 1;
+    }
+  }
+  return 0;
+}
+/* Is the value of the block of call id thrown away, as `each` does? */
+static int ext_block_dropped(Compiler *c, int call) {
+  static const char *const drops[] = { "each", "each_pair", "each_key", "each_value", "each_index", "each_with_index",
+    "reverse_each", "each_slice", "each_cons", "each_entry", "each_char", "each_byte", "each_line", "times", "upto",
+    "downto", "step", NULL };
+  return nt_kind(c->nt, call) == NK_CallNode && str_in(nt_str(c->nt, call, "name"), drops) && cplan_user(c, call).mi < 0;
+}
+/* Is node id in a lambda, or in a block that can run after its call, or in another thread or fiber? */
+static int ext_in_kept_block(Compiler *c, int id) {
+  static const char *const keeps[] = { "proc", "lambda", "new", "start", "fork", "define_method", "lazy", "trap", "at_exit",
+    "define_singleton_method", "to_enum", "enum_for", "set_trace_func", "add_observer", "define_finalizer", NULL };
+  const NodeTable *nt = c->nt;
+  for (int up = ext_reads.par[id]; up >= 0 && nt_kind(nt, up) != NK_DefNode; up = ext_reads.par[up]) {
+    if (nt_kind(nt, up) == NK_LambdaNode) return 1;
+    if (nt_kind(nt, up) != NK_BlockNode) continue;
+    int call = ext_reads.par[up];
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode || str_in(nt_str(nt, call, "name"), keeps)) return 1;
+    CallPlan p = cplan_user(c, call);
+    if (p.mi >= 0 && (p.dispatch != CP_DIRECT || ext_def_param(nt, &c->scopes[p.mi], "block"))) return 1;
+  }
+  return 0;
+}
+static void ext_walk_value(ExtWalk *w, int id, int holds);
+/* The method that node `at` is in answers the value of node id: to the host, and to the calls the walk came by */
+static void ext_walk_answer(ExtWalk *w, int id, int at, int holds) {
+  Compiler *c = ext_reads.c;
+  const Scope *sc = comp_scope_of(c, at);
+  int si = (int)(sc - c->scopes);
+  /* (a result of another kind is one more copy) */
+  if (holds == EXT_COPY && sc->ret != TY_POLY && sc->ret != repr_as_ty(c, id)) holds = EXT_RECOPY;
+  if (si == w->v[0].si) w->answers |= 1u << holds;
+  for (int i = 0; i < w->ncalls; i++)
+    if (w->calls[i].si == si && !(w->calls[i].holds & (1 << holds))) {
+      w->calls[i].holds |= 1 << holds;
+      ext_walk_value(w, w->calls[i].call, holds);
+    }
+}
+/* The value of node id, which holds the host's object: what its place does with it */
+static void ext_walk_value(ExtWalk *w, int id, int holds) {
+  /* the methods that answer their receiver */
+  static const char *const same[] = { "<<", "push", "append", "unshift", "prepend", "insert", "concat", "fill", "replace",
+    "clear", "freeze", "itself", "delete_if", "keep_if", "update", "rehash", "compare_by_identity", "to_ary", "to_hash", NULL };
+  static const char *const each[] = { "each", "each_pair", "each_key", "each_value", "each_index", "reverse_each",
+    "each_with_index", "each_entry", "each_slice", "each_cons", NULL };
+  /* ...and those that keep it, or call any name on it */
+  static const char *const keeps[] = { "to_enum", "enum_for", "lazy", "method", "public_method", "extend",
+    "instance_variable_set", "singleton_class", "define_singleton_method", "instance_eval", "instance_exec", "then",
+    "yield_self", "tap", "send", "__send__", "public_send", "cycle", NULL };
+  /* a copy, and what is plain in CRuby too */
+  static const char *const copies[] = { "dup", "clone", NULL };
+  static const char *const hash_copies[] = { "merge", NULL };
+  static const char *const plain[] = { "to_a", "to_h", NULL };
+  static const char *const flattens[] = { "flatten", NULL };
+  static const char *const prints[] = { "p", "print", NULL };
+  /* the ones of a builtin class that only read an argument, and puts */
+  static const char *const reads[] = { "+", "-", "&", "|", "concat", "==", "!=", "<=>", "zip", "product", "difference", "union",
+    "intersection", "intersect?", "merge", "merge!", "update", "replace", "puts", NULL };
+  Compiler *c = ext_reads.c;
+  const NodeTable *nt = c->nt;
+  const int copied = holds == EXT_COPY || holds == EXT_RECOPY;
+  for (int up = ext_reads.par[id]; up >= 0; id = up, up = ext_reads.par[id]) {
+    int n = 0;
+    switch (nt_kind(nt, up)) {
+      case NK_StatementsNode: {
+        const int *b = nt_arr(nt, up, "body", &n);
+        if (n > 0 && b[n - 1] != id) return;
+        continue;
+      }
+      case NK_ParenthesesNode: case NK_ElseNode: case NK_RescueNode: case NK_RescueModifierNode:
+      case NK_AndNode: case NK_OrNode: case NK_BeginNode: case NK_MultiWriteNode:
+        continue;
+      case NK_EnsureNode: case NK_WhileNode: case NK_UntilNode: case NK_DefinedNode: return;
+      case NK_IfNode: case NK_UnlessNode:
+        if (nt_ref(nt, up, "predicate") == id) return;
+        continue;
+      case NK_WhenNode: {
+        int in = 0;
+        const int *cs = nt_arr(nt, up, "conditions", &n);
+        for (int i = 0; i < n; i++) in |= cs[i] == id;
+        if (in) break;
+        continue;
+      }
+      case NK_CaseNode:
+        if (nt_ref(nt, up, "predicate") == id) return;
+        continue;
+      case NK_ForNode:
+        if (nt_ref(nt, up, "collection") != id) return;
+        if (copied) sp_namelist_add(&w->names, "each", 8);
+        continue;
+      case NK_BlockNode:
+        if (ext_block_dropped(c, ext_reads.par[up])) return;
+        break;
+      case NK_EmbeddedStatementsNode:
+        if (copied) sp_namelist_add(&w->names, "to_s", 8);
+        return;
+      case NK_SplatNode:
+        if (copied && ty_is_hash(repr_as_ty(c, id))) sp_namelist_add(&w->names, "to_a", 8);
+        return;
+      case NK_DefNode:
+        ext_walk_answer(w, id, id, holds);
+        return;
+      case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+        ext_walk_local(w, (int)(comp_scope_of(c, up) - c->scopes), nt_str(nt, up, "name"), holds);
+        continue;
+      case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: case NK_IndexOperatorWriteNode:
+        if (nt_ref(nt, up, "receiver") != id) break;
+        if (copied) { sp_namelist_add(&w->names, "[]", 8); sp_namelist_add(&w->names, "[]=", 8); }
+        return;
+      case NK_CallNode: {
+        const char *name = nt_str(nt, up, "orig_name");
+        if (!name) name = nt_str(nt, up, "written_name");
+        if (!name) name = nt_str(nt, up, "name");
+        if (nt_ref(nt, up, "receiver") != id || !name || str_in(name, keeps) || cplan_user(c, up).mi >= 0) break;
+        if (copied) sp_namelist_add(&w->names, name, 8);
+        size_t len = strlen(name);
+        if (str_in(name, copies) || (str_in(name, hash_copies) && ty_is_hash(repr_as_ty(c, id)))) {
+          if (copied) { ext_walk_value(w, up, EXT_RECOPY); return; }
+          continue;
+        }
+        if (str_in(name, plain)) {
+          if (copied && nt_ref(nt, up, "block") < 0) ext_walk_value(w, up, EXT_PLAIN);
+          return;
+        }
+        if (str_in(name, each)) {
+          if (nt_ref(nt, up, "block") >= 0) continue;
+          int on = ext_reads.par[up];   /* an Enumerator: a call on it runs now, and it is kept anywhere else */
+          if (on >= 0 && nt_kind(nt, on) == NK_CallNode && nt_ref(nt, on, "receiver") == up &&
+              !str_in(nt_str(nt, on, "name"), keeps) && !str_in(nt_str(nt, on, "name"), each)) return;
+          break;
+        }
+        if (str_in(name, same) || (len > 1 && name[len - 1] == '!')) continue;
+        return;
+      }
+      case NK_ArrayNode: {   /* (`[a, b].flatten` hands out the elements) */
+        int on = ext_reads.par[up];
+        if (on >= 0 && ty_is_array(repr_as_ty(c, id)) && nt_kind(nt, on) == NK_CallNode && nt_ref(nt, on, "receiver") == up &&
+            str_in(nt_str(nt, on, "name"), flattens) && !nt_call_args(nt, on, &n)) return;
+        break;
+      }
+      case NK_ArgumentsNode: {
+        int call = ext_reads.par[up], mi = -1;
+        if (call >= 0 && nt_kind(nt, call) == NK_ReturnNode) {
+          nt_arr(nt, up, "arguments", &n);
+          if (n != 1) break;
+          ext_walk_answer(w, id, call, holds);
+          return;
+        }
+        if (call < 0) break;
+        const char *pn = ext_call_param(c, call, up, id, &mi);
+        if (pn) {
+          int seen = 0;
+          for (int i = 0; i < w->ncalls; i++) seen |= w->calls[i].call == call;
+          if (!seen) {
+            if (w->ncalls == w->ccap)
+              w->calls = sp_xrealloc(w->calls, sizeof *w->calls * (size_t)(w->ccap = w->ccap ? w->ccap * 2 : 8));
+            w->calls[w->ncalls++] = (ExtCall){ call, mi, 0 };
+          }
+          ext_walk_local(w, mi, pn, holds);
+          return;
+        }
+        if (holds == EXT_SELF && repr_as_ty(c, id) != TY_STRING && ext_call_copies(c, call)) w->kept = 1;
+        if (nt_kind(nt, call) != NK_CallNode || cplan_user(c, call).mi >= 0) break;
+        const char *name = nt_str(nt, call, "name");
+        int recv = nt_ref(nt, call, "receiver");
+        if (!name) break;
+        if (recv < 0 && str_in(name, prints)) {
+          int print = name[1] != 0;
+          if (copied) sp_namelist_add(&w->names, print ? "to_s" : "inspect", 8);
+          if (print) return;
+          if (nt_arr(nt, up, "arguments", &n), n == 1) { id = call; up = call; continue; }
+          break;
+        }
+        if (str_in(name, reads) && (recv < 0 ? *name == 'p' && name[1] == 'u' : repr_of(c, recv).kind != RK_BOXED)) return;
+        break;
+      }
+      default: break;
+    }
+    w->kept |= copied;
+    return;
+  }
+}
+/* Walks from parameter `name` of method scope si, which a thunk gives the host's object */
+static ExtWalk ext_walk_param(Compiler *c, int si, const char *name) {
+  ExtWalk w = {0};
+  LocalVar *lv = scope_local(&c->scopes[si], name);
+  if (!lv) return w;
+  ext_reads_build(c);
+  ext_walk_local(&w, si, name, EXT_SELF);
+  if (w.n && w.v[0].holds == EXT_RECOPY) w.v[0].holds = EXT_COPY;   /* (the thunk's own) */
+  for (int i = 0; i < w.n; i++) {
+    ExtLocal l = w.v[i];
+    int copied = l.holds == EXT_COPY || l.holds == EXT_RECOPY;
+    for (int id = ext_reads.head[l.si]; id >= 0; id = ext_reads.next[id]) {
+      NodeKind k = nt_kind(c->nt, id);
+      if (k == NK_ForwardingSuperNode) { w.kept |= copied; continue; }
+      if (!sp_streq(nt_str(c->nt, id, "name"), l.name)) continue;
+      if (copied && ext_in_kept_block(c, id)) w.kept = 1;
+      if (k != NK_LocalVariableOperatorWriteNode) ext_walk_value(&w, id, l.holds);
+      else if (copied) sp_namelist_add(&w.names, nt_str(c->nt, id, "binary_operator"), 8);
+    }
+  }
+  /* only the thunk's own copy goes back as the object: one made on the way cannot, nor one that can be `to_a`'s */
+  if (w.answers & (1u << EXT_RECOPY)) w.kept = 1;
+  if ((w.answers & (1u << EXT_COPY)) && (w.answers & (1u << EXT_PLAIN))) w.kept = 1;
+  free(w.v);
+  free(w.calls);
+  return w;
+}
+/* Asks the host of argument text ex of a thunk, which parameter `name` of method scope si of class ci takes, after its
+   conversion to `slot`: an error where the method can call a method of the object's class on its copy, or keep the copy
+   (sp_ext_sub_pass_fn). Answers whether the copy can be the method's result, which goes back as the object then
+   (emit_ext_param_back): _w<p> holds what it was. slot is NULL for a keyword's, which no result goes back from. */
+int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b) {
+  ExtWalk w = ext_walk_param(c, si, name);
+  const Scope *sc = &c->scopes[si];
+  int back = slot && !w.kept && (w.answers & (1u << EXT_COPY));
+  if (!slot && (w.answers & (1u << EXT_COPY))) w.kept = 1;
+  LocalVar *lv = scope_local(&c->scopes[si], name);
+  if (w.names.n || w.kept || back) {
+    if (back) buf_printf(b, "  sp_RbVal _w%d = sp_box_nil();\n  SP_GC_ROOT_RBVAL(_w%d);\n", p, p);
+    buf_puts(b, "  if (SP_UNLIKELY(sp_ext_sub_live)) {\n    static const char *const _names[] = { ");
+    for (int i = 0; i < w.names.n; i++) { buf_puts(b, "\""); emit_c_escaped(b, w.names.v[i]); buf_puts(b, "\", "); }
+    buf_puts(b, "NULL };\n    ");
+    if (back) buf_printf(b, "_w%d = ", p);
+    buf_printf(b, "sp_ext_sub_pass_fn(%s, ", ex);
+    if (slot && ext_is_copy(lv->type)) emit_boxed_repr(c, repr_of_slot(c, lv), slot, b);
+    else buf_puts(b, "sp_box_nil()");
+    buf_printf(b, ", \"%s%s", class_ruby_name(c, ci), sc->is_cmethod ? "." : "#");
+    emit_c_escaped(b, sc->name);
+    buf_printf(b, "\", _names, %d);\n  }\n", w.kept);
+  }
+  sp_namelist_free(&w.names);
+  return back != 0;
+}
+/* The same for the keywords of the call, in the Hash kw, that method scope si takes as copies */
+void emit_ext_keyword_checks(Compiler *c, int ci, int si, const char *kw, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const Scope *sc = &c->scopes[si];
+  int ps = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode ? nt_ref(nt, sc->def_node, "parameters") : -1, n = 0;
+  const int *keys = ps >= 0 ? nt_arr(nt, ps, "keywords", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    const char *name = nt_str(nt, keys[i], "name");
+    LocalVar *lv = name ? scope_local(&c->scopes[si], name) : NULL;
+    if (!lv || !ext_is_copy(lv->type)) continue;
+    char ex[16];
+    snprintf(ex, sizeof ex, "_k%d", i);
+    buf_printf(b, "  sp_RbVal %s = sp_box_nil();\n  if (SP_UNLIKELY(sp_ext_sub_live)) {\n    sp_bool _f = 0;\n"
+                  "    %s = sp_poly_hash_get_pair_val(%s, sp_box_sym(sp_sym_intern(\"%s\")), &_f);\n    if (!_f) %s = sp_box_nil();\n  }\n",
+               ex, ex, kw, c_lit_text(name), ex);
+    emit_ext_param_check(c, ci, si, name, ex, NULL, 0, b);
+  }
+}
+/* The end of a thunk that answers res, where the copies of the parameters in `back` (a bit each) can be the result */
+void emit_ext_param_back(unsigned long long back, const char *const *slots, const char *res, Buf *b) {
+  buf_printf(b, "  sp_RbVal _r = %s;\n", res);
+  for (int p = 0; p < 64; p++)
+    if (back >> p & 1)
+      buf_printf(b, "  if (_w%d.tag != SP_TAG_NIL && _r.tag == SP_TAG_OBJ && _r.v.p == (void *)%s) return sp_ext_sub_back_fn(argv[%d], _w%d, _r);\n",
+                 p, slots[p], p, p);
+  buf_puts(b, "  return _r;\n}\n");
+}

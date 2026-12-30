@@ -471,6 +471,7 @@ typedef struct {
   int gvar_seeded; /* (globals) gvar_seeded_before_read's answer, asked once:
                       0 not asked yet, 1 a read can see its first nil, 2 a
                       non-nil value is written before anything can read it */
+  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it. */
   unsigned char ver_cell; /* (globals) a version cell the call plan made
                              (ver_cell_node), not a global of the program's */
   int or_written; /* some write to this local is a `||=`, which can run before
@@ -2108,7 +2109,7 @@ typedef struct {
   int uses_blk_conv;
   int has_chain;   /* an Enumerator::Chain that holds its sources is made: its size asks a program class's own */
   int md_array_own;
-  int io_array_own;      /* sp_io_array_own */
+  int io_array_own;      /* sp_io_array_own (8: an Enumerator is wrapped) */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
@@ -2671,6 +2672,9 @@ typedef struct {
     int pivs_hold_ready;
     int io_consts_mixed;   /* bit k: the program writes IO_NEW_CONSTS[k] into the class or a module it mixes in (io_const_mixed) */
     int inc_did_clone;
+    /* which time a splatted bare printf is met (splat_printf_as_format): as the splats are first spread, with the
+       parents and mixins known, or once the calls a subclass may answer are parted */
+    enum { PRINTF_EARLY, PRINTF_SETTLED, PRINTF_REST } printf_wait;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
     int ie_rself_done;
@@ -2719,6 +2723,7 @@ static inline int comp_node_plain(const Compiler *c, int id) {
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
+extern int g_cmr_opt;
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_drop_typed(Compiler *c);
@@ -3441,6 +3446,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);
+int        const_get_leaves_open(Compiler *c);   /* begin unless it is up: 1 where the asker ends it */
 int        const_defined_known(Compiler *c, int rk, const char *cgn);
 int        const_defined_top_level(Compiler *c, const char *n);   /* every class sees N: top-level, well-known or builtin */
 int        const_defined_basic_object_misses(Compiler *c, int recv, const char *cgn);   /* BasicObject.const_defined?(builtin name): false */

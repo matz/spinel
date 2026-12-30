@@ -1,0 +1,38 @@
+[Integer, false, false, false, NoMethodError]
+[Rational, false, false, false, NoMethodError]
+[Foo, false, false, false, NoMethodError]
+[String, false, false, false, NoMethodError]
+[Symbol, false, false, false, NoMethodError]
+[NilClass, false, false, false, NoMethodError]
+[Object, false, false, false, NoMethodError]
+[Time, false, false, false, NoMethodError]
+[Class, false, false, false, NoMethodError]
+[Range, false, false, false, NoMethodError]
+[Own, true, true, true, "own"]
+[TrueClass, false, false, false, NoMethodError]
+[Float, false, false, false, NoMethodError]
+[Array, false, false, false, NoMethodError]
+[Hash, false, false, false, NoMethodError]
+[Complex, false, false, false, NoMethodError]
+false
+false
+false
+[Integer, true, true, true, "m"]
+[Rational, true, true, true, "m"]
+[Foo, true, true, true, "m"]
+[String, true, true, true, "m"]
+[Symbol, true, true, true, "m"]
+[NilClass, true, true, true, "m"]
+[Object, true, true, true, "m"]
+[Time, true, true, true, "m"]
+[Class, true, true, true, "m"]
+[Range, true, true, true, "m"]
+[Own, true, true, true, "own"]
+[TrueClass, true, true, true, "m"]
+[Float, true, true, true, "m"]
+[Array, true, true, true, "m"]
+[Hash, true, true, true, "m"]
+[Complex, true, true, true, "m"]
+true
+true
+true

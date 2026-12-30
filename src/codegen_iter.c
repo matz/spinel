@@ -3054,6 +3054,8 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
   if (!ty_is_unknown_or_void(nxv)) bt = ty_unify(bt, nxv);
   /* (a block that answers nil alone, into a slot holding an Integer or a Float with its nil: that slot's nil) */
   if (bt == TY_NIL && ywo) bt = want_ty;
+  /* (a block whose every value is a call that only raises, `{ next x[0].zork }`: the slot its reader has) */
+  if (bt == TY_UNKNOWN && (want_poly || !ty_is_unknown_or_void(want_ty))) bt = want_poly ? TY_POLY : want_ty;
   if (want_h) { bt = TY_STRING; nx->h = 1; }
   nx->bt = bt;
   if (bn > 0) {
@@ -9448,6 +9450,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
      with g_sn_skip set, and that pass has to lower normally. */
   if (nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id &&
       recv >= 0 && repr_of(c, recv).kind == RK_BOXED) return 0;
+  /* (a lazy chain held in a local has no value to walk: the call fuses it, emit_lazy_pipeline_expr) */
+  if (an_lazy_each_fuses(c, id)) return 0;
   /* CRuby checks arity and argument classes at dispatch, before the
      iteration starts: a loop emitted here never reaches emit_call, so both
      guards run here too (3.step(4, 1, 2) { } ran the loop with the extra

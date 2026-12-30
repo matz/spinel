@@ -1661,16 +1661,14 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       return 1;
     }
     /* A user object: ask it for #to_str first; if conversion answers NULL,
-       raise ArgumentError naming its class (sp_cmperr_desc). */
+       ask its own <=> the other way, or raise (sp_str_cmp_other). */
     if (ty_is_object(a0t)) {
       int tr, to, ts;
       Buf rb = expr_buf(c, recv);
       emit_str_cmp_prologue(c, rb.p ? rb.p : "", argv[0], &tr, &to, &ts, nilchk ? name : NULL, b);
       buf_printf(b, "sp_str_cmp_bytes(_t%d, _t%d) %s 0"
-                    " : (sp_raise_cls(\"ArgumentError\", sp_sprintf("
-                    "\"comparison of String with %%s failed\","
-                    " sp_cmperr_desc(_t%d))), FALSE); })",
-                 tr, ts, name, to);
+                    " : sp_str_cmp_other(_t%d, _t%d, %d) %s 0; })",
+                 tr, ts, name, tr, to, str_cmp_conv_shape(c, argv[0]), name);
       free(rb.p);
       return 1;
     }

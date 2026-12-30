@@ -1,0 +1,31 @@
+into A
+done A
+hi 1
+A hello-1 0 1 10
+into B
+done B
+hi 2
+A hello+2 2 5 10
+4
+B's own hi 3
+B hello-3 0 1 10
+B's own hi 4
+C hello-4 0 1 10
+1
+2
+1
+1
+3
+true
+false
+false
+a,b
+0
+ext of F
+pre of G
+[:LIMIT]
+[:first_one, :own_one, :second_one]
+[:first_one, :own_one, :second_one]
+[:ahead, :behind]
+true
+false

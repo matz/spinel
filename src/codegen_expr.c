@@ -2038,7 +2038,37 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
   return 0;
 }
 static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
+  if (g_arm.ext_name && g_arm.ext_recv == id && !(b == g_pre && g_pre) && ext_sub_receiver_now(c, id)) {
+    const char *name = g_arm.ext_name;
+    int tok = view_push_ext_recv(-1, NULL);
+    emit_ext_sub_asked(c, id, name, 0, b);
+    view_pop(c, tok);
+    return;
+  }
   if (b == g_pre && g_pre) { emit_into_pre_line(c, want_o ? emit_expr_oint : emit_expr, id); return; }
+  if (g_ext_classes && nt_kind(c->nt, id) == NK_LocalVariableWriteNode && nt_str(c->nt, id, "ext_name") &&
+      g_arm.ext_recv != nt_ref(c->nt, id, "value")) {
+    int tok = view_push_ext_recv(nt_ref(c->nt, id, "value"), nt_str(c->nt, id, "ext_name"));
+    emit_expr_mode(c, id, want_o, b);
+    view_pop(c, tok);
+    return;
+  }
+  if (g_ext_classes && nt_kind(c->nt, id) != NK_CallNode) {   /* `r[i] op= v`; a call asks in emit_call */
+    const char *name = NULL;
+    int recv = ext_sub_receiver(c, id, &name);
+    if (recv >= 0 && g_arm.ext_recv != recv) {
+      int ahead = ext_sub_ahead(c, recv);
+      if (ahead) {
+        buf_puts(b, "({ ");
+        emit_ext_sub_asked(c, recv, name, 1, b);
+      }
+      int tok = view_push_ext_recv(recv, ahead ? NULL : name);
+      emit_expr_mode(c, id, want_o, b);
+      view_pop(c, tok);
+      if (ahead) buf_puts(b, "; })");
+      return;
+    }
+  }
   /* a global write defined? asks of: its value, then the flag it ran */
   { static int gvdef_inside = -1;
     if (id != gvdef_inside) {

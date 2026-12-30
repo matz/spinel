@@ -257,6 +257,13 @@ static void fx_proctitle_set(const char *title) {
 static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   /* Process.exit, exit! and abort are Kernel's (fx_exit_kernel) */
   if (FX_IS("exit") || FX_IS("exit!") || FX_IS("abort")) return fx_exit_kernel(name, argc, argv);
+  /* Request a collection when the program has finished booting. */
+  if (FX_IS("warmup")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    sp_gc_collect_request();
+    *out = sp_box_bool(1);
+    return 1;
+  }
   if (argc == 0) {
     if (FX_IS("pid")) { *out = sp_box_int((sp_int)getpid()); return 1; }
     if (FX_IS("ppid")) { *out = sp_box_int(sp_process_ppid()); return 1; }
@@ -641,7 +648,7 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     FxCaught c = fx_caught();
     sp_RbVal e = fx_exc_box(fx_caught_obj(&c)), k = fx_class_box(fx_builtin("SystemCallError"));
     SP_GC_ROOT_RBVAL(e);
-    if (sp_process_system_redir_err() || raise_on || !fx_send(e, "is_a?", 1, &k).v.i) fx_reraise(c);
+    if (raise_on || !fx_send(e, "is_a?", 1, &k).v.i || sp_process_system_redir_err()) fx_reraise(c);
     return sp_box_nil();
   }
   FX_UNLOCKED(sp_process_waitpid(pid));
@@ -1218,7 +1225,7 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
                                          "exit", "exit!", "abort",
                                          "getsid", "setsid", "getpgid", "setpgid", "clock_gettime", "clock_getres", "getpriority", "kill", "spawn",
                                          "exec", "fork", "_fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
-                                         "setproctitle", "argv0", NULL };
+                                         "setproctitle", "argv0", "warmup", NULL };
   static const char *const gc[] = { "start", "compact", "stat", "total_time", "enable", "disable", NULL };
   if (FX_IS("pid") && fx_is_waiter_thread(r)) return 1;
   FxClass *k = fx_class_value(r);

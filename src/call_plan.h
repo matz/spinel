@@ -988,6 +988,9 @@ int cplan_recv_class(Compiler *c, int id, int recv);
 /* the classes a call of a versioned name (ct_version_named) may run on,
    each handed to fn with the flags call_target is asked with */
 int ct_version_named(Compiler *c, const char *nm);
+/* The classes of a name with several versions, as pairs of a class and its side (1: the class side), *n of them:
+   those that hold two or more, the ones a call on an unknown receiver may bind an entry for. Good until the next ask. */
+const int *ver_holders(Compiler *c, const char *nm, int *n);
 int ct_version_marked(Compiler *c, const char *nm);
 void ver_hold_free(Compiler *c);
 void ver_active_free(Compiler *c);
@@ -1518,6 +1521,9 @@ int cplan_new_arm_class(Compiler *c, int recv, int ci);
    table's method alone with *whole 0, which a memo of the facts
    (ivar_assigned_in_initialize) would keep as "not set". */
 int cplan_new_initializers(Compiler *c, int ci, int *out, int cap, int *whole);
+/* The lists kept through a loop of the fixpoint: forgotten, and whether each is still what an ask afresh answers. */
+void cplan_new_initializers_drop(void);
+int cplan_new_initializers_hold(Compiler *c);
 /* The initialize a Kernel `raise K` or `raise K, msg` (call id) runs, K a
    constant naming an exception class of the program's: K.new's there
    (cplan_hook_target); -1 for any other call */

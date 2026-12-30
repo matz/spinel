@@ -1332,36 +1332,13 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    host too: sp_proc_call_blk, inlined into the host's TU, and the kernel's
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
-void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
-void sp_mark_rt_late_roots(const char *program_name, const char *ors);   /* lib/sp_exc.c */
-/* SP_COLD: every program compiles this hook, and it runs once per collection,
-   not once per object. Hot, the sub-markers inline into it at full size: 4,334
-   of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
-   sp_mark_string and sp_mark_rbval out of line (1,312 lines), and cc1 runs ~15%
-   fewer instructions on that program. */
+/* Every root of the runtime, and of this unit its frozen-string table, its
+   Symbol names, `$0` and `$\`, static in each unit so passed in
+   (lib/sp_exc.c). */
+void sp_mark_rt_globals(sp_fstr_table *fstr, sp_sym_name_cache *syms,
+                        const char *program_name, const char *ors);
 SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
-  /* The sub-markers below are static and inline away, so a fault in one of
-     them reports as this frame with nothing to distinguish them. Under verify,
-     name the group being walked: `phase=globals` alone cannot say whether the
-     bad pointer came from the regex registers, the exception stack, a
-     proc-return home, a break value or fiber storage (#3404). Costs a store
-     per group and only when verify is on. */
-#define SP_GLB_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
-  /* the regex registers, ARGV and ARGF, the top-level self and the proc
-     calling convention's side channel: lib/sp_cold.c, compiled once rather
-     than in every program */
-  sp_mark_rt_roots();
-  SP_GLB_PHASE("globals:fstrings");
-  sp_fstr_mark(&sp_fstr_tab);
-  SP_GLB_PHASE("globals:symbol-names");
-  sp_sym_name_cache_mark(&sp_sym_name_tab);
-  SP_GLB_PHASE("globals:exceptions");
-  /* the exception stack, the proc-return homes, the break values, the main
-     fiber's storage, the global Strings (this unit's $0 and $\ among them),
-     and the at_exit hooks: lib/sp_exc.c */
-  sp_mark_rt_late_roots(sp_program_name, sp_ors);
-  SP_GLB_PHASE("globals");
-#undef SP_GLB_PHASE
+  sp_mark_rt_globals(&sp_fstr_tab, &sp_sym_name_tab, sp_program_name, sp_ors);
 }
 
 /* Hand the collector (lib/sp_gc.c) this TU's root-marking hook.
@@ -2908,6 +2885,28 @@ static SP_O0_INLINE int sp_poly_to_ary_cls(sp_RbVal v) {
   if (v.cls_id >= 0) return (int)v.cls_id;
   return SP_LIKELY(sp_bsub_cls_fn == NULL) || sp_poly_is_array_kind(v.cls_id) ? -1 : sp_bsub_cls_fn(v);
 }
+/* the receiver of a call of the name, in a program with --ext-class (sp_ext_sub_live) */
+static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *name) {
+  if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name, 0);
+  return v;
+}
+/* ...of a String's bytes: those of a handle lead back to it */
+static inline SP_ALWAYS_INLINE const char *sp_ext_sub_text(const char *s, const char *name) {
+  if (SP_UNLIKELY(sp_ext_sub_live)) {
+    sp_String *o = sp_str_fd_owner(s);
+    if (o) sp_ext_sub_check_fn(sp_box_obj(o, SP_BUILTIN_STRBUF), name, 1);
+  }
+  return s;
+}
+static inline SP_ALWAYS_INLINE void sp_ext_sub_typed(void *p, int cls, const char *name) {
+  if (SP_UNLIKELY(sp_ext_sub_live) && p) sp_ext_sub_check_fn(sp_box_nullable_obj(p, cls), name, 1);
+}
+static inline SP_ALWAYS_INLINE sp_String *sp_ext_sub_handle(sp_String *h, const char *name) {
+  sp_ext_sub_typed(h, SP_BUILTIN_STRBUF, name);
+  return h;
+}
+/* (an element read answers the handle, other expressions the bytes) */
+#define sp_ext_sub_str(e, name) _Generic((e), sp_String *: sp_ext_sub_handle, default: sp_ext_sub_text)((e), (name))
 /* Whether that class (sp_poly_to_ary_cls) has a #to_ary: the hook's answer to a value with no payload */
 static SP_O0_INLINE int sp_poly_cls_has_to_ary(int cls) {
   return cls >= 0 && sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = cls }).tag == SP_TAG_BOOL;
@@ -3250,6 +3249,7 @@ static SP_INLINE sp_oint sp_poly_gets_olim(sp_RbVal v) { return v.tag == SP_TAG_
    on this one root: sp_poly_cmp_to_str below, and the poly casecmp arm the
    emitter renders. */
 sp_RbVal sp_poly_check_str_obj(sp_RbVal v);   /* lib/sp_poly_cold.c */
+const char *sp_exc_msg_of(sp_RbVal v);        /* lib/sp_poly_cold.c */
 /* A conversion returning a Ruby value keeps the original String object.
    A comparison or a native argument borrows its bytes at the read. */
 static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
@@ -6367,6 +6367,11 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_spaceship_v(sp_RbVal a, sp_RbVal 
    rb_cmpint normalizes before the negation, so a class answering 7 orders
    the pair rather than negating to -7. */
 sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o);
+/* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: raises
+   where the other side's own <=> gives none either (sp_poly_cold.c). */
+sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
+/* the same for a typed String receiver; tried: the operand's #to_str was asked */
+sp_int sp_str_cmp_other(const char *s, sp_RbVal o, int tried);
 /* nil has no `<`, `<=`, `>`, `>=`, `between?` or `clamp`. CRuby answers
    NoMethodError for those, not Comparable's ArgumentError -- that one is for
    a pair whose `<=>` says nil, which is a different complaint and belongs to
@@ -6589,6 +6594,7 @@ static SP_O0_INLINE sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) {
 sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r);
 sp_Time *sp_time_clamped(sp_RbVal v);
+const char *sp_str_clamped(sp_RbVal v);
 sp_RbVal sp_obj_clamp_gone(sp_RbVal v, sp_RbVal lo, sp_RbVal hi, const char *m);
 sp_RbVal sp_obj_clamp_range(sp_RbVal v, sp_Range r);
 sp_RbVal sp_obj_clamp_range_gone(sp_RbVal v, sp_Range r, const char *m);
@@ -7349,7 +7355,13 @@ static SP_INLINE sp_RbVal sp_arr_store_recv(sp_RbVal v, sp_RbVal val) {
       !sp_typed_fwds(v.v.p)) return v;
   return sp_arr_for_store(v, val);
 }
+/* A yielder's copy (dup, clone) is tied to no generator: its fiber has no body, and a step through it raises */
+static SP_INLINE int sp_yielder_live(sp_RbVal yielder) {
+  if (!((sp_Fiber *)yielder.v.p)->body) sp_raise_cls("ArgumentError", "uninitialized yielder");
+  return 1;
+}
 static SP_INLINE sp_RbVal sp_yielder_push(sp_RbVal yielder, sp_RbVal value) {
+  sp_yielder_live(yielder);
   sp_Fiber_yield(sp_yield_one(value));
   return yielder;
 }
@@ -7654,7 +7666,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
 extern int sp_io_array_own;   /* the program's own to_ary or to_a, which Array() raises for ahead of
-                                 reading the value: 1 File's, 2 IO's, 4 Dir's */
+                                 reading the value: 1 File's, 2 IO's, 4 Dir's; 8: an Enumerator is
+                                 wrapped, not walked (the program may change its to_a or to_ary) */
 extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
                                  to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
@@ -8445,6 +8458,7 @@ const char *sp_poly_join(sp_RbVal a, const char *sep);  /* mutual recursion belo
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep);
 /* join on a boxed array (poly value holding any array kind) */
 const char *sp_poly_join(sp_RbVal a, const char *sep);
+const char *sp_poly_join_boxed(sp_RbVal a, sp_RbVal sep);
 sp_bool sp_PolyArray_eq(sp_PolyArray *a, sp_PolyArray *b);
 /* Box a typed (int/str/float) array into a fresh poly array element-wise.
    `kind` is the typed array's SP_BUILTIN_* tag; a nil element (a NULL
@@ -10809,20 +10823,28 @@ static SP_O0_INLINE void sp_sum_init(sp_SumState *s, sp_RbVal seed) {
   else if (seed.tag == SP_TAG_FLT) { s->phase = 1; s->f = seed.v.f; }
   else s->phase = 2;
 }
-static SP_O0_INLINE void sp_sum_step(sp_SumState *s, sp_RbVal e) {
+/* Add e where the total and e are numbers. FALSE leaves the + to the caller. */
+static SP_O0_INLINE sp_bool sp_sum_step_num(sp_SumState *s, sp_RbVal e) {
   if (s->phase == 0) {
-    if (sp_poly_sum_exact_p(e)) { s->acc = sp_poly_add(s->acc, e); return; }
+    if (sp_poly_sum_exact_p(e)) { s->acc = sp_poly_add(s->acc, e); return TRUE; }
     if (e.tag == SP_TAG_FLT) { s->phase = 1; s->f = sp_poly_to_f(s->acc); s->c = 0.0; }
     else s->phase = 2;
   }
   if (s->phase == 1) {
-    if (e.tag == SP_TAG_FLT || sp_poly_sum_exact_p(e)) { sp_float_sum_step(&s->f, &s->c, sp_poly_to_f(e)); return; }
+    if (e.tag == SP_TAG_FLT || sp_poly_sum_exact_p(e)) { sp_float_sum_step(&s->f, &s->c, sp_poly_to_f(e)); return TRUE; }
     /* a run that ends before the last value folds no compensation back,
        as CRuby's does not */
     s->acc = sp_box_float(s->f);
     s->phase = 2;
   }
-  s->acc = sp_poly_add(s->acc, e);
+  return FALSE;
+}
+static SP_O0_INLINE void sp_sum_step(sp_SumState *s, sp_RbVal e) {
+  if (!sp_sum_step_num(s, e)) s->acc = sp_poly_add(s->acc, e);
+}
+/* ...with the + of an Array's or a String's subclass where it has its own */
+static inline void sp_sum_step_bsub(sp_SumState *s, sp_RbVal e) {
+  if (!sp_sum_step_num(s, e)) s->acc = sp_poly_bsub_add(s->acc, e);
 }
 static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static SP_O0_INLINE sp_RbVal sp_sum_result(sp_SumState *s) {
@@ -12387,6 +12409,8 @@ extern SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 extern SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];  /* exception depth at each catch's entry */
 extern SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX]; /* GC-root watermark at entry (see sp_exc_rootmark) */
 extern SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX]; /* walk-path depth at entry (see sp_poly_recur_mark) */
+extern SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX]; /* break scopes at catch entry */
+extern SP_TLS volatile int sp_brk_top;
 extern SP_TLS volatile int sp_catch_top;
 #endif
 /* Guard a catch push, like sp_exc_check_depth: the arm's first store is
@@ -12396,6 +12420,7 @@ extern SP_TLS volatile int sp_catch_top;
 static inline void sp_catch_check_depth(void) {
   if (SP_UNLIKELY(sp_catch_top >= SP_CATCH_STACK_MAX)) sp_stack_too_deep();
   sp_catch_recur_mark[sp_catch_top] = sp_poly_recur_top;
+  sp_catch_brk_top[sp_catch_top] = sp_brk_top;
 }
 /* A catch scope's guard (SP_CLEANUP), as sp_brk_scope_end is a break
    scope's: a C `return` or a `goto` out of the block (a `return` in it,
@@ -12440,7 +12465,6 @@ extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
 extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
-extern SP_TLS volatile int sp_brk_top;
 #endif
 /* sp_brk_seq, sp_brk_stack_init, and sp_brk_throw live in lib/sp_exc.c (lib/sp_exc.h). */
 static SP_O0_INLINE sp_int sp_brk_push(void) {
@@ -13468,6 +13492,7 @@ sp_RbVal sp_poly_srange_pct(sp_RbVal a, sp_RbVal b);
    through an Enumerator over it, and a value that is none raises
    NoMethodError naming lazy. */
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v);
+sp_int sp_lazy_range_first(sp_RbVal lo, int hi_int, int read);   /* the Integer a lazy chain over `lo..hi` starts from */
 /* Stamp the iterated receiver and creating method onto a fresh Enumerator so
    #inspect shows the true origin (`#<Enumerator: "abc":each_char>`), not the
    materialized snapshot. Returns the enumerator for ctor-expression chaining. */
@@ -14605,58 +14630,25 @@ void sp_sig_thread_dispatch(void) {
 #endif
 /* The default of SIGINT and SIGTERM, as CRuby's: an Interrupt (a SignalException
    "SIGTERM", #signo 15) raised where the signal arrived, so rescue and ensure
-   run. The handler is left by a jump, so its signal is unblocked first (as
-   sp_trap_call does). A trap the program sets replaces it (sp_signal_trap). Armed
-   by a program that starts no thread: the signal may arrive on any OS thread of a
-   scheduler, and the raise has to land in the main Ruby thread (#7202). */
+   run. The handler and its installer are lib/sp_cold.c's: they read only the
+   runtime's state, so no program compiles them. A trap the program sets
+   replaces it (sp_signal_trap). Armed by a program that starts no thread: the
+   signal may arrive on any OS thread of a scheduler, and the raise has to land
+   in the main Ruby thread (#7202). */
 #ifndef SPINEL_EXT_HOST
 extern volatile int sp_sig_pending_flag;
 extern volatile int sp_sig_default_pending[2];
 extern void (*sp_sig_default_raiser)(int);
 void sp_sig_poll_raise(void);   /* returns while sp_sig_default_pending[0] and sp_sig_default_pending[1] are 0, as after a collection a safe point was asked to run (sp_gc_poll_due) */
 SP_NORETURN void sp_sig_default_raise(int no);   /* lib/sp_cold.c */
-/* Raised at once only inside a blocking call (SP_SIG_BLOCKING): anywhere
-   else the program may be inside malloc, the collector or stdio, whose state
-   a raise would leave half-updated (#9222), so the signal is recorded for
-   the next safe point (sp_sig_poll_raise, sp_sig_run_pending).
-   sp_sig_default_pending has a slot for SIGINT and a slot for SIGTERM
-   (sp_sig_default_take). */
-static SP_O0_INLINE SP_UNUSED void sp_sig_default_handler(int no) {
-  if (!sp_sig_async_ok || SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) {
-    sp_sig_default_pending[no == SIGTERM] = 1;
-    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
-    return;
-  }
-  sp_sig_unblock(no, 0);
-  sp_sig_default_raise(no);
-}
+void sp_sig_default_handler(int no);   /* lib/sp_cold.c */
+void sp_sig_install_defaults(void);
 /* A program that starts threads: the same two raises, taken as a trap is
    and raised in the main thread (lib/sp_cold.c: sp_sig_threads_default). */
 void sp_sig_threads_default(void (*raiser)(int));
 static SP_UNUSED void sp_sig_install_thread_defaults(void) {
 #ifndef SP_NO_SIGNALS
   sp_sig_threads_default(sp_sig_default_raise);
-#endif
-}
-extern void (*sp_sig_default_handler_fn)(int);
-static SP_O0_INLINE SP_UNUSED void sp_sig_install_defaults(void) {
-#ifndef SP_NO_SIGNALS   /* a target with no signals (bare metal): nothing to install, and
-                           no handler reference keeps Interrupt / SignalException linked */
-  static const int sigs[] = { SIGINT, SIGTERM };
-  sp_sig_default_raiser = sp_sig_default_raise;
-  sp_sig_default_handler_fn = sp_sig_default_handler;
-  for (int i = 0; i < 2; i++) {
-    int no = sigs[i];
-    if (sp_trap_proc[no] || sp_trap_state[no]) continue;
-    /* a signal the process started with ignored (nohup, a job a shell
-       runs in the background) stays ignored, as CRuby's does */
-    struct sigaction sa;
-    if (sigaction(no, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) continue;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = sp_sig_default_handler;
-    sigemptyset(&sa.sa_mask);
-    sigaction(no, &sa, NULL);
-  }
 #endif
 }
 #endif
@@ -14890,8 +14882,8 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op
 /* sum(init) { } on a boxed Array, Hash or Range: init plus each answer.
    A String Range walks its members; a Float Range raises the TypeError of
    its walk in sp_poly_enum_proc, as sum { } without init does. */
-sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk, const sp_PolyModeOps *ops, sp_RbVal (*bsub_add)(sp_RbVal, sp_RbVal));
-static inline sp_RbVal sp_poly_sum_init_proc(sp_RbVal recv, sp_RbVal init, sp_Proc *blk) { return sp_poly_sum_init_proc_m(recv, init, blk, sp_poly_mode_ops(), sp_poly_bsub_add); }
+sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk, const sp_PolyModeOps *ops, void (*step)(sp_SumState *, sp_RbVal));
+static inline sp_RbVal sp_poly_sum_init_proc(sp_RbVal recv, sp_RbVal init, sp_Proc *blk) { return sp_poly_sum_init_proc_m(recv, init, blk, sp_poly_mode_ops(), sp_sum_step_bsub); }
 /* `new` on a Class value that turns out at run time to be String, Array,
    Hash or Object (`kind` 'S', 'A', 'H', 'O'), with the call's arguments
    boxed: what the constant spelling constructs, boxed. */

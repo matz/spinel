@@ -2077,9 +2077,8 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
 
 /* See compiler.h. delete_field (1) or the block form's test
    __ostruct_deletable (2) on a boxed value an OpenStruct can reach, with one
-   plain argument and no block, when no class of the program answers
-   delete_field: the member leaves when the value is an OpenStruct, and any
-   other value raises NoMethodError (emit_call_openstruct_arms). */
+   plain argument and no block. When a class of the program also answers
+   delete_field, desugar_ostruct_boxed_writer marks the builtin arm. */
 int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
@@ -2090,7 +2089,7 @@ int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt) {
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
-  if (rt != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
+  if (rt != TY_POLY || (!cplan_builtin_call(c, id) && an_user_defines_or_reads(c, "delete_field"))) return 0;
   return cls_fact_may_ostruct(c, recv) ? k : 0;
 }
 
@@ -2613,6 +2612,7 @@ static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
       { "pop",         0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "shift",       0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "insert",      1, APR_AC_ANY, APR_NO_BLOCK, TY_POLY       },
+      { "set_backtrace", 1, 1,        APR_NO_BLOCK, TY_POLY       },
       { "to_sym",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "intern",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "reduce",      0, 1,          APR_REQ_BLOCK, TY_POLY      },

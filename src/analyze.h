@@ -165,6 +165,7 @@ int an_subtree_has_ivar(const NodeTable *nt, int node, int depth);
    (analyze_const.c). Runs once the constants are registered, ahead of the
    folds that decide `defined?(K)`. */
 void an_const_presence(Compiler *c);
+void an_consts_never_set(Compiler *c);
 /* Whether the read at node id finds constant name assigned: the load
    record's answer at the read's point, the one an_const_presence asks of
    every read (analyze_const.c). */
@@ -288,6 +289,8 @@ void rf_drop_unactivated(Compiler *c);
 void rf_raise_conditional(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
+int prog_class_answers(Compiler *c, int id, int ci, const char *name);
+int prog_declaration_overridden(Compiler *c, int id, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
 /* The class of the value node v, a literal or one frozen (own_freeze: the program defines a freeze), as CRuby's
    "wrong argument type" names it ("Integer", "nil"); NULL for any other node */
@@ -829,6 +832,10 @@ enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELA
 /* (what a class-tag arm's emitter reads of its class where no gain changes it, view_class_is: the class itself) */
 enum { ELAB_READ_SETTLED = 16 };
 unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int keep);
+/* Has class cls all the methods of its own wherever code outside its body holds it, call id's among it? Its one
+   header's body makes them all, and no statement there runs code of the program's or stops the body: who holds the
+   class holds it whole, though the call may run before the class is there. */
+int elab_class_whole_held(Compiler *c, int cls, int id);
 /* every mixin the record holds of cls and its ancestors ran for sure before call id's window (analyze_elab.c) */
 int elab_class_mixins_before(Compiler *c, int cls, int id);
 /* the class whose body is node's lexical scope (cref), which owns a
@@ -1160,6 +1167,10 @@ int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one 
    body that did not make cls (a reopening, `K.include(M)`), which a query on cls itself (`K.ancestors`, `K < M`) can
    run ahead of with no object of cls */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m);
+/* Is m an extend in a reopening of class cls, which a query can run ahead of? */
+int elab_extend_reopened(Compiler *c, int cls, const LrMixin *m);
+/* ...or one behind code of the class's own body that may ask for it (LrMixin.asked)? */
+int elab_extend_asked(Compiler *c, int cls, const LrMixin *m);
 /* Does a superclass of class cls surely have module mod, and its methods (elab_mixin_lost), where statement stmt runs?
    asked: only where code ahead of an
    include or prepend among the superclasses' may ask about it (LrMixin.asked) */
@@ -1401,9 +1412,11 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
-/* ...is the def `node` the one version of cls's singleton method `name` the record holds so far, while the walk makes
-   it too? */
-int elab_only_cmethod_yet(Compiler *c, int cls, const char *name, int node);
+/* ...the def the super in def `node`, a version of cls's singleton method `name`, reaches at point p, while the walk
+   makes the record too: the next one on the chain, where each def of the name on it surely ran before p; ELAB_ABOVE_NONE
+   where no other class or module on it has one */
+enum { ELAB_ABOVE_NONE = -2, ELAB_ABOVE_UNKNOWN = -1 };
+int elab_cmethod_above_at(Compiler *c, int cls, const char *name, int node, LoadPoint p);
 /* ...those a super in the def `node` may reach, cls the class it looks from: none past a class whose one def of the
    name surely ran before node did, which hides them for good. A mixin's def hides nothing, as its include may come
    later. */
@@ -1625,6 +1638,9 @@ int elab_form_runs(Compiler *c, int node);
    cannot read (a computed one, a send of a definition form, an eval of a
    String)? Yes too while the record is not being made. */
 int elab_names_method(Compiler *c, const char *name);
+/* Does the literal block of call `call` run with the self around it: an iterator of the core classes, of a name neither
+   the program nor a method_missing of its own answers? */
+int elab_block_keeps_self(Compiler *c, int call);
 /* the kinds a walk for `return` asks the jump fact (vp_first_jump): VJ_RETURN,
    with VJ_BLOCKS_AS_PROCS when the program defines a method by a name whose
    builtin binds its literal block's `return` (block_return_binder_names, as
@@ -2553,6 +2569,8 @@ int an_user_recv_defines_method(Compiler *c, const char *name);
 /* Can a value the program makes answer lazy with a method of the program's (a class of it that has one is
    instantiated, a module, a reopened builtin or the top level)? A boxed source's lazy chain fuses where not. */
 int an_lazy_user_live(Compiler *c);
+/* ...one that `src.lazy` may reach (not where desugar_lazy_values found it to be the builtin's) */
+int an_lazy_user_live_at(Compiler *c, int src);
 /* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
    program has a `binding` of its own: the fused read answers a Proc's
    alone (proc_binding_selves) */
@@ -2806,12 +2824,21 @@ int dsend_env_mode(void);
 /* Analyzer queries shared with codegen (analyze*.c) */
 const int *comp_parent_map(Compiler *c);
 int *du_parent_map(const NodeTable *nt);
+int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
+int enum_call_blockless_enumerator(const NodeTable *nt, int id);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_calls_named_first(Compiler *c, const char *name);
 int an_calls_named_next(int id);
 int ie_forwards_block_tail(Compiler *c, int node);
 int an_user_method_kinds(Compiler *c, const char *name);
 const char *builtin_class_of_type(TyKind t);
+const char *root_receiver_class(TyKind t);
+int anh_has(const ANameHash *st, const char *nm);
+int anh_find(const ANameHash *st, const char *nm);   /* insertion index, or -1 */
+void anh_add(ANameHash *st, const char *nm);
+void anh_free(ANameHash *st);
+void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
+void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
 
 /* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
    takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile

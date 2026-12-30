@@ -2125,10 +2125,8 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   }
   int rel = FX_IS("require_relative");
   if (!(rel || FX_IS("require")) || argc != 1) return 0;
-  if (!fx_is_string(argv[0]))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                         argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-  const char *arg = sp_poly_recv_s(argv[0], name);
+  const char *arg = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(arg);
   if (strlen(arg) != sp_str_byte_len(arg)) sp_raise_cls("ArgumentError", "path name contains null byte");
   if (!rel && !(fx_path_abs(arg) || fx_path_explicit_rel(arg)))
     *out = fx_require_lib(arg);

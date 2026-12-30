@@ -20748,6 +20748,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
   else if (builtin_fast && sp_streq(cn, "String")) {
     buf_printf(b, "(sp_rbval_is_string(%s)", v);
     if (exact && program_has_strsub(c)) buf_printf(b, " && !sp_poly_is_str_subclass(%s)", v);
+    else if (exact && ext_classes_on()) buf_printf(b, " && !sp_ext_sub_p(%s)", v);
     buf_puts(b, ")");
   }
   else if (builtin_fast && sp_streq(cn, "Float"))    buf_printf(b, "%s.tag == SP_TAG_FLT", v);
@@ -20774,12 +20775,14 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", v, v);
     /* an Array subclass instance is no instance of Array itself (#7449) */
     if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
+    if (exact && ext_classes_on()) buf_printf(b, " && !sp_ext_sub_p(%s)", v);
     buf_puts(b, ")");
   }
   else if (builtin_fast && sp_streq(cn, "Hash")) {
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34)", v, v, v, v);
     /* a Hash subclass instance is no instance of Hash itself */
     if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
+    if (exact && ext_classes_on()) buf_printf(b, " && !sp_ext_sub_p(%s)", v);
     buf_puts(b, ")");
   }
   else if (builtin_fast && sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
@@ -20820,6 +20823,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
       emit_exc_box_isa_arms(c, cid, v, exact, &first, b);
       if (first) buf_puts(b, "0");
       buf_puts(b, "))");
+      if (!exact && ext_classes_on()) buf_printf(b, " || sp_ext_object_is_a(%s, (sp_Class){%d})", v, cid);
       if (ext) {
         buf_printf(b, " || (%s.tag == SP_TAG_CLASS && (", v);
         int any = 0;
@@ -24046,13 +24050,20 @@ void emit_call(Compiler *c, int id, Buf *b) {
   const char *ext_name = NULL;
   int ext_recv = ext_sub_receiver(c, id, &ext_name);
   if (ext_recv >= 0 && g_arm.ext_recv != ext_recv) {
-    int ahead = ext_sub_ahead(c, ext_recv);
+    int ahead = ext_sub_ahead(c, ext_recv), views[2];
+    int nviews = ext_sub_class_views(c, id, ext_recv, views);
+    if (nviews < 0) ext_name = "?class";   /* (the host tells that no answer is right) */
     if (ahead) {
       buf_puts(b, "({ ");
       emit_ext_sub_asked(c, ext_recv, ext_name, 1, b);
     }
     int tok = view_push_ext_recv(ext_recv, ahead ? NULL : ext_name);
+    int copy = nviews == 0 && emit_ext_sub_copy(c, id, ext_recv, b);
+    int as_box[2];
+    for (int i = 0; i < nviews; i++) as_box[i] = view_push(c, views[i], TY_POLY);
     emit_call(c, id, b);
+    for (int i = nviews; i-- > 0; ) view_pop(c, as_box[i]);
+    if (copy) buf_puts(b, "; })");
     view_pop(c, tok);
     if (ahead) buf_puts(b, "; })");
     return;

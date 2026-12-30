@@ -4152,6 +4152,7 @@ int cg_static_class_path_pure(Compiler *c, int p);   /* static, already-defined 
 const char *sp_re_literal_error(const char *src, int len, int flags);   /* re_lit_check.c */
 /* Compile-time builtin/module class-match & ENV.delete block queries (analyze_util.c) */
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+int ty_matches_class_plain(Compiler *c, TyKind t, const char *cn, int mod, int exact);
 int builtin_reopen_includes_module(Compiler *c, int mod);
 int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
 int class_is_builtin_module_reopen(Compiler *c, int cid);

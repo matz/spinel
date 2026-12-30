@@ -18450,7 +18450,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
    (a negative cls_id) takes `stmt`, which asks the runtime's map. Nothing
    without the flag. */
 static void emit_bivar_arm(Compiler *c, int tv, const char *stmt, Buf *b) {
-  if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
+  /* (an object of a host's class: the map asks the host, sp_ext_object_fn) */
+  if (ext_classes_on()) {
+    buf_puts(b, " default: if (");
+    if (c->bivar_table) buf_printf(b, "_t%d.cls_id < 0 || ", tv);
+    buf_printf(b, "sp_ext_object_p(_t%d)) %s; break;", tv, stmt);
+  }
+  else if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
 }
 
 /* Render the selected storage only where an actual access is emitted. */

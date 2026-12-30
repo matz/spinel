@@ -133,6 +133,7 @@ module CextRecord
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
+    rb_each
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method
@@ -573,6 +574,10 @@ module CextRecord
         raise Refusal, message
       end
       events = File.readlines(out_path).map { |line| JSON.parse(line) }
+      if undefined.include?("rb_each")
+        names << "each"
+        arities << 0
+      end
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,

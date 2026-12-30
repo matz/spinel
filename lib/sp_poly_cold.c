@@ -8047,7 +8047,19 @@ const char *sp_signal_signame(sp_int no) {
    or Integer) to its number; CRuby's errors for the invalid forms. */
 SP_COLD int sp_signal_resolve(sp_RbVal sig) {
   const char *nm = NULL;
-  if (sp_rbval_is_string(sig)) nm = sp_rbval_string_bytes(sig);
+  SP_GC_ROOT_RBVAL(sig);
+  /* (an object names it through its #to_str; one that answers nil names none) */
+  sp_RbVal str = sig;
+  SP_GC_ROOT_RBVAL(str);
+  if (sp_poly_is_user_obj(sig) && sig.v.p && sp_obj_to_str_fn) {
+    int found = 0;
+    sp_RbVal r = sp_obj_to_str_fn((int)sig.cls_id, sig.v.p, &found);
+    if (found && r.tag != SP_TAG_NIL) {
+      if (!sp_rbval_is_string(r)) (void)sp_obj_to_str_answer(r, sp_poly_class_name(sig));
+      str = r;
+    }
+  }
+  if (sp_rbval_is_string(str)) nm = sp_rbval_string_bytes(str);
   else if (sig.tag == SP_TAG_SYM) nm = sp_sym_to_s((sp_sym)sig.v.i);
   else if (sig.tag == SP_TAG_INT) {
     if (sp_signal_signame(sig.v.i)) return (int)sig.v.i;
@@ -8055,7 +8067,7 @@ SP_COLD int sp_signal_resolve(sp_RbVal sig) {
                  sp_sprintf("invalid signal number (%lld)", (long long)sig.v.i));
   }
   if (!nm)
-    sp_raise_cls("ArgumentError", "bad signal type");
+    sp_raise_cls("ArgumentError", sp_sprintf("bad signal type %s", sp_poly_class_name(sig)));
   if (strncmp(nm, "SIG", 3) == 0) nm += 3;
   for (int i = 0; sp_sig_table[i].name; i++)
     if (strcmp(sp_sig_table[i].name, nm) == 0) return sp_sig_table[i].no;

@@ -6,10 +6,11 @@ class Other
     alias method_added hook
   end
 end
+$pre = "w"
 class K
   def self.hook(n)
-    return if n.start_with?("w_")
-    r = define_method("w_#{n}") { 1 }
+    return if n.to_s.sum.zero?
+    r = define_method("#{$pre}_#{n}") { 1 }
     p r
   end
   def w_x = 1

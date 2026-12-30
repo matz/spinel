@@ -100,6 +100,14 @@ int ext_sub_receiver(Compiler *c, int id, const char **name) {
   }
   return -1;
 }
+/* Does call id ask receiver recv, of a static type, what the class of a host answers otherwise than the builtin class?
+   The call is emitted as one on a box then, which the runtime answers by the object. */
+int ext_sub_asks_class(Compiler *c, int id, int recv) {
+  static const char *const asks[] = { "class", "is_a?", "kind_of?", "instance_of?", "instance_variables",
+    "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "dup", "clone", "respond_to?", NULL };
+  return nt_ref(c->nt, id, "receiver") == recv && str_in(nt_str(c->nt, id, "name"), asks) &&
+         repr_of(c, recv).kind != RK_BOXED && ext_sub_ahead(c, recv);
+}
 /* Receiver recv, asked for a method of the name (ext_sub_kind): its value, or with `ahead` the check alone, which stands
    ahead of a call that can write the variable (`x.squeeze!`) */
 void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b) {

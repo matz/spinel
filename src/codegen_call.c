@@ -20731,6 +20731,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
   else if (builtin_fast && sp_streq(cn, "String")) {
     buf_printf(b, "(sp_rbval_is_string(%s)", v);
     if (exact && program_has_strsub(c)) buf_printf(b, " && !sp_poly_is_str_subclass(%s)", v);
+    else if (exact && ext_classes_on()) buf_printf(b, " && !sp_ext_sub_p(%s)", v);
     buf_puts(b, ")");
   }
   else if (builtin_fast && sp_streq(cn, "Float"))    buf_printf(b, "%s.tag == SP_TAG_FLT", v);
@@ -20757,12 +20758,14 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", v, v);
     /* an Array subclass instance is no instance of Array itself (#7449) */
     if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
+    if (exact && ext_classes_on()) buf_printf(b, " && !sp_ext_sub_p(%s)", v);
     buf_puts(b, ")");
   }
   else if (builtin_fast && sp_streq(cn, "Hash")) {
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34)", v, v, v, v);
     /* a Hash subclass instance is no instance of Hash itself */
     if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
+    if (exact && ext_classes_on()) buf_printf(b, " && !sp_ext_sub_p(%s)", v);
     buf_puts(b, ")");
   }
   else if (builtin_fast && sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
@@ -24034,7 +24037,9 @@ void emit_call(Compiler *c, int id, Buf *b) {
       emit_ext_sub_asked(c, ext_recv, ext_name, 1, b);
     }
     int tok = view_push_ext_recv(ext_recv, ahead ? NULL : ext_name);
+    int as_box = ext_sub_asks_class(c, id, ext_recv) ? view_push(c, ext_recv, TY_POLY) : -1;
     emit_call(c, id, b);
+    if (as_box >= 0) view_pop(c, as_box);
     view_pop(c, tok);
     if (ahead) buf_puts(b, "; })");
     return;

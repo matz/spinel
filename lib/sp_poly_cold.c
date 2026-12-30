@@ -1000,6 +1000,7 @@ const char *sp_class_name_of(sp_Class c, const char *(*to_s)(sp_Class)) {
     sp_Class b = {sp_sclass_base_id(c.cls_id), NULL};
     return sp_sprintf(SPL("#<Class:%s>"), sp_class_display_fn ? sp_class_display_fn(b) : to_s(b));
   }
+  if (c.cls_id >= 0 && sp_ext_cls_name_fn) return sp_ext_cls_name_fn(c.cls_id);
   return sp_builtin_class_to_s(c.cls_id);
 }
 /* ---- a program's classes, through the table it passes (sp_ClassTab) ---- */
@@ -1035,7 +1036,7 @@ static sp_Class class_tab_super(const sp_ClassTab *t, sp_Class c) {
     }
   }
   const sp_ClassRow *r = class_tab_row(t, c.cls_id);
-  if (!r) return ((sp_Class){-116});
+  if (!r) return c.cls_id >= 0 && sp_ext_cls_super_fn ? sp_ext_cls_super_fn(c) : ((sp_Class){-116});
   /* a reopened exception with no id (Errno::ENOENT) answers by its name */
   if (r->super.cls_id == SP_CLASS_REOPENS_NAMED)
     return c.name ? ((sp_Class){-116}) : class_tab_super(t, ((sp_Class){-1, r->super.name}));
@@ -1228,6 +1229,7 @@ static int class_tab_has_id(const sp_ClassTab *t, sp_int id, sp_Class want, sp_i
 }
 /* Class#<= with the modules: is b among a's ancestors? */
 static int class_tab_le(const sp_ClassTab *t, sp_Class a, sp_Class b) {
+  if (SP_UNLIKELY(sp_ext_cls_le_fn != NULL) && !a.name && a.cls_id >= 0 && !class_tab_row(t, a.cls_id)) return sp_ext_cls_le_fn(a, b);
   if (!t->walk_all && !a.name && !b.name && b.cls_id != SP_CLASS_NIL_ID) {
     int has = class_tab_has_id(t, a.cls_id, b, class_tab_eq_id(t, b.cls_id));
     if (has >= 0) return has;
@@ -1274,6 +1276,7 @@ sp_Class sp_class_tab_of(const sp_ClassTab *t, sp_RbVal v) {
     if (v.cls_id >= 0) return ((sp_Class){v.cls_id});
     /* an Array subclass instance boxed as its Array (#7449) */
     if (t->bsub) { int k = t->bsub(v); if (k >= 0) return ((sp_Class){k}); }
+    if (SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn) { int k = sp_bsub_cls_fn(v); if (k >= 0) return ((sp_Class){k}); }
     if (v.cls_id == SP_BUILTIN_METHOD)
       return v.v.p && ((sp_BoundMethod *)v.v.p)->unbound ? t->unbound_method : t->method;
     return sp_poly_builtin_class(v);

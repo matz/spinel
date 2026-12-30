@@ -1015,6 +1015,11 @@ extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed);   /
    value that is no such object */
 extern sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept);
 extern sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r);
+/* What a host answers of its own classes, whose ids the class table of the program (sp_ClassTab) does not have: the
+   name, the superclass, and whether b is among a's ancestors */
+extern const char *(*sp_ext_cls_name_fn)(sp_int cls);
+extern sp_Class (*sp_ext_cls_super_fn)(sp_Class c);
+extern int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b);
 extern int sp_enum_sub_edited;
 /* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the

@@ -3768,6 +3768,28 @@ static const char *fx_hook_class_name(sp_int cls_id) {
   return r;
 }
 
+/* What the class table of the kernel does not have, of a class of the
+   script: the name, the superclass, and whether b is among a's ancestors.
+   The start reads the names of the kernel's classes up to an id that has
+   none (fx_host_init), so another id than the script's has no name. */
+static const char *fx_hook_ext_cls_name(sp_int cls_id) {
+  return cls_id >= FX_CLS_BASE ? fx_hook_class_name(cls_id) : sp_str_empty;
+}
+static sp_Class fx_hook_cls_super(sp_Class c) {
+  const FxClass *k = fx_class_by_id(c.cls_id);
+  while (k && (k = k->super) && k->attached) ;
+  return k ? sp_unbox_class(fx_class_box(k)) : SP_CLASS_NIL;
+}
+static int fx_hook_cls_le(sp_Class a, sp_Class b) {
+  int r = 0;
+  FX_HOOKED({
+    const FxClass *k = fx_class_by_id(a.cls_id);
+    const FxClass *up = fx_class_value(sp_box_class(b));
+    for (const FxEntry *e = k && up ? k->chain : NULL; e && !r; e = fx_entry_up(e)) r = e->mod == up && !e->bare;
+  });
+  return r;
+}
+
 static const char *fx_hook_obj_cls_name(int cls_id) {
   if (fx_kernel_cls(cls_id) && fx_kernel_hooks.obj_cls_name)
     return fx_kernel_hooks.obj_cls_name(cls_id);
@@ -4502,6 +4524,9 @@ static void fx_object_init(void) {
   sp_obj_cls_name_fn = fx_hook_obj_cls_name;
   sp_bsub_cls_fn = fx_hook_bsub_cls;
   sp_ext_sub_check_fn = fx_hook_ext_sub;
+  sp_ext_cls_name_fn = fx_hook_ext_cls_name;
+  sp_ext_cls_super_fn = fx_hook_cls_super;
+  sp_ext_cls_le_fn = fx_hook_cls_le;
   sp_ext_sub_pass_fn = fx_hook_ext_sub_pass;
   sp_ext_sub_back_fn = fx_hook_ext_sub_back;
   sp_time_hash_fn = fx_hook_time_hash;

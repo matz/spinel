@@ -2890,6 +2890,10 @@ static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *
   if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name, 0);
   return v;
 }
+/* Is v such an object? It is no instance of the builtin class itself. */
+static inline sp_bool sp_ext_sub_p(sp_RbVal v) {
+  return SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn(v) >= 0;
+}
 /* ...of a String's bytes: those of a handle lead back to it */
 static inline SP_ALWAYS_INLINE const char *sp_ext_sub_text(const char *s, const char *name) {
   if (SP_UNLIKELY(sp_ext_sub_live)) {

@@ -398,7 +398,7 @@ static int kwh_enc_value(const NodeTable *nt, int v) {
   return KWH_ENC_NONE;
 }
 
-static int kwh_read_encoding(const NodeTable *nt, int kwh) {
+static int kwh_read_options(const NodeTable *nt, int kwh, int *universal) {
   if (kwh < 0 || nt_kind(nt, kwh) != NK_KeywordHashNode) return KWH_ENC_NONE;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   if (en == 0) return KWH_ENC_NONE;
@@ -408,6 +408,16 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
     if (nt_kind(nt, els[i]) != NK_AssocNode) return KWH_ENC_NONE;
     int k = nt_ref(nt, els[i], "key"), v = nt_ref(nt, els[i], "value");
     const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+    if (en == 1 && kn && sp_streq(kn, "mode") && v >= 0 && nt_kind(nt, v) == NK_StringNode) {
+      const char *mode = nt_str(nt, v, "content");
+      if (mode && sp_streq(mode, "rb")) return KWH_ENC_BINARY;
+      if (mode && sp_streq(mode, "r")) return KWH_ENC_DEFAULT;
+    }
+    if (en == 1 && universal && kn && sp_streq(kn, "universal_newline") && v >= 0 &&
+        (nt_kind(nt, v) == NK_TrueNode || nt_kind(nt, v) == NK_FalseNode)) {
+      *universal = nt_kind(nt, v) == NK_TrueNode;
+      return KWH_ENC_DEFAULT;
+    }
     if (!kn || (!sp_streq(kn, "encoding") && !sp_streq(kn, "external_encoding") &&
                 !sp_streq(kn, "internal_encoding"))) return KWH_ENC_NONE;
     int e = kwh_enc_value(nt, v);
@@ -432,7 +442,7 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
    encoding: a literal one (enc_lit, KWH_ENC_*) or the node read at run time
    (enc_rt, -1 for none). */
 typedef struct {
-  int path, mode, str_mode, perm, int_mode, poly_mode, enc_lit, enc_rt;
+  int path, mode, str_mode, perm, flags, int_mode, poly_mode, enc_lit, enc_rt;
 } FileOpenSite;
 
 /* The permission bits, an sp_oint (nil is CRuby's default) */
@@ -446,11 +456,15 @@ static void emit_perm_expr(Compiler *c, int n, Buf *b) {
 
 /* The open itself, an sp_File * */
 static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
-  if (s->poly_mode) {
-    buf_puts(b, "sp_File_open_val(");
+  if (s->poly_mode || s->flags >= 0) {
+    buf_puts(b, s->flags >= 0 ? "sp_File_open_val_flags(" : "sp_File_open_val(");
     emit_path_expr(c, s->path, b); buf_puts(b, ", ");
-    emit_boxed(c, s->mode, b); buf_puts(b, ", ");
+    if (s->int_mode) { buf_puts(b, "sp_box_int("); emit_int_expr(c, s->mode, b); buf_puts(b, ")"); }
+    else if (s->str_mode >= 0) emit_boxed(c, s->str_mode, b);
+    else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ", ");
     if (s->perm >= 0) emit_perm_expr(c, s->perm, b); else buf_puts(b, "sp_oint_nil()");
+    if (s->flags >= 0) { buf_puts(b, ", "); emit_perm_expr(c, s->flags, b); }
     buf_puts(b, ")");
   }
   else if (s->int_mode) {
@@ -515,10 +529,16 @@ static int emit_file_read_arm(Compiler *c, int id, const NodeTable *nt, int is_b
                               int argc, const int *argv, Buf *b) {
   int read_bin = 0, read_utf8 = 0;
   if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
-    int enc = kwh_read_encoding(nt, argv[argc - 1]);
+    int universal = 0;
+    int enc = kwh_read_options(nt, argv[argc - 1], argc == 2 ? &universal : NULL);
+    if (universal) {
+      buf_puts(b, "sp_str_newline_apply(");
+      emit_file_read_arm(c, id, nt, 0, 1, argv, b);
+      buf_puts(b, ", 1)");
+      return 1;
+    }
     if (enc == KWH_ENC_NONE) {
-      unsupported_feature(c, id, "File.read with options other than an "
-                          "encoding (UTF-8 or BINARY) is not supported");
+      unsupported_feature(c, id, "unsupported File.read options");
       buf_puts(b, "\"\"");
       return 1;
     }
@@ -826,7 +846,7 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
     buf_puts(b, ")");
     return;
   }
-  FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
+  FileOpenSite fo = { .flags = -1, .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
   int kw_mode = -1;
   if (argc >= 2 && kwh >= 0) {
     int ev = kwh_lookup(nt, kwh, "external_encoding");
@@ -835,6 +855,7 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
     NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
     if (!fo.enc_lit && (repr_var_read_kind(evk) || evk == NK_StringNode)) fo.enc_rt = ev;
     kw_mode = struct_kwarg_value(c, kwh, "mode");
+    fo.flags = struct_kwarg_value(c, kwh, "flags");
   }
   int mnode = kw_mode >= 0 ? kw_mode : argc >= 2 ? argv[1] : -1;
   fo.mode = mnode;
@@ -1898,6 +1919,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     {"daemon",            PROCOP_DAEMON,       0, -1, NULL,                             0},
     {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
     {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
+    {"__sp_system_redir_err", MOD_LIT0,        0,  0, "sp_process_system_redir_err()",  0},
   };
   const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
   if (!arm) return 0;
@@ -1992,7 +2014,7 @@ static int emit_integer_cmethod_arms(Compiler *c, int id, const NodeTable *nt, c
 }
 
 static int emit_marshal_cmethod_arms(Compiler *c, const NodeTable *nt, const char *name,
-                                     int argc, const int *argv, Buf *b) {
+                                     int argc, const int *argv, int dump_limit, Buf *b) {
   enum { MAROP_DUMP2 = MOD_OP_BASE, MAROP_LOAD };
   static const ModArm k_marshal_arms[] = {
     {"dump", MOD_BOXED1,  1, 1, "sp_marshal_dump", 0},
@@ -2004,6 +2026,13 @@ static int emit_marshal_cmethod_arms(Compiler *c, const NodeTable *nt, const cha
   if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
   switch (arm->op) {
   case MAROP_DUMP2:
+    /* (desugar_marshal_dump_to's call of a depth limit) */
+    if (dump_limit) {
+      buf_puts(b, "({ ");
+      int to = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      buf_printf(b, "sp_marshal_dump_limit(_t%d, ", to); emit_boxed(c, argv[1], b); buf_puts(b, "); })");
+      return 1;
+    }
     /* Marshal.dump(obj, io): evaluate obj before io in Ruby order, GC-rooting both
        across sp_marshal_dump (which allocates and may run user _dump/marshal_dump). */
     if (repr_as_ty(c, argv[1]) == TY_IO) {
@@ -2210,7 +2239,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   case CORE_GC:       if (emit_gc_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
   case CORE_PROCESS:  if (emit_process_mod_arms(c, id, nt, name, argc, argv, b)) return 1; break;
   case CORE_INTEGER:  if (emit_integer_cmethod_arms(c, id, nt, name, argc, argv, b)) return 1; break;
-  case CORE_MARSHAL:  if (emit_marshal_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
+  case CORE_MARSHAL:  if (emit_marshal_cmethod_arms(c, nt, name, argc, argv, (int)nt_int(nt, id, "dump_limit", 0), b)) return 1; break;
   case CORE_WARNING:  if (emit_warning_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
   case CORE_MATH:     if (emit_math_cmethod_arms(c, id, name, argc, argv, b)) return 1; break;
   case CORE_DIR:
@@ -2277,9 +2306,9 @@ void emit_sock_host_port(Compiler *c, int host, int port, int *th, int *tp, Buf 
   *tp = ++g_tmp;
   if (host >= 0) emit_root_boxed_node(c, host, vh, " ", b);
   emit_root_boxed_node(c, port, vp, " ", b);
-  buf_printf(b, "const char *_t%d = ", *th);
-  if (host >= 0) buf_printf(b, "sp_sock_host_arg(_t%d)", vh); else buf_puts(b, "NULL");
-  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = sp_sock_port_arg(_t%d); ", *th, *tp, vp);
+  if (host >= 0) emit_root_cstrf(b, *th, " ", "sp_sock_host_arg(_t%d)", vh);
+  else emit_root_cstr(b, *th, "NULL", " ");
+  buf_printf(b, "sp_int _t%d = sp_sock_port_arg(_t%d); ", *tp, vp);
 }
 
 /* [end0, end1] of a socket pair: Socket.pair(domain, type[, protocol]), or
@@ -2326,10 +2355,11 @@ int emit_tcp_connect_from(Compiler *c, int socket, int argc, const int *argv, Bu
   }
   buf_printf(b, "sp_RbVal _t%d = ", tt);
   if (tv >= 0) emit_boxed(c, tv, b); else buf_puts(b, "sp_box_nil()");
-  buf_printf(b, "; const char *_t%d = sp_sock_host_arg(_t%d); SP_GC_ROOT_STR(_t%d); "
-                "sp_sock_tcp_%s_from(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, "
+  buf_puts(b, "; ");
+  emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
+  buf_printf(b, "sp_sock_tcp_%s_from(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, "
                 "_t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
-             tn, th, tn, socket ? "socket" : "connect", tn, tp, tl[0], tl[1], tt, tt);
+             socket ? "socket" : "connect", tn, tp, tl[0], tl[1], tt, tt);
   return 1;
 }
 
@@ -2492,7 +2522,7 @@ static int emit_addrinfo_cmethod(Compiler *c, const char *name, int argc, const 
     emit_root_boxed_node(c, argv[0], th, " ", b);
     emit_root_boxed_node(c, argv[1], tp, " ", b);
     emit_root_boxed_args4(c, argv, argc, 2, tv, b);
-    buf_printf(b, "const char *_t%d = sp_sock_host_arg(_t%d); SP_GC_ROOT_STR(_t%d); ", tn, th, tn);
+    emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
     buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, _t%d, _t%d, _t%d); })",
                tn, tp, tp, tv[0], tv[1], tv[2], tv[3]);
     return 1;
@@ -2604,8 +2634,8 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, argv[0], tp, " ", b);
     emit_root_boxed_node(c, argv[1], th, " ", b);
-    buf_printf(b, "const char *_t%d = sp_sock_host_arg(_t%d); SP_GC_ROOT_STR(_t%d); "
-                  "sp_sock_pack_sockaddr_in(sp_sock_port_arg(_t%d), _t%d); })", tn, th, tn, tp, tn);
+    emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
+    buf_printf(b, "sp_sock_pack_sockaddr_in(sp_sock_port_arg(_t%d), _t%d); })", tp, tn);
     return 1;
   }
   case SOCKOP_TCP_SERVER_SOCKETS:
@@ -2677,6 +2707,22 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
   return 0;
 }
 
+/* A trailing splat can be empty. Look back to the last fixed argument,
+   leaving the command itself out of the options check. */
+static int spawn_splat_options(Compiler *c, const int *argv, int argc) {
+  for (int i = argc - 1; i >= 0; i--) {
+    if (nt_kind(c->nt, argv[i]) != NK_SplatNode) {
+      if (!i) return 0;
+      TyKind t = repr_as_ty(c, argv[i]);
+      return ty_is_hash(t) || ty_is_untyped(t);
+    }
+    int se = nt_ref(c->nt, argv[i], "expression");
+    TyKind t = se >= 0 ? repr_as_ty(c, se) : TY_NIL;
+    if (t == TY_POLY_ARRAY || ty_is_untyped(t)) return 1;
+  }
+  return 0;
+}
+
 /* Process.spawn / Process.exec: pack cmd, positional args, env, and opts array. */
 static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int argc, const int *argv,
                                        int is_exec, Buf *b) {
@@ -2728,6 +2774,15 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
                     " _t%d = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH); }",
                  tlast, targs, tlast, tlast);
   }
+  else if (nt_kind(nt, argv[argc - 1]) == NK_SplatNode && spawn_splat_options(c, argv, argc)) {
+    last_is_opts = 1;
+    tlast = ++g_tmp;
+    buf_puts(b, " "); emit_root_rbval(b, tlast, NULL, "");
+    buf_printf(b, " if (_t%d->len > 0 && sp_json_kind(_t%d->data[_t%d->len - 1]) == 2)"
+                  " _t%d = sp_PolyArray_pop(_t%d);"
+                  "\nelse _t%d = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);",
+               targs, targs, targs, tlast, targs, tlast);
+  }
   int tenv = 0;
   TyKind tfirst = nt_kind(nt, argv[0]) == NK_SplatNode ? TY_POLY : repr_as_ty(c, argv[0]);
   if (ty_is_hash(tfirst) || ty_is_untyped(tfirst)) {
@@ -2756,22 +2811,16 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
     buf_printf(b,
       " { sp_RbVal _t%d; sp_bool _t%d; "
       "_t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"pgroup\")), &_t%d); "
-      "if (_t%d && _t%d.tag == SP_TAG_BOOL && _t%d.v.i) { sp_PolyArray_push(_t%d, sp_box_int(1)); } "
-      "\nelse if (_t%d && _t%d.tag == SP_TAG_INT) { sp_PolyArray_push(_t%d, _t%d); } "
-      "\nelse { sp_PolyArray_push(_t%d, sp_box_nil()); } }",
-      tkv, tfd, tkv, tth, tfd, tfd, tkv, tkv, topts, tfd, tkv, topts, tkv, topts);
-    static const struct { const char *key; int is_str; } opt_slots[3] = {
-      {"rlimit_cpu", 0}, {"rlimit_as", 0}, {"chdir", 1},
-    };
+      "if (_t%d && _t%d.tag == SP_TAG_BOOL) { sp_PolyArray_push(_t%d, _t%d.v.i ? sp_box_int(1) : sp_box_nil()); } "
+      "\nelse { sp_PolyArray_push(_t%d, _t%d ? _t%d : sp_box_nil()); } }",
+      tkv, tfd, tkv, tth, tfd, tfd, tkv, topts, tkv, topts, tfd, tkv);
+    static const char *const opt_slots[3] = { "rlimit_cpu", "rlimit_as", "chdir" };
     for (int i = 0; i < 3; i++) {
       buf_printf(b,
         " { sp_RbVal _t%d; sp_bool _t%d; "
         "_t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_t%d); "
-        "if (_t%d && %s_t%d%s) { sp_PolyArray_push(_t%d, _t%d); } "
-        "\nelse { sp_PolyArray_push(_t%d, sp_box_nil()); } }",
-        tkv, tfd, tkv, tth, opt_slots[i].key, tfd,
-        tfd, opt_slots[i].is_str ? "sp_rbval_is_string(" : "", tkv,
-        opt_slots[i].is_str ? ")" : ".tag == SP_TAG_INT", topts, tkv, topts);
+        "sp_PolyArray_push(_t%d, _t%d ? _t%d : sp_box_nil()); }",
+        tkv, tfd, tkv, tth, opt_slots[i], tfd, topts, tfd, tkv);
     }
   }
   else {
@@ -2970,7 +3019,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       const char *view = nt_str(nt, id, "enum_yield_view");
       if (view) {
         buf_puts(b, "sp_Enumerator_to_a_yielded("); emit_expr(c, recv, b);
-        buf_printf(b, ", %d)", sp_streq(view, "args")); return 1;
+        buf_printf(b, ", %d)", !sp_streq(view, "first")); return 1;
       }
       buf_puts(b, "sp_Enumerator_to_a("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1;
     }

@@ -1,0 +1,65 @@
+{a: 1, b: 9}
+{a: 1, b: 9}
+{a: 1, b: 9}
+{a: 1, b: 9}
+{a: 1, b: 9}
+{a: 1, b: 9}
+[[:a, 1], [:b, 9]]
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+#<OpenStruct a=1>
+:a
+{1 => :fresh}
+#<OpenStruct a=1, fresh=1, fresher=2>
+[:a, 1]
+[:b, 2]
+OpenStruct
+true
+5
+OpenStruct
+true
+OpenStruct
+OpenStruct
+#<Enumerator: #<OpenStruct a=1, b=2>:each_pair>
+2
+[[:a, 1], [:b, 2]]
+[[[:a, 1], 0], [[:b, 2], 1]]
+OpenStruct
+[[:a, 1], [:b, 2]]
+Hash
+[:a, 1]
+[:b, 2]
+[[:a, 7], [:b, 2]]
+Enumerator
+{a: 1}
+[:a, 1]
+Enumerator
+OpenStruct
+{a: 1}
+{1 => :a}
+:a
+Enumerator
+OpenStruct
+Enumerator
+{a: 1}
+Enumerator
+Enumerator
+{a: 1}
+{a: 1}
+[:a, 1]
+[:a, 1]
+[:a, 1]
+[:a, 1]
+OpenStruct
+{1 => :a}
+OpenStruct
+{1 => :a}
+"#<Enumerator: #<OpenStruct a=1>:each_pair>"
+1
+Enumerator

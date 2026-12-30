@@ -87,14 +87,16 @@ static int ic_plain_receiver(Compiler *c, int id) {
   return sc->class_id >= 0 ? ic_plain_class(c, sc->class_id) : sc == c->scopes;
 }
 
-/* The core class of the receiver of call `id` when its type has settled on a
+/* The core class of the value of `node` when its type has settled on a
    builtin value (a String, an Array with no program subclass, ...), else NULL */
+static const char *ic_core_value(Compiler *c, int node) {
+  if (!c->ic || !c->ic->typed || node < 0 || nt_kind(c->nt, node) == NK_SelfNode) return NULL;
+  TyKind t = comp_ntype(c, node);
+  return cr_ty_builtin_value(c, t) ? builtin_class_of_type(t) : NULL;
+}
+/* ...of the receiver of call `id` */
 static const char *ic_core_receiver(Compiler *c, int id) {
-  int recv = nt_ref(c->nt, id, "receiver");
-  if (!c->ic || !c->ic->typed || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return NULL;
-  TyKind t = comp_ntype(c, recv);
-  if (!cr_ty_builtin_value(c, t)) return NULL;
-  return builtin_class_of_type(t);
+  return ic_core_value(c, nt_ref(c->nt, id, "receiver"));
 }
 
 /* A super: the builtin of its def's name that the next ancestor is, when no
@@ -170,8 +172,14 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
     ic_push(s, row[i].name, row[i].operand, 0, 0, row[i].target);
     /* the implied call of a core name is a call of the builtin on its
        operand: the elements of that operand and the operand itself, when it
-       is a program subclass of the core class, are handed to its callbacks */
-    if (row[i].operand >= 0) ic_builtin_callbacks(s, row[i].name, NULL, row[i].operand, BCR_ELEM | BCR_SELF, 1);
+       is a program subclass of the core class, are handed to its callbacks:
+       those of the operand's class where its type tells it (an Array's to_a,
+       which a splat calls, has none), else of every receiver */
+    if (row[i].operand >= 0) {
+      const char *core = row[i].operand != id ? ic_core_value(c, row[i].operand) : NULL;
+      if (!core || ic_builtin_callbacks(s, row[i].name, core, row[i].operand, BCR_ELEM | BCR_SELF, 1) < 0)
+        ic_builtin_callbacks(s, row[i].name, NULL, row[i].operand, BCR_ELEM | BCR_SELF, 1);
+    }
     /* String's += also hands its argument to the builtin, just as a
        call of String#+ does. Other classes' + callbacks do not apply. */
     if (row[i].operand == id && nt_is_op_write_kind(nt_kind(nt, id)) && sp_streq(row[i].name, "+"))
@@ -342,7 +350,8 @@ int ic_held_rows_name(Compiler *c, int id, const char *name) {
    port, a loaded object, a name asked through rb_check_funcall), or by a
    node's syntax. */
 int ic_core_callback(const char *name, int class_side) {
-  unsigned roles = bop_callback_roles(name) & BCR_HANDED;   /* (an object it makes is no value it is handed) */
+  /* (an object it makes is no value it is handed; json's generator calls to_json only where the program has json) */
+  unsigned roles = builtin_name_unloaded(name) ? 0 : bop_callback_roles(name) & BCR_HANDED;
   if (class_side) return (roles & (BCR_CLASS | BCR_HOOK)) != 0 || (nt_implied_name_sides(name) & NTS_CLASS) != 0;
   return (roles & ~(unsigned)(BCR_CLASS | BCR_HOOK)) != 0 || (nt_implied_name_sides(name) & NTS_INST) != 0;
 }
@@ -713,6 +722,9 @@ void ic_begin(Compiler *c, int typed) {
     const char *nm = c->scopes[s].name;
     if (!nm) continue;
     if (!anh_has(&c->ic->defined, nm)) anh_add(&c->ic->defined, nm);
+    /* (a conversion a method_missing answers is defined by the helper that calls it: desugar_conv_method_missing) */
+    const char *conv = NULL;
+    if (conv_hook_is_mm(c, s) && synth_stands_for(nm, 0, &conv) && !anh_has(&c->ic->defined, conv)) anh_add(&c->ic->defined, conv);
     if (cext_scope(c, s) && !anh_has(&c->ic->cext, nm)) { anh_add(&c->ic->cext, nm); c->ic->has_cext = 1; }
   }
   for (int k = 0; k < c->nclasses; k++)

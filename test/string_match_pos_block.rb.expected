@@ -1,0 +1,84 @@
+pos=2 miss => nil
+pos=1 hit => [:hit, "b"]
+pos=-2 hit => [:hit, "b"]
+pos=-1 miss => nil
+pos=2 2nd => ["b", 3]
+pos oob => nil
+mut in arg => "z"
+mut to_int => "z"
+kwarg => RAISE TypeError: no implicit conversion of Hash into Integer
+splat [] => "a"
+splat [2] => nil
+splat [1] => "b"
+splat [1,2] => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+splat 2x [] => "b"
+splat [] [2] => nil
+argc 3 => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+nil str => RAISE NoMethodError: undefined method 'match' for nil
+poly str 2 => nil
+poly str 1 => ["b", 1]
+poly str 2b => ["b", 3]
+poly sym 2 => nil
+poly sym 1 => ["b", 1]
+poly int => [[:pos], NoMethodError, "undefined method 'match' for an instance of Integer"]
+poly mut => "z"
+poly splat => ["b", 3]
+poly splat2 => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+last_match => ["b", nil]
+empty kw => "b"
+pos+emptykw => nil
+pos+kw => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+pos+hash => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+splat+kw => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+md+empty => RAISE TypeError: no implicit conversion of Regexp into Integer
+nilre+oob => RAISE TypeError: wrong argument type nil (expected Regexp)
+nilre+str => RAISE TypeError: wrong argument type nil (expected Regexp)
+re_subj+3 => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+re_subj+nil => RAISE TypeError: no implicit conversion of String into Integer
+typed re+3 => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+typed bool+2 => RAISE NoMethodError: undefined method 'match' for true
+dyn re blk => ["b", 3]
+interp blk => ["b", 3]
+dyn re mut => "z"
+dyn re 3arg => RAISE ArgumentError: wrong number of arguments (given 3, expected 1..2)
+re match? 1 => RAISE TypeError: no implicit conversion of Regexp into String
+re match? n => RAISE TypeError: no implicit conversion of String into Integer
+str match? n => RAISE TypeError: wrong argument type nil (expected Regexp)
+re splat [] => RAISE TypeError: no implicit conversion of Regexp into String
+re splat [1] => RAISE TypeError: no implicit conversion of Regexp into String
+rt kw empty => "b"
+rt kw nonemp => RAISE TypeError: no implicit conversion of Hash into Integer
+utf8 pos => ["う", 2]
+utf8 miss => nil
+outside mut => "z"
+sym dyn blk => "b"
+nil dyn blk => RAISE NoMethodError: undefined method 'match' for nil
+bool dyn blk => RAISE NoMethodError: undefined method 'match' for true
+nstr dyn blk => RAISE NoMethodError: undefined method 'match' for nil
+polyre dyn1 => RAISE TypeError: no implicit conversion of Regexp into String
+polyre new1 => RAISE TypeError: no implicit conversion of Regexp into String
+proc pos hit => [:pr, "b", 3]
+proc pos mis => nil
+str proc pos => [:pr, "b", 3]
+poly &$pr to_int swap => [[:old, 3], :new]
+poly &$pr arg then swap => [[:from_arg, 3], :new]
+poly &$pr splat swap => [[:old_splat, 3], :new]
+poly &.match &$pr swap => [nil, [], [:old_safe, 3], :new]
+str &$pr to_int swap => [[:old_str, 3], :new]
+poly dyn_name &@pr => [[:md, "b"], "aXcb"]
+poly *to_a then &@pr => [[:from_to_a, 3], [:from_to_a, 3], [:from_to_a, 3]]
+poly &.match ivar/closure/conv => [nil, [], nil, [], nil, nil, TypeError, [:arg], [:from_to_a, 3]]
+poly dyn_name splat &@pr => [[:md, "b", 3], "aYcb"]
+poly obj/time range splat &@pr => [[:ok, 3], 2, [:ok, 3], 2, [TypeError, "can't iterate from Time"], [RangeError, "cannot convert endless range to an array"], [TypeError, "can't iterate from NilClass"], ArgumentError, ArgumentError]
+poly sym/conv_ahead/dyn_block_arg => [["b"], ["b"], ["b"], ["b"], TypeError, [2, 1], TypeError, [3, 99], ["a2cb", 99], ["b", 77], ["aZcb", 77]]
+poly splat single-eval and str-range variants => [3, [:eval], TypeError, [:lo, :hi], TypeError, ArgumentError, ArgumentError]
+dyn_name enum_chain with conv_ahead => [[[1, 2], [3, 4]], [:r, :s], [1, 2, 3, 4], [:r, :s], [[[1, 2], 0], [[3, 4], 1]]]
+dyn_name enum_chain with to_proc block arg => [[[1, 2]], [:a], [1, 2, 3, 4], [:b], [[[1, 2], 1], [[3, 4], 2]], [[10, 0], [20, 1], [30, 2]]]
+dyn_name enum_chain to_proc order, mm to_proc, and safe-nav cmp_nilable => [[1, 2, 3, 4], [:r, :s, :e, :tp], TypeError, TypeError, [[:mm, [0]], [:mm, [1]]], nil, :mm2, [1, 2], [:r]]
+multi-splat match, dyn enum order, safe-nav cmp acting, nested block to_proc => ["b", "b", "b", "b", [[1, []], [2, []]], [:r, :s, :e, :tp], [[[1, 2], 1], [[3, 4], 2]], [:r, :s, :e, :tp], nil, [], [11, 12], 99]
+nullable str splat, dyn_name pick conv, and MatchData match => ["b", [[1], [2]], TypeError, ArgumentError, TypeError, TypeError, TypeError, "a"]
+Regexp#match(str, pos) blocks/procs and poly &b/& forwarding => [[:hit, "b", 3], [:old, 3], [:old, 3], :new, [:old_l, 3], :new_l, 3, 3, 1, 1, 3, 3, "b"]
+Regexp#match splats, kwargs, live mutation, and nil/bool dyn match => ["b", TypeError, "b", "b", TypeError, "z", "z", "z", "z", NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+3
+3
+nil

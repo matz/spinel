@@ -1,0 +1,21 @@
+"h"
+Conf
+"Conf"
+80
+81
+80
+Conf
+Sub
+Sub1
+Sub2
+"str"
+[3]
+4
+[Conf, Conf]
+[Sub, Sub]
+[1, 2]
+Conf
+Mod
+[:own, 3]
+[:own, 0]
+[:own, 4]

@@ -1,0 +1,13 @@
+a [:mine, [:map]]
+b [:mine, [:each]]
+b [:mine, [:each]]
+b [:mine, [:each]]
+b [:mine, [:each]]
+b [:mine, [:each]]
+b [:mine, [:each]]
+b [:mine, [:each]]
+b [:mine, [:each]]
+b #<Enumerator: [1, 2]:each>
+b #<Enumerator: {a: 1}:each>
+b #<Enumerator: 1..2:each>
+a #<Enumerator: [1, 2]:map>

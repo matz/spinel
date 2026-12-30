@@ -1,0 +1,29 @@
+Model [:id]
+Model [:title, "body"]
+Post [:tag]
+Post []
+1
+"t"
+[2]
+:x
+5
+:pl
+[:id, :title, "body"]
+[:tag]
+"a"
+2
+{a: :string, b: :int}
+w x
+w y
+done
+1
+2
+3
+true
+false
+a
+b
+1
+nil
+true
+false

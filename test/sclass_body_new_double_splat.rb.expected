@@ -1,0 +1,9 @@
+A#to_hash
+A#to_proc
+A:TypeError
+BadKW#to_hash
+Bad:bad_kw
+B#to_hash
+B#to_proc
+[7, :ok]
+:type_err

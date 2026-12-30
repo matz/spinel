@@ -63,7 +63,10 @@ end
 # 4 private), one per name it undefines (CCU: class, name), and one per class
 # with its ancestors (CCA), for every core module and every module among
 # their ancestors (Random::Formatter, ...).
-mods = (core + core.flat_map(&:ancestors)).uniq.sort_by(&:to_s)
+# (and the core classes a value of the runtime can be, under another's name: Enumerator's own subclasses, which a
+# blockless step, chain and product answer)
+nested = [Enumerator::ArithmeticSequence, Enumerator::Chain, Enumerator::Product]
+mods = (core + core.flat_map(&:ancestors) + nested).uniq.sort_by(&:to_s)
 rows = mods.flat_map do |m|
   own = [[m.public_instance_methods(false), 1], [m.protected_instance_methods(false), 2],
          [m.private_instance_methods(false), 4]]

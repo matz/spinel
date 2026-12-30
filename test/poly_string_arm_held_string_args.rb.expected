@@ -1,0 +1,46 @@
+[:start_with?, ["a", "b"]]
+[:end_with?, ["b", "a"]]
+[:center, 9, "b"]
+[:tr, "a", "b"]
+[:sub, "a", "b"]
+[:index, "b"]
+[:count, "a"]
+[:delete, "a"]
+[:partition, "b"]
+[:include?, "b"]
+[:casecmp?, "ab"]
+true
+false
+"bbbabcbbb"
+"bbc"
+"bbc"
+1
+1
+"bc"
+["a", "b", "c"]
+true
+false
+true
+true
+"bbbabbbbb"
+"bb"
+"bb"
+1
+1
+"b"
+["a", "b", ""]
+true
+true
+true
+false
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+nil
+[:sub, "a", "b"]
+"bbc"

@@ -1,0 +1,40 @@
+fixed: NotImplementedError spinel: const_set of a name known only at run time (Reg::Fixed) that is a constant already is not supported; see docs/limitations.md
+inner: NotImplementedError spinel: const_set of a name known only at run time (Reg::Inner) that is a constant already is not supported; see docs/limitations.md
+shade: NotImplementedError spinel: const_set of a name known only at run time (Reg::Shade) that the program also reads by its name is not supported; see docs/limitations.md
+lit: NotImplementedError spinel: const_set of a name known only at run time (Reg::Lit) that the program also reads by its name is not supported; see docs/limitations.md
+dfn: NotImplementedError spinel: const_set of a name known only at run time (Reg::Dfn) that the program also reads by its name is not supported; see docs/limitations.md
+path: NotImplementedError spinel: const_set of a name known only at run time (Reg::Spelled) that the program also reads by its name is not supported; see docs/limitations.md
+["string", 6]
+obj string: NotImplementedError spinel: const_set of a name known only at run time (String) that is a constant already is not supported; see docs/limitations.md
+obj out: NotImplementedError spinel: const_set of a name known only at run time (Out) that is a constant already is not supported; see docs/limitations.md
+obj thread: NotImplementedError spinel: const_set of a name known only at run time (Thread) that is a constant already is not supported; see docs/limitations.md
+float: NotImplementedError spinel: const_set of a name known only at run time (Float::DIG) that is a constant already is not supported; see docs/limitations.md
+["float new", 6]
+["other shade", 7]
+7
+1
+5
+["other fixed", 8]
+["other2", 9]
+9
+Out
+6
+pathget: NotImplementedError spinel: a constant path (Other::Shade) through a name set at run time is not supported; see docs/limitations.md
+false
+nil
+[:Fixed, :Out, :Shade]
+spelled: NameError uninitialized constant Reg::Spelled
+mixed: NotImplementedError spinel: const_set of a name known only at run time (Mixed::Alpha) that the program also reads by its name is not supported; see docs/limitations.md
+late: NotImplementedError spinel: const_set of a name known only at run time (Late::Alpha) that the program also reads by its name is not supported; see docs/limitations.md
+text: NotImplementedError spinel: const_set of a name known only at run time (Text::Beta) that the program also reads by its name is not supported; see docs/limitations.md
+ext: NotImplementedError spinel: const_set of a name known only at run time (Ext::Gamma) that the program also reads by its name is not supported; see docs/limitations.md
+kernel: NotImplementedError spinel: const_set of a name known only at run time (Kernel::Delta) that the program also reads by its name is not supported; see docs/limitations.md
+["free", 1]
+0
+0
+0
+0
+0
+0
+0
+1

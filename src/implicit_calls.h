@@ -124,7 +124,7 @@ struct IcState {
   int typed;           /* the run's types are settled (1 or 2), else 0 */
   int scope;           /* the scope being collected */
   ANameHash class_only;/* the names only plain classes' methods hold (cr_class_only_names) */
-  ANameHash defined;   /* the names some scope or alias defines */
+  ANameHash defined;   /* the names some scope or alias defines, or a method_missing answers for a conversion */
   ANameHash cext;      /* the names of the methods a C extension defines: a call of one hands its values to C code */
   int has_cext;        /* the program loads a C extension */
   int obj_range;       /* some value is a Range of objects (TY_OBJ_RANGE), typed run only */

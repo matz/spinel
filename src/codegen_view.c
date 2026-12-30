@@ -73,7 +73,7 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_CORE_CLASS_IS = -25, VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_SN_HIDE = -28, VK_DEDIT_OPEN = -27, VK_PROC_PARAMS = -26, VK_CORE_CLASS_IS = -25, VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_STR_TRANSFORM = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_BOXED_TEMPS = -22 };
@@ -82,8 +82,9 @@ static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
 static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
+static int view_proc_params_depth;
 
-ArmCtx g_arm = { -1, -1, 0, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1 };
+ArmCtx g_arm = { -1, -1, 0, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1, 0, -1, NULL };
 
 /* Argument-hoist overrides: emit_args_filled pre-evaluates GC-hazardous
    call arguments into rooted temps; emit_expr then substitutes the temp
@@ -429,6 +430,13 @@ int view_push_at_checked(int id) {
   return tok;
 }
 
+int view_push_ext_recv(int recv, const char *name) {
+  int tok = view_save_arm();
+  g_arm.ext_recv = recv;
+  g_arm.ext_name = name;
+  return tok;
+}
+
 int view_push_native_handle(int node) {
   int tok = view_save_arm();
   g_arm.native_handle_node = node;
@@ -609,20 +617,76 @@ int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind) {
   return tok;
 }
 const char *view_target(Compiler *c, int node, int replacement_only) {
+  if (!view_nodes || node < 0) return NULL;
   for (int i = view_sp - 1; i >= 0; i--) {
     if (view_stack[i].c != c || view_stack[i].id != node) continue;
-    if (view_stack[i].kind == VK_STR_TRANSFORM)
-      return replacement_only ? NULL : ((const StrTransform *)view_stack[i].pre)->plain;
+    if (view_stack[i].kind == VK_STR_TRANSFORM) {
+      if (replacement_only) continue;
+      return ((const StrTransform *)view_stack[i].pre)->plain;
+    }
     if (view_stack[i].kind == VK_TARGET) {
-      if (replacement_only && view_stack[i].saved != TARGET_REPLACE) return NULL;
+      if (replacement_only &&
+          view_stack[i].saved != TARGET_REPLACE && view_stack[i].saved != TARGET_SWAP)
+        continue;
       return (const char *)view_stack[i].pre;
     }
+  }
+  return NULL;
+}
+const char *view_swap_target(Compiler *c, int node, int include_index_ctor) {
+  if (!view_nodes || node < 0) return NULL;
+  for (int i = view_sp - 1; i >= 0; i--) {
+    if (view_stack[i].c != c || view_stack[i].id != node || view_stack[i].kind != VK_TARGET) continue;
+    if (view_stack[i].saved == TARGET_SWAP ||
+        (include_index_ctor && view_stack[i].saved == TARGET_INDEX_CTOR))
+      return (const char *)view_stack[i].pre;
   }
   return NULL;
 }
 const char *view_call_name(Compiler *c, int node) {
   const char *target = view_target(c, node, 0);
   return target ? target : nt_str(c->nt, node, "name");
+}
+const char *view_swap_name(Compiler *c, int node) {
+  const char *target = view_swap_target(c, node, 1);
+  return target ? target : nt_str(c->nt, node, "name");
+}
+int view_is_index_ctor(Compiler *c, int node) {
+  if (!view_nodes || node < 0) return 0;
+  for (int i = view_sp - 1; i >= 0; i--)
+    if (view_stack[i].c == c && view_stack[i].id == node &&
+        view_stack[i].kind == VK_TARGET && view_stack[i].saved == TARGET_INDEX_CTOR)
+      return 1;
+  return 0;
+}
+
+int view_push_proc_params(Compiler *c, int block, int pn) {
+  int tok = view_open_mark(VK_PROC_PARAMS, block, pn, NULL);
+  view_stack[tok].c = c;
+  view_proc_params_depth++;
+  return tok;
+}
+int view_proc_params(const Compiler *c, int block) {
+  if (!view_proc_params_depth || block < 0) return -1;
+  for (int i = view_sp - 1; i >= 0; i--)
+    if (view_stack[i].kind == VK_PROC_PARAMS && view_stack[i].c == c && view_stack[i].id == block)
+      return view_stack[i].saved;
+  return -1;
+}
+
+int view_push_dedit_open(Compiler *c, int id) {
+  int tok = view_open_mark(VK_DEDIT_OPEN, id, c->dedit_open_node, NULL);
+  view_stack[tok].c = c;
+  c->dedit_open_node = id;
+  return tok;
+}
+
+int view_push_sn_hide(Compiler *c, int id) {
+  int tok = view_open_mark(VK_SN_HIDE, id, c->sn_hide_node, NULL);
+  view_stack[tok].c = c;
+  c->sn_hide_node = id;
+  view_nodes++;
+  return tok;
 }
 
 /* A Class-valued receiver known to name class ci for this emission (a
@@ -898,6 +962,8 @@ static void view_close(int tok) {
     view_stack[tok].kind = VK_TYPE;
   }
   if (view_stack[tok].kind == VK_STMT) { view_stmt = view_stack[tok].saved; return; }
+  if (view_stack[tok].kind == VK_PROC_PARAMS) { view_proc_params_depth--; return; }
+  if (view_stack[tok].kind == VK_DEDIT_OPEN) { view_stack[tok].c->dedit_open_node = view_stack[tok].saved; return; }
   if (view_stack[tok].kind == VK_BIND_PARKED) {
     /* (a refusal may have dropped the binding itself: its slot is then free, or another's) */
     if (g_argov.node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov.node[view_stack[tok].id] = view_stack[tok].saved;
@@ -905,6 +971,8 @@ static void view_close(int tok) {
   }
   if (view_stack[tok].kind == VK_IO_BUILTIN) {
     view_stack[tok].c->io_builtin_node = view_stack[tok].saved;
+  } else if (view_stack[tok].kind == VK_SN_HIDE) {
+    view_stack[tok].c->sn_hide_node = view_stack[tok].saved;
   } else if (view_stack[tok].kind == VK_BINDING) {
     BindingView *v = (BindingView *)view_stack[tok].pre;
     binding_view_restore(view_stack[tok].c, v);

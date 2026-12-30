@@ -1,0 +1,157 @@
+PlainText upcase "AB"
+PlainText size 2
+PlainText size_safe 2
+PlainText size_sent 2
+PlainText size_of_each [2]
+PlainText fetch "a"
+PlainText store "z"
+PlainText store_or "a"
+PlainText add "abab"
+PlainText add_to "abab"
+PlainText append 3
+PlainText empty 2
+PlainText to_s "ab"
+PlainText text "ab"
+PlainText inspect "\"ab\""
+PlainText equal false
+PlainText unequal true
+PlainText answers [true, true]
+PlainText kind [true, false, false]
+PlainText nil false
+PlainText told 2
+PlainList size 2
+PlainList size_safe 2
+PlainList size_sent 2
+PlainList size_of_each [2]
+PlainList fetch 3
+PlainList store "z"
+PlainList store_or 3
+PlainList map [3, 4]
+PlainList detect 3
+PlainList walk true
+PlainList indexed 2
+PlainList sort_by 2
+PlainList each_slice true
+PlainList add [3, 4, 3, 4]
+PlainList add_to [3, 4, 3, 4]
+PlainList append 3
+PlainList empty 2
+PlainList to_s "[3, 4]"
+PlainList text "[3, 4]"
+PlainList inspect "[3, 4]"
+PlainList equal false
+PlainList unequal true
+PlainList answers [true, false]
+PlainList kind [false, true, false]
+PlainList nil false
+PlainList told 2
+PlainTable size 1
+PlainTable size_safe 1
+PlainTable size_sent 1
+PlainTable size_of_each [1]
+PlainTable fetch 1
+PlainTable store "z"
+PlainTable store_or 1
+PlainTable map [[0, 1]]
+PlainTable detect [0, 1]
+PlainTable walk true
+PlainTable indexed 1
+PlainTable sort_by 1
+PlainTable each_slice true
+PlainTable empty 2
+PlainTable to_s "{0 => 1}"
+PlainTable text "{0 => 1}"
+PlainTable inspect "{0 => 1}"
+PlainTable equal false
+PlainTable unequal true
+PlainTable answers [true, false]
+PlainTable kind [false, false, true]
+PlainTable nil false
+PlainTable told 1
+Text upcase NotImplementedError: compiled code runs String#upcase on an object of Text, not Text#upcase of the script: give the method of the script another name
+Text size NotImplementedError: compiled code runs String#size on an object of Text, not Text#size of the script: give the method of the script another name
+Text size_safe NotImplementedError: compiled code runs String#size on an object of Text, not Text#size of the script: give the method of the script another name
+Text size_sent NotImplementedError: compiled code runs String#size on an object of Text, not Text#size of the script: give the method of the script another name
+Text size_of_each NotImplementedError: compiled code runs String#size on an object of Text, not Text#size of the script: give the method of the script another name
+Text fetch "a"
+Text store "z"
+Text store_or "a"
+Text add NotImplementedError: compiled code runs String#+ on an object of Text, not Text#+ of the script: give the method of the script another name
+Text add_to NotImplementedError: compiled code runs String#+ on an object of Text, not Text#+ of the script: give the method of the script another name
+Text append NotImplementedError: compiled code runs String#size on an object of Text, not Text#size of the script: give the method of the script another name
+Text empty NotImplementedError: compiled code runs String#empty? on an object of Text, not Text#empty? of the script: give the method of the script another name
+Text to_s "text"
+Text text "ab"
+Text inspect "\"ab\""
+Text equal true
+Text unequal false
+Text answers [true, true]
+Text kind [true, false, false]
+Text nil false
+Text told NotImplementedError: compiled code runs String#size on an object of Text, not Text#size of the script: give the method of the script another name
+List size NotImplementedError: compiled code runs Array#size on an object of List, not List#size of the script: give the method of the script another name
+List size_safe NotImplementedError: compiled code runs Array#size on an object of List, not List#size of the script: give the method of the script another name
+List size_sent NotImplementedError: compiled code runs Array#size on an object of List, not List#size of the script: give the method of the script another name
+List size_of_each NotImplementedError: compiled code runs Array#size on an object of List, not List#size of the script: give the method of the script another name
+List fetch NotImplementedError: compiled code runs Array#[] on an object of List, not List#[] of the script: give the method of the script another name
+List store "z"
+List store_or NotImplementedError: compiled code runs Array#[] on an object of List, not List#[] of the script: give the method of the script another name
+List map NotImplementedError: compiled code runs Array#map on an object of List, not List#map of the script: give the method of the script another name
+List detect NotImplementedError: compiled code runs Array#detect on an object of List, not List#detect of the script: give the method of the script another name
+List walk NotImplementedError: compiled code runs Array#each on an object of List, not List#each of the script: give the method of the script another name
+List indexed NotImplementedError: compiled code runs Array#each_with_index on an object of List, not List#each_with_index of the script: give the method of the script another name
+List sort_by NotImplementedError: compiled code runs Array#sort_by on an object of List, not List#sort_by of the script: give the method of the script another name
+List each_slice NotImplementedError: compiled code runs Array#each_slice on an object of List, not List#each_slice of the script: give the method of the script another name
+List add NotImplementedError: compiled code runs Array#+ on an object of List, not List#+ of the script: give the method of the script another name
+List add_to NotImplementedError: compiled code runs Array#+ on an object of List, not List#+ of the script: give the method of the script another name
+List append NotImplementedError: compiled code runs Array#<< on an object of List, not List#<< of the script: give the method of the script another name
+List empty 2
+List to_s "[3, 4]"
+List text "[3, 4]"
+List inspect "list"
+List equal false
+List unequal true
+List answers [true, false]
+List kind [false, true, false]
+List nil NotImplementedError: compiled code runs Array#nil? on an object of List, not List#nil? of the script: give the method of the script another name
+List told NotImplementedError: compiled code runs Array#size on an object of List, not List#size of the script: give the method of the script another name
+Table size NotImplementedError: compiled code runs Hash#size on an object of Table, not Table#size of the script: give the method of the script another name
+Table size_safe NotImplementedError: compiled code runs Hash#size on an object of Table, not Table#size of the script: give the method of the script another name
+Table size_sent NotImplementedError: compiled code runs Hash#size on an object of Table, not Table#size of the script: give the method of the script another name
+Table size_of_each NotImplementedError: compiled code runs Hash#size on an object of Table, not Table#size of the script: give the method of the script another name
+Table fetch 1
+Table store NotImplementedError: compiled code runs Hash#[]= on an object of Table, not Table#[]= of the script: give the method of the script another name
+Table store_or 1
+Table map NotImplementedError: compiled code runs Hash#map on an object of Table, not Table#map of the script: give the method of the script another name
+Table detect [0, 1]
+Table walk true
+Table indexed 1
+Table sort_by 1
+Table each_slice true
+Table empty 2
+Table to_s "{0 => 1}"
+Table text "{0 => 1}"
+Table inspect "{0 => 1}"
+Table equal false
+Table unequal true
+Table answers NotImplementedError: compiled code runs Hash#respond_to? on an object of Table, not Table#respond_to? of the script: give the method of the script another name
+Table kind [false, false, true]
+Table nil false
+Table told NotImplementedError: compiled code runs Hash#size on an object of Table, not Table#size of the script: give the method of the script another name
+Moment add TypeError: time + time?
+Moment add_to TypeError: time + time?
+Moment to_s "1970-01-01 09:00:00 +0900"
+Moment text "1970-01-01 09:00:00 +0900"
+Moment inspect "1970-01-01 09:00:00 +0900"
+Moment equal false
+Moment unequal true
+Moment answers [false, false]
+Moment kind [false, false, false]
+Moment year NotImplementedError: compiled code runs Time#year on an object of Moment, not Moment#year of the script: give the method of the script another name
+Moment nil false
+Moment told 0
+Under NotImplementedError: compiled code runs Array#size on an object of Under, not Under#size of the script: give the method of the script another name
+With NotImplementedError: compiled code runs Array#size on an object of With, not Sized#size of the script: give the method of the script another name
+Before NotImplementedError: compiled code runs Array#size on an object of Before, not Sized#size of the script: give the method of the script another name
+Without NotImplementedError: compiled code runs Array#size on an object of Without, where the script has the method undefined
+Below NotImplementedError: compiled code runs String#size on an object of Below, not Text#size of the script: give the method of the script another name

@@ -1,0 +1,18 @@
+["super: no superclass method 'j' for class K", :j]
+[:smm, :j, [2, 3]]
+[:smm, :j, [3]]
+[:rmm, :j, [4]]
+[:emm, :j, [5]]
+["super: no superclass method 'h' for class K", :h]
+[:smm, :h, [2, :x]]
+[:rmm, :h, [4, :x]]
+[:emm, :h, [5, :x]]
+["super: no superclass method 'j' for class K", :j]
+[:smm, :j, [6]]
+[:rmm, :j, [6]]
+[:top, :blk, [1]]
+[:top, :opt, [1, 2, 9]]
+[:top, :opt, [1, 2, 3, 4]]
+"A"
+26
+uninitialized constant Top::Yod

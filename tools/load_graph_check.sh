@@ -90,6 +90,31 @@ program boot 's = Set.new([1, 2])\np s.size\np [1, 2].map { |x| break x }\n'
 loads boot 3 set=packages/set/set.rb builtins/enumerable=builtins/enumerable.rb builtins/enumerator=builtins/enumerator.rb
 
 
+# A method that hands its parameter to a wrapper is one too where the call's
+# receiver can be the wrapper's. `files NAME FILE...`: the files of the case's
+# own that its load graph holds, besides main.rb.
+files() {
+  name=$1; shift
+  "$SPINEL" --dump-load-graph "$tmp/cases/$name/main.rb" >"$tmp/graph" 2>"$tmp/err" || { fail "$name: no load graph"; sed -n 1,3p "$tmp/err"; return; }
+  got=$(sed -n "s|^file [0-9]* .*/cases/$name/||p" "$tmp/graph" | grep -v '^main\.rb$' | sort | tr '\n' ' ')
+  want=$(for f in "$@"; do echo "$f.rb"; done | sort | tr '\n' ' ')
+  [ "$got" = "$want" ] || fail "$name: the graph holds $got, not $want"
+}
+# (an object's `parse` cannot be the top-level one: the classes add no paths)
+program recv_same_name 'def parse(path) = require_relative(path)\nclass C0\n  def parse(s) = @p.parse("#{s}/c0")\nend\nclass C1\n  def parse(s) = @p.parse("#{s}/c1")\nend\nparse("set")\n' set
+mkdir -p "$tmp/cases/recv_same_name/set" && : > "$tmp/cases/recv_same_name/set/c0.rb" && : > "$tmp/cases/recv_same_name/set/c1.rb"
+files recv_same_name set
+# a method that only hands the path on is not reached through an object, nor
+# by another constant's name, nor a top-level one; a literal reaches any
+program recv_reach 'class Plugins\n  def load_one(n) = require_relative(n)\nend\nclass App\n  def add(n) = @plugins.load_one(n)\nend\nclass Host\n  def put(n) = @app.add(n)\nend\nclass Store\n  def self.read(n) = require_relative(n)\n  def self.fetch(n) = read(n)\nend\ndef other(n) = Elsewhere.fetch(n)\ndef top(n) = require_relative(n)\ndef through(n) = @x.top(n)\nApp.new.add("object")\nHost.new.put("two_objects")\nother("other_constant")\nthrough("object_of_top")\n@y.load_one("literal")\n' object two_objects other_constant object_of_top literal
+files recv_reach object literal
+# class << Const records Const as the owner (class << self uses the enclosing
+# class), and direct wrappers in Class.new / Module.new match receiver calls
+# while forwarding wrappers match their owning constant
+program recv_owner 'class Loader; end\nclass << Loader\n  def direct(n) = require_relative(n)\n  def step(n) = direct(n)\nend\nclass Outer\n  class << self\n    def s_direct(n) = require_relative(n)\n    def s_step(n) = s_direct(n)\n  end\n  class << Loader\n    def nested_direct(n) = require_relative(n)\n    def nested_step(n) = nested_direct(n)\n  end\nend\nanon_cls = Class.new { def pull_c(n) = require_relative(n) }\nanon_mod = Module.new { def pull_m(n) = require_relative(n) }\nNamedCls = Class.new { def nc_d(n) = require_relative(n); def nc_f(n) = nc_d(n) }\ndef by_loader(n) = Loader.step(n)\ndef by_other_const(n) = Other.step(n)\ndef by_outer_self(n) = Outer.s_step(n)\ndef by_nested_loader(n) = Loader.nested_step(n)\ndef by_outer_wrong(n) = Outer.nested_step(n)\ndef by_anon_cls(n) = @c.pull_c(n)\ndef by_anon_mod(n) = @m.pull_m(n)\ndef by_named_cls(n) = NamedCls.new.nc_f(n)\ndef by_wrong_cls(n) = OtherCls.new.nc_f(n)\nby_loader("s_loader")\nby_other_const("s_other")\nby_outer_self("s_self")\nby_nested_loader("s_nested")\nby_outer_wrong("s_outer_wrong")\nby_anon_cls("anon_cls")\nby_anon_mod("anon_mod")\nby_named_cls("named_cls")\nby_wrong_cls("wrong_cls")\n' s_loader s_other s_self s_nested s_outer_wrong anon_cls anon_mod named_cls wrong_cls
+files recv_owner s_loader s_self s_nested anon_cls anon_mod named_cls
+
+
 # ---- compiled: each file's top level at its load ----
 for e in test/load_graph/*.rb.expected; do
   t=${e%.expected}

@@ -220,20 +220,20 @@ static void close_redirect_srcs(int in_fd, int out_fd, int err_fd) {
 void sp_process_give_blocking(int in_fd, int out_fd, int err_fd) {
   int fds[3] = { in_fd, out_fd, err_fd };
   for (int i = 0; i < 3; i++) if (fds[i] == -1) fds[i] = i;
-  int given = 0;
   /* sp_io_nb_lock (all stripes of sp_io_nb_stripes): a clear between another
      thread's set of the flag and its read(2) or write(2) would leave that
-     call waiting (sp_io.c) */
+     call waiting (sp_io.c). Always bump child_fds_gen even when 0..2 are
+     closed, because extra redirections (3 => io) or close_others: false may
+     still share open file descriptions with the child. */
   extern void sp_io_nb_lock(void), sp_io_nb_unlock(void);
   extern void sp_io_child_fds_given(void);
   sp_io_nb_lock();
   for (int i = 0; i < 3; i++) {
     if (fds[i] < 0) continue;
-    given = 1;
     int fl = fcntl(fds[i], F_GETFL);
     if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(fds[i], F_SETFL, fl & ~O_NONBLOCK);
   }
-  if (given) sp_io_child_fds_given();
+  sp_io_child_fds_given();
   sp_io_nb_unlock();
 }
 
@@ -278,6 +278,18 @@ int sp_process_open_redirect(const char *path, int slot, int *owned) {
    `9 => 3` reads as the parent's own (sp_process_redirect_past_std raises it) */
 SP_TLS int sp_process_dup_floor = 3;
 SP_TLS int sp_process_named[64], sp_process_nnamed;
+/* Set when Process.spawn fails while opening a redirect file (standard
+   stream in the parent, or descriptor past 2 in the child). Kernel#system
+   re-raises such an Errno even without exception: true and clears $?. */
+static SP_TLS int sp_spawn_redir_failed = 0;
+void sp_process_spawn_redir_clear(void) { sp_spawn_redir_failed = 0; }
+sp_bool sp_process_system_redir_err(void) {
+  if (!sp_spawn_redir_failed) return FALSE;
+  sp_spawn_redir_failed = 0;
+  sp_last_pid = 0;
+  sp_last_status = 0;
+  return TRUE;
+}
 /* the floor is past the descriptor limit when the options name a descriptor at its top: the lowest free one
    the options do not name then */
 static int sp_process_dup_unnamed(int fd) {
@@ -325,6 +337,7 @@ int sp_process_open_redirect_flags(const char *path, int flags, int perm, int sl
     char msg[PATH_MAX + 64];
     snprintf(msg, sizeof msg, "%s - %s", strerror(e), path);
     errno = e;
+    sp_spawn_redir_failed = 1;
     sp_process_spawn_fail(owned, cls, msg);
   }
 #ifndef _WIN32
@@ -336,7 +349,7 @@ int sp_process_open_redirect_flags(const char *path, int flags, int perm, int sl
       hi = sp_process_dup_unnamed(fd);
     int e = errno;
     close(fd);
-    if (hi < 0) sp_process_dup_fail(owned, e);
+    if (hi < 0) { sp_spawn_redir_failed = 1; sp_process_dup_fail(owned, e); }
     fd = hi;
   }
 #endif
@@ -410,6 +423,7 @@ static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
    checked and the child's environment built as Process.spawn's is, then the
    command runs as sp_system_args runs it. */
 void sp_system_env_check(sp_RbVal env) {
+  sp_spawn_redir_failed = 0;
   int owned[3] = { -1, -1, -1 };
   sp_spawn_env_check(env, owned);
 }
@@ -817,11 +831,10 @@ static void exec_prog(const char *prog, char **argv, const char *search_path) {
   execvp(prog, argv);
 }
 
+extern const char *sp_errno_class_name(int e);
+
 static const char *spawn_errno_class(int e) {
-  if (e == ENOENT)  return "Errno::ENOENT";
-  if (e == EACCES)  return "Errno::EACCES";
-  if (e == ENOTDIR) return "Errno::ENOTDIR";
-  return "SystemCallError";
+  return sp_errno_class_name(e);
 }
 
 typedef struct {
@@ -929,6 +942,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   SP_GC_ROOT_RBVAL(args_box);
   SP_GC_ROOT_RBVAL(opts_box);
 
+  sp_spawn_redir_failed = 0;
   int owned[3] = { -1, -1, -1 };
   sp_spawn_opts o;
   spawn_opts_read(opts_box, &o, owned);
@@ -1138,7 +1152,8 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
          exit 127, as it does under CRuby */
       /* (a file of a descriptor past 2 that does not open: CRuby opens it
          before it forks, so $? stays as it was) */
-      if (r == pid && fail[1] < 2) { sp_last_status = st; sp_last_pid = (int)pid; } }
+      if (r == pid && fail[1] < 2) { sp_last_status = st; sp_last_pid = (int)pid; }
+      else if (fail[1] >= 2) sp_spawn_redir_failed = 1; }
     sp_sig_hold_end();
     const char *msg = sp_errf_path(fail[0], fail[1] == 1 && chdir_to ? chdir_to :
                                             fail[1] >= 2 && fail[1] - 2 < o.nx && o.xpath[fail[1] - 2] ? o.xpath[fail[1] - 2] : c.prog);
@@ -1165,6 +1180,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
   SP_GC_ROOT_RBVAL(cmd);
   SP_GC_ROOT_RBVAL(args_box);
   SP_GC_ROOT_RBVAL(opts_box);
+  sp_spawn_redir_failed = 0;
   int owned[3] = { -1, -1, -1 };
   sp_spawn_opts o;
   spawn_opts_read(opts_box, &o, owned);

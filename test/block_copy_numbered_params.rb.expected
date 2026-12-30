@@ -1,0 +1,19 @@
+"/dev/null"
+"."
+"/dev/null"
+"."
+[File, nil]
+[String, "r"]
+[2, 3, File]
+[2, 3, String]
+[1, File]
+[1, String]
+File
+String
+[6, 2, 4]
+[3, 2, 1]
+3
+[6, 2, 4]
+[3, 2, 1]
+[File]
+[String]

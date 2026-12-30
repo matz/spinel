@@ -236,7 +236,7 @@ static inline int ty_is_range(TyKind t) {
   return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
 }
 static inline int ty_is_int_or_float(TyKind t)       { return t == TY_INT || t == TY_FLOAT; }
-int ty_no_string_arg(TyKind t);        /* (codegen.c) a String pattern slot raises for every value */
+int ty_no_string_arg(TyKind t);        /* (analyze_util.c) a String pattern slot raises for every value */
 static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t == TY_UNKNOWN; }
 static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
 static inline int ty_is_unknown_or_void(TyKind t)    { return t == TY_UNKNOWN || t == TY_VOID; }
@@ -555,12 +555,8 @@ static inline int ty_is_builtin_ptr(TyKind t) {
 /* Kinds whose C representation is a struct passed by value (ty_traits_of). */
 int ty_is_struct_valued(TyKind t);
 
-/* Checked compiler allocators: exit(1) with an OOM message on allocation failure. */
-void *sp_xmalloc(size_t n);
-void *sp_xcalloc(size_t n, size_t sz);
-void *sp_xrealloc(void *ptr, size_t n);
-char *sp_xstrdup(const char *s);
-void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
+/* Checked compiler allocators (sp_xalloc.h). */
+#include "sp_xalloc.h"
 
 /* A name composed by a format (`"%s="`, `"@%s"`, `"%s::%s"`): in the
    struct's own bytes when it fits, else on the heap, so a long name (a

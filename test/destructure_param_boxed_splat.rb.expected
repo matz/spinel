@@ -1,0 +1,44 @@
+A 1 2
+A 1 nil
+A 7 nil
+A "s" nil
+A nil nil
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+A2 1 2 3 9
+A2 1 2 3 4
+A2 0 2 3 9
+A3 1 2 [3, 4]
+A3 1 2 []
+A4 1 2 3
+A5 1 2 5
+A5 1 2 1
+A6 7
+A "f.rb" 12
+A "f.rb" 12
+A "f.rb" 12
+"f.rb":12
+"f.rb":12
+A "f.rb" 12
+B [1, 2]
+B [1]
+B 7
+B "s"
+B nil
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+B2 1 [2, 3] 9
+B2 1 [2, 3] 4
+B2 0 [2, 3] 9
+B3 [1, 2] [3, 4]
+B3 [1, 2] []
+B4 [[1, 2], 3]
+B5 [1, 2] 5
+B5 [1, 2] 1
+NoMethodError: undefined method 'to_i' for an instance of Array
+B ["f.rb", 12]
+B ["f.rb", 12]
+B ["f.rb", 12]
+["f.rb", 12]
+["f.rb", 12]
+B ["f.rb", 12]

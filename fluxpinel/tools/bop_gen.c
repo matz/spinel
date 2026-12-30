@@ -4,7 +4,7 @@
    ty_traits[] of the spinel checkout directly. Build:
 
      cc -std=gnu11 -I$SPINEL/src -o bop_gen bop_gen.c \
-        $SPINEL/src/types.c $SPINEL/src/builtin_names.c
+        $SPINEL/src/types.c $SPINEL/src/sp_xalloc.c $SPINEL/src/builtin_names.c
 
    Usage: bop_gen OUT.c MANIFEST.tsv
 
@@ -295,7 +295,7 @@ static int parks(const char *body) {
   static const char *const names[] = {
     "sp_File_gets", "sp_File_getc", "sp_File_getbyte", "sp_File_readbyte", "sp_File_readchar",
     "sp_File_eof_p", "sp_File_read", "sp_File_flock", "sp_File_write", "sp_File_puts", "sp_File_putc",
-    "sp_File_syswrite", "sp_File_fcntl", "sp_File_ioctl", "sp_File_close(", "sp_File_close_half",
+    "sp_File_syswrite", "sp_File_flush", "sp_File_fcntl", "sp_File_ioctl", "sp_File_close(", "sp_File_close_half",
     "sp_File_pread", "sp_File_pwrite", "sp_File_open", "sp_File_reopen", "sp_io_copy_stream", "sp_io_select", "sp_io_wait",
     "sp_net_", "sp_sock_", "sp_addrinfo_",
     "sp_Thread_join", "sp_Thread_value", "sp_Thread_run", "sp_Thread_pass", "sp_Mutex_lock", "sp_Mutex_sleep",

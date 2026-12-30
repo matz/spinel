@@ -21,6 +21,13 @@ typedef struct {
   const char *const *anc;           /* the ancestors after the class */
 } FxRespondRow;
 
+/* a builtin class or module that respond_to? has no row for */
+typedef struct {
+  const char *name;
+  const char *const *inst;          /* the own instance methods, public and private */
+  const char *const *sing;          /* the own public singleton methods */
+} FxOtherRow;
+
 #include "responds.inc"
 
 static int fx_rs_in(const char *const *list, const char *mn);
@@ -261,6 +268,12 @@ static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit) 
   return b && fx_rs_private(b->name, mn);
 }
 
+/* The builtin classes with no new, and with no allocate, as CRuby 4.0 has them (a class of Data.define has new). */
+static const char *const fx_rs_no_new[] = { "Binding", "Complex", "Data", "Encoding", "Enumerator::ArithmeticSequence",
+  "FalseClass", "Float", "Integer", "MatchData", "Method", "NilClass", "Process::Status", "Process::Waiter",
+  "Rational", "Symbol", "Thread::Backtrace", "Thread::Backtrace::Location", "TrueClass", "UnboundMethod", NULL };
+static const char *const fx_rs_no_alloc[] = { "Complex", "MatchData", "Module", "Rational", "Refinement", NULL };
+
 /* Whether r has the public method mn as a builtin method of CRuby. A
    method of the program is not here: fx_respond_to looks it up first. */
 static int fx_rs_responds(sp_RbVal r, const char *mn) {
@@ -274,12 +287,7 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
         if (!e->bare && fx_builtin_module_has(e->mod, sp_sym_intern(mn))) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);
-    /* the builtin classes with no new, and with no allocate, as CRuby 4.0 has them (a class of Data.define has new) */
-    static const char *const no_new[] = { "Binding", "Complex", "Data", "Encoding", "Enumerator::ArithmeticSequence",
-      "FalseClass", "Float", "Integer", "MatchData", "Method", "NilClass", "Process::Status", "Process::Waiter",
-      "Rational", "Symbol", "Thread::Backtrace", "Thread::Backtrace::Location", "TrueClass", "UnboundMethod", NULL };
-    static const char *const no_alloc[] = { "Complex", "MatchData", "Module", "Rational", "Refinement", NULL };
-    const char *const *none = !b ? NULL : !strcmp(mn, "new") ? no_new : !strcmp(mn, "allocate") ? no_alloc : NULL;
+    const char *const *none = !b ? NULL : !strcmp(mn, "new") ? fx_rs_no_new : !strcmp(mn, "allocate") ? fx_rs_no_alloc : NULL;
     if (none && fx_rs_in(none, b->name) && (k == b || strcmp(b->name, "Data"))) return 0;
     return b ? fx_rs_singleton(b->name, mn) : fx_rs_instance("Class", mn);
   }
@@ -506,4 +514,31 @@ static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEnt
     if (a && a->is_module && strcmp(a->name, "Kernel") && fx_row_method(a->name, name)) return 1;
   }
   return 0;
+}
+
+/* How CRuby 4.0 has the builtin method name on the builtin class or module
+   k (on its class side for singleton): 2 for its own, 1 for one of a
+   superclass or a module, 0 for none. The answer is the one of the table
+   alone, whatever is loaded: the methods that a feature adds count too. A
+   method of a module can hide one that each object has, so a module has
+   those of Object. */
+static int fx_rs_redefines(const FxClass *k, int singleton, const char *name) {
+  const FxRespondRow *row = NULL;
+  for (const FxClass *c = k; c && !row; c = c->super) {
+    if (c->cls_id >= 0 && !c->native) continue;
+    row = fx_rs_row(c->name);
+    for (size_t i = 0; !row && i < sizeof fx_rs_others / sizeof *fx_rs_others; i++)
+      if (!strcmp(fx_rs_others[i].name, c->name) && fx_rs_in(singleton ? fx_rs_others[i].sing : fx_rs_others[i].inst, name))
+        return c == k ? 2 : 1;
+  }
+  const char *cls = row ? row->name : k->name;
+  if (singleton) {
+    if (!strcmp(name, "new") && fx_rs_in(fx_rs_no_new, k->name)) return 0;
+    if (!strcmp(name, "allocate") && fx_rs_in(fx_rs_no_alloc, k->name)) return 0;
+    if (fx_row_direct_singleton(cls, name)) return strcmp(cls, k->name) ? 1 : 2;
+    return fx_row_own_singleton(cls, name) || fx_row_method(k->is_module ? "Module" : "Class", name);
+  }
+  if (!strcmp(cls, "Complex") && fx_complex_lacks(name)) return 0;
+  if (fx_rs_row_has(row, name)) return strcmp(cls, k->name) ? 1 : 2;
+  return (row && fx_row_method(cls, name)) || (k->is_module && fx_row_method("Object", name));
 }

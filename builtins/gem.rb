@@ -44,6 +44,75 @@ module Gem
   end
   def self.default_dir = ""
 
+  # Gem::Platform: the platform of the program, from RUBY_PLATFORM
+  # ("x86_64-linux", "arm64-darwin23"), with no matching of other platforms.
+  class Platform
+    RUBY = "ruby"
+    CURRENT = "current"
+    attr_reader :cpu, :os, :version
+
+    def self.local = new(RUBY_PLATFORM)
+
+    def self.new(name)
+      return RUBY if name.nil? || name == "" || name == RUBY
+      super(name)
+    end
+
+    def initialize(name)
+      name = RUBY_PLATFORM if name == CURRENT
+      parts = name.to_s.split("-")
+      # "x86_64-linux-musl": the libc belongs to the OS part
+      if parts.length > 2 && !/\A\d+(\.\d+)?\z/.match?(parts[-1])
+        extra = parts.pop
+        parts[-1] = "#{parts[-1]}-#{extra}"
+      end
+      cpu = parts.shift
+      @cpu = /i\d86/.match?(cpu.to_s) ? "x86" : cpu
+      if parts.length == 2 && /\A\d+(\.\d+)?\z/.match?(parts[1])
+        @os = parts[0]
+        @version = parts[1]
+      else
+        os = parts[0]
+        if os.nil?
+          @cpu = nil
+          os = cpu.to_s
+        end
+        split_os(os)
+      end
+    end
+
+    # the name and the version of an OS part, by RubyGems' rule for each OS
+    def split_os(os)
+      @version = nil
+      if (m = /aix(\d+)?/.match(os)) then @os = "aix"; @version = m[1]
+      elsif os.include?("cygwin") then @os = "cygwin"
+      elsif (m = /darwin(\d+)?/.match(os)) then @os = "darwin"; @version = m[1]
+      elsif (m = /freebsd(\d+)?/.match(os)) then @os = "freebsd"; @version = m[1]
+      elsif os == "java" || os == "jruby" then @os = "java"
+      elsif (m = /\Ajava-?(\d+(?:\.\d+)*)?/.match(os)) then @os = "java"; @version = m[1]
+      elsif (m = /linux-?(\w+)?/.match(os)) then @os = "linux"; @version = m[1]
+      elsif os.include?("mingw32") then @os = "mingw32"
+      elsif (m = /mingw-?(\w+)?/.match(os)) then @os = "mingw"; @version = m[1]
+      elsif (m = /(mswin\d+)(_(\d+))?/.match(os))
+        @os = m[1].to_s
+        @version = m[3]
+        @cpu = "x86" if @cpu.nil? && @os.end_with?("32")
+      elsif os.include?("netbsdelf") then @os = "netbsdelf"
+      elsif (m = /openbsd(\d+\.\d+)?/.match(os)) then @os = "openbsd"; @version = m[1]
+      elsif (m = /solaris(\d+\.\d+)?/.match(os)) then @os = "solaris"; @version = m[1]
+      elsif os.include?("wasi") then @os = "wasi"
+      else @os = "unknown"
+      end
+    end
+    private :split_os
+
+    def to_a = [@cpu, @os, @version]
+    def to_s = to_a.compact.join(@cpu.nil? ? "" : "-")
+    def ==(other) = other.is_a?(Platform) && to_a == other.to_a
+    alias eql? ==
+    def hash = to_a.hash
+  end
+
   # Gem::Version: the runs of digits and of letters ("1.0.rc10" is
   # 1, 0, "rc", 10), numeric ones compared as numbers, a string segment (a
   # prerelease) sorting before any number -- RubyGems' own segmentation.

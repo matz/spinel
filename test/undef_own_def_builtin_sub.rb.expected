@@ -1,0 +1,14 @@
+undefined method 'sort' for an instance of Row
+undefined method 'sort' for an instance of Wide
+[1, 2]
+undefined method 'sort' for an instance of Row
+[3, 4]
+"AB"
+"own"
+undefined method 'upcase' for an instance of Word
+undefined method 'upcase' for an instance of Long
+undefined method 'upcase' for an instance of Word
+"ZZ"
+undefined method 'keys' for an instance of Tab
+undefined method 'keys' for an instance of Tab
+0

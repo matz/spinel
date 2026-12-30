@@ -2270,14 +2270,14 @@ sp_MatchData *sp_re_matchdata(mrb_regexp_pattern *pat, const char *str) {
   if (!str) { if (sp_re_track_last) sp_re_clear_last_match(); return NULL; }
   return sp_re_matchdata_from(pat, str, 0);
 }
-/* String#match(/re/, pos) -- pos is a codepoint index (CRuby semantics). */
+/* String#match(/re/, pos) -- pos is a codepoint index (CRuby semantics); one past the end is the end. */
 sp_MatchData *sp_re_matchdata_at(mrb_regexp_pattern *pat, const char *str, sp_int cpos) {
   sp_re_check_subject(str);
   if (!str) { if (sp_re_track_last) sp_re_clear_last_match(); return NULL; }
   sp_int cl = sp_str_length(str);
   if (cpos < 0) cpos += cl;
-  if (cpos < 0 || cpos > cl) { if (sp_re_track_last) sp_re_clear_last_match(); return NULL; }
-  size_t boff = sp_utf8_byte_offset(str, cpos);
+  if (cpos < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return NULL; }
+  size_t boff = sp_utf8_byte_offset(str, cpos < cl ? cpos : cl);
   return sp_re_matchdata_from(pat, str, (sp_int)boff);
 }
 /* Offset into the span table, or -1 for an out-of-range group. */

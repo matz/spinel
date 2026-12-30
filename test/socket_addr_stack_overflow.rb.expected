@@ -1,0 +1,5 @@
+peeraddr(true): ok=true raised=true free=true arrived=true
+peeraddr(false): ok=true raised=true free=true arrived=true
+remote_address: ok=true raised=true free=true arrived=true
+getpeername: ok=true raised=true free=true arrived=true
+stat: ok=true raised=true free=true arrived=true

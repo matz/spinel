@@ -45,6 +45,9 @@ static inline sp_RbVal sp_enum_step_item(int pair, sp_RbVal v) {
   if (pair == SP_PAIR_PACKED) return sp_yield_one(v);
   return pair == SP_PAIR_EACH ? sp_yield_array_item(v) : v;
 }
+/* How a walk hands a step of several values to its block: as the block's parameters bind a yield of them, or as the one
+   Array each_entry passes. */
+enum { SP_STEP_YIELD, SP_STEP_ITEM };
 
 typedef struct {
   sp_PolyArray *items; sp_int cursor;   /* materialized mode (items != NULL) */
@@ -408,6 +411,14 @@ static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enu
   if (e && e->size_own == 3) sp_enum_own(r, e->size);
   else if (e && e->size_own) r->size_own = 2;
   return r;
+}
+
+/* What a whole walk of e's source answers: the source, but for an OpenStruct's
+   each_pair, which walks the member table and answers the OpenStruct its
+   label names (sp_enum_set_insp). */
+static inline sp_RbVal sp_enum_source_answer(const sp_Enumerator *e) {
+  if (e->insp_meth && e->insp_src.tag == SP_TAG_OBJ && e->insp_src.cls_id == SP_BUILTIN_OPENSTRUCT) return e->insp_src;
+  return e->source;
 }
 
 #endif

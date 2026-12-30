@@ -1,0 +1,122 @@
+Own
+[:include?, [1]]
+[:include?, [1, 2]]
+[:member?, [1], {}]
+false
+[:fetch, [1]]
+[:fetch, [1, 2]]
+[:index, ["-"]]
+[:join, ["-"]]
+[:start_with?, ["1", "-"]]
+[:count, 0]
+[:count, 1]
+Array
+true
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+true
+false
+5
+5
+nil
+"1-5-1"
+"NoMethodError: undefined method 'start_with?' for an instance of Array"
+3
+2
+Hash
+true
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+true
+false
+2
+2
+"NoMethodError: undefined method 'index' for an instance of Hash"
+"NoMethodError: undefined method 'join' for an instance of Hash"
+"NoMethodError: undefined method 'start_with?' for an instance of Hash"
+1
+0
+Enumerator
+true
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+true
+false
+"NoMethodError: undefined method 'fetch' for an instance of Enumerator"
+"NoMethodError: undefined method 'fetch' for an instance of Enumerator"
+"NoMethodError: undefined method 'index' for an instance of Enumerator"
+"NoMethodError: undefined method 'join' for an instance of Enumerator"
+"NoMethodError: undefined method 'start_with?' for an instance of Enumerator"
+2
+1
+Enumerator
+false
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+false
+true
+"NoMethodError: undefined method 'fetch' for an instance of Enumerator"
+"NoMethodError: undefined method 'fetch' for an instance of Enumerator"
+"NoMethodError: undefined method 'index' for an instance of Enumerator"
+"NoMethodError: undefined method 'join' for an instance of Enumerator"
+"NoMethodError: undefined method 'start_with?' for an instance of Enumerator"
+1
+0
+Enumerator
+true
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+true
+false
+"NoMethodError: undefined method 'fetch' for an instance of Enumerator"
+"NoMethodError: undefined method 'fetch' for an instance of Enumerator"
+"NoMethodError: undefined method 'index' for an instance of Enumerator"
+"NoMethodError: undefined method 'join' for an instance of Enumerator"
+"NoMethodError: undefined method 'start_with?' for an instance of Enumerator"
+3
+1
+Range
+true
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+true
+false
+"NoMethodError: undefined method 'fetch' for an instance of Range"
+"NoMethodError: undefined method 'fetch' for an instance of Range"
+"NoMethodError: undefined method 'index' for an instance of Range"
+"NoMethodError: undefined method 'join' for an instance of Range"
+"NoMethodError: undefined method 'start_with?' for an instance of Range"
+3
+1
+String
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"NoMethodError: undefined method 'member?' for an instance of String"
+"NoMethodError: undefined method 'member?' for an instance of String"
+"NoMethodError: undefined method 'fetch' for an instance of String"
+"NoMethodError: undefined method 'fetch' for an instance of String"
+1
+"NoMethodError: undefined method 'join' for an instance of String"
+true
+NilClass
+"NoMethodError: undefined method 'include?' for nil"
+"NoMethodError: undefined method 'include?' for nil"
+"NoMethodError: undefined method 'member?' for nil"
+"NoMethodError: undefined method 'member?' for nil"
+"NoMethodError: undefined method 'fetch' for nil"
+"NoMethodError: undefined method 'fetch' for nil"
+"NoMethodError: undefined method 'index' for nil"
+"NoMethodError: undefined method 'join' for nil"
+"NoMethodError: undefined method 'start_with?' for nil"
+"NoMethodError: undefined method 'count' for nil"
+"NoMethodError: undefined method 'count' for nil"
+Integer
+"NoMethodError: undefined method 'include?' for an instance of Integer"
+"NoMethodError: undefined method 'include?' for an instance of Integer"
+"NoMethodError: undefined method 'member?' for an instance of Integer"
+"NoMethodError: undefined method 'member?' for an instance of Integer"
+"NoMethodError: undefined method 'fetch' for an instance of Integer"
+"NoMethodError: undefined method 'fetch' for an instance of Integer"
+"NoMethodError: undefined method 'index' for an instance of Integer"
+"NoMethodError: undefined method 'join' for an instance of Integer"
+"NoMethodError: undefined method 'start_with?' for an instance of Integer"
+"NoMethodError: undefined method 'count' for an instance of Integer"
+"NoMethodError: undefined method 'count' for an instance of Integer"
+[0, 1, 0, 1, 0, 1, 0, 1, 2, 0, 1, 2]
+[:include?, [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+[:fetch, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
+[:count, 20]
+[:member?, [1, 2, 3, 4, 5, 6, 7, 8, 9], {k: 1}]

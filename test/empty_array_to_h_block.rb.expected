@@ -1,0 +1,24 @@
+empty body: {}
+a pair: {}
+no pair: {}
+a missing method: {}
+nil: {}
+raise: {}
+next: {}
+next pair: {}
+break: {}
+two parameters: {}
+parentheses: {}
+size: 0
+merge: {a: 1}
+stored: {a: 2, "b" => 3}
+local: {}
+local, a pair: {}
+local, given twice: {}
+local, filled before: {1 => 2, 2 => 4}
+local, filled after: [{}, [1]]
+local, no pair: TypeError: wrong element type Integer at 0 (expected array)
+local, strings: {k: 1}
+given: [{}, {a: 1}, {1 => 1, 2 => 1}]
+default: [{}, {"z" => 1}]
+nil element: TypeError: wrong element type NilClass at 0 (expected array)

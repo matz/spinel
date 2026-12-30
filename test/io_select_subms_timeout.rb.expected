@@ -1,0 +1,14 @@
+select nil: nil=true waited=true
+select one: nil=true waited=true
+select two: nil=true waited=true
+select err: nil=true waited=true
+wait_readable: nil=true waited=true
+wait_writable: nil=true waited=true
+wait mask: nil=true waited=true
+zero nil: nil
+zero one: nil
+zero readable: nil
+zero writable: nil
+ready select: 1 true
+ready readable: true
+ready large: true

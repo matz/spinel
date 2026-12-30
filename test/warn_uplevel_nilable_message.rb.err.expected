@@ -1,0 +1,8 @@
+test/warn_uplevel_nilable_message.rb:38: warning: 
+test/warn_uplevel_nilable_message.rb:39: warning: 42
+test/warn_uplevel_nilable_message.rb:17: warning: 
+test/warn_uplevel_nilable_message.rb:41: warning: 
+second
+test/warn_uplevel_nilable_message.rb:42: warning: 
+test/warn_uplevel_nilable_message.rb:43: warning: 1.5
+test/warn_uplevel_nilable_message.rb:44: warning: 

@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <math.h>
 #include "sp_setjmp.h"
 #include "sp_exc_ctx.h"
@@ -1820,6 +1821,54 @@ VALUE rb_ary_concat(VALUE a,VALUE b) {
 VALUE rb_ary_replace(VALUE a,VALUE b) {
     sp_PolyArray_replace_from(array(a),sp_cext_rbval(b));
     return a;
+}
+void sp_hash_transform_remove(sp_RbVal, sp_RbVal);
+static void keyword_error(const char *kind,VALUE keys) {
+    VALUE names=rb_str_new_cstr("");
+    long n=RARRAY_LEN(keys);
+    for(long i=0;i<n;i++) {
+        VALUE name=rb_sprintf("%+"PRIsVALUE,rb_ary_entry(keys,i));
+        if(i)rb_str_cat_cstr(names,", ");
+        rb_str_cat(names,RSTRING_PTR(name),RSTRING_LEN(name));
+    }
+    rb_raise(rb_eArgError,"%s keyword%s: %"PRIsVALUE,kind,n>1 ? "s" : "",names);
+}
+static int keyword_key(VALUE key,VALUE value,VALUE keys) {
+    (void)value;
+    rb_ary_push(keys,key);
+    return ST_CONTINUE;
+}
+int rb_get_kwargs(VALUE hash,const ID *ids,int required,int optional,VALUE *values) {
+    int rest=optional<0,found=0;
+    if(rest)optional=-1-optional;
+    if(required<0 || required>INT_MAX-optional)rb_raise(rb_eArgError,"invalid keyword count");
+    int total=required+optional;
+    VALUE missing=Qnil;
+    for(int i=0;i<total;i++) {
+        if(i==required && !NIL_P(missing))break;
+        VALUE key=ID2SYM(ids[i]);
+        VALUE v=NIL_P(hash) ? Qundef : rb_hash_lookup2(hash,key,Qundef);
+        if(values)values[i]=v;
+        if(v!=Qundef) {
+            found++;
+            if(values)sp_hash_transform_remove(sp_cext_rbval(hash),sp_cext_rbval(key));
+        } else if(i<required) {
+            if(NIL_P(missing))missing=rb_ary_new();
+            rb_ary_push(missing,key);
+        }
+    }
+    if(!NIL_P(missing))keyword_error("missing",missing);
+    if(!rest && !NIL_P(hash) && RHASH_SIZE(hash)>(size_t)(values ? 0 : found)) {
+        /* A count-only call removes known keys only to report the unknown ones. */
+        if(!values) {
+            for(int i=0;i<total;i++)
+                sp_hash_transform_remove(sp_cext_rbval(hash),sp_cext_rbval(ID2SYM(ids[i])));
+        }
+        VALUE unknown=rb_ary_new();
+        rb_hash_foreach(hash,keyword_key,unknown);
+        keyword_error("unknown",unknown);
+    }
+    return found;
 }
 VALUE rb_hash_aref(VALUE hash,VALUE key) {
     sp_RbVal h=sp_cext_rbval(hash), k=sp_cext_rbval(key);

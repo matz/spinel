@@ -603,6 +603,7 @@ VALUE rb_ary_replace(VALUE, VALUE);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);
+int rb_get_kwargs(VALUE, const ID *, int, int, VALUE *);
 VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
 VALUE rb_hash_fetch(VALUE hash, VALUE key);
 VALUE rb_hash_delete(VALUE hash, VALUE key);

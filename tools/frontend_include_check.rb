@@ -1,21 +1,17 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
-# frontend_include_check.rb -- enforce the frontend -> codegen header boundary (#20000).
+# frontend_include_check.rb -- enforce the frontend <-> codegen header boundary (#20000).
 #
 #   tools/frontend_include_check.rb [--root DIR] [--staged | --rev REV] [--quiet]
 #
-# Non-codegen compiler sources under src/ (.c, .h, .inc) must not include
-# codegen headers (`codegen.h`, `codegen_internal.h`, `codegen_poly.h`,
-# `codegen_call_arms.h`, or any future `codegen*.h`), except for the explicit
-# shrinking set of driver / diagnostic / pre-existing #20000 edges listed in
-# tools/frontend_include.allow.
+# Enforces both directions of the header boundary under src/ (.c, .h, .inc):
+#   - Non-codegen files must not include codegen headers (`codegen*.h`) unless
+#     listed in tools/frontend_include.allow.
+#   - Codegen files (`codegen*`) must not include `analyze_internal.h` unless
+#     listed in tools/frontend_include.allow.
 #
-# Enforces two invariants:
-#   1. Every non-codegen `#include "codegen*.h"` edge is listed in
-#      tools/frontend_include.allow. Any new reverse edge fails.
-#   2. Every entry in tools/frontend_include.allow still exists in the tree.
-#      Stale entries fail so the allowlist shrinks monotonically as #20000
-#      severs remaining frontend -> codegen edges.
+# Stale entries in tools/frontend_include.allow fail so the allowlist shrinks
+# monotonically as #20000 severs remaining reverse edges.
 #
 # With --staged the sources and allowlist are read from the git index; with
 # --rev REV from that revision (matching tools/arch_kpi_check.rb and
@@ -26,7 +22,6 @@ require "strscan"
 ROOT = File.expand_path("..", __dir__)
 ALLOW_PATH = "tools/frontend_include.allow"
 SRC_PATH_RX = %r{\Asrc/(?:[^/]+/)*[^/]+\.(?:c|h|inc)\z}
-CODEGEN_PATH_RX = %r{\Asrc/codegen[^/]*\.(?:c|h|inc)\z}
 GIT_ENV = {
   "GIT_DIR" => nil,
   "GIT_WORK_TREE" => nil,
@@ -158,7 +153,9 @@ def each_logical_line(src)
 end
 
 INCLUDE_HDR_PREFIX_RX = /\A[ \t\f\v]*#[ \t\f\v]*include[ \t\f\v]*\z/
-INCLUDE_RX = /\A\s*#\s*include\s*["<]((?:[^">]*\/)?codegen[^">\/]*\.h)[">]/
+CODEGEN_INC_RX = /\A\s*#\s*include\s*["<]((?:[^">]*\/)?codegen[^">\/]*\.h)[">]/
+ANALYZE_INT_RX = /\A\s*#\s*include\s*["<]((?:[^">]*\/)?analyze_internal\.h)[">]/
+ALLOWED_HDR_RX = /\A(?:codegen[^\/]*\.h|analyze_internal\.h)\z/
 
 files, allow_text = read_tree(root, mode, rev)
 abort "frontend-include-check: missing #{ALLOW_PATH}" unless allow_text
@@ -171,8 +168,16 @@ allow_text.each_line.with_index(1) do |line, lineno|
   next if l.empty?
   parts = l.split(/\s+/, 3)
   bad_rel = parts[0].nil? || parts[0] !~ SRC_PATH_RX || parts[0].split("/").any? { |s| s == "." || s == ".." }
-  if parts.size < 3 || bad_rel || parts[1] !~ /\Acodegen[^\/]*\.h\z/
-    errors << "#{ALLOW_PATH}:#{lineno}: malformed entry (expected '<src/file> <codegen*.h> <reason>'): #{line.strip}"
+  if parts.size < 3 || bad_rel || parts[1] !~ ALLOWED_HDR_RX
+    errors << "#{ALLOW_PATH}:#{lineno}: malformed entry (expected '<src/file> <codegen*.h|analyze_internal.h> <reason>'): #{line.strip}"
+    next
+  end
+  is_cg = File.basename(parts[0]).start_with?("codegen")
+  if is_cg && parts[1] != "analyze_internal.h"
+    errors << "#{ALLOW_PATH}:#{lineno}: codegen file entry must name analyze_internal.h: #{line.strip}"
+    next
+  elsif !is_cg && parts[1] == "analyze_internal.h"
+    errors << "#{ALLOW_PATH}:#{lineno}: non-codegen file entry must name a codegen*.h header: #{line.strip}"
     next
   end
   key = [parts[0], parts[1]]
@@ -186,9 +191,10 @@ end
 seen = {}
 
 files.each do |path, src|
-  next if path.match?(CODEGEN_PATH_RX)
+  is_cg = File.basename(path).start_with?("codegen")
+  rx = is_cg ? ANALYZE_INT_RX : CODEGEN_INC_RX
   each_logical_line(src) do |line, lineno|
-    next unless (m = INCLUDE_RX.match(line))
+    next unless (m = rx.match(line))
     hdr = File.basename(m[1])
     key = [path, hdr]
     seen[key] ||= lineno
@@ -198,7 +204,11 @@ end
 seen.keys.sort.each do |key|
   next if allowed.key?(key)
   path, hdr = key
-  errors << "#{path}:#{seen[key]}: non-codegen file includes #{hdr} (move shared query/type to frontend; see #20000 and docs/internals/architecture.md)"
+  if File.basename(path).start_with?("codegen")
+    errors << "#{path}:#{seen[key]}: codegen file includes #{hdr} (move needed public query to analyze.h / frontend; see #20000 and docs/internals/architecture.md)"
+  else
+    errors << "#{path}:#{seen[key]}: non-codegen file includes #{hdr} (move shared query/type to frontend; see #20000 and docs/internals/architecture.md)"
+  end
 end
 
 allowed.keys.sort.each do |key|

@@ -84,6 +84,23 @@ Dir.mktmpdir("frontend-include-test") do |dir|
   assert(err.include?("src/analyze_bad.h:1: non-codegen file includes codegen_poly.h"), "names offending header (err=#{err})")
   FileUtils.rm("#{dir}/src/analyze_bad.h")
 
+  # 3b. Unlisted codegen -> analyze_internal.h include fails.
+  write_file("#{dir}/src/codegen_bad.c", <<~C)
+    #include "codegen_internal.h"
+    #include "analyze_internal.h"
+  C
+  _out, err, st = run_check(dir)
+  assert(!st.success?, "unlisted codegen -> analyze_internal.h include fails")
+  assert(err.include?("src/codegen_bad.c:2: codegen file includes analyze_internal.h"), "names offending codegen file (err=#{err})")
+  write_file("#{dir}/tools/frontend_include.allow", <<~ALLOW)
+    src/main.c codegen.h CLI driver entry point
+    src/codegen_bad.c analyze_internal.h Legacy edge
+  ALLOW
+  out, err, st = run_check(dir)
+  assert(st.success?, "listed codegen -> analyze_internal.h edge passes (err=#{err})")
+  assert(out.include?("pass (2 tracked edges across 2 files)"), "counts both directions (out=#{out})")
+  FileUtils.rm("#{dir}/src/codegen_bad.c")
+
   # 4. Stale allowlist entry fails so allowlist shrinks monotonically.
   write_file("#{dir}/tools/frontend_include.allow", <<~ALLOW)
     src/main.c codegen.h CLI driver entry point
@@ -253,6 +270,12 @@ Dir.mktmpdir("frontend-include-test") do |dir|
          !err.include?("detail.h") && !err.include?("other.h"),
          "preserves // in angle-bracket headers and matches basename only (err=#{err})")
   FileUtils.rm("#{dir}/src/analyze_angle.c")
+  write_file("#{dir}/src/codegen_angle.c", "#include <nested//analyze_internal.h>\n")
+  _out, err, st = run_check(dir)
+  assert(!st.success? &&
+         err.include?("src/codegen_angle.c:1: codegen file includes analyze_internal.h"),
+         "preserves // in angle-bracket analyze_internal.h header (err=#{err})")
+  FileUtils.rm("#{dir}/src/codegen_angle.c")
 end
 
 puts "frontend-include-check-test: #{$passed} passed, #{$failed} failed"

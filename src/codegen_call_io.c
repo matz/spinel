@@ -1141,28 +1141,6 @@ static int emit_io_timeout_set(Compiler *c, int id, int recv, int value, Buf *b)
   return 1;
 }
 
-/* How many arguments a stream's method `name` is given at call id, a
-   keyword hash counted as the call plan says the method takes it
-   (cplan_builtin_hash_positionals): the full branch of a `**` split is one
-   more argument where the method counts its keywords (`h.winsize(**f)`
-   with io/console required), and none where it takes no keywords. -1
-   where the run time decides: a `*` splat, or a `**` the split left
-   open. */
-static int io_given_count(Compiler *c, int id, const char *name) {
-  const NodeTable *nt = c->nt;
-  int argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (nt_argv_has_splat(nt, argv, argc)) return -1;
-  if (nt_argv_kwh(nt, argv, argc) < 0) return argc;
-  int hp = cplan_builtin_hash_positionals(c, id, "File", name, 0);
-  return hp < 0 ? -1 : argc - 1 + hp;
-}
-/* See codegen_internal.h. */
-int io_library_count_refused(Compiler *c, int id, const BuiltinOp *op, const char *name) {
-  if (!op || op->recv != TY_IO || !op->feature) return 0;
-  int given = io_given_count(c, id, name);
-  return given >= 0 && !builtin_arity_admits(bop_spec_class(op->recv), name, given);
-}
 static void emit_winsize_answer(Compiler *c, int id, int ta, int ta_boxed, int tf, int tv, Buf *b);
 /* A library's IO method (io/console's winsize, winsize=) on a boxed handle:
    a row of the library emits the call, or CRuby refuses its count, which
@@ -1218,7 +1196,7 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
     { "gets",              PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_GETS },
     { "readline",          PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
     { "close",             PIO_CLOSE,         PIOG_ANY,            NULL,                        "sp_Dir_close",     TY_UNKNOWN, PIO_ALT_Q_CLOSE },
-    { "flush",             PIO_UNARY,         PIOG_ANY,            "sp_File_flush",             NULL,               TY_UNKNOWN, 0 },
+    { "flush",             PIO_UNARY,         PIOG_ANY,            "sp_File_flush",             NULL,               TY_IO     , 0 },
     { "fileno",            PIO_UNARY,         PIOG_ANY,            "sp_File_fileno",            "sp_Dir_fileno",    TY_UNKNOWN, 0 },
     { "puts",              PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_PUTS },
     { "print",             PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
@@ -1822,6 +1800,13 @@ static int emit_poly_io_table_arm(Compiler *c, int id, const NodeTable *nt, cons
       return 1;
     }
     if ((pa->flags & PIO_F_ARGC0_INNER) && argc != 0) return 0;
+    if (pa->ret_ty == TY_IO) {
+      buf_printf(b, "%s(_t%d); ", pa->fn, tio2);
+      if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_IO, tio, b);
+      else buf_puts(b, tio);
+      buf_puts(b, "; })");
+      return 1;
+    }
     buf_printf(b, "%s(_t%d); })", pa->fn, tio2);
     return 1;
   case PIO_WRITE: {
@@ -2044,8 +2029,8 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         (is_printf_name(name) && boxed_printf_list_ok(c, argv, argc)) ||
         boxed_io_library_call(c, id, name) ||
         poly_io_codepoint_enum(c, id) ||
-        (((boxed_desc_control_arity(name, argc) && (!nt_argv_has_splat(nt, argv, argc) || (dc && dc->op != DESC_POS_SET && dc->op != DESC_LINENO_SET))) ||
-          (dc && dc->op == DESC_IOCTL)) &&
+        (((boxed_desc_control_arity(name, argc) && !nt_argv_has_splat(nt, argv, argc)) ||
+          (dc && dc->op != DESC_POS_SET && dc->op != DESC_LINENO_SET)) &&
          !comp_name_answered(c, name, 1) && !attr_writer_named(c, id, -1, name)) ||
         (argc == 0 && boxed_stat_name(name) && !comp_name_answered(c, name, 1)) ||
         (is_io_wait(name) && argc <= 1) ||
@@ -2058,7 +2043,9 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   char tio[32]; snprintf(tio, sizeof tio, "_t%d", tio2);
   const BuiltinOp *lop = cplan_builtin_op_row(c, id, TY_IO, name, 0, NULL);
   if (emit_poly_io_pre_unbox(c, id, b, nt, name, recv, argc, argv, pa, sa, lop, tio2)) return 1;
-  if (dc && ((nt_argv_has_splat(nt, argv, argc) && dc->op != DESC_POS_SET && dc->op != DESC_LINENO_SET) || (dc->op == DESC_IOCTL && !boxed_desc_control_arity(name, argc)))) return emit_io_ioctl_list(c, id, recv, NULL, b);
+  if (dc && dc->op != DESC_POS_SET && dc->op != DESC_LINENO_SET &&
+      (nt_argv_has_splat(nt, argv, argc) || !boxed_desc_control_arity(name, argc)))
+    return emit_io_ioctl_list(c, id, recv, NULL, b);
   if (boxed_desc_control_arity(name, argc) && dc) {
     emit_poly_io_desc_ctrl(c, id, nt, dc, name, recv, argc, argv, tio2, b);
     return 1;
@@ -2649,7 +2636,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
   emit_expr(c, recv, &rb);
   io_hold_effectful_recv(c, name, recv, argc, &rb);
   if (!argc && sp_streq(name, "size")) guard_io_builtin_recv(c, id, name, 0, &rb);
-  if (!recv_never_nil(c, recv) && !nt_safe_nav(nt, id) && !view_nil_tested(c, recv) &&
+  if (!recv_never_nil(c, recv) && !comp_safe_nav(c, id) && !view_nil_tested(c, recv) &&
       core_method_vis("NilClass", name, 1, NULL) != 1) {
     int t = ++g_tmp;
     Buf nb = {0};
@@ -2671,7 +2658,17 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     const char *fn = sp_streq(name, "instance_of?") ? "sp_io_instance_of" : "sp_io_is_a";
     char icq[192];
     const char *icn = isa_match_name(nt, argv[0], icq, sizeof icq);
-    if (icn) {
+    int mod = -1;
+    char mq[192];
+    if (icn && !sp_streq(name, "instance_of?") && isa_match_class(c, argv[0], mq, sizeof mq, &mod) && mod >= 0 &&
+        builtin_reopen_includes_module(c, mod)) {
+      /* (a module the program mixes into IO or File is on no list of the handle's) */
+      g_cgp.needs_class_machinery = 1;
+      buf_printf(b, "sp_poly_is_a(sp_box_nullable_obj((void *)(%s), SP_BUILTIN_IO), ", r);
+      emit_expr(c, argv[0], b); buf_puts(b, ")");
+      ok = 1;
+    }
+    else if (icn) {
       buf_printf(b, "%s(%s, \"%s\")", fn, r, icn);
       ok = 1;
     } else {

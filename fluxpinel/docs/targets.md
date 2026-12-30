@@ -230,30 +230,39 @@ request.
 The app is a file with `set`, `get` and the other words at the top
 level (`site.rb`). The main loads it (`bin/serve.rb`), so a change of
 the app needs no build. `lib/spinatra/main.rb` has `set` and `helpers`
-in the way of Sinatra:
+in the way of Sinatra, and `lib/spinatra/erb.rb` has `erb`:
 
 - `set` is a `define_method` on the singleton class of the app.
 - `helpers` is an `include` of its modules in a class method.
+- `erb` is an `ERB.new(text).result(binding)` in a method of the app.
 
-Results (2026-12-27, 4fd85c5954 with `helpers` in the app):
+Results (2026-12-29, d529f86412 with `erb` in the app; 1 request of 15
+has a template in a layout):
 
 | Form     | Output         | Run             | Build  | What the interpreter runs |
 |----------|----------------|-----------------|--------|---------------------------|
-| `cruby`  |                | 2.76 s, 15 MB   |        |                           |
-| `interp` | same as CRuby  | 18.24 s, 14 MB  |        | all of the app            |
-| `select` | same as CRuby  | 3.08 s, 16 MB   | 43 s   | 3 places, and the app     |
+| `cruby`  |                | 6.74 s, 18 MB   |        |                           |
+| `interp` | same as CRuby  | 38.54 s, 19 MB  |        | all of the app            |
+| `select` | same as CRuby  | 6.44 s, 20 MB   | 56 s   | 4 places, and the app     |
 
-- The 3 places are the `load` of the app, the call on
-  `singleton_class` in `set`, and the `include` in `helpers`.
+- The 4 places are the `load` of the app, the call on
+  `singleton_class` in `set`, the `include` in `helpers`, and the
+  call of `result(binding)` in `erb`.
   - `spinel` has a singleton class as an object in its fundamental
     limits (`docs/limitations.md` of Spinel).
   - That document has no row for an `include` in a method body. The
     nearest row is `Klass.include(M)`, in the fundamental limits.
+  - That document has `binding` as an object in its fundamental
+    limits. The row of ERB in the same section has a template with
+    Ruby code in a tag.
 - The compiled part finds the route and runs the filters in their
   order. The interpreter runs each block of the app. A block reads a
   setting with `settings.title`, and calls a method of a helper.
-- The `select` form takes 1.1 times the time of CRuby, and about 1/6
-  of the time of the interpreter alone.
+- For a template, the compiled part reads the file and makes the Ruby
+  source (`ERB#src` of the `erb` package). The interpreter runs the
+  source, with the object of the request as self.
+- The `select` form takes the time of CRuby, and about 1/6 of the time
+  of the interpreter alone.
 
 Limits that this step shows:
 
@@ -263,6 +272,9 @@ Limits that this step shows:
   raises `TypeError`, where CRuby stores it.
 - The compiled part does not read a setting. See the side that calls,
   below.
+- A template does not have the block of the method that makes the
+  ERB. A layout with `<%= yield %>`, the form of Sinatra, raises
+  `LocalJumpError`. The layout of the example reads a local.
 - The compiled part does not see a module of `helpers`. A call there of
   a method that the app has too runs the method of the app, with no
   error.

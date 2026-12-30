@@ -1006,7 +1006,7 @@ typedef struct {
 } sp_glob_pat;
 static int sp_glob_sorted = 1;   /* sort: false turns the per-directory sort off */
 typedef int (*sp_brace_fn)(const char *pattern, void *ctx);
-static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, sp_brace_fn each, void *ctx);
+static int sp_brace_expand(const char *pattern, int escape, sp_brace_fn each, void *ctx);
 
 typedef struct { size_t off; unsigned char dtype; } sp_glob_ent;
 static SP_TLS const char *sp_glob_sort_arena = NULL;
@@ -1017,8 +1017,9 @@ static int sp_glob_ent_cmp(const void *x, const void *y) {
 
 /* Whether a component holds a brace an escape does not take */
 static int sp_glob_has_brace(const char *comp) {
+  int escape = !(sp_glob_flags & SP_FNM_NOESCAPE);
   for (const char *p = comp; *p; p++) {
-    if (*p == '\\' && p[1]) { p++; continue; }
+    if (escape && *p == '\\' && p[1]) { p++; continue; }
     if (*p == '{') return 1;
   }
   return 0;
@@ -1030,17 +1031,20 @@ static int sp_glob_has_brace(const char *comp) {
    separator follows is recursive, and recursive stars in a row are one.
    Answers 0 when the pattern has more components than the walk holds. */
 static int sp_glob_parse(char *buf, sp_glob_pat *g) {
+  int escape = !(sp_glob_flags & SP_FNM_NOESCAPE);
   g->ncomp = 0;
   g->dir_only = 0;
   char *p = buf;
   while (*p) {
     char *q = p;
-    int open = 0;
+    int bnest = 0, in_br = 0;
     for (; *q; q++) {
-      if (*q == '\\' && q[1]) { q++; continue; }
-      if (*q == '[' || *q == '{') open = 1;
-      else if (*q == ']' || *q == '}') open = 0;
-      else if (*q == '/' && !open) break;
+      if (escape && *q == '\\' && q[1]) { q++; continue; }
+      if (*q == '{') bnest++;
+      else if (*q == '}' && bnest > 0) bnest--;
+      else if (*q == '[') in_br = 1;
+      else if (*q == ']') in_br = 0;
+      else if (*q == '/' && !bnest && !in_br) break;
     }
     int sep = *q == '/';
     *q = 0;
@@ -1136,7 +1140,7 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
     if (g->dir_only) rest[pos++] = '/';
     rest[pos] = '\0';
     sp_glob_brace_ctx b = { g, fsdir, outpath, skipdot, known };
-    (void)sp_brace_expand(rest, 1, 0, sp_glob_brace_each, &b);
+    (void)sp_brace_expand(rest, !(sp_glob_flags & SP_FNM_NOESCAPE), sp_glob_brace_each, &b);
     free(rest);
     return;
   }
@@ -1246,7 +1250,7 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
         sp_glob_fold = fold;
         if (g->brace[q]) {
           sp_glob_brace_name bn = { name };
-          if (sp_brace_expand(g->comps[q], 1, 0, sp_glob_brace_match, &bn) && !sp_glob_bad) next |= 1ULL << (q + 1);
+          if (sp_brace_expand(g->comps[q], !(sp_glob_flags & SP_FNM_NOESCAPE), sp_glob_brace_match, &bn) && !sp_glob_bad) next |= 1ULL << (q + 1);
         }
         else if (sp_glob_comp_match(g->comps[q], name)) next |= 1ULL << (q + 1);
       }
@@ -1373,11 +1377,10 @@ static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *
    in turn; a nonzero answer from it stops the expansion and is the answer.
    Dir.glob collects from every alternative, File.fnmatch with FNM_EXTGLOB
    stops at the first that matches. */
-/* `escape` is whether a backslash escapes (FNM_NOESCAPE turns it off for
-   File.fnmatch). A "{" that never closes: Dir.glob matches the pattern as
-   it is, File.fnmatch (`unclosed_fails`) answers no match, as CRuby's
-   brace expansion never reaches its matcher then. */
-static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, sp_brace_fn each, void *ctx) {
+/* `escape` is whether a backslash escapes (FNM_NOESCAPE turns it off).
+   An unclosed "{" returns 0 so Dir.glob and File.fnmatch return no match,
+   matching CRuby's brace expansion. */
+static int sp_brace_expand(const char *pattern, int escape, sp_brace_fn each, void *ctx) {
   const char *open = NULL;
   int nest = 0;
   for (const char *q = pattern; *q; q++) {
@@ -1391,7 +1394,7 @@ static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, 
     if (*q == '{') nest++;
     else if (*q == '}') { nest--; if (nest == 0) { close = q; break; } }
   }
-  if (!close) return unclosed_fails ? 0 : each(pattern, ctx);
+  if (!close) return 0;
   size_t prelen = (size_t)(open - pattern), postlen = strlen(close + 1);
   const char *alt = open + 1;
   nest = 0;
@@ -1406,7 +1409,7 @@ static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, 
       memcpy(expanded, pattern, prelen);
       memcpy(expanded + prelen, alt, altlen);
       memcpy(expanded + prelen + altlen, close + 1, postlen + 1);
-      int r = sp_brace_expand(expanded, escape, unclosed_fails, each, ctx);
+      int r = sp_brace_expand(expanded, escape, each, ctx);
       free(expanded);
       if (r) return r;
       alt = q + 1;
@@ -1427,7 +1430,7 @@ static int sp_dir_glob_each(const char *pattern, void *ctx) {
 static void sp_dir_glob_braces(const char *pattern, const char *base, sp_StrArray *a) {
   if (pattern[0] != '{') { sp_dir_glob_one(pattern, base, a); return; }
   sp_glob_ctx g = { base, a };
-  (void)sp_brace_expand(pattern, 1, 0, sp_dir_glob_each, &g);
+  (void)sp_brace_expand(pattern, !(sp_glob_flags & SP_FNM_NOESCAPE), sp_dir_glob_each, &g);
 }
 
 /* Dir.glob(pattern, base: dir) */
@@ -3386,17 +3389,38 @@ static int sp_bt_is_runtime(const char *n) {
     /* the trampoline that puts the body on its own stack: runtime, not a
        Ruby frame, and it sits below every frame of the program */
     "main_stack",
-    /* exported ORange helpers (lib/sp_poly_cold.c): runtime, not Ruby frames */
-    "orange_",
+    /* exported ORange and boxed-operator helpers (lib/sp_poly_cold.c,
+       lib/sp_poly_ops.c): runtime, not Ruby frames */
+    "orange_", "poly_",
     /* the body of a required file's load, below the frame its Kernel
        method keeps (spinel_rt.h, sp_Kernel_require) */
     "load_file",
     /* the at_exit drain (lib/sp_exc.c), below a hook's frame */
-    "at_exit_", 0
+    "at_exit_",
+    /* cold raising/conversion/reflection helpers exported from lib/sp_exc.c
+       and lib/sp_poly_cold.c (previously static in spinel_rt.h) */
+    "exit_raise", "abort_raise", "ffi_nil_", "poly_nil_nomethod",
+    "complex_", "method_unbound_desc", "poly_arg_", "poly_check_str_obj",
+    "obj_to_", "file_identical_boxed",
+    "bm_arg_mismatch", "slot_store_mismatch", "unbox_big_i", "frange_",
+    "stage_recv_", "spaceship_answer", "sort_cmp_failed",
+    "poly_div_operand_", "poly_typed_hash_store_miss",
+    "ivar_name_check", "cvar_name_check", "syserr_", "poly_exc_", "rbs_",
+    "obj_clamp", "poly_clamp", "kernel_fork_", "poly_cmp_eq_",
+    "poly_case_eq", "obj_conv", "poly_kernel_rational1", 0
+  };
+  static const char *exact[] = {
+    "File_reopen_poly", "catch_tag_of", "throw", "throw_boxed",
+    "brk_stack_init", "brk_throw", "proc_return", "cmperr_desc",
+    "time_clamped", "cmp_eq_outer", "poly_slice_groups", "poly_Integer_big",
+    "srange_cover_poly", 0
   };
   for (int i = 0; pfx[i]; i++) {
     size_t l = strlen(pfx[i]);
     if (strncmp(n, pfx[i], l) == 0) return 1;
+  }
+  for (int i = 0; exact[i]; i++) {
+    if (strcmp(n, exact[i]) == 0) return 1;
   }
   return 0;
 }
@@ -5499,7 +5523,7 @@ sp_bool sp_file_fnmatch(const char *pat, const char *path, sp_int flags) { sp_fi
     sp_fnm_ctx f = { path, fl };
     /* the expansion's buffers are freed before the matcher's error is raised */
     sp_glob_start();
-    int r = sp_brace_expand(pat, !(fl & SP_FNM_NOESCAPE), 1, sp_fnm_each, &f);
+    int r = sp_brace_expand(pat, !(fl & SP_FNM_NOESCAPE), sp_fnm_each, &f);
     sp_glob_finish();
     return r != 0;
   }
@@ -9416,11 +9440,15 @@ sp_float sp_frange_max(sp_FloatRange r) {
   if (r.excl) sp_raise_cls("TypeError", "cannot exclude end value with non Integer begin value");
   return r.last;
 }
+/* The members of a String Range by its two ends, NULL for a nil one */
+sp_StrArray *sp_srange_members(const char *first, const char *last, sp_int excl) {
+  if (!first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if (!last) sp_raise_cls("RangeError", "cannot convert endless range to an array");
+  return sp_StrArray_from_string_range(first, last, excl);
+}
 sp_StrArray *sp_srange_to_a(sp_StrRange r) {
   SP_GC_ROOT_SRANGE(r);
-  if (!r.first) sp_raise_cls("TypeError", "can't iterate from NilClass");
-  if (!r.last) sp_raise_cls("RangeError", "cannot convert endless range to an array");
-  return sp_StrArray_from_string_range(sp_srange_first(r), sp_srange_last(r), r.excl);
+  return sp_srange_members(r.first ? sp_srange_first(r) : NULL, r.last ? sp_srange_last(r) : NULL, r.excl);
 }
 /* Range#first(n) and Range#take(n) on a String Range: the first n members,
    walked by succ and stopped at n, so an endless range (last NULL) answers
@@ -10706,7 +10734,10 @@ sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, con
 static void sp_io_sel_timeout(double timeout, struct timeval *tv, struct timeval **tvp) {
   if (timeout < 0) { *tvp = NULL; return; }
   tv->tv_sec = (time_t)timeout;
-  tv->tv_usec = (suseconds_t)((timeout - (double)tv->tv_sec) * 1000000.0);
+  double rem = (timeout - (double)tv->tv_sec) * 1000000.0;
+  suseconds_t usec = rem > 0.0 ? (suseconds_t)ceil(rem) : 0;
+  if (usec >= 1000000) { tv->tv_sec++; usec = 0; }
+  tv->tv_usec = usec;
   *tvp = tv;
 }
 static double sp_io_now(void) {
@@ -10727,29 +10758,38 @@ static double sp_io_trap_left(double timeout, double until) {
   double rest = until - sp_io_now();
   return rest > 0.0 ? rest : 0.0;
 }
+/* Milliseconds for poll(2): negative blocks, 0 peeks, and a positive fraction
+   rounds up to at least 1 ms. */
+static int sp_io_poll_ms(double t) {
+  if (t < 0.0) return -1;
+  if (t == 0.0) return 0;
+  int ms = (int)ceil(t * 1000.0);
+  return ms < 1 ? 1 : ms;
+}
 /* poll(2) and select(2) for at most `timeout` seconds (negative: no limit),
    a day at a time. After EINTR each returns -1 with errno EINTR and stores
    the deadline, on the monotonic clock, in *until. The caller then waits
    again for sp_io_trap_left, as sp_sleep_plain does; a trap proc can raise,
    or close the IO. */
 static int sp_io_poll_timed(struct pollfd *pfs, nfds_t n, double timeout, double *until_out) {
-  double until = sp_io_now() + timeout;
+  double until = timeout > 0.0 ? sp_io_now() + timeout : 0.0;
   for (;;) {
     int capped = 0;
-    double t = timeout < 0.0 ? -1.0 : sp_io_left(until, &capped);
-    int r = SP_SIG_BLOCKING(poll(pfs, n, t < 0.0 ? -1 : (int)(t * 1000.0 + 0.5)));
+    double t = timeout < 0.0 ? -1.0 : timeout == 0.0 ? 0.0 : sp_io_left(until, &capped);
+    int r = SP_SIG_BLOCKING(poll(pfs, n, sp_io_poll_ms(t)));
     if (r == 0 && capped) continue;
     *until_out = until;
     return r;
   }
 }
 static int sp_io_select_timed(int nfds, fd_set *rs, fd_set *ws, fd_set *es, double timeout, double *until_out) {
-  double until = sp_io_now() + timeout;
+  double until = timeout > 0.0 ? sp_io_now() + timeout : 0.0;
   fd_set r0 = *rs, w0 = *ws, e0 = *es;
   for (;;) {
     int capped = 0;
     struct timeval tv, *tvp;
-    sp_io_sel_timeout(timeout < 0.0 ? -1.0 : sp_io_left(until, &capped), &tv, &tvp);
+    double t = timeout < 0.0 ? -1.0 : timeout == 0.0 ? 0.0 : sp_io_left(until, &capped);
+    sp_io_sel_timeout(t, &tv, &tvp);
     int r = SP_SIG_BLOCKING(select(nfds, rs, ws, es, tvp));
     if (r == 0 && capped) { *rs = r0; *ws = w0; *es = e0; continue; }
     *until_out = until;
@@ -10845,7 +10885,7 @@ static int sp_io_wait_mask_once(int fd, int events, double timeout, double *unti
     int32_t *es = buf + 2u * nwords;
     size_t word = (size_t)fd / 32u;
     int32_t bit = (int32_t)((uint32_t)1u << ((unsigned)fd & 31u));
-    double deadline = sp_io_now() + timeout;
+    double deadline = timeout > 0.0 ? sp_io_now() + timeout : 0.0;
     int n, saved_errno = 0;
     for (;;) {
       if (rs) rs[word] = bit;
@@ -10853,7 +10893,8 @@ static int sp_io_wait_mask_once(int fd, int events, double timeout, double *unti
       es[word] = bit;
       int capped = 0;
       struct timeval tv, *tvp;
-      sp_io_sel_timeout(timeout < 0.0 ? -1.0 : sp_io_left(deadline, &capped), &tv, &tvp);
+      double t = timeout < 0.0 ? -1.0 : timeout == 0.0 ? 0.0 : sp_io_left(deadline, &capped);
+      sp_io_sel_timeout(t, &tv, &tvp);
       n = SP_SIG_BLOCKING(select(fd + 1, (fd_set *)rs, (fd_set *)ws, (fd_set *)es, tvp));
       saved_errno = errno;
       if (n == 0 && capped) continue;
@@ -11054,7 +11095,6 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
     }
     int pn;
 #ifdef SP_THREADS
-    int ms = timeout < 0.0 ? -1 : (int)(timeout * 1000.0 + 0.5);
     /* Several handles park the same way one does: the thread waits through
        the scheduler for any of them and its OS worker runs other threads
        meanwhile. A poll here sat in the kernel on the worker, which capped a
@@ -11062,7 +11102,7 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
        never reaches a safepoint, held up every collection for as long as the
        wait lasted -- forever, on two quiet sockets (#4528). First try a
        zero-timeout poll so already-ready sets avoid parking altogether. */
-    if (nfd > 1 && ms != 0) {
+    if (nfd > 1 && timeout != 0.0) {
       extern int sp_sched_wait_io_set(struct pollfd *set, int n, double timeout_s);
       do { pn = SP_SIG_BLOCKING(poll(pfs, (nfds_t)nfd, 0)); } while (pn < 0 && errno == EINTR);
       if (pn == 0) {

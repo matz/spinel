@@ -978,7 +978,7 @@ int an_class_needs_presence(Compiler *c, int ci) {
   if (c->classes[ci].is_builtin_const || builtin_class_id(c->classes[ci].name) ||
       is_builtin_exception_name(c->classes[ci].name)) return 0;
   /* (a singleton class the passes made for one object, `def U.inspect`, is no constant of the program) */
-  if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1) return 0;
+  if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1 || comp_basic_standin(c, ci)) return 0;
   if (c->classes[ci].au_err) return 1;   /* (its autoload's load may have raised a LoadError, before the header or after) */
   int node = c->classes[ci].def_node;
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantPathWriteNode) return 1;
@@ -1119,7 +1119,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
 }
 static int const_class_presence(Compiler *c, int id, int program) {
   /* (a class test a split made: no instance of a class not yet defined exists) */
-  if (nt_int(c->nt, id, "class_test", 0)) return 0;
+  if (nt_pass_flag(c->nt, id, NT_PF_CLASS_TEST)) return 0;
   NodeKind ik = nt_kind(c->nt, id);
   int ci = nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : -1;
   int plain = 0;
@@ -1413,19 +1413,34 @@ static const char *bca_alias_of(Bca *b, int id) {
   return bca_has(&b->bound, buf) && !bca_has(&b->inner, buf) ? a->cls : NULL;
 }
 
-/* Does the program bind nm inside a body or by a path (`File::Stat = x`)? One of the top level is another constant
-   than a nested class of that name. */
-static int bca_bound_in_body(const Bca *b, const char *nm) {
+/* Does the program assign the constant nm, once or more, past any class or module of the name it defines? What the
+   constant holds may then be any class. */
+static int bca_assigned(const Bca *b, const char *nm) {
   const NodeTable *nt = b->c->nt;
-  if (bca_has(&b->inner, nm)) return 1;
   for (int i = ani_first(&b->bound, nm); i < b->bound.n && sp_streq(b->bound.e[i].name, nm); i++) {
-    int id = b->bound.e[i].v, p = nt_ref(nt, id, "constant_path");
-    switch (nt_kind(nt, id)) {
-    case NK_ClassNode: case NK_ModuleNode: if (nt_kind(nt, p) != NK_ConstantReadNode) return 1; break;
-    case NK_ConstantPathTargetNode: case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
-    case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode: return 1;
-    default: break;
+    NodeKind k = nt_kind(nt, b->bound.e[i].v);
+    if (k != NK_ClassNode && k != NK_ModuleNode) return 1;
+  }
+  return 0;
+}
+
+/* Does the program bind nm in the class outer: in a body of it, or by a path that ends in it (`File::Stat = x`)? A
+   constant of that name anywhere else is another one than the nested class. */
+static int bca_bound_in(const Bca *b, const char *outer, const char *nm) {
+  const NodeTable *nt = b->c->nt;
+  const int *par = comp_parent_map(b->c);
+  for (int i = ani_first(&b->bound, nm); i < b->bound.n && sp_streq(b->bound.e[i].name, nm); i++) {
+    int id = b->bound.e[i].v, t = nt_kind(nt, id) == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "constant_path");
+    if (t < 0) t = nt_ref(nt, id, "target");
+    int in = t >= 0 && nt_kind(nt, t) != NK_ConstantReadNode ? nt_ref(nt, t, "parent") : -1;
+    if (in < 0) {   /* (a name alone is bound in the body around it) */
+      int p = par[id];
+      while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) p = par[p];
+      in = p >= 0 ? nt_ref(nt, p, "constant_path") : -1;
+      if (in < 0) continue;
     }
+    /* (a parent that is no constant, `x::Stat = 1`, may be any class) */
+    if (!nt_is_const_ref_kind(nt_kind(nt, in)) || sp_streq(nt_str(nt, in, "name"), outer) || bca_assigned(b, nt_str(nt, in, "name"))) return 1;
   }
   return 0;
 }
@@ -1439,7 +1454,7 @@ static const char *bca_value_class(Bca *b, int v) {
   const char *in = bca_nested(buf);
   if (in) {
     *strstr(buf, "::") = 0;
-    return bca_has(&b->inner, buf) || bca_bound_in_body(b, nt_str(nt, v, "name")) ? NULL : in;
+    return bca_has(&b->inner, buf) || bca_bound_in(b, buf, nt_str(nt, v, "name")) ? NULL : in;
   }
   return is_builtin_class_name(buf) && !strstr(buf, "::") && !bca_has(&b->inner, buf) ? nt_str(nt, v, "name") : NULL;
 }
@@ -1614,7 +1629,7 @@ static void bca_walk(Bca *b, int id, int plain) {
   const char *rc = bca_alias_of(b, nt_ref(nt, id, "receiver"));
   if (cn && rc && !str_in(cn, as_written) && !(called && str_in(called, as_written)) && bca_takes(b, id, rc, stmt)) {
     bca_retarget(b, nt_ref(nt, id, "receiver"));
-    if (nt_ref(nt, id, "block") < 0) nt_node_set_int(nt, id, "alias_recv", 1);
+    if (nt_ref(nt, id, "block") < 0) nt_pass_flag_set(nt, id, NT_PF_ALIAS_RECV);
   }
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   if (an == 1 && is_kind_query(cn)) {

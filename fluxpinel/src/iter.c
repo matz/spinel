@@ -1768,8 +1768,14 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
   if (rk && rk->cls_id < FX_CLS_BASE) return 0;
   int hash_each = !bound && fx_is_hash(r) && !fx_hash_own_enum(name) && fx_find_hook(r, "each") != NULL;
+  /* A slice Enumerator runs its predicate in the caller context through
+     fx_slice_each so a non-local return returns from the enclosing method,
+     while external iteration (next, peek, rewind) runs on its generator fiber.
+     Hand-written for first/take because the generated wrapper resumes the
+     generator fiber (docs/guidelines/builtins.md, kinds 1 and 3). */
+  int slice_enum = !bound && fx_is_slice_enum(r);
   if (bound ? FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
-            : (!rk && !fx_is_fx_object(r) && !hash_each) || FX_IS("each") || !fx_builtin_module_name(r, name) ||
+            : (!rk && !fx_is_fx_object(r) && !hash_each && !slice_enum) || FX_IS("each") || !fx_builtin_module_name(r, name) ||
                 !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))) return 0;   /* (Comparable's <) */
   /* a method of Kernel (class, inspect, ...) is not one of Enumerable;
      select is both, and Enumerable comes first in the ancestors */
@@ -1787,11 +1793,23 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   }
   sp_sym each = sp_sym_intern("each");
   if ((!bound && !fx_is_a(r, fx_builtin("Enumerable"))) ||
-      (!hash_each && !fx_data_enum_to_h(r, name) && !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each))))
+      (!hash_each && !slice_enum && !fx_data_enum_to_h(r, name) && !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each))))
     return 0;
   if (!blk && fx_blockless_memo(r, name, argc, argv, out)) return 1;
   /* (an Enumerator of the Array of the values would not be one over r) */
   if (!blk && FX_IS("each_with_object")) return 0;
+  /* On a slice-backed Enumerator, delegate Enumerator#each_with_index,
+     each_with_object with a block, and 0-arg to_a/entries to fx_iter /
+     fx_fiber_core so return values, chaining and GC-heap collection match. */
+  if (slice_enum &&
+      ((FX_IS("each_with_index") && argc == 0) ||
+       (blk && argc == 1 && FX_IS("each_with_object")) ||
+       (!blk && argc == 0 && (FX_IS("to_a") || FX_IS("entries")))))
+    return 0;
+  /* Blockless Enumerator-returning methods that have a generated wrapper
+     stay on the wrapper so no shadow is introduced. */
+  if (slice_enum && !blk && fx_enum_blockless_enumerator(name, argc) && fx_bop_find(r, name, argc, argv))
+    return 0;
   SP_GC_ROOT_RBVAL(r);
   /* Deferred receiver-backed Enumerator for blockless calls: converts and
      validates numeric arguments eagerly, and attaches a receiver size proc
@@ -1822,7 +1840,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
         sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
     }
     int unsized = is_find || FX_IS("find_index") || FX_IS("take_while") || FX_IS("drop_while");
-    int has_size = hash_each || fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL;
+    int has_size = hash_each || (!slice_enum && fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL);
     int sized = !unsized && has_size;
     int regroup = argc == 0 && (FX_IS("partition") || FX_IS("group_by"));
     if (regroup || hash_each || !sized || argc > 0 || is_cycle) {
@@ -1933,7 +1951,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     sp_int n = sp_poly_arg_int_chk(argv[0]);
     int cons = FX_IS("each_cons");
     if (n <= 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid %s", cons ? "size" : "slice size"));
-    int has_size = hash_each || fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL;
+    int has_size = hash_each || (!slice_enum && fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL);
     if (has_size) {
       sp_RbVal szv = fx_send(r, "size", 0, NULL);
       if (szv.tag == SP_TAG_INT) {
@@ -2571,8 +2589,10 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (fx_range_to_set(r, name, argc, blk, out)) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-  /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
-  if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+  /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
+  if (blk && argc == 0 && FX_IS("each") &&
+      (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
+    return 1;
   if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
               (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
       fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))

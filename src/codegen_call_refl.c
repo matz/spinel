@@ -98,12 +98,29 @@ static void refl_cand_note(void *ud, const char *nm, int vis) {
    included module belongs to the module, and a `class T < Struct.new(:a)`
    member accessor to the anonymous superclass, so both are listed only with
    `with_modules` (the whole-chain walk of Object#methods). */
+/* Note the name a word of class ci gives over a method ci does not define: told by the word's cells, or, for an
+   unconditional word placed ahead of the list, by the record, which has no cell for it. */
+typedef struct { Compiler *c; ReflNames *r; int ci, pub, prot, priv; } ReflWordCtx;
+static void refl_note_word(void *ud, const char *nm) {
+  ReflWordCtx *w = ud;
+  CplanCells cs;
+  int v;
+  if (cplan_own_word_cells(w->c, w->r->at - 1, w->ci, nm, w->r->vis_mask, &cs)) refl_note(w->r, nm, 1);
+  else if (cplan_word_on_unowned(w->c, w->ci, nm) && (v = elab_word_vis_before(w->c, w->ci, nm, w->r->at - 1)) >= 0 &&
+           refl_note(w->r, nm, refl_vis_wanted(v, w->pub, w->prot, w->priv)))
+    w->r->show[w->r->n - 1] |= REFL_OWN;
+}
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
                                       int with_modules, ReflNames *r) {
   ReflCand n = { c, r, pub, prot, priv };
   r->vis_mask = refl_vis_mask(pub, prot, priv);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, with_modules ? 0 : CT_OWN, refl_cand_note, &n);
+  /* (a word over an inherited method or a module's: the name is the class's own once the word has run) */
+  if (!with_modules && r->at) {
+    ReflWordCtx w = { c, r, ci, pub, prot, priv };
+    cplan_word_names_each(c, ci, refl_note_word, &w);
+  }
   mtab_build_leave(c);
 }
 /* main's defs, Object's methods: private until a word makes them public, as the root lookup has them where the
@@ -349,6 +366,10 @@ void refl_class_private_methods(Compiler *c, int ci, ReflNames *r) {
    visibility, so the table's, which the list shows the name by otherwise, is not asked */
 static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *cs, int *guarded) {
   int ac = refl_at_cls(c, r, i);
+  *guarded = 0;
+  if (r->at && r->vis_mask && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
+      cplan_own_word_cells(c, r->at - 1, ac, r->v[i], r->vis_mask, cs))
+    return 1;
   *guarded = r->at && r->vis_mask && !(r->at_side & CT_CMETHOD) && !(r->show[i] & REFL_OWN) &&
              cplan_guarded_presence(c, ac, r->v[i], (r->at_side & CT_OWN) != 0, cs);
   if (!r->at || *guarded || (r->show[i] & (REFL_ROW | REFL_OWN))) return 0;
@@ -474,7 +495,17 @@ static int refl_entry(Compiler *c, int cid, const ReflNames *r, int i, int ta, R
         elab_own_defs_all_after(c, r->at_cls, r->v[i], r->at - 1))
       return 0;
   }
-  if (e->kind == REN_NAME) return 1;
+  if (e->kind == REN_NAME) {
+    /* (a name the object's class answers as well is listed whatever has run) */
+    if (!r->obj || cid < 0 || !c->classes[cid].is_singleton_of ||
+        (!r->own && (cplan_method_target(c, -1, c->classes[cid].is_singleton_of - 1, r->v[i], CT_METHODS, NULL) >= 0 ||
+                     builtin_object_method_known(r->v[i])))) return 1;
+    Buf run = {0};
+    if (!emit_sg_name_run(c, cid, r->v[i], r->obj, &run)) return 1;
+    e->kind = REN_STMT;
+    buf_printf(&t, "if %s ", run.p);
+    free(run.p);
+  }
   buf_printf(&t, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
   emit_str_literal(&t, r->v[i]);
   buf_puts(&t, "))); ");
@@ -578,8 +609,11 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
    at list call id (-1 for the table every site shares): the whole chain's
    asks the plan there (refl_at) */
 static void emit_object_methods_list(Compiler *c, int id, int cid, const char *name, int pub, int prot,
-                                     int sg, int all, int arg, Buf *b) {
+                                     int sg, int all, int arg, const char *obj, Buf *b) {
   ReflNames ra = {0}, ro = {0};
+  ra.obj = ro.obj = obj;
+  ra.own = sg;
+  ro.own = 1;
   /* (private_methods and protected_methods: that visibility alone) */
   int vm = method_list_vis_mask(name), priv = !sg && ((vm >> SP_VIS_PRIVATE) & 1);
   if (!sg && !((vm >> SP_VIS_PUBLIC) & 1)) pub = 0, prot = (vm >> SP_VIS_PROTECTED) & 1;
@@ -636,6 +670,8 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
   const int *ks = poly_recv_classes(c, id, &nk);
   int n = ks ? nk : c->nclasses;
   int tv = ++g_tmp, ta = ++g_tmp;
+  char obj[24];
+  snprintf(obj, sizeof obj, "_t%d.v.p", tv);
   TyKind ct = repr_as_ty(c, id);
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
   buf_printf(b, "sp_PolyArray *_t%d = NULL; ", ta);
@@ -659,7 +695,7 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
     }
     buf_printf(b, " case %d: _t%d = ", k, ta);
     emit_object_methods_list(c, id, k, name, pub, prot, sg, an_object_methods_all_arg(c, k, argc, argv),
-                             argc > 0 ? argv[0] : -1, b);
+                             argc > 0 ? argv[0] : -1, obj, b);
     buf_puts(b, "; break;");
   }
   buf_puts(b, " default: break; }");
@@ -697,6 +733,8 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
                sp_streq(name, "protected_methods");
   if (all < 0 || (all == 1 && helper)) return 0;
   int tv = ++g_tmp, ta = ++g_tmp;
+  char obj[24];
+  snprintf(obj, sizeof obj, "_t%d.v.p", tv);
   TyKind ct = repr_as_ty(c, id);
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
   buf_printf(b, "sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", ta, tv, tv);
@@ -711,7 +749,7 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
       continue;
     }
     buf_printf(b, " case %d: _t%d = ", k, ta);
-    emit_object_methods_list(c, id, k, name, 1, prot, sg, all, argc > 0 ? argv[0] : -1, b);
+    emit_object_methods_list(c, id, k, name, 1, prot, sg, all, argc > 0 ? argv[0] : -1, obj, b);
     buf_puts(b, "; break;");
   }
   buf_printf(b, " default: break; } if (!_t%d) ", ta);
@@ -765,17 +803,19 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
     }
     if (nk > 0) {
       int t = ++g_tmp;
+      char obj[24];
+      snprintf(obj, sizeof obj, "_r%d", t);
       buf_printf(b, "({ void *_r%d = (void *)(", t);
       emit_expr(c, recv, b);
       buf_printf(b, "); sp_PolyArray *_a%d; switch (_r%d ? sp_obj_cls_id_of(_r%d) : -1) {", t, t, t);
       for (int i = 0; i < nk; i++) {
         int k = c->classes[ks[i]].is_singleton_of ? c->classes[ks[i]].is_singleton_of - 1 : ks[i];
         buf_printf(b, " case %d: _a%d = ", ks[i], t);
-        emit_object_methods_list(c, id, k, name, pub, prot, sg, all, arg, b);
+        emit_object_methods_list(c, id, an_object_methods_listable(c, id, ks[i], name) ? ks[i] : k, name, pub, prot, sg, all, arg, obj, b);
         buf_puts(b, "; break;");
       }
       buf_printf(b, " default: _a%d = ", t);
-      emit_object_methods_list(c, id, cid, name, pub, prot, sg, all, arg, b);
+      emit_object_methods_list(c, id, cid, name, pub, prot, sg, all, arg, obj, b);
       buf_printf(b, "; break; } _a%d; })", t);
       free(ks);
       return 1;
@@ -783,6 +823,8 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
     free(ks);
   }
   int t = ++g_tmp;
+  char obj[24];
+  snprintf(obj, sizeof obj, "_r%d", t);
   if (pid >= 0) {
     buf_printf(b, "({ void *_r%d = (void *)(", t);
     emit_expr(c, recv, b);
@@ -793,10 +835,10 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
     emit_expr_for_effect(c, recv, b);
     buf_puts(b, "); ");
   }
-  emit_object_methods_list(c, id, cid, name, pub, prot, sg, all, arg, b);
+  emit_object_methods_list(c, id, cid, name, pub, prot, sg, all, arg, pid >= 0 ? obj : NULL, b);
   if (pid >= 0) {
     buf_puts(b, " : ");
-    emit_object_methods_list(c, id, pid, name, pub, prot, sg, all, arg, b);
+    emit_object_methods_list(c, id, pid, name, pub, prot, sg, all, arg, obj, b);
   }
   buf_puts(b, "; })");
   return 1;
@@ -1038,7 +1080,7 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
       buf_printf(b, "sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", ta, tv, tv);
       for (int i = 0; i < nsite; i++) {
         buf_printf(b, " case %d: _t%d = ", site[i], ta);
-        emit_object_methods_list(c, id, site[i], name, 1, prot, 0, 1, -1, b);
+        emit_object_methods_list(c, id, site[i], name, 1, prot, 0, 1, -1, NULL, b);
         buf_puts(b, "; break;");
       }
       buf_printf(b, " default: break; } _t%d ? _t%d : sp_value_methods_poly(_t%d, %d); })", ta, ta, tv, form);

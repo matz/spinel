@@ -446,7 +446,7 @@ void elab_const_keys(Compiler *c) {
             (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm))) {
           nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
           nt_node_set_int((NodeTable *)nt, id, "cmx_cls", ccls + 1);
-          { nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1); elab_cmx_bi_marks++; }
+          { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_CMX_BI); elab_cmx_bi_marks++; }
           rent[id] = hi + 1;
         }
         continue;
@@ -488,7 +488,7 @@ void elab_const_keys(Compiler *c) {
                read where the class does not hold the module, cmx_bi) */
             else if (!alt && nm && !strstr(nm, "::") &&
                      (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm)))
-              { nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1); elab_cmx_bi_marks++; }
+              { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_CMX_BI); elab_cmx_bi_marks++; }
           }
         }
         continue;
@@ -543,7 +543,7 @@ void elab_const_keys(Compiler *c) {
   }
   for (int id = 0; id < nt->count; id++) {
     if (may[id] && lr_const_may_be_builtin(c, id, r->ckey[rent[id] - 1])) {
-      nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1);
+      nt_pass_flag_set((NodeTable *)nt, id, NT_PF_CMX_BI);
       elab_cmx_bi_marks++;
     }
     /* (a parent read as the class it names takes no entity) */

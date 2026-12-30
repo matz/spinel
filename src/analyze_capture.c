@@ -460,7 +460,10 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
       nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
-  switch (infer_type(c, recv)) {
+  TyKind rt = infer_type(c, recv), kind;
+  /* (an Array subclass instance is walked as the Array it embeds, emit_arysub_call's view) */
+  if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &kind)) rt = kind;
+  switch (rt) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
     case TY_RANGE: return range_enum_redispatch(c, id);
     case TY_ENUMERATOR: case TY_POLY: return 1;
@@ -768,6 +771,11 @@ int a_call_lifts_block(Compiler *c, int id) {
                      : !class_recv && ty_is_object(have_rt ? cached_rt : infer_type(c, recv));
     int om = on_obj ? an_object_method_reached(c, id, name) : -1;
     if (om >= 0 && a_scope_takes_block(&c->scopes[om]) && (mi < 0 || mi == om)) return 1;
+    /* (so is one a class has from the builtin above it that the program reopened, `class Span < Range`'s each: self
+       is boxed there, infer_builtin_self) */
+    int mc = mi >= 0 && on_obj && !c->scopes[mi].is_cmethod ? c->scopes[mi].class_id : -1;
+    if (mc >= 0 && a_scope_takes_block(&c->scopes[mi]) && class_is_builtin_class_reopen(c, mc) &&
+        infer_builtin_self(c, mc) == TY_POLY && mc != (recv < 0 || nt_kind(nt, recv) == NK_SelfNode ? ss->class_id : ty_object_class(infer_type(c, recv)))) return 1;
   }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
@@ -846,6 +854,17 @@ static int a_dispatch_arm_takes_block(Compiler *c, int call, int cls, const char
   }
   mtab_leave(c);
   return takes;
+}
+
+/* Does call id hand its literal block to a method a subclass overrides? It is
+   not spliced then: the cls_id switch calls the proc-form clones with the
+   block as a real proc, whatever the receiver is, self or an object. */
+int a_block_taken_by_class_switch(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (nt_kind(nt, id) != NK_CallNode || !name || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
+  int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
+  return mi >= 0 && cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name);
 }
 
 /* Does a call node forwarding a block argument (`&b` or `&`) hand that block
@@ -1039,7 +1058,7 @@ int an_program_makes_collector_enum(Compiler *c) {
     size_t nml = nm ? strlen(nm) : 0;
     int send_copy = nml > 13 && strncmp(nm, "__enum_", 7) == 0 && sp_streq(nm + nml - 6, "__send");
     int sblk = nt_ref(nt, id, "block");
-    int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_int(nt, sblk, "fwd_yield", 0);
+    int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_pass_flag(nt, sblk, NT_PF_FWD_YIELD);
     int ba_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockArgumentNode;
     /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
     if (!send_copy && ((sblk >= 0 && !ba_blk) || nt_int(nt, id, "dyn_arm", 0))) continue;
@@ -1297,10 +1316,8 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
      class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */
   if (mi < 0 && recv >= 0 && sp_streq(name, "new") && infer_type(c, recv) == TY_POLY) return 1;
   if (mi < 0) return 0;
-  /* a yielding method a subclass overrides is not spliced: the cls_id switch
-     calls its proc-form clone with the block as a real proc */
-  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name))
-    return 1;
+  /* (a subclass overrides it: a_block_taken_by_class_switch) */
+  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name)) return 1;
   return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi);
 }
 

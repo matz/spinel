@@ -51,6 +51,8 @@ typedef struct {
   FxFiberData *d;
   sp_PolyArray *cur;
   sp_RbVal prev;
+  FxProc *out_proc;      /* boxed output block for direct caller-context iteration, else NULL */
+  unsigned char direct;  /* 1 for direct caller-context iteration; 0 for generator fiber */
 } FxSliceCtx;
 
 static void fx_slice_ctx_scan(void *p) {
@@ -58,9 +60,17 @@ static void fx_slice_ctx_scan(void *p) {
   if (c->d) sp_gc_mark(c->d);
   if (c->cur) sp_gc_mark(c->cur);
   sp_mark_rbval(c->prev);
+  if (c->out_proc) sp_gc_mark(c->out_proc);
 }
 
-static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv);
+static void fx_slice_emit(FxSliceCtx *c, sp_RbVal chunk) {
+  SP_GC_ROOT_RBVAL(chunk);
+  if (c->direct) {
+    if (c->out_proc) fx_y1(&c->out_proc->b, chunk);
+  } else {
+    FX_YIELD(sp_Fiber_yield(chunk));
+  }
+}
 
 /* The Proc that a fiber runs, from the block of the call. A break in it
    has no call to end. */
@@ -196,13 +206,15 @@ static void fx_fiber_body(sp_Fiber *f) {
       sc->d = d;
       sc->cur = NULL;
       sc->prev = sp_box_nil();
+      sc->out_proc = NULL;
+      sc->direct = 0;
       FxBlock cb = { .cfn = fx_slice_step, .ctx = sc };
       fx_send_b(d->recv, "each", 0, NULL, &cb);
       if (L.ctl == FX_CTL_NONE && sc->cur) {
         sp_RbVal chunk = sp_box_poly_array(sc->cur);
         SP_GC_ROOT_RBVAL(chunk);
         sc->cur = NULL;
-        FX_YIELD(sp_Fiber_yield(chunk));
+        fx_slice_emit(sc, chunk);
       }
       v = sp_box_nil();
     } else {
@@ -396,8 +408,130 @@ static void fx_with_step(sp_RbVal r, sp_int from, const sp_RbVal *memo, const Fx
   if (!fx_toenum_each(r, &wblk, out)) *out = fx_send_b(r, "each", 0, NULL, &wblk);
 }
 
+/* The slice data of r where it is an Enumerator of slice_before, slice_after,
+   slice_when or chunk_while, else NULL */
+static FxFiberData *fx_slice_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return NULL;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  return d->kind == FX_FIB_SLICE ? d : NULL;
+}
+
+/* A 0-arg runtime re-enumerator (sp_enum_reenum or sp_enum_reenum_named)
+   over another Enumerator, else NULL. */
+static const sp_Enumerator *fx_reenum_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (!e->gen || e->gen == fx_fiber_body || !e->has_src || !e->meth) return NULL;
+  if (e->source.tag != SP_TAG_OBJ || e->source.cls_id != SP_BUILTIN_ENUMERATOR || !e->source.v.p) return NULL;
+  if (!strcmp(e->meth, "each_with_object") || !strcmp(e->meth, "with_object") ||
+      !strncmp(e->meth, "each_slice", 10) || !strncmp(e->meth, "each_cons", 9) ||
+      !strncmp(e->meth, "cycle", 5) || !strncmp(e->meth, "with_index", 10))
+    return NULL;
+  return e;
+}
+
+/* Whether r is a slice Enumerator or a chain of Enumerators (to_enum or
+   runtime re-enumerator) backed by one. */
+static int fx_is_slice_enum(sp_RbVal r) {
+  for (int depth = 0; depth < 64; depth++) {
+    if (fx_slice_data(r)) return 1;
+    const FxFiberData *td = fx_toenum_data(r);
+    if (td) { r = td->recv; continue; }
+    const sp_Enumerator *re = fx_reenum_data(r);
+    if (re) { r = re->source; continue; }
+    return 0;
+  }
+  return 0;
+}
+
+/* each with a block on a 0-arg runtime re-enumerator (map, select, to_enum,
+   ...) over a slice-backed Enumerator: run the method in caller context. */
+static int fx_reenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
+  const sp_Enumerator *e = fx_reenum_data(r);
+  if (!e || !fx_is_slice_enum(e->source)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  *out = fx_send_b(e->source, e->meth, 0, NULL, blk);
+  return 1;
+}
+
+/* Whether b (or a with_index wrapper around it) holds a stack-bound
+   FxEnumWalk or FxFor pointer that becomes invalid once fx_slice_each returns. */
+static int fx_block_ephemeral(const FxBlock *b) {
+  while (b) {
+    if (b->cfn == fx_enum_walk_step || b->cfn == fx_for_step) return 1;
+    if (b->cfn == fx_with_index_step) { b = &((const FxWithIndexCtx *)b->ctx)->blk->b; continue; }
+    return 0;
+  }
+  return 0;
+}
+
+/* each with a block on a slice Enumerator: run the predicate and yield each
+   chunk in the caller context instead of the generator fiber so a non-local
+   return in the predicate returns from the enclosing method, while break and
+   early stops (first, take, find) halt d->recv.each lazily. The output block
+   is boxed on the GC heap so a custom each(&b) can save and invoke &b after
+   fx_slice_each returns. Hand-written because the slice predicate is a block
+   of the interpreter (docs/guidelines/builtins.md). */
+static int fx_slice_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
+  FxFiberData *d = fx_slice_data(r);
+  if (!d) return 0;
+  SP_GC_SAVE();
+  SP_GC_ROOT(d);
+  sp_RbVal pv = fx_block_proc(blk);
+  SP_GC_ROOT_RBVAL(pv);
+  FxSliceCtx *sc = (FxSliceCtx *)sp_gc_alloc(sizeof *sc, NULL, fx_slice_ctx_scan);
+  SP_GC_ROOT(sc);
+  sc->d = d;
+  sc->cur = NULL;
+  sc->prev = sp_box_nil();
+  sc->out_proc = (FxProc *)pv.v.p;
+  sc->direct = 1;
+  FxBlock cb = { .cfn = fx_slice_step, .ctx = sc };
+  if (fx_block_ephemeral(blk)) {
+    const int depth = fx_fs()->depth;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fx_send_b(d->recv, "each", 0, NULL, &cb);
+      if (L.ctl == FX_CTL_NONE && sc->cur) {
+        sp_RbVal chunk = sp_box_poly_array(sc->cur);
+        SP_GC_ROOT_RBVAL(chunk);
+        sc->cur = NULL;
+        fx_slice_emit(sc, chunk);
+      }
+      sp_exc_top--;
+    } else {
+      FX_TRY_LANDED(depth);
+      sc->out_proc = NULL;
+      L.ctl = FX_CTL_NONE;
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      fx_reraise(fx_caught());
+    }
+    sc->out_proc = NULL;
+  } else {
+    fx_send_b(d->recv, "each", 0, NULL, &cb);
+    if (L.ctl == FX_CTL_NONE && sc->cur) {
+      sp_RbVal chunk = sp_box_poly_array(sc->cur);
+      SP_GC_ROOT_RBVAL(chunk);
+      sc->cur = NULL;
+      fx_slice_emit(sc, chunk);
+    }
+  }
+  *out = sp_box_nil();
+  return 1;
+}
+
+static sp_RbVal fx_slice_collect_step(void *ctx, int argc, sp_RbVal *argv) {
+  sp_PolyArray *acc = (sp_PolyArray *)ctx;
+  SP_GC_ROOT(acc);
+  sp_RbVal v = fx_fiber_pack(argc, argv);
+  sp_PolyArray_push(acc, v);
+  return sp_box_nil();
+}
+
 static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
-  if (!fx_toenum_data(r)) return 0;
+  if (!fx_toenum_data(r) && !fx_is_slice_enum(r)) return 0;
   fx_with_step(r, from, NULL, blk, out);
   return 1;
 }
@@ -607,7 +741,7 @@ static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv) {
       sp_PolyArray_push(next, v);
       sp_gc_wb(c);
       c->cur = next;
-      FX_YIELD(sp_Fiber_yield(chunk));
+      fx_slice_emit(c, chunk);
     } else if (c->cur) {
       sp_PolyArray_push(c->cur, v);
     } else {
@@ -632,7 +766,7 @@ static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv) {
       sp_RbVal chunk = sp_box_poly_array(c->cur);
       SP_GC_ROOT_RBVAL(chunk);
       c->cur = NULL;
-      FX_YIELD(sp_Fiber_yield(chunk));
+      fx_slice_emit(c, chunk);
     }
     return sp_box_nil();
   }
@@ -662,7 +796,7 @@ static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv) {
       sp_gc_wb(c);
       c->cur = next;
       c->prev = v;
-      FX_YIELD(sp_Fiber_yield(chunk));
+      fx_slice_emit(c, chunk);
     } else {
       sp_PolyArray_push(c->cur, v);
       sp_gc_wb(c);
@@ -813,17 +947,20 @@ static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
       : !strcmp(name, "with_object") ? argc != 1
       : strcmp(name, "each_with_index") || argc)
     return 0;
-  const FxFiberData *d = fx_toenum_data(r);
-  if (!fx_toenum_chained(d)) return 0;
-  if (argc && !strcmp(name, "with_object")) {
-    while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
-    if (d) return 0;
+  int slice = fx_is_slice_enum(r);
+  if (!slice) {
+    const FxFiberData *d = fx_toenum_data(r);
+    if (!fx_toenum_chained(d)) return 0;
+    if (argc && !strcmp(name, "with_object")) {
+      while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
+      if (d) return 0;
+    }
   }
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
   SP_GC_ROOT_RBVAL(args[1]);
   *out = fx_to_enum(r, argc + 1, args);
-  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  if (!slice) fx_recv_size_attach((sp_Enumerator *)out->v.p);
   return 1;
 }
 
@@ -1307,6 +1444,140 @@ static sp_sym fx_thread_key(sp_RbVal v, const char *name) {
   return sp_thread_local_key(v);
 }
 
+/* An element of divmod(1) as a 64-bit integer, as CRuby's NUM2LONG reads it. */
+static int64_t fx_interval_long(sp_RbVal x) {
+  SP_GC_ROOT_RBVAL(x);
+  if (x.tag == SP_TAG_INT) return x.v.i;
+  if (x.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  if (x.tag == SP_TAG_FLT) {
+    if (isnan(x.v.f)) sp_raise_cls("RangeError", "float NaN out of range of integer");
+    if (isinf(x.v.f))
+      sp_raise_cls("RangeError", x.v.f < 0 ? "float -Inf out of range of integer" : "float Inf out of range of integer");
+    if (x.v.f >= 9223372036854775808.0 || x.v.f < -9223372036854775808.0)
+      sp_raise_cls("RangeError", sp_sprintf("float %.10g out of range of integer", x.v.f));
+    return (int64_t)x.v.f;
+  }
+  if (sp_poly_is_rat_kind(x)) {
+    sp_RbVal i = fx_send(x, "to_i", 0, NULL);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    if (i.tag == SP_TAG_INT) return i.v.i;
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  }
+  if (x.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+  if (fx_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion of String into Integer");
+  sp_RbVal n = fx_try_convert_by(x, "to_int", "Integer", fx_is_integer);
+  if (L.ctl != FX_CTL_NONE) return 0;
+  if (n.tag == SP_TAG_NIL)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(x)));
+  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return n.v.i;
+}
+
+/* A time interval in seconds, as CRuby's rb_time_interval reads it: a number,
+   or an object whose divmod(1) returns [sec, subsec] (method_missing too).
+   With inf_ok set (IO.select), +Infinity returns -1.0. A negative interval
+   raises ArgumentError. NaN, finite Floats >= 2^63, and +Infinity (while
+   inf_ok is 0) raise RangeError. */
+static double fx_time_interval(sp_RbVal v, int inf_ok) {
+  if (v.tag == SP_TAG_INT) {
+    if (v.v.i < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+    return (double)v.v.i;
+  }
+  if (v.tag == SP_TAG_FLT) {
+    if (isnan(v.v.f)) sp_raise_cls("RangeError", "NaN out of Time range");
+    if (v.v.f < 0.0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+    if (isinf(v.v.f)) {
+      if (inf_ok) return -1.0;
+      sp_raise_cls("RangeError", "Inf out of Time range");
+    }
+    if (v.v.f >= 9223372036854775808.0)
+      sp_raise_cls("RangeError", sp_sprintf("%f out of Time range", v.v.f));
+    return v.v.f;
+  }
+  if (v.tag == SP_TAG_BIGINT)
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  if (sp_poly_is_rational(v)) {
+    double s = sp_poly_to_f_with_rational(v);
+    if (s < 0.0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+    return s;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal one = sp_box_int(1);
+  sp_RbVal dm = sp_box_nil();
+  int has = 0;
+  if (sp_poly_is_brat(v) ||
+      (fx_is_numeric_obj(v) && !fx_find_hook(v, "respond_to?") && !fx_find_hook(v, "divmod") &&
+       !fx_undef_hides(v, sp_sym_intern("divmod")))) {
+    dm = fx_send(v, "divmod", 1, &one);
+    has = 1;
+  } else {
+    has = fx_check_funcall(v, "divmod", 1, &one, &dm);
+  }
+  if (L.ctl != FX_CTL_NONE) return 0.0;
+  if (!has)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", sp_poly_class_name(v)));
+  SP_GC_ROOT_RBVAL(dm);
+  if (!fx_is_array(dm)) {
+    dm = fx_try_convert_by(dm, "to_ary", "Array", fx_is_array);
+    if (L.ctl != FX_CTL_NONE) return 0.0;
+    if (dm.tag == SP_TAG_NIL)
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", sp_poly_class_name(v)));
+  }
+  sp_int len = sp_poly_length(dm);
+  sp_RbVal sec_v = len >= 1 ? sp_poly_arr_get(dm, 0) : sp_box_nil();
+  sp_RbVal sub_v = len >= 2 ? sp_poly_arr_get(dm, 1) : sp_box_nil();
+  SP_GC_ROOT_RBVAL(sec_v);
+  SP_GC_ROOT_RBVAL(sub_v);
+  int64_t sec = fx_interval_long(sec_v);
+  if (L.ctl != FX_CTL_NONE) return 0.0;
+  if (sec < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+  if (fx_is_string(sub_v))
+    sp_raise_cls("TypeError", "no implicit conversion of String into Integer");
+  sp_RbVal scale = sp_box_int(1000000000LL);
+  sp_RbVal ns_v = fx_send(sub_v, "*", 1, &scale);
+  if (L.ctl != FX_CTL_NONE) return 0.0;
+  int64_t nsec = fx_interval_long(ns_v);
+  if (L.ctl != FX_CTL_NONE) return 0.0;
+  double s = (double)sec + (double)nsec / 1e9;
+  if (s < 0.0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+  return s;
+}
+
+/* A timeout in seconds, as CRuby's rb_num2dbl reads it: a number, or an
+   object whose to_f (method_missing too) returns a Float. A String, nil,
+   true or false raises TypeError. */
+static double fx_timeout_dbl(sp_RbVal v) {
+  if (v.tag == SP_TAG_FLT) return v.v.f;
+  if (v.tag == SP_TAG_INT) return (double)v.v.i;
+  if (v.tag == SP_TAG_BIGINT) return sp_poly_to_f(v);
+  if (fx_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion to float from string");
+  if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion to float from nil");
+  if (v.tag == SP_TAG_BOOL)
+    sp_raise_cls("TypeError", v.v.b ? "no implicit conversion to float from true"
+                                    : "no implicit conversion to float from false");
+  if (sp_poly_is_rat_kind(v)) return sp_poly_to_f_with_rational(v);
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal f = sp_box_nil();
+  SP_GC_ROOT_RBVAL(f);
+  int has = 0;
+  if ((v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_COMPLEX || v.cls_id == SP_BUILTIN_TIME)) || fx_timesub_of(v)) {
+    if (!fx_undef_hides(v, sp_sym_intern("to_f"))) {
+      f = fx_send(v, "to_f", 0, NULL);
+      has = 1;
+    }
+  } else {
+    has = fx_check_funcall(v, "to_f", 0, NULL, &f);
+  }
+  if (L.ctl != FX_CTL_NONE) return 0.0;
+  if (!has)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_poly_class_name(v)));
+  if (f.tag != SP_TAG_FLT) {
+    const char *cn = sp_poly_class_name(v);
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Float (%s#to_f gives %s)", cn, cn, sp_poly_class_name(f)));
+  }
+  return f.v.f;
+}
+
 static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) {
@@ -1392,6 +1663,22 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = sp_box_poly_array(sp_Thread_tvar_keys(t));
       return 1;
     }
+    /* The generated wrapper handles join() and join(Integer|Float); handle nil and
+       other timeout objects (to_f, TypeError) here so common join calls do not shadow. */
+    if (FX_IS("join") && !(argc == 0 || (argc == 1 && (argv[0].tag == SP_TAG_INT || argv[0].tag == SP_TAG_FLT)))) {
+      if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+      SP_GC_ROOT(t);
+      sp_thread *res;
+      if (argv[0].tag == SP_TAG_NIL) {
+        FX_UNLOCKED_ROOT(res = sp_Thread_join(t), SP_GC_ROOT(res));
+      } else {
+        double secs = fx_timeout_dbl(argv[0]);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        FX_UNLOCKED_ROOT(res = sp_Thread_join_timeout(t, secs), SP_GC_ROOT(res));
+      }
+      *out = sp_box_nullable_obj(res, SP_BUILTIN_THREAD);
+      return 1;
+    }
     if (FX_IS("fetch")) {
       if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
       sp_sym k = fx_thread_key(argv[0], name);
@@ -1405,26 +1692,65 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_QUEUE: {
     sp_queue *q = (sp_queue *)r.v.p;
-    if ((FX_IS("push") || FX_IS("<<") || FX_IS("enq")) && argc == 1) {
-      /* a full SizedQueue parks the thread */
-      FX_UNLOCKED(sp_Queue_push(q, argv[0]));
-      *out = r;
+    if (FX_IS("push") || FX_IS("<<") || FX_IS("enq")) {
+      SP_GC_ROOT_RBVAL(r);
+      SP_GC_ROOT(q);
+      if (sp_Queue_max(q) == 0) {
+        /* Queue#push takes one argument and no keywords; a keyword hash is that argument unless empty */
+        if (argc == 1 && fx_is_kwhash(argv[0]) && sp_poly_length(argv[0]) == 0) fx_arity_error(0, 1, 0, 0);
+        int n = argc;
+        if (n == 2 && fx_is_kwhash(argv[1]) && sp_poly_length(argv[1]) == 0) n = 1;
+        if (n != 1) fx_arity_error(n, 1, 0, 0);
+        FX_UNLOCKED(sp_Queue_push(q, argv[0]));
+        *out = r;
+        return 1;
+      }
+      /* SizedQueue#push(obj, non_block = false, timeout: nil) */
+      int has_kw = argc > 0 && fx_is_kwhash(argv[argc - 1]);
+      int npos = has_kw ? argc - 1 : argc;
+      if (npos < 1 || npos > 2) fx_arity_error(npos, 1, 1, 0);
+      sp_RbVal item = argv[0];
+      SP_GC_ROOT_RBVAL(item);
+      sp_RbVal timeout = has_kw ? sp_kwargs_one_key(argv[argc - 1], "timeout") : sp_box_nil();
+      SP_GC_ROOT_RBVAL(timeout);
+      int nb = npos == 2 && sp_poly_truthy(argv[1]);
+      if (nb && sp_poly_truthy(timeout))
+        sp_raise_cls("ArgumentError", "can't set a timeout if non_block is enabled");
+      if (nb) {
+        FX_UNLOCKED(sp_Queue_push_nb(q, item));
+        *out = r;
+      } else if (timeout.tag == SP_TAG_NIL) {
+        FX_UNLOCKED(sp_Queue_push(q, item));
+        *out = r;
+      } else {
+        double secs = fx_timeout_dbl(timeout);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        sp_bool ok;
+        FX_UNLOCKED(ok = sp_Queue_push_timeout(q, item, secs));
+        *out = ok ? r : sp_box_nil();
+      }
       return 1;
     }
     if (FX_IS("pop") || FX_IS("shift") || FX_IS("deq")) {
-      if (argc == 0) { FX_UNLOCKED_ROOT(*out = sp_Queue_pop(q), SP_GC_ROOT_RBVAL(*out)); return 1; }
-      if (argc == 1 && fx_is_kwhash(argv[0])) {
-        sp_RbVal key = sp_box_sym(sp_sym_intern("timeout"));
-        sp_RbVal t = fx_send(argv[0], "[]", 1, &key);
-        if (t.tag == SP_TAG_NIL) FX_UNLOCKED_ROOT(*out = sp_Queue_pop(q), SP_GC_ROOT_RBVAL(*out));
-        else FX_UNLOCKED_ROOT(*out = sp_Queue_pop_timeout(q, sp_poly_to_f(t)), SP_GC_ROOT_RBVAL(*out));
-        return 1;
+      SP_GC_ROOT(q);
+      int has_kw = argc > 0 && fx_is_kwhash(argv[argc - 1]);
+      int npos = has_kw ? argc - 1 : argc;
+      if (npos > 1) fx_arity_error(npos, 0, 1, 0);
+      sp_RbVal timeout = has_kw ? sp_kwargs_one_key(argv[argc - 1], "timeout") : sp_box_nil();
+      SP_GC_ROOT_RBVAL(timeout);
+      int nb = npos == 1 && sp_poly_truthy(argv[0]);
+      if (nb && sp_poly_truthy(timeout))
+        sp_raise_cls("ArgumentError", "can't set a timeout if non_block is enabled");
+      if (nb) {
+        *out = sp_Queue_pop_nb(q);
+      } else if (timeout.tag == SP_TAG_NIL) {
+        FX_UNLOCKED_ROOT(*out = sp_Queue_pop(q), SP_GC_ROOT_RBVAL(*out));
+      } else {
+        double secs = fx_timeout_dbl(timeout);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        FX_UNLOCKED_ROOT(*out = sp_Queue_pop_timeout(q, secs), SP_GC_ROOT_RBVAL(*out));
       }
-      if (argc == 1) {
-        if (sp_poly_truthy(argv[0])) *out = sp_Queue_pop_nb(q);
-        else FX_UNLOCKED_ROOT(*out = sp_Queue_pop(q), SP_GC_ROOT_RBVAL(*out));
-        return 1;
-      }
+      return 1;
     }
     return 0;
   }
@@ -1437,8 +1763,11 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (strcmp(sp_Mutex_class_name(m), "Monitor")) {
       if (!FX_IS("sleep")) return 0;
       if (argc > 1) fx_arity_error(argc, 0, 1, 0);
-      sp_RbVal limit = argc ? argv[0] : sp_box_nil();
-      FX_UNLOCKED(*out = sp_poly_mutex_sleep(r, argc, limit));
+      SP_GC_ROOT_RBVAL(r);
+      int timed = argc == 1 && argv[0].tag != SP_TAG_NIL;
+      sp_RbVal limit = timed ? sp_box_float(fx_time_interval(argv[0], 0)) : sp_box_nil();
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      FX_UNLOCKED_ROOT(*out = sp_poly_mutex_sleep(r, timed, limit), SP_GC_ROOT_RBVAL(*out));
       return 1;
     }
     /* enter, exit, try_enter and their mon_ names are the runtime's (the
@@ -1469,8 +1798,11 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     }
     if (FX_IS("wait") && (argc == 1 || argc == 2) && fx_fiber_is(argv[0], SP_BUILTIN_MUTEX)) {
       sp_mutex *m = (sp_mutex *)argv[0].v.p;
+      SP_GC_ROOT(cv);
+      SP_GC_ROOT(m);
       if (argc == 2 && argv[1].tag != SP_TAG_NIL) {
-        double t = sp_poly_to_f(argv[1]);
+        double t = fx_time_interval(argv[1], 0);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
         FX_UNLOCKED_ROOT(*out = sp_CondVar_wait_timeout(cv, m, t), SP_GC_ROOT_RBVAL(*out));
       } else {
         FX_UNLOCKED_ROOT(*out = sp_CondVar_wait(cv, m), SP_GC_ROOT_RBVAL(*out));
@@ -1481,6 +1813,14 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_ENUMERATOR:
     if ((FX_IS("to_a") || FX_IS("entries") || FX_IS("force")) && argc == 0 && !blk) {
+      if (fx_is_slice_enum(r)) {
+        sp_PolyArray *acc = sp_PolyArray_new();
+        SP_GC_ROOT(acc);
+        FxBlock cb = { .cfn = fx_slice_collect_step, .ctx = acc };
+        fx_send_b(r, "each", 0, NULL, &cb);
+        *out = L.ctl == FX_CTL_NONE ? sp_box_poly_array(acc) : sp_box_nil();
+        return 1;
+      }
       *out = sp_box_poly_array(fx_seq_array(r));
       return 1;
     }
@@ -1509,15 +1849,13 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (!FX_IS("sleep") || argc > 1) return 0;
   /* the threaded runtime parks the sleeper, and the others run */
-  if (argc == 0) {
+  if (argc == 0 || argv[0].tag == SP_TAG_NIL) {
     FX_UNLOCKED(sp_sleep_forever());
     *out = sp_box_int(0);
     return 1;
   }
-  if (fx_timesub_of(argv[0]))
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", fx_class_of(argv[0])->name));
-  sp_float s = sp_poly_to_f(argv[0]);
-  if (s < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+  double s = fx_time_interval(argv[0], 0);
+  if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
   FX_UNLOCKED(sp_sleep(s));
   *out = sp_box_int((sp_int)(s + 0.5));
   return 1;

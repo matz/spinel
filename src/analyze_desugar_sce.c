@@ -552,6 +552,81 @@ static int sce_node_has_vis(const NodeTable *t, int id) {
   }
   return 0;
 }
+static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const char *pfx) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(t, id);
+  if (k == NK_DefNode || k == NK_SingletonClassNode) return;
+  char next_pfx[512];
+  const char *sub_pfx = pfx;
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    int cp = nt_ref(t, id, "constant_path");
+    char rel[256];
+    int rooted = 0;
+    if (cp >= 0 && cbs_path_text(t, cp, rel, sizeof rel, &rooted)) {
+      int w;
+      if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
+      else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
+      else w = snprintf(next_pfx, sizeof next_pfx, "%s", rel);
+      if (w >= 0 && w < (int)sizeof next_pfx) {
+        sce_pending_const_add(stmt, next_pfx, 1);
+        sub_pfx = next_pfx;
+      }
+    }
+    sce_declare_consts_walk(t, nt_ref(t, id, "body"), stmt, sub_pfx);
+    return;
+  }
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
+      k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode ||
+      k == NK_ConstantTargetNode) {
+    const char *nm = nt_str(t, id, "name");
+    if (nm && *nm) {
+      int w = (pfx && pfx[0]) ? snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, nm)
+                              : snprintf(next_pfx, sizeof next_pfx, "%s", nm);
+      if (w >= 0 && w < (int)sizeof next_pfx) sce_pending_const_add(stmt, next_pfx, 0);
+    }
+  } else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+             k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode ||
+             k == NK_ConstantPathTargetNode) {
+    int tgt = (k == NK_ConstantPathTargetNode) ? id : nt_ref(t, id, "target");
+    char rel[256];
+    int rooted = 0;
+    if (tgt >= 0 && cbs_path_text(t, tgt, rel, sizeof rel, &rooted)) {
+      int w;
+      if (rooted) w = snprintf(next_pfx, sizeof next_pfx, "::%s", rel);
+      else if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, rel);
+      else w = snprintf(next_pfx, sizeof next_pfx, "%s", rel);
+      if (w >= 0 && w < (int)sizeof next_pfx) sce_pending_const_add(stmt, next_pfx, 0);
+    }
+  } else if (k == NK_CallNode) {
+    const char *cn = nt_str(t, id, "name");
+    int rcv = nt_ref(t, id, "receiver");
+    if (cn && sp_streq(cn, "const_set") && (rcv < 0 || nt_kind(t, rcv) == NK_SelfNode)) {
+      int ac = 0; const int *av = nt_call_args(t, id, &ac);
+      const char *nm = NULL;
+      if (ac >= 1) {
+        NodeKind ak = nt_kind(t, av[0]);
+        if (ak == NK_SymbolNode) nm = nt_str(t, av[0], "value");
+        else if (ak == NK_StringNode) nm = nt_str(t, av[0], "content");
+      }
+      int w;
+      if (nm && *nm) {
+        if (pfx && pfx[0]) w = snprintf(next_pfx, sizeof next_pfx, "%s::%s", pfx, nm);
+        else w = snprintf(next_pfx, sizeof next_pfx, "%s", nm);
+      } else if (pfx && pfx[0]) {
+        w = snprintf(next_pfx, sizeof next_pfx, "%s::*", pfx);
+      } else {
+        w = snprintf(next_pfx, sizeof next_pfx, "*");
+      }
+      if (w >= 0 && w < (int)sizeof next_pfx) sce_pending_const_add(stmt, next_pfx, 0);
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(t, id); i < nr; i++)
+    sce_declare_consts_walk(t, nt_ref_at(t, id, i), stmt, sub_pfx);
+  for (int i = 0, na = nt_num_arrs(t, id); i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(t, id, i, &n);
+    for (int j = 0; j < n; j++) sce_declare_consts_walk(t, ids[j], stmt, sub_pfx);
+  }
+}
 /* The defs of a text's statements ss[0..sn), and of the class_eval texts
    among them, which run in the text's frame (parsed as the text was, for
    their names) */
@@ -566,6 +641,7 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
     if (in) {
       int prog = in->root_id, stmts = prog >= 0 ? nt_ref(in, prog, "statements") : -1, n = 0;
       const int *sv = stmts >= 0 ? nt_arr(in, stmts, "body", &n) : NULL;
+      if (stmts >= 0) sce_declare_consts_walk(in, stmts, stmt, "");
       int in_blocked = outer_blocked ||
                        (stmts >= 0 && nt_kind(in, stmts) == NK_StatementsNode &&
                         fw_body_has_user_delegator_def(in, stmts, 0));
@@ -575,6 +651,8 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
         in_allow = 1;
       sce_declare(c, in, stmts, sv, n, stmt, body_id, sf, in_allow, in_blocked);
       nt_free(in);
+    } else if (str >= 0) {
+      sce_pending_const_add(stmt, "*", 0);
     }
     free(text);
   }
@@ -636,6 +714,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   }
   rtconst_note_text(c, tmp);
   w.path = tmp->source_file; w.line = sf.line; w.base = base;
+  if (sce_where == SCE_STEP && stmts >= 0) sce_declare_consts_walk(tmp, stmts, sce_step_stmt, "");
   if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
     sce_text_names_note(tmp, sce_step_stmt);
     nt_free(tmp);
@@ -1216,7 +1295,7 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, SpBitset *splat_done, 
   }
   free(av);
   if (!any) { free(out); return 0; }
-  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_node_set_int(nt, st, "attr_splat", 1); return 0; }
+  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_pass_flag_set(nt, st, NT_PF_ATTR_SPLAT); return 0; }
   nt_node_set_arr(nt, args, "arguments", out, no);
   free(out);
   return 1;
@@ -4508,7 +4587,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
   while (nt_kind_iter_next(&it)) {
     if (!attr_family(nt_str(nt, it.id, "name"))) continue;
     int an; const int *av = nt_call_args(nt, it.id, &an);
-    if (nt_argv_has_splat(nt, av, an)) { nt_node_set_int(nt, it.id, "attr_splat", 1); continue; }
+    if (nt_argv_has_splat(nt, av, an)) { nt_pass_flag_set(nt, it.id, NT_PF_ATTR_SPLAT); continue; }
     /* a name the program computes (a block's variable, a parameter, a
        local) declares nothing where the call runs: refused where it is
        reachable (attr_name), so a class method the compile-time runner
@@ -4521,7 +4600,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
                (nt_kind(nt, av[1]) == NK_TrueNode || nt_kind(nt, av[1]) == NK_FalseNode);
     for (int a = 0; a < an - flag && !computed; a++)
       computed = nt_kind(nt, av[a]) != NK_SymbolNode && nt_kind(nt, av[a]) != NK_StringNode;
-    if (computed && !attr_name_defined(nt, nt_str(nt, it.id, "name"))) nt_node_set_int(nt, it.id, "attr_name", 1);
+    if (computed && !attr_name_defined(nt, nt_str(nt, it.id, "name"))) nt_pass_flag_set(nt, it.id, NT_PF_ATTR_NAME);
   }
   nt_kind_iter_close(&it);
   sp_bits_free(&splat_done);
@@ -5147,7 +5226,7 @@ static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
   static NtStamp memo_st;
   static int memo_count = -1, memo_any;
   static SpStrSet memo_names;
-  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st)) {
     sp_strset_clear_owned(&memo_names);
     const int *par = nt_parents((NodeTable *)nt);
     int any = an_const_set_any(nt, par, nt->count);
@@ -6375,7 +6454,14 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
     sce_step_stmt = st;
     if (str >= 0) {
       char *text = sce_text(nt, str, NULL, NULL, 0);
-      if (text) { ok = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins, NULL) >= 0; free(text); }
+      if (text) {
+        int r = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins, NULL);
+        ok = r >= 0;
+        if (sce_where == SCE_STEP && r != -2) sce_pending_const_add(st, "*", 0);
+        free(text);
+      } else if (sce_where == SCE_STEP) {
+        sce_pending_const_add(st, "*", 0);
+      }
     }
     else if (each) {
       /* CONST.each do |v| class_eval "..." end, or %w(a b).each */
@@ -6457,7 +6543,10 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
                                    guard >= 0 ? &only_defs : NULL) : -1;
           sce_names_only = 0;
           if (r < 0 || (guard >= 0 && !only_defs)) ok = 0;
-          if (sce_where == SCE_STEP && r != -2) sce_text_names_fail(st);
+          if (sce_where == SCE_STEP && r != -2) {
+            sce_text_names_fail(st);
+            sce_pending_const_add(st, "*", 0);
+          }
           free(text);
         }
         sce_scope_free(&bs[1]);

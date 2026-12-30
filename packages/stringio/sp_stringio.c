@@ -957,6 +957,7 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
    this in-memory stream can't render raises rather than writing garbage. */
 extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);   /* the runtime's */
 extern sp_bool sp_display_to_s_first;
+extern const char *sp_obj_to_s_fallback(sp_RbVal v);   /* the runtime's default #<Object:0x...> text */
 /* ary_asked: puts already asked this value for to_ary (once, as CRuby) */
 static int64_t sio_write_val_a(sp_StringIO *s, sp_RbVal v, int is_puts, int ary_asked) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(v);
   /* a builtin class's to_s the program reopens (Integer's), as Kernel#puts
@@ -969,6 +970,12 @@ static int64_t sio_write_val_a(sp_StringIO *s, sp_RbVal v, int is_puts, int ary_
     sp_RbVal r = sp_builtin_display_fn(v, 0, &found);
     const char *rt = found ? sp_rbval_string_bytes(r) : NULL;
     if (rt) { SP_GC_ROOT_RBVAL(r); return sio_write_ln(s, rt, (int64_t)sp_str_byte_len(rt), is_puts); }
+    /* (a bare Object's #to_s of the program's that gave no String has run once: Object's text, as
+       Kernel#puts writes it, without a second call through sp_poly_to_s_bytes) */
+    if (found && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT) {
+      const char *ft = sp_obj_to_s_fallback(v);
+      return sio_write_ln(s, ft, (int64_t)sp_str_byte_len(ft), is_puts);
+    }
   }
   char ibuf[24];
   const char *t = NULL;

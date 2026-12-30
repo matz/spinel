@@ -629,6 +629,7 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     raise_on = e.tag != SP_TAG_NIL && !(e.tag == SP_TAG_BOOL && !e.v.i);
   }
   sp_int pid = -1;
+  sp_process_spawn_redir_clear();
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -640,7 +641,7 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     FxCaught c = fx_caught();
     sp_RbVal e = fx_exc_box(fx_caught_obj(&c)), k = fx_class_box(fx_builtin("SystemCallError"));
     SP_GC_ROOT_RBVAL(e);
-    if (raise_on || !fx_send(e, "is_a?", 1, &k).v.i) fx_reraise(c);
+    if (sp_process_system_redir_err() || raise_on || !fx_send(e, "is_a?", 1, &k).v.i) fx_reraise(c);
     return sp_box_nil();
   }
   FX_UNLOCKED(sp_process_waitpid(pid));

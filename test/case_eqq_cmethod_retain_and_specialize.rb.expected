@@ -1,0 +1,17 @@
+:when_base
+:in_base
+true
+:mr_base
+:in_arr
+:in_hash
+:in_alt
+:in_guard
+:noop
+:when_only_sub
+:in_only_sub
+:not_base
+:matched_sub
+:in_pin_sub
+:splat_sub
+:cond_sub
+:cond_only_sub

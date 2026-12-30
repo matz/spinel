@@ -510,6 +510,17 @@ module OpenSSL
       key
     end
 
+    def self.new_raw_public_key(algorithm, bytes)
+      algorithm = OpenSSL.send(:comparison_string, algorithm)
+      raise ArgumentError, "string contains null byte" if algorithm.include?("\0")
+      bytes = OpenSSL.send(:comparison_string, bytes).b
+      raise PKeyError, "unsupported raw public key algorithm" unless algorithm.upcase == "ED25519"
+      raise PKeyError, "Ed25519 public key must be 32 bytes" unless bytes.bytesize == 32
+      key = PKey.allocate
+      key.instance_variable_set(:@public_bytes, bytes)
+      key
+    end
+
     # An Ed25519 key: from a raw seed, which signs and verifies, or from
     # PKey.read, which also reads a public key (SubjectPublicKeyInfo, PEM or
     # DER) that only verifies. Other PKey algorithms use EC or RSA.
@@ -738,6 +749,22 @@ module OpenSSL
         raise PKeyError, Native.last_error if der.empty?
         der
       end
+
+      def to_pem(cipher = nil, password = nil)
+        raise NotImplementedError, "encrypted RSA export" unless cipher.nil? && password.nil?
+        pem(private? ? "RSA PRIVATE KEY" : "PUBLIC KEY", to_der)
+      end
+
+      def export(cipher = nil, password = nil) = to_pem(cipher, password)
+      def to_s = to_pem
+      def public_to_der = public_key.to_der
+      def public_to_pem = pem("PUBLIC KEY", public_to_der)
+
+      def pem(label, der)
+        # 48 bytes per line give 64 Base64 characters.
+        "-----BEGIN #{label}-----\n#{[der].pack("m48")}-----END #{label}-----\n".b
+      end
+      private :pem
 
       # PKCS#1 v1.5 over the named digest of the data, as CRuby's PKey#sign:
       # ArgumentError without the private half, and DigestError for an

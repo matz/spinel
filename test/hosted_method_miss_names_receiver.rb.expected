@@ -1,0 +1,49 @@
+undefined method '|' for an instance of String
+:|
+"a"
+undefined method 'twice' for an instance of String
+:twice
+"a"
+undefined method '|' for an instance of Symbol
+:|
+:b
+undefined method 'twice' for an instance of Symbol
+:twice
+:b
+undefined method '|' for an instance of Float
+:|
+1.5
+undefined method 'twice' for an instance of Float
+:twice
+1.5
+undefined method '|' for an instance of Hash
+:|
+{k: 1}
+undefined method 'twice' for an instance of Hash
+:twice
+{k: 1}
+[:proc, 1]
+16
+[:regexp, 3]
+undefined method 'half' for an instance of Regexp
+:half
+/x/
+undefined method '<<' for nil
+:<<
+nil
+undefined method 'half' for nil
+:half
+nil
+undefined method '<<' for an instance of Symbol
+:<<
+:s
+undefined method 'half' for an instance of Symbol
+:half
+:s
+undefined method '<<' for an instance of Rational
+:<<
+(2/1)
+(1/1)
+undefined method 'twice' for an instance of Integer
+:twice
+7

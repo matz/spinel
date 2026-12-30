@@ -144,6 +144,8 @@ typedef struct {
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);
+  /* does a super in macro `def`, a method of self's, reach Module's method of the name? */
+  int (*self_super_core)(void *host, int def);
   /* macro mode: the value of constant read `node` (a read in the macro's
      def, or in a constant's value this resolves in turn), when the host
      knows it as one object nothing changes before the call: its one final

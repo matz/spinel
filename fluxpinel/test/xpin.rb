@@ -512,8 +512,8 @@ def section_compile(checks, root, _prefix, _sources)
   checks << ["compile: the place that spinel refuses, and the notice of the interpreter",
              st.success? && err.start_with?(head) && err.lines.size == 3, err]
   out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/calc.rb", dir: dir)
-  told = head.lines.first(2).join + "xpin: the interpreter runs all of the program: spinel compiles a place of it to a raise\n"
-  checks << ["compile: --select has no choice for a place that spinel compiles to a raise",
+  told = head.lines.first(2).join + "xpin: the interpreter runs all of the program: no rule for lib/formula.rb:2: eval is not supported\n"
+  checks << ["compile: --select has no choice for a place that spinel compiles to a raise and that has no rule",
              st.success? && out == told && err.empty?, out + err]
   # the same warning with another name: the program passes by the place,
   # and the binary of spinel alone is right
@@ -1013,6 +1013,93 @@ def section_select(checks, root, _prefix, _sources)
     checks << ["select: the rule leaves an include or a prepend with #{title}",
                st.success? && out.lines.last == "xpin: the interpreter runs all of the program: #{reason}\n", out + err]
   end
+  # bin/erb.rb: the compiled part makes the source of each ERB with a
+  # binding, and the interpreter runs the eval of that source with the
+  # self and the locals of the place
+  want_erb, = Open3.capture2("ruby", "bin/erb.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "erbed", "bin/erb.rb", "-o", "erb", dir: dir)
+  note = "the interpreter runs the template of the ERB (the template has copies of the locals, and does not see " \
+         "the block, the name of the method, the global variables and the class variables of the program, and " \
+         "before the first load of a file not its private methods; it does not write an instance variable)\n"
+  places = [16, 21, 24, 29, 33, 47].map { |n| "xpin: bin/erb.rb:#{n}: #{note}" }.join +
+           "xpin: built erb with the interpreter for those 6 places in "
+  checks << ["select: a program with ERBs that take a binding", st.success? && err.start_with?(places), err]
+  out, err, st = run(File.join(dir, "erb"), dir: dir)
+  checks << ["select: the interpreter runs the templates with the self and the locals of their places",
+             st.success? && out == want_erb && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "erb"), chdir: dir)
+  checks << ["select: the binary with those ERBs gives that output with the stress of the collector",
+             st.success? && out == want_erb && err.empty?, out + err]
+  # the compiled part makes the source, and a local that the place
+  # writes after the call is nil; each line keeps its number
+  erbed = File.read(File.join(dir, "erbed/bin/erb.rb"))
+  given = ['    out = (require "erb/compiler"; ::Fluxpinel.eval_with(self, "Page", ' \
+           '"::Kernel.eval(__fx_src, binding, \"(erb)\", 0)", ["__fx_src", "tpl", "rows", "x", "out", "later"], ' \
+           '[ERB.new(tpl, trim_mode: "-").src, tpl, rows, x, out, nil], __FILE__, 16))',
+           '  def show(tpl) = (::Kernel.print((require "erb/compiler"; ::Fluxpinel.eval_with(self, "Page", ' \
+           '"::Kernel.eval(__fx_src, binding, \"(erb)\", 0)", ["__fx_src", "tpl"], [ERB.new(tpl).src, tpl], ' \
+           '__FILE__, 21))); nil)']
+  checks << ["select: the call of the interpreter has the source of the ERB and each local of the place",
+             (given - erbed.lines(chomp: true)).empty? && erbed.lines.size == File.read(File.join(dir, "bin/erb.rb")).lines.size,
+             erbed]
+  # bin/erb_frame.rb: the class has methods with the names of locals,
+  # and its own eval and print. A local with a name that is not ASCII
+  # goes in too: the test adds it, as the file of the test is ASCII.
+  frame = File.join(dir, "bin/erb_frame.rb")
+  File.write(frame, File.read(frame) + "class Frame\n  def \u540d = \"METHOD\"\n\n  def named(tpl)\n    \u540d = 1\n" \
+                                       "    ERB.new(tpl).result(binding)\n  end\nend\nputs f.named(\"<%= \u540d %>\")\n")
+  want_frame, = Open3.capture2("ruby", "bin/erb_frame.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/erb_frame.rb", "-o", "erb_frame", dir: dir)
+  checks << ["select: a program whose class has methods with the names of the locals of an ERB",
+             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 8 places in "), err]
+  # The template does not have the frame of the method: with an
+  # argument, the program expects the differences that the build tells.
+  out, err, st = run(File.join(dir, "erb_frame"), "differences", dir: dir)
+  checks << ["select: the template has each local of its place, and the differences that the build tells",
+             st.success? && out == want_frame && out.include?("frame: as the build tells\n") && err.empty?, out + err]
+  # A binding that the rule leaves: the interpreter runs all of the
+  # program, as it does with no rule.
+  head = "require \"erb\"\n"
+  left = {
+    "a binding in a local" => ["def r(t)\n  b = binding\n  ERB.new(t).result(b)\nend\nputs r(\"a\")\n",
+                               "bin/left.rb:3: a binding that is not the one argument of `ERB.new(...).result` or `run`"],
+    "an ERB in a local" => ["def r(t)\n  e = ERB.new(t)\n  e.result(binding)\nend\nputs r(\"a\")\n",
+                            "bin/left.rb:4: a result whose receiver is no `ERB.new(...)` of the expression"],
+    "a trim_mode that the package does not have" =>
+      ["def r(t)\n  ERB.new(t, trim_mode: \"<>\").result(binding)\nend\nputs r(\"a\")\n",
+       "bin/left.rb:3: a result whose receiver is an ERB.new with a trim_mode that is not the literal nil or \"-\""],
+    "a trim_mode of the run" =>
+      ["def r(t, m)\n  ERB.new(t, trim_mode: m).result(binding)\nend\nputs r(\"a\", \"-\")\n",
+       "bin/left.rb:3: a result whose receiver is an ERB.new with a trim_mode that is not the literal nil or \"-\""],
+    "keywords of the run" =>
+      ["def r(t, **o)\n  ERB.new(t, **o).result(binding)\nend\nputs r(\"a\")\n",
+       "bin/left.rb:3: a result whose receiver is an ERB.new with keywords that the text of the file does not show"],
+    "a Method in a local" =>
+      ["def name = \"n\"\ndef r(t)\n  m = method(:name)\n  ERB.new(t).result(binding)\nend\nputs r(\"a\")\n",
+       "bin/left.rb:5: the local m that is a Method of the compiled part"],
+    "a local that a loop writes after it" =>
+      ["def r(t)\n  n = 0\n  while n < 2\n    ERB.new(t).result(binding)\n    seen = 1\n    n += 1\n  end\nend\nr(\"a\")\n",
+       "bin/left.rb:5: the local seen that a loop or a block around it writes after it"],
+    "a local that the code before a retry writes after it" =>
+      ["def r(t)\n  n = 0\n  begin\n    n += 1\n    out = ERB.new(t).result(binding)\n    seen = 1\n    raise \"x\" if n < 2\n" \
+       "  rescue RuntimeError\n    retry\n  end\n  out\nend\nputs r(\"a\")\n",
+       "bin/left.rb:6: the local seen that a loop or a block around it writes after it"],
+    "a place in the body of `class << self`" =>
+      ["class K\n  class << self\n    def r(t) = ERB.new(t).result(binding)\n  end\nend\nputs K.r(\"a\")\n",
+       "bin/left.rb:4: a template of the ERB in the body of `class << self`"],
+    "the ERB in the default value of a parameter" =>
+      ["def r(a = ERB.new(\"<%= [a, b].inspect %>\").result(binding), b = 1)\n  a\nend\nputs r\n",
+       "bin/left.rb:2: a result of an ERB in the default value of a parameter"],
+    "two lines" => ["def r(t)\n  ERB.new(t)\n     .result(binding)\nend\nputs r(\"a\")\n",
+                    "bin/left.rb:4: a result of an ERB on more than one line"]
+  }
+  left.each do |title, (text, reason)|
+    at = project(root, "select", "bin/left.rb" => head + text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)
+    checks << ["select: the rule leaves a binding with #{title}",
+               st.success? && out.lines.last == "xpin: the interpreter runs all of the program: #{reason}\n", out + err]
+  end
   # bin/memo.rb: the file that the interpreter runs sets instance
   # variables that the compiled class does not name, on a compiled object
   want_memo, = Open3.capture2("ruby", "bin/memo.rb", chdir: dir)
@@ -1283,9 +1370,39 @@ end
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
+# A script that the program loads defines a compiled method again: an error.
+# The compiled file itself, loaded again, is none, until its content
+# changes.
+def section_redefine(checks, root, _prefix, _sources)
+  dir = project(root, "redefine")
+  _, err, st = run(XPIN, "compile", "--select", "bin/acc.rb", "-o", "acc", dir: dir)
+  checks << ["redefine: compile --select makes the binary", st.success?, err]
+  acc = File.join(dir, "acc")
+  ["lib/acc.rb", "plugins/fresh.rb", "plugins/sort.rb"].each do |file|
+    want, = Open3.capture2("ruby", "bin/acc.rb", file, chdir: dir)
+    out, err, st = run(acc, file, dir: dir)
+    checks << ["redefine: #{file} runs as under CRuby", st.success? && out == want && err.empty?, out + err]
+  end
+  ["plugins/twice.rb", "plugins/hidden.rb"].each do |file|
+    out, err, st = run(acc, file, dir: dir)
+    name = File.basename(file, ".rb")
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine Acc##{name}: Acc is compiled, and compiled code keeps the old method"), out + err]
+  end
+  { "top" => "Object#label: it", "top_object" => "Object#label: it", "top_class" => "Acc#label: Acc" }.each do |file, what|
+    out, err, st = run(acc, "plugins/#{file}.rb", dir: dir)
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine #{what} is compiled, and compiled code keeps the old method"), out + err]
+  end
+  File.write(File.join(dir, "lib/acc.rb"), File.read(File.join(dir, "lib/acc.rb")).sub("* 2", "* 3"))
+  out, err, st = run(acc, "lib/acc.rb", dir: dir)
+  checks << ["redefine: the compiled file with another content is an error",
+             !st.success? && out == "4\n" && err.include?("cannot redefine Acc#"), out + err]
+end
+
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
               section_executables section_commands section_compile section_compile_reads section_compile_places
-              section_compile_irb section_compile_gems section_select].freeze
+              section_compile_irb section_compile_gems section_select section_redefine].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

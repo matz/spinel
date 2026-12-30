@@ -98,10 +98,23 @@ typedef struct {
   /* first_site[f]: the first statement of the main region (region 0) holding
      a load that may run file f (a load in a method body stands at its def's
      statement, one of a computed path, which may name any file, at the
-     statement it runs no earlier than: runs_from), INT_MAX when none does,
-     -1 when one stands elsewhere */
+     statement it runs no earlier than: runs_from, and one in a file of
+     another region at that file's first site), INT_MAX when none does, -1
+     when one stands where the record cannot tell */
   int *first_site;
 } ElabReqCache;
+
+/* What elab_superclass_file answered of the tree as it stands (nt, ver, count, edits): of ClassNode k the file t and the
+   class statement def, in slot k % 1024; of class statement def, whether elab_superclass_alone, likewise, by mod.
+   hooked: elab_declaring_calls, 0 not asked yet. */
+typedef struct {
+  const NodeTable *nt;
+  unsigned ver;
+  int count, hooked;
+  unsigned long edits;
+  struct { int k, t, def; } at[1024];
+  struct { int def, alone; } of[2][1024];
+} ElabSuperCache;
 
 struct LoadRecord {
   unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
@@ -124,7 +137,6 @@ struct LoadRecord {
   ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done; ANameHash cregion; struct LrCallSt *cregion_cs;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
   ANameHash cn_name, cn_leaf; int *cn_cls, cn_n, cn_cap, cn_done;   /* the classes registered so far, each by its Ruby name and by the last segment of it, in class order (lr_walk_class_by_name) */
   unsigned ver, elab_ver;    /* the node table the map is of; elab-affecting version */
-  unsigned char built_str_clean; /* 1 when built with nt->nstr_swaps == 0 */
   int check, shown;
   LrCheck fam[LR_CHECK_MAX];
   double ms; int builds;
@@ -310,6 +322,7 @@ struct LoadRecord {
   int *rclass; struct { unsigned long hgen, nedits; unsigned shape, nver; int nclasses; } rclass_of;
   int *cref; int ncref, ccref; struct { unsigned long hgen; unsigned shape, pgen, const_ver, par_ver; int nclasses; } cref_of;   /* [ncref] by node: elab_class_ref_at's answer - LR_BUILTIN + 1 and its core + 2, 0 for not asked yet, and the state it is of */
   ANameHash path_w_names; struct { unsigned const_ver; int count, ndropped; unsigned char built; } path_w_of;   /* lr_path_names_none: all constant-path write/target/dropped leaf names */
+  ANameHash cfo_names; struct { int builds, nhist; unsigned nt_ver; unsigned long hgen; unsigned char ready; } cfo_of;   /* lr_cfo_names: constant names with a non-main fall-out candidate */
   int *sghist_head, *sghist_next; int sghist_ncls, sghist_nhist; unsigned long sghist_hgen;   /* per-class singleton history lists for elab_singleton_made */
   unsigned char *removes; int removes_ncls, removes_nhist; unsigned long removes_hgen;   /* elab_class_removes: 1 its instance side, 2 its class side */
   struct { char name[24]; int nhist, ans; unsigned long hgen; } multi[256];   /* elab_name_has_multi's answers kept, by the name's hash */
@@ -351,11 +364,14 @@ struct LoadRecord {
   struct LrSlot *slot; int nslot, cslot, *slot_head, slot_builds;
   struct LrSlotPoint *slotp; int nslotp, cslotp; long slot_entries;
   /* lr_const_seen's and lr_const_final's facts of every written name (lr_final_index), and what they are of */
-  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed; } *fin; int nfin, cfin, *fin_head;
+  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed, priv; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
   unsigned char fin_calls;   /* ...1 when a remove_const names no name the record reads: no name is final */
+  unsigned char fin_priv;    /* ...1 when a private_constant/public_constant/deprecate_constant names no literal */
   unsigned char fin_dyn;     /* ...1 when a send names no name the record reads (left out of fin_calls: elab_dsend_guards_consts) */
   signed char fin_guard;     /* ...elab_dsend_guards_consts' answer for this index, -1 not asked */
+  /* Cached AST-scan portion of lr_plain_head_decls_ok (val: 0 uncached, 1 ok, -1 not ok). */
+  struct { int builds, nst, nnames; long entries; const int *at; unsigned ver; unsigned long edits; signed char val; } plain_head_of;
   int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
   unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */
@@ -408,7 +424,7 @@ struct LoadRecord {
   unsigned long ref_asks;    /* outermost lr_class_ref_at lookup depth and ask counter (elab_ref_memo_state) */
   struct { const NodeTable *nt; int node, cnt, kind; unsigned ver; unsigned long edits; } lrbc;   /* lr_body_call single-entry cache */
   struct { const NodeTable *nt; int cnt, any, nilp; unsigned ver; unsigned long edits; ANameHash runs, defs; char **own; int nown, cown; struct LrSbxCond { const char *iv; int x; } *cond; int ncond, ccond; } sbx;   /* the stored-block index (lr_sbx) */
-  struct { const NodeTable *nt; unsigned base_ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
+  struct { const NodeTable *nt; unsigned ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
   struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail, param_writable, base_check, clone_start; unsigned char used_ck; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
   struct LrFeatDep { int cls, dep, node, append_node; char *iv; unsigned char front, unknown; } *fdep; int nfdep, cfdep;                               /* feature-hook dependency notes (lr_feat_dep_note) */
   struct LrFeatCk { int node; const char *iv; } *fck; int nfck, cfck;   /* the computed ivar names the hook being read needs checked at run time */
@@ -429,7 +445,7 @@ struct LoadRecord {
   struct LrFeatScan {
     const NodeTable *nt;
     int count, walk_nst;
-    unsigned str_swap_ver, gen, top_gen;
+    unsigned gen, top_gen;
     int *lit_node, *lit_next, *lit_head;
     unsigned char *lit_fam;
     const char **lit_name;
@@ -488,6 +504,7 @@ struct LoadRecord {
     int *of, of_cap;         /* by class: its entry + 1, 0 for a class with its own name */
   } prov;
   ElabReqCache req_cache;    /* cross-region unconditional-require matrix (elab_req_before / elab_loaded_after) */
+  ElabSuperCache super_cache; /* (elab_superclass_file) */
   struct { unsigned long hgen; unsigned mix; int n, ans; } kern_ahead;   /* lr_kernel_ahead_somewhere memo */
   struct {
     unsigned long hgen;

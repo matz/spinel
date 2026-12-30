@@ -1,0 +1,4 @@
+[:mine, 0, true]
+[:mine, 3, true]
+[:own, [1, 2, 3]]
+[:mine, 2, false]

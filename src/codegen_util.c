@@ -169,8 +169,8 @@ void ucall_arm_pop(void) { if (g_ucall_arm_depth > 0) g_ucall_arm_depth--; }
 
 void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   /* (the call emit_dedit_site makes a public one's runs the method itself, past the entry the plan binds: its
-     other emission is the plan's, g_dedit_open) */
-  if (id >= 0 && id == g_dedit_open) return;
+     other emission is the plan's, dedit_open_node) */
+  if (id >= 0 && id == c->dedit_open_node) return;
   if (g_ucall_arm_depth > 0) add = 1;
   const CallPlan *conversion = view_conversion(c, &id);
   if (conversion) {
@@ -2252,58 +2252,6 @@ static int cvar_has_read_modify_write(Compiler *c, const char *nm) {
   return 0;
 }
 
-/* Is the write or assignment target `id` a statement of a class or module
-   body that runs when the program loads, under no condition? */
-static int cvar_write_in_body(Compiler *c, const int *par, int id) {
-  const NodeTable *nt = c->nt;
-  int in_class = 0;
-  while (par[id] >= 0 && (nt_kind(nt, par[id]) == NK_MultiWriteNode || nt_kind(nt, par[id]) == NK_MultiTargetNode ||
-                          nt_kind(nt, par[id]) == NK_SplatNode))
-    id = par[id];
-  for (int p = par[id]; p >= 0; p = par[p]) {
-    NodeKind k = nt_kind(nt, p);
-    if (k == NK_ProgramNode) return in_class;
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) in_class = 1;
-    else if (k != NK_StatementsNode) return 0;
-  }
-  return 0;
-}
-
-/* Is each class variable `nm` of the program set by such a statement? A
-   read of one that is takes no check. The names that are not are listed
-   once, at the first question (all asked while emitting C). */
-static int cvar_surely_set(Compiler *c, const char *nm) {
-  if (!c->cvar_unset.built) {
-    const NodeTable *nt = c->nt;
-    const int *par = comp_parent_map(c);
-    unsigned char **set = sp_xcalloc((size_t)c->nclasses + 1, sizeof *set);
-    for (int i = 0; i < c->nclasses; i++) set[i] = sp_xcalloc((size_t)c->classes[i].ncvars + 1, 1);
-    for (int pass = 0; pass < 2; pass++) {
-      NodeKind wk = pass ? NK_ClassVariableTargetNode : NK_ClassVariableWriteNode;
-      NT_FOREACH_KIND(nt, wk, id) {
-        HolderRef h;
-        if (!cvar_write_in_body(c, par, id) || !holder_of_node(c, id, &h) || h.cid < 0) continue;
-        if (h.idx >= 0) set[h.cid][h.idx] = 1;
-      }
-    }
-    int cap = 0;
-    for (int i = 0; i < c->nclasses; i++) {
-      for (int j = 0; j < c->classes[i].ncvars; j++) {
-        const char *cv = c->classes[i].cvars[j];
-        if (set[i][j] || comp_cvar_owner(c, i, cv) != i) continue;
-        SP_VEC_ENSURE(c->cvar_unset.names, cap, c->cvar_unset.n + 1, 8);
-        c->cvar_unset.names[c->cvar_unset.n++] = cv;
-      }
-      free(set[i]);
-    }
-    free(set);
-    if (c->cvar_unset.n) qsort(c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
-    c->cvar_unset.built = 1;
-  }
-  return !c->cvar_unset.n ||
-         !bsearch(&nm, c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
-}
-
 /* Does the program ask whether class variable `nm` ("@@x") is set yet --
    `defined?(@@x)`, `class_variable_defined?(:@@x)`, or
    `class_variable_get(:@@x)`, which raises while it is not? Only such a
@@ -2340,7 +2288,7 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   if (cvar_may_be_missing(c, nm)) return 1;   /* (one updated in place is among the names asked about) */
   /* (class_variables lists the ones set) */
   if (an_calls_named_first(c, "class_variables") >= 0) return 1;
-  if (k_nt != nt || k_count != nt->count || k_edits != nt->edits || !nt_stamp_holds(nt, k_st, 0)) {
+  if (k_nt != nt || k_count != nt->count || k_edits != nt->edits || !nt_stamp_holds(nt, k_st)) {
     n = any = 0;
     for (int k = 0; k < nt->count; k++) {
       const char *s = cvar_probed_at(nt, k);
@@ -2356,23 +2304,6 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
     k_nt = nt; k_count = nt->count; k_edits = nt->edits; k_st = nt_stamp(nt);
   }
   return any || (n > 0 && bsearch(&nm, names, (size_t)n, sizeof *names, sp_str_ptr_cmp) != NULL);
-}
-
-/* May a read of `nm` find it unset: no class body surely assigns it, or a
-   call may remove it? */
-int cvar_may_be_missing(Compiler *c, const char *nm) {
-  const NodeTable *nt = c->nt;
-  if (!nm) return 0;
-  if (!cvar_surely_set(c, nm)) return 1;
-  for (int k = an_calls_named_first(c, "remove_class_variable"); k >= 0; k = an_calls_named_next(k)) {
-    int an = 0; int aa = nt_ref(nt, k, "arguments");
-    const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
-    if (an != 1) continue;
-    NodeKind ak = nt_kind(nt, av[0]);
-    const char *s = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (s && sp_streq(s, nm)) return 1;
-  }
-  return 0;
 }
 
 /* An unassigned or removed variable raises NameError on read. */
@@ -3834,7 +3765,7 @@ void refuse_prepass_at_emit(Compiler *c, int id) {
   /* an attr call whose splat the desugar could not spell out
      (desugar_attr_const_splat): refused where it is emitted, so a deferred
      refusal stands at its own statement */
-  if (nt_int(c->nt, id, "attr_splat", 0) || nt_int(c->nt, id, "attr_name", 0)) diagnose_unsupported_call(c, id);
+  if (nt_pass_flag(c->nt, id, NT_PF_ATTR_SPLAT) || nt_pass_flag(c->nt, id, NT_PF_ATTR_NAME)) diagnose_unsupported_call(c, id);
   if (!defer_refusals_at(c, id)) return;
   refuse_from_plan(c, id, CRF_SEND, "refuse-send");
   refuse_from_plan(c, id, CRF_CONST_GET, "refuse-const-get");
@@ -4536,7 +4467,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   /* (the builtin of the name where the write has not run, cmx_bi with no module: the slot boxed or a Class) */
-  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
     buf_printf(b, "(cst_%s__set ? (", lv->name);
     emit_const_slot_value(c, id, lv, key, slot, own, b);
     buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
@@ -4547,7 +4478,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
     /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */
-    if (!alt && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+    if (!alt && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
       const char *bnm = nt_str(nt, id, "name");
       buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
       emit_const_slot_value(c, id, lv, key, slot, own, b);
@@ -5507,10 +5438,6 @@ const char *nomethod_head(const char *name) {
   return kernel_private_method(name) || kernel_fn_alias_name(name) ? "private method '%s' called for"
                                                                    : "undefined method '%s' for";
 }
-int enum_builtin_node(Compiler *c, int node) {
-  Scope *s = node >= 0 ? comp_scope_of(c, node) : NULL;
-  return s && s->name && !strncmp(s->name, "__enum_", 7);
-}
 /* The walk of a builtin Enumerable definition's receiver (call `id` in a
    per-site copy, reporting `name`'s walk name), held in _t<t>: a String,
    Symbol, Integer or Float whose class defines that method at another
@@ -5641,7 +5568,7 @@ int call_unanswered_boxed(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || repr_as_ty(c, id) != TY_UNKNOWN) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_safe_nav(nt, id)) return 0;
+  if (recv < 0 || comp_safe_nav(c, id)) return 0;
   Repr rr = repr_of(c, recv);
   return rr.kind == RK_BOXED || rr.as_ty == TY_NIL || call_unanswered_boxed(c, recv);
 }
@@ -5749,7 +5676,7 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
      with no value: `def run = area.tap { }` where only subclasses define
      area) */
   int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
-  if (!nm || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+  if (!nm || comp_safe_nav(c, id) || nt_ref(nt, id, "block") >= 0 ||
       (!self_recv && repr_of(c, recv).kind != RK_BOXED)) return 0;
   int any = 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -5793,6 +5720,8 @@ void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
   for (size_t i = 0; i < len; i++) {
     unsigned char ch = (unsigned char)s[i];
     if (ch == '\\' || ch == '"') buf_printf(b, "\\%c", ch);
+    /* (`??-` is a trigraph, another character, in strict ISO C) */
+    else if (ch == '?' && b->len && b->p[b->len - 1] == '?') buf_puts(b, "\\?");
     else if (ch == '\n') buf_puts(b, "\\n");
     else if (ch == '\t') buf_puts(b, "\\t");
     else if (ch == '\r') buf_puts(b, "\\r");
@@ -5814,7 +5743,7 @@ static const char *buf_keep(Buf *b) {
 const char *c_lit_text(const char *s) {
   if (!s) return s;
   const unsigned char *p = (const unsigned char *)s;
-  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f) p++;
+  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f && !(*p == '?' && p[1] == '?')) p++;
   if (!*p) return s;
   Buf b = {0};
   emit_c_escaped(&b, s);
@@ -6407,8 +6336,8 @@ int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et) {
 /* A variable name an ENV snapshot read takes (desugar_env_enum marks it,
    or its splat) raises CRuby's ArgumentError for an embedded NUL, as ENV[]
    does: the check's text around the name. */
-const char *env_key_open(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? "sp_env_chk(" : ""; }
-const char *env_key_close(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? ", 0)" : ""; }
+const char *env_key_open(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? "sp_env_chk(" : ""; }
+const char *env_key_close(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? ", 0)" : ""; }
 static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b);
 void emit_hash_key(Compiler *c, int key, TyKind kt, Buf *b) {
   if (kt != TY_STRING) { emit_hash_key_value(c, key, kt, b); return; }
@@ -6539,7 +6468,7 @@ const char *bigint_arith_fn(const char *op) {
 const char *array_index_bad_class(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int ir = nt_ref(nt, id, "receiver");
-  const char *inm = nt_str(nt, id, "name");
+  const char *inm = view_swap_name(c, id);
   int ic; const int *iv = nt_call_args(nt, id, &ic);
   TyKind irt = ir >= 0 ? repr_as_ty(c, ir) : TY_UNKNOWN;
   if (ir < 0 || !inm || ic < 1 || !iv || iv[0] < 0) return NULL;
@@ -8040,93 +7969,7 @@ void emit_arity_check(Buf *b, const char *given, int min, int max, const char *k
 }
 /* scope_refuses_keywords is defined in compiler.c. */
 
-/* ---- The keyword ArgumentErrors, one builder beside the arity one ----
-   CRuby names the keywords a call gets wrong in one message each way
-   (argument_kw_error, vm_args.c): "missing keyword: :a" / "missing
-   keywords: :a, :b" for the required ones the call leaves out, and then
-   "unknown keyword(s): ..." for the keys naming no parameter, every one as
-   its #inspect writes it. `names` is that list, joined by ", ". The run
-   time spells the same through sp_raise_kw_error. */
-void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names) {
-  snprintf(out, n, "%s keyword%s: %s", kind, count > 1 ? "s" : "", names);
-}
-/* kw_key_again is defined in node_table.c. */
-/* Appends one name, already inspected, to such a list. */
-void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
-  size_t l = strlen(list);
-  if (l < n) snprintf(list + l, n - l, "%s%s", *count ? ", " : "", inspected);
-  (*count)++;
-}
-/* An identifier as a Symbol names one: a letter, `_` or a byte of a
-   non-ASCII character first, then those or digits, and with `suffix` one
-   trailing `?`, `!` or `=`. */
-int sym_ident(const char *s, int suffix) {
-  unsigned char ch = (unsigned char)*s;
-  if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80)) return 0;
-  for (s++; (ch = (unsigned char)*s) != 0; s++)
-    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-          ch == '_' || ch >= 0x80)) break;
-  if (suffix && (*s == '?' || *s == '!' || *s == '=')) s++;
-  return *s == 0;
-}
-
-/* Does Symbol#inspect show `name` bare, as `:name`? The run time's rule
-   (sp_sym_simple_p), which kw_key_inspect's messages have to match: an
-   identifier with an optional trailing `?`, `!` or `=`, a `$`, `@` or `@@`
-   name, or an operator method's name; anything else #inspect quotes. An
-   operator was quoted, so `f(a: 1, "+": 2)` raised `unknown keyword: :"+"`
-   where CRuby says `:+`. */
-int sym_name_plain(const char *s) {
-  if (!s || !*s) return 0;
-  if (*s == '$') return sym_ident(s + 1, 0);
-  if (*s == '@') return sym_ident(s + (s[1] == '@' ? 2 : 1), 0);
-  if (sym_ident(s, 1)) return 1;
-  static const char *const ops[] = {
-    "+", "-", "*", "/", "%", "**", "==", "===", "!=", "=~", "!~",
-    "<", "<=", ">", ">=", "<=>", "<<", ">>", "&", "|", "^", "~",
-    "!", "+@", "-@", "[]", "[]=", "`", NULL };
-  for (int i = 0; ops[i]; i++) if (!strcmp(s, ops[i])) return 1;
-  return 0;
-}
-/* A literal key as #inspect writes it: a Symbol `:name`, quoted where the
-   name is no identifier (`:"a b"`), a String quoted, with the escapes
-   String#inspect makes. */
-void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
-  kw_key_inspect_n(kn, strlen(kn), is_sym, out, n);
-}
-/* ...of `len` bytes: a key with a NUL byte (`:"half\x00x"`) */
-void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
-  size_t o = 0;
-  int quote = !is_sym || strlen(kn) != len || !sym_name_plain(kn);
-  o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
-  const unsigned char *end = (const unsigned char *)kn + len;
-  int unicode = !is_sym;
-  for (size_t i = 0; i < len && !unicode; i++) unicode = (unsigned char)kn[i] >= 0x80;
-  for (const unsigned char *p = (const unsigned char *)kn; p < end && o < n; p++) {
-    const char *esc = NULL; char hx[8];
-    switch (*p) {
-      case '"': esc = quote ? "\\\"" : NULL; break;
-      case '\\': esc = "\\\\"; break;
-      case '\n': esc = "\\n"; break;
-      case '\t': esc = "\\t"; break;
-      case '\r': esc = "\\r"; break;
-      case '\f': esc = "\\f"; break;
-      case '\v': esc = "\\v"; break;
-      case '\b': esc = "\\b"; break;
-      case '\a': esc = "\\a"; break;
-      case 0x1b: esc = "\\e"; break;
-      case '#': esc = (p[1] == '{' || p[1] == '$' || p[1] == '@') ? "\\#" : NULL; break;
-      default:   /* (an all-ASCII Symbol is US-ASCII, a String or any other Symbol Unicode) */
-        if (*p < 0x20 || *p == 0x7f) { snprintf(hx, sizeof hx, unicode ? "\\u%04X" : "\\x%02X", *p); esc = hx; }
-    }
-    if (esc) o += (size_t)snprintf(out + o, n - o, "%s", esc);
-    else out[o++] = (char)*p;
-  }
-  if (o < n) snprintf(out + o, n - o, "%s", quote ? "\"" : "");
-  else out[n - 1] = 0;
-}
-
-/* ...appended to b, whatever its length */
+/* kw_key_inspect_n appended to b, whatever its length */
 void buf_kw_key(Buf *b, const char *kn, size_t len, int is_sym) {
   size_t n = len * 6 + 4;   /* (every byte escaped, `:`, the quotes, the NUL) */
   char *t = sp_xmalloc(n);
@@ -8409,28 +8252,6 @@ void ivar_nilbit_assign(Compiler *c, int cid, int iv, const char *obj, const cha
   snprintf(out, cap, "%siv__nilb[%d] = %s", obj, k, nil);
 }
 
-/* The ivar an InstanceVariableReadNode / write names, by holder_ivar_side:
-   the object's field of class `*cid` (kind 1), or the class-level /
-   top-level static civ_C_x (kind 2); 0 when the class has no such slot. */
-int ivar_node_slot(Compiler *c, int node, int *cid, int *iv) {
-  *cid = *iv = -1;
-  const char *nm = nt_str(c->nt, node, "name");
-  int k, side = nm ? holder_ivar_side(c, node, &k) : 0;
-  if (!side) return 0;
-  /* an object's field: its class's own, or, for an instance_eval
-     receiver, the nearest class above it that lays the name out */
-  if (side == IVS_INST) {
-    for (; k >= 0; k = c->classes[k].parent) {
-      HolderRef h;
-      if (holder_ivar_slot(c, k, nm, IVS_INST, &h)) { *cid = k; *iv = h.idx; return 1; }
-    }
-    return 0;
-  }
-  HolderRef h;
-  if (!holder_ivar_slot(c, k, nm, IVS_CLASS, &h)) return 0;
-  *cid = k; *iv = h.idx;
-  return 2;
-}
 /* The head of a Range walk, `for (VAR = first; ...; VAR += step)`, whose
    bounds may sit at the ends of sp_int: `i >= last` with last at INTPTR_MIN
    never ended, and `i += 1` past INTPTR_MAX overflowed. The test runs ahead
@@ -8525,20 +8346,6 @@ TyKind cg_arm_type(Compiler *c, int id) {
   c->an.infer_ignore_brk = sv;
   return t;
 }
-/* Whether class `cid` or a class below it answers nil from its class method
-   `nm`, the name of call `call`: one with no value, or an Integer one that
-   can be nil. */
-int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k != cid && !is_descendant(c, k, cid)) continue;
-    int smi = cplan_method_target(c, call, k, nm, CT_CMETHOD, NULL);
-    if (smi < 0) continue;
-    Scope *ss = &c->scopes[smi];
-    if (method_is_void(ss) || ss->ret == TY_NIL || method_ret_is_oint(ss)) return 1;
-  }
-  return 0;
-}
-
 
 /* Value v stored into a field of type t takes its nil along (an oint form,
    a boxed value, a nil); otherwise it is a plain value that clears the bit */

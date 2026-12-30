@@ -212,6 +212,15 @@ if [ $ok -eq 1 ]; then
   else echo "ext-test: FAIL (Numeric subclass host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
 fi;
 if [ $ok -eq 1 ]; then
+  if ! "$SPINEL" test/ext/names.rb -c --no-line-map --ext-init Init_ext_names \
+      --ext-entry ExtNames.make --ext-class ExtNames::Item -o "$tmp/m.c" >/dev/null 2>&1; then
+    echo "ext-test: FAIL (--ext-class names emission)"; ok=0;
+  elif $CC -O1 -w $PLATFORM_FLAGS -Ilib -I"$tmp" test/ext/names_host.c "$tmp/m.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/nmhost" 2>"$tmp/cc.err"; then
+    "$tmp/nmhost" > "$tmp/out" 2>&1; rc=$?;
+    cmp -s "$tmp/out" test/ext/expected_names && [ $rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class names host output mismatch, or status $rc)"; diff -u test/ext/expected_names "$tmp/out" || true; ok=0; };
+  else echo "ext-test: FAIL (--ext-class names host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
+fi;
+if [ $ok -eq 1 ]; then
   if ! "$SPINEL" test/ext/methods_sub.rb -c --no-line-map --ext-init Init_ext_methods_sub \
       --ext-entry ExtSub.make --ext-class ExtSub::Sub -o "$tmp/m.c" >/dev/null 2>&1; then
     echo "ext-test: FAIL (--ext-class subclass emission)"; ok=0;

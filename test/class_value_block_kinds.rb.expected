@@ -1,0 +1,18 @@
+7
+true
+"store x"
+"foo boo"
+3
+4
+"r"
+nil
+[1, ["store x"]]
+[4, ["foo boo"]]
+true
+true
+["z"]
+"class_value_block_kinds.txt"
+["class_value_block_kinds.txt", File]
+[".", Dir]
+Integer
+File

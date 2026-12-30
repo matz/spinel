@@ -196,7 +196,7 @@ This gives these risks:
   gap until Fluxpinel writes it. `make regress` finds this for the methods
   that its tests use, and for no other method.
 - **The build depends on the internals of spinel.** `bop_gen` links
-  `src/types.c` and `src/builtin_names.c` of spinel. When these files use
+  `src/types.c`, `src/sp_xalloc.c` and `src/builtin_names.c` of spinel. When these files use
   more of the analysis, `bop_gen` needs a stand-in for each new symbol
   (`builtin_class_id`, `g_one_string`). The console depends on the internal
   structs of prism (`src/load.c`). The build of Fluxpinel finds each break.
@@ -1390,7 +1390,9 @@ option `--select`.
     `instance_eval`, `class_eval`, `module_eval`, `binding`,
     `Kernel#binding`. spinel
     compiles such a place to a raise. The command counts the place as a
-    refused place. With `--select`, the interpreter then runs all of the
+    refused place. With `--select`, a `binding` for an ERB has a rule
+    ("The rule of `ERB.new(...).result(binding)`" below). Any other
+    such place has no rule, and the interpreter then runs all of the
     program.
   - The same warning with another name stays a warning. spinel tells it
     for a place that the program can pass by.
@@ -1765,6 +1767,58 @@ spinel refuses. spinel compiles the rest of the program. With no
   - A limit stays. The value of a constant of the file can be an object
     of a class of the file. The compiled part reads the constant, and a
     call of a method of the object fails there.
+- **The rule of `ERB.new(...).result(binding)`.** spinel compiles a
+  `binding` as an object to a raise, with a warning. Its
+  `docs/limitations.md` has the limit in the fundamental ones.
+  - The rule is `select/rules/erb_binding.rb`. It takes a `binding`
+    that is the one argument of `result` or `run`, on an
+    `ERB.new(...)` of the same expression.
+  - The compiled part makes the Ruby source of the template, with
+    `ERB#src` of the erb package of spinel. The interpreter runs one
+    `eval` of that source. The text of the place has a
+    `require "erb/compiler"`, as `src` needs that file.
+  - The template is a String of the run, so the build does not know
+    its names. The `eval` gets each local of the place: the locals of
+    the method and of the blocks around the place. A local that the
+    place writes only after the call is `nil`, as in CRuby.
+  - The rule leaves these forms, and the interpreter then runs all of
+    the program:
+    - a `binding` in a local, or as an argument of another call
+    - an ERB in a local (`e.result(binding)`)
+    - an `ERB.new` with a `trim_mode` that is not the literal `nil` or
+      `"-"`, with keywords that the text does not show, or with more
+      than one positional argument (the package has no other mode)
+    - a local that is a Method of the compiled part
+      (`m = method(:name)`), a local with the name of a reserved word,
+      and a local that a loop, a `retry` or a block around the call
+      writes after the call
+    - a call with a block, or on more than one line
+    - a call in the default value of a parameter
+    - a place in the body of `class << self`
+  - The text calls `::Kernel.eval` and `::Kernel.print`, as the class of
+    the place can have a method `eval` or `print`.
+  - The template does not have all that a binding of CRuby has. The
+    command tells it on the line of the place. These cases give a
+    result that is not the result of CRuby, with no error:
+    - A write of a local in the template does not change the local of
+      the method.
+    - `block_given?` is false, and `__method__` is `nil`.
+    - A global variable of the program is `nil`, but the ones that the
+      two parts share (`eval_with.rb`).
+    - A block that the method keeps and calls later sees the value of
+      a local at the call.
+  - These cases stop with an error:
+    - `yield` and `return` (`LocalJumpError`)
+    - a class variable (`NameError`)
+    - a write of an instance variable that the compiled class names
+      (`NotImplementedError`)
+    - a call of a private method or a protected method of the class,
+      or of a method of the top level, before the first `load` of a
+      file (`NoMethodError`). That `load` defines these methods in the
+      interpreter (section 3.3.19), and the call then works. A private
+      `attr_reader` raises in the 2 cases.
+    - a name that is no local and no method (`NoMethodError`, where
+      CRuby raises `NameError`)
 - **A constant of the interpreter alone.** The code that the
   interpreter runs can define a constant: the file of a `load`, or the
   file of an `autoload`. The compiled part does not have such a
@@ -2270,6 +2324,11 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
     with none.
   - `new` has a row for each count of arguments that the `initialize` of
     the class takes.
+- **The names.** The table has no row for some methods, for example a
+  private one. A second list (`sp_ext_names`) has the name of each method
+  that the program itself wrote, with the class that has it. It has no
+  function to call. Fluxpinel reads it when a script defines a method
+  (section 5.1).
 - **The methods in Fluxpinel.** At its start, Fluxpinel makes each row a
   method of the `FxClass` of its class (`FX_M_EXTM`). A class defines the
   rows that it owns, and its ancestors give the inherited ones. The rows
@@ -2482,8 +2541,8 @@ same program runs there for the answer of a test.
   that the kernel gives it with `Fluxpinel.constant`. Fluxpinel does not
   read the rows of a method that the kernel adds to the builtin class. A
   call of such a method from Fluxpinel raises NoMethodError.
-- A script does not replace a method that AOT code calls directly
-  (section 5.1).
+- A script does not replace or hide a method of the kernel: the change is
+  an error (section 5.1).
 
 ## 4. Use 2: oracle
 
@@ -2763,10 +2822,39 @@ owns the socket, and gives each line to the session.
     - a copy by `dup` or `clone`, and a copy through Marshal
   - AOT code of a kernel with a computed `instance_variable_set` of its
     own reads the table, and sees such an ivar in each of these places.
-- **Redefinition.** A script replaces a method only through a method table.
-  AOT code that calls a method directly keeps the old method.
-  [guidelines/boundary.md](guidelines/boundary.md) lists this case under
-  "Not decided".
+- **Redefinition.** AOT code calls a method of the kernel directly, or has
+  the body of the method in place of the call. It keeps the old method when
+  a script changes the method. Thus the change is an error
+  (`fx_redefines_compiled`, `src/host.c`): `NotImplementedError`, with the
+  message "cannot redefine Item#own: Item is compiled, and compiled code
+  keeps the old method".
+  - These changes ask, when a script makes one on a class or a module of
+    the kernel, or on one object of such a class:
+    - `def`, `define_method`, `define_singleton_method`, `attr_*` and
+      `alias`
+    - `undef` and `remove_method`
+    - `prepend`, `include` and `extend`: each method of the module counts,
+      also a method that the script defines in the module later
+  - A change is an error when it replaces or hides a method that the class
+    has:
+    - a method from the source of the kernel: from the class, a
+      superclass or a module. Private and protected methods, `initialize`
+      and `attr_*` methods count. `sp_ext_names` of spinel gives the names
+      (section 3.6.3).
+    - a method from a builtin class (`==`, `to_s`)
+  - A `def` of the top level is an error when the kernel has a top-level
+    method of that name.
+  - A new name is no error, and an `include` of a module whose methods are
+    all behind the methods of the class is none. A class of the script
+    under a class of the kernel can define each method. A hook that does
+    nothing in CRuby (`inherited`, `method_added`) can be defined too.
+  - The code of the kernel itself is no error (`fx_host_own_code`):
+    - a file that spinel compiled, when a script loads it and its content
+      is the same (`sp_ext_compiled_source`)
+    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes
+    - a package of spinel, and `lib/` of Fluxpinel
+  - `private`, `public` and `protected` on a method of the kernel are no
+    error. The new visibility is that of a call of a script alone.
 
 ### 5.2 eval
 

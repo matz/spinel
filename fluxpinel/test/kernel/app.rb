@@ -494,3 +494,27 @@ module FxKernel
   def self.string_singleton = String.singleton_class
   def self.shown(value) = "#{value.inspect} #{value}"
 end
+
+# Methods that a script defines again (test/host/redefine_compiled.rb).
+module FxKernel
+  module Dated
+    def date = "today"
+  end
+
+  class Paper
+    def title = "paper"
+    def self.size = 4
+  end
+
+  class Report < Paper
+    include Dated
+    attr_reader :pages
+
+    def initialize(pages) = @pages = pages
+    def head = [title, date, pages, body, foot]
+    protected def foot = "foot"
+    private def body = "body"
+  end
+
+  def self.head(report) = report.head
+end

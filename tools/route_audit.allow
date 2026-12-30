@@ -4,16 +4,17 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_obj_array.c
+files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_method_obj.c src/analyze_nullable.c src/analyze_obj_array.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
 files: src/analyze_scope.c src/analyze_util.c src/call_plan.c src/compiler.c src/repr.c
 files: src/analyze_narrow_int.c
-files: src/codegen.c src/codegen_call.c src/codegen_call_array.c src/codegen_call_ctor.c
+files: src/codegen.c src/codegen_call.c src/codegen_call_array.c src/codegen_call_bind.c src/codegen_call_ctor.c
 files: src/analyze_desugar_respond_to.c
 files: src/analyze_desugar_engine.c
 files: src/analyze_desugar_op_write.c src/analyze_desugar_rescue_eqq.c src/analyze_desugar_md_guard.c
+files: src/analyze_desugar_const.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
 files: src/codegen_call_ffi.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
@@ -99,11 +100,11 @@ src/codegen_call.c poly_name_cmethod_claimed a name's presence as a class method
 src/codegen_call.c reopened_owns a name's presence in a reopened builtin
 src/codegen_call.c string_reopen_defines a name's presence in a reopened String
 src/codegen_call.c toplevel_def a name's presence at the top level
-src/codegen_call.c user_defines_or_reads a name's presence
+src/call_plan.c user_defines_or_reads a name's presence
 src/call_plan.c cplan_builtin_reopened_defines a name's presence in a reopened builtin
 src/codegen_call_operator.c kind_query_overridden a name's presence
 src/codegen_call_recv.c poly_class_defines a name's presence
-src/codegen_poly_plan.c recv_user_cdefines a name's presence as a class method
+src/call_plan.c recv_user_cdefines a name's presence as a class method
 src/codegen_stmt.c class_body_name_undefined a name's presence
 src/codegen_stmt.c hc_iob_binding a name's presence beside an IO::Buffer binding
 src/codegen_util.c plain_int_op a name's presence in a reopened Integer
@@ -163,7 +164,7 @@ src/analyze.c pf_in_class_dispatch a scope's own name
 src/analyze.c pf_read_call a scope's own name
 src/analyze.c pf_scope_named a scope's own name
 src/analyze.c pf_wanted a scope's own name
-src/analyze.c reinit_reaches a scope's own name
+src/analyze_body_desugar.c reinit_reaches a scope's own name
 src/analyze.c rewrite_array_subclass_super super, by its def's name
 src/analyze.c super_reach super, by its def's name
 src/analyze_cls.c cf_kdyn_method a scope's own name
@@ -197,6 +198,7 @@ src/codegen.c struct_display_owned whether the program owns a Struct's inspect o
 src/codegen.c ext_emit_method_thunk the class that defines an exported method's name (--ext-class)
 src/codegen.c ext_emit_attr_rows whether a def answers an attr's name (--ext-class)
 src/codegen.c ext_emit_method_tables the class that defines an exported method's name (--ext-class)
+src/codegen.c ext_emit_name_rows the class that has a method of the program, for the host (--ext-class)
 src/codegen_call_class.c rtr_lists_build =c->scopes[s].name a scope's own name
 src/codegen_expr.c defined_super_reaches super, by its def's name
 src/codegen_util.c proc_form_source a proc form's source method, by its own name
@@ -234,8 +236,8 @@ src/codegen_call_method.c emit_method_source_target a Symbol argument's method
 src/codegen_call_object.c emit_blank_slate_defined_ask a Symbol argument's method
 src/codegen_stmt.c emit_call_stmt =mn a visibility call's Symbol argument
 
-src/analyze.c desugar_builtin_method_obj a Symbol argument's method, and its wrapper's name
-src/analyze.c desugar_missing_method_obj a Symbol argument's helpers, found by their hidden names
+src/analyze_method_obj.c desugar_builtin_method_obj a Symbol argument's method, and its wrapper's name
+src/analyze_method_obj.c desugar_missing_method_obj a Symbol argument's helpers, found by their hidden names
 src/analyze.c desugar_kernel_method_block_arg a Symbol argument's method
 src/analyze.c dyn_method_prints a Symbol argument's method
 src/analyze_obj_array.c oa_printer_takes_args whether the program defines a method of a printer's name
@@ -293,7 +295,7 @@ src/analyze.c desugar_redef_version_calls the renaming of a redefined method's c
 src/analyze.c cr_live_weak which segment classes answer a constant call's name (class liveness)
 src/analyze.c cr_live_event which segment classes answer a constant call's name (class liveness)
 src/analyze.c class_takes_merge_argc whether the class's own merge takes the arguments
-src/codegen_call.c user_defines_or_reads_walk which classes define or read the name
+src/call_plan.c user_defines_or_reads_walk which classes define or read the name
 
 # Guard construction and callback reach read the table, not an ordinary call.
 src/analyze_pass.c cr_mark_implied the implicit-callback rows' method-table names
@@ -308,7 +310,7 @@ src/call_plan.c module_defines a module's own definition of a listed name
 src/call_plan.c module_listable a name a module's list asks
 src/call_plan.c module_own a module's own definition of a listed name
 src/call_plan.c ct_member comp_member_in_chain the table's method and attribute of the name, ranked by call_target (the plan's own table answer, not a call's target)
-src/analyze.c noarg_link_singleton_defs comp_method_in_chain the `__noarg` sibling the desugar made in the class above a singleton class, by its spaced name (a link the singleton's def records once, no call's target)
+src/analyze_body_desugar.c noarg_link_singleton_defs comp_method_in_chain the `__noarg` sibling the desugar made in the class above a singleton class, by its spaced name (a link the singleton's def records once, no call's target)
 src/compiler.c comp_time_reopen_defines whether the program's reopen of Time defines a name, so a Time subclass's call of it is not taken for Time's in-place conversion or copy
 src/analyze.c rms_builtin_receiver whether a fold's receiver class defines reduce/inject itself, so the fold is the builtin's
 src/call_plan.c cplan_class_value_builtin_answers whether a reopened Class or Module defines a Module method's name, so the builtin answers a class value
@@ -319,12 +321,13 @@ src/analyze_scope.c alias_register_cond_record_index whether a Struct class defi
 src/compiler.c comp_bsub_own_classes which builtin subclasses answer the name, for a Method's arms by class
 src/analyze_scope.c register_module_undefs whether the class or a module included later defines the name an included module undefines
 src/call_plan.c cplan_capture_guard comp_method_in_chain whether an exception class defines the name at all, for the guard that lists the classes by it, not which method a call runs
-src/analyze.c mm_capture_wrapper comp_method_in_class the compiler-made `__mm <sym>` wrapper on the class from an earlier round, not a Ruby call's target
-src/analyze.c nn_program_defines whole-program survey asking whether any class or side defines the name at all, so non-nil String methods with no program definition cannot run Ruby code
+src/analyze_method_obj.c mm_capture_wrapper comp_method_in_class the compiler-made `__mm <sym>` wrapper on the class from an earlier round, not a Ruby call's target
+src/analyze_nullable.c nn_program_defines whole-program survey asking whether any class or side defines the name at all, so non-nil String methods with no program definition cannot run Ruby code
 src/analyze.c lower_super_call comp_method_in_chain survey of a builtin subclass's descendants for a method of the name, which no single call stands behind
 src/analyze_desugar.c desugar_unused_block_arg comp_method_in_chain whole-program survey asking whether any user class defines the name, so a dropped block is restored on a boxed receiver
 src/analyze_infer.c infer_poly_op_or_cmp comp_name_responders candidate-class survey for boxed comparison and `==` return typing (falls back to call_target when the responder index is absent)
 src/analyze_pass.c infer_bp_resolve_user_target comp_name_responders candidate-class survey for boxed/untyped receiver block-parameter resolution (falls back to call_target when the responder index is absent)
+src/analyze_pass.c yielding_cmethods comp_name_responders which classes' methods of the name yield, for the block of a call on a class only the run knows (falls back to call_target when the responder index is absent)
 src/analyze_scope.c module_tree_defines comp_method_in_class registration-time walk checking whether a module or its included modules define a name it removes or undefines
 src/analyze_scope.c body_extend_module_removes_in comp_cmethod_in_class registration-time check whether a class defines its own class method shadowing an extended module's removal or undef
 src/call_plan.c behind_reached_from_outside comp_method_in_class call-plan internal checking whether a class holds an own def shadowing a stand-in behind a later include
@@ -334,3 +337,5 @@ src/analyze_scope.c object_prepend_guards comp_method_index whether a top-level 
 src/analyze_util.c send_name_on_a_class comp_name_responders whether any class has a class method of the name at all, before each class is asked through call_target
 src/compiler.c comp_own_sub_classes which builtin subclasses answer the name, for the candidate owners of a boxed receiver
 src/analyze_desugar.c mm_class_hook_classes a survey of every class for a class-side method_missing it may answer with, with no call behind it
+src/call_plan.c sg_answering_class comp_method_in_class whether an object's singleton class says anything of the name itself, asked inside call_target to choose the class it asks
+src/analyze_scope.c class_below_has_hook comp_cmethod_in_class registration-time survey of the classes below one for a class-side method_missing, asked before a late prepend is guarded, with no call behind it

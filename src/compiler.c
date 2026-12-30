@@ -275,6 +275,8 @@ Compiler *comp_new(const NodeTable *nt) {
   c->nt = nt;
   if (g_method_table_check) c->mtab = mtab_new();
   c->io_builtin_node = -1;
+  c->dedit_open_node = -1;
+  c->sn_hide_node = -1;
   c->toplevel_class = -1;
   ty_ref_set(ty_ref_argv(c), TY_STR_ARRAY);
   c->node_class_gen = 1;
@@ -1241,8 +1243,13 @@ static void cpk_insert_one(int *slot, int cap, const char *key, int k) {
   }
   slot[j] = k;
 }
+/* (a class no path of the program names) */
+static int cpk_hidden(const Compiler *c, int k) {
+  return c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1) ||
+         comp_basic_standin(c, k);
+}
 static void cpk_insert_class(Compiler *c, int k) {
-  if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) return;
+  if (cpk_hidden(c, k)) return;
   char kp[512];
   int have_kp = class_path_key(c, k, kp, sizeof kp);
   if (have_kp) cpk_insert_one(cpk_tab.slot, cpk_tab.cap, kp, k);
@@ -1294,7 +1301,7 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
   int fallback = -1;
   for (unsigned j = sp_strhash(key) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
     int k = cpk_tab.slot[j];
-    if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) continue;
+    if (cpk_hidden(c, k)) continue;
     char kp[512];
     if (class_path_key(c, k, kp, sizeof kp) && sp_streq(kp, key)) {
       const char *rn = class_ruby_name(c, k);
@@ -2801,6 +2808,10 @@ void comp_class_set_def(Compiler *c, int k, int node) {
 /* The first-created class of core slot k, or -1 before it is made. */
 int comp_core_class(const Compiler *c, int k) {
   return k < 0 ? -1 : c->core_cls[k];
+}
+/* See compiler.h */
+int comp_basic_standin(const Compiler *c, int k) {
+  return c->basic_standin_def && k >= 0 && k < c->nclasses && c->classes[k].def_node == c->basic_standin_def - 1;
 }
 /* See compiler.h */
 const char *comp_queue_wrapper(const Compiler *c, int ci) {
@@ -4853,7 +4864,9 @@ void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
 
 /* On each class, the class body's entry comes before an extend copy's. The
    walk stops at the nearest class that defines the method: a parent's entry
-   does not reach past a subclass's own `def self.name`. */
+   does not reach past a subclass's own `def self.name`. A class whose words
+   all repeat what it inherits has no entry of its own, so it is passed over
+   (elab_only_inherited_words): a later change of the parent's reaches it. */
 int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *at) {
   if (!name) return SP_VIS_PUBLIC;
   int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, 6) : -1;
@@ -4868,8 +4881,9 @@ int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *
   int v = SP_VIS_PUBLIC, dc = -1;
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
-    for (int i = 0; i < ci->ncm_vis; i++)
-      if (sp_streq(ci->cm_vis_names[i], name)) { dc = cid; v = ci->cm_vis_kinds[i]; goto done; }
+    if (!elab_only_inherited_words(c, cid, 1, name))
+      for (int i = 0; i < ci->ncm_vis; i++)
+        if (sp_streq(ci->cm_vis_names[i], name)) { dc = cid; v = ci->cm_vis_kinds[i]; goto done; }
     int x = vis_ix_find(ci->xcm_vis_names, ci->xcm_vis_ix, ci->xcm_vis_ix_cap, name);
     if (x >= 0) { dc = cid; v = ci->xcm_vis_kinds[x]; goto done; }
     if (comp_cmethod_in_class(c, cid, name) >= 0) break;
@@ -4906,7 +4920,7 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
     int i = vis_find(ci, name);
-    if (i >= 0) { if (at) *at = cid; return ci->vis_kinds[i]; }
+    if (i >= 0 && !elab_only_inherited_words(c, cid, 0, name)) { if (at) *at = cid; return ci->vis_kinds[i]; }
     root = cid;
   }
   /* (and the reopenings of the builtins above the chain's builtin superclass, chain_lookup_core_above) */
@@ -5175,7 +5189,7 @@ static struct { const NodeTable *nt; unsigned ver; unsigned long edits; int coun
 static const ANameHash *const_top_level_names(const NodeTable *nt) {
   if (g_top_names.settled && g_top_names.nt == nt)
     return &g_top_names.names;
-  unsigned ver = nt->version - nt->str_swap_ver;
+  unsigned ver = nt->version;
   unsigned long edits = nt->edits - nt->int_edits;
   /* (edits too: the walk follows the links, which a ref or array edit moves
      without a version bump) */
@@ -8073,37 +8087,9 @@ static void vsite_build(Compiler *c, int toplevel) {
     }
   }
   c->vs.version = nt->version;
-  c->vs.base_ver = nt->version - nt->str_swap_ver;
-  c->vs.built_clean = nt->nstr_swaps == 0;
   c->vs.gen = comp_scope_index_gen();
   c->vs.toplevel = toplevel;
   c->vs.built = 1;
-}
-static int vsite_self_call_name(const char *nm) {
-  if (!nm) return 0;
-  return sp_streq(nm, "to_s") || sp_streq(nm, "to_str") || sp_streq(nm, "itself") ||
-         sp_streq(nm, "freeze") || sp_streq(nm, "clear") || sp_streq(nm, "reverse!") ||
-         sp_streq(nm, "replace") || sp_streq(nm, "force_encoding") ||
-         sp_streq(nm, "encode!") || sp_streq(nm, "prepend");
-}
-static int vsite_swaps_harmless(const NodeTable *nt) {
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *s = &nt->str_swaps[i];
-    if (nt_kind(nt, s->id) != NK_CallNode) return 0;
-    if (!sp_streq(s->key, "name")) continue;
-    if (vsite_self_call_name(s->old_val) || vsite_self_call_name(s->new_val)) return 0;
-    int om = s->old_val && sp_str_mutator(s->old_val, SP_MUT_LOCAL);
-    int nm = s->new_val && sp_str_mutator(s->new_val, SP_MUT_LOCAL);
-    if (!om && !nm) continue;
-    /* A mutator rename still leaves vsite unchanged if this call has no
-       receiver or its receiver chain does not reach a variable read. */
-    int r = nt_ref(nt, s->id, "receiver");
-    if (r < 0) continue;
-    int cur = r;
-    while (str_self_call(nt, nt_paren_single(nt, cur))) cur = nt_ref(nt, nt_paren_single(nt, cur), "receiver");
-    if (vsite_is_read(nt, nt_paren_single(nt, cur))) return 0;
-  }
-  return 1;
 }
 static void vsite_sync(Compiler *c) {
   int toplevel = c->toplevel_class;
@@ -8112,29 +8098,6 @@ static void vsite_sync(Compiler *c) {
       c->vs.gen == comp_scope_index_gen() && c->vs.toplevel == toplevel) {
     if (c->an.vsite_hold && c->an.vsite_hold_ready) return;
     if (c->vs.nodes == nt->count && c->vs.version == nt->version) {
-      if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
-      return;
-    }
-    if (c->vs.built_clean && nt->count >= c->vs.nodes &&
-        (nt->version - nt->str_swap_ver) == c->vs.base_ver &&
-        vsite_swaps_harmless(nt)) {
-      if (nt->count > c->vs.nodes) {
-        int n = nt->count;
-        if (n > c->vs.node_cap) {
-          int ncap = c->vs.node_cap ? c->vs.node_cap * 2 : 16;
-          while (ncap < n) ncap *= 2;
-          c->vs.rparent = sp_xrealloc(c->vs.rparent, (size_t)ncap * sizeof(int));
-          c->vs.whead = sp_xrealloc(c->vs.whead, (size_t)ncap * sizeof(int));
-          c->vs.wnext = sp_xrealloc(c->vs.wnext, (size_t)ncap * sizeof(int));
-          c->vs.node_cap = ncap;
-        }
-        for (int u = c->vs.nodes; u < n; u++) {
-          c->vs.rparent[u] = c->vs.whead[u] = c->vs.wnext[u] = -1;
-          if (vsite_is_read(nt, u)) vsite_add_tail(c, VS_READ, u, u);
-        }
-        c->vs.nodes = n;
-      }
-      c->vs.version = nt->version;
       if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
       return;
     }
@@ -8313,7 +8276,7 @@ static int bare_gets_facts(Compiler *c) {
   CompCaches *cc = comp_caches(c);
   if (g_scopes_settled && cc->bare_gets.nt == c->nt && cc->bare_gets.settled)
     return cc->bare_gets.ans;
-  unsigned ver = c->nt->version - c->nt->str_swap_ver;
+  unsigned ver = c->nt->version;
   if (cc->bare_gets.nt != c->nt || cc->bare_gets.ver != ver ||
       cc->bare_gets.count != c->nt->count) {
     cc->bare_gets.nt = c->nt; cc->bare_gets.ver = ver; cc->bare_gets.count = c->nt->count;
@@ -9016,6 +8979,11 @@ const char *comp_super_builtin_root(Compiler *c, int cid, int *self) {
   }
   return sc >= 0 ? NULL : "Object";
 }
+/* See compiler.h. */
+const char *comp_builtin_owner(Compiler *c, int cid, const char *name) {
+  const char *root = comp_super_builtin_root(c, cid, NULL);
+  return root ? builtin_super_owner(root, name, 0) : NULL;
+}
 /* The builtin whose method a `super` named uname in instance method scope s
    reaches once no program method answers it (the call plan's, for the plan
    to copy; see MethodLookup.bowner): the first ancestor of the chain's
@@ -9424,7 +9392,8 @@ int comp_super_is_class_new(Compiler *c, int id) {
   if (!nt_is_super_kind(k)) return 0;
   Scope *s = comp_scope_of(c, id);
   if (!s || !s->is_cmethod || s->class_id < 0 || !s->name) return 0;
-  if (!sp_streq(comp_scope_user_name(s), "new")) return 0;
+  const char *u = comp_scope_user_name(s);
+  if (!sp_streq(u, "new") && !(s->is_proc_form && sp_streq(u, "new#pf"))) return 0;
   if (comp_super_shadow(c, s)) return 0;
   return cplan_super_target(c, id, s, NULL) < 0;
 }
@@ -9751,7 +9720,7 @@ const char *poly_enum_op_for(const char *name) {
        receiver reaching a user class's yielding method of the name was folded
        to the builtin walk, which reads the object as an empty container and
        never runs the method. */
-    {"each_entry","SP_PENUM_EACH"}, {"each_pair","SP_PENUM_EACH_PAIR"},
+    {"each_entry","SP_PENUM_EACH_ENTRY"}, {"each_pair","SP_PENUM_EACH_PAIR"},
     {"each_key","SP_PENUM_EACH_KEY"}, {"each_value","SP_PENUM_EACH_VALUE"},
     {"reverse_each","SP_PENUM_REVERSE_EACH"}, {"uniq","SP_PENUM_UNIQ"},
     {"to_h","SP_PENUM_TO_H"},
@@ -10381,6 +10350,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
   /* a synthesized singleton subclass answers with its parent's name (CRuby's
      singleton class is invisible to #class / inspect / #name). */
   ci = singleton_visible_ci(c, ci);
+  if (comp_basic_standin(c, ci)) return "BasicObject";
   /* a native_struct declared under a qualified name ("IO::Buffer") carries
      it here directly -- the class is leaf-keyed and has no enclosing-class
      chain to rebuild the path from (see register_ffi_decls) */

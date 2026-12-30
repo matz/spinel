@@ -43,8 +43,7 @@ export UBSAN_OPTIONS="print_stacktrace=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
 
 list() {
   if [ $# -gt 0 ]; then printf '%s\n' "$@"; return; fi
-  ls test/*.rb benchmark/*.rb packages/*/test/*.rb 2>/dev/null
-  [ -f build/optcarrot-single.rb ] && echo build/optcarrot-single.rb
+  tools/corpus.sh
 }
 
 # wc -l pads its count on BSD: the counts go into the last line bare

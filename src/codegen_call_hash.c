@@ -1554,6 +1554,10 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      it answers with its own, Object's or Kernel's method
      (ostruct_keeps_method) fall through to their generic handlers. */
   if (recv >= 0 && repr_of(c, recv).as_ty == TY_OPENSTRUCT) {
+    if (argc >= 1 && sp_streq(name, "dig")) {
+      BopCtx x = { .id = id, .recv = recv, .name = name };
+      return emit_op_hash_dig(c, &x, b);
+    }
     const OpenStructArm *arm = find_ostruct_arm(name, argc);
     if (arm) {
       switch (arm->op) {

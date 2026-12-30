@@ -175,6 +175,12 @@ CLASS_TARGETS = {
                   socket? blockdev? chardev? world_readable? world_writable? path
                   absolute_path? birthtime chown lchmod lchown mkfifo
                   sysopen select copy_stream foreach],
+  # (File's path tests, functions of this module as well)
+  "FileTest" => %w[blockdev? chardev? directory? empty? executable? executable_real? exist?
+                   file? grpowned? identical? owned? pipe? readable? readable_real? setgid?
+                   setuid? size size? socket? sticky? symlink? world_readable? world_writable?
+                   writable? writable_real? zero?],
+  "Warning" => %w[warn],
   # IO.select probes slowly (a nil-args call waits for the 2 s timeout) but
   # the row it yields is real: a missing-argument call is CRuby's
   # ArgumentError, and the probe never passes an actual IO to wait on.

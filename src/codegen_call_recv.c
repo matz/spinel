@@ -2067,6 +2067,16 @@ static int emit_poly_array_quant_or_count(Compiler *c, int id, const char *name,
   return 0;
 }
 
+static void emit_fetch_ignored_default(Compiler *c, int key, int dflt, Buf *b);
+/* The default beside a block handed in as a proc, an argument that runs on a hit too, held boxed: the answer to a miss
+   where the proc is nil. The temp's number. */
+static int emit_fetch_default_held(Compiler *c, int dflt, Buf *b) {
+  int td = ++g_tmp;
+  buf_printf(b, " sp_RbVal _t%d = ", td);
+  emit_boxed(c, dflt, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", td);
+  return td;
+}
 static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   if (argc != 1 && argc != 2) return 0;
   const NodeTable *nt = c->nt;
@@ -2075,16 +2085,20 @@ static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const 
   Buf ra = expr_buf(c, recv);
   /* rooted across the index argument, as the typed-array arm is */
   buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, ra.p, ""); free(ra.p);
+  int proc_arg = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode, saved = g_argov.n;
+  if (argc == 2 && blk >= 0 && !proc_arg) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   buf_printf(b, " sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";");
+  view_unbind(saved);
+  int td = argc == 2 && proc_arg ? emit_fetch_default_held(c, argv[1], b) : -1;
   buf_printf(b, " sp_int _t%d = sp_PolyArray_length(_t%d);", tn, ta);
   buf_printf(b, " sp_int _t%d = _t%d < 0 ? _t%d + _t%d : _t%d;", tnorm, ti, ti, tn, ti);
   buf_printf(b, " (_t%d >= 0 && _t%d < _t%d) ? sp_PolyArray_get(_t%d, _t%d) :", tnorm, tnorm, tn, ta, tnorm);
   if (argc == 2 && blk < 0) {
     buf_puts(b, " "); emit_boxed(c, argv[1], b); buf_puts(b, "; })");
   }
-  else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+  else if (proc_arg) {
     /* a proc handed in (`&b` holding one, or nil): called with the missing index, where a nil one leaves
-       the IndexError */
+       the default or the IndexError */
     Buf pp = {0};
     int pb = resolve_forwarded_block(c, blk);
     const char *fwd = forwarded_real_proc(blk, pb);
@@ -2092,12 +2106,13 @@ static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const 
     else buf_puts(&pp, fwd ? fwd : "NULL");
     int tpa = ++g_tmp;
     buf_puts(b, " ({ "); emit_root_ptr(b, "sp_Proc", tpa, pp.p, " ");
-    buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
-                  " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
-                  " (long long)_t%d, (long long)-_t%d, (long long)_t%d));"
-                  " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
-                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); }); })",
-               tpa, ti, tn, tn, ti, ti, tpa);
+    if (td >= 0) buf_printf(b, "!_t%d ? _t%d : ({", tpa, td);
+    else buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
+                       " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
+                       " (long long)_t%d, (long long)-_t%d, (long long)_t%d));", tpa, ti, tn, tn);
+    buf_printf(b, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); %s}); })",
+               ti, ti, tpa, td >= 0 ? "}); " : "");
     free(pp.p);
   }
   else if (blk >= 0) {
@@ -2988,7 +3003,11 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   int held = argc == 1 && blk < 0 && !fwd_proc && fetch_recv_in_slot(c, recv, argv[0], ra.p);
   buf_printf(b, "({ sp_%sArray *_t%d = %s;", k, ta, ra.p ? ra.p : "NULL"); free(ra.p);
   if (!held) buf_printf(b, " SP_GC_ROOT(_t%d);", ta);
+  int saved = g_argov.n;
+  if (argc == 2 && blk >= 0) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   buf_printf(b, " sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";");
+  view_unbind(saved);
+  int td = argc == 2 && fwd_proc ? emit_fetch_default_held(c, argv[1], b) : -1;
   buf_printf(b, " sp_int _t%d = sp_%sArray_length(_t%d);", tn, k, ta);
   buf_printf(b, " sp_int _t%d = _t%d < 0 ? _t%d + _t%d : _t%d;", tnorm, ti, ti, tn, ti);
   buf_printf(b, " (_t%d >= 0 && _t%d < _t%d) ? ", tnorm, tnorm, tn);
@@ -3015,7 +3034,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     if (rd) buf_puts(b, ")");
   }
   buf_puts(b, " :");
-  if (argc == 2) {
+  if (argc == 2 && blk < 0 && !fwd_proc) {
     buf_puts(b, " ");
     if (boxed && repr_of(c, argv[1]).kind != RK_BOXED) emit_boxed(c, argv[1], b);
     else if (fo) emit_oint_expr(c, argv[1], et, b);
@@ -3037,15 +3056,17 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   }
   else if (fwd_proc) {
     /* the proc called with the missing index, its answer in the element's
-       form; a nil one (no block after all) leaves the IndexError */
+       form; a nil one (no block after all) leaves the default or the IndexError */
     int tp = ++g_tmp;
     Buf pc; memset(&pc, 0, sizeof pc);
-    buf_printf(&pc, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"IndexError\","
-                    " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
-                    " (long long)_t%d, (long long)_t%d, (long long)_t%d));"
-                    " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
-                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); })",
-               tp, fwd_proc, tp, tp, ti, tn, tn, ti, ti, tp);
+    buf_printf(&pc, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tp, fwd_proc, tp);
+    if (td >= 0) buf_printf(&pc, "!_t%d ? _t%d : ({", tp, td);
+    else buf_printf(&pc, "if (!_t%d) sp_raise_cls(\"IndexError\","
+                         " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
+                         " (long long)_t%d, (long long)_t%d, (long long)_t%d));", tp, ti, tn, tn);
+    buf_printf(&pc, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); %s})",
+               ti, ti, tp, td >= 0 ? "}); " : "");
     buf_puts(b, " ");
     if (boxed) buf_puts(b, pc.p);
     else if (fo) buf_printf(b, "%s(%s)", et == TY_FLOAT ? "sp_unbox_ofloat" : "sp_unbox_oint", pc.p);
@@ -4700,7 +4721,7 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Evaluate a forwarded block once after the arguments and keep it alive across the loop. */
-static int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
+int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
   Buf pp = {0};
   CgPre saved = cg_pre_enter(b, g_indent);
   int pb = resolve_forwarded_block(c, blk);
@@ -5693,10 +5714,10 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
         emit_builtin_op_stage(c, id, recvS, TY_STRING, nmS, 7, b)) return 1;
   }
   /* Array#slice(i) / #slice(range) are exactly #[](...) -- reuse that arm
-     through a rename re-entry (the two-argument slice already works). */
+     through a target view (the two-argument slice already works). */
   {
     const NodeTable *nt0 = c->nt;
-    const char *nm0 = nt_str(nt0, id, "name");
+    const char *nm0 = view_swap_name(c, id);
     if (nm0 && sp_streq(nm0, "slice")) {
       int recv0 = nt_ref(nt0, id, "receiver");
       int args0 = nt_ref(nt0, id, "arguments");
@@ -5705,11 +5726,11 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
       /* (a block it is given goes unused: call_unused_block) */
       int blk0 = nt_ref(nt0, id, "block"), drop0 = blk0 >= 0 && call_unused_block(c, id) >= 0;
       if (recv0 >= 0 && an0 == 1 && ty_is_array(repr_as_ty(c, recv0)) && (blk0 < 0 || drop0)) {
-        char *sv_nm0 = nt_node_swap_str((NodeTable *)nt0, id, "name", "[]");
+        int tgt0 = view_push_target(c, id, "[]", TARGET_SWAP);
         if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", -1);
         int h = emit_array_call(c, id, b);
         if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", blk0);
-        nt_node_restore_str((NodeTable *)nt0, id, "name", sv_nm0);
+        view_pop(c, tgt0);
         if (h) return 1;
       }
     }
@@ -5910,7 +5931,8 @@ static int emit_ptr_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
   int boxed_ix = argc == 1 && repr_as_ty(c, argv[0]) == TY_POLY && repr_of(c, id).kind == RK_BOXED;
   if ((is_element_at_alias(name)) && argc == 1 && !boxed_ix) {
     int t = -1;
-    const char *wn = cplan_call_name(nt, id);
+    const char *wn = view_swap_target(c, id, 0);
+    if (!wn) wn = cplan_call_name(nt, id);
     /* an array whose header the loop being emitted holds (hc_ptr_array):
        in range by the loop's own test, the element there; else in range
        of the held length, the element there, and anything else (a
@@ -7637,7 +7659,7 @@ int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b) {
     break;
   case TY_STRING:
     buf_puts(b, "if (!sp_rbval_is_string(_key)) continue; ");
-    key = argc && nt_int(c->nt, argv[0], "env_key", 0)
+    key = argc && nt_pass_flag(c->nt, argv[0], NT_PF_ENV_KEY)
           ? "sp_env_chk(sp_rbval_string_bytes(_key), 0)" : "sp_rbval_string_bytes(_key)";
     break;
   default: break;
@@ -13295,7 +13317,7 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
 int emit_object_undef_ahead(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || cplan_builtin_call(c, id) || (nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id)) return 0;
+  if (recv < 0 || cplan_builtin_call(c, id) || (comp_safe_nav(c, id) && g_cg.arm.sn_skip != id)) return 0;
   const char *name = view_call_name(c, id);
   /* (a test the compiler made, `x.nil?`, is the builtin's) */
   if (!name || !builtin_object_method_known(name) || !node_from_source(c, id)) return 0;
@@ -13388,6 +13410,48 @@ static int emit_obj_reader_recv_open(Compiler *c, const NodeTable *nt, int recv,
   return 1;
 }
 
+/* Evaluate recv (when >= 0) and argv[0..argc-1] for side effects in order,
+   keeping each operand's prelude inside b rather than leaking it into g_pre. */
+void emit_operands_for_effect_isolated(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  for (int k = recv >= 0 ? -1 : 0; k < argc; k++) {
+    Buf eb = {0}, pre = {0}, *sv_pre = cg_pre_capture(&pre);
+    emit_expr_for_effect(c, k < 0 ? recv : argv[k], &eb);
+    cg_pre_restore(sv_pre);
+    buf_drain_to(&pre, b);
+    buf_puts(b, "(void)("); buf_drain_to(&eb, b); buf_puts(b, "); ");
+  }
+}
+
+/* See codegen_internal.h. */
+int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b) {
+  if (argc == takes || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK)) return 0;
+  if (argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, argv[argc - 1])) return 0;
+  buf_puts(b, "({ ");
+  emit_operands_for_effect_isolated(c, recv, argc, argv, b);
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\","
+                " \"wrong number of arguments (given %d, expected %d)\"); %s; })",
+             argc, takes, raise_tail_c(c, id, repr_as_ty(c, id)));
+  return 1;
+}
+
+/* A reader of cid's called with a count it does not take. The refusal is the reader's own: where a subclass's def of
+   the name may take the call, it is the default arm of the dispatch on the runtime class. recv -1: a call on self. */
+int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt,
+                                     int argc, const int *argv, Buf *b) {
+  int own_h = native_handle_wanted(c, id);
+  TyKind ty = own_h ? TY_STRING : repr_as_ty(c, id);
+  const char *al = comp_resolve_alias(c, cid, name);
+  if (comp_ty_value_obj(c, rt) || (al && !sp_streq(al, name)) || !reader_override_arms(c, id, cid, name, ty))
+    return emit_attr_count_refusal(c, id, recv, argc, argv, 0, b);
+  Buf refused = {0}, self = {0};
+  if (!emit_attr_count_refusal(c, id, -1, argc, argv, 0, &refused)) return 0;
+  int wrapped = recv >= 0 && emit_obj_reader_recv_open(c, c->nt, recv, rt, &self, b);
+  emit_reader_override_dispatch(c, id, cid, name, recv >= 0 ? self.p : g_cg.self.self, refused.p, ty, own_h, 0, b);
+  if (wrapped) buf_puts(b, "; })");
+  free(refused.p); free(self.p);
+  return 1;
+}
+
 /* Emit an attr_reader field access (with arity check, subclass override dispatch, handle/oint handling). */
 static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, TyKind rt, int cid,
@@ -13395,18 +13459,7 @@ static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable 
   MethodLookup rml = { .def_class = -1 };
   if (!call_attr_target(c, id, cid, name, 0, &rml)) return 0;
   int rdc = rml.def_class;
-  int rdr_dynamic = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK);
-  if (argc > 0 && !rdr_dynamic) {
-    TyKind rrty2 = repr_as_ty(c, id);
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
-    for (int ra = 0; ra < argc; ra++) {
-      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ra], b); buf_puts(b, "); ");
-    }
-    buf_printf(b, "sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given %d, expected 0)\"); %s; })",
-               argc, raise_tail_c(c, id, rrty2));
-    return 1;
-  }
+  if (argc && emit_reader_count_refusal(c, id, cid, name, recv, rt, argc, argv, b)) return 1;
   const char *rn2 = comp_resolve_alias(c, cid, name);
   int rcls = rdc >= 0 ? rdc : cid;
   HolderRef rdh;
@@ -13503,7 +13556,7 @@ int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
   size_t pre_at = g_pre->len;
   int svo = 0;
   int sv = setter_value_open(c, id, b, &svt, &svo);
-  if (!is_val && sv < 0 && sp_streq(name, nt_str(nt, id, "name")))
+  if (!is_val && sv < 0 && sp_streq(name, view_swap_name(c, id)))
     emit_dispatch_for_call(c, id, cid, mi, selfv.p ? selfv.p : "", b);
   else
     emit_dispatch(c, cid, name, selfv.p ? selfv.p : "", nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
@@ -13517,7 +13570,7 @@ int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
 static int emit_object_user_dispatch(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                      const char *name, int recv, TyKind rt, int cid) {
   CallPlan opl = cplan_user(c, id);
-  if (!sp_streq(name, nt_str(nt, id, "name")) ||
+  if (!sp_streq(name, view_swap_name(c, id)) ||
       !(opl.chain && opl.via == UC_INST && opl.owner_ci == cid))
     opl = cplan_user_in(c, id, cid, CPX_TARGET);
   return emit_object_dispatch_call(c, id, b, cid, opl.mi, name, recv, rt);
@@ -15886,13 +15939,13 @@ static int emit_face_raise_passthrough(Compiler *c, int id, TyKind outer_ty, con
   /* A typed emitter that declines the call's argument shape answers the
      unresolved gate's raise token, a poly value that never returns: hand it
      on as poly, untouched, rather than bind it into a typed temp. */
-  /* ...and the argument-validation token the numeric arms lower an
-     operand of the wrong class to (`({ (void)(recv); sp_raise_cls(...);
-     sp_box_nil(); })`): its value is the node's own default, boxed here since
-     the node is poly, whatever kind the arm was pinned to (#4779) */
+  /* ...and the argument-validation token an arm lowers an operand of the
+     wrong class to (`({ (void)(recv); sp_raise_cls(...); sp_box_nil(); })`, or
+     a pattern's sp_scan_bad_pattern): its value is the node's own default,
+     boxed here since the node is poly, whatever kind the arm was pinned to
+     (#4779) */
   size_t cl = strlen(call);
-  int val_tok = strncmp(call, "({ (void)(", 10) == 0 && strstr(call, "sp_raise_cls(") != NULL &&
-                cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0;
+  int val_tok = cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0 && text_diverges(call);
   if (emitted_no_method(call) || val_tok) {
     TyKind slot = outer_ty;
     if (slot == TY_POLY || slot == TY_UNKNOWN || slot == TY_VOID) { buf_puts(val, call); slot = TY_POLY; }
@@ -16006,12 +16059,11 @@ static void emit_face_mut_writeback(Compiler *c, int id, unsigned kind, unsigned
 
 static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch, Buf *val) {
   const NodeTable *nt = c->nt;
-  /* The re-entered emitter may rename the node for its own re-entry (a
-     String bang takes its plain form) and restore it into fresh storage, so
-     the name is kept here, not borrowed from the node table. Only a table
-     row's name arrives, so the buffer cannot truncate. */
+  /* Keep a local copy of the viewed target name before re-entering emitters
+     (e.g. a String bang viewing its plain form). Only a table row's name
+     arrives, so the buffer cannot truncate. */
   char name[128];
-  snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+  snprintf(name, sizeof name, "%s", view_swap_name(c, id));
   /* The program's own String method of the name (`class String; def concat`) answers what it answers and changes the
      String itself: nothing is written back, and its value is not the receiver's. */
   if (kind == PF_STRING && (flags & PF_MUT)) {
@@ -16353,7 +16405,7 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
      block gave), which the call's type does not name once a block's value widens it: a walk has the boxed dispatch's
      arms and the runtime's, not this one. */
   if (nt_ref(c->nt, id, "block") >= 0) {
-    const char *name = nt_str(c->nt, id, "name");
+    const char *name = view_swap_name(c, id);
     if (sp_streq(name, "match") || sp_streq(name, "lines")) return 0;
     if (iter_row_named(name) && (pf || kind == TY_ENUMERATOR || ty_is_range(kind))) return 0;
   }
@@ -16620,8 +16672,8 @@ static int g_endless_step_node = -1;   /* the boxed step re-entering the face (e
 static int g_aseq_step_node = -1;      /* the boxed step re-entering its own emission (arithmetic sequence check) */
 static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
   const NodeTable *nt = c->nt;
-  char name[128];   /* kept, not borrowed: an arm's re-entry may rename the node (see emit_face_arm) */
-  snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+  char name[128];   /* kept for arms below */
+  snprintf(name, sizeof name, "%s", view_swap_name(c, id));
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
@@ -16887,12 +16939,12 @@ static int aref_arg_mistyped(Compiler *c, int ci, const int *argv, int argc) {
    and not a `&.` call, takes this path. */
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
   TyKind rt = recv >= 0 ? comp_recv_type(c, recv) : TY_VOID;
-  if (nt_safe_nav(nt, id)) return 0;
+  if (comp_safe_nav(c, id)) return 0;
   if (recv >= 0 && rt == TY_POLY && name && sp_streq(name, "[]") && g_aref_cls_skip != id &&
       nt_ref(nt, id, "block") < 0 && g_argov.n + argc + 1 <= MAX_ARG_OVERRIDE) {
     Repr ir = repr_of(c, id);
@@ -16909,12 +16961,9 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     int ncls = 0, tsv = 0;
     Buf ids; memset(&ids, 0, sizeof ids);
     unsigned char *only = sp_xcalloc((size_t)c->nclasses, 1);
-    char *sv_nm = NULL;
-    long long sv_ix = nt_int(nt, id, "index_ctor", 0);
-    if (has_nonpos) {
-      sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "new");
-      nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
-    }
+    int tgt_tok = -1;
+    if (has_nonpos)
+      tgt_tok = view_push_target(c, id, "new", TARGET_INDEX_CTOR);
     for (int ci = 0; ci < c->nclasses; ci++) {
       if (!cplan_aref_builds(c, id, ci) || !dynamic_new_may_reach(c, id, ci)) continue;
       if (has_nonpos ? !class_value_new_kw_handles_struct(c, id, ci) : aref_arg_mistyped(c, ci, argv, argc)) continue;
@@ -16923,10 +16972,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
       only[ci] = 1;
     }
     if (!ncls) {
-      if (has_nonpos) {
-        nt_node_set_int((NodeTable *)nt, id, "index_ctor", sv_ix);
-        nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-      }
+      if (tgt_tok >= 0) view_pop(c, tgt_tok);
       free(ids.p); free(only); return 0;
     }
     /* the receiver, then (when all arguments are positional) each non-literal
@@ -16961,12 +17007,10 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     Buf npre; memset(&npre, 0, sizeof npre);
     g_pre = &npre;
     /* the `new` arm is taken only for the classes tested above: its
-       switch has their arms, not one per class of the program */
-    if (!has_nonpos) {
-      sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "new");
-      /* (each arm is the class's own `[]`, as the constant's `S[x]` is: it does not call a program's `new`) */
-      nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
-    }
+       switch has their arms, not one per class of the program; each arm is
+       the class's own `[]`, so TARGET_INDEX_CTOR skips a program's `new` */
+    if (!has_nonpos)
+      tgt_tok = view_push_target(c, id, "new", TARGET_INDEX_CTOR);
     const unsigned char *sv_only = g_cg.fn.poly_new_only;
     int sv_only_id = g_cg.fn.poly_new_only_id;
     g_cg.fn.poly_new_only = only;
@@ -16974,8 +17018,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     Buf nb; memset(&nb, 0, sizeof nb); emit_call(c, id, &nb);
     g_cg.fn.poly_new_only = sv_only;
     g_cg.fn.poly_new_only_id = sv_only_id;
-    nt_node_set_int((NodeTable *)nt, id, "index_ctor", sv_ix);
-    nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
+    if (tgt_tok >= 0) view_pop(c, tgt_tok);
     int sv_skip = g_aref_cls_skip;
     g_aref_cls_skip = id;
     Buf apre; memset(&apre, 0, sizeof apre);
@@ -17083,7 +17126,7 @@ static int emit_poly0_to_a(Compiler *c, int id, const NodeTable *nt, const char 
     }
     else emit_expr(c, recv, &rv);
     if (view)
-      buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", sp_streq(view, "args"));
+      buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", !sp_streq(view, "first"));
     else
       buf_printf(b, "sp_poly_to_a_call(%s)", rv.p);
     free(rv.p);
@@ -17275,7 +17318,7 @@ static void emit_poly0_strbuf_open(Compiler *c, int recv, const char *name, int 
 /* each_char / each_grapheme_cluster with block on a boxed String (or IO). */
 static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, int recv,
                                      const char *name, int eblk, const char *ebp, const char *ebpn,
-                                     int ebody, int ebn, Buf *b) {
+                                     Buf *b) {
   int graph = node_is_grapheme(nt, id);
   if (graph) name = "each_grapheme_cluster";
   int ts = ++g_tmp, ti = ++g_tmp, th = ++g_tmp, tn = ++g_tmp;
@@ -17297,7 +17340,7 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
       snprintf(element, sizeof element, "_t%d", te);
       emit_str_elem_param(c, eblk, ebp, ebpn, element, b);
     }
-    emit_iter_step_lead(c, ebody, ebn, b, 0);
+    emit_iter_step_body(c, eblk, b, 0);
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
     else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
     return;
@@ -17313,14 +17356,13 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
     emit_fresh_str_elem_param(c, eblk, ebp, ebpn, element, b);
   }
   else buf_printf(b, " _t%d += %s(_t%d, _t%d, _t%d);", ti, graph ? "sp_str_gcluster_width" : "sp_str_char_width", ts, tn, ti);
-  emit_iter_step_lead(c, ebody, ebn, b, 0);
+  emit_iter_step_body(c, eblk, b, 0);
   buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
 }
 
 /* each_byte / each_codepoint with block on a boxed String (or IO). */
 static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *name, int bytes,
-                                    int eblk, const char *ebp, const char *ebpn,
-                                    int ebody, int ebn, Buf *b) {
+                                    int eblk, const char *ebp, const char *ebpn, Buf *b) {
   int ta = ++g_tmp, ti = ++g_tmp, th = ++g_tmp;
   char bound[160], elem[160];
   if (bytes) {
@@ -17345,7 +17387,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
     else buf_printf(b, " if (_t%d) { const char *_c = sp_File_getc(_t%d); if (!_c) break; _t%d = sp_str_ord(_c); }", tio, tio, te);
     buf_printf(b, " else { if (_t%d >= %s) break; _t%d = %s; }", ti, bound, te, elem);
     if (ebpn) { buf_puts(b, " "); emit_int_block_local(b, eblv, ebpn, te); }
-    emit_iter_step_lead(c, ebody, ebn, b, 0);
+    emit_iter_step_body(c, eblk, b, 0);
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
     else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
     return;
@@ -17356,7 +17398,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
   if (ebpn) { buf_puts(b, " "); emit_int_block_local_expr(b, eblv, ebpn, elem); }
   /* (with no parameter the element is still read: a broken sequence raises before its turn) */
   else if (!bytes) buf_printf(b, " (void)%s;", elem);
-  emit_iter_step_lead(c, ebody, ebn, b, 0);
+  emit_iter_step_body(c, eblk, b, 0);
   buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
 }
 
@@ -17369,12 +17411,10 @@ static int emit_poly0_each_str(Compiler *c, int id, const NodeTable *nt, const c
     if (arm->flag == 0 && user_defines_or_reads(c, "chars")) return 0;
     const char *ebp = block_param_name(c, eblk, 0);
     const char *ebpn = ebp ? rename_local(ebp) : NULL;
-    int ebody = nt_ref(nt, eblk, "body");
-    int ebn = 0; if (ebody >= 0) nt_arr(nt, ebody, "body", &ebn);
     if (arm->flag == 0)
-      emit_poly0_each_str_char(c, id, nt, recv, name, eblk, ebp, ebpn, ebody, ebn, b);
+      emit_poly0_each_str_char(c, id, nt, recv, name, eblk, ebp, ebpn, b);
     else
-      emit_poly0_each_str_num(c, id, recv, name, arm->flag == 1, eblk, ebp, ebpn, ebody, ebn, b);
+      emit_poly0_each_str_num(c, id, recv, name, arm->flag == 1, eblk, ebp, ebpn, b);
     return 1;
   }
   int boxed = repr_of(c, id).kind == RK_BOXED;
@@ -18474,7 +18514,7 @@ static void emit_class_ivar_computed_set(Compiler *c, int tv, const char *syv, c
 static void emit_class_ivar_list_arm(Compiler *c, int tv, Buf *b) {
   if (!c->bivar_table) return;
   char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
-  buf_printf(b, " if (_t%d.tag == SP_TAG_CLASS) { _ivl%d = sp_bivar_list(_t%d); switch (", tv, tv, tv);
+  buf_printf(b, " if (_t%d.tag == SP_TAG_CLASS) { _ivl%d = sp_bivar_list(_t%d); SP_GC_ROOT(_ivl%d); switch (", tv, tv, tv, tv);
   emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
@@ -18557,6 +18597,7 @@ static void emit_main_ivar_list(Compiler *c, const char *obj, const char *out, B
   ClassInfo *ci = &c->classes[c->toplevel_class];
   int n = 0, t = ++g_tmp;
   buf_printf(b, "{ %s = sp_PolyArray_new(); ", out);
+  if (comp_any_computed_ivar_set(c)) buf_printf(b, "SP_GC_ROOT(%s); ", out);
   Buf at = {0}, nm = {0};
   for (int iv = 0; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];
@@ -18571,8 +18612,8 @@ static void emit_main_ivar_list(Compiler *c, const char *obj, const char *out, B
                   "if (_k%d < 0) break; _at%d[_k%d] = 0; sp_PolyArray_push(%s, sp_box_sym(sp_sym_intern(_nm%d[_k%d]))); } ",
                t, at.p, t, nm.p, t, t, t, n, t, t, t, t, t, t, t, t, t, t, t, t, t, out, t, t);
   if (comp_any_computed_ivar_set(c))
-    buf_printf(b, "sp_PolyArray *_o%d = sp_Object_ivars((sp_Object *)%s.v.p); for (sp_int _j%d = 0; _j%d < _o%d->len; _j%d++) sp_PolyArray_push(%s, _o%d->data[_j%d]); ",
-               t, obj, t, t, t, t, out, t, t);
+    buf_printf(b, "sp_PolyArray *_o%d = sp_Object_ivars((sp_Object *)%s.v.p); SP_GC_ROOT(_o%d); for (sp_int _j%d = 0; _j%d < _o%d->len; _j%d++) sp_PolyArray_push(%s, _o%d->data[_j%d]); ",
+               t, obj, t, t, t, t, t, out, t, t);
   buf_puts(b, "} ");
   free(at.p); free(nm.p);
 }
@@ -18671,6 +18712,23 @@ static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
 }
 
 
+/* Does the statement being written compare a run-time ivar name by its Symbol's id, a constant of the program, in place
+   of its text? Each name then takes a place in the Symbol table, which a boxed receiver's switch over many names
+   earns back in its own length, and it runs no strcmp. */
+static int g_ivar_by_id;
+enum { IVAR_BY_ID_NAMES = 48 };
+static int ivar_by_id_wanted(Compiler *c) {
+  int n = 0;
+  for (int k = 0; k < c->nclasses && n < IVAR_BY_ID_NAMES; k++)
+    if (c->classes[k].instantiated && !class_is_builtin_reopen(c, k)) n += c->classes[k].nivars;
+  return n >= IVAR_BY_ID_NAMES;
+}
+/* the test whether the sp_sym `syv`, its text in `_n`, names the ivar `sym` */
+static void emit_ivar_name_test(Compiler *c, const char *syv, const char *sym, Buf *b) {
+  if (g_ivar_by_id) buf_printf(b, "%s == (sp_sym)%d", syv, comp_sym_intern(c, sym));
+  else buf_printf(b, "strcmp(_n, \"%s\") == 0", sym);
+}
+
 /* NameError for a name that is no instance variable's, as CRuby raises
    before it looks anything up */
 static void emit_ivar_name_check(const char *syv, const char *recv, Buf *b) {
@@ -18705,7 +18763,7 @@ static void ivar_get_by_name_from(Compiler *c, int k, int first, const char *obj
     TyKind t = ci->ivar_types[iv];
     char fld[400];
     snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(sym + 1));
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") %s = ", out);
     if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
       char bit[400]; ivar_nilbit_test(c, k, iv, objp, bit, sizeof bit);
       buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
@@ -18741,7 +18799,7 @@ void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char 
   for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") %s = ", out);
     if ((ivar_set_kind(c, k, sym) & 1) || poly_ivar_unset_marked(c, k, iv)) {
       char ex[400], tb[600];
       snprintf(ex, sizeof ex, "%siv_%s", objp, iv_c(sym + 1));
@@ -18894,7 +18952,7 @@ static void emit_toplevel_ivar_get_by_name(Compiler *c, const char *syv, const c
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
     char slot[300]; snprintf(slot, sizeof slot, "civ_toplevel_%s", iv_c(sym + 1));
     TyKind mt = ci->ivar_types[iv];
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") %s = ", out);
     if (civ_is_oint(c, main_ci, iv)) buf_printf(b, "%s(%s)", oint_box(mt), slot);
     else emit_boxed_repr(c, repr_storage(c, mt), slot, b);
     buf_puts(b, "; ");
@@ -19038,7 +19096,7 @@ static void ivar_set_by_name_from(Compiler *c, int k, int first, const char *obj
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
     TyKind t = ci->ivar_types[iv];
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) { ", any ? "else " : "", sym);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_puts(b, ") { ");
     any = 1;
     char objp[400]; snprintf(objp, sizeof objp, "%s->", obj);
     buf_printf(b, "%siv_%s = ", objp, iv_c(sym + 1));
@@ -19076,7 +19134,7 @@ static void emit_toplevel_ivar_set_by_name(Compiler *c, int tv, const char *syv,
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
     TyKind mt = ci->ivar_types[iv];
     char mb[320]; const char *mark = civ_set_mark(c, main_ci, sym, mb, sizeof mb);
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) { civ_toplevel_%s = ", any ? "else " : "", sym, iv_c(sym + 1));
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") { civ_toplevel_%s = ", iv_c(sym + 1));
     if (civ_is_oint(c, main_ci, iv)) buf_printf(b, "%s(%s)", oint_unbox(mt), val);
     else emit_ivar_slot_value(c, mt, val, b);
     buf_printf(b, "; %s } ", mark ? mark : "");
@@ -19137,6 +19195,9 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, argv[1], b); buf_puts(b, "; ");
   { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
   emit_computed_ivar_ids(c, syv, b);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  g_ivar_by_id = ivar_by_id_wanted(c);
   buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
@@ -19170,6 +19231,11 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
      the map; an immediate, a String, a Time: FrozenError, or refused when
      it runs */
   emit_class_ivar_computed_set(c, tv, syv, bst, b);
+  static const PdParam ps[] = { { "sp_RbVal", "_t" }, { "sp_sym", "_sy" }, { "sp_RbVal", "_ivs" } };
+  b = site;
+  g_ivar_by_id = 0;
+  pd_emit_shared(c, "instance_variable_set", NULL, NULL, NULL, ps, 3, tv, &rg, b);
+  free(rg.p);
   emit_ivar_reflect_answer(c, id, ivn, b);
 }
 
@@ -19284,7 +19350,10 @@ static void emit_poly_ivar_get_computed(Compiler *c, int id, int recv, TyKind rt
   snprintf(ivn, sizeof ivn, "_ivg%d", tv);
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
   { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
-  buf_printf(b, "sp_RbVal %s = sp_box_nil(); if (_t%d.tag == SP_TAG_OBJ) switch (", ivn, tv);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  g_ivar_by_id = ivar_by_id_wanted(c);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
@@ -19309,6 +19378,11 @@ static void emit_poly_ivar_get_computed(Compiler *c, int id, int recv, TyKind rt
   emit_bivar_arm(c, tv, bst, b);
   buf_puts(b, " } ");
   emit_class_ivar_computed_get(c, tv, syv, bst, b);
+  static const PdParam ps[] = { { "sp_RbVal", "_t" }, { "sp_sym", "_sy" } };
+  b = site;
+  g_ivar_by_id = 0;
+  pd_emit_shared(c, "instance_variable_get", "sp_RbVal", "_ivg", "sp_box_nil()", ps, 2, tv, &rg, b);
+  free(rg.p);
   emit_ivar_reflect_answer(c, id, ivn, b);
 }
 
@@ -19564,7 +19638,10 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(dv, sizeof dv, "_ivd%d", tv);
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
   { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
-  buf_printf(b, "sp_bool %s = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", dv, tv);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  g_ivar_by_id = ivar_by_id_wanted(c);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
@@ -19582,23 +19659,36 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
     buf_printf(b, "if (_t%d.v.p == sp_main_obj) { const char *_n = sp_sym_to_s(%s); (void)_n; ", tv, syv);
     for (int iv = 0; iv < mc->nivars; iv++)
       if (mc->ivars[iv] && mc->ivars[iv][0] == '@' && comp_ivar_on(mc, iv, IVS_CLASS) &&
-          civ_slot_flagged(c, c->toplevel_class, mc->ivars[iv]))
-        buf_printf(b, "if (strcmp(_n, \"%s\") == 0) { %s = civ_toplevel_%s__set != 0; break; } ",
-                   mc->ivars[iv], dv, iv_c(mc->ivars[iv] + 1));
+          civ_slot_flagged(c, c->toplevel_class, mc->ivars[iv])) {
+        buf_puts(b, "if ("); emit_ivar_name_test(c, syv, mc->ivars[iv], b);
+        buf_printf(b, ") { %s = civ_toplevel_%s__set != 0; break; } ", dv, iv_c(mc->ivars[iv] + 1));
+      }
     buf_puts(b, "} ");
   }
   buf_printf(b, "%s = sp_Object_ivar_defined((sp_Object *)_t%d.v.p, %s); break;", dv, tv, syv);
   char bst[160];
   snprintf(bst, sizeof bst, "%s = sp_bivar_defined(_t%d, %s)", dv, tv, syv);
   emit_bivar_arm(c, tv, bst, b);
-  buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) %s;", tv, bst);
+  /* a class value: its slots by name, as the get arm reads them, ahead of the map */
+  char dex[80];
+  snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, %s)", tv, syv);
+  buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+  emit_class_ivar_by_name(c, tv, syv, 'd', dex, b);
+  buf_puts(b, "}");
+  static const PdParam ps[] = { { "sp_RbVal", "_t" }, { "sp_sym", "_sy" } };
+  b = site;
+  g_ivar_by_id = 0;
+  pd_emit_shared(c, "instance_variable_defined?", "sp_bool", "_ivd", "FALSE", ps, 2, tv, &rg, b);
+  free(rg.p);
   buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? " sp_box_bool(%s); })" : " %s; })", dv);
 }
 
 static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
-  buf_printf(b, "sp_PolyArray *_ivl%d = NULL; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  buf_printf(b, "SP_GC_ROOT(_ivl%d); if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
@@ -19625,6 +19715,10 @@ static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
   emit_bivar_arm(c, tv, bst, b);
   buf_puts(b, " }");
   emit_class_ivar_list_arm(c, tv, b);
+  static const PdParam ps[] = { { "sp_RbVal", "_t" } };
+  b = site;
+  pd_emit_shared(c, "instance_variables", "sp_PolyArray *", "_ivl", "NULL", ps, 1, tv, &rg, b);
+  free(rg.p);
   buf_printf(b, " if (!_ivl%d) _ivl%d = sp_PolyArray_new(); _ivl%d; })", tv, tv, tv);
 }
 
@@ -19954,9 +20048,9 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
      aside as it does the blockless forms: the dispatch has no String arm
      for a call with a block, so a genuine String would raise there. */
   /* (a class of the program's own scan the receiver never holds, a sibling String subclass's, steps nothing aside:
-     an_poly_scan_block_builtin, as the block's parameter and the call's value are typed) */
+     an_poly_str_block_builtin, as the block's parameter and the call's value are typed) */
   if (is_scan_name(name) && argc == 1 && nt_ref(nt, id, "block") >= 0 &&
-      (!user_defines_or_reads(c, "scan") || an_poly_scan_block_builtin(c, id))) {
+      (!user_defines_or_reads(c, "scan") || an_poly_str_block_builtin(c, id))) {
     int sblk = nt_ref(nt, id, "block");
     const char *sp0 = block_param_name(c, sblk, 0);
     const char *sp0r = sp0 ? rename_local(sp0) : NULL;
@@ -19969,7 +20063,6 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
                   "with this block is not modeled\"); (const char *)NULL; })");
       return 1;
     }
-    int sbn = 0; if (sbody >= 0) nt_arr(nt, sbody, "body", &sbn);
     int re_i = re_lit_index(c, argv[0]);
     TyKind pat_t = repr_as_ty(c, argv[0]);
     /* Capturing patterns use the typed String emitter's row binding.
@@ -20028,7 +20121,7 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, live ? " const char *lv_%s = %s;"
                            : " const char *lv_%s = sp_strbuf_read(%s);", sp0r, sm);
     }
-    emit_iter_step_lead(c, sbody, sbn, b, 0);
+    emit_iter_step_body(c, sblk, b, 0);
     /* the receiver is the answer: boxed where the call's slot is (a block
        that breaks with a value of another kind made the slot poly, and the
        bytes assigned to it did not build) */
@@ -20519,11 +20612,19 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           else {
             int rmark = g_argov.n;
             view_bind_temp(recv, tsv);
-            char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "[]");
-            Buf ib; memset(&ib, 0, sizeof ib); emit_call(c, id, &ib);
-            nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
+            int tgt_tok = view_push_target(c, id, "[]", TARGET_SWAP);
+            /* (what the `[]` runs ahead of itself reads the receiver held above, so it stays in this arm) */
+            Buf ib, ipre, *sv_pre = g_pre;
+            memset(&ib, 0, sizeof ib); memset(&ipre, 0, sizeof ipre);
+            g_pre = &ipre;
+            emit_call(c, id, &ib);
+            g_pre = sv_pre;
+            view_pop(c, tgt_tok);
             view_unbind(rmark);
+            if (ipre.p) buf_printf(b, "({ %s", ipre.p);
             buf_puts(b, ib.p ? ib.p : "sp_box_nil()");
+            if (ipre.p) buf_puts(b, "; })");
+            free(ipre.p);
             free(ib.p);
           }
           buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg_args(\"slice\", _t%d, %d, (sp_RbVal[]){", tsv, argc);
@@ -20798,8 +20899,6 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     free(fb.p);
   }
   if (kinds && (!one || misfit) && emit_face_switch(c, id, kinds, b)) return 1;
-  /* a declined re-entry may have renamed the node and restored it into
-     fresh storage (see emit_face_arm): the name is read again */
   *name_p = view_call_name(c, id);
   return 0;
 }
@@ -21943,7 +22042,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
 int emit_boxed_recv_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int sblk = recv >= 0 && name && sp_streq(name, "slice") && comp_recv_type(c, recv) == TY_POLY &&
              !user_defines_or_reads(c, "slice") ? call_unused_block(c, id) : -1;
   if (sblk < 0) return emit_poly_call(c, id, b);

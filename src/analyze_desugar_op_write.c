@@ -5,6 +5,7 @@
 #include "call_plan.h"
 #include "builtin_names.h"
 #include "method_table_check.h"
+#include "sp_strtab.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -638,21 +639,282 @@ int desugar_const_attr_op_assign_at(Compiler *c, LowerCtx *lc, int id) {
    are ordinary calls: this runs before desugar_builtin_scalar_defs, so they
    get the per-call-site copies a written `v + x` gets, and the call plan
    binds the rest the same way. The gate reads the program's text only,
-   since no class is registered yet: a class body of a builtin class's name
-   with a def of an operator that builtin class has (builtin_method_known).
-   The rewrite is what Ruby means for a value of any class, so one of a
-   class that did not reopen the operator still gets the builtin answer. */
-static int ow_reopened(const NodeTable *nt, const char *op) {
-  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
-    const char *cn = class_def_name(nt, k);
-    if (!cn || !builtin_method_known(cn, op)) continue;
-    int body = class_def_body(nt, k), bn = 0;
-    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int j = 0; j < bn; j++)
-      if (nt_kind(nt, bb[j]) == NK_DefNode && nt_ref(nt, bb[j], "receiver") < 0 &&
-          nt_str(nt, bb[j], "name") && sp_streq(nt_str(nt, bb[j], "name"), op)) return 1;
+   since no class is registered yet: a top-level builtin class that has the
+   operator (builtin_method_known) redefining it via def, alias/alias_method,
+   define_method, class_eval/module_eval/class_exec/module_exec, class-method
+   helpers (`def self.m`, `class << Builtin`, `def Builtin.m`, `extend`), or a
+   transitively prepended/included module (including `Module.new` and
+   `included`/`prepended` hooks). The rewrite is what Ruby means for a value
+   of any class, so one of a class that did not reopen the operator still gets
+   the builtin answer. */
+typedef enum { OW_BODY = 0, OW_SCLASS, OW_EXTMOD, OW_EXTMOD_SCLASS, OW_CMETHOD, OW_HOOK } OwMode;
+typedef struct { int node; OwMode mode; } OwFrame;
+typedef struct {
+  const char **mods; int nmods, capmods;     /* instance-mixin modules (prepend/include) */
+  const char **exts; int nexts, capexts;     /* class-method helper modules (extend / sclass mixin) */
+  SpStrIntMap mods_seen, exts_seen;          /* O(1) dedup for mods and exts */
+  OwFrame *stk;      int nstk, capstk;       /* iterative traversal stack */
+} OwCtx;
+typedef struct {
+  SpStrIntMap head;
+  int *id, *next, n, cap;
+} OwIdBuckets;
+
+static void ow_bucket_push(OwIdBuckets *b, const char *key, int node_id) {
+  if (!key) return;
+  if (b->n >= b->cap) {
+    int ncap = b->cap ? b->cap * 2 : 16;
+    b->id = sp_xrealloc(b->id, sizeof *b->id * (size_t)ncap);
+    b->next = sp_xrealloc(b->next, sizeof *b->next * (size_t)ncap);
+    b->cap = ncap;
+  }
+  b->id[b->n] = node_id;
+  b->next[b->n] = sp_strint_get(&b->head, key, -1);
+  sp_strint_put_ref(&b->head, key, b->n++, 64);
+}
+static void ow_bucket_free(OwIdBuckets *b) {
+  sp_strint_free_refs(&b->head);
+  free(b->id);
+  free(b->next);
+}
+
+static const char *ow_top_const_name(const NodeTable *nt, int id) {
+  if (id < 0) return NULL;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ConstantReadNode) return nt_str(nt, id, "name");
+  if (k == NK_ConstantPathNode) {
+    int p = nt_ref(nt, id, "parent");
+    if (p < 0) return nt_str(nt, id, "name");
+    if (nt_kind(nt, p) == NK_ConstantReadNode && nt_str(nt, p, "name") && sp_streq(nt_str(nt, p, "name"), "Object"))
+      return nt_str(nt, id, "name");
+    if (nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0 &&
+        nt_str(nt, p, "name") && sp_streq(nt_str(nt, p, "name"), "Object"))
+      return nt_str(nt, id, "name");
+  }
+  return NULL;
+}
+static int ow_class_is_top_level(const NodeTable *nt, const int *par, int cls_node) {
+  int cp = class_def_path(nt, cls_node);
+  if (cp < 0) return 0;
+  if (nt_kind(nt, cp) == NK_ConstantPathNode) return ow_top_const_name(nt, cp) != NULL;
+  if (nt_int(nt, cp, "root_anchored", 0)) return 1;
+  for (int p = par[cls_node]; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ClassNode) {
+      int pcp = class_def_path(nt, p);
+      const char *pn = ow_top_const_name(nt, pcp);
+      if (pn && sp_streq(pn, "Object")) {
+        if ((pcp >= 0 && nt_kind(nt, pcp) == NK_ConstantPathNode) || nt_int(nt, pcp, "root_anchored", 0)) return 1;
+        continue;
+      }
+      return 0;
+    }
+    if (pk == NK_ModuleNode || pk == NK_SingletonClassNode) return 0;
+  }
+  return 1;
+}
+static const char *ow_mod_leaf(const NodeTable *nt, int id) {
+  if (id < 0) return NULL;
+  return nt_is_const_ref_kind(nt_kind(nt, id)) ? nt_str(nt, id, "name") : NULL;
+}
+static void ow_push_name(const char ***arr, int *n, int *cap, SpStrIntMap *seen, const char *mn) {
+  if (!mn || sp_strint_get(seen, mn, 0)) return;
+  sp_strint_put_ref(seen, mn, 1, 32);
+  if (*n >= *cap) *arr = sp_vec_grow(*arr, cap, *n + 1, 8, sizeof **arr);
+  (*arr)[(*n)++] = mn;
+}
+static void ow_push_node(OwCtx *ctx, int node, OwMode mode) {
+  if (node < 0) return;
+  if (ctx->nstk >= ctx->capstk) ctx->stk = sp_vec_grow(ctx->stk, &ctx->capstk, ctx->nstk + 1, 32, sizeof *ctx->stk);
+  ctx->stk[ctx->nstk++] = (OwFrame){ node, mode };
+}
+static int ow_mode_is_meta(OwMode mode) {
+  return mode == OW_SCLASS || mode == OW_EXTMOD || mode == OW_EXTMOD_SCLASS;
+}
+static int ow_call_checks(const NodeTable *nt, int id, const char *op, OwMode mode, OwCtx *ctx) {
+  if (!ow_mode_is_meta(mode) && sce_pending_stmt_defines(nt, id, op)) return 1;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return 0;
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  while (is_send_family(nm) && an >= 1) {
+    const char *sn = an_literal_name(nt, av[0]);
+    if (!sn) return 0;
+    nm = sn; av++; an--;
+  }
+  if ((mode == OW_BODY || ow_mode_is_meta(mode)) &&
+      (sp_streq(nm, "public") || sp_streq(nm, "private") || sp_streq(nm, "protected") ||
+       sp_streq(nm, "module_function"))) {
+    for (int a = 0; a < an; a++)
+      if (nt_kind(nt, av[a]) == NK_DefNode) ow_push_node(ctx, av[a], mode);
+    return 0;
+  }
+  if (ow_mode_is_meta(mode)) {
+    if ((mode == OW_SCLASS || mode == OW_EXTMOD) && (sp_streq(nm, "prepend") || sp_streq(nm, "include"))) {
+      for (int a = 0; a < an; a++) ow_push_name(&ctx->exts, &ctx->nexts, &ctx->capexts, &ctx->exts_seen, ow_mod_leaf(nt, av[a]));
+    } else if (is_class_eval_family(nm)) {
+      int blk = nt_ref(nt, id, "block");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) ow_push_node(ctx, nt_ref(nt, blk, "body"), mode);
+    }
+    return 0;
+  }
+  if (is_define_method_name(nm) || is_alias_method_name(nm)) {
+    const char *tn = an >= 1 ? an_literal_name(nt, av[0]) : NULL;
+    return tn && sp_streq(tn, op);
+  }
+  if (sp_streq(nm, "prepend") || sp_streq(nm, "include")) {
+    for (int a = 0; a < an; a++) ow_push_name(&ctx->mods, &ctx->nmods, &ctx->capmods, &ctx->mods_seen, ow_mod_leaf(nt, av[a]));
+    return 0;
+  }
+  if (sp_streq(nm, "extend")) {
+    for (int a = 0; a < an; a++) ow_push_name(&ctx->exts, &ctx->nexts, &ctx->capexts, &ctx->exts_seen, ow_mod_leaf(nt, av[a]));
+    return 0;
+  }
+  if (is_class_eval_family(nm)) {
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) ow_push_node(ctx, nt_ref(nt, blk, "body"), OW_BODY);
+    return 0;
   }
   return 0;
+}
+static int ow_drain(const NodeTable *nt, const char *op, OwCtx *ctx) {
+  while (ctx->nstk > 0) {
+    OwFrame f = ctx->stk[--ctx->nstk];
+    int node = f.node;
+    OwMode mode = f.mode;
+    if (node < 0) continue;
+    NodeKind k = nt_kind(nt, node);
+    if (k == NK_ClassNode || k == NK_ModuleNode) continue;
+    if (k == NK_SingletonClassNode) {
+      if (mode == OW_BODY || mode == OW_EXTMOD) {
+        int ex = nt_ref(nt, node, "expression");
+        if (ex >= 0 && nt_kind(nt, ex) == NK_SelfNode)
+          ow_push_node(ctx, nt_ref(nt, node, "body"), mode == OW_EXTMOD ? OW_EXTMOD_SCLASS : OW_SCLASS);
+      }
+      continue;
+    }
+    if (k == NK_DefNode) {
+      int rv = nt_ref(nt, node, "receiver");
+      const char *dnm = nt_str(nt, node, "name");
+      if (mode == OW_BODY) {
+        if (rv < 0) {
+          if (dnm && sp_streq(dnm, op)) return 1;
+        } else if (nt_kind(nt, rv) == NK_SelfNode) {
+          OwMode dm = dnm && (sp_streq(dnm, "included") || sp_streq(dnm, "prepended")) ? OW_HOOK : OW_CMETHOD;
+          ow_push_node(ctx, nt_ref(nt, node, "body"), dm);
+        }
+      } else if (mode == OW_SCLASS) {
+        if (rv < 0) {
+          OwMode dm = dnm && (sp_streq(dnm, "included") || sp_streq(dnm, "prepended")) ? OW_HOOK : OW_CMETHOD;
+          ow_push_node(ctx, nt_ref(nt, node, "body"), dm);
+        }
+      } else if (mode == OW_EXTMOD) {
+        if (rv < 0) {
+          ow_push_node(ctx, nt_ref(nt, node, "body"), OW_CMETHOD);
+        } else if (nt_kind(nt, rv) == NK_SelfNode && dnm && sp_streq(dnm, "extended")) {
+          ow_push_node(ctx, nt_ref(nt, node, "body"), OW_HOOK);
+        }
+      } else if (mode == OW_EXTMOD_SCLASS) {
+        if (rv < 0 && dnm && sp_streq(dnm, "extended"))
+          ow_push_node(ctx, nt_ref(nt, node, "body"), OW_HOOK);
+      }
+      continue;
+    }
+    if (k == NK_AliasMethodNode) {
+      if (mode == OW_BODY) {
+        const char *nn = an_literal_name(nt, nt_ref(nt, node, "new_name"));
+        if (nn && sp_streq(nn, op)) return 1;
+      }
+      continue;
+    }
+    if (k == NK_CallNode) {
+      int rv = nt_ref(nt, node, "receiver");
+      int match_recv = mode == OW_HOOK
+                           ? (rv < 0 || nt_kind(nt, rv) == NK_SelfNode || nt_kind(nt, rv) == NK_LocalVariableReadNode)
+                           : (rv < 0 || nt_kind(nt, rv) == NK_SelfNode);
+      if (match_recv) {
+        if (ow_call_checks(nt, node, op, mode, ctx)) return 1;
+      } else if (!ow_mode_is_meta(mode) && sce_pending_stmt_defines(nt, node, op)) {
+        return 1;
+      }
+      continue;
+    }
+    if (k == NK_StatementsNode || k == NK_ParenthesesNode || k == NK_IfNode || k == NK_UnlessNode ||
+        k == NK_ElseNode || k == NK_BeginNode || k == NK_RescueNode || k == NK_RescueModifierNode ||
+        k == NK_EnsureNode || k == NK_CaseNode || k == NK_WhenNode || k == NK_CaseMatchNode ||
+        k == NK_InNode || k == NK_AndNode || k == NK_OrNode || k == NK_WhileNode || k == NK_UntilNode ||
+        k == NK_ForNode || k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
+        k == NK_ClassVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_ConstantWriteNode ||
+        k == NK_MultiWriteNode) {
+      int ch;
+      for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) ow_push_node(ctx, ch, mode);
+    }
+  }
+  return 0;
+}
+static int ow_reopened(const NodeTable *nt, const char *op) {
+  OwCtx ctx = {0};
+  int hit = 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *cn = ow_top_const_name(nt, class_def_path(nt, k));
+    if (!cn || !builtin_method_known(cn, op) || !ow_class_is_top_level(nt, par, k)) continue;
+    ow_push_node(&ctx, class_def_body(nt, k), OW_BODY);
+    if (ow_drain(nt, op, &ctx)) { hit = 1; goto done; }
+  }
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc) {
+    const char *cn = ow_top_const_name(nt, nt_ref(nt, sc, "expression"));
+    if (!cn || !builtin_method_known(cn, op)) continue;
+    ow_push_node(&ctx, nt_ref(nt, sc, "body"), OW_SCLASS);
+    if (ow_drain(nt, op, &ctx)) { hit = 1; goto done; }
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *cn = ow_top_const_name(nt, nt_ref(nt, d, "receiver"));
+    if (!cn || !builtin_method_known(cn, op)) continue;
+    ow_push_node(&ctx, nt_ref(nt, d, "body"), OW_CMETHOD);
+    if (ow_drain(nt, op, &ctx)) { hit = 1; goto done; }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = ow_top_const_name(nt, nt_ref(nt, id, "receiver"));
+    if (!cn || !builtin_method_known(cn, op)) continue;
+    if (ow_call_checks(nt, id, op, OW_BODY, &ctx) || ow_drain(nt, op, &ctx)) { hit = 1; goto done; }
+  }
+  if (ctx.nmods > 0 || ctx.nexts > 0) {
+    /* Index module definitions (including Module.new) and constant-receiver
+       calls by leaf name so transitive mixin walks stay strictly O(N). */
+    OwIdBuckets mdefs = {0}, ccalls = {0};
+    int ndk = 0; const NodeKind *dk = class_def_module_kinds(&ndk);
+    for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], m) {
+      if (!class_def_is_module(nt, m)) continue;
+      ow_bucket_push(&mdefs, class_def_name(nt, m), m);
+    }
+    NT_FOREACH_KIND(nt, NK_CallNode, id)
+      ow_bucket_push(&ccalls, ow_mod_leaf(nt, nt_ref(nt, id, "receiver")), id);
+    int mi = 0, ei = 0;
+    while (mi < ctx.nmods || ei < ctx.nexts) {
+      int is_ext = mi >= ctx.nmods;
+      const char *mn = is_ext ? ctx.exts[ei++] : ctx.mods[mi++];
+      OwMode mmode = is_ext ? OW_EXTMOD : OW_BODY;
+      for (int i = sp_strint_get(&mdefs.head, mn, -1); i >= 0; i = mdefs.next[i]) {
+        ow_push_node(&ctx, class_def_body(nt, mdefs.id[i]), mmode);
+        if (ow_drain(nt, op, &ctx)) { hit = 1; break; }
+      }
+      if (hit) break;
+      for (int i = sp_strint_get(&ccalls.head, mn, -1); i >= 0; i = ccalls.next[i]) {
+        if (ow_call_checks(nt, ccalls.id[i], op, mmode, &ctx) || ow_drain(nt, op, &ctx)) { hit = 1; break; }
+      }
+      if (hit) break;
+    }
+    ow_bucket_free(&mdefs);
+    ow_bucket_free(&ccalls);
+  }
+done:
+  sp_strint_free_refs(&ctx.mods_seen);
+  sp_strint_free_refs(&ctx.exts_seen);
+  free(ctx.mods);
+  free(ctx.exts);
+  free(ctx.stk);
+  return hit;
 }
 /* n read twice: n and a clone when it is pure, else two reads of a local
    `__ow<role>_N` that a write appended to pre[] assigns n to */

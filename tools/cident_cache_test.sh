@@ -10,6 +10,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/spinel-cident-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/tree/tools" "$T/tree/bin" "$T/tree/test/support" "$T/tree/benchmark" "$T/tree/packages/p/test" "$T/mock"
 cp "$SOURCE" "$T/tree/tools/cident.sh"
+cp "$(pwd)/tools/corpus.sh" "$T/tree/tools/corpus.sh"
 cat > "$T/tree/bin/spinel" <<'COMPILER'
 #!/usr/bin/env bash
 while [ "$#" -gt 0 ]; do

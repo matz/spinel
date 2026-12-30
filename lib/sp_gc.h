@@ -928,6 +928,8 @@ extern sp_RbVal (*sp_obj_to_a_fn)(sp_RbVal);
    answers: installed when any instantiated class with an #each reaches
    Enumerable */
 extern sp_RbVal (*sp_obj_each_a_fn)(sp_RbVal);
+/* ... and those of a class with an #each that Enumerable does not reach (it has no to_a) */
+extern sp_RbVal (*sp_obj_elems_fn)(sp_RbVal);
 /* the same #each as a boxed Enumerator that runs it one element at a time,
    for the calls that stop early (first, take, include?, lazy); nil for a
    class without the generator */
@@ -1002,6 +1004,7 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
+extern int sp_enum_sub_edited;
 /* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
    order in *c and whether it compares in *ok, 0 for a value whose class the

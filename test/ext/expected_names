@@ -1,0 +1,13 @@
+4
+"A!"
+2
+ExtNames: .make
+ExtNames::Greet: .up hi
+ExtNames::Base: .make title
+ExtNames::Item: .hidden .kind .make^ExtNames::Base hi^ExtNames::Greet initialize made n n= other own prot secret title^ExtNames::Base
+ExtNames::Undone: a
+ExtNames::Pair: sum x x=
+ExtNames::None:
+String: shout
+top level: top
+1 0 0

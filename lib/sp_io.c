@@ -9362,6 +9362,12 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* with no mode the handle keeps its own, as CRuby's does: a "w" handle
      reopens for writing (and truncates), an "rb" one stays binary. fopen
      takes the access part of it only: no encoding suffix, no "x" */
+  const char *encoding = NULL; SP_GC_ROOT_STR(encoding);
+  const char *sep = mode ? strchr(mode, ':') : NULL;
+  if (sep && sep != mode) {
+    encoding = sp_str_from_bytes(sep + 1, strlen(sep + 1));
+    mode = sp_str_from_bytes(mode, (size_t)(sep - mode));
+  }
   char km[8]; const char *om = mode && mode[0] ? mode : "r";
   if (!(mode && mode[0]) && f->mode && (f->mode[0] == 'r' || f->mode[0] == 'w' || f->mode[0] == 'a')) {
     int n = 0;
@@ -9468,6 +9474,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
+  if (encoding) sp_File_with_enc_val(f, sp_box_str_new(encoding));
   f->lineno = 0;
   return f;
 }

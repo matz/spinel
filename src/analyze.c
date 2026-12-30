@@ -3097,7 +3097,13 @@ static void cr_propagate_aliases_and_prep(CrReachCtx *R) {
       const Scope *st = &c->scopes[t];
       int live = 0;
       if (st->reachable || st->entry || !st->name || st->replaced) continue;
-      for (int i = 0; !live && synth_stands_for(st->name, i, &proto); i++) live = cn_live(&R->cn_set, proto);
+      /* (the generator over #each also by the arm a send of a computed name has, "\x02first", which reads the boxed
+         receiver through it as a written call does) */
+      int gen = sp_streq(st->name, "__to_enum#each") || sp_streq(st->name, "__to_win_enum#each");
+      for (int i = 0; !live && synth_stands_for(st->name, i, &proto); i++) {
+        SP_NAME(arm);
+        live = cn_live(&R->cn_set, proto) || (gen && anh_has(&R->cn_set, sp_namef(&arm, "\x02%s", proto)));
+      }
       if (!live && st->class_id >= 0 && sp_streq(st->name, "__enum_to_a") &&
           comp_method_in_chain(c, st->class_id, "each", NULL) < 0)
         for (int i = 0; !live && (proto = extend_enumerable_name(i)) != NULL; i++) live = cn_live(&R->cn_set, proto);
@@ -8540,11 +8546,14 @@ static void synth_to_enum_generators(Compiler *c) {
   /* A short-circuiting Enumerable call is served by the same generator: the
      redirect below routes `obj.first`/`take`/`find`/`take_while`/`include?`/
      `lazy` through `__to_enum#each` so a class whose #each never ends still
-     answers (#3756). Seed "each" whenever such a call is in the program; an
-     unused helper prunes by reachability like every other. */
+     answers (#3756). Seed "each" whenever such a call is in the program, or a
+     Symbol or String that names one: a send of a computed name
+     (`t.__send__(m)` where m is :first) gets its call in the fixpoint, after
+     this pass. An unused helper prunes by reachability like every other. */
   for (int id = 0; id < n0 && nnames == 0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *cn = nt_str(nt, id, "name");
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_CallNode && k != NK_SymbolNode && k != NK_StringNode) continue;
+    const char *cn = nt_str(nt, id, k == NK_CallNode ? "name" : k == NK_SymbolNode ? "value" : "content");
     if (!cn) continue;
     if (sp_streq(cn, "first") || sp_streq(cn, "take") || sp_streq(cn, "find") ||
         sp_streq(cn, "detect") || sp_streq(cn, "take_while") || sp_streq(cn, "lazy") ||

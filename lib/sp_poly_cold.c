@@ -2983,7 +2983,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_merge(sp_PolyPolyHash *a, sp_PolyPolyHash *b)
   if (!b || b->len == 0) return sp_PolyPolyHash_dup(a);
   sp_int min_len = a->len >= b->len ? a->len : b->len;
   sp_int min_cap = sp_hash_cap_for(min_len);
-  sp_bool a_dense = (a->len > 0 && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap));
+  sp_bool a_dense = a->len * 4 >= a->cap;
   sp_PolyPolyHash *r;
   if (a_dense && min_cap <= a->cap) {
     r = sp_PolyPolyHash_dup(a);
@@ -3768,7 +3768,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_dup(sp_PolyPolyHash *h)
     r->ident = h->ident;
     return r;
   }
-  if (h->cap <= SP_HASH_INIT_CAP || h->len * 4 >= h->cap) {
+  if (h->len * 4 >= h->cap) {
     sp_PolyPolyHash *r = (sp_PolyPolyHash *)sp_gc_alloc(sizeof(sp_PolyPolyHash), sp_PolyPolyHash_fin, sp_PolyPolyHash_scan);
     SP_HDENSE(h);
     sp_int cap = h->cap;

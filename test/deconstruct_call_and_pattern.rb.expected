@@ -1,0 +1,45 @@
+"undefined method 'deconstruct' for an instance of ToA"
+false
+"undefined method 'deconstruct' for an instance of OnlyEach"
+false
+[:mm, 3]
+true
+[:deconstruct, 4]
+false
+[7, 8]
+true
+[1, 2]
+true
+[1, 2]
+true
+[5, 6]
+true
+[3, 4]
+true
+[:mm, 3]
+:none
+[ToA, "undefined method 'deconstruct' for an instance of ToA", false, :none]
+[OnlyEach, "undefined method 'deconstruct' for an instance of OnlyEach", false, :none]
+[Missing, [:mm, 3], true, [:mm, 3]]
+[MissingQuiet, [:deconstruct, 4], false, :none]
+[Own, [7, 8], true, [7, 8]]
+[S, [1, 2], true, [1, 2]]
+[ST, [1, 2], true, [1, 2]]
+[D, [5, 6], true, [5, 6]]
+[Array, [3, 4], true, [3, 4]]
+[Hash, "undefined method 'deconstruct' for an instance of Hash", false, :none]
+[Integer, "undefined method 'deconstruct' for an instance of Integer", false, :none]
+[NilClass, "undefined method 'deconstruct' for nil", false, :none]
+[:mm, 3]
+:none
+:found
+:mm
+3
+false
+"deconstruct must return Array"
+"deconstruct must return Array"
+[5, 6]
+true
+[:mm, 3]
+true
+3

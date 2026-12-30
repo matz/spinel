@@ -36353,6 +36353,21 @@ static int lr_in_uncalled_def(Compiler *c, int id, SpStrIntMap *spelled, int *bu
   }
   return *built == 1 && !sp_strint_get(spelled, dn, 0);
 }
+/* A computed send can dispatch to a constant writer only if the program names it. */
+static int lr_spells_const_writer(const NodeTable *nt) {
+  static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
+  for (int k = 0; k < 2; k++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n; i++) {
+      const char *w = nt_str(nt, v[i], k ? "content" : "value");
+      /* (an eval or instance_eval of a String writes none, lr_consts_by_value) */
+      if (w && (is_const_set_name(w) || is_autoload_name(w) ||
+                (is_code_eval_name(w) && !sp_streq(w, "eval") && !sp_streq(w, "instance_eval")))) return 1;
+    }
+  }
+  return 0;
+}
 /* Does computed send `id`, whose first forwarded argument is `a0`, run where no constant can be written by it: in an
    instance method written in a class body (`send(@dispatcher[el.type], el, indent)`), with a name for a constant
    that no literal spells? The dispatch has no arm for const_set or autoload of such a name: both raise when it runs.
@@ -36364,6 +36379,7 @@ static int lr_send_writes_no_const(Compiler *c, int id, int a0) {
   const int *par = comp_parent_map(c);
   int d = par[id];
   while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    if (nt_kind(nt, d) == NK_BlockNode && nt_kind(nt, a0) == NK_SplatNode) return 0;
     if (nt_is_class_or_mod_kind(nt_kind(nt, d)) || nt_kind(nt, d) == NK_SingletonClassNode) return 0;
     d = par[d];
   }
@@ -36382,7 +36398,7 @@ static int lr_send_writes_no_const(Compiler *c, int id, int a0) {
    desugar_dynamic_send makes, after the record may have been asked */
 static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
   const NodeTable *nt = c->nt;
-  int hit = 0, n = 0, built = 0;
+  int hit = 0, n = 0, built = 0, writer = -1;
   SpStrIntMap spelled; memset(&spelled, 0, sizeof spelled);
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; !hit && i < n; i++) {
@@ -36401,6 +36417,14 @@ static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
         splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
       }
       hit = splat || (an - u >= 2 && !lr_send_writes_no_const(c, v[i], av[u]));
+      /* In a class's instance method, a splat on an implicit send needs
+         the same check: its first value can be a literal after expansion. */
+      if (splat && u == 1 && u < an && nt_kind(nt, av[0]) != NK_SplatNode &&
+          nt_kind(nt, av[u]) == NK_SplatNode && nt_ref(nt, v[i], "receiver") < 0 &&
+          lr_send_writes_no_const(c, v[i], av[u])) {
+        if (writer < 0) writer = lr_spells_const_writer(nt);
+        hit = writer;
+      }
     } else if (is_const_set_name(m) || (unheld && is_autoload_name(m))) {
       hit = lr_call_const_name(nt, v[i], unheld) == NULL;
     } else if (is_code_eval_name(m) && !sp_streq(m, "eval") && !sp_streq(m, "instance_eval")) {

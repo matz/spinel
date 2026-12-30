@@ -1832,6 +1832,7 @@ int desugar_class_value_eval_blocks(Compiler *c);
 int splat_name_aliased(const Compiler *c, const char *nm);
 void expand_static_splat_args(Compiler *c, int from, int count);
 int nt_recv_self_class(const NodeTable *nt, int r);
+int od_top_const(NodeTable *nt, const char *name);
 int an_spread_waiting_printf(Compiler *c, int rest);
 /* May a call of nm on recv, a variable's or a call's value, be a builtin class's own class method: one the program reads as
    a value somewhere (a call's receiver is none) has it. `v` keeps those classes over the calls of one pass (n -1 at first) */

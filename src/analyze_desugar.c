@@ -53563,6 +53563,12 @@ static int bs_call(BsB *b, int recv, const char *name, const int *args, int n) {
 /* A call on a value the desugar built or knows (an Array of the yielded
    values, its length): the builtin's, never a reopened class's own method
    of the name */
+/* `::name` */
+int od_top_const(NodeTable *nt, const char *name) {
+  int n = nt_new_node(nt, "ConstantPathNode");
+  if (n >= 0) nt_node_set_str(nt, n, "name", name);
+  return n;
+}
 static int bs_bcall(BsB *b, int recv, const char *name, const int *args, int n) {
   int id = bs_call(b, recv, name, args, n);
   if (id >= 0) { nt_mark_builtin_call(b->nt, id); nt_pass_flag_set(b->nt, id, NT_PF_DESUGAR_BUILTIN); }
@@ -53756,8 +53762,7 @@ static int bs_strip_keywords(Compiler *c, int blk, int bp, int pn) {
   if (missing) {
     char msg[600];
     snprintf(msg, sizeof msg, "missing keyword%s: %s", missing > 1 ? "s" : "", names);
-    int ea[2] = { bs_new(&b, "ConstantReadNode"), bs_new(&b, "StringNode") };
-    if (ea[0] >= 0) nt_node_set_str(nt, ea[0], "name", "ArgumentError");
+    int ea[2] = { od_top_const(nt, "ArgumentError"), bs_new(&b, "StringNode") };
     if (ea[1] >= 0) nt_node_set_str(nt, ea[1], "content", msg);
     pro[np++] = bs_call(&b, -1, "raise", ea, 2);
   }
@@ -53926,8 +53931,7 @@ static int reduce_splat_args(Compiler *c, int late) {
     int ns = bs_bcall(&b, len[3], "to_s", NULL, 0);
     int m1 = bs_bcall(&b, head, "+", &ns, 1);
     int msg = bs_bcall(&b, m1, "+", &tail, 1);
-    int cls = bs_new(&b, "ConstantReadNode");
-    if (cls >= 0) nt_node_set_str(nt, cls, "name", "ArgumentError");
+    int cls = od_top_const(nt, "ArgumentError");   /* (not one of a module around the call) */
     int ra[2] = { cls, msg };
     int rz = bs_call(&b, -1, "raise", ra, 2);
     /* (Kernel's raise, the compiler's own: a program's `def raise` is not the ArgumentError CRuby raises here) */
@@ -54108,7 +54112,7 @@ static int iter_splat_args(Compiler *c, int late) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
     "find_all", "reject", "sort_by", "group_by", "partition", "take_while", "drop_while",
-    "each_with_index", "reverse_each", "uniq", "minmax_by", NULL };
+    "each_with_index", "reverse_each", "uniq", "minmax_by", "minmax", "sort", "to_h", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   SplatClassVals vals = { .n = -1 };
@@ -54149,6 +54153,9 @@ static int iter_splat_args(Compiler *c, int late) {
        made here) */
     int poly = 0;
     if (rt == TY_POLY && (nt_safe_nav(nt, id) || (iter_program_missing(c) && (!late || !iter_recv_classes_told(c, recv))))) continue;
+    /* (a boxed sort, minmax or to_h that hands a block on is spread by its count: desugar_builtin_splat_forward) */
+    int cmp = sp_streq(nm, "sort") || sp_streq(nm, "minmax") || sp_streq(nm, "to_h"), ib = nt_ref(nt, id, "block");
+    if (rt == TY_POLY && cmp && (ib < 0 || nt_kind(nt, ib) != NK_BlockNode || nt_pass_flag(nt, ib, NT_PF_FWD_YIELD))) continue;
     if (rt == TY_POLY && cmeth[ni] < 0) cmeth[ni] = (signed char)iter_name_class_method(c, nm);
     if (rt == TY_POLY)
       poly = an_user_defines_method(c, nm) || cmeth[ni] || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
@@ -54214,8 +54221,7 @@ static int iter_splat_args(Compiler *c, int late) {
       int ns = bs_call(&b, len, "to_s", NULL, 0);
       int m1 = bs_call(&b, head, "+", &ns, 1);
       int msg = bs_call(&b, m1, "+", &tail, 1);
-      int ecls = bs_new(&b, "ConstantReadNode");
-      if (ecls >= 0) nt_node_set_str(nt, ecls, "name", "ArgumentError");
+      int ecls = od_top_const(nt, "ArgumentError");   /* (not one of a module around the call) */
       int ra[2] = { ecls, msg };
       int rz = bs_call(&b, -1, "raise", ra, 2);
       if (rz >= 0) { nt_node_set_int(nt, rz, "kernel_recv", 1); nt_mark_builtin_call(nt, rz); }   /* (Kernel#raise, whatever the program defines) */
@@ -54249,14 +54255,39 @@ static int iter_splat_args(Compiler *c, int late) {
     int ns = bs_call(&b, len, "to_s", NULL, 0);
     int m1 = bs_call(&b, head, "+", &ns, 1);
     int msg = bs_call(&b, m1, "+", &tail, 1);
-    int cls = bs_new(&b, "ConstantReadNode");
-    if (cls >= 0) nt_node_set_str(nt, cls, "name", "ArgumentError");
+    int cls = od_top_const(nt, "ArgumentError");   /* (not one of a module around the call) */
     int ra[2] = { cls, msg };
     int rz = bs_call(&b, -1, "raise", ra, 2);
-    int chk = bs_new(&b, "IfNode"), chk_then = bs_stmts(&b, &rz, 1);
+    if (rz >= 0) { nt_node_set_int(nt, rz, "kernel_recv", 1); nt_mark_builtin_call(nt, rz); }   /* (Kernel#raise, whatever the program defines) */
+    /* (a `&b` is made a block before the count is looked at: `[].count(&b)` runs its to_proc and no more; a variable's nil
+       is no block) */
+    int then[2], nthen = 0, cblk = nt_ref(nt, call, "block");
+    int cex = cblk >= 0 && nt_kind(nt, cblk) == NK_BlockArgumentNode ? nt_ref(nt, cblk, "expression") : -1;
+    if (cex >= 0 && nt_kind(nt, cex) != NK_SymbolNode && nt_kind(nt, cex) != NK_NilNode) {
+      int none = bs_new(&b, "ArrayNode"), conv = bs_call(&b, none, "count", NULL, 0);
+      if (none >= 0) nt_node_set_arr(nt, none, "elements", NULL, 0);
+      if (conv >= 0) { nt_node_set_ref(nt, conv, "block", nt_clone_subtree(nt, cblk)); nt_mark_builtin_call(nt, conv); }
+      if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, cex))) {
+        int isnil = bs_call(&b, nt_clone_subtree(nt, cex), "nil?", NULL, 0), zero = bs_new(&b, "NilNode");
+        if (isnil >= 0) nt_mark_builtin_call(nt, isnil);
+        conv = bs_if(&b, isnil, &zero, 1, &conv, 1);
+      }
+      then[nthen++] = conv;
+    }
+    then[nthen++] = rz;
+    int chk = bs_new(&b, "IfNode"), chk_then = bs_stmts(&b, then, nthen);
     int gt = bs_len_gt(&b, sn, 0);
+    int pred = gt;
+    if (poly < 0) {
+      /* (a boxed value without the method, an Integer, has no count to be wrong: the call below raises its NoMethodError) */
+      int sy = bs_new(&b, "SymbolNode"), has = bs_call(&b, bs_read(&b, rn), "respond_to?", &sy, 1);
+      if (sy >= 0) nt_node_set_str(nt, sy, "value", nm);
+      if (has >= 0) nt_mark_builtin_call(nt, has);
+      pred = bs_new(&b, "AndNode");
+      if (pred >= 0) { nt_node_set_ref(nt, pred, "left", gt); nt_node_set_ref(nt, pred, "right", has); }
+    }
     if (chk >= 0) {
-      nt_node_set_ref(nt, chk, "predicate", gt);
+      nt_node_set_ref(nt, chk, "predicate", pred);
       nt_node_set_ref(nt, chk, "statements", chk_then);
       nt_node_set_ref(nt, chk, "subsequent", -1);
     }
@@ -70116,12 +70147,6 @@ static int od_self_is_object(OdFacts *f, int id) {
     }
   }
   return 0;
-}
-/* `::name` */
-static int od_top_const(NodeTable *nt, const char *name) {
-  int n = nt_new_node(nt, "ConstantPathNode");
-  if (n >= 0) nt_node_set_str(nt, n, "name", name);
-  return n;
 }
 /* Argument a of the call as a statement that evaluates it; none for a literal name or a lambda */
 static void od_operand(NodeTable *nt, int a, int *st, int *ns) {

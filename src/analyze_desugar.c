@@ -51963,6 +51963,19 @@ int desugar_enum_pair_lone_param(Compiler *c) {
     int exc_n = nt_kind(nt, blk) == NK_BlockArgumentNode || (!sym_n && sym_proc_block_name(nt, blk)) ?
                 exc_reopen_block_values(c, id, nm, &most, &open) : -1;
     int each_n = exc_n == -2 || exc_n > 8;
+    /* Method#call forwards the block to the bound method. */
+    if ((sym || nt_kind(nt, blk) == NK_BlockArgumentNode) &&
+        recv >= 0 && is_proc_invoke(nm) && infer_type(c, recv) == TY_METHOD) {
+      int mi = method_obj_target_mi(c, method_recv_node(c, recv));
+      if (mi >= 0) {
+        BvSeen seen = { -1, -1, 0 };
+        method_block_values(c, mi, 0, &seen);
+        if (!seen.open && seen.lo > 0 && seen.hi > 1 && seen.hi <= 8) {
+          most = seen.hi;
+          each_n = 1;
+        }
+      }
+    }
     if ((each_n || exc_n == 0 || exc_n == 1) && sym_proc_blockify_op(c, id)) {
       changed = 1;
       blk = nt_ref(nt, id, "block");

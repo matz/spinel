@@ -68322,6 +68322,25 @@ static int mms_cmethod_core_override(Compiler *c, int is_mod) {
   }
   return 0;
 }
+/* `raise(::ArgumentError, "no method name given")`, BasicObject#method_missing's answer to no argument at all */
+static int mms_no_name_raise(NodeTable *nt, int like) {
+  int ae = fwd_new_node_like(nt, like, "ConstantPathNode");
+  nt_node_set_str(nt, ae, "name", "ArgumentError");
+  nt_node_set_ref(nt, ae, "parent", -1);
+  int ra = fwd_new_node_like(nt, like, "ArgumentsNode");
+  int rargs[2] = { ae, nt_new_frozen_str_like(nt, like, "no method name given") };
+  nt_node_set_arr(nt, ra, "arguments", rargs, 2);
+  int no_id = fwd_new_call(nt, -1, "raise", -1);
+  nt_node_set_ref(nt, no_id, "arguments", ra);
+  nt_node_set_int(nt, no_id, "kernel_recv", 1);
+  return no_id;
+}
+/* A builtin's method nm on obj, with arg (-1 for none), whatever the program defines */
+static int mms_builtin(NodeTable *nt, int obj, const char *nm, int arg) {
+  int k = fwd_new_call(nt, obj, nm, arg);
+  nt_mark_builtin_call(nt, k);
+  return k;
+}
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, def = s->def_node;
@@ -68365,8 +68384,8 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
                       : (pl.mi >= 0 || !pl.bowner || !sp_streq(pl.bowner, "BasicObject")))
       return 0;
     if (nt_kind(nt, sup[i]) == NK_ForwardingSuperNode) {
-      /* (the parameters by name: a required first, no keywords) */
-      if (rn < 1) return 0;
+      /* (the parameters by name: the first of them, or of the rest, is the name) */
+      if (rn + on + qn < 1 && rest < 0) return 0;
       for (int j = 0; j < rn; j++) if (nt_kind(nt, req[j]) != NK_RequiredParameterNode) return 0;
       for (int j = 0; j < qn; j++) if (nt_kind(nt, post[j]) != NK_RequiredParameterNode) return 0;
       if (rest >= 0 && (nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name"))) return 0;
@@ -68379,9 +68398,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     if (an < 1 || an > 65) return 0;
     /* (keywords last, `super(n, *a, **k)`: the list's last element, as a bare super's) */
     for (int j = 0; j < an; j++)
-      if ((!mms_plain_arg(nt, av[j]) && !(j > 0 && j == an - 1 && nt_kind(nt, av[j]) == NK_KeywordHashNode)) ||
-          (j == 0 && nt_kind(nt, av[j]) == NK_SplatNode))
-        return 0;
+      if (!mms_plain_arg(nt, av[j]) && !(j > 0 && j == an - 1 && nt_kind(nt, av[j]) == NK_KeywordHashNode)) return 0;
     /* (a super among the arguments: `super(:a, super(:b))`, whose inner raise comes first) */
     if (mm_has_super(nt, a)) return 0;
   }
@@ -68402,6 +68419,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       names_kept = an > 0 && rn > 0 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode &&
                    sp_streq(nt_str(nt, av[0], "name"), nt_str(nt, req[0], "name"));
   }
+  if (rn < 1 && !pure) names_kept = 0;   /* (a rest's first element, which the body may change) */
   if (dry) return 1;
   int blank = 0, own_class = s->is_cmethod ? 0 : program_defines_name(nt, nt->count, "class");
   /* (a class whose superclass is written BasicObject, or under one) */
@@ -68413,9 +68431,13 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   /* (the wording is the called name's, as received: CRuby's reason for the miss. A body that writes the first
      parameter has it read at entry into a local of its own) */
   const char *recv_nm = !s->is_cmethod && rn > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
-  int body = s->body, entry = -1;
+  /* (...an optional first parameter's, or the first of the rest and what follows it) */
+  if (!s->is_cmethod && rn == 0 && on > 0 && nt_kind(nt, opt[0]) == NK_OptionalParameterNode) recv_nm = nt_str(nt, opt[0], "name");
+  int in_rest = !s->is_cmethod && rn + on == 0 && rest >= 0 && (qn == 0 || nt_kind(nt, post[0]) == NK_RequiredParameterNode) && nt_kind(nt, rest) == NK_RestParameterNode && nt_str(nt, rest, "name");
+  if (in_rest) recv_nm = nt_str(nt, rest, "name");
+  int body = s->body, entry = -1, entry_at = nt->count;
   char entry_nm[128] = "";
-  if (recv_nm && subtree_writes_var(c, body, recv_nm, VW_LOCAL)) {
+  if (recv_nm && (in_rest || subtree_writes_var(c, body, recv_nm, VW_LOCAL))) {
     int bn = 0; const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn > 0 && bn < 4096) {
       snprintf(entry_nm, sizeof entry_nm, "__mms_n%s", comp_node_tag(c, def));
@@ -68423,7 +68445,19 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       entry = fwd_new_node_like(nt, bs[0], "LocalVariableWriteNode");
       nt_node_set_str(nt, entry, "name", entry_nm);
       nt_node_set_int(nt, entry, "depth", 0);
-      nt_node_set_ref(nt, entry, "value", mms_local(nt, bs[0], recv_nm, 0));
+      int first = mms_local(nt, bs[0], recv_nm, 0);
+      if (in_rest) {   /* `[*args, z, :""][0]`: the last where there is none */
+        int all = fwd_new_node_like(nt, bs[0], "ArrayNode"), sn = fwd_new_node_like(nt, bs[0], "SplatNode"), ev[3] = { sn }, en = 1;
+        nt_node_set_ref(nt, sn, "expression", first);
+        if (qn > 0) ev[en++] = mms_local(nt, bs[0], nt_str(nt, post[0], "name"), 0);
+        int none = fwd_new_node_like(nt, bs[0], "SymbolNode");
+        nt_node_set_str(nt, none, "value", "");
+        comp_sym_intern(c, "");
+        ev[en++] = none;
+        nt_node_set_arr(nt, all, "elements", ev, en);
+        first = mms_builtin(nt, all, "[]", nt_new_int(nt, 0));
+      }
+      nt_node_set_ref(nt, entry, "value", first);
     } else recv_nm = NULL;
   }
   int entry_end = nt->count;
@@ -68435,11 +68469,14 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     nt_parents_unpin(nt);
   }
   for (int i = 0; i < ns; i++) {
-    int sp = sup[i], name = -1, nmsg = -1, elems[64], ne = 0;
+    int sp = sup[i], name = -1, nmsg = -1, elems[65], ne = 0;
+    int packed = rn < 1;   /* the name is the first of the list the arguments make: `super(*args)`, or a bare one of `(*args)` */
     if (nt_kind(nt, sp) == NK_ForwardingSuperNode) {
-      const char *first = nt_str(nt, req[0], "name");
-      name = mms_local(nt, sp, first, dep[i]);
-      nmsg = mms_local(nt, sp, first, dep[i]);
+      const char *first = packed ? NULL : nt_str(nt, req[0], "name");
+      if (!packed) {
+        name = mms_local(nt, sp, first, dep[i]);
+        nmsg = mms_local(nt, sp, first, dep[i]);
+      }
       for (int j = 1; j < rn; j++) elems[ne++] = mms_local(nt, sp, nt_str(nt, req[j], "name"), dep[i]);
       for (int j = 0; j < on; j++) elems[ne++] = mms_local(nt, sp, nt_str(nt, opt[j], "name"), dep[i]);
       if (rest >= 0) {
@@ -68471,8 +68508,9 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     } else {
       int an = 0;
       const int *av = nt_call_args(nt, sp, &an);
-      name = av[0];
-      for (int j = 1; j < an; j++) elems[ne++] = av[j];
+      packed = nt_kind(nt, av[0]) == NK_SplatNode;
+      if (!packed) name = av[0];
+      for (int j = !packed; j < an; j++) elems[ne++] = av[j];
     }
     int list = fwd_new_node_like(nt, sp, "ArrayNode");
     nt_node_set_arr(nt, list, "elements", elems, ne);
@@ -68483,11 +68521,17 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int blk = nt_ref(nt, sp, "block");
     int block_expr = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && !block_pass_is_callers(c, s, blk)
                    ? nt_ref(nt, blk, "expression") : -1;
-    int guarded = nt_kind(nt, name) != NK_SymbolNode, hold[3], nh = 0;
+    int hold[5], nh = 0, whole = -1;
+    if (packed) {
+      hold[nh++] = mms_hold(c, nt, sp, "l", list, &whole);
+      hold[nh++] = mms_hold(c, nt, sp, "f", mms_builtin(nt, nt_clone_subtree(nt, whole), "[]", nt_new_int(nt, 0)), &name);
+      hold[nh++] = mms_hold(c, nt, sp, "a", mms_builtin(nt, nt_clone_subtree(nt, whole), "drop", nt_new_int(nt, 1)), &list);
+    }
+    int guarded = nt_kind(nt, name) != NK_SymbolNode;
     /* (a name that is neither, `super([n, 1][0], 1)` or `super((x; n), ...)`: evaluated once, ahead of the rest) */
-    if (nt_kind(nt, sp) == NK_SuperNode && guarded && (block_expr >= 0 || nt_kind(nt, name) != NK_LocalVariableReadNode))
+    if (!packed && nt_kind(nt, sp) == NK_SuperNode && guarded && (block_expr >= 0 || nt_kind(nt, name) != NK_LocalVariableReadNode))
       hold[nh++] = mms_hold(c, nt, sp, "f", name, &name);
-    if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) {
+    if (!packed && ne > 0 && nt_kind(nt, sp) == NK_SuperNode) {
       int rewrites = 0, runs = 0;
       for (int j = 0; j < ne && guarded && !nh && !rewrites; j++) {
         rewrites = subtree_writes_var(c, elems[j], nt_str(nt, name, "name"), VW_LOCAL);
@@ -68529,6 +68573,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
     raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
+    if (packed) raise = disp_choose(nt, mms_builtin(nt, whole, "empty?", -1), mms_no_name_raise(nt, sp), raise);
     if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_pass_flag_set(nt, raise, NT_PF_MM_SUPER_RAISE);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
     int p = sp_par[i];
@@ -68548,7 +68593,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   }
   if (entry >= 0) {
     int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-    for (int j = entry_end - 2; j < entry_end; j++) {
+    for (int j = entry_at; j < entry_end; j++) {
       c->nscope[j] = c->nscope[bs[0]];
       if (c->node_cbody && j < c->node_cap && bs[0] < c->node_cap) c->node_cbody[j] = c->node_cbody[bs[0]];
     }
@@ -68657,16 +68702,7 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
     nt_mark_builtin_call(nt, rlen);
     int zq = fwd_new_call(nt, rlen, "==", nt_new_int(nt, 0));
     nt_mark_builtin_call(nt, zq);
-    int ae = fwd_new_node_like(nt, -1, "ConstantPathNode");
-    nt_node_set_str(nt, ae, "name", "ArgumentError");
-    nt_node_set_ref(nt, ae, "parent", -1);
-    int ra = fwd_new_node_like(nt, -1, "ArgumentsNode");
-    int rargs[2] = { ae, nt_new_frozen_str_like(nt, -1, "no method name given") };
-    nt_node_set_arr(nt, ra, "arguments", rargs, 2);
-    int no_id = fwd_new_call(nt, -1, "raise", -1);
-    nt_node_set_ref(nt, no_id, "arguments", ra);
-    nt_node_set_int(nt, no_id, "kernel_recv", 1);
-    body = disp_choose(nt, zq, no_id, body);
+    body = disp_choose(nt, zq, mms_no_name_raise(nt, -1), body);
   }
   return body;
 }

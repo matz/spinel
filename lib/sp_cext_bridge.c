@@ -1297,24 +1297,12 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
 }
 sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
 void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
-/* A C body run under a Ruby catch: its handles are released when it returns
- * and when a throw or a raise leaves it. */
+/* The body may store VALUEs in the caller's data. Use the enclosing C
+ * call's arena so those handles survive both return and rb_throw. */
 typedef struct { rb_block_call_func_t fn; VALUE tag, data; } CatchBody;
 static sp_RbVal catch_body(void *p) {
     CatchBody *body = p;
-    sp_cext_arena_mark mark = sp_cext_arena_enter();
-    const int roots = sp_gc_nroots;
-    jmp_buf frame;
-    if (setjmp(frame) != 0) {
-        CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_cext_arena_restore(mark); sp_gc_nroots = roots;
-        cext_exit_resume(left);
-    }
-    sp_exc_arm(frame);
-    VALUE result = body->fn(body->tag, body->data, 0, NULL, Qnil);
-    sp_RbVal value = sp_cext_rbval(result);
-    sp_exc_disarm(); sp_cext_arena_restore(mark);
-    return value;
+    return sp_cext_rbval(body->fn(body->tag, body->data, 0, NULL, Qnil));
 }
 static sp_RbVal catch_under(sp_RbVal tag, sp_RbVal (*fn)(void *), void *p) {
     if (!sp_cext_catch_fn || !sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");

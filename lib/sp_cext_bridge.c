@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_fiber.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1177,6 +1178,7 @@ VALUE rb_str_tmp_new(long len) {
     return rb_str_new(NULL,len);
 }
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
+int ruby_stack_check(void) { return sp_stack_headroom_low(); }
 void ruby_xfree(void *pointer) { free(pointer); }
 void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
     size_t alignment=_Alignof(max_align_t);

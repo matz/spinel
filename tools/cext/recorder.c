@@ -410,6 +410,7 @@ int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }
 long rb_num2long(VALUE v) { (void)v;DENIED("NUM2LONG"); }
 VALUE rb_obj_class(VALUE v) { (void)v;DENIED("rb_obj_class"); }
 const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
+VALUE rb_mod_name(VALUE klass) { (void)klass; DENIED("rb_mod_name"); }
 void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
 int rb_type(VALUE v) { (void)v;DENIED("rb_type"); }
 VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }

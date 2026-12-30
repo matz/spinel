@@ -34513,6 +34513,7 @@ static void bigl_intern_program(Compiler *c) {
 
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
+    buf_puts(b, "static const char *_sp_cext_mod_name(sp_Class c) { return sp_str_frozen_name(sp_class_name_or_nil(c)); }\n");
     buf_puts(b, "static sp_RbVal _sp_cext_class_lookup(const char *name) {\n");
     for (int q = 0; q < c->n_cext_classes; q++) {
       const char *alias = c->cext_classes[q].alias;
@@ -34592,6 +34593,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_dispatch_fn = _sp_cext_dispatch;\n"
                  "sp_cext_exception_new_fn = _sp_cext_exception_new;\n"
                  "sp_cext_class_lookup_fn = _sp_cext_class_lookup;\n"
+                 "sp_cext_mod_name_fn = _sp_cext_mod_name;\n"
                  "sp_cext_object_alloc_fn = _sp_cext_object_alloc;\n"
                  "sp_cext_data_class_fn = _sp_cext_data_class;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");

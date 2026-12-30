@@ -42,6 +42,7 @@ VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_cSymbol, rb_cNumeric;
 sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
+const char *(*sp_cext_mod_name_fn)(sp_Class);
 void *(*sp_cext_object_alloc_fn)(int);
 void *(*sp_cext_class_alloc_fn)(int);
 static sp_cext_extension *binding;
@@ -99,6 +100,12 @@ const char *rb_class2name(VALUE klass) {
         return sp_class_is_module_fn && sp_class_is_module_fn(attached) ? "Module" : "Class";
     }
     return class_name(klass);
+}
+VALUE rb_mod_name(VALUE klass) {
+    sp_RbVal value=sp_cext_rbval(klass);
+    if(value.tag!=SP_TAG_CLASS) rb_raise(rb_eTypeError,"class or module expected");
+    if(!sp_cext_mod_name_fn) sp_raise_cls("RuntimeError","C extension class name hook is missing");
+    return sp_cext_value(sp_box_nullable_str_new(sp_cext_mod_name_fn(sp_unbox_class(value))));
 }
 static VALUE lookup(const char *name) {
     if (!sp_cext_class_lookup_fn) sp_raise_cls("RuntimeError", "C extension class hook is missing");

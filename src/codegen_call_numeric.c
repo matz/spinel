@@ -1409,10 +1409,10 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
            range's width (every bit from lo up for an endless range); an int
            or a boxed Integer, as bigint_aref_field_type types it (#3156) */
         int trv = ++g_tmp, nar = bigint_aref_field_type(c, 1, argv) == TY_INT;
-        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); %s(sp_bigint_bit_range_of(_t%d, sp_range_ix(", trv, r, trv,
-                   nar ? "(sp_int)sp_bigint_to_int" : "sp_box_bigint", trv);
+        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); %s(_t%d, sp_range_ix(", trv, r, trv,
+                   nar ? "sp_bigint_bit_range_of_i" : "sp_box_bigint(sp_bigint_bit_range_of", trv);
         emit_expr(c, argv[0], b);
-        buf_puts(b, "))); })");
+        buf_puts(b, nar ? ")); })" : "))); })");
       }
       else {
         int trv = ++g_tmp, tn = ++g_tmp;
@@ -1442,8 +1442,8 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tst);
       emit_to_int_expr(c, argv[0], b);
       buf_printf(b, "; sp_int _t%d = ", tln); emit_to_int_expr(c, argv[1], b);
-      buf_printf(b, "; %s(sp_bigint_bit_range(_t%d, _t%d, _t%d)); })",
-                 bigint_aref_field_type(c, 2, argv) == TY_INT ? "(sp_int)sp_bigint_to_int" : "sp_box_bigint", trv, tst, tln);
+      if (bigint_aref_field_type(c, 2, argv) == TY_INT) buf_printf(b, "; sp_bigint_bit_range_i(_t%d, _t%d, _t%d); })", trv, tst, tln);
+      else buf_printf(b, "; sp_box_bigint(sp_bigint_bit_range(_t%d, _t%d, _t%d)); })", trv, tst, tln);
       break;
     }
     case BG_CLAMP: {

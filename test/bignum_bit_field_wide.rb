@@ -22,3 +22,9 @@ p z[2..], z[0, 70], z[-1, 3], z[0, -1]
 w = [y, 2][0]
 p w[0, 72], w[1..3]
 p((x[..3] rescue $!.class), x[..-1], (2**70)[..3])
+# a beginless range on a receiver known only at run time
+q = [2**70 + 182, 1][0]
+s = [182, 1][0]
+p q[..-1], q[..0], s[..-1], s[..0], (q[..1] rescue $!.class)
+# a narrow field at a negative start
+p x[-3, 8], y[-3, 8], (-x)[3, 8]

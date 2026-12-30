@@ -5970,6 +5970,10 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
    0 and a negative one masks nothing. */
 sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len);
 sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r);
+/* ...a field the program writes at most 31 bits wide, as an int: one shift, then a mask of the low word */
+sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len);
+sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r);
+uint64_t sp_bigint_low_u64(sp_Bigint *b);
 /* A stepped Range materialized into an Array ((..10).step(2).to_a): its
    walk starts from the begin, nil for a beginless one, CRuby's TypeError
    (a Float walk converts it first). The step has been read by then. */

@@ -9671,7 +9671,6 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   return 0;
 }
 
-/* An arithmetic, comparison, equality or bit operator by its operands' kinds, and a Bignum receiver (infer_call_inner's rules, in their order) */
 /* Is a Bignum's `n[arg]` a bit field, arg an Integer Range, rather than one bit? */
 int bigint_aref_is_field(Compiler *c, int arg) {
   return arg >= 0 && infer_type(c, arg) == TY_RANGE;
@@ -9694,6 +9693,7 @@ TyKind bigint_aref_field_type(Compiler *c, int argc, const int *argv) {
   }
   return w >= 0 && w <= 31 ? TY_INT : TY_POLY;
 }
+/* An arithmetic, comparison, equality or bit operator by its operands' kinds, and a Bignum receiver (infer_call_inner's rules, in their order) */
 static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind *out) {
   if (recv >= 0 && argc == 1 && is_arith_op(name)) {
     if (rt == TY_STRING) {

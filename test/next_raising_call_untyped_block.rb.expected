@@ -1,0 +1,22 @@
+"undefined method 'zork' for an instance of Integer"
+3
+"undefined method 'zork' for an instance of Integer"
+4
+"undefined method 'zork' for an instance of Integer"
+"ab"
+"undefined method 'zork' for an instance of Integer"
+1
+"undefined method 'zork' for an instance of Integer"
+1
+"undefined method 'zork' for an instance of Integer"
+"2.5"
+"undefined method 'zork' for an instance of Integer"
+"s"
+"undefined method 'zork' for an instance of Integer"
+[:a]
+NoMethodError
+6
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError

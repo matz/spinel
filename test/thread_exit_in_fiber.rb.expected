@@ -1,0 +1,13 @@
+[:inner, :outer, :thread]
+false
+nil
+[:inner, :outer, :thread]
+nil
+false
+:after
+1
+false
+false
+false
+false
+at_exit

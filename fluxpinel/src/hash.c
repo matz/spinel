@@ -545,6 +545,21 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       return 1;
     }
   }
+  /* methods of Enumerable with a count or a start value, and uniq: the
+     Array of the pairs takes them */
+  int first = FX_IS("first");
+  if (first && argc > 1)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..1)", argc));
+  if (argc != 1 && (FX_IS("take") || FX_IS("drop")))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+  if (!blk && (FX_IS("take") || FX_IS("drop") || (argc == 0 && FX_IS("uniq")) ||
+               (argc == 1 && (first || FX_IS("min") || FX_IS("max") || FX_IS("sum"))))) {
+    sp_RbVal a = sp_box_poly_array(fx_seq_array(r));
+    SP_GC_ROOT_RBVAL(a);
+    /* (Enumerable#first is worded as take, Array#first is not) */
+    *out = fx_send(a, first ? "take" : name, argc, argv);
+    return 1;
+  }
   if (argc == 1 && !blk && FX_IS("default=")) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
     sp_gc_wb(m);

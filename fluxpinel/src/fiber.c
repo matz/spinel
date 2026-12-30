@@ -1082,8 +1082,24 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     }
     if (FX_IS("current") && argc == 0) { *out = fx_thread_box(sp_Thread_current()); return 1; }
     if (FX_IS("main") && argc == 0) { *out = sp_box_obj(sp_Thread_main(), SP_BUILTIN_THREAD); return 1; }
-    if (FX_IS("kill") && argc == 1 && fx_is_fx_object(argv[0]) && fx_queue_kind(fx_class_of(argv[0])) == 9) {
-      *out = fx_send(argv[0], "kill", 0, NULL);
+    /* Thread.exit and Thread.kill use Thread#kill. A Fiber has its own
+       kill method, but Thread.kill accepts only a Thread. */
+    if (FX_IS("exit")) {
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      *out = sp_poly_thread_kill(sp_box_obj(sp_Thread_current(), SP_BUILTIN_THREAD));
+      return 1;
+    }
+    if (FX_IS("kill")) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      sp_RbVal t = argv[0];
+      if (fx_is_fx_object(t) && fx_queue_kind(fx_class_of(t)) == 9) {
+        *out = fx_send(t, "kill", 0, NULL);
+        return 1;
+      }
+      if (t.tag != SP_TAG_OBJ || t.cls_id != SP_BUILTIN_THREAD || !t.v.p)
+        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected VM/thread)",
+                                             t.tag == SP_TAG_OBJ && t.cls_id == SP_BUILTIN_FIBER ? "fiber" : fx_conv_name(t)));
+      *out = sp_poly_thread_kill(t);
       return 1;
     }
     if (FX_IS("stop") && argc == 0) { FX_UNLOCKED(sp_Thread_stop()); *out = sp_box_nil(); return 1; }
@@ -1349,6 +1365,13 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   if (kind == 7 && (!strcmp(name, "==") || !strcmp(name, "eql?") || !strcmp(name, "hash"))) return 0;
   if (!ne && !fx_native_hit(kind, name)) return 0;
   SP_GC_ROOT_RBVAL(self);
+  /* respond_to? asks the class of the program as well: for an Enumerator that
+     is Object's own, for an OpenStruct what the held one has no yes for */
+  if ((kind == 6 || kind == 7) && !strcmp(name, "respond_to?")) {
+    if (kind == 7 || (argc != 1 && argc != 2)) return 0;
+    if (!fx_builtin_call(fx_queue_inner(self), name, argc, argv, blk, out)) return 0;
+    return sp_poly_truthy(*out);
+  }
   if (kind == 2 && !strncmp(name, "max", 3)) return 0;
   /* (what a Queue that is not initialized answers) */
   if ((kind == 2 || kind == 3) && !argc && !fx_ivar_defined(self, sp_sym_intern("queue"))) {
@@ -1656,6 +1679,14 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       if (argc != 2) fx_arity_error(argc, 2, 0, 0);
       sp_sym k = fx_thread_key(argv[0], name);
       *out = sp_Thread_tvar_set(t, k, argv[1]);
+      return 1;
+    }
+    /* the group: thread_group.rb of the builtins keeps the threads of each */
+    if (FX_IS("group")) {
+      sp_RbVal groups;
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      if (!fx_const_lookup(L.object, sp_sym_intern("ThreadGroup"), &groups)) return 0;
+      *out = fx_send(groups, "__of", 1, &r);
       return 1;
     }
     if (FX_IS("thread_variables")) {

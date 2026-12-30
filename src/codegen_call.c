@@ -1283,8 +1283,13 @@ emit:;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
   if (rs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
-  buf_printf(g_pre, "!sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
-             "\"instance_eval of a proc spinel could not trace to %s\");\n", rc, tp, class_ruby_name(c, rc));
+  /* (the object's own class: a method a subclass inherits runs the block its caller made for the subclass;
+     an exception's struct holds no class id) */
+  char oc[64];
+  if (class_has_subclass(c, rc) && !class_is_exc_subclass(c, rc)) snprintf(oc, sizeof oc, "_t%d ? (int)_t%d->cls_id : %d", ts, ts, rc);
+  else snprintf(oc, sizeof oc, "%d", rc);
+  buf_printf(g_pre, "!sp_class_le_ids(%s, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
+             "\"instance_eval of a proc spinel could not trace to %s\");\n", oc, tp, class_ruby_name(c, rc));
   char self[24];
   snprintf(self, sizeof self, "_t%d", ts);
   /* (a literal that reads its self at run time takes the receiver boxed:
@@ -4346,7 +4351,11 @@ int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, 
   unsigned char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   int n = collect_constants_walk(c, ci, inherit, out, shown, max, 0, seen);
   free(seen);
-  return n;
+  if (n >= max) return n;   /* (the caller asks again with a larger list) */
+  int w = 0;   /* (the module desugar_hook_param_defs made is none of the program's constants) */
+  for (int k = 0; k < n; k++)
+    if (strncmp(shown[k], "__spinel_hook_defs_", 19)) { out[w] = out[k]; shown[w++] = shown[k]; }
+  return w;
 }
 
 /* eval(string) / Kernel.eval(string) compiling an arbitrary runtime string is a
@@ -11881,10 +11890,13 @@ int brk_wrapper_light(Compiler *c, int id) {
    back to the setjmp scope), so a local read across the wrapper needs
    volatile unless the iterator is one known to splice the block as a
    plain loop: a builtin container walk by name, or an inlined yielding
-   user method (whose breaks are gotos by construction). */
+   user method (whose breaks are gotos by construction). Not one that calls
+   super: the parent's body is spliced too, under its own ensure or rescue. */
 int brk_wrapper_surely_light(Compiler *c, int id) {
   if (!brk_wrapper_light(c, id)) return 0;
-  if (call_user_yield_mi(c, id) >= 0 || cplan_user(c, id).dispatch == CP_PER_ARM) return 1;
+  int mi = call_user_yield_mi(c, id);
+  if (mi >= 0) return !scope_calls_super(c, mi);
+  if (cplan_user(c, id).dispatch == CP_PER_ARM) return 1;
   const char *nm = nt_str(c->nt, id, "name");
   static const char *const plain[] = {
     "each", "each_with_index", "each_with_object", "each_index", "each_key", "each_value",
@@ -11924,10 +11936,12 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* (a lazy chain's fused each answers nil, and its receiver has no value) */
   /* A switch between reopened methods, or between a method and its
      overrides in the subclasses, also produces the selected method's
-     value, even when their return types differ. */
+     value, even when their return types differ. So does one on a boxed
+     receiver, whose each records its answer in the walk (boxed_walk below). */
   int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
                                    (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
                                    (wp.via == UC_INST && (wp.dispatch == CP_SWITCH || wp.dispatch == CP_PER_ARM)) ||
+                                   (wrecv >= 0 && repr_of(c, wrecv).kind == RK_BOXED && !is_each_name(wname)) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  !cplan_sub_over_builtin(c, id) &&
@@ -17665,7 +17679,10 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
           if (!declared) continue;
         }
       }
-      else if (!call_attr_target(c, id, k, vnm, CT_ATTR, NULL)) continue;
+      /* (Enumerable's own method, which the builtin arms answer, where the class makes it protected) */
+      else if (!call_attr_target(c, id, k, vnm, CT_ATTR, NULL) &&
+               !(core_method_vis("Enumerable", vnm, 0, NULL) > 0 && comp_enum_reaches(c, k) > 0 &&
+                 cplan_method_vis(c, id, k, vnm, 0, NULL) == SP_VIS_PROTECTED)) continue;
       /* undefined unless a class below the `undef` declares the reader
          again, or an alias of that name (comp_is_undeffed_in_chain stops
          only at a method; a reader is not inherited past an `undef`, so a
@@ -18929,7 +18946,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
   int tk_map = argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
                (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"));
-  int sum_init = g_spread_blk_arm && argc == 1 && sp_streq(name, "sum");
+  int sum_init = g_spread_blk_arm && argc == 1 && is_sum_name(name);
   if (literal && ((argc && !tk_map && !sum_init) || rt != TY_POLY || comp_safe_nav(c, id))) return 0;
   if (!literal && argc && !tk_map && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
@@ -20805,9 +20822,9 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
         buf_puts(b, ")))");
       }
       /* a module a builtin's reopening or a guarded (conditional/method-body)
-         mixin includes: ask the ancestor walk, which reads those reopenings
-         and link cells */
-      if (!exact && (builtin_reopen_includes_module(c, cid) || guarded))
+         mixin includes, or main extends: ask the ancestor walk, which reads
+         those reopenings and link cells */
+      if (!exact && (builtin_reopen_includes_module(c, cid) || guarded || main_extends_module(c, cid)))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", v, cid);
       /* the program reopens a builtin module (`module Comparable; def m;
          end`): a builtin value that includes it (3, "s", [1]) has no
@@ -24012,6 +24029,20 @@ static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
   return 1;
 }
 void emit_call(Compiler *c, int id, Buf *b) {
+  const char *ext_name = NULL;
+  int ext_recv = ext_sub_receiver(c, id, &ext_name);
+  if (ext_recv >= 0 && g_arm.ext_recv != ext_recv) {
+    int ahead = ext_sub_ahead(c, ext_recv);
+    if (ahead) {
+      buf_puts(b, "({ ");
+      emit_ext_sub_asked(c, ext_recv, ext_name, 1, b);
+    }
+    int tok = view_push_ext_recv(ext_recv, ahead ? NULL : ext_name);
+    emit_call(c, id, b);
+    view_pop(c, tok);
+    if (ahead) buf_puts(b, "; })");
+    return;
+  }
   if (emit_regexp_mixin_raise(c, id, b)) return;
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);
@@ -27696,7 +27727,7 @@ static int emit_const_user_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (yields) return emit_inline_expr(c, id, b);
-  if (own >= 0) {
+  if (own >= 0 && class_body_self_ci(c, recv) < 0) {
     int argc;
     const int *argv = call_args(nt, id, &argc);
     return emit_bare_sibling_cmethod_arm(c, id, nt, view_swap_name(c, id), argc, argv, b);
@@ -28281,6 +28312,7 @@ static int emit_call_match_tilde_arms(Compiler *c, int id, const char *name, int
     return 0;
   if (sp_streq(name, "[]") && argc == 1) {
     TyKind a0 = repr_as_ty(c, argv[0]);
+    if (a0 == TY_RANGE || nt_kind(nt, argv[0]) == NK_RangeNode) return 0;
     if (a0 == TY_SYMBOL || a0 == TY_STRING) {
       int tm = subtree_may_allocate(c, argv[0]) ? ++g_tmp : 0;
       if (tm) buf_printf(b, "({ sp_MatchData *_t%d = sp_re_last_matchdata(); SP_GC_ROOT(_t%d); sp_MatchData_aref_name(_t%d, ", tm, tm, tm);

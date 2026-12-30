@@ -1,0 +1,20 @@
+Array
+true
+"#<RuntimeError: m>"
+"m (RuntimeError)"
+["app.rb:1"]
+["app.rb:1"]
+:backtrace
+m
+Array
+true
+"#<Failure: m>"
+"m (Failure)"
+["app.rb:1"]
+["app.rb:1"]
+:backtrace
+m
+#<Report>
+[]
+"report"
+"m"

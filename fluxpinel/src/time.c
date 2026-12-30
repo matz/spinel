@@ -365,6 +365,28 @@ static FxMethod *fx_time_user_cmp(sp_RbVal r) {
   return fx_reopened_builtins && !fx_timesub_of(r) ? fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>")) : NULL;
 }
 
+/* The ordering of elements by sort, min and max. A nil from the
+   program's <=> ends the comparison, including for two Times. */
+static int fx_time_builtin_cmp(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p) {
+    FxMethod *m = fx_time_user_cmp(a);
+    if (!m) return 0;
+    SP_GC_ROOT_RBVAL(a);
+    SP_GC_ROOT_RBVAL(b);
+    sp_RbVal v = fx_class_cmp_int(fx_invoke(m, a, 1, &b));
+    *ok = v.tag == SP_TAG_INT;
+    *c = *ok ? v.v.i : 0;
+    return 1;
+  }
+  return fx_kernel_hooks.builtin_cmp && fx_kernel_hooks.builtin_cmp(a, b, c, ok);
+}
+
+static int fx_hook_builtin_cmp(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) {
+  int handled;
+  FX_HOOKED(handled = fx_time_builtin_cmp(a, b, c, ok));
+  return handled;
+}
+
 /* Equality of a Time with a program <=>: returns 0 when this pair is
    already active in an equality comparison, unwinding cleanly on exceptions. */
 static int fx_time_eq_cmp(sp_RbVal r, sp_RbVal v, FxMethod *m) {

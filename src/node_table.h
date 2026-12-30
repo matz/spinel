@@ -1328,6 +1328,7 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
 #define NT_PF_DISP_RECV_DESC       (UINT64_C(1) << 60)
 #define NT_PF_RAISE_EXC_CALL       (UINT64_C(1) << 61)
 #define NT_PF_FWD_NIL_TESTED       (UINT64_C(1) << 62)
+#define NT_PF_PRINTF_WAIT         (UINT64_C(1) << 63)  /* a splatted bare printf whose self may have one of its own */
 void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */

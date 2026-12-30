@@ -2122,7 +2122,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      it for a block form whose block runs a sub! or gsub! of its own: that
      one clears the flag between this match and the answer. A C local does. */
   StrTransform *transform = view_str_transform(c, id);
-  int tsm = transform && transform->own_match ? ++g_tmp : 0;
+  int tsm = !transform || !transform->own_match ? 0 : transform->match_decl ? transform->match_decl : ++g_tmp;
   /* a poly value is unboxed through sp_poly_recv_s to the same `const char *`
      the typed String receiver emits directly; one that is no String is
      CRuby's NoMethodError, where its #to_s rendering was substituted */
@@ -2276,7 +2276,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* (a gsub's: a sub leaves what its block matched) */
   int tkm = !once && block_may_set_match(c, block) ? ++g_tmp : 0;
   if (tkm) { emit_indent(g_pre, g_indent); emit_kept_match(tkm, g_pre); buf_puts(g_pre, "\n"); }
-  if (tsm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = 0;\n", tsm); }
+  if (tsm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s_t%d = 0;\n", transform->match_decl ? "" : "int ", tsm); }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
   if (polypat) {
     emit_indent(g_pre, g_indent + 1);
@@ -2436,7 +2436,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "sum")) return 0;
+  if (!is_sum_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   /* concrete typed arrays keep the tuned integer/float/string path below */
@@ -2527,7 +2527,7 @@ int emit_sum_block_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "sum")) return 0;
+  if (!is_sum_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   return emit_sum_block_over(c, id, recv, block, b);
@@ -6864,7 +6864,8 @@ static void emit_collect_typed_filter_body(Compiler *c, int block, const int *bb
     emit_elem_entry(g_pre, 0, array_kind_ty(rk), rk, "push", "_o");
     buf_printf(g_pre, "(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", tres, k, trecv, ti);
   }
-  else if (p0 && !boxed_cell && !splat_bound) {
+  /* A range yields its original element even if the block reassigns p0. */
+  else if (!range_recv && p0 && !boxed_cell && !splat_bound) {
     if (rk && typed_elem_is_handle(array_kind_ty(rk))) {
       int p0_h = use_shadow ? sh_h : (as_handle || (clv0 && repr_of_slot(c, clv0).handle));
       int p0_poly = !use_shadow && !as_handle && clv0 && clv0->type == TY_POLY;
@@ -8660,14 +8661,17 @@ static int rbs_param_misfit(Compiler *c, const LocalVar *p, int provided, TyKind
          (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt));
 }
 
-/* The raise of such an argument; `tail` is the parameter's C value after it. */
-static void emit_rbs_param_misfit(Compiler *c, int provided, TyKind pt, const char *tail, Buf *out) {
+/* A nilable parameter takes its nil value (tail) when the argument
+   holds nil at run time. A bool has no nil value. */
+static void emit_rbs_param_misfit(Compiler *c, int provided, TyKind pt, int nilable, const char *tail, Buf *out) {
   const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
                    : conv_cls_name_of(c, pt);
   int tv = ++g_tmp;
   buf_printf(out, "({ sp_RbVal _t%d = ", tv);
   emit_boxed(c, provided, out);
-  buf_printf(out, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
+  if (nilable && pt != TY_BOOL) buf_printf(out, "; if (_t%d.tag != SP_TAG_NIL) ", tv);
+  else buf_puts(out, "; ");
+  buf_printf(out, "sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
                   "sp_poly_class_name(_t%d))); %s; })", want, tv, tail);
 }
 
@@ -8966,7 +8970,7 @@ static void emit_arg_provided_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
   }
   if (oint_kind(pt) && slot_is_oint(p)) {
     if (at != TY_NIL && at != TY_POLY && !ty_is_numeric(at) && rbs_param_misfit(c, p, provided, at, pt))
-      emit_rbs_param_misfit(c, provided, pt, oint_nil(pt), out);
+      emit_rbs_param_misfit(c, provided, pt, p->rbs_nilable, oint_nil(pt), out);
     else emit_oint_expr(c, provided, pt, out);
     return;
   }
@@ -9014,7 +9018,7 @@ static void emit_arg_provided_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
   }
   if (pt == TY_STRING) { emit_str_expr(c, provided, out); return; }
   if (rbs_param_misfit(c, p, provided, at, pt)) {
-    emit_rbs_param_misfit(c, provided, pt, raise_tail_value_c(c, pt), out);
+    emit_rbs_param_misfit(c, provided, pt, p->rbs_nilable, raise_tail_value_c(c, pt), out);
     return;
   }
   emit_obj_upcast_prefix(c, pt, at, out);

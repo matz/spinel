@@ -1,0 +1,60 @@
+[:flat_map, Array]
+[:any?, :boolean]
+[:all?, :boolean]
+[:count, Integer]
+[:group_by, Hash]
+[:partition, Array]
+[:take_while, Array]
+[:drop_while, Array]
+[:find_none, NilClass]
+[:nested, Array]
+[:flat_map, Array]
+[:any?, :boolean]
+[:all?, :boolean]
+[:count, Integer]
+[:group_by, Hash]
+[:partition, Array]
+[:take_while, Array]
+[:drop_while, Array]
+[:find_none, NilClass]
+[:nested, Array]
+flat_map: undefined method 'flat_map' for class Bare
+any?: undefined method 'any?' for class Bare
+all?: undefined method 'all?' for class Bare
+count: undefined method 'count' for class Bare
+group_by: undefined method 'group_by' for class Bare
+partition: undefined method 'partition' for class Bare
+take_while: undefined method 'take_while' for class Bare
+drop_while: undefined method 'drop_while' for class Bare
+find_none: undefined method 'find' for class Bare
+nested: undefined method 'flat_map' for class Bare
+flat_map: undefined method 'flat_map' for module Plain
+any?: undefined method 'any?' for module Plain
+all?: undefined method 'all?' for module Plain
+count: undefined method 'count' for module Plain
+group_by: undefined method 'group_by' for module Plain
+partition: undefined method 'partition' for module Plain
+take_while: undefined method 'take_while' for module Plain
+drop_while: undefined method 'drop_while' for module Plain
+find_none: undefined method 'find' for module Plain
+nested: undefined method 'flat_map' for module Plain
+[:flat_map, [1, 1, nil, nil, 3, 3]]
+[:any?, true]
+[:all?, false]
+[:count, 2]
+[:group_by, {Integer => [1, 3], NilClass => [nil]}]
+[:partition, [[1, 3], [nil]]]
+[:take_while, [1]]
+[:drop_while, [nil, 3]]
+[:find_none, nil]
+[:nested, [1, 3]]
+[:flat_map, [[1, 2], [1, 2]]]
+[:any?, true]
+[:all?, true]
+[:count, 1]
+[:group_by, {Array => [[1, 2]]}]
+[:partition, [[[1, 2]], []]]
+[:take_while, [[1, 2]]]
+[:drop_while, []]
+[:find_none, nil]
+[:nested, [[1, 2]]]

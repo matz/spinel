@@ -136,11 +136,11 @@ void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv)
       an_builtin_reopen_owner(c, id, CORE_FILE, name) < 0)
     buf_printf(b, " || sp_poly_io_lines_p(_t%d)", tv);
   /* to_h's block walks a Struct's or Data's members too, where its class
-     has no to_h of its own, and an OpenStruct's */
+     has no to_h of its own (nor a member of the name), and an OpenStruct's */
   if (name && sp_streq(name, "to_h")) {
     if (sp_feature_required("ostruct")) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OPENSTRUCT", tv);
     for (int k = 0; k < c->nclasses; k++)
-      if ((c->classes[k].is_struct || c->classes[k].is_data) && call_target(c, id, k, name, CT_METHODS, NULL) < 0)
+      if ((c->classes[k].is_struct || c->classes[k].is_data) && !call_answers(c, id, k, name, 0, NULL))
         buf_printf(b, " || _t%d.cls_id == %d", tv, k);
   }
   buf_puts(b, nil_to_h ? ")))" : ")");
@@ -4067,6 +4067,23 @@ static void emit_poly_cases_arr_index_intersect(Compiler *c, int id, int cop, co
   }
 }
 
+/* On a miss, use the argument temps for the default and the key. A plain
+   read preserves the key object. Repeating a call would run its effects twice. */
+static void emit_poly_fetch_absent(Compiler *c, const PolyTemps *T, TyKind trt, Buf *b) {
+  char tn[32];
+  if (T->argc == 2) {
+    snprintf(tn, sizeof tn, "_t%d", T->atmp[1]);
+    if (T->ret == TY_POLY) emit_poly_temp_boxed(c, T, 1, tn, b);
+    else buf_puts(b, tn);
+    return;
+  }
+  snprintf(tn, sizeof tn, "_t%d", T->atmp[0]);
+  buf_printf(b, "(sp_exc_stage_recv(_t%d), ", T->tv);
+  emit_key_not_found_open(c, T->argv[0], b);
+  if (subtree_is_pure_read(c, T->argv[0])) emit_boxed(c, T->argv[0], b);
+  else emit_poly_temp_boxed(c, T, 0, tn, b);
+  buf_printf(b, "), %s)", T->ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));
+}
 static void emit_poly_hash_get_or_fetch(Compiler *c, const PolyTemps *T, int is_fetch, TyKind trt,
                                         const char *getx, const char *hasx, Buf *b) {
   buf_printf(b, " _t%d = ", T->tr);
@@ -4075,8 +4092,7 @@ static void emit_poly_hash_get_or_fetch(Compiler *c, const PolyTemps *T, int is_
   else emit_unbox_text(c, trt, getx, b);
   if (is_fetch) {
     buf_puts(b, " : ");
-    emit_poly_fetch_absent(c, T->argc, T->atmp, T->argc == 2 ? T->atmp_ty[1] : TY_UNKNOWN,
-                           T->argc == 2 && T->atmp_h && T->atmp_h[1], T->argv[0], T->ret, trt, b);
+    emit_poly_fetch_absent(c, T, trt, b);
   }
   buf_puts(b, "; break;");
 }
@@ -4109,8 +4125,7 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
       else if (ret == TY_POLY) emit_hash_val_box_text(c, ht, hx, strarg, b);
       else buf_puts(b, getx);
       buf_puts(b, " : ");
-      emit_poly_fetch_absent(c, T->argc, T->atmp, T->argc == 2 ? T->atmp_ty[1] : TY_UNKNOWN,
-                             T->argc == 2 && T->atmp_h && T->atmp_h[1], T->argv[0], ret, trt, b);
+      emit_poly_fetch_absent(c, T, trt, b);
       buf_puts(b, "; break;");
     }
     char getx[220], hasx[220];
@@ -4130,8 +4145,7 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
     else buf_printf(b, "sp_poly_to_i(%s)", getx);
     if (is_fetch) {
       buf_puts(b, " : ");
-      emit_poly_fetch_absent(c, T->argc, T->atmp, T->argc == 2 ? T->atmp_ty[1] : TY_UNKNOWN,
-                             T->argc == 2 && T->atmp_h && T->atmp_h[1], T->argv[0], ret, trt, b);
+      emit_poly_fetch_absent(c, T, trt, b);
     }
     buf_puts(b, "; break;");
     char getx2[220], hasx2[220];

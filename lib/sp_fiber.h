@@ -205,6 +205,7 @@ int  sp_fiber_pending_interrupt(const char *err);   /* Thread.pending_interrupt?
    target (#8702, see lib/sp_fiber.c). */
 int  sp_fiber_inject_hold(sp_Fiber *f);
 void sp_fiber_inject_release(sp_Fiber *f, int kind);
+SP_NORETURN void sp_fiber_raise_kill_main(void);
 SP_NORETURN void sp_fiber_raise_kill_self(void);
 
 /* A C stack that ran out is CRuby's SystemStackError, and a program that

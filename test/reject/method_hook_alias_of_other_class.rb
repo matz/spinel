@@ -8,7 +8,7 @@ class Other
 end
 class K
   def self.hook(n)
-    return if n.start_with?("w_")
+    return if n.to_s.sum.zero?
     r = define_method("w_#{n}") { 1 }
     p r
   end

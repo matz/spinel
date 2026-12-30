@@ -547,40 +547,6 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* Emit a `fetch`-miss KeyError raise carrying MRI's "key not found: <key>"
-   text. The key node is boxed so sp_raise_key_not_found can inspect any key
-   type; re-evaluating it on the (aborting) miss path is harmless. */
-static void emit_key_not_found(Compiler *c, int key_node, Buf *b) {
-  emit_key_not_found_open(c, key_node, b);
-  emit_boxed(c, key_node, b);
-  buf_puts(b, ")");
-}
-
-/* Emit the else-branch of a poly-Hash `fetch` dispatched through the poly value
-   switch: the caller's default (fetch(k, dflt)) or a KeyError raise (fetch(k)),
-   coerced to the dispatch's result-temp representation (poly, or the scalar
-   `trt`). `dty` is the C type the default's temp atmp[1] was declared with
-   (only read when argc == 2), which boxes it as the switch's default arm
-   does: a default with no type of its own (an empty `[]` or `{}`) is held
-   boxed already, and boxing it again by the node's type ran it for effect
-   and answered nil. `key_node` is the fetched key (argv[0]) for the
-   KeyError message. */
-void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, int dty_h,
-                            int key_node, TyKind ret, TyKind trt, Buf *b) {
-  if (argc == 2) {
-    char dn[32]; snprintf(dn, sizeof dn, "_t%d", atmp[1]);
-    if (ret == TY_POLY) emit_boxed_repr(c, repr_rendered(c, dty, dty_h), dn, b);
-    else buf_puts(b, dn);
-  }
-  else {
-    buf_puts(b, "(");
-    emit_key_not_found(c, key_node, b);
-    buf_puts(b, ", ");
-    buf_puts(b, ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));
-    buf_puts(b, ")");
-  }
-}
-
 /* Can the value of node, held as t, be a nil that t's slot keeps as NULL
    (a Symbol's as its nil id)? A user object's is asked by its own arms. */
 /* (a Time is nil only in a local no write has reached, or one a write of
@@ -2543,6 +2509,13 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
    forward, empty for a method that takes no keywords) and the `&` are left
    out of that reading. Any other length is CRuby's ArgumentError. */
 static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf *b);   /* below */
+/* ...or, each after a `||`, an instance of a program class whose `name` is Enumerable's, walked by the class's each */
+static void bi_enum_class_tests(Compiler *c, const char *name, int tv, Buf *b) {
+  if (core_method_vis("Enumerable", name, 0, NULL) <= 0) return;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_enum_reaches(c, k) > 0 && !cplan_undefined(c, k, 0, name) && cplan_enum_helper_hook(c, k, "__enum_to_a").mi >= 0)
+      buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, k);
+}
 /* the Enumerable predicates, whose one argument is a pattern: on the universal names' route */
 static int spread_pattern_pred(const char *name) {
   return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
@@ -2672,8 +2645,13 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   Buf arms; memset(&arms, 0, sizeof arms);
   int any = 0;
   /* (keywords a builtin takes as a Hash are one of its counts) */
-  int counted = kw >= 0 && spread_keywords_count(name), n0 = lo - counted < 0 ? 0 : lo - counted;
-  for (int n = pat_only && n0 < 1 ? 1 : n0; n <= hi - counted; n++) {
+  int counted = kw >= 0 && spread_keywords_count(name);
+  /* (blo..bhi: the counts taken where the block is there. inject takes none with one, and at least one without) */
+  int blo = lo, bhi = hi;
+  if (keep_blk && !uni && !kfn) builtin_span_join_block(name, &blo, &bhi);
+  int n0 = blo - counted < 0 ? 0 : blo - counted;
+  for (int n = pat_only && n0 < 1 ? 1 : n0; n <= bhi - counted; n++) {
+    int blk_only = n + counted < lo || n + counted > hi;
     /* the text conversions with no argument: the runtime's own answer for
        the value (re-entered, the emission folds the empty forward) */
     if (n == 0 && kw < 0 && (sp_streq(name, "inspect") || sp_streq(name, "to_s")) &&
@@ -2729,7 +2707,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int sv_ca = g_arm.count_arm;
     if (!uni && ret == TY_POLY) g_arm.count_arm = 1;
     int sv_sb = g_spread_blk_arm;
-    for (int w = bare && gone; w < 1 + bare; w++) {
+    for (int w = bare && gone; w < 1 + (bare && !blk_only); w++) {
       g_spread_blk_arm = keep_blk && !w;
       if (!g_spread_blk_arm) nt_node_set_ref(nt, id, "block", -1);
       /* (an Enumerator, in a call typed as the program's method answers: no builtin value is among its receivers) */
@@ -2743,12 +2721,12 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     nt_node_set_ref(nt, id, "block", blk);
     view_unbind(slot);
     if (ok[1]) buf_printf(&arms, " if (_t%d->len == %d && !(%s)) {%s }", atmp[0], n, gone ? "0" : held.p, one[1].p);
-    if (ok[0]) buf_printf(&arms, " if (_t%d->len == %d) {%s }", atmp[0], n, one[0].p);
+    if (ok[0] && blk_only && held.p) buf_printf(&arms, " if (_t%d->len == %d && (%s)) {%s }", atmp[0], n, held.p, one[0].p);
+    else if (ok[0]) buf_printf(&arms, " if (_t%d->len == %d) {%s }", atmp[0], n, one[0].p);
     any |= ok[0] | ok[1];
     free(one[0].p); free(one[1].p);
   }
-  free(held.p);
-  if (!any) { free(arms.p); return 0; }
+  if (!any) { free(held.p); free(arms.p); return 0; }
   if (label) buf_puts(b, " default:");
   /* (a receiver of a class with no such builtin raises NoMethodError
      before its arguments are counted, as the generic entry has it) */
@@ -2758,6 +2736,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     if (no > 0) {
       buf_puts(b, " if (!(");
       for (int k = 0; k < no; k++) { if (k) buf_puts(b, " || "); bi_generic_owner_test(own[k], name, tv, b); }
+      bi_enum_class_tests(c, name, tv, b);
       buf_printf(b, ")) { sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break; }", name, tv);
     }
   }
@@ -2765,8 +2744,13 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   if (uni && !pspan)
     buf_printf(b, " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld) for %s\","
                   " (long long)_t%d->len)); break;", c_fmt_text(name), atmp[0]);
-  /* (CRuby's message for a count outside the counts the builtins take) */
-  else buf_printf(b, " sp_raise_arity(_t%d->len%s, %d, %d, 0); break;", atmp[0], counted ? " + 1" : "", lo, hi);
+  /* (CRuby's message for a count outside the counts the builtins take, with a block or without) */
+  else {
+    if (held.p && (blo != lo || bhi != hi))
+      buf_printf(b, " if (!(%s)) sp_raise_arity(_t%d->len%s, %d, %d, 0);", held.p, atmp[0], counted ? " + 1" : "", lo, hi);
+    buf_printf(b, " sp_raise_arity(_t%d->len%s, %d, %d, 0); break;", atmp[0], counted ? " + 1" : "", blo, bhi);
+  }
+  free(held.p);
   free(arms.p);
   return 1;
 }
@@ -4288,6 +4272,7 @@ static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
       bi_generic_owner_test(own[k], name, tv, &db);
     }
     if (no <= 0) buf_puts(&db, "0");
+    bi_enum_class_tests(c, name, tv, &db);
     buf_puts(&db, ")");
     /* nor an instance of an Array, Hash or String subclass, boxed as its
        builtin: CRuby's builtin calls the subclass's own methods (an `each`
@@ -5584,6 +5569,22 @@ static int poly_dispatch_name_taken(Compiler *c, int id, const char *name) {
   return user_answers_call(c, id, name) || poly_cmethod_collision(c, id, name);
 }
 
+/* An argument error never reads the machine Integer payload, so a
+   Bignum can share the reopening's error arm. */
+static void emit_poly_method_key(Compiler *c, int id, const PolyPlan *plan, int tv, const char *name, Buf *b) {
+  if (plan->flags & PPF_KEY_PRIM) {
+    int k = comp_core_class(c, CORE_INTEGER);
+    for (int i = 0; k >= 0 && i < plan->n; i++) {
+      const PolyArm *a = &plan->arm[i];
+      if (a->key == k && a->kind == PA_ARITY && a->mi >= 0) {
+        buf_printf(b, "_t%d.tag == SP_TAG_BIGINT ? %d : ", tv, k);
+        break;
+      }
+    }
+  }
+  emit_poly_plan_key(c, id, plan->flags & ~PPF_SEEN, tv, name, b);
+}
+
 static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
                                       int recv, int argc, Buf *b) {
   PolySpecials0 ps;
@@ -5617,7 +5618,7 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   emit_poly_prearms0_blk(c, id, name, &ps, ret, tv, tr, blk_tmp0, b);
   emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
   emit_poly_bigint_prearm(c, id, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
-  buf_puts(b, "switch ("); emit_poly_plan_key(c, id, form, tv, name, b); buf_puts(b, ") {");
+  buf_puts(b, "switch ("); emit_poly_method_key(c, id, &pform, tv, name, b); buf_puts(b, ") {");
   if (g_plan_check) { pa_resume(pa_frame0); pa_flags(form); }
   emit_poly_user_arms0(c, id, name, argc, ret, tv, tr, blk_tmp0, &pform, b);
   emit_poly_enum_includer_arms0(c, id, name, ret, tv, tr, blk_tmp0, &pform, b);
@@ -6025,7 +6026,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     emit_poly_bigint_prearm(c, id, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
   buf_puts(b, "switch (");
   size_t sw_start = b->len;
-  emit_poly_plan_key(c, id, form, D.tv, name, b);
+  emit_poly_method_key(c, id, &pform, D.tv, name, b);
   buf_puts(b, ") {");
   if (g_plan_check) { pa_resume(pa_frame); pa_flags(form); }
   { PolyUserArgs U = { argc, ps.pos_argc, ps.kwh, D.kw.kwall, D.kw.kwall_any, ps.kw_pos, ps.has_splat_arg,

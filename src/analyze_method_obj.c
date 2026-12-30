@@ -2360,6 +2360,7 @@ static int bam_dyn_class_cmethod(Compiler *c, int id, int recv) {
   /* (an instance variable every store gives one class binds that class's method, method_obj_lookup) */
   int ik = class_ivar_static_ci(c, recv);
   if (ik >= 0 && call_target(c, id, ik, sym, CT_CAPTURE | CT_CMETHOD, NULL) >= 0) return 0;
+  if (is_new_name(sym)) return 1;
   return cplan_any_cmethod_at(c, -1, sym);
 }
 
@@ -2646,6 +2647,21 @@ static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out)
 static int bam_main_guarded_capture(Compiler *c, int id, const char *sym);
 /* Receiverless `method(:sym)` capture: Kernel builtin forwarding wrappers, class-method
    `const_get`/`const_defined?`, or attaching an implicit `SelfNode` for Object/Module readers. */
+/* A bare `method :get` in the body of a class with its own `def self.method`: written on self, it calls that. */
+static int bam_body_own_method(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!cplan_any_cmethod_at(c, id, "method")) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  if ((s && s->def_node >= 0) || id >= c->node_cap || c->node_cbody[id] < 0) return 0;
+  int sn = nt_new_node(nt, "SelfNode");
+  if (sn < 0) return 0;
+  comp_grow_node_arrays(c);
+  c->nscope[sn] = c->nscope[id];
+  c->node_cbody[sn] = c->node_cbody[id];
+  if (class_self_user_cmethod(c, id, sn, "method") < 0) return 0;
+  nt_set_self_receiver(nt, id, sn);
+  return 1;
+}
 static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst_pre) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *ksym = method_sym_arg(c, id);
@@ -3192,6 +3208,8 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     nfwd = BAM_VARIADIC;
   if (p->poly_self && !p->binop && !p->passed && untraced) {
     nfwd = BAM_VARIADIC;
+    /* Class#new forwards the caller's keywords to initialize. */
+    if (!p->imcap && is_new_name(sym)) p->sites_kw = 1;
     /* (a run-time name's arm splats into each candidate of the name, and no splat binds a `...` list's __fwd slots: such
        a name's arm is sized by the sites, keywords too, or the whole program is refused) */
     int arm = !p->imcap && nt_int(nt, id, "dyn_of", -1) >= 0;
@@ -3717,11 +3735,12 @@ int desugar_builtin_method_obj(Compiler *c) {
     if (!nm || !(sp_streq(nm, "method") || imcap)) continue;
     if (nt_int(nt, id, "bam_typed_arm", 0) || nt_int(nt, id, "mm_target", 0)) continue;
     int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 && nm[0] == 'm' && bam_body_own_method(c, id)) { changed = 1; continue; }
+    if (cplan_self_user(c, id, recv) >= 0 || (recv >= 0 && cplan_const_user(c, id, recv, 1).mi >= 0)) continue;   /* (the class's own method of the name) */
     if (recv < 0 && !imcap) {
       if (bam_desugar_receiverless(c, id, nm, kst_of[q])) changed = 1;
       continue;
     }
-    if (imcap && (cplan_self_user(c, id, recv) >= 0 || (recv >= 0 && cplan_const_user(c, id, recv, 1).mi >= 0))) continue;   /* (the class's own instance_method) */
     const char *sym = method_sym_arg(c, id);
     if (nt_int(nt, id, "bam_shares", 0)) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
@@ -4213,7 +4232,16 @@ static int conv_to_a_wanted(Compiler *c) {
    A class with no #to_a, and one that has a #to_a or #to_ary for a part of the run alone, gets one too, which the switches of those two call
    where the def has not run yet or is taken away (emit_conv_row_mm). Where a method the helper asks may have no def
    when a value converts, a test of its version cell stands around the question (conv_mm_body). */
-static const char *const conv_mm_gone_names[] = { "to_a", "to_ary", NULL };
+static const char *const conv_mm_gone_names[] = { "to_a", "to_ary", "deconstruct", NULL };
+/* #deconstruct, which an array pattern calls where respond_to?(:deconstruct, true) says so: a class gets a helper for
+   it only where the program answers that question, and with no answer it is no conversion */
+static int conv_mm_is_pattern(const char *x) { return sp_streq(x, "deconstruct"); }
+static int conv_deconstruct_wanted(Compiler *c) {
+  int na, nf;
+  nt_nodes_of_kind(c->nt, NK_ArrayPatternNode, &na);
+  nt_nodes_of_kind(c->nt, NK_FindPatternNode, &nf);
+  return na || nf;
+}
 /* May an instance of class k, or of a class below it, be without the `name` its chain has a def of? */
 static int conv_mm_gone(Compiler *c, int k, const char *name) {
   for (int i = 0; i < c->nclasses; i++)
@@ -4241,6 +4269,7 @@ static int conv_mm_body(Compiler *c, int k, const char *x, int q, int asked) {
   static const char *const conv_mm_asks[] = { "respond_to?", RESPOND_TO_MISSING_NAME, NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   const char *ask = conv_mm_asks[q];
+  if (!ask && !asked && conv_mm_is_pattern(x)) return conv_mm_none(nt);
   if (!ask) {
     int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE);
     /* (called, not spliced: one helper for each conversion, each a copy of the whole method_missing, made a
@@ -4315,7 +4344,8 @@ int desugar_conv_method_missing(Compiler *c) {
   if (conv_mm_to_proc_wanted(c)) names[nn++] = "to_proc";
   int bridge = nn;
   for (int i = 0; conv_mm_gone_names[i]; i++)
-    if (elab_method_versions(c, conv_mm_gone_names[i]) > 0 || (sp_streq(conv_mm_gone_names[i], "to_a") && conv_to_a_wanted(c)))
+    if (conv_mm_is_pattern(conv_mm_gone_names[i])) { if (conv_deconstruct_wanted(c)) names[nn++] = conv_mm_gone_names[i]; }
+    else if (elab_method_versions(c, conv_mm_gone_names[i]) > 0 || (sp_streq(conv_mm_gone_names[i], "to_a") && conv_to_a_wanted(c)))
       names[nn++] = conv_mm_gone_names[i];
   if (!nn) return changed;
   int sym = warn_category_may_convert(c);   /* (#to_sym's is warn's alone) */
@@ -4336,7 +4366,8 @@ int desugar_conv_method_missing(Compiler *c) {
       snprintf(hname, sizeof hname, "__mmc %s", x);
       MethodLookup attr = { .def_class = -1 };
       int has = call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr) || comp_builtin_owner(c, k, x);
-      if (w >= bridge && !conv_mm_gone(c, k, x)) has |= !sp_streq(x, "to_a") || cplan_enum_to_a_hook(c, k).mi >= 0;
+      if (conv_mm_is_pattern(x)) has |= !(rtm || rt) || ci->is_struct || ci->is_data;
+      else if (w >= bridge && !conv_mm_gone(c, k, x)) has |= !sp_streq(x, "to_a") || cplan_enum_to_a_hook(c, k).mi >= 0;
       else if (w >= bridge) has = 0;
       if (has) continue;
       /* (the helper this pass made in an earlier round) */

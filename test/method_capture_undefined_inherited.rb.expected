@@ -1,0 +1,62 @@
+Stone:
+:zap
+:zip
+:zup
+:stone_zap
+:stone_zip
+:stone_zup
+Pebble:
+NameError: undefined method 'zap' for class 'Pebble'
+NameError: undefined method 'zip' for class 'Pebble'
+:zup
+NameError: undefined method 'zap' for class 'Pebble'
+NameError: undefined method 'zip' for class 'Pebble'
+:stone_zup
+Grain:
+NameError: undefined method 'zap' for class 'Grain'
+:zip
+:zup
+NameError: undefined method 'zap' for class 'Grain'
+:grain_zip
+:stone_zup
+Sand:
+:zap
+:zip
+:zup
+:stone_zap
+:stone_zip
+:stone_zup
+Failure:
+:zap
+:zip
+:zup
+:failure_zap
+:failure_zip
+:failure_zup
+Undone:
+NameError: undefined method 'zap' for class 'Undone'
+NameError: undefined method 'zip' for class 'Undone'
+:zup
+NameError: undefined method 'zap' for class 'Undone'
+NameError: undefined method 'zip' for class 'Undone'
+:failure_zup
+Below:
+NameError: undefined method 'zap' for class 'Below'
+:zip
+:zup
+NameError: undefined method 'zap' for class 'Below'
+:below_zip
+:failure_zup
+Removed:
+:zap
+:zip
+:zup
+:failure_zap
+:failure_zip
+:failure_zup
+:zap
+NameError: undefined method 'zap' for class 'Undone'
+NameError: undefined method 'zap' for class 'Below'
+:zap
+NameError: undefined method 'zap' for class 'Pebble'
+NameError: undefined method 'zap' for class 'Grain'

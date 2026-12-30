@@ -2890,10 +2890,10 @@ owns the socket, and gives each line to the session.
   code runs the builtin method.
   - Where the class has a method of the name (its own, one of a module, or
     an `undef`), the call is an error (`fx_hook_ext_sub`):
-    `NotImplementedError`, with the message "compiled code does not call
-    Title#upcase: the class is one of a script, and the call runs the
-    builtin method". A call of any other name runs the builtin method, as
-    in CRuby.
+    `NotImplementedError`, with the message "compiled code runs
+    String#upcase on an object of Title, not Title#upcase of the script:
+    give the method of the script another name". A call of any other name
+    runs the builtin method, as in CRuby.
   - spinel writes the check ahead of each call on a boxed receiver, when
     the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
     It costs one test of a flag, which the first class of this kind sets.

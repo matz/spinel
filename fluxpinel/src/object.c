@@ -2988,9 +2988,11 @@ static void fx_hook_ext_sub_u(sp_RbVal v, const char *name) {
   const sp_sym nm = sp_sym_intern(name);
   const FxMethod *m = fx_find_method(k, nm);
   if (m ? m->owner->cls_id < FX_CLS_BASE : !fx_undef_in(k, nm, 0)) return;
+  const char *base = fx_builtin_base(k)->name;
   sp_raise_cls("NotImplementedError",
-               sp_sprintf("compiled code does not call %s#%s: the class is one of a script, and the call runs the builtin method",
-                          m ? m->owner->name : k->name, name));
+               m ? sp_sprintf("compiled code runs %s#%s on an object of %s, not %s#%s of the script: give the method of the script another name",
+                              base, name, k->name, m->owner->name, name)
+                 : sp_sprintf("compiled code runs %s#%s on an object of %s, where the script has the method undefined", base, name, k->name));
 }
 static void fx_hook_ext_sub(sp_RbVal v, const char *name) {
   FX_HOOKED(fx_hook_ext_sub_u(v, name));

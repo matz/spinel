@@ -11473,10 +11473,6 @@ static int proc_implicit_it(Compiler *c, int create) {
   int bpn = proc_numbered_params_node(c, create);
   return (int)nt_int(c->nt, bpn >= 0 ? bpn : create, "implicit_it", 0);
 }
-int proc_params_node(Compiler *c, int create) {
-  int ov = view_proc_params(c, create);
-  return ov >= 0 ? ov : a_proc_params_node(c, create);
-}
 const char *proc_param_name(Compiler *c, int create, int idx) {
   /* A numbered parameter IS a positional parameter of the proc; it just hangs
      off a NumberedParametersNode with no `requireds` list. Answering NULL here
@@ -11507,20 +11503,6 @@ const char *proc_rest_name(Compiler *c, int create) {
   NodeKind rk = nt_kind(c->nt, r);
   if (rk != NK_RestParameterNode) return NULL;
   return nt_str(c->nt, r, "name");
-}
-int proc_has_rest(Compiler *c, int create) {
-  int pn = proc_params_node(c, create);
-  if (pn < 0) return 0;
-  int r = nt_ref(c->nt, pn, "rest");
-  if (r < 0) return 0;
-  NodeKind rk = nt_kind(c->nt, r);
-  return rk == NK_RestParameterNode;
-}
-int proc_post_count(Compiler *c, int create) {
-  int pn = proc_params_node(c, create);
-  if (pn < 0) return 0;
-  int n = 0; nt_arr(c->nt, pn, "posts", &n);
-  return n;
 }
 static const char *proc_post_name(Compiler *c, int create, int idx) {
   int pn = proc_params_node(c, create);

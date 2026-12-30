@@ -18,6 +18,7 @@
 #include "call_plan.h"
 #include "timing.h"
 #include "value_origin.h"
+#include "view_state.h"
 #include "value_pos.h"
 #include "builtin_names.h"
 #include "holder.h"
@@ -144,6 +145,24 @@ int a_proc_params_node(Compiler *c, int create) {
   int block = k == NK_BlockNode ? create : nt_ref(nt, create, "block");
   int bp = block >= 0 ? nt_ref(nt, block, "parameters") : -1;
   return bp < 0 ? -1 : nt_ref(nt, bp, "parameters");
+}
+int proc_params_node(Compiler *c, int create) {
+  int ov = view_proc_params(c, create);
+  return ov >= 0 ? ov : a_proc_params_node(c, create);
+}
+int proc_has_rest(Compiler *c, int create) {
+  int pn = proc_params_node(c, create);
+  if (pn < 0) return 0;
+  int r = nt_ref(c->nt, pn, "rest");
+  if (r < 0) return 0;
+  NodeKind rk = nt_kind(c->nt, r);
+  return rk == NK_RestParameterNode;
+}
+int proc_post_count(Compiler *c, int create) {
+  int pn = proc_params_node(c, create);
+  if (pn < 0) return 0;
+  int n = 0; nt_arr(c->nt, pn, "posts", &n);
+  return n;
 }
 int a_proc_body(Compiler *c, int create) {
   NodeKind k = nt_kind(c->nt, create);

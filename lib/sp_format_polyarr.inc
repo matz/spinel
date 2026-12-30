@@ -14,6 +14,20 @@ static const char *sp_fmt_digits(const char **pp, const char *pend, int prec, in
   *pp = p;
   return p >= pend ? "malformed format string - %*[0-9]" : NULL;
 }
+/* Encoding propagation for sprintf / String#%: the output begins with fmt's
+   encoding; an ASCII-only argument leaves it unchanged, a non-ASCII argument
+   in the other encoding adopts that encoding when the output so far is ASCII
+   only and raises Encoding::CompatibilityError otherwise. */
+static inline void sp_fmt_enc_step(int *enc, int *acc_non_ascii,
+                                   const char *part, size_t part_len,
+                                   int part_bin, int part_a7) {
+  if (part_len == 0 || part_a7 || sp_bytes_all_ascii(part, part_len)) return;
+  if (part_bin != *enc) {
+    if (*acc_non_ascii) sp_str_enc_incompatible(*enc);
+    *enc = part_bin;
+  }
+  *acc_non_ascii = 1;
+}
 SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
   /* a %p or %s formats by inspect / to_s, which allocate: a list the call
      made for this (an Array of Floats boxed for it) was freed partway */
@@ -42,7 +56,9 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       held = buf = _nb; cap = _nc; \
     } \
   } while (0)
-  int anybin = 0;   /* a BINARY %s argument makes the result BINARY, as CRuby's format does */
+  int enc = sp_str_is_binary(fmt);
+  int acc_non_ascii = 0;
+  int fmt_a7 = sp_str_is_ascii7(fmt);
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
      references in one format string (#3723): `used` is the last sequential
      argument taken, -1 after a numbered one and -2 after a named one, and
@@ -68,6 +84,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
     if (*p != '%') {
       const char *pct = (const char *)memchr(p, '%', (size_t)(pend - p));
       size_t run = pct ? (size_t)(pct - p) : (size_t)(pend - p);
+      if (!acc_non_ascii && !fmt_a7 && !sp_bytes_all_ascii(p, run)) acc_non_ascii = 1;
       SP_FMT_ENSURE(run);
       memcpy(buf + out, p, run);
       out += run; p += run; continue;
@@ -87,8 +104,8 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         sv = sp_poly_to_s(v);
         if (!sv) sv = "";
       }
-      if (sp_str_is_binary(sv)) anybin = 1;
       size_t svl = sp_str_byte_len(sv);
+      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl, sp_str_is_binary(sv), sp_str_is_ascii7(sv));
       SP_FMT_ENSURE(svl);
       if (svl) memcpy(buf + out, sv, svl);
       out += svl;
@@ -446,7 +463,6 @@ else if (conv == 's' || conv == 'p') {
          conversion over the inspect text (C's %p is a pointer). */
       const char *sv = (conv == 's') ? (text ? text : sp_poly_to_s(v)) : sp_poly_inspect(v);
       if (!sv) sv = "";
-      if (conv == 's' && sp_str_is_binary(sv)) anybin = 1;
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
          or a precision fell in the middle of a multibyte character (`%.1s` of
          "日本" cut it in half, `%-6s` padded it by its byte count), it stops at
@@ -456,6 +472,7 @@ else if (conv == 's' || conv == 'p') {
          is its own (an embedded NUL is a byte of the string, #4632). The '0',
          '+', ' ' and '#' flags mean nothing to a String. */
       size_t svl = sp_str_byte_len(sv);
+      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl, sp_str_is_binary(sv), sp_str_is_ascii7(sv));
       if (sl == 2) {
         SP_FMT_ENSURE(svl);
         if (svl) memcpy(buf + out, sv, svl);
@@ -572,7 +589,7 @@ else {
   char *r;
   if (held && cap - out <= out / 4) { r = (char *)held; sp_str_set_len(r, out); }   /* (held is buf here; gcc takes buf for sb) */
   else { r = sp_str_alloc(out); if (out) memcpy(r, buf, out); }
-  if (anybin) sp_str_mark_binary(r);
+  if (enc == 1) sp_str_mark_binary(r);
   return r;
 #undef SP_FMT_ENSURE
 #undef SP_FMT_FAIL

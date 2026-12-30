@@ -1,0 +1,25 @@
+[[], "UTF-8"]
+[[97], "UTF-8"]
+[[0], "UTF-8"]
+[[255], "ASCII-8BIT"]
+[[], "ASCII-8BIT"]
+[[97, 32, 32, 32], "UTF-8"]
+[[97], "ASCII-8BIT"]
+[[195, 169], "UTF-8"]
+[[255], "ASCII-8BIT"]
+[[52, 50], "ASCII-8BIT"]
+[[195, 169, 97], "UTF-8"]
+"Encoding::CompatibilityError"
+"Encoding::CompatibilityError"
+[[255, 97], "ASCII-8BIT"]
+"Encoding::CompatibilityError"
+[[34, 92, 120, 70, 70, 34], "UTF-8"]
+[[34, 195, 169, 34], "UTF-8"]
+"Encoding::CompatibilityError"
+[[195, 169, 255], "UTF-8"]
+[[255, 195, 169], "ASCII-8BIT"]
+"UTF-8"
+"ASCII-8BIT"
+"ASCII-8BIT"
+"UTF-8"
+"Encoding::CompatibilityError"

@@ -29,6 +29,7 @@ enum { EXT_NONE, EXT_BOX, EXT_TEXT, EXT_BYTES, EXT_LIST };
 static int ext_answers_given(Compiler *c, int id) {
   static const char *const self[] = { "<<", "concat", "replace", "insert", "prepend", "force_encoding", "clear", "freeze",
     "itself", "then", "yield_self", "tap", "+@", NULL };
+  static const char *const plain[] = { "to_s", "to_str", "join", NULL };
   const NodeTable *nt = c->nt;
   id = nt_paren_single(nt, id);
   NodeKind k = nt_kind(nt, id);
@@ -37,7 +38,7 @@ static int ext_answers_given(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   const char *name = nt_str(nt, id, "name");
   if (cplan_user(c, id).mi >= 0 || recv < 0) return 1;
-  if (!name || sp_streq(name, "to_s") || sp_streq(name, "to_str") || sp_streq(name, "join")) return 0;
+  if (!name || str_in(name, plain)) return 0;
   return repr_as_ty(c, recv) != TY_STRING || str_in(name, self) || name[strlen(name) - 1] == '!';
 }
 static int ext_sub_kind(Compiler *c, int recv) {
@@ -264,7 +265,13 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
   static const char *const keeps[] = { "to_enum", "enum_for", "lazy", "method", "public_method", "extend",
     "instance_variable_set", "singleton_class", "define_singleton_method", "instance_eval", "instance_exec", "then",
     "yield_self", "tap", "send", "__send__", "public_send", "cycle", NULL };
-  /* the ones of a builtin class that only read an argument */
+  /* a copy, and what is plain in CRuby too */
+  static const char *const copies[] = { "dup", "clone", NULL };
+  static const char *const hash_copies[] = { "merge", NULL };
+  static const char *const plain[] = { "to_a", "to_h", NULL };
+  static const char *const flattens[] = { "flatten", NULL };
+  static const char *const prints[] = { "p", "print", NULL };
+  /* the ones of a builtin class that only read an argument, and puts */
   static const char *const reads[] = { "+", "-", "&", "|", "concat", "==", "!=", "<=>", "zip", "product", "difference", "union",
     "intersection", "intersect?", "merge", "merge!", "update", "replace", "puts", NULL };
   Compiler *c = ext_reads.c;
@@ -325,11 +332,11 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
         if (nt_ref(nt, up, "receiver") != id || !name || str_in(name, keeps) || cplan_user(c, up).mi >= 0) break;
         if (copied) sp_namelist_add(&w->names, name, 8);
         size_t len = strlen(name);
-        if (sp_streq(name, "dup") || sp_streq(name, "clone") || (sp_streq(name, "merge") && ty_is_hash(repr_as_ty(c, id)))) {
+        if (str_in(name, copies) || (str_in(name, hash_copies) && ty_is_hash(repr_as_ty(c, id)))) {
           if (copied) { ext_walk_value(w, up, EXT_RECOPY); return; }
           continue;
         }
-        if (sp_streq(name, "to_a") || sp_streq(name, "to_h")) {
+        if (str_in(name, plain)) {
           if (copied && nt_ref(nt, up, "block") < 0) ext_walk_value(w, up, EXT_PLAIN);
           return;
         }
@@ -346,7 +353,7 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
       case NK_ArrayNode: {   /* (`[a, b].flatten` hands out the elements) */
         int on = ext_reads.par[up];
         if (on >= 0 && ty_is_array(repr_as_ty(c, id)) && nt_kind(nt, on) == NK_CallNode && nt_ref(nt, on, "receiver") == up &&
-            sp_streq(nt_str(nt, on, "name"), "flatten") && !nt_call_args(nt, on, &n)) return;
+            str_in(nt_str(nt, on, "name"), flattens) && !nt_call_args(nt, on, &n)) return;
         break;
       }
       case NK_ArgumentsNode: {
@@ -375,14 +382,14 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
         const char *name = nt_str(nt, call, "name");
         int recv = nt_ref(nt, call, "receiver");
         if (!name) break;
-        if (recv < 0 && (sp_streq(name, "p") || sp_streq(name, "print"))) {
-          if (copied) sp_namelist_add(&w->names, *name == 'p' && !name[1] ? "inspect" : "to_s", 8);
-          if (sp_streq(name, "print")) return;
+        if (recv < 0 && str_in(name, prints)) {
+          int print = name[1] != 0;
+          if (copied) sp_namelist_add(&w->names, print ? "to_s" : "inspect", 8);
+          if (print) return;
           if (nt_arr(nt, up, "arguments", &n), n == 1) { id = call; up = call; continue; }
           break;
         }
-        if (str_in(name, reads) && (recv < 0) == sp_streq(name, "puts") &&
-            (recv < 0 || repr_of(c, recv).kind != RK_BOXED)) return;
+        if (str_in(name, reads) && (recv < 0 ? *name == 'p' && name[1] == 'u' : repr_of(c, recv).kind != RK_BOXED)) return;
         break;
       }
       default: break;

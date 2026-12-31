@@ -638,7 +638,7 @@ static int object_call_ivar(Compiler *c, int call, ClassInfo **out, int *mi) {
 /* An array mutator that answers its receiver, so `a.push(v)` is `a`. */
 static int self_mutator_call(const char *nm) {
   static const char *const N[] = { "<<", "push", "append", "unshift", "prepend", "insert",
-                                   "fill", "concat", NULL };
+                                   "fill", "concat", "replace", NULL };
   return str_in(nm, N);
 }
 
@@ -849,9 +849,9 @@ static int splat_elem_nilable(Compiler *c, VoWalk *w, int v, int depth) {
 }
 
 /* What array mutation `call` (`<<`, push, append, unshift, prepend,
-   insert, `[]=`, fill, concat) stores: -1 when it is none of them, 1 when
+   insert, `[]=`, fill, concat, replace) stores: -1 when it is none of them, 1 when
    it can leave a nil gap, else 0. Both writes store the operands in
-   [*from, *to) -- each an Array whose elements land when *elems (concat, a
+   [*from, *to) -- each an Array whose elements land when *elems (concat, replace, a
    slice's `[]=` given an Array), each one value otherwise. A splice, a
    range write, insert and fill pad a gap before a start past the end with
    nil, so they count unless the start is provably in range: a computed
@@ -896,7 +896,7 @@ int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to,
     gap = (frng || an > fa + 1) && !index_write_in_range(c, call, frng ? range_write_start(c, fx) : fx);
     *to = blk ? 0 : 1;
   }
-  else if (is_concat_name(nm)) *elems = 1;
+  else if (is_concat_name(nm) || sp_streq(nm, "replace")) *elems = 1;
   return gap;
 }
 
@@ -1632,6 +1632,8 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
         if (tail >= 0) return nullable_int_value(c, tail) ? VO_STOP_1 : VO_STOP_0;
         int ca = nt_ref(nt, v, "arguments"); int an = 0;
         const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+        if (an == 1 && ty_is_array(infer_type(c, av[0])))
+          return vo_walk_node(w, av[0], depth + 1) ? VO_STOP_1 : VO_STOP_0;
         return (an >= 2 && nullable_int_value(c, av[1])) ? VO_STOP_1 : VO_STOP_0;
       }
     }

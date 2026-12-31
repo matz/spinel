@@ -83901,15 +83901,15 @@ static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n
    the receiver, so Symbol#== (identity) tells an omitted argument, and an
    argument's own == is never called; the call is the builtin's (bs_bcall),
    so a program that reopens Symbol#== does not reach it either. */
-static int pdl_absent_guard(BsB *b, const char *pname, int v, long long line) {
+static int pdl_absent_test(BsB *b, const char *pname) {
   int sym2 = bs_new(b, "SymbolNode");
   if (sym2 < 0) return -1;
   nt_node_set_str(b->nt, sym2, "value", PDL_ABSENT_SYM);
   int rd = bs_read(b, pname);
-  int pred = bs_bcall(b, sym2, "==", &rd, 1);   /* the builtin's, not a reopened Symbol#== */
-  /* A default that reads its own parameter (`name = name || "anon"`) sees nil in CRuby, not the marker: the
-     parameter is set to nil first. A default sees no later parameter (it is not a local yet), so only its own
-     name needs this. */
+  return bs_bcall(b, sym2, "==", &rd, 1);
+}
+static int pdl_bind_guard(BsB *b, int pred, const char *pname, int v, long long line) {
+  /* A default that reads its own parameter sees nil, not the marker. */
   const char *self_name[1] = { pname };
   int clear = pdl_body_reads(b->nt, v, self_name, 1) ? bs_write(b, pname, bs_new(b, "NilNode")) : -1;
   int bind = bs_write(b, pname, v);
@@ -83917,15 +83917,15 @@ static int pdl_absent_guard(BsB *b, const char *pname, int v, long long line) {
   if (clear >= 0) then_ids[nthen++] = clear;
   then_ids[nthen++] = bind;
   int guard = bs_if(b, pred, then_ids, nthen, NULL, 0);
-  if (!b->ok || rd < 0 || pred < 0 || bind < 0 || guard < 0) return -1;
+  if (!b->ok || pred < 0 || bind < 0 || guard < 0) return -1;
   if (clear >= 0) nt_node_set_int(b->nt, clear, "node_line", line);
   nt_node_set_int(b->nt, pred, "node_line", line);
   nt_node_set_int(b->nt, bind, "node_line", line);
   nt_node_set_int(b->nt, guard, "node_line", line);
   return guard;
 }
-/* a default whose value is a literal: no side effect, so where it runs does
-   not matter, and it stays at the call site */
+/* A literal default has no effects, but a bare super in an earlier
+   default can still observe when the parameter is bound. */
 static int pdl_literal_default(const NodeTable *nt, int v) {
   switch (nt_kind(nt, v)) {
   case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
@@ -83936,7 +83936,7 @@ static int pdl_literal_default(const NodeTable *nt, int v) {
   }
 }
 /* Defaults needing the method's own locals run in parameter order in
-   the callee. Literal defaults can stay at the call site. For $_,
+   the callee. For $_,
    desugar_lastline_frame_local also supplies a local to initialize:
      def m(x = ($_ = a), y = b)
        -> def m(x = :__sp_absent, y = :__sp_absent)
@@ -83947,8 +83947,9 @@ static int pdl_literal_default(const NodeTable *nt, int v) {
    failure leaves the method as it was. */
 static int pdl_move_defaults(NodeTable *nt, int def, const char *init_local) {
   int ps[256]; int np = rd_params(nt, def, ps, 256);
-  int pro[257]; int npro = 0;
-  int moved[256], syms[256]; int nmoved = 0;
+  int pro[1 + 2 * 256]; int npro = 0;
+  int moved[256], syms[256], guards[256]; int nmoved = 0;
+  int forwards = 0, serial = 0;
   BsB b = { nt, 1, def };
   if (init_local) {
     int init = bs_write(&b, init_local, bs_new(&b, "NilNode"));
@@ -83960,16 +83961,34 @@ static int pdl_move_defaults(NodeTable *nt, int def, const char *init_local) {
         nt_kind(nt, ps[i]) != NK_OptionalKeywordParameterNode) continue;
     int v = nt_ref(nt, ps[i], "value");
     const char *pname = nt_str(nt, ps[i], "name");
-    if (v < 0 || !pname || pdl_literal_default(nt, v)) continue;
+    if (v < 0 || !pname) continue;
+    /* Bare super reads even the parameters whose defaults have yet to
+       run. Later positional literals are unbound too. Literal keyword
+       defaults arrive with the supplied keywords. */
+    if (pdl_literal_default(nt, v) && (!forwards || nt_kind(nt, ps[i]) == NK_OptionalKeywordParameterNode)) continue;
+    if (!forwards && nt_subtree_has_kind(nt, v, NK_ForwardingSuperNode)) forwards = 1;
     long long line = nt_int(nt, ps[i], "node_line", 0);
     int sym = bs_new(&b, "SymbolNode");
     if (sym < 0) return 0;
     nt_node_set_str(nt, sym, "value", PDL_ABSENT_SYM);
-    int guard = pdl_absent_guard(&b, pname, v, line);
-    if (guard < 0) return 0;
-    pro[npro++] = guard;
+    int pred = pdl_absent_test(&b, pname);
+    if (forwards) {
+      /* Record omission separately so super sees nil and a later
+         default still runs in its own turn. Keep supplied values. */
+      char flag[64];
+      do {
+        snprintf(flag, sizeof flag, "__pdl_missing_%d", serial++);
+      } while (nt_scope_has_local(nt, def, flag));
+      int save = bs_write(&b, flag, pred);
+      int clear = bs_write(&b, pname, bs_new(&b, "NilNode"));
+      pro[npro++] = bs_if(&b, save, &clear, 1, NULL, 0);
+      pred = bs_read(&b, flag);
+    }
+    guards[nmoved] = pdl_bind_guard(&b, pred, pname, v, line);
+    if (guards[nmoved] < 0) return 0;
     moved[nmoved] = ps[i]; syms[nmoved++] = sym;
   }
+  for (int i = 0; i < nmoved; i++) pro[npro++] = guards[i];
   int nbody = bs_prepend(&b, def, pro, npro);
   if (nbody < 0 || !b.ok) return 0;
   for (int k = 0; k < nmoved; k++) nt_node_set_ref(nt, moved[k], "value", syms[k]);
@@ -84002,17 +84021,17 @@ static int pdl_needs_frame(const NodeTable *nt, int def, int node, int depth) {
 }
 /* What a default spelled at the call site cannot do, which the method's frame does: a `return` (out of the method,
    or out of a lambda the default builds: either runs as well in the frame), `yield` and `block_given?` (the block
-   the call passes, not the caller's) */
+   the call passes), and bare `super` (the method's current parameter bindings). */
 static int pdl_needs_callee(const NodeTable *nt, int node) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return 0;
-  if (k == NK_ReturnNode || k == NK_YieldNode) return 1;
-  /* (`block_given?` or `self.block_given?`, not where the program defines a method of the name, which the
-     call may reach) */
+  if (k == NK_ReturnNode || k == NK_YieldNode || k == NK_ForwardingSuperNode) return 1;
   /* Only the selected method knows its definition and the name the
      call used. A caller filling the default has a different frame. */
   if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && is_current_method(nt_str(nt, node, "name"))) return 1;
+  /* (`block_given?` or `self.block_given?`, not where the program defines a method of the name, which the
+     call may reach) */
   if (k == NK_CallNode && yic_is_block_given(nt, node)) return 1;
   int child;
   for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
@@ -84086,7 +84105,7 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
     }
     int sym = bs_new(&b, "SymbolNode");
     if (sym >= 0) nt_node_set_str(nt, sym, "value", PDL_ABSENT_SYM);
-    int guard = pdl_absent_guard(&b, pname, v, line);
+    int guard = pdl_bind_guard(&b, pdl_absent_test(&b, pname), pname, v, line);
     if (sym < 0 || guard < 0) continue;
     pro[npro++] = guard;
     nt_node_set_ref(nt, ps[i], "value", sym);

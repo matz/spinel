@@ -1,0 +1,8 @@
+later
+[0, [:to_ary, true, true], 8, 3]
+later
+[:b, 8]
+[:b, nil]
+later
+[[1, nil, nil, nil], 9, 8]
+[[1, nil, nil, 4], 9, 4]

@@ -1207,7 +1207,8 @@ static int emit_poly_collection_method(Compiler *c, int id, const char *name, in
     if (wb) buf_puts(b, ")");
     return 1;
   }
-  if (is_pop_shift(name) && argc == 1) {
+  /* (a splat, kept whole beside a method of the program's, is spread by the dispatch's default) */
+  if (is_pop_shift(name) && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) {
     if (repr_as_ty(c, argv[0]) == TY_BOOL) {
       Buf qv = {0};
       buf_puts(&qv, "sp_poly_queue_pop_flag("); emit_expr(c, recv, &qv);
@@ -1338,6 +1339,7 @@ int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
    any key instead, for a `**kwrest` that takes one (kwrest_any_key). */
 static void emit_kwh_sym_fill(Compiler *c, int th, const PolyKw *kw, Scope *skip_kw, int any, Buf *out) {
   const NodeTable *nt = c->nt;
+  if ((!kw || (kw->kwall < 0 && kw->kwn == 0)) && skip_kw && skip_kw->kwrest_idx >= 0) emit_kw_left_out(c, skip_kw, any, th, out);
   if (!kw) return;
   if (kw->kwall >= 0) {
     if (any && kw->kwall_any) buf_printf(out, " sp_PolyPolyHash_update(_t%d, _t%d);", th, kw->kwall);
@@ -1345,6 +1347,11 @@ static void emit_kwh_sym_fill(Compiler *c, int th, const PolyKw *kw, Scope *skip
     else if (kw->kwall_any)
       buf_printf(out, " sp_kwrest_merge_poly(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH));", th, kw->kwall);
     else buf_printf(out, " sp_SymPolyHash_update(_t%d, _t%d);", th, kw->kwall);
+    if (c->bivar_table) {   /* (kwall has instance variables where it is `**h` alone) */
+      char tn[24];
+      snprintf(tn, sizeof tn, "_t%d", kw->kwall);
+      emit_kw_lone_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, th, kw->kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, tn, out);
+    }
     int pn = skip_kw && skip_kw->def_node >= 0 ? nt_ref(nt, skip_kw->def_node, "parameters") : -1;
     int kn = 0; const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
     for (int k = 0; k < kn; k++) {
@@ -2644,7 +2651,6 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     else if (gx >= 0 && nt_kind(nt, gx) == NK_LocalVariableReadNode && repr_as_ty(c, gx) == TY_PROC) emit_expr(c, gx, &held);
   }
   if (blk >= 0 && !pat_only && !keep_blk && !fwd_absent && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
-  int sargs = nt_ref(nt, id, "arguments");
   const BuiltinSpread *prepared = cplan_spread(c, id);
   /* A call synthesized after analysis has no source entry. Keep its
      private operands out of the settled table. */
@@ -2713,7 +2719,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     }
     int slot = g_argov.n;
     for (int k = 0; k < n; k++) view_bind(el[k], "sp_PolyArray_get(_t%d, %d)", atmp[0], k);
-    nt_node_set_ref(nt, id, "arguments", an[n]);
+    int atok = view_push_ref(c, id, "arguments", an[n]);
     int eatmp[3] = { atmp[0], atmp[0], 0 }, eargv[3] = { el[0], el[1], -1 }, en = n;
     TyKind ety[3] = { TY_POLY, TY_POLY, TY_UNKNOWN };
     if (kw >= 0) { eargv[n] = kw; eatmp[n] = 0; ety[n] = TY_UNKNOWN; en++; }
@@ -2729,16 +2735,16 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int unread = (n == 1 && is_find_index(name)) || (n == 2 && poly_pair_unreads_block(name));
     for (int w = bare && gone; w < 1 + (bare && !blk_only); w++) {
       g_spread_blk_arm = keep_blk && !w && !unread;
-      if (!g_spread_blk_arm) nt_node_set_ref(nt, id, "block", -1);
+      int btok = !g_spread_blk_arm ? view_push_ref(c, id, "block", -1) : -1;
       /* (an Enumerator, in a call typed as the program's method answers: no builtin value is among its receivers) */
-      if (w && ret != TY_POLY && ret != TY_ENUMERATOR && enum_call_blockless_enumerator(nt, id)) continue;
-      ok[w] = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
-                                           en ? ety : NULL, NULL, ret, tv, tr, 0, &one[w]) && one[w].p;
+      if (!(w && ret != TY_POLY && ret != TY_ENUMERATOR && enum_call_blockless_enumerator(nt, id)))
+        ok[w] = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
+                                             en ? ety : NULL, NULL, ret, tv, tr, 0, &one[w]) && one[w].p;
+      if (btok >= 0) view_pop(c, btok);
     }
     g_spread_blk_arm = sv_sb;
     g_arm.count_arm = sv_ca;
-    nt_node_set_ref(nt, id, "arguments", sargs);
-    nt_node_set_ref(nt, id, "block", blk);
+    view_pop(c, atok);
     view_unbind(slot);
     if (ok[1]) buf_printf(&arms, " if (_t%d->len == %d && !(%s)) {%s }", atmp[0], n, gone ? "0" : held.p, one[1].p);
     if (ok[0] && blk_only && held.p) buf_printf(&arms, " if (_t%d->len == %d && (%s)) {%s }", atmp[0], n, held.p, one[0].p);
@@ -3115,13 +3121,13 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   int dblk = nt_ref(nt, id, "block");
   int drop_blk = root_mi >= 0 ? 0 : omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name) &&
                                                     !poly_default_is_root(c, id, name));
-  if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
+  int btok = drop_blk ? view_push_ref(c, id, "block", -1) : -1;
   /* Array#at, kept by name where a program class owns it */
   int as_at = at_index_view(c, id, name, argc, argv);
   int ok = poly_arm_probe(c, id, builtin_default_probe_fn, &pr, nb, arm_pre);
   if (result) *result = pr.result;
-  if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", dblk);
   if (as_at >= 0) view_pop(c, as_at);
+  if (btok >= 0) view_pop(c, btok);
   *box_o = pr.box_o;
   view_pop(c, vw);
   view_pop(c, va);
@@ -3337,13 +3343,13 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   { int blk = nt_ref(nt, id, "block");
     int body = own_raise && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
     if (body >= 0) {
-      nt_node_set_ref((NodeTable *)nt, blk, "body", -1);
+      int btok = view_push_ref(c, blk, "body", -1);
       Buf *nb2 = sp_xcalloc(1, sizeof *nb2);
       char *pre2 = NULL;
       int box2 = 0;
       int ok2 = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, bt, slot_o, omit_block, gathered, tv, -1,
                                  nb2, &pre2, &box2, NULL);
-      nt_node_set_ref((NodeTable *)nt, blk, "body", body);
+      view_pop(c, btok);
       if (ok2 && nb2->p && !arm_raises_nomethod_for(nb2->p, name)) own_raise = 0;
       free(nb2->p); free(nb2); free(pre2);
     } }
@@ -3378,15 +3384,16 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
    kinds that surely go there and of those only the run-time class tells (a boxed IO may be a File). The instances of
    program classes that differ from the rest of them are listed in `odd`, a C condition's text. */
 struct RootKinds {
-  char *name, *odd;
-  int mi, nahead, nclasses, ntab, odd_root;
-  unsigned cis, shape, tags, may_tags;
+  char *name, *sig, *odd;
+  int mi, nclasses, ntab, odd_root;
+  unsigned shape, tags, may_tags;
   unsigned long long kinds, may_kinds;
   unsigned long long need;   /* the classes a value of the unsure kinds may be of: a bit for each guard class, then each one ahead */
 };
 static size_t g_root_body = 0;   /* the length of the last root method's call emit_poly_root_default wrote */
 static const char *rk_leaf(const char *n) { return strncmp(n, "Thread::", 8) ? n : n + 8; }
 static int rk_is_a(const char *n, const char *anc) {
+  if (sp_streq(anc, "BasicObject")) return 1;
   if (sp_streq(anc, "Object") ? !sp_streq(n, "BasicObject") : sp_streq(rk_leaf(n), rk_leaf(anc))) return 1;
   const char *a;
   for (int i = 0; (a = builtin_ancestor_at(n, i)); i++) if (sp_streq(rk_leaf(a), rk_leaf(anc))) return 1;
@@ -3443,22 +3450,33 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
     { 0, "Integer", NULL }, { 9, "Integer", NULL }, { 2, "Float", NULL }, { 3, "TrueClass", "FalseClass" },
     { 4, "NilClass", NULL }, { 6, "Symbol", NULL }, { 7, "Class", "Module" }, { 8, "Encoding", NULL },
   };
-  unsigned cis = (unsigned)ng;
-  for (int i = 0; i < nahead; i++) cis = cis * 31u + (unsigned)ahead_ci[i];
+  Buf sig = {0};
+  buf_printf(&sig, "%d|", ng);
+  for (int i = 0; i < ng; i++) buf_printf(&sig, "%s,", guard[i] ? guard[i] : "");
+  buf_printf(&sig, "|%d|", nahead);
+  for (int i = 0; i < nahead; i++)
+    buf_printf(&sig, "%d:%s,", ahead_ci[i], ahead[i] ? ahead[i] : "");
   unsigned shape = comp_class_shape_gen();
   struct RootKinds *e = NULL;
-  for (int i = 0; i < c->nroot_kinds && !e; i++) if (sp_streq(c->root_kinds[i].name, name)) e = &c->root_kinds[i];
-  if (e && e->mi == mi && e->nahead == nahead && e->cis == cis && e->nclasses == c->nclasses && e->shape == shape &&
-      e->ntab == (int)comp_table_gen) return e;
+  for (int i = 0; i < c->nroot_kinds && !e; i++)
+    if (sp_streq(c->root_kinds[i].name, name) && sp_streq(c->root_kinds[i].sig, sig.p))
+      e = &c->root_kinds[i];
+  if (e && e->mi == mi && e->nclasses == c->nclasses && e->shape == shape &&
+      e->ntab == (int)comp_table_gen) {
+    free(sig.p);
+    return e;
+  }
   if (!e) {
     SP_VEC_ENSURE(c->root_kinds, c->croot_kinds, c->nroot_kinds + 1, 16);
     e = &c->root_kinds[c->nroot_kinds++];
     memset(e, 0, sizeof *e);
     e->name = sp_xstrdup(name);
+    e->sig = sig.p;
   }
+  else free(sig.p);
   free(e->odd);
   e->odd = NULL;
-  e->mi = mi; e->nahead = nahead; e->cis = cis; e->nclasses = c->nclasses; e->shape = shape; e->ntab = (int)comp_table_gen;
+  e->mi = mi; e->nclasses = c->nclasses; e->shape = shape; e->ntab = (int)comp_table_gen;
   e->tags = e->may_tags = e->need = 0;
   e->kinds = 0;
   e->may_kinds = 0;
@@ -3514,7 +3532,11 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
   return e;
 }
 void root_kinds_free(Compiler *c) {
-  for (int i = 0; i < c->nroot_kinds; i++) { free(c->root_kinds[i].name); free(c->root_kinds[i].odd); }
+  for (int i = 0; i < c->nroot_kinds; i++) {
+    free(c->root_kinds[i].name);
+    free(c->root_kinds[i].sig);
+    free(c->root_kinds[i].odd);
+  }
   free(c->root_kinds); c->root_kinds = NULL; c->nroot_kinds = c->croot_kinds = 0;
 }
 /* The test of a split default, `if (` and all but its last `)`: by kind, then for the kinds only the run-time class
@@ -5225,6 +5247,11 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
         emit_boxed_text(c, kl->type, lr.p ? lr.p : "0", &sb);
         free(lr.p);
       }
+      if (en == 1 && kw_lone_on(c)) {
+        emit_kw_lone_merge(c, TY_POLY_POLY_HASH, th, TY_POLY, sb.p, b);
+        free(sb.p);
+        continue;
+      }
       buf_printf(b, "sp_kw_merge_any(_t%d, %s); ", th, sb.p ? sb.p : "sp_box_nil()");
       free(sb.p);
       if (src >= 0) ran |= subtree_has_side_effect(c, src);
@@ -5234,7 +5261,8 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
       LocalVar *kl = poly_anon_kwrest(c, els[e]);
       Buf lr; memset(&lr, 0, sizeof lr);
       emit_local_ref(c, els[e], "__anon_kwrest", &lr);
-      if (kl->type == TY_SYM_POLY_HASH)
+      if (en == 1 && c->bivar_table) emit_kw_lone_merge(c, TY_SYM_POLY_HASH, th, kl->type, lr.p, b);
+      else if (kl->type == TY_SYM_POLY_HASH)
         buf_printf(b, "sp_SymPolyHash_update(_t%d, %s); ", th, lr.p ? lr.p : "NULL");
       else {
         buf_printf(b, "sp_kwrest_merge_poly(_t%d, ", th);
@@ -5248,7 +5276,8 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
     Buf sb; memset(&sb, 0, sizeof sb);
     int sym = repr_hash_is(repr_of(c, src), TY_SYMBOL, TY_POLY);
     poly_kw_held(c, src, !sym, ran, b, &sb);
-    buf_printf(b, sym ? "sp_SymPolyHash_update(_t%d, %s); " : "sp_kwrest_merge_poly(_t%d, %s); ",
+    if (en == 1 && c->bivar_table) emit_kw_lone_merge(c, TY_SYM_POLY_HASH, th, sym ? TY_SYM_POLY_HASH : TY_POLY, sb.p, b);
+    else buf_printf(b, sym ? "sp_SymPolyHash_update(_t%d, %s); " : "sp_kwrest_merge_poly(_t%d, %s); ",
                th, sb.p ? sb.p : (sym ? "NULL" : "sp_box_nil()"));
     free(sb.p);
     ran |= subtree_has_side_effect(c, src);
@@ -5295,6 +5324,10 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
   return nmi;
 }
 
+/* Does a binding's :int or :string slot convert an operand held as t (#to_int, #to_str, or the TypeError)? */
+static int native_temp_converts(const char *spec, TyKind t) {
+  return spec && ((sp_streq(spec, "int") && t != TY_INT) || (sp_streq(spec, "string") && t != TY_STRING));
+}
 int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv,
                                 const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv,
                                 Buf *cb, TyKind *mret, int *mret_h) {
@@ -5335,11 +5368,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
                a, a, mre->csym, cs, tv, a, mstr->csym, cs, tv, a);
   }
   else buf_printf(cb, "%s((%s *)_t%d.v.p", nmet->csym, cs, tv);
-  int ok = 1;
+  int ok = 1, nconv = 0;
+  /* (two conversions or more run in the arguments' order ahead of the call, as emit_native_call_on has them) */
+  Buf pre; memset(&pre, 0, sizeof pre);
+  for (int ai = 0; ai < nmet->nargs && !pair; ai++) nconv += native_temp_converts(nmet->args[ai], atmp_ty[ai]);
   for (int ai = 0; ai < nmet->nargs && ok && !pair; ai++) {
     const char *spec = nmet->args[ai];
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[ai]);
     buf_puts(cb, ", ");
+    size_t at = cb->len;
     if (!spec || sp_streq(spec, "any")) {
       if (atmp_ty[ai] == TY_POLY) buf_puts(cb, tn);
       else emit_boxed_repr(c, repr_rendered(c, atmp_ty[ai], atmp_h && atmp_h[ai]), tn, cb);
@@ -5384,8 +5421,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
       }
       else { ok = 0; break; }
     }
+    if (nconv > 1 && native_temp_converts(spec, atmp_ty[ai])) {
+      int t = ++g_tmp;
+      if (sp_streq(spec, "int")) buf_printf(&pre, "sp_int _t%d = %s; ", t, cb->p + at);
+      else emit_root_cstrf(&pre, t, " ", "%s", cb->p + at);
+      cb->len = at; cb->p[at] = 0;
+      buf_printf(cb, "_t%d", t);
+    }
   }
-  if (!ok) { free(cb->p); memset(cb, 0, sizeof *cb); return 0; }
+  if (!ok) { free(cb->p); free(pre.p); memset(cb, 0, sizeof *cb); return 0; }
   if (nmet->rest) {
     buf_printf(cb, ", %d, ", n - nmet->nargs);
     if (n == nmet->nargs) buf_puts(cb, "NULL");
@@ -5401,6 +5445,11 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
     }
   }
   buf_puts(cb, ")");
+  if (pre.p) {
+    Buf wb; memset(&wb, 0, sizeof wb);
+    buf_printf(&wb, "({ %s%s; })", pre.p, cb->p);
+    free(cb->p); free(pre.p); *cb = wb;
+  }
   if (sp_streq(nmet->ret, "string?")) {
     Buf wb; memset(&wb, 0, sizeof wb);
     buf_printf(&wb, "sp_box_str_new(%s)", cb->p ? cb->p : "");

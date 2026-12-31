@@ -342,13 +342,11 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
   return 1;
 }
 
-/* realdirpath takes (path, base), while join consumes (base, path).
-   Hold the values in Ruby's order before reversing the slots. */
-static void emit_file_realdirpath2(Compiler *c, const int *argv, Buf *b) {
+/* realpath's and realdirpath's (path, base): a base that is nil is the working directory. */
+static void emit_file_realpath2(Compiler *c, const int *argv, int dir, Buf *b) {
   buf_puts(b, "({ ");
-  int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_PATH, NULL, b);
-  buf_printf(b, "sp_file_realdirpath(sp_file_join((const char *[]){_t%d, _t%d}, 2)); })",
-             first + 1, first);
+  int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_BOXED, NULL, b);
+  buf_printf(b, "sp_file_realpath2(_t%d, _t%d, %d); })", first, first + 1, dir);
 }
 
 /* DOTMATCH applies to each pattern when the argument is an Array. */
@@ -891,7 +889,7 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
 
 static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int rcore, int argc, const int *argv) {
   enum {
-    FOP_BASENAME2 = MOD_OP_BASE, FOP_READ, FOP_PIPE_P, FOP_REALDIRPATH2, FOP_PATH_ID,
+    FOP_BASENAME2 = MOD_OP_BASE, FOP_READ, FOP_PIPE_P, FOP_REALPATH2, FOP_PATH_ID,
     FOP_EXPAND_PATH, FOP_ABSOLUTE_PATH, FOP_CHOWN, FOP_FNMATCH, FOP_DIRNAME2, FOP_CHMOD, FOP_TRUNCATE,
     FOP_WRITE, FOP_EXISTS_REMOVED, FOP_MKFIFO, FOP_UMASK, FOP_UTIME, FOP_FILE_P,
     FOP_DELETE, FOP_RENAME, FOP_JOIN, FOP_READLINES
@@ -920,7 +918,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"link", MOD_PATH2, 2, 2, "sp_file_do_link", 0},
     {"basename", FOP_BASENAME2, 2, 2, NULL, 0}, {"read", FOP_READ, 1, -1, NULL, 0},
     {"binread", FOP_READ, 1, 3, NULL, 1}, {"pipe?", FOP_PIPE_P, 1, 1, NULL, 0},
-    {"realdirpath", FOP_REALDIRPATH2, 2, 2, NULL, 0}, {"path", FOP_PATH_ID, 1, 1, NULL, 0},
+    {"realpath", FOP_REALPATH2, 2, 2, NULL, 0}, {"realdirpath", FOP_REALPATH2, 2, 2, NULL, 1}, {"path", FOP_PATH_ID, 1, 1, NULL, 0},
     {"absolute_path", FOP_ABSOLUTE_PATH, 1, 2, NULL, 0}, {"expand_path", FOP_EXPAND_PATH, 1, 2, NULL, 0},
     {"chown", FOP_CHOWN, 2, -1, "sp_file_chown", 0}, {"lchown", FOP_CHOWN, 2, -1, "sp_file_lchown", 0}, {"fnmatch", FOP_FNMATCH, 2, -1, NULL, 0},
     {"fnmatch?", FOP_FNMATCH, 2, -1, NULL, 0}, {"dirname", FOP_DIRNAME2, 2, 2, NULL, 0},
@@ -954,8 +952,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       buf_puts(b, "sp_file_pipe("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
     }
-    case FOP_REALDIRPATH2:
-      emit_file_realdirpath2(c, argv, b); return 1;
+    case FOP_REALPATH2:
+      emit_file_realpath2(c, argv, arm->flag, b); return 1;
     case FOP_PATH_ID:
       emit_path_expr(c, argv[0], b); return 1;
     case FOP_EXPAND_PATH: case FOP_ABSOLUTE_PATH:
@@ -2730,6 +2728,70 @@ static int spawn_splat_options(Compiler *c, const int *argv, int argc) {
 }
 
 /* Process.spawn / Process.exec: pack cmd, positional args, env, and opts array. */
+/* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
+   dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
+   CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
+   out, as before it. */
+static int spawn_opts_listed(const char *s) {
+  static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
+  return 0;
+}
+static int spawn_opts_name(const NodeTable *nt, int n) {
+  const char *s = an_literal_name(nt, n);
+  return !s || spawn_opts_listed(s);   /* (a name made at run time may be any of them) */
+}
+/* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
+   attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
+   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
+static int spawn_opts_methods_touched(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const Compiler *memo_c; static int memo_n = -1, memo_v; static unsigned memo_ver;
+  if (memo_c == c && memo_n == nt->count && memo_ver == nt->version) return memo_v;
+  int v = 0;
+  for (int id = 0; id < nt->count && !v; id++) {
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *n = nt_str(nt, id, "name");
+      if (nt_str(nt, id, "synth")) continue;   /* (a Struct's each, which the compiler writes) */
+      v = n && spawn_opts_listed(n);
+    }
+    else if (k == NK_UndefNode) {
+      int argc = 0;
+      const int *argv = nt_arr(nt, id, "names", &argc);
+      for (int i = 0; i < argc && !v; i++) v = spawn_opts_name(nt, argv[i]);
+    }
+    else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      v = nn < 0 || spawn_opts_name(nt, nn);
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, id, "name");
+      int argc = 0, first = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if (!m) continue;
+      if (argc > 1 && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+        m = an_literal_name(nt, argv[0]);
+        first = 1;
+        if (!m) continue;
+      }
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      int members = rn && ((sp_streq(m, "new") && sp_streq(rn, "Struct")) || (sp_streq(m, "define") && sp_streq(rn, "Data")));
+      int one = sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method");
+      int each = members || !strncmp(m, "attr", 4) || sp_streq(m, "undef_method") || sp_streq(m, "remove_method");
+      for (int i = first; i < argc && !v && (one || each) && (i == first || each); i++) {
+        if (members && nt_kind(nt, argv[i]) != NK_SymbolNode && nt_kind(nt, argv[i]) != NK_StringNode &&
+            nt_kind(nt, argv[i]) != NK_SplatNode) continue;   /* (a keyword_init: hash, a block) */
+        v = spawn_opts_name(nt, argv[i]);
+      }
+    }
+  }
+  memo_c = c; memo_n = nt->count; memo_ver = nt->version; memo_v = v;
+  return v;
+}
 static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int argc, const int *argv,
                                        int is_exec, Buf *b) {
   g_cgp.uses_symbols = 1;
@@ -2846,7 +2908,12 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
       buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
                     "sp_box_sym(sp_sym_intern(\"%s\")), &_t%d)); }", found, topts, tlast, tail_keys[i], found);
   }
-  if (is_exec)
+  /* (slot 13: the Hash, whose keys the runtime checks last) */
+  if (last_is_opts && !spawn_opts_methods_touched(c)) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tlast);
+  /* (IO.popen's own spawn: the mark goes in after every argument ran, so no program code can start
+     another spawn between the two) */
+  if (is_exec == 2) buf_puts(b, " sp_process_popen_mark();");
+  if (is_exec == 1)
     buf_printf(b, " sp_process_exec(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d)); sp_int _r = 0;", tcmd, targs, topts);
   else
     buf_printf(b, " sp_int _r = sp_process_spawn(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d));", tcmd, targs, topts);
@@ -2861,6 +2928,7 @@ static int emit_process_cmethod(Compiler *c, const NodeTable *nt, const char *na
     {"last_status", MOD_LIT0, 0, 0, "sp_last_process_status()", 0},
     {"waitall", MOD_LIT0, 0, 0, "sp_process_waitall()", 0}, {"kill", BPROCOP_KILL, 2, -1, NULL, 0},
     {"spawn", BPROCOP_SPAWN, 1, -1, NULL, 0}, {"exec", BPROCOP_SPAWN, 1, -1, NULL, 1},
+    {"__sp_popen_spawn", BPROCOP_SPAWN, 1, -1, NULL, 2},
     {"waitpid2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0}, {"wait2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0},
     {"wait", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0}, {"waitpid", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0},
     {"wait", BPROCOP_WAIT2, 2, 2, NULL, 0}, {"waitpid", BPROCOP_WAIT2, 2, 2, NULL, 0},

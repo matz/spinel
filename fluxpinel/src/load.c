@@ -14,6 +14,9 @@
 #include <dirent.h>
 #include <limits.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/utsname.h>
+#endif
 
 /* the bundled packages of spinel (set, json, ...), from the Makefile */
 #ifndef FX_PACKAGES_DIR
@@ -282,14 +285,23 @@ static void fx_side_broken(uint32_t id) {
   _exit(2);
 }
 
-/* Grows the side table to hold the node ids up to last. A new chunk is
-   all zero: no record keeps a field yet. */
+/* Grows the side table to hold the node ids up to last. */
 static void fx_side_grow(uint32_t last) {
   uint32_t need = (last >> FX_SIDE_BITS) + 1;
   if (need <= L.side_chunks) return;
-  L.side = realloc(L.side, sizeof *L.side * need);
-  for (uint32_t i = L.side_chunks; i < need; i++) L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
-  L.side_chunks = need;
+  uint32_t cap = L.side_chunks + L.side_chunks / 4;
+  if (cap < need) cap = need;
+  L.side = realloc(L.side, sizeof *L.side * cap);
+  if (!L.side) sp_oom_die();
+  memset(L.side + L.side_chunks, 0, sizeof *L.side * (cap - L.side_chunks));
+  L.side_chunks = cap;
+}
+
+/* Unused records start at zero. */
+static __attribute__((noinline)) FxSide *fx_side_chunk(uint32_t i) {
+  L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
+  if (!L.side[i]) sp_oom_die();
+  return L.side[i];
 }
 
 /* ---- the message of a SyntaxError, as prism's formatter writes it for CRuby
@@ -1162,11 +1174,44 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
+/* A real path can have several sources after a deletion from
+   $LOADED_FEATURES. Keep the sources in chains by path, newest first.
+   Indices start at one so a zero bucket ends the chain. */
+static struct {
+  struct { FxSource *s; size_t next; } *entries;
+  size_t *heads;
+  size_t n, cap;
+} fx_required;
+
+static size_t fx_required_bucket(const char *real) {
+  return fx_eval_hash(real, strlen(real)) & (fx_required.cap - 1);
+}
+
+static void fx_required_link(size_t i) {
+  size_t b = fx_required_bucket(fx_required.entries[i].s->real);
+  fx_required.entries[i].next = fx_required.heads[b];
+  fx_required.heads[b] = i;
+}
+
+static void fx_required_add(FxSource *s) {
+  if (fx_required.n >= fx_required.cap / 2) {
+    fx_required.cap = fx_required.cap ? fx_required.cap * 2 : 256;
+    free(fx_required.heads);
+    fx_required.heads = calloc(fx_required.cap, sizeof *fx_required.heads);
+    fx_required.entries = realloc(fx_required.entries, (fx_required.cap / 2 + 1) * sizeof *fx_required.entries);
+    if (!fx_required.heads || !fx_required.entries) sp_oom_die();
+    for (size_t i = 1; i <= fx_required.n; i++) fx_required_link(i);
+  }
+  fx_required.entries[++fx_required.n].s = s;
+  fx_required_link(fx_required.n);
+}
+
 static const FxSource *fx_source_held(const char *real) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
+  if (!fx_required.n) return NULL;
+  for (size_t i = fx_required.heads[fx_required_bucket(real)]; i; i = fx_required.entries[i].next) {
+    const FxSource *s = fx_required.entries[i].s;
     if (!s->loaded || strcmp(s->real, real)) continue;
     if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return s;
   }
@@ -1314,6 +1359,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));
   }
   s->file = 1;
+  fx_required_add(s);
   s->loaded = 1;
   s->lock = sp_Mutex_new();
   s->fiber = sp_fiber_current_uid();
@@ -1350,9 +1396,12 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
-  /* the feature path now names this file: an earlier file that the same
-     path named (a link pointed elsewhere then) is no longer held by it */
-  for (int i = 0; i < L.nsources; i++) {
+  /* A link can be retargeted or replaced by a regular file. Until a
+     feature has a path different from its real path, no earlier source
+     can have the same feature path and a different real path. */
+  static int linked;
+  if (s->path != s->real && strcmp(s->path, s->real)) linked = 1;
+  for (int i = 0; linked && i < L.nsources; i++) {
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }
@@ -1651,11 +1700,46 @@ static const char *fx_gem_roots_read(int default_dir) {
 #endif
 }
 
+/* The gems of Gemfile.lock after a require of bundler/setup: the lib
+   directories of the installed ones, a line for each, and the names of
+   the others ("a-1.0, b-2.1"). NULL with no lock, with --disable=gems and
+   in a binary of `xpin compile`. */
+static char *fx_lock_dirs, *fx_lock_missing;
+static void fx_gem_lock(const char *dirs, const char *missing) {
+#ifndef FX_PROGRAM_NAME
+  if (!fx_gems) return;
+  free(fx_lock_dirs);
+  free(fx_lock_missing);
+  fx_lock_dirs = strdup(dirs);
+  fx_lock_missing = strdup(missing);
+#else
+  (void)dirs;
+  (void)missing;
+#endif
+}
+
+/* The platform of this machine as RubyGems writes it: RUBY_PLATFORM of
+   spinel has aarch64 for the arm64 of an Apple computer, no version of
+   macOS, and no musl. */
+static const char *fx_gem_platform(void) {
+#if defined(__APPLE__)
+  static char buf[64];
+  struct utsname u;
+  snprintf(buf, sizeof buf, "%s-darwin%d", strcmp(SP_RUBY_ARCH, "aarch64") ? SP_RUBY_ARCH : "arm64",
+           uname(&u) ? 0 : atoi(u.release));
+  return buf;
+#elif defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)
+  return SP_RUBY_ARCH "-" SP_RUBY_OS "-musl";
+#else
+  return SP_RUBY_ARCH "-" SP_RUBY_OS;
+#endif
+}
+
 /* The lib directory of the gem of RubyGems that has the file of require
    "name", as a String of the runtime; NULL for none. With the file in two
-   versions of a gem, the directory is that of the newer one. The versions
-   that a Gemfile asks for are not read. A binary of `xpin compile` reads
-   no file of the machine, and --disable=gems turns the gems off. */
+   versions of a gem, the directory is that of the newer one. After
+   bundler/setup the gems are those of the lock. A binary of `xpin compile`
+   reads no file of the machine, and --disable=gems turns the gems off. */
 static const char *fx_gem_lib_find(const char *name) {
 #ifdef FX_PROGRAM_NAME
   (void)name;
@@ -1665,6 +1749,17 @@ static const char *fx_gem_lib_find(const char *name) {
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   char best[PATH_MAX] = "", base[NAME_MAX + 1] = "", file[PATH_MAX];
+  if (fx_lock_dirs) {
+    for (const char *d = fx_lock_dirs; *d;) {
+      int n = (int)strcspn(d, "\n");
+      struct stat st;
+      if ((size_t)snprintf(file, sizeof file, "%.*s/%s%s", n, d, name, rb ? "" : ".rb") < sizeof file &&
+          !stat(file, &st) && S_ISREG(st.st_mode))
+        return sp_str_dup(sp_sprintf("%.*s", n, d));
+      d += n + (d[n] ? 1 : 0);
+    }
+    return NULL;
+  }
   for (const char *r = fx_gem_roots(); *r;) {
     size_t n = strcspn(r, FX_PATH_SEP_S);
     char gems[PATH_MAX];
@@ -1744,6 +1839,37 @@ static int fx_gem_known(const char *name) {
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
   return 0;
 }
+/* Kernel#gem can name an installed gem before require adds its lib
+   directory. Check the name in the stub without running the gemspec. */
+static int fx_gem_installed(const char *name) {
+  size_t n = strlen(name);
+  for (const char *r = n ? fx_gem_roots_read(0) : ""; *r;) {
+    size_t rn = strcspn(r, FX_PATH_SEP_S);
+    char dir[PATH_MAX], file[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/specifications", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+      const char *base = e->d_name;
+      size_t len = strlen(base);
+      if (len < n + 10 || strncmp(base, name, n) || base[n] != '-' || !isdigit((unsigned char)base[n + 1]) ||
+          strcmp(base + len - 8, ".gemspec")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%s/%s", dir, base) >= sizeof file) continue;
+      FILE *f = fopen(file, "r");
+      if (!f) continue;
+      char *line = NULL;
+      size_t cap = 0;
+      if (getline(&line, &cap, f) > 0 && getline(&line, &cap, f) > (ssize_t)(8 + n))
+        found = !strncmp(line, "# stub: ", 8) && !strncmp(line + 8, name, n) && line[8 + n] == ' ';
+      free(line);
+      fclose(f);
+    }
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
+  return 0;
+}
+
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
 static int fx_gem_activate(const char *name) {
   if (!fx_gem_active_init) {
@@ -1783,10 +1909,24 @@ static sp_RbVal fx_require_lib(const char *name) {
   return r;
 }
 
+/* The features of the runtime */
+static const char *const fx_runtime_libs[] = { "io/console", "monitor", "time", "socket", "ostruct",
+                                               "thread", "enumerator", "fiber", "ffi", "rational", "complex",
+                                               "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
+
+/* Whether a require of the name finds a library with no gem: a file of
+   $LOAD_PATH, of Fluxpinel or of a package, or a feature of the runtime
+   (fx_require_lib_run). A gem of the lock with such a name is not missing. */
+static int fx_library_known(const char *name) {
+  char *file = fx_load_path_find(name);
+  if (!file) file = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
+  if (!file) file = fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)strcspn(name, "/"), name, name));
+  const int found = file != NULL;
+  free(file);
+  return found || fx_lib_in(name, fx_runtime_libs);
+}
+
 static sp_RbVal fx_require_lib_run(const char *name) {
-  static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
-                                         "thread", "enumerator", "fiber", "ffi", "rational", "complex",
-                                         "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
   if (fx_autoload_provided(name)) return sp_box_bool(0);
   char *feature = NULL;
@@ -1795,9 +1935,12 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (!fx_load_once_as(found, feature, NULL, name)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
+  size_t nl = strlen(name), first = strcspn(name, "/");
+  if (nl > 3 && !strcmp(name + nl - 3, ".rb")) nl -= 3;
+  if (first > nl) first = nl;
   /* lib/<name>.rb of Fluxpinel: a feature that spinel writes at compile
      time, whose package is a stub (forwardable) */
-  char *own = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
+  char *own = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)nl, name));
   if (own) {
     if (!fx_load_once(own, NULL)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1805,9 +1948,6 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   const char *path = NULL, *extra = NULL;
   SP_GC_ROOT_STR(path);
   SP_GC_ROOT_STR(extra);
-  size_t nl = strlen(name), first = strcspn(name, "/");
-  if (nl > 3 && !strcmp(name + nl - 3, ".rb")) nl -= 3;
-  if (first > nl) first = nl;
   /* the ffi package and fiddle over it need libffi, as in spinel */
   int pkg = FX_FFI || !((first == 3 && !strncmp(name, "ffi", 3)) || (first == 6 && !strncmp(name, "fiddle", 6)));
   path = sp_sprintf("%s/%.*s/%.*s", FX_PACKAGES_DIR, (int)first, name, (int)nl, name);
@@ -1858,7 +1998,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
-  if (fx_lib_in(name, builtin)) {
+  if (fx_lib_in(name, fx_runtime_libs)) {
     fx_feature_loaded = 1;
     fx_feature_add(name);
     fx_methods_gen++;
@@ -1904,6 +2044,12 @@ static sp_RbVal fx_require_lib_run(const char *name) {
       if (!fx_load_once_as(found, NULL, NULL, name)) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     }
+  }
+  if (fx_lock_missing && *fx_lock_missing) {
+    SP_GC_ROOT_STR(name);
+    sp_exc_stage_key(sp_box_str_new(sp_sprintf("%s", name)));
+    sp_raise_cls("LoadError", sp_sprintf("cannot load such file -- %s\nGems of the lockfile that are not installed: %s",
+                                         name, fx_lock_missing));
   }
   sp_raise_load_error(name);
 }

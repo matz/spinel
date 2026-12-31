@@ -1,0 +1,37 @@
+f a
+r [:q]
+[:a, :a=, :m_x, :q]
+[]
+f v
+v
+:v
+f arg
+:arg
+[:arg, :arg=, :v, :v=]
+[]
+r [:a, :b]
+[:a, :b]
+1
+[:c, 1]
+r [:d]
+[[:d], [:e, 1]]
+r [:g]
+:g
+r [:h]
+yes
+r [:i]
+r [:j]
+[:i]
+[:j]
+[:a, :b, :c, :c=, :d, :e, :e=, :g, :h, :i, :j]
+[]
+A [:z]
+R [:q]
+[:q]
+A [:w]
+"nil is not a symbol nor a string"
+1
+false
+true
+[:w, :w=, :z, :z=]
+[:a, :b]

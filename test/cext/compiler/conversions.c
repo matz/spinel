@@ -18,6 +18,12 @@ static VALUE pack(VALUE self, VALUE v) {
     return rb_ary_new3(2, INT2NUM(sign), LL2NUM(word));
 }
 static VALUE freeze_it(VALUE self, VALUE v) { (void)self; return rb_obj_freeze(v); }
+static VALUE freeze_macro(VALUE self, VALUE v) {
+    (void)self;
+    int before = RB_OBJ_FROZEN(v);
+    RB_OBJ_FREEZE(v);
+    return rb_ary_new_from_args(2, before ? Qtrue : Qfalse, RB_OBJ_FROZEN(v) ? Qtrue : Qfalse);
+}
 static VALUE class_by_path(VALUE self, VALUE name) { (void)self; return rb_path2class(StringValueCStr(name)); }
 static VALUE delete_from(VALUE self, VALUE ary, VALUE item) { (void)self; return rb_ary_delete(ary, item); }
 static VALUE sym_name(VALUE self, VALUE sym) { (void)self; return rb_sym2str(sym); }
@@ -49,14 +55,19 @@ static VALUE encodings(VALUE self, VALUE s) {
 }
 static VALUE allocs(VALUE self) {
     (void)self;
-    int *p = ALLOC_N(int, 4);
-    p[3] = 7;
-    REALLOC_N(p, int, 8);
+    int *one = RB_ALLOC(int);
+    *one = 7;
+    int *p = RB_ALLOC_N(int, 4);
+    p[3] = *one;
+    xfree(one);
+    RB_REALLOC_N(p, int, 8);
     p[7] = p[3] + 1;
     int v = p[7];
     xfree(p);
-    char *z = ZALLOC_N(char, 3);
-    int zero = z[0] + z[1] + z[2];
+    char *z = RB_ZALLOC_N(char, 3);
+    int *single = RB_ZALLOC(int);
+    int zero = *single + z[0] + z[1] + z[2];
+    xfree(single);
     xfree(z);
     return rb_ary_new3(2, INT2NUM(v), INT2NUM(zero));
 }
@@ -65,6 +76,7 @@ void Init_conversions(void) {
     rb_define_module_function(mod, "numbers", numbers, 1);
     rb_define_module_function(mod, "pack", pack, 1);
     rb_define_module_function(mod, "freeze_it", freeze_it, 1);
+    rb_define_module_function(mod, "freeze_macro", freeze_macro, 1);
     rb_define_module_function(mod, "class_by_path", class_by_path, 1);
     rb_define_module_function(mod, "delete_from", delete_from, 2);
     rb_define_module_function(mod, "sym_name", sym_name, 1);

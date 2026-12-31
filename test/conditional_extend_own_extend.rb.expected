@@ -1,0 +1,6 @@
+alias M
+define_singleton_method M
+define_method M
+false
+false
+false

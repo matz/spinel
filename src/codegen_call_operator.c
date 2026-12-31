@@ -1345,19 +1345,10 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     return 1;
   }
   /* String#<=> inverse rule (rb_invcmp) for an operand without usable #to_str;
-     skip if recv is a Symbol wearing TY_STRING (literal, typed, or `:s.to_s`). */
+     skip a Symbol receiver, literal or typed. */
   if (lrt == TY_STRING && !str_cmp_conv_shape(c, argv[0]) &&
       (ty_is_object(lat) || ty_is_untyped(lat))) {
-    NodeKind rvt_s_k = nt_kind(nt, recv);
-    int recv_is_sym = (rvty == TY_SYMBOL) || (rvt_s_k == NK_SymbolNode);
-    if (!recv_is_sym && rvt_s_k == NK_CallNode) {
-      const char *rcn = nt_str(nt, recv, "name");
-      int rr = nt_ref(nt, recv, "receiver");
-      NodeKind rrk = nt_kind(nt, rr);
-      if (rcn && is_to_s_name(rcn) &&
-          ((rrk == NK_SymbolNode) || (rr >= 0 && repr_as_ty(c, rr) == TY_SYMBOL)))
-        recv_is_sym = 1;
-    }
+    int recv_is_sym = (rvty == TY_SYMBOL) || (nt_kind(nt, recv) == NK_SymbolNode);
     if (!recv_is_sym) {
       emit_boxed_str_obj_spaceship(c, id, recv, argv[0], b);
       return 1;

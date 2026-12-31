@@ -2003,6 +2003,13 @@ def warn_unread_manifest_keys(toml)
   end
 end
 
+# A gem can have a setup.rb beside lib/ and an extension under ext/.
+def dependency_roots(dir)
+  lib = File.join(dir, "lib")
+  return [dir] if File.file?(File.join(dir, "spin.toml")) || !File.directory?(lib)
+  [lib, dir]
+end
+
 class Project
   attr_reader :root, :name, :dep_paths, :allocator
 
@@ -2289,7 +2296,7 @@ class Project
     @quoted = []
     @as_written = true
     f = "--strict-require"
-    @dep_paths.each { |d| f += " -I " + noted_word(d) }
+    @dep_paths.each { |d| dependency_roots(d).each { |path| f += " -I " + noted_word(path) } }
     f += " -I " + noted_word(@root)
     # The extractor walks directories recursively. Pass each source tree
     # separately so it cannot walk back into the project's build/ directory.
@@ -3291,7 +3298,7 @@ def cmd_test(prj, files, regen, extra)
   Dir.mkdir(File.join(prj.root, "build")) unless Dir.exist?(File.join(prj.root, "build"))
   Dir.mkdir(tdir) unless Dir.exist?(tdir)
   inc = ""
-  prj.dep_paths.each { |d| inc += " -I " + sh_word(d) }
+  prj.dep_paths.each { |d| dependency_roots(d).each { |path| inc += " -I " + sh_word(path) } }
   inc += " -I " + sh_word(prj.root)
   tests.each do |t|
     spin_die("no such test: test/#{t}") unless File.exist?(File.join(prj.root, "test", t))

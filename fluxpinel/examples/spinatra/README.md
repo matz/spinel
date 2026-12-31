@@ -66,13 +66,14 @@ status, the headers and the body of one request.
   top level only.
 - `set` takes 1 name and 1 value. A Proc as the value is the value, and
   `set` makes no `title=`. `enable` and `disable` take 1 name.
-- `helpers` takes modules. It takes no block.
+- `helpers` takes modules. In the classic style, it takes a block too.
+  An app in the modular style gives it no block: `spinel` refuses that
+  form.
 - `erb` takes the name of a template, `locals:` and `layout:`. The
   value of `layout:` is `true` or `false`, and the layout is
   `layout.erb`. The keys of `locals:` are Symbols.
-- A layout reads the text of the template from the local `content`.
-  The `<%= yield %>` of Sinatra raises `LocalJumpError` in a binary of
-  `xpin compile --select`.
+- A layout has the text of the template at `<%= yield %>`, as in
+  Sinatra.
 - One directory has the templates of each app:
   `Spinatra::Base.views = "dir"`. `set :views` does not name it.
 - `error` needs a class of exception.
@@ -108,6 +109,10 @@ module Format
 end
 
 helpers Format
+
+helpers do
+  def shout(text) = text.upcase
+end
 
 get("/") { counted("welcome to #{settings.title}") }
 ```

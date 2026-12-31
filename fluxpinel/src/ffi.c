@@ -1301,7 +1301,14 @@ static void fx_ffi_closure_fn(ffi_cif *cif, void *ret, void **args, void *ud) {
       switch (cb->ret) {
       case FX_FT_FLOAT: *(float *)ret = s.f; break;
       case FX_FT_DOUBLE: *(double *)ret = s.d; break;
-      case FX_FT_PTR: case FX_FT_STR: case FX_FT_BINSTR: *(void **)ret = (void *)s.p; break;
+      case FX_FT_BINSTR: {
+        size_t len = s.p ? sp_str_byte_len((const char *)s.p) : 0;
+        if (len > INT_MAX) sp_raise_cls("RangeError", "binary callback result too large");
+        sp_ffi_bin_len = (int)len;
+        *(void **)ret = (void *)s.p;
+        break;
+      }
+      case FX_FT_PTR: case FX_FT_STR: *(void **)ret = (void *)s.p; break;
       /* libffi takes an integer narrower than ffi_arg widened to it */
       case FX_FT_INT: case FX_FT_INT32: case FX_FT_BOOL: *(ffi_arg *)ret = (ffi_arg)s.i32; break;
       case FX_FT_UINT32: *(ffi_arg *)ret = s.u32; break;

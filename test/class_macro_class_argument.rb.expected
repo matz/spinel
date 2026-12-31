@@ -1,0 +1,11 @@
+c Float
+d Hash
+e Integer
+"a"
+3
+[]
+4
+nil
+{name: [String, nil, {}], age: [Integer, 3, {}], tags: [Array, [], {x: 1}]}
+[[:c, Float, Symbol], [:d, Hash, Symbol], [:e, Integer, Symbol]]
+age: Integer

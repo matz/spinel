@@ -8788,13 +8788,21 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
     int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
     for (int k = 0; k < wc; k++) {
       if (subtree_allocates(c, conds[k])) return 1;
+      /* A boxed or exception subject is compared with the operand's box,
+         which can be a new copy (repr_box_allocates). A numeric Range is
+         asked unboxed, a splat has its own test below, and a frozen
+         literal's box is its static handle. */
+      Repr cr = repr_of(c, conds[k]);
+      TyKind ct = cr.as_ty;
+      if ((pt == TY_POLY || pt == TY_EXCEPTION) && repr_box_allocates(c, cr) &&
+          ct != TY_RANGE && ct != TY_FLOAT_RANGE &&
+          nt_kind(nt, conds[k]) != NK_SplatNode && !repr_frozen_literal(c, conds[k])) return 1;
       /* A boxed, Method or Proc operand is called with the subject. The call
          can run any code (emit_when_boxed_test); so is an object one that
          takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
          its parameter before it collects */
-      if (repr_of(c, conds[k]).kind == RK_BOXED || repr_of(c, conds[k]).as_ty == TY_METHOD ||
-          repr_of(c, conds[k]).as_ty == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
-          (repr_of(c, conds[k]).as_ty == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0) ||
+      if (cr.kind == RK_BOXED || ct == TY_METHOD || ct == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
+          (ct == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0) ||
           (repr_as_ty(c, conds[k]) == TY_EXCEPTION && exc_own_eq_name(c, "==="))) return 1;   /* (an exception's own === or == too) */
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
@@ -9544,15 +9552,26 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         emit_expr(c, cond, b);
         buf_printf(b, ", %s)", sref2);
       }
-      else if (cr.kind != RK_BOXED &&
-               ((pt == TY_RATIONAL && ty_is_int_or_float(ct)) ||
-                (ct == TY_RATIONAL && ty_is_int_or_float(pt)) ||
-                (ct == TY_COMPLEX && pt == TY_BIGINT))) {
-        buf_puts(b, "sp_poly_eq(");
-        emit_boxed(c, cond, b);
-        buf_puts(b, ", ");
-        emit_boxed_text(c, pt, sref2, b);
-        buf_puts(b, ")");
+      /* A box that is a new copy (repr_box_allocates; a frozen literal's is
+         its static handle) allocates. As two arguments of one call, the
+         first box was collected while the second was made: both are rooted
+         here, the subject's first, as the case may leave its temporary
+         unrooted. */
+      else if ((cr.kind != RK_BOXED &&
+                ((pt == TY_RATIONAL && ty_is_int_or_float(ct)) ||
+                 (ct == TY_RATIONAL && ty_is_int_or_float(pt)) ||
+                 (ct == TY_COMPLEX && pt == TY_BIGINT))) ||
+               ((ty_is_object(pt) || ty_is_object(ct)) &&
+                ((repr_box_allocates(c, cr) && !repr_frozen_literal(c, cond)) ||
+                 repr_box_allocates(c, repr_rendered(c, pt, 0))))) {
+        int ts = ++g_tmp, tc = ++g_tmp;
+        Buf sb = {0};
+        emit_boxed_text(c, pt, sref2, &sb);
+        buf_puts(b, "({ ");
+        emit_root_rbval(b, ts, sb.p, " ");
+        emit_root_boxed_node(c, cond, tc, " ", b);
+        buf_printf(b, "%s(_t%d, _t%d); })", comp_ty_is_rangesub(c, ct) ? "sp_poly_case_eq" : "sp_poly_eq", tc, ts);
+        free(sb.p);
       }
       else if (ty_is_object(ct) && emit_when_str_sub(c, cond, t, pt, b)) { }
       else if (ty_is_object(pt) || ty_is_object(ct)) {
@@ -16745,6 +16764,9 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
        transfer bypasses the restore and replaces the pending unwind. */
     emit_indent(b, indent);
     buf_printf(b, "sp_unwind_state _uw%d = sp_unwind_pause(); SP_GC_ROOT_RBVAL(_uw%d.value);\n", eid, eid);
+    /* A handler in the ensure can reuse the slot holding the raise's message. */
+    emit_indent(b, indent);
+    emit_root_cstrf(b, ++g_tmp, "\n", "_excmsg%d", eid);
     /* an exception raised from inside this ensure takes the one unwinding
        through it as its cause (#3745) */
     emit_indent(b, indent);
@@ -23440,6 +23462,16 @@ static int emit_special_gvar_write_stmt(Compiler *c, int id, Buf *b, int indent,
   }
   const char *gn = nt_str(nt, id, "name");
   if (!gn) return 0;
+  /* `$. = n` sets the number the next read of $. answers (until a reader
+     takes another line), and ARGF's count, which Kernel#gets goes on from,
+     as CRuby's does */
+  if (nt_name_is(nt, id, SYM_GVAR_LINENO)) {
+    emit_indent(b, indent);
+    buf_puts(b, "sp_set_last_lineno(");
+    if (v >= 0) emit_int_expr(c, v, b); else buf_puts(b, "0");
+    buf_puts(b, ");\n");
+    return 1;
+  }
   if (sp_streq(gn, "$-i")) {
     TyKind vt = v >= 0 ? repr_of(c, v).as_ty : TY_UNKNOWN;
     emit_indent(b, indent);
@@ -23920,6 +23952,9 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
         }
       }
       if (is_dm) {
+        /* (one only guesses reach, whose block's locals no run may keep: cplan_late_mixin_why) */
+        Buf lb = {0};
+        if (emit_buf_stmt(b, indent, "(void)", &lb, emit_late_mixin_limit(c, id, &lb))) return;
         if (!emit_definer_unrun(c, id, b, indent)) emit_env_store(c, id, b, indent);
         return;
       }
@@ -24663,6 +24698,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   case NK_NONE: unsupported(c, id, "statement (no type)"); return;
   case NK_CallNode: case NK_YieldNode: emit_invocation_stmt(c, id, b, indent, k); return;
   case NK_AliasMethodNode:
+    if (g_plan_check) ucall_emitted(id);
     if (!emit_alias_absent(c, id, b, indent)) emit_dedit_alias_copy(c, id, b, indent);
     return;
   case NK_ParenthesesNode:
@@ -24728,7 +24764,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     sg_refused_def(c, id);
     emit_sg_activate(c, id, nt_ref(nt, id, "receiver"), b, indent);
     return;
-  case NK_UndefNode: emit_body_remove_undef(c, id, b, indent, 0); return;
+  case NK_UndefNode:
+    if (g_plan_check) ucall_emitted(id);
+    emit_body_remove_undef(c, id, b, indent, 0);
+    return;
   case NK_AliasGlobalVariableNode: case NK_PreExecutionNode: case NK_PostExecutionNode: return;
   default:
     if (nt_is_write_kind(k)) { emit_field_write_stmt(c, id, b, indent, k); return; }

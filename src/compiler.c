@@ -6952,9 +6952,39 @@ const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
+/* Is the call `id` made on an Integer, by the is_a? around it: `x.m` alone in
+   the branch `x.is_a?(Integer)` picks? Nothing runs between the test and the
+   call's receiver, so no other value of x reaches it. */
+static int pc_recv_guarded_integer(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const int *par = comp_parent_map(c);
+  int n = par[id], pn = 0;
+  if (n < 0 || nt_kind(nt, n) != NK_StatementsNode) return 0;
+  nt_arr(nt, n, "body", &pn);
+  int iff = par[n];
+  if (pn != 1 || iff < 0 || nt_kind(nt, iff) != NK_IfNode || nt_ref(nt, iff, "statements") != n) return 0;
+  int pred = nt_ref(nt, iff, "predicate");
+  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "block") >= 0) return 0;
+  const char *q = nt_str(nt, pred, "name"), *v = nt_str(nt, recv, "name");
+  int pr = nt_ref(nt, pred, "receiver"), an = 0;
+  const int *av = nt_call_args(nt, pred, &an);
+  if (!q || !v || !is_kind_query(q) || an != 1 || pr < 0 || nt_kind(nt, pr) != NK_LocalVariableReadNode ||
+      !sp_streq(nt_str(nt, pr, "name"), v) || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) return 0;
+  const char *k = const_node_builtin_name(c, av[0]);
+  return k && sp_streq(k, "Integer") && !an_user_defines_or_reads(c, "is_a?") &&
+         !an_user_defines_or_reads(c, "kind_of?") && !an_user_defines_or_reads(c, "instance_of?");
+}
+/* May an Integer answer by class k: not by a class of the program's own, which has no Integer under it */
+static int pc_class_may_answer_integer(Compiler *c, int k) {
+  return !comp_class_in_namespace(c, k) &&
+         (is_builtin_class_name(c->classes[k].name) || is_builtin_module_name(c->classes[k].name) || is_builtin_reopen(c->classes[k].name));
+}
+
 /* The candidates of `name` for the call `id`: comp_poly_candidates less the
-   classes the call's receiver never holds (cls_fact_excludes, #8530), in the
-   same order. Every place that counts, types, binds or emits a boxed call's
+   classes the call's receiver never holds (cls_fact_excludes, #8530, and the
+   program's own where is_a?(Integer) guards to_i), in the same order.
+   Every place that counts, types, binds or emits a boxed call's
    arms asks through here, so they agree on the arms. Memoized per (name,
    receiver set) under comp_poly_candidates' stamps; a receiver with no fact
    answers the full list itself. */
@@ -6963,17 +6993,21 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
   const PolyCand *p = comp_poly_candidates(c, name, &npc);
   int recv = id >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
   int fi = cls_fact_idx(c, recv);
-  if (fi <= 0) { *n = npc; return p; }
+  /* Under promote an Integer can outgrow the word. Keep its boxed dispatch. */
+  int guarded = npc && !g_promote_mode && sp_streq(name, "to_i") && pc_recv_guarded_integer(c, id, recv);
+  if (fi <= 0 && !guarded) { *n = npc; return p; }
+  if (fi < 0) fi = 0;
+  int key = guarded ? -1 - fi : fi;   /* (a guarded call's list is its own) */
   struct pc_entry *e = NULL;
   int memo = sm_frozen && !mv_n;
   if (memo) {
     (void)pc_memo(c, name);   /* the stamps: a stale table is cleared with pc_tab's */
-    unsigned b = (sp_strhash(name) * 31u + (unsigned)fi) % PC_BUCKETS;
+    unsigned b = (sp_strhash(name) * 31u + (unsigned)key) % PC_BUCKETS;
     for (e = pf_tab[b]; e; e = e->next)
-      if (!e->sg && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
+      if (!e->sg && e->fi == key && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
     e = sp_xcalloc(1, sizeof *e);
     e->name = sp_xstrdup(name);
-    e->fi = fi;
+    e->fi = key;
     e->next = pf_tab[b]; pf_tab[b] = e;
   }
   else {
@@ -6983,7 +7017,7 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
   e->cands = npc ? sp_xmalloc(sizeof *e->cands * (size_t)npc) : NULL;
   e->n = 0;
   for (int i = 0; i < npc; i++)
-    if (!cls_fact_excludes(c, recv, p[i].cls)) e->cands[e->n++] = p[i];
+    if (!cls_fact_excludes(c, recv, p[i].cls) && (!guarded || pc_class_may_answer_integer(c, p[i].cls))) e->cands[e->n++] = p[i];
   *n = e->n; return e->cands;
 }
 
@@ -10092,6 +10126,17 @@ int comp_class_singleton_has_comparable(Compiler *c, int ci) {
   }
   return 0;
 }
+/* ...and Enumerable */
+int comp_class_singleton_has_enumerable(Compiler *c, int ci) {
+  for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
+    if (c->classes[k].enum_extended) return 1;
+    for (int e = 0; e < c->classes[k].nextended_mods; e++) {
+      int m = c->classes[k].extended_mods[e];
+      if (m >= 0 && m < c->nclasses && mixin_reaches(c, m, MX_ENUM, NULL)) return 1;
+    }
+  }
+  return 0;
+}
 /* Does module `mod` -- or a module including it -- take part in class `ci`'s
    singleton ancestors, through an `extend` of `ci` or of a superclass? Then
    `ci.is_a?(mod)` is true. */
@@ -10161,24 +10206,26 @@ static int cvm_mixin_before(Compiler *c, const LrMixin *m, int at) {
   if (mp.region < 0 || ap.region < 0 || (m->open >= 0 && elab_point_of(c, m->open).region < 0)) return 0;
   return elab_cmp(mp, ap) == PROG_BEFORE && !elab_runs_before(c, at, m->node);
 }
-/* Does mixin m's argument name the builtin Comparable: a plain
-   `Comparable`, in a program that writes no constant of that name? */
-static int cvm_names_comparable(Compiler *c, const LrMixin *m) {
+/* Does mixin m's argument name the builtin Comparable (want -1) or Enumerable
+   (want -2): a plain `Comparable`, in a program that writes no constant of that name? */
+static int cvm_names_builtin(Compiler *c, const LrMixin *m, int want) {
+  const char *bn = want == -2 ? "Enumerable" : "Comparable";
   if (m->mod >= 0 || m->ref < 0 || nt_kind(c->nt, m->ref) != NK_ConstantReadNode ||
-      !is_comparable_module_name(nt_str(c->nt, m->ref, "name"))) return 0;
+      !nt_str_is(c->nt, m->ref, "name", bn)) return 0;
   /* (the program's writes are scanned once per program) */
-  static const Compiler *memo_c = NULL;
-  static int memo = 0;
-  if (memo_c == c) return memo;
+  static const Compiler *memos_c[2] = { NULL, NULL };
+  static int memos[2] = { 0, 0 };
+  int mi = want == -2;
+  if (memos_c[mi] == c) return memos[mi];
   int nk = 0, ok = 1;
   const NodeKind *wk = elab_const_write_kinds(&nk);
   for (int i = 0; ok && i < c->nt->count; i++) {
     NodeKind k = nt_kind(c->nt, i);
     for (int j = 0; j < nk; j++)
-      if (k == wk[j] && is_comparable_module_name(nt_str(c->nt, i, "name"))) ok = 0;
+      if (k == wk[j] && nt_str_is(c->nt, i, "name", bn)) ok = 0;
     if (k == NK_CallNode && nt_name_is(c->nt, i, SYM_CONST_SET)) ok = 0;
   }
-  memo_c = c; memo = ok;
+  memos_c[mi] = c; memos[mi] = ok;
   return ok;
 }
 /* Does module mod reach module want (want < 0: Comparable): it, or a
@@ -10192,7 +10239,7 @@ static int cvm_mod_reaches(Compiler *c, int mod, int want, int at, char **seen) 
   const LrMixin *mx = elab_class_mixins(c, mod, &n);
   for (int j = 0; j < n; j++) {
     if (mx[j].kind != LR_INCLUDE || !cvm_mixin_before(c, &mx[j], at)) continue;
-    if (want < 0 && cvm_names_comparable(c, &mx[j])) return 1;
+    if (want < 0 && cvm_names_builtin(c, &mx[j], want)) return 1;
     int sub = mx[j].mod;
     if (sub < 0 || sub >= c->nclasses) continue;
     if (!*seen) *seen = sp_xcalloc((size_t)c->nclasses, 1);
@@ -10212,7 +10259,7 @@ static int cvm_extended_before(Compiler *c, int k, int want, int at) {
     const LrMixin *mx = elab_class_mixins(c, a, &n);
     for (int j = 0; !hit && j < n; j++) {
       if (mx[j].kind != LR_EXTEND || !cvm_mixin_before(c, &mx[j], at)) continue;
-      if (want < 0 && cvm_names_comparable(c, &mx[j])) hit = 1;
+      if (want < 0 && cvm_names_builtin(c, &mx[j], want)) hit = 1;
       else if (cvm_mod_reaches(c, mx[j].mod, want, at, &seen)) hit = 1;
     }
   }
@@ -10286,7 +10333,8 @@ int comp_class_val_module_known(Compiler *c, int want, int label) {
   int def = cvm_outer_def(c, label), at = def >= 0 ? def : label, any = 0;
   if (elab_point_of(c, at).region < 0) return 0;
   for (int k = 0; k < c->nclasses; k++) {
-    int stat = want >= 0 ? comp_class_singleton_has_module(c, k, want) : comp_class_singleton_has_comparable(c, k);
+    int stat = want >= 0 ? comp_class_singleton_has_module(c, k, want)
+             : want == -2 ? comp_class_singleton_has_enumerable(c, k) : comp_class_singleton_has_comparable(c, k);
     /* (a class that nothing builds, which the class machinery leaves out, is never the subject) */
     if (!stat || c->classes[k].no_instance) continue;
     if (!cvm_extended_before(c, k, want, at)) return 0;

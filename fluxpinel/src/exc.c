@@ -28,12 +28,13 @@ static int fx_is_exc_class(const FxClass *k) {
   return 0;
 }
 
-/* The runtime asks for the superclass of a class of the program by name:
-   a class of Fluxpinel, else a class of the kernel. */
+/* The runtime asks for the superclass of an exception class of the program by
+   name: a class of Fluxpinel, else a class of the kernel. Another class has no
+   answer: the runtime reads an object of a class with one as an exception. */
 static const char *fx_exc_parent(const char *name) {
   FX_ANCESTRY_LOCK();
   FxClass *k = fx_class_named_any(name);
-  const char *parent = k && k->super ? k->super->name : NULL;
+  const char *parent = k && k->super && fx_is_exc_class(k) ? k->super->name : NULL;
   FX_ANCESTRY_UNLOCK();
   if (k && k->cls_id >= FX_CLS_BASE) return parent;
   return fx_kernel_hooks.exc_parent ? fx_kernel_hooks.exc_parent(name) : NULL;
@@ -619,8 +620,7 @@ __attribute__((used)) sp_RbVal fx_error_spot(sp_RbVal exc, sp_int location) {
   if (!src) return sp_box_nil();
   const uint8_t *ls = from;
   while (ls > src->start && ls[-1] != '\n') ls--;
-  const pm_parser_t *p = &src->parser;
-  int line = pm_newline_list_line_column(&p->newline_list, from, p->start_line).line;
+  int line = pm_newline_list_line_column(&src->newline_list, from, src->start_line).line;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_int(line));

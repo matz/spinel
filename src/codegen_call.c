@@ -4886,6 +4886,8 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       buf_puts(b, k < SP_PROC_ARG_SLOTS ? ", " : "), ");
     }
     if (kwt.p) buf_printf(b, "_sp_proc_kwpos = %s, ", kwt.p);
+    /* (no argument: the shared read-only slots, no array in this frame) */
+    if (nargs == 0) { buf_puts(b, "SP_PROC_NOARGS))"); free(atmp); return; }
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       int at_h = 0;
@@ -4917,6 +4919,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
   }
   else {
     if (kwt.p) buf_printf(b, "(_sp_proc_kwpos = %s, ", kwt.p);
+    if (nargs == 0) { buf_puts(b, kwpos ? "SP_PROC_NOARGS))" : "SP_PROC_NOARGS)"); return; }
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       if (k) buf_puts(b, ", ");
@@ -25046,9 +25049,10 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed. A reflective
-         String ivar read keeps its boxed handle (its bytes boxed anew copy it). */
+         String ivar read keeps its boxed handle (its bytes boxed anew copy it).
+         A call whose block breaks answers a boxed value already. */
       const char *bnm = nt_str(c->nt, id, "name");
-      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? an_read_builtin_arm(c, id, 0) : TY_UNKNOWN;
+      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED && !call_breaks(c, id) ? an_read_builtin_arm(c, id, 0) : TY_UNKNOWN;
       if (bt == TY_STRING && is_ivar_access(bnm) && !is_ivar_set_name(bnm)) bt = TY_UNKNOWN;
       if (!ty_is_untyped(bt)) {
         int vw = view_push(c, id, bt);

@@ -10410,8 +10410,17 @@ int cplan_made_to_ary(const Compiler *c, int mi) {
 int cplan_type_made_to_ary(Compiler *c, TyKind at) {
   return ty_is_object(at) && cplan_made_to_ary(c, call_target(c, -1, ty_object_class(at), "to_ary", 0, NULL));
 }
-static int cplan_to_ary_candidate(Compiler *c, int id, int op, const PolyCand *pc, int early);
 static int cplan_to_ary_string_class(Compiler *c);
+/* Filter the survey, not the version at a call. pc_build already found
+   the method in the chain, or left mi negative for a reader. Only
+   ct_boxed_to_ary_classes needs to ask which version runs at a site. */
+static int cplan_to_ary_candidate(Compiler *c, const PolyCand *pc, int early, int require_zero) {
+  int k = pc->cls, mi = pc->mi;
+  if (pc->native || mi < 0 || comp_ary_is_array_proper(c, k) || (require_zero && !cplan_conv_zero_enters(c, mi))) return -1;
+  if (k == cplan_to_ary_string_class(c)) return mi;
+  const ClassInfo *ci = &c->classes[k];
+  return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
+}
 /* See call_plan.h. The classes are cplan_boxed_to_ary_classes' (a box can
    hold them, their to_ary is the table's no-argument one). */
 const CplanToAryEntries *cplan_to_ary_entries(Compiler *c) {
@@ -10423,7 +10432,7 @@ const CplanToAryEntries *cplan_to_ary_entries(Compiler *c) {
   es->cls = cls;
   es->scope = scope;
   for (int i = 0; i < np; i++) {
-    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, -1, -1, &pc[i], 0);
+    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], 0, 1);
     /* (the program's String has no class id for the switch to key a case on) */
     if (mi < 0 || k == cplan_to_ary_string_class(c)) continue;
     int e = cplan_implied_entry(c, k, "to_ary", mi);
@@ -10480,23 +10489,6 @@ int cplan_to_ary_takes(Compiler *c, int k, TyKind t) {
   if (k == cplan_to_ary_string_class(c)) return comp_ary_is_str(c, oc);
   return is_descendant(c, k, oc);
 }
-/* The scope of the no-argument to_ary a candidate class of the implied
-   to_ary survey (comp_poly_candidates) answers for the call node id makes
-   on operand op, or -1 for a class that has none a box can reach: a class
-   that can have instances (early: the census before the fixpoint settles
-   `instantiated`, ctor_reachable stands in), or the program's String. */
-static int cplan_to_ary_candidate(Compiler *c, int id, int op, const PolyCand *pc, int early) {
-  int k = pc->cls, mi = comp_implicit_to_ary_mi(c, id, op, k);
-  /* A destructure checks the selected method below. Other readers,
-     including unsited inference, still require a callable table method. */
-  int owner = id;
-  while (owner >= 0 && nt_kind(c->nt, owner) == NK_MultiTargetNode) owner = comp_parent_map(c)[owner];
-  int destructure = owner >= 0 && nt_kind(c->nt, owner) == NK_MultiWriteNode;
-  if (pc->native || mi < 0 || mi != pc->mi || (!destructure && !cplan_conv_zero_enters(c, mi))) return -1;
-  if (k == cplan_to_ary_string_class(c)) return mi;
-  const ClassInfo *ci = &c->classes[k];
-  return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
-}
 /* Can a conversion's zero-argument call (to_ary, to_a) enter instance method
    mi: no parameter, or only ones a default or a rest fills? The call's count
    rule (call_static_arity_error); the arms fill the defaults
@@ -10514,7 +10506,7 @@ int cplan_value_to_ary(Compiler *c, TyKind t) {
   int np = 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np; i++)
-    if (cplan_to_ary_candidate(c, -1, -1, &pc[i], 1) >= 0 && cplan_to_ary_takes(c, pc[i].cls, t)) return 1;
+    if (cplan_to_ary_candidate(c, &pc[i], 1, 1) >= 0 && cplan_to_ary_takes(c, pc[i].cls, t)) return 1;
   return 0;
 }
 /* See call_plan.h. */
@@ -10522,7 +10514,7 @@ int cplan_any_to_ary(Compiler *c) {
   int np = 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np; i++)
-    if (cplan_to_ary_candidate(c, -1, -1, &pc[i], 1) >= 0) return 1;
+    if (cplan_to_ary_candidate(c, &pc[i], 1, 1) >= 0) return 1;
   return 0;
 }
 /* The classes whose own to_ary the implied to_ary call node id makes on
@@ -10548,9 +10540,14 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
   int n = 0, np = 0;
   TyKind ot = op >= 0 ? comp_ntype(c, op) : TY_POLY;
   if (ot != TY_POLY && cplan_to_ary_class_of(c, ot) < 0) return 0;
+  /* A destructure checks the selected version below. The table method
+     alone cannot rule out an earlier version with different parameters. */
+  int owner = id;
+  while (owner >= 0 && nt_kind(c->nt, owner) == NK_MultiTargetNode) owner = comp_parent_map(c)[owner];
+  int destructure = owner >= 0 && nt_kind(c->nt, owner) == NK_MultiWriteNode;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np && n < cap; i++) {
-    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, id, op, &pc[i], early);
+    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, &pc[i], early, !destructure);
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);

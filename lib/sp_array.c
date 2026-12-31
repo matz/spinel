@@ -1978,7 +1978,8 @@ const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) {
 sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_IntArray *r = n > 0 ? sp_IntArray_new_cap(n) : sp_IntArray_new();
@@ -1990,7 +1991,8 @@ sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
 sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_StrArray *r = sp_StrArray_new();
@@ -2005,7 +2007,8 @@ sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
 sp_FloatArray *sp_FloatArray_concat(sp_FloatArray *a, sp_FloatArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_FloatArray *r = n > 0 ? sp_FloatArray_new_cap(n) : sp_FloatArray_new();

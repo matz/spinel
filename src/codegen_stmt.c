@@ -2834,7 +2834,8 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     return 1;
   }
   if (sp_streq(op, "+")) {
-    /* same-kind concat; an empty `[]` literal rhs concatenates NULL */
+    /* same-kind concat; an empty `[]` literal rhs takes the slot's kind (a
+       NULL is nil to the helper, which raises the TypeError of `a + nil`) */
     int rhs_empty = 0;
     NodeKind vk = nt_kind(c->nt, v);
     if (vk == NK_ArrayNode) {
@@ -2868,7 +2869,9 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     if (vt != t && !rhs_empty && !conv) return 0;
     size_t pre_mark = g_pre ? g_pre->len : 0;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (rhs_empty) buf_puts(&rb, "NULL");
+    if (rhs_empty) {
+      if (!emit_empty_literal_as(c, v, t, &rb)) { free(rb.p); return 0; }
+    }
     else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
     else emit_expr(c, v, &rb);
     char tn[32];

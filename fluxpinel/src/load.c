@@ -372,8 +372,7 @@ static void fx_msg_source_line(FxMsgBuf *b, const FxSource *s, int li) {
    where more are left out, the lines with an error marked ">", and under
    each a caret at the error's column with a tilde for each further column
    of its span and the error's words. */
-static const char *fx_syntax_error_message(const FxSource *s, const char *path) {
-  const pm_parser_t *pr = &s->parser;
+static const char *fx_syntax_error_message(const FxSource *s, const pm_parser_t *pr, const char *path) {
   int n = (int)pr->error_list.size, m = 0;
   FxRichErr *e = malloc(sizeof *e * (size_t)(n > 0 ? n : 1));
   for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)pr->error_list.head; d && m < n;
@@ -449,9 +448,6 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
   return r;
 }
 
-/* Parses the bytes of a file into a new source, which starts at the line
-   line, inside the scopes scopes (a piece of the console). Answers the
-   message of the first syntax error, or NULL. */
 /* The warnings of the parser for a source with no error, as CRuby gives
    them: each one goes to Warning.warn as "path:line: warning: message\n",
    so a program that defines Warning.warn gets them, and the Warning of
@@ -460,29 +456,42 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
    $VERBOSE nil leaves all of them out. A source of Fluxpinel itself (the
    prelude) gives none. A Warning.warn that raises ends the load of the
    file, as in CRuby. */
-static void fx_parse_warnings(const FxSource *s, const char *path) {
-  if (!s->parser.warning_list.size || !L.object || path[0] == '<') return;
+static sp_PolyArray *fx_parse_warnings(const pm_parser_t *p, const char *path) {
+  if (!p->warning_list.size || !L.object || path[0] == '<') return NULL;
   sp_RbVal verbose = fx_gvar_get("$VERBOSE");
-  if (verbose.tag == SP_TAG_NIL) return;
+  if (verbose.tag == SP_TAG_NIL) return NULL;
   int all = sp_poly_truthy(verbose);
   SP_GC_SAVE();
-  sp_RbVal warning = sp_box_nil(), msg = sp_box_nil();
-  const char *text = NULL;
-  SP_GC_ROOT_RBVAL(warning);
-  SP_GC_ROOT_RBVAL(msg);
-  SP_GC_ROOT_STR(text);
-  for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)s->parser.warning_list.head; d;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)p->warning_list.head; d;
        d = (const pm_diagnostic_t *)d->node.next) {
     if (d->level == PM_WARNING_LEVEL_VERBOSE && !all) continue;
-    if (warning.tag == SP_TAG_NIL && !fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return;
-    int line = (int)pm_newline_list_line_column(&s->parser.newline_list, d->location.start, s->parser.start_line).line;
-    text = sp_sprintf("%s:%d: warning: %s\n", path, line, d->message);
-    msg = fx_new_string((const uint8_t *)text, strlen(text));
+    int line = (int)pm_newline_list_line_column(&p->newline_list, d->location.start, p->start_line).line;
+    const char *text = sp_sprintf("%s:%d: warning: %s\n", path, line, d->message);
+    SP_GC_ROOT_STR(text);
+    sp_PolyArray_push(a, fx_new_string((const uint8_t *)text, strlen(text)));
+  }
+  return a;
+}
+
+/* A Warning.warn that raises ends the load of the file, as in CRuby. */
+static void fx_parse_warn(sp_PolyArray *texts) {
+  SP_GC_SAVE();
+  SP_GC_ROOT(texts);
+  sp_RbVal warning = sp_box_nil();
+  SP_GC_ROOT_RBVAL(warning);
+  if (!texts->len || !fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return;
+  for (sp_int i = 0; i < texts->len; i++) {
+    sp_RbVal msg = texts->data[i];
     fx_send_v(warning, "warn", 1, &msg, NULL, 0, NULL);
     if (L.ctl != FX_CTL_NONE) return;
   }
 }
 
+/* Parses the bytes of a file into a new source, which starts at the line
+   line, inside the scopes scopes (a piece of the console). Answers the
+   message of the first syntax error, or NULL. */
 static const char *fx_parse_in(const char *path, const char *real, char *buf, size_t len, int line,
                                const pm_constant_id_list_t *const *scopes, int nscopes, FxSource **out) {
   FxSource *s = calloc(1, sizeof *s);
@@ -490,32 +499,39 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   s->real = real;
   s->start = (const uint8_t *)buf;
   s->end = (const uint8_t *)buf + len;
-  pm_options_filepath_set(&s->options, path);
-  pm_options_line_set(&s->options, line);
+  pm_options_t options = {0};
+  pm_parser_t parser;
+  pm_options_filepath_set(&options, path);
+  pm_options_line_set(&options, line);
   /* The default, and --enable=frozen-string-literal: prism marks each
      plain literal frozen, as the magic comment does, in every file and
      eval */
-  if (fx_frozen_literals) pm_options_frozen_string_literal_set(&s->options, true);
-  fx_options_scopes(&s->options, scopes, nscopes);
-  pm_parser_init(&s->parser, (const uint8_t *)buf, len, &s->options);
+  if (fx_frozen_literals) pm_options_frozen_string_literal_set(&options, true);
+  fx_options_scopes(&options, scopes, nscopes);
+  pm_parser_init(&parser, (const uint8_t *)buf, len, &options);
   /* the parser takes the shared pool, and gives it back grown */
   if (L.nsources > 0) {
-    pm_constant_pool_free(&s->parser.constant_pool);
-    s->parser.constant_pool = L.pool;
-    fx_scopes_rebind(&s->parser, scopes, nscopes);
+    pm_constant_pool_free(&parser.constant_pool);
+    parser.constant_pool = L.pool;
+    fx_scopes_rebind(&parser, scopes, nscopes);
   }
   /* the nodes continue the count of the parses before, so that a node id
      selects one record of the side table. pm_parser_init sets the count
      to 0, so the start goes in after it */
-  s->parser.node_id = L.node_ids;
-  s->root = pm_parse(&s->parser);
-  if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
+  parser.node_id = L.node_ids;
+  s->root = pm_parse(&parser);
+  if (parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
   /* the start depends on a field of the parser of prism: stop if a new
      prism counts in another way */
-  if (s->root->node_id <= L.node_ids || s->root->node_id > s->parser.node_id) fx_side_broken(s->root->node_id);
-  L.node_ids = s->parser.node_id;
+  if (s->root->node_id <= L.node_ids || s->root->node_id > parser.node_id) fx_side_broken(s->root->node_id);
+  L.node_ids = parser.node_id;
   fx_side_grow(L.node_ids);
-  L.pool = s->parser.constant_pool;
+  L.pool = parser.constant_pool;
+  parser.constant_pool = (pm_constant_pool_t){0};
+  s->encoding = parser.encoding;
+  s->start_line = parser.start_line;
+  s->warned = parser.warning_list.size != 0;
+  s->newline_list = parser.newline_list;
   if (L.nsources == L.sources_cap) {
     L.sources_cap = L.sources_cap ? L.sources_cap * 2 : 8;
     L.sources = realloc(L.sources, sizeof *L.sources * (size_t)L.sources_cap);
@@ -523,9 +539,14 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   L.sources[L.nsources++] = s;
   fx_source_index(s);
   *out = s;
-  if (s->parser.error_list.size) return fx_syntax_error_message(s, path);
-  fx_parse_warnings(s, path);
-  return NULL;
+  /* Copy diagnostics before Warning.warn can run code or raise. */
+  const char *err = parser.error_list.size ? fx_syntax_error_message(s, &parser, path) : NULL;
+  sp_PolyArray *warnings = err ? NULL : fx_parse_warnings(&parser, path);
+  parser.newline_list = (pm_newline_list_t){0};
+  pm_parser_free(&parser);
+  pm_options_free(&options);
+  if (warnings) fx_parse_warn(warnings);
+  return err;
 }
 
 static const char *fx_parse(const char *path, const char *real, char *buf, size_t len, FxSource **out) {
@@ -822,7 +843,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
         fx_exc_kernel("raise", 3, av, &out);
       }
     }
-    int no = s->parser.warning_list.size != 0;
+    int no = s->warned;
     if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
     if (no) free(key);
     else fx_eval_keep(s, key, klen, hash);

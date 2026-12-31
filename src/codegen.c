@@ -25023,24 +25023,31 @@ static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
    subclass instance held in a boxed value (#7449). The box is its Array's,
    which the runtime's dup would copy as a plain Array; the class its scan
    names (sp_bsub_cls_of) makes its own copy (sp_X__dup), then runs that
-   class's copy hook (user_init_copy_scope), as a typed dup does. */
+   class's copy hook (user_init_copy_scope), as a typed dup does. clone: 0
+   for a dup, 1 for a clone, 2 and 3 for one with freeze: true and false
+   (the caller freezes the copy of a 2). */
 static void emit_arysub_dup_dispatch(Compiler *c, Buf *b) {
-  buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int keep_frozen, sp_bool *handled) {\n"
+  buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int clone, sp_bool *handled) {\n"
               "  switch (sp_bsub_cls_of(v)) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].ary_root <= 0) continue;
     const char *cn = c->classes[k].c_name;
     int container = comp_ary_is_array_proper(c, k) || comp_ary_is_hash(c, k);
     int defcls, dup = container && user_init_copy_scope(c, k, 0, &defcls) >= 0;
-    int clone = container && user_init_copy_scope(c, k, 1, &defcls) >= 0;
+    int clone = user_init_copy_scope(c, k, 1, &defcls) >= 0;
     buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; SP_GC_ROOT(o);\n"
-                  "      sp_%s *d = (sp_%s *)sp_%s__dup(o, keep_frozen ? %d : %d); SP_GC_ROOT(d);\n",
-               k, cn, cn, cn, cn, cn, clone ? -1 : 1, dup ? -1 : 0);
+                  "      sp_%s *d = (sp_%s *)sp_%s__dup(o, ",
+               k, cn, cn, cn, cn, cn);
+    /* (frozen once the hook has written the copy) */
+    if (clone) buf_printf(b, "clone ? %d : %d); SP_GC_ROOT(d);\n", container ? -1 : 0, dup ? -1 : 0);
+    else buf_printf(b, "%s); SP_GC_ROOT(d);\n", dup ? "clone == 1 ? 1 : clone ? 0 : -1" : "clone == 1");
     Buf t; memset(&t, 0, sizeof t);
-    if (emit_user_init_copy_calls(c, k, "keep_frozen", "d", "v", "o", &t)) buf_printf(b, "      %s\n", t.p);
-    if (clone) buf_puts(b, comp_ary_is_hash(c, k)
-      ? "      if (keep_frozen && sp_gc_is_frozen(o)) sp_gc_freeze(d);\n"
-      : "      if (keep_frozen && o->ary.frozen) d->ary.frozen = 1;\n");
+    if (emit_user_init_copy_calls(c, k, "clone", "d", "v", "o", &t)) buf_printf(b, "      %s\n", t.p);
+    if (clone) {
+      buf_puts(b, "      ");
+      emit_arysub_copy_freeze(c, k, "clone == 1", "o", "d", b);
+      buf_puts(b, "\n");
+    }
     free(t.p);
     buf_puts(b, "      sp_RbVal r = v; r.v.p = d; *handled = TRUE; return r;\n    }\n");
   }
@@ -26897,7 +26904,7 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone);\n");
   if (f->arysub)
-    buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int keep_frozen, sp_bool *handled);\n");
+    buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int clone, sp_bool *handled);\n");
   if (g_cgp.needs_class_machinery)
     buf_puts(b, "static int sp_poly_is_a(sp_RbVal obj, sp_Class klass);\n");
   if (f->reopens_cv_builtin)
@@ -30938,7 +30945,7 @@ static AncRawEv *anc_collect_raw_events(Compiler *c, int *n_raw_out, int *any_gu
 static void emit_poly_is_a_ext(Compiler *c, Buf *b, char **isa_ext, size_t *isa_ext_at) {
   int any_ext = 0;
   for (int k = 0; k < c->nclasses && !any_ext; k++)
-    if (cplan_class_extends_any(c, k) || comp_class_singleton_has_comparable(c, k)) any_ext = 1;
+    if (cplan_class_extends_any(c, k) || comp_class_singleton_has_comparable(c, k) || comp_class_singleton_has_enumerable(c, k)) any_ext = 1;
   if (!any_ext) return;
   Buf eb = {0};
   buf_puts(&eb, "  if (!klass.name && obj.tag == SP_TAG_CLASS) switch (");
@@ -30947,11 +30954,12 @@ static void emit_poly_is_a_ext(Compiler *c, Buf *b, char **isa_ext, size_t *isa_
   int *mods = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), nmods = 0;
   for (int m = 0; m < c->nclasses; m++) if (comp_class_is_module(c, &c->classes[m])) mods[nmods++] = m;
   for (int k = 0; k < c->nclasses; k++) {
-    int scmp = comp_class_singleton_has_comparable(c, k);
-    if (!cplan_class_extends_any(c, k) && !scmp) continue;
+    int scmp = comp_class_singleton_has_comparable(c, k), senum = comp_class_singleton_has_enumerable(c, k);
+    if (!cplan_class_extends_any(c, k) && !scmp && !senum) continue;
     buf_printf(&eb, "  case %d: if (", k);
     int any = 0;
     if (scmp) { buf_printf(&eb, "klass.cls_id == %d", builtin_class_id("Comparable")); any = 1; }
+    if (senum) { buf_printf(&eb, "%sklass.cls_id == %d", any ? " || " : "", builtin_class_id("Enumerable")); any = 1; }
     for (int mi = 0, m; mi < nmods && (m = mods[mi], 1); mi++)
       if (cplan_class_singleton_has_module(c, k, m)) {
         buf_printf(&eb, "%s(klass.cls_id == %d", any ? " || " : "", m);
@@ -34120,10 +34128,10 @@ static void assemble_program(Compiler *c, Buf *b, Buf *body, ProgramHeader *head
   emit_used_helpers(c, b, body, &hooks);
   recv_tables_flush();
   if (header->isa_ext) {
-    /* (a class-side Comparable's arm: the runtime's is_a?(Comparable) of a
+    /* (a class-side Comparable's or Enumerable's arm: the runtime's is_a?(Comparable) of a
        class value asks the hook, sp_poly_kind_of_builtin) */
     int scmp = 0;
-    for (int k = 0; k < c->nclasses && !scmp; k++) scmp = comp_class_singleton_has_comparable(c, k);
+    for (int k = 0; k < c->nclasses && !scmp; k++) scmp = comp_class_singleton_has_comparable(c, k) || comp_class_singleton_has_enumerable(c, k);
     if (scmp || calls_poly_is_a(b->p + header->isa_at) || calls_poly_is_a(g_pbuf.procs.p) ||
         calls_poly_is_a(body->p) || calls_poly_is_a(hooks.p) || calls_poly_is_a(g_pbuf.pd_defs.p))
       buf_insert_at(b, header->isa_at, header->isa_ext);

@@ -6710,8 +6710,7 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
-/* The class or module a name written in full (`Outer::Inner`) names, boxed, nil for none: what the miss of a
-   run-time path goes down by (sp_const_name_miss) */
+/* The class or module a name written in full (`Outer::Inner`) names, boxed, nil for none: what the miss of a run-time path goes down by (sp_const_name_miss) */
 static void cgclass_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
   (void)ud;
   buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_RbVal sp_pd_%s(const char *n);\n", fname);
@@ -6731,10 +6730,49 @@ static void cgclass_make(Compiler *c, void *ud, const char *fname, Buf *proto, B
                 "  return sp_box_nil();\n}\n");
 }
 
+static int cg_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+/* cgclass_make's lookup for a path that came as a String: true for a name of one of the program's other constants,
+   and for each name where the program may have a constant its text does not show */
+static void cgclassk_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  const NodeTable *nt = c->nt;
+  const char *nm, **names = NULL;
+  int n = 0, cap = 0, hidden = g_cgp.uses_rtconst || c->n_cext_extensions || c->n_ffi_consts;
+  for (int id = 0; id < nt->count && !hidden; id++) {
+    if (nt_kind(nt, id) == NK_CallNode) hidden = bca_hides_binding(nt, id);
+    if (!(nm = bca_binds(nt, id))) continue;
+    SP_VEC_ENSURE(names, cap, n + 1, 64);
+    names[n++] = nm;
+  }
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_RbVal sp_pd_%s(const char *n);\n", fname);
+  buf_printf(def, "/* a class or module by its name, or true for a constant's bare name that is no class's */\n"
+                  "static sp_RbVal sp_pd_%s(const char *n) {\n", fname);
+  const char *cls = (const char *)ud;
+  if (hidden) buf_printf(def, "  if (sp_pd_%s(n).tag != SP_TAG_NIL) return sp_pd_%s(n);\n  return sp_box_bool(TRUE);\n}\n", cls, cls);
+  else {
+    if (n) {
+      qsort(names, (size_t)n, sizeof *names, cg_name_cmp);
+      buf_puts(def, "  static const char *const others[] = {");
+      for (int i = 0; i < n; i++) {
+        if (i && !strcmp(names[i], names[i - 1])) continue;
+        buf_puts(def, " \""); emit_c_escaped(def, names[i]); buf_puts(def, "\",");
+      }
+      buf_printf(def, " };\n"
+                      "  for (size_t i = 0; i < sizeof others / sizeof others[0]; i++)\n"
+                      "    if (!strcmp(n, others[i])) {\n"
+                      "      if (sp_pd_%s(n).tag != SP_TAG_NIL) break;\n"
+                      "      return sp_box_bool(TRUE);\n    }\n", cls);
+    }
+    buf_printf(def, "  return sp_pd_%s(n);\n}\n", cls);
+  }
+  free(names);
+}
+
 /* The raise for a run-time name in _t<t> the lookup missed, on the class or module `in` (C text, boxed) */
 static void emit_const_name_miss(Compiler *c, int t, const char *in, TyKind st, int def, Buf *b) {
-  buf_printf(b, "sp_const_name_miss(_t%d, %s, %d, %d, sp_pd_%s); ", t, in, st == TY_SYMBOL ? 1 : st == TY_STRING ? 2 : 0, def,
-             pd_helper(c, "cgclass", cgclass_make, NULL));
+  const char *fn = pd_helper(c, "cgclass", cgclass_make, NULL);
+  /* (the miss asks for a segment's name only where a String's path raises) */
+  if (!def && st != TY_SYMBOL) fn = pd_helper(c, "cgclassk", cgclassk_make, (void *)fn);
+  buf_printf(b, "sp_const_name_miss(_t%d, %s, %d, %d, sp_pd_%s); ", t, in, st == TY_SYMBOL ? 1 : st == TY_STRING ? 2 : 0, def, fn);
 }
 
 /* Whether a run-time name is one of the top-level constants CRuby defines at
@@ -25008,9 +25046,10 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed. A reflective
-         String ivar read keeps its boxed handle (its bytes boxed anew copy it). */
+         String ivar read keeps its boxed handle (its bytes boxed anew copy it).
+         A call whose block breaks answers a boxed value already. */
       const char *bnm = nt_str(c->nt, id, "name");
-      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? an_read_builtin_arm(c, id, 0) : TY_UNKNOWN;
+      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED && !call_breaks(c, id) ? an_read_builtin_arm(c, id, 0) : TY_UNKNOWN;
       if (bt == TY_STRING && is_ivar_access(bnm) && !is_ivar_set_name(bnm)) bt = TY_UNKNOWN;
       if (!ty_is_untyped(bt)) {
         int vw = view_push(c, id, bt);

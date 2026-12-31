@@ -6906,12 +6906,23 @@ static int ver_call_n(Compiler *c, int id, const char *name) {
   for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) n = -1;
   return n;
 }
+static const char *cu_instance_root(Compiler *c, int ci);
+/* Is class cls one of the program's right below Object, no builtin above it? */
+static int ver_object_rooted(Compiler *c, int cls) {
+  if (cls < 0 || cls >= c->nclasses || cls == comp_core_class(c, CORE_OBJECT) || c->classes[cls].is_builtin_const) return 0;
+  const char *root = cu_instance_root(c, cls);
+  return root && is_object_base_name(root);
+}
+/* ...with a Kernel function of the name behind its instance side, which ver_kernel_fn_else calls? */
+static int ver_kernel_fn_behind(Compiler *c, int cls, const char *name) {
+  return bop_kernel_fn_passed_on(name) && ver_object_rooted(c, cls);
+}
 /* Does a Kernel row answer `name` behind an instance-side version of class cls where none has run: a Kernel row's name, in a
    class that has Kernel? A class whose chain the record holds ending at BasicObject, with no Kernel mixed in, has none
    (elab_class_kernel): the else arm there is what the chain finds past the versions, NoMethodError at the last; one that
    gains it where a cell is set (KERN_CELL) has the row there, which the entry's else arm tests (VK_CELL) */
 static int ver_kernel_row_behind(Compiler *c, int cls, const char *name) {
-  return cls >= 0 && bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS;
+  return cls >= 0 && (bop_kernel_answers(name, -1, 0) || ver_kernel_fn_behind(c, cls, name)) && elab_class_kernel(c, cls) == KERN_HAS;
 }
 /* See call_plan.h. */
 static void cplan_kernel_cell_name(int cls, char out[32]) {
@@ -7323,14 +7334,18 @@ int cplan_kern_site_by_class(Compiler *c, int scope) {
   return 0;
 }
 static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk);
+static int ver_object_builtin_miscounts(Compiler *c, int cls, const char *name, int ar, char text[48]);
 /* Is scope s an instance method that a call of n arguments finds a builtin behind where no version has run: a Kernel
-   row (ver_kernel_row_behind), of a version held under a condition (a lone def, cond_lone), or a method every object has
-   (ver_object_builtin_answers)? Its entry's else arm is the builtin, which takes the call's count itself, whether or not
+   row (ver_kernel_row_behind), or a method every object has (ver_object_builtin_answers)? Its entry's else arm is the builtin, which takes the call's count itself, whether or not
    the version takes it: the entry is at the call's count, and each arm's call raises the ArgumentError its own count
    meets */
 static int ver_builtin_behind(Compiler *c, const Scope *s, int n) {
   if (n < 0 || s->def_node < 0 || s->is_cmethod) return 0;
-  return (nt_pass_flag(c->nt, s->def_node, NT_PF_COND_LONE) && ver_kernel_row_behind(c, s->class_id, s->name)) ||
+  char text[48];
+  /* (respond_to_missing? only of a version held under a condition: a late one's entry is at
+     the def's own count, which the readers ask) */
+  int row = (nt_pass_flag(c->nt, s->def_node, NT_PF_COND_LONE) || !is_respond_to_missing_method(s->name)) && ver_kernel_row_behind(c, s->class_id, s->name);
+  return row || ver_object_builtin_miscounts(c, s->class_id, comp_scope_user_name(s), n, text) ||
          ver_object_builtin_answers(c, s->class_id, comp_scope_user_name(s), n, s->yields || s->blk_param);
 }
 static int ver_arity(Compiler *c, int id, const int *to, int nto) {
@@ -10951,6 +10966,12 @@ int cplan_entry_may_open(Compiler *c, int t, int k, const char *name) {
    chain or on a class side; VF_NONE where the call does not, or where its versions are all
    closed to it or all open (the plan then answers the call as it does
    without versions of its own: it raises, or runs the entry). */
+/* May a call of name on class rcls's instance side run before its first version, with a private Kernel function behind? */
+static int ver_late_kernel_fn(Compiler *c, int rcls, const char *name) {
+  if (!kernel_private_method(name) || is_method_missing_name(name) || method_name_implicitly_invoked(name) || !ver_object_rooted(c, rcls) || elab_class_kernel(c, rcls) != KERN_HAS) return 0;
+  const struct VerChainSlot *s = ver_chain_slot(c, rcls, 0, name);
+  return s->n > 0 && (s->body || s->late == 2);
+}
 static int ct_face_for(Compiler *c, int rcls, int sg, const char *name, unsigned flags) {
   int face = ct_flags_face(flags), oc = comp_core_class(c, CORE_OBJECT);
   /* (only Object's versions are told apart, ver_arms_closed: another class
@@ -10960,7 +10981,8 @@ static int ct_face_for(Compiler *c, int rcls, int sg, const char *name, unsigned
      ver_faces_split; a class side's alike) */
   if (!face) return VF_NONE;
   if (rcls != oc || sg)
-    return (ver_vis_runs(c, rcls, sg, name) || ver_faces_split(c, rcls, sg, name, face) || ver_lone_closed_late(c, rcls, sg, name, face)) ? face : VF_NONE;
+    return (ver_vis_runs(c, rcls, sg, name) || ver_faces_split(c, rcls, sg, name, face) || ver_lone_closed_late(c, rcls, sg, name, face) ||
+            (!sg && ver_late_kernel_fn(c, rcls, name))) ? face : VF_NONE;
   return ver_arms_closed(c, rcls, name, face, NULL) == -1 ? face : VF_NONE;
 }
 static int ct_block_self_call(Compiler *c, int node);
@@ -13187,12 +13209,25 @@ static int presence_body_list(Compiler *c, int id, int cls, unsigned side, const
   int e = call_target(c, id, cls, name, (side & ~CT_OWN) | CT_REACH, &ml);
   return ml.kind != ML_ENTRY && !entry_named_reads_cells(c, e);
 }
+/* (or, for a class's own list, a name every object answers (then, dup): the entries are at the calls' counts,
+   ver_builtin_behind, and none may be at the def's own, which the list asks) */
+static int presence_builtin_behind(Compiler *c, int id, int cls, unsigned side, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  ElabVersion vs[VER_MAX_ARMS];
+  if (id < 0 || cls < 0 || cls >= c->nclasses || !(side & CT_OWN) || (side & (CT_CMETHOD | CT_TOP)) || !builtin_object_method_known(name) || !object_public_method_name(name)) return 0;
+  int nv = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  if (nv <= 0 || elab_versions_late(c, name, vs, nv) != 2) return 0;
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->kind != LR_DEF || vs[i].v->scope <= 0) return 0;
+  int e = call_target(c, id, cls, name, (side & ~CT_OWN) | CT_REACH, &ml);
+  return ml.kind != ML_ENTRY && !entry_named_reads_cells(c, e);
+}
 static int presence_own_copy(Compiler *c, int id, int cls, unsigned side, const char *name) {
   MethodLookup ml = { .def_class = -1 };
   ElabVersion vs[VER_MAX_ARMS];
   if (id < 0 || cls < 0 || cls >= c->nclasses || !(side & CT_OWN) || (side & (CT_CMETHOD | CT_TOP)) ||
       !elab_has_multi_own(c, cls, 0, name))
-    return presence_body_list(c, id, cls, side, name);
+    return presence_body_list(c, id, cls, side, name) || presence_builtin_behind(c, id, cls, side, name);
   int nv = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
   for (int i = 0; i < nv; i++)
     if (vs[i].v->multi < 2 || !vs[i].v->body || vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 0;
@@ -34708,6 +34743,19 @@ static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, in
          builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi &&
          (blk || !object_method_reads_block(name) || is_tap_alias(name)) && (core || cplan_object_self_path(c, cls, 0, name, NULL));
 }
+/* ...or does that method take another number of arguments than ar: the call finds it where no version has run, and raises
+   its ArgumentError, whose expected count is written to text? */
+static int ver_object_builtin_miscounts(Compiler *c, int cls, const char *name, int ar, char text[48]) {
+  const char *le, *he;
+  int lo, hi;
+  if (ar < 0 || cls < 0 || !builtin_object_method_known(name) || !object_public_method_name(name) || !builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) ||
+      (ar >= lo && (hi < 0 || ar <= hi)) || is_send_family(name) || is_instance_eval_family(name) || bop_kernel_answers(name, -1, 0) ||
+      !ver_object_rooted(c, cls) || elab_class_kernel(c, cls) != KERN_HAS) return 0;
+  if (hi < 0 || hi >= BOP_ARGC_ANY) snprintf(text, 48, "%d+", lo);
+  else if (lo == hi) snprintf(text, 48, "%d", lo);
+  else snprintf(text, 48, "%d..%d", lo, hi);
+  return 1;
+}
 static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk) {
   if (sg && (bop_class_answers(name, ar, blk) || elab_record_class_of(c, cls) >= 0)) return 0;
@@ -34936,6 +34984,12 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (kind == VK_KEEP && late && nd && sg && rcls == into && !removed && !open_behind && ver_closed_to(SP_VIS_PRIVATE, face) &&
       ct_cside_core_private(c, rcls, name)) {
     kind = ver_mm_answers(c, rcls, sg, mm) > 0 && mm_chain(c, cplan_mm_owner(c, -1, rcls, sg).hook) == 1 ? VK_MM : VK_NOMETHOD;
+    priv_else = kind == VK_NOMETHOD ? 3 : 0;
+  }
+  /* (so is a Kernel function behind the versions of an instance side) */
+  if ((kind == VK_BUILTIN || kind == VK_KEEP || kind == VK_NOMETHOD) && late && !sg && nd && rcls == into && ver_closed_to(SP_VIS_PRIVATE, face) &&
+      ver_late_kernel_fn(c, rcls, name)) {
+    kind = ver_mm_answers(c, rcls, sg, mm) > 0 ? VK_MM : VK_NOMETHOD;
     priv_else = kind == VK_NOMETHOD ? 3 : 0;
   }
   if (kind == VK_BASIC_MM) {
@@ -37271,6 +37325,54 @@ static void ver_absent_entry_upsert(Compiler *c, int ix, int cls, int sg, const 
     }
   }
 }
+/* The call of Kernel function name (bop_kernel_fn_passed_on) with an entry's ar arguments, bare; at a count it does not take, the
+   ArgumentError. With ar -1, `*__condr` and the keywords as a Hash after it where there are some: spread into a function
+   of any count, else a call at each count it takes, chosen by how many there are */
+static int ver_kernel_fn_else(Compiler *c, const char *name, int ar, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const BuiltinOp open_row = { .name = "open", .argc_min = 1, .argc_max = 3 };
+  const BuiltinOp *r = bop_kernel_fn_named(name);
+  if (!r) {
+    r = &open_row;
+    if (blk > 0) {
+      int condb = nt_new_node(nt, "LocalVariableReadNode");
+      nt_node_set_str(nt, condb, "name", "__condb");
+      int none = ver_kernel_fn_else(c, name, ar, 0), with = ver_kernel_fn_else(c, name, ar, -1);
+      return disp_choose(nt, condb, with, none);
+    }
+  }
+  char text[48];
+  if (r->argc_max == BOP_ARGC_ANY) snprintf(text, sizeof text, "%d+", r->argc_min);
+  else if (r->argc_min == r->argc_max) snprintf(text, sizeof text, "%d", r->argc_min);
+  else snprintf(text, sizeof text, "%d..%d", r->argc_min, r->argc_max);
+  if (ar >= 0) {
+    if (ar < r->argc_min || (r->argc_max != BOP_ARGC_ANY && ar > r->argc_max)) return disp_raise_arity_text(c, nt_new_int(nt, ar), text);
+    int call = disp_forward_call(nt, name, ar, blk < 0);
+    ver_pin(c, call, CT_PIN_BUILTIN, 0);
+    return call;
+  }
+  if (r->argc_max == BOP_ARGC_ANY) {
+    int call = disp_forward_call(nt, name, -1, 0), n = 0;
+    const int *av = nt_call_args(nt, call, &n);
+    int hash = nt_ref(nt, nt_arr(nt, av[1], "elements", &n)[0], "value"), rest = av[0], one = nt_new_node(nt, "ArrayNode"), sp = nt_new_node(nt, "SplatNode");
+    nt_node_set_arr(nt, one, "elements", &hash, 1);
+    int none = fwd_new_call(nt, nt_clone_subtree(nt, hash), "empty?", -1);
+    nt_node_set_ref(nt, sp, "expression", disp_choose(nt, none, nt_new_node(nt, "ArrayNode"), one));
+    int both[2] = { rest, sp };
+    nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", both, 2);
+    ver_pin(c, call, CT_PIN_BUILTIN, 0);
+    return call;
+  }
+  int els = -1;
+  for (int n = r->argc_min; n <= r->argc_max; n++) {
+    int call = disp_forward_call(nt, name, n, blk < 0);
+    ver_pin(c, call, CT_PIN_BUILTIN, 0);
+    int at = disp_when_fixed_arity(c, call, n, 0);
+    if (els >= 0) nt_node_set_arr(nt, nt_ref(nt, nt_ref(nt, at, "subsequent"), "statements"), "body", &els, 1);
+    els = at;
+  }
+  return els;
+}
 /* The entry of `name` on cls's chain (side sg) at count ar that answers for a call meeting none of its versions made
    (VerEntry.absent 2), made where none is yet from mi, the method the chain's table finds: its scope, or -1 where the
    chain's answer for none is the table's own (absent 1) */
@@ -37357,6 +37459,9 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
   case VK_BUILTIN: {
     /* (a record class's builtin that takes none, with `*r, **k` passed on:
        called where both are empty, as CRuby passes it no argument then) */
+    if (!sg && ver_kernel_fn_behind(c, w->cls, name)) return ver_kernel_fn_else(c, name, w->ar, w->blk != 0);
+    char takes[48];
+    if (!sg && ver_object_builtin_miscounts(c, w->cls, name, w->ar, takes)) return disp_raise_arity_text(c, nt_new_int(nt, w->ar), takes);
     int bare = w->ar < 0 && !is_record_class_cmethod_with_args(name);
     /* (an instance side's, a Kernel row's, private: called without a
        receiver; a reopened builtin's own public method, on self) */
@@ -37831,13 +37936,15 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
      methods of a Kernel row's name, instance_eval and instance_exec, are not read here: such a class answers NoMethodError
      for them past the versions, a gap) */
   int row = !sg && ver_kernel_row_behind(c, cls, name), bare = !sg && cls >= 0 && !row && bop_kernel_answers(name, -1, 0);
-  if (row && ar >= 0) return VK_BUILTIN;
+  if (row && (ar >= 0 || ver_kernel_fn_behind(c, cls, name))) return VK_BUILTIN;
   if (!sg && cls >= 0 && ar >= 0 && bop_kernel_answers(name, -1, 0) && cplan_class_kernel(c, cls) == KERN_CELL) return VK_CELL;
   /* (an instance-side method of the builtin a reopened class stands for:
      with no version run, the builtin's own, #11819) */
   if (!sg && cls >= 0 && ar >= 0 && ver_builtin_instance_answers(c, cls, name, ar)) return VK_BUILTIN;
   /* (...and Object's own, public, past the farthest history: with no version run, the builtin's on self) */
-  if (!sg && cls >= 0 && ar >= 0 && !farther && ver_object_builtin_answers(c, cls, name, ar, blk)) return VK_BUILTIN;
+  char text[48];
+  if (!sg && cls >= 0 && ar >= 0 && !farther &&
+      (ver_object_builtin_answers(c, cls, name, ar, blk) || ver_object_builtin_miscounts(c, cls, name, ar, text))) return VK_BUILTIN;
   /* (an accessor's history, ver_cond_accessor: the class's own reader is one of its versions; a late one's too, asked
      with no named asks by ver_late_make, elab_hist_cond_accessor) */
   int acc = q ? q->acc : elab_hist_cond_accessor(c, hist);
@@ -37878,7 +37985,7 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   int t = -1;
   /* (a builtin singleton method that takes a block: the entry hands the caller's on) */
   if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
-  if (els == VK_BUILTIN && !sg && cls >= 0 && name && (is_tap_alias(name) || ver_range_each(c, cls, sg, name))) return 1;
+  if (els == VK_BUILTIN && !sg && cls >= 0 && name && (is_tap_alias(name) || ver_range_each(c, cls, sg, name) || sp_streq(name, "open"))) return 1;   /* (Kernel#open: ver_kernel_fn_else) */
   /* (a class over Array, Hash or String: any of the builtin's that reads its block) */
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && !c->classes[cls].is_builtin_const && ver_builtin_instance_answers(c, cls, name, ar))
     return !builtin_name_ignores_block(name);

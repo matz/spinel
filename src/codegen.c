@@ -29580,14 +29580,31 @@ static int ext_row_seen(Buf *keys, const char *name, int argc, int singleton, in
 /* The rows of sp_ext_names for the names r holds, of one side of class ci: those a def, an attr or a define_method of the
    program made, not a builtins/ file or a forwarder of a host's call, and not one it has undefined or removed by its end.
    The owner is the class the chain finds it in, or the module it was copied from. */
+/* The class or module whose attr_* call gives class ci the accessor nm, ci itself where none is found: a subclass's list
+   has its superclass's too. (A writer's own calls are not listed apart: its attribute's reader tells, else the highest
+   class with the writer.) */
+static int ext_accessor_owner(Compiler *c, int ci, const char *nm) {
+  size_t n = strlen(nm);
+  char base[256];
+  int wr = n > 1 && n < sizeof base && nm[n - 1] == '=', top = ci;
+  if (wr) { memcpy(base, nm, n - 1); base[n - 1] = 0; nm = base; }
+  for (int p = ci; p >= 0; p = c->classes[p].parent) {
+    ClassInfo *k = &c->classes[p];
+    if (wr && !comp_is_writer(k, nm)) continue;
+    if (comp_is_own_reader(k, nm)) return p;
+    for (int i = 0; i < k->nincluded_mods; i++)
+      if (comp_is_own_reader(&c->classes[k->included_mods[i]], nm)) return k->included_mods[i];
+    if (wr) top = p;
+  }
+  return top;
+}
 static void ext_emit_name_rows(Compiler *c, int ci, int side, const ReflNames *r, Buf *rows) {
   const LoadPoint end = { 0, INT_MAX, -1 };
   for (int i = 0; i < r->n; i++) {
     const char *nm = r->v[i];
     if (ext_fwd_orig(nm, NULL, NULL, NULL)) continue;
     int def = -1, si = side ? comp_cmethod_in_chain(c, ci, nm, &def) : comp_method_in_chain(c, ci, nm, &def);
-    if (si < 0 && !side) comp_reader_in_chain(c, ci, nm, &def);
-    int own = def < 0 ? ci : def;
+    int own = si < 0 && !side ? ext_accessor_owner(c, ci, nm) : def < 0 ? ci : def;
     if (!side && (elab_own_removed_at(c, own, nm, end) || elab_own_undef_at(c, own, nm, end))) continue;
     if (si >= 0) {
       const Scope *sc = &c->scopes[si];
@@ -33909,6 +33926,17 @@ static void emit_program_defines(Compiler *c, Buf *b, ProgramHeader *header) {
   if (c->n_cext_extensions) buf_puts(b, "#define SP_CEXT 1\n/* SPINEL_USES_CEXT */\n");
 }
 
+/* What the recorder saw an extension's Init bind, in order: the runtime's Init has to bind the same. */
+static void emit_cext_names(Buf *b, const char *what, int ext, char **names, int count) {
+  buf_printf(b, "static const char *const _sp_cext_%s_names_%d[] = {", what, ext);
+  for (int k = 0; k < count; k++) {
+    if (names[k]) emit_str_literal(b, names[k]);
+    else buf_puts(b, "NULL");
+    buf_puts(b, ", ");
+  }
+  buf_puts(b, "NULL};\n");
+}
+
 static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   emit_runtime_include(c, b, 0);
   if (g_gc_none) buf_puts(b, "void (*sp_gc_collect_fn)(void) = NULL;   /* --gc=none */\n");
@@ -33916,13 +33944,15 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
+      emit_cext_names(b, "fn", x, ext->slot_names, ext->slots);
+      emit_cext_names(b, "const", x, ext->constant_names, ext->constants);
       buf_printf(b, "extern void %s(void);\nstatic VALUE (*_sp_cext_fns_%d[%d])(ANYARGS);\n"
                  "static VALUE _sp_cext_consts_%d[%d];\n"
                  "static sp_cext_extension _sp_cext_%d = {%s, _sp_cext_fns_%d, %d, 0, _sp_cext_consts_%d, %d, ",
                  ext->init, x, ext->slots ? ext->slots : 1, x, ext->constants ? ext->constants : 1,
                  x, ext->init, x, ext->slots, x, ext->constants);
       emit_str_literal(b, ext->name);
-      buf_puts(b, "};\n");
+      buf_printf(b, ", _sp_cext_fn_names_%d, _sp_cext_const_names_%d};\n", x, x);
     }
   }
   /* the frozen literals' file-scope objects go here, once the unit is done */

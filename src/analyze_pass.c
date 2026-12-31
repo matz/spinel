@@ -1841,8 +1841,88 @@ int scope_tuple_elem_nodes(Compiler *c, int mi, const int **elems) {
   *elems = av;
   return an;
 }
+/* Is node id, in parentheses or not, what an if or a loop tests? */
+static int node_is_predicate(const NodeTable *nt, const int *par, int id) {
+  int pa = par[id];
+  while (pa >= 0 && (nt_kind(nt, pa) == NK_ParenthesesNode || nt_kind(nt, pa) == NK_StatementsNode)) { id = pa; pa = par[pa]; }
+  if (pa < 0) return 0;
+  NodeKind k = nt_kind(nt, pa);
+  return (k == NK_IfNode || k == NK_UnlessNode || k == NK_WhileNode || k == NK_UntilNode) &&
+         nt_ref(nt, pa, "predicate") == id;
+}
+/* Can nothing change or hand on the Array the local nm holds? Every read of
+   the name, in any scope, takes it apart, tests it or asks it for an element
+   or its length. A store (`pair[1] = "x"`), a second name, an argument or a
+   returned pair could put another kind of value where the status was. */
+static int local_pair_untouched(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  if (!par) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn || !sp_streq(rn, nm) || node_is_predicate(nt, par, r)) continue;
+    int pa = par[r], argc = 0;
+    if (pa < 0) return 0;
+    if (nt_kind(nt, pa) == NK_MultiWriteNode && nt_ref(nt, pa, "value") == r && oa_value_dropped(c, pa)) continue;
+    if (nt_kind(nt, pa) != NK_CallNode || nt_ref(nt, pa, "receiver") != r || nt_ref(nt, pa, "block") >= 0) return 0;
+    const char *mn = nt_str(nt, pa, "name");
+    nt_call_args(nt, pa, &argc);
+    if (!mn || !((argc == 1 && sp_streq(mn, "[]")) ||
+                 (argc == 0 && (sp_streq(mn, "first") || sp_streq(mn, "last") || sp_streq(mn, "length") ||
+                                sp_streq(mn, "size") || sp_streq(mn, "nil?") || sp_streq(mn, "!"))))) return 0;
+    if (an_user_defines_method(c, mn)) return 0;   /* a reopened Array's own */
+  }
+  return 1;
+}
+/* Is value the [pid, status] pair of Process.wait2 / waitpid2, the call
+   itself or a local that holds nothing else? 1 for the one that waits, 2 for
+   one with flags, which WNOHANG makes nil while the child runs; else 0. */
+static int wait_pair_value(Compiler *c, int value) {
+  const NodeTable *nt = c->nt;
+  value = nt_paren_single(nt, value);
+  if (value < 0) return 0;
+  if (nt_kind(nt, value) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, value, "name");
+    int sc = value < c->node_cap ? c->nscope[value] : -1, kind = 0;
+    LocalVar *lv = nm && sc >= 0 ? scope_local(&c->scopes[sc], nm) : NULL;
+    if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return 0;
+    /* (a proc or a define_method block writes it from a scope of its own) */
+    if (lv->is_cell || c->scopes[sc].has_env_child || c->scopes[sc].env_host > 0) return 0;
+    for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, nm) || w >= c->node_cap || c->nscope[w] != sc) continue;   /* a hash bucket's other names */
+      int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_paren_single(nt, nt_ref(nt, w, "value")) : -1;
+      int k = v >= 0 && nt_kind(nt, v) == NK_CallNode ? wait_pair_value(c, v) : 0;
+      /* (and the write hands the pair to nobody: `other = (pair = ...)`) */
+      const int *par = k ? nt_parents((NodeTable *)nt) : NULL;
+      if (!par || !(node_is_predicate(nt, par, w) || oa_value_dropped(c, w))) return 0;
+      if (k > kind) kind = k;
+    }
+    return kind && local_pair_untouched(c, nm) ? kind : 0;
+  }
+  if (nt_kind(nt, value) != NK_CallNode) return 0;
+  const char *mn = nt_str(nt, value, "name");
+  int recv = nt_ref(nt, value, "receiver"), argc = 0;
+  if (!mn || (!sp_streq(mn, "wait2") && !sp_streq(mn, "waitpid2")) || recv < 0 ||
+      !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  /* (a program's own Process.wait2 answers what it says) */
+  if (!rn || !sp_streq(rn, "Process") || an_user_defines_method(c, mn) ||
+      class_recv_user_cmethod(c, value, recv, mn) >= 0) return 0;
+  const int *av = nt_call_args(nt, value, &argc);
+  for (int i = 0; i < argc; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 0;
+  return argc <= 1 ? 1 : argc == 2 ? 2 : 0;
+}
 int multi_return_elem_types(Compiler *c, int value, TyKind *out, int max) {
   const int *av = NULL;
+  int wait = max >= 2 ? wait_pair_value(c, value) : 0;
+  if (wait) {
+    /* the pid of a wait that may answer nil is an Integer or nil: boxed. A
+       status slot has a nil of its own. */
+    out[0] = wait == 1 ? TY_INT : TY_POLY;
+    out[1] = TY_PROCESS_STATUS;
+    return 2;
+  }
   int an = multi_return_elem_nodes(c, value, &av);
   if (an == 0 || an > max) return 0;
   for (int i = 0; i < an; i++) {
@@ -9573,8 +9653,11 @@ int an_bam_widen_literal(Compiler *c, int cap) {
   if (mi < 0 || !bam_recv_wrapper(c, mi) || nt_int(c->nt, c->scopes[mi].def_node, "bam_site", 0) == cap + 1) return 0;
   LocalVar *plv = scope_local(&c->scopes[mi], "__bam_r");
   TyKind pt = plv && plv->rbs_seeded ? plv->type : TY_UNKNOWN, rt = infer_type(c, recv);
-  if (!ty_is_hash(pt) || !ty_is_hash(rt) || rt == pt) return 0;
-  if (pt != TY_POLY_POLY_HASH && !(ty_hash_key(pt) == ty_hash_key(rt) && ty_hash_val(pt) == TY_POLY)) return 0;
+  /* (an empty one has no kind of its own, and with none to take is built as nil) */
+  int lit = nt_paren_single(c->nt, recv), n = -1;
+  if (rt == TY_UNKNOWN && lit >= 0 && nt_kind(c->nt, lit) == NK_HashNode) nt_arr(c->nt, lit, "elements", &n);
+  if (!ty_is_hash(pt) || (!ty_is_hash(rt) && n != 0) || rt == pt) return 0;
+  if (n != 0 && pt != TY_POLY_POLY_HASH && !(ty_hash_key(pt) == ty_hash_key(rt) && ty_hash_val(pt) == TY_POLY)) return 0;
   widen_value_hash_literals(c, recv, pt);
   return infer_type(c, recv) != rt;
 }
@@ -21011,7 +21094,8 @@ typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } Wba
 /* the walks for a container's stores, each at 4 levels (widen_container_call_stores) */
 enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_INNER, SW_HANDED, SW_COUNT, STORE_LEVELS = 4 };
 #define STORE_WALK(walk, level) ((walk) * STORE_LEVELS + (level))
-enum { WBAS_WALKS = 5, WBAS_KINDS = WBAS_WALKS + SW_COUNT * STORE_LEVELS };
+/* WBAS_METHOD: by scope, the values a method answers whatever its call hands it (widen_method_value_sources_k) */
+enum { WBAS_WALKS = 5, WBAS_METHOD = WBAS_WALKS + SW_COUNT * STORE_LEVELS, WBAS_KINDS };
 static struct { int cap; WbasRec *rec; } wbas_memo[WBAS_KINDS];
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
@@ -22569,11 +22653,11 @@ static int param_leaf_hash(Compiler *c, Scope *m, const int *argv, int argc, int
   arg_layout_free(&L);
   return leaf;
 }
-static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int each_body) {
+/* (*per_call: a value is the call's argument or receiver, so another call may have another answer) */
+static int widen_method_value_sources_at(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int *per_call) {
   const NodeTable *nt = c->nt;
   TyKind elem = bk->elem;
   Scope *m = &c->scopes[mi];
-  if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || (!each_body && method_has_other_body(c, mi))) return 0;
   int lv[16];
   /* (a nil arm adds no Array: `(self if f)`) */
   int n = method_value_leaves_or_nil(c, mi, lv, 16), ch = 0;
@@ -22587,11 +22671,12 @@ static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedS
     /* a boxed `self` it answers is this call's receiver (`c.pres`) */
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !m->is_cmethod &&
         nt_kind(nt, lv[i]) == NK_SelfNode && infer_type(c, lv[i]) == TY_POLY) {
-      lv[i] = recv; boxed_param = 1;
+      lv[i] = recv; boxed_param = *per_call = 1;
       continue;
     }
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
+    if (pk >= 0) *per_call = 1;
     if (arg < 0) {
       if (pk >= 0 && bk->is_hash) lv[i] = param_leaf_hash(c, m, aargv, aargc, pk, lv[i]);
       continue;
@@ -22628,6 +22713,17 @@ static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedS
     ch = 1;
   }
   for (int i = 0; i < n; i++) ch |= wbs_walk(c, lv[i], bk, depth + 1);
+  return ch;
+}
+/* A call on a receiver of no known class walks every method of its name, `x[k]` each `[]` of the program: what such a
+   method answers of its own is walked once a generation, not again at each call. */
+static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int each_body) {
+  const Scope *m = &c->scopes[mi];
+  if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || (!each_body && method_has_other_body(c, mi))) return 0;
+  if (!bk->is_hash && wbas_seen(WBAS_METHOD, mi, bk->elem, depth)) return 0;
+  unsigned gen = wbas_gen;
+  int per_call = 0, ch = widen_method_value_sources_at(c, v, mi, bk, depth, &per_call);
+  if (!ch && !per_call && !bk->is_hash) wbas_note(c, WBAS_METHOD, mi, bk->elem, depth, gen);
   return ch;
 }
 

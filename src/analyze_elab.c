@@ -8908,6 +8908,11 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
         o = lr_most(o, a);
       }
       else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier)) {
+        /* (nor does one a body makes, whose own body defines nothing: whether or not it is made yet, a call of it
+           defines no method, `def inspect = "x"` in a method the walk has not reached) */
+        if (p.region < 0 && nt_kind(c->nt, d[i].node) == NK_DefNode &&
+            !lr_body_defines_as(c, d[i].node, direct, depth + 1, r->watch ? r->watch_ahead_key[direct != 0] : lr_ask_key(r, direct ? 3 : 2)))
+          continue;
         if (r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
         return LR_OPAQUE_DEFINES;
       }
@@ -14641,7 +14646,7 @@ static int lr_class_plain_for(Compiler *c, int a, const char *name) {
   const ClassInfo *ci = &c->classes[a];
   return !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data && class_builtin_parent(c, a) == -116 &&
          !((core_method_vis("Comparable", name, 0, NULL) > 0 && (!is_eqeq_name(name) || class_is_comparable(c, a))) ||
-           core_method_vis("Enumerable", name, 0, NULL) > 0);
+           (core_method_vis("Enumerable", name, 0, NULL) > 0 && an_enum_reaches(c, a)));
 }
 /* Is every place module mod is mixed into a plain class (lr_class_plain_for), or a module mixed in only so in turn:
    an include or prepend the record holds, of mod's constant, in a program whose every include, prepend and extend
@@ -14729,6 +14734,26 @@ static int lr_code_ahead_of(Compiler *c, int cls, const LrDef *d) {
 static int lr_class_reader(const char *name, int mod) {
   return bop_class_answers(name, 0, 0) || bop_class_reader(name, 0) || bop_class_reader(name, 1) || (!mod && sp_streq(name, "superclass"));
 }
+/* Does the entry of a def of `name`, a method every object has, answer a call with the object's own where the def has
+   not run? Not to_s and inspect (VK_TEXT). Nor a writer of an ivar by its name, instance_variable_set and
+   remove_instance_variable: the entry's else arm writes the ivar with no presence flag, ivs_dyn_set_user. Nor
+   respond_to? where the program defines a respond_to_missing?, which the else arm does not ask */
+static int lr_object_name_followed(Compiler *c, const char *name) {
+  if (is_to_s_name(name) || is_inspect_name(name)) return 0;
+  if (is_ivar_reflection_name(name) && !sp_streq(name, "instance_variables") && !sp_streq(name, "instance_variable_get") &&
+      !sp_streq(name, "instance_variable_defined?")) return 0;
+  if (is_method_presence_query(name) && an_user_defines_method(c, RESPOND_TO_MISSING_NAME)) return 0;
+  return builtin_object_method_known(name) && object_public_method_name(name) && !object_self_call_unanswered(name) &&
+         !bop_kernel_answers(name, -1, 0) && !is_send_family(name) && !is_instance_eval_family(name) && !is_enumerator_maker(name) &&
+         !sp_streq(name, "singleton_class");
+}
+/* ...or of a private Kernel function's name, with the function (ver_kernel_fn_else)? */
+static int lr_kernel_name_followed(const char *name) { return kernel_private_method(name) && !is_method_missing_name(name) && !method_name_implicitly_invoked(name); }
+/* See analyze.h. */
+int elab_core_name_followed(Compiler *c, const char *name) {
+  return !is_object_method_name(name) || is_to_s_name(name) || is_inspect_name(name) || lr_object_name_followed(c, name) ||
+         (lr_kernel_name_followed(name) && (bop_kernel_fn_passed_on(name) || bop_kernel_answers(name, -1, 0) || sp_streq(name, "test")));
+}
 enum { LR_ASK_SUPER = 2 };   /* (*maker: asked of a super alone, no call or reader of the name) */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
@@ -14796,25 +14821,14 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
        the program's can show an instance, elab_accessor_first: its later versions keep the cells a call reads) */
     if ((is_to_s_name(x->name) || is_inspect_name(x->name) || ((is_exception_message(x->name) || exc_own_method_name(x->name, -1)) && class_is_exc_subclass(c, h->a))) &&
         !c->classes[h->a].is_builtin_const &&
-        (fv->may || !elab_accessor_first(c, fv->node, x->name, h->a)))
+        (fv->may || fv->body || fv->unplaced || !elab_accessor_first(c, fv->node, x->name, h->a)))
       return 1;
     int plain = lr_class_plain_for(c, h->a, x->name);
     if (plain) {
       if (!is_object_method_name(x->name)) return 1;
-      /* (not to_s and inspect, which the rule above decides. Nor a
-         writer of an ivar by its name, instance_variable_set and remove_instance_variable: the entry's else arm writes
-         the ivar with no presence flag, ivs_dyn_set_user. Nor respond_to? where the program defines a
-         respond_to_missing?, which the else arm does not ask) */
-      int ivar_writer = is_ivar_reflection_name(x->name) && !sp_streq(x->name, "instance_variables") &&
-                        !sp_streq(x->name, "instance_variable_get") && !sp_streq(x->name, "instance_variable_defined?");
-      int asks_missing = is_method_presence_query(x->name) && an_user_defines_method(c, RESPOND_TO_MISSING_NAME);
-      int implied_kept = method_name_implicitly_invoked(x->name) && (is_to_s_name(x->name) || is_inspect_name(x->name));
-      if (!implied_kept && !ivar_writer && !asks_missing &&
-          builtin_object_method_known(x->name) &&
-          object_public_method_name(x->name) && !object_self_call_unanswered(x->name) &&
-          !bop_kernel_answers(x->name, -1, 0) && !is_send_family(x->name) &&
-          !is_instance_eval_family(x->name) && !is_enumerator_maker(x->name) &&
-          !sp_streq(x->name, "singleton_class") && !class_is_blank_slate(c, h->a)) {
+      /* (not to_s and inspect, which the rule above decides) */
+      if (lr_object_name_followed(c, x->name) || lr_kernel_name_followed(x->name)) {
+        if (!kernel_private_method(x->name) && class_is_blank_slate(c, h->a)) return 0;
         for (int j = 0; j < h->n; j++)
           if (h->v[j].body || h->v[j].may || h->v[j].unplaced) return 1;
         /* (and a plain def a call may run ahead of: the builtin's answers there, ver_named_kind; not one made before any
@@ -14828,6 +14842,10 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
      them before the def, as on the class's own history, lr_mod_includers_plain) */
   if (h->a >= 0 && comp_class_is_module(c, &c->classes[h->a]) && !is_object_method_name(x->name) &&
       builtin_instance_name_known(x->name) && lr_mod_includers_plain(c, h->a, x->name, 0))
+    return 1;
+  /* (...and one of Object's or a private Kernel function's, of a def a method's body makes) */
+  if (h->a >= 0 && comp_class_is_module(c, &c->classes[h->a]) && fv->body && is_object_method_name(x->name) &&
+      !is_to_s_name(x->name) && !is_inspect_name(x->name) && elab_core_name_followed(c, x->name) && lr_mod_includers_plain(c, h->a, x->name, 0))
     return 1;
   return !(is_object_method_name(x->name) || builtin_instance_name_known(x->name));
 }
@@ -24712,6 +24730,91 @@ static int lr_node_within(const int *par, int np, int node, int d) {
   for (int g = 0; node >= 0 && node < np && g < 100000; node = par[node], g++) if (node == d) return 1;
   return 0;
 }
+/* May node, a visibility word, run with class cls as self in the block of an eval form (`k = K; k.class_eval { private
+   :m }`)? No for a word of a class's or a method's body, whichever class runs it, and where the receiver is another
+   constant or holds another class. */
+static int lr_vis_word_evals(Compiler *c, int cls, const int *par, int np, int node) {
+  const NodeTable *nt = c->nt;
+  for (int f = par[node]; f >= 0 && f < np; f = par[f]) {
+    NodeKind k = nt_kind(nt, f);
+    if (k == NK_DefNode || nt_is_module_body_kind(k)) return 0;
+    int call = k == NK_BlockNode ? par[f] : -1, rv = call >= 0 && call < np ? nt_ref(nt, call, "receiver") : -1;
+    /* (a block spliced where its call was, `(body).itself`, names the class it runs on) */
+    int in = k == NK_ParenthesesNode ? f : rv;
+    if (in >= 0 && nt_kind(nt, in) == NK_ParenthesesNode && nt_pass_flag(nt, in, NT_PF_SELF_REBOUND)) {
+      int on = (int)nt_int(nt, in, "self_rebound_cls", 0) - 1;
+      return on < 0 || on == cls;
+    }
+    const char *was = call >= 0 ? nt_str(nt, call, "cvce_name") : NULL, *nm = was && was[0] ? was : call >= 0 ? nt_str(nt, call, "name") : NULL;
+    if (rv < 0 || !nm || !is_eval_exec_family(nm) || nt_kind(nt, rv) == NK_SelfNode) continue;
+    int on = nt_is_const_ref_kind(nt_kind(nt, rv)) ? const_node_class_ref(c, rv) : -1;
+    return on >= 0 ? on == cls : !cls_fact_excludes_class_value(c, rv, cls);
+  }
+  return 0;
+}
+/* The last statement of the load in which node id, in the body of a def, runs: that of the last call of the def's name,
+   through the defs those calls are in. -1 where a call runs elsewhere (a block kept, a loop) or a Symbol names it. */
+static int lr_body_last_run(Compiler *c, const int *par, int np, int id, int depth) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  int d = id, last = -1;
+  while (d >= 0 && d < np && nt_kind(nt, d) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, d))) d = par[d];
+  const char *nm = d >= 0 && d < np && nt_kind(nt, d) == NK_DefNode ? nt_str(nt, d, "name") : NULL;
+  if (!nm || depth > 8) return -1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (sp_streq(nt_str(nt, y, "value"), nm)) return -1;
+  for (int k = an_calls_named_first(c, nm); k >= 0; k = an_calls_named_next(k)) {
+    int st = k < r->n ? r->at[k] : -1;
+    if (st < 0 || (r->bits[k] & LR_LATE)) st = lr_body_last_run(c, par, np, k, depth + 1);
+    if (st < 0 || r->st[st].region != 0 || r->st[st].rep >= 0) return -1;
+    if (st > last) last = st;
+  }
+  return last;
+}
+/* Does visibility word node run after each run of call id, or never? */
+static int lr_vis_word_late(Compiler *c, const int *par, int np, int node, int id) {
+  ElabWindow w, a;
+  if (elab_call_window(c, node, &w) != ELAB_YES) return 0;
+  if (w.never) return 1;
+  if (elab_call_window(c, id, &a) != ELAB_YES || a.post) return 0;
+  int at = elab_cmp(w.from, a.to), last;
+  if (at == PROG_SAME || at == PROG_AFTER) return 1;
+  return w.from.region == 0 && (last = lr_body_last_run(c, par, np, id, 0)) >= 0 && last < w.from.seq;
+}
+/* May a visibility word that an eval form runs on class cls, outside its body d, change a method of its own before call
+   id, and the record hold no entry of it? */
+static int lr_vis_word_unrecorded(Compiler *c, int cls, const int *par, int np, int d, int id) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  int *ids = NULL, hit = 0, n = an_calls_named_if(c, lr_vis_word_call_name, nt->count, &ids);
+  for (int k = 0; k < n && !hit; k++) {
+    int skip = 0, ac = 0;
+    if (ids[k] >= np || par[ids[k]] < 0) continue;   /* (a call a pass made and left out of the tree) */
+    int bv = visibility_of_name(vis_word_call(nt, ids[k], &skip));
+    if (!bv || lr_node_within(par, np, ids[k], d) || !lr_vis_word_evals(c, cls, par, np, ids[k])) continue;
+    const int *av = nt_call_args(nt, ids[k], &ac);
+    for (int i = skip; i < ac && !hit; i++) {
+      int en = 1;
+      const int *ev = nt_kind(nt, av[i]) == NK_ArrayNode ? nt_arr(nt, av[i], "elements", &en) : &av[i];
+      for (int j = 0; j < en && !hit; j++) {
+        if (nt_kind(nt, ev[j]) == NK_DefNode) continue;
+        const char *nm = vis_arg_name(nt, ev[j]);
+        const LrVers *x = nm ? lr_vers(r, nm) : NULL;
+        int changes = !nm, held = 0;
+        for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink) {
+          for (int q = 0; q < r->hist[h].n; q++) {
+            const LrDef *v = &r->hist[h].v[q];
+            held |= v->node == ids[k];
+            changes |= r->hist[h].a == cls && !r->hist[h].b && v->vis != lr_vis(bv);
+          }
+        }
+        hit = changes && !held;
+      }
+    }
+    hit = hit && !lr_vis_word_late(c, par, np, ids[k], id);
+  }
+  free(ids);
+  return hit;
+}
 /* See analyze.h. */
 int elab_class_whole_held(Compiler *c, int cls, int id) {
   LoadRecord *r = elab_fresh(c);
@@ -24741,7 +24844,7 @@ int elab_class_whole_held(Compiler *c, int cls, int id) {
   for (int j = 0; j < ki->naliases; j++) if (!(ki->alias_sg && ki->alias_sg[j])) return 0;
   const int *sts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   for (int i = 0; i < n; i++) if (!lr_body_stmt_plain(c, cls, sts, i, d)) return 0;
-  return 1;
+  return !lr_vis_word_unrecorded(c, cls, par, np, d, id);
 }
 
 /* Did every mixin the record holds of cls -- its own, its superclasses'

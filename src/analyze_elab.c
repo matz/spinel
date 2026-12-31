@@ -10309,8 +10309,9 @@ static int lr_mix_hook_unknown(ElabRec *x, int arg) {
    singleton's chain. On a singleton class (a `class << X` body) the record
    does not hold the singleton class's own singleton, where an extend of a
    module would put one: a program that defines a method of the name is
-   taken to answer it. */
+   taken to answer it. (A call the class's own method's super stands for is Module's: ct_fx_stmt.) */
 static int lr_remove_shadowed(Compiler *c, int node, const char *nm, int cls, int sg) {
+  if (nt_int(c->nt, node, "attr_module_own", 0)) return 0;
   return sg ? (!nt_int(c->nt, node, "remove_builtin", 0) && lr_defines(c->lrec, nm)) : lr_runs(c, cls, nm, elab_point_of(c, node)) == ELAB_YES;
 }
 /* Use the registration's answer at this statement, including when a

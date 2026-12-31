@@ -542,6 +542,9 @@ ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
 RBS_SEED_SHARE_TESTS =
 else
 RBS_SEED_SHARE_NO = $(shell grep -l '^\# spinel: rbs-seed-no-share$$' test/rbs-seed/*.rb)
+ifneq ($(SQLITE3_AVAILABLE),yes)
+RBS_SEED_SHARE_NO += $(shell grep -l '^\# spinel: rbs-seed-check-sqlite3$$' test/rbs-seed/*.rb)
+endif
 RBS_SEED_SHARE_TESTS = $(foreach t,$(filter-out $(RBS_SEED_SHARE_SKIP) $(RBS_SEED_SHARE_NO),$(wildcard test/rbs-seed/*.rb)),$(if $(wildcard $(t:.rb=.expected)),$(t)))
 endif
 # Each program runs in tools/share_strings_one.sh, one per core: one after

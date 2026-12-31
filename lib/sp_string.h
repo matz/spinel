@@ -256,8 +256,6 @@ static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s
 /* Replace the buffer contents in place (the handle stays stable, so every
    alias and container holding it observes the new value; #3227). A US-ASCII
    name's copy that takes bytes above ASCII is a UTF-8 String. */
-static inline int sp_str_ascii_name(const char *s);
-static inline int sp_str_coderange_unknown(const char *s);
 static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(!s||!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
@@ -280,7 +278,6 @@ static inline void sp_String_set_read_bytes(sp_String*s,const char*t){
   s->binary=1;sp_fd_publish(s);
   if(a7)sp_fd_mark_ascii7(s);
 }
-static inline int sp_str_ascii_name(const char *s);
 /* sp_String_set_bin taking t's encoding as well: a splice whose result
    the compatibility rule made binary (or text) leaves the handle so */
 static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
@@ -293,6 +290,13 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
   else if(tasc){s->ascii_name=1;if(s->binary){s->binary=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}}
   else if(s->binary){s->binary=0;s->ascii_name=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
   else if(s->ascii_name&&!a7&&!sp_str_ascii_only(s->data)){s->ascii_name=0;}
+}
+/* String#replace takes the argument's US-ASCII name too, or drops the receiver's */
+static inline void sp_String_replace_enc(sp_String*s,const char*t){
+  if(!s||!t)return;
+  int tasc=sp_str_ascii_name(t);
+  sp_String_set_bin_enc(s,t);
+  if(!s->binary)s->ascii_name=tasc;
 }
 /* The encoding `s << t` leaves s in, read before t's tl bytes go in, as
    CRuby's compatibility rule picks it (sp_str_cat_binary): an ASCII-only
@@ -449,38 +453,6 @@ const char*sp_sym_to_s_frozen(sp_sym id);
    its frame (six saved registers and the stack guard) cost a literal's
    store about 45 instructions (`@e = "c"` in a by-value object's
    initialize, bm_object_new_init). */
-/* U2 (string-u2-design.md): the handle a heap String was born inside
-   (sp_str_alloc_born), or NULL for one that was not: the header's link names
-   the handle right in front of it */
-static inline sp_String*sp_str_born_owner(const char*s){
-  const sp_str_hdr*h=((const sp_str_hdr*)(s-1))-1;
-  sp_String*o=(sp_String*)(void*)h->next;
-  return o&&(const char*)(o+1)==(const char*)h?o:NULL;
-}
-/* A copy can be interned before a slot adopts its bytes. Read the
-   name encoding from either form, independently of the ASCII7 cache. */
-static inline sp_String *sp_str_encoding_owner(const char *s) {
-  if (!s) return NULL;
-  unsigned char mk = sp_str_marker_load(s);
-  return mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
-    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
-}
-static inline int sp_str_ascii_name(const char *s) {
-  sp_String *owner = sp_str_encoding_owner(s);
-  return owner && owner->ascii_name;
-}
-/* A change of encoding can leave the coderange unknown. This affects
-   scrub even if the bytes happen to be valid. Unlike the length cache,
-   the distinction must survive eviction and follow a copy. */
-static inline int sp_str_coderange_unknown(const char *s) {
-  sp_String *owner = sp_str_encoding_owner(s);
-  return owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED);
-}
-static inline void sp_str_coderange_checked(const char *s) {
-  sp_String *owner = sp_str_encoding_owner(s);
-  if (owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED))
-    SP_ATOMIC_STORE(&owner->coderange_unknown, 0, __ATOMIC_RELAXED);
-}
 /* A slot takes such a String: its handle becomes the String, over the bytes
    where they are (the length and the binary tag from the header, a frozen
    mark into the handle's), and the bytes become its payload (0xfd). No

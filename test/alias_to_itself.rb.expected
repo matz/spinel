@@ -1,0 +1,10 @@
+[:first, "a"]
+:named
+:v
+[:second, "a"]
+[:n, :m]
+:m
+Kept
+protected method 'n' called for
+:last
+nil

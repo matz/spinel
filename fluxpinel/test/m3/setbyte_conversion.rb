@@ -8,11 +8,13 @@ class ByteOperand
     p @value
     @string.freeze if @action == :freeze
     @string << "d" if @action == :append
+    @string.replace("a") if @action == :shrink
+    @string.clear if @action == :clear
     @value
   end
 end
 
-[:plain, :index, :byte, :frozen, :past_end, :append].each do |mode|
+[:plain, :index, :byte, :frozen, :past_end, :append, :shrink, :clear].each do |mode|
   s = +"abc"
   s.freeze if mode == :frozen
   i = ByteOperand.new(s, mode == :past_end ? 3 : -1, mode == :index ? :freeze : nil)

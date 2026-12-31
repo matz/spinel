@@ -103,34 +103,52 @@ static int fx_file_stat_of(sp_RbVal v, struct stat *st) {
   return stat(path, st) == 0;
 }
 
-/* File.write(path, data[, offset]) and File.write(path, data, mode:,
-   perm:): the count of the bytes that it writes. */
+/* The same encodings the compiler accepts for a write without conversion. */
+static int fx_write_options(sp_RbVal kw, int positional) {
+  static const char *const keys[] = { "mode", "perm", "encoding", "external_encoding", "internal_encoding", NULL };
+  if (!fx_kwargs_only(kw, keys + (positional ? 2 : 0))) return 0;
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
+  for (int i = 2; keys[i]; i++) {
+    sp_RbVal enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern(keys[i])));
+    if (enc.tag == SP_TAG_NIL) continue;
+    if (enc.tag != SP_TAG_ENCODING && !fx_is_string(enc)) return 0;
+    const char *name = sp_poly_to_s(enc);
+    if (strcasecmp(name, "UTF-8") && strcasecmp(name, "BINARY") && strcasecmp(name, "ASCII-8BIT")) return 0;
+  }
+  return 1;
+}
+
 static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
-  static const char *const keys[] = { "mode", "perm", NULL };
+  int options = argc >= 3 && fx_is_kwargs(argv[argc - 1]);
+  if (argc == 4 && !options) return 0;
+  sp_RbVal kw = options ? argv[--argc] : sp_box_nil();
+  int positional = argc == 3 && argv[2].tag != SP_TAG_NIL;
+  if (options && !fx_write_options(kw, positional)) return 0;
   const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
   const char *data = sp_poly_to_s(argv[1]);
   SP_GC_ROOT_STR(data);
-  if (argc == 2 || argv[2].tag == SP_TAG_NIL) {
+  if (!positional && !options) {
     sp_int n;
     FX_UNLOCKED(n = sp_file_write(path, data));   /* an open of a FIFO waits */
     *out = sp_box_int(n);
     return 1;
   }
-  if (!fx_is_kwargs(argv[2])) {
-    *out = sp_box_int(sp_file_write_at(path, data, sp_poly_arg_int_chk(argv[2])));
+  if (positional) {
+    sp_int off = sp_poly_arg_int_chk(argv[2]), n;
+    FX_UNLOCKED(n = sp_file_write_at(path, data, off));   /* an open of a FIFO waits */
+    *out = sp_box_int(n);
     return 1;
   }
-  if (!fx_kwargs_only(argv[2], keys)) return 0;
   sp_RbVal mv = sp_box_nil(), pv = sp_box_nil();
   SP_GC_ROOT_RBVAL(mv);
   SP_GC_ROOT_RBVAL(pv);
-  const char *mode = fx_kwarg_str(argv[2], "mode", &mv);
+  const char *mode = fx_kwarg_str(kw, "mode", &mv);
   SP_GC_ROOT_STR(mode);
-  sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[2]);
+  sp_PolyPolyHash *opts = sp_poly_as_poly_poly_hash(kw);
   sp_RbVal pk = sp_box_sym(sp_sym_intern("perm"));
-  if (sp_PolyPolyHash_has_key(kw, pk)) {
-    pv = sp_PolyPolyHash_get(kw, pk);
+  if (sp_PolyPolyHash_has_key(opts, pk)) {
+    pv = sp_PolyPolyHash_get(opts, pk);
     sp_oint perm = sp_poly_arg_perm(pv);
     sp_int n;
     FX_UNLOCKED(n = sp_file_write_perm(path, data, mode ? mode : SPL("w"), perm));   /* an open of a FIFO waits */
@@ -323,7 +341,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     return 1;
   }
   if (FX_IS("delete") || FX_IS("unlink")) { *out = fx_file_delete(argc, argv); return 1; }
-  if ((FX_IS("write") || FX_IS("binwrite")) && (argc == 2 || argc == 3)) return fx_file_write(argc, argv, out);
+  if ((FX_IS("write") || FX_IS("binwrite")) && argc >= 2 && argc <= 4) return fx_file_write(argc, argv, out);
   /* File.read(path[, length[, offset]], mode:, encoding:, ...): a binary
      mode, or a BINARY encoding, reads as binread does; the other keywords
      of the encoding do nothing (UTF-8 is the text) */

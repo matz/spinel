@@ -419,6 +419,7 @@ VALUE rb_mod_ancestors(VALUE);
 VALUE rb_class_inherited_p(VALUE, VALUE);
 /* a literal name and length, as rb_intern2; the encoding is not kept */
 #define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
+VALUE rb_path_to_class(VALUE);
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);

@@ -47,6 +47,20 @@ Dir.mktmpdir('spinel-extconf-test-') do |dir|
   assembled = CextExtconf.recipe(makefile)
   raise "OBJS's sources were not taken" unless assembled.fetch('sources') == [File.join(dir, 'sample.c'), File.join(dir, 'x86.S')]
   File.write(makefile, File.read(makefile).sub("SRCS = sample.c unlisted.c sample.c x86.c\nOBJS = sample.o x86.o", 'SRCS = sample.c'))
+  plain = File.read(makefile)
+  vendor = File.join(dir, 'vendor')
+  deep = File.join(vendor, 'deep')
+  FileUtils.mkdir_p(deep)
+  File.write(File.join(vendor, 'sample.c'), '')
+  File.write(File.join(deep, 'packed.c'), '')
+  File.write(File.join(vendor, 'bits.S'), '')
+  File.write(makefile, plain + <<~MAKE)
+    OBJS = sample.o packed.o bits.o
+    VPATH = $(srcdir):$(srcdir)/vendor vendor/deep
+  MAKE
+  sources = [File.join(dir, 'sample.c'), File.join(deep, 'packed.c'), File.join(vendor, 'bits.S')]
+  raise 'wrong VPATH sources or order' unless CextExtconf.recipe(makefile).fetch('sources') == sources
+  File.write(makefile, plain)
   # A Makefile written on Windows ends its lines in CRLF: a backslash-CRLF
   # continues the line, and a newline after an even run of backslashes ends
   # it (ESCAPED's value is `a\\`), so OBJS stays an assignment of its own.

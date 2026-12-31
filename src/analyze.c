@@ -12929,8 +12929,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
   /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
-  if (ek == NK_SymbolNode || nt_safe_nav(nt, id) || nt_int(nt, id, "stp_poly_else", 0) ||
+  if (ek == NK_SymbolNode || nt_int(nt, id, "stp_poly_else", 0) ||
       nt_int(nt, id, "dyn_arm", 0) || infer_type(c, ex) != TY_POLY) return 0;
+  int safe = nt_safe_nav(nt, id);   /* (`v&.to_proc`: nil is no Symbol, and the other arm's `&.` answers it) */
   if (psb_parent_block_arg(nt, id) >= 0) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (what no local holds is desugar_poly_symbol_to_proc's, whose procs each keep their own Symbol) */
   if (ek != NK_LocalVariableReadNode && an_program_symbol_in_value(c)) return 0;
@@ -12982,6 +12983,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   int tp = te_call(nt, rds[2], "to_proc", -1, -1);
   nt_node_set_int(nt, tp, "stp_poly_else", 1);
   if (blind) nt_set_send_blind(nt, tp, 1);
+  if (safe) nt_set_safe_nav(nt, tp, 1);
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
   int ifn = els;
@@ -32631,7 +32633,7 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || !sp_streq(nm, "to_proc") || recv < 0 || nt_ref(nt, id, "arguments") >= 0 ||
-        nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+        nt_ref(nt, id, "block") >= 0) continue;
     if (infer_type(c, recv) != TY_POLY ||
         (nt_kind(nt, recv) == NK_LocalVariableReadNode && !an_local_from_symbol_entry(c, recv, &se))) continue;
     /* (not a call in a defined? operand, a chain's receiver included:

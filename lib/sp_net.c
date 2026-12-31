@@ -1422,21 +1422,35 @@ int sp_net_host_by_addr(const void *addr, int len, int family, sp_net_hostent *o
    sp_net_getaddrinfo_all's; -1 with the error kept when it fails. */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap) {
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    return sp_net_getaddrinfo_service(host, portbuf, family, socktype, protocol, flags, rows, cap);
+}
+/* The service as getaddrinfo(3) takes it, so that a name has the ports of
+   the socket types it is listed for. Copied first, as sp_net_service_port
+   copies it. */
+int sp_net_getaddrinfo_service(const char *host, const char *service, int family, int socktype, int protocol,
+                               int flags, sp_net_addr_row *rows, int cap) {
     if (!rows || cap <= 0) { sp_net_gai_error = 0; return -1; }
+    char svc[256];
+    size_t slen = service ? strlen(service) : 0;
+    if (slen >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    if (service) memcpy(svc, service, slen + 1);
+    else memcpy(svc, "0", 2);
+    /* (a number, or -1 for a name) */
+    int port = slen <= 5 && strspn(svc, "0123456789") == strlen(svc) ? atoi(svc) : -1;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = family > 0 ? family : AF_UNSPEC;
     hints.ai_socktype = socktype > 0 ? socktype : 0;
     hints.ai_protocol = protocol > 0 ? protocol : 0;
     hints.ai_flags    = flags;
-    char portbuf[16];
-    snprintf(portbuf, sizeof(portbuf), "%d", port);
     const char *h = sp_net_host_name(host);
     /* a socket type with no ports (a protocol such as ICMP, which answers
        SOCK_RAW) refuses any service: looked up without one, the port is
        the one given, as CRuby answers it. No type has a port that is none. */
     int noserv = 0;
-    if (sp_net_resolve(h, portbuf, &hints, &res) != 0) {
+    if (sp_net_resolve(h, svc, &hints, &res) != 0) {
         if (sp_net_gai_error != EAI_SERVICE || port < 0 || port > 65535) return -1;
         if (sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
         noserv = 1;

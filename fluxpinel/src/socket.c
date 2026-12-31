@@ -66,12 +66,9 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     SP_GC_ROOT_STR(host);
     sp_RbVal hint[4];
     for (int i = 0; i < 4; i++) hint[i] = i + 2 < argc ? argv[i + 2] : sp_box_nil();
-    /* a service name is looked up for the socket type asked for; the lookup can wait */
-    sp_int st = hint[1].tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(hint[1], 0);
-    sp_int port = 0;
-    if (argv[1].tag != SP_TAG_NIL) FX_UNLOCKED(port = sp_sock_port_arg_st(argv[1], st));
-    sp_PolyArray *list;
-    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, argv[1], hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
+    sp_RbVal node = host ? sp_box_str_new(host) : sp_box_nil();
+    sp_PolyArray *list;   /* the lookup can wait */
+    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(node, argv[1], hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
     *out = sp_box_poly_array(list);
     return 1;
   } else if (FX_IS("new") && argc >= 1 && argc <= 4) {
@@ -258,7 +255,7 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     } else {
       sp_float secs = fx_time_interval(tv, 0);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_timeout(host, port, secs), SP_GC_ROOT(f));
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_from(host, port, sp_box_nil(), sp_box_nil(), sp_box_float(secs)), SP_GC_ROOT(f));
       f->mode = SPL("socket");   /* Socket.tcp returns a Socket, as in sp_sock_tcp_socket */
     }
   } else if (!strcmp(cn, "Socket") && FX_IS("unix") && argc == 1) {

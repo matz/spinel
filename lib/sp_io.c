@@ -4840,6 +4840,17 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
   }
   return port;
 }
+/* The port argument as the text getaddrinfo(3) takes, for a call that hands
+   it on: NULL for nil and "" */
+static const char *sp_sock_service_arg(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_INT) return sp_sprintf("%lld", (long long)v.v.i);
+  const char *s = sp_sock_str_arg(v);
+  SP_GC_ROOT_STR(s);
+  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
+  return *s ? s : NULL;
+}
 sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
 sp_int sp_sock_port_arg_tcp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_STREAM); }
 sp_int sp_sock_port_arg_udp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_DGRAM); }
@@ -4961,17 +4972,24 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
 
 /* Addrinfo.getaddrinfo(host, port, family, socktype, protocol, flags): an
    Addrinfo for each address getaddrinfo(3) answers, with each hint passed
-   to it as CRuby passes them; nil leaves each open. */
-sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
+   to it as CRuby passes them; nil leaves each open. The hints convert ahead
+   of the host and the port. */
+sp_PolyArray *sp_addrinfo_getaddrinfo(sp_RbVal node, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
                                       sp_RbVal proto, sp_RbVal flags) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
-  SP_GC_ROOT_STR(host); SP_GC_ROOT_RBVAL(service);
+  SP_GC_ROOT_RBVAL(node); SP_GC_ROOT_RBVAL(service); SP_GC_ROOT_RBVAL(family); SP_GC_ROOT_RBVAL(stype);
+  SP_GC_ROOT_RBVAL(proto); SP_GC_ROOT_RBVAL(flags);
   sp_int fam = family.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(family, 1);
   sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
   sp_int pr = proto.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(proto, 0);
   sp_int fl = flags.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(flags, 0);
+  const char *host = sp_sock_host_arg(node);
+  SP_GC_ROOT_STR(host);
+  if (service.tag == SP_TAG_INT) sp_sock_int_arg(service.v.i);   /* (Socket.getaddrinfo takes any) */
+  const char *text = sp_sock_service_arg(service);
+  SP_GC_ROOT_STR(text);
   sp_net_addr_row rows[64];
-  int n = sp_net_getaddrinfo_hints(host, sp_sock_int_arg(port), (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
+  int n = sp_net_getaddrinfo_service(host, text, (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
   sp_PolyArray *out = sp_PolyArray_new();
@@ -4983,8 +5001,8 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal se
   /* (the name #inspect shows is made of the first address, for each) */
   const char *first = sp_str_from_bytes(rows[0].ip, strlen(rows[0].ip));
   SP_GC_ROOT_STR(first);
-  const char *svc = sp_rbval_is_string(service) ? sp_rbval_string_bytes(service) : sp_sprintf("%lld", (long long)port);
-  SP_GC_ROOT_STR(svc);
+  /* (an empty String is kept as the text it is) */
+  const char *svc = text ? text : service.tag == SP_TAG_NIL ? NULL : SPL("");
   for (int i = 0; i < n; i++) {
     const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
     SP_GC_ROOT_STR(ip);
@@ -5353,12 +5371,12 @@ sp_int sp_sock_hint_arg(sp_RbVal v, sp_int is_family) {
    CRuby. The host element is the name the address reverse-resolves to where
    rl (reverse_lookup) asks for it, 1, or is -1 with
    BasicSocket.do_not_reverse_lookup false, and else the address. */
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
-                                  sp_int flags, int rl) {SP_GC_ROOT_STR(host);
+static sp_PolyArray *sp_sock_gai_list(const char *host, const char *service, sp_int family, sp_int socktype,
+                                      sp_int protocol, sp_int flags, int rl) {SP_GC_ROOT_STR(host);SP_GC_ROOT_STR(service);
   sp_net_addr_row rows[64];
   if (rl < 0) rl = !sp_sock_dnrl_default;
-  int n = sp_net_getaddrinfo_hints(host, (int)port, (int)family, (int)socktype, sp_sock_int_arg(protocol),
-                                   sp_sock_int_arg(flags), rows, 64);
+  int n = sp_net_getaddrinfo_service(host, service, (int)family, (int)socktype, sp_sock_int_arg(protocol),
+                                     sp_sock_int_arg(flags), rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
@@ -5383,6 +5401,23 @@ sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, 
     sp_PolyArray_push(out, sp_box_poly_array(row));
   }
   return out;
+}
+
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
+                                  sp_int flags, int rl) {SP_GC_ROOT_STR(host);
+  return sp_sock_gai_list(host, sp_sprintf("%d", (int)port), family, socktype, protocol, flags, rl);
+}
+/* The same of the arguments as given: the hints convert ahead of the host
+   and the port, as in CRuby */
+sp_PolyArray *sp_sock_getaddrinfo_args(sp_RbVal node, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
+                                       sp_RbVal proto, sp_RbVal flags, int rl) {
+  SP_GC_ROOT_RBVAL(node); SP_GC_ROOT_RBVAL(service); SP_GC_ROOT_RBVAL(family); SP_GC_ROOT_RBVAL(stype);
+  SP_GC_ROOT_RBVAL(proto); SP_GC_ROOT_RBVAL(flags);
+  sp_int fam = sp_sock_hint_arg(family, 1), st = sp_sock_hint_arg(stype, 0);
+  sp_int pr = sp_sock_hint_int(proto), fl = sp_sock_hint_int(flags);
+  const char *host = sp_sock_host_arg(node);
+  SP_GC_ROOT_STR(host);
+  return sp_sock_gai_list(host, sp_sock_service_arg(service), fam, st, pr, fl, rl);
 }
 
 /* IPSocket.getaddress(host): the first address the name resolves to, as

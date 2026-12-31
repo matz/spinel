@@ -2539,14 +2539,13 @@ static int emit_addrinfo_cmethod(Compiler *c, const char *name, int argc, const 
     return 1;
   }
   case AIOP_GAI: {
-    int th = ++g_tmp, tp = ++g_tmp, tn = ++g_tmp, tv[4];
+    int th = ++g_tmp, tp = ++g_tmp, tv[4];
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, argv[0], th, " ", b);
     emit_root_boxed_node(c, argv[1], tp, " ", b);
     emit_root_boxed_args4(c, argv, argc, 2, tv, b);
-    emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
-    buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, _t%d, _t%d, _t%d); })",
-               tn, tp, tp, tv[0], tv[1], tv[2], tv[3]);
+    buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, _t%d, _t%d, _t%d, _t%d, _t%d); })",
+               th, tp, tv[0], tv[1], tv[2], tv[3]);
     return 1;
   }
   case AIOP_NEW: {
@@ -2688,15 +2687,16 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
     return 1;
   }
   case SOCKOP_GETADDRINFO: {
-    int th, tp, tv[4];
-    buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "", &th, &tp, b);
+    int th = ++g_tmp, tp = ++g_tmp, tv[4];
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], th, " ", b);
+    emit_root_boxed_node(c, argv[1], tp, " ", b);
     emit_root_boxed_args4(c, argv, argc, 2, tv, b);
     int tr = ++g_tmp;
     buf_printf(b, "int _t%d = ", tr);
     if (argc > 6) { buf_puts(b, "sp_sock_rl_flag("); emit_boxed(c, argv[6], b); buf_puts(b, ")"); }
     else buf_puts(b, "-1");
-    buf_printf(b, "; sp_sock_getaddrinfo(_t%d, _t%d, sp_sock_hint_arg(_t%d, 1), sp_sock_hint_arg(_t%d, 0), "
-                  "sp_sock_hint_int(_t%d), sp_sock_hint_int(_t%d), _t%d); })", th, tp, tv[0], tv[1], tv[2], tv[3], tr);
+    buf_printf(b, "; sp_sock_getaddrinfo_args(_t%d, _t%d, _t%d, _t%d, _t%d, _t%d, _t%d); })", th, tp, tv[0], tv[1], tv[2], tv[3], tr);
     return 1;
   }
   default: return 0;

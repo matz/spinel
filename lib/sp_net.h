@@ -146,6 +146,9 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
 /* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap);
+/* The same of a service as text: a name, digits, or NULL for none */
+int sp_net_getaddrinfo_service(const char *host, const char *service, int family, int socktype, int protocol,
+                               int flags, sp_net_addr_row *rows, int cap);
 /* What gethostbyname(3) and gethostbyaddr(3) say of a host. `names` is
    malloc'd: the name and each alias, NUL-terminated, and an empty string at
    the end; `addrs` is malloc'd: naddrs addresses of addrlen bytes. */

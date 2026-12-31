@@ -346,8 +346,8 @@ module CextRecord
     identifier = /\A[A-Za-z_]/
     tokens.each_with_index do |t, i|
       if %w[rb_ivar_get rb_ivar_set rb_const_get rb_const_get_at].include?(t) && tokens[i+1] == "("
-        id = (arguments(tokens, i+2)[0][1] || []).reject { |a| a == "(" || a == ")" }
-        next if id.length == 2 && id[0] == "rb_intern" && id[1].start_with?('"')
+        id = arguments(tokens, i+2)[0][1] || []
+        next if id.length == 4 && id[0] == "rb_intern" && id[1] == "(" && id[2].start_with?('"') && id[3] == ")"
         used << (!id.empty? && id.all? { |a| a =~ identifier || %w[. - >].include?(a) } ? id[-1] : "")
       elsif t == "ID" && tokens[i+1] =~ identifier && ["(", ","].include?(tokens[tokens[i-1] == "const" ? i-2 : i-1])
         open << tokens[i+1]

@@ -124,6 +124,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "computed ivar ID" => ['const char *name = "@x"; rb_ivar_get(rb_cObject, rb_intern(name));', "beside a computed rb_intern"],
     "computed ivar ID in a variable" => ['const char *name = "@x"; ID id = rb_intern("@y"); id = rb_intern(name); rb_ivar_set(rb_cObject, id, Qnil);', "beside a computed rb_intern"],
     "computed constant ID" => ['const char *name = "X"; rb_const_get(rb_cObject, rb_intern(name));', "beside a computed rb_intern"],
+    "computed constant ID of a name used elsewhere" => ['ID name = rb_intern("Known"); } static VALUE look(VALUE o, const char *name) { return rb_const_get(o, rb_intern(name));', "beside a computed rb_intern"],
     "ivar read after write" => ['VALUE m=rb_define_module("M"); rb_iv_set(m, "@x", Qtrue); rb_iv_get(m, "@x");', "rb_iv_get"],
     "ivar on unresolved constant" => ['rb_iv_set(rb_const_get(rb_cObject, rb_intern("External")), "@x", Qnil);', "rb_iv_set"],
     "hidden ivar during Init" => ['rb_iv_set(rb_cObject, "-state", Qnil);', "rb_iv_set"],

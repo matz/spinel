@@ -255,3 +255,38 @@ dr = DigRows.new
 dr.dig(0, [3, 4])
 {"row" => dr}.dig("row", 1, "str")
 p dr.read(0), dr.read(1)
+
+# a caller's ivar read two relays away: its writes are not proven
+class IvarRows
+  def initialize = @t = [nil] * 2
+  def keep_ivar(i, row) = @t[i] = row
+  def hop(i, row) = keep_ivar(i, row)
+  def relay(i, row) = hop(i, row)
+  def read(i) = @t[i][i]
+end
+class IvarSource
+  def initialize(r) = @r = r
+  def go(t, i) = t.relay(i, @r)
+end
+ir = IvarRows.new
+ir.relay(0, [1, 2])
+IvarSource.new("xyz").go(ir, 1)
+IvarSource.new([3])
+p ir.read(0), ir.read(1)
+
+# a program eql?, which uniq calls with what the Array holds
+class EqlRows
+  def initialize = @t = [nil] * 2
+  def keep_eql(a, row) = @t[a] = row
+  def h0(a, row) = keep_eql(a, row)
+  def h1(a, row) = h0(a, row)
+  def read(a) = @t[a][a]
+end
+$eql_rows = EqlRows.new
+class EqlKey
+  def hash = "xyz".hash
+  def eql?(o) = $eql_rows.h1(1, o)
+end
+$eql_rows.h1(0, [5, 6])
+["xyz", EqlKey.new].uniq
+p $eql_rows.read(0), $eql_rows.read(1)

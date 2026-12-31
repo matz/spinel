@@ -36295,6 +36295,7 @@ static void an_phase_desugar_register(Compiler *c) {
     lower_run(c, &lc, LW_SEQ_OPERAND);
   AN_STEP_V("desugar_cond_include_aliases", desugar_cond_include_aliases(c));   /* module M; def a; alias b a; end (M included under a condition) -> def b, a copy of a */
   AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */
+  AN_STEP_V("desugar_attr_word_loops", desugar_attr_word_loops(c));   /* for n in names do attr_reader n end -> names.each { |n| attr_reader n } */
   if (AN_STEP("desugar_vis_word_args", desugar_vis_word_args(c)))   /* class K; private (nil; :m) / n = :m; private n -> private :m */
     AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* (the words it writes under a case) */
   AN_STEP_V("desugar_module_method_vis_words", desugar_module_method_vis_words(c));   /* module H; def hide = private(:b) -> private("b".to_sym) */

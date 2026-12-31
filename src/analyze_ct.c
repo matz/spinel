@@ -3555,10 +3555,12 @@ static int ct_bind_self_reader(const CtBind *b, const char *nm) {
          !ct_object_answers(m->c, m->cls, nm, m->p, d);
 }
 
-/* Is call `id`, in a macro's residual, one of Kernel's functions that make a value of their arguments
-   (`table[name] = Array(to)`), which no method of the program answers? It runs in the class body as in the macro. */
+/* Is call `id`, in a macro's residual, one of Kernel's functions that read nothing of self or of the frame, one that
+   makes a value of its arguments (`table[name] = Array(to)`) or `@order = rand`, which no method of the program
+   answers? It runs in the class body as in the macro. */
 static int ct_bind_kernel_value(const CtBind *b, int id) {
-  static const char *const fns[] = { "Array", "Integer", "Float", "String", "Hash", "Rational", "Complex", "format", "sprintf", NULL };
+  static const char *const fns[] = { "Array", "Integer", "Float", "String", "Hash", "Rational", "Complex", "format", "sprintf",
+                                     "rand", "srand", "sleep", NULL };
   const char *nm = nt_str(b->nt, id, "name");
   if (!b->residual || b->e->self_macro != ct_macro_def || !nm || nt_ref(b->nt, id, "receiver") >= 0 || !str_in(nm, fns)) return 0;
   const CtMacroHost *m = b->e->host;
@@ -3744,7 +3746,7 @@ static int ct_name_is(void *arg, const char *name) {
    name on one branch: the run took the def the record holds at the call)?
    The record at the macro call's point does not hold them (ct_text_stmts
    parses a text after the run), and the call reaches them. */
-static int ct_relied_redefined(Compiler *c, const NodeTable *nt, const CtEnv *e, int *const *tid, const int *tn) {
+static int ct_relied_redefined(Compiler *c, const NodeTable *nt, CtEnv *e, int *const *tid, const int *tn) {
   const struct CtMacroFacts *mf = elab_walk_host(c)->ct;
   static const ElabMade none;
   ElabMade run = { 0 };   /* (the names of this run's texts) */
@@ -3762,7 +3764,7 @@ static int ct_relied_redefined(Compiler *c, const NodeTable *nt, const CtEnv *e,
       for (int i = 0; x->k == CT_FX_EVAL && i < tn[f]; i++)
         if (nt_ref(nt, tid[f][i], "receiver") >= 0 && ct_eq(nt_str(nt, tid[f][i], "name"), meth)) redefined = 1;
       if (x->sg && !ct_fx_each_name(x, ct_name_is, &meth)) redefined = 1;
-      if (x->k == CT_FX_RESIDUAL && elab_stmt_may_redefine(c, meth, x->site)) redefined = 1;
+      if (x->k == CT_FX_RESIDUAL && elab_stmt_may_redefine(c, meth, x->site) && ct_fx_may_define(nt, e, x)) redefined = 1;
       if (x->k == CT_FX_CODE && elab_code_may_redefine(c, meth, x->block, mf ? &mf->made : &none, &run)) redefined = 1;
     }
   }

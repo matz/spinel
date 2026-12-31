@@ -1478,35 +1478,6 @@ static sp_sym fx_thread_key(sp_RbVal v, const char *name) {
   return sp_thread_local_key(v);
 }
 
-/* An element of divmod(1) as a 64-bit integer, as CRuby's NUM2LONG reads it. */
-static int64_t fx_interval_long(sp_RbVal x) {
-  SP_GC_ROOT_RBVAL(x);
-  if (x.tag == SP_TAG_INT) return x.v.i;
-  if (x.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  if (x.tag == SP_TAG_FLT) {
-    if (isnan(x.v.f)) sp_raise_cls("RangeError", "float NaN out of range of integer");
-    if (isinf(x.v.f))
-      sp_raise_cls("RangeError", x.v.f < 0 ? "float -Inf out of range of integer" : "float Inf out of range of integer");
-    if (x.v.f >= 9223372036854775808.0 || x.v.f < -9223372036854775808.0)
-      sp_raise_cls("RangeError", sp_sprintf("float %.10g out of range of integer", x.v.f));
-    return (int64_t)x.v.f;
-  }
-  if (sp_poly_is_rat_kind(x)) {
-    sp_RbVal i = fx_send(x, "to_i", 0, NULL);
-    if (L.ctl != FX_CTL_NONE) return 0;
-    if (i.tag == SP_TAG_INT) return i.v.i;
-    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  }
-  if (x.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
-  if (fx_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion of String into Integer");
-  sp_RbVal n = fx_try_convert_by(x, "to_int", "Integer", fx_is_integer);
-  if (L.ctl != FX_CTL_NONE) return 0;
-  if (n.tag == SP_TAG_NIL)
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(x)));
-  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  return n.v.i;
-}
-
 /* A time interval in seconds, as CRuby's rb_time_interval reads it: a number,
    or an object whose divmod(1) returns [sec, subsec] (method_missing too).
    With inf_ok set (IO.select), +Infinity returns -1.0. A negative interval
@@ -1562,7 +1533,7 @@ static double fx_time_interval(sp_RbVal v, int inf_ok) {
   sp_RbVal sub_v = len >= 2 ? sp_poly_arr_get(dm, 1) : sp_box_nil();
   SP_GC_ROOT_RBVAL(sec_v);
   SP_GC_ROOT_RBVAL(sub_v);
-  int64_t sec = fx_interval_long(sec_v);
+  int64_t sec = fx_num_to_long(sec_v);
   if (L.ctl != FX_CTL_NONE) return 0.0;
   if (sec < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
   if (fx_is_string(sub_v))
@@ -1570,7 +1541,7 @@ static double fx_time_interval(sp_RbVal v, int inf_ok) {
   sp_RbVal scale = sp_box_int(1000000000LL);
   sp_RbVal ns_v = fx_send(sub_v, "*", 1, &scale);
   if (L.ctl != FX_CTL_NONE) return 0.0;
-  int64_t nsec = fx_interval_long(ns_v);
+  int64_t nsec = fx_num_to_long(ns_v);
   if (L.ctl != FX_CTL_NONE) return 0.0;
   double s = (double)sec + (double)nsec / 1e9;
   if (s < 0.0) sp_raise_cls("ArgumentError", "time interval must not be negative");

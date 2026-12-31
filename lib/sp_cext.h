@@ -6,6 +6,7 @@
 #include "sp_proc.h"
 sp_RbVal sp_cext_object_class(sp_RbVal);
 int sp_cext_frozen(sp_RbVal);
+int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
 void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
@@ -42,6 +43,7 @@ sp_RbVal sp_cext_rational_den(sp_RbVal);
 sp_RbVal sp_cext_complex_real(sp_RbVal);
 sp_RbVal sp_cext_complex_imag(sp_RbVal);
 int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
+const char *sp_cext_encoding_name(sp_RbVal);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);

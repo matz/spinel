@@ -20,9 +20,8 @@
 #   before a later run of the call (a loop, a block around the two, a
 #   `redo` of the block of the local, a `retry` of the `begin` around)
 #
-# A value goes to the interpreter as it is. The interpreter does not call
-# a Proc of the compiled part, so a local that the place gives such a
-# value stays out of the text.
+# A value goes to the interpreter as it is. A local that the place gives
+# a Proc of the compiled part stays out of the text.
 #
 # The text also must not need what the place alone has: the block of the
 # method (`yield`, a block parameter), a parameter with no name of the
@@ -101,15 +100,18 @@ module Fluxpinel
         # text gets. values: the Ruby text of the value of each, which
         # the compiled part computes at the call. The rule answers for
         # what its text needs: no check of `refused` and `shared` runs
-        # here. It answers the text, or a Skip with the reason.
-        def self.call(node, place, text, names, values, what)
+        # here. block: the Ruby text of a Proc or nil that the text gets
+        # as its block (Fluxpinel.eval_with_block), or nil for a text
+        # with no block. It answers the text, or a Skip with the reason.
+        def self.call(node, place, text, names, values, what, block = nil)
           above = place.locate.path(node)[0...-1]
           return Skip.new("a #{what} in the body of `class << self`") if above.any?(Prism::SingletonClassNode)
           scope = scope_of(above, place)
           return Skip.new("a #{what} in a class with a path in its name") if scope.nil?
           args = ["self", scope.inspect, literal(text), "[#{names.map(&:inspect).join(', ')}]",
                   "[#{values.join(', ')}]", place.path, node.location.start_line.to_s]
-          "::Fluxpinel.eval_with(#{args.join(', ')})"
+          return "::Fluxpinel.eval_with(#{args.join(', ')})" if block.nil?
+          "::Fluxpinel.eval_with_block(#{args.join(', ')}, #{block})"
         end
 
         # The paths from the top level of the classes and modules around

@@ -1936,10 +1936,9 @@ typedef struct {
 
 /* A program object's no-argument to_ary. The existing dispatch selects a
    subclass override; its result is checked at the operand's turn. */
-static int concat_converter_mi(Compiler *c, int op, TyKind t) {
-  int cid = ty_object_class(t);
+static int concat_converter_mi(Compiler *c, int host, int op, int cid) {
   if (c->classes[cid].is_value_type) return -1;
-  int mi = cplan_to_ary_method(c, ic_operand_host(c, op), op, cid);
+  int mi = cplan_to_ary_method(c, host, op, cid);
   /* (one made of method_missing whose result is typed as no Array) */
   if (cplan_made_to_ary(c, mi) && !ty_is_array((TyKind)c->scopes[mi].ret) && c->scopes[mi].ret != TY_POLY) return -1;
   return mi >= 0 && c->scopes[mi].nparams == 0 ? mi : -1;
@@ -1952,14 +1951,22 @@ static int prepare_concat_operands(Compiler *c, const int *argv, int argc, Conca
   for (int i = argc - 1; i >= 0; i--) {
     Repr r = repr_array_operand(c, argv[i]);
     out[i].conv_mi = -1;
+    out[i].repr = r;
+    out[i].boxed = r.kind == RK_BOXED || !ty_is_array(r.as_ty);
+    out[i].snapshot = later_conversion;
+    if (out[i].boxed) later_conversion = 1;
     /* An object operand converts through its own to_ary after the frozen
        entry, in turn with the others, as CRuby's to_ary: beside another
        operand the AST rewrite (desugar_array_op_to_ary) does not take it,
        and the call raised NoMethodError. */
     if (ty_is_object(r.as_ty) && !conv_to_ary_misfit(c, r.as_ty)) {
-      int mi = concat_converter_mi(c, argv[i], r.as_ty);
+      int host = ic_operand_host(c, argv[i]), cls = ty_object_class(r.as_ty);
+      int mi = concat_converter_mi(c, host, argv[i], cls);
+      /* A removal proven through the end of argument evaluation
+         takes the same boxed check as a missing hook. */
       if (mi < 0) {
-        refuse_root_container_conv(c, argv[i], ty_object_class(r.as_ty), "to_ary");
+        if (cplan_conversion_removed(c, host, cls, "to_ary")) continue;
+        refuse_root_container_conv(c, argv[i], cls, "to_ary");
         return 0;
       }
       out[i].conv_mi = mi;
@@ -1971,14 +1978,7 @@ static int prepare_concat_operands(Compiler *c, const int *argv, int argc, Conca
       out[i].boxed = out[i].repr.kind == RK_BOXED || out[i].repr.may_nil ||
                      !repr_array_cname(out[i].conv_ty) || comp_method_overridden(c, ty_object_class(r.as_ty), "to_ary", 0);
       if (out[i].boxed) out[i].repr.as_ty = TY_POLY;
-      out[i].snapshot = later_conversion;
-      later_conversion = 1;
-      continue;
     }
-    out[i].repr = r;
-    out[i].boxed = r.kind == RK_BOXED || !ty_is_array(r.as_ty);
-    out[i].snapshot = later_conversion;
-    if (out[i].boxed) later_conversion = 1;
   }
   return 1;
 }

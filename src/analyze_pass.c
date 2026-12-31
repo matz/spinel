@@ -41729,6 +41729,8 @@ static CrImplied *cr_implied_slot(Compiler *c, int id, const char *nm, int k, un
                        .flags = flags, .shape = cr_implied.shape };
   return cr_implied_find(want);
 }
+static char cr_target_mark(Compiler *c, int id, int mi, int argc);
+static int cr_call_argc(const NodeTable *nt, int id);
 static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   CrMarks *m = arg;
   if (m->on_instance && (flags & CT_CMETHOD)) return;   /* (one of the name may be the macro that defined the method it does reach) */
@@ -41750,7 +41752,15 @@ static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned
       cr_implied.n++;
     }
   }
-  if (mi >= 0) cr_add_scope(mi, m->out, m->n, m->cap);
+  /* (a class method, or what a send's arm lists, is marked as cr_add_targets marks it: a guess or a miscall is no
+     sign that the program calls it) */
+  if (mi >= 0 && nt_kind(c->nt, id) == NK_CallNode && !(flags & (CT_CAPTURE | CT_IMPLIED)) &&
+      sp_streq(nt_str(c->nt, id, "name"), nm) && (c->scopes[mi].is_cmethod || nt_int(c->nt, id, "dyn_arm", 0) > 0)) {
+    char mark[24];
+    snprintf(mark, sizeof mark, "%c%d", cr_target_mark(c, id, mi, c->scopes[mi].entry == ENTRY_NONE ? cr_call_argc(c->nt, id) : -1), mi);
+    cr_add_name(m->out, m->n, m->cap, mark);
+  }
+  else if (mi >= 0) cr_add_scope(mi, m->out, m->n, m->cap);
   if (w >= 0) cr_add_scope(w, m->out, m->n, m->cap);
 }
 /* The marks of the methods call id binds to under its own name nm alone (cr_mark_version), not the names it reaches
@@ -42197,6 +42207,13 @@ int cr_miscalls(Compiler *c, int mi, int argc) {
   return 1;
 }
 
+/* The mark of method mi as a target of call id, which passes argc arguments (-1: not known): '\x09' one the call
+   only miscalls, '\x0b' one it only guesses at, '\x01' one it calls (cr_add_targets) */
+static char cr_target_mark(Compiler *c, int id, int mi, int argc) {
+  if (cr_miscalls(c, mi, argc)) return '\x09';
+  return nt_int(c->nt, id, "dyn_arm", 0) > 0 || (c->scopes[mi].is_cmethod && cr_recv_unknown(c, id)) ? '\x0b' : '\x01';
+}
+
 /* Reach, for the call `id`, each method the call plan lists as its target
    (cplan_emitted_targets), whatever its arity: its code is what the call
    runs, or what its dispatch arms name, and a call that passes the wrong
@@ -42221,8 +42238,7 @@ static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int
     int en = c->scopes[tg[i]].entry;
     if (c->scopes[tg[i]].replaced ||
         (en != ENTRY_NONE && en != ENTRY_NAMED && !(sup && en == ENTRY_DISPATCH))) continue;
-    int guess = !sup && (nt_int(c->nt, id, "dyn_arm", 0) > 0 || (c->scopes[tg[i]].is_cmethod && cr_recv_unknown(c, id)));
-    snprintf(m, sizeof m, "%c%d", cr_miscalls(c, tg[i], argc) ? '\x09' : guess ? '\x0b' : '\x01', tg[i]);
+    snprintf(m, sizeof m, "%c%d", sup ? '\x01' : cr_target_mark(c, id, tg[i], argc), tg[i]);
     cr_add_name(out, n, cap, m);
   }
   return ntg;

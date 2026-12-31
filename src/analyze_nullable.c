@@ -1297,6 +1297,17 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   if (one < 0) return r;
   int recv = mutated_array(c, one);
   if (recv < 0) return r;
+  /* Both a.itself and Array(a) can hand back the original numeric array. */
+  if (nt_kind(nt, recv) == NK_CallNode) {
+    const char *nm = nt_str(nt, recv, "name");
+    int rc = nt_ref(nt, recv, "receiver");
+    if ((is_itself_name(nm) && rc >= 0) || (nm && sp_streq(nm, "Array") && rc < 0)) {
+      int an, tg[CPT_MAX]; const int *av = nt_call_args(nt, recv, &an);
+      int src = rc >= 0 ? (an == 0 ? rc : -1) : (an == 1 ? av[0] : -1);
+      if (src >= 0 && ty_is_num_array(infer_type(c, src)) && cplan_targets(c, recv, tg, CPT_MAX) == 0)
+        return r | elem_slots_d(c, src, tail, depth + 1, fn, ud);
+    }
+  }
   if (nt_kind(nt, recv) == NK_YieldNode) {
     YieldAsk ask;
     if (!yield_ask_enter(&ask, c->nscope[recv], YA_ELEMS)) return r;

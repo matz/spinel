@@ -1410,6 +1410,7 @@ int desugar_attr_const_splat(Compiler *c);
 int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
 int desugar_self_accessors(Compiler *c);
+void mark_self_accessors(Compiler *c);
 int desugar_protocol_readers(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
 void desugar_builtin_subclasses_include(Compiler *c);
@@ -1813,7 +1814,7 @@ int desugar_send_block_slots(Compiler *c);
 int desugar_kind_query_nonclass(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
 /* Why expand_static_splat_args left a call whole (spl_typed_wait). */
-enum { SPL_WAIT_BUILTIN = 1, SPL_WAIT_REST_OWNER, SPL_WAIT_KEYWORDS };
+enum { SPL_WAIT_BUILTIN = 1, SPL_WAIT_REST_OWNER, SPL_WAIT_KEYWORDS, SPL_WAIT_CONCRETE_BUILTIN };
 int splat_name_aliased(const Compiler *c, const char *nm);
 void expand_static_splat_args(Compiler *c, int from, int count);
 int an_spread_waiting_printf(Compiler *c, int rest);

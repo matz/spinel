@@ -25848,7 +25848,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (...nor a call marked as the builtin's own, a bound Method wrapper's
      call of Kernel.instance_method(:respond_to?) beside a module's def of
      the name) */
-  int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name) || splat_recv_nil_own(c, id, name);
+  int sub = kfn || nt_int(nt, id, "spl_recv_typed", 0) == 2 || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name) || splat_recv_nil_own(c, id, name);
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
      is no row of theirs */
   int r = nt_ref(nt, id, "receiver");
@@ -27649,7 +27649,8 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   P->bhi = P->hi;
   P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
   P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
-  if (P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
+  /* (2: the receiver is typed a builtin that reaches no method of the program's: desugar_builtin_splat_forward) */
+  if (P->kfn_own || P->const_own || nt_int(nt, id, "spl_recv_typed", 0) == 2 || splat_recv_is_builtin_literal(nt, id) ||
       cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm) || splat_recv_nil_own(c, id, cnm))
     return 1;
   /* (a method of the program's is reached by the name written: `detect` is find by here, which finds no def detect) */
@@ -28502,6 +28503,18 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
 }
 
 #define SPLAT_SPREAD_MAX 24   /* the longest list of a length known here that is spread, one argument per element */
+
+/* The call id keeps its splat for a method of the program's of the name: where its receiver turns out to be a builtin that
+   reaches none, it is split by the builtin's counts (desugar_builtin_splat_forward). */
+static void splat_wait_typed(Compiler *c, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  /* (a call with keywords is parted by them first, but for the names of splat_builtin_arity) */
+  if (nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) && !nt_int(nt, id, "spl_typed_wait", 0) &&
+      (splat_builtin_arity(name) >= 0 || (an_user_defines_method(c, name) && nt_argv_kwh(nt, argv, argc) < 0)))
+    nt_node_set_int(nt, id, "spl_typed_wait", splat_builtin_arity(name) >= 0 ? SPL_WAIT_BUILTIN : SPL_WAIT_CONCRETE_BUILTIN);
+}
+
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   SplatClassVals vals = { .n = -1 };
@@ -28573,8 +28586,9 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
          Enumerable's, as the builtin's generic entry spreads the others' lists itself) */
       int sx = nt_ref(nt, argv[sp_at], "expression");
       if (sx >= 0 && core_method_vis("Enumerable", cnm, 0, NULL) > 0 && nt_ref(nt, id, "receiver") >= 0 && nt_ref(nt, id, "block") < 0 &&
-          !splat_static_len_known(c, id, argv[sp_at]))
-        splat_rest_owner_dispatch(c, id, argv, argc, sp_at, sx, NULL);
+          !splat_static_len_known(c, id, argv[sp_at]) &&
+          splat_rest_owner_dispatch(c, id, argv, argc, sp_at, sx, NULL)) continue;
+      splat_wait_typed(c, id, cnm);
       continue;
     }
     /* ...but the name has to BE the builtin. A receiverless call to a
@@ -28653,10 +28667,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       /* any other operand's length is the run time's: dispatch on it, or
          leave the call as it stands */
       if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL) &&
-          !quant_splat_block_split(c, id, argv, argc, ex) && splat_builtin_arity(cnm) >= 0 &&
-          nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) &&
-          !nt_int(nt, id, "spl_typed_wait", 0))
-        nt_node_set_int(nt, id, "spl_typed_wait", SPL_WAIT_BUILTIN);
+          !quant_splat_block_split(c, id, argv, argc, ex)) splat_wait_typed(c, id, cnm);
       continue;
     }
     if (keep_splat && n < 0) continue;
@@ -28671,7 +28682,10 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     }
     /* the optional-argument builtins added for the dispatch keep their old
        unexpanded form where it declines */
-    if (n < 0 && !listed) continue;
+    if (n < 0 && !listed) {
+      splat_wait_typed(c, id, cnm);
+      continue;
+    }
     if (n < 0) {
       /* The length is not static -- the usual case being a splat forwarded
          from a parameter, `def f(keys); h.fetch(*keys); end`. The builtin's
@@ -29906,6 +29920,11 @@ static int bo_convert(NodeTable *nt, int e) {
   return un;
 }
 
+static int bo_in_defined(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) return 1;
+  return 0;
+}
+
 /* May `**h` be held as {**h}? Not where a #to_hash of the program always
    raises: a Hash literal that spreads its answer has no type. */
 static int bo_spreads_held(Compiler *c) {
@@ -29962,7 +29981,13 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     int lread = nt_kind(nt, be) == NK_LocalVariableReadNode;
     int ign = !seq && !lread && !is_super && bo_builtin_ignores(c, id, be);
     if (!seq && !lread && !ign && !bo_may_act(c, be)) continue;
-    if (is_super && (seq || !lread || bo_may_act(c, be))) continue;
+    /* An inlined parent can yield several times. Evaluate the block operand once, after the arguments. */
+    Scope *in = is_super && (seq || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
+    int wr = -1;
+    int once = in && in->class_id >= 0 && class_super_index(c, in->class_id, &wr) >= 0;
+    /* (`defined?` runs no operand, and answers for the bare `super` alone) */
+    if (once && bo_in_defined(nt, id)) once = 0;
+    if (is_super && !once && (seq || !lread || bo_may_act(c, be))) continue;
     int recv = nt_ref(nt, id, "receiver");
     int safe = recv >= 0 && nt_safe_nav(nt, id);
     int args = nt_ref(nt, id, "arguments");
@@ -30007,7 +30032,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     /* An ordinary << can lower to a mutation that ignores the block, and
        a method that takes none leaves the operand out of its call.
        Evaluate its block operand even when nothing ahead of it acts. */
-    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !ign && !bo_may_be_dropped(c, id, effect, &names))) continue;
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !ign && !once && !bo_may_be_dropped(c, id, effect, &names))) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
@@ -46378,6 +46403,70 @@ static void desugar_own_symbol_to_proc(Compiler *c) {
     }
   }
 }
+
+/* A self-alias immediately after its def needs no lookup across files.
+   Keep it when a hook or a replacement alias_method can observe it. */
+static int an_alias_observer(const char *name) {
+  return name && (sp_streq(name, "method_added") || sp_streq(name, "singleton_method_added") || is_alias_method_name(name));
+}
+
+static int an_alias_observed(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (an_alias_observer(nt_str(nt, d, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
+    if (an_alias_observer(an_literal_name(nt, nt_ref(nt, a, "new_name")))) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int arg;
+    if (thread_define_call(nt, id, &arg)) {
+      const char *name = an_literal_name(nt, arg);
+      if (!name || an_alias_observer(name)) return 1;
+    }
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    if (n > 1 && is_send_family(nt_str(nt, id, "name")) && is_alias_method_name(vis_arg_name(nt, av[0]))) {
+      const char *name = an_literal_name(nt, av[1]);
+      if (!name || an_alias_observer(name)) return 1;
+    }
+  }
+  return 0;
+}
+
+static void an_drop_self_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    int n = 0;
+    const int *v = nt_arr(nt, st, "body", &n);
+    for (int i = 1; i < n; i++) {
+      int def = v[i - 1], id = v[i];
+      if (nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) continue;
+      int called = nt_kind(nt, id) == NK_CallNode;
+      const char *to, *from;
+      if (nt_kind(nt, id) == NK_AliasMethodNode) {
+        to = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+        from = an_literal_name(nt, nt_ref(nt, id, "old_name"));
+      } else if (called && is_alias_method_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "block") < 0) {
+        int an = 0;
+        const int *av = nt_call_args(nt, id, &an);
+        if (an != 2) continue;
+        to = an_literal_name(nt, av[0]);
+        from = an_literal_name(nt, av[1]);
+      } else continue;
+      if (!to || !from || !sp_streq(to, from) || !sp_streq(to, nt_str(nt, def, "name"))) continue;
+      if (!par) {
+        if (an_alias_observed(nt)) return;
+        par = nt_parents_pin(nt);
+      }
+      int owner = par[st];
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, owner)) && nt_kind(nt, owner) != NK_SingletonClassNode) continue;
+      nt_node_reset_keep_loc(nt, id, called ? "SymbolNode" : "NilNode");
+      if (called) nt_node_set_str(nt, id, "value", nt_str(nt, def, "name"));
+      v = nt_arr(nt, st, "body", &n);
+    }
+  }
+  if (par) nt_parents_unpin(nt);
+}
+
 void analyze_program(Compiler *c) {
   g_an_npass = 0;
   g_renarrow_ms = 0;
@@ -46391,7 +46480,9 @@ void analyze_program(Compiler *c) {
   elab_note_method_ids(c);
   an_note_sent_names(c);
   exc_order_note(c);   /* (the class bodies and the queries as written) */
+  mark_self_accessors(c);   /* (before the ivars it writes are renamed) */
   an_private_ivar_names(c);
+  an_drop_self_aliases(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   (void)rt_declares_plainly(c);   /* (kept from here: the program as written) */

@@ -12898,8 +12898,8 @@ static void check_builtin_subclasses(Compiler *c) {
     /* a reopen of an IO-family builtin with its own superclass
        (`class Socket < BasicSocket`); `Socket = Class.new(BasicSocket) {}`
        makes a new class */
-    /* Queue's and SizedQueue's subclasses, below builtins/queue.rb's classes */
-    if (par && is_queue_class_name(par)) {
+    /* Queue's, SizedQueue's and OpenStruct's subclasses, below the classes of builtins/queue.rb and builtins/ostruct.rb */
+    if (par && (is_queue_class_name(par) || sp_streq(par, "OpenStruct"))) {
       int qc = elab_header_class(c, id, NULL, NULL);
       if (qc >= 0 && (comp_queue_wrapper(c, qc) || comp_queue_wrapper(c, elab_class_super(c, qc)))) continue;
     }

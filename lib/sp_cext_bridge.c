@@ -62,6 +62,7 @@ static volatile InitRoots *init_roots;
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
                                  int argc, const sp_RbVal *args, sp_Proc *block,
                                  sp_int *raw) {
+#ifdef SP_THREADS
     unsigned depth = sp_cext_lock_suspend();
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -72,6 +73,7 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+#endif
     sp_RbVal result;
     if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
@@ -82,8 +84,10 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     } else {
         result = sp_cext_dispatch_fn(kind, key, receiver, argc, args, block);
     }
+#ifdef SP_THREADS
     SP_GC_ROOT_RBVAL(result);
     sp_exc_disarm(); sp_cext_lock_resume(depth);
+#endif
     return result;
 }
 

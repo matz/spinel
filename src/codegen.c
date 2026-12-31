@@ -21535,11 +21535,12 @@ static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int l
   if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
   if (lead_comma) buf_puts(b, ", ");
   if (block_arg_typed_nil(c, id)) { buf_puts(b, "NULL"); return; }
-  /* (a fresh proc, `super(&:succ)` or a literal block, is held in a temp the enclosing frame roots, as the rest
+  /* (a fresh proc, `super(&:succ)`, a literal block, or the caller's literal block that an inlined body's super
+     forwards, is held in a temp the enclosing frame roots, as the rest
      Array beside it is (emit_super_gathered_args): C evaluates the arguments in no set order, and another
      argument's allocation could otherwise sweep the proc before the call holds it) */
   int blk = nt_ref(c->nt, id, "block");
-  if (g_pre && blk >= 0) {
+  if (g_pre && (blk >= 0 || (s->yields && g_cg.yield.block_id >= 0))) {
     int t = ++g_tmp;
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_Proc *_t%d = NULL;\n", t);

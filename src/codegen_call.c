@@ -4848,6 +4848,8 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       buf_puts(b, k < SP_PROC_ARG_SLOTS ? ", " : "), ");
     }
     if (kwpos) buf_printf(b, "_sp_proc_kwpos = %d, ", kwpos);
+    /* (no argument: the shared read-only slots, no array in this frame) */
+    if (nargs == 0) { buf_puts(b, "SP_PROC_NOARGS))"); free(atmp); return; }
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       int at_h = 0;
@@ -4879,6 +4881,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
   }
   else {
     if (kwpos) buf_printf(b, "(_sp_proc_kwpos = %d, ", kwpos);
+    if (nargs == 0) { buf_puts(b, kwpos ? "SP_PROC_NOARGS))" : "SP_PROC_NOARGS)"); return; }
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       if (k) buf_puts(b, ", ");

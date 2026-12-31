@@ -28,7 +28,8 @@ sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *)) { return sp_
    and calls this one where it does not; the archive calls it too. A call that
    enters the body this way passes it no block. */
 extern SP_TLS sp_Proc *_sp_proc_blk;   /* the generated unit's (spinel_rt.h) */
-sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+const sp_int sp_proc_noargs[16];
+sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, SP_PROC_NOARGS); return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
 /* A Proc as a boxed value: the program boxes one where it hands a proc on
    as a value, which allocated it already */
 sp_RbVal sp_box_proc(void *p) { return sp_box_obj(p, SP_BUILTIN_PROC); }

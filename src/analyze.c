@@ -23016,6 +23016,7 @@ static int splat_scope_on_kernel(const Compiler *c, const Scope *s) {
    (`def_delegators :@stat, :directory?`) hands its list on to what it
    reaches, whose counts decide. */
 static int splat_scope_class_tells(Compiler *c, const Scope *s);
+static int splat_scope_behind_builtin(Compiler *c, int recv, const Scope *s);
 static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
   const NodeTable *nt = c->nt;
   int on_kernel = splat_call_on_kernel(nt, id);
@@ -23024,6 +23025,7 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
     if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (splat_fw_same_scope(nt, s)) continue;
+    if (s->rest_idx >= 0 && splat_scope_behind_builtin(c, nt_ref(nt, id, "receiver"), s)) continue;
     /* (nor a method with a rest the test around this copy of the call told apart: splat_rest_owner_split) */
     if (s->rest_idx >= 0 && nt_int(nt, id, "splat_rest_out", 0) && splat_scope_class_tells(c, s)) continue;
     if (splat_class_reader_entry(s, name)) {
@@ -24720,8 +24722,14 @@ static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, Spl
   if (npos > P->hi) P->hi = npos;
   return 1;
 }
+/* Is s a top-level def a written receiver is asked ahead of? It is Object's, behind every builtin's method of the name:
+   a value with none reaches it by the call as written */
+static int splat_scope_behind_builtin(Compiler *c, int recv, const Scope *s) {
+  return s->class_id < 0 && s->def_node >= 0 && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode;
+}
 /* Is s a method of a class no value of the receiver is of, nor of a class below it (by the class facts)? */
 static int splat_scope_never_recv(Compiler *c, int recv, const Scope *s) {
+  if (splat_scope_behind_builtin(c, recv, s)) return 1;
   int f = nt_int(c->nt, recv, "fact_like", 0) ? (int)nt_int(c->nt, recv, "fact_like", 0) - 1 : recv;
   if (s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
   for (int k = 0; k < c->nclasses; k++)
@@ -36576,6 +36584,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_missing_method_calls, ANPF_MM_MARK),  /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
   FP_MUT(desugar_missing_cvalue_calls, ANPF_MM_MARK),  /* v.m(a) on Class values none answers, one with a class-side hook -> v.method_missing(:m, a) */
   FP_MUT(desugar_exc_missing_calls, ANPF_MM_MARK | ANPF_FLUSH_MM),  /* e.m(a) no exception answers -> e.method_missing(:m, a) */
+  FP_MUT(desugar_missing_splat_args, ANPF_NONE),  /* v.map(*a) { }, v.inject(*a) beside a method_missing: the two splits by count, what no hook took */
   FP_MUT(desugar_nilable_object_nil_methods, ANPF_NONE),  /* obj_or_nil.m nil answers itself -> (nil == r ? nil.m : r.m) */
   FP_MUT(desugar_bare_kernel_split, ANPF_NONE),  /* format(a) only subclasses define -> (self.is_a?(D) ? self.format(a) : format(a)) */
   FP_MUT(desugar_fork_hook, ANPF_NONE),
@@ -42938,7 +42947,7 @@ static void an_pin_value_enum_yielders(Compiler *c) {
    compiled program has no stack of source lines to read. CRuby counts a
    method's frame, and for a block given to a builtin iterator two frames,
    the block's and the iterator's, both at the line of the iterator's call.
-   mark_warn_uplevel decides what each warn and each call records:
+   mark_warn_uplevel decides what each Kernel#warn and each call records:
      - the frames of a warn in blocks given to builtin iterators (upl_blocks)
        are known where it is written: a level within them prints the
        iterator's line (warn_upl 3, warn_upl_text), and a level past them
@@ -42953,11 +42962,20 @@ static void an_pin_value_enum_yielders(Compiler *c) {
        and where the count goes past them, sp_upl_call): 1 to the frame of
        the def it is in, which records one; 2 past the main program, which
        prints no location; 0 nowhere the count can follow;
+     - a level that is not an Integer literal (warn_upl_dyn) needs every
+       frame above it: the def records one and every def that calls a
+       needing name records one too (dyn), until the main program; a call
+       in a frame the count cannot follow records its site with tail 0, so
+       a level within the site prints it and a farther one raises at run
+       time (the warn itself still needs a def, main, builtin iterator
+       block or `for` body, as for a literal);
      - a warn in another block, a lambda, a class body or a yielding def's
        body stays refused, and so does a call whose count would have to go
        on past such a frame (upl_site -1, upl_refuse_at), unless the call
-       runs a method that records no frame (upl_call_site). */
-static int upl_uplevel_of(const NodeTable *nt, int id) {
+       runs a method that records no frame (upl_call_site). A call the
+       program's own warn answers is no Kernel#warn site and is left alone. */
+static int upl_uplevel_of(const NodeTable *nt, int id, int *isdyn) {
+  *isdyn = 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) return 0;
   int en = 0; const int *elems = nt_arr(nt, argv[argc - 1], "elements", &en);
@@ -42965,12 +42983,35 @@ static int upl_uplevel_of(const NodeTable *nt, int id) {
     if (nt_kind(nt, elems[e]) != NK_AssocNode) continue;
     int key = nt_ref(nt, elems[e], "key"), val = nt_ref(nt, elems[e], "value");
     if (nt_kind(nt, key) != NK_SymbolNode || !sp_streq(nt_str(nt, key, "value"), "uplevel")) continue;
-    if (val < 0 || nt_kind(nt, val) != NK_IntegerNode) return 0;
+    if (val < 0 || nt_kind(nt, val) != NK_IntegerNode) {
+      /* (a computed value is dynamic; nil means no prefix, which needs no frame) */
+      if (val >= 0 && nt_kind(nt, val) != NK_NilNode) *isdyn = 1;
+      return 0;
+    }
     /* (a literal past any stack is one level past the main program) */
     long long n = nt_int(nt, val, "value", 0);
     return n < 1 ? 0 : n > 1000000 ? 1000000 : (int)n;
   }
   return 0;
+}
+/* Does call id reach the builtin Kernel#warn, rather than a warn method the
+   program defines? A receiverless call (including one desugar_kernel_recv
+   made from `Kernel.warn`) is checked against self's chain, the top level
+   and main; a constant Kernel receiver that was not dropped is Kernel's
+   only when the program defines no Kernel.warn of its own. Any other
+   receiver is a call on the receiver's class, not Kernel's. */
+static int upl_kernel_warn(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !sp_streq(nm, "warn")) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0) {
+    if (const_recv_core_class(c, recv) != CORE_KERNEL) return 0;
+    return cplan_const_user(c, id, recv, 1).mi < 0;
+  }
+  if (nt_int(nt, id, "kernel_recv", 0)) return 1;
+  return cplan_kernel_output_reaches(c, id, nm, ie_class_of(c, id), -1);
 }
 /* A builtin iterator that runs its block before it returns, as one frame
    of its own, by its receiver's class: Array#each, #map and #select,
@@ -43081,8 +43122,10 @@ static const char *upl_scope_name(const Compiler *c, const Scope *s) {
 static void mark_warn_uplevel(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
-  for (int id = an_calls_named_first(c, "warn"); id >= 0 && !any; id = an_calls_named_next(id))
-    any = nt_kind(nt, id) == NK_CallNode && upl_uplevel_of(nt, id) > 0;
+  for (int id = an_calls_named_first(c, "warn"); id >= 0 && !any; id = an_calls_named_next(id)) {
+    int d = 0;
+    any = upl_kernel_warn(c, id) && (upl_uplevel_of(nt, id, &d) > 0 || d);
+  }
   if (!any) return;
   const int *par = nt_parents(nt);
   /* (the frames of the blocks and `for` bodies around a node, innermost
@@ -43090,6 +43133,8 @@ static void mark_warn_uplevel(Compiler *c) {
   int nn = nt->count, nblk, def;
   int *blk = malloc(sizeof *blk * (size_t)(nn > 0 ? nn : 1));
   int *need = calloc((size_t)nn, sizeof *need);   /* by def node; -1 a yielding def */
+  unsigned char *dyn = calloc((size_t)nn, 1);      /* by def node: a run-time level reaches it */
+  unsigned char *kwarn = calloc((size_t)nn, 1);    /* by node: a builtin Kernel#warn call */
   /* by node: the def node of the scope whose body it is (a clone's body
      has no parent to walk up to its def) */
   int *body_def = malloc(sizeof *body_def * (size_t)(nn > 0 ? nn : 1));
@@ -43104,10 +43149,44 @@ static void mark_warn_uplevel(Compiler *c) {
     if (dn >= 0 && dn < nn && c->scopes[i].yields) need[dn] = -1;
   }
   for (int id = an_calls_named_first(c, "warn"); id >= 0; id = an_calls_named_next(id)) {
-    int lv = nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "warn_line", 0) > 0 ? upl_uplevel_of(nt, id) : 0;
-    if (!lv) continue;
+    if (id >= nn || !upl_kernel_warn(c, id)) continue;
+    kwarn[id] = 1;
+    int isdyn = 0, lv = 0;
+    int u = upl_uplevel_of(nt, id, &isdyn);
+    if (nt_int(nt, id, "warn_line", 0) > 0) lv = u;
+    if (!lv && !isdyn) continue;
+    if (isdyn && nt_int(nt, id, "warn_line", 0) <= 0) {
+      nt_node_set_int(nt, id, "warn_upl_dyn", -1);
+      continue;
+    }
     int fr = upl_frame_of(c, par, body_def, id, &def, blk, &nblk);
-    if (fr == 3 || (fr == 1 && (def >= nn || need[def] < 0))) continue;
+    if (fr == 3 || (fr == 1 && (def >= nn || need[def] < 0))) {
+      if (isdyn) nt_node_set_int(nt, id, "warn_upl_dyn", -1);
+      continue;
+    }
+    if (isdyn) {
+      int ok = 1;
+      if (nblk > 0) {
+        size_t tcap = upl_text_cap(c, nblk);
+        char *t = malloc(tcap); t[0] = 0;
+        for (int j = 0; ok && j < nblk; j++)
+          ok = upl_line_text(c, par, blk[j], j ? "\x01" : "", t, tcap);
+        if (ok) {
+          nt_node_set_int(nt, id, "warn_upl_blk_n", nblk);
+          nt_node_set_str(nt, id, "warn_upl_blk_text", t);
+        }
+        free(t);
+      }
+      if (!ok) {
+        nt_node_set_int(nt, id, "warn_upl_dyn", -1);
+      }
+      else if (fr == 2) nt_node_set_int(nt, id, "warn_upl_dyn", 2);
+      else {
+        nt_node_set_int(nt, id, "warn_upl_dyn", 1);
+        dyn[def] = 1;
+      }
+      continue;
+    }
     if (lv <= 2 * nblk) {
       size_t tcap = upl_text_cap(c, 1);
       char *t = malloc(tcap); t[0] = 0;
@@ -43129,28 +43208,35 @@ static void mark_warn_uplevel(Compiler *c) {
      of a name pass on what their call's frames do not cover (a hidden copy
      a super reaches goes by the name the program wrote, as the super does) */
   const char **names = NULL; int *nneed = NULL, nnames = 0;
+  unsigned char *ndyn = NULL;
   for (int changed = 1; changed; ) {
     changed = 0;
     nnames = 0;
     for (int i = 0; i < c->nscopes; i++) {
       Scope *s = &c->scopes[i];
       int dn = s->def_node;
-      if (dn < 0 || dn >= nn || need[dn] <= 0 || !s->name) continue;
+      if (dn < 0 || dn >= nn || need[dn] < 0 || (need[dn] <= 0 && !dyn[dn]) || !s->name) continue;
       int k = upl_name_index(names, nnames, upl_scope_name(c, s));
       if (k < 0) {
         names = realloc(names, (size_t)(nnames + 1) * sizeof *names);
         nneed = realloc(nneed, (size_t)(nnames + 1) * sizeof *nneed);
+        ndyn = realloc(ndyn, (size_t)(nnames + 1) * sizeof *ndyn);
         k = nnames++;
-        names[k] = upl_scope_name(c, s); nneed[k] = 0;
+        names[k] = upl_scope_name(c, s); nneed[k] = 0; ndyn[k] = 0;
       }
       if (need[dn] > nneed[k]) nneed[k] = need[dn];
+      if (dyn[dn]) ndyn[k] = 1;
     }
     for (int id = 0; id < nn; id++) {
-      int k = upl_name_index(names, nnames, upl_call_name(nt, par, body_def, id));
+      const char *cn = upl_call_name(nt, par, body_def, id);
+      int k = upl_name_index(names, nnames, cn);
       if (k < 0) continue;
+      if (cn && sp_streq(cn, "warn") && kwarn[id]) continue;
       int fr = upl_frame_of(c, par, body_def, id, &def, blk, &nblk);
+      if (fr != 1 || def >= nn || need[def] < 0) continue;
       int more = nneed[k] - 1 - 2 * nblk;
-      if (fr == 1 && def < nn && need[def] >= 0 && more > need[def]) { need[def] = more; changed = 1; }
+      if (more > need[def]) { need[def] = more; changed = 1; }
+      if (ndyn[k] && !dyn[def]) { dyn[def] = 1; changed = 1; }
     }
   }
   /* a def needing a level records its frame, and so does each def of a
@@ -43161,7 +43247,7 @@ static void mark_warn_uplevel(Compiler *c) {
     Scope *s = &c->scopes[i];
     int dn = s->def_node;
     if (dn < 0 || dn >= nn || need[dn] < 0) continue;
-    if (need[dn] > 0 || upl_name_index(names, nnames, upl_scope_name(c, s)) >= 0) marked[dn] = 1;
+    if (need[dn] > 0 || dyn[dn] || upl_name_index(names, nnames, upl_scope_name(c, s)) >= 0) marked[dn] = 1;
   }
   for (int i = 0; i < c->nscopes; i++) {
     Scope *s = &c->scopes[i];
@@ -43172,8 +43258,10 @@ static void mark_warn_uplevel(Compiler *c) {
     if (dn >= 0 && dn < nn && need[dn] > 0) nt_node_set_int(nt, dn, "upl_need", need[dn]);
   }
   for (int id = 0; id < nn; id++) {
-    int k = upl_name_index(names, nnames, upl_call_name(nt, par, body_def, id));
+    const char *cn = upl_call_name(nt, par, body_def, id);
+    int k = upl_name_index(names, nnames, cn);
     if (k < 0) continue;
+    if (cn && sp_streq(cn, "warn") && kwarn[id]) continue;
     int fr = upl_frame_of(c, par, body_def, id, &def, blk, &nblk);
     int tail = fr == 2 ? 2 : fr == 1 && def < nn && marked[def] ? 1 : 0;
     /* the frames' lines, each after a \x01: the call's, then each block's
@@ -43203,7 +43291,7 @@ static void mark_warn_uplevel(Compiler *c) {
     }
     free(t);
   }
-  free(marked); free(names); free(nneed); free(need); free(blk); free(body_def);
+  free(kwarn); free(ndyn); free(marked); free(names); free(nneed); free(dyn); free(need); free(blk); free(body_def);
 }
 
 typedef struct { int def_node, body, idx; } AnTxSrc;

@@ -2407,7 +2407,9 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     const char *sn = sup >= 0 ? key_name(c, sup) : NULL;
     if (sn && sp_streq(sn, "Numeric")) { has_unum = 1; break; }
   }
-  c->uses_kconv = has_kint || has_kflt || has_unum;
+  /* a method_missing that answers an implicit #to_int or #to_str, by its helper, which the bridge calls */
+  int mm_int = cr_sn_first(R, "__mmc to_int") >= 0, mm_str = cr_sn_first(R, "__mmc to_str") >= 0;
+  c->uses_kconv = has_kint || has_kflt || has_unum || mm_int || mm_str;
 
   int has_kwsplat = 0;
   NT_FOREACH_KIND(nt, NK_AssocSplatNode, sid)
@@ -2436,7 +2438,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
                      warn_category_may_convert(c);
 
   if (has_kint) { cr_mark_conv(R, "to_int"); cr_mark_conv(R, "to_str"); cr_mark_conv(R, "to_i"); }
-  if (has_dkey || has_kenc) cr_mark_conv(R, "to_str");
+  if (has_dkey || has_kenc || mm_str) cr_mark_conv(R, "to_str");
   /* a native binding's String parameter, or one of its rest, takes a program object through #to_str */
   for (int k = 0; k < c->n_native_methods; k++) {
     const NativeMethod *m = &c->native_methods[k];
@@ -2444,7 +2446,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     for (int a = 0; !str && a < m->nargs; a++) str = m->args[a] && sp_streq(m->args[a], "string");
     if (str) { cr_mark_conv(R, "to_str"); break; }
   }
-  if (has_kcap || cr_sn_first(R, "to_int") >= 0) cr_mark_conv(R, "to_int");
+  if (has_kcap || mm_int || cr_sn_first(R, "to_int") >= 0) cr_mark_conv(R, "to_int");
   if (has_kflt || has_unum) cr_mark_conv(R, "to_f");
   if (c->uses_kw_to_hash) {
     cr_mark_conv(R, "to_hash");

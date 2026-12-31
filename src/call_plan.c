@@ -17,6 +17,9 @@
 #include "implied_calls.h"
 #include "method_table_check.h"
 
+/* Private to implied calls whose readers still need the table's method. */
+enum { CIT_TABLE = 16384 };
+
 typedef enum { BMISS_NONE, BMISS_GATE, BMISS_OWNER } BareMissArm;
 
 static BareMissArm cplan_bare_miss_arm(Compiler *c, int id);
@@ -35,6 +38,7 @@ static int cplan_module_call_on_class(Compiler *c, int id);
 static int cplan_module_runs_on_instances(Compiler *c, int k);
 static int cplan_nil_object_answer_fits(Compiler *c, int id, int mi);
 static int cplan_nil_program_served(Compiler *c, int id);
+static int cplan_node_plain(const Compiler *c, int id);
 static PolyPlan cplan_poly_fresh(Compiler *c, int id);
 static int cplan_sg_version(Compiler *c, int id, int ci, const char *name);
 static void ct_version_instance_classes(Compiler *c, int id, const char *nm, CtClassFn fn, void *arg);
@@ -83,6 +87,24 @@ typedef struct {
 typedef struct { SpSymId name; int id, cls, mi; unsigned flags; int ans, dep, ndep; } CandSlot;
 #define CAND_ANY_SITE (-1)   /* (id: whether the candidate's answer is its table's at every plain site, ans 1 or 0, cand_settled) */
 
+typedef struct { int cls; char *name; int ans; } CuMemo;
+
+/* Unified invalidation stamp for plain-context call-plan memos. */
+typedef struct {
+  const NodeTable *nt;
+  const int *cls_fact;
+  const LoadRecord *lrec;
+  ElabStamp elab_st;
+  unsigned nt_ver, table_gen, vis_gen, shape_gen, inst_gen, scope_gen, scope_name_gen;
+  unsigned mixin_gen, ver_memo_gen, ver_mark_gen, cls_pool_gen, ie_rb_ver, ivs_gen, ct_drops;
+  unsigned long nt_edits, ty_epoch, scope_edit_gen, hgen;
+  int nt_count, nclasses, nscopes, nconsts, ver_built, nvcall_twins;
+  int cls_fact_n, cls_fact_ncls, elab_ckey, nver_entries, nver_pins, repr_sealed;
+  unsigned char yield_hook;
+} CplanStamp;
+
+static unsigned g_ct_drops;   /* (cplan_targets_drops) */
+
 struct CplanMemo {
   struct { CandStamp at; CandSlot *tab; int cap, n, *dep, ndep, cdep; unsigned syncs; } cand;
   CplanIvarId *ivar_ids;
@@ -104,9 +126,11 @@ struct CplanMemo {
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
   struct CplanTable limits_clear;   /* the calls cplan_limits_cleared answers yes for (the entry is the answer) */
   unsigned long ty_epoch, last_settled_ty;
+  CplanStamp stamp;
+  unsigned long stamp_epoch;
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
      (class arms only), poly[1] for cplan_poly (full plan); kept while
-     ntype and edits match the node (G481) */
+     ntype and CplanStamp epoch match the node (G481) */
   struct {
     PolyPlan *p;
     char **name;
@@ -171,7 +195,7 @@ struct CplanMemo {
   struct {
     unsigned char *tab; int cap, n_count, n_scopes, n_classes;
     const NodeTable *nt; NtStamp st;
-    unsigned sgen, sc_edit, shape; unsigned long edits;
+    unsigned sgen, shape, ver_memo_gen; unsigned long sc_edit, edits;
   } ct_enf;
   /* cplan_name_defined_twice cache */
   struct {
@@ -181,31 +205,71 @@ struct CplanMemo {
   /* struct_conv_to_h_taken per-node answer cache */
   struct { signed char *answer; int cap; } struct_conv;
   /* cplan_display_super_unarmed super-node list */
-  struct { int *ids, cap, n, nodes, scopes; unsigned gen; } disp_sup;
+  struct {
+    const NodeTable *nt;
+    int *ids, cap, n, nodes, scopes;
+    unsigned gen, sc_name, ver;
+    unsigned long edits, sc_edit;
+  } disp_sup;
   /* ct_name_many_cmethods single-entry cache */
   struct { char *kept; int many, stamp_n; unsigned stamp_gen, stamp_edit, stamp_name; } many_cm;
   /* cplan_ie_own_cands instance_eval/instance_exec owner classes */
   struct { int ncls, nsc, built; unsigned gen, edit, shape; int *ks[2], n[2]; } ie_own;
   /* cplan_entries generation-stamped typed-call memo */
   struct {
-    const NodeTable *nt;
-    const int *cls_fact;
-    ElabStamp elab_st;
-    unsigned nt_ver, table_gen, shape_gen, vis_gen, inst_gen, scope_gen, mixin_gen, ct_drops;
-    unsigned long nt_edits, ty_edits;
-    int nt_count, nclasses, nscopes, nconsts, ver_built, nvcall_twins, cls_fact_n, cls_fact_ncls;
-    int elab_ckey, nver_entries;
+    CplanStamp st;
     unsigned gen;
     unsigned *stamp;
     int *n, *off, cap;
     int *pool, npool, poolcap;
   } ce;
+  /* cplan_targets per-Compiler cache (previously file-scope g_ct_*) */
+  struct {
+    int *n, *off, cap;
+    int *pool, npool, poolcap;
+    int *idx, nidx, idx_nscopes;
+    unsigned idx_sgen, idx_sc_name, drops, ver_memo_gen;
+    unsigned char yield_hook;
+  } ct;
+  /* cplan_chain_undef_hold per-Compiler memo (previously file-scope g_cu*) */
+  struct { CuMemo *tab; int cap, n; unsigned gen; } cu;
+  /* builtin_module_undef per-Compiler memo (previously file-scope g_bmu) */
+  struct { const LoadRecord *lrec; int ncls; unsigned long hgen; ANameHash yes, no; } bmu;
+  /* class_vis_words per-Compiler memo */
+  struct { const NodeTable *nt; int count, *v, nv, cap; unsigned ver; unsigned long edits; } vis_words;
+  /* rt_declares_plainly per-Compiler latched answer */
+  struct { unsigned char set, ans; } rt_plain;
+  /* cplan_enum_subs_edited per-Compiler memo */
+  struct { const NodeTable *nt; int n, v; unsigned ver; unsigned long edits; } enum_subs;
+  /* write_has_alias per-Compiler memo */
+  struct { const NodeTable *nt; int n, v; unsigned ver; unsigned long edits; } write_alias;
+  /* prog_has_hash_default_block per-Compiler memo */
+  struct {
+    const NodeTable *nt;
+    int n, v, nconsts, nclasses, elab_ckey;
+    unsigned ver, const_ver, shape;
+    unsigned long edits;
+  } hash_def_blk;
   /* anon_reflect_module_clear memo */
-  struct { int ncls, nsc; signed char *known; } anon_mod;
+  struct {
+    const NodeTable *nt;
+    const LoadRecord *lrec;
+    int ncls, nsc, nt_count;
+    unsigned nt_ver, shape, mixin, table_gen, ver_memo_gen;
+    unsigned long nt_edits, sc_edit, hgen;
+    signed char *known;
+  } anon_mod;
   /* cplan_eval_own_defs memo */
-  struct { int nscopes, have[3]; } eval_own;
+  struct { int nscopes, have[3]; unsigned sgen, sc_name, shape; unsigned long sc_edit; } eval_own;
   /* cplan_dsm_memo per-node memo */
-  struct { int nscopes, cap; signed char *memo; } dsm;
+  struct {
+    const NodeTable *nt;
+    const LoadRecord *lrec;
+    int nscopes, nclasses, cap;
+    unsigned vis_gen, table_gen, ver_memo_gen, nt_ver, sgen, sc_name, shape;
+    unsigned long nt_edits, sc_edit, hgen;
+    signed char *memo;
+  } dsm;
   /* builtin mixin cond_lone candidate scopes */
   struct { int *cand, ncand, cap, nscopes; unsigned sgen, sc_edit; } bm_cand;
   /* mcv_first scope lookup hash */
@@ -213,13 +277,14 @@ struct CplanMemo {
   /* maker_aliased_or_symproc scalar memo */
   struct { int n, cls, ans; unsigned ver; unsigned long edits; } maker_alias;
   /* cplan_core_aref_class_valued scan memo */
-  struct { const NodeTable *nt; int count, ans; } core_aref;
+  struct { const NodeTable *nt; int count, ans; unsigned ver; unsigned long edits; } core_aref;
   /* cplan_ivar_only_memo_written name sets */
   struct {
     ANameHash memo, other;
     const NodeTable *built_nt;
     int built_for, any_ivset;
     unsigned built_ver;
+    unsigned long built_edits;
   } ivar_memo;
   /* ct_removed_at name set across classes/modules (stamped on nt + shape + nclasses) */
   struct {
@@ -293,6 +358,10 @@ static struct CplanMemo *cplan_memo(Compiler *c) {
     m->ncallee = -1;
     m->udrc.nscopes = -1;
     m->udrc.nclasses = -1;
+    m->ct.nidx = -1;
+    m->enum_subs.n = -1;
+    m->write_alias.n = -1;
+    m->hash_def_blk.n = -1;
     c->cplan_memo = m;
   }
   return c->cplan_memo;
@@ -308,6 +377,77 @@ static unsigned long cplan_settled_ty_epoch(Compiler *c) {
     m->ty_epoch++;
   }
   return m->ty_epoch;
+}
+static CplanStamp cplan_stamp_now(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  return (CplanStamp){
+    .nt = nt,
+    .cls_fact = c->cls_fact,
+    .lrec = c->lrec,
+    .elab_st = elab_stamp(c),
+    .nt_ver = nt->version,
+    .table_gen = comp_table_gen,
+    .vis_gen = comp_vis_gen,
+    .shape_gen = comp_class_shape_gen(),
+    .inst_gen = comp_instantiated_gen,
+    .scope_gen = comp_scope_index_gen(),
+    .scope_name_gen = c->scope_name_gen,
+    .mixin_gen = c->mixin_gen,
+    .ver_memo_gen = c->ver_memo_gen,
+    .ver_mark_gen = c->ver_mark_gen,
+    .cls_pool_gen = c->cls_pool_gen,
+    .ie_rb_ver = c->ie_map.rb_ver,
+    .ivs_gen = ivs_flush_gen(c),
+    .ct_drops = g_ct_drops,
+    .nt_edits = an_nt_net_edits(nt),
+    .ty_epoch = cplan_settled_ty_epoch(c),
+    .scope_edit_gen = c->scope_edit_gen,
+    .hgen = elab_hgen(c),
+    .nt_count = nt->count,
+    .nclasses = c->nclasses,
+    .nscopes = c->nscopes,
+    .nconsts = c->nconsts,
+    .ver_built = c->ver_built,
+    .nvcall_twins = c->nvcall_twins,
+    .cls_fact_n = c->cls_fact_n,
+    .cls_fact_ncls = c->cls_fact_ncls,
+    .elab_ckey = elab_const_keys_gen(c),
+    .nver_entries = c->nver_entries,
+    .nver_pins = c->nver_pins,
+    .repr_sealed = c->repr_sealed,
+    .yield_hook = (unsigned char)(sp_yield_site_type_hook != NULL),
+  };
+}
+static int cplan_stamp_eq(const CplanStamp *a, const CplanStamp *b) {
+  return a->nt == b->nt && a->cls_fact == b->cls_fact && a->lrec == b->lrec &&
+         elab_stamp_same(a->elab_st, b->elab_st) &&
+         a->nt_ver == b->nt_ver && a->table_gen == b->table_gen &&
+         a->vis_gen == b->vis_gen && a->shape_gen == b->shape_gen &&
+         a->inst_gen == b->inst_gen && a->scope_gen == b->scope_gen &&
+         a->scope_name_gen == b->scope_name_gen &&
+         a->mixin_gen == b->mixin_gen && a->ver_memo_gen == b->ver_memo_gen &&
+         a->ver_mark_gen == b->ver_mark_gen && a->cls_pool_gen == b->cls_pool_gen &&
+         a->ie_rb_ver == b->ie_rb_ver && a->ivs_gen == b->ivs_gen &&
+         a->ct_drops == b->ct_drops && a->nt_edits == b->nt_edits &&
+         a->ty_epoch == b->ty_epoch && a->scope_edit_gen == b->scope_edit_gen &&
+         a->hgen == b->hgen &&
+         a->nt_count == b->nt_count && a->nclasses == b->nclasses &&
+         a->nscopes == b->nscopes && a->nconsts == b->nconsts &&
+         a->ver_built == b->ver_built && a->nvcall_twins == b->nvcall_twins &&
+         a->cls_fact_n == b->cls_fact_n && a->cls_fact_ncls == b->cls_fact_ncls &&
+         a->elab_ckey == b->elab_ckey && a->nver_entries == b->nver_entries &&
+         a->nver_pins == b->nver_pins && a->repr_sealed == b->repr_sealed &&
+         a->yield_hook == b->yield_hook;
+}
+/* Strictly monotonic epoch advancing whenever any field of CplanStamp moves. */
+static unsigned long cplan_stamp_epoch(Compiler *c) {
+  struct CplanMemo *m = cplan_memo(c);
+  CplanStamp cur = cplan_stamp_now(c);
+  if (m->stamp_epoch == 0 || !cplan_stamp_eq(&m->stamp, &cur)) {
+    m->stamp = cur;
+    m->stamp_epoch++;
+  }
+  return m->stamp_epoch;
 }
 /* (the per-scope and per-name lists of CplanMemo.root_*, dropped when the facts they read move) */
 static void root_memo_clear(struct CplanMemo *m) {
@@ -419,11 +559,9 @@ static void udrc_clear(struct CplanMemo *m) {
   free(m->udrc.name); free(m->udrc.ans);
   m->udrc.name = NULL; m->udrc.ans = NULL; m->udrc.cap = m->udrc.n = 0;
 }
-static void cplan_targets_detach(Compiler *c);
 void cplan_memo_free(Compiler *c) {
   struct CplanMemo *m = c->cplan_memo;
   mv_caches_free(c);
-  cplan_targets_detach(c);
   self_only_free(c);
   free(c->bare_memo); c->bare_memo = NULL; c->bare_memo_cap = c->bare_memo_n = 0;
   free(c->bare_tree_memo); c->bare_tree_memo = NULL;
@@ -450,6 +588,11 @@ void cplan_memo_free(Compiler *c) {
   free(m->many_cm.kept);
   free(m->ie_own.ks[0]); free(m->ie_own.ks[1]);
   free(m->ce.stamp); free(m->ce.n); free(m->ce.off); free(m->ce.pool);
+  free(m->ct.n); free(m->ct.off); free(m->ct.pool); free(m->ct.idx);
+  for (int i = 0; i < m->cu.cap; i++) free(m->cu.tab[i].name);
+  free(m->cu.tab);
+  anh_free_owned(&m->bmu.yes); anh_free_owned(&m->bmu.no);
+  free(m->vis_words.v);
   free(m->anon_mod.known);
   free(m->dsm.memo);
   free(m->bm_cand.cand);
@@ -1018,7 +1161,7 @@ int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi) {
   const char *name = view_swap_name(c, id);
   if (!name || cplan_builtin_call(c, id) || nt_int(nt, id, "kernel_recv", 0)) return 0;
   struct CplanMemo *m = cplan_memo(c);
-  if (!cplan_plain_ctx() || !comp_node_plain(c, id) || !cplan_rtr_sync(c, m))
+  if (!cplan_plain_ctx() || !cplan_node_plain(c, id) || !cplan_rtr_sync(c, m))
     return root_override_arms(c, id, scls, root_mi, name, 1);
   if (id >= m->crecv_ro) {
     int nc = m->crecv_ro ? m->crecv_ro : 256;
@@ -1450,35 +1593,26 @@ static int object_protected_open(Compiler *c, int id);
 static unsigned char ct_enf_byte(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nt->count) return 1;
-  struct CplanMemo *cm = cplan_memo(c);
-  unsigned sgen = comp_scope_index_gen(), shape = comp_class_shape_gen();
-  if (cm->ct_enf.nt != nt || cm->ct_enf.n_scopes != c->nscopes || cm->ct_enf.n_classes != c->nclasses ||
-      cm->ct_enf.sgen != sgen || cm->ct_enf.sc_edit != c->scope_edit_gen || cm->ct_enf.shape != shape ||
-      !nt_stamp_holds(nt, cm->ct_enf.st) || nt->count < cm->ct_enf.n_count ||
-      (nt->edits - cm->ct_enf.edits) != 2u * (unsigned)(nt->count - cm->ct_enf.n_count)) {
-    if (nt->count > cm->ct_enf.cap) {
-      free(cm->ct_enf.tab);
-      cm->ct_enf.cap = cm->ct_enf.cap ? cm->ct_enf.cap * 2 : 1024;
-      while (cm->ct_enf.cap < nt->count) cm->ct_enf.cap *= 2;
-      cm->ct_enf.tab = sp_xmalloc((size_t)cm->ct_enf.cap);
-    }
-    if (cm->ct_enf.tab && nt->count > 0) memset(cm->ct_enf.tab, 0, (size_t)nt->count);
-    cm->ct_enf.nt = nt; cm->ct_enf.n_count = nt->count; cm->ct_enf.st = nt_stamp(nt); cm->ct_enf.edits = nt->edits;
-    cm->ct_enf.n_scopes = c->nscopes; cm->ct_enf.n_classes = c->nclasses; cm->ct_enf.sgen = sgen;
-    cm->ct_enf.sc_edit = c->scope_edit_gen; cm->ct_enf.shape = shape;
-  }
-  else if (nt->count > cm->ct_enf.n_count) {
-    if (nt->count > cm->ct_enf.cap) {
-      int ncap = cm->ct_enf.cap ? cm->ct_enf.cap * 2 : 1024;
-      while (ncap < nt->count) ncap *= 2;
-      cm->ct_enf.tab = sp_xrealloc(cm->ct_enf.tab, (size_t)ncap);
-      cm->ct_enf.cap = ncap;
-    }
-    memset(cm->ct_enf.tab + cm->ct_enf.n_count, 0, (size_t)(nt->count - cm->ct_enf.n_count));
-    cm->ct_enf.n_count = nt->count; cm->ct_enf.st = nt_stamp(nt); cm->ct_enf.edits = nt->edits;
-  }
-  int plain = cplan_plain_ctx() && comp_node_plain(c, id);
+  int plain = cplan_plain_ctx() && cplan_node_plain(c, id);
+  struct CplanMemo *cm = plain ? cplan_memo(c) : NULL;
   if (plain) {
+    unsigned sgen = comp_scope_index_gen(), shape = comp_class_shape_gen();
+    unsigned long net_edits = an_nt_net_edits(nt);
+    if (cm->ct_enf.nt != nt || cm->ct_enf.n_scopes != c->nscopes || cm->ct_enf.n_classes != c->nclasses ||
+        cm->ct_enf.sgen != sgen || cm->ct_enf.sc_edit != c->scope_edit_gen || cm->ct_enf.shape != shape ||
+        cm->ct_enf.ver_memo_gen != c->ver_memo_gen || !nt_stamp_holds(nt, cm->ct_enf.st) ||
+        nt->count != cm->ct_enf.n_count || net_edits != cm->ct_enf.edits) {
+      if (nt->count > cm->ct_enf.cap) {
+        free(cm->ct_enf.tab);
+        cm->ct_enf.cap = cm->ct_enf.cap ? cm->ct_enf.cap * 2 : 1024;
+        while (cm->ct_enf.cap < nt->count) cm->ct_enf.cap *= 2;
+        cm->ct_enf.tab = sp_xmalloc((size_t)cm->ct_enf.cap);
+      }
+      if (cm->ct_enf.tab && nt->count > 0) memset(cm->ct_enf.tab, 0, (size_t)nt->count);
+      cm->ct_enf.nt = nt; cm->ct_enf.n_count = nt->count; cm->ct_enf.st = nt_stamp(nt); cm->ct_enf.edits = net_edits;
+      cm->ct_enf.n_scopes = c->nscopes; cm->ct_enf.n_classes = c->nclasses; cm->ct_enf.sgen = sgen;
+      cm->ct_enf.sc_edit = c->scope_edit_gen; cm->ct_enf.shape = shape; cm->ct_enf.ver_memo_gen = c->ver_memo_gen;
+    }
     unsigned char v = cm->ct_enf.tab[id];
     if (v) return v;
   }
@@ -5157,12 +5291,32 @@ static int cplan_row_defines(const char *row, const char *nm) {
    of cls's ancestors' or descendants') itself super into its row's method with no arm (that answer is CRuby's, this
    one's a raise)? */
 static int cplan_display_super_unarmed(Compiler *c, int cls) {
+  const NodeTable *nt = c->nt;
+  if (an_nt_in_probe()) {
+    for (int k = 0; k < 2; k++)
+      NT_FOREACH_KIND(nt, k ? NK_ForwardingSuperNode : NK_SuperNode, id) {
+        const Scope *s = comp_scope_of(c, id);
+        const char *nm = s && s->is_cmethod && s->name ? comp_scope_def_name(c, s) : NULL;
+        if (!nm || !(is_class_name_name(nm) || is_inspect_name(nm))) continue;
+        const char *row;
+        const char *un = cplan_super_unarmed_name(c, id, &row);
+        int dc = un ? s->class_id : -1;
+        if (un && cplan_row_defines(row, un) && (dc == cls || is_descendant(c, dc, cls) || is_descendant(c, cls, dc)))
+          return 1;
+      }
+    return 0;
+  }
   /* (the supers of such methods, listed once for the program as it stands) */
   struct CplanMemo *cm = cplan_memo(c);
-  if (cm->disp_sup.nodes != c->nt->count || cm->disp_sup.scopes != c->nscopes ||
-      cm->disp_sup.gen != comp_scope_index_gen()) {
-    cm->disp_sup.nodes = c->nt->count; cm->disp_sup.scopes = c->nscopes;
-    cm->disp_sup.gen = comp_scope_index_gen(); cm->disp_sup.n = 0;
+  unsigned long net_edits = an_nt_net_edits(nt) - nt->int_edits;
+  if (cm->disp_sup.nt != nt || cm->disp_sup.nodes != nt->count || cm->disp_sup.ver != nt->version ||
+      cm->disp_sup.edits != net_edits || cm->disp_sup.scopes != c->nscopes ||
+      cm->disp_sup.gen != comp_scope_index_gen() || cm->disp_sup.sc_edit != c->scope_edit_gen ||
+      cm->disp_sup.sc_name != c->scope_name_gen) {
+    cm->disp_sup.nt = nt; cm->disp_sup.nodes = nt->count; cm->disp_sup.ver = nt->version;
+    cm->disp_sup.edits = net_edits; cm->disp_sup.scopes = c->nscopes;
+    cm->disp_sup.gen = comp_scope_index_gen(); cm->disp_sup.sc_edit = c->scope_edit_gen;
+    cm->disp_sup.sc_name = c->scope_name_gen; cm->disp_sup.n = 0;
     for (int k = 0; k < 2; k++)
       NT_FOREACH_KIND(c->nt, k ? NK_ForwardingSuperNode : NK_SuperNode, id) {
         const Scope *s = comp_scope_of(c, id);
@@ -6178,13 +6332,35 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
     fprintf(stderr, "plan-check: cplan-missing: %s node %d %s: chain %d\n", site, id, name, own);
 }
 
-/* the node is read as itself: nothing re-types or re-scopes it */
+/* the node is read as itself: nothing re-types, re-scopes, or overrides it */
 static int cplan_plain_ctx_views(int views) {
   return views == 0 && comp_scope_move_depth() == 0 && g_cg.self.ie_class_id < 0 &&
          !g_cg.self.ie_nil_ivars && inline_splice_depth() == 0 &&
-         g_cg.yield.block_id < 0 && !g_cg.yield.block_param_name && !g_cg.yield.proc_ref;
+         infer_memo_usable() && !an_nt_in_probe() &&
+         !g_arm.builtin_arm && !g_arm.arm_cls && !g_arm.root_split &&
+         g_cg.self.class_body_id < 0 && g_cg.arm.sn_skip < 0 &&
+         g_cg.yield.block_id < 0 && !g_cg.yield.block_param_name && !g_cg.yield.proc_ref &&
+         g_prot_declared < 0 && g_prot_rself_open < 0 &&
+         g_kernel_send_arm < 0 && g_kernel_send_default < 0 &&
+         g_dedit_send_refusal < 0 && !g_cplan_inferring;
 }
 int cplan_plain_ctx(void) { return cplan_plain_ctx_views(view_depth()); }
+/* Per-node plain check including per-Compiler transient flags, block-bearing
+   calls under proc_ref (read by cpoly_resolve), and whether id's receiver is
+   bound in g_argov (read by cplan_class_row). */
+static int cplan_node_plain(const Compiler *c, int id) {
+  if (!comp_node_plain(c, id) || c->ie_map.poly_else || ivs_in_flight(c)) return 0;
+  if (id >= 0 && id < c->nt->count && nt_kind(c->nt, id) == NK_CallNode) {
+    if (g_cg.yield.proc_ref && nt_ref(c->nt, id, "block") >= 0) return 0;
+    if (g_argov.n > 0) {
+      int rv = nt_ref(c->nt, id, "receiver");
+      if (rv >= 0)
+        for (int i = 0; i < g_argov.n; i++)
+          if (g_argov.node[i] == rv) return 0;
+    }
+  }
+  return 1;
+}
 
 static int cplan_capture_absent(Compiler *c, int id, int mi);
 static int entry_end_finds(Compiler *c, int e);
@@ -9062,43 +9238,46 @@ static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name) {
    them of many sites and changes no chain holds them
    (cplan_chain_undef_hold): the chain's versions are the record's, which
    such a pass does not change, so a name asked again answers the same. */
-typedef struct { int cls; char *name; int ans; } CuMemo;
-static CuMemo *g_cu; static int g_cu_cap, g_cu_n, g_cu_on;
+static int g_cu_on;
+static unsigned g_cu_gen;
 static unsigned cu_hash(int cls, const char *name) {
   return sp_strhash(name) ^ ((unsigned)cls * 2654435761u);
 }
-static CuMemo *cu_slot(int cls, const char *name) {
-  for (unsigned i = cu_hash(cls, name) & (unsigned)(g_cu_cap - 1);; i = (i + 1) & (unsigned)(g_cu_cap - 1))
-    if (!g_cu[i].name || (g_cu[i].cls == cls && sp_streq(g_cu[i].name, name))) return &g_cu[i];
+static CuMemo *cu_slot(CuMemo *tab, int cap, int cls, const char *name) {
+  for (unsigned i = cu_hash(cls, name) & (unsigned)(cap - 1);; i = (i + 1) & (unsigned)(cap - 1))
+    if (!tab[i].name || (tab[i].cls == cls && sp_streq(tab[i].name, name))) return &tab[i];
 }
-static void cu_put(int cls, const char *name, int ans) {
-  if (2 * (g_cu_n + 1) > g_cu_cap) {
-    int oc = g_cu_cap; CuMemo *old = g_cu;
-    g_cu_cap = oc ? 2 * oc : 256;
-    g_cu = sp_xcalloc((size_t)g_cu_cap, sizeof *g_cu);
-    if (!g_cu) { g_cu = old; g_cu_cap = oc; return; }
-    for (int i = 0; i < oc; i++) if (old[i].name) *cu_slot(old[i].cls, old[i].name) = old[i];
+static void cu_clear(struct CplanMemo *cm) {
+  for (int i = 0; i < cm->cu.cap; i++) free(cm->cu.tab[i].name);
+  free(cm->cu.tab);
+  cm->cu.tab = NULL; cm->cu.cap = cm->cu.n = 0;
+}
+static void cu_put(struct CplanMemo *cm, int cls, const char *name, int ans) {
+  if (2 * (cm->cu.n + 1) > cm->cu.cap) {
+    int oc = cm->cu.cap; CuMemo *old = cm->cu.tab;
+    int nc = oc ? 2 * oc : 256;
+    CuMemo *ntab = sp_xcalloc((size_t)nc, sizeof *ntab);
+    for (int i = 0; i < oc; i++) if (old[i].name) *cu_slot(ntab, nc, old[i].cls, old[i].name) = old[i];
     free(old);
+    cm->cu.tab = ntab; cm->cu.cap = nc;
   }
-  CuMemo *m = cu_slot(cls, name);
+  CuMemo *m = cu_slot(cm->cu.tab, cm->cu.cap, cls, name);
   if (m->name) return;
   char *n = sp_xstrdup(name);
-  if (!n) return;
-  m->cls = cls; m->name = n; m->ans = ans; g_cu_n++;
+  m->cls = cls; m->name = n; m->ans = ans; cm->cu.n++;
 }
 void cplan_chain_undef_hold(int on) {
-  if (!on) {
-    for (int i = 0; i < g_cu_cap; i++) free(g_cu[i].name);
-    free(g_cu); g_cu = NULL; g_cu_cap = g_cu_n = 0;
-  }
   g_cu_on = on;
+  g_cu_gen++;
 }
 static int cplan_chain_undef_ask(Compiler *c, int cls, const char *name);
 static int cplan_chain_undef(Compiler *c, int cls, const char *name) {
   if (!g_cu_on) return cplan_chain_undef_ask(c, cls, name);
-  if (g_cu_cap) { CuMemo *m = cu_slot(cls, name); if (m->name) return m->ans; }
+  struct CplanMemo *cm = cplan_memo(c);
+  if (cm->cu.gen != g_cu_gen) { cu_clear(cm); cm->cu.gen = g_cu_gen; }
+  if (cm->cu.cap) { CuMemo *m = cu_slot(cm->cu.tab, cm->cu.cap, cls, name); if (m->name) return m->ans; }
   int ans = cplan_chain_undef_ask(c, cls, name);
-  cu_put(cls, name, ans);
+  cu_put(cm, cls, name, ans);
   return ans;
 }
 /* (cls's instance chain may hold an undef of name: unknown reads as may) */
@@ -9115,22 +9294,22 @@ static int builtin_own_method(Compiler *c, int ci, const char *name) {
 /* (asked of each builtin call, the walk over every class grew with the program's square: first whether any class's
    history of the name holds an undef or a removal at all, then the answers by name, kept while the classes and the
    histories and mixins are the same (their count and elab_hgen); the keys are copies) */
-static struct { const Compiler *c; const LoadRecord *lrec; int ncls; unsigned long hgen; ANameHash yes, no; } g_bmu;
 static int builtin_module_undef(Compiler *c, const char *name) {
   if (!elab_name_may_be_gone(c, name)) return 0;
-  if (g_bmu.c != c || g_bmu.lrec != c->lrec || g_bmu.ncls != c->nclasses || g_bmu.hgen != elab_hgen(c)) {
-    anh_free_owned(&g_bmu.yes); anh_free_owned(&g_bmu.no);
-    g_bmu.c = c; g_bmu.lrec = c->lrec; g_bmu.ncls = c->nclasses; g_bmu.hgen = elab_hgen(c);
+  struct CplanMemo *cm = cplan_memo(c);
+  if (cm->bmu.lrec != c->lrec || cm->bmu.ncls != c->nclasses || cm->bmu.hgen != elab_hgen(c)) {
+    anh_free_owned(&cm->bmu.yes); anh_free_owned(&cm->bmu.no);
+    cm->bmu.lrec = c->lrec; cm->bmu.ncls = c->nclasses; cm->bmu.hgen = elab_hgen(c);
   }
-  if (anh_has(&g_bmu.yes, name)) return 1;
-  if (anh_has(&g_bmu.no, name)) return 0;
+  if (anh_has(&cm->bmu.yes, name)) return 1;
+  if (anh_has(&cm->bmu.no, name)) return 0;
   int r = 0;
   for (int k = 0; k < c->nclasses && !r; k++)
     if (comp_class_is_module(c, &c->classes[k]) && (c->classes[k].core_slot != CORE_KERNEL || elab_mod_prepended(c, k)) &&
         elab_own_has_undef(c, k, name))
       r = 1;
   /* (elab_mod_prepended may make its marks, which leaves hgen as it is) */
-  anh_add(r ? &g_bmu.yes : &g_bmu.no, sp_xstrdup(name));
+  anh_add(r ? &cm->bmu.yes : &cm->bmu.no, sp_xstrdup(name));
   return r;
 }
 static int builtin_level_undef(Compiler *c, int ci, const char *name) {
@@ -10396,11 +10575,16 @@ static int cplan_implied_entry(Compiler *c, int cls, const char *name, int mi) {
   int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, name, ver_call_arity(c, -1, cls, 0, name, mi), VF_NONE);
   return ix >= 0 ? c->ver_entries[ix].scope : -1;
 }
-/* See call_plan.h. An Array subclass instance is an Array already
-   (comp_arysub_emb): CRuby takes it as it is and never calls its #to_ary. */
-int cplan_to_ary_method(Compiler *c, int id, int op, int cid) {
+/* CRuby takes an Array subclass as it is, even if it defines #to_ary. */
+static int to_ary_method(Compiler *c, int site, int op, int cid, unsigned flags) {
   if (comp_ary_is_array_proper(c, cid)) return -1;
-  return cplan_implied_target(c, id, op, cid, "to_ary", 0, NULL);
+  return cplan_implied_target(c, site, op, cid, "to_ary", flags, NULL);
+}
+int cplan_to_ary_method(Compiler *c, int id, int op, int cid) {
+  return to_ary_method(c, id, op, cid, 0);
+}
+int cplan_to_ary_table_method(Compiler *c, int site, int op, int cid) {
+  return to_ary_method(c, site, op, cid, CIT_TABLE);
 }
 /* See call_plan.h. */
 int cplan_made_to_ary(const Compiler *c, int mi) {
@@ -10575,8 +10759,7 @@ int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry
   return ct_boxed_to_ary_classes(c, id, op, 0, out, ans, cap);
 }
 
-/* See call_plan.h. An Array subclass instance is an Array already
-   (comp_implicit_to_ary_mi). */
+/* See call_plan.h. */
 int cplan_typed_to_ary_held(Compiler *c, TyKind t, int at, int op, int *boxed, int *hold) {
   if (boxed) *boxed = 0;
   if (hold) *hold = 0;
@@ -10592,7 +10775,7 @@ int cplan_typed_to_ary_held(Compiler *c, TyKind t, int at, int op, int *boxed, i
       return -1;
     }
   }
-  int mi = cls >= 0 ? comp_implicit_to_ary_mi(c, at, op, cls) : -1;
+  int mi = cls >= 0 ? cplan_to_ary_table_method(c, at, op, cls) : -1;
   /* (a to_ary the zero-argument call can enter: the desugared `t&.to_ary` call
      fills its defaults as any call does) */
   if (mi < 0 || !cplan_conv_zero_enters(c, mi)) return -1;
@@ -15411,7 +15594,7 @@ static void cand_keep(struct CplanMemo *cm, CandSlot k, const int *dep) {
 /* May the answer for call id be kept: the entries are made, the tables hold still, and the node is read as itself? */
 static int cand_keeps(Compiler *c, int id) {
   return c->ver_built && id >= 0 && !g_method_table_check && !elab_check_on(c) && !an_nt_in_probe() &&
-         comp_scope_index_is_frozen() && !comp_scope_moving() && cplan_plain_ctx() && comp_node_plain(c, id) &&
+         comp_scope_index_is_frozen() && !comp_scope_moving() && cplan_plain_ctx() && cplan_node_plain(c, id) &&
          (id >= c->ts_site_cap || !c->ts_site[id]);
 }
 /* Does candidate pc answer its table's method wherever the call stands? One def of the name on its class's whole
@@ -24540,9 +24723,10 @@ CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags) {
 CallPlan cplan_user(Compiler *c, int id) {
   CallPlan res;
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
-  int plain = cplan_plain_ctx() && comp_node_plain(c, id), renamed = 0;
+  int plain = cplan_plain_ctx() && cplan_node_plain(c, id), renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
-  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->user, id, nm, cplan_settled_ty_epoch(c), &renamed) : NULL;
+  unsigned long ep0 = plain ? cplan_stamp_epoch(c) : 0;
+  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->user, id, nm, ep0, &renamed) : NULL;
   if (k) return cplan_dep(*k);
   if (renamed) plain = 0;
 #ifndef NDEBUG
@@ -24554,7 +24738,10 @@ CallPlan cplan_user(Compiler *c, int id) {
 #endif
   /* (the memo asked after resolving: a resolution asks other calls'
      plans, which make and grow it) */
-  if (plain) cplan_table_put(&cplan_memo(c)->user, id, res, nm, cplan_settled_ty_epoch(c));
+  if (plain) {
+    unsigned long ep1 = cplan_stamp_epoch(c);
+    if (ep1 == ep0) cplan_table_put(&cplan_memo(c)->user, id, res, nm, ep1);
+  }
   return cplan_dep(res);
 }
 
@@ -24655,16 +24842,11 @@ static int ct_new_initializers(Compiler *c, int id, int *out) {
 
 /* ---- cplan_targets: the user methods a call may reach ---- */
 
-/* Held answers, per node id: g_ct_n[id] is CT_NONE (not asked), CPT_UNKNOWN
-   or the count, with the methods in g_ct_pool at g_ct_off[id]. The index
-   lists the scopes ordered by name, so a switch finds its same-named
-   candidates without walking every scope; both are dropped together. */
+/* Held answers, per node id (on CplanMemo.ct): ct.n[id] is CT_NONE (not asked),
+   CPT_UNKNOWN or the count, with the methods in ct.pool at ct.off[id]. The index
+   lists the scopes ordered by name, so a switch finds its same-named candidates
+   without walking every scope; both are dropped together. */
 enum { CT_NONE = -2 };
-static int *g_ct_n, *g_ct_off, g_ct_cap;
-static int *g_ct_pool, g_ct_npool, g_ct_poolcap;
-static int *g_ct_idx, g_ct_nidx;
-static Compiler *g_ct_c;
-static unsigned g_ct_drops;   /* (cplan_targets_drops) */
 
 static const Compiler *g_ct_sort_c;
 static int ct_idx_cmp(const void *a, const void *b) {
@@ -24676,23 +24858,32 @@ static int ct_idx_cmp(const void *a, const void *b) {
 
 void cplan_targets_drop(void) {
   g_ct_drops++;
-  for (int i = 0; i < g_ct_cap; i++) g_ct_n[i] = CT_NONE;
-  g_ct_npool = 0;
-  g_ct_nidx = -1;
-}
-static void cplan_targets_detach(Compiler *c) {
-  if (g_ct_c == c) { cplan_targets_drop(); g_ct_c = NULL; }
 }
 unsigned cplan_targets_drops(void) { return g_ct_drops; }
 
-static void ct_index_build(Compiler *c) {
-  free(g_ct_idx);
-  g_ct_idx = (int *)sp_xmalloc((size_t)(c->nscopes ? c->nscopes : 1) * sizeof *g_ct_idx);
-  g_ct_nidx = 0;
+static void ct_sync(Compiler *c, struct CplanMemo *m) {
+  unsigned char yhook = (unsigned char)(sp_yield_site_type_hook != NULL);
+  if (m->ct.drops != g_ct_drops || m->ct.ver_memo_gen != c->ver_memo_gen || m->ct.yield_hook != yhook) {
+    for (int i = 0; i < m->ct.cap; i++) m->ct.n[i] = CT_NONE;
+    m->ct.npool = 0;
+    m->ct.nidx = -1;
+    m->ct.drops = g_ct_drops;
+    m->ct.ver_memo_gen = c->ver_memo_gen;
+    m->ct.yield_hook = yhook;
+  }
+}
+
+static void ct_index_build(Compiler *c, struct CplanMemo *m) {
+  free(m->ct.idx);
+  m->ct.idx = (int *)sp_xmalloc((size_t)(c->nscopes ? c->nscopes : 1) * sizeof *m->ct.idx);
+  m->ct.nidx = 0;
   for (int k = 0; k < c->nscopes; k++)
-    if (c->scopes[k].name) g_ct_idx[g_ct_nidx++] = k;
+    if (c->scopes[k].name) m->ct.idx[m->ct.nidx++] = k;
   g_ct_sort_c = c;
-  qsort(g_ct_idx, (size_t)g_ct_nidx, sizeof *g_ct_idx, ct_idx_cmp);
+  qsort(m->ct.idx, (size_t)m->ct.nidx, sizeof *m->ct.idx, ct_idx_cmp);
+  m->ct.idx_nscopes = c->nscopes;
+  m->ct.idx_sgen = comp_scope_index_gen();
+  m->ct.idx_sc_name = c->scope_name_gen;
 }
 
 /* Exception#message invokes #to_s when the class has no message override.
@@ -24863,22 +25054,33 @@ static int ct_resolve(Compiler *c, int id, int *out) {
   }
   free(below);
   if (!other) return n;
-  if (g_ct_nidx < 0) ct_index_build(c);
+  struct CplanMemo *ctm = cplan_memo(c);
+  ct_sync(c, ctm);
+  if (ctm->ct.nidx < 0 || ctm->ct.idx_nscopes != c->nscopes ||
+      ctm->ct.idx_sgen != comp_scope_index_gen() || ctm->ct.idx_sc_name != c->scope_name_gen)
+    ct_index_build(c, ctm);
   PolyBlockMembers blk;
   blk.state = 0;
-  int lo = 0, hi = nbelow < 0 ? g_ct_nidx : 0;
+  int lo = 0, hi = nbelow < 0 ? ctm->ct.nidx : 0;
   g_ct_sort_c = c;
   while (lo < hi) {
     int mid = (lo + hi) / 2;
-    if (strcmp(c->scopes[g_ct_idx[mid]].name, name) < 0) lo = mid + 1;
+    if (strcmp(c->scopes[ctm->ct.idx[mid]].name, name) < 0) lo = mid + 1;
     else hi = mid;
   }
-  for (int i = lo; nbelow < 0 && i < g_ct_nidx && sp_streq(c->scopes[g_ct_idx[i]].name, name); i++) {
-    int k = g_ct_idx[i];
+  int end = lo;
+  while (nbelow < 0 && end < ctm->ct.nidx && sp_streq(c->scopes[ctm->ct.idx[end]].name, name)) end++;
+  int nm_cnt = end - lo;
+  int match_stack[64];
+  int *matches = nm_cnt <= 64 ? match_stack : (int *)sp_xmalloc((size_t)nm_cnt * sizeof *matches);
+  if (nm_cnt > 0) memcpy(matches, ctm->ct.idx + lo, (size_t)nm_cnt * sizeof *matches);
+  for (int i = 0; i < nm_cnt; i++) {
+    int k = matches[i];
     if (k == plan.mi || !cplan_virtual_member(c, id, &plan, k, &blk)) continue;
-    if (n == CPT_MAX) return CPT_UNKNOWN;
+    if (n == CPT_MAX) { if (matches != match_stack) free(matches); return CPT_UNKNOWN; }
     out[n++] = k;
   }
+  if (matches != match_stack) free(matches);
   /* the methods named by the call, each class's own
      (comp_poly_candidates follows an alias, `alias get text`, whose method
      has another name than the call's and the first target's) */
@@ -25526,41 +25728,56 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *o
 static int g_ct_depth;
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }
 
-static int ct_held(Compiler *c, int id) {
+static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
   if (g_ct_depth == 0) g_ct_unsettled = 0;
+  *items = NULL;
   if (id < 0 || id >= c->node_cap) return 0;
-  if (g_ct_c != c || g_ct_cap < c->node_cap) {
+  struct CplanMemo *m = cplan_memo(c);
+  ct_sync(c, m);
+  if (m->ct.cap < c->node_cap) {
     int ncap = c->node_cap;
-    int fresh = g_ct_c != c;
-    g_ct_n = (int *)sp_xrealloc(g_ct_n, (size_t)ncap * sizeof *g_ct_n);
-    g_ct_off = (int *)sp_xrealloc(g_ct_off, (size_t)ncap * sizeof *g_ct_off);
-    for (int i = fresh ? 0 : g_ct_cap; i < ncap; i++) g_ct_n[i] = CT_NONE;
-    g_ct_cap = ncap;
-    if (fresh) { g_ct_npool = 0; g_ct_nidx = -1; g_ct_drops++; }
-    g_ct_c = c;
+    m->ct.n = (int *)sp_xrealloc(m->ct.n, (size_t)ncap * sizeof *m->ct.n);
+    m->ct.off = (int *)sp_xrealloc(m->ct.off, (size_t)ncap * sizeof *m->ct.off);
+    for (int i = m->ct.cap; i < ncap; i++) m->ct.n[i] = CT_NONE;
+    m->ct.cap = ncap;
   }
-  if (g_ct_n[id] == CT_NONE) {
-    int tmp[CPT_MAX];
+  if (m->ct.n[id] == CT_NONE) {
     int saved = g_ct_unsettled;
     g_ct_unsettled = 0;
+    unsigned drops0 = g_ct_drops, vgen0 = c->ver_memo_gen;
+    unsigned char yhook0 = (unsigned char)(sp_yield_site_type_hook != NULL);
     g_ct_depth++;
     int n = ct_resolve(c, id, tmp);
     g_ct_depth--;
     int mine = g_ct_unsettled;
     g_ct_unsettled = saved | mine;
     if (mine) return CPT_UNKNOWN;
-    if (n > 0) {
-      if (g_ct_npool + n > g_ct_poolcap) {
-        g_ct_poolcap = (g_ct_npool + n) * 2;
-        g_ct_pool = (int *)sp_xrealloc(g_ct_pool, (size_t)g_ct_poolcap * sizeof *g_ct_pool);
-      }
-      memcpy(g_ct_pool + g_ct_npool, tmp, (size_t)n * sizeof *tmp);
-      g_ct_off[id] = g_ct_npool;
-      g_ct_npool += n;
+    if (drops0 != g_ct_drops || vgen0 != c->ver_memo_gen || yhook0 != (unsigned char)(sp_yield_site_type_hook != NULL)) {
+      *items = n > 0 ? tmp : NULL;
+      return n;
     }
-    g_ct_n[id] = n;
+    m = cplan_memo(c);
+    if (id >= m->ct.cap) {
+      int ncap = c->node_cap > id ? c->node_cap : id + 1;
+      m->ct.n = (int *)sp_xrealloc(m->ct.n, (size_t)ncap * sizeof *m->ct.n);
+      m->ct.off = (int *)sp_xrealloc(m->ct.off, (size_t)ncap * sizeof *m->ct.off);
+      for (int i = m->ct.cap; i < ncap; i++) m->ct.n[i] = CT_NONE;
+      m->ct.cap = ncap;
+    }
+    if (n > 0) {
+      if (m->ct.npool + n > m->ct.poolcap) {
+        m->ct.poolcap = (m->ct.npool + n) * 2;
+        m->ct.pool = (int *)sp_xrealloc(m->ct.pool, (size_t)m->ct.poolcap * sizeof *m->ct.pool);
+      }
+      memcpy(m->ct.pool + m->ct.npool, tmp, (size_t)n * sizeof *tmp);
+      m->ct.off[id] = m->ct.npool;
+      m->ct.npool += n;
+    }
+    m->ct.n[id] = n;
   }
-  return g_ct_n[id];
+  int n = m->ct.n[id];
+  *items = n > 0 ? m->ct.pool + m->ct.off[id] : NULL;
+  return n;
 }
 static int ct_resolve_fresh(Compiler *c, int id, int *tmp) {
   if (g_ct_depth == 0) g_ct_unsettled = 0;
@@ -25575,8 +25792,8 @@ static int ct_resolve_fresh(Compiler *c, int id, int *tmp) {
   return mine ? CPT_UNKNOWN : n;
 }
 int cplan_targets(Compiler *c, int id, int *out, int cap) {
-  if (!(cplan_plain_ctx() && comp_node_plain(c, id))) {
-    int tmp[CPT_MAX];
+  int tmp[CPT_MAX];
+  if (!(cplan_plain_ctx() && cplan_node_plain(c, id))) {
     int n = ct_resolve_fresh(c, id, tmp);
     if (n < 0) return n;
     if (n > cap) return CPT_UNKNOWN;
@@ -25584,28 +25801,29 @@ int cplan_targets(Compiler *c, int id, int *out, int cap) {
     for (int i = 0; i < n; i++) IMEMO_DEP_SCOPE(out[i]);
     return n;
   }
-  int n = ct_held(c, id);
+  const int *items = NULL;
+  int n = ct_held(c, id, tmp, &items);
   if (n < 0) return n;
   if (n > cap) return CPT_UNKNOWN;
-  if (n > 0) memcpy(out, g_ct_pool + g_ct_off[id], (size_t)n * sizeof *out);
+  if (n > 0) memcpy(out, items, (size_t)n * sizeof *out);
   /* (the targets are what the asker reads next: their values, their parameters) */
   for (int i = 0; i < n; i++) IMEMO_DEP_SCOPE(out[i]);
   return n;
 }
 int cplan_targets_has(Compiler *c, int id, int mi) {
-  if (!(cplan_plain_ctx() && comp_node_plain(c, id))) {
-    int tmp[CPT_MAX];
+  int tmp[CPT_MAX];
+  if (!(cplan_plain_ctx() && cplan_node_plain(c, id))) {
     int n = ct_resolve_fresh(c, id, tmp), hit = 0;
     if (n < 0) return n;
     if (n > CPT_MAX) return CPT_UNKNOWN;
     for (int i = 0; i < n; i++) { IMEMO_DEP_SCOPE(tmp[i]); hit |= tmp[i] == mi; }
     return hit;
   }
-  int n = ct_held(c, id), hit = 0;
+  const int *items = NULL;
+  int n = ct_held(c, id, tmp, &items), hit = 0;
   if (n < 0) return n;
   if (n > CPT_MAX) return CPT_UNKNOWN;
-  const int *t = g_ct_pool + (n > 0 ? g_ct_off[id] : 0);
-  for (int i = 0; i < n; i++) { IMEMO_DEP_SCOPE(t[i]); hit |= t[i] == mi; }
+  for (int i = 0; i < n; i++) { IMEMO_DEP_SCOPE(items[i]); hit |= items[i] == mi; }
   return hit;
 }
 
@@ -25731,28 +25949,13 @@ int cplan_entries_typed(Compiler *c, int id) {
    so caching per call node avoids recomputing ct_new_entries across every
    initialize scope while types and tables are unchanged. */
 static int cplan_ce_holds(Compiler *c, const struct CplanMemo *cm) {
-  const NodeTable *nt = c->nt;
-  return cm->ce.nt == nt && cm->ce.nt_ver == nt->version && cm->ce.nt_edits == nt->edits &&
-         cm->ce.nt_count == nt->count && cm->ce.nclasses == c->nclasses && cm->ce.nscopes == c->nscopes &&
-         cm->ce.nconsts == c->nconsts && cm->ce.ver_built == c->ver_built && cm->ce.nvcall_twins == c->nvcall_twins &&
-         cm->ce.cls_fact == c->cls_fact && cm->ce.cls_fact_n == c->cls_fact_n && cm->ce.cls_fact_ncls == c->cls_fact_ncls &&
-         cm->ce.elab_ckey == elab_const_keys_gen(c) && cm->ce.nver_entries == c->nver_entries &&
-         elab_stamp_same(cm->ce.elab_st, elab_stamp(c)) &&
-         cm->ce.ty_edits == comp_ty_edits && cm->ce.table_gen == comp_table_gen && cm->ce.shape_gen == comp_class_shape_gen() &&
-         cm->ce.vis_gen == comp_vis_gen && cm->ce.inst_gen == comp_instantiated_gen &&
-         cm->ce.scope_gen == comp_scope_index_gen() && cm->ce.mixin_gen == c->mixin_gen && cm->ce.ct_drops == g_ct_drops;
+  CplanStamp cur = cplan_stamp_now(c);
+  return cplan_stamp_eq(&cm->ce.st, &cur);
 }
 static void cplan_ce_sync(Compiler *c, struct CplanMemo *cm) {
-  if (cplan_ce_holds(c, cm)) return;
-  const NodeTable *nt = c->nt;
-  cm->ce.nt = nt; cm->ce.nt_ver = nt->version; cm->ce.nt_edits = nt->edits;
-  cm->ce.nt_count = nt->count; cm->ce.nclasses = c->nclasses; cm->ce.nscopes = c->nscopes;
-  cm->ce.nconsts = c->nconsts; cm->ce.ver_built = c->ver_built; cm->ce.nvcall_twins = c->nvcall_twins;
-  cm->ce.cls_fact = c->cls_fact; cm->ce.cls_fact_n = c->cls_fact_n; cm->ce.cls_fact_ncls = c->cls_fact_ncls;
-  cm->ce.elab_st = elab_stamp(c); cm->ce.elab_ckey = elab_const_keys_gen(c); cm->ce.nver_entries = c->nver_entries;
-  cm->ce.ty_edits = comp_ty_edits; cm->ce.table_gen = comp_table_gen; cm->ce.shape_gen = comp_class_shape_gen();
-  cm->ce.vis_gen = comp_vis_gen; cm->ce.inst_gen = comp_instantiated_gen;
-  cm->ce.scope_gen = comp_scope_index_gen(); cm->ce.mixin_gen = c->mixin_gen; cm->ce.ct_drops = g_ct_drops;
+  CplanStamp cur = cplan_stamp_now(c);
+  if (cplan_stamp_eq(&cm->ce.st, &cur)) return;
+  cm->ce.st = cur;
   cm->ce.npool = 0;
   if (++cm->ce.gen == 0) {
     if (cm->ce.stamp) memset(cm->ce.stamp, 0, (size_t)cm->ce.cap * sizeof *cm->ce.stamp);
@@ -25763,9 +25966,9 @@ static void cplan_ce_sync(Compiler *c, struct CplanMemo *cm) {
 int cplan_entries(Compiler *c, int id, int *out, int cap) {
   if (!cplan_entries_typed(c, id)) return cplan_targets(c, id, out, cap);
   if (g_ct_depth == 0) g_ct_unsettled = 0;
-  int use_cache = !imemo_dep_on && !sp_yield_site_type_hook && cplan_plain_ctx() &&
+  int use_cache = !imemo_dep_on && cplan_plain_ctx() &&
                   !g_method_table_check && !elab_check_on(c) &&
-                  comp_node_plain(c, id) && id >= 0 && id < c->node_cap &&
+                  cplan_node_plain(c, id) && id >= 0 && id < c->node_cap &&
                   (id >= c->ts_site_cap || !c->ts_site[id]);
   struct CplanMemo *cm = use_cache ? cplan_memo(c) : NULL;
   if (use_cache) {
@@ -26900,10 +27103,25 @@ static int anon_reflect_extenders_named(Compiler *c, int id) {
   if (!s || !s->name) return 0;
   int m = s->origin_module_ci ? s->origin_module_ci - 1 : s->class_id;
   if (m < 0 || m >= c->nclasses || !comp_class_is_module(c, &c->classes[m])) return 0;
+  if (an_nt_in_probe()) return anon_reflect_module_clear(c, m);
   struct CplanMemo *cm = cplan_memo(c);
-  if (cm->anon_mod.ncls != c->nclasses || cm->anon_mod.nsc != c->nscopes) {
+  unsigned shape = comp_class_shape_gen();
+  unsigned long net_edits = an_nt_net_edits(nt), hgen = elab_hgen(c);
+  if (cm->anon_mod.nt != nt || cm->anon_mod.lrec != c->lrec ||
+      cm->anon_mod.ncls != c->nclasses || cm->anon_mod.nsc != c->nscopes ||
+      cm->anon_mod.nt_count != nt->count || cm->anon_mod.nt_ver != nt->version ||
+      cm->anon_mod.nt_edits != net_edits || cm->anon_mod.shape != shape ||
+      cm->anon_mod.mixin != c->mixin_gen || cm->anon_mod.table_gen != comp_table_gen ||
+      cm->anon_mod.ver_memo_gen != c->ver_memo_gen || cm->anon_mod.sc_edit != c->scope_edit_gen ||
+      cm->anon_mod.hgen != hgen) {
     free(cm->anon_mod.known);
+    cm->anon_mod.nt = nt; cm->anon_mod.lrec = c->lrec;
     cm->anon_mod.ncls = c->nclasses; cm->anon_mod.nsc = c->nscopes;
+    cm->anon_mod.nt_count = nt->count; cm->anon_mod.nt_ver = nt->version;
+    cm->anon_mod.nt_edits = net_edits; cm->anon_mod.shape = shape;
+    cm->anon_mod.mixin = c->mixin_gen; cm->anon_mod.table_gen = comp_table_gen;
+    cm->anon_mod.ver_memo_gen = c->ver_memo_gen; cm->anon_mod.sc_edit = c->scope_edit_gen;
+    cm->anon_mod.hgen = hgen;
     cm->anon_mod.known = sp_xcalloc((size_t)c->nclasses, 1);
   }
   if (!cm->anon_mod.known[m]) cm->anon_mod.known[m] = anon_reflect_module_clear(c, m) ? 1 : -1;
@@ -27452,8 +27670,13 @@ static int cplan_eval_reaches_own(Compiler *c, int id, const char *name) {
 static int cplan_eval_own_defs(Compiler *c, const char *name) {
   static const char *const names[] = { "instance_eval", "class_eval", "module_eval" };
   struct CplanMemo *cm = cplan_memo(c);
-  if (cm->eval_own.nscopes != c->nscopes) {
-    cm->eval_own.nscopes = c->nscopes;
+  unsigned sgen = comp_scope_index_gen(), shape = comp_class_shape_gen();
+  if (cm->eval_own.nscopes != c->nscopes || cm->eval_own.sgen != sgen ||
+      cm->eval_own.sc_edit != c->scope_edit_gen || cm->eval_own.sc_name != c->scope_name_gen ||
+      cm->eval_own.shape != shape) {
+    cm->eval_own.nscopes = c->nscopes; cm->eval_own.sgen = sgen;
+    cm->eval_own.sc_edit = c->scope_edit_gen; cm->eval_own.sc_name = c->scope_name_gen;
+    cm->eval_own.shape = shape;
     memset(cm->eval_own.have, 0, sizeof cm->eval_own.have);
     for (int i = 1; i < c->nscopes; i++) {
       const Scope *s = &c->scopes[i];
@@ -29624,25 +29847,39 @@ static int cplan_class_copy_unsure(Compiler *c) {
   return cplan_class_copy_unsure_scan(c);
 }
 int cplan_dsm_memo(Compiler *c, int id) {
-  struct CplanMemo *cm = cplan_memo(c);
-  if (cm->dsm.nscopes != c->nscopes) {
-    cm->dsm.nscopes = c->nscopes;
-    if (cm->dsm.memo) memset(cm->dsm.memo, 0, (size_t)cm->dsm.cap);
-  }
+  const NodeTable *nt = c->nt;
+  int probe = an_nt_in_probe();
+  struct CplanMemo *cm = probe ? NULL : cplan_memo(c);
   if (id < 0) return 0;
-  if (id >= cm->dsm.cap) {
-    int n = id + 1 > 2 * cm->dsm.cap ? id + 1 : 2 * cm->dsm.cap;
-    cm->dsm.memo = sp_xrealloc(cm->dsm.memo, (size_t)n);
-    memset(cm->dsm.memo + cm->dsm.cap, 0, (size_t)(n - cm->dsm.cap));
-    cm->dsm.cap = n;
+  if (!probe) {
+    unsigned sgen = comp_scope_index_gen(), shape = comp_class_shape_gen();
+    unsigned long net_edits = an_nt_net_edits(nt), hgen = elab_hgen(c);
+    if (cm->dsm.nt != nt || cm->dsm.lrec != c->lrec || cm->dsm.nscopes != c->nscopes ||
+        cm->dsm.nclasses != c->nclasses || cm->dsm.vis_gen != comp_vis_gen ||
+        cm->dsm.table_gen != comp_table_gen || cm->dsm.ver_memo_gen != c->ver_memo_gen ||
+        cm->dsm.nt_ver != nt->version || cm->dsm.nt_edits != net_edits ||
+        cm->dsm.sgen != sgen || cm->dsm.sc_edit != c->scope_edit_gen ||
+        cm->dsm.sc_name != c->scope_name_gen || cm->dsm.shape != shape || cm->dsm.hgen != hgen) {
+      cm->dsm.nt = nt; cm->dsm.lrec = c->lrec; cm->dsm.nscopes = c->nscopes; cm->dsm.nclasses = c->nclasses;
+      cm->dsm.vis_gen = comp_vis_gen; cm->dsm.table_gen = comp_table_gen;
+      cm->dsm.ver_memo_gen = c->ver_memo_gen; cm->dsm.nt_ver = nt->version; cm->dsm.nt_edits = net_edits;
+      cm->dsm.sgen = sgen; cm->dsm.sc_edit = c->scope_edit_gen; cm->dsm.sc_name = c->scope_name_gen;
+      cm->dsm.shape = shape; cm->dsm.hgen = hgen;
+      if (cm->dsm.memo) memset(cm->dsm.memo, 0, (size_t)cm->dsm.cap);
+    }
+    if (id >= cm->dsm.cap) {
+      int n = id + 1 > 2 * cm->dsm.cap ? id + 1 : 2 * cm->dsm.cap;
+      cm->dsm.memo = sp_xrealloc(cm->dsm.memo, (size_t)n);
+      memset(cm->dsm.memo + cm->dsm.cap, 0, (size_t)(n - cm->dsm.cap));
+      cm->dsm.cap = n;
+    }
   }
   /* (a reader may come with send lowering after the answer is kept, and a receiver's type with the fixpoint: asked
      each time) */
   if (an_calls_named_first(c, "singleton_methods") >= 0 || an_calls_named_first(c, "singleton_method") >= 0 ||
       cplan_class_copy_unsure(c) || cplan_own_methods_listed(c))
     return 0;
-  if (cm->dsm.memo[id]) return cm->dsm.memo[id] > 0;
-  const NodeTable *nt = c->nt;
+  if (!probe && cm->dsm.memo[id]) return cm->dsm.memo[id] > 0;
   const Scope *hs = nt_kind(nt, id) == NK_CallNode ? comp_scope_of(c, id) : NULL;
   int si = hs ? (int)(hs - c->scopes) : -1, ok = si > 0 && dsm_memo_call(c, si) == id;
   int d = ok ? hs->def_node : -1, blk = ok ? nt_ref(nt, id, "block") : -1;
@@ -29674,7 +29911,7 @@ int cplan_dsm_memo(Compiler *c, int id) {
     if (ts->def_node == d && ts->is_cmethod && ts->class_id >= 0 && cplan_rt_family(c, ts->class_id)) ok = 0;
     if (ts->is_cmethod && ts->def_node != d && ts->name && sp_streq(ts->name, nm)) ok = 0;
   }
-  cm->dsm.memo[id] = ok ? 1 : -1;
+  if (!probe) cm->dsm.memo[id] = ok ? 1 : -1;
   return ok;
 }
 /* A definer call on self in a method's body that the plan cannot answer as a version (CRF_DEFINER), its words in buf,
@@ -30224,6 +30461,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     return;
   }
   if (k != NK_CallNode) return;
+  /* (mark_warn_uplevel found a run-time warn(uplevel:) in a frame it cannot follow) */
+  if (nt_int(c->nt, id, "warn_upl_dyn", 0) < 0) {
+    cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE,
+                     "warn(uplevel:) in a lambda, a class body, a block given to another method or a yielding method", buf, cap);
+    return;
+  }
   /* (an eval of a run-time String is built, to raise where it runs: emit_text_eval_hole) */
   if (!defer_refusals_at(c, id) && cplan_runtime_text_eval(c, id)) return;
   const char *what = NULL;
@@ -30390,32 +30633,36 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
    edited since; a bang's plain transform still reads its operands as
    themselves (view_depth_beside). */
 static int cplan_limits_ctx(Compiler *c, int id) {
-  return id >= 0 && id < c->node_cap && comp_node_plain(c, id) && cplan_plain_ctx_views(view_depth_beside(c, id));
+  return id >= 0 && id < c->node_cap && cplan_node_plain(c, id) && cplan_plain_ctx_views(view_depth_beside(c, id));
 }
 int cplan_limits_cleared(Compiler *c, int id) {
   if (!c->cplan_memo || !cplan_limits_ctx(c, id)) return 0;
   int renamed = 0;
-  return cplan_table_get(&c->cplan_memo->limits_clear, id, nt_str(c->nt, id, "name"), cplan_settled_ty_epoch(c), &renamed) != NULL;
+  return cplan_table_get(&c->cplan_memo->limits_clear, id, nt_str(c->nt, id, "name"), cplan_stamp_epoch(c), &renamed) != NULL;
 }
 void cplan_limits_clear(Compiler *c, int id) {
   if (!cplan_limits_ctx(c, id)) return;
   CallPlan none;
   cplan_set(&none, -1, -1, UC_NONE, CP_NONE);
-  cplan_table_put(&cplan_memo(c)->limits_clear, id, none, nt_str(c->nt, id, "name"), cplan_settled_ty_epoch(c));
+  cplan_table_put(&cplan_memo(c)->limits_clear, id, none, nt_str(c->nt, id, "name"), cplan_stamp_epoch(c));
 }
 
 CallPlan cplan_refuse(Compiler *c, int id) {
   CallPlan res;
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
-  int plain = cplan_plain_ctx() && comp_node_plain(c, id), renamed = 0;
+  int plain = cplan_plain_ctx() && cplan_node_plain(c, id), renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
-  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->refuse, id, nm, cplan_settled_ty_epoch(c), &renamed) : NULL;
+  unsigned long ep0 = plain ? cplan_stamp_epoch(c) : 0;
+  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->refuse, id, nm, ep0, &renamed) : NULL;
   if (k) return *k;
   if (renamed) plain = 0;
   char msg[2400];
   cplan_refuse_resolve(c, id, &res, msg, sizeof msg);
   if (res.msg) res.msg = cplan_keep(c, sp_xstrdup(res.msg));
-  if (plain) cplan_table_put(&cplan_memo(c)->refuse, id, res, nm, cplan_settled_ty_epoch(c));
+  if (plain) {
+    unsigned long ep1 = cplan_stamp_epoch(c);
+    if (ep1 == ep0) cplan_table_put(&cplan_memo(c)->refuse, id, res, nm, ep1);
+  }
   return res;
 }
 
@@ -31649,11 +31896,12 @@ int cplan_send_split_owners(Compiler *c, int recv, const char *name, const char 
 static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
   if (id < 0 || id >= c->node_cap) return (PolyPlan){0};
   const char *nm = nt_str(c->nt, id, "name");
-  int plain = cplan_plain_ctx() && comp_node_plain(c, id);
+  int plain = cplan_plain_ctx() && cplan_node_plain(c, id);
   int slot = full ? 1 : 0;
+  unsigned long ep0 = plain ? cplan_stamp_epoch(c) : 0;
   const struct CplanMemo *k = c->cplan_memo;
   if (plain && k && id < k->poly[slot].cap && k->poly[slot].name[id] && nm && sp_streq(k->poly[slot].name[id], nm) &&
-      k->poly[slot].p[id].ntype == comp_ntype(c, id) && k->poly[slot].p[id].edits == cplan_settled_ty_epoch(c))
+      k->poly[slot].p[id].ntype == comp_ntype(c, id) && k->poly[slot].p[id].edits == ep0)
     return k->poly[slot].p[id];
 #ifndef NDEBUG
   int tmp0 = g_tmp;
@@ -31665,6 +31913,8 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
 #endif
   r = cpoly_keep(c, r);
   if (!plain) return r;
+  unsigned long ep1 = cplan_stamp_epoch(c);
+  if (ep1 != ep0) return r;
   /* (the memo asked after resolving: a resolution asks other calls' arms,
      an argument's representation reading its reader arms
      (repr_boxed_reader_handle), which make and grow it) */
@@ -31678,7 +31928,7 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
     memset(m->poly[slot].name + m->poly[slot].cap, 0, (size_t)(ncap - m->poly[slot].cap) * sizeof *m->poly[slot].name);
     m->poly[slot].cap = ncap;
   }
-  r.edits = cplan_settled_ty_epoch(c);
+  r.edits = ep1;
   m->poly[slot].p[id] = r;
   free(m->poly[slot].name[id]);
   m->poly[slot].name[id] = nm ? sp_xstrdup(nm) : NULL;
@@ -33509,19 +33759,28 @@ static int class_word_before(Compiler *c, int w, int k, int id, const int *par, 
 /* The visibility words with arguments on self, *n of them, listed once and again when nodes are added: a boxed call of a
    name some word may change asks them, and there may be many */
 static const int *class_vis_words(Compiler *c, int *n) {
-  static const NodeTable *of; static int count, *v, nv, cap;
+  struct CplanMemo *cm = cplan_memo(c);
   const NodeTable *nt = c->nt;
-  if (of != nt || count != nt->count) {
-    of = nt; count = nt->count; nv = 0;
+  int probe = an_nt_in_probe();
+  unsigned long net_edits = an_nt_net_edits(nt);
+  if (probe || cm->vis_words.nt != nt || cm->vis_words.count != nt->count ||
+      cm->vis_words.ver != nt->version || cm->vis_words.edits != net_edits) {
+    cm->vis_words.nt = probe ? NULL : nt;
+    cm->vis_words.count = nt->count;
+    cm->vis_words.ver = nt->version; cm->vis_words.edits = net_edits;
+    cm->vis_words.nv = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, w) {
       const char *wn = nt_ref(nt, w, "receiver") < 0 && nt_ref(nt, w, "arguments") >= 0 ? vis_word_call(nt, w, NULL) : NULL;
       if (!wn || !visibility_of_name(wn)) continue;
-      if (nv == cap) { cap = cap ? cap * 2 : 64; v = sp_xrealloc(v, sizeof *v * (size_t)cap); }
-      v[nv++] = w;
+      if (cm->vis_words.nv == cm->vis_words.cap) {
+        cm->vis_words.cap = cm->vis_words.cap ? cm->vis_words.cap * 2 : 64;
+        cm->vis_words.v = sp_xrealloc(cm->vis_words.v, sizeof *cm->vis_words.v * (size_t)cm->vis_words.cap);
+      }
+      cm->vis_words.v[cm->vis_words.nv++] = w;
     }
   }
-  *n = nv;
-  return v;
+  *n = cm->vis_words.nv;
+  return cm->vis_words.v;
 }
 /* See call_plan.h. */
 int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap) {
@@ -42549,8 +42808,10 @@ static int ver_cells_put(Compiler *c) {
 }
 void ver_memo_drop(Compiler *c) {
   c->ver_memo_gen++;
-  /* (and the cached user/refuse/limits plans, poly arms, entries, and targets
-     that bind those versions; kept arm/message buffers stay with Compiler) */
+  cplan_targets_drop();
+  /* (and the user/refuse/limits/poly/ce plans, which bind those versions and
+     entries; the arms handed out stay kept with the Compiler; struct_conv is
+     intentionally preserved as the inference-to-codegen latch for to_h super) */
   struct CplanMemo *m = c->cplan_memo;
   if (m) {
     cplan_table_free(&m->user);
@@ -42561,10 +42822,9 @@ void ver_memo_drop(Compiler *c) {
     m->limits_clear = (struct CplanTable){0};
     for (int s = 0; s < 2; s++)
       for (int i = 0; i < m->poly[s].cap; i++) { free(m->poly[s].name[i]); m->poly[s].name[i] = NULL; }
-    m->ce.nt = NULL;
+    m->ce.st.nt = NULL;
     m->ce.npool = 0;
   }
-  if (g_ct_c == c) cplan_targets_drop();
   free(c->ver_memo);
   c->ver_memo = NULL;
   c->ver_memo_cap = c->ver_memo_n = 0;
@@ -43571,11 +43831,10 @@ static void rt_walk_order(const NodeTable *nt, int stmts, int here, int *ran, in
    Only where each declaration that can touch a name or the class stands plainly ahead of the first call. Asked first
    on the program as written, before a pass makes a def of a class_eval. */
 int rt_declares_plainly(Compiler *c) {
-  static const Compiler *at; static int answer;
-  if (at != c) {
-    at = c;
+  struct CplanMemo *cm = cplan_memo(c);
+  if (!cm->rt_plain.set) {
     const NodeTable *nt = c->nt;
-    int ran = 0; answer = 1;
+    int ran = 0, answer = 1;
     unsigned char *seen = (unsigned char *)sp_xcalloc((size_t)nt_nroots(nt), 1);
     rt_walk_order(nt, nt_ref(nt, nt->root_id, "statements"), 1, &ran, &answer, seen);
     free(seen);
@@ -43583,8 +43842,10 @@ int rt_declares_plainly(Compiler *c) {
       if (nt_kind(nt, n) != NK_CallNode || !rt_dynamic_call(nt, n)) continue;
       if (!ext_def_in_builtins(nt, n)) answer = 0;
     }
+    cm->rt_plain.ans = (unsigned char)answer;
+    cm->rt_plain.set = 1;
   }
-  return answer;
+  return cm->rt_plain.ans;
 }
 
 /* A builtin class whose own respond_to? a boxed receiver runs: its `super`
@@ -44430,8 +44691,12 @@ static const char *enum_sub_const_name(Compiler *c, int n) {
 }
 int cplan_enum_subs_edited(Compiler *c) {
   const NodeTable *nt = c->nt;
-  static const Compiler *memo_c; static int memo_n = -1, memo_v; static unsigned memo_ver;
-  if (memo_c == c && memo_n == nt->count && memo_ver == nt->version) return memo_v;
+  int probe = an_nt_in_probe();
+  struct CplanMemo *cm = probe ? NULL : cplan_memo(c);
+  unsigned long net_edits = an_nt_net_edits(nt);
+  if (!probe && cm->enum_subs.nt == nt && cm->enum_subs.n == nt->count &&
+      cm->enum_subs.ver == nt->version && cm->enum_subs.edits == net_edits)
+    return cm->enum_subs.v;
   int v = 0;
   for (int id = 0; id < nt->count && !v; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -44446,7 +44711,10 @@ int cplan_enum_subs_edited(Compiler *c) {
           is_eval_exec_family(m) || is_send_family(m) || is_attr_name(m);
     }
   }
-  memo_c = c; memo_n = nt->count; memo_ver = nt->version; memo_v = v;
+  if (!probe) {
+    cm->enum_subs.nt = nt; cm->enum_subs.n = nt->count;
+    cm->enum_subs.ver = nt->version; cm->enum_subs.edits = net_edits; cm->enum_subs.v = v;
+  }
   return v;
 }
 /* respond_to?(qm) on an Enumerator slot, whose value may be one of Enumerator's own subclasses, which the value's
@@ -44742,10 +45010,17 @@ static int write_has_alias_scan(Compiler *c) {
 
 /* (one walk of the program for each compile) */
 static int write_has_alias(Compiler *c) {
-  static const Compiler *memo_c;
-  static int memo;
-  if (memo_c != c) { memo = write_has_alias_scan(c); memo_c = c; }
-  return memo;
+  if (an_nt_in_probe()) return write_has_alias_scan(c);
+  const NodeTable *nt = c->nt;
+  struct CplanMemo *cm = cplan_memo(c);
+  unsigned long net_edits = an_nt_net_edits(nt) - nt->int_edits;
+  if (cm->write_alias.nt != nt || cm->write_alias.n != nt->count ||
+      cm->write_alias.ver != nt->version || cm->write_alias.edits != net_edits) {
+    cm->write_alias.v = write_has_alias_scan(c);
+    cm->write_alias.nt = nt; cm->write_alias.n = nt->count;
+    cm->write_alias.ver = nt->version; cm->write_alias.edits = net_edits;
+  }
+  return cm->write_alias.v;
 }
 /* Can the write at scope mi take each line or argument as StringIO hands
    it: no required keyword, and no parameter the program's RBS types (the
@@ -45778,12 +46053,15 @@ int cplan_array_lit_plain(Compiler *c, int recv) {
 
 int cplan_core_aref_class_valued(Compiler *c) {
   const NodeTable *nt = c->nt;
-  struct CplanMemo *cm = cplan_memo(c);
-  if (cm->core_aref.nt != nt) { cm->core_aref.nt = nt; cm->core_aref.count = 0; cm->core_aref.ans = 0; }
-  if (cm->core_aref.ans || cm->core_aref.count >= nt->count) return cm->core_aref.ans;
+  int probe = an_nt_in_probe();
+  struct CplanMemo *cm = probe ? NULL : cplan_memo(c);
+  unsigned long net_edits = an_nt_net_edits(nt) - nt->int_edits;
+  if (!probe && cm->core_aref.nt == nt && cm->core_aref.ver == nt->version &&
+      cm->core_aref.edits == net_edits && cm->core_aref.count == nt->count)
+    return cm->core_aref.ans;
   const int *par = comp_parent_map(c);
   int r = 0;
-  for (int n = cm->core_aref.count; n < nt->count; n++) {
+  for (int n = 0; n < nt->count; n++) {
     if (nt_kind(nt, n) != NK_ConstantReadNode) continue;
     const char *cn = nt_str(nt, n, "name");
     if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash"))) continue;
@@ -45799,7 +46077,10 @@ int cplan_core_aref_class_valued(Compiler *c) {
     r = 1;
     break;
   }
-  cm->core_aref.count = nt->count; cm->core_aref.ans = r;
+  if (!probe) {
+    cm->core_aref.nt = nt; cm->core_aref.ver = nt->version;
+    cm->core_aref.edits = net_edits; cm->core_aref.count = nt->count; cm->core_aref.ans = r;
+  }
   return r;
 }
 
@@ -45818,12 +46099,33 @@ int cplan_block_param_rebind_len(const NodeTable *nt, int body) {
    it with `@x ||= v` and in no other way, so it is nil until the first
    memoizing read. One walk of the node table answers every name. */
 static int cplan_ivar_only_memo_written(Compiler *c, const char *ivn) {
-  struct CplanMemo *cm = cplan_memo(c);
   const NodeTable *nt = c->nt;
+  if (an_nt_in_probe()) {
+    int has_memo = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_CallNode) {
+        const char *cn = nt_str(nt, id, "name");
+        if (cn && sp_streq(cn, "instance_variable_set")) return 0;
+      }
+      else if (k == NK_InstanceVariableOrWriteNode) {
+        const char *n = nt_str(nt, id, "name");
+        if (n && sp_streq(n, ivn)) has_memo = 1;
+      }
+      else if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+               k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableTargetNode) {
+        const char *n = nt_str(nt, id, "name");
+        if (n && sp_streq(n, ivn)) return 0;
+      }
+    }
+    return has_memo;
+  }
+  struct CplanMemo *cm = cplan_memo(c);
   int start = 0;
-  if (cm->ivar_memo.built_nt == nt && cm->ivar_memo.built_for >= 0 && nt->count >= cm->ivar_memo.built_for &&
-      cm->ivar_memo.built_ver == nt->version) {
-    start = cm->ivar_memo.built_for;
+  unsigned long net_edits = an_nt_net_edits(nt) - nt->int_edits;
+  if (cm->ivar_memo.built_nt == nt && cm->ivar_memo.built_for == nt->count &&
+      cm->ivar_memo.built_ver == nt->version && cm->ivar_memo.built_edits == net_edits) {
+    start = nt->count;
   }
   else {
     anh_free(&cm->ivar_memo.memo); memset(&cm->ivar_memo.memo, 0, sizeof cm->ivar_memo.memo);
@@ -45831,6 +46133,8 @@ static int cplan_ivar_only_memo_written(Compiler *c, const char *ivn) {
     cm->ivar_memo.any_ivset = 0;
     cm->ivar_memo.built_nt = nt;
     cm->ivar_memo.built_ver = nt->version;
+    cm->ivar_memo.built_edits = net_edits;
+    cm->ivar_memo.built_for = nt->count;
     start = 0;
   }
   if (start < nt->count) {
@@ -46156,10 +46460,19 @@ int any_class_defines(Compiler *c, const char *qm) {
 }
 
 int prog_has_hash_default_block(Compiler *c) {
-  static const Compiler *memo_c; static int memo;
-  if (memo_c == c) return memo;
-  memo_c = c; memo = 0;
   const NodeTable *nt = c->nt;
+  int probe = an_nt_in_probe();
+  struct CplanMemo *cm = probe ? NULL : cplan_memo(c);
+  unsigned long net_edits = an_nt_net_edits(nt) - nt->int_edits;
+  unsigned shape = comp_class_shape_gen();
+  int elab_ckey = elab_const_keys_gen(c);
+  if (!probe && cm->hash_def_blk.nt == nt && cm->hash_def_blk.n == nt->count &&
+      cm->hash_def_blk.ver == nt->version && cm->hash_def_blk.const_ver == nt->const_ver &&
+      cm->hash_def_blk.edits == net_edits &&
+      cm->hash_def_blk.nconsts == c->nconsts && cm->hash_def_blk.nclasses == c->nclasses &&
+      cm->hash_def_blk.elab_ckey == elab_ckey && cm->hash_def_blk.shape == shape)
+    return cm->hash_def_blk.v;
+  int memo = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (memo) break;
     const char *nm = nt_str(nt, id, "name");
@@ -46171,6 +46484,14 @@ int prog_has_hash_default_block(Compiler *c) {
         const_recv_core_class(c, r) == CORE_HASH ||
         const_node_class_ref(c, r) == CLASS_REF_NONE)
       memo = 1;   /* a computed class or Hash alias may be Hash */
+  }
+  if (!probe) {
+    cm->hash_def_blk.nt = nt; cm->hash_def_blk.n = nt->count;
+    cm->hash_def_blk.ver = nt->version; cm->hash_def_blk.const_ver = nt->const_ver;
+    cm->hash_def_blk.edits = net_edits;
+    cm->hash_def_blk.nconsts = c->nconsts; cm->hash_def_blk.nclasses = c->nclasses;
+    cm->hash_def_blk.elab_ckey = elab_ckey; cm->hash_def_blk.shape = shape;
+    cm->hash_def_blk.v = memo;
   }
   return memo;
 }

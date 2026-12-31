@@ -1538,7 +1538,9 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown method ID");
-    (void)array(list);
+    sp_RbVal args = sp_cext_rbval(list);
+    if (args.tag != SP_TAG_OBJ || args.cls_id >= 0 || rb_type(list) != T_ARRAY)
+        rb_raise(rb_eTypeError, "expected an Array");
     return dispatch(6, name, receiver, 1, &list, NULL);
 }
 VALUE rb_funcall(VALUE receiver, ID id, int argc, ...) {

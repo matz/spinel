@@ -39400,7 +39400,12 @@ static int lr_def_early(Compiler *c, int cls, int sg, const LrDef *v) {
   LoadRecord *r = c->lrec;
   const LrStmt *s = v->unplaced || v->body ? NULL : lr_stmt_of(r, v->node);
   if (!s || s->frame < 0 || cls >= c->nclasses) return 0;
-  if (comp_class_is_module(c, &c->classes[cls])) return r->st[s->frame].node == c->classes[cls].def_node;
+  if (comp_class_is_module(c, &c->classes[cls])) {
+    if (r->st[s->frame].node != c->classes[cls].def_node) return 0;
+    /* (Enumerable answers from the start: its first body in the program is a reopening too) */
+    return c->classes[cls].enclosing_class >= 0 || !is_enumerable_module_name(c->classes[cls].name) ||
+           !prog_code_runs_before(c->nt, c->classes[cls].def_node);
+  }
   return !elab_class_live_at(c, cls, sg, elab_point_of(c, v->node));
 }
 /* See analyze.h. */

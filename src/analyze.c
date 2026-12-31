@@ -7533,7 +7533,47 @@ static int range_ends_integer(NodeTable *nt, int r1, int r2) {
   }
   return disp_choose(nt, ends[0], ends[1], nt_new_node(nt, "FalseNode"));
 }
-typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH, EG_VERSION } EnumGuard;
+/* Call id, reached where no reopening of Enumerable has defined its name yet, runs the builtin's own: the builtins/ copy
+   the call site it was made from has, if any */
+static void an_enum_ahead_of_reopen(NodeTable *nt, int id, int site) {
+  int own = (int)nt_int(nt, site, "enum_copy_own", -1);
+  int copy = (int)nt_int(nt, id, "enum_copy", -1);
+  if (copy < 0 || copy >= nt->count || !nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) return;
+  nt_node_set_int(nt, id, "enum_copy", own);
+  nt_node_set_int(nt, id, "enum_copy_own", -1);
+  nt_node_set_int(nt, id, "enum_ahead", 1);
+}
+typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH, EG_VERSION, EG_REOPEN } EnumGuard;
+/* Write a boxed reduce(:op), reduce(init, :op) or reduce(&:op) that Enumerable's own answers as its block form, the
+   form the arms of the classes with Enumerable take (enum_stream_split) */
+static void an_reduce_op_block(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !(sp_streq(nm, "reduce") || sp_streq(nm, "inject"))) return;
+  int ac = 0, base = nt->count, blk = nt_ref(nt, id, "block");
+  const int *av = nt_call_args(nt, id, &ac);
+  int pass = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode;
+  int sym = pass ? nt_ref(nt, blk, "expression") : blk < 0 && ac > 0 ? av[ac - 1] : -1;
+  int n = pass ? ac : ac - 1;
+  const char *op = sym >= 0 && nt_kind(nt, sym) == NK_SymbolNode ? nt_str(nt, sym, "value") : NULL;
+  if (!op || n > 1 || !(is_arith_op(op) || is_int_bit_op(op))) return;
+  int req[2], ps = nt_new_node(nt, "ParametersNode"), bp = nt_new_node(nt, "BlockParametersNode"), bl = nt_new_node(nt, "BlockNode");
+  char pn[2][48];
+  for (int i = 0; i < 2; i++) {
+    snprintf(pn[i], sizeof pn[i], "__rop_%d_%d", i, id);
+    req[i] = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, req[i], "name", pn[i]);
+  }
+  int seed = n == 1 ? av[0] : -1, arg = ast_lvar_read(nt, pn[1]);
+  int body = ast_call_args(nt, ast_lvar_read(nt, pn[0]), op, &arg, 1);
+  nt_node_set_arr(nt, ps, "requireds", req, 2);
+  nt_node_set_ref(nt, bp, "parameters", ps);
+  nt_node_set_ref(nt, bl, "parameters", bp);
+  nt_node_set_ref(nt, bl, "body", ast_stmts(nt, &body, 1));
+  nt_node_set_ref(nt, id, "arguments", seed >= 0 ? ast_args(nt, &seed, 1) : -1);
+  nt_node_set_ref(nt, id, "block", bl);
+  comp_stamp_scope_from(c, base, id);
+}
 static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;
   int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
@@ -7548,9 +7588,12 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
     cond = comp_enum_ver_arm(nt, id, vcls) ? -1 : cplan_enum_version_guard(c, id, vcls, on ? on : nt_str(nt, id, "name"), EVG_BUILD);
     if (cond < 0) return -1;
   }
+  const char *en = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nt_str(nt, id, "name");
+  if (test == EG_REOPEN && (cond = cplan_enum_version_guard(c, id, -1, en, EVG_MODULE | EVG_BUILD)) < 0) return -1;
+  int behind = test == EG_REOPEN || (test == EG_VERSION && cplan_enum_version_guard(c, id, -1, en, EVG_MODULE) >= 0);
   /* Dispatch sees the iterator after receiver and argument evaluation.
      A count argument can itself install or remove Range#each. */
-  int *pre = NULL, np = test == EG_RANGE_EACH || test == EG_VERSION ? sd_hold_call_operands(c, id, &pre, 0) : 0;
+  int *pre = NULL, np = test == EG_RANGE_EACH || test == EG_VERSION || test == EG_REOPEN ? sd_hold_call_operands(c, id, &pre, 0) : 0;
   if (np < 0) { free(pre); return -1; }
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
@@ -7574,7 +7617,12 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
-  if (test == EG_VERSION) {
+  if (behind) an_enum_ahead_of_reopen(nt, kept, kept);
+  int op_block = test == EG_REOPEN && infer_type(c, recv) == TY_POLY;
+  if (test == EG_REOPEN) {
+    int cp = (int)nt_int(nt, lowered, "enum_copy", -1);
+    nt_node_set_int(nt, lowered, "enum_reopen_ran", enum_def_supers(nt, cp) ? 2 : 1);
+  } else if (test == EG_VERSION) {
     nt_node_set_int(nt, lowered, "enum_ver_arm", EVA_MARK(EVA_OWN, vcls));
     nt_node_set_int(nt, kept, "enum_ver_arm", EVA_MARK(EVA_ENUM, vcls));
   } else if (test == EG_RANGE_EACH) {
@@ -7649,7 +7697,13 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   nt_node_set_ref(nt, branch, "subsequent", els);
   comp_grow_node_arrays(c);
   for (int k = k0; k < nt->count; k++) c->nscope[k] = sc;
+  if (op_block) an_reduce_op_block(c, kept);
   return lowered;
+}
+/* See analyze_internal.h. */
+int an_guard_enum_reopen(Compiler *c, int id, int recv) {
+  int obj = ty_is_object(infer_type(c, recv));
+  return an_guard_enum_call(c, id, recv, obj ? EG_VERSION : EG_REOPEN);
 }
 int an_guard_range_each(Compiler *c, int id, int recv) {
   return an_guard_enum_call(c, id, recv, EG_RANGE_EACH);
@@ -11651,7 +11705,7 @@ static int desugar_str_range_methods(Compiler *c) {
     /* a program's Enumerable method that Range does not define itself runs
        with the RANGE as self, as it does for an Integer Range. For a String
        Range, Range#to_set, #count and #reverse_each call Enumerable's too. */
-    if (an_enum_prog_method(c, nm) && !srange_own_method(nm)) {
+    if (an_enum_prog_call(c, id, nm) && !srange_own_method(nm)) {
       int g = sp_streq(nm, "to_set") ? srange_endless_guard(c, id, recv) : 0;
       if (g > 0) changed = 1;
       if (g >= 0) continue;
@@ -15590,7 +15644,7 @@ static int demr_rewrite_each_entry_and_chain(Compiler *c, NodeTable *nt, int id,
      receiver type is still unsettled g_infer_optimistic holds the rewrite
      back rather than guessing. */
   if (sp_streq(nm, "each_entry") && nt_ref(nt, id, "block") >= 0 &&
-      !an_enum_prog_method(c, nm)) {   /* a program's Enumerable#each_entry runs instead */
+      !an_enum_prog_call(c, id, nm)) {   /* a program's Enumerable#each_entry runs instead */
     int erecv = rty->recv;
     if (erecv >= 0) {
       TyKind ert = demr_recv_ty(c, rty);
@@ -15783,7 +15837,7 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   /* (a program's reopened Array or Hash with a to_set of its own answers the call) */
   if (comp_builtin_kind_reopen_mi(c, id, rt, "to_set") >= 0) return 0;
   /* a program's Enumerable#to_set answers every receiver but a Set */
-  if (an_enum_prog_method(c, "to_set") &&
+  if (an_enum_prog_call(c, id, "to_set") &&
       (ty_is_hash(rt) || ty_is_array(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
        rt == TY_STR_RANGE || rt == TY_ENUMERATOR || rt == TY_POLY))
     return 0;   /* (a value of several types: its dispatch picks) */
@@ -16156,7 +16210,7 @@ static int demr_rewrite_each_with_index(Compiler *c, NodeTable *nt, int id, cons
 /* Phase 3: `find_all` -> `select` on builtin containers. */
 static int demr_rewrite_find_all(Compiler *c, NodeTable *nt, int id, const char *nm,
                                  DemrRecvTy *rty, int *changed) {
-  if (an_enum_prog_method(c, nm)) return 0;   /* a program's Enumerable#find_all runs */
+  if (an_enum_prog_call(c, id, nm)) return 0;   /* a program's Enumerable#find_all runs */
   int frc = rty->recv;
   TyKind frt = demr_recv_ty(c, rty);
   /* an Array subclass instance whose find_all is Array's answers as its
@@ -16238,7 +16292,7 @@ static int demr_rewrite_reverse_each(Compiler *c, NodeTable *nt, int id, const c
      existing pair-array destructure serves the two-param block (#2372). The
      to_a hop is marked (enum_recv), so the value emitter answers the Hash
      itself, as CRuby's reverse_each answers its receiver. */
-  if (nt_ref(nt, id, "block") >= 0 && rr >= 0 && !an_enum_prog_method(c, nm) &&
+  if (nt_ref(nt, id, "block") >= 0 && rr >= 0 && !an_enum_prog_call(c, id, nm) &&
       ty_is_hash(demr_recv_ty(c, rty))) {
     demr_interpose_to_a(c, nt, id, 1, changed);
     return 1;
@@ -17682,6 +17736,9 @@ static int enum_arm_first(Compiler *c, int id, const char *hname, int takes, con
   return a;
 }
 static int enum_split_build(Compiler *c, int id, const char *hname, int takes, const int *arms, int narms) {
+  /* (a reopening's method answers every class with Enumerable behind it: its copy takes the call, bec_select_copy) */
+  int prog = (int)nt_int(c->nt, id, "enum_copy", -1);
+  if (!takes && prog >= 0 && prog < c->nt->count && nt_pass_flag(c->nt, prog, NT_PF_ENUM_PROG_DEF)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   /* (classes whose calls are one and the same share an arm, `r.instance_of?(K1) || r.instance_of?(K2)`: a copy of the
      block in each is code made and read once per class) */
@@ -17799,6 +17856,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
         nt_node_set_int(nt, oc, "enum_ver_arm", EVA_MARK(EVA_OWN, arms[a]));
       }
       nt_node_set_int(nt, hc, "enum_ver_arm", EVA_MARK(EVA_ENUM, arms[a]));
+      if (cplan_enum_version_guard(c, id, -1, qn, EVG_MODULE) >= 0) an_enum_ahead_of_reopen(nt, hc, id);
       arm = disp_choose(nt, own, oc, arm);
     }
     int ifn = es_if(nt, test, &arm, 1);
@@ -18471,6 +18529,10 @@ static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
      it was called by back (detect, renamed to find by the pre-pass) */
   /* (the class's own, but for a lowered super into Enumerable's, lower_builtin_supers) */
   int esup = nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) && cplan_builtin_call(c, id);
+  /* (one a version of the name may come after: split on self, as an explicit receiver's is) */
+  if (!esup && !comp_enum_ver_arm(nt, id, ocid) && call_target(c, id, ocid, "__enum_to_a", CT_METHODS, NULL) >= 0 &&
+      cplan_enum_version_guard(c, id, ocid, qn, 0) >= 0)
+    return demr_attach_self_recv(c, nt, id);
   if (qn != nm && !esup && !comp_enum_answers_first(c, id, ocid, qn)) return enum_unrename(nt, id);
   if (!demr_class_may_have_e2a(ctx, ocid)) return 0;
   if (call_target(c, id, ocid, "__enum_to_a", CT_METHODS, NULL) < 0) return 0;
@@ -18641,7 +18703,7 @@ static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const cha
   if ((!recv_is_index_enum || enum_regroup || (blk >= 0 && is_each_window(nm) && !recv_is_slice_enum) ||
        (is_each_name(nm) && blk >= 0 && recv_is_slice_enum)) &&
       !enum_lazy_driven && !sp_streq(nm, "to_a") && !sp_streq(nm, "entries") &&
-      !an_enum_prog_method(c, nm) && !an_enum_reopen_serves(c, id, rt, nm) &&
+      !an_enum_prog_call(c, id, nm) && !an_enum_reopen_serves(c, id, rt, nm) &&
       (blk >= 0 || enum_terminal || enum_regroup)) {
     /* Route block-form each_slice / each_cons on an Enumerator through the
        regrouping Enumerator's streaming `.each` so generator yields
@@ -19017,7 +19079,7 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* find_all == select once the receiver is ARRAY-shaped (a hash receiver
        reaches here as the redispatched pair array, so the result is the
        Enumerable pair list, not a hash) */
-    if (sp_streq(nm, "find_all") && nt_ref(nt, id, "block") >= 0 && !an_enum_prog_method(c, nm) &&
+    if (sp_streq(nm, "find_all") && nt_ref(nt, id, "block") >= 0 && !an_enum_prog_call(c, id, nm) &&
         (ty_is_array(comp_ntype(c, recv)) || ty_is_array(demr_recv_ty(c, &rty))) &&
         an_reopen_owner(c, id, CORE_ARRAY) < 0) {   /* an Array reopening's own find_all runs */
       nt_node_set_str(nt, id, "name", "select");

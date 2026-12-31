@@ -510,7 +510,12 @@ int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational
 int an_defines_for_class_value(Compiler *c, const char *name);
 int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
+int an_enum_prog_call(Compiler *c, int id, const char *nm);
 int an_enum_reopen_ran(Compiler *c, int id);
+int enum_def_supers(const NodeTable *nt, int n);
+/* Split call id, whose name a reopening of Enumerable defines that may run after it, by whether it has: the reopening's
+   copy, or the builtin's own (on an object, its class's method or Enumerable's). The first arm, -1 where the order is told. */
+int an_guard_enum_reopen(Compiler *c, int id, int recv);
 int an_enum_reopen_serves(Compiler *c, int id, TyKind rt, const char *nm);
 int an_enum_reopen_copy(Compiler *c, int id, TyKind rt, const char *nm);
 int demr_user_method_ignores_block(Compiler *c, int er);

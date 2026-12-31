@@ -39230,6 +39230,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_enumerable_chain, ANPF_NONE),  /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
   FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self */
   FP_MUT(desugar_public_send_recv, ANPF_NONE),  /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
+  FP_MUT(desugar_send_block_top_def, ANPF_NONE),  /* o.send(:top, a) { } -> (o; top(a) { }) */
   FP_MUT(desugar_record_value_aliases, ANPF_NONE),
   FP_MUT(desugar_core_initialize_calls, ANPF_NONE),  /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
   FP_MUT(desugar_random_number_calls, ANPF_NONE),  /* Random.random_number(10) -> Random.rand(10) */

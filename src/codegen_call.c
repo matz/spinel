@@ -20214,7 +20214,7 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
 
 /* Does subtree n of a def's body read its self itself: self, an instance
    variable or a super, outside a nested def or class body? */
-static int body_reads_own_self(const NodeTable *nt, int n) {
+int body_reads_own_self(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   switch (k) {

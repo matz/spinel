@@ -15952,6 +15952,49 @@ int desugar_public_send_recv(Compiler *c) {
   return changed;
 }
 
+/* The top-level def that call id, a send with a block (`o.send(:each_twice, 3) { }`), reaches on a receiver of any
+   class, as Object's private method: one that takes the block, where no class has a method of the name. -1 for none. */
+int send_block_top_def(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_ref(nt, id, "block") < 0 || nt_kind(nt, recv) == NK_SelfNode || !nt_send_blind(nt, id) ||
+      nt_safe_nav(nt, id) || cplan_builtin_call(c, id)) return -1;
+  const char *nm = nt_str(nt, id, "name");
+  int mi = nm ? call_target(c, id, -1, nm, CT_TOP, NULL) : -1;
+  if (mi < 0 || c->scopes[mi].is_cmethod || c->scopes[mi].class_id >= 0 || !(c->scopes[mi].yields || c->scopes[mi].blk_param)) return -1;
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_UNKNOWN || (ty_is_object(rt) && class_is_blank_slate(c, ty_object_class(rt)))) return -1;
+  /* (asked of any class, so that a receiver typed another class later stays right; a literal's and a `C.new`'s does not
+     change) */
+  NodeKind rk = nt_kind(nt, recv);
+  int fixed = rk == NK_ArrayNode || rk == NK_HashNode || nt_is_str_or_sym_kind(rk) || rk == NK_IntegerNode || rk == NK_FloatNode ||
+              (rk == NK_CallNode && ty_is_object(rt) && sp_streq(nt_str(nt, recv, "name"), "new") &&
+               nt_ref(nt, recv, "receiver") >= 0 && nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, recv, "receiver"))));
+  return send_blind_recv_owns(c, id, recv, rt, nm) || (!fixed && send_blind_recv_owns(c, id, recv, TY_POLY, nm)) ? -1 : mi;
+}
+static void fwd_move_call(Compiler *c, int id, int call, const char *kind);
+/* Such a send is the bare call after its receiver, `(o; each_twice(3) { })`, whose yields run the block. A def that reads
+   its self is left: its body has main's self alone, and emit_send_blind refuses the call as it does one with no block. */
+int desugar_send_block_top_def(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  if (g_infer_optimistic) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int mi = send_block_top_def(c, id);
+    if (mi < 0 || body_reads_own_self(nt, nt_ref(nt, c->scopes[mi].def_node, "body"))) continue;
+    int base = nt->count, recv = nt_ref(nt, id, "receiver"), call = nt_new_node(nt, "CallNode");
+    fwd_move_call(c, id, call, "ParenthesesNode");
+    nt_node_set_ref(nt, call, "receiver", -1);
+    int body[2] = { recv, call };
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+    comp_grow_node_arrays(c);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* n.step(to: X[, by: Y]) is the keyword form of n.step(X, Y) (by defaults to 1).
    The step passes read positional arguments, so a lone KeywordHashNode argument
    is otherwise mis-read as an integer limit (an int-from-pointer miscompile).

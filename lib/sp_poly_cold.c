@@ -513,11 +513,7 @@ sp_RbVal sp_cext_hash_delete(sp_RbVal hash, sp_RbVal key) {
   return sp_hash_remove_entry(hash, key);
 }
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
-void sp_cext_hash_empty(sp_RbVal hash) {
-  if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) sp_raise_cls("TypeError", "expected a widened Hash");
-  if (sp_gc_is_frozen(hash.v.p)) sp_raise_frozen_hash_at(hash.v.p, SP_BUILTIN_POLY_POLY_HASH);
-  sp_PolyPolyHash_clear(hash.v.p);
-}
+void sp_cext_hash_empty(sp_RbVal hash) { sp_cext_hash_check(hash); sp_poly_clear(hash); }
 /* an object of the program as an Integer: its to_int, else CRuby's TypeError */
 sp_int sp_cext_object_to_int(sp_RbVal object) {
   return sp_poly_arg_int_obj(object);
@@ -745,9 +741,14 @@ sp_RbVal sp_cext_widen_array(sp_RbVal v) { v = sp_arr_res(v);
   SP_GC_ROOT(copy);
   return sp_box_poly_array(copy);
 }
+/* A typed Hash keeps its key and value types across a C call. */
 void sp_cext_hash_set(sp_RbVal hash, sp_RbVal key, sp_RbVal value) {
-  if(hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH)
-    sp_raise_cls("TypeError", "expected a widened Hash");
+  sp_cext_hash_check(hash);
+  if (hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
+    SP_GC_ROOT_RBVAL(hash); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(value);
+    sp_poly_set_poly(hash, key, value);
+    return;
+  }
   if(sp_gc_is_frozen(hash.v.p))sp_raise_frozen_hash_at(hash.v.p,SP_BUILTIN_POLY_POLY_HASH);
   sp_PolyPolyHash_set(hash.v.p,key,value);
 }

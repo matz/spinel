@@ -10615,7 +10615,7 @@ static int open_range_receiver(Compiler *c, int recv) {
    native each: the program defines neither? */
 static int range_walk_is_builtin(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (an_reopen_owner(c, id, CORE_RANGE) >= 0 || an_enum_prog_method(c, nt_str(nt, id, "name"))) return 0;
+  if (an_reopen_owner(c, id, CORE_RANGE) >= 0 || an_enum_prog_call(c, id, nt_str(nt, id, "name"))) return 0;
   int rg = comp_core_class(c, CORE_RANGE);
   int mi = rg >= 0 ? comp_method_in_chain(c, rg, "each", NULL) : -1;
   return !(mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
@@ -10746,7 +10746,7 @@ int desugar_obj_range_via_a(Compiler *c) {
     /* a Range reopen's method of the name, or an Enumerable reopening's the
        Range has none of, is the call's target (as desugar_enumerable_via_to_a) */
     if (an_reopen_owner(c, id, CORE_RANGE) >= 0) continue;
-    if (an_enum_prog_method(c, nm) && !builtin_method_known("Range", nm)) continue;
+    if (an_enum_prog_call(c, id, nm) && !builtin_method_known("Range", nm)) continue;
     /* the walks that stop at the block's answer ride builtins/enumerable.rb
        over that each (desugar_builtin_enum_calls), so succ runs only up to
        the member that stops them. detect is find there, as the pre-pass
@@ -13731,7 +13731,7 @@ int desugar_enumerable_chain(Compiler *c) {
         if (ci >= 0 && !comp_enum_answers_first(c, id, ci, "chain")) continue;
       }
       /* a program's Enumerable#chain answers a builtin receiver too */
-      else if (an_enum_prog_method(c, "chain")) continue;
+      else if (an_enum_prog_call(c, id, "chain")) continue;
       /* A boxed receiver (an Array read out of a container) materializes
          through the run-time #to_a dispatch over whatever it holds, so it
          qualifies as an untyped one does; it stands down when a user class
@@ -27000,6 +27000,15 @@ int desugar_splat_to_a(Compiler *c) {
       if (!splat_has_to_a(c, id, val, cid)) {
         int conv = splat_conv_via_missing(c, id, val, cid, val);
         if (conv < 0 && comp_mixin_name_missing(c, id, cid, "to_a")) conv = splat_conv_itself(c, id, val, cid);
+        /* a hook that a run may or may not define: the run time asks the class's helper for it, as Array(x) does
+           (desugar_conv_method_missing) */
+        if (conv < 0 && cplan_conv_mm_made(c, cid, "to_a") &&
+            (cplan_hook_at(c, id, cid, METHOD_MISSING_NAME) == CPH_UNKNOWN || cplan_hook_at(c, id, cid, RESPOND_TO_NAME) == CPH_UNKNOWN ||
+             cplan_hook_at(c, id, cid, RESPOND_TO_MISSING_NAME) == CPH_UNKNOWN)) {
+          int base = nt->count;
+          conv = fwd_new_call(nt, -1, "__splat_items", val);
+          if (conv >= 0) { nt_mark_builtin_call(nt, conv); comp_stamp_scope_from(c, base, id); }
+        }
         if (conv >= 0) {
           nt_node_set_ref(nt, id, "expression", conv);
           changed = 1;
@@ -30960,7 +30969,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                           builtin_enum_name_index(name) < 0) ||
                          ((ty_is_array(rt) || rt == TY_RANGE) && sp_streq(name, "each_with_index") &&
                           /* (a super's call is a builtin one; with a splat its block form is typed as the Enumerator) */
-                          !an_enum_prog_method(c, name) && !(cplan_builtin_call(c, id) && fwd_call_has_splat(nt, id))) ||
+                          !an_enum_prog_call(c, id, name) && !(cplan_builtin_call(c, id) && fwd_call_has_splat(nt, id))) ||
                          (nt_int(nt, id, "dyn_arm", 0) &&
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
@@ -32855,7 +32864,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (rt == TY_RANGE && cplan_range_each(c, id) != RANGE_EACH_NATIVE) continue;
     /* so is an Enumerable reopening's method the class has none of
        (desugar_builtin_enum_calls) */
-    if (an_enum_prog_method(c, nm) && !builtin_method_known(ty_is_hash(rt) ? "Hash" : "Range", nm)) continue;
+    if (an_enum_prog_call(c, id, nm) && !builtin_method_known(ty_is_hash(rt) ? "Hash" : "Range", nm)) continue;
     /* A blockless each_* over a Range has an arm already, and its Enumerator
        keeps the Range as its source (`(1..6).each_slice(2)` inspects as
        `1..6:each_slice(2)`); routing it would answer the elements instead. A
@@ -33775,6 +33784,26 @@ static int ee_hook_extends_enumerable(const NodeTable *nt, const int *parent, in
   return 0;
 }
 
+/* Does the program reopen Enumerable with a method of its own of this name? */
+static int ee_reopens_walk(Compiler *c, const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    const char *key = class_def_key(c, m);
+    if (!key || !sp_streq(key, "Enumerable") || nt_int(nt, m, "node_bi", 0)) continue;
+    int bn = 0; const int *bb = ee_body_list(nt, m, &bn);
+    for (int j = 0; j < bn; j++) {
+      /* (`public def m`, `alias m x` and `alias_method :m, :x` too) */
+      int d = fwd_body_def(nt, bb[j]), an = 0, nn = -1;
+      if (d >= 0 && nt_ref(nt, d, "receiver") < 0 && nt_str_is(nt, d, "name", name)) return 1;
+      const int *av = nt_kind(nt, bb[j]) == NK_CallNode ? nt_call_args(nt, bb[j], &an) : NULL;
+      if (nt_kind(nt, bb[j]) == NK_AliasMethodNode) nn = nt_ref(nt, bb[j], "new_name");
+      else if (an > 0 && nt_ref(nt, bb[j], "receiver") < 0 &&
+               (nt_str_is(nt, bb[j], "name", "alias_method") || nt_str_is(nt, bb[j], "name", "define_method"))) nn = av[0];
+      const char *as = nn >= 0 ? an_literal_name(nt, nn) : NULL;
+      if (as && sp_streq(as, name)) return 1;
+    }
+  }
+  return 0;
+}
 int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
@@ -34033,6 +34062,20 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     v[ci].used = 1;
     changed = 1;
   }
+  /* the walks that answer the receiver with a block: the class, not the twin (a program's own answer stays) */
+  static const char *const answers_self[] = { "each_slice", "each_cons", "each_with_index", "each_entry", "reverse_each" };
+  enum { NSELF = sizeof answers_self / sizeof answers_self[0] };
+  int self_wanted[NSELF];
+  const char *self_params[NSELF];
+  for (int q = 0; q < NSELF; q++) {
+    const char *sn = answers_self[q];
+    /* (the builtin's own parameters, or any where the program's method takes its own) */
+    self_params[q] = ee_reopens_walk(c, nt, sn) ? "*a, **k" : q < 2 ? "n" : "*a";
+    int ni = extend_enumerable_name_index(sn);
+    self_wanted[q] = ni >= 0 && dyn_name[ni];
+    for (int k = 0; k < nsite && !self_wanted[q]; k += 2)
+      self_wanted[q] = sp_streq(nt_str(nt, site[k], "name"), sn) && nt_ref(nt, site[k], "block") >= 0;
+  }
   free(site);
   /* a class that extends Enumerable itself answers the names the program
      calls on a value that may be it, where no class method of its own comes
@@ -34058,9 +34101,11 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     size_t pl = strlen(path);
     if (pl >= 2) path[pl - 2] = 0;   /* the key's trailing "::" */
     Buf text; memset(&text, 0, sizeof text);
-    buf_printf(&text,
-               "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\nend\n"
-               "def self.%s\n  %s.new\nend\n", twin, path, acc, twin);
+    buf_printf(&text, "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\n", twin, path);
+    for (int q = 0; q < NSELF; q++)
+      if (self_wanted[q])
+        buf_printf(&text, "  def %s(%s, &b)\n    return super unless b\n    r = super\n    r.equal?(self) ? %s : r\n  end\n", answers_self[q], self_params[q], path);
+    buf_printf(&text, "end\ndef self.%s\n  %s.new\nend\n", acc, twin);
     int nwant = 2;
     for (int ni = 0; any_dyn && v[i].extends && ni < EXTEND_ENUMERABLE_NNAMES; ni++) {
       if (!dyn_name[ni] || ee_shadowed(v, nv, i, ni, 0)) continue;
@@ -34075,8 +34120,11 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
     int *add = sp_xmalloc(sizeof(int) * (size_t)nwant), na = 0;
     for (int j = 0; j < tn && na < nwant; j++) {
-      int imp = comp_import_subtree(c, tmp, ts[j]);
+      int before = nt->count, imp = comp_import_subtree(c, tmp, ts[j]);
       if (imp >= 0) add[na++] = imp;
+      /* (the identity test is the builtin's, not an `equal?` of the program's) */
+      for (int x = before; x < nt->count; x++)
+        if (nt_kind(nt, x) == NK_CallNode && nt_str_is(nt, x, "name", "equal?")) nt_mark_builtin_call(nt, x);
     }
     nt_free(tmp);
     if (na != nwant) { free(add); continue; }
@@ -43840,6 +43888,10 @@ static int enum_reopen_is_late(const NodeTable *nt) {
 int an_enum_prog_method(Compiler *c, const char *nm) {
   return c && c->an_desugar && ad_namelist_has(&c->an_desugar->enum_reopen.names, nm);
 }
+/* ...and may call id, of that name, run it: not where the call is known to run ahead of the reopening */
+int an_enum_prog_call(Compiler *c, int id, const char *nm) {
+  return an_enum_prog_method(c, nm) && !nt_int(c->nt, id, "enum_ahead", 0);
+}
 
 /* The names a program's `module Enumerable` body aliases to a method the
    body does not define above the alias (`alias select2 select`) live on
@@ -44081,8 +44133,13 @@ static int enum_own_copy(NodeTable *nt, int bdef, int bi, int id, int in_copy, i
   nt_node_set_int(nt, oc, "enum_bi", bi);
   nt_node_set_int(nt, oc, "enum_in_copy", in_copy);
   nt_node_set_int(nt, id, "enum_copy_own", oc);
-  for (int j = obase; j < nt->count; j++)
-    if (j != oc && nt_kind(nt, j) == NK_CallNode) nt_node_set_int(nt, j, "enum_in_copy", oc);
+  const char *elab = nt_str(nt, id, "orig_name");   /* (as the reopening's copy is labeled) */
+  if (!elab || !lower_row_named(LR_ENUM_NAME, elab)) elab = sp_builtin_enum_names[bi];
+  for (int j = obase; j < nt->count; j++) {
+    if (j == oc || nt_kind(nt, j) != NK_CallNode) continue;
+    nt_node_set_int(nt, j, "enum_in_copy", oc);
+    if (nt_name_is(nt, j, SYM_U_ENUM_NAMED) || nt_name_is(nt, j, SYM_U_ENUM_SIZELESS)) nt_node_set_str(nt, j, "enum_label", elab);
+  }
   { int sb = nt_ref(nt, id, "block");
     if (sb >= 0 && nt_kind(nt, sb) == NK_BlockNode) bi_flag_dead_else(nt, oc); }
   if (*nbn >= *cap) {
@@ -44382,8 +44439,19 @@ static int enum_order_ran(const NodeTable *nt, const EnumOrder *o, int id, int f
   return later && !o->hooks && o->quiet >= at - 1;
 }
 
+/* Does call id surely run ahead of the reopening whose generic definition is gd: is it in an earlier statement of the
+   load, in no def, block or lambda? */
+static int enum_order_ahead(const NodeTable *nt, const EnumOrder *o, int id, int gd) {
+  int at = gd >= 0 ? (int)nt_int(nt, gd, "enum_first_rank", nt_int(nt, gd, "enum_def_rank", 0)) : 0, later = 1;
+  int r = at ? enum_order_rank(nt, o, id, &later) : 0;
+  if (!r || r >= at || later) return 0;
+  int st = id;
+  while (!o->rank[st]) st = o->par[st];
+  return nt_kind(nt, st) != NK_DefNode;   /* (the statement itself a def: the loop above does not tell) */
+}
+
 /* Does node n hold a super, in a method of it or its own? */
-static int enum_def_supers(const NodeTable *nt, int n) {
+int enum_def_supers(const NodeTable *nt, int n) {
   int ch;
   if (nt_kind(nt, n) == NK_SuperNode || nt_kind(nt, n) == NK_ForwardingSuperNode) return 1;
   for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
@@ -44517,6 +44585,10 @@ int desugar_builtins(Compiler *c) {
     int all_builtin = bn > 0;
     for (int k = 0; k < bn; k++)
       if (nt_kind(nt, bb[k]) != NK_DefNode || builtin_enum_name_index(nt_str(nt, bb[k], "name")) < 0) all_builtin = 0;
+    /* (one some call may run ahead of stays, as the versions of its methods tell those calls apart) */
+    int supers = 0;
+    for (int k = 0; all_builtin && k < bn; k++) supers |= nt_int(nt, bb[k], "node_bi", 0) || bi_def_calls_super(nt, bb[k]);
+    if (all_builtin && !supers && !tfile[i] && prog_code_runs_before(nt, st)) all_builtin = 0;
     if (!all_builtin) {   /* a program's own reopen: left as it was, for its includers */
       /* an `alias :new :old` (or alias_method) of a def of this body is a
          second def of the name for a builtin receiver, the def `old` named
@@ -44580,6 +44652,8 @@ int desugar_builtins(Compiler *c) {
           if (g < 0) break;
           nt_pass_flag_set(nt, g, NT_PF_ENUM_PROG_DEF);
           nt_node_set_int(nt, g, "enum_def_rank", i + 1);
+          if (gdef[dbi] >= 0 && nt_int(nt, gdef[dbi], "enum_def_rank", 0))
+            nt_node_set_int(nt, g, "enum_first_rank", nt_int(nt, gdef[dbi], "enum_first_rank", nt_int(nt, gdef[dbi], "enum_def_rank", 0)));
           if (gdef[dbi] >= 0 && !nt_pass_flag(nt, gdef[dbi], NT_PF_ENUM_PROG_DEF)) bdef[dbi] = gdef[dbi];
           gdef[dbi] = g;
           changed = 1;
@@ -44629,6 +44703,8 @@ int desugar_builtins(Compiler *c) {
       if (!nt_int(nt, def, "node_bi", 0)) {
         nt_pass_flag_set(nt, def, NT_PF_ENUM_PROG_DEF);
         nt_node_set_int(nt, def, "enum_def_rank", i + 1);
+        if (bi >= 0 && bi < nbdef && gdef[bi] >= 0 && nt_int(nt, gdef[bi], "enum_def_rank", 0))
+          nt_node_set_int(nt, def, "enum_first_rank", nt_int(nt, gdef[bi], "enum_first_rank", nt_int(nt, gdef[bi], "enum_def_rank", 0)));
         if (bi >= 0 && bi < nbdef && gdef[bi] >= 0 && !nt_pass_flag(nt, gdef[bi], NT_PF_ENUM_PROG_DEF)) bdef[bi] = gdef[bi];
       }
       if (bi >= 0) gdef[bi] = def;
@@ -44853,6 +44929,12 @@ int desugar_builtins(Compiler *c) {
     int from = in >= 0 ? (int)nt_int(nt, in, "enum_bi", -1) : -1;
     if (bi >= 0 && (in < 0 || from >= 0) && enum_order_ran(nt, &ord, id, from >= 0 ? gdef[from] : -1, gdef[bi]))
       nt_node_set_int(nt, id, "enum_reopen_ran", enum_def_supers(nt, ec) ? 2 : 1);
+    /* (a call ahead of the reopening runs the builtin's own, its builtins/ copy) */
+    else if (bi >= 0 && in < 0 && nt_int(nt, id, "enum_copy_own", -1) >= 0 && enum_order_ahead(nt, &ord, id, gdef[bi])) {
+      nt_node_set_int(nt, id, "enum_copy", nt_int(nt, id, "enum_copy_own", -1));
+      nt_node_set_int(nt, id, "enum_copy_own", -1);
+      nt_node_set_int(nt, id, "enum_ahead", 1);
+    }
   }
   enum_order_free(&ord);
   free(in_generic);
@@ -48274,7 +48356,10 @@ int an_enum_reopen_copy(Compiler *c, int id, TyKind rt, const char *nm) {
    no super, which a copy on a boxed receiver has no route for)? */
 static int enum_reopen_boxed(Compiler *c, int id, TyKind rt, const char *nm) {
   const NodeTable *nt = c->nt;
-  return rt == TY_POLY && nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id) && nt_int(nt, id, "enum_reopen_ran", 0) == 1 &&
+  int blk = nt_ref(nt, id, "block"), sym = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  /* (`reduce(&:-)` is written as a block for it: enum_op_sym_block) */
+  if (blk >= 0 && !(is_reduce_alias(nm) && sym >= 0 && nt_kind(nt, sym) == NK_SymbolNode)) return 0;
+  return rt == TY_POLY && !nt_safe_nav(nt, id) && nt_int(nt, id, "enum_reopen_ran", 0) == 1 &&
          (sp_streq(nm, "count") || sp_streq(nm, "cycle") || sp_streq(nm, "find_index") || sp_streq(nm, "each_with_index") ||
           is_quantifier(nm) || is_reduce_alias(nm)) && an_enum_reopen_ran(c, id);
 }
@@ -49022,6 +49107,19 @@ static int bec_prepare_call(Compiler *c, NodeTable *nt, int id, BecSite *s, int 
   return s->recv >= 0;
 }
 
+/* Does call id, on a value of type rt, take the copy of a reopening's method where nothing says the reopening has run?
+   (An object's class has its own versions of the name too: an_guard_enum_reopen tests both.) */
+static int enum_reopen_unsure(Compiler *c, int id, TyKind rt, const char *name) {
+  const NodeTable *nt = c->nt;
+  int copy = (int)nt_int(nt, id, "enum_copy", -1);
+  if (rt == TY_UNKNOWN || copy < 0 || copy >= nt->count || !nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) ||
+      nt_int(nt, id, "enum_reopen_ran", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0 || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
+      cplan_builtin_call(c, id)) return 0;
+  if (ty_is_object(rt))
+    return comp_enum_reaches(c, ty_object_class(rt)) &&
+           call_target(c, id, ty_object_class(rt), "__enum_to_a", CT_METHODS, NULL) >= 0;
+  return rt == TY_POLY || !enum_recv_class_owns(c, id, rt, bec_orig_name(nt, id, name));
+}
 /* Check early waits, unrenames, specialized typed-emitter carve-outs, and core-class reopens.
    Returns 1 if the call should be skipped (`continue`), 0 to proceed. */
 static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
@@ -49038,6 +49136,12 @@ static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
   }
   if (sp_streq(name, "each_with_index") && sbwi_waits(c, id, n0)) return 1;
   TyKind rt = infer_type(c, recv);
+  if (enum_reopen_unsure(c, id, rt, name) && an_guard_enum_reopen(c, id, recv) >= 0) {
+    *changed = 1;
+    return 1;
+  }
+  /* (the Enumerator of an object's call ahead of a reopening is made as with none: desugar_enum_method_recv) */
+  if (ty_is_object(rt) && nt_int(nt, id, "enum_ahead", 0) && nt_ref(nt, id, "block") < 0 && !sp_streq(name, "each_with_index")) return 1;
   s->rt = rt;
   s->prog_takes = 0;
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) {
@@ -49093,7 +49197,7 @@ static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
   if (s->reopened && enum_op_sym_block(c, id, (int)nt_int(nt, id, "enum_copy", -1))) *changed = 1;
   int blk = nt_ref(nt, id, "block");
   if (!s->reopened && range_own && blk < 0 &&
-      !(an_enum_prog_method(c, name) && !builtin_method_known("Range", name)))
+      !(an_enum_prog_call(c, id, name) && !builtin_method_known("Range", name)))
     return 1;
   if (nt_int(nt, id, "enum_range_own", 0) || nt_int(nt, id, "enum_os_own", 0) ||
       nt_int(nt, id, "enum_cls_own", 0))
@@ -49258,7 +49362,7 @@ static int bec_select_copy(Compiler *c, NodeTable *nt, int id, BecSite *s, int *
         call_target(c, id, -1, nt_str(nt, own_copy, "name"), CT_TOP, NULL) >= 0)
       s->own_arm = 1;
     if ((own_copy < 0 || own_copy >= nt->count) && bi_enum_receivers_answer(oq) &&
-        (own_any || !an_enum_prog_method(c, oq))) {
+        (own_any || !an_enum_prog_call(c, id, oq))) {
       /* (a Hash's `first` is the reopening's where Array and Range have their own: the call stays as written for all
          but the classes with none, once the reopening has run) */
       int k = 0;

@@ -3497,7 +3497,8 @@ int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants)
    of the class is made and after call id may first run. -1 where every one runs before, there is none, or the cells do not tell;
    without EVG_BUILD, 0 where there is a test. For a boxed receiver's arm (EVG_BOXED) an undef that runs before every
    object is one too, as the arm has no other place that raises. With EVG_UNDEF only where every one is an undef. */
-enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4 };
+/* With EVG_MODULE the versions a reopening of Enumerable itself has, and those alone (cls is not read). */
+enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4, EVG_MODULE = 8 };
 int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
@@ -4575,6 +4576,8 @@ int conv_hook_is_mm(Compiler *c, int mi);
 /* That method of class cls for conversion `name`, or mi -1. With a `?` at its end, the one that answers
    respond_to?(`name`) for the class where it has no such method (conv_mm_question) */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name);
+/* Has a pass made that method, reached or not? */
+int cplan_conv_mm_made(Compiler *c, int cls, const char *name);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);

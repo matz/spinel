@@ -986,6 +986,9 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   else if (haskw && none) kw = sp_box_obj((void *)none, SP_BUILTIN_POLY_POLY_HASH);
   int npre = (int)ps->requireds.size, npost = (int)ps->posts.size, nopt = (int)ps->optionals.size;
   int rest = ps->rest != NULL || fwd;
+  /* Splats and super treat empty anonymous slots as empty argument lists. */
+  if (haskw && !ps->keywords.size && kw.tag == SP_TAG_NIL &&
+      (fwd || !((const pm_keyword_rest_parameter_node_t *)kr)->name)) haskw = 0;
   if (!loose && (argc < npre + npost || (!rest && argc > npre + npost + nopt)))
     fx_arity_error_kw(argc, npre + npost, nopt, rest, fx_required_keywords(ps));
   /* a block drops the extra arguments from the end */
@@ -998,7 +1001,10 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     const pm_optional_parameter_node_t *p = (const pm_optional_parameter_node_t *)ps->optionals.nodes[i];
     *fx_local(f, (const pm_node_t *)p, p->name, 0) = argv[ai++];
   }
-  if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
+  int take_rest = fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE));
+  if (!take_rest && ps->rest && !PM_NODE_TYPE_P(ps->rest, PM_IMPLICIT_REST_NODE))
+    fx_unsupported(ps->rest, "rest parameter");
+  if (take_rest && (ai < argc - npost || (ps->rest && ((const pm_rest_parameter_node_t *)ps->rest)->name))) {
     sp_PolyArray *a = sp_PolyArray_new_cap(argc - npost - ai);
     SP_GC_ROOT(a);
     /* a ruby2_keywords method takes the keywords of the call as a flagged Hash at the end */
@@ -1015,8 +1021,6 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     pm_constant_id_t rn = ps->rest ? ((const pm_rest_parameter_node_t *)ps->rest)->name : 0;
     fx_frame_wb(f);
     *(rn ? fx_local(f, ps->rest, rn, 0) : &f->anon[0]) = sp_box_poly_array(a);
-  } else if (ps->rest && !PM_NODE_TYPE_P(ps->rest, PM_IMPLICIT_REST_NODE)) {
-    fx_unsupported(ps->rest, "rest parameter");
   }
   if (ai < argc - npost) ai = argc - npost;
   for (int i = 0; i < npost; i++, ai++) fx_bind_target(f, ps->posts.nodes[i], ai < argc ? argv[ai] : sp_box_nil());
@@ -5750,16 +5754,8 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
 
 /* ---- the evaluator ---- */
 
-static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
+static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   switch (PM_NODE_TYPE(n)) {
-  case PM_STATEMENTS_NODE:
-    return fx_eval_stmts(f, (const pm_statements_node_t *)n);
-  case PM_PARENTHESES_NODE: {
-    const pm_node_t *b = ((const pm_parentheses_node_t *)n)->body;
-    return b ? fx_eval(f, b) : sp_box_nil();
-  }
-  case PM_INTEGER_NODE:
-    return fx_integer(&((const pm_integer_node_t *)n)->value);
   case PM_RATIONAL_NODE: {
     /* prism gives the parts reduced: 1.5r is 3/2 */
     const pm_rational_node_t *r = (const pm_rational_node_t *)n;
@@ -5780,8 +5776,6 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     sp_RbVal v = fx_eval(f, ((const pm_imaginary_node_t *)n)->numeric);
     return sp_poly_i(v);
   }
-  case PM_FLOAT_NODE:
-    return sp_box_float(((const pm_float_node_t *)n)->value);
   case PM_STRING_NODE: {
     const pm_string_t *s = &((const pm_string_node_t *)n)->unescaped;
     if (fx_lit_binary(n)) {
@@ -5839,15 +5833,8 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     }
     return sp_box_sym(side->symbol.id);
   }
-  case PM_TRUE_NODE: return sp_box_bool(1);
-  case PM_FALSE_NODE: return sp_box_bool(0);
-  case PM_NIL_NODE: return sp_box_nil();
   case PM_ARRAY_NODE:
     return fx_array(f, (const pm_array_node_t *)n);
-  case PM_LOCAL_VARIABLE_READ_NODE: {
-    const pm_local_variable_read_node_t *r = (const pm_local_variable_read_node_t *)n;
-    return *fx_local_cached(f, n, r->name, r->depth, 0);
-  }
   case PM_LOCAL_VARIABLE_WRITE_NODE: {
     const pm_local_variable_write_node_t *w = (const pm_local_variable_write_node_t *)n;
     sp_RbVal v = fx_eval(f, w->value);
@@ -5877,13 +5864,6 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     sp_RbVal l = fx_eval(f, o->left);
     if (L.ctl != FX_CTL_NONE || sp_poly_truthy(l)) return l;
     return fx_eval(f, o->right);
-  }
-  case PM_IF_NODE: {
-    const pm_if_node_t *i = (const pm_if_node_t *)n;
-    sp_RbVal c = fx_eval(f, i->predicate);
-    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    if (sp_poly_truthy(c)) return fx_eval_stmts(f, i->statements);
-    return i->subsequent ? fx_eval(f, i->subsequent) : sp_box_nil();
   }
   case PM_UNLESS_NODE: {
     const pm_unless_node_t *u = (const pm_unless_node_t *)n;
@@ -5967,8 +5947,6 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     }
     return sp_box_nil();
   }
-  case PM_CALL_NODE:
-    return fx_call(f, (const pm_call_node_t *)n);
   case PM_CALL_OPERATOR_WRITE_NODE:
     return fx_call_op_write(f, (const pm_call_operator_write_node_t *)n);
   case PM_INDEX_OPERATOR_WRITE_NODE:
@@ -6012,8 +5990,6 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_CALL_OR_WRITE_NODE:
   case PM_CALL_AND_WRITE_NODE:
     return fx_call_logic_write(f, n);
-  case PM_SELF_NODE:
-    return f->self;
   case PM_CLASS_NODE: {
     const pm_class_node_t *c = (const pm_class_node_t *)n;
     return fx_class_def(f, c->constant_path, c->superclass, c->body, &c->locals, 0);
@@ -6077,8 +6053,6 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     fx_cvar_set(c, name, v);
     return v;
   }
-  case PM_INSTANCE_VARIABLE_READ_NODE:
-    return fx_ivar_get_c(f->self, fx_sym(((const pm_instance_variable_read_node_t *)n)->name), &fx_side(n)->ivar);
   case PM_INSTANCE_VARIABLE_WRITE_NODE: {
     const pm_instance_variable_write_node_t *w = (const pm_instance_variable_write_node_t *)n;
     sp_RbVal v = fx_eval(f, w->value);
@@ -6205,5 +6179,43 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_end_block(f, n);
   default:
     fx_unsupported(n, "node");
+  }
+}
+
+/* Keep frequent nodes out of the larger evaluator's stack frame. */
+static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+  case PM_CALL_NODE:
+    return fx_call(f, (const pm_call_node_t *)n);
+  case PM_LOCAL_VARIABLE_READ_NODE: {
+    const pm_local_variable_read_node_t *r = (const pm_local_variable_read_node_t *)n;
+    return *fx_local_cached(f, n, r->name, r->depth, 0);
+  }
+  case PM_STATEMENTS_NODE:
+    return fx_eval_stmts(f, (const pm_statements_node_t *)n);
+  case PM_PARENTHESES_NODE: {
+    const pm_node_t *b = ((const pm_parentheses_node_t *)n)->body;
+    return b ? fx_eval(f, b) : sp_box_nil();
+  }
+  case PM_INTEGER_NODE:
+    return fx_integer(&((const pm_integer_node_t *)n)->value);
+  case PM_FLOAT_NODE:
+    return sp_box_float(((const pm_float_node_t *)n)->value);
+  case PM_SELF_NODE:
+    return f->self;
+  case PM_TRUE_NODE: return sp_box_bool(1);
+  case PM_FALSE_NODE: return sp_box_bool(0);
+  case PM_NIL_NODE: return sp_box_nil();
+  case PM_INSTANCE_VARIABLE_READ_NODE:
+    return fx_ivar_get_c(f->self, fx_sym(((const pm_instance_variable_read_node_t *)n)->name), &fx_side(n)->ivar);
+  case PM_IF_NODE: {
+    const pm_if_node_t *i = (const pm_if_node_t *)n;
+    sp_RbVal c = fx_eval(f, i->predicate);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (sp_poly_truthy(c)) return fx_eval_stmts(f, i->statements);
+    return i->subsequent ? fx_eval(f, i->subsequent) : sp_box_nil();
+  }
+  default:
+    return fx_eval_slow(f, n);
   }
 }

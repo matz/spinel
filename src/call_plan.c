@@ -13996,6 +13996,12 @@ static CplanClassHook ct_made_helper(Compiler *c, int cls, const char *name) {
   return mi < 0 || ml.def_class < 0 ? (CplanClassHook){ -1, -1 } : (CplanClassHook){ mi, ml.def_class };
 }
 /* See call_plan.h. */
+int cplan_conv_mm_made(Compiler *c, int cls, const char *name) {
+  char hn[64];
+  snprintf(hn, sizeof hn, "__mmc %s", name);
+  return ct_made_helper(c, cls, hn).mi >= 0;
+}
+/* See call_plan.h. */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name) {
   CplanClassHook none = { -1, -1 };
   if (!c->has_conv_mm) return none;
@@ -40161,17 +40167,30 @@ static int def_before_call_runs(Compiler *c, int id, int node) {
 }
 /* See call_plan.h. */
 int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how) {
-  if (cls < 0 || cls >= c->nclasses || core_method_vis("Enumerable", name, 0, NULL) <= 0 || !comp_enum_reaches(c, cls)) return -1;
+  int module = (how & EVG_MODULE) != 0;
+  if (core_method_vis("Enumerable", name, 0, NULL) <= 0 ||
+      (!module && (cls < 0 || cls >= c->nclasses || !comp_enum_reaches(c, cls)))) return -1;
+  if (ct_pin_find(c, id)) return -1;   /* (an arm of the versions' own entry: its version is told) */
   VerIds at = {0};
   DispArm *arm = NULL;
   char (*sel)[32] = NULL;
   int n = 0, late = 0, test = -1;
-  for (int k = cls, d = 0; k >= 0 && d < c->nclasses && comp_enum_reaches(c, k); k = c->classes[k].parent, d++) {
-    if (comp_enum_prepended(c, k)) goto done;
+  /* (the classes from cls up, then a reopening of Enumerable itself, whose defs stand in place of the builtin's: not
+     one behind a def that is there at every call) */
+  int en = elab_module_named(c, "Enumerable"), sure = 0;
+  if (en >= c->nclasses) en = -1;
+  for (int k = module ? en : cls, d = 0; k >= 0 && d <= c->nclasses; d++) {
+    int mod = k == en;
+    if (mod ? sure : comp_enum_prepended(c, k)) { if (mod) break; goto done; }
+    int next = mod ? -1 : c->classes[k].parent;
+    if (!mod && (next < 0 || !comp_enum_reaches(c, next))) next = en;
+    int at_k = k;
+    k = next;
     ElabVersion own[VER_MAX_ARMS];
-    int nv = elab_history_versions(c, k, 0, name, own, VER_MAX_ARMS);
+    int nv = elab_history_versions(c, at_k, 0, name, own, VER_MAX_ARMS);
     if (nv < 0) goto done;
     if (!nv) continue;
+    int n0 = n, may_any = 0;
     arm = sp_xrealloc(arm, sizeof *arm * (size_t)(n + nv));
     sel = sp_xrealloc(sel, 32 * (size_t)(n + nv));
     for (int i = 0; i < nv; i++) {
@@ -40179,12 +40198,17 @@ int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int
       if (v->body || v->arm1 || v->may == LR_MAY_IN || v->cut || v->gate || v->unplaced ||
           (v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD && v->kind != LR_ALIAS && v->kind != LR_UNDEF && v->kind != LR_REMOVE)) goto done;
       if ((how & EVG_UNDEF) && v->kind != LR_UNDEF && v->kind != LR_REMOVE) goto done;
-      late |= (!v->early && !def_opens_class(c, k, v->node) && !def_before_call_runs(c, id, v->node)) || (v->kind == LR_UNDEF && (how & EVG_BOXED));
+      int may = !v->early && (mod || !def_opens_class(c, at_k, v->node)) && !def_before_call_runs(c, id, v->node);
+      may_any |= may;
+      late |= may || (v->kind == LR_UNDEF && (how & EVG_BOXED));
+      sure |= !may && !v->may && v->kind != LR_UNDEF && v->kind != LR_REMOVE;
       if (v->kind == LR_REMOVE) continue;
       ver_cell_name(own[i].cell, sel[n]);
       arm[n++] = (DispArm){ NULL, own[i].n, name, own[i].cell + 1, 0 };
     }
-    ver_ids_add(&at, k);
+    /* (a reopening of Enumerable that has run by every call: the copy of its method answers behind the test) */
+    if (mod && !may_any) { n = n0; continue; }
+    ver_ids_add(&at, at_k);
   }
   if (!late || !n) goto done;
   if (!(how & EVG_BUILD)) { test = 0; goto done; }

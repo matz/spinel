@@ -663,6 +663,44 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   return 1;
 }
 
+/* A single element follows the live Array. Larger combinations use the
+   original elements even when the block changes the receiver. */
+static int fx_array_combination(sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  sp_int k = sp_poly_arg_int_chk(argv[0]);
+  sp_int n = sp_poly_length(r);
+  *out = r;
+  if (k < 0 || k > n) return 1;
+  if (k == 1) {
+    for (sp_int i = 0; i < sp_poly_length(r); i++) {
+      sp_PolyArray *row = sp_PolyArray_new();
+      SP_GC_ROOT(row);
+      sp_PolyArray_push(row, sp_poly_arr_get(r, i));
+      fx_y1(blk, sp_box_poly_array(row));
+      FX_STOP();
+    }
+    return 1;
+  }
+  sp_PolyArray *items = k ? fx_seq_array(r) : NULL;
+  SP_GC_ROOT(items);
+  sp_IntArray *at = sp_IntArray_new();
+  SP_GC_ROOT(at);
+  for (sp_int i = 0; i < k; i++) sp_IntArray_push(at, i);
+  for (;;) {
+    sp_PolyArray *row = sp_PolyArray_new();
+    SP_GC_ROOT(row);
+    for (sp_int i = 0; i < k; i++) sp_PolyArray_push(row, items->data[sp_IntArray_get(at, i)]);
+    fx_y1(blk, sp_box_poly_array(row));
+    FX_STOP();
+    /* Advance the rightmost index with room and reset the suffix. */
+    sp_int j = k - 1;
+    while (j >= 0 && sp_IntArray_get(at, j) == n - k + j) j--;
+    if (j < 0) return 1;
+    sp_int next = sp_IntArray_get(at, j) + 1;
+    for (sp_int i = j; i < k; i++) sp_IntArray_set(at, i, next++);
+  }
+}
+
 /* The methods of an Array or a Range that take a block. */
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
@@ -685,6 +723,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = r;
     return 1;
   }
+  if (FX_IS("combination") && fx_is_array(r)) return fx_array_combination(r, argc, argv, blk, out);
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,

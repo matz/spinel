@@ -68442,6 +68442,94 @@ int desugar_own_class_eval(Compiler *c) {
   return changed;
 }
 
+/* ---- a bare call in the body of a builtin class ----
+ *
+ *   class Module; def hi(a) = p([self, a]); end          (or class Object; def self.hi(a) = ...)
+ *   class Integer; hi 1; end                             -> class Integer; Integer.hi 1; end
+ *
+ * The plan looks a name up from a class of the program's to Object and Module, but a builtin class it reopens has no
+ * parent there: the call was no statement that runs. One the class can answer itself keeps its form. */
+/* The def by which class or module body `body` defines nm for its instances (side 0) or itself (side 1), where nothing
+   there may hide it; 0 for none */
+static int cbc_defines(const NodeTable *nt, int body, const char *nm, int side) {
+  int n = 0, hit = 0; const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, b[i]);
+    const char *cn = nt_str(nt, b[i], "name");
+    if (k == NK_DefNode && sp_streq(cn, nm)) {
+      int r = nt_ref(nt, b[i], "receiver");
+      if (side ? r >= 0 && nt_kind(nt, r) == NK_SelfNode : r < 0) hit = b[i];
+    }
+    else if (k == NK_SingletonClassNode && side && nt_kind(nt, nt_ref(nt, b[i], "expression")) == NK_SelfNode) {
+      int d = cbc_defines(nt, nt_ref(nt, b[i], "body"), nm, 0);
+      if (d) hit = d;
+    }
+    else if (k == NK_CallNode && cn && (visibility_of_name(cn) || class_method_vis_of_name(cn))) return 0;
+  }
+  return hit;
+}
+/* Does the body extend itself, whose module may answer any name? */
+static int cbc_extends(const NodeTable *nt, int body) {
+  int n = 0; const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (nt_kind(nt, b[i]) == NK_CallNode && is_extend_name(nt_str(nt, b[i], "name"))) return 1;
+  return 0;
+}
+/* The class or module header n opens at the top level is named nm */
+static int cbc_named(const NodeTable *nt, int n, const char *nm) {
+  const char *cn = class_def_opens_frame(nt, n) ? class_def_name(nt, n) : NULL;
+  return cn && sp_streq(cn, nm);
+}
+/* The calls under n that run on the body's self and whose name only a class of every class answers, given receiver cn */
+static int cbc_walk(Compiler *c, NodeTable *nt, int n, const char *cn, int module) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+  int changed = 0, ch;
+  const char *nm = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  int undef = nm && is_undef_method_name(nm);
+  if (nm && *nm && (undef || !(builtin_method_known("Module", nm) || builtin_method_known("Class", nm) || builtin_method_known("Kernel", nm)))) {
+    int own = 0, every = 0, d = 0;
+    for (int m = 0; m < 2; m++)
+      NT_FOREACH_KIND(nt, m ? NK_ModuleNode : NK_ClassNode, h) {
+        int body = class_def_body(nt, h);
+        if (cbc_named(nt, h, cn)) own |= nt_subtree_has_kind(nt, body, NK_SingletonClassNode) || cb_body_defs(nt, body, nm) || cb_body_defs(nt, body, "method_missing") || cbc_extends(nt, body);
+        else if (!m && !module && cbc_named(nt, h, "Object")) d = cbc_defines(nt, body, nm, 1);
+        else if (!m && (cbc_named(nt, h, "Module") || (!module && cbc_named(nt, h, "Class")))) d = cbc_defines(nt, body, nm, 0);
+        /* (undef_method is Module's own ahead of the def) */
+        if (d && !(undef && qc_written_before(nt, n, d))) every = 1;
+        d = 0;
+      }
+    if (every && !own) {
+      int r = fwd_new_node_like(nt, n, "ConstantReadNode");
+      nt_node_set_str(nt, r, "name", cn);
+      nt_node_set_ref(nt, n, "receiver", r);
+      changed = 1;
+    }
+  }
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) changed |= cbc_walk(c, nt, ch, cn, module);
+  return changed;
+}
+int desugar_core_body_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int roots = 0, changed = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, h)
+    if (!ext_def_in_builtins(nt, h) && (cbc_named(nt, h, "Object") || cbc_named(nt, h, "Module") || cbc_named(nt, h, "Class"))) roots = 1;
+  if (!roots) return 0;
+  for (int m = 0; m < 2; m++)
+    NT_FOREACH_KIND(nt, m ? NK_ModuleNode : NK_ClassNode, h) {
+      const char *cn = class_def_opens_frame(nt, h) && !ext_def_in_builtins(nt, h) ? class_def_name(nt, h) : NULL;
+      int cp = nt_ref(nt, h, "constant_path");
+      if (!cn || nt_kind(nt, cp) != NK_ConstantReadNode || !is_builtin_reopen(cn) || cbc_named(nt, h, "Object") || cbc_named(nt, h, "Module") ||
+          cbc_named(nt, h, "Class")) continue;
+      char name[128];
+      snprintf(name, sizeof name, "%s", cn);
+      int body = class_def_body(nt, h), ch;
+      for (NtChildIter it = nt_children(nt, body); body >= 0 && nt_child_next(nt, &it, &ch);) changed |= cbc_walk(c, nt, ch, name, m);
+    }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* ---- a class_eval of definitions on classes the source names ----
  *
  *   [A, B::C].each do |k|

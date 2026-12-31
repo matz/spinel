@@ -70,6 +70,7 @@ VALUE sp_cext_to_str(VALUE, VALUE);
 typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
 typedef rb_block_call_func *rb_block_call_func_t;
 VALUE rb_proc_new(rb_block_call_func_t, VALUE);
+void rb_set_end_proc(void (*)(VALUE), VALUE);
 VALUE rb_block_call(VALUE, ID, int, const VALUE *, rb_block_call_func_t, VALUE);
 VALUE rb_iv_get(VALUE, const char *);
 VALUE rb_iv_set(VALUE, const char *, VALUE);

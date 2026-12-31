@@ -79,8 +79,12 @@ static int g_ucobs_cap = 0;
 static unsigned char *g_ucemit = NULL;
 static int g_ucemit_cap = 0;
 /* ... and outside a probe: a call a probe tried and dropped was not
-   emitted, and its refusal was never reported (the refusal shadow) */
+   emitted, and its refusal was never reported (the refusal shadow).
+   Log each 0 -> 1 transition so EmitUnitState rollback clears nodes from
+   abandoned units/statements without touching earlier committed ones. */
 static unsigned char *g_ucemit_np = NULL;
+static int *g_ucemit_np_log = NULL;
+static int g_ucemit_np_n = 0, g_ucemit_np_cap = 0;
 
 void ucall_emitted(int id) {
   if (id < 0) return;
@@ -94,7 +98,15 @@ void ucall_emitted(int id) {
     g_ucemit_cap = ncap;
   }
   if (!g_ucemit[id]) g_ucemit[id] = 1;
-  if (!g_unsup.probe) g_ucemit_np[id] = 1;
+  if (!g_unsup.probe && !g_ucemit_np[id]) {
+    g_ucemit_np[id] = 1;
+    SP_VEC_ENSURE(g_ucemit_np_log, g_ucemit_np_cap, g_ucemit_np_n + 1, 64);
+    g_ucemit_np_log[g_ucemit_np_n++] = id;
+  }
+}
+int ucall_emitted_mark(void) { return g_ucemit_np_n; }
+void ucall_emitted_rollback(int mark) {
+  while (g_ucemit_np_n > mark) g_ucemit_np[g_ucemit_np_log[--g_ucemit_np_n]] = 0;
 }
 void ucall_refused(int id) {
   ucall_emitted(id);
@@ -335,7 +347,10 @@ static void refuse_report(Compiler *c) {
     else feat++;
   }
   for (int id = 0; id < n; id++) {
-    if (seen[id] || nt_kind(c->nt, id) != NK_CallNode) continue;
+    NodeKind nk = nt_kind(c->nt, id);
+    if (seen[id] || (nk != NK_CallNode && nk != NK_SuperNode && nk != NK_ForwardingSuperNode &&
+                     nk != NK_UndefNode && nk != NK_AliasMethodNode))
+      continue;
     const CallPlan p = cplan_refuse(c, id);
     if (p.dispatch != CP_REFUSE) continue;
     if (id < g_ucemit_cap && g_ucemit_np[id]) {
@@ -363,6 +378,7 @@ static void refuse_at(Compiler *c, int id) {
   g_rf_node = id;
 }
 static void refuse_observe(const char *msg) {
+  if (!msg) { g_rf_node = -1; return; }
   if (!g_rfc || g_rf_node < 0) return;
   SP_VEC_ENSURE(g_rfobs, g_rfobs_cap, g_nrfobs + 1, 16);
   g_rfobs[g_nrfobs].id = g_rf_node;
@@ -7045,7 +7061,7 @@ static int read_is_held(Compiler *c, int node) {
     if (call_is_field_read(c, node)) return 1;
     const char *nm = nt_str(nt, node, "name");
     int ac; const int *av = nt_call_args(nt, node, &ac);
-    if (!nm || !sp_streq(nm, "[]") || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
+    if (!nm || !is_aref_name(nm) || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
         !(ty_is_array(repr_as_ty(c, recv)) || ty_is_obj_array(repr_as_ty(c, recv))) ||
         repr_as_ty(c, av[0]) != TY_INT || cplan_array_index_is_own(c))
       return 0;
@@ -7890,7 +7906,7 @@ static int class_is_allocated(Compiler *c, int cid) {
     int overridden = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *nm = nt_str(nt, u, "name");
-      if (!nm || !sp_streq(nm, "allocate")) continue;
+      if (!nm || !is_allocate_name(nm)) continue;
       int r = nt_ref(nt, u, "receiver");
       int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
       if (rc < 0) any = 1;

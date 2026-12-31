@@ -79,3 +79,16 @@ sleep(0.001) until CxlSample.waiting?
 thread.raise(RuntimeError, 'native I/O interrupted')
 thread.join
 raise 'native I/O raise was lost' unless raised
+CxlSample.reset
+ensured = false
+thread = Thread.new do
+  begin
+    CxlSample.wait_process
+  ensure
+    ensured = true
+  end
+end
+sleep(0.001) until CxlSample.waiting?
+thread.kill
+thread.join
+raise 'process unblock skipped ensure' unless ensured

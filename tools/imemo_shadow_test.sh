@@ -27,13 +27,17 @@ gen hash_store_boxed 64 h.rb
 set -- "$tmp/g.rb" "$tmp/s.rb" "$tmp/k.rb" "$tmp/h.rb" "$@"
 [ -f build/optcarrot-single.rb ] && set -- "$@" build/optcarrot-single.rb
 
-for f in "$@"; do
-  o=$(SPINEL_IMEMO=shadow "$SPINEL" -c -o "$tmp/o.c" "$f" 2>&1)
+check_program() {
+  f=$1
+  shift
+  o=$(SPINEL_IMEMO=shadow "$SPINEL" "$@" -c -o "$tmp/o.c" "$f" 2>&1)
   r=$(printf '%s\n' "$o" | sed -n 's/^imemo-shadow: [0-9]* kept answers, \([0-9]*\) differ$/\1/p')
   if [ "$r" != 0 ]; then
     echo "imemo-shadow-test: FAIL ($f: ${r:-no report})"
     printf '%s\n' "$o" | grep 'kept .*, fresh' | head -n 5
     ok=0
   fi
-done
+}
+for file in "$@"; do check_program "$file"; done
+check_program test/struct_dig_multi_key.rb --int-overflow=promote
 if [ "$ok" -eq 1 ]; then echo "imemo-shadow-test: pass"; else exit 1; fi

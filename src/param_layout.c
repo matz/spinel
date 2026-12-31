@@ -471,7 +471,7 @@ int bam_variadic_kernel(const Compiler *c, const Scope *m) {
   if (nt_ref(nt, bb[0], "receiver") >= 0) return 0;
   const char *nm = nt_str(nt, bb[0], "name");
   if (!nm) return 0;
-  return sp_streq(nm, "puts") || sp_streq(nm, "print") || sp_streq(nm, "p") ||
+  return is_puts_name(nm) || sp_streq(nm, "print") || sp_streq(nm, "p") ||
          sp_streq(nm, "pp") || sp_streq(nm, "Rational") || sp_streq(nm, "Complex");
 }
 

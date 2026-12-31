@@ -1611,6 +1611,11 @@ static const char *poly_owner_of(const char *cls, const char *sym) {
   if (own && !sp_streq(own, "Kernel") && !sp_streq(own, "BasicObject")) return own;
   return builtin_instance_method_known(cls, sym) ? cls : own;
 }
+static void arm_owner_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
+  (void)a; (void)ud;
+  if (mi >= 0) emit_method_owner_class(c, -1, mi, 0, b);
+  else buf_puts(b, "SP_CLASS_NIL");
+}
 static void method_owner_table(Compiler *c, const void *ud, int tbr, Buf *b) {
   const RecvTableArgs *x = ud;
   int mi = x->mi, site = x->site;
@@ -1633,9 +1638,12 @@ static void method_owner_table(Compiler *c, const void *ud, int tbr, Buf *b) {
   CplanClassArm *arms = site >= 0 ? cplan_capture_class_arms(c, site, sym, &na) : NULL;
   for (int i = 0; i < na; i++) {
     int accessor = arms[i].kind == CP_CARM_WRITER || arms[i].kind == CP_CARM_READER;
-    if (!accessor && (arms[i].kind != CP_CARM_METHOD || arms[i].mi < 0)) continue;
+    int entry = arms[i].kind == CP_CARM_ENTRY && arms[i].mi >= 0;
+    if (!accessor && !entry && (arms[i].kind != CP_CARM_METHOD || arms[i].mi < 0)) continue;
     emit_bam_cls_test(c, tbr, arms[i].cls, b); buf_puts(b, " ? ");
-    if (accessor) {
+    /* (a version only the run time picks: the owner of the one in force at the capture) */
+    if (entry) emit_arm_value(c, site, &arms[i], arm_owner_fn, NULL, b);
+    else if (accessor) {
       CplanAccessor acc;
       cplan_accessor_met(c, site, arms[i].cls, sym, &acc);
       buf_printf(b, "((sp_Class){%d, NULL})", acc.owner >= 0 ? acc.owner : arms[i].cls);
@@ -3218,8 +3226,8 @@ static CplanClassArm *capture_self_cls_arms(Compiler *c, int mn, int umi, const 
    inherited root method at the capture, or NameError where none answers; an instance of a
    class of the program on the instance side through the arms the plan
    gives the capture (cplan_capture_class_arms: a def's owner, an accessor's
-   class). A version entry among the arms leaves the call as it was (0): its
-   owner is a run-time test of its cells. A receiver that is neither (a
+   class). A version entry's owner is
+   the one the maker stamped, by the cells as they were then. A receiver that is neither (a
    builtin's) raises NotImplementedError: its owner is a class no fact names.
    1 when emitted. */
 static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int recv, Buf *b) {
@@ -3234,8 +3242,10 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
   if (!((rr.kind == RK_STRUCT && rr.as_ty == TY_CLASS) || rr.kind == RK_BOXED)) return 0;
   int na = 0;
   CplanClassArm *arms = rr.kind == RK_BOXED ? cplan_capture_class_arms(c, mn, sym, &na) : NULL;
+  /* (a version entry's is the one the maker stamped, method_owner_table) */
+  int stamped = target >= 0 && bam_poly_wrapper(c, target) && method_owner_unstamped(c, mn, target, 0);
   for (int i = 0; i < na; i++)
-    if (arms[i].kind == CP_CARM_ENTRY || (arms[i].kind == CP_CARM_METHOD && arms[i].mi < 0)) { free(arms); return 0; }
+    if ((arms[i].kind == CP_CARM_ENTRY && !stamped) || (arms[i].kind != CP_CARM_READER && arms[i].kind != CP_CARM_WRITER && arms[i].mi < 0)) { free(arms); return 0; }
   int tr = ++g_tmp, tv = ++g_tmp, to = ++g_tmp;
   buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_BoundMethod", recv, tr, " ", b);
   buf_printf(b, "sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : _t%d->self_kind == SP_BM_SELF_CLASS ? sp_box_class(sp_bm_self_class(_t%d)) : sp_box_nil(); sp_Class _o%d = SP_CLASS_NIL; if (_t%d.tag == SP_TAG_CLASS) { switch (sp_unbox_class(_t%d).cls_id) {", tv, tr, tr, tr, tr, to, tv, tv);
@@ -3271,6 +3281,7 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
   for (int i = 0; i < na; i++) {
     buf_printf(b, " case %d: _o%d = ", arms[i].cls, to);
     if (arms[i].kind == CP_CARM_METHOD) emit_method_owner_class(c, mn, arms[i].mi, 0, b);
+    else if (arms[i].kind == CP_CARM_ENTRY) buf_printf(b, "sp_bm_owner(_t%d)", tr);
     else {
       CplanAccessor acc;
       cplan_accessor_met(c, mn, arms[i].cls, sym, &acc);
@@ -4290,7 +4301,7 @@ static void emit_proc_call_arm(Compiler *c, int id, Buf *b, const NodeTable *nt,
                         : nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name")
                         : "call";
   int spread_recv = -1, spread_args = -1;
-  char kwp[24];
+  char kwp[56];
   if (call_args_need_spread(nt, argv, argc)) {
     Buf pr = expr_buf(c, recv);
     spread_recv = ++g_tmp;
@@ -5763,7 +5774,7 @@ static void emit_method_capture(Compiler *c, int id, Buf *b, const NodeTable *nt
 
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
   if (capture < 0 && emit_boxed_class_instance_method(c, id, name, recv, argc, b)) return 1;
-  if (capture < 0 && sp_streq(name, "bind") && emit_bind_held(c, id, recv, argv, argc, b)) return 1;
+  if (capture < 0 && is_bind_name(name) && emit_bind_held(c, id, recv, argv, argc, b)) return 1;
   MethodObjOp mop = lookup_method_obj_op(name);
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */
   if (mop == MOBJ_OP_INSTANCE_METHOD && method_sym_arg(c, id) != NULL && capture >= 0) {
@@ -6606,7 +6617,7 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
      spread dispatches on the value's class (sp_poly_callable_spread): reading
      it as an sp_Proc made a Method call segfault (#3178, #4395). */
   if (call_args_need_spread(nt, argv, argc)) {
-    char kwp[24];
+    char kwp[56];
     int ta = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
     int tblk = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
     /* (a yielder's step of the spread values, as the hoisted arguments' below (yb): the spread holds the

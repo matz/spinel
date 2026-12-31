@@ -7982,7 +7982,7 @@ static void emit_pm_nomatch_raise(Compiler *c, PmCx *px, int pred, int pat, int 
   }
   if (!walk) {
     emit_indent(b, indent);
-    buf_printf(b, "sp_pm_raise_nomatch(%s, NULL, 0);\n", sb.p);
+    buf_printf(b, pat < 0 ? "sp_pm_raise_unmatched(%s);\n" : "sp_pm_raise_nomatch(%s, NULL, 0);\n", sb.p);
     free(sb.p);
     return;
   }

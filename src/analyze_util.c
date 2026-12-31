@@ -8178,6 +8178,10 @@ static NtWalkAction hash_new_body_needs_frame_cb(const NodeTable *nt, int id, in
   if (is_hash_new_block(nt, id))
     return hash_new_block_is_proc(u->c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
   if (ty_k == NK_CallNode && a_proc_create_or_lifted(u->c, id)) return NT_WALK_STOP;
+  /* a yield runs the block of the method that made the hash, which only a proc can hold */
+  if (ty_k == NK_YieldNode) return NT_WALK_STOP;
+  /* (nor has the bare function the block that block_given? asks for) */
+  if (ty_k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str_is(nt, id, "name", "block_given?")) return NT_WALK_STOP;
   return NT_WALK_CONTINUE;
 }
 static int hash_new_body_needs_frame(Compiler *c, int id, const char *hp, const char *kp) {

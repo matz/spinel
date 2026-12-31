@@ -24029,6 +24029,8 @@ static int call_yields_inside_lifted_body(Compiler *c, int id) {
      blk.nil?` is that callee, and campfire's `yield response` inside the
      block it is given raised LocalJumpError (#4438). */
   if (a_block_is_lifted(c, id)) return 1;
+  /* and for one its consumer keeps as a proc: a Hash's default, an at_exit or trap handler */
+  if (is_handler_proc_block(c, id)) return 1;
   /* and for a block the call also hands on as a proc beside its inline
      walk: a boxed receiver's `each { yield x }` that may hold a
      collector's or a generator's Enumerator (an_each_collector_arm) */

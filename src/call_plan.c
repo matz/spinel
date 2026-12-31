@@ -42728,7 +42728,7 @@ int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class
 /* See call_plan.h. */
 int cplan_class_value_falls_back(Compiler *c, int id, const char *name) {
   if (!name || is_new_name(name) || is_name_reader(name) || is_respond_to_name(name) || is_send_family(name) ||
-      is_instance_eval_family(name) || is_class_eval_family(name) || sp_streq(name, "instance_variables") || !isalpha((unsigned char)name[0])) return 0;
+      is_instance_eval_family(name) || is_class_eval_family(name) || !isalpha((unsigned char)name[0])) return 0;
   if (core_method_vis("Class", name, 1, NULL) != 1) return 0;
   int ncc = 0;
   if (!comp_cmethod_candidates(c, name, &ncc) || !ncc) return 0;

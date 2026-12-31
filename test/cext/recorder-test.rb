@@ -86,6 +86,8 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   check(defs.count { |d| d["kind"] == "method" } == 7, "method definitions")
   check(defs.select { |d| d.key?("function") }.map { |d| d["function"] } == (0..7).to_a, "function binding order")
   constants = defs.select { |d| d["kind"] == "constant" }.to_h { |d| [d["name"], d["value"]] }
+  check(constants["LOW"] == {"type"=>"integer", "value"=>-(2**63)}, "signed minimum")
+  check(constants["HIGH"] == {"type"=>"integer", "value"=>2**64 - 1}, "unsigned maximum")
   check(constants["ANSWER"] == {"type"=>"integer", "value"=>42}, "macro-defined constant")
   check(constants["SAME"]["value"] == true, "reopened module identity")
   check(constants["BYTES"]["hex"] == "7800ff", "binary/NUL string data")

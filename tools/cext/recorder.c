@@ -13,6 +13,7 @@ typedef struct Node {
     char *name, *bytes;
     size_t length;
     int module, frozen, exported, opaque, structure;
+    char *integer;
     char *superclass;
     unsigned index;
     struct Node *next;
@@ -254,7 +255,7 @@ VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 /* Not refused as runtime state: the bridge's own Init makes the value (UTF-8 there); this records the bytes. */
 VALUE rb_utf8_str_new(const char *s, long len) { return rb_str_new(s,len); }
 VALUE rb_utf8_str_new_cstr(const char *s) { return rb_str_new_cstr(s); }
-VALUE rb_str_freeze(VALUE v) { Node *n = node(v,"rb_str_freeze"); if (n->name || n->opaque) refuse("rb_str_freeze","expected string"); if (n->exported && !n->frozen) refuse("rb_str_freeze","freeze string constants before defining them"); n->frozen=1; return v; }
+VALUE rb_str_freeze(VALUE v) { Node *n = node(v,"rb_str_freeze"); if (!n->bytes) refuse("rb_str_freeze","expected string"); if (n->exported && !n->frozen) refuse("rb_str_freeze","freeze string constants before defining them"); n->frozen=1; return v; }
 void rb_const_set(VALUE owner,ID id,VALUE value) {
     rb_define_const(owner,rb_id2name(id),value);
 }
@@ -271,6 +272,7 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
         Node *x=node(v,"rb_define_const"); x->exported=1;
         if (x->opaque==T_OBJECT) refuse("rb_define_const","opaque Object constants are outside the recorder subset");
         if (x->opaque) quoted(events,"object");
+        else if (x->integer) { quoted(events,"integer"); fprintf(events,",\"value\":%s",x->integer); }
         else if (x->name) { quoted(events,"reference"); field("value",x->name); }
         else { quoted(events,"string"); fputs(",\"hex\":\"",events); for(size_t i=0;i<x->length;i++) fprintf(events,"%02x",(unsigned char)x->bytes[i]); fputc('"',events); fprintf(events, ",\"object\":%u,\"frozen\":%s", x->index, x->frozen ? "true" : "false"); }
     }
@@ -516,7 +518,13 @@ int rb_type(VALUE v) {
     return n->module ? T_MODULE : T_CLASS;
 }
 VALUE rb_Integer(VALUE v) { (void)v;DENIED("rb_Integer"); }
-VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }
+VALUE rb_ll2inum(long long n) {
+    if (n>=RUBY_FIXNUM_MIN && n<=RUBY_FIXNUM_MAX) return INT2FIX(n);
+    Node *x=new_node();
+    x->integer=alloc(32);
+    snprintf(x->integer,32,"%lld",n);
+    return (VALUE)x;
+}
 /* Init constructs the Float at runtime, including values JSON cannot represent. */
 VALUE rb_float_new(double n) {
     (void)n;
@@ -623,7 +631,13 @@ VALUE rb_uint2big(uintptr_t n) { (void)n;DENIED("rb_uint2big"); }
 VALUE rb_big_norm(VALUE v) { (void)v;DENIED("rb_big_norm"); }
 VALUE rb_dbl2big(double d) { (void)d;DENIED("rb_dbl2big"); }
 VALUE rb_big2str(VALUE v,int base) { (void)v;(void)base;DENIED("rb_big2str"); }
-VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
+VALUE rb_ull2inum(unsigned long long n) {
+    if (n<=(unsigned long long)RUBY_FIXNUM_MAX) return INT2FIX(n);
+    Node *x=new_node();
+    x->integer=alloc(32);
+    snprintf(x->integer,32,"%llu",n);
+    return (VALUE)x;
+}
 VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
 VALUE rb_Rational(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_Rational"); }

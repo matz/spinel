@@ -18,6 +18,8 @@ void Init_sample(void) {
     rb_define_attr(c, "data", 1, 1);
     rb_define_alias(c, "result", "answer");
     CONSTANT(m, ANSWER, 42);
+    rb_define_const(m, "LOW", LL2NUM(-9223372036854775807LL - 1));
+    rb_define_const(m, "HIGH", ULL2NUM(~0ULL));
     rb_define_const(m, "NOTHING", Qnil);
     rb_define_const(m, "YES", Qtrue);
     rb_define_const(m, "NO", Qfalse);

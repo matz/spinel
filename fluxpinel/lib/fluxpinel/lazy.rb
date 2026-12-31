@@ -63,7 +63,7 @@ class Enumerator
           end
         end
         yield buf unless buf.empty?
-        self
+        @lazy
       end
     end
 
@@ -82,7 +82,7 @@ class Enumerator
           buf.shift if buf.size > @n
           yield buf.dup if buf.size == @n
         end
-        self
+        @lazy
       end
     end
 
@@ -110,7 +110,7 @@ class Enumerator
           prev = v
         end
         yield run if run
-        self
+        nil
       end
     end
 
@@ -286,12 +286,15 @@ class Enumerator
       end
     end
 
-    def each_with_index(&b)
+    # With a block, each_with_index, each_slice and each_cons run it at once.
+    def each_with_index
+      if block_given?
+        i = -1
+        return each { |*vs| yield(vs.size > 1 ? vs : vs[0], i += 1) }
+      end
       __fx_stage(:each_with_index, [], :same) do |_|
         i = -1
-        if b then ->(v) { b.call(v, i += 1); v }
-        else ->(v) { [v, i += 1] }
-        end
+        ->(v) { [v, i += 1] }
       end
     end
 
@@ -341,14 +344,20 @@ class Enumerator
       end
     end
 
-    def each_slice(n)
+    def each_slice(n, &b)
       raise ArgumentError, "invalid slice size" if n <= 0
-      __fx_resource(Slices.new(self, n), :each_slice, [n])
+      source = Slices.new(self, n)
+      return __fx_resource(source, :each_slice, [n]) unless b
+      source.each(&b)
+      self
     end
 
-    def each_cons(n)
+    def each_cons(n, &b)
       raise ArgumentError, "invalid size" if n <= 0
-      __fx_resource(Windows.new(self, n), :each_cons, [n])
+      source = Windows.new(self, n)
+      return __fx_resource(source, :each_cons, [n]) unless b
+      source.each(&b)
+      self
     end
 
     def chunk_while(&b)

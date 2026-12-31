@@ -5313,6 +5313,13 @@ sp_IntArray *sp_poly_winsize_arg(sp_RbVal v) {
   return a;
 }
 
+static sp_int sp_missing_to_int(sp_RbVal v) {
+  sp_raise_cls("TypeError",
+               sp_sprintf("no implicit conversion of %s into Integer",
+                          sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)v.cls_id) : "Object"));
+  return 0;
+}
+
 sp_int sp_poly_arg_int_obj(sp_RbVal v) {
   if (v.v.p && sp_obj_to_int_fn) {
     int ok = 0;
@@ -5320,10 +5327,7 @@ sp_int sp_poly_arg_int_obj(sp_RbVal v) {
     sp_int r = sp_obj_to_int_fn((int)v.cls_id, v.v.p, &ok);
     if (ok) return r;
   }
-  sp_raise_cls("TypeError",
-               sp_sprintf("no implicit conversion of %s into Integer",
-                          sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)v.cls_id) : "Object"));
-  return 0;
+  return sp_missing_to_int(v);
 }
 
 sp_String *sp_poly_arg_str_obj(sp_RbVal v) {
@@ -28935,15 +28939,30 @@ sp_PolyPolyHash *sp_IntStrHash_invert(sp_IntStrHash *h) {
   return r;
 }
 
+/* Keep #to_int boxed until NUM2RLIM can apply the platform's range.
+   In particular, RLIM_INFINITY may fit an unsigned rlim_t but not sp_int. */
+static unsigned long long sp_process_limit_arg(sp_RbVal v) {
+  v = sp_process_rlimit_str(v);
+  SP_GC_ROOT_RBVAL(v);
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_conv_fn) {
+    sp_RbVal i = sp_box_nil();
+    /* A declined method_missing probe is final. Retrying via the word
+       hook would ask respond_to_missing? a second time. */
+    if (!sp_obj_conv_fn((int)v.cls_id, v.v.p, SP_CONV_TO_INT, &i)) sp_missing_to_int(v);
+    SP_GC_ROOT_RBVAL(i);
+    if (!sp_obj_conv_is_integer(i)) sp_obj_to_int_answer((int)v.cls_id, i);
+    v = i;
+  }
+  return sp_process_rlimit_value(v, sp_process_rlimit_name(v));
+}
+
 void sp_process_setrlimit(sp_RbVal res, sp_RbVal cur, sp_RbVal max) {
   SP_GC_ROOT_RBVAL(res);
   SP_GC_ROOT_RBVAL(cur);
   SP_GC_ROOT_RBVAL(max);
   if (max.tag == SP_TAG_NIL) max = cur;
-  cur = sp_process_rlimit_str(cur);
-  unsigned long long c = sp_process_rlimit_value(cur, sp_process_rlimit_name(cur));
-  max = sp_process_rlimit_str(max);
-  unsigned long long m = sp_process_rlimit_value(max, sp_process_rlimit_name(max));
+  unsigned long long c = sp_process_limit_arg(cur);
+  unsigned long long m = sp_process_limit_arg(max);
   res = sp_process_rlimit_str(res);
   sp_process_setrlimit_ids(sp_process_rlimit_resource(res, sp_process_rlimit_name(res)), c, m);
 }

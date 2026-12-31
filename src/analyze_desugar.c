@@ -14754,11 +14754,13 @@ static int cvb_redo_raises(Compiler *c) {
   ad->cvb_redo.n = k;
   return changed;
 }
-/* Is the value of id the method's: a `return`'s, or its body's last, through an `if`, a sequence or an `||`? */
+/* Is the value of id the method's: a `return`'s, or its body's last, through an `if`, a sequence or an `||`?
+   (a method an include copied into a class has a body with no DefNode above it: the walk ends at the body) */
 static int cvb_is_returned(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
-  for (int n = id, p = par[id]; p >= 0; n = p, p = par[p]) {
+  int n = id;
+  for (int p = par[id]; p >= 0; n = p, p = par[p]) {
     switch (nt_kind(nt, p)) {
       case NK_ReturnNode: return !return_in_lambda(c, p);
       case NK_DefNode: return 1;
@@ -14789,7 +14791,8 @@ static int cvb_is_returned(Compiler *c, int id) {
       default: return 0;
     }
   }
-  return 0;
+  const Scope *sc = comp_scope_of(c, id);
+  return sc && sc->body == n;
 }
 /* Is t an instance of a class a builtin's `[]` may make, one below Array or Struct?
    (not of any class: comp_super_builtin_root answers "Object" for a plain one) */

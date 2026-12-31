@@ -15566,476 +15566,380 @@ static int nil_split_number(Compiler *c, int id, TyKind rt, const char *nn) {
 /* `recv.between?(min, max)` on boxed values: both bounds are evaluated, then the lower one is compared first. */
 static void emit_between_boxed(Compiler *c, int recv, const int *argv, Buf *b) {
   int tr = ++g_tmp, tl = ++g_tmp, th = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tr);
-  emit_boxed(c, recv, b);
   /* The bounds are spilled and rooted like the binary path's operand: each
      is read again deep inside its own #coerce, and the second bound must
      survive the first comparison's allocations. Ruby, too, evaluates both
      bound expressions before the first <=> runs. */
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, tl);
-  emit_boxed(c, argv[0], b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tl, th);
-  emit_boxed(c, argv[1], b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);"
-                " sp_poly_cmp_ge0(_t%d, _t%d) && sp_poly_cmp_le0(_t%d, _t%d); })",
-             th, tr, tl, tr, th);
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, recv, tr, " ", b);
+  emit_root_boxed_node(c, argv[0], tl, " ", b);
+  emit_root_boxed_node(c, argv[1], th, " ", b);
+  buf_printf(b, "sp_poly_cmp_ge0(_t%d, _t%d) && sp_poly_cmp_le0(_t%d, _t%d); })",
+             tr, tl, tr, th);
+}
+
+/* Fallback return value expression for a diverging type-guard statement-expr. */
+static const char *guard_default_value(Compiler *c, int id, int allow_opt, TyKind *rty_out) {
+  TyKind rty = repr_as_ty(c, id);
+  if (rty_out) *rty_out = rty;
+  const char *dv = (allow_opt && oint_kind(rty) && repr_opt_producer(c, id))
+                   ? oint_nil(rty) : default_value_from_compiler(c, rty);
+  return dv ? dv : "0";
+}
+
+/* Class name of a statically non-integer literal node (or NULL). */
+static const char *guard_lit_bad_class(NodeKind k, int include_bool_nil) {
+  switch (k) {
+    case NK_StringNode:      return "String";
+    case NK_SymbolNode:      return "Symbol";
+    case NK_ArrayNode:       return "Array";
+    case NK_HashNode:
+    case NK_KeywordHashNode: return "Hash";
+    case NK_NilNode:         return include_bool_nil ? "nil" : NULL;
+    case NK_TrueNode:        return include_bool_nil ? "true" : NULL;
+    case NK_FalseNode:       return include_bool_nil ? "false" : NULL;
+    default:                 return NULL;
+  }
+}
+
+/* Class name of a statically non-numeric typed value (or NULL). */
+static const char *guard_ty_bad_class(TyKind t, int include_sym) {
+  if (ty_is_string(t)) return "String";
+  if (include_sym && t == TY_SYMBOL) return "Symbol";
+  if (ty_is_array(t) || ty_is_obj_array(t)) return "Array";
+  if (ty_is_hash(t)) return "Hash";
+  return NULL;
+}
+
+/* An index-taking Array method handed something that is not an index (#3923, #3924). */
+static int emit_guard_array_index(Compiler *c, int id, int ir, const char *inm, Repr irr, TyKind irt, Buf *b) {
+  const char *badc = array_index_bad_class(c, id);
+  if (!badc) return 0;
+  const NodeTable *nt = c->nt;
+  const char *dv = guard_default_value(c, id, 1, NULL);
+  /* A mutator checks frozen BEFORE it coerces its arguments, so a frozen
+     receiver raises FrozenError however ill-typed the index is
+     (core/array/element_set_spec: `a[:foo] = 1` on a frozen array). */
+  int mutates = sp_streq(inm, "[]=") || sp_streq(inm, "insert");
+  const char *bid = irr.elem == TY_INT    ? "SP_BUILTIN_INT_ARRAY" :
+                    irr.elem == TY_FLOAT  ? "SP_BUILTIN_FLT_ARRAY" :
+                    irr.elem == TY_STRING ? "SP_BUILTIN_STR_ARRAY" :
+                    irr.elem == TY_POLY   ? "SP_BUILTIN_POLY_ARRAY" : NULL;
+  int tf5 = mutates && bid ? ++g_tmp : 0;
+  if (tf5) {
+    buf_printf(b, "({ "); emit_ctype(c, irt, b);
+    buf_printf(b, " _t%d = ", tf5); emit_expr(c, ir, b); buf_puts(b, "; ");
+  }
+  else { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, ir, b); buf_puts(b, "); "); }
+  /* the arguments run ahead of the check: a yield there may leave, and a raise of its own comes first */
+  if (!sp_streq(badc, "Boolean")) {
+    int ban = 0; const int *bav = call_args(nt, id, &ban);
+    for (int a = 0; a < ban; a++)
+      if (subtree_has_side_effect(c, bav[a])) {
+        buf_puts(b, "(void)("); emit_boxed(c, bav[a], b); buf_puts(b, "); ");
+      }
+  }
+  if (tf5)
+    buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); ", tf5, tf5, tf5, bid);
+  if (sp_streq(badc, "nil"))
+    buf_puts(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ");
+  else if (sp_streq(badc, "Boolean")) {
+    /* The Bool type contains two Ruby values. Evaluate the index and
+       let the scalar conversion name the actual true/false value. */
+    int bic = 0; const int *biv = call_args(nt, id, &bic);
+    buf_puts(b, "(void)("); emit_int_expr(c, biv[0], b); buf_puts(b, "); ");
+  }
+  else
+    buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); ", badc);
+  buf_printf(b, "%s; })", dv);
+  return 1;
+}
+
+/* Range#step bad stride on Float/String ranges (#3918) and Integer Range
+   argument type guards (cover?, eql?, membership, step, count/window args,
+   #3838, #3917). */
+static int emit_guard_range_call(Compiler *c, int id, int rr2, const char *rn2,
+                                 Repr rrr, TyKind rrt, const int *rv2, int rc2, Buf *b) {
+  if (rr2 < 0 || !rn2 || rc2 != 1 || !rv2 || rv2[0] < 0) return 0;
+  /* `Range#step` on a Float or String range (#3918). */
+  if (sp_streq(rn2, "step") && (rrr.range == TY_FLOAT || rrr.range == TY_STRING) &&
+      !user_defines_or_reads(c, rn2)) {
+    TyKind st = repr_as_ty(c, rv2[0]);
+    /* a String step over a String Range is added by `+` (CRuby 4.0's
+       non-Integer step), taken by the walk itself */
+    if (!(rrr.range == TY_STRING && st == TY_STRING)) {
+      const char *into = rrr.range == TY_FLOAT ? "Float" :
+                         ty_is_string(st) ? "Integer" : "String";
+      int conv = rrr.range == TY_STRING;
+      if (emit_range_step_bad_stride(c, id, rr2, rv2[0], into, conv, b)) return 1;
+    }
+  }
+  if (rrt != TY_RANGE || user_defines_or_reads(c, rn2)) return 0;
+  const NodeTable *nt = c->nt;
+  Repr ar = repr_of(c, rv2[0]);
+  TyKind at = ar.as_ty;
+  NodeKind ak = nt_kind(nt, rv2[0]);
+  const char *badcls = ak == NK_KeywordHashNode ? NULL : guard_lit_bad_class(ak, 0);
+  /* The argument does not have to be written in place (#3917). */
+  if (!badcls) badcls = guard_ty_bad_class(at, 1);
+  /* cover?(Range) is containment, not membership -- evaluate receiver first,
+     matching Ruby's left-to-right evaluation order. */
+  if (is_cover_name(rn2)) {
+    if (ty_is_int_or_float(ar.range)) {
+      int tR = ++g_tmp, tA = ++g_tmp;
+      const char *aty = ar.range == TY_FLOAT ? "sp_FloatRange" : "sp_Range";
+      buf_printf(b, "({ sp_Range _t%d = ", tR); emit_expr(c, rr2, b);
+      buf_printf(b, "; %s _t%d = ", aty, tA); emit_expr(c, rv2[0], b);
+      buf_printf(b, "; %s(_t%d, _t%d); })",
+                 ar.range == TY_FLOAT ? "sp_range_cover_frange" : "sp_range_cover_rng", tR, tA);
+      return 1;
+    }
+    /* a String Range (a Range of Symbols): no Integer end compares with its
+       ends, so only the receiver's missing ends take it in */
+    if (ar.range == TY_STRING && ar.kind != RK_BOXED) {
+      int tR = ++g_tmp, tA = ++g_tmp;
+      buf_printf(b, "({ sp_Range _t%d = ", tR); emit_expr(c, rr2, b);
+      buf_printf(b, "; sp_StrRange _t%d = ", tA); emit_expr(c, rv2[0], b);
+      buf_printf(b, "; sp_range_cover_srange(_t%d, _t%d); })", tR, tA);
+      return 1;
+    }
+  }
+  /* eql? is type-strict: an integer range never equals a string range. */
+  if (sp_streq(rn2, "eql?") && ar.range == TY_STRING) {
+    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, rr2, b);
+    buf_puts(b, "); (void)("); emit_expr_for_effect(c, rv2[0], b);
+    buf_puts(b, "); FALSE; })");
+    return 1;
+  }
+  /* A native integer Range can use the same numeric comparisons as boxed case
+     equality without allocating a box for the receiver. */
+  if (is_range_membership(rn2)) {
+    int cover = is_cover_name(rn2) && ar.kind == RK_BOXED;
+    if (cover || !ty_is_numeric(at)) {
+      buf_puts(b, "({ ");
+      int tR = hold_operand(c, rr2, TY_RANGE, 0, ++g_tmp, 0, " ", b);
+      /* include? and member? of (nil..nil) raise for a value that is not
+         linear (sp_range_include_poly) */
+      int incl = sp_streq(rn2, "include?") || sp_streq(rn2, "member?");
+      buf_printf(b, "%s(&_t%d, ", cover ? "sp_range_cover_val" : incl ? "sp_range_include_poly" : "sp_range_cover_poly", tR);
+      emit_boxed(c, rv2[0], b);
+      buf_puts(b, "); })");
+      return 1;
+    }
+  }
+  if (sp_streq(rn2, "step") &&
+      emit_range_step_bad_stride(c, id, rr2, rv2[0], "Integer", 0, b))
+    return 1;
+  int wants_int = sp_streq(rn2, "first") || sp_streq(rn2, "last") ||
+                  sp_streq(rn2, "take") || sp_streq(rn2, "drop") ||
+                  sp_streq(rn2, "step") || sp_streq(rn2, "each_slice") ||
+                  sp_streq(rn2, "each_cons");
+  if (badcls && wants_int) {
+    const char *dv = guard_default_value(c, id, 0, NULL);
+    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, rr2, b); buf_puts(b, "); ");
+    buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); ", badcls);
+    buf_printf(b, "%s; })", dv);
+    return 1;
+  }
+  return 0;
+}
+
+/* Array#rotate / Array#product handed a literal of the wrong kind (#3831). */
+static int emit_guard_array_literal_arg(Compiler *c, int id, int ar, const char *an2,
+                                        TyKind art, const int *av2, int ac2, Buf *b) {
+  if (ar < 0 || !an2 || ac2 < 1 || !av2 || !ty_is_array(art) || user_defines_or_reads(c, an2))
+    return 0;
+  /* `sum` is deliberately absent: its seed is not an Integer slot at all. */
+  int want_int = sp_streq(an2, "rotate");
+  int want_arr = !want_int && sp_streq(an2, "product");
+  if ((!want_int && !want_arr) || av2[0] < 0) return 0;
+  NodeKind ak3 = nt_kind(c->nt, av2[0]);
+  const char *badcls = NULL;
+  if (want_int) badcls = ak3 == NK_KeywordHashNode ? NULL : guard_lit_bad_class(ak3, 0);
+  else if (ak3 == NK_IntegerNode) badcls = "Integer";
+  else if (ak3 == NK_StringNode) badcls = "String";
+  else if (ak3 == NK_SymbolNode) badcls = "Symbol";
+  if (!badcls) return 0;
+  const char *dv = guard_default_value(c, id, 0, NULL);
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, ar, b); buf_puts(b, "); ");
+  buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into %s\"); ",
+             badcls, want_int ? "Integer" : "Array");
+  buf_printf(b, "%s; })", dv);
+  return 1;
+}
+
+/* `Integer.sqrt("x")` / `Float.sqrt("x")`: class-method coercion failure (#3862). */
+static int emit_guard_math_sqrt(Compiler *c, int id, int cr, const char *cn2,
+                                const int *cv, int cc, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (cr < 0 || !cn2 || cc < 1 || !cv || nt_kind(nt, cr) != NK_ConstantReadNode ||
+      !sp_streq(cn2, "sqrt") || const_node_class_index(c, cr) >= 0)
+    return 0;
+  const char *kn = key_name(c, cr);
+  if (!kn || (!sp_streq(kn, "Integer") && !sp_streq(kn, "Float"))) return 0;
+  NodeKind ak2 = nt_kind(nt, cv[0]);
+  const char *badcls = ak2 == NK_KeywordHashNode ? NULL : guard_lit_bad_class(ak2, 1);
+  if (!badcls) return 0;
+  const char *dv = guard_default_value(c, id, 0, NULL);
+  buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); %s; })",
+             badcls, dv);
+  return 1;
+}
+
+/* Rational's division family given a statically non-nil String, Array or Hash. */
+static int emit_guard_rational_div(Compiler *c, int id, int nr, const char *nn,
+                                   TyKind nrt, const int *nv, int nc, Buf *b) {
+  if (nr < 0 || !nn || nc != 1 || !nv || nv[0] < 0 || nrt != TY_RATIONAL) return 0;
+  if (!(sp_streq(nn, "div") || sp_streq(nn, "modulo") || sp_streq(nn, "divmod") ||
+        sp_streq(nn, "fdiv") || sp_streq(nn, "remainder")) ||
+      user_defines_or_reads(c, nn))
+    return 0;
+  Repr ar = repr_of(c, nv[0]);
+  if (ar.kind == RK_BOXED || nt_is_nonpos_arg_kind(nt_kind(c->nt, nv[0]))) return 0;
+  const char *acn = empty_container_class(c, nv[0]);
+  if (!acn) acn = guard_ty_bad_class(ar.as_ty, 0);
+  if (!acn || node_may_be_nil(c, nv[0])) return 0;
+  const char *dv = guard_default_value(c, id, 0, NULL);
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, nr, b); buf_puts(b, "); (void)(");
+  emit_expr_for_effect(c, nv[0], b);
+  buf_printf(b, "); sp_raise_cls(\"TypeError\", \"%s can't be coerced into Rational\"); %s; })", acn, dv);
+  return 1;
+}
+
+/* Numeric / Rational methods handed a literal nil or non-numeric argument
+   (#3883, #3862, #4011). */
+static int emit_guard_numeric_call(Compiler *c, int id, int nr, const char *nn,
+                                   TyKind nrt, const int *nv, int nc, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nr < 0 || !nn || nc < 1 || !nv ||
+      (!ty_is_numeric(nrt) && nrt != TY_RATIONAL) ||
+      (user_defines_or_reads(c, nn) && !nil_split_number(c, id, nrt, nn)))
+    return 0;
+  /* gcd / lcm raise their own "not an integer" TypeError already; coerce owns
+     its own Float() errors (#4011). */
+  static const char *const NUMM[] = {
+    "pow", "fdiv", "divmod", "round", "digits", "to_s", "[]",
+    "gcdlcm", "div", "modulo", "remainder", "ceildiv", "between?", "clamp",
+    "floor", "ceil", "truncate", "upto", "downto", "step", NULL };
+  int hit = 0;
+  for (int q = 0; NUMM[q] && !hit; q++) if (sp_streq(nn, NUMM[q])) hit = 1;
+  /* only a method the receiver's class has validates its operand */
+  const char *ncls = nrt == TY_FLOAT ? "Float" : nrt == TY_RATIONAL ? "Rational" :
+                     nrt == TY_COMPLEX ? "Complex" : "Integer";
+  if (!hit || !builtin_method_answers(ncls, nn, 0)) return 0;
+  /* Rational#clamp compares its two bounds first; a lone clamp arg is no bound;
+     Integer#pow(e, m) has its own 2-arg path. */
+  if (nrt == TY_RATIONAL && sp_streq(nn, "clamp")) return 0;
+  if (nc == 1 && sp_streq(nn, "clamp")) return 0;
+  if (sp_streq(nn, "pow") && nc == 2 && nrt == TY_INT) return 0;
+  /* the FIRST offending literal decides the message, validating in order */
+  int off = -1; NodeKind offk = (NodeKind)0;
+  int kwop = !sp_streq(nn, "round") && !sp_streq(nn, "step");
+  for (int a = 0; a < nc && off < 0; a++) {
+    if (nv[a] < 0) continue;
+    NodeKind ak = nt_kind(nt, nv[a]);
+    /* a keyword hash is an OPTION (`round(half: :even)`), not an operand */
+    if (ak == NK_NilNode || ak == NK_StringNode || ak == NK_SymbolNode ||
+        ak == NK_ArrayNode || ak == NK_TrueNode || ak == NK_FalseNode || (ak == NK_KeywordHashNode && kwop)) {
+      /* nil is an OPEN side for clamp and "no limit" for step */
+      if (ak == NK_NilNode && (sp_streq(nn, "clamp") || sp_streq(nn, "step"))) continue;
+      off = nv[a]; offk = ak;
+    }
+    /* (a computed send holds its arguments in locals: on the number's side of a nil split the type tells) */
+    else if (ak == NK_LocalVariableReadNode && nil_split_number(c, id, nrt, nn) && !node_may_be_nil(c, nv[a])) {
+      Repr vr = repr_of(c, nv[a]);
+      if (vr.kind != RK_BOXED) {
+        TyKind vt = vr.as_ty;
+        if (ty_is_string(vt)) { off = nv[a]; offk = NK_StringNode; }
+        else if (vt == TY_SYMBOL) { off = nv[a]; offk = NK_SymbolNode; }
+        else if (ty_is_array(vt)) { off = nv[a]; offk = NK_ArrayNode; }
+      }
+    }
+  }
+  if (off < 0) return 0;
+  /* between? compares the lower bound first, and meets a bad upper one only where that passes */
+  if (sp_streq(nn, "between?") && nc == 2 && off == nv[1]) {
+    emit_between_boxed(c, nr, nv, b);
+    return 1;
+  }
+  int nil_arg = offk == NK_NilNode;
+  int cmpform = sp_streq(nn, "between?") || sp_streq(nn, "upto") ||
+                sp_streq(nn, "downto") || sp_streq(nn, "step") ||
+                (!nil_arg && sp_streq(nn, "clamp"));
+  int conv_from = is_round_family(nn) || sp_streq(nn, "to_s");
+  int conv_of = sp_streq(nn, "digits") || sp_streq(nn, "[]");
+  const char *litcls = guard_lit_bad_class(offk, 1);
+  if (!litcls) litcls = "nil";
+  TyKind rty = TY_UNKNOWN;
+  const char *dv = guard_default_value(c, id, 0, &rty);
+  int defer_lazy = cmpform && rty == TY_ENUMERATOR &&
+                   (sp_streq(nn, "upto") || sp_streq(nn, "downto")) &&
+                   nt_ref(nt, id, "block") < 0;
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, nr, b); buf_puts(b, "); ");
+  if (offk == NK_KeywordHashNode) { buf_puts(b, "(void)("); emit_boxed(c, off, b); buf_puts(b, "); "); }
+  else if (defer_lazy) { buf_puts(b, "(void)("); emit_expr_for_effect(c, off, b); buf_puts(b, "); "); }
+  if (cmpform) {
+    const char *raiser = defer_lazy ? "sp_enum_raise_lazy" : "sp_raise_cls";
+    /* Float#step reads its limit through Float(), so CRuby's error is
+       the conversion's TypeError, not a comparison's */
+    const char *fconv = NULL;
+    if (nrt == TY_FLOAT && sp_streq(nn, "step"))
+      fconv = offk == NK_StringNode ? "no implicit conversion to float from string" :
+              offk == NK_TrueNode   ? "no implicit conversion to float from true" :
+              offk == NK_FalseNode  ? "no implicit conversion to float from false" :
+              offk == NK_SymbolNode ? "can't convert Symbol into Float" :
+              offk == NK_ArrayNode  ? "can't convert Array into Float" : NULL;
+    if (fconv)
+      buf_printf(b, "%s(\"TypeError\", \"%s\")", raiser, fconv);
+    else if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
+      buf_printf(b, "%s(\"ArgumentError\", \"comparison of %s with :%s failed\")",
+                 raiser, ncls, nt_str(nt, off, "value"));
+    else if (offk == NK_SymbolNode) {
+      buf_printf(b, "%s(\"ArgumentError\", sp_sprintf(\"comparison of %s with %%s failed\", sp_sym_inspect(", raiser, ncls);
+      emit_expr(c, off, b); buf_puts(b, ")))");
+    }
+    else
+      buf_printf(b, "%s(\"ArgumentError\", \"comparison of %s with %s failed\")",
+                 raiser, ncls, litcls);
+    if (defer_lazy) { buf_puts(b, "; })"); return 1; }
+    buf_puts(b, "; ");
+  }
+  else if (sp_streq(nn, "gcdlcm") || (conv_from && nrt == TY_RATIONAL))
+    buf_puts(b, "sp_raise_cls(\"TypeError\", \"not an integer\"); ");
+  else if (conv_from || conv_of) {
+    if (nil_arg && conv_from)
+      buf_puts(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ");
+    else
+      buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); ", litcls);
+  }
+  else if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
+    buf_printf(b, "sp_raise_cls(\"TypeError\", \":%s can't be coerced into %s\"); ",
+               nt_str(nt, off, "value"), ncls);
+  else if (offk == NK_SymbolNode) {
+    buf_puts(b, "sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into "); buf_puts(b, ncls);
+    buf_puts(b, "\", sp_sym_inspect("); emit_expr(c, off, b); buf_puts(b, "))); ");
+  }
+  else
+    buf_printf(b, "sp_raise_cls(\"TypeError\", \"%s can't be coerced into %s\"); ", litcls, ncls);
+  buf_printf(b, "%s; })", dv);
+  return 1;
 }
 
 int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  (void)nt;
-  /* An index-taking Array method handed something that is not an index. Ruby
-     converts a Float through #to_int and takes a Range where the method has a
-     slice form, but a String, Symbol, Array, Hash, nil or boolean is a
-     TypeError -- where the pointer went into the sp_int slot and either
-     aborted the C build or was absorbed into a plausible-looking answer
-     (#3923, #3924). A poly argument stays on the runtime path: its class is
-     not settled here. */
-  {
-    int ir = nt_ref(nt, id, "receiver");
-    const char *inm = nt_str(nt, id, "name");
-    Repr irr = repr_of(c, ir);
-    TyKind irt = irr.as_ty;
-    const char *badc = array_index_bad_class(c, id);
-    {
-      if (badc) {
-        TyKind rty5 = repr_as_ty(c, id);
-        const char *dv5 = oint_kind(rty5) && repr_opt_producer(c, id) ? oint_nil(rty5) : default_value_from_compiler(c, rty5);
-        /* A mutator checks frozen BEFORE it coerces its arguments, so a frozen
-           receiver raises FrozenError however ill-typed the index is
-           (core/array/element_set_spec: `a[:foo] = 1` on a frozen array). */
-        int mutates = sp_streq(inm, "[]=") || sp_streq(inm, "insert");
-        const char *bid = irr.elem == TY_INT   ? "SP_BUILTIN_INT_ARRAY" :
-                          irr.elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY" :
-                          irr.elem == TY_STRING   ? "SP_BUILTIN_STR_ARRAY" :
-                          irr.elem == TY_POLY  ? "SP_BUILTIN_POLY_ARRAY" : NULL;
-        int tf5 = mutates && bid ? ++g_tmp : 0;
-        if (tf5) {
-          buf_printf(b, "({ "); emit_ctype(c, irt, b);
-          buf_printf(b, " _t%d = ", tf5); emit_expr(c, ir, b); buf_puts(b, "; ");
-        }
-        else { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, ir, b); buf_puts(b, "); "); }
-        /* the arguments run ahead of the check: a yield there may leave, and a raise of its own comes first */
-        if (!sp_streq(badc, "Boolean")) {
-          int ban = 0; const int *bav = call_args(nt, id, &ban);
-          for (int a = 0; a < ban; a++)
-            if (subtree_has_side_effect(c, bav[a])) {
-              buf_puts(b, "(void)("); emit_boxed(c, bav[a], b); buf_puts(b, "); ");
-            }
-        }
-        if (tf5)
-          buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); ", tf5, tf5, tf5, bid);
-        if (sp_streq(badc, "nil"))
-          buf_puts(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ");
-        else if (sp_streq(badc, "Boolean")) {
-          /* The Bool type contains two Ruby values. Evaluate the index and
-             let the scalar conversion name the actual true/false value. */
-          int bic = 0; const int *biv = call_args(nt, id, &bic);
-          buf_puts(b, "(void)("); emit_int_expr(c, biv[0], b); buf_puts(b, "); ");
-        }
-        else
-          buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); ", badc);
-        buf_printf(b, "%s; })", dv5 ? dv5 : "0");
-        return 1;
-      }
-    }
-  }
-  /* `Range#step` on a Float or String range. The integer-range guard below
-     never sees these receivers, so a stride that is not a number went into the
-     sp_float / sp_int slot: the C build failed on the Float range, and on the
-     String range the compiler read the string literal's ADDRESS as the stride
-     and the program silently answered from it (#3918).
-
-     CRuby raises for a Symbol, nil, Array or boolean stride on a String range
-     and for any non-numeric one on a Float range. It does NOT raise for a
-     String stride on a String range: since 3.4 a non-numeric range steps by
-     repeated `+`, so `("a".."e").step("x")` diverges. spinel steps a String
-     range by taking every Nth element, which a String cannot name at all, so
-     that one raises the Integer conversion rather than reading an address. */
-  {
-    int sr = nt_ref(nt, id, "receiver");
-    const char *sn2 = nt_str(nt, id, "name");
-    int sa2 = nt_ref(nt, id, "arguments"); int sc3 = 0;
-    const int *sv2 = sa2 >= 0 ? nt_arr(nt, sa2, "arguments", &sc3) : NULL;
-    Repr srr = repr_of(c, sr);
-    if (sr >= 0 && sn2 && sp_streq(sn2, "step") && sc3 == 1 && sv2 && sv2[0] >= 0 &&
-        (srr.range == TY_FLOAT || srr.range == TY_STRING) && !user_defines_or_reads(c, sn2)) {
-      TyKind st = repr_as_ty(c, sv2[0]);
-      /* a String step over a String Range is added by `+` (CRuby 4.0's
-         non-Integer step), taken by the walk itself */
-      if (!(srr.range == TY_STRING && st == TY_STRING)) {
-        const char *into = srr.range == TY_FLOAT ? "Float" :
-                           (ty_is_string(st)) ? "Integer" : "String";
-        int conv = srr.range == TY_STRING;
-        if (emit_range_step_bad_stride(c, id, sr, sv2[0], into, conv, b)) return 1;
-      }
-    }
-  }
-  /* An integer Range method handed a literal of the wrong kind: the pointer
-     went into the sp_int slot and the C compiler was left to reject the whole
-     program (#3838). A membership predicate answers false for a value the
-     range cannot hold; a count/step argument raises the TypeError CRuby
-     raises. */
-  {
-    int rr2 = nt_ref(nt, id, "receiver");
-    const char *rn2 = nt_str(nt, id, "name");
-    int rc2; const int *rv2 = nt_call_args(nt, id, &rc2);
-    if (rr2 >= 0 && rn2 && rc2 == 1 && rv2 && rv2[0] >= 0 &&
-        repr_as_ty(c, rr2) == TY_RANGE && !user_defines_or_reads(c, rn2)) {
-      NodeKind ak = nt_kind(nt, rv2[0]);
-      const char *badcls = ak == NK_StringNode ? "String" :
-                           ak == NK_SymbolNode ? "Symbol" :
-                           ak == NK_ArrayNode  ? "Array"  :
-                           ak == NK_HashNode   ? "Hash"   : NULL;
-      /* The argument does not have to be written in place: a variable or a
-         call whose type is statically one of these is the same mismatch, and
-         only the literal form was recognized (#3917). A poly or unknown
-         argument stays on the runtime path -- its class is not settled here. */
-      if (!badcls) {
-        TyKind at2 = repr_as_ty(c, rv2[0]);
-        badcls = (ty_is_string(at2)) ? "String" :
-                 at2 == TY_SYMBOL ? "Symbol" :
-                 (ty_is_array(at2) || ty_is_obj_array(at2)) ? "Array" :
-                 ty_is_hash(at2) ? "Hash" : NULL;
-      }
-      int pred = is_range_membership(rn2);
-      int wants_int = sp_streq(rn2, "first") || sp_streq(rn2, "last") ||
-                      sp_streq(rn2, "take") || sp_streq(rn2, "drop") ||
-                      sp_streq(rn2, "step") || sp_streq(rn2, "each_slice") ||
-                      sp_streq(rn2, "each_cons");
-      /* eql? is type-strict: an integer range never equals a string range; a
-         beginless Float-end sp_Range can still be eql? to a beginless FloatRange
-         (handled in RNG_EQL via sp_range_frange_eql). */
-      int float_range_arg = 0;
-      if (sp_streq(rn2, "eql?")) {
-        if (repr_as_ty(c, rv2[0]) == TY_STR_RANGE)
-          float_range_arg = 1;
-      }
-      /* cover?(Range) is containment, not membership -- the one predicate that
-         takes a Range operand (=== and include? answer false for one, which the
-         boxed case-equality below already gives). */
-      { Repr ar3 = repr_of(c, rv2[0]);
-        if (sp_streq(rn2, "cover?") && (ty_is_int_or_float(ar3.range))) {
-          int tA = ++g_tmp, tR = ++g_tmp;
-          const char *aty = ar3.range == TY_FLOAT ? "sp_FloatRange" : "sp_Range";
-          buf_printf(b, "({ %s _t%d = ", aty, tA); emit_expr(c, rv2[0], b);
-          buf_printf(b, "; sp_Range _t%d = ", tR); emit_expr(c, rr2, b);
-          /* Compare the largest value each range actually includes: an
-             exclusive INTEGER end is one less, while an exclusive float end
-             only approaches its bound and so compares the same. */
-          /* a receiver or operand whose end was written as a Float compares
-             that end (sp_range_cover_frange / _rng) */
-          if (ar3.range == TY_FLOAT)
-            buf_printf(b, "; sp_range_cover_frange(_t%d, _t%d); })", tR, tA);
-          else
-            buf_printf(b, "; sp_range_cover_rng(_t%d, _t%d); })", tR, tA);
-          return 1;
-        }
-        /* a String Range (a Range of Symbols): no Integer end compares with
-           its ends, so only the receiver's missing ends take it in
-           (sp_range_cover_srange) */
-        if (sp_streq(rn2, "cover?") && ar3.as_ty == TY_STR_RANGE && ar3.kind != RK_BOXED) {
-          int tR = ++g_tmp, tA = ++g_tmp;
-          buf_printf(b, "({ sp_Range _t%d = ", tR); emit_expr(c, rr2, b);
-          buf_printf(b, "; sp_StrRange _t%d = ", tA); emit_expr(c, rv2[0], b);
-          buf_printf(b, "; sp_range_cover_srange(_t%d, _t%d); })", tR, tA);
-          return 1;
-        } }
-      if (float_range_arg) {
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, rr2, b);
-        buf_puts(b, "); (void)("); emit_expr_for_effect(c, rv2[0], b);
-        buf_puts(b, "); FALSE; })");
-        return 1;
-      }
-      /* A native integer Range can use the same numeric comparisons as
-         boxed case equality without allocating a box for the receiver. */
-      if (pred) {
-        Repr arg_repr = repr_of(c, rv2[0]);
-        TyKind at3 = arg_repr.as_ty;
-        int cover = is_cover_name(rn2) && arg_repr.kind == RK_BOXED;
-        if (cover || (!ty_is_numeric(at3))) {
-          buf_puts(b, "({ ");
-          int tR = hold_operand(c, rr2, TY_RANGE, 0, ++g_tmp, 0, " ", b);
-          /* include? and member? of (nil..nil) raise for a value that is not
-             linear (sp_range_include_poly) */
-          int incl = sp_streq(rn2, "include?") || sp_streq(rn2, "member?");
-          buf_printf(b, "%s(&_t%d, ", cover ? "sp_range_cover_val" : incl ? "sp_range_include_poly" : "sp_range_cover_poly", tR);
-          emit_boxed(c, rv2[0], b);
-          buf_puts(b, "); })");
-          return 1;
-        }
-      }
-      if (sp_streq(rn2, "step") &&
-          emit_range_step_bad_stride(c, id, rr2, rv2[0], "Integer", 0, b))
-        return 1;
-      if (badcls && wants_int) {
-        TyKind rty4 = repr_as_ty(c, id);
-        const char *dv4 = default_value_from_compiler(c, rty4);
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, rr2, b); buf_puts(b, "); ");
-        buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); ", badcls);
-        buf_printf(b, "%s; })", dv4 ? dv4 : "0");
-        return 1;
-      }
-    }
-  }
-  /* An Array method handed a literal of the wrong kind: the pointer went into
-     the sp_int slot (or the reverse) and the C compiler was left to reject
-     the program (#3831). CRuby raises TypeError naming the conversion. */
-  {
-    int ar = nt_ref(nt, id, "receiver");
-    const char *an2 = nt_str(nt, id, "name");
-    int ac2; const int *av2 = nt_call_args(nt, id, &ac2);
-    TyKind art = ar >= 0 ? repr_as_ty(c, ar) : TY_UNKNOWN;
-    if (ar >= 0 && an2 && ac2 >= 1 && av2 && ty_is_array(art) &&
-        !user_defines_or_reads(c, an2)) {
-      /* Which argument has to be an Integer, and which an Array. `sum` is
-         deliberately absent: its seed is not an Integer slot at all -- CRuby's
-         accumulator IS the seed, and a seed of any class folds from it with
-         that class's own `+`. The blanket "X can't be coerced into Integer"
-         this used to raise for a literal String/Symbol/Array/Hash seed was the
-         Integer wording for what is really String#+ or Symbol's missing `+`;
-         sp_poly_sum_seed reaches the operator, which words each one CRuby's
-         way. */
-      int want_int = -1, want_arr = -1;
-      if (sp_streq(an2, "rotate")) want_int = 0;
-      else if (sp_streq(an2, "product")) want_arr = 0;
-      const char *badcls = NULL;
-      int check = want_int >= 0 ? want_int : want_arr;
-      if (check >= 0 && check < ac2 && av2[check] >= 0) {
-        NodeKind ak3 = nt_kind(nt, av2[check]);
-        if (want_int >= 0) {
-          switch (ak3) {
-          case NK_StringNode: badcls = "String"; break;
-          case NK_SymbolNode: badcls = "Symbol"; break;
-          case NK_ArrayNode: badcls = "Array"; break;
-          case NK_HashNode: badcls = "Hash"; break;
-          default: break;
-          }
-        }
-        else {
-          if (ak3 == NK_IntegerNode) badcls = "Integer";
-          else if (ak3 == NK_StringNode) badcls = "String";
-          else if (ak3 == NK_SymbolNode) badcls = "Symbol";
-        }
-      }
-      if (badcls) {
-        TyKind rty3 = repr_as_ty(c, id);
-        const char *dv3 = default_value_from_compiler(c, rty3);
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, ar, b); buf_puts(b, "); ");
-        buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into %s\"); ",
-                   badcls, want_int >= 0 ? "Integer" : "Array");
-        buf_printf(b, "%s; })", dv3 ? dv3 : "0");
-        return 1;
-      }
-    }
-  }
-  /* `Integer.sqrt("x")`: the class-method form of the same coercion failure --
-     the string pointer went into the sp_int slot and the answer was computed
-     from its address (#3862). */
-  {
-    int cr = nt_ref(nt, id, "receiver");
-    const char *cn2 = nt_str(nt, id, "name");
-    int cc; const int *cv = nt_call_args(nt, id, &cc);
-    if (cr >= 0 && cn2 && cc >= 1 && cv && nt_kind(nt, cr) == NK_ConstantReadNode &&
-        key_name(c, cr) &&
-        (sp_streq(key_name(c, cr), "Integer") || sp_streq(key_name(c, cr), "Float")) &&
-        (sp_streq(cn2, "sqrt")) && const_node_class_index(c, cr) < 0) {
-      NodeKind ak2 = nt_kind(nt, cv[0]);
-      if (ak2 == NK_StringNode || ak2 == NK_SymbolNode || ak2 == NK_ArrayNode ||
-          ak2 == NK_HashNode || ak2 == NK_NilNode || ak2 == NK_TrueNode || ak2 == NK_FalseNode) {
-        TyKind rty2 = repr_as_ty(c, id);
-        const char *dv2 = default_value_from_compiler(c, rty2);
-        buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); %s; })",
-                   ak2 == NK_NilNode ? "nil" : ak2 == NK_TrueNode ? "true" : ak2 == NK_FalseNode ? "false" :
-                   ak2 == NK_SymbolNode ? "Symbol" : ak2 == NK_ArrayNode ? "Array" : ak2 == NK_HashNode ? "Hash" : "String",
-                   dv2 ? dv2 : "0");
-        return 1;
-      }
-    }
-  }
-  if (nt_name_is(nt, id, SYM_STEP) &&
-      emit_num_step_bad_step(c, id, b))
-    return 1;
-  /* Rational's division family given a value that is a String, an Array or a Hash for sure, not written as a
-     literal there (`x = "x"; 1r.div(x)`): its coerce's TypeError, as the literal's below */
-  {
-    int nr = nt_ref(nt, id, "receiver");
-    const char *nn = nt_str(nt, id, "name");
-    int nc; const int *nv = nt_call_args(nt, id, &nc);
-    if (nr >= 0 && nn && nc == 1 && nv && nv[0] >= 0 && repr_as_ty(c, nr) == TY_RATIONAL &&
-        repr_of(c, nv[0]).kind != RK_BOXED && !nt_is_nonpos_arg_kind(nt_kind(nt, nv[0])) &&
-        (sp_streq(nn, "div") || sp_streq(nn, "modulo") || sp_streq(nn, "divmod") || sp_streq(nn, "fdiv") ||
-         sp_streq(nn, "remainder")) && !user_defines_or_reads(c, nn)) {
-      TyKind at = repr_as_ty(c, nv[0]);
-      const char *acn = empty_container_class(c, nv[0]);
-      if (!acn) acn = ty_is_string(at) ? "String" : (ty_is_array(at) || ty_is_obj_array(at)) ? "Array" : ty_is_hash(at) ? "Hash" : NULL;
-      if (acn && !node_may_be_nil(c, nv[0])) {
-        const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, nr, b); buf_puts(b, "); (void)(");
-        emit_expr_for_effect(c, nv[0], b);
-        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"%s can't be coerced into Rational\"); %s; })", acn, dv ? dv : "0");
-        return 1;
-      }
-    }
-  }
-  /* A literal `nil` where a number is wanted: CRuby raises rather than
-     treating it as zero, which is what every one of these answered (#3883). */
-  {
-    int nr = nt_ref(nt, id, "receiver");
-    const char *nn = nt_str(nt, id, "name");
-    int nc; const int *nv = nt_call_args(nt, id, &nc);
-    TyKind nrt = nr >= 0 ? repr_as_ty(c, nr) : TY_UNKNOWN;
-    if (nr >= 0 && nn && nc >= 1 && nv &&
-        (ty_is_numeric(nrt) || nrt == TY_RATIONAL) &&
-        (!user_defines_or_reads(c, nn) || nil_split_number(c, id, nrt, nn))) {
-      /* gcd / lcm raise their own "not an integer" TypeError already. */
-      static const char *const NUMM[] = {
-        "coerce", "pow", "fdiv", "divmod", "round", "digits", "to_s", "[]",
-        "gcdlcm", "div", "modulo", "remainder", "ceildiv", "between?", "clamp",
-        "floor", "ceil", "truncate", "upto", "downto", "step", NULL };
-      int hit = 0;
-      for (int q = 0; NUMM[q] && !hit; q++) if (sp_streq(nn, NUMM[q])) hit = 1;
-      /* only a method the receiver's class has validates its operand: Float
-         has no pow, digits, [], gcdlcm, ceildiv, upto or downto, and
-         `5.0.pow("x")` is the NoMethodError the call raises with any
-         operand, not a failed coerce */
-      const char *ncls = nrt == TY_FLOAT ? "Float" : nrt == TY_RATIONAL ? "Rational" :
-                         nrt == TY_COMPLEX ? "Complex" : "Integer";
-      if (hit && !builtin_method_answers(ncls, nn, 0)) hit = 0;
-      /* A literal that is not a number where one is wanted. nil is the
-         zero-coercion case (#3883); a String, Symbol or container is the
-         "can't be coerced" one (#3862). clamp takes nil for an OPEN side, so
-         only a non-nil literal counts there. */
-      /* the FIRST offending literal decides the message, as a real call
-         validates arguments in order */
-      int off = -1; NodeKind offk = (NodeKind)0;
-      int kwop = !sp_streq(nn, "round") && !sp_streq(nn, "step");
-      for (int a = 0; a < nc && off < 0; a++) {
-        if (nv[a] < 0) continue;
-        NodeKind ak = nt_kind(nt, nv[a]);
-        /* a keyword hash is an OPTION (`round(half: :even)`), not an operand */
-        if (ak == NK_NilNode || ak == NK_StringNode || ak == NK_SymbolNode ||
-            ak == NK_ArrayNode || ak == NK_TrueNode || ak == NK_FalseNode || (ak == NK_KeywordHashNode && kwop)) {
-          /* nil is an OPEN side for clamp and "no limit" for step */
-          if (ak == NK_NilNode && (sp_streq(nn, "clamp") || sp_streq(nn, "step"))) continue;
-          off = nv[a]; offk = ak;
-        }
-        /* (a computed send holds its arguments in locals: on the number's side of a nil split the type tells) */
-        else if (ak == NK_LocalVariableReadNode && nil_split_number(c, id, nrt, nn) && repr_of(c, nv[a]).kind != RK_BOXED &&
-                 !node_may_be_nil(c, nv[a])) {
-          TyKind vt = repr_as_ty(c, nv[a]);
-          offk = ty_is_string(vt) ? NK_StringNode : vt == TY_SYMBOL ? NK_SymbolNode : ty_is_array(vt) ? NK_ArrayNode : offk;
-          if (ty_is_string(vt) || vt == TY_SYMBOL || ty_is_array(vt)) off = nv[a];
-        }
-      }
-      int nil_arg = off >= 0 && offk == NK_NilNode;
-      int bad_arg = off >= 0 && offk != NK_NilNode;
-      if (hit && sp_streq(nn, "coerce")) hit = 0;   /* see below: Float() owns these errors */
-      /* Rational#clamp compares its two bounds first, so a bad min fails
-         against the max ("comparison of String with 2 failed"): the run-time
-         comparison says it, not this check */
-      if (hit && nrt == TY_RATIONAL && sp_streq(nn, "clamp")) hit = 0;
-      /* a lone argument of clamp is no bound: the boxed clamp says it is no Range */
-      if (hit && nc == 1 && sp_streq(nn, "clamp")) hit = 0;
-      if (hit && sp_streq(nn, "pow") && nc == 2 && nrt == TY_INT) hit = 0;
-      /* between? compares the lower bound first, and meets a bad upper one only where that passes */
-      if (hit && off >= 0 && sp_streq(nn, "between?") && nc == 2 && off == nv[1]) {
-        emit_between_boxed(c, nr, nv, b);
-        return 1;
-      }
-      if (hit && (nil_arg || bad_arg)) {
-        /* #between? / #clamp compare rather than coerce, and CRuby's failed
-           comparison is an ArgumentError naming the receiver's class */
-        /* the comparing forms: CRuby's failed comparison is an ArgumentError */
-        /* #coerce is not one of these: a non-numeric operand goes through
-           Float(), whose own errors CRuby reports -- "can't convert Array into
-           Float", and a String's "invalid value for Float(): \"x\"" -- rather
-           than this generic comparison message (#4011). */
-        int cmpform = sp_streq(nn, "between?") || sp_streq(nn, "upto") ||
-                      sp_streq(nn, "downto") || sp_streq(nn, "step") ||
-                      (bad_arg && sp_streq(nn, "clamp"));
-        /* CRuby's wording splits by how the method consumes the value:
-           round/floor/ceil/truncate/to_s use rb_num2long ("no implicit
-           conversion from nil to integer"), digits and [] use rb_to_int
-           ("of nil into Integer"), the arithmetic family goes through
-           coerce ("nil can't be coerced into Integer"), and gcdlcm has its
-           own "not an integer". A non-nil literal names its class in the
-           conversion forms and its value in the coerce form (:sym, true). */
-        int conv_from = sp_streq(nn, "round") || sp_streq(nn, "floor") ||
-                        sp_streq(nn, "ceil") || sp_streq(nn, "truncate") ||
-                        sp_streq(nn, "to_s");
-        int conv_of = sp_streq(nn, "digits") || sp_streq(nn, "[]");
-        const char *litcls =
-          offk == NK_StringNode ? "String" : offk == NK_SymbolNode ? "Symbol" :
-          offk == NK_ArrayNode ? "Array" : offk == NK_KeywordHashNode ? "Hash" : offk == NK_TrueNode ? "true" :
-          offk == NK_FalseNode ? "false" : "nil";
-        const char *cn = ncls;
-        TyKind rty = repr_as_ty(c, id);
-        const char *dv = default_value_from_compiler(c, rty);
-        int defer_lazy = cmpform && rty == TY_ENUMERATOR &&
-                         (sp_streq(nn, "upto") || sp_streq(nn, "downto")) &&
-                         nt_ref(nt, id, "block") < 0;
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, nr, b); buf_puts(b, "); ");
-        if (offk == NK_KeywordHashNode) { buf_puts(b, "(void)("); emit_boxed(c, off, b); buf_puts(b, "); "); }
-        else if (defer_lazy) { buf_puts(b, "(void)("); emit_expr_for_effect(c, off, b); buf_puts(b, "); "); }
-        if (cmpform) {
-          /* CRuby names the operand: a class for a String/Array, the value
-             itself for nil/true/false, the inspect form for a Symbol */
-          const char *raiser = defer_lazy ? "sp_enum_raise_lazy" : "sp_raise_cls";
-          /* Float#step reads its limit through Float(), so CRuby's error is
-             the conversion's TypeError, not a comparison's */
-          const char *fconv = NULL;
-          if (nrt == TY_FLOAT && sp_streq(nn, "step"))
-            fconv = offk == NK_StringNode ? "no implicit conversion to float from string" :
-                    offk == NK_TrueNode ? "no implicit conversion to float from true" :
-                    offk == NK_FalseNode ? "no implicit conversion to float from false" :
-                    offk == NK_SymbolNode ? "can't convert Symbol into Float" :
-                    offk == NK_ArrayNode ? "can't convert Array into Float" : NULL;
-          if (fconv)
-            buf_printf(b, "%s(\"TypeError\", \"%s\")", raiser, fconv);
-          else if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
-            buf_printf(b, "%s(\"ArgumentError\", \"comparison of %s with :%s failed\")",
-                       raiser, cn, nt_str(nt, off, "value"));
-          else if (offk == NK_SymbolNode) {
-            buf_printf(b, "%s(\"ArgumentError\", sp_sprintf(\"comparison of %s with %%s failed\", sp_sym_inspect(", raiser, cn);
-            emit_expr(c, off, b); buf_puts(b, ")))");
-          }
-          else
-            buf_printf(b, "%s(\"ArgumentError\", \"comparison of %s with %s failed\")",
-                       raiser, cn, litcls);
-          if (defer_lazy) { buf_puts(b, "; })"); return 1; }
-          buf_puts(b, "; ");
-        }
-        else if (sp_streq(nn, "gcdlcm"))
-          buf_puts(b, "sp_raise_cls(\"TypeError\", \"not an integer\"); ");
-        else if (conv_from && nrt == TY_RATIONAL)
-          /* Rational's rounding reads its digits as an Integer it checks itself */
-          buf_puts(b, "sp_raise_cls(\"TypeError\", \"not an integer\"); ");
-        else if (conv_from || conv_of) {
-          if (nil_arg && conv_from)
-            buf_puts(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ");
-          else
-            buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); ",
-                       litcls);
-        }
-        else {
-          /* the coerce form names a Symbol by its inspect form */
-          if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
-            buf_printf(b, "sp_raise_cls(\"TypeError\", \":%s can't be coerced into %s\"); ",
-                       nt_str(nt, off, "value"), cn);
-          else if (offk == NK_SymbolNode) {
-            buf_puts(b, "sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into "); buf_puts(b, cn);
-            buf_puts(b, "\", sp_sym_inspect("); emit_expr(c, off, b); buf_puts(b, "))); ");
-          }
-          else
-            buf_printf(b, "sp_raise_cls(\"TypeError\", \"%s can't be coerced into %s\"); ",
-                       litcls, cn);
-        }
-        buf_printf(b, "%s; })", dv ? dv : "0");
-        return 1;
-      }
-    }
-  }
+  int recv = nt_ref(nt, id, "receiver");
+  const char *inm = nt_str(nt, id, "name");
+  Repr rr = repr_of(c, recv);
+  TyKind rt = rr.as_ty;
+  if (emit_guard_array_index(c, id, recv, inm, rr, rt, b)) return 1;
+  int argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (emit_guard_range_call(c, id, recv, inm, rr, rt, argv, argc, b)) return 1;
+  if (emit_guard_array_literal_arg(c, id, recv, inm, rt, argv, argc, b)) return 1;
+  if (emit_guard_math_sqrt(c, id, recv, inm, argv, argc, b)) return 1;
+  if (nt_name_is(nt, id, SYM_STEP) && emit_num_step_bad_step(c, id, b)) return 1;
+  if (emit_guard_rational_div(c, id, recv, inm, rt, argv, argc, b)) return 1;
+  if (emit_guard_numeric_call(c, id, recv, inm, rt, argv, argc, b)) return 1;
   return 0;
 }
 

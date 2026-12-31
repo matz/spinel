@@ -224,6 +224,10 @@ void rb_define_alias(VALUE o, const char *n, const char *old) { plain(o,"rb_defi
 void rb_define_attr(VALUE o, const char *n, int r, int w) { plain(o,"rb_define_attr"); 
     event("attribute",o); field("name",n); fprintf(events, ",\"read\":%s,\"write\":%s",r?"true":"false",w?"true":"false"); end();
 }
+void rb_prepend_module(VALUE o, VALUE m) {
+    plain(o,"rb_prepend_module");
+    event("prepend",o); field("module",owner(m,"rb_prepend_module")->name); end();
+}
 void rb_include_module(VALUE o, VALUE m) { plain(o,"rb_include_module"); event("include",o); field("module",owner(m,"rb_include_module")->name); end(); }
 void rb_extend_object(VALUE o, VALUE m) { plain(o,"rb_extend_object"); event("extend",o); field("module",owner(m,"rb_extend_object")->name); end(); }
 void rb_undef_method(VALUE o, const char *n) { plain(o,"rb_undef_method"); event("undef_method",o); field("name",n); end(); }

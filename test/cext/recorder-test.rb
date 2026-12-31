@@ -143,6 +143,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "rb_define_alloc_func" => 'rb_define_alloc_func(s,(VALUE (*)(VALUE))Init_sample);',
     "rb_define_alias" => 'rb_define_alias(s,"x","to_s");',
     "rb_define_attr" => 'rb_define_attr(s,"x",1,0);',
+    "rb_prepend_module" => 'rb_prepend_module(s,m);',
     "rb_include_module" => 'rb_include_module(s,m);',
     "rb_extend_object" => 'rb_extend_object(s,m);',
     "rb_undef_method" => 'rb_undef_method(s,"a");',

@@ -30,6 +30,7 @@ void rb_define_alloc_func(VALUE, VALUE (*)(VALUE));
 void rb_define_const(VALUE, const char *, VALUE);
 void rb_define_alias(VALUE, const char *, const char *);
 void rb_define_attr(VALUE, const char *, int, int);
+void rb_prepend_module(VALUE, VALUE);
 void rb_include_module(VALUE, VALUE);
 void rb_extend_object(VALUE, VALUE);
 void rb_undef_method(VALUE, const char *);

@@ -152,7 +152,7 @@ module CextRecord
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
     rb_range_new rb_range_values
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
-    rb_id2name rb_include_module rb_integer_pack
+    rb_id2name rb_include_module rb_prepend_module rb_integer_pack
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
@@ -684,7 +684,7 @@ module CextRecord
              when "allocator" then d.values_at("owner", "function")
              when "alias" then d.values_at("owner", "name", "original")
              when "attribute" then d.values_at("owner", "name", "read", "write")
-             when "include", "extend" then d.values_at("owner", "module")
+             when "include", "prepend", "extend" then d.values_at("owner", "module")
              when "undef_method" then d.values_at("owner", "name")
              when "undef_allocator" then [d["owner"]]
              when "constant"

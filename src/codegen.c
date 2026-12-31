@@ -5401,6 +5401,13 @@ void cm_fold_new_arm(int id, int k) {
     if (r->differ == 3 && r->host_call == id && r->target == k) r->done = 1;
   }
 }
+/* The arms written for call id are thrown away: no copy may count on them. */
+void cm_fold_new_arms_undo(int id) {
+  for (int i = 0; i < g_cmf.narm; i++) {
+    CmFoldArm *r = &g_cmf.arm[i];
+    if (r->differ == 3 && r->host_call == id) r->done = 0;
+  }
+}
 static int cm_fold_ready(int d) { return cm_fold_ready_d(d, 0); }
 
 /* A function's text from its signature sig on, sig as SIG, each marked call

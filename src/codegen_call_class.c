@@ -8491,7 +8491,10 @@ static int emit_bare_new_subclass_switch(Compiler *c, int id, const NodeTable *n
   else if (ok) emit_bare_new_arm(c, id, new_cls, cp, 1, 0, 1, skey, scls, base_cn, argc, argv, b);
   buf_puts(b, ")");
   if (ok) buf_puts(out, arms.p);
-  else if (g_pre && g_pre->len > pre0) { g_pre->len = pre0; g_pre->p[pre0] = 0; }   /* (the caller writes the arguments) */
+  else {
+    cm_fold_new_arms_undo(id);
+    if (g_pre && g_pre->len > pre0) { g_pre->len = pre0; g_pre->p[pre0] = 0; }   /* (the caller writes the arguments) */
+  }
   free(arms.p);
   view_unbind(sv_argov);
   return ok;

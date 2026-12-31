@@ -42887,7 +42887,11 @@ int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class
     const ClassInfo *ki = &c->classes[k];
     for (int j = 0; j < ki->nvis; j++) if (sp_streq(ki->vis_names[j], vnm)) return 0;
     for (int j = 0; j < ki->nundefs; j++) if (sp_streq(ki->undefs[j], vnm)) return 0;
-    if (comp_method_in_class(c, k, vnm) >= 0 || comp_cmethod_in_class(c, k, vnm) >= 0) return 0;
+    mtab_enter(c);
+    int own = call_target(c, -1, k, vnm, CT_OWN, NULL) >= 0 ||
+              call_target(c, -1, k, vnm, CT_OWN | CT_CMETHOD, NULL) >= 0;
+    mtab_leave(c);
+    if (own) return 0;
   }
   return 1;
 }
@@ -44143,7 +44147,7 @@ int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt) {
   if (rt != TY_MATCHDATA || !node_may_be_null_nil(c, recv)) return 0;
   int k = comp_builtin_class_named(c, "NilClass");
   mtab_enter(c);   /* (the plan's own read: a respond_to_missing? of nil's) */
-  int hook = k >= 0 && comp_method_in_class(c, k, "respond_to_missing?") >= 0;
+  int hook = k >= 0 && call_target(c, -1, k, "respond_to_missing?", CT_OWN, NULL) >= 0;
   mtab_leave(c);
   if (hook) return 0;
   /* (Kernel's def is filed with the top level's) */
@@ -44154,7 +44158,7 @@ int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt) {
 static int cplan_nil_prepends(Compiler *c, const char *name) {
   int k = comp_builtin_class_named(c, "NilClass");
   mtab_enter(c);   /* (the plan's own read: the copy the table holds) */
-  int mi = k >= 0 ? comp_method_in_class(c, k, name) : -1;
+  int mi = k >= 0 ? call_target(c, -1, k, name, CT_OWN, NULL) : -1;
   mtab_leave(c);
   return mi >= 0 && c->scopes[mi].is_prepend_copy;
 }
@@ -44266,49 +44270,126 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
 
 /* ---- Runtime protocol & hook dispatch contracts (#7100) ---- */
 
-static CplanClassHook hook_target_raw(Compiler *c, int host, int op, int k, const char *name, int allow_reopen) {
-  CplanClassHook none = { -1, -1 };
-  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) return none;
-  if (!allow_reopen && is_builtin_reopen(c->classes[k].name)) return none;
-  MethodLookup ml = { .def_class = -1 };
-  int mi = host >= 0 ? cplan_implied_target(c, host, op, k, name, 0, &ml)
-                     : call_target(c, -1, k, name, CT_METHODS | CT_SHARED, &ml);
-  if (mi < 0 || ml.def_class < 0) return none;
-  Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || scope_is_shadowed(c, mi) || m->is_transplanted_source) return none;
-  return (CplanClassHook){ mi, ml.def_class };
+/* Only a missing method permits a generated reader. Even a method
+   the conversion cannot call takes precedence over an inherited reader. */
+static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *reader) {
+  MethodLookup attr = { .def_class = -1 };
+  if (reader && call_attr_target(c, -1, k, name, 0, &attr)) {
+    reader->owner = attr.def_class >= 0 && attr.def_class < c->nclasses ? attr.def_class : k;
+    reader->name = comp_resolve_alias(c, k, name);
+  }
 }
 
-CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k) {
-  CplanClassHook h = hook_target_raw(c, host, op, k, "to_io", 1);
-  if (h.mi < 0) return h;
-  Scope *m = &c->scopes[h.mi];
-  /* (a to_io whose parameters all have defaults is called with none, as
-     CRuby's rb_io_get_io calls it; the dispatch fills them) */
-  if (!conv_takes_no_args(c, h.mi)) return (CplanClassHook){ -1, -1 };
-  if (m->ret != TY_IO && m->ret != TY_UNKNOWN && m->ret != TY_POLY) return (CplanClassHook){ -1, -1 };
+/* Can a conversion hook's switch call method mi by its function: one written out, or a yielding one's proc-form
+   clone the C writes (scope_written) though the reachability pass, which ran before the hooks name it, left the
+   clone's own flag unset */
+static int conv_hook_callable(Compiler *c, int mi) {
+  if (scope_has_callable_symbol(c, mi)) return 1;
+  const Scope *s = &c->scopes[mi];
+  return s->is_proc_form && scope_written(c, s) && !scope_is_shadowed(c, mi) && !comp_scope_copied_away(c, mi);
+}
+
+/* Flags for the unified protocol-hook resolver `cplan_protocol_hook`. */
+enum {
+  CPH_INSTANTIATED = 1u << 0,  /* require c->classes[k].instantiated */
+  CPH_NO_REOPEN    = 1u << 1,  /* skip builtin reopenings */
+  CPH_REACHABLE    = 1u << 2,  /* require c->scopes[mi].reachable */
+  CPH_NO_YIELD     = 1u << 3,  /* reject yielding scopes */
+  CPH_NO_SHADOW    = 1u << 4,  /* reject shadowed or transplanted-source scopes */
+  CPH_NO_ARGS      = 1u << 5,  /* require conv_takes_no_args(c, mi) */
+  CPH_PROC_FORM    = 1u << 6,  /* substitute callable scope_proc_form_of when yielding */
+  CPH_LIVE_HOOK    = 1u << 7,  /* apply cplan_live_hook(c, k, name, h) */
+  CPH_ENTRY_FIRST  = 1u << 8,  /* check cplan_hook_entry(c, k, name, ar) before call_target */
+  CPH_ROOT_GUARD   = 1u << 9,  /* reject guard-class methods hidden from k */
+  CPH_MOD_TO_CLS   = 1u << 10, /* normalize module def_class to k */
+  CPH_MTAB         = 1u << 11, /* wrap siteless call_target in mtab_enter/mtab_leave */
+  CPH_NO_SHARED    = 1u << 12, /* query CT_METHODS without CT_SHARED */
+  CPH_CMETHOD      = 1u << 13, /* query CT_CMETHOD instead of instance side */
+  CPH_CONV_MM      = 1u << 14, /* fall back to cplan_conv_mm_helper when mi < 0 and no attr reader */
+  CPH_ALLOW_NO_DEF = 1u << 15, /* allow ml.def_class < 0 */
+};
+
+/* Unified resolver for runtime protocol hooks (conversions, operators, Marshal,
+   Exception text/inspect, Range succ/to_int, IO write/to_io, dig, etc.). */
+static CplanClassHook cplan_protocol_hook(Compiler *c, int host, int op, int k, const char *name,
+                                          int ar, unsigned flags, CplanConvReader *reader) {
+  CplanClassHook none = { -1, -1 };
+  if (reader) *reader = (CplanConvReader){ -1, NULL };
+  if (k < 0 || k >= c->nclasses) return none;
+  if ((flags & CPH_INSTANTIATED) && !c->classes[k].instantiated) return none;
+  if ((flags & CPH_NO_REOPEN) && is_builtin_reopen(c->classes[k].name)) return none;
+  if (flags & CPH_ENTRY_FIRST) {
+    int ent = cplan_hook_entry(c, k, name, ar);
+    if (ent >= 0) return (CplanClassHook){ ent, k };
+  }
+  MethodLookup ml = { .def_class = -1 };
+  int mi;
+  if (host >= 0) {
+    mi = cplan_implied_target(c, host, op, k, name, 0, &ml);
+  } else {
+    unsigned cf = (flags & CPH_CMETHOD) ? CT_CMETHOD
+                : (flags & CPH_NO_SHARED) ? CT_METHODS
+                : (CT_METHODS | CT_SHARED);
+    if (flags & CPH_MTAB) mtab_enter(c);
+    mi = call_target(c, -1, k, name, cf, &ml);
+    if (flags & CPH_MTAB) mtab_leave(c);
+  }
+  if (mi < 0) {
+    if (reader) conv_reader(c, k, name, reader);
+    if ((flags & CPH_CONV_MM) && c->has_conv_mm && !call_attr_target(c, -1, k, name, 0, NULL))
+      return cplan_conv_mm_helper(c, k, name);
+    return none;
+  }
+  /* Object carries the guarded dispatcher. Other classes keep their builtin
+     operator unless the guard admits them or they supply their own method. */
+  if ((flags & CPH_ROOT_GUARD) && k != comp_core_class(c, CORE_OBJECT) &&
+      !cplan_root_guard_admits_class(c, k, name) && root_guard_hides(c, k, name)) return none;
+  int def = ml.def_class;
+  if (!(flags & CPH_ALLOW_NO_DEF) && def < 0) return none;
+  Scope *m = &c->scopes[mi];
+  if ((flags & CPH_REACHABLE) && !m->reachable) return none;
+  if ((flags & CPH_NO_SHADOW) && (scope_is_shadowed(c, mi) || m->is_transplanted_source)) return none;
+  if ((flags & CPH_NO_ARGS) && !conv_takes_no_args(c, mi)) return none;
+  if (flags & CPH_PROC_FORM) {
+    if (m->yields) {
+      int pfi = scope_proc_form_of(c, mi);
+      if (pfi < 0 || !conv_hook_callable(c, pfi)) return none;
+      mi = pfi;
+      m = &c->scopes[mi];
+    }
+  } else if ((flags & CPH_NO_YIELD) && m->yields) {
+    return none;
+  }
+  if ((flags & CPH_MOD_TO_CLS) && def >= 0 && comp_class_is_module(c, &c->classes[def])) def = k;
+  CplanClassHook h = { mi, def };
+  if (flags & CPH_LIVE_HOOK) h = cplan_live_hook(c, k, name, h);
   return h;
 }
 
-CplanClassHook cplan_succ_hook(Compiler *c, int k) {
-  CplanClassHook h = hook_target_raw(c, -1, -1, k, "succ", 0);
+CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k) {
+  /* (a to_io whose parameters all have defaults is called with none, as
+     CRuby's rb_io_get_io calls it; the dispatch fills them) */
+  CplanClassHook h = cplan_protocol_hook(c, host, op, k, "to_io", 0,
+      CPH_INSTANTIATED | CPH_REACHABLE | CPH_NO_YIELD | CPH_NO_SHADOW | CPH_NO_ARGS, NULL);
   if (h.mi < 0) return h;
+  TyKind ret = c->scopes[h.mi].ret;
+  return (ret == TY_IO || ret == TY_UNKNOWN || ret == TY_POLY) ? h : (CplanClassHook){ -1, -1 };
+}
+
+CplanClassHook cplan_succ_hook(Compiler *c, int k) {
   /* (a succ whose parameters all have defaults is called with none, as
      CRuby's range_each calls it; the dispatch fills them) */
-  if (!conv_takes_no_args(c, h.mi)) return (CplanClassHook){ -1, -1 };
-  return cplan_live_hook(c, k, "succ", h);
+  return cplan_protocol_hook(c, -1, -1, k, "succ", 0,
+      CPH_INSTANTIATED | CPH_NO_REOPEN | CPH_REACHABLE | CPH_NO_YIELD | CPH_NO_SHADOW | CPH_NO_ARGS | CPH_LIVE_HOOK,
+      NULL);
 }
 
 /* The method `name` of class k that takes no argument: the #infinite? an infinite
    Float's <=> asks of its operand before #coerce (CRuby's flo_cmp), and the
    #floor of a coerced quotient (Numeric#div). */
 CplanClassHook cplan_unary_hook(Compiler *c, int k, const char *name) {
-  CplanClassHook h = hook_target_raw(c, -1, -1, k, name, 0);
-  if (h.mi < 0) return h;
-  /* (one whose parameters all have defaults is called with none, as
-     rb_check_funcall calls it; the dispatch fills them) */
-  if (!conv_takes_no_args(c, h.mi)) return (CplanClassHook){ -1, -1 };
-  return h;
+  return cplan_protocol_hook(c, -1, -1, k, name, 0,
+      CPH_INSTANTIATED | CPH_NO_REOPEN | CPH_REACHABLE | CPH_NO_YIELD | CPH_NO_SHADOW | CPH_NO_ARGS, NULL);
 }
 
 int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out) {
@@ -44319,7 +44400,8 @@ int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out) {
     const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
     if (sn && sp_streq(sn, "Numeric")) return 1;
   }
-  CplanClassHook h = hook_target_raw(c, -1, -1, k, "to_int", 0);
+  CplanClassHook h = cplan_protocol_hook(c, -1, -1, k, "to_int", 0,
+      CPH_INSTANTIATED | CPH_NO_REOPEN | CPH_REACHABLE | CPH_NO_YIELD | CPH_NO_SHADOW, NULL);
   if (h.mi < 0) return 0;
   Scope *m = &c->scopes[h.mi];
   if (m->nparams != 0 || m->rest_idx >= 0) return 0;
@@ -44349,7 +44431,8 @@ static CplanClassHook write_proc_form(Compiler *c, int k) {
   return (CplanClassHook){ mi, ml.def_class };
 }
 CplanClassHook cplan_write_hook(Compiler *c, int k) {
-  CplanClassHook h = hook_target_raw(c, -1, -1, k, "write", 0);
+  CplanClassHook h = cplan_protocol_hook(c, -1, -1, k, "write", 0,
+      CPH_INSTANTIATED | CPH_NO_REOPEN | CPH_REACHABLE | CPH_NO_YIELD | CPH_NO_SHADOW, NULL);
   if (h.mi < 0) h = write_proc_form(c, k);
   if (h.mi >= 0 && c->classes[h.def_class].is_value_type) return (CplanClassHook){ -1, -1 };
   return h;
@@ -44535,16 +44618,7 @@ int cplan_native_write_through(Compiler *c, int k) {
 }
 
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar) {
-  int ent = cplan_hook_entry(c, k, op, ar);
-  if (ent >= 0) return (CplanClassHook){ ent, k };
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, k, op, CT_METHODS | CT_SHARED, &ml);
-  /* (a guard class's operator moved onto Object is not k's: k keeps the builtin's;
-     Object itself carries the guarded dispatcher for emit_user_op_dispatch) */
-  if (mi >= 0 && k != comp_core_class(c, CORE_OBJECT) && root_guard_marked(c, op) &&
-      !cplan_root_guard_admits_class(c, k, op) && root_guard_hides(c, k, op))
-    return (CplanClassHook){ -1, -1 };
-  return (CplanClassHook){ mi, ml.def_class };
+  return cplan_protocol_hook(c, -1, -1, k, op, ar, CPH_ENTRY_FIRST | CPH_ALLOW_NO_DEF | CPH_ROOT_GUARD, NULL);
 }
 
 int cplan_aset_plain_nomm(Compiler *c, int k) {
@@ -44829,16 +44903,6 @@ int cplan_hash_conv_roots(Compiler *c, int id, int arg, TyKind at) {
   return cplan_conv_root_method(c, id, cid, "to_hash") >= 0;
 }
 
-/* Only a missing method permits a generated reader. Even a method
-   the conversion cannot call takes precedence over an inherited reader. */
-static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *reader) {
-  MethodLookup attr = { .def_class = -1 };
-  if (reader && call_attr_target(c, -1, k, name, 0, &attr)) {
-    reader->owner = attr.def_class >= 0 && attr.def_class < c->nclasses ? attr.def_class : k;
-    reader->name = comp_resolve_alias(c, k, name);
-  }
-}
-
 /* See call_plan.h. */
 int conv_hook_is_mm(Compiler *c, int mi) {
   return mi >= 0 && c->scopes[mi].name && strncmp(c->scopes[mi].name, "__mmc ", 6) == 0;
@@ -44863,57 +44927,34 @@ int conv_takes_one_arg(Compiler *c, int mi) {
   return 1;
 }
 
-static int conv_hook_callable(Compiler *c, int mi);
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader) {
   if (reader) *reader = (CplanConvReader){ -1, NULL };
   CplanClassHook none = { -1, -1 };
+  if (i < 0 || i >= c->nclasses) return none;
   ClassInfo *ci2 = &c->classes[i];
   if (is_builtin_reopen(ci2->name) || ci2->is_native_class) return none;
   if (any_shape != 1 && comp_ty_value_obj(c, ty_object(i))) return none;
   if (comp_class_is_module(c, ci2)) return none;
-  MethodLookup ml = { .def_class = -1 };
-  int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
-  if (tmi < 0) {
-    conv_reader(c, i, mname, reader);
-    if (!c->has_conv_mm) return none;
-    /* (a reader of the name answers it, not a method_missing) */
-    MethodLookup attr = { .def_class = -1 };
-    if (call_attr_target(c, -1, i, mname, 0, &attr)) return none;
-    /* (else the method that calls a method_missing of the program for it, desugar_conv_method_missing) */
-    return cplan_conv_mm_helper(c, i, mname);
-  }
-  if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi)) return none;
-  if (c->scopes[tmi].yields) {
-    /* (by its clone that takes the block as a proc, none here) */
-    int pfi = scope_proc_form_of(c, tmi);
-    if (pfi < 0 || !conv_hook_callable(c, pfi)) return none;
-    tmi = pfi;
-  }
-  if (!any_shape && c->scopes[tmi].ret != want && c->scopes[tmi].ret != TY_POLY) return none;
-  int def = ml.def_class;
-  return (CplanClassHook){ tmi, comp_class_is_module(c, &c->classes[def]) ? i : def };
+  CplanClassHook h = cplan_protocol_hook(c, -1, -1, i, mname, 0,
+      CPH_REACHABLE | CPH_NO_ARGS | CPH_PROC_FORM | CPH_MOD_TO_CLS | CPH_CONV_MM, reader);
+  if (h.mi >= 0 && !conv_hook_is_mm(c, h.mi) && !any_shape &&
+      c->scopes[h.mi].ret != want && c->scopes[h.mi].ret != TY_POLY)
+    return none;
+  return h;
 }
 
-/* Can a conversion hook's switch call method mi by its function: one written out, or a yielding one's proc-form
-   clone the C writes (scope_written) though the reachability pass, which ran before the hooks name it, left the
-   clone's own flag unset */
-static int conv_hook_callable(Compiler *c, int mi) {
-  if (scope_has_callable_symbol(c, mi)) return 1;
-  const Scope *s = &c->scopes[mi];
-  return s->is_proc_form && scope_written(c, s) && !scope_is_shadowed(c, mi) && !comp_scope_copied_away(c, mi);
-}
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap) {
   if (err_msg && err_cap) err_msg[0] = '\0';
   CplanClassHook none = { -1, -1 };
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, &ml);
+  CplanClassHook raw = cplan_protocol_hook(c, -1, -1, cid, "to_ary", 0, CPH_ALLOW_NO_DEF, NULL);
   CplanCells live;
   /* (an undef somewhere: its row asks the cells whether the def still stands, emit_conv_row_mm; none where they cannot tell) */
-  if (mi < 0 || (cplan_undefined(c, cid, 0, "to_ary") && !cplan_conv_live_cells(c, cid, "to_ary", &live))) return none;
+  if (raw.mi < 0 || (cplan_undefined(c, cid, 0, "to_ary") && !cplan_conv_live_cells(c, cid, "to_ary", &live))) return none;
   /* (a yielding one, or the alias of one, by its clone that takes the block as a proc: none here) */
+  int mi = raw.mi;
   { int pfi = scope_proc_form_of(c, mi); if (pfi >= 0) mi = pfi; }
-  if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
-    return cplan_live_hook(c, cid, "to_ary", (CplanClassHook){ mi, ml.def_class });
+  if (raw.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
+    return cplan_live_hook(c, cid, "to_ary", (CplanClassHook){ mi, raw.def_class });
   if (err_msg && err_cap && !c->scopes[mi].is_cmethod)
     call_static_arity_error(c, &c->scopes[mi], 0, NULL, err_msg, err_cap);
   return none;
@@ -44954,27 +44995,18 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
   if (err_msg && err_cap) err_msg[0] = '\0';
   CplanClassHook none = { -1, -1 };
   if (cid < 0 || cid >= c->nclasses) return none;
-  MethodLookup ml = { .def_class = -1 };
-  int raw_mi;
-  if (host >= 0) raw_mi = cplan_implied_target(c, host, op, cid, "to_a", 0, &ml);
-  else {
-    mtab_enter(c);
-    raw_mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, &ml);
-    mtab_leave(c);
-    int e = raw_mi >= 0 ? cplan_hook_entry(c, cid, "to_a", 0) : -1;   /* (the version that stands when the switch runs) */
-    if (e >= 0) raw_mi = e, ml.def_class = cid;
+  CplanClassHook raw = cplan_protocol_hook(c, host, op, cid, "to_a", 0,
+      (host < 0 ? CPH_MTAB : 0) | CPH_ALLOW_NO_DEF, NULL);
+  if (host < 0 && raw.mi >= 0) {
+    int e = cplan_hook_entry(c, cid, "to_a", 0);   /* (the version that stands when the switch runs) */
+    if (e >= 0) raw = (CplanClassHook){ e, cid };
   }
-  int mi = raw_mi;
+  int mi = raw.mi;
   { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }
-  if (mi >= 0 && ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
-    return (CplanClassHook){ mi, ml.def_class };
+  if (mi >= 0 && raw.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
+    return (CplanClassHook){ mi, raw.def_class };
   if (!c->classes[cid].is_data) {
-    int ar_mi = raw_mi;
-    if (host >= 0) {
-      mtab_enter(c);
-      ar_mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, NULL);
-      mtab_leave(c);
-    }
+    int ar_mi = host >= 0 ? cplan_protocol_hook(c, -1, -1, cid, "to_a", 0, CPH_MTAB | CPH_ALLOW_NO_DEF, NULL).mi : raw.mi;
     char tmp[512];
     char *dst = (err_msg && err_cap) ? err_msg : tmp;
     size_t dcap = (err_msg && err_cap) ? err_cap : sizeof tmp;
@@ -44997,14 +45029,11 @@ static int dig_nfixed(Compiler *c, const Scope *s) {
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed) {
   CplanClassHook none = { -1, -1 };
   if (out_nfixed) *out_nfixed = -1;
-  MethodLookup ml = { .def_class = -1 };
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, "dig", CT_METHODS | CT_SHARED, &ml);
-  mtab_leave(c);
-  if (mi < 0 || ml.def_class < 0 || cplan_undefined(c, cid, 0, "dig") || !scope_has_callable_symbol(c, mi))
+  CplanClassHook h = cplan_protocol_hook(c, -1, -1, cid, "dig", 0, CPH_MTAB | CPH_NO_YIELD, NULL);
+  if (h.mi < 0 || cplan_undefined(c, cid, 0, "dig") || !scope_has_callable_symbol(c, h.mi))
     return none;
-  Scope *s = &c->scopes[mi];
-  if (s->is_cmethod || s->yields || s->nparams < 1 || s->npost_rest > 0 || s->def_node < 0) return none;
+  Scope *s = &c->scopes[h.mi];
+  if (s->is_cmethod || s->nparams < 1 || s->npost_rest > 0 || s->def_node < 0) return none;
   int nfixed = dig_nfixed(c, s);
   if (nfixed < 0 || (s->rest_idx >= 0 && s->rest_idx != nfixed)) return none;
   int opt = 0;
@@ -45015,52 +45044,32 @@ CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed) {
     else if (i < nfixed && opt) return none;
   }
   if (out_nfixed) *out_nfixed = nfixed;
-  return (CplanClassHook){ mi, ml.def_class };
+  return h;
 }
 
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader) {
-  *reader = (CplanConvReader){ -1, NULL };
   if (probe_only) *probe_only = 0;
-  CplanClassHook none = { -1, -1 };
-  MethodLookup lookup = { .def_class = -1 };
-  int mi = call_target(c, -1, k, "to_str", CT_METHODS | CT_SHARED, &lookup);
-  if (mi < 0) {
-    conv_reader(c, k, "to_str", reader);
-    return none;
-  }
-  int def = lookup.def_class;
-  if (!c->scopes[mi].reachable || c->scopes[mi].yields || def < 0) {
+  CplanClassHook h = cplan_protocol_hook(c, -1, -1, k, "to_str", 0, CPH_ALLOW_NO_DEF | CPH_MOD_TO_CLS, reader);
+  if (h.mi < 0) return h;
+  if (!c->scopes[h.mi].reachable || c->scopes[h.mi].yields || h.def_class < 0) {
     if (probe_only) *probe_only = 1;
-    return (CplanClassHook){ mi, -1 };
+    return (CplanClassHook){ h.mi, -1 };
   }
-  if (comp_class_is_module(c, &c->classes[def])) def = k;
-  return (CplanClassHook){ mi, def };
+  return h;
 }
 
 CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name) {
-  CplanClassHook none = { -1, -1 };
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, i, name, CT_METHODS | CT_SHARED, &ml);
-  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || ml.def_class < 0) return none;
-  int def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
-  return (CplanClassHook){ mi, def };
+  return cplan_protocol_hook(c, -1, -1, i, name, 0, CPH_REACHABLE | CPH_NO_YIELD | CPH_MOD_TO_CLS, NULL);
 }
 
 int cplan_marshal_load_hook(Compiler *c, int i) {
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, i, "_load", CT_CMETHOD, &ml);
-  return mi >= 0 && c->scopes[mi].reachable && !c->scopes[mi].yields ? mi : -1;
+  return cplan_protocol_hook(c, -1, -1, i, "_load", 0, CPH_CMETHOD | CPH_ALLOW_NO_DEF | CPH_REACHABLE | CPH_NO_YIELD, NULL).mi;
 }
 
 CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i) {
-  CplanClassHook none = { -1, -1 };
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, i, "instance_variables_to_inspect", CT_METHODS | CT_SHARED, &ml);
   /* (its parameters all taking their defaults, as the pick function calls it with none) */
-  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || !conv_takes_no_args(c, mi) || ml.def_class < 0)
-    return none;
-  int def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
-  return (CplanClassHook){ mi, def };
+  return cplan_protocol_hook(c, -1, -1, i, "instance_variables_to_inspect", 0,
+      CPH_REACHABLE | CPH_NO_YIELD | CPH_NO_ARGS | CPH_MOD_TO_CLS, NULL);
 }
 
 static int to_json_builtin(Compiler *c, int cid) {
@@ -45165,40 +45174,33 @@ int cplan_builtin_inspect_hook(Compiler *c, int core_slot) {
   const char *cls_name = core_class_name(core_slot);
   int cid = comp_core_class(c, core_slot);
   if (cid < 0 || !cls_name || !cplan_builtin_overridden(c, cls_name, "inspect")) return -1;
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, "inspect", CT_METHODS | CT_SHARED, NULL);
-  mtab_leave(c);
+  int mi = cplan_protocol_hook(c, -1, -1, cid, "inspect", 0,
+      CPH_MTAB | CPH_ALLOW_NO_DEF | CPH_NO_YIELD | (core_slot != CORE_ARRAY ? CPH_REACHABLE : 0), NULL).mi;
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
-  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]))
-    return -1;
-  if (core_slot != CORE_ARRAY && !s->reachable) return -1;
+  if (s->nparams > 0 || (s->blk_param && s->blk_param[0])) return -1;
   return mi;
 }
 
 CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message) {
-  MethodLookup ml_msg = { .def_class = -1 }, ml_tos = { .def_class = -1 };
-  int mi_msg = call_target(c, -1, i, "message", CT_METHODS, &ml_msg);
-  int mi_tos = call_target(c, -1, i, "to_s", CT_METHODS, &ml_tos);
-  if (mi_msg >= 0 && !c->scopes[mi_msg].reachable) mi_msg = -1;
-  if (mi_tos >= 0 && !c->scopes[mi_tos].reachable) mi_tos = -1;
+  CplanClassHook h_msg = want_message
+      ? cplan_protocol_hook(c, -1, -1, i, "message", 0, CPH_NO_SHARED | CPH_ALLOW_NO_DEF | CPH_REACHABLE, NULL)
+      : (CplanClassHook){ -1, -1 };
+  CplanClassHook h_tos = cplan_protocol_hook(c, -1, -1, i, "to_s", 0, CPH_NO_SHARED | CPH_ALLOW_NO_DEF | CPH_REACHABLE, NULL);
   /* (the version in force where the program runs, or Exception's own text ahead of the first: the chain's entry) */
   for (int m = want_message; m >= 0; m--) {
     int e = cplan_hook_entry(c, i, m ? "message" : "to_s", 0);
-    if ((m ? mi_msg : mi_tos) >= 0 && e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i)
+    if ((m ? h_msg.mi : h_tos.mi) >= 0 && e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i)
       return (CplanClassHook){ e, i };
-    if (m && mi_msg >= 0) break;
+    if (m && h_msg.mi >= 0) break;
   }
-  if (want_message && mi_msg >= 0) return (CplanClassHook){ mi_msg, ml_msg.def_class };
-  if (mi_tos >= 0) return (CplanClassHook){ mi_tos, ml_tos.def_class };
+  if (want_message && h_msg.mi >= 0) return h_msg;
+  if (h_tos.mi >= 0) return h_tos;
   return (CplanClassHook){ -1, -1 };
 }
 
 CplanClassHook cplan_exc_inspect_hook(Compiler *c, int i) {
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, i, "inspect", CT_METHODS, &ml);
-  if (mi < 0 || !c->scopes[mi].reachable) return (CplanClassHook){ -1, -1 };
-  return (CplanClassHook){ mi, ml.def_class };
+  return cplan_protocol_hook(c, -1, -1, i, "inspect", 0, CPH_NO_SHARED | CPH_ALLOW_NO_DEF | CPH_REACHABLE, NULL);
 }
 
 int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name) {
@@ -45455,16 +45457,19 @@ RangeEachPlan cplan_range_each(Compiler *c, int id) {
 int cplan_zip_hash_arm_builtin(Compiler *c) {
   static const char *const conv[] = { "to_ary", "method_missing" };
   static const int owners[] = { CORE_HASH, CORE_ENUMERABLE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  int ok = 1;
+  mtab_enter(c);
   int hc = comp_core_class(c, CORE_HASH);
-  if (hc >= 0 && comp_method_in_chain(c, hc, "each", NULL) >= 0) return 0;
-  for (size_t q = 0; q < sizeof(conv) / sizeof(conv[0]); q++) {
-    if (call_target(c, -1, -1, conv[q], CT_TOP, NULL) >= 0) return 0;
-    for (size_t o = 0; o < sizeof(owners) / sizeof(owners[0]); o++) {
+  if (hc >= 0 && call_target(c, -1, hc, "each", CT_METHODS | CT_SHARED, NULL) >= 0) ok = 0;
+  for (size_t q = 0; ok && q < sizeof(conv) / sizeof(conv[0]); q++) {
+    if (call_target(c, -1, -1, conv[q], CT_TOP, NULL) >= 0) { ok = 0; break; }
+    for (size_t o = 0; ok && o < sizeof(owners) / sizeof(owners[0]); o++) {
       int oc = comp_core_class(c, owners[o]);
-      if (oc >= 0 && comp_method_in_chain(c, oc, conv[q], NULL) >= 0) return 0;
+      if (oc >= 0 && call_target(c, -1, oc, conv[q], CT_METHODS | CT_SHARED, NULL) >= 0) ok = 0;
     }
   }
-  return 1;
+  mtab_leave(c);
+  return ok;
 }
 
 int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name) {
@@ -45483,7 +45488,8 @@ int cplan_builtin_reopened_defines(Compiler *c, const char *nm) {
   for (int k = 0; k < c->nclasses && !found; k++) {
     const char *cn = c->classes[k].name;
     if (!cn || !(is_builtin_reopen(cn) || is_builtin_method_host_name(cn))) continue;
-    found = comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL);
+    found = call_target(c, -1, k, nm, CT_METHODS | CT_SHARED, NULL) >= 0 ||
+            call_attr_target(c, -1, k, nm, CT_ATTR | CT_SHARED, NULL);
   }
   mtab_leave(c);
   return found;
@@ -45491,7 +45497,9 @@ int cplan_builtin_reopened_defines(Compiler *c, const char *nm) {
 
 int cplan_program_defines_builtin_aset(Compiler *c, int cn) {
   int ci = comp_core_class(c, cn);
-  int mi = ci >= 0 ? comp_method_in_chain(c, ci, "[]=", NULL) : -1;
+  mtab_enter(c);
+  int mi = ci >= 0 ? call_target(c, -1, ci, "[]=", CT_METHODS | CT_SHARED, NULL) : -1;
+  mtab_leave(c);
   return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
          !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
 }
@@ -46870,9 +46878,11 @@ static int user_defines_or_reads_walk(Compiler *c, const char *name) {
   int ans = 0;
   mtab_enter(c);
   for (int uk = 0; uk < c->nclasses && !ans; uk++)
-    ans = comp_method_in_chain(c, uk, name, NULL) >= 0 && (an_class_can_be_reached(c, uk) || class_is_prim_reopen(c, uk));
+    ans = call_target(c, -1, uk, name, CT_METHODS | CT_SHARED, NULL) >= 0 &&
+          (an_class_can_be_reached(c, uk) || class_is_prim_reopen(c, uk));
   for (int uk = 0; uk < c->nclasses && !ans; uk++)
-    ans = comp_reader_in_chain(c, uk, name, NULL) && (an_class_can_be_reached(c, uk) || class_is_prim_reopen(c, uk));
+    ans = call_attr_target(c, -1, uk, name, CT_ATTR | CT_SHARED, NULL) &&
+          (an_class_can_be_reached(c, uk) || class_is_prim_reopen(c, uk));
   mtab_leave(c);
   return ans;
 }

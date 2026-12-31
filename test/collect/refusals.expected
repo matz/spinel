@@ -180,10 +180,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
-== test/reject/alias_inherited_accessor_between.rb [default] rc=1
-spinel: test/reject/alias_inherited_accessor_between/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
-== test/reject/alias_inherited_accessor_between.rb [promote] rc=1
-spinel: test/reject/alias_inherited_accessor_between/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_helper_load.rb [default] rc=1
 spinel: test/reject/alias_inherited_def_after_helper_load/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_helper_load.rb [promote] rc=1
@@ -2410,12 +2406,6 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_parameter_true_to_s.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_parameter_true_to_s.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_macro_residual_string_parameter_with_a_nul.rb [default] rc=1
-spinel: test/reject/class_macro_residual_string_parameter_with_a_nul.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_residual_string_parameter_with_a_nul.rb [promote] rc=1
-spinel: test/reject/class_macro_residual_string_parameter_with_a_nul.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_read_by_a_rewrite_of_its_local.rb [default] rc=1
 spinel: test/reject/class_macro_residual_string_read_by_a_rewrite_of_its_local.rb:14: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_residual_string_read_by_a_rewrite_of_its_local.rb [promote] rc=1
@@ -3076,6 +3066,18 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/cond_include_module_brings_math.rb [promote] rc=1
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_extend_brings_extend.rb [default] rc=1
+spinel: test/reject/conditional_extend_brings_extend.rb:5: unsupported call: node N (CallNode `extend`) recv=ConstantReadNode/ty48 argc=2 arg0ty48
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_brings_extend.rb [promote] rc=1
+spinel: test/reject/conditional_extend_brings_extend.rb:5: unsupported call: node N (CallNode `extend`) recv=ConstantReadNode/ty48 argc=2 arg0ty48
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_nested_name.rb [default] rc=1
+spinel: test/reject/conditional_extend_nested_name.rb:5: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_nested_name.rb [promote] rc=1
+spinel: test/reject/conditional_extend_nested_name.rb:5: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/conditional_nested_capture_include.rb [default] rc=1
 spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/conditional_nested_capture_include.rb [promote] rc=1
@@ -5872,12 +5874,6 @@ spinel: test/reject/super_initialize_rescue_mod_return_parens.rb:17: unsupported
 spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
 == test/reject/super_initialize_rescue_mod_ternary.rb [promote] rc=1
 spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
-== test/reject/super_into_method_missing_value.rb [default] rc=1
-spinel: test/reject/super_into_method_missing_value.rb:10: a super into a method whose own super reaches method_missing is not supported (method_missing is not dispatched); see docs/limitations.md
-spinel: 1 refusal, nothing written
-== test/reject/super_into_method_missing_value.rb [promote] rc=1
-spinel: test/reject/super_into_method_missing_value.rb:10: a super into a method whose own super reaches method_missing is not supported (method_missing is not dispatched); see docs/limitations.md
-spinel: 1 refusal, nothing written
 == test/reject/super_itself_reopened_string.rb [default] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
@@ -5894,6 +5890,18 @@ spinel: 1 refusal, nothing written
 == test/reject/superclass_alias_after_const_set_hook.rb [promote] rc=1
 spinel: test/reject/superclass_alias_after_const_set_hook.rb:11: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/superclass_chain_macro_runs_code.rb [default] rc=1
+spinel: test/reject/superclass_chain_macro_runs_code/kit/block_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/superclass_chain_macro_runs_code/kit/default_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/superclass_chain_macro_runs_code/kit/keyword_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/superclass_chain_macro_runs_code/kit/ensure_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 4 refusals, nothing written
+== test/reject/superclass_chain_macro_runs_code.rb [promote] rc=1
+spinel: test/reject/superclass_chain_macro_runs_code/kit/block_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/superclass_chain_macro_runs_code/kit/default_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/superclass_chain_macro_runs_code/kit/keyword_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/superclass_chain_macro_runs_code/kit/ensure_mid.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 4 refusals, nothing written
 == test/reject/superclass_class_new_block_later.rb [default] rc=1
 spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later.rb [promote] rc=1
@@ -6495,22 +6503,4 @@ spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class m
 spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [promote] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class method 'title' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass.rb:11: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass.rb:11: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_statement.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass_statement.rb:6: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_statement.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass_statement.rb:6: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_when.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_when.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
 spinel: 1 refusal, nothing written

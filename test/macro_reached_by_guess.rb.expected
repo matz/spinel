@@ -1,0 +1,12 @@
+[1, 2]
+{b: 1}
+:none
+ArgumentError
+{b: 1, a: 1}
+:deny
+ArgumentError
+{b: 1, a: 1, c: 1}
+:deny
+IndexError
+"Sub"
+true

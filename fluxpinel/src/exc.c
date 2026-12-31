@@ -339,11 +339,15 @@ static void fx_exc_given_bt(sp_RbVal e, int argc, sp_RbVal *argv) {
   fx_send(e, "set_backtrace", 1, argv + 2);
 }
 
-/* The exception of a raise of the class klass: the klass.exception of the
-   program, where it has one, else klass.new. argv[1] is the message. */
+/* A raise of a class uses its exception method. The builtin exception
+   creates the instance without calling an override of new. */
 static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv) {
-  const char *name = fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")) ? "exception" : "new";
-  return fx_send(klass, name, argc >= 2 ? 1 : 0, argv + 1);
+  int n = argc >= 2 ? 1 : 0;
+  if (fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")))
+    return fx_send(klass, "exception", n, argv + 1);
+  FxClass *k = fx_class_value(klass);
+  if (fx_kernel_cls(k->cls_id)) return fx_send(klass, "new", n, argv + 1);
+  return fx_exc_new(k, n, argv + 1, NULL);
 }
 
 /* Raises the exception that a raise of a, an exception or its class, gives.

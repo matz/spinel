@@ -568,6 +568,9 @@ static inline sp_float sp_math_gamma(sp_float x){if(x<0.0&&x==floor(x))sp_raise_
 sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);
 sp_RbVal sp_process_redirect_value(sp_RbVal opts, int slot, sp_bool *found, int *prior);   /* lib/sp_poly_cold.c: needs this header's Hash walk */
 sp_RbVal sp_process_redirect_past_std(sp_RbVal opts);   /* lib/sp_poly_cold.c: the descriptors past 2, slot 10 of the options array */
+int sp_process_option_key_kind(sp_RbVal key);   /* lib/sp_poly_cold.c: 0 a key spawn takes, 1-3 one it refuses */
+const char *sp_process_option_keys_error(sp_RbVal opts);   /* lib/sp_poly_cold.c: the ArgumentError message for spawn's first unknown option key, or NULL */
+int sp_rlimit_option_known(const char *lower);   /* lib/sp_cold.c: does rlimit_<lower> name a resource here? */
 int sp_process_open_redirect_array(sp_RbVal v, int slot, int *owned);   /* lib/sp_poly_cold.c: `out: [path, mode, perm]` */
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned);
 void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv is built */
@@ -577,6 +580,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_pr
 int sp_process_open_redirect(const char *path, int slot, int *owned);
 void sp_process_spawn_redir_clear(void);
 sp_bool sp_process_system_redir_err(void);
+void sp_process_popen_mark(void);   /* lib/sp_process.c: IO.popen's spawn, which comes next, takes any key */
 void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond);   /* lib/sp_poly_cold.c: as below, with the ArgumentError message of the position */
 void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned);   /* lib/sp_poly_cold.c: [:child, n] for a standard slot names a descriptor the options redirect */
 void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */
@@ -2567,15 +2571,15 @@ static inline const char *sp_strbuf_read(sp_String *h) {
    its own copy, as it did when every read was one */
 static inline const char *sp_strbuf_read_own(sp_String *h) {
   if (h && SP_UNLIKELY(sp_String_is_frozen(h))) return sp_String_cstr(h);
-  return h ? sp_str_concat(sp_String_cstr(h), (&("\xff")[1])) : NULL;
+  return h ? sp_str_dup(sp_String_cstr(h)) : NULL;
 }
 /* each_codepoint / codepoints with a block: NULL when the String is
-   single-byte at the call (binary, or every byte 7-bit), which CRuby walks
+   single-byte at the call (binary, US-ASCII or 7-bit), which CRuby walks
    byte by byte over its current contents as each_byte does; otherwise the
    codepoints as they are now, which CRuby walks from a frozen copy */
 static inline sp_IntArray *sp_str_codepoints_walk(sp_String *h) {
   const char *s = sp_String_cstr(h);
-  return sp_str_is_binary(s) || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_to_broken(s);
+  return sp_str_encoding_mode_of(s) != SP_STR_UTF8 || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_to_broken(s);
 }
 static inline sp_int sp_codepoints_walk_at(sp_IntArray *a, sp_int i) {
   sp_int v = sp_IntArray_get(a, i);
@@ -2902,6 +2906,8 @@ static inline sp_RbVal sp_ext_sub_copy(sp_RbVal v, const char *name) {
   sp_RbVal r = sp_ext_object_fn ? sp_ext_object_fn(v, name, 0, NULL, &ok) : v;
   return ok ? r : v;
 }
+/* The keywords `**h` alone gives, h's copy: of the class of h, as CRuby's is, where that is a host's */
+sp_PolyPolyHash *sp_ext_sub_kwrest(sp_PolyPolyHash *kw, sp_RbVal h);
 /* Is v an object of a class of the host whose ancestors have k? */
 sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);
 /* Is v an object of a class of the host, of any superclass? */
@@ -3506,19 +3512,25 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
-  const char *s = sp_re_escape_operand(v);
-  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
+  uint32_t flags = 0;
+  const char *s = v.tag == SP_TAG_SYM ? sp_re_escape_operand(v) : sp_re_union_operand_f(v, &flags);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
    operand. */
 mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
+/* ...and of the operands gathered into a: the call's arguments where args, one of which may be the Array of them */
+mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args);
 /* A boxed value entering a PATH slot (File, Dir and IO's path arguments).
    CRuby's rb_get_path asks #to_path before #to_str, which is how a Pathname,
    or any user class that names a file, is accepted wherever a String path is.
    Everything else is the strict String slot's protocol, unchanged. */
 const char *sp_Dir_path(sp_Dir *d);
 const char *sp_poly_arg_path_slow(sp_RbVal v);   /* lib/sp_poly_cold.c */
+/* File.realpath(path, base), and File.realdirpath where dir; IO.sysopen(path, mode, perm). lib/sp_poly_cold.c */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir);
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm);
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_path_slow(v);
@@ -5963,6 +5975,17 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* ...and of a Bignum, whose field may be wider than a word: the answer is a
+   Bignum (sp_box_bigint makes a small one an Integer again).
+   sp_bigint_bit_range is `n[start, len]` as CRuby reads it: n shifted down by
+   start (up, for a negative start), masked to len bits; a zero len answers
+   0 and a negative one masks nothing. */
+sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len);
+sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r);
+/* ...a field the program writes at most 31 bits wide, as an int: one shift, then a mask of the low word */
+sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len);
+sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r);
+uint64_t sp_bigint_low_u64(sp_Bigint *b);
 /* A stepped Range materialized into an Array ((..10).step(2).to_a): its
    walk starts from the begin, nil for a beginless one, CRuby's TypeError
    (a Float walk converts it first). The step has been read by then. */
@@ -7108,6 +7131,15 @@ static SP_O0_INLINE sp_RbVal sp_poly_bxor(sp_RbVal a, sp_RbVal b) {
    plain handle with the same contents */
 static inline sp_String *sp_String_uplus(sp_String *h) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("+@"); if (!sp_String_is_frozen(h)) return h;
+  if (h->len == 0) {
+    /* Keep short lines inside the handle. With headers this fills 160 bytes on arm64. */
+    const char *s = sp_String_cstr(h);
+    int binary = sp_str_is_binary(s), ascii_name = sp_str_ascii_name(s);
+    sp_String *r = sp_String_new_inline_cap("", 0, 54);
+    r->ascii_name = ascii_name;
+    if (binary) { r->binary = 1; sp_fd_publish(r); sp_fd_mark_ascii7(r); }
+    return r;
+  }
   return sp_String_new_shared(sp_str_dup(sp_String_cstr(h)));
 }
 /* +s: s itself unless it is frozen, else a plain copy (CRuby) */
@@ -8073,7 +8105,7 @@ static SP_O0_INLINE void sp_File_print_ors(sp_File *f) {
 static SP_O0_INLINE void sp_poly_print(sp_RbVal v) {
   if (sp_rbval_is_string(v)) { sp_print_str_bin(sp_rbval_string_bytes(v)); return; }
   const char *s = sp_poly_to_s(v);
-  if (s) sp_stdout_put(s, strlen(s), 0);
+  if (s) sp_print_str_bin(s);
 }
 void sp_puts_elems(sp_RbVal a);
 /* `puts *arr`: an empty array is a bare `puts` */
@@ -8508,7 +8540,7 @@ sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v);
    params (codegen emits it). Called by _get on a miss. Issue #912. */
 typedef struct sp_StrPolyHash sp_StrPolyHash;
 typedef sp_RbVal (*sp_strpoly_dproc_t)(sp_StrPolyHash *, const char *, void *);
-struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;sp_HOrd ho;};
+struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;SP_HORD_FIELD};
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_STRPOLYHASH_SLOT (2*sizeof(const char*)+sizeof(sp_RbVal))
@@ -8598,7 +8630,7 @@ sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h);
 /* dproc holds a Hash.new{} default block (symbol-keyed), lowered to a C fn
    with a typed sp_sym key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_sympoly_dproc_t)(sp_SymPolyHash *, sp_sym, void *);
-typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;sp_HOrd ho;}sp_SymPolyHash;
+typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;SP_HORD_FIELD}sp_SymPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_SYMPOLYHASH_SLOT (2*sizeof(sp_sym)+sizeof(sp_RbVal))
@@ -8902,7 +8934,7 @@ sp_bool sp_rbval_eql_key(sp_RbVal a, sp_RbVal b);
 /* dproc holds a Hash.new{} default block (arbitrary keys), lowered to a C fn
    with a boxed sp_RbVal key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_polypoly_dproc_t)(sp_PolyPolyHash *, sp_RbVal, void *);
-typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;sp_HOrd ho;}sp_PolyPolyHash;
+typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;SP_HORD_FIELD}sp_PolyPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, hs, order, occ),
    counted to the header as the tables grow (sp_gc_payload_resize) */
 #define SP_POLYPOLYHASH_SLOT (2*sizeof(sp_RbVal)+2*sizeof(sp_int)+sizeof(sp_bool))
@@ -9057,6 +9089,7 @@ sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h);
    anew -- would cost a delete what filling the table costs. */
 sp_RbVal sp_PolyPolyHash_compact_bang(sp_PolyPolyHash *h);
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k);
+sp_bool sp_PolyPolyHash_try_delete(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out);
 sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash*h,sp_RbVal k);
 /* Named formatting accepts a stored nil or a non-nil Hash default. */
 sp_bool sp_fmt_hash_lookup(sp_RbVal h, sp_sym name, sp_RbVal *value);
@@ -14361,12 +14394,22 @@ static inline sp_bool sp_ie_rself_bound(void) { return _sp_ie_rself_on; }
    (an empty `**h`, which passes no argument), 0 not said (a runtime path).
    The boxed channel carries both the same way, and since Ruby 3 a proc
    binds keywords only from a keyword argument. Every proc prologue
-   consumes (and clears) it, the same discipline as _sp_proc_blk. */
+   consumes (and clears) it, the same discipline as _sp_proc_blk. Where a
+   Hash can hold instance variables or be of a script's class, 3 goes as 4
+   (sp_kw_none_give): _sp_proc_kwnone is the empty `**h`, of which a `**k`
+   is still a copy. It is read with the flag, ahead of any other call. */
 /* shared with lib/sp_poly_cold.c: this unit owns the storage (written on every proc call) */
 extern SP_TLS int _sp_proc_kwpos;
+extern SP_TLS sp_RbVal _sp_proc_kwnone;
 #ifndef SPINEL_EXT_HOST
 SP_TLS int _sp_proc_kwpos;
+SP_TLS sp_RbVal _sp_proc_kwnone;
 #endif
+static inline int sp_kw_none_give(int kwpos, sp_RbVal h) {
+  if (kwpos != 3) return kwpos;
+  _sp_proc_kwnone = h;
+  return 4;
+}
 /* CRuby's proc distribution of n positional values into P leading
    requireds, O optionals, Q posts and a rest marker R, at run time (the
    compiler's block_fill decides it when n is static): *ot is how many
@@ -15580,7 +15623,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, cons
    handle can change under the hold (`s.concat(s, s)` reads s after the first
    append grew it) */
 static inline const char *sp_strface_bc_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_dup(s);
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }

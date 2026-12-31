@@ -1895,6 +1895,15 @@ void emit_path_expr_slot(Compiler *c, int node, const char *slot, Buf *b) {
     return;
   }
   TyKind t = repr_as_ty(c, node);
+  /* an open File or Dir is its own path (`File.unlink(tmp)`): the slot asks the handle, which is nil, a pipe or a
+     File::Stat too. (A test of the mode bits takes no open File, path1_slot's: refused here.) */
+  if ((t == TY_IO || t == TY_DIR) && !sp_streq(slot, "sp_poly_arg_mode_path")) {
+    int tmp; Buf *hb = conv_hold_begin(b, &tmp);
+    Buf *ob = hb ? hb : b;
+    buf_printf(ob, "%s(", slot); emit_boxed(c, node, ob); buf_puts(ob, ")");
+    if (hb) conv_hold_end(tmp);
+    return;
+  }
   int cid = ty_is_object(t) ? ty_object_class(t) : -1;
   /* (a String subclass instance is a String: CRuby reads its bytes, calling neither #to_path nor #to_str) */
   if (cid >= 0 && cid < c->nclasses && comp_ary_is_str(c, cid)) {

@@ -594,6 +594,8 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       for (int i = 0; i < rk->nmembers && eq; i++) {
         v = fx_rec_get(o, rk, i);
         sp_RbVal w = fx_rec_get(r, rk, i);
+        /* Ruby skips the member comparison for identical values. */
+        if (w.tag == v.tag && w.cls_id == v.cls_id && w.v.i == v.v.i && !(w.tag == SP_TAG_FLT && isnan(w.v.f))) continue;
         eq = eql ? sp_poly_eql(w, v) : (w.tag == SP_TAG_CLASS && sp_poly_equal(w, v)) || sp_poly_truthy(fx_send(w, "==", 1, &v));
       }
       if (!eql) sp_poly_recur_pop(mark);
@@ -684,6 +686,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   if (!blk && fx_blockless_memo(r, name, argc, argv, out)) return 1;
+  if (blk && FX_IS("uniq")) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
   if (fx_record_enum(name) && (blk || argc || !fx_blockless_name(name))) {
     v = sp_box_poly_array(fx_record_values(r, rk));
     *out = fx_send_b(v, name, argc, argv, blk);

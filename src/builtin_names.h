@@ -502,6 +502,7 @@ static inline int is_initialize_hook_name(const char *n) { return is_initialize_
 static inline int is_iso8601_alias(const char *n) { return n && (sp_streq(n, "iso8601") || sp_streq(n, "xmlschema")); } /* iso8601 xmlschema */
 static inline int is_rfc2822_alias(const char *n) { return n && (sp_streq(n, "rfc2822") || sp_streq(n, "rfc822")); }   /* rfc2822 rfc822 */
 static inline int is_time_native_format(const char *n) { return is_iso8601_alias(n) || (n && sp_streq(n, "httpdate")) || is_rfc2822_alias(n); }   /* iso8601 xmlschema httpdate rfc2822 rfc822: Time#x and Time.x the runtime answers once "time" is required */
+static inline int is_time_answer_name(const char *n) { return n && (sp_streq(n, "utc") || sp_streq(n, "gmtime") || sp_streq(n, "getutc") || sp_streq(n, "getgm") || sp_streq(n, "gm") || sp_streq(n, "local") || sp_streq(n, "mktime")); }   /* getgm getutc gm gmtime local mktime utc: of the runtime's own methods only Time's (its class's) have these names; each answers a Time and takes no zone object */
 static inline int is_time_parser_name(const char *n) { return (n && (sp_streq(n, "parse") || sp_streq(n, "strptime"))) || is_time_native_format(n); }   /* parse strptime and the native formats: Time's class-method parsers */
 static inline int sock_const_always(const char *n) { return bn_has(n, BN_SOCK_CONST_ALWAYS); } /* Socket constants every platform defines */
 static inline int is_exception_message(const char *n) { return n && (sp_streq(n, "message") || sp_streq(n, "to_s")); } /* message to_s */

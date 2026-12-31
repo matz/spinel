@@ -1,0 +1,121 @@
+-- Plain to compiled code
+passed| 2
+passed_read| 1
+passed_class| Plain
+passed_named| [1, Plain, 1]
+passed_only| 3
+passed_last| 2
+passed_pos| 2
+passed_more| 3
+passed_sent| 2
+passed_anon| 2
+passed_block| 2
+written| [Hash, 2]
+size_of from the script| 2
+read from the script| 1
+class_of from the script| Plain
+named from the script| [1, Plain, 1]
+only from the script| 3
+last_of from the script| 2
+pos from the script| 2
+h itself| [Plain, [:a, :b]]
+-- Sized to compiled code
+passed| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_read| 1
+passed_class| Sized
+passed_named| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_only| 3
+passed_last| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_pos| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_more| 3
+passed_sent| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_anon| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_block| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+written| [Hash, 2]
+size_of from the script| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+read from the script| 1
+class_of from the script| Sized
+named from the script| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+only from the script| 3
+last_of from the script| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+pos from the script| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+h itself| [Sized, [:a, :b]]
+-- an empty Plain
+passed| 0
+passed_read| nil
+passed_class| Plain
+passed_named| [0, Plain, 0]
+passed_sent| 0
+passed_anon| 0
+passed_block| 0
+written| [Hash, 0]
+size_of from the script| 0
+read from the script| nil
+class_of from the script| Plain
+named from the script| [0, Plain, 0]
+only from the script| 0
+no argument| 8
+-- an empty Sized
+passed| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_read| nil
+passed_class| Sized
+passed_named| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_sent| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_anon| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+passed_block| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+written| [Hash, 0]
+size_of from the script| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+read from the script| nil
+class_of from the script| Sized
+named from the script| NotImplementedError compiled code runs Hash#size on an object of Sized, not Sized#size of the script: give the method of the script another name
+only from the script| 0
+no argument| 8
+too few| ArgumentError wrong number of arguments (given 0, expected 1)
+-- in the script alone
+all| [Plain, 2, [:a, :b]]
+some| [1, Plain, 1, [:b]]
+anon| [Plain, 2, [:a, :b]]
+dots| [Plain, 2, [:a, :b]]
+more| [Hash, 3, [:c, :a, :b]]
+two| [Hash, 2, [:a, :b]]
+literal| Hash
+super| [Plain, 2, [:a, :b]]
+super with a name| [Plain, 2, [:b, :a]]
+proc| [Plain, 2]
+lambda| [Plain, 1]
+send| [Plain, 2, [:a, :b]]
+Method| [Plain, 2, [:a, :b]]
+a store in k| [[:a, :b, :z], [:a, :b]]
+all| [Sized, 99, [:a, :b]]
+some| [1, Sized, 99, [:b]]
+anon| [Sized, 99, [:a, :b]]
+dots| [Sized, 99, [:a, :b]]
+more| [Hash, 3, [:c, :a, :b]]
+two| [Hash, 2, [:a, :b]]
+literal| Hash
+super| [Sized, 99, [:a, :b]]
+super with a name| RuntimeError no copy of the script's runs
+proc| [Sized, 99]
+lambda| [Sized, 99]
+send| [Sized, 99, [:a, :b]]
+Method| [Sized, 99, [:a, :b]]
+a store in k| [[:a, :b, :z], [:a, :b]]
+-- an empty one in the script
+all| [Sized, 99, []]
+rest| [[1], Sized]
+none| 1
+list| []
+dots| [Sized, 99, []]
+anon| [Sized, 99, []]
+super| [Sized, 99, []]
+super with a name| [Counted, 77, [:a]]
+new| Sized
+method_missing| [:gone, [], Sized]
+send| [Sized, 99, []]
+proc| [nil, Sized]
+yield| Sized
+the call after it| [[Hash, 0, []], [[2], Hash]]
+a call in the callee| [Hash, 0, []]
+-- the class has its own `method`
+Asked| NotImplementedError compiled code runs String#method on an object of Asked, not Asked#method of the script: give the method of the script another name
+NotAsked| 3

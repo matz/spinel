@@ -587,11 +587,16 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
 }
 /* `/`, the source and the options byte, in an `I` with the encoding as a String's: none for a BINARY one */
 void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int enc) {
-  if (enc > 2) mar_raise("NotImplementedError", "Marshal.dump of an EUC-JP or Windows-31J Regexp is not supported");
   if (enc != 2) sp_mar_b(b, 'I');
   sp_mar_b(b, '/'); sp_mar_bytes(b, src, len);
   sp_mar_b(b, (unsigned char)opts);
-  if (enc != 2) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, enc == 1 ? 'T' : 'F'); }
+  if (enc != 2) sp_mar_long(b, 1);
+  if (enc < 2) { sp_mar_sym_e(b); sp_mar_b(b, enc == 1 ? 'T' : 'F'); }
+  else if (enc > 2) {
+    const char *name = enc == 3 ? "EUC-JP" : "Windows-31J";
+    sp_mar_sym(b, "encoding");
+    sp_mar_w_string(b, name, strlen(name), 1, (void *)name);
+  }
 }
 void sp_mar_w_plain_head(sp_mar_buf *b, const char *cls, long nivar) {
   sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, nivar);
@@ -1295,8 +1300,17 @@ static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
   r->pos += (size_t)n;
   int opts = sp_mar_rb(r);
   /* (told before the source is compiled, which need not be valid in UTF-8) */
-  if (ivars && sp_mar_names_encoding(r))
-    mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+  if (ivars && sp_mar_names_encoding(r)) {
+    long count = sp_mar_rlong(r);
+    sp_mar_r_key(r);
+    sp_RbVal e = sp_mar_r(r);
+    const char *name = sp_rbval_string_bytes(e);
+    size_t len = name ? sp_str_byte_len(name) : 0;
+    int enc = len == 6 && !strcasecmp(name, "EUC-JP") ? 3 : len == 11 && !strcasecmp(name, "Windows-31J") ? 4 : 0;
+    if (!enc || count != 1 || !sp_marshal_v.regexp_new)
+      mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+    return r->objs[id] = sp_marshal_v.regexp_new(src, (sp_int)n, opts, enc);
+  }
   sp_RbVal v = sp_marshal_v.regexp_new ? sp_marshal_v.regexp_new(src, (sp_int)n, opts, ivars) : mk_nil();
   if (v.tag != SP_TAG_OBJ) mar_raise("ArgumentError", "unsupported type in Marshal.load");
   SP_GC_ROOT_RBVAL(v);

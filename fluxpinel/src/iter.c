@@ -738,7 +738,13 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (k = fx_collector_kind(name))) {
-    acc = sp_PolyArray_new();
+    /* The block may break early or change the length during map. */
+    sp_int n = 0;
+    if (k == 1) {
+      if (s.hash) n = s.hash->len;
+      else if (fx_is_array(s.src)) n = sp_poly_length(s.src);
+    }
+    acc = sp_PolyArray_new_cap(n <= (1 << 20) ? n : 0);
     while (fx_seq_next(&s, &v)) {
       y = fx_y1(blk, v);
       FX_STOP();

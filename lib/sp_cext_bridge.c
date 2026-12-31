@@ -4,6 +4,7 @@
 #include "sp_cext.h"
 #include "sp_string.h"
 #include "sp_str.h"
+#include "sp_enum.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -624,6 +625,8 @@ void rb_error_frozen_object(VALUE v) {
 }
 void rb_error_frozen(const char *what) { rb_raise(rb_eFrozenError,"can't modify frozen %s",what); }
 void rb_check_frozen(VALUE v) { if(OBJ_FROZEN(v))rb_error_frozen_object(v); }
+sp_int sp_poly_object_id(sp_RbVal);
+VALUE rb_obj_id(VALUE value) { return LL2NUM(sp_poly_object_id(sp_cext_rbval(value))); }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_instance_of(VALUE value,VALUE klass) {
@@ -671,6 +674,11 @@ void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
 VALUE rb_path2class(const char *path) { return lookup(path); }
+VALUE rb_ary_each(VALUE ary) {
+    if(!rb_block_given_p())return rb_funcall(ary,rb_intern("each"),0);
+    for(long i=0;i<RARRAY_LEN(ary);i++)rb_yield(rb_ary_entry(ary,i));
+    return ary;
+}
 VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;
@@ -872,6 +880,28 @@ void rb_check_type(VALUE value,int type) {
     if(actual==type)return;
     const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",name,type_name(type));
+}
+extern sp_RbVal sp_kernel_Integer_val(sp_RbVal,sp_int,int);
+static VALUE try_to_int(VALUE v) { return rb_funcall(v,rb_intern("to_int"),0); }
+VALUE rb_Integer(VALUE v) {
+    if(RB_TYPE_P(v,T_OBJECT)) {
+        if(rb_obj_respond_to(v,rb_intern("to_int"),1)) {
+            int state;
+            VALUE saved=rb_errinfo();
+            VALUE n=rb_protect(try_to_int,v,&state);
+            if(state)rb_set_errinfo(saved);
+            else if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
+        }
+        VALUE s=rb_check_convert_type(v,T_STRING,"String","to_str");
+        if(!NIL_P(s))v=s;
+        else if(rb_obj_respond_to(v,rb_intern("to_i"),1)) {
+            VALUE n=rb_funcall(v,rb_intern("to_i"),0);
+            if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
+            const char *name=rb_obj_classname(v);
+            rb_raise(rb_eTypeError,"can't convert %s to Integer (%s#to_i gives %s)",name,name,rb_obj_classname(n));
+        } else rb_raise(rb_eTypeError,"can't convert %s into Integer",rb_obj_classname(v));
+    }
+    return sp_cext_value(sp_kernel_Integer_val(integer_part(v),0,1));
 }
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
 VALUE rb_float_new(double number) { return sp_cext_value(sp_box_float(number)); }
@@ -1205,6 +1235,20 @@ VALUE rb_str_split(VALUE str,const char *sep) {
     sp_StrArray *parts=sp_str_split_drop_trailing(RSTRING_PTR(str),RSTRING_PTR(delim));
     return sp_cext_value(sp_box_poly_array(sp_StrArray_to_poly_handles(parts)));
 }
+VALUE rb_str_locktmp(VALUE v) {
+    sp_String *s=string(v);
+    if(sp_String_is_frozen(s))sp_raise_frozen_str(s->data);
+    if(s->temporarily_locked)rb_raise(rb_eRuntimeError,"temporal locking already locked string");
+    s->temporarily_locked=1;
+    return v;
+}
+VALUE rb_str_unlocktmp(VALUE v) {
+    sp_String *s=string(v);
+    if(sp_String_is_frozen(s))sp_raise_frozen_str(s->data);
+    if(!s->temporarily_locked)rb_raise(rb_eRuntimeError,"temporal unlocking already unlocked string");
+    s->temporarily_locked=0;
+    return v;
+}
 void rb_str_modify(VALUE v) {
     sp_String *s=writable_string(v);
     cext_mark_str_ext_writable(s);
@@ -1287,7 +1331,26 @@ static sp_PolyArray *array(VALUE value) {
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_POLY_ARRAY)return r.v.p;
     rb_raise(rb_eTypeError,"expected a widened Array");
 }
+extern sp_bool sp_PolyArray_include(sp_PolyArray *,sp_RbVal);
+VALUE rb_ary_includes(VALUE ary,VALUE item) {
+    return sp_PolyArray_include(array(ary),sp_cext_rbval(item)) ? Qtrue : Qfalse;
+}
 VALUE rb_ary_new(void) { return sp_cext_value(sp_box_poly_array(sp_PolyArray_new())); }
+extern sp_RbVal sp_range_new_box(sp_RbVal,sp_RbVal,sp_int);
+VALUE rb_range_new(VALUE first,VALUE last,int excl) {
+    return sp_cext_value(sp_range_new_box(sp_cext_rbval(first),sp_cext_rbval(last),excl!=0));
+}
+int rb_range_values(VALUE range,VALUE *first,VALUE *last,int *excl) {
+    sp_RbVal r=sp_cext_rbval(range);
+    if(sp_cext_range_values(r,first,last,excl))return 1;
+    if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_ENUMERATOR && ((sp_Enumerator *)r.v.p)->is_aseq)return 0;
+    if(!rb_respond_to(range,rb_intern("begin")) || !rb_respond_to(range,rb_intern("end")) ||
+       !rb_respond_to(range,rb_intern("exclude_end?")))return 0;
+    *first=rb_funcall(range,rb_intern("begin"),0);
+    *last=rb_funcall(range,rb_intern("end"),0);
+    *excl=RTEST(rb_funcall(range,rb_intern("exclude_end?"),0));
+    return 1;
+}
 VALUE rb_hash_new(void) { return sp_cext_value(sp_cext_hash_new()); }
 VALUE rb_hash_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative hash size");
@@ -1451,7 +1514,8 @@ ID rb_intern(const char *name) {
     return (ID)sp_json_sym_intern_fn(name);
 }
 const char *rb_id2name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
-void rb_gc_start(void) { if (sp_gc_collect_fn) sp_gc_collect_fn(); }
+/* GC.start: with threads the others are stopped first, their roots published */
+void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }
 VALUE rb_block_proc(void) {
     if(!current_block)rb_raise(rb_eArgError,"tried to create Proc object without a block");
@@ -1537,7 +1601,9 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown method ID");
-    (void)array(list);
+    sp_RbVal args = sp_cext_rbval(list);
+    if (args.tag != SP_TAG_OBJ || args.cls_id >= 0 || rb_type(list) != T_ARRAY)
+        rb_raise(rb_eTypeError, "expected an Array");
     return dispatch(6, name, receiver, 1, &list, NULL);
 }
 VALUE rb_funcall(VALUE receiver, ID id, int argc, ...) {
@@ -1579,18 +1645,32 @@ VALUE rb_ivar_defined(VALUE receiver, ID id) {
         rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
-VALUE rb_const_get(VALUE receiver, ID id) {
+static long init_constant_slot(VALUE receiver, ID id) {
+    char *full = qualified(receiver, rb_id2name(id));
+    long slot = -1;
+    for (size_t i = init_path_count; i-- > 0;) {
+        if (strcmp(init_paths[i].path, full)) continue;
+        slot = init_paths[i].slot >= 0 && init_paths[i].owner == binding ? init_paths[i].slot : -2;
+        break;
+    }
+    free(full);
+    return slot;
+}
+static VALUE constant_get(VALUE receiver, ID id, int inherit) {
     (void)class_name(receiver);
-    /* Not dispatched for a constant this extension's Init defined: the recorder answers it from its binding, so no stub exists. */
+    /* The recorder answers constants defined in Init without a dispatch stub. */
     if (binding) {
-        char *full = qualified(receiver, rb_id2name(id)); long slot = -1;
-        for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i].path, full)) slot = init_paths[i].slot >= 0 && init_paths[i].owner == binding ? init_paths[i].slot : -2;
-        free(full);
+        long slot = init_constant_slot(receiver, id);
+        if (slot == -1 && inherit && receiver == rb_mKernel) {
+            receiver = rb_cObject;
+            slot = init_constant_slot(receiver, id);
+        }
         if (slot >= 0) return binding->constants[slot];
     }
     return dispatch(3, rb_id2name(id), receiver, 0, NULL, NULL);
 }
-VALUE rb_const_get_at(VALUE receiver, ID id) { return rb_const_get(receiver, id); }
+VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
+VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");
@@ -1731,6 +1811,15 @@ void rb_iter_break(void) { rb_iter_break_value(Qnil); }
 #endif
 
 #ifdef SP_CEXT
+extern const char *sp_poly_inspect(sp_RbVal);
+VALUE rb_to_symbol(VALUE v) {
+    if(SYMBOL_P(v))return v;
+    VALUE name=rb_check_string_type(v);
+    if(!NIL_P(name))return rb_str_intern(name);
+    const char *text=sp_poly_inspect(sp_cext_rbval(v));
+    SP_GC_ROOT_STR(text);
+    rb_raise(rb_eTypeError,"%s is not a symbol nor a string",text);
+}
 VALUE rb_str_intern(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);
     if (sp_rbval_is_string(r)) {

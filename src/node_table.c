@@ -2314,6 +2314,30 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
   par_link(nt, id, child);
 }
 
+int g_nt_ref_views = 0;
+
+int nt_ref_view_push(NodeTable *nt, int id, const char *key, int val) {
+  int slot = nt_hot_ref_slot(key);
+  if (slot < 0) {
+    fprintf(stderr, "spinel: internal error: view_push_ref requires a hot ref key (got %s)\n", key ? key : "(null)");
+    exit(1);
+  }
+  SP_VEC_ENSURE(nt->ref_views, nt->ref_views_cap, nt->ref_views_n + 1, 8);
+  int idx = nt->ref_views_n++;
+  nt->ref_views[idx] = (NtRefView){ id, slot, val };
+  g_nt_ref_views++;
+  return idx;
+}
+
+void nt_ref_view_pop(NodeTable *nt, int idx) {
+  if (idx < 0 || nt->ref_views_n != idx + 1) {
+    fprintf(stderr, "spinel: internal error: ref view popped out of order\n");
+    exit(1);
+  }
+  nt->ref_views_n = idx;
+  g_nt_ref_views--;
+}
+
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n) {
   nt_elab_touch(nt, id);
   nt_sof_touch_ref(nt, id, -1);
@@ -2488,6 +2512,8 @@ void nt_free(NodeTable *nt) {
   free(nt->pass_flags);
   free(nt->const_id);
   free(nt->dropped_targets);
+  g_nt_ref_views -= nt->ref_views_n;
+  free(nt->ref_views);
   nki_drop(nt);
   free(nt->kind_gen);
   free(nt->kind_join_ver);
@@ -3144,7 +3170,8 @@ int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud) {
     if (act == NT_WALK_SKIP) continue;
     const SpNode *nd = &nt->nodes[cur.id];
     int nrefs = nt_node_ref_count(nd);
-    int need = nrefs + (NT_HARR_TAG(nd) ? nd->harr_n : 0);
+    int need = nrefs + (NT_HARR_TAG(nd) ? nd->harr_n : 0) +
+               (__builtin_expect(nt->ref_views_n > 0, 0) ? NT_HREF_COUNT : 0);
     for (int i = 0; i < nd->na; i++) need += nd->a[i].n;
     if (need == 0) continue;
     if (top + need > cap) {
@@ -3171,9 +3198,27 @@ int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud) {
         if (ids[j] >= 0) stk[top++] = (NtWalkItem){ ids[j], ndepth };
       }
     }
+    if (__builtin_expect(nt->ref_views_n > 0, 0)) {
+      unsigned extra = 0;
+      for (int vi = nt->ref_views_n - 1; vi >= 0; vi--) {
+        if (nt->ref_views[vi].id != cur.id) continue;
+        int sl = nt->ref_views[vi].slot;
+        if (((nd->rmask >> sl) & 1) || ((extra >> sl) & 1)) continue;
+        extra |= (1u << sl);
+        if (nt->ref_views[vi].val >= 0) stk[top++] = (NtWalkItem){ nt->ref_views[vi].val, ndepth };
+      }
+    }
     for (int i = nrefs - 1; i >= 0; i--) {
       int loc = nt_node_ref_locate(nd, i);
-      int ch = loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+      int ch;
+      if (loc >= 0) {
+        if (__builtin_expect(nt->ref_views_n > 0, 0) && nt_ref_view_get(nt, cur.id, loc, &ch))
+          ;
+        else
+          ch = nd->href[loc];
+      } else {
+        ch = nd->r[-loc - 1].ref;
+      }
       if (ch >= 0) stk[top++] = (NtWalkItem){ ch, ndepth };
     }
   }

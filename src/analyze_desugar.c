@@ -64244,6 +64244,8 @@ static int cn_expand_module_macros(Compiler *c) {
       if (def >= 0) {
         args[0] = fwd_new_node_like(nt, id, "SymbolNode");
         nt_node_set_str(nt, args[0], "value", nt_str(nt, def, "name"));
+        /* (the detached list must not keep naming the def: the parent map takes the last list that does) */
+        nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", NULL, 0);
         nt_node_set_ref(nt, id, "arguments", -1);
         put[k++] = def;
       }

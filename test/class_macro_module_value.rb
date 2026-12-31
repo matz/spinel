@@ -45,3 +45,13 @@ class Page
   wrap def secret = "s"
 end
 puts Page.new.body, Page.new.foot, Page.new.show
+
+# a memoized def whose body makes a class
+class Maker
+  extend Memo
+  memoize def build
+    Class.new { def answer = 42 }
+  end
+end
+m = Maker.new
+p m.build.new.answer, m.build.equal?(m.build)

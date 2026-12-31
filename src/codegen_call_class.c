@@ -5621,6 +5621,35 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
   }
   free(names); free(shown);
 }
+/* Process.constants lists the same names that const_get can read, with
+   const_defined?'s platform checks for optional clocks and limits. */
+static void process_constants_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *b) {
+  int recv = *(const int *)ud;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_PolyArray *sp_pd_%s(void);\n", fname);
+  buf_printf(b, "static sp_PolyArray *sp_pd_%s(void) {\n  SP_GC_SAVE();\n  ", fname);
+  emit_root_new(b, "sp_PolyArray", 0, "\n");
+  for (int pass = 0; pass < 3; pass++) {
+    for (int i = 0; ; i++) {
+      const char *nm;
+      if (pass == 2) {
+        const BuiltinClass *br = builtin_class_at(i);
+        if (!br) break;
+        if (!br->name || strncmp(br->name, "Process::", 9) || strstr(br->name + 9, "::")) continue;
+        nm = br->name + 9;
+      } else {
+        nm = pass ? process_platform_const_at(i) : builtin_scoped_const_name_at(i);
+        if (!nm) break;
+        if (!pass && builtin_scoped_const_type(c, -1, "Process", nm) == TY_UNKNOWN) continue;
+      }
+      char cond[128];
+      if (class_program_owns_constant(c, comp_builtin_class_named(c, "Process"), nm)) continue;
+      if (!builtin_const_defined_text(c, recv, -1, nm, 1, cond, sizeof cond)) continue;
+      if (!sp_streq(cond, "1")) buf_printf(b, " if (%s)", cond);
+      buf_printf(b, " sp_PolyArray_push(_t0, sp_box_sym(sp_sym_intern(\"%s\")));\n", nm);
+    }
+  }
+  buf_puts(b, "  return _t0;\n}\n");
+}
 static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, Buf *b) {
   emit_class_constants_push_from(c, ci, inherit, ta, 0, b);
 }
@@ -7473,6 +7502,21 @@ static int emit_cls_value_constants_call(Compiler *c, int id, const NodeTable *n
     buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, "sp_errno_constants()", "");
     emit_class_constants_push_from(c, rci, inherit, ta, 1, b);
     buf_printf(b, " _t%d; })", ta);
+    return 1;
+  }
+  if (rcn && sp_streq(rcn, "Process") && (rci < 0 || (rqn && sp_streq(rqn, "Process"))) &&
+      (argc == 0 || nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode)) {
+    int ta = ++g_tmp;
+    const char *fn = pd_helper(c, "process_constants", process_constants_make, &recv);
+    char init[128]; snprintf(init, sizeof init, "sp_pd_%s()", fn);
+    buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, init, "");
+    if (rci >= 0) emit_class_constants_push(c, rci, inherit, ta, b);
+    if (g_cgp.uses_rtconst) {
+      Buf cv = expr_buf(c, recv);
+      emit_rtconst_list(c, ta, cv.p, inherit, b);
+      free(cv.p);
+    }
+    buf_printf(b, rci >= 0 ? " sp_PolyArray_uniq(_t%d); })" : " _t%d; })", ta);
     return 1;
   }
   if (any_ci > 0) {

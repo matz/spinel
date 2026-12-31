@@ -21011,7 +21011,8 @@ typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } Wba
 /* the walks for a container's stores, each at 4 levels (widen_container_call_stores) */
 enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_INNER, SW_HANDED, SW_COUNT, STORE_LEVELS = 4 };
 #define STORE_WALK(walk, level) ((walk) * STORE_LEVELS + (level))
-enum { WBAS_WALKS = 5, WBAS_KINDS = WBAS_WALKS + SW_COUNT * STORE_LEVELS };
+/* WBAS_METHOD: by scope, the values a method answers whatever its call hands it (widen_method_value_sources_k) */
+enum { WBAS_WALKS = 5, WBAS_METHOD = WBAS_WALKS + SW_COUNT * STORE_LEVELS, WBAS_KINDS };
 static struct { int cap; WbasRec *rec; } wbas_memo[WBAS_KINDS];
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
@@ -22569,11 +22570,11 @@ static int param_leaf_hash(Compiler *c, Scope *m, const int *argv, int argc, int
   arg_layout_free(&L);
   return leaf;
 }
-static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int each_body) {
+/* (*per_call: a value is the call's argument or receiver, so another call may have another answer) */
+static int widen_method_value_sources_at(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int *per_call) {
   const NodeTable *nt = c->nt;
   TyKind elem = bk->elem;
   Scope *m = &c->scopes[mi];
-  if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || (!each_body && method_has_other_body(c, mi))) return 0;
   int lv[16];
   /* (a nil arm adds no Array: `(self if f)`) */
   int n = method_value_leaves_or_nil(c, mi, lv, 16), ch = 0;
@@ -22587,11 +22588,12 @@ static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedS
     /* a boxed `self` it answers is this call's receiver (`c.pres`) */
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !m->is_cmethod &&
         nt_kind(nt, lv[i]) == NK_SelfNode && infer_type(c, lv[i]) == TY_POLY) {
-      lv[i] = recv; boxed_param = 1;
+      lv[i] = recv; boxed_param = *per_call = 1;
       continue;
     }
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
+    if (pk >= 0) *per_call = 1;
     if (arg < 0) {
       if (pk >= 0 && bk->is_hash) lv[i] = param_leaf_hash(c, m, aargv, aargc, pk, lv[i]);
       continue;
@@ -22628,6 +22630,17 @@ static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedS
     ch = 1;
   }
   for (int i = 0; i < n; i++) ch |= wbs_walk(c, lv[i], bk, depth + 1);
+  return ch;
+}
+/* A call on a receiver of no known class walks every method of its name, `x[k]` each `[]` of the program: what such a
+   method answers of its own is walked once a generation, not again at each call. */
+static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int each_body) {
+  const Scope *m = &c->scopes[mi];
+  if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || (!each_body && method_has_other_body(c, mi))) return 0;
+  if (!bk->is_hash && wbas_seen(WBAS_METHOD, mi, bk->elem, depth)) return 0;
+  unsigned gen = wbas_gen;
+  int per_call = 0, ch = widen_method_value_sources_at(c, v, mi, bk, depth, &per_call);
+  if (!ch && !per_call && !bk->is_hash) wbas_note(c, WBAS_METHOD, mi, bk->elem, depth, gen);
   return ch;
 }
 

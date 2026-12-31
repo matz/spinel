@@ -7773,6 +7773,41 @@ static int enum_walk_row(const char *nm) {
   for (int i = 0; nm && enum_walk_rows[i].name; i++) if (sp_streq(nm, enum_walk_rows[i].name)) return i;
   return -1;
 }
+/* The name a send of literal names calls in the end (`send(:send, :map)` is
+   a call of map), with *an the arguments left for it; NULL for another call */
+static const char *enum_send_name(const NodeTable *nt, int id, int *an) {
+  const char *nm = nt_str(nt, id, "name");
+  int ac = 0, at = 0; const int *av = call_args(nt, id, &ac);
+  while (nm && is_send_family(nm)) {
+    if (at >= ac) return NULL;
+    nm = an_literal_name(nt, av[at++]);
+  }
+  *an = ac - at;
+  return at ? nm : NULL;
+}
+/* The calls of `nm` the scans below read: the written ones, then the sends of
+   it by a literal name, which become calls of it only after the helpers are
+   made (desugar_implicit_send, desugar_public_send_recv). The one after `id`,
+   or the first for -1, with *an its argument count; -1 past the last */
+static int enum_call_next(Compiler *c, const char *nm, int id, int *an) {
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  int k = -1;
+  if (id >= 0) {
+    const char *was = nt_str(c->nt, id, "name");
+    for (int i = 0; i < 3; i++) if (was && sp_streq(was, sends[i])) k = i;
+    id = an_calls_named_next(id);
+  }
+  else id = an_calls_named_first(c, nm);
+  for (;;) {
+    for (; id >= 0; id = an_calls_named_next(id)) {
+      if (k < 0) { call_args(c->nt, id, an); return id; }
+      const char *to = enum_send_name(c->nt, id, an);
+      if (to && sp_streq(to, nm)) return id;
+    }
+    if (++k >= 3) return -1;
+    id = an_calls_named_first(c, sends[k]);
+  }
+}
 /* The helpers the walks of the methods the program calls are bound through,
    a bit per ES_* kind, for a class whose #each yields several values: of a
    call with a block, or of one whose definition walks without one too */
@@ -7782,7 +7817,8 @@ static unsigned enum_walk_wanted(Compiler *c) {
   for (int i = 0; enum_walk_rows[i].name; i++) {
     unsigned bit = 1u << (enum_walk_rows[i].takes == EW_ONE ? ES_EACH_ONE : ES_EACH_RAW);
     int any = str_in(enum_walk_rows[i].name, blockless);
-    for (int id = an_calls_named_first(c, enum_walk_rows[i].name); id >= 0 && !(want & bit); id = an_calls_named_next(id))
+    int an = 0;
+    for (int id = -1; !(want & bit) && (id = enum_call_next(c, enum_walk_rows[i].name, id, &an)) >= 0; )
       if (any || nt_ref(c->nt, id, "block") >= 0) want |= bit;
   }
   return want;
@@ -7809,8 +7845,7 @@ static int enum_each_args_wanted(Compiler *c, unsigned *fwd) {
   int any = 0;
   *fwd = 0;
   for (int i = 0; enum_each_args_names[i]; i++)
-    for (int id = an_calls_named_first(c, enum_each_args_names[i]); id >= 0; id = an_calls_named_next(id)) {
-      int an = 0; call_args(c->nt, id, &an);
+    for (int id = -1, an = 0; (id = enum_call_next(c, enum_each_args_names[i], id, &an)) >= 0; ) {
       if (an == 0) continue;
       any = 1;
       int blk = nt_ref(c->nt, id, "block"), kind = enum_each_args_stream_kind(enum_each_args_names[i]);
@@ -7825,9 +7860,8 @@ static unsigned enum_stream_wanted(Compiler *c) {
   for (int i = 0; enum_stream_rows[i].name; i++) {
     const char *nm = enum_stream_rows[i].name;
     if (i > 0 && sp_streq(nm, enum_stream_rows[i - 1].name)) continue;   /* (its calls read once) */
-    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+    for (int id = -1, an = 0; (id = enum_call_next(c, nm, id, &an)) >= 0; ) {
       int blk = nt_ref(c->nt, id, "block");
-      int an = 0; call_args(c->nt, id, &an);
       int kind = enum_stream_kind(nm, an, blk >= 0);
       if (kind < 0 || (!enum_stream_asks(kind) &&
                        (blk < 0 || (nt_kind(c->nt, blk) != NK_BlockNode && nt_kind(c->nt, blk) != NK_BlockArgumentNode)))) continue;

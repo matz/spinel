@@ -13904,6 +13904,14 @@ static int public_send_kernel_self(Compiler *c, int id, const char *name) {
   return cb >= 0 && cb < c->nclasses && c->classes[cb].name && sp_streq(c->classes[cb].name, "Kernel");
 }
 
+/* Whether self at `id` is an instance of a blank slate without Kernel, whose
+   only send is BasicObject's __send__ */
+static int self_lacks_kernel(Compiler *c, int id) {
+  const Scope *sc = comp_scope_of(c, id);
+  return sc && sc->class_id >= 0 && !sc->is_cmethod && class_is_blank_slate(c, sc->class_id) &&
+         !elab_class_includes_kernel(c, sc->class_id);
+}
+
 int desugar_implicit_send(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -13916,6 +13924,7 @@ int desugar_implicit_send(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_send_family(nm)) continue;
     if (send_family_user_answers(c, id, -1, nm)) continue;   /* the class's own send */
+    if (!sp_streq(nm, "__send__") && self_lacks_kernel(c, id)) continue;   /* (a NoMethodError, see desugar_public_send_recv) */
     int args = nt_ref(nt, id, "arguments");
     if (args < 0) continue;
     int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
@@ -13947,7 +13956,8 @@ int desugar_implicit_send(Compiler *c) {
     { const LowerRow *al = nt_int(nt, id, "enum_copy", -1) >= 0 ? lower_row_named(LR_ENUM_NAME, namebuf) : NULL;
       if (al) { nt_node_set_str(nt, id, "orig_name", namebuf); nt_node_set_str(nt, id, "name", al->target); } }
     enum_send_copy_take(nt, id);
-    if (vis_enf && !m_is_send) {
+    /* (a send's name keeps the check where the class's own method answers it: that one may be private) */
+    if (vis_enf && (!m_is_send || send_family_user_answers(c, id, -1, namebuf))) {
       nt_set_send_blind(nt, id, 0);   /* (send(:public_send, :m) reaches a public m alone) */
       nt_set_vis_enforce(nt, id, 1);
       nt_set_ignore_visibility(nt, id, 0);

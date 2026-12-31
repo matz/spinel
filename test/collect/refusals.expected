@@ -4044,6 +4044,12 @@ spinel: 1 refusal, nothing written
 == test/reject/hash_values_obj_array_arg_runs_code.rb [promote] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
 spinel: 1 refusal, nothing written
+== test/reject/implicit_send_blank_slate.rb [default] rc=1
+spinel: test/reject/implicit_send_blank_slate.rb:5: unsupported call: node N (CallNode `send`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/implicit_send_blank_slate.rb [promote] rc=1
+spinel: test/reject/implicit_send_blank_slate.rb:5: unsupported call: node N (CallNode `send`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/implied_case_nullable_class.rb [default] rc=1
 spinel: test/reject/implied_case_nullable_class.rb:7: nil written into a non-nullable Integer slot: a non-nullable matcher parameter
 spinel: 1 refusal, nothing written

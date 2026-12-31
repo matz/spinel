@@ -79,6 +79,9 @@ void sp_cext_resume_unwind(void);
 extern SP_TLS void *sp_cext_current_block;
 void sp_cext_yield_last(sp_Proc *, int);
 extern SP_TLS VALUE sp_cext_errinfo;
+/* The throw, break or return rb_protect stopped last, for rb_jump_tag; its value stays in the slot of its target. */
+typedef struct { int kind, target, exc_top; void *home; } sp_cext_jump;
+extern SP_TLS sp_cext_jump sp_cext_jumped;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
 extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);
@@ -105,7 +108,7 @@ sp_RbVal sp_cext_rbval(VALUE value);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
 /* Restore depth but leave handles pinned for the enclosing C call. */
 #define SP_CEXT_KEEP_PINS ((size_t)-1)
-typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; } sp_cext_arena_context;
+typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; sp_cext_jump jumped; } sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
 void sp_cext_arena_context_load(const sp_cext_arena_context *);
 void sp_cext_arena_context_dispose(sp_cext_arena_context *);

@@ -3137,6 +3137,15 @@ void sp_unwind_restore(const sp_unwind_state *state) {
      if that later throw was canceled before reaching the catch. */
 }
 
+#ifdef SP_CEXT
+void sp_unwind_restore_jump(const sp_cext_jump *jump) {
+  sp_unwind_kind = jump->kind;
+  sp_unwind_target = jump->target;
+  sp_unwind_exc_top = jump->exc_top;
+  sp_unwind_home = (sp_proc_home *)jump->home;
+}
+#endif
+
 /* Continue a non-local unwind after a handler has run its ensure: if more ensure
    handlers lie between here and the target, longjmp to the next; otherwise
    deliver to the target (the proc-return home node, or the matched catch slot). */

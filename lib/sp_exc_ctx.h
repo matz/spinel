@@ -57,6 +57,10 @@ typedef struct {
 
 sp_unwind_state sp_unwind_pause(void);
 void sp_unwind_restore(const sp_unwind_state *state);
+#ifdef SP_CEXT
+/* the same with the value its target's slot holds */
+void sp_unwind_restore_jump(const sp_cext_jump *jump);
+#endif
 
 /* Per-frame snapshots stored contiguously in sp_exc_ctx_t so each handler
    stack grows and frees with a single allocation instead of parallel arrays. */

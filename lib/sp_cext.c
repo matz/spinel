@@ -85,6 +85,7 @@ static void pinned_remove_slow(sp_cext_handle *h) {
 }
 SP_TLS void *sp_cext_current_block;
 SP_TLS VALUE sp_cext_errinfo = Qnil;
+SP_TLS sp_cext_jump sp_cext_jumped;
 void sp_cext_set_errinfo(VALUE value) {
     if (!SPECIAL_CONST_P(value)) handle_pin((sp_cext_handle *)(uintptr_t)value);
     if (!SPECIAL_CONST_P(sp_cext_errinfo)) handle_unpin((sp_cext_handle *)(uintptr_t)sp_cext_errinfo);
@@ -306,11 +307,11 @@ void sp_cext_mark_roots(void) {
 }
 void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
     ctx->entries = arena; ctx->length = arena_n;
-    ctx->capacity = arena_cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;
+    ctx->capacity = arena_cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;ctx->jumped=sp_cext_jumped;
 }
 void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
     arena = ctx->entries; arena_n = ctx->length;
-    arena_cap = ctx->capacity; arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;
+    arena_cap = ctx->capacity; arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;sp_cext_jumped=ctx->jumped;
 }
 void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
     sp_cext_handle **entries = ctx->entries;

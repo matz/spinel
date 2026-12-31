@@ -846,6 +846,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
 /* object.c: the operator that the script gives a class of the kernel */
 static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);
 /* iter.c: Method values */
+static int fx_builtin_arity(const char *cls, const char *name, int side, int *out);
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);
 static int fx_is_method_value(sp_RbVal v);

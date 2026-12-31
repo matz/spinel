@@ -2166,6 +2166,13 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       fx_load_call(NULL, recv, 1, name, argc, argv, &out))
     return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
+  /* A builtin that declined the argument count still owns the call. */
+  if (!priv && fx_object_method_name(name)) {
+    int arity;
+    if (fx_builtin_arity("Kernel", name, 0, &arity) && arity >= 0 && argc != arity)
+      fx_arity_error(argc, arity, 0, 0);
+    if (!blk && !strcmp(name, "tap")) sp_raise_cls("LocalJumpError", "no block given (yield)");
+  }
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
   FxClass *rk = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : NULL;

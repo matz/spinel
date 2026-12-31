@@ -11237,8 +11237,11 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
      fact is the side's: a class method's respond_to? that reads the
      entry's cells (cplan_cmethod_presence) asks only where it does not
      hold, and an instance-side reader leaves a class-side capture on the
-     entry. */
-  if ((flags & CT_CAPTURE) && p.region < 0 && elab_method_reflected(c, name, sg) && !(sg && conditional_guard_method_side(c, rcls, 1, name) >= 0)) {
+     entry. (A name each state of the call's window holds a version of, a parent's until the class writes its own,
+     is there whenever the reader is asked: the capture takes the version in force.) */
+  const LrDef *held[VER_MAX_ARMS];
+  if ((flags & CT_CAPTURE) && p.region < 0 && elab_method_reflected(c, name, sg) &&
+      !(rcls >= 0 && ct_every_span(c, id, rcls, name, sg, held, VER_MAX_ARMS, NULL) > 1) && !(sg && conditional_guard_method_side(c, rcls, 1, name) >= 0)) {
     ml->kind = ML_TABLE;
     ml->why = MLW_UNPLACED;
     ml->n = 0;
@@ -27517,6 +27520,16 @@ ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc) {
   return CHR_ENC_UNSUP;
 }
 
+/* Do the operands hold a splat, each of a written list (an anonymous `*` is none)? */
+static int regexp_union_gathers(const NodeTable *nt, const int *ops, int nops) {
+  int splats = 0;
+  for (int i = 0; i < nops; i++) {
+    if (nt_kind(nt, ops[i]) != NK_SplatNode) continue;
+    if (nt_ref(nt, ops[i], "expression") < 0) return 0;
+    splats++;
+  }
+  return splats > 0;
+}
 CplanRegexpUnion cplan_regexp_union_plan(Compiler *c, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
   CplanRegexpUnion ru = { RGU_MULTI, argv, argc, -1, 0 };
@@ -27535,7 +27548,12 @@ CplanRegexpUnion cplan_regexp_union_plan(Compiler *c, int argc, const int *argv)
     int splat = nt_kind(nt, ua) == NK_SplatNode && nt_ref(nt, ua, "expression") >= 0;
     if (splat) ua = nt_ref(nt, ua, "expression");
     Repr uar = repr_of(c, ua);
-    if (uar.elem == TY_POLY || uar.elem == TY_STRING || (splat && !uar.untyped)) {
+    if (splat && uar.elem != TY_STRING) {
+      ru.kind = RGU_GATHER;
+      ru.splat = 1;
+      return ru;
+    }
+    if (uar.elem == TY_POLY || uar.elem == TY_STRING || (uar.kind != RK_BOXED && ty_is_array(uar.as_ty))) {
       ru.kind = RGU_ARRAY_EXPR;
       ru.ua = ua;
       ru.splat = splat;
@@ -27546,6 +27564,11 @@ CplanRegexpUnion cplan_regexp_union_plan(Compiler *c, int argc, const int *argv)
       ru.ua = ua;
       return ru;
     }
+  }
+  if (regexp_union_gathers(nt, ru.ops, ru.nops)) {
+    ru.kind = RGU_GATHER;
+    ru.splat = argc != 1 || nt_kind(nt, argv[0]) != NK_ArrayNode;
+    return ru;
   }
   if (ru.nops == 1) {
     if (re_lit_src(c, ru.ops[0])) { ru.kind = RGU_LIT_PAT; return ru; }

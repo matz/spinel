@@ -5463,8 +5463,10 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         free(bx.p);
       }
       buf_puts(b, "; ");
-      if (civ_defined_probed(c, ivn))
-        buf_printf(b, "civ_%s_%s__set = 1; ", comp_class_sym(cls), iv_c(base));
+      char mk[256];
+      const char *mark = civ_set_mark(c, (int)(cls - c->classes), ivn, mk, sizeof mk);
+      if (mark) buf_printf(b, "%s ", mark);
+      if (mark != mk) free((char *)mark);
     }
   }
   if (tr >= 0) {

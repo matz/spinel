@@ -3512,19 +3512,25 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
-  const char *s = sp_re_escape_operand(v);
-  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
+  uint32_t flags = 0;
+  const char *s = v.tag == SP_TAG_SYM ? sp_re_escape_operand(v) : sp_re_union_operand_f(v, &flags);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
    operand. */
 mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
+/* ...and of the operands gathered into a: the call's arguments where args, one of which may be the Array of them */
+mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args);
 /* A boxed value entering a PATH slot (File, Dir and IO's path arguments).
    CRuby's rb_get_path asks #to_path before #to_str, which is how a Pathname,
    or any user class that names a file, is accepted wherever a String path is.
    Everything else is the strict String slot's protocol, unchanged. */
 const char *sp_Dir_path(sp_Dir *d);
 const char *sp_poly_arg_path_slow(sp_RbVal v);   /* lib/sp_poly_cold.c */
+/* File.realpath(path, base), and File.realdirpath where dir; IO.sysopen(path, mode, perm). lib/sp_poly_cold.c */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir);
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm);
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_path_slow(v);

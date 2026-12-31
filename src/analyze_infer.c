@@ -7649,6 +7649,12 @@ static int infer_poly_core_face(Compiler *c, int id, const char *name, int recv,
      type the call is UNKNOWN, and emit_boxed's untyped arm renders
      `(expr, sp_box_nil())` -- it evaluates the answer and throws it away. */
   if (sp_streq(name, "encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* Data#with on a boxed receiver: mirrors PC_WITH in codegen_call_recv.c so
+     zero-argument `d.with` stays TY_POLY rather than TY_UNKNOWN. */
+  if (blk < 0 && is_with_name(name) &&
+      (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode)) &&
+      !cplan_boxed_own_arm(c, name, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* a boxed Thread's thread variables: the value, boxed (sp_poly_thread_tls) */
   if (blk < 0 &&
       ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
@@ -11356,7 +11362,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_BOOL; return 1; }
   }
   if (recv >= 0 && sp_streq(name, "instance_variables") && argc == 0 &&
-      (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
+      (rt == TY_POLY || rt == TY_CLASS || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
       nt_ref(nt, id, "block") < 0)
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_POLY_ARRAY; return 1; }
 
@@ -17794,6 +17800,8 @@ static TyKind infer_self_node(Compiler *c, const NodeTable *nt, int id) {
   Scope *s = comp_scope_of(c, id);
   int self_cls = s->class_id;
   int iec = ie_class_of(c, id);
+  /* (a builtin's object, held boxed) */
+  if (iec == -1 && ie_nonobj_node(c, id)) return TY_POLY;
   /* inside a class method, bare `self` is the Class object (#2443) --
      unless an instance_eval/exec block there rebinds it to an object */
   if (self_cls >= 0 && s->is_cmethod) {

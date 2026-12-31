@@ -84,9 +84,15 @@ static inline void sp_fd_own(sp_String *s){
 }
 static inline void sp_fd_publish(sp_String *s){
   sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
+#ifdef SP_THREADS
+  /* Another worker can set the flag while this worker still has an entry. */
+  int was_ascii = 0;
+#else
+  int was_ascii = (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) != 0;
+#endif
   h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
   sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
-  sp_str_lcache_drop_only(s->data);
+  if (SP_UNLIKELY(!was_ascii)) sp_str_lcache_drop_only(s->data);
 }
 static inline int sp_fd_is_ascii7(const sp_String *s){
   return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;
@@ -318,16 +324,27 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
+static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a7){
+  int keep_a7=t_a7&&(s->len==0||sp_fd_is_ascii7(s));
+  if(SP_EXPECT(t_a7&&tl<(size_t)(s->cap-s->len),1)){
+    /* An ASCII append that fits preserves the encoding. t may alias s. */
+    memmove(s->data+s->len,t,tl);
+    s->len+=(int64_t)tl;
+    s->data[s->len]=0;
+    sp_fd_publish(s);
+  }else{
+    int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
+    sp_fd_append_encoded(s,t,(int64_t)tl,enc);
+  }
+  if(keep_a7)sp_fd_mark_ascii7(s);
+}
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
-  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
-  if(keep_a7)sp_fd_mark_ascii7(s);
+  sp_fd_append_known(s,t,tl,t_a7);
 }
 /* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
    and 7-bit bit, which its const header holds, are the compiler's constants */
@@ -335,10 +352,7 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
-  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
-  if(keep_a7)sp_fd_mark_ascii7(s);
+  sp_fd_append_known(s,t,tl,t_a7);
 }
 /* concat(a, b, ...) with the arguments already taken (CRuby's
    rb_str_concat_multi: every argument is a value before the first change, so

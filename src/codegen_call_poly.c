@@ -5312,6 +5312,10 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
   return nmi;
 }
 
+/* Does a binding's :int or :string slot convert an operand held as t (#to_int, #to_str, or the TypeError)? */
+static int native_temp_converts(const char *spec, TyKind t) {
+  return spec && ((sp_streq(spec, "int") && t != TY_INT) || (sp_streq(spec, "string") && t != TY_STRING));
+}
 int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv,
                                 const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv,
                                 Buf *cb, TyKind *mret, int *mret_h) {
@@ -5352,11 +5356,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
                a, a, mre->csym, cs, tv, a, mstr->csym, cs, tv, a);
   }
   else buf_printf(cb, "%s((%s *)_t%d.v.p", nmet->csym, cs, tv);
-  int ok = 1;
+  int ok = 1, nconv = 0;
+  /* (two conversions or more run in the arguments' order ahead of the call, as emit_native_call_on has them) */
+  Buf pre; memset(&pre, 0, sizeof pre);
+  for (int ai = 0; ai < nmet->nargs && !pair; ai++) nconv += native_temp_converts(nmet->args[ai], atmp_ty[ai]);
   for (int ai = 0; ai < nmet->nargs && ok && !pair; ai++) {
     const char *spec = nmet->args[ai];
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[ai]);
     buf_puts(cb, ", ");
+    size_t at = cb->len;
     if (!spec || sp_streq(spec, "any")) {
       if (atmp_ty[ai] == TY_POLY) buf_puts(cb, tn);
       else emit_boxed_repr(c, repr_rendered(c, atmp_ty[ai], atmp_h && atmp_h[ai]), tn, cb);
@@ -5401,8 +5409,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
       }
       else { ok = 0; break; }
     }
+    if (nconv > 1 && native_temp_converts(spec, atmp_ty[ai])) {
+      int t = ++g_tmp;
+      if (sp_streq(spec, "int")) buf_printf(&pre, "sp_int _t%d = %s; ", t, cb->p + at);
+      else emit_root_cstrf(&pre, t, " ", "%s", cb->p + at);
+      cb->len = at; cb->p[at] = 0;
+      buf_printf(cb, "_t%d", t);
+    }
   }
-  if (!ok) { free(cb->p); memset(cb, 0, sizeof *cb); return 0; }
+  if (!ok) { free(cb->p); free(pre.p); memset(cb, 0, sizeof *cb); return 0; }
   if (nmet->rest) {
     buf_printf(cb, ", %d, ", n - nmet->nargs);
     if (n == nmet->nargs) buf_puts(cb, "NULL");
@@ -5418,6 +5433,11 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
     }
   }
   buf_puts(cb, ")");
+  if (pre.p) {
+    Buf wb; memset(&wb, 0, sizeof wb);
+    buf_printf(&wb, "({ %s%s; })", pre.p, cb->p);
+    free(cb->p); free(pre.p); *cb = wb;
+  }
   if (sp_streq(nmet->ret, "string?")) {
     Buf wb; memset(&wb, 0, sizeof wb);
     buf_printf(&wb, "sp_box_str_new(%s)", cb->p ? cb->p : "");

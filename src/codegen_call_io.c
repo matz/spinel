@@ -3098,15 +3098,26 @@ int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b) {
   emit_path_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
 }
 
-/* IO.sysopen(path [, mode [, perm]]): the descriptor */
+/* IO.sysopen(path [, mode [, perm]]): the descriptor. An Integer goes as it is; another mode or perm is read at
+   run time. */
 int emit_op_io_sysopen(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  int ints = 1;
+  for (int i = 1; i < argc && i < 3; i++) if (repr_as_ty(c, argv[i]) != TY_INT || repr_of(c, argv[i]).may_nil) ints = 0;
+  if (!ints) {
+    buf_puts(b, "({ ");
+    int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
+    buf_printf(b, "sp_io_sysopen_boxed(_t%d, _t%d, ", first, first + 1);
+    if (argc >= 3) buf_printf(b, "_t%d", first + 2); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, "); })");
+    return 1;
+  }
   buf_puts(b, "sp_io_sysopen("); emit_path_expr(c, argv[0], b);
   buf_puts(b, ", ");
   if (argc >= 2) emit_int_expr(c, argv[1], b); else buf_puts(b, "0");
   buf_puts(b, ", ");
-  if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0");
+  if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0666");
   buf_puts(b, ")"); return 1;
 }
 

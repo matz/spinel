@@ -4480,6 +4480,32 @@ static int sp_process_mode_flags(sp_RbVal mode) {
     default: return -1;
   }
 }
+/* A base that is nil, or a path that is absolute, leaves the path as it is. */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir) {
+  SP_GC_ROOT_RBVAL(path); SP_GC_ROOT_RBVAL(base);
+  const char *p = sp_poly_arg_path(path); SP_GC_ROOT_STR(p);
+  const char *b = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base); SP_GC_ROOT_STR(b);
+  if (b && !sp_file_absolute_path_p(p)) p = sp_file_join((const char *[]){b, p}, 2);
+  return dir ? sp_file_realdirpath(p) : sp_file_realpath(p);
+}
+/* The mode as File.open reads it: flags, or a String of its letters; nil is "r", and a perm that is nil 0666. */
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm) {
+  SP_GC_ROOT_RBVAL(path); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(perm);
+  const char *p = sp_poly_arg_path(path); SP_GC_ROOT_STR(p);
+  sp_int pm = perm.tag == SP_TAG_NIL ? 0666 : sp_poly_arg_int_chk(perm), fl = O_RDONLY;
+  int ok = mode.tag == SP_TAG_NIL;
+  if (mode.tag == SP_TAG_INT || mode.tag == SP_TAG_FLT) { fl = sp_poly_arg_int_chk(mode); ok = 1; }
+  else if (mode.tag == SP_TAG_OBJ && mode.cls_id >= 0 && mode.v.p && sp_obj_to_int_fn) {
+    sp_int v = sp_obj_to_int_fn((int)mode.cls_id, mode.v.p, &ok);
+    if (ok) fl = v;
+  }
+  if (!ok) {
+    const char *m = sp_poly_arg_str_chk(mode); SP_GC_ROOT_STR(m);
+    fl = sp_io_mode_open_flags(m);
+    if (fl < 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m));
+  }
+  return sp_io_sysopen(p, fl, pm);
+}
 /* A standard stream sent to `[path]`, `[path, mode]` or `[path, mode,
    perm]`: the file opened as File.open reads them, with the default of the
    slot for no mode. The fd is this spawn's (owned[slot]). */
@@ -9566,6 +9592,10 @@ sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a) {
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   /* an Array or a Hash first: the common ones */
   if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id))) return sp_poly_length(v);
+  if (sp_rbval_is_string(v)) {
+    const char *s = sp_rbval_string_bytes(v);
+    return s ? sp_str_length(s) : 0;
+  }
   /* MatchData#size is its group count, 0 never: it had no arm */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) return sp_MatchData_length((sp_MatchData *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_frange_iter_raise((*(sp_FloatRange *)v.v.p), 0); return 0; }  /* a Float range has no size (TypeError) */
@@ -9608,8 +9638,6 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
       sp_raise_cls("NotImplementedError", sp_sprintf("Enumerator#size: %s on a boxed Enumerator is not an Integer this call can hold", sp_poly_inspect(es)));
     *none = TRUE; return 0;
   }
-  /* String#size is String#length: characters, not bytes (#4251) */
-  if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v) ? sp_str_length(sp_rbval_string_bytes(v)) : 0;
   return sp_poly_length(v);
 }
 
@@ -10223,6 +10251,8 @@ static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key) {
   if (sp_poly_obj_no_aref(v)) sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &key));
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH)
+    return sp_SymPolyHash_get((sp_SymPolyHash *)v.v.p, key);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
   if (sp_poly_plain_obj_misses(v, "[]")) { sp_RbVal k = sp_box_sym(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
   if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
@@ -10243,7 +10273,6 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   switch (v.cls_id) {
     case SP_BUILTIN_STRBUF: sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));   /* a shared String */
     case SP_BUILTIN_CURRY: return sp_curry_call_poly((sp_Curry *)v.v.p, 1, (sp_RbVal[]){sp_box_sym(key)});
-    case SP_BUILTIN_SYM_POLY_HASH: return sp_SymPolyHash_get((sp_SymPolyHash*)v.v.p, key);
     case SP_BUILTIN_POLY_POLY_HASH: return sp_PolyPolyHash_get((sp_PolyPolyHash*)v.v.p, sp_box_sym(key));
     case SP_BUILTIN_MATCHDATA: return v.v.p ? sp_poly_md_group((sp_MatchData *)v.v.p, sp_box_sym(key)) : sp_box_nil();
     /* a Symbol is no key of a String- or Integer-keyed Hash: a miss */
@@ -13199,10 +13228,17 @@ void sp_PolyArray_rotate_bang(sp_PolyArray*a,sp_int n){
   if (SP_UNLIKELY(!a)) sp_nil_recv("rotate!");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;}
   if(a->len<=0)return;
-  n=((n%a->len)+a->len)%a->len;
+  if(n<0||n>=a->len){
+    n%=a->len;
+    if(n<0)n+=a->len;
+  }
   if(n==0)return;
   sp_RbVal*d=a->data;
   sp_int rest=a->len-n;
+  if(n==rest){
+    for(sp_int i=0;i<n;i++){sp_RbVal t=d[i];d[i]=d[i+n];d[i+n]=t;}
+    return;
+  }
   sp_int keep=n<rest?n:rest;
   sp_RbVal stackbuf[32];
   sp_RbVal*t=keep<=32?stackbuf:(sp_RbVal*)malloc(sizeof(sp_RbVal)*(size_t)keep);
@@ -16512,6 +16548,10 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) { v = sp_arr_res(v);
     s = i == 0 ? part : sp_re_alt_join(s, part);
   }
   return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
+}
+mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args) {
+  if (args && a->len == 1) return sp_re_union_boxed(sp_PolyArray_get(a, 0));
+  return sp_re_union_boxed(sp_box_poly_array(a));
 }
 
 sp_float sp_poly_to_f_meth(sp_RbVal v) {

@@ -148,6 +148,16 @@ static sp_RbVal fx_fiber_pack(int argc, sp_RbVal *argv) {
   return sp_box_poly_array(a);
 }
 
+/* Escaped blocks still consult the stack's depth to check their home frame.
+   Once the fiber exits, the stack has no live serials or trace entries. */
+static void fx_fiber_end_frames(FxFrameStack *fs) {
+  fs->depth = fs->cap = 0;
+  free(fs->serial);
+  free(fs->tr);
+  fs->serial = NULL;
+  fs->tr = NULL;
+}
+
 /* The body of every fiber that Fluxpinel starts. */
 static void fx_fiber_body(sp_Fiber *f) {
   SP_GC_SAVE();
@@ -226,10 +236,11 @@ static void fx_fiber_body(sp_Fiber *f) {
     FX_TRY_LANDED(0);
     L.ctl = FX_CTL_NONE;
     FxCaught c = fx_caught();
+    fx_fiber_end_frames(fs);
     if (d->kind == FX_FIB_THREAD) fx_lock_set_depth(0);
     fx_reraise(c);
   }
-  fs->depth = 0;
+  fx_fiber_end_frames(fs);
   FxCtl ctl = L.ctl;
   L.ctl = FX_CTL_NONE;
   if (d->kind == FX_FIB_THREAD) fx_lock_set_depth(0);

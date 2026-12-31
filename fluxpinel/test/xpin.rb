@@ -539,6 +539,10 @@ def section_compile(checks, root, _prefix, _sources)
              st.success? && out.lines.include?("#{copy} = true\n") && err.empty?, out + err]
   out, err, st = run(plain, "x", dir: File.dirname(plain))
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
+  expr = 'begin; "f".freeze << "x"; rescue FrozenError => e; e.backtrace_locations.first.label != "String#<<"; end'
+  out, err, st = run(calc, "Ruby", expr, dir: File.dirname(calc))
+  checks << ["compile: a direct String append has no builtin frame",
+             st.success? && out.lines.include?("#{expr} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))
   checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
   writer = "require 'ostruct'; OpenStruct.new(a: 1).respond_to?(:a=)"

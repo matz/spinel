@@ -14681,6 +14681,7 @@ static int kwh_hash_copy(NodeTable *nt, int kwh) {
   int hash = nt_new_node(nt, "HashNode"), *ev = sp_xmalloc(sizeof(int) * (size_t)(en + 1));
   for (int e = 0; e < en; e++) ev[e] = el[e];
   nt_node_set_arr(nt, hash, "elements", ev, en);
+  nt_node_set_int(nt, hash, "kw_hash", 1);   /* (`**h` alone is a copy of h's class: emit_ext_kw_class) */
   free(ev);
   return hash;
 }
@@ -14694,6 +14695,7 @@ const int *call_keywords_to_hash(Compiler *c, int id, int *argc) {
   if (n < 1 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return av;
   if (!nt_int(nt, id, "dyn_arm", 0)) {
     nt_node_set_type(nt, av[n - 1], "HashNode");
+    nt_node_set_int(nt, av[n - 1], "kw_hash", 1);
     return av;
   }
   int base = nt->count, *own = sp_xmalloc(sizeof(int) * (size_t)n);
@@ -15044,6 +15046,9 @@ static int cvb_build_single_arm(Compiler *c, int id, const char *nm,
     /* The call on the constant has its own return type, as in GC.count. */
     nt_node_set_int(nt, arm, "enum_own", 0);
     nt_node_set_int(nt, arm, "enum_cls_own", 0);
+    /* Each constant receiver gets its own method arity, even when the
+       unsplit call was kept whole for a rest-argument owner. */
+    nt_node_set_int(nt, arm, "splat_rest_kept", 0);
     if (arm_k < 0 && (!cls_typed || (arm_k == -1 && (beside || answered || nsub > 0 || na > 1))))
       nt_node_set_int(nt, arm, "cvb_chance", 1);
     if (nt_int(nt, id, "dyn_arm", 0)) nt_node_set_int(nt, arm, "cvb_send_arm", 1);

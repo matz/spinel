@@ -118,6 +118,8 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
 #define RB_INT2FIX INT2FIX
+#define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
+#define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
 VALUE rb_ll2inum(long long);
@@ -147,6 +149,7 @@ char rb_num2chr(VALUE);
 #define NUM2SHORT(v) rb_num2short((VALUE)(v))
 #define NUM2USHORT(v) rb_num2ushort((VALUE)(v))
 #define NUM2CHR(v) rb_num2chr((VALUE)(v))
+#define RB_NUM2CHR NUM2CHR
 VALUE rb_ull2inum(unsigned long long);
 VALUE rb_int2inum(intptr_t n);
 VALUE rb_uint2inum(uintptr_t n);
@@ -363,7 +366,8 @@ void *sp_cext_data_ptr(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);
 #define TypedData_Wrap_Struct(k,t,p) rb_data_typed_object_wrap((k),(p),(t))
 #define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
-#define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)rb_check_typeddata((v),(t)))
+#define Check_TypedStruct(v,t) rb_check_typeddata((VALUE)(v),(t))
+#define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)Check_TypedStruct((v),(t)))
 #define DATA_PTR(v) sp_cext_data_ptr(v)
 #define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
 char *sp_cext_string_ptr(VALUE);

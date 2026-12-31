@@ -14659,6 +14659,7 @@ static int infer_env_and_late_cmethod_call(Compiler *c, const NodeTable *nt, int
       { "Signal",  "signame",     1, 1,          0, TY_STRING         },
       { "Process", "kill",        2, APR_AC_ANY, 0, TY_INT            },
       { "Process", "spawn",       1, APR_AC_ANY, 0, TY_INT            },
+      { "Process", "__sp_popen_spawn", 1, APR_AC_ANY, 0, TY_INT       },
       { "Process", "exec",        1, APR_AC_ANY, 0, TY_NIL            },
       { "Process", "waitpid2",    0, 1,          0, TY_POLY_ARRAY     },
       { "Process", "wait2",       0, 1,          0, TY_POLY_ARRAY     },

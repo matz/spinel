@@ -5229,6 +5229,16 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
         emit_boxed_text(c, kl->type, lr.p ? lr.p : "0", &sb);
         free(lr.p);
       }
+      if (en == 1 && ext_classes_on()) {
+        int tb = ++g_tmp;
+        char tn[24];
+        snprintf(tn, sizeof tn, "_t%d", tb);
+        emit_root_rbval(b, tb, sb.p ? sb.p : "sp_box_nil()", " ");
+        buf_printf(b, "sp_kw_merge_any(_t%d, _t%d); ", th, tb);
+        emit_ext_kw_class(TY_POLY_POLY_HASH, th, TY_POLY, tn, b);
+        free(sb.p);
+        continue;
+      }
       buf_printf(b, "sp_kw_merge_any(_t%d, %s); ", th, sb.p ? sb.p : "sp_box_nil()");
       free(sb.p);
       if (src >= 0) ran |= subtree_has_side_effect(c, src);

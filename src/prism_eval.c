@@ -33,8 +33,7 @@ static int pev_file_join(Mv *v, int n, Mv *out) {
 
 /* the path forms of a context that has a directory (PevCtx.dir): 1 and the
    value, 0 when not known, -1 when the call is none of them */
-static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
-  SpPmPathCall kind = sp_pm_path_call(c->parser, n);
+static int pev_path_call_1(PevCtx *c, pm_call_node_t *n, SpPmPathCall kind, Mv *out) {
   if (kind == SP_PM_PATH_NONE) return -1;
   if (kind == SP_PM_PATH_DIR) { *out = mv_str(c->dir, strlen(c->dir), MV_STR); return 1; }
   if (kind == SP_PM_PATH_FREEZE) return pev_eval(c, n->receiver, out);
@@ -56,6 +55,8 @@ static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
   for (size_t i = 0; i < argc; i++) {
     if (PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE || !pev_eval(c, args->nodes[i], &v[i]) || v[i].k != MV_STR)
       return 0;
+    /* (`~` is a home directory) */
+    if (c->expand && kind == SP_PM_PATH_EXPAND && v[i].s[0] == '~') return 0;
   }
   if (kind == SP_PM_PATH_JOIN) return pev_file_join(v, (int)argc, out);
   /* `File.expand_path(path)` of an absolute path (`File.dirname(__FILE__)`):
@@ -70,6 +71,16 @@ static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
   if (v[0].s[0] == '/') { *out = v[0]; return 1; }
   Mv pair[2] = { v[1], v[0] };
   return pev_file_join(pair, 2, out);
+}
+static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
+  SpPmPathCall kind = sp_pm_path_call(c->parser, n);
+  int ok = pev_path_call_1(c, n, kind, out);
+  if (ok != 1 || !c->expand || (kind != SP_PM_PATH_EXPAND && kind != SP_PM_PATH_EXPAND_FILE)) return ok;
+  char *s = sp_xstrdup(out->s);
+  c->expand(s);
+  *out = mv_str(s, strlen(s), MV_STR);
+  free(s);
+  return 1;
 }
 
 static Mv *pev_lookup_n(PevVar *vars, int n, const char *name, size_t len) {
@@ -284,6 +295,10 @@ int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
   c->depth++;
   int ok = pev_eval_node(c, n, out);
   c->depth--;
+  if (ok && c->null_byte && (out->k == MV_STR || out->k == MV_SYM) && strlen(out->s) != out->slen) {
+    c->null_byte = 2;
+    return 0;
+  }
   return ok;
 }
 

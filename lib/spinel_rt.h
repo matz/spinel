@@ -14699,6 +14699,7 @@ static SP_O0_INLINE sp_mutex *sp_poly_mutex_recv(sp_RbVal v) {
 #ifdef SPINEL_EXT_HOST
 int sp_Kernel_require(const char *feature, int *loaded, void (*top)(void));
 int sp_Kernel_require_relative(const char *feature, int *loaded, void (*top)(void));
+int sp_Kernel_load(const char *feature, int *loaded, void (*top)(void));
 #else
 int sp_load_file(const char *feature, int *loaded, void (*top)(void));
 /* The two methods by their Ruby names, so a backtrace (lib/sp_cold.c,
@@ -14710,6 +14711,9 @@ int sp_Kernel_require(const char *feature, int *loaded, void (*top)(void)) {
   return sp_load_file(feature, loaded, top);
 }
 int sp_Kernel_require_relative(const char *feature, int *loaded, void (*top)(void)) {
+  return sp_load_file(feature, loaded, top);
+}
+int sp_Kernel_load(const char *feature, int *loaded, void (*top)(void)) {
   return sp_load_file(feature, loaded, top);
 }
 #endif

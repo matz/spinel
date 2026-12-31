@@ -620,6 +620,17 @@ static size_t prism_kind_to_pascal(const char *raw, char *out, size_t out_size) 
 static int flatten(const pm_node_t *node);
 static void sp_lower_rows_note(const pm_node_t *node, int id);   /* SPINEL_LOWER_ROWS_CHECK */
 static int sp_load_call(const pm_call_node_t *n);
+/* Each `load` of the program: a load that runs at most once, of a file no
+   other call loads, is a LoadNode as a require is; `why` says why not. */
+typedef struct { const pm_node_t *call; const char *why; char *path, **roots; int nroots, f, edge, deferred, at; } SpLoadOnce;   /* at: the sites of its file ahead of it */
+/* path: a file found, not in the graph yet; roots: the load path at the call, which the file starts with.
+   A directory the program puts on $LOAD_PATH: NULL for one the compiler does not know. f and at are the file and the
+   statement that puts it there, f -1 for a write the compiler does not follow (under a condition, in a method). */
+typedef struct { char *dir; const uint8_t *at; int f; } SpLoadDir;
+static struct { SpLoadOnce *v; int n, cap, own, au; SpLoadDir *d; int nd, dcap; } g_lo;
+#define SP_ROOT_UNKNOWN "\1"   /* the place of such a directory in sp_feature_roots: no file is found there */
+static const char sp_load_dir_why[] = "the program changes $LOAD_PATH where the compiler does not follow it: after the load, "
+  "under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs";
 static int sp_name_buf(const pm_parser_t *pp, pm_constant_id_t id, char *buf, size_t cap);
 static int sp_flatten_call_as(int id, pm_call_node_t *n);
 static int sp_flatten_autoload(int id, pm_call_node_t *n, int *lidp);
@@ -3525,7 +3536,13 @@ static int sp_flatten_call_as(int id, pm_call_node_t *n) {
   int auto_load = sp_pm_name_is(g_parser, n->name, "autoload");
   int lid = id;   /* the LoadNode */
   int au = auto_load ? sp_flatten_autoload(id, n, &lid) : 0;
-  if (auto_load ? !au : !sp_load_call(n)) return 0;
+  int once = 0;
+  for (int i = 0; i < g_lo.n && !once; i++) {
+    if (g_lo.v[i].call != node || g_lo.own) continue;
+    if (g_lo.v[i].why) emit_str(id, "load_why", g_lo.v[i].why);
+    else once = 1;
+  }
+  if (auto_load ? !au : !once && !sp_load_call(n)) return 0;
   if (au == 2) return 1;   /* (its load stands later in a statement list) */
   sp_flatten_load(lid, n, auto_load);
   return 1;
@@ -3692,7 +3709,7 @@ static void sp_feature_root_at(const char *dir, int first) {
   if (first) memmove(sp_feature_roots + 1, sp_feature_roots, sizeof *sp_feature_roots * (size_t)sp_feature_roots_n);
   sp_feature_roots[first ? 0 : sp_feature_roots_n] = sp_xstrdup(dir);
   sp_feature_roots_n++;
-  sp_feature_root_note(dir);
+  if (strcmp(dir, SP_ROOT_UNKNOWN) != 0) sp_feature_root_note(dir);
 }
 void sp_add_feature_root(const char *dir) { sp_feature_root_at(dir, 0); }
 /* Every directory that was a root of the load path at some statement of the program, once each */
@@ -4003,6 +4020,7 @@ static int sp_load_dir_arg(const pm_parser_t *pp, const pm_node_t *arg, const ch
   ev.parser = pp;
   ev.dir = dir;
   Mv v;
+  ev.null_byte = 1;
   int ok = pev_eval(&ev, (pm_node_t *)arg, &v) && v.k == MV_STR && v.s[0] == '/';
   struct stat st;
   *real = ok ? realpath(v.s, NULL) : NULL;
@@ -4094,6 +4112,20 @@ static int sp_load_path_stmt(const pm_parser_t *pp, const pm_node_t *stmt, const
   free(real);
   free(nodes);
   return known;
+}
+
+/* Is `node` a write to the load path, a call or a chain of calls? 1 when it adds at the end, 2 when a link adds at
+   the front, 0 for any other node. */
+static int sp_load_path_write(const pm_parser_t *pp, const pm_node_t *node) {
+  const pm_call_node_t *c = (const pm_call_node_t *)node;
+  char name[16];
+  if (!node) return 0;
+  if (PM_NODE_TYPE(node) != PM_CALL_NODE || !c->receiver || !sp_name_buf(pp, c->name, name, sizeof name) || !is_load_path_write(name)) return 0;
+  int first = is_prepend_alias(name) ? 2 : 1;
+  if (PM_NODE_TYPE(c->receiver) == PM_GLOBAL_VARIABLE_READ_NODE)
+    return sp_name_buf(pp, ((const pm_global_variable_read_node_t *)c->receiver)->name, name, sizeof name) && is_load_path_global(name) ? first : 0;
+  int up = sp_load_path_write(pp, c->receiver);
+  return up > first || !up ? up : first;
 }
 
 /* A file's first `return` of its own (sp_req_always_runs): where it starts, NULL for none, once known. */
@@ -7550,8 +7582,254 @@ static int sp_graph_const_order(SpLoadGraph *g) {
 /* Does a file of the program, not builtins/, open a class or module Gem of its own? Its find_files
    is then the program's, which may name any file: a plugin loader's require stays open. */
 static int sp_gem_own;
+static bool sp_retry_visit(const pm_node_t *node, void *data) {
+  if (PM_NODE_TYPE(node) == PM_RETRY_NODE) *(int *)data = 1;
+  return true;
+}
+/* Is `n` a Symbol or String that spells `word`? */
+static int sp_load_word(const pm_node_t *n, const char *word) {
+  const pm_string_t *u = n && PM_NODE_TYPE(n) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)n)->unescaped :
+                         n && PM_NODE_TYPE(n) == PM_STRING_NODE ? &((const pm_string_node_t *)n)->unescaped : NULL;
+  return u && pm_string_length(u) == strlen(word) && !memcmp(pm_string_source(u), word, strlen(word));
+}
+/* Is constant `n` a class every object, main too, takes methods from? */
+static int sp_load_shared_class(const pm_node_t *n) {
+  pm_constant_id_t id = sp_req_const_name(n);
+  return id && (sp_pm_name_is(g_parser, id, "Object") || sp_pm_name_is(g_parser, id, "Kernel") || sp_pm_name_is(g_parser, id, "BasicObject"));
+}
+/* Does `node` give the program a `load` of its own that a receiverless call
+   may reach: a def other than a class's, or the name written as a Symbol or
+   String (alias, define_method, attr_*, send and the like take it so)? An
+   `autoload` is noted too, called or named so. */
+static void sp_load_own_note(const SpSiteWalk *w, const pm_node_t *node) {
+  g_lo.au |= sp_load_word(node, "autoload") || (PM_NODE_TYPE(node) == PM_CALL_NODE && sp_pm_name_is(g_parser, ((const pm_call_node_t *)node)->name, "autoload"));
+  if (PM_NODE_TYPE(node) != PM_DEF_NODE) {
+    g_lo.own |= sp_load_word(node, "load");
+    return;
+  }
+  const pm_def_node_t *def = (const pm_def_node_t *)node;
+  if (!sp_pm_name_is(g_parser, def->name, "load")) return;
+  if (def->receiver && sp_req_const_name(def->receiver) && !sp_load_shared_class(def->receiver)) return;
+  int inside = 0;   /* (in a class or module body) */
+  for (int i = 0; i < w->depth; i++) {
+    int t = PM_NODE_TYPE(w->stack[i]);
+    if (t == PM_SINGLETON_CLASS_NODE && inside) return;
+    if (t == PM_CLASS_NODE && !sp_load_shared_class(((const pm_class_node_t *)w->stack[i])->constant_path)) return;
+    if (t == PM_MODULE_NODE && def->receiver) return;
+    inside |= t == PM_CLASS_NODE || t == PM_MODULE_NODE;
+  }
+  g_lo.own = 1;
+}
+/* (the compiler's own libraries are not the program's: what they define and add is not looked at) */
+static int sp_load_of_program(SpLoadGraph *g, int f) {
+  int tier = sp_load_tier(g, f);
+  return tier != SP_LIB_LIB && tier != SP_LIB_PACKAGE;
+}
+static void sp_load_dir_add(char *dir, const pm_node_t *at, int f) {
+  SP_VEC_ENSURE(g_lo.d, g_lo.dcap, g_lo.nd + 1, 8);
+  g_lo.d[g_lo.nd++] = (SpLoadDir){ dir, at->location.start, f };
+}
+/* What `node` of the walk puts on the load path: the directories of a write, and one that is not known for a use of
+   the path's global that may change it. */
+static void sp_load_dir_note(SpSiteWalk *w, const pm_node_t *node) {
+  if (PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_READ_NODE) {
+    /* (those that hand out neither the Array nor a String of it, which the program could change) */
+    static const char *const reads[] = { "include?", "member?", "size", "length", "empty?", "any?", "index", "inspect", "to_s", "join" };
+    char name[24];
+    if (!sp_name_buf(g_parser, ((const pm_global_variable_read_node_t *)node)->name, name, sizeof name) || !is_load_path_global(name)) return;
+    const pm_node_t *up = w->stack[w->depth - 1];
+    if (PM_NODE_TYPE(up) == PM_EMBEDDED_VARIABLE_NODE || sp_load_path_write(g_parser, up)) return;
+    if (PM_NODE_TYPE(up) == PM_ARGUMENTS_NODE && w->depth > 1 && PM_NODE_TYPE(w->stack[w->depth - 2]) == PM_CALL_NODE) {
+      const pm_call_node_t *c = (const pm_call_node_t *)w->stack[w->depth - 2];
+      if (!c->receiver && (sp_pm_name_is(g_parser, c->name, "puts") || (sp_pm_name_is(g_parser, c->name, "p") && &c->base == w->top))) return;
+    }
+    if (PM_NODE_TYPE(up) == PM_CALL_NODE && ((const pm_call_node_t *)up)->receiver == node && !((const pm_call_node_t *)up)->block)
+      for (size_t i = 0; i < sizeof reads / sizeof *reads; i++)
+        if (sp_pm_name_is(g_parser, ((const pm_call_node_t *)up)->name, reads[i])) return;
+    sp_load_dir_add(NULL, node, -1);
+    return;
+  }
+  if (!sp_load_path_write(g_parser, node)) return;
+  const pm_call_node_t *c = (const pm_call_node_t *)node;
+  const pm_node_t *top = w->top;   /* (a statement of the top level, or a link of its chain) */
+  while (top != node && sp_load_path_write(g_parser, top)) top = ((const pm_call_node_t *)top)->receiver;
+  int f = top == node ? w->f : -1;
+  char *dir = sp_req_dir(w->g, w->f);
+  for (size_t i = 0; c->arguments && i < c->arguments->arguments.size; i++) {
+    const pm_node_t *arg = c->arguments->arguments.nodes[i];
+    const pm_node_list_t one = { 1, 1, (pm_node_t **)&arg };
+    const pm_node_list_t *l = PM_NODE_TYPE(arg) == PM_ARRAY_NODE ? &((const pm_array_node_t *)arg)->elements : &one;
+    for (size_t k = 0; k < l->size; k++) {
+      char *real;
+      if (!sp_load_dir_arg(g_parser, l->nodes[k], dir, &real)) sp_load_dir_add(NULL, w->top, f);
+      else if (real) sp_load_dir_add(real, w->top, f);
+    }
+  }
+  free(dir);
+}
+/* Is the load path at load `o`, for the search and for the file it loads, another than the one it has here? A known
+   directory that a statement ahead of `o` adds is on it, and one that the file itself adds comes after it. */
+static int sp_load_dir_hides(const SpLoadGraph *g, const SpLoadOnce *o) {
+  for (int i = 0; i < g_lo.nd; i++) {
+    const SpLoadDir *d = &g_lo.d[i];
+    if (!d->dir || d->f < 0 || !(d->f == o->f ? d->at < o->call->location.start : d->f == g->edge[o->edge].to)) return 1;
+  }
+  return 0;
+}
+/* Does file `f` run at most once: the entry file, which nothing requires, or one that a single call names, a statement
+   of the top level (outside a begin, whose rescue may run it again) of a file that runs at most once? */
+static int sp_load_file_once(SpLoadGraph *g, int f) {
+  for (int hops = 0; hops <= g->nfile; hops++) {
+    int by = -1;
+    for (int e = 0; e < g->nedge; e++) {
+      const SpLoadEdge *x = &g->edge[e];
+      int hit = x->to == f || (x->how == SP_LOAD_SET && x->open && !(*sp_load_flags(g, x->from) & SP_FILE_BUILTIN));
+      for (int k = 0; k < x->ncand; k++) hit |= x->cand[k] == f;
+      if (!hit) continue;
+      if (by >= 0 || !f || !x->top || x->to != f) return 0;
+      by = e;
+    }
+    if (!f) return 1;
+    if (by < 0) return 0;
+    f = g->edge[by].from;
+  }
+  return 0;
+}
+static void sp_roots_set(const SpLoadGraph *g, char *const *dirs, int n);
+/* A `load` call of the walk: may it run again, and which file does CRuby
+   load for its path? */
+static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
+  const pm_node_t *node = (const pm_node_t *)n;
+  for (int i = 0; i < g_lo.n; i++) if (g_lo.v[i].call == node) return;
+  SP_VEC_ENSURE(g_lo.v, g_lo.cap, g_lo.n + 1, 8);
+  SpLoadOnce *o = &g_lo.v[g_lo.n++];
+  *o = (SpLoadOnce){ node, NULL, NULL, NULL, 0, w->f, -1, 0, sp_graph_rec(w->g, w->f)->nsite };
+  for (int i = 0; i < w->depth; i++) {
+    int t = PM_NODE_TYPE(w->stack[i]), again = 0;
+    if (t == PM_BEGIN_NODE && ((const pm_begin_node_t *)w->stack[i])->rescue_clause)
+      pm_visit_node((const pm_node_t *)((const pm_begin_node_t *)w->stack[i])->rescue_clause, sp_retry_visit, &again);
+    if (again || t == PM_DEF_NODE || t == PM_BLOCK_NODE || t == PM_LAMBDA_NODE || t == PM_WHILE_NODE || t == PM_UNTIL_NODE ||
+        t == PM_FOR_NODE || t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) {
+      o->why = "only a load that runs at most once is compiled: in top-level code, outside a loop, block, method or class body";
+      return;
+    }
+  }
+  if (n->block || n->arguments->arguments.size != 1) { o->why = "a second argument or a block is not compiled"; return; }
+  PevCtx ev;
+  memset(&ev, 0, sizeof ev);
+  char *dir = sp_req_dir(w->g, w->f);
+  ev.parser = g_parser;
+  ev.dir = dir;
+  ev.expand = sp_normalize_dots;
+  ev.null_byte = 1;
+  Mv v;
+  int known = pev_eval(&ev, n->arguments->arguments.nodes[0], &v) && v.k == MV_STR;
+  free(dir);
+  if (ev.null_byte == 2) { o->why = "a path with a null byte is not compiled"; return; }
+  if (!known) { o->why = "the compiler cannot tell the path, which may be computed when the program runs"; return; }
+  /* (CRuby adds no ".rb": the path, or a load path directory and the path) */
+  char full[8192];   /* (longer than a path the system opens) */
+  snprintf(full, sizeof full, "%s", v.s);
+  int dotted = !strncmp(v.s, "./", 2) || !strncmp(v.s, "../", 3), found = v.s[0] == '/' && sp_lib_file(full);
+  for (int i = 0; i < sp_feature_roots_n && !found && !dotted && v.s[0] != '/'; i++) {
+    if (strcmp(sp_feature_roots[i], SP_ROOT_UNKNOWN) == 0) { o->why = sp_load_dir_why; return; }
+    snprintf(full, sizeof full, "%s/%s", sp_feature_roots[i], v.s);
+    found = sp_lib_file(full);
+  }
+  size_t len = strlen(v.s);
+  int rb = len > 3 && !strcmp(v.s + len - 3, ".rb");
+  char lib[1024];
+  if (found && !rb) o->why = "a file whose name does not end in .rb is not compiled";
+  else if (!found && v.s[0] != '/' && (dotted || sp_lib_file(v.s) || sp_beside_file(w->g, w->f, v.s))) o->why = "a relative path is read from the current directory, which is known only when the program runs";
+  else if (!found && rb && v.s[0] != '/' && len < sizeof lib) {
+    snprintf(lib, sizeof lib, "%.*s", (int)len - 3, v.s);
+    if (sp_lib_lookup(w->g->lib_dir, lib, full, sizeof full)) o->why = "loading a library of the compiler's is not compiled";
+  }
+  if (o->why) return;
+  char cwd[1024];
+  if (found && full[0] != '/' && getcwd(cwd, sizeof cwd)) {   /* (a root of `-Ilib` is the current directory's, not the file's) */
+    o->path = malloc(strlen(cwd) + strlen(full) + 2);
+    if (o->path) sprintf(o->path, "%s/%s", cwd, full);
+  }
+  else if (found) o->path = strdup(full);
+  if (found && !o->path) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  if (found && strlen(o->path) >= 1024) {   /* (sp_load_target's) */
+    o->why = "a path of 1,024 bytes or more is not compiled";
+    free(o->path);
+    o->path = NULL;
+    return;
+  }
+  o->roots = sp_xmalloc(sizeof *o->roots * (size_t)(sp_feature_roots_n + 1));
+  for (; o->nroots < sp_feature_roots_n; o->nroots++) o->roots[o->nroots] = sp_xstrdup(sp_feature_roots[o->nroots]);
+  sp_load_edge(&w->g->edge, &w->g->nedge, &w->g->edgecap, w->f,
+               pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line), 1, v.s, SP_LOAD_NONE, -1);
+  o->edge = w->g->nedge - 1;
+  o->deferred = !sp_req_always_runs(w->stack, w->depth, node, &w->ret);
+  w->g->edge[o->edge].stmt = w->stmt;
+  w->g->edge[o->edge].top = node == w->top;
+}
+/* Every file named so far is read and none gives the program a `load` of its
+   own: the next load's file becomes one of the graph. 0 when there is none.
+   (One at a time: that file may define a `load`, which the next call is then.) */
+static int sp_load_once_next(SpLoadGraph *g) {
+  for (int i = 0; i < g_lo.n && !g_lo.own; i++) {
+    SpLoadOnce *o = &g_lo.v[i];
+    if (!o->path) continue;
+    if (sp_load_dir_hides(g, o)) {
+      o->why = sp_load_dir_why;
+      free(o->path);
+      o->path = NULL;
+      continue;
+    }
+    sp_roots_set(g, o->roots, o->nroots);
+    int to, how = sp_load_target(g, o->f, 1, o->path, &to);
+    free(o->path);
+    o->path = NULL;
+    if (how == SP_LOAD_FILE && (*sp_load_flags(g, to) & SP_FILE_BUILTIN)) o->why = "loading a library of the compiler's is not compiled";
+    else { g->edge[o->edge].how = how; g->edge[o->edge].to = to; }
+    return 1;
+  }
+  return 0;
+}
+/* Once every file is read: a `load` of a file another call loads or
+   requires would run it again, and stays a call. */
+static void sp_load_once_settle(SpLoadGraph *g) {
+  for (int i = 0; i < g_lo.n; i++) {
+    SpLoadOnce *o = &g_lo.v[i];
+    if (o->why || g_lo.own) continue;
+    if (sp_load_dir_hides(g, o)) o->why = sp_load_dir_why;
+    else if (g_lo.au) o->why = "a load in a program that calls autoload is not compiled: the file may be what reaches the constant first";
+    else if (!sp_load_file_once(g, o->f)) o->why = "the file of the call may run again: only the entry file's, or one's that a single statement of the top level requires, is compiled";
+    if (o->why) continue;
+    int to = g->edge[o->edge].to;
+    for (int e = 0; e < g->nedge && to >= 0 && !o->why; e++) {
+      const SpLoadEdge *x = &g->edge[e];
+      int hit = !to || (e != o->edge && (x->to == to || (x->how == SP_LOAD_SET && x->open && !(*sp_load_flags(g, x->from) & SP_FILE_BUILTIN))));
+      for (int k = 0; k < x->ncand; k++) hit |= x->cand[k] == to;
+      if (hit) o->why = "the file may be loaded or required by another call too, and a file that runs again is not compiled";
+    }
+    if (o->why) continue;
+    SpGraphFile *r = sp_graph_rec(g, o->f);
+    SP_VEC_ENSURE(r->site, r->sitecap, r->nsite + 1, 8);
+    int at = o->at;   /* (the sites are in the order of the walk, as the program runs them) */
+    for (int k = 0; k < i; k++) at += g_lo.v[k].f == o->f && !g_lo.v[k].why;
+    memmove(r->site + at + 1, r->site + at, sizeof *r->site * (size_t)(r->nsite - at));
+    r->site[at] = (SpGraphSite){ o->edge, o->call, 0, o->deferred, 0 };
+    r->nsite++;
+  }
+}
+
 static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   SpSiteWalk *w = data;
+  /* (the compiler's own libraries give main no `load`: json's is its module's) */
+  if (!w->builtin && sp_load_of_program(w->g, w->f)) {
+    sp_load_own_note(w, node);
+    sp_load_dir_note(w, node);
+  }
+  if (!w->builtin && PM_NODE_TYPE(node) == PM_CALL_NODE) {
+    const pm_call_node_t *n = (const pm_call_node_t *)node;
+    if (!n->receiver && n->arguments && sp_pm_name_is(g_parser, n->name, "load")) sp_load_once_note(w, n);
+  }
   if (!w->builtin) sp_au_note(w->f, w->stack, w->depth, node);
   if (!w->builtin && (PM_NODE_TYPE(node) == PM_MODULE_NODE || PM_NODE_TYPE(node) == PM_CLASS_NODE)) {
     const pm_node_t *cp = PM_NODE_TYPE(node) == PM_MODULE_NODE ? ((const pm_module_node_t *)node)->constant_path
@@ -7781,6 +8059,10 @@ static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames
     /* a directory the statement puts on the load path is one for the statements after it */
     if (dir && !builtin && sp_load_path_stmt(&r->src.parser, st->body.nodes[i], dir, 0))
       sp_load_path_stmt(&r->src.parser, st->body.nodes[i], dir, 1);
+    else if (!builtin && sp_load_of_program(g, f)) {
+      int at = sp_load_path_write(&r->src.parser, st->body.nodes[i]);
+      if (at) sp_feature_root_at(SP_ROOT_UNKNOWN, at == 2);
+    }
   }
   free(dir);
   free(w.stack);
@@ -10426,6 +10708,12 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   sp_feature_reset();
   sp_defer_paths_reset();
   sp_gem_own = 0;
+  for (int i = 0; i < g_lo.n; i++) {
+    for (int k = 0; k < g_lo.v[i].nroots; k++) free(g_lo.v[i].roots[k]);
+    free(g_lo.v[i].path); free(g_lo.v[i].roots);
+  }
+  for (int i = 0; i < g_lo.nd; i++) free(g_lo.d[i].dir);
+  g_lo.n = g_lo.own = g_lo.au = g_lo.nd = 0;
   sp_inline_rbs_failed = 0;
   sp_parse_reported = 0;
   g_require_unread = 0;
@@ -10451,7 +10739,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
      asks of the trees is known before any file becomes nodes */
   for (int read_to = 0; ok; ) {
     while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
-    if (!ok || (!g.pre_tightened && !g_rw.fresh && !sp_graph_const_order(&g))) break;
+    if (!ok || (!g.pre_tightened && !g_rw.fresh && !sp_graph_const_order(&g) && !sp_load_once_next(&g))) break;
     int wrap = g_rw.fresh;   /* (a method that hands a path to a require: its callers' files) */
     g.pre_tightened = g_rw.fresh = 0;
     for (int f = 0; f < read_to; f++)
@@ -10468,7 +10756,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
         if (g.gf[f]->had_pre_fold || (wrap && !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN)))
           sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
       while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
-      if (!g.pre_tightened && !g_rw.fresh) break;
+      if (!g.pre_tightened && !g_rw.fresh && !(ok && sp_load_once_next(&g))) break;
     }
   }
   sp_boot_prog.w_ruby = sp_names_has(&facts, "w:Ruby");
@@ -10476,6 +10764,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   sp_boot_prog.dyn = sp_names_has(&facts, "dyn");
   sp_names_free(&facts);
   if (ok) sp_autoload_settle(&g);
+  if (ok) sp_load_once_settle(&g);
   if (ok) sp_load_order_build(&g);
   /* inline RBS resolves a type name against every declaration of the
      program, as RBS does, whichever file declares it: each file's classes

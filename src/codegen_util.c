@@ -3495,6 +3495,9 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
                          "compile time (see docs/limitations.md)", mname);
       return CR_FEATURE;
     }
+    /* a `load` the parser did not make a file's load (sp_load_once_note) */
+    const char *lw = recv < 0 ? nt_str(c->nt, id, "load_why") : NULL;
+    if (lw) { snprintf(msg, cap, "%s", lw); return CR_FEATURE; }
     int n = snprintf(msg, cap, "unsupported %s: node %d (%s `%s`) recv=%s/ty%d argc=%d",
                      what, id, ty, mname,
                      recv >= 0 ? nt_type(c->nt, recv) : "-",

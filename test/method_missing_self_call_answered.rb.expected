@@ -1,0 +1,11 @@
+{mode: :plain}
+{mode: :plain, host: "a"}
+{mode: :plain, host: "a", size: 64}
+2
+"ABC"
+false
+false
+false
+false
+:part
+:target

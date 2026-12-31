@@ -12973,6 +12973,7 @@ static void stp_lambda_params(Compiler *c, Scope *sc, int lam) {
   proc_param_syms_intern(c, lam);
 }
 static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, int max);
+static int psb_may_be_symbol_kept(Compiler *c, int node);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
@@ -12988,7 +12989,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
      its own, and a send of no name the program knows is refused) */
   /* (a program's own Symbol#to_proc is the one the call runs) */
   if (an_reopen_owner(c, id, CORE_SYMBOL) >= 0) return 0;
-  int may_sym = psb_may_be_symbol(c, ex);
+  int may_sym = psb_may_be_symbol_kept(c, ex);
   if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
@@ -13206,7 +13207,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
        its value once, a Symbol, a Proc, a Method or an object with to_proc alike, as the call would) */
     if (is_toproc && infer_type(c, ex) == TY_POLY) {
       int ba_of = psb_parent_block_arg(nt, id);
-      if (ba_of >= 0 && psb_may_be_symbol(c, ex)) {
+      if (ba_of >= 0 && psb_may_be_symbol_kept(c, ex)) {
         nt_node_set_ref(nt, ba_of, "expression", ex);
         nt_node_set_int(nt, id, "stp_detached", 1);
         changed = 1;
@@ -32065,6 +32066,38 @@ int psb_may_be_symbol(Compiler *c, int node) {
   int r = syms.dyn ? 1 : syms.n > 0 || syms.op ? 2 : 0;
   psb_syms_free(&syms);
   return r;
+}
+/* psb_may_be_symbol for desugar_symbol_var_block_arg, which asks of the same few nodes in every iteration of a loop of
+   the fixpoint; each walk goes through all that may flow there. It does nothing on a no, so one that no longer holds
+   only puts off what it would do: from its second time on a no is kept, and asked afresh where the loop ends
+   (cmr_opt_exit), which goes on with none kept where a Symbol may come by then. (Not for an asker that acts on a no, as
+   psb_writer_never_symbol's does: that is not undone.) */
+static struct { const Compiler *c; int *id; int *times; int n, cap; } psb_no;
+void psb_no_drop(void) { psb_no.n = 0; psb_no.c = NULL; }
+int psb_no_hold(Compiler *c) {
+  for (int i = 0; psb_no.c == c && i < psb_no.n; i++)
+    if (psb_no.times[i] > 1 && psb_may_be_symbol(c, psb_no.id[i])) return 0;
+  return 1;
+}
+static int psb_may_be_symbol_kept(Compiler *c, int node) {
+  if (!g_cmr_opt) return psb_may_be_symbol(c, node);
+  if (psb_no.c != c) { psb_no_drop(); psb_no.c = c; }
+  int at = 0;
+  while (at < psb_no.n && psb_no.id[at] != node) at++;
+  if (at < psb_no.n && psb_no.times[at] > 1) return 0;
+  int r = psb_may_be_symbol(c, node);
+  if (r) { if (at < psb_no.n) psb_no.times[at] = 0; return r; }
+  if (at == psb_no.n) {
+    if (at == psb_no.cap) {
+      psb_no.cap = at ? 2 * at : 16;
+      psb_no.id = sp_xrealloc(psb_no.id, sizeof(int) * (size_t)psb_no.cap);
+      psb_no.times = sp_xrealloc(psb_no.times, sizeof(int) * (size_t)psb_no.cap);
+    }
+    psb_no.id[at] = node; psb_no.times[at] = 0;
+    psb_no.n++;
+  }
+  psb_no.times[at]++;
+  return 0;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {

@@ -1472,7 +1472,7 @@ static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *u
   (void)depth; (void)ud;
   return nt_kind(nt, id) == NK_YieldNode ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
-static Mv ct_attr_answer(const CtFx *f);
+static int ct_effect_answer(const CtEnv *e, const CtFx *f, CtVal *out);
 static int ct_names_answer(const NodeTable *nt, const CtFx *f);
 /* What the frame's last statement, which has run, answers: the names an attr_* word or a super that reaches Module's
    declared, nil for a puts, or its value */
@@ -1488,8 +1488,8 @@ static int ct_frame_answer(const NodeTable *nt, CtEnv *e, int st, CtVal *value) 
                              (f->k == CT_FX_RESIDUAL && nt_kind(nt, st) == NK_CallNode && !strcmp(nt_str(nt, st, "name"), "puts") &&
                               ct_self_core(nt, e, st, "puts")))) {
     memset(value, 0, sizeof *value);
-    value->mv = f->k == CT_FX_RESIDUAL ? mv_nil() : ct_attr_answer(f);
-    return 1;
+    value->mv = mv_nil();
+    return f->k == CT_FX_RESIDUAL || ct_effect_answer(e, f, value);
   }
   return ct_eval(nt, e, st, value);
 }
@@ -1861,19 +1861,19 @@ static int ct_defines_named(const NodeTable *nt, int node) {
 }
 
 /* Adds the names value m gives, an Array's where it is a splat's, to list *v (*n of them, room for *cap): 0 where it is
-   no name (attr: of an attribute). */
+   no name (attr: 1 of an attribute, 2 a Symbol). */
 static int ct_names_add(Mv m, int splat, int attr, char ***v, int *n, int *cap) {
   if (splat && m.k != MV_ARR) return 0;
   int cnt = splat ? m.n : 1;
   for (int j = 0; j < cnt; j++) {
     Mv x = splat ? m.a[j] : m;
-    if ((x.k != MV_SYM && x.k != MV_STR) || !(attr ? ct_attr_name(x.s) : x.s[0] != 0)) return 0;
+    if ((x.k != MV_SYM && (x.k != MV_STR || attr == 2)) || !(attr == 1 ? ct_attr_name(x.s) : x.s[0] != 0)) return 0;
     SP_VEC_ENSURE(*v, *cap, *n + 1, 8);
     (*v)[(*n)++] = ct_strdup(x.s);
   }
   return 1;
 }
-/* The names the arguments of `call`, an attr_* call (attr) or a visibility word, give, a splat's Array
+/* The names the arguments of `call`, an attr_* call (attr, ct_names_add) or a visibility word, give, a splat's Array
    (`attr_reader(*names)`) spelled out: an array of *n of them, NULL where one is not known. A bare super gives the
    parameters of the def that runs, as they stand. */
 static char **ct_word_names(const NodeTable *nt, CtEnv *e, int call, int attr, int *n) {
@@ -1910,23 +1910,26 @@ static char **ct_word_names(const NodeTable *nt, CtEnv *e, int call, int attr, i
   *n = 0;
   return NULL;
 }
-/* Does ct_attr_answer tell what the call effect f stands for answers? */
+/* Does ct_effect_answer tell what the call effect f stands for answers? */
 static int ct_names_answer(const NodeTable *nt, const CtFx *f) {
   if (f->sg) return 0;
-  return f->k == CT_FX_ATTR ? is_attr_name(f->name) || (nt_is_super_kind(nt_kind(nt, f->site)) && is_class_body_word_name(f->name) && !is_method_removal_name(f->name)) : f->k == CT_FX_DEFINE_METHOD && f->passed;
+  return f->k == CT_FX_ATTR ? is_attr_name(f->name) || (nt_is_super_kind(nt_kind(nt, f->site)) && is_class_body_word_name(f->name)) : f->k == CT_FX_DEFINE_METHOD && f->passed;
 }
 /* What the word of effect f answers: the Array of Symbols of an attr_*, each name's reader and writer; the name
-   alias_method and define_method make; nil for private_constant */
+   alias_method and define_method make; the one name a visibility word is given, or the Array of them; nil for
+   private_constant */
 static Mv ct_attr_answer(const CtFx *f) {
   Mv v = mv_nil();
   if (f->k == CT_FX_DEFINE_METHOD) return mv_str(f->name, strlen(f->name), MV_SYM);
   if (is_alias_method_name(f->name)) return mv_str(f->attrs[0], strlen(f->attrs[0]), MV_SYM);
-  if (!is_attr_name(f->name)) return v;
+  int vis = visibility_of_name(f->name) != 0;
+  if (vis && f->nattrs == 1) return mv_str(f->attrs[0], strlen(f->attrs[0]), MV_SYM);
+  if (!vis && !is_attr_name(f->name)) return v;
   v.k = MV_ARR;
   v.a = sp_xcalloc((size_t)f->nattrs * 2 + 1, sizeof(Mv));
   for (int i = 0; i < f->nattrs; i++) {
     size_t n = strlen(f->attrs[i]);
-    if (is_attr_reader_family(f->name)) v.a[v.n++] = mv_str(f->attrs[i], n, MV_SYM);
+    if (vis || is_attr_reader_family(f->name)) v.a[v.n++] = mv_str(f->attrs[i], n, MV_SYM);
     if (!is_attr_writer_family(f->name)) continue;
     char *w = sp_xmalloc(n + 2);
     memcpy(w, f->attrs[i], n);
@@ -1935,6 +1938,14 @@ static Mv ct_attr_answer(const CtFx *f) {
     free(w);
   }
   return v;
+}
+/* ...as a value: the class itself for remove_method and undef_method. 0 where no node can read it. */
+static int ct_effect_answer(const CtEnv *e, const CtFx *f, CtVal *out) {
+  memset(out, 0, sizeof *out);
+  if (f->k != CT_FX_ATTR || !is_method_removal_name(f->name)) { out->mv = ct_attr_answer(f); return 1; }
+  out->mv.k = MV_REF;
+  out->mv.i = e->self_read ? e->self_read(e->host) : -1;
+  return out->mv.i >= 0;
 }
 /* A super in the program's method of an attr_* name (`def self.attr_accessor(*names) ... super`) that reaches Module's
    own, which declares the names it is given. */
@@ -1952,7 +1963,7 @@ static int ct_exec_super(const NodeTable *nt, CtEnv *e, int call) {
   /* (the block define_method takes: the caller's own, which the super hands on) */
   if (dm) blk = blk < 0 ? e->frames[e->frame].blk : ct_block_passed(nt, e, call);
   if (dm && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || e->blk)) return 0;
-  char **v = ct_word_names(nt, e, call, attr, &n);
+  char **v = ct_word_names(nt, e, call, attr ? 1 : visibility_of_name(name) ? 2 : 0, &n);
   if (!v) return 0;
   if (!attr && (dm ? n != 1 : is_alias_method_name(name) ? n != 2 : !n)) {
     while (n > 0) free(v[--n]);
@@ -2447,9 +2458,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     int val = nt_ref(nt, n, "value"), nfx0 = e->nfx;
     if (e->self_macro && !e->blk && val >= 0 && (nt_is_super_kind(nt_kind(nt, val)) || (ct_defines_named(nt, val) && is_attr_name(nt_str(nt, val, "name"))))) {
       if (!(nt_is_super_kind(nt_kind(nt, val)) ? ct_exec_super(nt, e, val) : ct_exec_call(nt, e, val)) || e->nfx != nfx0 + 1 ||
-          !ct_names_answer(nt, &e->fx[nfx0])) return 0;
-      memset(&v, 0, sizeof v);
-      v.mv = ct_attr_answer(&e->fx[nfx0]);
+          !ct_names_answer(nt, &e->fx[nfx0]) || !ct_effect_answer(e, &e->fx[nfx0], &v)) return 0;
       CtFx *f = ct_fx(e, CT_FX_LOCAL, val);
       f->name = ct_strdup(nm);
       f->val = v;

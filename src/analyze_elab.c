@@ -10972,7 +10972,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
      Neither case installs a visibility word for the named method. */
   /* (a word the class answers with a class method of its own, `def self.private(name)` for `private :m`, `def
      self.private_class_method` for `private_class_method :m`: that method's call, no visibility word) */
-  if ((bvis || cvis) && self && !sent && !sg && cls >= 0 &&
+  if ((bvis || cvis) && self && !sent && !sg && cls >= 0 && !nt_int(nt, node, "attr_module_own", 0) &&
       (nt_int(nt, node, "vis_word_shadow", 0) ||
        lr_word_overridden(x->c, cls, nm, elab_point_of(x->c, node), NULL, NULL) == ELAB_YES)) {
     for (int i = 0; i < ac; i++)

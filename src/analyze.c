@@ -36904,6 +36904,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
+  AN_STEP_V("desugar_own_vis_word_defs", desugar_own_vis_word_defs(c));   /* private def x = 1, private a method of the program's -> def x = 1; private :x */
   AN_STEP_V("desugar_core_body_calls", desugar_core_body_calls(c));   /* class Integer; hi 1; end, hi a def of Module's or Object's own -> Integer.hi 1 */
   AN_STEP_V("desugar_own_allocate_super", desugar_own_allocate_super(c));   /* def self.allocate(*a) = super -> (a.size == 0 ? super() : raise ArgumentError) */
   AN_STEP_V("desugar_own_class_eval", desugar_own_class_eval(c));   /* K.class_eval { }, K with a def self.class_eval -> K.__spinel_own_class_eval { } */

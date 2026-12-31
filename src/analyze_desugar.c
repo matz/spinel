@@ -69949,6 +69949,47 @@ int desugar_block_to_class_eval(Compiler *c) {
   return changed;
 }
 
+/* ---- `private def x` where the program has a private of its own ----
+ *
+ *   class K; def self.private(*n) = super; private def x = 1; end   -> ...; def x = 1; private :x; end
+ *
+ * The method takes the Symbol the def answers, and a run of the class body (ct_macro_form) reads a Symbol's literal
+ * where it reads no def. The call stays after the def, so the statement's value is the call's as before. */
+int desugar_own_vis_word_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int has[4] = { 0 }, any = 0, changed = 0, n0 = nt->count;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int v = visibility_of_name(nt_str(nt, d, "name"));
+    if (v > BVIS_MODULE_FUNCTION && !ext_def_in_builtins(nt, d)) has[v & 3] = any = 1;
+  }
+  if (!any) return 0;
+  for (int m = 0; m < 2; m++)
+    NT_FOREACH_KIND(nt, m ? NK_ModuleNode : NK_ClassNode, h) {
+      int list = h < n0 ? class_def_body(nt, h) : -1, n = 0;
+      if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
+      const int *b = nt_arr(nt, list, "body", &n);
+      int *out = sp_xmalloc(sizeof(int) * (size_t)(2 * n + 1)), o = 0;
+      for (int i = 0; i < n; i++) {
+        int an = 0, st = b[i];
+        const char *w = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+        int v = w ? visibility_of_name(w) : 0;
+        const int *av = v > BVIS_MODULE_FUNCTION && has[v & 3] ? nt_call_args(nt, st, &an) : NULL;
+        if (an == 1 && nt_kind(nt, av[0]) == NK_DefNode && nt_ref(nt, av[0], "receiver") < 0) {
+          int def = av[0], sym = fwd_new_node_like(nt, def, "SymbolNode");
+          nt_node_set_str(nt, sym, "value", nt_str(nt, def, "name"));
+          nt_node_set_arr(nt, nt_ref(nt, st, "arguments"), "arguments", &sym, 1);
+          out[o++] = def;
+        }
+        out[o++] = st;
+        b = nt_arr(nt, list, "body", &n);
+      }
+      if (o > n) { nt_node_set_arr(nt, list, "body", out, o); changed = 1; }
+      free(out);
+    }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* ---- a class_eval of definitions on classes the source names ----
  *
  *   [A, B::C].each do |k|

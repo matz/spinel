@@ -2457,6 +2457,13 @@ static int ct_macro_super(void *host, int def) {
   return to == ELAB_ABOVE_NONE ? CT_SUPER_CORE : to >= 0 && elab_def_applied(m->c, to) ? to : -1;
 }
 
+/* A read of the class whose body the macro runs in, by its name; -1 for one inside another */
+static int ct_macro_self_read(void *host) {
+  const CtMacroHost *m = host;
+  const char *n = class_ruby_name(m->c, m->cls);
+  return n && !strchr(n, ':') && !comp_class_anonymous(m->c, m->cls) ? ct_const_read((NodeTable *)m->c->nt, n) : -1;
+}
+
 /* A method whose answer tells nothing of its receiver's object: the
    receiver is read, not handed on */
 static int ct_const_scalar_call(const char *m) {
@@ -4274,7 +4281,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     if (nt_is_super_kind(nt_kind(nt, f->site))) {
       nt_node_set_int(nt, dm, "attr_module_own", 1);
       if (is_undef_method_name(f->name)) desugar_literal_undef_method_at(c, NULL, dm);
-      else if (is_class_body_word_name(f->name) && !is_remove_method_name(f->name)) nt_mark_builtin_call(nt, dm);
+      else if (is_class_body_word_name(f->name) && !is_remove_method_name(f->name) && !visibility_of_name(f->name)) nt_mark_builtin_call(nt, dm);
     }
     if (f->under) {
       int pred = (f->under > 0 ? f->under : -f->under) - 1, arm = ct_node_at(nt, "StatementsNode", call);
@@ -5840,7 +5847,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   }
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_read = ct_macro_self_read; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;

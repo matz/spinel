@@ -154,6 +154,8 @@ typedef struct {
   /* what a super in macro `def`, a method of self's, reaches: a def of the program's, Module's own method of the
      name (CT_SUPER_CORE), or -1 where that is not known */
   int (*self_super)(void *host, int def);
+  /* a node that reads the class self is, or -1 */
+  int (*self_read)(void *host);
   /* macro mode: the value of constant read `node` (a read in the macro's
      def, or in a constant's value this resolves in turn), when the host
      knows it as one object nothing changes before the call: its one final

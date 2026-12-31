@@ -32876,6 +32876,20 @@ static int fwd_any_def_yields(const FwdCtx *fx, const char *name) {
   for (int k = lo; k < hi; k++) if (fwd_subtree_yields(fx->nt, fx->named[k].def)) return 1;
   return 0;
 }
+/* A yielding def of `name` that a call may pass fewer arguments than another
+   does: it has an optional or a rest parameter. */
+static int fwd_yielder_count_varies(const FwdCtx *fx, const char *name) {
+  const NodeTable *nt = fx->nt;
+  int lo, hi;
+  fwd_named_range(fx, name, &lo, &hi);
+  for (int k = lo; k < hi; k++) {
+    int ps = nt_ref(nt, fx->named[k].def, "parameters"), n = 0;
+    if (ps < 0) continue;
+    nt_arr(nt, ps, "optionals", &n);
+    if ((n > 0 || nt_ref(nt, ps, "rest") >= 0) && fwd_subtree_yields(nt, fx->named[k].def)) return 1;
+  }
+  return 0;
+}
 static int def_shape_by_name(FwdCtx *fx, const char *name) {
   int lo, hi, shape = -1;
   fwd_named_range(fx, name, &lo, &hi);
@@ -34800,6 +34814,27 @@ static int fwd_takes_anything_name(const char *name) {
   return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
          sp_streq(name, "public_send") || sp_streq(name, "instance_exec");
 }
+/* The channels the defs take that the `super` of class method `def` of class cls may reach, together: those after def
+   on the singleton's chain. -1 when the record holds none there, -2 when one still takes `...`. */
+static int fwd_class_method_super_shape(FwdCtx *fx, int cls, int def, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = cls >= 0 ? elab_chain_versions(fx->c, cls, 1, name, vs, VER_MAX_ARMS) : 0, shape = -1, past = 0;
+  for (int k = 0; k < nv; k++) {
+    if (vs[k].v->node == def) { past = 1; continue; }
+    if (!past) continue;
+    if (vs[k].v->kind != LR_DEF || nt_kind(fx->nt, vs[k].v->node) != NK_DefNode) return -1;
+    int sh = def_shape(fx->nt, vs[k].v->node);
+    if (sh < 0) return -2;
+    shape = shape < 0 ? sh : (shape | sh);
+  }
+  return shape;
+}
+/* The same of a `super` whose owner is not read here, an object's own method or one in a `Module.new { }`: any def of
+   the name may be the one it reaches, unless a builtin answers it. */
+static int fwd_unplaced_super_shape(FwdCtx *fx, const char *name) {
+  int sh = builtin_name_answered_any(name) ? -1 : def_shape_union_by_name(fx, name);
+  return sh < 0 ? -1 : sh | 3;
+}
 static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   const NodeTable *nt = fx->nt;
   const char *name = is_super ? nt_str(nt, def, "name") : nt_str(nt, call, "name");
@@ -34850,12 +34885,20 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
     if (us != -1) return us;
   }
   if (is_super) {
-    int sowner = nt_ref(nt, def, "receiver") >= 0 ? cls : fwd_sclass_owner(nt, def);
-    if (sowner >= 0) return fwd_versions_shape(fx, elab_header_class(fx->c, sowner, NULL, NULL), 1, name, def, -1);
-    if (nt_ref(nt, def, "receiver") >= 0) return -1;
+    int drecv = nt_ref(nt, def, "receiver");
+    int sowner = drecv >= 0 ? cls : fwd_sclass_owner(nt, def);
+    if (sowner >= 0) {
+      int hc = elab_header_class(fx->c, sowner, NULL, NULL);
+      int vsh = fwd_versions_shape(fx, hc, 1, name, def, -1);
+      if (vsh >= 0) return vsh;
+      /* one version: the superclass's class method. The __fwd_N model hands it a zero for each argument the call
+         leaves out */
+      if (drecv < 0 || nt_kind(nt, drecv) == NK_SelfNode) return fwd_class_method_super_shape(fx, hc, def, name);
+    }
+    if (drecv >= 0) return fwd_unplaced_super_shape(fx, name);
     if (cls < 0) {
       int holder = fwd_lex_parent(nt, def);
-      if (holder < 0 || nt_kind(nt, holder) != NK_ModuleNode) return -1;
+      if (holder < 0 || nt_kind(nt, holder) != NK_ModuleNode) return fwd_unplaced_super_shape(fx, name);
       return fwd_module_super_shape(fx, holder, name);
     }
     int hc = elab_header_class(fx->c, cls, NULL, NULL);
@@ -37644,7 +37687,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       calls = sp_xmalloc(sizeof *calls * (size_t)n0);
     }
     int ncalls = 0; int shape = 0; int ok = 1;
-    int self_new = sp_streq(dname, "new") && nt_kind(nt, nt_ref(nt, def, "receiver")) == NK_SelfNode;
+    int self_new = sp_streq(dname, "new") && (nt_ref(nt, def, "receiver") < 0 ? fwd_sclass_owner(nt, def) >= 0
+                                                                             : nt_kind(nt, nt_ref(nt, def, "receiver")) == NK_SelfNode);
     int only_super = 1, shifted = 0;
     int nfwd_args = 0;
     /* a method_missing whose bare super is skipped below only because it
@@ -37794,10 +37838,13 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       /* A yielding target must still bind keywords itself. The positional
          __fwd_N slots would lose both unexpected keys and defaults.
          Callers of initialize can supply those keywords through new. */
+      /* So must a target whose arguments may be left out: a slot the call does
+         not fill was handed on as a zero, in place of the default. */
       /* (A super into several versions goes to the entry over them, which takes the lists and the block.) */
       if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && !(is_super && fwd_super_versioned(fx, def, dname)) &&
           !fwd_caller_channels(fx, dname, 2, 0) &&
-          !(sp_streq(dname, "initialize") && fwd_caller_channels(fx, "new", 2, 0)) && fwd_any_def_yields(fx, cn)) {
+          !(sp_streq(dname, "initialize") && fwd_caller_channels(fx, "new", 2, 0)) && fwd_any_def_yields(fx, cn) &&
+          !fwd_yielder_count_varies(fx, cn)) {
         ok = 0; break;
       }
       if (sh < 0 || nt_ref(nt, id, "block") >= 0) { ok = 0; break; }
@@ -40607,6 +40654,11 @@ static int cdef_other_class_side_unreached(Compiler *c, const NodeTable *nt, con
   }
   return 1;
 }
+/* Is class statement cls one of a class of the program's, no core class it reopens? */
+static int cdef_own_class(const NodeTable *nt, int cls) {
+  const char *k = class_def_is_class(nt, cls) ? class_def_name(nt, cls) : NULL;
+  return k && !is_builtin_class_name(k);
+}
 /* Does a method other than the defs of group g (ng of them, g[0] its first) answer base where none of them ran?
    bad: the lowering makes no dispatcher of them, or the question is not a lone def's (the method_missing hook's rule) */
 static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g, int ng, const char *base, int bad) {
@@ -40626,7 +40678,7 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
      a module's keeps the dispatcher, which answers Kernel's false there) */
   if (g0->cm && g0->cls >= 0 && class_def_is_class(nt, g0->cls) && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
-         (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
+         (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || (bop_kernel_fn_passed_on(base) && cdef_own_class(nt, g0->cls)) || is_initialize_name(base) ||
                                       (!bad && cplan_mm_hook_def(base, g0->cm)) || cdef_builtin_reopen_answers(c, g0->cls, base)));
 }
 /* Forms the groups of v into c->cond_groups, which takes v, and decides which the lowering leaves to the load
@@ -69065,13 +69117,46 @@ static int btc_asks_self(const NodeTable *nt, int n) {
   for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) if (btc_asks_self(nt, ch)) return 1;
   return 0;
 }
-static int btc_core_asked(HdCtx *h, const int *b, int n, int runs, int body, int f, int list, int st, int self) {
+/* Has class full no builtin above it but Object: each class statement of it, and of the classes above, names a class of
+   the program or Object? */
+static int btc_plain_class(HdCtx *h, const char *full) {
+  const NodeTable *nt = h->nt;
+  for (int d = 0; full && d < 32; d++) {
+    const char *up = NULL;
+    int seen = 0;
+    for (int id = 0; id < h->n0; id++) {
+      if (!h->qn[id] || !sp_streq(h->qn[id], full)) continue;
+      if (nt_kind(nt, id) != NK_ClassNode) return 0;
+      seen = 1;
+      int s = nt_ref(nt, id, "superclass");
+      if (s < 0 || (nt_kind(nt, s) == NK_ConstantReadNode && is_object_base_name(nt_str(nt, s, "name")) && !is_basic_object_name(nt_str(nt, s, "name")))) continue;
+      if (!nt_is_const_ref_kind(nt_kind(nt, s)) || !(up = hd_class_named(h, s)) || is_builtin_class_name(up)) return 0;
+    }
+    if (!seen) return 0;
+    full = up;
+  }
+  return !full;
+}
+/* Does a def of core name nm on class full take effect from where it runs: the calls and the readers ask the version cells
+   (elab_core_name_followed)? Not a name of Enumerable or Comparable in a program that names the module as an argument. */
+static int btc_core_followed(HdCtx *h, const char *full, const char *nm) {
+  const NodeTable *nt = h->nt;
+  static const char *const mods[] = { "Enumerable", "Comparable" };
+  if (!elab_core_name_followed(h->c, nm) || !btc_plain_class(h, full)) return 0;
+  for (int m = 0; m < 2; m++)
+    if (core_method_vis(mods[m], nm, 0, NULL) > 0)
+      NT_FOREACH_KIND(nt, NK_ConstantReadNode, id)
+        if (hd_named(nt, id, mods[m]) && nt_kind(nt, h->parent[id]) == NK_ArgumentsNode) return 0;
+  return 1;
+}
+static int btc_core_asked(HdCtx *h, const char *full, const int *b, int n, int runs, int body, int f, int list, int st, int self) {
   const NodeTable *nt = h->nt;
   int core = 0, m = 0;
   for (int i = 0; i < n; i++) {
     int an = 0; const int *av = btc_vis_word(nt, b[i]) ? nt_call_args(nt, b[i], &an) : NULL;
     int d = an == 1 ? av[0] : b[i];
-    core |= nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && core_method_name_any(nt_str(nt, d, "name"));
+    core |= nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && core_method_name_any(nt_str(nt, d, "name")) &&
+            !btc_core_followed(h, full, nt_str(nt, d, "name"));
   }
   if (!core) return 0;
   if (runs > 1 || !self || nt_kind(nt, f) == NK_ProgramNode || program_defines_name(nt, h->n0, "inherited") || btc_asks_self(nt, body)) return 1;
@@ -69117,7 +69202,7 @@ static int btc_site(HdCtx *h, int id, int serial) {
   if (!n || n > BTC_STMTS || !btc_block_ok(nt, in, 0, &def) || !def) return 0;
   memcpy(bs, v, sizeof(int) * (size_t)n);
   int runs = btc_runs(nt, bs, n, run);
-  if (!runs || btc_core_asked(h, bs, n, runs, body, f, list, st, self)) return 0;
+  if (!runs || btc_core_asked(h, full, bs, n, runs, body, f, list, st, self)) return 0;
   char text[1400], b[64];
   snprintf(b, sizeof b, "__spinel_btb_%d", serial);
   snprintf(text, sizeof text, "def %s.%s = ::%s.%s", top ? full : "self", b, full, b);
@@ -77284,10 +77369,10 @@ int desugar_missing_cvalue_calls(Compiler *c) {
 }
 
 /* `(<held operands>; <row>(<arg>); <call>)`: a reason row (`__mm_why_set(why)`, `__mm_why_keep`) run after the
-   operands of call or super id, which may run a hook, and before it (sd_hold_call_all), under parent p; 1 where a
+   operands of call or super id, which may run a hook, and before it (sd_hold_call_own), under parent p; 1 where a
    held operand moved, with the node that took the call's place in *put */
 static int mm_why_put(Compiler *c, NodeTable *nt, int id, int p, const char *row, int arg, int *put) {
-  int *pre = NULL, mark = nt->count, np = sd_hold_call_all(c, id, &pre), held = np > 0;
+  int *pre = NULL, mark = nt->count, np = sd_hold_call_own(c, id, &pre), held = np > 0;
   if (np < 0) np = 0;
   int set = fwd_new_call(nt, -1, row, arg);
   nt_mark_builtin_call(nt, set);

@@ -4822,6 +4822,7 @@ static int an_to_a_result_returned(Compiler *c, int id) {
   if (!rsym || !an_local_holds_param(c, sc, rsym, nt_sym_cstr(c->nt, rsym))) return 0;
   return method_returns_node(c, sc, id);
 }
+static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc);
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE
    temp the dispatch accumulates into, and a user class's arm writes its own
@@ -7623,6 +7624,7 @@ static int infer_poly_core_face(Compiler *c, int id, const char *name, int recv,
      slot, and the build stopped. Only a DISAGREEING user return widens it:
      one that answers an Integer already agrees, and widening every
      `poly.size` would box a count the whole program reads as a number. */
+  if (an_poly_to_i_may_big(c, recv, name, argc)) { *out = TY_POLY; return 1; }
   if (sp_streq(name, "to_i") || is_len_alias(name)) {
     TyKind ur = an_user_read_ty(c, id, name, argc);
     /* a Range's or an Enumerator's size may be Infinity (an endless
@@ -8234,7 +8236,8 @@ static int an_method_is_named(Compiler *c, const Scope *sc) {
     for (int id = an_calls_named_first(c, takers[k]); id >= 0; id = an_calls_named_next(id)) {
       int n = 0, recv = nt_ref(nt, id, "receiver");
       const int *av = nt_call_args(nt, id, &n);
-      if (n >= 1 && an_literal_name(nt, av[0])) continue;
+      /* (with no argument it takes no Method: `route.method` reads a verb) */
+      if (n < 1 || an_literal_name(nt, av[0])) continue;
       if (k > 2 || recv < 0 || sc->is_cmethod || sc->class_id < 0 || an_recv_may_be_under(c, recv, sc->class_id)) return 1;
     }
   return 0;
@@ -8263,10 +8266,10 @@ int an_named_code_makes_bigint(Compiler *c) {
   return nb;
 }
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
-   holds, itself (an_program_makes_bigint): the answer is boxed */
+   holds, itself (an_named_code_makes_bigint): the answer is boxed */
 static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
-         an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
+         an_named_code_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
 }
 static int class_test_name(const char *s) {
   return s && (sp_streq(s, "is_a?") || sp_streq(s, "kind_of?") || sp_streq(s, "instance_of?"));

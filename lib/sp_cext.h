@@ -72,6 +72,7 @@ int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
 extern SP_TLS void *sp_cext_current_block;
+void sp_cext_yield_last(sp_Proc *, int);
 extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
@@ -87,6 +88,7 @@ extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+extern int (*sp_cext_package_data_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */
 extern sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);

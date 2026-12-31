@@ -1,0 +1,78 @@
+1
+2
+nil
+"a"
+"b"
+nil
+[1]
+[2]
+nil
+[7, 0]
+[8, 1]
+nil
+[:a, 1]
+nil
+[:a, 1]
+nil
+1
+[2, 3]
+nil
+1
+2
+nil
+[1]
+[2]
+nil
+[1]
+[2]
+nil
+30
+1
+3
+nil
+nil
+1
+2
+nil
+[1]
+[2]
+nil
+[:a, 1]
+nil
+1
+2
+nil
+1
+[2, 3]
+nil
+undefined method 'zip' for an instance of Integer
+1
+[2, 3]
+nil
+[1]
+[2]
+nil
+[:a, 1]
+[:a, 1]
+4
+5
+nil
+nil
+nil
+nil
+[1]
+[2]
+nil
+made
+20
+[1]
+[9]
+[1]
+[8]
+[1]
+[5]
+[5]
+[1]
+[9]
+5
+6

@@ -6,3 +6,7 @@ p x
 y = [3, "s"][0]
 p y
 p x.to_r
+# (a bit field read by a Range known only at run time: the boxed index read,
+# whose Bignum branch names sp_bigint_low_u64 too)
+r = [1..3, 2][0]
+p 14[r]

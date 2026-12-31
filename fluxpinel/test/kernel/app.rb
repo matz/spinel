@@ -835,6 +835,8 @@ class FxKeywords
   def self.yielded(h) = yield(**h)
   def self.passed_block(h) = yielded(h) { |**k| k.size }
   def self.written(h) = [{ **h }.class, { **h }.size]
+  def self.taker = proc { |a = 0, **k| [a, k.class] }
+  def self.named_taker = proc { |a: 0, **k| [a, k.class] }
   def self.warm
     [{ a: 1, "b" => 2 }, { a: 1 }].map { |h|
       [passed(h), passed_read(h), passed_class(h), passed_named(h), passed_only({ a: 1 }), passed_last(h), passed_pos(h),

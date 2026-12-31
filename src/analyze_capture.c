@@ -1727,8 +1727,13 @@ void mark_proc_captures(Compiler *c) {
       if (aname_has(&params, nm)) continue;          /* the proc's own param */
       LocalVar *lv = scope_local(es, nm);
       if (!lv) continue;                              /* not an enclosing local */
-      int owned = lv->is_param || lv->is_lastline;
+      int owned = lv->is_param || lv->is_lastline == LL_DEF;
       int myframe = procof ? procof[id] : -1;
+      /* (a thread's or fiber's block owns the $_ that only a proc in it reads) */
+      for (int f = myframe; f >= 0 && !owned && lv->is_lastline == LL_BLOCK; f = procof[f]) {
+        int fb = nt_is_block_kind(nt_kind(nt, f)) ? f : nt_ref(nt, f, "block");
+        owned = nt_scope_has_local(nt, fb, nm);
+      }
       int nwn = 0; const int *wns = mp_get(&wix, nm, encl, &nwn);
       for (int wi = 0; wi < nwn && !owned; wi++) {
         int w = wns[wi];

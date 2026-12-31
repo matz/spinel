@@ -5419,7 +5419,8 @@ TyKind infer_call(Compiler *c, int id) {
      (desugar_builtin_scalar_calls' bx_big_call) */
   { static int big_skip = -1;
     int bc = (int)nt_int(c->nt, id, "bx_big_call", -1);
-    if (bc >= 0 && big_skip != id && !an_builtin_only) {
+    int br = bc >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
+    if (bc >= 0 && br >= 0 && comp_ntype(c, br) == TY_POLY && big_skip != id && !an_builtin_only) {
       int sv = big_skip;
       big_skip = id;
       TyKind t = infer_call(c, id);
@@ -5822,7 +5823,8 @@ static int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   if (omi < 0) {
     /* (no method of Object's table: the top level's def the plan binds, which every value answers) */
     CallPlan tp = cplan_user_fresh(c, call_id);
-    if (tp.mi < 0 || !cplan_root_reopen_call(c, call_id, &tp) || c->scopes[tp.mi].class_id >= 0) {
+    if (tp.mi >= 0 && !cplan_root_reopen_call(c, call_id, &tp)) return 0;
+    if (tp.mi < 0 || c->scopes[tp.mi].class_id >= 0) {
       int tmi = cplan_root_top_default(c, call_id, name);
       if (tmi < 0) return 0;
       tp = (CallPlan){ .mi = tmi, .owner_ci = -1, .via = UC_REOPEN, .dispatch = CP_DIRECT };
@@ -6938,7 +6940,7 @@ static int infer_poly_user_cands(Compiler *c, int id, const NodeTable *nt, const
        boxed result alone, and a call typed by the builtin left those arms nowhere to go) */
     int facts_out = argc == 0 && nt_ref(nt, id, "block") < 0 && poly_facts_rule_out_all(c, recv, all, nall);
     if (nall > 0 && !an_builtin_only && (!an_poly_name_live(c, name) || facts_out)) {
-      TyKind bt = an_builtin_answer(c, id);
+      TyKind bt = an_splat_count_join(c, id, an_builtin_answer(c, id));
       if (!ty_is_unknown_or_void(bt)) {
         if (an_bop_records(c, id) && !c->bop_inf[id]) {
           int blk = nt_ref(nt, id, "block") >= 0;
@@ -9681,6 +9683,34 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   return 0;
 }
 
+/* Is a Bignum's `n[arg]` a bit field, arg an Integer Range, rather than one bit? */
+int bigint_aref_is_field(Compiler *c, int arg) {
+  return arg >= 0 && infer_type(c, arg) == TY_RANGE;
+}
+/* ...is arg one known only at run time (a Range among what it may hold), which the boxed index read answers? */
+int bigint_aref_boxed_arg(Compiler *c, int arg) {
+  return arg >= 0 && infer_type(c, arg) == TY_POLY;
+}
+/* ...the type of a Bignum's bit field n[start, len] or n[lo..hi]: an int where
+   the program writes a width of at most 31 bits (a literal len, or a literal
+   Range), which the masked field cannot outgrow on any word size; a boxed
+   Integer for any other, which may be wider than a word (every bit from start
+   up, for an endless range or a negative len) */
+TyKind bigint_aref_field_type(Compiler *c, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  long long w = -1;
+  if (argc == 2 && nt_kind(nt, argv[1]) == NK_IntegerNode) w = nt_int(nt, argv[1], "value", -1);
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_RangeNode) {
+    int lo = nt_ref(nt, argv[0], "left"), hi = nt_ref(nt, argv[0], "right");
+    if (lo >= 0 && hi >= 0 && nt_kind(nt, lo) == NK_IntegerNode && nt_kind(nt, hi) == NK_IntegerNode) {
+      long long l = nt_int(nt, lo, "value", 0), h = nt_int(nt, hi, "value", 0);
+      /* (the distance taken unsigned: literal ends far apart must not overflow) */
+      unsigned long long d = (unsigned long long)h - (unsigned long long)l;
+      if (h >= l && d < 64) w = (long long)d + (nt_range_excl(nt, argv[0]) ? 0 : 1);
+    }
+  }
+  return w >= 0 && w <= 31 ? TY_INT : TY_POLY;
+}
 /* An arithmetic, comparison, equality or bit operator by its operands' kinds, and a Bignum receiver (infer_call_inner's rules, in their order) */
 static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind *out) {
   if (recv >= 0 && argc == 1 && is_arith_op(name)) {
@@ -9920,9 +9950,14 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
         argc == 1) { *out = TY_BIGINT; return 1; }
     if (sp_streq(name, "pow") && argc == 2) { *out = TY_BIGINT; return 1; }
     if (sp_streq(name, "divmod") && argc == 1) { *out = TY_POLY_ARRAY; return 1; }
-    /* #[] is a single bit, a bit-slice (Range or start,len) -- all narrowed to
-       int here (a very wide slice truncates, like the int-receiver arm) (#3156) */
-    if (sp_streq(name, "[]") && (argc == 1 || argc == 2)) { *out = TY_INT; return 1; }
+    /* #[] is a single bit (an int); a bit field (an Integer Range, or start
+       and len) may be wider than a word (#3156, bigint_aref_field_type) */
+    if (sp_streq(name, "[]") && (argc == 2 || (argc == 1 && bigint_aref_is_field(c, argv[0])))) {
+      *out = bigint_aref_field_type(c, argc, argv);
+      return 1;
+    }
+    /* (an index known only at run time may be a Range, whose field may be wider than a word: the boxed read) */
+    if (sp_streq(name, "[]") && argc == 1) { *out = bigint_aref_boxed_arg(c, argv[0]) ? TY_POLY : TY_INT; return 1; }
     if ((sp_streq(name, "div") || sp_streq(name, "gcd") || sp_streq(name, "lcm") ||
          sp_streq(name, "ceildiv")) && argc == 1) { *out = TY_BIGINT; return 1; }
     if (is_bits_query(name) &&
@@ -17722,11 +17757,12 @@ static TyKind infer_gvar_read(Compiler *c, const NodeTable *nt, int id) {
         sp_streq(nm, "$&") || sp_streq(nm, "$`") || sp_streq(nm, "$'") || sp_streq(nm, "$+"))
       return TY_STRING;
     if (sp_streq(nm, "$?")) return TY_PROCESS_STATUS;
-    if (sp_streq(nm, "$$")) return TY_INT;
+    if (sp_streq(nm, "$$") || sp_streq(nm, "$.")) return TY_INT;
     if (is_loaded_features_global(nm) || is_load_path_global(nm)) return TY_STR_ARRAY;
     if (is_errinfo_gvar_name(nm)) return TY_EXCEPTION;
     if (sp_streq(nm, "$;") || sp_streq(nm, "$,")) return TY_NIL;
     if (sp_streq(nm, "$~")) return TY_MATCHDATA;
+    if (sp_streq(nm, "$<")) return TY_ARGF;
   }
   const char *rn = NULL;
   LocalVar *lv = infer_gvar_slot(c, nt, id, &rn);

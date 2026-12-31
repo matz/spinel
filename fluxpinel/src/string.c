@@ -427,6 +427,29 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     fx_arity_error(argc, 1, 1, 0);
   if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
   if (fx_str_strip_sets(r, name, argc, argv, out)) return 1;
+  if (blk && FX_IS("each_line")) {
+    sp_RbVal kw = sp_box_nil();
+    if (argc && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) kw = argv[--argc];
+    sp_StringLineWalk walk = {0};
+    SP_GC_ROOT_STR(walk.text);
+    SP_GC_ROOT_STR(walk.separator);
+    SP_GC_ROOT(walk.whole);
+    sp_string_line_begin(&walk, r, argc ? argv[0] : sp_box_nil(), kw, argc, name);
+    const size_t len = argc && fx_is_string(argv[0]) && walk.separator ? sp_str_byte_len(walk.separator) : 0;
+    for (sp_String *line; (line = sp_string_line_step(&walk));) {
+      /* Ruby checks a separator after a match, but not after the tail. */
+      int matched = len && walk.offset >= len && !memcmp(walk.text + walk.offset - len, walk.separator, len);
+      SP_GC_ROOT(line);
+      fx_y1(blk, sp_box_obj(line, SP_BUILTIN_STRBUF));
+      if (L.ctl != FX_CTL_NONE) break;
+      if (matched) {
+        walk.separator = sp_poly_recv_s(argv[0], name);
+        if (sp_str_byte_len(walk.separator) != len) sp_raise_cls("RuntimeError", "string modified");
+      }
+    }
+    *out = L.ctl == FX_CTL_NONE ? r : sp_box_nil();
+    return 1;
+  }
   if (blk) return 0;
   SP_GC_ROOT_RBVAL(r);
   if (fx_str_bang(r, name, argc, argv, out)) return 1;

@@ -1,5 +1,5 @@
 # A parent method that calls, with a block, a yielding method only a
-# subclass defines is refused (test/reject/yield_method_only_in_subclass.rb).
+# subclass defines is in test/yield_method_only_in_subclass_forms.rb.
 # These programs are near that shape and compile.
 
 # the parent defines the method, and the subclass overrides it

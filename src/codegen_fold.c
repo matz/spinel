@@ -1045,7 +1045,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "transform_keys") && !sp_streq(name, "transform_values"))) return 0;
+  if (!name || (!is_hash_transform(name))) return 0;
   int keys = sp_streq(name, "transform_keys");
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
@@ -1721,7 +1721,7 @@ int block_tail_is_unresolved(Compiler *c, int node) {
   Repr rr2 = repr_of(c, r);
   TyKind rt2 = rr2.as_ty;
   /* (the builtin tap or itself of one answers that one: `a.nope.tap { }`) */
-  if (rt2 == TY_UNKNOWN && rr2.kind != RK_BOXED && (sp_streq(nm, "tap") || sp_streq(nm, "itself")) &&
+  if (rt2 == TY_UNKNOWN && rr2.kind != RK_BOXED && (is_tap_name(nm) || is_itself_name(nm)) &&
       !diag_user_defines(c, node, nm))
     return block_tail_is_unresolved(c, r);
   if (rt2 == TY_UNKNOWN || rr2.kind == RK_BOXED) return 0;
@@ -2095,7 +2095,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = view_call_name(c, id);
-  if (!name || (!sp_streq(name, "gsub") && !sp_streq(name, "sub"))) return 0;
+  if (!name || (!is_substitution(name))) return 0;
   int once = sp_streq(name, "sub");
   int recv = nt_ref(nt, id, "receiver");
   Repr recv_r = repr_of(c, recv);
@@ -2557,7 +2557,7 @@ int emit_sum_of_map_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int map = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
-  if (!name || !sp_streq(name, "sum") || nt_ref(nt, id, "block") >= 0 || args >= 0 ||
+  if (!name || !is_sum_name(name) || nt_ref(nt, id, "block") >= 0 || args >= 0 ||
       map < 0 || nt_kind(nt, map) != NK_CallNode || !nt_int(nt, map, "sum_map", 0)) return 0;
   int recv = nt_ref(nt, map, "receiver");
   int block = resolve_forwarded_block(c, nt_ref(nt, map, "block"));
@@ -2865,7 +2865,7 @@ static int chunk_key_int_fold(Compiler *c, int block, int key, int keeps_boxed, 
 int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "inspect")) return 0;
+  if (!name || !is_inspect_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   int materialized = nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_TO_A);
@@ -3193,7 +3193,7 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
 int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "to_a")) return 0;
+  if (!name || !is_to_a_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
@@ -3276,7 +3276,7 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
 int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "first") && !sp_streq(name, "take"))) return 0;
+  if (!name || (!is_first_or_take(name))) return 0;
   /* a program's own Enumerator#first / #take runs instead of the bounded fold */
   if (comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) >= 0) return 0;
   int ac; const int *av = nt_call_args(nt, id, &ac);
@@ -3718,7 +3718,7 @@ int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
 int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "inspect")) return 0;
+  if (!name || !is_inspect_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   /* allow an intervening .to_a */
@@ -3885,7 +3885,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "step")) return 0;
+  if (!name || !is_step_call(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   TyKind rt = repr_as_ty(c, recv);
@@ -6592,7 +6592,7 @@ static int emit_collect_each_cons_with_index_map(Compiler *c, int id, int recv, 
 static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, const char *name, Buf *b) {
   const NodeTable *nt = c->nt;
   int is_map2 = ty_iter_shape(name) == TY_ITER_MAP;
-  int is_flat2 = (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) && !user_defines_or_reads(c, name);
+  int is_flat2 = is_flat_map_alias(name) && !user_defines_or_reads(c, name);
   if (!is_map2 && !is_flat2) return 0;
   Repr res_r2 = repr_of(c, id);
   TyKind restype2 = res_r2.as_ty;
@@ -7562,7 +7562,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int take = name && sp_streq(name, "take_while");
-  int inc = name && (is_membership_alias(name));
+  int inc = name && is_membership_alias(name);
   /* any? / all? / none? / one? with no block: each element's truth, or a
      pattern's === of it, pulled until the answer is known */
   int quant = name && is_quantifier(name) && nt_ref(nt, id, "block") < 0;
@@ -7981,7 +7981,7 @@ static void emit_pred_cond(Buf *b, int pred_kind, const char *cond, int acc, int
 int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !(is_string_index(name))) return 0;
+  if (!name || !is_string_index(name)) return 0;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   int recv = nt_ref(nt, id, "receiver");
   if (block < 0 || recv < 0) return 0;
@@ -7991,7 +7991,7 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return 0;
-  int rev = sp_streq(name, "rindex");
+  int rev = is_rindex_name(name);
   const char *p0raw = block_param_name(c, block, 0);
   const char *p0 = p0raw ? rename_local(p0raw) : NULL;
   int trecv = ++g_tmp, tlen = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp;
@@ -9939,7 +9939,7 @@ static int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {
       /* nor is the object `Foo.new` builds, short of a `def self.new` */
       const char *cn = nt_str(c->nt, node, "name");
       int rcv = nt_ref(c->nt, node, "receiver");
-      if (cn && sp_streq(cn, "new") && rcv >= 0 &&
+      if (cn && is_new_name(cn) && rcv >= 0 &&
           (nt_is_const_ref_kind(nt_kind(c->nt, rcv)))) {
         int ci = const_node_class_index(c, rcv);
         if (ci >= 0 && cplan_user_new(c, node, ci) < 0) return 0;
@@ -12094,7 +12094,7 @@ static int bam_variadic_kernel(const Compiler *c, const Scope *m) {
   if (nt_ref(nt, bb[0], "receiver") >= 0) return 0;   /* (Kernel's own call, where the program defines the name) */
   const char *nm = nt_str(nt, bb[0], "name");
   if (!nm) return 0;
-  return sp_streq(nm, "puts") || sp_streq(nm, "print") || sp_streq(nm, "p") ||
+  return is_puts_name(nm) || sp_streq(nm, "print") || sp_streq(nm, "p") ||
          sp_streq(nm, "pp") || sp_streq(nm, "Rational") || sp_streq(nm, "Complex");
 }
 
@@ -15466,7 +15466,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   nd_stamp(g_nd.call_id, virtual ? ND_SWITCH : ND_DIRECT);
   if (!virtual && m) nd_callee(c, g_nd.call_id, mi, defcls, 0);
   Repr slot = repr_dispatch_slot(c, virtual ? result_id : -1, ret, repr_storage_is_handle(ret));
-  if (result_id < 0 && sp_streq(name, "==") &&
+  if (result_id < 0 && is_eqeq_name(name) &&
       disp_delegated_oint(c, cid, name, virtual, m, ret, g_nd.call_id)) {
     slot.kind = RK_OPT;
     slot.opt_producer = 1;

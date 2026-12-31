@@ -508,15 +508,51 @@ static inline void sp_str_set_len(char *s, size_t len) {
   }
 }
 
+/* The handle that owns a String's own bytes (marker 0xfd, whose header
+   names it), or NULL for any other bytes or a payload nothing owns. */
+static inline struct sp_String_s *sp_str_fd_owner(const char *s) {
+  if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_PAYLOAD) return NULL;
+  return (struct sp_String_s *)(void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
+}
+/* U2 (string-u2-design.md): the handle a heap String was born inside
+   (sp_str_alloc_born), or NULL for one that was not: the header's link names
+   the handle right in front of it */
+static inline struct sp_String_s*sp_str_born_owner(const char*s){
+  const sp_str_hdr*h=((const sp_str_hdr*)(s-1))-1;
+  struct sp_String_s*o=(struct sp_String_s*)(void*)h->next;
+  return o&&(const char*)(o+1)==(const char*)h?o:NULL;
+}
+/* A copy can be interned before a slot adopts its bytes. Read the
+   name encoding from either form, independently of the ASCII7 cache. */
+static inline int sp_str_ascii_name(const char *s) {
+  if (!s) return 0;
+  unsigned char mk = sp_str_marker_load(s);
+  struct sp_String_s *owner = mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
+    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
+  return owner && owner->ascii_name;
+}
+static inline int sp_str_high_bytes(const char *s) {
+  for (size_t i = 0, n = sp_str_byte_len(s); i < n; i++)
+    if ((unsigned char)s[i] >= 0x80) return 1;
+  return 0;
+}
+/* (a US-ASCII source of ASCII alone whose result has bytes above it took them
+   from elsewhere, a replacement or a pad: that result is not US-ASCII) */
+static inline char *sp_str_bin_like(const char *s, char *r) {
+  if (sp_str_is_binary(s)) sp_str_mark_binary(r);
+  else if (SP_UNLIKELY(sp_str_ascii_name(s)) && r && sp_str_marker_load(r) == SP_STR_MARKER_HEAP &&
+           (!sp_str_high_bytes(r) || sp_str_high_bytes(s))) {
+    struct sp_String_s *owner = sp_str_born_owner(r);
+    if (owner) owner->ascii_name = 1;
+  }
+  return r;
+}
+
 /* A fresh BINARY-tagged empty string, for the zero-length results whose source
    was binary: CRuby gives `bin[0, 0]`, `bin.byteslice(0, 0)`, `bin * 0` and
    `io.read(0)` the binary encoding, and the shared empty string cannot carry
    it -- marking that would tag it for every other holder of the same pointer.
    So these allocate, and only on that path. */
-static inline char *sp_str_bin_like(const char *s, char *r) {
-  if (sp_str_is_binary(s)) sp_str_mark_binary(r);
-  return r;
-}
 static inline char *sp_str_empty_binary(void) {
   char *r = sp_str_alloc_raw(1);
   r[0] = 0;
@@ -1241,12 +1277,6 @@ static inline sp_bool sp_str_fd_owner_frozen(const char *s) {
   SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
 #endif
   return TRUE;
-}
-/* The handle that owns a String's own bytes (marker 0xfd, whose header
-   names it), or NULL for any other bytes or a payload nothing owns. */
-static inline struct sp_String_s *sp_str_fd_owner(const char *s) {
-  if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_PAYLOAD) return NULL;
-  return (struct sp_String_s *)(void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
 }
 /* 0xf1 = heap string frozen by an explicit .freeze call.
    Unlike 0xff (rodata literal) this marker lives in a malloc'd buffer

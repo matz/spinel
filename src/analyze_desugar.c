@@ -20595,6 +20595,16 @@ static void dsend_box_class(Compiler *c, NodeTable *nt, int id, int recv) {
   comp_stamp_nodes_from(c, base, id);
 }
 
+static void dsend_add_receiver_names(Compiler *c, DsendSite *st, int k, int *cap, ANameHash *seen) {
+  char **names = NULL;
+  int n = dsend_receiver_names(c, k, 0, &names);
+  for (int j = 0; j < n; j++) {
+    dsend_add_name(&st->own, &st->nown, cap, seen, names[j]);
+    free(names[j]);
+  }
+  free(names);
+}
+
 /* Computed send: gather candidate method names for the receiver's type, add
    reachable Kernel/clone names, apply interpolation prefix/suffix shaping,
    validate class receivers, and cap boxed builtin arms. Returns 1 if ready to
@@ -20650,9 +20660,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
     }
     else for (int k = 0; k < c->nclasses; k++) {
       if (comp_class_is_module(c, &c->classes[k]) || cls_fact_excludes(c, recv, k)) continue;
-      char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
-      for (int j = 0; j < nk; j++) { dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]); free(kn[j]); }
-      free(kn);
+      dsend_add_receiver_names(c, st, k, &cap, &seen);
     }
     int rbound = !cls_fact_unbounded(c, recv);
     /* (the names the program's calls hand the method_missing first: past the limit below, `list.map` of a delegator
@@ -20755,9 +20763,26 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
         for (int j = 0; j < nall; j++) dsend_add_name(&st->own, &st->nown, &cap, &seen, all[j]);
       else for (int k = 0; k < c->nclasses; k++) {
         if (comp_class_is_module(c, &c->classes[k])) continue;
-        char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
-        for (int j = 0; j < nk; j++) { dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]); free(kn[j]); }
-        free(kn);
+        dsend_add_receiver_names(c, st, k, &cap, &seen);
+      }
+    }
+    else {
+      /* Class facts can include a user object before inference widens a builtin result.
+         Add only the user class chain's own methods, not Object's operators (==, !=, ===)
+         which typed builtin receivers cannot dispatch with arbitrary argument types. */
+      const ClsSet *set = cls_fact_node(c, recv);
+      if (set && !set->all) {
+        for (int k = cls_set_next(set, -1); k >= 0 && k < c->nclasses; k = cls_set_next(set, k)) {
+          if (c->classes[k].core_slot >= 0 || comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
+          for (int p = k; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
+            char **kn = NULL; int nk = c->dsn.on ? dsend_cplan_names(c, p, &kn) : dsend_class_names_uncached(c, p, &kn);
+            for (int j = 0; j < nk; j++) {
+              if (is_object_method_name(kn[j])) continue;
+              dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]);
+            }
+            if (!c->dsn.on) dsn_inames_free(kn, nk);
+          }
+        }
       }
     }
     anh_free(&seen);
@@ -25633,7 +25658,7 @@ int desugar_var_op_write_user(Compiler *c) {
    A break in the block leaves the to_h itself, where under map it left only
    the map, whose to_h then read the break's value. A block with one is walked
    as a boxed receiver's is, by the one call the break leaves
-   (rewrite_poly_to_h_block): `__enum#boxed(recv).__to_h_blk { |e| [k, v] }`. */
+   (rewrite_poly_to_h_block): `__enum#boxed(recv).__to_h#blk { |e| [k, v] }`. */
 int desugar_to_h_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -25673,7 +25698,7 @@ int desugar_to_h_block(Compiler *c) {
       if (box < 0) continue;
       nt_node_set_ref(nt, box, "block", -1);
       nt_node_set_ref(nt, id, "receiver", box);
-      nt_node_set_str(nt, id, "name", "__to_h_blk");
+      nt_node_set_str(nt, id, "name", "__to_h#blk");
       comp_stamp_scope_from(c, base, id);
       changed = 1;
       continue;
@@ -32655,8 +32680,10 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     }
     /* Only where the call found no arm at all. A form that IS wired -- a
        blockless each_slice answering an Enumerator, say -- has a type, and
-       rerouting it through to_a would answer an Array instead. */
-    if (comp_ntype(c, id) != TY_UNKNOWN && !(sub && how == 2 && nt_ref(nt, id, "block") >= 0)) continue;
+       rerouting it through to_a would answer an Array instead. (A Hash's each_slice or each_cons with a block has
+       none, and the type it can have is the one a `break` in the block gives it.) */
+    int walked = how == 2 && nt_ref(nt, id, "block") >= 0 && (sub || (ty_is_hash(rt) && is_each_window(nm)));
+    if (comp_ntype(c, id) != TY_UNKNOWN && !walked) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
@@ -32689,6 +32716,20 @@ int desugar_enumerable_via_to_a(Compiler *c) {
   }
   free(calls);
   return changed;
+}
+
+/* Recompute the walk's type when a boxed receiver settles on a Hash. */
+int desugar_enumerable_via_to_a_settled(Compiler *c) {
+  int *calls, seen = 0, ncalls = an_calls_named_if(c, enum_via_to_a_name, c->nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    if (nt_kind(c->nt, calls[q]) != NK_CallNode) continue;
+    int recv = nt_ref(c->nt, calls[q], "receiver");
+    if (recv < 0 || !ty_is_hash(infer_type(c, recv))) continue;
+    infer_type(c, calls[q]);
+    seen = 1;
+  }
+  free(calls);
+  return seen && desugar_enumerable_via_to_a(c);
 }
 
 /* `def m(a, ...) = callee(a, ...)` becomes `def m(a, *, **, &) =
@@ -46846,11 +46887,13 @@ int desugar_builtin_splat_forward(Compiler *c) {
       int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
       /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
          splat's had no builtin arm) */
-      if (wt == TY_POLY ||
-          ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
+      int plain = wt == TY_RANGE || wt == TY_STR_RANGE || wt == TY_FLOAT_RANGE || wt == TY_ENUMERATOR || wt == TY_INT || wt == TY_FLOAT;
+      int any = nt_int(nt, id, "spl_typed_wait", 0) != 3;   /* (3: only for a receiver typed a builtin, splat_wait_typed) */
+      if ((wt == TY_POLY && any) ||
+          ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || plain || (ty_is_string(wt) && !affix)) &&
            !recv_may_reach_program_method(c, id, wt, nm))) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
-        nt_node_set_int(nt, id, "spl_recv_typed", 1);
+        nt_node_set_int(nt, id, "spl_recv_typed", any ? 1 : 2);
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
         continue;

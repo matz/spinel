@@ -1004,6 +1004,7 @@ int respond_to_missing_reaches(Compiler *c, int cls);
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
 int respond_to_missing_answers(Compiler *c, int id, int cls);
 int exc_has_nonstring_msg_override(Compiler *c);                 /* call_plan.c */
+int exc_has_nonstring_inspect_override(Compiler *c);             /* call_plan.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */
@@ -1275,6 +1276,7 @@ int an_class_includes_enumerable(Compiler *c, int ci);
 int an_enum_reaches(Compiler *c, int ci);   /* analyze.c: ...through a superclass or a mixin too; -1 where it may */
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
+int desugar_enumerable_via_to_a_settled(Compiler *c);
 int desugar_public_method(Compiler *c);
 int desugar_lister_flag_arg(Compiler *c);
 int desugar_class_eval_value(Compiler *c);

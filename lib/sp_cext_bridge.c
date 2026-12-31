@@ -1201,7 +1201,12 @@ VALUE rb_str_times(VALUE str,VALUE count) {
 }
 extern sp_PolyArray *sp_StrArray_to_poly_handles(sp_StrArray *);
 VALUE rb_str_split(VALUE str,const char *sep) {
-    VALUE delim=rb_utf8_str_new_cstr(sep);
+    VALUE delim=rb_str_new_cstr(sep);
+    const char *text=RSTRING_PTR(str);
+    if(!sp_str_is_binary(text)&&!sp_str_ascii_only(text)&&!sp_str_ascii_only(RSTRING_PTR(delim))) {
+        sp_str_check_valid(text);
+        sp_str_enc_incompatible(0);
+    }
     sp_StrArray *parts=sp_str_split_drop_trailing(RSTRING_PTR(str),RSTRING_PTR(delim));
     return sp_cext_value(sp_box_poly_array(sp_StrArray_to_poly_handles(parts)));
 }

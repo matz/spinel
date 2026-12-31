@@ -47323,6 +47323,12 @@ static int enum_recv_class_owns(Compiler *c, int id, TyKind rt, const char *nm) 
   else if (ty_is_hash(rt)) cls = "Hash";
   else if (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) cls = "Range";
   else if (rt == TY_ENUMERATOR) cls = "Enumerator";
+  /* (Range's to_a takes no argument, and passes a call with none on to Enumerable's) */
+  if (cls && sp_streq(cls, "Range") && (sp_streq(nm, "to_a") || sp_streq(nm, "entries"))) {
+    int ac = 0;
+    (void)nt_call_args(nt, id, &ac);
+    if (ac > 0) return 1;
+  }
   /* (Range's count passes one with an argument, or over a bounded Range of
      other values than Integers, on to Enumerable's) */
   if (cls && sp_streq(cls, "Range") && sp_streq(nm, "count")) {
@@ -48276,7 +48282,9 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
   int recv = s->recv;
   int ok = 0;
   s->cls_arm = 0;
-  int lazy_driven = rt == TY_ENUMERATOR && is_find_or_take_while(name) && !find_calls_value(c, id, name);
+  int lazy_driven = rt == TY_ENUMERATOR && is_find_or_take_while(name) && !find_calls_value(c, id, name) &&
+                    /* (a reopening's own find takes the block itself; detect is still the builtin's) */
+                    !(s->reopened && sp_streq(bec_orig_name(nt, id, name), name));
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
       rt == TY_STR_RANGE || (rt == TY_ENUMERATOR && !lazy_driven)) {
     ok = 1;
@@ -52447,6 +52455,13 @@ int sym_block_values(Compiler *c, int id) {
     if (!sep || (size_t)(sep - nm - 7) >= sizeof nb) return 0;
     memcpy(nb, nm + 7, (size_t)(sep - nm - 7)); nb[sep - nm - 7] = 0;
     nm = nb; recv = av[0]; argc--;
+    /* (a copy of the program's own method passes what its body yields) */
+    int mi = backprop_call_target(c, id);
+    int def = mi >= 0 && mi < c->nscopes ? c->scopes[mi].def_node : -1;
+    if (def >= 0 && (nt_pass_flag(nt, def, NT_PF_ENUM_PROG_DEF) || nt_pass_flag(nt, def, NT_PF_ENUM_OWN_DEF))) {
+      int n = method_block_values(c, mi, 0, NULL);
+      return n >= 2 && n <= 8 ? n : 0;
+    }
   }
   else {
     int n = user_block_values(c, id);

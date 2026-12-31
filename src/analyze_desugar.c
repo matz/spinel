@@ -79739,7 +79739,12 @@ static int undef_literal_names(const NodeTable *nt, int st) {
 }
 /* See analyze_internal.h. */
 int undef_method_own(const NodeTable *nt, int st) {
-  return !nt_int(nt, st, "attr_module_own", 0) && cb_program_defines(nt, "undef_method", NULL);
+  if (nt_int(nt, st, "attr_module_own", 0)) return 0;
+  if (cb_program_defines(nt, "undef_method", NULL)) return 1;
+  /* (a module's, which a class that extends it answers) */
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m)
+    if (!ext_def_in_builtins(nt, m) && cb_body_defs(nt, nt_ref(nt, m, "body"), "undef_method")) return 1;
+  return 0;
 }
 int desugar_literal_undef_method_left(Compiler *c, LowerCtx *lc, int id) {
   return undef_literal_names(c->nt, id) > 0 && !undef_method_own(c->nt, id);

@@ -477,6 +477,8 @@ long rb_str_strlen(VALUE);
 VALUE rb_str_length(VALUE);
 long rb_str_offset(VALUE, long);
 VALUE rb_str_replace(VALUE, VALUE);
+VALUE rb_marshal_dump(VALUE, VALUE);
+VALUE rb_marshal_load(VALUE);
 VALUE rb_str_dup(VALUE);
 VALUE rb_str_new_shared(VALUE);
 VALUE rb_str_new_static(const char *, long);

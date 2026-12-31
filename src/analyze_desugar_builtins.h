@@ -50,7 +50,6 @@ int xs_body_extends_self(const NodeTable *nt, int mod);
 int bi_is_rebind_call(const char *cn);
 int body_vis_word(const NodeTable *nt, int n);
 int def_at_top_level(const NodeTable *nt, int n0, int def);
-int enum_def_supers(const NodeTable *nt, int n);
 int enum_sym_proc_block(const NodeTable *nt, int blk);
 int enum_walk_reserves_zip(Compiler *c, int id, int recv);
 int module_answers_own_defs(const NodeTable *nt, int mod);

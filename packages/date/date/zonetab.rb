@@ -11,7 +11,7 @@ class Date
     end
 
     def sp_zone_table
-      return @sp_zone_table if @sp_zone_table
+      return @__sp_zone_table if @__sp_zone_table
       h = {}
       data = <<~'ZONETAB'
           a=3600
@@ -342,7 +342,7 @@ class Date
         pos = nl + 1
       end
       h.freeze
-      @sp_zone_table = h if sp_cache_tables?
+      @__sp_zone_table = h if sp_cache_tables?
       h
     end
   end

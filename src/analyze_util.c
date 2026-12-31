@@ -2770,6 +2770,7 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   nt_node_set_ref(nt, wrap, "block", -1);
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, wrap, 1);
   nt_node_set_int(nt, wrap, "recv_hop", 1);   /* (no call of the program's: enum_container_walks) */
+  if (nt_int(nt, id, "enum_ahead", 0)) nt_node_set_int(nt, wrap, "enum_ahead", 1);   /* (it runs where the call does) */
   nt_node_set_ref(nt, id, "receiver", wrap);
   /* (reverse_each starts from the end: a String Range with none raises its
      error, not to_a's) */
@@ -3070,7 +3071,7 @@ int class_has_to_str_shape(Compiler *c, int site, int op, int k) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class) return 0;
   int mi = cplan_implied_target(c, site, op, k, "to_str", 0, NULL);
   /* (none on the chain: the roots', which the boxed object's bridge calls) */
-  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0;
+  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0 || cplan_conv_mm_helper(c, k, "to_str").mi >= 0;
   Scope *m = &c->scopes[mi];
   /* Reachability seeds implicit protocols by the method's own name. An
      alias to a differently named body does not establish that body here. */

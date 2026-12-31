@@ -7,6 +7,8 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_io.h"
+#include <fcntl.h>
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1816,6 +1818,24 @@ static const char *required_id_name(ID id) {
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
 }
+
+int rb_cloexec_dup2(int from,int to) {
+#ifdef __linux__
+    if(from!=to)return dup3(from,to,to>2 ? O_CLOEXEC : 0);
+#endif
+    sp_fork_exec_lock();
+    int fd=dup2(from,to);
+    if(fd>=0) {
+        int flags=fcntl(fd,F_GETFD);
+        if(flags<0 || fcntl(fd,F_SETFD,fd<=2 ? flags & ~FD_CLOEXEC : flags | FD_CLOEXEC)<0)
+            rb_bug("rb_cloexec_dup2: fcntl failed for %d: %s",fd,strerror(errno));
+    }
+    int saved=errno;
+    sp_fork_exec_unlock();
+    errno=saved;
+    return fd;
+}
+
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }

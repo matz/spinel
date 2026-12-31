@@ -1,0 +1,49 @@
+[:format, "f", "f", "f", "f"]
+[:rand, "r", "r", "r", "r"]
+[:print, 1, 1, 1, 1]
+[:sleep, 2.5, 2.5, 2.5, 2.5]
+[:select, [1], [1], [1], [1]]
+[:open, :o, :o, :o, :o]
+[:puts, nil, nil, nil, nil]
+[:p, true, true, true, true]
+[:test, {a: 1}, {a: 1}, {a: 1}, {a: 1}]
+[:system, 9, 9, 9, 9]
+"base"
+"sub"
+"too few arguments"
+"3"
+"wrong number of arguments (given 2, expected 0)"
+:m
+:pv
+NoMethodError
+"cf"
+"cr"
+2
+1
+2
+1
+["of", 3]
+{format: "of", rand: 3}
+3
+"of"
+3
+8
+"wrong number of arguments (given 1, expected 0)"
+"boom"
+7
+4
+1
+6
+6
+6
+11
+3
+4
+4
+1
+2
+3
+2
+1
+8
+[:mm, :zork]

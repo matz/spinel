@@ -15767,6 +15767,19 @@ static int ct_lookup_object_top(Compiler *c, int id, int cls, const char *name, 
   if (one && ti >= 0 && ((c->scopes[ti].blk_param && c->scopes[ti].blk_param[0]) || c->scopes[ti].yields)) return mi;
   return ti >= 0 && c->scopes[ti].class_id < 0 ? ti : mi;
 }
+/* See call_plan.h. */
+int cplan_reader_live(Compiler *c, int id, int cls, const char *name, int sg) {
+  if (id < 0 || cls < 0 || !name) return 1;
+  if (!sg && (ct_struct_member(c, cls, name) >= 0 || elab_instance_settled(c, cls, name, 1))) return 1;
+  const LrDef *ds[2], *d;
+  ElabMeet m;
+  int framed = elab_plan_enter(c, id);
+  elab_call_meet(c, id, cls, name, sg, ct_meet_how(c, id), &m, ds, 2);
+  int none = m.at == ELAB_NO || (m.at == ELAB_UNKNOWN && m.win == ELAB_YES &&
+                                (m.n == 0 || elab_method_at(c, cls, name, sg, m.w.from, &d) == ELAB_NO));
+  if (framed) elab_plan_leave(c);
+  return !none;
+}
 /* The accessor an ask of CT_ATTR finds (ML_ATTR) as it stands at call id: the record holds the attr_* calls of a name
    as versions (ct_attr_version), so where none has run by id's point and the class has no Struct or Data member of the
    name, the ask answers none (MLW_RECORD). Where the name has versions otherwise, the answer is the table's, reported
@@ -24060,7 +24073,9 @@ int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) 
      includes; a blank slate reaches none of them) */
   if (ty_is_object(rt)) {
     int ci = ty_object_class(rt);
-    return !class_is_blank_slate(c, ci) && call_target(c, id, ci, name, 0, NULL) < 0 && !cplan_root_answers(c, id, ci, name, NULL);
+    return !class_is_blank_slate(c, ci) && call_target(c, id, ci, name, 0, NULL) < 0 &&
+           !(call_attr_target(c, id, ci, name, CT_ATTR, NULL) && cplan_reader_live(c, id, ci, name, 0)) &&
+           !cplan_root_answers(c, id, ci, name, NULL);
   }
   if (rt != TY_NIL && rt != TY_POLY && rt != TY_UNKNOWN) return 0;
   /* (a nil, boxed or untyped receiver may hold an instance of any class. A call that enforces visibility,

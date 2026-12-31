@@ -3654,6 +3654,11 @@ int cplan_self_builtin(Compiler *c, int id);
 /* The def node of the one version of class method `name` that call id meets on class cls (its own or a class
    above it), as the record answers where id runs: -2 where it surely meets none, -1 where the record cannot tell. */
 int cplan_cmethod_met_def(Compiler *c, int id, int cls, const char *name);
+/* Is reader `name`, which the tables give cls (its class side when sg), made wherever call id may meet it: from the first
+   instance of cls on, or from the first statement the call may run in? 0 where the record shows none there (an attr_*
+   call that runs later, or a removal ahead of the call); 1 where it cannot tell. CT_ATTR's ask reads the record only
+   for a name of more than one version. */
+int cplan_reader_live(Compiler *c, int id, int cls, const char *name, int sg);
 int cplan_alias_holder(Compiler *c, int id, int cls, const char *name, int sg, int *own_sg);
 /* Does a method no version of the program's gives answer `name` on cls's side
    sg (LR_MAIN's, -1, is Object's): a builtin's, a Struct or Data member, a

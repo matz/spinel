@@ -73162,6 +73162,12 @@ static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, cons
   const NodeTable *nt = c->nt;
   const Scope *cm = NULL;
   if (k == c->toplevel_class || cplan_site_self_class(c, id, &cm) != k || !cm || !cm->is_cmethod) return 0;
+  /* (a class method k has answers it: mm_class_call_missing's own test, made here ahead of the walk for the hook's def,
+     which most calls on self would pay for nothing) */
+  MethodLookup own_ml; memset(&own_ml, 0, sizeof own_ml);
+  int own_mi = call_target(c, id, k, nm, CT_CMETHOD, &own_ml);
+  if ((own_mi >= 0 || own_ml.unsure || cmethod_chain_has_accessor(c, k, nm) || cmethod_chain_has_record_cmethod(c, k, nm)) &&
+      !cplan_cmethod_undef_at(c, id, k, nm)) return 0;
   /* (a block an instance_eval or instance_exec may run has another self: self_class_body's test) */
   if (!c->ie_map.cls || id >= c->ie_map.cap || ie_class_of(c, id) != -1 || ie_rebound_node(c, id) || ie_nonobj_node(c, id) ||
       ie_pending_node(c, id)) return 0;

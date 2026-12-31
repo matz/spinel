@@ -1,0 +1,14 @@
+ann
+  bob
+  cat
+dan
+[nil, "ann"]
+2
+{nil => 2, "ann" => 2}
+2
+{"a" => 1, nil => 2}
+{3 => 2, nil => 1}
+{"x" => true, nil => true}
+["new", nil]
+true
+["P", "Q"]

@@ -2165,6 +2165,7 @@ int backprop_call_target(Compiler *c, int call_id);
 typedef struct { int *cls, n, one; } IvarSlots;
 int ivar_src_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl);
 int ivar_value_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl);
+int ivar_given_values(Compiler *c, int cls, const char *ivn, int (*each)(Compiler *, int, void *), void *ud);
 void ivar_slots_free(IvarSlots *sl);
 /* the ivars a zero-argument getter's tail and every `return` hand back
    (`@x`, `@x ||= v`, `@x = v`), their count; 0 when an exit is anything

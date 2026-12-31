@@ -6076,7 +6076,7 @@ static int wnh_call_target(Compiler *c, int call) {
    The methods (by scope) and the locals already walked are not walked again,
    which ends a cycle; a walk that found no nil leaves them marked for the next
    key, one that found some starts over. */
-typedef struct { Compiler *c; unsigned char *mseen; LocalVar **lseen; int nl, lcap; } NilKeyWalk;
+typedef struct { Compiler *c; unsigned char *mseen; LocalVar **lseen; int nl, lcap; int (*iseen)[2]; int ni, icap; } NilKeyWalk;
 enum { NIL_KEY_VP = VPS_ALL | VP_AND_LEFT | VP_WRITES };
 static int nil_key_leaf(const VpLeaf *leaf, void *ud);
 /* A value a yield, a block's call or a Proc's binds a block parameter to. */
@@ -6086,8 +6086,8 @@ static int nil_key_bound(Compiler *c, int v, int how, void *ctx) {
 static int nil_key_method(NilKeyWalk *k, int mi) {
   Compiler *c = k->c;
   const NodeTable *nt = c->nt;
-  if (k->mseen[mi]) return 0;
-  k->mseen[mi] = 1;
+  if (k->mseen[mi] & 1) return 0;
+  k->mseen[mi] |= 1;
   if (c->scopes[mi].body < 0 ||
       for_each_value_position(nt, c->scopes[mi].body, NIL_KEY_VP | VP_FOLLOW_RETURN, nil_key_leaf, k)) return 1;
   NT_FOREACH_KIND(nt, NK_ReturnNode, r)
@@ -6169,6 +6169,28 @@ static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv) 
     if (nil_key_call_gives(k, zs, s, pi)) return 1;
   return 0;
 }
+/* ...or an instance variable or a Struct's member, read as itself or through its reader, that the program gives one
+   (ivar_given_values) */
+static int nil_key_given(Compiler *c, int v, void *ud) {
+  return v < 0 || for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, ud);
+}
+static int nil_key_ivar(NilKeyWalk *k, int v) {
+  Compiler *c = k->c;
+  const char *ivn = NULL;
+  IvarSlots sl;
+  int n = ivar_src_slots(c, v, &ivn, &sl), hit = 0;
+  for (int i = 0; i < n && !hit; i++) {
+    int cls = sl.cls[i], iv = cls >= 0 ? comp_ivar_index(&c->classes[cls], ivn) : -1, seen = iv < 0;
+    for (int q = 0; q < k->ni && !seen; q++) seen = k->iseen[q][0] == cls && k->iseen[q][1] == iv;
+    if (seen) continue;
+    SP_VEC_ENSURE(k->iseen, k->icap, k->ni + 1, 16);
+    k->iseen[k->ni][0] = cls;
+    k->iseen[k->ni++][1] = iv;
+    hit = ivar_given_values(c, cls, ivn, nil_key_given, k);
+  }
+  ivar_slots_free(&sl);
+  return hit;
+}
 static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   NilKeyWalk *k = ud;
   Compiler *c = k->c;
@@ -6178,9 +6200,20 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->kind != VPK_EXPR || leaf->node < 0) return 0;
   int v = leaf->node;
   if (nt_kind(nt, v) == NK_NilNode) return 1;
+  if (nt_kind(nt, v) == NK_InstanceVariableReadNode) return nil_key_ivar(k, v);
+  if (nt_kind(nt, v) == NK_YieldNode) {   /* (what the blocks of its method's calls answer) */
+    Scope *ys = comp_scope_of(c, v);
+    int mi = ys ? (int)(ys - c->scopes) : -1, few[64], *tails = few, hit = 0;
+    if (mi < 0 || (k->mseen[mi] & 2)) return 0;
+    k->mseen[mi] |= 2;
+    int n = yield_block_tails_all(c, mi, &tails, 64);
+    for (int i = 0; i < n && !hit; i++) hit = tails[i] >= 0 && for_each_value_position(nt, tails[i], NIL_KEY_VP, nil_key_leaf, k);
+    if (tails != few) free(tails);
+    return hit;
+  }
   if (nt_kind(nt, v) == NK_CallNode) {
     int mi = wnh_call_target(c, v);
-    return mi >= 0 && mi < c->nscopes && nil_key_method(k, mi);
+    return mi >= 0 && mi < c->nscopes ? nil_key_method(k, mi) : nil_key_ivar(k, v);
   }
   if (nt_kind(nt, v) == NK_SuperNode || nt_kind(nt, v) == NK_ForwardingSuperNode) {
     int targets[CPT_MAX], n = cplan_entries(c, v, targets, CPT_MAX);
@@ -6203,7 +6236,7 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
 int widen_nil_keyed_stores(Compiler *c) {
   const NodeTable *nt = c->nt;
   static const NodeKind sk[] = { NK_CallNode, NK_IndexOperatorWriteNode, NK_IndexOrWriteNode, NK_IndexAndWriteNode };
-  NilKeyWalk k = { c, sp_xcalloc((size_t)c->nscopes, 1), NULL, 0, 0 };
+  NilKeyWalk k = { c, sp_xcalloc((size_t)c->nscopes, 1), NULL, 0, 0, NULL, 0, 0 };
   int changed = 0;
   nn_unmarked = 1; nn_nzs = 0;
   nn_inference_round(c);
@@ -6220,10 +6253,10 @@ int widen_nil_keyed_stores(Compiler *c) {
       if (an != (q == 0 ? 2 : 1)) continue;
       if (!for_each_value_position(nt, av[0], NIL_KEY_VP, nil_key_leaf, &k)) continue;
       memset(k.mseen, 0, (size_t)c->nscopes);
-      k.nl = 0;
+      k.nl = k.ni = 0;
       changed |= widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN);
     }
-  free(k.mseen); free(k.lseen);
+  free(k.mseen); free(k.lseen); free(k.iseen);
   nn_unmarked = 0;
   nn_inference_round(c);   /* (the next question is answered afresh) */
   return changed;

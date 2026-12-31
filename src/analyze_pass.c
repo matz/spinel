@@ -18915,6 +18915,73 @@ static int struct_super_value_walk(Compiler *c, Scope *ms, int v, void *ud) { re
 static int struct_super_member_values(Compiler *c, int cls, int iv, AttrArgWalk *w) {
   return struct_super_member_each(c, cls, iv, struct_super_value_walk, w);
 }
+/* Each value the program gives ivar ivn of class cls, handed to `each` until one answers nonzero: by the ivar's own
+   writes in the class, an ancestor or a descendant, by an attribute writer's calls, and for a Struct's or a Data's
+   member by its `new` or the `super` of its own initialize. -1 stands for a member a `new` leaves out. What a splat,
+   a `**` or a computed name hides is not among them. */
+typedef struct { int (*each)(Compiler *, int, void *); void *ud; } GivenWalk;
+static int given_writer_call(Compiler *c, int call, void *ctx) {
+  GivenWalk *g = ctx;
+  int an; const int *av = nt_call_args(c->nt, call, &an);
+  if (nt_kind(c->nt, call) != NK_CallNode) return g->each(c, nt_ref(c->nt, call, "value"), g->ud);
+  return an > 0 && nt_kind(c->nt, av[an - 1]) != NK_SplatNode && g->each(c, av[an - 1], g->ud);
+}
+static int given_super_value(Compiler *c, Scope *ms, int v, void *ctx) {
+  (void)ms;
+  GivenWalk *g = ctx;
+  return g->each(c, v, g->ud);
+}
+static int given_member_new(Compiler *c, int cls, int iv, GivenWalk *g) {
+  const NodeTable *nt = c->nt;
+  const ClassInfo *ci = &c->classes[cls];
+  static const char *const ctor[] = { "new", "[]" };
+  for (int q = 0; q < 2; q++)
+  for (int id = an_calls_named_first(c, ctor[q]); id >= 0; id = an_calls_named_next(id)) {
+    int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    if (q == 1 && (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || const_node_class_index(c, r) != cls)) continue;
+    TyKind t = infer_type(c, id);
+    if (!ty_is_object(t) || ty_object_class(t) != cls) continue;
+    int an, kn = 0, v = -1, hidden = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    int kw = an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode && ci->kw_init != -1;
+    const int *ke = kw ? nt_arr(nt, av[0], "elements", &kn) : NULL;
+    for (int e = 0; e < kn; e++) {
+      int key = nt_kind(nt, ke[e]) == NK_AssocNode ? nt_ref(nt, ke[e], "key") : -1;
+      if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) hidden = 1;
+      else if (sp_streq(nt_str(nt, key, "value"), ci->ivars[iv] + 1)) v = nt_ref(nt, ke[e], "value");
+    }
+    for (int a = 0; a < an && !kw; a++) hidden |= nt_kind(nt, av[a]) == NK_SplatNode || nt_kind(nt, av[a]) == NK_BlockArgumentNode;
+    if (!kw && !hidden && ci->kw_init > 0 && an > 0) hidden = 1;   /* (its one positional holds the keywords) */
+    if (!kw && iv < an && !hidden) v = av[iv];
+    if ((v >= 0 || !hidden) && g->each(c, v, g->ud)) return 1;
+  }
+  return 0;
+}
+static int class_is_or_below(Compiler *c, int k, int above) {
+  while (k >= 0 && k != above) k = c->classes[k].parent;
+  return k >= 0;
+}
+int ivar_given_values(Compiler *c, int cls, const char *ivn, int (*each)(Compiler *, int, void *), void *ud) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind wk[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+                                 NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode };
+  GivenWalk g = { each, ud };
+  for (int q = 0; q < 4; q++)
+    NT_FOREACH_KIND(nt, wk[q], w) {
+      if (!nt_str_is(nt, w, "name", ivn)) continue;
+      Scope *ws = comp_scope_of(c, w);
+      if (!ws || ws->class_id < 0 || (!class_is_or_below(c, cls, ws->class_id) && !class_is_or_below(c, ws->class_id, cls))) continue;
+      int rhs, at, mw, v = wk[q] == NK_InstanceVariableTargetNode ? masgn_target_value(c, w, &rhs, &at, &mw) : nt_ref(nt, w, "value");
+      if (v == MTV_NIL) v = -1;
+      else if (v < 0) continue;
+      if (each(c, v, ud)) return 1;
+    }
+  if (attr_writer_calls(c, cls, ivn, given_writer_call, &g) > 0) return 1;
+  int iv = comp_ivar_index(&c->classes[cls], ivn);
+  if (!c->classes[cls].is_struct || iv < 0 || iv >= c->classes[cls].nmembers) return 0;
+  if (cplan_hook_target(c, -1, cls, "initialize", NULL) < 0) return given_member_new(c, cls, iv, &g);
+  return struct_super_member_each(c, cls, iv, given_super_value, &g);
+}
 /* The value write `w` leaves in an ivar's slot, walked (slot_value_walk),
    for every kind of write: the ivar's own (`@v = x`, `||=`, `&&=`, a
    multiple assignment's target, which takes its element of the right side,

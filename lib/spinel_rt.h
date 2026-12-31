@@ -9078,6 +9078,7 @@ sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h);
    anew -- would cost a delete what filling the table costs. */
 sp_RbVal sp_PolyPolyHash_compact_bang(sp_PolyPolyHash *h);
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k);
+sp_bool sp_PolyPolyHash_try_delete(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out);
 sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash*h,sp_RbVal k);
 /* Named formatting accepts a stored nil or a non-nil Hash default. */
 sp_bool sp_fmt_hash_lookup(sp_RbVal h, sp_sym name, sp_RbVal *value);

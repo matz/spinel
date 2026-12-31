@@ -9903,6 +9903,11 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   }
   return 1;
 }
+/* A variable's read: evaluating it runs nothing, and twice answers the same */
+static int tf_plain_read(NodeKind k) {
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ConstantReadNode ||
+         k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_SelfNode;
+}
 /* transform_values! / transform_keys! { } on recv: build the transformed
    hash, then splice it back into the receiver (aliases observe the
    mutation). `late`: asked in the inference rounds (desugar_transform_wait),
@@ -9948,6 +9953,46 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
   }
   if (transform_bang_walk(c, id, recv, late)) return;
   int blk = nt_ref(nt, id, "block");
+  /* `&b`, a local (or the anonymous `&`), can be nil when the call runs, and the answer is then the receiver's own
+     Enumerator: `b.nil? ? h.transform_values! : <the splice>`. On a variable alone, or an assignment to one
+     (`(@h ||= {}).transform_values!(&b)`), which runs once, ahead: another receiver runs before CRuby reads b,
+     and may assign it. */
+  int fwd = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  NodeKind rk = nt_kind(nt, recv);
+  int iv = rk == NK_InstanceVariableOrWriteNode || rk == NK_InstanceVariableWriteNode;
+  int lv = rk == NK_LocalVariableOrWriteNode || rk == NK_LocalVariableWriteNode;
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode && (fwd < 0 || nt_kind(nt, fwd) == NK_LocalVariableReadNode) &&
+      (iv || lv || tf_plain_read(rk)) &&
+      !nt_safe_nav(nt, id) && !nt_int(nt, id, "dyn_arm", 0) && nt_ref(nt, id, "arguments") < 0) {
+    int base = nt->count, first = -1;
+    int rd = iv || lv ? nt_new_node(nt, iv ? "InstanceVariableReadNode" : "LocalVariableReadNode") : -1;
+    if (rd >= 0) {
+      nt_node_set_str(nt, rd, "name", nt_str(nt, recv, "name"));
+      if (lv) nt_node_set_int(nt, rd, "depth", nt_int(nt, recv, "depth", 0));
+      nt_copy_loc(nt, rd, id);
+      first = recv;
+      recv = rd;
+    }
+    int bare = te_call(nt, nt_clone_subtree(nt, recv), nm, -1, -1);
+    int x = te_call(nt, recv, nm, -1, blk);
+    int pred = fwd >= 0 ? te_call(nt, nt_clone_subtree(nt, fwd), "nil?", -1, -1) : te_call(nt, -1, "block_given?", -1, -1);
+    int ifn = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+    if (bare >= 0 && x >= 0 && pred >= 0 && ifn >= 0 && els >= 0) {
+      nt_mark_builtin_call(nt, bare);
+      nt_mark_builtin_call(nt, pred);
+      nt_copy_loc(nt, x, id);
+      nt_copy_loc(nt, bare, id);
+      nt_node_set_ref(nt, ifn, "predicate", pred);
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, fwd >= 0 ? bare : x));
+      nt_node_set_ref(nt, els, "statements", te_stmts1(nt, fwd >= 0 ? x : bare));
+      nt_node_set_ref(nt, ifn, "subsequent", els);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", first >= 0 ? ast_stmts(nt, (int[2]){ first, ifn }, 2) : te_stmts1(nt, ifn));
+      comp_grow_node_arrays(c);
+      if (late) comp_stamp_nodes_from(c, base, id);
+      id = x;
+    }
+  }
   int inner = nt_new_node(nt, "CallNode");
   int rargs = nt_new_node(nt, "ArgumentsNode");
   if (inner >= 0 && rargs >= 0) {
@@ -15055,6 +15100,16 @@ static int to_h_block_jumps(const NodeTable *nt, int n) {
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (to_h_block_jumps(nt, ch)) return 1;
   return 0;
 }
+/* Give call id its receiver recv boxed, whatever type recv settles to. */
+static int to_h_recv_boxed(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, box = ast_call(nt, -1, "__enum#boxed", ast_args(nt, &recv, 1));
+  if (box < 0) return 0;
+  nt_node_set_ref(nt, box, "block", -1);
+  nt_node_set_ref(nt, id, "receiver", box);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const char *nm,
                                    DemrRecvTy *rty, DemrPass *ctx, int late) {
   if (!nm || !sp_streq(nm, "to_h") || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode ||
@@ -15072,10 +15127,17 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
     nt_mark_builtin_call(nt, hash);
     return 1;
   }
-  if (rt != TY_POLY) return 0;
-  for (int ci = 0; ci < c->nclasses; ci++)
-    if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
-  if (enum_stream_split(c, id, ctx)) return 1;
+  /* (late, a Hash is one that was boxed while desugar_to_h_block ran, `def to_h(&b) = @t.to_h(&b)` where a
+     method_missing may have answered @t: boxed again, it is walked as the others are) */
+  if (rt != TY_POLY && (!late || !ty_is_hash(rt) || nt_safe_nav(nt, id) || cplan_builtin_reopened_defines(c, nm))) return 0;
+  if (rt != TY_POLY) {
+    if (!to_h_recv_boxed(c, id, trecv)) return 0;
+  }
+  else {
+    for (int ci = 0; ci < c->nclasses; ci++)
+      if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
+    if (enum_stream_split(c, id, ctx)) return 1;
+  }
   /* The block runs on each element as the runtime walks the value (sp_poly_to_h_blk): a Hash's and a Struct's or
      Data's key and value as two values, which a block of one parameter, `|key|`, binds the key of (#8505), and each
      answer checked as it comes, so the block runs no further than CRuby's, and a failure's message is Array#to_h's
@@ -15084,6 +15146,8 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
      does a block that leaves by redo or retry. A return in the walk's proc leaves the method around the call
      (proc_does_nonlocal_return). */
   if (!late && !to_h_block_jumps(nt, nt_ref(nt, id, "block"))) {
+    /* (boxed for good: a value a method_missing may have answered so far can still settle as a Hash) */
+    if (!to_h_recv_boxed(c, id, trecv)) return 0;
     nt_node_set_str(nt, id, "name", "__to_h#blk");
     return 1;
   }
@@ -15100,6 +15164,7 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   if (mapc < 0) return 0;
   nt_node_set_ref(nt, mapc, "block", blk);
   nt_node_set_ref(nt, id, "block", -1);
+  if (ty_is_hash(rt)) nt_pass_flag_set(nt, id, NT_PF_TO_H_PAIRS);   /* (its errors are Enumerable#to_h's) */
   return 1;
 }
 

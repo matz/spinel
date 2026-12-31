@@ -25566,6 +25566,12 @@ void sp_hash_wb_want_string(sp_RbVal v, int nil_ok, const char *what, const char
   sp_raise_hash_writeback_kind(v, what, into);
 }
 sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys) {
+  /* (`h.transform_values!(&b)` with b nil: the copy's Enumerator, where the receiver's own is the answer. Any other
+     Enumerator is what a `break` in the block answered) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id) &&
+      ((sp_Enumerator *)v.v.p)->has_src && ((sp_Enumerator *)v.v.p)->source.tag == SP_TAG_OBJ && ((sp_Enumerator *)v.v.p)->source.v.p == recv.v.p &&
+      ((sp_Enumerator *)v.v.p)->meth && !strcmp(((sp_Enumerator *)v.v.p)->meth, keys ? "transform_keys" : "transform_values"))
+    return sp_box_obj(sp_enum_bang_new(recv, keys ? SPL("transform_keys!") : SPL("transform_values!")), SP_BUILTIN_ENUMERATOR);
   if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_hash_kind(v.cls_id)) return v;
   if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)) {
     /* The callback can freeze the receiver or delete an earlier entry.
@@ -27879,6 +27885,7 @@ static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_
     return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
   }
   if (op == SP_PENUM_TO_H) {
+    if (!blk) return sp_poly_to_h_val(recv);   /* `&b` with b nil: the call without a block */
     if (recv.tag == SP_TAG_NIL) return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
     recv = sp_ostruct_walked(recv);
     /* Hash#to_h yields the key and the value as two values, where map

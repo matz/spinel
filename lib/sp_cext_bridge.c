@@ -62,6 +62,7 @@ static volatile InitRoots *init_roots;
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
                                  int argc, const sp_RbVal *args, sp_Proc *block,
                                  sp_int *raw) {
+#ifdef SP_THREADS
     unsigned depth = sp_cext_lock_suspend();
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -72,6 +73,7 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+#endif
     sp_RbVal result;
     if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
@@ -82,8 +84,10 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     } else {
         result = sp_cext_dispatch_fn(kind, key, receiver, argc, args, block);
     }
+#ifdef SP_THREADS
     SP_GC_ROOT_RBVAL(result);
     sp_exc_disarm(); sp_cext_lock_resume(depth);
+#endif
     return result;
 }
 
@@ -1610,7 +1614,15 @@ ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);
 }
-const char *rb_id2name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
+const char *rb_id2name(ID id) {
+    const char *name = sp_sym_name_fn ? sp_sym_name_fn((sp_sym)id) : NULL;
+    return name == sp_str_empty ? NULL : name;
+}
+static const char *required_id_name(ID id) {
+    const char *name = rb_id2name(id);
+    if (!name) rb_raise(rb_eArgError, "unknown ID");
+    return name;
+}
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }
@@ -1735,16 +1747,16 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     }
     return dispatch(2, name, receiver, 1, &value, NULL);
 }
-VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, rb_id2name(id)); }
-VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, rb_id2name(id), value); }
+VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, required_id_name(id)); }
+VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, required_id_name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {
-    const char *name = rb_id2name(id);
+    const char *name = required_id_name(id);
     if (!hidden_ivar(name))
         rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
 static long init_constant_slot(VALUE receiver, ID id) {
-    char *full = qualified(receiver, rb_id2name(id));
+    char *full = qualified(receiver, required_id_name(id));
     long slot = -1;
     for (size_t i = init_path_count; i-- > 0;) {
         if (strcmp(init_paths[i].path, full)) continue;
@@ -1765,7 +1777,7 @@ static VALUE constant_get(VALUE receiver, ID id, int inherit) {
         }
         if (slot >= 0) return binding->constants[slot];
     }
-    return dispatch(3, rb_id2name(id), receiver, 0, NULL, NULL);
+    return dispatch(3, required_id_name(id), receiver, 0, NULL, NULL);
 }
 VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
@@ -1899,7 +1911,7 @@ VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block
     sp_Proc *block = callback_proc(fn, data);
     SP_GC_ROOT(block);
     sp_RbVal tag = sp_box_obj(block->cap, SP_BUILTIN_OBJECT);
-    IterCall call = {receiver, rb_id2name(id), argc, argv, block, tag, iteration};
+    IterCall call = {receiver, required_id_name(id), argc, argv, block, tag, iteration};
     IterCall *volatile outer = iteration;
     const int roots = sp_gc_nroots;
     jmp_buf frame;

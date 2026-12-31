@@ -379,19 +379,26 @@ static int dsend_cplan_names(Compiler *c, int cls, char ***out) {
   *out = c->dsn.own[cls];
   return c->dsn.nown[cls];
 }
+/* A cached list belongs to the plan. Uncached names are ours until
+   dsend_add_name has copied the candidates we need. */
+static void dsend_add_chain_names(Compiler *c, int cls, int skip_object, char ***names, int *n, int *cap, ANameHash *seen) {
+  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    char **kn = NULL;
+    int nk = c->dsn.on ? dsend_cplan_names(c, k, &kn) : dsend_class_names_uncached(c, k, &kn);
+    for (int j = 0; j < nk; j++) {
+      if (skip_object && is_object_method_name(kn[j])) continue;
+      dsend_add_name(names, n, cap, seen, kn[j]);
+    }
+    if (!c->dsn.on) dsend_free_names(kn, nk);
+  }
+}
 static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, char ***out) {
   char **names = NULL; int n = 0, cap = 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
   int nin = 0, owned; char **in = dsn_inames(c, &nin, &owned);
   for (int d = 0; d < c->nclasses; d++) {
     if (cls < 0 ? comp_class_is_module(c, &c->classes[d]) : d != cls && !(subclasses && is_descendant(c, d, cls))) continue;
-    for (int k = d; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
-      char **kn = NULL; int nk;
-      if (c->dsn.on) nk = dsend_cplan_names(c, k, &kn);
-      else nk = dsend_class_names_uncached(c, k, &kn);
-      for (int j = 0; j < nk; j++) dsend_add_name(&names, &n, &cap, &seen, kn[j]);
-      if (!c->dsn.on) dsend_free_names(kn, nk);
-    }
+    dsend_add_chain_names(c, d, 0, &names, &n, &cap, &seen);
   }
   if (cls >= 0) dsend_add_every_object_names(c, cls, in, nin, &names, &n, &cap, &seen);
   for (int k = 0; object_methods[k]; k++) if (object_method_arm(c, k)) dsend_add_name(&names, &n, &cap, &seen, object_methods[k]);
@@ -3330,6 +3337,13 @@ static void dsend_box_class(Compiler *c, NodeTable *nt, int id, int recv) {
   comp_stamp_nodes_from(c, base, id);
 }
 
+static void dsend_add_receiver_names(Compiler *c, DsendSite *st, int k, int *cap, ANameHash *seen) {
+  char **names = NULL;
+  int n = dsend_receiver_names(c, k, 0, &names);
+  for (int j = 0; j < n; j++) dsend_add_name(&st->own, &st->nown, cap, seen, names[j]);
+  dsend_free_names(names, n);
+}
+
 /* Computed send: gather candidate method names for the receiver's type, add
    reachable Kernel/clone names, apply interpolation prefix/suffix shaping,
    validate class receivers, and cap boxed builtin arms. Returns 1 if ready to
@@ -3385,9 +3399,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
     }
     else for (int k = 0; k < c->nclasses; k++) {
       if (comp_class_is_module(c, &c->classes[k]) || cls_fact_excludes(c, recv, k)) continue;
-      char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
-      for (int j = 0; j < nk; j++) { dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]); free(kn[j]); }
-      free(kn);
+      dsend_add_receiver_names(c, st, k, &cap, &seen);
     }
     int rbound = !cls_fact_unbounded(c, recv);
     /* (the names the program's calls hand the method_missing first: past the limit below, `list.map` of a delegator
@@ -3490,9 +3502,19 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
         for (int j = 0; j < nall; j++) dsend_add_name(&st->own, &st->nown, &cap, &seen, all[j]);
       else for (int k = 0; k < c->nclasses; k++) {
         if (comp_class_is_module(c, &c->classes[k])) continue;
-        char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
-        for (int j = 0; j < nk; j++) { dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]); free(kn[j]); }
-        free(kn);
+        dsend_add_receiver_names(c, st, k, &cap, &seen);
+      }
+    }
+    else {
+      /* Class facts can include a user object before inference widens a builtin result.
+         Add only the user class chain's own methods, not Object's operators (==, !=, ===)
+         which typed builtin receivers cannot dispatch with arbitrary argument types. */
+      const ClsSet *set = cls_fact_node(c, recv);
+      if (set && !set->all) {
+        for (int k = cls_set_next(set, -1); k >= 0 && k < c->nclasses; k = cls_set_next(set, k)) {
+          if (c->classes[k].core_slot >= 0 || comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
+          dsend_add_chain_names(c, k, 1, &st->own, &st->nown, &cap, &seen);
+        }
       }
     }
     anh_free(&seen);

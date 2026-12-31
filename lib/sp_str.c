@@ -345,6 +345,8 @@ char *sp_str_bin_cat_like(const char *s, const char *rep, char *r) {
   int sb = sp_str_is_binary(s), rb = sp_str_is_binary(rep);
   if (sb == rb ? sb : sp_str_ascii_only(rep) ? sb : sp_str_ascii_only(s) ? rb : 1)
     sp_str_mark_binary(r);
+  else if (sp_str_ascii_name(s) && (sp_str_ascii_name(rep) || sp_str_ascii_only(rep)))
+    sp_str_apply_encoding(r, SP_STR_US_ASCII);
   return r;
 }
 /* The same rule folded over a run of parts: `bin` is the encoding of the

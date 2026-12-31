@@ -119,3 +119,17 @@ end
   literal(b)
   pairs(b)
 end
+
+# the same order where the value is used, and for another builtin's block
+def tries
+  yield
+rescue ZeroDivisionError, TypeError => e
+  puts e.message
+end
+[nil, 5].each do |b|
+  [0, 1].each do |d|
+    tries { x = p(1 / d, &b); p [x] }
+    tries { p "abc".index("b", 1 / d, &b) }
+    tries { p [1, 2].first(1 / d, &bad) }
+  end
+end

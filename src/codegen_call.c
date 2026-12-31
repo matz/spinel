@@ -1427,7 +1427,7 @@ static void emit_non_proc_block_raise(Compiler *c, int id, int recv, const int *
     buf_printf(&pb, "(void)(%s); ", rb.p ? rb.p : "0");
     free(rb.p);
   }
-  emit_args_off_self(c, av, an, &pb);
+  emit_args_off_self_raising(c, av, an, &pb);
   emit_block_arg_type_error(c, fe, cn, &pb, 0);
   view_unbind(sv);
   g_pre = sv_pre;
@@ -1531,7 +1531,7 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
     if (!np_check_held(c, id, fe)) return 0;
     int sv_argov = g_argov.n, sv_np = np_block_node;
     emit_args_before_range_ends(c, &recv, 1, g_pre);
-    emit_args_off_self(c, av, an, g_pre);
+    emit_args_off_self_raising(c, av, an, g_pre);
     emit_indent(g_pre, g_indent);
     Buf cb1 = {0};
     emit_block_arg_check(c, fe, cn, &cb1);

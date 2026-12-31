@@ -80,3 +80,16 @@ no implicit conversion of String into Proc
 to_a
 no implicit conversion of String into Proc
 no implicit conversion of String into Proc
+divided by 0
+divided by 0
+divided by 0
+1
+[1]
+1
+no implicit conversion of Integer into Proc
+divided by 0
+divided by 0
+divided by 0
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc

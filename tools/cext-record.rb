@@ -187,7 +187,7 @@ module CextRecord
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror
     rb_to_symbol
-    rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
     rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval

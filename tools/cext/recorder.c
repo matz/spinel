@@ -411,6 +411,7 @@ VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
  * them. The runtime archive supplies their real implementations. */
 VALUE rb_data_typed_object_wrap(VALUE k,void *p,const rb_data_type_t *t) { (void)k;(void)p;(void)t;DENIED("TypedData_Wrap_Struct"); }
 void *rb_data_typed_object_zalloc(VALUE k,size_t n,const rb_data_type_t *t,VALUE *v) { (void)k;(void)n;(void)t;(void)v;DENIED("TypedData_Make_Struct"); }
+int rb_typeddata_is_kind_of(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENIED("rb_typeddata_is_kind_of"); }
 void *rb_check_typeddata(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENIED("TypedData_Get_Struct"); }
 void *sp_cext_data_ptr(VALUE v) { (void)v;DENIED("DATA_PTR"); }
 const rb_data_type_t *sp_cext_data_type(VALUE v) { (void)v;DENIED("RTYPEDDATA_TYPE"); }

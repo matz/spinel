@@ -303,11 +303,20 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     extension->initialized=1;
     sp_cext_arena_restore(mark);
 }
-static sp_cext_data *data_object(VALUE object) {
+static sp_cext_data *data_if_typed(VALUE object) {
     sp_RbVal r=sp_cext_rbval(object);
     if(r.tag!=SP_TAG_OBJ || r.cls_id<0 || !r.v.p || !sp_cext_data_class_fn || !sp_cext_data_class_fn(r.cls_id))
-        rb_raise(rb_eTypeError,"expected TypedData object");
+        return NULL;
     return r.v.p;
+}
+int rb_typeddata_is_kind_of(VALUE value,const rb_data_type_t *type) {
+    sp_cext_data *o=data_if_typed(value);
+    return o && sp_cext_data_is_kind_of(o,type);
+}
+static sp_cext_data *data_object(VALUE object) {
+    sp_cext_data *o=data_if_typed(object);
+    if(!o)rb_raise(rb_eTypeError,"expected TypedData object");
+    return o;
 }
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {

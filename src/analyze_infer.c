@@ -15185,6 +15185,21 @@ static int call_may_reach_user_method(Compiler *c, int w, const char *wn) {
   return 0;
 }
 
+/* Is call `w` a `new` that hands its arguments to a Struct's members or to an `initialize` the program defines? Without a
+   receiver, or on self, the class is the one whose class method holds it. */
+static int new_reaches_user_init(Compiler *c, int w, const char *wn) {
+  if (!sp_streq(wn, "new")) return 0;
+  int r = nt_ref(c->nt, w, "receiver"), cls[8], n = 0;
+  if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) {
+    Scope *ws = comp_scope_of(c, w);
+    if (ws && ws->is_cmethod && ws->class_id >= 0) cls[n++] = ws->class_id;
+  }
+  else n = new_recv_classes(c, r, cls, 8);
+  for (int i = 0; i < n; i++)
+    if (c->classes[cls[i]].is_struct || cplan_hook_target(c, w, cls[i], "initialize", NULL) >= 0) return 1;
+  return 0;
+}
+
 /* The value arms value_arm_is follows and yu_collect lists: parentheses,
    statement lists, `if`, `unless` and `else`, and both operands of `||` and
    `&&`. */
@@ -15212,7 +15227,7 @@ static int value_arm_is(const NodeTable *nt, int v, int node) {
    comp_parent_map (falling back to a full scan on DAG-shared nodes) and
    stamped purely on NodeTable syntax state (separating transient probe states),
    each node on a yield's list is still checked as the walk did. */
-enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN };
+enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN, YU_KEYWORD, YU_PAIR };
 static const NodeKind yu_write_kinds[] = {
   NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode,
   NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
@@ -15246,6 +15261,15 @@ static void yu_collect(AnInferCaches *ic, const NodeTable *nt, int v, int w, int
   YuCollect y = { ic, nt, w, kind };
   for_each_value_position(nt, v, YU_ARMS, yu_collect_leaf, &y);
 }
+/* The same for the keys and values of a Hash literal's or a call's `k: v` pairs */
+static void yu_collect_pairs(AnInferCaches *ic, const NodeTable *nt, int h, int w, int kind) {
+  int en = 0; const int *ev = nt_arr(nt, h, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    if (ev[e] < 0 || ev[e] >= nt->count || nt_kind(nt, ev[e]) != NK_AssocNode) continue;
+    yu_collect(ic, nt, nt_ref(nt, ev[e], "key"), w, kind);
+    yu_collect(ic, nt, nt_ref(nt, ev[e], "value"), w, kind);
+  }
+}
 /* Is `w` `(...; yield).itself`, as a literal's instance_eval is rewritten: a
    call that answers its receiver r, whose value arms hold the yield? */
 static int yu_itself_over(const NodeTable *nt, int w, int r) {
@@ -15269,8 +15293,12 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
     int an = nt_ref(nt, w, "arguments");
     if (an < 0) continue;
     int ac = 0; const int *av = nt_arr(nt, an, "arguments", &ac);
-    for (int e = 0; e < ac; e++) yu_collect(ic, nt, av[e], w, YU_ARGUMENT);
+    for (int e = 0; e < ac; e++) {
+      yu_collect(ic, nt, av[e], w, YU_ARGUMENT);
+      if (av[e] >= 0 && av[e] < nt->count && nt_kind(nt, av[e]) == NK_KeywordHashNode) yu_collect_pairs(ic, nt, av[e], w, YU_KEYWORD);
+    }
   }
+  NT_FOREACH_KIND(nt, NK_HashNode, w) yu_collect_pairs(ic, nt, w, w, YU_PAIR);
   NT_FOREACH_KIND(nt, NK_RescueModifierNode, w)
     yu_collect(ic, nt, nt_ref(nt, w, "expression"), w, YU_FRAME);
   static const NodeKind jumps[] = { NK_ReturnNode, NK_BreakNode, NK_NextNode };
@@ -15341,6 +15369,20 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
       if (pk == NK_ArrayNode) {
         int en = 0; const int *ev = nt_arr(nt, p, "elements", &en);
         for (int e = 0; e < en; e++) if (ev[e] == cur) { yu_add(ic, y, p, YU_ELEMENT); break; }
+        break;
+      }
+      if (pk == NK_AssocNode) {
+        if (p >= nt->par_cap || nt->par_nref[p] > 1) return 0;
+        int h = par[p];
+        if (h < 0) break;
+        if (nt_kind(nt, h) == NK_HashNode) { yu_add(ic, y, h, YU_PAIR); break; }
+        if (nt_kind(nt, h) != NK_KeywordHashNode) break;
+        if (h >= nt->par_cap || nt->par_nref[h] > 1) return 0;
+        int an = par[h];
+        if (an < 0 || nt_kind(nt, an) != NK_ArgumentsNode) break;
+        if (an >= nt->par_cap || nt->par_nref[an] > 1) return 0;
+        int call = par[an];
+        if (call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "arguments") == an) yu_add(ic, y, call, YU_KEYWORD);
         break;
       }
       if (pk == NK_BlockNode) {
@@ -16286,6 +16328,16 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
           if (value_arm_is(nt, ev[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
+      case YU_PAIR:
+        /* A Hash literal's key or value likewise: `{ yield => 1 }` */
+        if (yvd_once(c, ymi, &dv)) poly = 1;
+        break;
+      case YU_KEYWORD: {
+        /* A keyword's value takes its parameter's slot, as an argument below does: `f(k: yield)` */
+        const char *wn = nt_str(nt, w, "name");
+        if (wn && (call_may_reach_user_method(c, w, wn) || new_reaches_user_init(c, w, wn)) && yvd_once(c, ymi, &dv)) poly = 1;
+        break;
+      }
       case YU_ARGUMENT: {
         /* An argument to a method the program defines likewise: its
            parameter took the first site's type, and the other site's value
@@ -16330,7 +16382,9 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         int top = id;
         while (par[top] >= 0 && par[par[top]] >= 0 && nt_paren_single(nt, par[par[top]]) == id) top = par[par[top]];
         if (par[top] != an && yvd_once(c, ymi, &dv)) { poly = 1; break; }
-        if (!wn || !call_may_reach_user_method(c, w, wn)) break;
+        /* (Array.new's fill value settles the kind of the Array it builds) */
+        int fills = ac == 2 && wn && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) && is_array_new(nt_str(nt, recv, "name"), wn);
+        if (!wn || !(fills || call_may_reach_user_method(c, w, wn) || new_reaches_user_init(c, w, wn))) break;
         for (int e = 0; e < ac; e++)
           if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
@@ -16344,8 +16398,10 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         const char *wn = nt_str(nt, w, "name");
         if (wn && call_may_reach_user_method(c, w, wn)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         /* (then and instance_eval answer their block's value in a slot of their own; transform_keys builds a Hash whose
-           keys are of the block's kind) */
-        if (wn && (((sp_streq(wn, "synchronize") || is_then_alias(wn)) && nt_ref(nt, w, "receiver") >= 0) ||
+           keys are of the block's kind, and Array.new an Array whose elements are) */
+        int nr = nt_ref(nt, w, "receiver");
+        if (wn && ((nr >= 0 && nt_is_const_ref_kind(nt_kind(nt, nr)) && is_array_new(nt_str(nt, nr, "name"), wn)) ||
+                   ((sp_streq(wn, "synchronize") || is_then_alias(wn)) && nt_ref(nt, w, "receiver") >= 0) ||
                    (sp_streq(wn, "transform_keys") && nt_ref(nt, w, "receiver") >= 0) ||
                    is_instance_eval_family(wn) || file_open_answer_block(c, w) >= 0))
           { if (yvd_once(c, ymi, &dv)) poly = 1; break; }

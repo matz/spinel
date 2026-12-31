@@ -234,8 +234,9 @@ typedef struct {
   sp_slab_chunk *owned;              /* every chunk this worker carved, doubly linked */
   long taken;        /* chunks this worker started allocating into since the last release */
   int taken_cls[SP_SLAB_NCLS];   /* the same, per class: what each class will need again next cycle */
+  int kept_cls[SP_SLAB_NCLS];    /* reserve allowed at the last release */
   int sweeping;      /* a sweep of this worker's chunks is running (the release waits it out) */
-  char _pad[64 - ((16 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + sizeof(int)) + sizeof(void *) + sizeof(long) + sizeof(int) + sizeof(sp_slab_count)) % 64)];
+  char _pad[64 - ((16 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + 2 * sizeof(int)) + sizeof(void *) + sizeof(long) + sizeof(int) + sizeof(sp_slab_count)) % 64)];
 } sp_slab_worker;
 _Static_assert(offsetof(sp_slab_worker, alloc_count) == 0, "alloc_count must be first in sp_slab_worker");
 _Static_assert(sizeof(sp_slab_worker) % 64 == 0, "sp_slab_worker must be a multiple of 64 bytes");
@@ -1893,6 +1894,11 @@ void sp_slab_release_worker(int wid) {
        carved fresh ones every cycle -- 37,000 chunks a second on a server,
        each handed to the kernel and faulted in again. */
     long reserve = wk->taken_cls[cls];
+    /* Let a short cycle give back a quarter of the previous reserve.
+       A long cycle that follows can reuse the remaining chunks. */
+    long carry = wk->kept_cls[cls] * 3L / 4;
+    if (reserve < carry) reserve = carry;
+    wk->kept_cls[cls] = (int)reserve;
     wk->taken_cls[cls] = 0;
     if (reserve < SP_SLAB_RESERVE) reserve = SP_SLAB_RESERVE;
     sp_slab_chunk *ch = (sp_slab_chunk *)(uintptr_t)SP_ATOMIC_EXCHANGE(&wk->avail[cls], NULL, __ATOMIC_ACQ_REL);

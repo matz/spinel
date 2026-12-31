@@ -51,6 +51,21 @@ try { Names[nil] }
   try { Hash[x] }
 end
 
+# an object under a String or a Time, and one with a method_missing
+class Text < String
+  def to_hash = { text: 1 }
+  def to_h = { no: 0 }
+end
+class Moment < Time; end
+class Asks
+  def to_hash = { asks: 1 }
+  def method_missing(name, *) = { no: name }
+end
+try { Hash[Text.new("t")] }
+try { Hash[Moment.at(0)] }
+try { Hash[Asks.new] }
+[Text.new("t"), Moment.at(0), Asks.new].each { |x| try { Hash[x] } }
+
 def copy(from = nil) = Hash[from]
 p copy([[1, 2]]), copy({ a: 1 })
 try { copy }

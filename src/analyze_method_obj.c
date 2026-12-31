@@ -4457,6 +4457,7 @@ static int conv_mm_wanted(Compiler *c) {
   if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) {
     for (int i = 0; hash[i]; i++) if (an_calls_named_first(c, hash[i]) >= 0) return 1;
     NT_FOREACH_KIND(c->nt, NK_AssocSplatNode, id) if (nt_ref(c->nt, id, "value") >= 0) return 1;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (nt_is_hash_brackets(c->nt, id)) return 1;
   }
   int cap = 0, enc = 0, fmt = 0;
   for (int i = 0; format[i] && !fmt; i++) fmt = an_prog_names_method(format[i]) || an_scopes_named_first(c, format[i]) >= 0;

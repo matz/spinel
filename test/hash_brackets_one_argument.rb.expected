@@ -21,6 +21,12 @@ ArgumentError: odd number of arguments for Hash
 ArgumentError: odd number of arguments for Hash
 {1 => 2}
 {b: 2}
+{text: 1}
+ArgumentError: odd number of arguments for Hash
+{asks: 1}
+{text: 1}
+ArgumentError: odd number of arguments for Hash
+{asks: 1}
 {1 => 2}
 {a: 1}
 ArgumentError: odd number of arguments for Hash

@@ -226,7 +226,7 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       return s->n;
     }
     /* Hash[]'s one argument, or an element of the list it is (sp_hash_brackets_splat) */
-    if (nk == NK_CallNode && sp_streq(name, "__hash_brackets_splat") && (s->roles & BCR_ELEM)) ic_push(s, "to_ary", id, BCR_ELEM, 0, NULL);
+    if (nk == NK_CallNode && nt_is_hash_brackets(nt, id) && (s->roles & BCR_ELEM)) ic_push(s, "to_ary", id, BCR_ELEM, 0, NULL);
     /* ENV converts both store operands and every values_at name through
        to_str. This singleton has no core class callback row. */
     if (nk == NK_CallNode && (sp_streq(name, "values_at") ||

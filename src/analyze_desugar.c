@@ -26055,10 +26055,10 @@ int desugar_hash_brackets_value(Compiler *c) {
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q], recv = nt_ref(nt, id, "receiver");
     if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_TO_H) || recv < 0 ||
-        !nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) || nt_kind(nt, recv) == NK_ArrayNode) continue;
+        !nt_is_hash_brackets(nt, id) || nt_kind(nt, recv) == NK_ArrayNode) continue;
     TyKind rt = infer_type(c, recv);
     if (rt == TY_UNKNOWN || rt == TY_POLY || ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
-        (ty_is_object(rt) && comp_ary_root(c, ty_object_class(rt)) >= 0)) continue;
+        (ty_is_object(rt) && (comp_ary_is_array_proper(c, ty_object_class(rt)) || comp_ary_is_hash(c, ty_object_class(rt))))) continue;
     int base = nt->count, list = nt_new_node(nt, "ArrayNode");
     if (list < 0) break;
     nt_node_set_arr(nt, list, "elements", &recv, 1);
@@ -78205,7 +78205,7 @@ int desugar_missing_method_calls(Compiler *c) {
        the name, `size` another class answers, or whose method a public_send cannot reach, takes it to
        method_missing, as CRuby's dispatch does whatever spelled the name) */
     if (nt_kind(nt, id) != NK_CallNode || (nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && !mm_split_revisit(c, id)) ||
-        cplan_builtin_call(c, id) || nt_int(nt, id, "defined_ask", 0) ||
+        cplan_builtin_call(c, id) || nt_int(nt, id, "defined_ask", 0) || nt_is_hash_brackets(nt, id) ||
         nt_int(nt, id, "kernel_recv", 0)) continue;
     MmSite s = { .id = id, .str_mi = -1, .str_guard = -1, .hook_guard = -1,
                  .str_class = mp.str_class0, .ucore = CORE_STRING };

@@ -45012,10 +45012,14 @@ CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err
   CplanCells live;
   /* (an undef somewhere: its row asks the cells whether the def still stands, emit_conv_row_mm; none where they cannot tell) */
   if (mi < 0 || (cplan_undefined(c, cid, 0, "to_ary") && !cplan_conv_live_cells(c, cid, "to_ary", &live))) return none;
+  /* The zero-argument entry checks arity on the version it selects. A
+     later definition may require an argument the live one does not. */
+  CplanClassHook entry = cplan_live_hook(c, cid, "to_ary", none);
+  if (entry.mi >= 0) return entry;
   /* (a yielding one, or the alias of one, by its clone that takes the block as a proc: none here) */
   { int pfi = scope_proc_form_of(c, mi); if (pfi >= 0) mi = pfi; }
   if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))
-    return cplan_live_hook(c, cid, "to_ary", (CplanClassHook){ mi, ml.def_class });
+    return (CplanClassHook){ mi, ml.def_class };
   if (err_msg && err_cap && !c->scopes[mi].is_cmethod)
     call_static_arity_error(c, &c->scopes[mi], 0, NULL, err_msg, err_cap);
   return none;

@@ -2260,6 +2260,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_own_class_case_eq.rb [promote] rc=1
 spinel: test/reject/class_macro_own_class_case_eq.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_registry_array_of_an_object.rb [default] rc=1
+spinel: test/reject/class_macro_registry_array_of_an_object.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_registry_array_of_an_object.rb [promote] rc=1
+spinel: test/reject/class_macro_registry_array_of_an_object.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_registry_constant_written_again.rb [default] rc=1
 spinel: test/reject/class_macro_registry_constant_written_again.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2271,6 +2277,12 @@ spinel: test/reject/class_macro_registry_conversion_writes_state.rb:16: Module#d
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_registry_conversion_writes_state.rb [promote] rc=1
 spinel: test/reject/class_macro_registry_conversion_writes_state.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_registry_index_runs_to_int.rb [default] rc=1
+spinel: test/reject/class_macro_registry_index_runs_to_int.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_registry_index_runs_to_int.rb [promote] rc=1
+spinel: test/reject/class_macro_registry_index_runs_to_int.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_registry_key_runs_hash.rb [default] rc=1
 spinel: test/reject/class_macro_registry_key_runs_hash.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

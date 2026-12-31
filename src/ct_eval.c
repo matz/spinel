@@ -751,13 +751,6 @@ static int ct_program_names_method(const NodeTable *nt, const char *nm, int core
   }
   return 0;
 }
-/* Is v, or anything the Arrays and Hashes in it hold, an object the run holds without knowing it? */
-static int ct_mv_holds_ref(Mv v, int depth) {
-  int n = v.k == MV_ARR ? v.n : v.k == MV_HASH ? 2 * v.n : 0;
-  if (v.k == MV_REF || depth > 8) return 1;
-  for (int i = 0; i < n; i++) if (ct_mv_holds_ref(v.a[i], depth + 1)) return 1;
-  return 0;
-}
 /* May store nm run a method of the program's own on an argument, which may do anything: one that gives the Array, Hash
    or String it adds (`list.concat(x)`, `table.update(x)`, `text << x`), or a key's hash or eql? (`table[x] = 1`)? With
    `core`, an argument of a builtin class. */
@@ -765,10 +758,17 @@ static int ct_store_converts(const NodeTable *nt, const char *nm, int core) {
   int text = !strcmp(nm, "concat") || !strcmp(nm, "<<"), hash = !strcmp(nm, "merge!") || !strcmp(nm, "update");
   if ((hash || !strcmp(nm, "[]=") || !strcmp(nm, "store")) &&
       (ct_program_names_method(nt, "hash", core) || ct_program_names_method(nt, "eql?", core))) return 1;
-  if (!text && !hash) return 0;
+  int at = !strcmp(nm, "[]=");   /* (`list[x] = 1` asks x for to_int, `list[0, 1] = x` for to_ary) */
+  if (!text && !hash && !at) return 0;
   return ct_program_names_method(nt, "method_missing", core) || ct_program_names_method(nt, "respond_to_missing?", core) ||
-         ct_program_names_method(nt, hash ? "to_hash" : "to_str", core) ||
-         (!strcmp(nm, "concat") && ct_program_names_method(nt, "to_ary", core));
+         ct_program_names_method(nt, hash ? "to_hash" : at ? "to_int" : "to_str", core) ||
+         ((at || !strcmp(nm, "concat")) && ct_program_names_method(nt, "to_ary", core));
+}
+/* ...and may Kernel's Array(x), which asks x for to_ary and to_a, Enumerable's of its each? */
+static int ct_array_converts(const NodeTable *nt, int core) {
+  static const char *const asked[] = { "to_ary", "to_a", "each", "method_missing", "respond_to_missing?", NULL };
+  for (int i = 0; asked[i]; i++) if (ct_program_names_method(nt, asked[i], core)) return 1;
+  return 0;
 }
 /* Is node v a literal of a class that has store nm: an Array for push, a Hash for update, either for []=? */
 static int ct_literal_stores(const NodeTable *nt, int v, const char *nm) {
@@ -816,14 +816,13 @@ static const char *ct_store_holder(const NodeTable *nt, CtEnv *e, int stmt) {
   int asks = ct_store_converts(nt, nm, 0);
   for (int i = 0; i < n; i++) {
     Mv g;
-    if (asks) {   /* (an object the run holds without knowing it may be one of that class) */
-      int sp = nt_kind(nt, av[i]) == NK_SplatNode;
-      if (!ct_value(nt, e, sp ? nt_ref(nt, av[i], "expression") : av[i], &g) || ct_mv_holds_ref(g, 0)) return NULL;
-    }
-    int a = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i];
+    int a = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i], in = ct_store_arg(nt, e, a);
+    if (in != a && ct_array_converts(nt, 1)) return NULL;
+    /* (an object the run holds without knowing it may be one of that class) */
+    if ((asks || (in != a && ct_array_converts(nt, 0))) && (!ct_value(nt, e, in, &g) || mv_holds_ref(g))) return NULL;
     Mv m;
     /* (`all.push(*names)`, of an Array the run knows) */
-    if (a != av[i] ? !ct_value(nt, e, a, &m) || m.k != MV_ARR || !ct_only_reads(nt, a) : !ct_only_reads(nt, ct_store_arg(nt, e, a))) return NULL;
+    if (a != av[i] ? !ct_value(nt, e, a, &m) || m.k != MV_ARR || !ct_only_reads(nt, a) : !ct_only_reads(nt, in)) return NULL;
   }
   if (nt_kind(nt, rv) == NK_InstanceVariableReadNode || ct_const_container(nt, rv)) return nt_str(nt, rv, "name");
   int in = rv;

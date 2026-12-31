@@ -7789,7 +7789,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   if (region) emit_walk_ensure_finish(c, &completed, g_pre, g_indent);
   if (f_ifnone) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tres, tfn);
   }
   if (q_one) buf_printf(b, "(_t%d == 1)", tres);

@@ -8604,6 +8604,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
       if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
   /* the second name of a class's own class_eval (desugar_own_class_eval) */
   if (strncmp(m, "__spinel_own_", 13) == 0) return 1;
+  /* the two methods a block of definitions given to a class method becomes (desugar_block_to_class_eval) */
+  if (strncmp(m, "__spinel_btb_", 13) == 0 || strncmp(m, "__spinel_btc_", 13) == 0) return 1;
   /* the method a hook block's def moves to (desugar_hook_defs), known by the
      mark on its DefNode */
   if (strncmp(m, "__spinel_hd_", 12) == 0)

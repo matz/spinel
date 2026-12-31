@@ -89585,6 +89585,153 @@ int desugar_class_eval_block_stmts(Compiler *c) {
   return changed;
 }
 
+/* ---- a definition given from outside the class ----
+ *
+ *   K.define_method(:m) { ... }            -> K.class_eval { define_method(:m) { ... } }
+ *   K.send(:attr_accessor, :v)             -> K.class_eval { attr_accessor :v }
+ *   K.alias_method :new, :old              -> K.class_eval { alias_method :new, :old }
+ *
+ * A statement, in no block or method, on a constant that names a class or module of the program: the class_eval's block
+ * keeps the scope it is written in, and the names are literals. */
+/* The locals read or written under node, of a scope lv or more levels out, stand one block deeper */
+void odf_deepen(NodeTable *nt, int node, int lv) {
+  if (node < 0 || nt_is_class_mod_def_kind(nt_kind(nt, node))) return;
+  NodeKind k = nt_kind(nt, node);
+  int dp = k == NK_LocalVariableReadNode || k == NK_LocalVariableTargetNode || nt_is_lvar_write_kind(k) ? (int)nt_int(nt, node, "depth", -1) : -1;
+  if (dp >= lv) nt_node_set_int(nt, node, "depth", dp + 1);
+  if (k == NK_BlockNode || k == NK_LambdaNode) lv++;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) odf_deepen(nt, ch, lv);
+}
+/* Does call n define a method of its receiver's by a word of a class body's? Its arguments from *from on, or NULL */
+static const char *odf_word(Compiler *c, int n, int *from) {
+  const NodeTable *nt = c->nt;
+  int an = 0, recv = nt_ref(nt, n, "receiver");
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_safe_nav(nt, n)) return NULL;
+  const int *av = nt_call_args(nt, n, &an);
+  const char *nm = an ? nt_str(nt, n, "name") : NULL;
+  *from = nm && is_send_family(nm);
+  if (*from) nm = an_user_defines_method(c, nm) ? NULL : sym_or_str_literal(nt, av[0]);
+  if (!nm || an <= *from) return NULL;
+  int dm = is_define_method_name(nm), blk = nt_ref(nt, n, "block");
+  if (!(dm ? an == *from + 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode
+           : blk < 0 && (is_alias_method_name(nm) ? an == *from + 2 : is_attr_reader_family(nm) || is_attr_writer_family(nm)))) return NULL;
+  for (int i = *from; i < an; i++) if (!sym_or_str_literal(nt, av[i])) return NULL;
+  return an_user_defines_method(c, nm) || an_user_defines_method(c, "class_eval") ? NULL : nm;
+}
+int desugar_outside_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  int *par = NULL;
+  for (int id = 0; id < n0; id++) {
+    int from, m = 0, out;
+    const char *w = nt_kind(nt, id) == NK_CallNode ? odf_word(c, id, &from) : NULL;
+    if (!w) continue;
+    if (!par) {
+      par = sp_xmalloc(sizeof(int) * (size_t)(n0 + 1));
+      memcpy(par, comp_parent_map(c), sizeof(int) * (size_t)n0);
+    }
+    if (!ct_value_discarded(nt, par, id)) continue;
+    for (out = par[id]; out >= 0; out = par[out]) {
+      NodeKind k = nt_kind(nt, out);
+      if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) break;
+    }
+    int recv = nt_ref(nt, id, "receiver"), bm = 0;
+    if (out >= 0 || bce_target(nt, recv, &bm)) continue;
+    int an = 0;
+    const int *av0 = nt_call_args(nt, id, &an);
+    int call = fwd_new_node_like(nt, id, "CallNode"), args = fwd_new_node_like(nt, id, "ArgumentsNode"), nb = fwd_new_node_like(nt, id, "BlockNode"),
+        ss = fwd_new_node_like(nt, id, "StatementsNode"), blk = nt_ref(nt, id, "block");
+    int *av = sp_xmalloc(sizeof(int) * (size_t)an);
+    av0 = nt_call_args(nt, id, &an);
+    memcpy(av, av0, sizeof(int) * (size_t)an);
+    m = an - from;
+    char word[32];
+    snprintf(word, sizeof word, "%s", w);
+    nt_node_set_arr(nt, args, "arguments", av + from, m);
+    free(av);
+    if (blk >= 0) odf_deepen(nt, blk, 0);
+    nt_node_set_str(nt, call, "name", word);
+    nt_node_set_ref(nt, call, "receiver", -1);
+    nt_node_set_ref(nt, call, "arguments", args);
+    nt_node_set_ref(nt, call, "block", blk);
+    nt_node_set_arr(nt, ss, "body", &call, 1);
+    nt_node_set_ref(nt, nb, "parameters", -1);
+    nt_node_set_ref(nt, nb, "body", ss);
+    nt_node_set_str(nt, id, "name", "class_eval");
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", nb);
+    changed = 1;
+  }
+  free(par);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* ---- a class_eval of defs and accessors, in a class or module body ----
+ *
+ *   K.class_eval { def a = 1; attr_reader :c }  -> K.class_eval { def a = 1 }; K.class_eval { attr_reader :c }
+ *
+ * The defs alone are a reopening (class_eval_reopen_class) and the accessors a value body. At the top level the block
+ * stands in an opening of K instead (desugar_class_eval_block_stmts). */
+/* 1 for a def or a define_method of a literal name, 2 for an accessor word of literal names, 0 for another statement */
+static int cemx_kind(const NodeTable *nt, int st) {
+  if (nt_kind(nt, st) == NK_DefNode) return nt_ref(nt, st, "receiver") < 0;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  int an = 0, blk = nt_ref(nt, st, "block");
+  const int *av = nt_call_args(nt, st, &an);
+  if (!nm || !an) return 0;
+  for (int i = 0; i < an; i++) if (!sym_or_str_literal(nt, av[i])) return 0;
+  if (is_define_method_name(nm)) return an == 1 && nt_kind(nt, blk) == NK_BlockNode;
+  return blk < 0 && (is_attr_reader_family(nm) || is_attr_writer_family(nm)) ? 2 : 0;
+}
+int desugar_class_eval_mixed(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  const char *own[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "define_method", "class_eval", "module_eval" };
+  for (int list = 0; list < n0; list++) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, list)) || nt_kind(nt, class_def_body(nt, list)) != NK_StatementsNode) continue;
+    int body = class_def_body(nt, list), n = 0;
+    for (int i = 0; i < (nt_arr(nt, body, "body", &n), n); i++) {
+      int st = nt_arr(nt, body, "body", &n)[i], sn = 0, an = 0, kinds = 0;
+      if (nt_kind(nt, st) != NK_CallNode || !is_class_eval_family(nt_str(nt, st, "name")) || nt_safe_nav(nt, st)) continue;
+      int recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block");
+      (void)nt_call_args(nt, st, &an);
+      if (an || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) continue;
+      int ss = nt_ref(nt, blk, "body");
+      const int *sb0 = ss >= 0 && nt_kind(nt, ss) == NK_StatementsNode ? nt_arr(nt, ss, "body", &sn) : NULL;
+      for (int k = 0; k < sn; k++) {
+        int q = cemx_kind(nt, sb0[k]);
+        kinds = q && kinds >= 0 ? kinds | q : -1;
+      }
+      if (kinds != 3) continue;
+      for (int k = 0; k < 7; k++) if (an_user_defines_method(c, own[k])) return changed;
+      int *sb = sp_xmalloc(sizeof(int) * (size_t)sn), *out = sp_xmalloc(sizeof(int) * (size_t)sn), no = 0;
+      memcpy(sb, sb0, sizeof(int) * (size_t)sn);
+      for (int k = 0; k < sn;) {
+        int from = k, q = cemx_kind(nt, sb[k]);
+        while (k < sn && cemx_kind(nt, sb[k]) == q) k++;
+        int call = fwd_new_node_like(nt, st, "CallNode"), nb = fwd_new_node_like(nt, blk, "BlockNode"), rs = fwd_new_node_like(nt, ss, "StatementsNode");
+        nt_node_set_arr(nt, rs, "body", sb + from, k - from);
+        nt_node_set_ref(nt, nb, "parameters", -1);
+        nt_node_set_ref(nt, nb, "body", rs);
+        nt_node_set_str(nt, call, "name", nt_str(nt, st, "name"));
+        nt_node_set_ref(nt, call, "receiver", nt_clone_subtree(nt, recv));
+        nt_node_set_ref(nt, call, "arguments", -1);
+        nt_node_set_ref(nt, call, "block", nb);
+        out[no++] = call;
+      }
+      nt_arr_splice(nt, body, "body", i, 1, out, no);
+      i += no - 1;
+      free(sb); free(out);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* ---- a removal given from outside the class ----
  *
  *   K.undef_method :m                      -> class K; undef_method :m; end

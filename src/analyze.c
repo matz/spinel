@@ -36952,6 +36952,8 @@ static void an_phase_desugar_register(Compiler *c) {
   if (AN_STEP("desugar_vis_word_args", desugar_vis_word_args(c)))   /* class K; private (nil; :m) / n = :m; private n -> private :m */
     AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* (the words it writes under a case) */
   AN_STEP_V("desugar_module_method_vis_words", desugar_module_method_vis_words(c));   /* module H; def hide = private(:b) -> private("b".to_sym) */
+  AN_STEP_V("desugar_outside_defs", desugar_outside_defs(c));   /* K.define_method(:m) { } -> K.class_eval { define_method(:m) { } } */
+  AN_STEP_V("desugar_class_eval_mixed", desugar_class_eval_mixed(c));   /* K.class_eval { def a = 1; attr_reader :c }, in a class body -> one class_eval each */
   AN_STEP_V("desugar_class_eval_guard_jump", desugar_class_eval_guard_jump(c));   /* class_eval do next if c; def a end -> unless c; def a end */
   AN_STEP_V("desugar_class_eval_value_tail", desugar_class_eval_value_tail(c));   /* x = K.class_eval do def a = 1; :v end -> x = (K.class_eval do def a = 1 end; K.class_eval do :v end) */
   AN_STEP_V("desugar_class_eval_value_hoist", desugar_class_eval_value_hoist(c));   /* (K.class_eval { def a = 1 }).tap { } -> K.class_eval { def a = 1 }; :a.tap { } */

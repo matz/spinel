@@ -33161,6 +33161,13 @@ int desugar_class_eval_value(Compiler *c) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body");
     if (body < 0) continue;
+    /* (define_methods alone define the methods as defs do) */
+    int stc = 0;
+    if (nt_kind(nt, body) == NK_StatementsNode) nt_arr(nt, body, "body", &stc);
+    if (!ie && site < 0 && stc && class_eval_reopen_class(c, id, -1) >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode)) {
+      if (!parent_map) parent_map = an_parent_map(nt);
+      if (parent_map && id < n0 && ct_value_discarded(nt, parent_map, id)) continue;
+    }
     if (nt_subtree_has_kind(nt, body, NK_DefNode)) {   /* reopen path */
       /* ...whose value, where the call stands as one, is the Symbol of the last def:
          `(K.class_eval { defs }; :name)`, the call a statement as it is alone */

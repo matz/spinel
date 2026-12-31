@@ -1352,6 +1352,9 @@ int desugar_own_class_eval(Compiler *c);
 int desugar_own_allocate_super(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
 int desugar_outside_removals(Compiler *c);
+int desugar_outside_defs(Compiler *c);
+void odf_deepen(NodeTable *nt, int node, int lv);   /* node, moved into a block: the locals of a scope lv or more levels out of it stand one deeper */
+int desugar_class_eval_mixed(Compiler *c);
 int desugar_clone_rest(Compiler *c);
 int desugar_removals_over_enumerable(Compiler *c);
 int desugar_own_vis_word_defs(Compiler *c);

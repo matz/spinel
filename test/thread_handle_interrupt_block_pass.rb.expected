@@ -1,0 +1,9 @@
+[["a", "a!"], "a!"]
+[:b, :n]
+[:named, :anon]
+[nil, [nil, nil], [nil]]
+[:pr, nil]
+[:hm, nil]
+"block is needed."
+"block is needed."
+[true, "later"]

@@ -3077,6 +3077,7 @@ static int xs_body_extends_self(const NodeTable *nt, int mod) {
   return 0;
 }
 static int program_defines_name(const NodeTable *nt, int n0, const char *name);
+static int program_may_define(const NodeTable *nt, const char *name);
 static int program_defines_name_off_class(const NodeTable *nt, int n0, const char *name, int recv);
 /* The paths the program writes, for the receiver of an instance_eval:
    each class or module header's full path ("A::B"), each value constant's,
@@ -31283,6 +31284,9 @@ int desugar_value_callable_forwards(Compiler *c) {
     int kcatch = recv < 0 && !kloop && sp_streq(name, "catch") && cplan_bare_kernel(c, id);
     if (recv < 0 && !kloop && !kcatch) continue;
     if (cls_value_block_waits(c, id)) continue;   /* (a class's own method takes the block as it is) */
+    /* (Thread.handle_interrupt runs its block where it stands, with one value) */
+    const char *rcn = recv >= 0 && sp_streq(name, "handle_interrupt") ? const_recv_builtin_name(c, recv) : NULL;
+    int kmask = rcn && sp_streq(rcn, "Thread") && !program_may_define(c->nt, name);
 
     /* Array#fill and comparator (sort/sort!/min/max/minmax) nilable handling */
     int fill_nilable = 0;
@@ -31357,7 +31361,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          (rt == TY_RANGE && is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0) ||
-                         cm_arity > 0 || kloop || kcatch || fwd_enum_find(c, id, &fi, rt, name);
+                         cm_arity > 0 || kloop || kcatch || kmask || fwd_enum_find(c, id, &fi, rt, name);
     if (!blockless_form && (fi.local_nilable || fi.read_nilable) && !fi.anon &&
         (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)
       blockless_form = 1;
@@ -31365,7 +31369,8 @@ int desugar_value_callable_forwards(Compiler *c) {
 
     TyKind pty[4];
     int two_pairs = 0;
-    int arity = kcatch ? fwd_catch_tag_type(c, id, pty) : fwd_yield_arity_and_types(c, nt, id, blk, ex, recv, name, rt, kloop,
+    if (kmask) pty[0] = TY_POLY;
+    int arity = kmask ? 1 : kcatch ? fwd_catch_tag_type(c, id, pty) : fwd_yield_arity_and_types(c, nt, id, blk, ex, recv, name, rt, kloop,
                                           &fi, blockless_form, cm_arity, cm_pty,
                                           pty, &two_pairs, &changed);
     if (arity < 0) continue;
@@ -44198,6 +44203,17 @@ static int program_defines_name(const NodeTable *nt, int n0, const char *name) {
     if (id >= n0) break;
     const char *dn = nt_str(nt, id, "name");
     if (dn && sp_streq(dn, name)) return 1;
+  }
+  return 0;
+}
+/* ...or may one be made of it: a def of the name on any object, or a Symbol or String spelling it, which
+   define_singleton_method, define_method and alias take */
+static int program_may_define(const NodeTable *nt, const char *name) {
+  if (program_defines_name(nt, nt->count, name)) return 1;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *v = k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (v && sp_streq(v, name)) return 1;
   }
   return 0;
 }

@@ -2970,7 +2970,9 @@ static int emit_thread_cmethod(Compiler *c, int id, const NodeTable *nt, const c
       buf_printf(b, ", _t%d)", bt);
       return 1;
     }
-    return 0;
+    buf_puts(b, "({ (void)"); emit_boxed(c, argv[0], b);
+    buf_puts(b, "; sp_raise_cls(\"ArgumentError\", \"block is needed.\"); sp_box_nil(); })");
+    return 1;
   case THROP_PENDING_INTERRUPT:
     if (argc == 0) { buf_puts(b, "sp_Thread_pending_interrupt_p(0, sp_box_nil())"); return 1; }
     buf_puts(b, "sp_Thread_pending_interrupt_p(1, "); emit_boxed(c, argv[0], b); buf_puts(b, ")");

@@ -1209,27 +1209,11 @@ static int emit_poly_collection_method(Compiler *c, int id, const char *name, in
   }
   /* (a splat, kept whole beside a method of the program's, is spread by the dispatch's default) */
   if (is_pop_shift(name) && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) {
-    if (repr_as_ty(c, argv[0]) == TY_BOOL) {
-      Buf qv = {0};
-      buf_puts(&qv, "sp_poly_queue_pop_flag("); emit_expr(c, recv, &qv);
-      buf_printf(&qv, ", \"%s\", ", name); emit_expr(c, argv[0], &qv); buf_puts(&qv, ")");
-      emit_poly_unbox_if_scalar(c, id, qv.p, b);
-      free(qv.p);
-      return 1;
-    }
-    if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      Buf qv = {0};
-      buf_puts(&qv, "sp_poly_pop_any("); emit_expr(c, recv, &qv); buf_puts(&qv, ", ");
-      emit_expr(c, argv[0], &qv); buf_printf(&qv, ", %d)", sp_streq(name, "shift") ? 1 : 0);
-      emit_poly_unbox_if_scalar(c, id, qv.p, b);
-      free(qv.p);
-      return 1;
-    }
-    int conv = poly_index_converts(c, argv[0]);
-    buf_puts(b, conv ? "sp_poly_pop_n_any(" : "sp_poly_pop_n(");
-    emit_expr(c, recv, b); buf_puts(b, ", ");
-    if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
-    buf_printf(b, ", %d)", sp_streq(name, "shift") ? 1 : 0);
+    Buf qv = {0};
+    buf_puts(&qv, "sp_poly_pop_any("); emit_expr(c, recv, &qv); buf_puts(&qv, ", ");
+    emit_boxed(c, argv[0], &qv); buf_printf(&qv, ", %d)", sp_streq(name, "shift") ? 1 : 0);
+    emit_poly_unbox_if_scalar(c, id, qv.p, b);
+    free(qv.p);
     return 1;
   }
   if (is_pop_shift(name) && argc == 0) {

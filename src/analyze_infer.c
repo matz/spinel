@@ -12328,26 +12328,12 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
   if (recv >= 0 && rt == TY_POLY && an_queue_kw_hash(nt, id) >= 0)
     { *out = TY_POLY; return 1; }
 
-  /* Array#pop(n) / #shift(n) on a boxed array answer an Array of the removed
-     elements (#3613) -- unless a program class also answers the name, when
-     the dispatch writes that class's result into the same slot, and only a
-     boxed one holds both (#4831; the push rule above for the same reason). */
-  /* ...but pop(true) / shift(false) is Queue#pop(non_block): an Array's
-     pop(true) is a TypeError, so only a Queue answers it, with one value */
-  if (recv >= 0 && rt == TY_POLY && argc == 1 &&
-      (is_pop_shift(name)) &&
-      (infer_type(c, argv[0]) == TY_BOOL || infer_type(c, argv[0]) == TY_POLY))
-    { *out = TY_POLY; return 1; }   /* a boxed argument: a Queue's flag or an Array's count */
-  if (recv >= 0 && rt == TY_POLY && argc == 1 &&
-      (is_pop_shift(name))) {
-    if (c->poly_builtin_ty && !an_pure_reads && id < c->node_cap &&
-        c->poly_builtin_ty[id] == TY_UNKNOWN)
-      comp_set_poly_builtin_ty(c, id, TY_POLY_ARRAY);   /* the dispatch's builtin default */
-    /* (a class nothing builds has no arm: an_poly_class_live) */
-    for (int k = 0; k < c->nclasses; k++)
-      if (comp_poly_arm_defines_n(c, k, name, argc) && (c->classes[k].is_native_class || an_poly_class_live(c, k)))
-        { *out = TY_POLY; return 1; }
-    { *out = TY_POLY_ARRAY; return 1; }
+  /* Queue#pop(flag) and #shift(flag) accept any value, including an
+     Integer. Only the receiver distinguishes the single item from the
+     Array returned by Array#pop(count) or #shift(count). */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && is_pop_shift(name)) {
+    *out = TY_POLY;
+    return 1;
   }
 
   /* String#to_i(base) is the only builtin to_i that takes an argument, and

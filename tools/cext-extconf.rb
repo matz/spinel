@@ -196,8 +196,16 @@ module CextExtconf
     end
     libs = libs.reject { |word| libruby.include?(word) }
     libs = libs.map { |word| word.start_with?('-L') ? '-L' + File.expand_path(word[2..], dir) : word.start_with?('-l') ? word : File.expand_path(word, dir) }
+    # A later archive may reference symbols from an earlier library on a single-pass linker.
+    libs = libs.uniq
+    last = libs.rindex { |word| word.end_with?('.a') }
+    if last
+      earlier = libs.first(last)
+      libs.concat(earlier.reject { |word| word.start_with?('-') })
+      libs.concat(earlier.select { |word| word.start_with?('-l') })
+    end
     prefix = get.call('target_prefix').sub(/\A\//, '')
     feature = prefix.empty? ? name : prefix + '/' + name
-    {'name' => name, 'init' => 'Init_' + name, 'sources' => sources, 'cflags' => flags.uniq, 'libs' => libs.uniq, 'require' => feature}
+    {'name' => name, 'init' => 'Init_' + name, 'sources' => sources, 'cflags' => flags.uniq, 'libs' => libs, 'require' => feature}
   end
 end

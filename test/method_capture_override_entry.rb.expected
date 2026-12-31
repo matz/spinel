@@ -1,0 +1,6 @@
+Client#send_frame
+Connection#send_frame headers
+Client#send_frame
+Connection#send_frame headers
+nil
+sent

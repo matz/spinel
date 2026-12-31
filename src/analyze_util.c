@@ -9775,7 +9775,7 @@ int an_unbound_alternatives(Compiler *c, int site, int **out) {
     if (mi < 0) continue;
     /* A versioned override stores its selected function. Inference and
        bind_call must see that same set of functions after unbind. */
-    if (c->scopes[mi].entry && cplan_versioned_capture(c, mi)) {
+    if (c->scopes[mi].entry) {
       int to[2 * (VER_MAX_ARMS + 1)], count = cplan_method_held(c, mi, site, to);
       for (int j = 0; j < count; j++) mrn_push(out, &kept, &cap, to[j]);
     }

@@ -1274,7 +1274,14 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        own name, which no call site writes: the scope's) */
     if (mn && mn[0] && op == KINT_CALLEE) {
       const char *base = s->def_node >= 0 && !s->alias_of ? nt_str(c->nt, s->def_node, "cond_base") : NULL;
-      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base ? base : comp_scope_user_name(s)));
+      if (!base) base = comp_scope_user_name(s);
+      /* A spliced body has no function prologue. Its lexical call site
+         supplies the alias, even inside another method's yielded block. */
+      int mi = (int)(s - c->scopes), site = inline_splice_call_for(mi);
+      if (site >= 0) {
+        const char *alias = cplan_callee_name(c, mi, nt_str(nt, site, "name"));
+        buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, alias ? alias : base));
+      } else buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base));
     } else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
     else buf_puts(b, "sp_box_nil()");
     return 1;

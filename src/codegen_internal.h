@@ -2186,6 +2186,7 @@ void ucall_refused(int id);
 int inline_splice_depth(void);
 /* the call whose body emit_inline_call_x splices innermost, or -1 */
 int inline_splice_call(void);
+int inline_splice_call_for(int mi);   /* the call splicing this lexical method, or -1 */
 int inline_splice_call_past_dtb(Compiler *c);   /* the innermost spliced call that is no `__dtb ` helper's */
 void inline_splice_depth_reset(int d);
 /* Refusal/diagnostic state and helpers live in Layer 1 (sp_diag.h). */

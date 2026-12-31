@@ -118,6 +118,11 @@ static int g_inline_depth = 0;
 static int g_inline_mi[SP_INLINE_DEPTH_MAX], g_inline_id[SP_INLINE_DEPTH_MAX], g_inline_blk[SP_INLINE_DEPTH_MAX];   /* each depth's method, call and block in scope */
 int inline_splice_depth(void) { return g_inline_depth; }
 int inline_splice_call(void) { return g_inline_depth > 0 ? g_inline_id[g_inline_depth - 1] : -1; }
+int inline_splice_call_for(int mi) {
+  for (int d = g_inline_depth - 1; d >= 0; d--)
+    if (g_inline_mi[d] == mi) return g_inline_id[d];
+  return -1;
+}
 /* The innermost call spliced in flight that is not one of a run-time-name send's builtin helper (`__dtb send
    Hash`, desugar_dynamic_send's): the call a send in the helper is reached through, as it was before the send moved
    there (emit_dynamic_send's re-entry). */

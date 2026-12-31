@@ -2673,7 +2673,8 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     f->cls = r.cls; f->name = ct_strdup(iv.s); f->val = v;
     return 1;
   }
-  if (!self_recv && argc == 2 && is_index_assign(name) &&
+  /* (a macro's runs as written where its call stands, as `LIST << x` does) */
+  if (!self_recv && argc == 2 && is_index_assign(name) && !e->self_macro &&
       (nt_is_const_ref_kind(nt_kind(nt, rv)))) {
     CtVal k, v;
     /* (a key whose value is not known: the Hash's own tests look at it) */

@@ -3743,10 +3743,10 @@ static int ct_residual_node(const NodeTable *nt, int id, NodeKind k) {
    round -- can give either scope another one. A builtin's own constant
    (Math::PI) is no write the program makes: neither scope may be a
    builtin's or inherit one's (elab_scopes_hold_builtin_consts). A read in
-   a block is left out still: it may run later, outside the run. */
-static int ct_const_reads_alike(const CtBind *b, int id, int lv) {
+   a block, which may run later, outside the run, finds that one write too. */
+static int ct_const_reads_alike(const CtBind *b, int id) {
   const NodeTable *nt = b->nt;
-  if (!b->c || b->call < 0 || lv != 0 || b->frame < 0) return 0;
+  if (!b->c || b->call < 0 || b->frame < 0) return 0;
   int def = b->e->frames[b->frame].def;
   if (elab_scopes_hold_builtin_consts(b->c, def) || elab_scopes_hold_builtin_consts(b->c, b->call)) return 0;
   const char *nm = nt_str(nt, id, "qc_orig_name");
@@ -3916,7 +3916,7 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   case NK_ConstantReadNode:
     /* (a builtin class the program writes no constant of the name of is that class from any scope, whenever the
        code runs: a define_method's block that calls Hash.new) */
-    if (!b->lexical && !(b->residual && ct_const_reads_alike(b, id, lv)) &&
+    if (!b->lexical && !(b->residual && ct_const_reads_alike(b, id)) &&
         !(!b->fx && b->c && elab_builtin_class_stays(b->c, nt_str(nt, id, "name")))) return 0;
     break;
   case NK_ConstantWriteNode: case NK_ConstantOperatorWriteNode: case NK_ConstantOrWriteNode:

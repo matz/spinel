@@ -1,0 +1,12 @@
+[:a, :again]
+[:b, :none]
+[:c, :last]
+{a: "on_a", b: "on_b", c: "on_c"}
+:a
+:c
+{a: "A", b: "A", c: "B"}
+store a
+store b
+:a
+:b
+[[:a, "a"], [:b, "b"]]

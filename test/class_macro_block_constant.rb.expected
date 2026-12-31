@@ -1,0 +1,7 @@
+"write "
+"quit "
+"write x"
+{"write" => "cmd_write", "w" => "cmd_write", "quit" => "cmd_quit", "q" => "cmd_quit"}
+2
+1
+[[2, 2, 2], [1, 2, 2]]

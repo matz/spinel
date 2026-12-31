@@ -40,10 +40,9 @@ static void cext_exit_resume(CextExit e) {
 }
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
-VALUE rb_mKernel;
-VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
-VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
-VALUE rb_cSymbol, rb_cNumeric;
+#define SP_CEXT_DEFINE(var, name, module) VALUE var;
+SP_CEXT_BUILTINS(SP_CEXT_DEFINE)
+#undef SP_CEXT_DEFINE
 sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 const char *(*sp_cext_mod_name_fn)(sp_Class);
 void *(*sp_cext_object_alloc_fn)(int);
@@ -219,14 +218,21 @@ void rb_include_module(VALUE o,VALUE m) { (void)o;(void)m; }
 void rb_extend_object(VALUE o,VALUE m) { (void)o;(void)m; }
 void rb_undef_method(VALUE o,const char *n) { (void)o;(void)n; }
 void rb_undef_alloc_func(VALUE o) { (void)o; }
-static const char *const recorder_builtins[] = {"BasicObject","Object","Class","Module","String","Array","Hash",
-    "Integer","Float","IO","Exception","StandardError","RuntimeError","TypeError","ArgumentError","RangeError",
-    "NoMemoryError","SystemCallError","NotImplementedError","LoadError","Symbol","Numeric","EOFError",
+#define SP_CEXT_NAME(var, name, module) &("\xff" name)[1],
+static const char *const builtin_names[] = {SP_CEXT_BUILTINS(SP_CEXT_NAME) NULL};
+#undef SP_CEXT_NAME
+const char *sp_cext_builtin_name(const char *name) {
+    for (int i = 0; builtin_names[i]; i++) if (!strcmp(name, builtin_names[i])) return builtin_names[i];
+    return NULL;
+}
+static const char *const recorder_builtins[] = {"Exception","StandardError","RuntimeError","TypeError",
+    "ArgumentError","RangeError","NoMemoryError","SystemCallError","NotImplementedError","LoadError","EOFError",
     "FrozenError",NULL};
 int rb_const_defined(VALUE outer,ID id) {
     const char *name=rb_id2name(id);
     if(!name)rb_raise(rb_eArgError,"unknown constant ID");
     if(!binding)rb_raise(rb_eRuntimeError,"rb_const_defined outside Init is unsupported");
+    if(sp_cext_builtin_name(name))return 1;
     for(int i=0;recorder_builtins[i];i++)if(!strcmp(recorder_builtins[i],name))return 1;
     char *full=qualified(outer,name);int found=0;
     for(size_t i=0;i<init_path_count && !found;i++)found=!strcmp(init_paths[i].path,full);
@@ -243,13 +249,9 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     if (extension->initialized) return;
     sp_cext_exceptions_init();
 #define BUILTIN(var,name) do { var=lookup(name);rb_gc_register_address(&var); } while(0)
-    BUILTIN(rb_mKernel, "Kernel");
-    BUILTIN(rb_cBasicObject,"BasicObject");BUILTIN(rb_cObject,"Object");
-    BUILTIN(rb_cClass,"Class");BUILTIN(rb_cModule,"Module");
-    BUILTIN(rb_cString,"String");BUILTIN(rb_cArray,"Array");
-    BUILTIN(rb_cHash,"Hash");BUILTIN(rb_cInteger,"Integer");
-    BUILTIN(rb_cFloat,"Float");BUILTIN(rb_cIO,"IO");
-    BUILTIN(rb_cSymbol,"Symbol");BUILTIN(rb_cNumeric,"Numeric");
+#define SP_CEXT_INIT(var, name, module) BUILTIN(var,name);
+    SP_CEXT_BUILTINS(SP_CEXT_INIT)
+#undef SP_CEXT_INIT
 #undef BUILTIN
     VALUE **addresses=extension->constant_count?malloc(extension->constant_count*sizeof(*addresses)):NULL;
     if(extension->constant_count && !addresses)rb_raise(rb_eNoMemError,"C extension Init root allocation failed");

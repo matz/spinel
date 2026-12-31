@@ -31,13 +31,13 @@ static unsigned function_index;
 static char **symbols;
 static size_t symbol_count;
 static unsigned anonymous_index;
-VALUE rb_mKernel;
-VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
-VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
+#define SP_CEXT_DEFINE(var, name, module) VALUE var;
+SP_CEXT_BUILTINS(SP_CEXT_DEFINE)
+#undef SP_CEXT_DEFINE
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError, rb_eLoadError;
-VALUE rb_cSymbol, rb_cNumeric, rb_eEOFError, rb_eFrozenError;
+VALUE rb_eEOFError, rb_eFrozenError;
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
 static void refuse(const char *api, const char *why) {
@@ -133,19 +133,15 @@ void sp_cext_record_begin(const char *name) {
     events = tmpfile();
     if (!events) refuse("recorder", "cannot create event spool");
 #define BUILTIN(var, name, module) var = named(name, module)
-    BUILTIN(rb_mKernel, "Kernel", 1);
-    BUILTIN(rb_cBasicObject, "BasicObject", 0); BUILTIN(rb_cObject, "Object", 0);
-    BUILTIN(rb_cClass, "Class", 0); BUILTIN(rb_cModule, "Module", 0);
-    BUILTIN(rb_cString, "String", 0); BUILTIN(rb_cArray, "Array", 0);
-    BUILTIN(rb_cHash, "Hash", 0); BUILTIN(rb_cInteger, "Integer", 0);
-    BUILTIN(rb_cFloat, "Float", 0); BUILTIN(rb_cIO, "IO", 0);
+#define SP_CEXT_INIT(var, name, module) BUILTIN(var, name, module);
+    SP_CEXT_BUILTINS(SP_CEXT_INIT)
+#undef SP_CEXT_INIT
     BUILTIN(rb_eException, "Exception", 0); BUILTIN(rb_eStandardError, "StandardError", 0);
     BUILTIN(rb_eRuntimeError, "RuntimeError", 0); BUILTIN(rb_eTypeError, "TypeError", 0);
     BUILTIN(rb_eArgError, "ArgumentError", 0); BUILTIN(rb_eRangeError, "RangeError", 0);
     BUILTIN(rb_eNoMemError, "NoMemoryError", 0); BUILTIN(rb_eSystemCallError, "SystemCallError", 0);
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
     BUILTIN(rb_eLoadError, "LoadError", 0);
-    BUILTIN(rb_cSymbol, "Symbol", 0); BUILTIN(rb_cNumeric, "Numeric", 0);
     BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
 #undef BUILTIN
     for (Node *n=nodes; n; n=n->next) { n->builtin=1; bind(rb_cObject,n->name,(VALUE)n); }

@@ -1769,11 +1769,15 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_MUTEX: {
     sp_mutex *m = (sp_mutex *)r.v.p;
-    if ((FX_IS("synchronize") || FX_IS("mon_synchronize")) && argc == 0 && blk) {
+    int monitor = !strcmp(sp_Mutex_class_name(m), "Monitor");
+    if (FX_IS("synchronize") || (monitor && FX_IS("mon_synchronize"))) {
+      if (argc) fx_arity_error(argc, 0, 0, 0);
+      if (!blk && !monitor) sp_raise_cls("ThreadError", "must be called with a block");
+      if (!blk) sp_raise_cls("LocalJumpError", "no block given");
       *out = fx_synchronize(m, blk);
       return 1;
     }
-    if (strcmp(sp_Mutex_class_name(m), "Monitor")) {
+    if (!monitor) {
       if (!FX_IS("sleep")) return 0;
       if (argc > 1) fx_arity_error(argc, 0, 1, 0);
       SP_GC_ROOT_RBVAL(r);

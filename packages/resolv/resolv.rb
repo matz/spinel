@@ -93,6 +93,28 @@ class Resolv
     end
   end
 
+  class DNS
+    class Config
+      def self.parse_resolv_conf(filename)
+        nameserver = []
+        search = nil
+        ndots = 1
+        File.readlines(filename).each do |line|
+          keyword, *args = line.sub(/[#;].*/, "").split(/\s+/)
+          next if keyword.nil? || args.empty?
+          case keyword
+          when "nameserver" then nameserver.concat(args)
+          when "domain" then search = [args[0]]
+          when "search" then search = args
+          when "options"
+            args.each { |arg| ndots = arg[6..].to_i if arg.match?(/\Andots:\d+\z/) }
+          end
+        end
+        { nameserver: nameserver, search: search, ndots: ndots }
+      end
+    end
+  end
+
   class Hosts
     # CRuby's Windows answer comes from the registry (win32/resolv); this is
     # the path that answer has unless an administrator moved it.

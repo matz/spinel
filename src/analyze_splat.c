@@ -518,6 +518,7 @@ static int splat_scope_on_kernel(const Compiler *c, const Scope *s) {
    (`def_delegators :@stat, :directory?`) hands its list on to what it
    reaches, whose counts decide. */
 static int splat_scope_class_tells(Compiler *c, const Scope *s);
+static int splat_scope_behind_builtin(Compiler *c, int recv, const Scope *s);
 static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
   const NodeTable *nt = c->nt;
   int on_kernel = splat_call_on_kernel(nt, id);
@@ -526,6 +527,7 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
     if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (splat_fw_same_scope(nt, s)) continue;
+    if (s->rest_idx >= 0 && splat_scope_behind_builtin(c, nt_ref(nt, id, "receiver"), s)) continue;
     /* (nor a method with a rest the test around this copy of the call told apart: splat_rest_owner_split) */
     if (s->rest_idx >= 0 && nt_int(nt, id, "splat_rest_out", 0) && splat_scope_class_tells(c, s)) continue;
     if (splat_class_reader_entry(s, name)) {
@@ -2227,8 +2229,14 @@ static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, Spl
   if (npos > P->hi) P->hi = npos;
   return 1;
 }
+/* Is s a top-level def a written receiver is asked ahead of? It is Object's, behind every builtin's method of the name:
+   a value with none reaches it by the call as written */
+static int splat_scope_behind_builtin(Compiler *c, int recv, const Scope *s) {
+  return s->class_id < 0 && s->def_node >= 0 && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode;
+}
 /* Is s a method of a class no value of the receiver is of, nor of a class below it (by the class facts)? */
 static int splat_scope_never_recv(Compiler *c, int recv, const Scope *s) {
+  if (splat_scope_behind_builtin(c, recv, s)) return 1;
   int f = nt_int(c->nt, recv, "fact_like", 0) ? (int)nt_int(c->nt, recv, "fact_like", 0) - 1 : recv;
   if (s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
   for (int k = 0; k < c->nclasses; k++)

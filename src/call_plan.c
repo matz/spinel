@@ -24128,7 +24128,9 @@ BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int u
   nt_call_args(nt, id, &argc);
   if (!argc && bare_family_reader(c, ci, name)) return BARE_FALL_NONE;
   if (bare_rself_accessor(c, id, name)) return BARE_FALL_NONE;
-  int defined = an_user_defines_method(c, name) || (untyped_self && comp_name_answered(c, name, 1));
+  /* (a subclass's attr_writer answers with no def of the name) */
+  int defined = an_user_defines_method(c, name) || (untyped_self && comp_name_answered(c, name, 1)) ||
+                (ci >= 0 && comp_subclass_answers(c, ci, name));
   if (defined && (in_eval || cplan_bare_miss_arm(c, id) != BMISS_OWNER)) return BARE_FALL_NONE;
   int blind = nt_send_blind(nt, id);
   if (nt_vis_enforce(nt, id) || (blind && !cplan_bare_row_answers(c, id)) ||

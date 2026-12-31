@@ -1,0 +1,21 @@
+1
+[1, nil]
+2
+[1, 2]
+3
+4
+5
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+6
+:none
+"undefined method 'zz='"
+"undefined method 'el='"
+:none
+[7, 8]
+9
+10
+9
+10
+11
+11

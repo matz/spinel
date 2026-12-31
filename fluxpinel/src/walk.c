@@ -1703,6 +1703,11 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
    the heap. */
 static sp_RbVal fx_block_proc(const FxBlock *b) {
   if (b->proc) return sp_box_obj(b->proc, SP_BUILTIN_PROC);
+  /* Repeated captures of a literal through & compare equal but have
+     distinct identities. Only the original block owns the caller's slot. */
+  sp_RbVal *first = b->node && b->site == b ? b->ctx : NULL;
+  if (first && first->tag == SP_TAG_OBJ)
+    return sp_box_obj(fx_proc_dup((FxProc *)first->v.p), SP_BUILTIN_PROC);
   /* the env of a home on the C stack stays a root of that frame here */
   FxFrame *home = b->node && fx_frame_live(b) ? fx_frame_heap(b->home) : b->home;
   FxProc *p = (FxProc *)sp_gc_alloc(sizeof *p, NULL, fx_proc_scan);
@@ -1714,7 +1719,10 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
   p->b = *b;
   p->b.home = home;
   p->b.proc = p;
-  return sp_box_obj(p, SP_BUILTIN_PROC);
+  if (b->node) p->b.ctx = NULL;
+  sp_RbVal v = sp_box_obj(p, SP_BUILTIN_PROC);
+  if (first) *first = v;
+  return v;
 }
 
 #ifdef FX_KERNEL
@@ -1749,13 +1757,13 @@ static sp_RbVal fx_proc_in(sp_RbVal v) {
 }
 
 /* The block that a call passes: a block literal (into *lit), `&expr` or
-   `&`. *holder roots the Proc of `&expr`. Answers NULL for no block, and
-   also when a jump is pending. */
+   `&`. *holder roots the first capture of a literal or the Proc of
+   `&expr`. Answers NULL for no block or a pending jump. */
 static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *lit, sp_RbVal *holder) {
   if (!bn) return NULL;
   if (PM_NODE_TYPE_P(bn, PM_BLOCK_NODE)) {
     *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit,
-                      .call = ++L.serial };
+                      .call = ++L.serial, .ctx = holder };
     /* the call of f with this block runs from here to fx_catch_break */
     f->fs->tr[f->depth].call = lit->call;
     return lit;

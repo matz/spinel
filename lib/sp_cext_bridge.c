@@ -680,6 +680,59 @@ static void bytes_reverse(unsigned char *p,size_t n,size_t size) {
             p[(n-1-i)*size+j]=b;
         }
 }
+sp_Bigint *sp_bigint_from_le_bytes(int, const unsigned char *, size_t);
+VALUE rb_integer_unpack(const void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
+    pack_check(numwords,wordsize,nails,flags,INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST|
+        INTEGER_PACK_MSBYTE_FIRST|INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER|
+        INTEGER_PACK_2COMP|INTEGER_PACK_NEGATIVE|INTEGER_PACK_FORCE_BIGNUM|INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION);
+    const unsigned char *in=words;
+    const int native=1;
+    int little=flags&INTEGER_PACK_NATIVE_BYTE_ORDER ? *(const unsigned char *)&native : !!(flags&INTEGER_PACK_LSBYTE_FIRST);
+    size_t width=wordsize-nails/8;
+    if(numwords*width>=SIZE_MAX/2)rb_raise(rb_eArgError,"integer too large");
+    unsigned char local[32], *bytes=local;
+    VALUE storage;
+    if(numwords*width>=sizeof local)bytes=sp_cext_allocv(&storage,1,numwords*width+1);
+
+    /* Gather the payload bits from least significant to most significant.
+     * The high nails of each word do not contribute to the sign. */
+    size_t n=0;
+    unsigned bits=0, pending=0;
+    for(size_t i=0;i<numwords;i++) {
+        size_t word=flags&INTEGER_PACK_MSWORD_FIRST ? numwords-1-i : i;
+        for(size_t j=0;j<width;j++) {
+            unsigned b=in[word*wordsize+(little ? j : wordsize-1-j)];
+            unsigned take=j+1==width ? 8-nails%8 : 8;
+            pending|=(b&((1u<<take)-1))<<bits;
+            bits+=take;
+            if(bits>=8) { bytes[n++]=(unsigned char)pending;pending>>=8;bits-=8; }
+        }
+    }
+    int two=flags&INTEGER_PACK_2COMP;
+    int negative=flags&INTEGER_PACK_NEGATIVE;
+    if(bits) {
+        if(two && (negative || (pending&(1u<<(bits-1)))))pending|=0xffu<<bits;
+        bytes[n++]=(unsigned char)pending;
+    }
+    if(two && n && (bytes[n-1]&0x80))negative=1;
+    if(two && negative) {
+        unsigned carry=1;
+        for(size_t i=0;i<n;i++) {
+            unsigned b=(bytes[i]^0xff)+carry;
+            bytes[i]=(unsigned char)b;
+            carry=b>>8;
+        }
+        if(carry)bytes[n++]=1;
+    }
+    while(n && !bytes[n-1])n--;
+    if(n<=8 && !(flags&INTEGER_PACK_FORCE_BIGNUM)) {
+        uint64_t low=0;
+        for(size_t i=n;i>0;i--)low=(low<<8)|bytes[i-1];
+        if(!negative)return ULL2NUM(low);
+        if(low<=((uint64_t)1<<63))return LL2NUM((int64_t)(0-low));
+    }
+    return sp_cext_value(sp_box_bigint(sp_bigint_from_le_bytes(negative!=0,bytes,n)));
+}
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
     sp_RbVal number=sp_cext_rbval(value);
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));

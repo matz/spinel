@@ -59,6 +59,7 @@ static void ct_fx_clear(CtFx *f) {
   free(f->name);
   for (int i = 0; i < f->nattrs; i++) free(f->attrs[i]);
   free(f->attrs);
+  free(f->on);
   free(f->snap);
   for (int i = 0; i < f->nround; i++) free(f->round[i].name);
   free(f->round);
@@ -892,7 +893,8 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     if (!ct_value(nt, e, av[0], &m) || (m.k != MV_SYM && m.k != MV_STR)) return 0;
     for (int i = e->nfx - 1; i >= 0; i--) {
       const CtFx *f = &e->fx[i];
-      if (f->k == CT_FX_DEFINE_METHOD && f->sg && !strcmp(f->name, m.s)) return ct_truth(out, 1);
+      if (f->k == CT_FX_DEFINE_METHOD && f->sg == 1 && !strcmp(f->name, m.s)) return ct_truth(out, 1);
+      if (f->on && !strcmp(f->name, m.s)) return 0;   /* (a module self may extend) */
       if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names && !f->nfold) ||
           (f->k == CT_FX_ATTR && f->sg)) return 0;
     }
@@ -908,6 +910,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
       const CtFx *f = &e->fx[i];
       if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names && !f->nfold)) return 0;
       if (f->under) return 0;
+      if (f->on && !strcmp(f->name, m.s)) return 0;   /* (a module self may include) */
       if (f->sg || (f->k != CT_FX_DEFINE_METHOD && f->k != CT_FX_ATTR)) continue;
       /* (a name a visibility word or an alias takes: not told here) */
       if (f->k == CT_FX_ATTR && !is_attr_reader_family(f->name) && !is_attr_writer_family(f->name)) {
@@ -2209,8 +2212,23 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   int on_sclass = e->self_name && argc == 1 && blk >= 0 && rv >= 0 && nt_kind(nt, rv) == NK_CallNode && is_define_method_name(name) &&
                   ct_self_singleton(nt, e, rv);
   if (on_sclass) { sg = 1; ct_env_ran(e, "Class", name); }
+  /* `Gen.define_method(name) { }`, Gen a class or module of the program's: that one's own */
+  CtNamed on = { -1, NULL, 0 };
+  int sent = e->self_macro && argc == 2 && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && is_send_family(name) &&
+             nt_kind(nt, av[0]) == NK_SymbolNode && is_define_method_name(nt_str(nt, av[0], "value"));
+  const char *sender = name;
+  if (sent) name = nt_str(nt, av[0], "value"), av++, argc = 1;
+  if (e->self_macro && argc == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) &&
+      is_define_method_name(name) && !nt_safe_nav(nt, call)) {
+    CtVal k;
+    if (!ct_eval(nt, e, rv, &k) || !ct_named(e, &k, &on) || on.cls < 0 || !e->self_class_plain(e->host, &on, name) ||
+        (sent && !e->self_class_plain(e->host, &on, sender))) on.cls = -1;
+    else sg = 2, ct_env_ran(e, "Class", name);
+    if (on.cls >= 0 && sent) ct_env_ran(e, "Class", sender);
+  }
+  if (sent && on.cls < 0) name = sender, av--, argc = 2;
   if (name && argc == 1 && blk >= 0 && (nt_kind(nt, blk) == NK_BlockNode || lam) && (is_define_method_name(name) || sg) &&
-      (on_sclass || ct_self_core(nt, e, call, name))) {
+      (on_sclass || on.cls >= 0 || ct_self_core(nt, e, call, name))) {
     Mv mn;
     if (!ct_value(nt, e, av[0], &mn) || (mn.k != MV_SYM && mn.k != MV_STR) || !mn.s[0]) return 0;
     /* (a loop over a literal list, whose methods the scope walk made: collect_dm_each_unroll) */
@@ -2219,6 +2237,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     f->name = ct_strdup(mn.s);
     f->block = blk;
     f->sg = sg;
+    f->on = on.cls >= 0 ? ct_strdup(on.name) : NULL;
     f->lam = lam;
     if (e->blk) ct_fx_round(e, f);
     return 1;

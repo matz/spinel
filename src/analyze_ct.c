@@ -2486,9 +2486,11 @@ static int ct_macro_class(void *host, int node, CtNamed *out) {
     *out = (CtNamed){ -1, nm, is_builtin_module_name(nm) };
     return builtin_method_table_has(nm) && elab_builtin_class_stays(c, nm);
   }
-  if (at != ELAB_YES || !d || d->node < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, d->node)) || !elab_const_written_only_by(c, nm, d)) return 0;
+  if (at != ELAB_YES || !d || d->node < 0 || !elab_const_written_only_by_in_scope(c, nm, d) ||
+      !(nt_is_class_or_mod_kind(nt_kind(nt, d->node)) || class_def_opens_frame(nt, d->node))) return 0;
   int k = elab_header_class(c, d->node, NULL, NULL);
-  if (k < 0 || comp_class_anonymous(c, k)) return 0;
+  /* (`Gen = Module.new`: its name is the constant's from the write on) */
+  if (k < 0 || (nt_kind(nt, d->node) == NK_ConstantWriteNode ? (int)nt_int(nt, d->node, "class_new_anonymous", 0) : comp_class_anonymous(c, k))) return 0;
   *out = (CtNamed){ k, class_ruby_name(c, k), comp_class_is_module(c, &c->classes[k]) };
   /* (a builtin the program reopens) */
   if (is_builtin_reopen(c->classes[k].name)) *out = (CtNamed){ -1, c->classes[k].name, is_builtin_module_name(c->classes[k].name) };
@@ -4364,7 +4366,8 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     return sc;
   }
   int site = f->site, blk = nt_clone_subtree(nt, f->block);
-  if (f->sg) nt_node_set_str(nt, dm, "name", "define_singleton_method");   /* (singleton_class.define_method, too) */
+  if (f->on) nt_node_set_str(nt, dm, "name", "define_method");
+  else if (f->sg) nt_node_set_str(nt, dm, "name", "define_singleton_method");   /* (singleton_class.define_method, too) */
   else if (f->passed) { nt_node_set_str(nt, dm, "name", "define_method"); nt_node_set_int(nt, dm, "attr_module_own", 1); nt_mark_builtin_call(nt, dm); }
   else nt_node_set_str(nt, dm, "name", nt_str(nt, site, nt_int(nt, site, "define_method_name", 0) ? "dm_name" : "name"));
   if (f->lam) {   /* `define_method(:name, -> { })`: the lambda stays the argument */
@@ -4374,7 +4377,30 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
   }
   else nt_node_set_ref(nt, dm, "block", blk);
   if (!f->passed) ct_bind_fx(b, c, list, f, blk);
-  return dm;
+  if (!f->on) return dm;
+  /* (`Gen.define_method(:name) { }`: in a class_eval of it, whose block stands a level deeper) */
+  int k = -1, ce = ct_node_at(nt, "CallNode", call), cb = ct_node_at(nt, "BlockNode", call), cs = ct_node_at(nt, "StatementsNode", call);
+  for (const char *p = f->on; *p; ) {
+    const char *q = strstr(p, "::");
+    size_t l = q ? (size_t)(q - p) : strlen(p);
+    char *seg = sp_xmalloc(l + 1);
+    memcpy(seg, p, l); seg[l] = 0;
+    int cp = ct_node_at(nt, "ConstantPathNode", call);
+    nt_node_set_str(nt, cp, "name", seg);
+    nt_node_set_ref(nt, cp, "parent", k);
+    free(seg);
+    k = cp;
+    p = q ? q + 2 : p + l;
+  }
+  odf_deepen(nt, blk, 0);
+  nt_node_set_arr(nt, cs, "body", &dm, 1);
+  nt_node_set_ref(nt, cb, "parameters", -1);
+  nt_node_set_ref(nt, cb, "body", cs);
+  nt_node_set_str(nt, ce, "name", "class_eval");
+  nt_node_set_ref(nt, ce, "receiver", k);
+  nt_node_set_ref(nt, ce, "arguments", -1);
+  nt_node_set_ref(nt, ce, "block", cb);
+  return ce;
 }
 
 /* The statements text effect f's code becomes in class body frame's (class

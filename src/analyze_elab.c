@@ -36757,8 +36757,36 @@ int elab_builtin_class_stays(Compiler *c, const char *name) {
   if ((fin && fin->removed) || r->fin_calls) return 0;
   return !elab_source_writes_const(c, name, 0) && !lr_tree_writes_const(c->nt, name) && !elab_consts_by_value(c, 1);
 }
-/* See analyze.h. */
-int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
+/* The class or module body around a bare write of a constant (a header, `X = v`): the header's node, -1 at a file's top
+   level, -2 for a write by a path or one in a `class << x` */
+static int lr_write_body(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  NodeKind k = nt_kind(nt, w);
+  if (nt_is_class_or_mod_kind(k) ? nt_kind(nt, nt_ref(nt, w, "constant_path")) != NK_ConstantReadNode : k != NK_ConstantWriteNode) return -2;
+  for (int a = par[w]; a >= 0; a = par[a]) {
+    if (nt_kind(nt, a) == NK_SingletonClassNode) return -2;
+    if (nt_is_class_or_mod_kind(nt_kind(nt, a))) return a;
+  }
+  return -1;
+}
+/* Do the bare writes a and b of one constant name write it in two scopes: bodies of two classes the walk knows, a body
+   and a file's top level, or two plain top-level headers of names nothing but headers writes? */
+static int lr_writes_other_scope(Compiler *c, int a, int b) {
+  int ha = lr_write_body(c, a), hb = lr_write_body(c, b);
+  if (ha == hb || ha == -2 || hb == -2) return 0;
+  int ka = ha < 0 ? LR_MAIN : elab_header_class(c, ha, NULL, NULL), kb = hb < 0 ? LR_MAIN : elab_header_class(c, hb, NULL, NULL);
+  if (ha < 0 || hb < 0) {   /* (`class Object; Gen = 1; end` writes the top level's) */
+    int h = ha < 0 ? hb : ha, k = ha < 0 ? kb : ka;
+    const char *n = lr_written_name(c->nt, nt_ref(c->nt, h, "constant_path"));
+    return k >= 0 ? k != comp_core_class(c, CORE_OBJECT) : lr_top_plain_header(c, h) && n && !sp_streq(n, "Object") && !elab_source_values_const(c, n);
+  }
+  if (ka >= 0 && kb >= 0) return ka != kb;
+  const char *na = lr_written_name(c->nt, nt_ref(c->nt, ha, "constant_path")), *nb = lr_written_name(c->nt, nt_ref(c->nt, hb, "constant_path"));
+  return lr_top_plain_header(c, ha) && lr_top_plain_header(c, hb) && na && nb && !sp_streq(na, nb) &&
+         !elab_source_values_const(c, na) && !elab_source_values_const(c, nb);
+}
+static int lr_const_only_by(Compiler *c, const char *name, const LrDef *d, int scoped) {
   LoadRecord *r = lr_get(c);
   const NodeTable *nt = c->nt;
   if (!d || d->node < 0 || !name) return 0;
@@ -36781,7 +36809,7 @@ int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
                        (dtop && elab_header_class(c, (w), NULL, NULL) == LR_UNKNOWN_CLASS && \
                         nt_kind(nt, (w)) == nt_kind(nt, d->node) && lr_top_plain_header(c, (w))))))
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0))
-    if (!LR_ONLY_D(r->srcw[i].node)) return 0;
+    if (!LR_ONLY_D(r->srcw[i].node) && !(scoped && lr_writes_other_scope(c, d->node, r->srcw[i].node))) return 0;
   /* (the tree as it stands: a pass lowers a literal const_set to a write) */
   int nk = 0;
   const NodeKind *kinds = elab_const_write_kinds(&nk);
@@ -36790,12 +36818,15 @@ int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
     const int *v = nt_nodes_of_kind(nt, kinds[q], &n);
     for (int i = 0; i < n; i++) {
       const char *w = lr_const_written(nt, v[i]);
-      if (w && sp_streq(w, name) && !LR_ONLY_D(v[i])) return 0;
+      if (w && sp_streq(w, name) && !LR_ONLY_D(v[i]) && !(scoped && lr_writes_other_scope(c, d->node, v[i]))) return 0;
     }
   }
 #undef LR_ONLY_D
   return !lr_call_writes_const_in_tree(r, nt, NULL, name, 0) && !elab_consts_by_value(c, 1);
 }
+/* See analyze.h. */
+int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) { return lr_const_only_by(c, name, d, 0); }
+int elab_const_written_only_by_in_scope(Compiler *c, const char *name, const LrDef *d) { return lr_const_only_by(c, name, d, 1); }
 
 static void lr_final_index(Compiler *c);
 static int lr_consts_by_value(Compiler *c, int unheld, int arms);

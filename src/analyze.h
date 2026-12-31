@@ -1727,6 +1727,9 @@ int elab_builtin_class_stays(Compiler *c, const char *name);   /* `name` is the 
    own (Math::PI) is no write, and is the caller's to rule out
    (elab_scopes_hold_builtin_consts). */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d);
+/* ...or by writes of a constant of the name in another scope (`K::Gen` beside `Made::Gen`): for a caller that asks what the
+   read finds at its point, not what a later one does */
+int elab_const_written_only_by_in_scope(Compiler *c, const char *name, const LrDef *d);
 /* Does a send of a name the run gives have to raise NotImplementedError
    where it reaches remove_const, const_set or an eval of a String? The
    record leaves such a send out of a constant's finality (lr_final_index),

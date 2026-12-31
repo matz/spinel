@@ -997,8 +997,10 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   }
   char frame[320];
   NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
-  if (ok == NK_DefNode) {
-    const char *mn = nt_str(nt, owner, "name");
+  if (ok == NK_DefNode && nt_str(nt, owner, "bt_frame")) { snprintf(frame, sizeof frame, "%s", nt_str(nt, owner, "bt_frame")); blocks += !blocks; }
+  else if (ok == NK_DefNode) {
+    const char *mn = nt_str(nt, owner, "bt_name");   /* (the method it is a copy of: desugar_block_to_class_eval) */
+    if (!mn) mn = nt_str(nt, owner, "name");
     if (!mn) mn = "";
     int copied = strncmp(mn, "__main ", 7) == 0;   /* (a copy of a top-level def, main's or a class's: tpo_copies) */
     if (copied) mn += 7;

@@ -572,7 +572,6 @@ typedef struct {
   sp_RbVal main;         /* the top-level self; a GC root */
   FxCtl ctl;
   sp_RbVal ctl_val;      /* the value that the jump carries; a GC root */
-  sp_RbVal console;      /* IO.console: the terminal, once opened; a GC root (file.c) */
   sp_RbVal popens;       /* IO.popen: the pid of each open child by its IO, a Hash or nil; a GC root (global.c) */
   const void *ctl_target;   /* FX_CTL_RETURN: a FxFrame; FX_CTL_BREAK_BLOCK: a FxBlock */
   uint64_t serial;       /* the last FxFrame.serial */

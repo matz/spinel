@@ -7209,6 +7209,10 @@ static int method_noinline_sjlj(Compiler *c, Scope *s) {
    subclass's own methods check it in their prologue. */
 static int ctor_cls_id(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return cid;
+  /* (one whose method may give the object accessors of its own is of that singleton class from the start, and the
+     statement sets its bit: a boxed value holds its object's class id as it was boxed) */
+  for (int k = 0; c->n_self_attrs && k < c->nclasses; k++)
+    if (c->classes[k].sg_self == 2 && (k == cid || c->classes[k].is_singleton_of == cid + 1)) return k;
   return c->classes[cid].is_singleton_of ? c->classes[cid].is_singleton_of - 1 : cid;
 }
 
@@ -7295,15 +7299,19 @@ static int sg_parent_answers_as_object(Compiler *c, int par, const char *n) {
    object's creation). */
 static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
   const char *n = s->name;
+  /* (boxed as the parent's own, not as what the object may become: sp_sg_box_obj) */
+  const char *bx = c->classes[s->class_id].sg_self == 2 ? "(sp_box_obj)" : "sp_box_obj";
   int poly = s->ret == TY_POLY, none = s->nparams == 0, rec = c->classes[par].is_struct || c->classes[par].is_data;
   const char *bo = poly ? "sp_box_bool(" : "", *bc = poly ? ")" : "";
   if (none && (poly || s->ret == TY_STRING) && (sp_streq(n, "inspect") || sp_streq(n, "to_s"))) {
     /* the boxed dispatch on the parent's id renders it as the parent does */
-    buf_printf(out, "%ssp_poly_%s_box(sp_box_obj((void *)self, %d))%s", poly ? "" : "sp_poly_as_strbuf(", n, par, poly ? "" : ")");
+    buf_printf(out, "%ssp_poly_%s_box(%s((void *)self, %d))%s", poly ? "" : "sp_poly_as_strbuf(", n, bx, par, poly ? "" : ")");
     return 1;
   }
-  if (none && (poly || (s->ret == TY_INT && !method_ret_is_oint(s))) && sp_streq(n, "hash")) {
-    buf_printf(out, "%ssp_rbval_hash_key(sp_box_obj((void *)self, %d))%s", poly ? "sp_box_int(" : "", par, bc);
+  /* (an accessor's own `hash` may be nil, which another singleton def's int cannot) */
+  int oh = c->classes[s->class_id].sg_self == 2 && s->ret == TY_INT && method_ret_is_oint(s);
+  if (none && (poly || oh || (s->ret == TY_INT && !method_ret_is_oint(s))) && sp_streq(n, "hash")) {
+    buf_printf(out, "%ssp_rbval_hash_key(%s((void *)self, %d))%s", poly ? "sp_box_int(" : oh ? "sp_oint_of(" : "", bx, par, oh ? ")" : bc);
     return 1;
   }
   if (!poly && s->ret != TY_BOOL) return 0;
@@ -7357,6 +7365,11 @@ static void emit_cls_visible_fn(Compiler *c, Buf *b) {
     if (v != k) buf_printf(b, "  case %d: return %d;\n", k, v);
   }
   buf_puts(b, "  default: return k;\n  }\n}\n");
+  if (!c->n_self_attrs) return;
+  /* (every such struct begins with the class id and the bits: emit_class_struct) */
+  buf_puts(b, "static uint32_t *sp_sg_bits(void *o, int k){\n  struct { sp_int cls_id; uint32_t sgdefs; } *h = o;\n  switch(k){\n ");
+  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].sg_self == 2) buf_printf(b, " case %d:", k);
+  buf_puts(b, " return &h->sgdefs;\n  default: return NULL;\n  }\n}\n");
 }
 /* Does an object of the program have singleton methods (a synthesized singleton class)? */
 static int program_has_singleton_class(Compiler *c) {
@@ -15719,6 +15732,7 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
   if (ci->nsub_root > 0) buf_printf(b, "  union { %s nbase; sp_int cls_id; };\n", c->classes[ci->nsub_root - 1].c_struct);
   else buf_puts(b, "  sp_int cls_id;\n");
   if (ci->cext_layout) buf_puts(b, "  void *cext_data;\n  const rb_data_type_t *cext_type;\n");  /* runtime class tag for virtual dispatch */
+  if (sg_self_family(c, cid)) buf_puts(b, "  uint32_t _sp_sgdefs;   /* which statements gave the object accessors of its own */\n");
   /* the nil bytes of the Integer / Float ivars that can hold nil (byte i:
      ivar i is nil); sized for the whole hierarchy so the fields after it
      sit at one offset in every struct of it (class_nilbyte_count) */
@@ -15875,7 +15889,7 @@ static void emit_ivar_nil_inits_from(Compiler *c, Buf *b, ClassInfo *ci, int fro
       if (k >= 0 && ivar_has_nilbit(c, cid, i)) buf_printf(b, "%s%siv__nilb[%d] = 1%s", lead, lv, k, term);
     }
   }
-  if (sg_def_bits(c, cid)) buf_printf(b, "%s%s_sp_sgdefs = 0%s", lead, lv, term);
+  if (sg_def_bits(c, cid) || sg_self_family(c, cid)) buf_printf(b, "%s%s_sp_sgdefs = 0%s", lead, lv, term);
   for (int i = from; i < ci->nivars; i++) {
     if (!comp_ivar_on(ci, i, IVS_INST)) continue;
     const char *name = iv_c(ci->ivars[i] + 1);  /* skip leading '@', mangle to a C field */
@@ -20314,6 +20328,8 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   int nmem = ci->is_struct && !exc && ci->ary_root <= 0 && !ranked && ci->nmembers <= niv ? ci->nmembers : -1;
   for (int j = 0; j < nmem && nmem >= 0; j++) if (!comp_ivar_on(ci, j, IVS_INST)) nmem = -1;
   if (nmem >= 0) flags |= 32 | (ci->is_data ? 64 : 0);
+  /* its objects keep names it does not declare in a table of their own */
+  if (ci->computed_ivar_set && !ci->is_value_type && !ci->is_data) flags |= 128;
   buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { ", i);
   if (comp_class_anonymous(c, i)) buf_printf(b, "NULL, &sp_class_assigned_name_%d, ", i);
   else if (marshal_nameless(c, i)) buf_puts(b, "NULL, NULL, ");
@@ -20393,9 +20409,27 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "  }\n"
     "  return o;\n"
     "}\n", SP_IVAR_UNSET_MARK);
+  /* the names in the object's table (sp_bivar_tbl_pairs), each after as many of the declared ivars as were set when it
+     was: those at pos, or past the npos declared ones */
+  int table = comp_any_computed_ivar_set(c);
+  if (table) buf_puts(b,
+    "static void sp_mar_w_table(sp_mar_buf *b, sp_PolyArray *a, sp_int pos, sp_int npos) {\n"
+    "  for (sp_int i = 0; a && i + 2 < a->len; i += 3) {\n"
+    "    sp_int cut = sp_PolyArray_get(a, i + 2).v.i;\n"
+    "    if (pos >= 0 ? cut != pos : cut >= 0 && cut < npos) continue;\n"
+    "    sp_mar_sym(b, sp_sym_to_s((sp_sym)sp_PolyArray_get(a, i).v.i)); sp_mar_w(b, sp_PolyArray_get(a, i + 1));\n"
+    "  }\n"
+    "}\n");
+  Buf tb_init = {0};
+  if (table) {
+    buf_puts(&tb_init, "  sp_SymPolyHash *_tb = d->flags & SP_MARC_TABLE ? (sp_SymPolyHash *)sp_ivtbl_get(p) : NULL;\n  ");
+    emit_root_ptr(&tb_init, "sp_PolyArray", 0, "_tb ? sp_bivar_tbl_pairs(_tb) : NULL", "\n");
+    buf_puts(&tb_init, "  sp_int _nt = _t0 ? _t0->len / 3 : 0, _nw = 0;\n");
+  }
   buf_printf(b,
     "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {\n"
     "  if (sp_mar_user_dump(b, cls_id, p)) return 1;\n"
+    "%s"
     "%s"
     "  const sp_mar_cls *d = cls_id >= 0 && cls_id < %d ? sp_mar_tab[cls_id] : NULL;\n"
     "  if (!d) return 0;\n"
@@ -20411,6 +20445,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "  int _ixv[d->niv > 0 ? d->niv : 1]; sp_int _niv = 0;\n"
     "  if (d->flags & SP_MARC_RANKED) _niv = d->order(p, _ixv);\n"
     "  else for (int j = 0; j < d->niv; j++) _niv += sp_mar_iv_set(&d->ivs[j], o);\n"
+    "%s"
     /* an Array, Hash or String subclass instance (#7449) is written as
        CRuby writes it (sp_mar_w_bsub): `C`, its class, its builtin's body
        (a String's bytes, then its encoding as an ivar), and its ivars after
@@ -20419,7 +20454,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     /* a Struct or Data: `S`, the class, each member's name and value (nil for one not set), under `I` with
        the instance variables that are not members where it has any set */
     "  if (d->flags & SP_MARC_REC) {\n"
-    "    sp_int _nx = 0;\n"
+    "    sp_int _nx = %s;\n"
     "    for (int j = d->nmem; j < d->niv; j++) _nx += sp_mar_iv_set(&d->ivs[j], o);\n"
     "    if (_nx) sp_mar_b(b, 'I');\n"
     "    sp_mar_b(b, 'S'); sp_mar_sym(b, nm); sp_mar_long(b, d->nmem);\n"
@@ -20432,36 +20467,53 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "      sp_mar_long(b, _nx);\n"
     "      for (int j = d->nmem; j < d->niv; j++) {\n"
     "        const sp_mar_iv *v = &d->ivs[j];\n"
-    "        if (sp_mar_iv_set(v, o)) { sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
+    "        if (sp_mar_iv_set(v, o)) {%s sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
     "      }\n"
+    "%s"
     "    }\n"
     "    return 1;\n"
     "  }\n"
     "  if (d->flags & SP_MARC_ARY)\n"
-    "    sp_mar_w_bsub(b, nm, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid), _niv);\n"
-    "  else if (d->flags & SP_MARC_EXC) sp_mar_w_exc_head(b, nm, p, _niv);\n"
-    "  else { sp_mar_b(b, 'o'); sp_mar_sym(b, nm); sp_mar_long(b, _niv); }\n"
+    "    sp_mar_w_bsub(b, nm, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid), _niv%s);\n"
+    "  else if (d->flags & SP_MARC_EXC) sp_mar_w_exc_head(b, nm, p, _niv%s);\n"
+    "  else { sp_mar_b(b, 'o'); sp_mar_sym(b, nm); sp_mar_long(b, _niv%s); }\n"
     "  if (d->flags & SP_MARC_RANKED)\n"
     "    for (sp_int k = 0; k < _niv; k++) {\n"
     "      const sp_mar_iv *v = &d->ivs[_ixv[k]];\n"
+    "%s"
     "      sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o));\n"
     "    }\n"
     "  else\n"
     "    for (int jj = 0; jj < d->niv; jj++) {\n"
     "      const sp_mar_iv *v = &d->ivs[d->ord ? d->ord[jj] : jj];\n"
-    "      if (sp_mar_iv_set(v, o)) { sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
+    "      if (sp_mar_iv_set(v, o)) {%s sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
     "    }\n"
+    "%s"
     /* (a Time subclass instance's Time ivars come after its own, sp_mar_w_bsub_end) */
     "%s"
     "  return 1;\n"
     "}\n",
     c->n_cext_extensions ? "  _sp_cext_marshal_check(cls_id, p);\n" : "",
+    /* an object whose class may be given accessors by its own method: one that has some is refused, any other is
+       written as its class's */
+    c->n_self_attrs ? "  { const uint32_t *on = sp_sg_bits(p, cls_id);\n"
+                      "    if (on && *on) sp_raise_cls(\"TypeError\", \"singleton can't be dumped\");\n"
+                      "    if (on) cls_id = sp_cls_visible(cls_id); }\n" : "",
     c->nclasses > 0 ? c->nclasses : 1, anon_load,
     any_anon ? (c->has_anonymous_classes
                 ? "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_display((sp_Class){cls_id})));\n"
                 : "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_to_s((sp_Class){cls_id})));\n") : "",
+    tb_init.p ? tb_init.p : "",
+    table ? "_nt" : "0",
+    table ? " sp_mar_w_table(b, _t0, _nw++, 0);" : "",
+    table ? "      sp_mar_w_table(b, _t0, -1, _nw);\n" : "",
+    table ? " + _nt" : "", table ? " + _nt" : "", table ? " + _nt" : "",
+    table ? "      sp_mar_w_table(b, _t0, _nw++, 0);\n" : "",
+    table ? " sp_mar_w_table(b, _t0, _nw++, 0);" : "",
+    table ? "  sp_mar_w_table(b, _t0, -1, _nw);\n" : "",
     program_has_timesub(c) ? "  if (d->flags & SP_MARC_ARY)\n"
                              "    sp_mar_w_bsub_end(b, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid));\n" : "");
+  free(tb_init.p);
   /* a value whose class is not the one the program's own code gives the ivar is refused: its field has no place for
      it, and an object's would read it as an object of that class */
   buf_puts(b,
@@ -20478,7 +20530,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
   buf_printf(b,
     "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv_boxed, int *ok) {\n"
     "  sp_PolyArray *iv = (sp_PolyArray *)iv_boxed.v.p;\n"
-    "  *ok = 1; (void)iv;\n"
+    "  int beside = *ok == SP_MAR_BESIDE; *ok = 1; (void)iv;\n"
     /* the first class of the name: the leftmost of the sorted names, unless
        an anonymous class ahead of it is assigned the name now */
     "  int found = -1, lo = 0, hi = %d;\n"
@@ -20513,11 +20565,12 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "      if (strcmp(nm, mn)) sp_raise_cls(\"TypeError\", sp_sprintf(\"struct %%s not compatible (:%%s for :%%s)\", name, nm, mn));\n"
     "    }\n"
     "  }\n"
-    "  if (d->niv > 0)\n"
+    "  if (d->niv > 0%s)\n"
     "    for (sp_int k = 0; k + 1 < iv->len; k += 2) {\n"
     "      const char *nm = sp_sym_to_s((sp_sym)sp_PolyArray_get(iv, k).v.i);\n"
     "      sp_RbVal val = sp_PolyArray_get(iv, k + 1);\n"
-    "      for (int j = 0; j < d->niv; j++) {\n"
+    "      int j = beside ? d->nmem : 0;\n"
+    "      for (; j < d->niv; j++) {\n"
     "        const sp_mar_iv *v = &d->ivs[j];\n"
     /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it) */
     "        if (strcmp(nm, sp_mar_pool + v->name) && !(j < d->nmem && !strcmp(nm, sp_mar_pool + v->name + 1))) continue;\n"
@@ -20536,13 +20589,18 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "%s"
     "        break;\n"
     "      }\n"
+    "%s"
     "    }\n"
     "  if (d->flags & SP_MARC_DATA) sp_gc_freeze(p);\n"
     "  return d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid);\n"
     "}\n",
-    nn, nn, nanon, anon_load, oarr_load,
+    nn, nn, nanon, anon_load, table ? " || (d->flags & SP_MARC_TABLE)" : "", oarr_load,
     any_rank ? "        else if (v->mark == 2) sp_ivar_rank((sp_ivrank *)(o + v->setoff), (sp_ivrank *)(o + d->ordoff), "
-               "sp_ivar_renumber, (int)*(sp_int *)(o + d->clsoff), p);\n" : "");
+               "sp_ivar_renumber, (int)*(sp_int *)(o + d->clsoff), p);\n" : "",
+    /* a name the class does not declare */
+    table ? "      if (j == d->niv && nm[0] == '@' && (d->flags & SP_MARC_TABLE))\n"
+            "        sp_bivar_store(d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid),\n"
+            "                     (sp_sym)sp_PolyArray_get(iv, k).v.i, val);\n" : "");
 }
 /* A class or module value in a Marshal stream is its name (`c`, or `m` for a
    module): sp_marshal_v.cls_name writes it, from the class tables the
@@ -20706,7 +20764,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
     "  int clsoff, ordoff, boxid; const sp_mar_iv *ivs; const unsigned short *ord;\n"
     "  int (*order)(void *, int *); int idoff; void *(*alloc)(void); sp_pool_ref pool; } sp_mar_cls;\n"
     "enum { SP_MARC_LOAD = 1, SP_MARC_EXC = 2, SP_MARC_ARY = 4, SP_MARC_RANKED = 8, SP_MARC_SGRAISE = 16,\n"
-    "       SP_MARC_REC = 32, SP_MARC_DATA = 64 };\n");
+    "       SP_MARC_REC = 32, SP_MARC_DATA = 64, SP_MARC_TABLE = 128 };\n");
   MarRows R; memset(&R, 0, sizeof R);
   Buf rows; memset(&rows, 0, sizeof rows);
   unsigned char *has = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1),
@@ -27077,6 +27135,7 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
   if (cplan_enum_subs_edited(c)) buf_puts(b, "  sp_enum_sub_edited = 1;\n");
   if (f->reopens_cv_builtin)      buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
   if (f->masquerade)              buf_puts(b, "  sp_cls_visible_fn = sp_cls_visible;\n");
+  if (c->n_self_attrs)            buf_puts(b, "  sp_obj_sg_bits_fn = sp_sg_bits;\n");
   if (cplan_rt_site(c, -1))       buf_puts(b, "  sp_obj_rtclass_fn = sp_obj_rtclass;\n");
   if (g_cgp.uses_marshal) {
     buf_puts(b,
@@ -31738,6 +31797,15 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
       buf_printf(b, "SPL(\"%s\")", qname ? qname : c->classes[i].name);
     }
     buf_puts(b, "};\n");
+    /* a boxed value carries its object's class id: where the emitters name the class of the object's type, one whose
+       objects are made of the singleton class (ctor_cls_id) is boxed as of that */
+    if (c->n_self_attrs) {
+      buf_puts(b, "static inline sp_RbVal sp_sg_box_obj(void *p, int k){switch(k){");
+      for (int i = 0; i < c->nclasses; i++)
+        if (c->classes[i].sg_self == 2) buf_printf(b, "case %d:k=%d;break;", c->classes[i].is_singleton_of - 1, i);
+      buf_puts(b, "default:break;}return sp_box_obj(p,k);}\n#define sp_box_obj(p,k) sp_sg_box_obj((void *)(p),(k))\n"
+                  "#define sp_box_nullable_obj(p,k) ({void *_sgp=(void *)(p);_sgp?sp_sg_box_obj(_sgp,(k)):sp_box_nil();})\n");
+    }
     buf_printf(b, "%s", g_ext_init_name ? "" : "static ");
     buf_puts(b, "const char *sp_class_to_s(sp_Class c){");
     if (c->nclasses > 0)

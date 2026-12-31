@@ -2120,7 +2120,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
        `word.gsub!(inflections.acronyms_underscore_regex) { ... }` fell to
        a static NoMethodError. */
     if (repr_as_ty(c, argv[0]) == TY_REGEX) dynre = 1;
-    /* a plain-String pattern: the same scan loop, matching by strstr (an
+    /* a plain-String pattern: the same scan loop, matching by byte count (an
        empty needle degenerates to the zero-width branch, like CRuby) */
     else if (repr_as_ty(c, argv[0]) == TY_STRING) strpat = 1;
     /* a pattern that is a Regexp or a String only at run time (an element
@@ -2295,15 +2295,13 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   if (tkm) { emit_indent(g_pre, g_indent); emit_kept_match(tkm, g_pre); buf_puts(g_pre, "\n"); }
   if (tsm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s_t%d = 0;\n", transform->match_decl ? "" : "int ", tsm); }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
-  if (polypat) {
+  if (polypat || strpat) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : ({ const char *_h = strstr(_t%d + _t%d, _t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, tre, re_next, tre, ts, tpos, ts, tpos, tnd, ts, tpos);
-  }
-  else if (strpat) {
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = ({ const char *_h = strstr(_t%d + _t%d, _t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, ts, tpos, tnd, ts, tpos);
+    buf_printf(g_pre, "sp_int _t%d = ", tm);
+    if (polypat) buf_printf(g_pre, "_t%d ? %s(_t%d, _t%d, _t%d) : ", tre, re_next, tre, ts, tpos);
+    buf_printf(g_pre, "({ const char *_h = sp_bytestr(_t%d + _t%d, (size_t)(_t%d - _t%d), _t%d, (size_t)_t%d); "
+                      "_h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
+               ts, tpos, tslen, tpos, tnd, tnl, ts, tpos);
   }
   else if (dynre) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(_t%d, _t%d, _t%d);\n", tm, re_next, tre, ts, tpos);

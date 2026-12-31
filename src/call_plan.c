@@ -1362,30 +1362,6 @@ static const char *cplan_class_builtin_name(Compiler *c, int cid) {
          ? c->classes[cid].name : cplan_builtin_name_of(c, cid);
 }
 
-/* Has a socket class cls the class method m, its own or IO's? No core table has a library's. */
-static int cplan_socket_class_answers(const char *cls, const char *m) {
-  static const struct { const char *cls, *m; } own[] = {
-    {"BasicSocket", "for_fd"}, {"BasicSocket", "do_not_reverse_lookup"}, {"BasicSocket", "do_not_reverse_lookup="},
-    {"IPSocket", "getaddress"}, {"TCPSocket", "gethostbyname"}, {"UNIXSocket", "pair"}, {"UNIXSocket", "socketpair"},
-    {"Socket", "accept_loop"}, {"Socket", "getaddrinfo"}, {"Socket", "gethostbyaddr"}, {"Socket", "gethostbyname"},
-    {"Socket", "gethostname"}, {"Socket", "getifaddrs"}, {"Socket", "getnameinfo"}, {"Socket", "getservbyname"},
-    {"Socket", "getservbyport"}, {"Socket", "ip_address_list"}, {"Socket", "pack_sockaddr_in"},
-    {"Socket", "pack_sockaddr_un"}, {"Socket", "pair"}, {"Socket", "sockaddr_in"}, {"Socket", "sockaddr_un"},
-    {"Socket", "socketpair"}, {"Socket", "tcp"}, {"Socket", "tcp_fast_fallback"}, {"Socket", "tcp_fast_fallback="},
-    {"Socket", "tcp_server_loop"}, {"Socket", "tcp_server_sockets"}, {"Socket", "udp_server_loop"},
-    {"Socket", "udp_server_loop_on"}, {"Socket", "udp_server_recv"}, {"Socket", "udp_server_sockets"},
-    {"Socket", "unix"}, {"Socket", "unix_server_loop"}, {"Socket", "unix_server_socket"},
-    {"Socket", "unpack_sockaddr_in"}, {"Socket", "unpack_sockaddr_un"},
-  };
-  if (!io_super_name(cls) || sp_streq(cls, "File")) return 0;
-  for (const char *k = cls; k; k = io_super_name(k)) {
-    if (sp_streq(k, "IO")) return core_class_value_answers(k, m);
-    for (size_t i = 0; i < sizeof own / sizeof *own; i++)
-      if (sp_streq(own[i].cls, k) && sp_streq(own[i].m, m)) return 1;
-  }
-  return 0;
-}
-
 /* Does a class value (a call's receiver recv, typed Class) answer `name`
    with a method of CRuby's before Object's instance method: its class's
    singleton chain (File.basename), or Class's and Module's own? A constant
@@ -1418,7 +1394,10 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
      keyword_init?) ahead of Object's and Kernel's methods */
   int rci = recv >= 0 ? record_recv_class(c, recv) : -1;
   if (rci >= 0 && elab_record_cmethod(c, rci, name)) return 1;
-  if (!own && bn && cplan_socket_class_answers(bn, name)) return 1;
+  if (!own && bn) {
+    BuiltinSingleton sg = builtin_singleton(bn, name, BSG_CHAIN);
+    if (sg.owner || sg.undefines) return 1;
+  }
   if (own || !bn || !(is_builtin_class_name(bn) || is_builtin_module_const_name(bn)))
     return (!bn && !own && builtin_cmethod_known_any(name)) || core_class_value_answers("Class#", name) || core_class_value_answers("Module#", name);
   /* (a module of the table with no class id, Process or GC, has its singleton methods in the arity rows) */
@@ -2391,10 +2370,10 @@ int exc_class_defines(Compiler *c, int id, const char *name) {
    chain is static: a reopening continues at the builtin above it
    (NoMethodError's at NameError's). */
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci) {
-  int seen = 0;
-  for (int i = 0; builtin_ancestor_at(from, i); i++) {
-    const char *a = builtin_ancestor_at(from, i);
-    if (!seen) { seen = sp_streq(a, from); if (!seen || !inclusive) continue; }
+  if (!builtin_table_known(from)) return -1;
+  for (int i = inclusive ? -1 : 0; ; i++) {
+    const char *a = i < 0 ? from : builtin_ancestor_above_at(from, i);
+    if (!a) break;
     int rci = comp_builtin_class_named(c, a);
     if (rci < 0 || rci == skip_ci || !class_is_exc_reopen(c, rci)) continue;
     int mi = call_target(c, -1, rci, "initialize", 0, NULL);
@@ -4011,8 +3990,8 @@ static int exc_super_method(Compiler *c, int id, const Scope *s, const char *nam
   int self;
   const char *root = comp_super_builtin_root(c, s->class_id, &self);
   if (!root || !is_exc_name(root)) return -1;
-  for (int i = self ? 1 : 0; builtin_ancestor_at(root, i); i++) {
-    const char *ancestor = builtin_ancestor_at(root, i);
+  const char *ancestor;
+  for (int i = 0; (ancestor = self ? builtin_ancestor_above_at(root, i) : builtin_ancestor_at(root, i)); i++) {
     if (!is_exc_name(ancestor)) continue;
     int k = comp_builtin_class_named(c, ancestor);
     if (k < 0 || k == s->class_id || !class_is_exc_reopen(c, k)) continue;
@@ -5258,7 +5237,13 @@ static void cplan_descendant_call(Compiler *c, int call, int cid, const char *na
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   int reader = !cmeth && call_attr_target(c, -1, cid, name, CT_ATTR, NULL);
-  for (int i = 0; i < nd; i++) {
+  /* (where objects can be given accessors: the class cid's own objects with them become (sg_self) is named first, as
+     a receiver known to be no subclass's has that arm alone, then a class that has objects, as the others have none) */
+  for (int k = c->n_self_attrs && !cmeth ? 0 : 2 * nd; k < 3 * nd; k++) {
+    int i = k % nd;
+    const ClassInfo *ci = &c->classes[ds[i]];
+    if (k < nd ? ci->sg_self != 2 || ci->parent != cid || !c->classes[cid].instantiated :
+        k < 2 * nd && !(ci->instantiated && (ci->sg_self != 2 || c->classes[ci->parent].instantiated))) continue;
     int mi = call_target(c, call, ds[i], name, reader ? 0 : CT_OWN | (cmeth ? CT_CMETHOD : 0), NULL);
     if (mi < 0) continue;
     cplan_set(p, mi, cid, cmeth ? UC_CMETH : UC_INST,
@@ -12817,9 +12802,12 @@ static int ver_first_stmt(const NodeTable *nt, int stmts);
 
 /* The selector made by conditional def lowering uses positive arm
    numbers. Before any definition runs the slot has no arm selected. */
-/* (the selector global the first arm of dispatcher def `def` tests) */
+/* (the selector global the first arm of dispatcher def `def` tests: a method_missing's arms may stand after the
+   __mm_why_enter its body was given) */
 static const char *disp_arms_selector(const NodeTable *nt, int def) {
-  int first = ver_first_stmt(nt, nt_ref(nt, def, "body"));
+  int body = nt_ref(nt, def, "body"), first = ver_first_stmt(nt, body), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n > 1 && nt_kind(nt, first) == NK_CallNode && sp_streq(nt_str(nt, first, "name"), "__mm_why_enter")) first = st[1];
   int predicate = nt_ref(nt, first, "predicate");
   int selector = nt_ref(nt, predicate, "receiver");
   return nt_kind(nt, selector) == NK_GlobalVariableReadNode ? nt_str(nt, selector, "name") : NULL;
@@ -13398,7 +13386,7 @@ int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const c
     /* an undef here hides a lower root's method of that name; a Kernel reopening's defs land in Object's table */
     CplanPresence pr;
     PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-    if (pr.undef) return -1;
+    if (pr.undef || (id >= 0 && cplan_undef_at(c, id, k, qm) == 1)) return -1;
     if (pk != PR_ABSENT && pr.table) {
       if (cid >= 0) bcls = refl_builtin_root(c, cid);
       if (!root_guard_admits(c, k, qm, bcls)) return -1;
@@ -14485,6 +14473,11 @@ static int class_value_allocate_site(Compiler *c, int id) {
   }
   return 1;
 }
+/* See call_plan.h. */
+int cplan_builds_own_class(Compiler *c, int id) {
+  int oc = allocate_on_own_class(c, id);
+  return oc >= 0 && !class_is_exc_subclass(c, oc);
+}
 static int class_overrides_allocate(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 1;
@@ -14494,7 +14487,7 @@ int cplan_class_value_allocate(Compiler *c, int id) { return class_value_allocat
 /* See call_plan.h. */
 int cplan_class_value_allocate_own(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && class_value_allocate_site(c, id) && class_overrides_allocate(c);
+  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && !cplan_builds_own_class(c, id) && class_value_allocate_site(c, id) && class_overrides_allocate(c);
 }
 /* See call_plan.h. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags) {
@@ -16040,7 +16033,7 @@ int cplan_builtin_removed(Compiler *c, int id, int cls, const char *name) {
   if (id < 0 || cls < 0 || cls >= c->nclasses || !cplan_builtin_may_remove(c, name)) return 0;
   const char *cn = c->classes[cls].name, *a;
   if (!cn || !is_builtin_reopen(cn) || !builtin_owns_instance_method(cn, name) || !elab_own_has_undef(c, cls, name)) return 0;
-  for (int k = 1; (a = builtin_ancestor_at(cn, k)); k++) if (builtin_owns_instance_method(a, name)) return 0;
+  for (int k = 0; (a = builtin_ancestor_above_at(cn, k)); k++) if (builtin_owns_instance_method(a, name)) return 0;
   /* (in a block or a method body too, as an undef is proved there: cplan_undef_proved) */
   const LrDef *d = NULL;
   int o = method_at_call(c, id, cls, name, &d, NULL);
@@ -32786,7 +32779,7 @@ int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
     const char *cn = view_swap_name(c, id);
     int blk = nt_ref(c->nt, id, "block");
     return recv >= 0 && cn && (blk < 0 || (is_tap_alias(cn) && nt_kind(c->nt, blk) == NK_BlockNode)) && !sp_streq(cn, "singleton_class") && !sp_streq(cn, "public_instance_method") &&
-           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && cplan_class_value_falls_back(c, id, cn);
+           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && !cplan_builds_own_class(c, id) && cplan_class_value_falls_back(c, id, cn);
   }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
   int cid = ty_object_class(rt), nd = 0;
@@ -33805,13 +33798,6 @@ int cplan_onum_nil_program_target(Compiler *c, int id, TyKind rt, const char *na
   return nmi;
 }
 
-/* nil's answer to respond_to?(name) by a method or visibility reopening of the
-   program's: the first of NilClass, Object (a top-level def is a private
-   Object method until a word at the call makes it public), Kernel and
-   BasicObject that defines it (or declares visibility on a builtin method
-   NilClass answers) answers, true when public or include_all is set (a literal
-   `true` 2nd argument); -1 when none of them defines, undefines, or re-marks
-   it. */
 /* Does class k have an attr reader of name, or a writer of name's base (`aw=`)? */
 static int cplan_attr_names(Compiler *c, int k, const char *name) {
   if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
@@ -33821,28 +33807,132 @@ static int cplan_attr_names(Compiler *c, int k, const char *name) {
   memcpy(base, name, n - 1); base[n - 1] = 0;
   return call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL) != 0;
 }
+/* Does a true top-level def (cls == LR_MAIN, not a hoisted module Kernel def)
+   stand after Object's undef_method for `name`, restoring the method on Object?
+   register_undefs keeps `name` in Object.undefs because a top-level def has
+   cls == LR_MAIN != CORE_OBJECT. */
+static int nil_top_def_beats_obj_undef(Compiler *c, int call, int oc, const char *name) {
+  if (call >= 0 && elab_point_of(c, call).region >= 0)
+    return elab_main_def_live_at(c, call, name) == 1;
+  ElabVersion mvs[VER_MAX_ARMS], ovs[VER_MAX_ARMS];
+  int mn = elab_history_versions(c, -1 /* main */, 0, name, mvs, VER_MAX_ARMS);
+  if (mn <= 0) return 0;
+  LoadPoint mdef = { -1, -1, -1 };
+  for (int i = 0; i < mn; i++) {
+    const LrDef *v = mvs[i].v;
+    if (v->kind != LR_DEF && v->kind != LR_ALIAS) continue;
+    if (v->unplaced || v->body || v->may) continue;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region >= 0 && (mdef.region < 0 || elab_cmp(mdef, p) == PROG_BEFORE)) mdef = p;
+  }
+  if (mdef.region < 0) return 0;
+  int on = elab_history_versions(c, oc, 0, name, ovs, VER_MAX_ARMS);
+  if (on < 0) return 0;
+  for (int i = 0; i < on; i++) {
+    const LrDef *v = ovs[i].v;
+    if (v->kind != LR_UNDEF) continue;
+    if (v->unplaced || v->body) return 0;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region < 0 || elab_cmp(p, mdef) != PROG_BEFORE) return 0;
+  }
+  return 1;
+}
+/* Has NilClass's own builtin method `name` been proved removed at `call`
+   without restoration (so lookup falls through past NilClass to Object)? */
+static int nil_own_builtin_removed(Compiler *c, int call, int nk, const char *name) {
+  if (nk < 0) return 0;
+  if (!name_list_has(c->classes[nk].removes, c->classes[nk].nremoves, name) &&
+      !elab_own_has_undef(c, nk, name))
+    return 0;
+  if (call < 0)
+    return name_list_has(c->classes[nk].removes, c->classes[nk].nremoves, name) != 0;
+  int framed = elab_plan_enter(c, call), removed = 0;
+  LoadPoint p = elab_point_of(c, call);
+  int made = p.region < 0 && !elab_in_method_body(c, call);
+  if (made) p = elab_point_from(c, call);
+  LrDef rm = { .kind = LR_REMOVE };
+  if (p.region >= 0) {
+    if (!made && cplan_runs_once(c, call)) {
+      LoadPoint pd = elab_point_done(c, call);
+      removed = elab_own_removed_at(c, nk, name, p) &&
+                (pd.region < 0 || elab_own_removed_at(c, nk, name, pd));
+    }
+    else {
+      removed = elab_own_removed_at(c, nk, name, p) &&
+                !elab_method_recorded_after(c, nk, name, p) &&
+                !elab_mixin_brings_after(c, nk, name, &rm, p);
+    }
+  }
+  else if (elab_in_method_body(c, call)) {
+    int def = cplan_enclosing_def(c, call);
+    LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+    if (dp.region >= 0 && elab_own_removed_at(c, nk, name, dp) &&
+        !elab_method_recorded_after(c, nk, name, dp))
+      removed = !elab_mixin_brings_after(c, nk, name, &rm, dp);
+  }
+  if (framed) elab_plan_leave(c);
+  return removed;
+}
+/* Answer for a live top-level def of `name` on Object at `call` (1 public,
+   ia non-public), or -1 if no live top-level def answers here. */
+static int nil_top_def_responds(Compiler *c, int call, int oc, const char *name, int ia, int after_undef, int vis_override) {
+  if (call_target(c, -1, -1, name, CT_TOP, NULL) < 0 || cplan_top_def_absent(c, call, name))
+    return -1;
+  if (after_undef && !nil_top_def_beats_obj_undef(c, call, oc, name))
+    return -1;
+  int tv = vis_override >= 0 ? vis_override : cplan_top_def_vis(c, call, name);
+  if (tv < 0 && oc >= 0 && after_undef)
+    tv = cplan_method_vis(c, call, oc, name, 0, NULL);
+  return tv == SP_VIS_PUBLIC ? 1 : ia;
+}
+/* nil's answer to respond_to?(name) by a method or visibility reopening of the
+   program's: the first of NilClass, Object (a top-level def is a private
+   Object method until a word at the call makes it public), Kernel and
+   BasicObject that defines it (or declares visibility on a builtin method
+   NilClass answers) answers, true when public or include_all is set (a literal
+   `true` 2nd argument); -1 when none of them defines, undefines, or re-marks
+   it. */
 int cplan_nil_program_responds(Compiler *c, int call, const char *name, int include_all) {
   static const int owners[] = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
-  /* an undef on NilClass or Object (above the first definer) hides the
-     lower owners' method */
-  int nk = comp_core_class(c, CORE_NILCLASS);
-  CplanPresence npr = { 0 };
-  if (nk >= 0) cplan_presence(c, call, nk, 0, name, &npr);
-  if (npr.undef) return 0;
   int ia = include_all < 0 ? 2 : include_all;
-  int vis_override = -1;
+  int nk = comp_core_class(c, CORE_NILCLASS);
+  int nil_removed = 0, vis_override = -1;
   /* NilClass's own public methods (CRuby's NilClass.public_instance_methods
      false): one sits below every program method of Object, Kernel and
      BasicObject, so a top-level `def to_a` leaves nil's answer true, unless
-     NilClass itself closed its visibility. */
+     NilClass changed its visibility or removed the builtin before `call`. */
   for (int i = 0; owners[i] >= 0; i++) {
     if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) {
-      int v = vis_override >= 0 ? vis_override : SP_VIS_PUBLIC;
-      return v == SP_VIS_PUBLIC ? 1 : ia;
+      if (!nil_own_builtin_removed(c, call, nk, name))
+        return vis_override < 0 || vis_override == SP_VIS_PUBLIC ? 1 : ia;
+      nil_removed = 1;
     }
     int k = comp_core_class(c, owners[i]);
+    /* an undef on NilClass, Object, Kernel or BasicObject (above the first
+       definer) hides any method from lower owners; on Object, a live
+       top-level def placed after Object's undef still answers */
     if (k >= 0) {
-      /* (an attr reader or writer whose call's value is used has no method of the table: its attr row says) */
+      int und = 0;
+      if (owners[i] == CORE_NILCLASS) {
+        /* NilClass's parent is Object, so only check NilClass's own undefs here;
+           Object's undefs are checked on the next iteration, after NilClass's
+           own builtin methods (like #to_s). */
+        if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, name))
+          und = call < 0 || cplan_undef_at(c, call, k, name) != 0;
+      }
+      else {
+        CplanPresence pr = { 0 };
+        cplan_presence(c, call, k, 0, name, &pr);
+        und = pr.undef || (call >= 0 && cplan_undef_at(c, call, k, name) == 1);
+      }
+      if (und) {
+        if (owners[i] == CORE_OBJECT) {
+          int tr = nil_top_def_responds(c, call, k, name, ia, 1, vis_override);
+          if (tr >= 0) return tr;
+        }
+        return 0;
+      }
+      /* An attr reader or writer can have an attr row without a method entry. */
       if (call_target(c, call, k, name, CT_REACH, NULL) >= 0 || cplan_attr_names(c, k, name)) {
         if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
         int v = vis_override >= 0 ? vis_override : cplan_method_vis(c, call, k, name, 0, NULL);
@@ -33854,11 +33944,12 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
         if (at >= 0) vis_override = kv;
       }
     }
-    if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0) {
-      int v = vis_override >= 0 ? vis_override : cplan_top_def_vis(c, call, name);
-      return v == SP_VIS_PUBLIC ? 1 : ia;
+    if (owners[i] == CORE_OBJECT) {
+      int tr = nil_top_def_responds(c, call, k, name, ia, 0, vis_override);
+      if (tr >= 0) return tr;
     }
   }
+  if (nil_removed && !builtin_answers_ahead_of("Object", name, NULL)) return 0;
   if (vis_override >= 0 && (is_nil_method(name) || builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), name, NULL)))
     return vis_override == SP_VIS_PUBLIC ? 1 : ia;
   return -1;
@@ -43784,18 +43875,24 @@ static int rto_check_builtin(Compiler *c, int id, int recv, TyKind rt, const cha
   };
   if (recv < 0 || ty_is_object(rt) || rt == TY_CLASS || ty_is_untyped(rt)) return 0;
   if (rt == TY_IO) {
-    static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
-    for (int u = 0; roots[u] >= 0; u++) {
-      int k = comp_core_class(c, roots[u]);
-      if (k < 0 || call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
-      CplanPresence rpr;
-      cplan_table_presence(c, k, 0, qm, &rpr);
-      if (rpr.vis == SP_VIS_PUBLIC) { *yes_out = 1; return 1; }
-      if (!foldable) return -1;
-      *yes_out = include_all;
-      return 1;
-    }
-    return -1;
+    /* The shared IO handle may reach a class-specific method or undef.
+       Where it does, leave the answer to the runtime dispatch. */
+    CplanIOArms io = cplan_io_arms(c, id, qm, IO_RESPONDS);
+    int own = io.n > 0 || io.has_undef;
+    free(io.arm);
+    if (own) return -1;
+    int rv = root_reopen_method_vis(c, id, -1, qm, "IO");
+    if (rv < 0) return -1;
+    if (rv == SP_VIS_PUBLIC || (foldable && include_all)) { *yes_out = 1; return 1; }
+    if (!foldable) return -1;
+    /* A non-public root method can still be hidden by a public builtin. */
+    static const char *const io_builtin_cls[] = {
+      "File", "File::Stat", "TCPServer", "UDPSocket", "UNIXServer", "Socket", NULL
+    };
+    for (int i = 0; io_builtin_cls[i]; i++)
+      if (builtin_answers_ahead_of(io_builtin_cls[i], qm, "Object")) return -1;
+    *yes_out = 0;
+    return 1;
   }
   {
     int bv = rt == TY_BOOL, rv = -1;
@@ -44111,6 +44208,11 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
         resolved = 1;
       }
     }
+  }
+  if (resolved && recv >= 0 && rt == TY_NIL) {
+    int nr = cplan_nil_program_responds(c, id, qm, foldable ? include_all : -1);
+    if (nr == 0 || nr == 1) yes = nr;
+    else if (nr == 2) return rto;
   }
   /* (a nullable pointer receiver — object, Exception, Time subclass, or nil-fact-tracked
      pointer — may hold nil, whatever branch resolved the non-nil answer) */

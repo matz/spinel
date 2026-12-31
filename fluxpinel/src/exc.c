@@ -28,12 +28,13 @@ static int fx_is_exc_class(const FxClass *k) {
   return 0;
 }
 
-/* The runtime asks for the superclass of a class of the program by name:
-   a class of Fluxpinel, else a class of the kernel. */
+/* The runtime asks for the superclass of an exception class of the program by
+   name: a class of Fluxpinel, else a class of the kernel. Another class has no
+   answer: the runtime reads an object of a class with one as an exception. */
 static const char *fx_exc_parent(const char *name) {
   FX_ANCESTRY_LOCK();
   FxClass *k = fx_class_named_any(name);
-  const char *parent = k && k->super ? k->super->name : NULL;
+  const char *parent = k && k->super && fx_is_exc_class(k) ? k->super->name : NULL;
   FX_ANCESTRY_UNLOCK();
   if (k && k->cls_id >= FX_CLS_BASE) return parent;
   return fx_kernel_hooks.exc_parent ? fx_kernel_hooks.exc_parent(name) : NULL;

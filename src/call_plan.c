@@ -5258,7 +5258,13 @@ static void cplan_descendant_call(Compiler *c, int call, int cid, const char *na
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   int reader = !cmeth && call_attr_target(c, -1, cid, name, CT_ATTR, NULL);
-  for (int i = 0; i < nd; i++) {
+  /* (where objects can be given accessors: the class cid's own objects with them become (sg_self) is named first, as
+     a receiver known to be no subclass's has that arm alone, then a class that has objects, as the others have none) */
+  for (int k = c->n_self_attrs && !cmeth ? 0 : 2 * nd; k < 3 * nd; k++) {
+    int i = k % nd;
+    const ClassInfo *ci = &c->classes[ds[i]];
+    if (k < nd ? ci->sg_self != 2 || ci->parent != cid || !c->classes[cid].instantiated :
+        k < 2 * nd && !(ci->instantiated && (ci->sg_self != 2 || c->classes[ci->parent].instantiated))) continue;
     int mi = call_target(c, call, ds[i], name, reader ? 0 : CT_OWN | (cmeth ? CT_CMETHOD : 0), NULL);
     if (mi < 0) continue;
     cplan_set(p, mi, cid, cmeth ? UC_CMETH : UC_INST,

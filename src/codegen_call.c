@@ -4362,6 +4362,20 @@ static int collect_constants_walk(Compiler *c, int ci, int inherit, const char *
   free(mods);
   return collect_constants_walk(c, c->classes[ci].parent, 1, out, shown, max, n, seen);
 }
+/* Does the program write the constant `nm` of class `ci`, or declare it
+   private? Its own collector then says whether it is listed. */
+int class_program_owns_constant(Compiler *c, int ci, const char *nm) {
+  if (ci < 0) return 0;
+  if (class_const_listed_private(c, ci, nm)) return 1;
+  for (int cap = 128; ; cap *= 2) {
+    const char **out = sp_xmalloc(sizeof *out * (size_t)cap), **shown = sp_xmalloc(sizeof *shown * (size_t)cap);
+    int n = class_body_constants(c, ci, out, shown, cap, 0), hit = 0;
+    n = class_path_constants(c, ci, out, shown, cap, n);
+    for (int k = 0; k < n && !hit; k++) hit = sp_streq(shown[k] ? shown[k] : out[k], nm);
+    free(out); free(shown);
+    if (hit || n < cap) return hit;
+  }
+}
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown, int max) {
   unsigned char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   int n = collect_constants_walk(c, ci, inherit, out, shown, max, 0, seen);

@@ -7976,7 +7976,13 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   for (int i = 0; i < en && nback; i++)
     if (back[i] && g_argov.n < MAX_ARG_OVERRIDE)
       view_bind_typed_temp(c, els[i], back[i], TY_POLY);
-  emit_expr(c, value, b);
+  /* A call whose C function answers no value (it only raises, or returns
+     nil) has already run in the statement; its value is nil. */
+  { int vv = nt_paren_single(c->nt, value);
+    if (vv >= 0 && nt_kind(c->nt, vv) == NK_CallNode && repr_of(c, vv).as_ty == TY_UNKNOWN &&
+        call_answers_no_value(c, vv))
+      buf_puts(b, "sp_box_nil()");
+    else emit_expr(c, value, b); }
   view_unwind(mark);
 }
 

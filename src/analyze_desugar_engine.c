@@ -1493,6 +1493,7 @@ typedef struct {
   unsigned char *def_shadowed;
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
+  int allow_words;   /* Array#include? on literal strings */
   int core_mixed;   /* an included module is behind String's own methods */
   int affix_written;  /* the program may replace start_with? or end_with? */
   int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
@@ -1701,6 +1702,21 @@ static int pre_nt_eval_call(NodeTable *nt, int id, const PreNtCtx *ctx, int allo
   if (ctx->core_mixed && op && !sp_streq(op, "==") &&
       (ctx->affix_written || !(sp_streq(op, "start_with?") || sp_streq(op, "end_with?")))) return 0;
   if (!op || recv < 0) return 0;
+  if (ctx->allow_words && !snav && ac == 1 && sp_streq(op, "include?") && nt_kind(nt, recv) == NK_ArrayNode &&
+      nt_is_const_ref_kind(nt_kind(nt, av[0]))) {
+    Mv value;
+    if (!pre_nt_eval(nt, av[0], ctx, allow_bare, &value, used_const, depth + 1) || value.k != MV_STR) return 0;
+    int n = 0, hit = 0;
+    const int *el = nt_arr(nt, recv, "elements", &n);
+    /* The array evaluates each element before the lookup, including those after a match. */
+    for (int i = 0; i < n; i++) {
+      Mv word;
+      if (!engine_eval_scalar_lit(nt, el[i], 0, 1, &word) || word.k != MV_STR) return 0;
+      hit |= value.slen == word.slen && memcmp(value.s, word.s, word.slen) == 0;
+    }
+    *out = (Mv){ .k = hit ? MV_TRUE : MV_FALSE };
+    return 1;
+  }
   /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
   if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
       pre_nt_is_rbconfig_config(nt, recv, allow_bare)) {
@@ -2511,6 +2527,9 @@ static void pre_nt_scan_call(NodeTable *nt, int id, PreNtCtx *ctx, int ndefs, co
   const int *av = call_args(nt, id, &ac);
   const char *nm = call_sent_name(nt, id, &via);
   int recv = nt_ref(nt, id, "receiver");
+  if (ctx->allow_words && (!nm || is_prepend_name(nm) || is_eval_exec_family(nm) || sp_streq(nm, "refine") ||
+      pre_nt_is_method_mutator(nm) || (pre_nt_is_visibility_name(nm) && pre_nt_args_name_folded(nt, av, ac, via))))
+    ctx->allow_words = 0;
   if (nm && is_remove_const_name(nm)) ctx->has_remove_const = 1;
   if (nm && sp_pre_is_hash_mutator(nm, strlen(nm)) && pre_nt_is_rbconfig_config(nt, recv, 1))
     ctx->allow_rbconfig = 0;
@@ -2601,6 +2620,7 @@ static void pre_nt_scan_call(NodeTable *nt, int id, PreNtCtx *ctx, int ndefs, co
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
   *ctx = (PreNtCtx){
+    .allow_words = !nt->has_cext_decls,
     .allow_engine = 1,
     .allow_platform = sp_pre_target_platform_known(),
     .allow_version = 1,
@@ -2629,6 +2649,10 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
     if (k == NK_CallNode) {
       pre_nt_scan_call(nt, id, ctx, ndefs, assigned, nassigned);
       continue;
+    }
+    if (ctx->allow_words && nt_is_class_or_mod_kind(k)) {
+      const char *cn = class_def_name(nt, id);
+      if (cn && (sp_streq(cn, "Array") || sp_streq(cn, "Enumerable"))) ctx->allow_words = 0;
     }
     if (nt_is_class_or_mod_kind(k) && pre_nt_is_core_op_owner(class_def_name(nt, id)) &&
         mo_def_is_toplevel(nt, id)) {

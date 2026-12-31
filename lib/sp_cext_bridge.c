@@ -1451,7 +1451,8 @@ ID rb_intern(const char *name) {
     return (ID)sp_json_sym_intern_fn(name);
 }
 const char *rb_id2name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
-void rb_gc_start(void) { if (sp_gc_collect_fn) sp_gc_collect_fn(); }
+/* GC.start: with threads the others are stopped first, their roots published */
+void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }
 VALUE rb_block_proc(void) {
     if(!current_block)rb_raise(rb_eArgError,"tried to create Proc object without a block");
@@ -1537,7 +1538,9 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown method ID");
-    (void)array(list);
+    sp_RbVal args = sp_cext_rbval(list);
+    if (args.tag != SP_TAG_OBJ || args.cls_id >= 0 || rb_type(list) != T_ARRAY)
+        rb_raise(rb_eTypeError, "expected an Array");
     return dispatch(6, name, receiver, 1, &list, NULL);
 }
 VALUE rb_funcall(VALUE receiver, ID id, int argc, ...) {

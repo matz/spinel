@@ -969,7 +969,7 @@ static struct {
 /* The kinds of receiver of fx_fast_call, with the names that it answers
    for each. A bit of fx_fast_off (1 << the index of the kind) is set while
    the program answers a name of the kind in place of the builtin method. */
-enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_KINDS = 5 };
+enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_STR = 32, FX_FAST_KINDS = 6 };
 static const struct {
   const char *cls;
   const char *names[19];
@@ -979,6 +979,7 @@ static const struct {
   { "Symbol", { "==", "===" } },
   { "Array", { "size", "length", "[]", "[]=", "<<" } },
   { "Hash", { "[]" } },
+  { "String", { "<<" } },
 };
 static sp_sym fx_fast_syms[FX_FAST_KINDS][19];
 static int fx_fast_off;
@@ -1044,7 +1045,7 @@ static SP_NOINLINE SP_COLD void fx_fast_recheck(void) {
   }
 }
 
-/* Whether fx_fast_call answers for the Array or the Hash r, of the kind
+/* Whether fx_fast_call answers for the Array, Hash or String r, of the kind
    bit: a value with a singleton class can have its own [], << or size. */
 static inline int fx_fast_obj(sp_RbVal r, int bit) {
   return !(fx_fast_off & bit) && !(SP_UNLIKELY(fx_fast_singletons) && fx_singleton_of(r, 0));
@@ -1056,11 +1057,12 @@ static inline int fx_fast_obj(sp_RbVal r, int bit) {
    - == and === of two Symbols
    - Array#[] and #[]= with an Integer index, Array#<<, size and length
    - Hash#[]
+   - String#<< with a String
    A call passes the name as a Symbol. The answers are the ones of that
    chain. Answers 0 for any other call, and for the calls of a kind of
    receiver whose names the program answers (fx_fast_off). */
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  /* an instance of a subclass of Array or Hash can have its own [], << or size */
+  /* an instance of a subclass of Array, Hash or String can have its own [], << or size */
   if (argc > 2 || fx_bsub_tail(r)) return 0;
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
@@ -1117,6 +1119,12 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     return 1;
   }
   if (r.tag != SP_TAG_OBJ || !r.v.p) return 0;
+  if (r.cls_id == SP_BUILTIN_STRBUF && argc == 1 && s == fx_ops.shl &&
+      a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && a.v.p && !fx_bsub_tail(a) && fx_fast_obj(r, FX_FAST_STR)) {
+    if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
+    *out = sp_poly_str_shl_builtin(r, a);
+    return 1;
+  }
   if (sp_poly_is_array_kind(r.cls_id)) {
     if (!fx_fast_obj(r, FX_FAST_ARY)) return 0;
     if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();

@@ -1,0 +1,17 @@
+1
+[:mine, 4]
+2
+private method 'count' called for an instance of Plain
+undefined method 'count' for an instance of Gone
+4
+[4]
+[:mine, []]
+[:mine, [1]]
+4
+[4]
+L3
+[:mine, L1, L3]
+private method 'clamp' called for an instance of Plain
+[:top, 1]
+[:top, [1, 2]]
+[:top, 1]

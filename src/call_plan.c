@@ -6314,9 +6314,13 @@ CallPlan cplan_send_arm(Compiler *c, int id) {
   return p;
 }
 
+static int splice_site(Compiler *c, int id);
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name) {
   CallPlan p;
-  int mi = cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
+  /* A slice write dispatches the same version whose result the splice
+     plan checked. The last definition may take different arguments. */
+  int mi = splice_site(c, id) && sp_streq(name, "to_ary") ? cplan_to_ary_method(c, id, op, ci)
+                                                          : cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
   cplan_set(&p, mi, ci, UC_INST, cplan_dispatch_form(c, -1, ci, name, mi >= 0));
   p.chain = 1;
   p.delegate = name;
@@ -10559,9 +10563,10 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
   int n = 0, np = 0;
   TyKind ot = op >= 0 ? comp_ntype(c, op) : TY_POLY;
   if (ot != TY_POLY && cplan_to_ary_class_of(c, ot) < 0) return 0;
-  const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
-  /* A splice can reach an earlier version with different parameters. */
+  /* A splice checks the selected version below and raises only for a
+     matching receiver. The table method may have a different arity. */
   int splice = splice_site(c, id);
+  const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np && n < cap; i++) {
     /* Reachability skips versions the splice source cannot hold. */
     if (splice && op >= 0 && cls_fact_excludes(c, op, pc[i].cls)) continue;

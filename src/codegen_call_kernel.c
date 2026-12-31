@@ -533,7 +533,8 @@ static int emit_kconv_array(Compiler *c, int id, const int *av, Repr kr, Buf *b)
       buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
       emit_root_new_kind(b, ak, "Array", t, " ");
       buf_puts(b, "if ("); emit_slot_truthy(at, ref, b);
-      buf_printf(b, ") sp_%sArray_push(_t%d, %s.v); _t%d; })", ak, t, ref, t);
+      buf_puts(b, ") "); emit_array_entry(b, ak, "push");
+      buf_printf(b, "(_t%d, %s.v); _t%d; })", t, ref, t);
       return 1;
     }
     buf_puts(b, "({ ");

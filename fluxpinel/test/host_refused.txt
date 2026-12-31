@@ -14,6 +14,7 @@ blockless_each_with_object
 builtin_dup_initialize_copy
 builtin_extend_override
 builtin_ignores_block
+builtin_inequality
 builtin_method_super
 builtin_subclass_inspect
 class_clone

@@ -13022,8 +13022,16 @@ static int pres_kernel_owner(Compiler *c, int id, int cls, const char *name) {
 static int entry_named_reads_cells(const Compiler *c, int e) {
   if (e < 0 || c->scopes[e].entry != ENTRY_NAMED) return 0;
   int dn = c->scopes[e].def_node;
-  if (dn >= 0 && nt_pass_flag(c->nt, dn, NT_PF_COND_DEF_REFL)) return 0;
-  return cplan_entry_finds(c, e) >= 0;
+  int finds = cplan_entry_finds(c, e);
+  if (dn >= 0 && nt_pass_flag(c->nt, dn, NT_PF_COND_DEF_REFL)) {
+    /* A lone override with a known builtin fallback has the same
+       presence history as several overrides. Other readers still
+       have to prove they read this entry (ver_refl_named). */
+    const Scope *s = &c->scopes[e];
+    return finds > VER_FINDS_NONE && !s->is_cmethod && s->class_id >= 0 &&
+           c->classes[s->class_id].is_builtin_const && builtin_method_known(c->classes[s->class_id].name, comp_scope_user_name(s));
+  }
+  return finds >= 0;
 }
 /* Does a class-side lookup of name from cls take the table (ml) only because its versions are several defs the record
    cannot order, each in a body of its own (MLW_MANY), with no undef, removal or visibility word among them? A
@@ -13930,7 +13938,8 @@ static int presence_arm(Compiler *c, CplanPresList *l, int k, CplanCells *cs, in
 /* See call_plan.h. */
 void cplan_presence_list_free(CplanPresList *l) {
   free(l->arm);
-  l->arm = NULL, l->n = 0;
+  free(l->all);
+  l->arm = l->all = NULL, l->n = 0;
 }
 typedef struct {
   unsigned side;
@@ -14126,9 +14135,12 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   int ac = 0, recv = dm ? -1 : nt_ref(nt, id, "receiver"), mask = method_defined_vis_mask(rn), cells = 0, ok = 1;
   const int *av = dm ? NULL : call_args(nt, id, &ac);
   NodeKind lk = ac == 2 ? nt_kind(nt, av[1]) : NK_TrueNode;
-  /* (a literal name, a literal second argument: include_all, or method_defined?'s inherit) */
+  /* A boxed respond_to? can ask both masks for a runtime include_all.
+     Other readers need a literal second argument. */
   const char *qm = dm ? nt_str(nt, v, "name") : ac == 1 || ac == 2 ? vis_arg_name(nt, av[0]) : NULL;
-  if (!rn || !qm || (lk != NK_TrueNode && lk != NK_FalseNode && lk != NK_NilNode) || (!is_respond_to_name(rn) && !mask)) return 0;
+  if (!rn || !qm || (!is_respond_to_name(rn) && !mask)) return 0;
+  int dynamic = lk != NK_TrueNode && lk != NK_FalseNode && lk != NK_NilNode;
+  if (dynamic && !(recv >= 0 && ty_is_untyped(rt) && is_respond_to_name(rn))) return 0;
   int list = 0, cid = -1;
   unsigned side = dm ? CT_REACH : presence_reader_side(nt, id, &mask, &list);
   if (dm) mask = 7;
@@ -14141,7 +14153,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     PresListClassCtx ctx = { side, mask, out };
     md_query_classes(c, id, recv, rn, qm, pres_list_class_cb, &ctx);
   }
-  else if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ct_runs_on_main(c, dm ? v : id) &&
+  else if (!dynamic && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ct_runs_on_main(c, dm ? v : id) &&
            !pres_main_hooked(c, id, dm, dm ? v : id) && pres_main_cells(c, dm ? v : id, qm, mask, &cs)) {
     /* self is main: its top-level or singleton def's cells, where only the run tells whether it ran */
     out->form = PRL_MAIN;
@@ -14157,13 +14169,23 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     /* A boxed receiver needs its own arm for a visibility-only
        override too. The common root fallback cannot see that word. */
     out->form = PRL_BOXED;
+    CplanPresList all = {0};
     for (int k = 0; k < c->nclasses; k++) {
       /* (a class the receiver's elements are never of has no arm: ct_landing_classes keeps no cell for it) */
       if (root_guard_hides(c, k, qm) || cls_fact_excludes(c, recv, k)) continue;
       /* (nor one whose builtin method a remove_method has taken by then: the builtin's answer leaves it out) */
       if (cplan_builtin_removed(c, id, k, qm)) continue;
       PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-      if (forwarding_presence_cells(c, id, k, qm, mask, &cs))
+      if (dynamic) {
+        /* The flag survived desugaring. Keep both answers for each
+           versioned builtin, just as on its typed receiver. */
+        CplanCells pair[2];
+        if (pk == PR_CELLS && c->classes[k].is_builtin_const && cplan_builtin_respond_cells(c, id, k, qm, pair) == 2) {
+          presence_arm(c, out, k, &pair[0], -1);
+          presence_arm(c, &all, k, &pair[1], -1);
+        }
+      }
+      else if (forwarding_presence_cells(c, id, k, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
       else if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
@@ -14173,6 +14195,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
           presence_arm(c, out, k, NULL, word == SP_VIS_PUBLIC || flag ? PRA_YES : PRA_NO);
       }
     }
+    out->all = all.arm;
   }
   else {
     /* an object, or self in an instance method: each class the slot may hold (a defined?'s, as its call asks) */
@@ -26367,6 +26390,23 @@ static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
   return 1;
 }
 
+/* A builtin may read a lone override through the same cells as
+   several overrides. A boxed receiver needs an arm for this class. */
+static int builtin_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || e->sg || e->cls < 0 || !c->classes[e->cls].is_builtin_const ||
+      !entry_named_reads_cells(c, e->scope) || !is_respond_to_name(nt_str(c->nt, id, "name"))) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_untyped(rt))
+    return e->cls == cplan_builtin_presence_class(c, rt, e->name) &&
+           cplan_builtin_respond_cells(c, id, e->cls, e->name, NULL);
+  CplanPresList l;
+  int reads = 0;
+  if (cplan_presence_list(c, id, rt, &l) && l.form == PRL_BOXED)
+    for (int i = 0; i < l.n; i++) reads |= l.arm[i].cls == e->cls;
+  cplan_presence_list_free(&l);
+  return reads;
+}
 static int ver_refl_named(Compiler *c, int id) {
   int args = nt_ref(c->nt, id, "arguments"), an = 0;
   if (!c->nver_refl && !c->nver_refl_priv && !c->ncond_disp) return 0;
@@ -26387,7 +26427,8 @@ static int ver_refl_named(Compiler *c, int id) {
     seen = 1;
     if (chain && is_implicitly_private_name(e->name)) continue;
     other = 1;
-    if (q && sp_streq(e->name, q) && !instance_reads_entry(c, id, e)) return 1;
+    if (q && sp_streq(e->name, q) && !instance_reads_entry(c, id, e) &&
+        !(ac <= 2 && builtin_reads_entry(c, id, e))) return 1;
   }
   return (an && !q && (other || !seen)) || ver_bycount_named(c, q);
 }
@@ -43891,6 +43932,17 @@ int cplan_builtin_presence_class(Compiler *c, TyKind rt, const char *qm) {
   }
   return -1;
 }
+/* See call_plan.h. */
+int cplan_builtin_respond_cells(Compiler *c, int id, int cls, const char *name, CplanCells *out) {
+  int mask = respond_to_vis_mask(c->nt, id), count = mask ? 1 : 2;
+  CplanCells scratch;
+  for (int i = 0; i < count; i++) {
+    CplanCells *cs = out ? out + i : &scratch;
+    int m = mask ? mask : (i ? 7 : 1);
+    if (!cplan_presence_cells(c, id, cls, 0, name, m, cs) || !cplan_cells_testable(c, cs)) return 0;
+  }
+  return count;
+}
 /* Adjust a class-side respond_to? answer for method visibility and private
    Class/Module/Object methods. */
 static int rto_class_vis_finish(Compiler *c, int id, int ci, const char *qm,
@@ -44225,9 +44277,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
   /* A conditional include or a replacement of a builtin may change the answer at run time. */
   { int bgi = recv >= 0 ? cplan_builtin_presence_class(c, rt, qm) : -1;
     if (bgi >= 0) {
-      CplanCells gcs;
-      int all = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode;
-      if (cplan_presence_cells(c, id, bgi, 0, qm, all ? 7 : 1, &gcs) && cplan_cells_testable(c, &gcs)) return rto;
+      if (cplan_builtin_respond_cells(c, id, bgi, qm, NULL)) return rto;
       /* (where the record proves no copy live yet, ahead of the include, and the builtin has none of the name) */
       MethodLookup gml = { .def_class = -1 };
       if (call_target(c, id, bgi, qm, CT_REACH, &gml) < 0 && !builtin_method_known(c->classes[bgi].name, qm) &&

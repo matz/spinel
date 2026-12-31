@@ -12978,18 +12978,6 @@ int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *
     return 1;
   }
   cplan_presence_list_free(&l);
-  /* Read the builtin's presence cells after evaluating the receiver and arguments. */
-  int bgi = ci < 0 && recv >= 0 ? cplan_builtin_presence_class(c, rt, qm) : -1;
-  if (bgi >= 0 && cplan_presence_cells(c, id, bgi, 0, qm, all ? 7 : 1, &cs) && cplan_cells_testable(c, &cs)) {
-    int boxed = repr_of(c, id).kind == RK_BOXED;
-    buf_puts(b, boxed ? "sp_box_bool(({ (void)(" : "({ (void)(");
-    emit_expr_for_effect(c, recv, b);
-    if (argc >= 2) { buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[1], b); }
-    buf_puts(b, "); ");
-    emit_class_cells_answer(c, &cs, cs.els, b);
-    buf_puts(b, boxed ? "; }))" : "; })");
-    return 1;
-  }
   if (ci < 0 || !cplan_cmethod_presence(c, id, ci, qm, all ? 7 : 1, 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
   int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && cplan_class_value_private_answers(c, ci, qm, comp_class_is_module(c, &c->classes[ci])));
   buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool" : "");

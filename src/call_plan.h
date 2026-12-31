@@ -3731,6 +3731,10 @@ int cplan_builtin_presence_class(Compiler *c, TyKind rt, const char *qm);
    in a program that defines respond_to_missing?
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
+/* A builtin instance's respond_to? answered by version cells. One
+   answer for a known include_all, two (public, all) for a runtime flag.
+   Zero if the cells cannot answer. Pass NULL to check without keeping them. */
+int cplan_builtin_respond_cells(Compiler *c, int id, int cls, const char *name, CplanCells *out);
 /* Each step is a version match, optionally gated by the prepend that
    makes a wrapper visible. The first live step wins. A prepend may
    activate a wrapper without installing another Enumerable copy. */
@@ -3973,7 +3977,8 @@ int cplan_conv_takes_one(Compiler *c, int cls, const char *name, int *test);
 enum { PRA_NO, PRA_YES, PRA_CELLS };
 enum { PRL_OBJECT, PRL_BOXED, PRL_CLASS, PRL_CLASS_VALUE, PRL_MAIN };
 typedef struct { int cls, ans; CplanCells cells; } CplanPresArm;
-typedef struct { int form, nil, n; CplanPresArm *arm; int other; } CplanPresList;
+/* For a boxed runtime flag, all[i] counts nonpublic methods for arm[i]. */
+typedef struct { int form, nil, n; CplanPresArm *arm; int other; CplanPresArm *all; } CplanPresList;
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out);
 /* A literal class's method_defined? answer for one value of inherit,
    with the visibility bits in mask. Zero if no table covers the class. */

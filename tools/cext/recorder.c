@@ -661,6 +661,11 @@ VALUE rb_id2sym(ID id) { (void)id;DENIED("rb_id2sym"); }
 VALUE rb_id2str(ID id) { (void)id;DENIED("rb_id2str"); }
 VALUE rb_sym_to_s(VALUE v) { (void)v;DENIED("rb_sym_to_s"); }
 VALUE rb_sym2str(VALUE v) { (void)v;DENIED("rb_sym2str"); }
+VALUE rb_reg_last_match(VALUE m) { (void)m;DENIED("rb_reg_last_match"); }
+VALUE rb_reg_match_last(VALUE m) { (void)m;DENIED("rb_reg_match_last"); }
+VALUE rb_reg_match_post(VALUE m) { (void)m;DENIED("rb_reg_match_post"); }
+VALUE rb_reg_match_pre(VALUE m) { (void)m;DENIED("rb_reg_match_pre"); }
+VALUE rb_reg_nth_match(int i, VALUE m) { (void)i;(void)m;DENIED("rb_reg_nth_match"); }
 VALUE rb_str_plus(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_plus"); }
 int rb_str_cmp(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_cmp"); }
 VALUE rb_str_equal(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_equal"); }

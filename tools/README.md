@@ -158,6 +158,19 @@ Spinel follows (4.0); `SPINEL` names the compiler to probe (default
 `./spinel`). Exit status 0 is no wrong answer, 1 a wrong answer, 4 the
 tool's own error.
 
+The probes using `probe_common.rb` accept a comma-separated list of modes.
+For example, `ruby tools/share_probe.rb --strength 1 --modes gcstress,O0`
+runs the plain build, repeats the run with collection and verification at
+each allocation, then builds and runs the program at `-O0`. The other modes
+are `gcgen` for generational GC checks and `nodecide` for an empty compiler
+decisions file.
+
+The runner compares the plain build with CRuby and each requested mode
+with the plain build. It reports the first mode difference as `gc-root`,
+`gc-barrier` or `mode-diff`, and keeps a separate finding when the plain
+build also disagrees with CRuby. Run `ruby tools/probe_modes_test.rb` to
+check how the runner classifies differences.
+
 ## value_flow_probe
 
 `ruby tools/value_flow_probe.rb [--strength T | --random N] [--seed S]` asks

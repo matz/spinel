@@ -1,0 +1,43 @@
+bare
+self
+"3"
+4
+one
+two
+evaled
+<wrapped>
+"kernel's"
+[:own, "bare"]
+[:own, "self"]
+["%d", 3]
+"own 4"
+[:own, "one"]
+[:own, "two"]
+[:own, "evaled"]
+[:own, "<wrapped>"]
+"own raise 2"
+[:own, "bare"]
+[:own, "self"]
+["%d", 3]
+"own 4"
+[:own, "one"]
+[:own, "two"]
+[:own, "evaled"]
+[:own, "<wrapped>"]
+"own raise 2"
+bare
+self
+"3"
+4
+one
+two
+evaled
+<wrapped>
+"kernel's"
+A
+B
+[:has_own, "HasOwn", "\n"]
+[:a1, "A1", "\n"]
+[:b1, "B1", "\n"]
+ext
+[:ext1, "ext1", "\n"]

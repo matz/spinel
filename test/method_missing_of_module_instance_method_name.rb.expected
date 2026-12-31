@@ -1,0 +1,12 @@
+"undefined method 'get_var' for module Shell"
+["undefined method 'each_var' for module Shell", :each_var, [1, 2]]
+"undefined method 'only_other' for module Shell"
+"undefined method 'get_var' for class Tool"
+[:get_var, [1], nil]
+[:each_var, [1, 2], 2]
+[:only_other, [1], nil]
+[:tool, :get_var, [1]]
+[:var, 3]
+[2, 4]
+4
+nil

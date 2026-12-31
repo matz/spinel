@@ -1403,34 +1403,34 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_quo(sp_box_bigint(_t%d), _t%d); })", ta, t, ta);
       break;
     }
-    case BG_INDEX1:
-      if (repr_of(c, argv[0]).range == TY_INT) {
-        /* Bignum bit-slice n[lo..hi]: shift down by lo, mask hi-lo+1 bits (or
-           keep everything above lo for an endless range). Mirrors the int-
-           receiver Range arm but over bigint ops (#3156). */
-        int trv = ++g_tmp, tr = ++g_tmp, ts = ++g_tmp, tw = ++g_tmp;
-        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Range _t%d = sp_range_ix(", trv, r, trv, tr);
-        emit_expr(c, argv[0], b); buf_puts(b, ")");
-        buf_printf(b, "; sp_int _lo%d = _t%d.nobeg"
-                      " ? (sp_raise_cls(\"ArgumentError\","
-                      " \"The beginless range for Integer#[] results in infinity\"), 0)"
-                      " : _t%d.first;"
-                      " uintptr_t _t%d = (uintptr_t)_t%d.last - (uintptr_t)_lo%d + (_t%d.excl ? 0 : 1);"
-                      " if (!_t%d.noend && _t%d.last >= _lo%d && ((!_t%d.excl && _t%d.last == INTPTR_MAX) || _t%d > (uintptr_t)INTPTR_MAX))"
-                      " sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long long'\");"
-                      " sp_int _t%d = _lo%d <= -(sp_int)(sizeof(sp_int) * 8) ? (sp_int)0 : (sp_int)sp_bigint_to_int(sp_bigint_shr(_t%d, (int64_t)_lo%d));"
-                      " _t%d.noend || _t%d.last < _lo%d || _t%d >= (uintptr_t)(sizeof(sp_int) * 8) ? _t%d"
-                      " : (sp_int)((uintptr_t)_t%d & (((uintptr_t)1 << _t%d) - 1)); })",
-                   tr, tr, tr,
-                   tw, tr, tr, tr,
-                   tr, tr, tr, tr, tr, tw,
-                   ts, tr, trv, tr,
-                   tr, tr, tr, tw, ts,
-                   ts, tw);
+    case BG_INDEX1: {
+      /* (the receiver, rooted before the index runs) */
+      int trv = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", trv, r, trv);
+      if (bigint_aref_is_field(c, argv[0])) {
+        /* Bignum bit field n[lo..hi]: shifted down by lo, masked to the
+           range's width (every bit from lo up for an endless range); an int
+           or a boxed Integer, as bigint_aref_field_type types it (#3156) */
+        int nar = bigint_aref_field_type(c, 1, argv) == TY_INT;
+        buf_printf(b, "%s(_t%d, sp_range_ix(",
+                   nar ? "sp_bigint_bit_range_of_i" : "sp_box_bigint(sp_bigint_bit_range_of", trv);
+        emit_expr(c, argv[0], b);
+        buf_puts(b, nar ? ")); })" : "))); })");
+      }
+      else if (bigint_aref_boxed_arg(c, argv[0])) {
+        /* (an index known only at run time: a Range it holds takes the boxed read, sp_poly_index_poly; any
+           other value the one-bit read below, which converts it as an Integer index) */
+        int tv = ++g_tmp, tn = ++g_tmp;
+        buf_printf(b, "sp_RbVal _t%d = ", tv);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && sp_poly_is_range_kind(_t%d.cls_id) ? sp_poly_index_poly(sp_box_bigint(_t%d), _t%d)"
+                      " : ({ sp_int _t%d = _t%d.tag == SP_TAG_BIGINT && _t%d.v.p ? sp_bigint_shift_count((sp_Bigint *)_t%d.v.p) : sp_poly_arg_int_chk(_t%d);"
+                      " sp_box_int(_t%d < 0 ? (sp_int)0 : (sp_int)(sp_bigint_to_int(sp_bigint_shr(_t%d, _t%d)) & 1)); }); })",
+                   tv, tv, tv, trv, tv, tn, tv, tv, tv, tv, tn, trv, tn);
       }
       else {
-        int trv = ++g_tmp, tn = ++g_tmp;
-        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tn);
+        int tn = ++g_tmp;
+        buf_printf(b, "sp_int _t%d = ", tn);
         /* a bit index typed Bignum past the word reads past every limb: the
            sign bit, or 0 below bit 0 (sp_bigint_shift_count saturates it) */
         if (repr_of(c, argv[0]).kind != RK_BOXED && repr_as_ty(c, argv[0]) == TY_BIGINT) {
@@ -1449,18 +1449,16 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                    tn, trv, tn);
       }
       break;
+    }
     case BG_INDEX2: {
-      /* Bignum n[start, len]: the len-bit field starting at bit `start`. */
-      int trv = ++g_tmp, tst = ++g_tmp, tln = ++g_tmp, tsh = ++g_tmp;
+      /* Bignum n[start, len]: the len-bit field starting at bit `start` (sp_bigint_bit_range), typed as
+         bigint_aref_field_type says */
+      int trv = ++g_tmp, tst = ++g_tmp, tln = ++g_tmp;
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tst);
       emit_to_int_expr(c, argv[0], b);
       buf_printf(b, "; sp_int _t%d = ", tln); emit_to_int_expr(c, argv[1], b);
-      buf_printf(b, "; (_t%d < 0 || _t%d <= 0) ? (sp_int)0 : ({ sp_int _t%d = (sp_int)sp_bigint_to_int(sp_bigint_shr(_t%d, (int64_t)_t%d));"
-                    " (uintptr_t)_t%d >= sizeof(sp_int) * 8 ? _t%d"
-                    " : (sp_int)((uintptr_t)_t%d & (((uintptr_t)1 << _t%d) - 1)); }); })",
-                 tst, tln, tsh, trv, tst,
-                 tln, tsh,
-                 tsh, tln);
+      if (bigint_aref_field_type(c, 2, argv) == TY_INT) buf_printf(b, "; sp_bigint_bit_range_i(_t%d, _t%d, _t%d); })", trv, tst, tln);
+      else buf_printf(b, "; sp_box_bigint(sp_bigint_bit_range(_t%d, _t%d, _t%d)); })", trv, tst, tln);
       break;
     }
     case BG_CLAMP: {

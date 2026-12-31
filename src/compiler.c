@@ -864,6 +864,8 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->n_cext_classes; i++) free(c->cext_classes[i].path);
   free(c->cext_classes);
   dsn_free(c);
+  for (int i = 0; i < c->enum_again.n; i++) free((char *)c->enum_again.key[i]);
+  anh_free(&c->enum_again);
   order_facts_free(c);
   arm_facts_free(c);
   free(c->ie_map.cls); free(c->ie_map.nonobj); free(c->ie_map.own); free(c->ie_map.pending);
@@ -10377,8 +10379,12 @@ void comp_stamp_new_scope(Compiler *c, int base, int sc) {
 
 void comp_stamp_scope_from(Compiler *c, int base, int ref_id) {
   comp_grow_node_arrays(c);
-  int sc = c->nscope[ref_id];
-  for (int k = base; k < c->nt->count; k++) c->nscope[k] = sc;
+  int sc = c->nscope[ref_id], cbody = c->node_cbody ? c->node_cbody[ref_id] : -1;
+  for (int k = base; k < c->nt->count; k++) {
+    c->nscope[k] = sc;
+    /* (a statement of a class body: the self of a call copied or made there is the class) */
+    if (cbody >= 0 && c->node_cbody[k] < 0) c->node_cbody[k] = cbody;
+  }
 }
 
 void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody) {

@@ -34,7 +34,7 @@ static sp_RbVal fx_re_box(mrb_regexp_pattern *p) {
 /* A runtime string as a new String value, or nil for NULL. */
 static sp_RbVal fx_re_str(const char *s) {
   SP_GC_ROOT_STR(s);
-  return s ? fx_new_string((const uint8_t *)s, sp_str_byte_len(s)) : sp_box_nil();
+  return s ? fx_new_string_like(s, (const uint8_t *)s, sp_str_byte_len(s)) : sp_box_nil();
 }
 
 static sp_RbVal fx_re_md(sp_MatchData *m) {
@@ -462,12 +462,14 @@ static int fx_re_quiet(sp_sym s, int callable) {
   return -1;
 }
 
-/* The nodes of a block that leave the registers alone: values that are no Regexp, variables, conditions and loops,
-   and calls of quiet methods. Any other node counts as one that can match. */
+enum { FX_RE_PLAIN = 1, FX_RE_CALL, FX_RE_MATCH };
+
+/* A call of a quiet method needs the block's registers only after a
+   redefinition. Keep visiting its arguments in case one can match. */
 static bool fx_re_visit_block(const pm_node_t *n, void *data) {
   int *touch = data;
   pm_constant_id_t name = PM_CONSTANT_ID_UNSET;
-  if (*touch) return false;
+  if (*touch == FX_RE_MATCH) return false;
   switch (PM_NODE_TYPE(n)) {
   case PM_STATEMENTS_NODE: case PM_ARGUMENTS_NODE: case PM_PARENTHESES_NODE:
   case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_STRING_NODE:
@@ -475,12 +477,31 @@ static bool fx_re_visit_block(const pm_node_t *n, void *data) {
   case PM_LOCAL_VARIABLE_READ_NODE: case PM_LOCAL_VARIABLE_WRITE_NODE: case PM_LOCAL_VARIABLE_AND_WRITE_NODE:
   case PM_LOCAL_VARIABLE_OR_WRITE_NODE: case PM_IT_LOCAL_VARIABLE_READ_NODE:
   case PM_INSTANCE_VARIABLE_READ_NODE: case PM_INSTANCE_VARIABLE_WRITE_NODE: case PM_INSTANCE_VARIABLE_AND_WRITE_NODE:
-  case PM_INSTANCE_VARIABLE_OR_WRITE_NODE: case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE:
+  case PM_INSTANCE_VARIABLE_OR_WRITE_NODE:
   case PM_IF_NODE: case PM_UNLESS_NODE: case PM_ELSE_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
   case PM_AND_NODE: case PM_OR_NODE: case PM_RETURN_NODE: case PM_NEXT_NODE: case PM_BREAK_NODE:
-  case PM_BLOCK_NODE: case PM_LAMBDA_NODE: case PM_BLOCK_PARAMETERS_NODE: case PM_PARAMETERS_NODE:
-  case PM_NUMBERED_PARAMETERS_NODE: case PM_IT_PARAMETERS_NODE: case PM_BLOCK_LOCAL_VARIABLE_NODE:
+  case PM_BLOCK_NODE: case PM_LAMBDA_NODE: case PM_BLOCK_PARAMETERS_NODE:
+  case PM_IT_PARAMETERS_NODE: case PM_BLOCK_LOCAL_VARIABLE_NODE:
   case PM_REQUIRED_PARAMETER_NODE: case PM_OPTIONAL_PARAMETER_NODE: case PM_REST_PARAMETER_NODE:
+    return true;
+  case PM_BLOCK_PARAMETER_NODE: case PM_REQUIRED_KEYWORD_PARAMETER_NODE: case PM_OPTIONAL_KEYWORD_PARAMETER_NODE:
+  case PM_KEYWORD_REST_PARAMETER_NODE:
+    return true;
+  /* const_missing */
+  case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE:
+    *touch = FX_RE_CALL;
+    return true;
+  /* to_ary, for two parameters or a pattern */
+  case PM_NUMBERED_PARAMETERS_NODE:
+    if (((const pm_numbered_parameters_node_t *)n)->maximum > 1) *touch = FX_RE_CALL;
+    return true;
+  case PM_PARAMETERS_NODE: {
+    const pm_parameters_node_t *ps = (const pm_parameters_node_t *)n;
+    if (ps->rest || ps->requireds.size + ps->optionals.size + ps->posts.size > 1) *touch = FX_RE_CALL;
+    return true;
+  }
+  case PM_IMPLICIT_REST_NODE: case PM_MULTI_TARGET_NODE:
+    *touch = FX_RE_CALL;
     return true;
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:
     name = ((const pm_local_variable_operator_write_node_t *)n)->binary_operator;
@@ -493,38 +514,43 @@ static bool fx_re_visit_block(const pm_node_t *n, void *data) {
     name = c->name;
     /* (Array#* with a String is a join, which calls to_s) */
     if (!strcmp(sp_sym_to_s(fx_sym(name)), "*") && c->arguments && c->arguments->arguments.size == 1 &&
-        PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_INTEGER_NODE)) return true;
+        PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_INTEGER_NODE)) {
+      *touch = FX_RE_CALL;
+      return true;
+    }
     break;
   }
   default: break;
   }
   if (name != PM_CONSTANT_ID_UNSET) {
     const sp_sym m = fx_sym(name);
-    if (strcmp(sp_sym_to_s(m), "*") && fx_re_quiet(m, 1) >= 0) return true;
+    if (strcmp(sp_sym_to_s(m), "*") && fx_re_quiet(m, 1) >= 0) {
+      *touch = FX_RE_CALL;
+      return true;
+    }
   }
-  *touch = 1;
+  *touch = FX_RE_MATCH;
   return false;
 }
 
 /* Called for each method that a class gets. */
 static void fx_re_note_method(const FxMethod *m) {
   if (fx_re_loud || m->kind == FX_M_READER || m->kind == FX_M_WRITER || m->kind == FX_M_UNDEF || fx_re_quiet(m->name, 0) < 0) return;
-  int touch = m->kind != FX_M_DEF || !m->def;
-  if (!touch) pm_visit_child_nodes((const pm_node_t *)m->def, fx_re_visit_block, &touch);
-  if (touch) fx_re_loud = 1;
+  int touch = m->kind != FX_M_DEF || !m->def ? FX_RE_MATCH : FX_RE_PLAIN;
+  if (touch == FX_RE_PLAIN) pm_visit_child_nodes((const pm_node_t *)m->def, fx_re_visit_block, &touch);
+  if (touch == FX_RE_MATCH) fx_re_loud = 1;
 }
 
 /* Whether the block of node n can touch the registers. A call of one that cannot leaves them as they are, which saves
    the switch to those of its home. */
 static int fx_re_block_touches(const pm_node_t *n) {
-  if (fx_re_loud) return 1;
   FxSide *side = fx_side(n);
   if (!side->re_touch) {
-    int touch = 0;
+    int touch = FX_RE_PLAIN;
     pm_visit_child_nodes(n, fx_re_visit_block, &touch);
-    side->re_touch = touch ? 2 : 1;
+    side->re_touch = (uint8_t)touch;
   }
-  return side->re_touch == 2;
+  return side->re_touch == FX_RE_MATCH || (side->re_touch == FX_RE_CALL && fx_re_loud);
 }
 
 /* ---- Regexp ---- */
@@ -682,11 +708,8 @@ static int fx_re_regexp(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
    receiver, or answers nil when nothing matched. */
 static int fx_re_subst_done(sp_RbVal r, int bang, int matched, const char *res, sp_RbVal *out) {
   SP_GC_ROOT_STR(res);
-  int bin = res && sp_str_is_binary(res);
   if (!bang) {
-    /* a copy, with the encoding of the result (fx_new_string copies the bytes alone) */
-    *out = fx_re_str(res);
-    if (bin && fx_is_string(*out)) { sp_String *ns = (sp_String *)out->v.p; ns->binary = 1; sp_fd_publish(ns); }
+    *out = res ? sp_box_str_new(sp_str_dup(res)) : sp_box_nil();
     return 1;
   }
   if (!matched) { *out = sp_box_nil(); return 1; }
@@ -732,7 +755,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     const char *ps = sp_re_escape(sp_poly_arg_str_chk(pv));
     pat = fx_re_string_pattern(ps);
   }
-  const char *s = fx_re_subject(r, name);
+  const char *s = sp_str_dup(sp_poly_recv_s(r, name));
   SP_GC_ROOT_STR(s);
   sp_String *acc = sp_String_new("");
   SP_GC_ROOT(acc);
@@ -740,6 +763,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
      receiver's; an ASCII-only receiver takes a replacement's, as CRuby's
      block form has it */
   int sbin = sp_str_is_binary(s) ? 1 : 0, st = sbin;
+  int ascii = sp_str_ascii_name(s);
   sp_RbVal m = sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(m);
   SP_GC_ROOT_RBVAL(v);
@@ -787,6 +811,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   if (rl) memcpy(res, sp_String_cstr(acc), rl);
   res[rl] = 0;
   if (st == 1) sp_str_mark_binary(res);
+  else if (ascii && sp_str_ascii_only(res)) sp_str_apply_encoding(res, SP_STR_US_ASCII);
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 
@@ -992,8 +1017,8 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       SP_GC_ROOT(m);
       if (!m) {
         sp_PolyArray_push(a, fx_re_str(s));
-        sp_PolyArray_push(a, fx_re_str(""));
-        sp_PolyArray_push(a, fx_re_str(""));
+        sp_PolyArray_push(a, fx_new_string_like(s, (const uint8_t *)s, 0));
+        sp_PolyArray_push(a, fx_new_string_like(s, (const uint8_t *)s, 0));
       } else {
         sp_PolyArray_push(a, fx_re_str(sp_MatchData_pre_match(m)));
         sp_PolyArray_push(a, fx_re_str(sp_MatchData_aref(m, 0)));

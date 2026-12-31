@@ -3432,7 +3432,7 @@ static int conditional_field_write(NodeKind k) {
 /* Is k a write whose value, read in value position, is the object it
    stored (`@a = @b = []`): its target is then an alias too? */
 static int alias_write_value_kind(NodeKind k) {
-  return k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+  return k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
          k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
          k == NK_ClassVariableWriteNode;
 }

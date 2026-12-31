@@ -1,0 +1,12 @@
+[4, 4, 4, false, false]
+[[169], [169, 0], 3, 3, 3]
+invalid byte sequence in US-ASCII
+[3, 3, 4, true, false]
+[[0], [195, 169, 0], 2, 2, 2]
+233
+[4, 4, 4, true, false]
+[[169], [169, 0], 3, 3, 3]
+195
+[4, 4, 4, false, false]
+[[169], [169, 0], 3, 3, 3]
+invalid byte sequence in US-ASCII

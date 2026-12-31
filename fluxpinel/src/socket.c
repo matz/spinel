@@ -90,7 +90,8 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
    methods of Socket. */
 static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
-  if (k->cls_id >= 0 || blk) return 0;
+  if (k->cls_id >= 0) return 0;
+  if (blk && (strcmp(k->name, "Socket") || !(FX_IS("tcp") || FX_IS("unix")))) return 0;
   if (!strcmp(k->name, "Addrinfo")) return fx_addrinfo_class(name, argc, argv, out);
   if (!fx_is_sock_class(k->name)) return 0;
   const char *cn = k->name;
@@ -241,10 +242,24 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && !strcmp(cn, "Socket") && argc >= 2 && argc <= 3) {
     f = sp_sock_new(sp_sock_family_arg(argv[0], 1), sp_sock_family_arg(argv[1], 0),
                     argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0);
-  } else if (!strcmp(cn, "Socket") && FX_IS("tcp") && argc == 2) {
+  } else if (!strcmp(cn, "Socket") && FX_IS("tcp") && (argc == 2 || (argc == 3 && fx_is_kwhash(argv[2])))) {
     const char *host = sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(host);
     sp_int port = sp_poly_arg_int_chk(argv[1]);
-    FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket(host, port), SP_GC_ROOT(f));
+    sp_RbVal tv = sp_box_nil();
+    if (argc == 3) {
+      static const char *const keys[] = { "connect_timeout", NULL };
+      if (!fx_kwargs_only(argv[2], keys)) fx_gap("Socket.tcp with keywords other than connect_timeout");
+      tv = sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[2]), sp_box_sym(sp_sym_intern("connect_timeout")));
+    }
+    if (tv.tag == SP_TAG_NIL) {
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket(host, port), SP_GC_ROOT(f));
+    } else {
+      sp_float secs = fx_time_interval(tv, 0);
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_timeout(host, port, secs), SP_GC_ROOT(f));
+      f->mode = SPL("socket");   /* Socket.tcp returns a Socket, as in sp_sock_tcp_socket */
+    }
   } else if (!strcmp(cn, "Socket") && FX_IS("unix") && argc == 1) {
     FX_UNLOCKED_ROOT(f = sp_sock_unix_socket(sp_poly_arg_str_chk(argv[0])), SP_GC_ROOT(f));
   } else if (!strcmp(cn, "Socket") && FX_IS("gethostname") && argc == 0) {
@@ -260,7 +275,7 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else {
     return 0;
   }
-  *out = sp_box_obj(f, SP_BUILTIN_IO);
+  *out = blk ? fx_file_with(f, blk) : sp_box_obj(f, SP_BUILTIN_IO);
   return 1;
 }
 

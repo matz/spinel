@@ -116,3 +116,57 @@ p o.min(1)
 p o.first(2)
 p o.inject(5, :+)
 p o.map { |v| v + 1 }
+
+# no receiver: the class's own methods call Enumerable's on self
+class Selfish
+  include Enumerable
+  def initialize = @n = 1
+  def each
+    puts "each"
+    @n = 2
+    yield 1
+    yield 2
+    yield 3
+  end
+  def arg(n) = (puts "arg #{n}"; n)
+  def rest = drop(arg(1))
+  def rest_read = drop(@n)
+  def has = include?(arg(3))
+  def pairs = zip([arg(4), 5, 6])
+  def total = sum(arg(5))
+  def low = min(arg(2))
+  def folded = reduce(arg(7), :+)
+  def twice = drop(arg(1)).map { |v| v * 2 }
+  def round = cycle(arg(1)) { |v| p v }
+end
+p Selfish.new.rest
+p Selfish.new.rest_read
+p Selfish.new.has
+p Selfish.new.pairs
+p Selfish.new.total
+p Selfish.new.low
+p Selfish.new.folded
+p Selfish.new.twice
+Selfish.new.round
+
+# a keyword operand reads its variable ahead of the walk too
+class Caller
+  include Enumerable
+  def initialize(b) = @b = b
+  def each
+    @b.call
+    yield({ "s" => 1 })
+    yield({ "s" => 11 })
+    yield({ "s" => 11 })
+  end
+end
+def keyword_value
+  x = 1
+  Caller.new(-> { x = 11 }).count("s" => x)
+end
+def keyword_key
+  x = "s"
+  Caller.new(-> { x = "t" }).count(x => 11)
+end
+p keyword_value
+p keyword_key

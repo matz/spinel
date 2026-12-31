@@ -17619,6 +17619,25 @@ static int enum_local_written_in_closure(const NodeTable *nt, int n, const char 
     NT_FOREACH_KIND(nt, kinds[k], b) if (rr_writes_var(nt, b, "LocalVariable", name) && (n < 0 || nt_subtree_contains(nt, n, b))) return 1;
   return 0;
 }
+/* Does quiet operand a of call id read a variable that code the walk runs may assign? */
+static int enum_operand_may_change(Compiler *c, int id, int a) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = a >= 0 ? nt_kind(nt, a) : NK_SelfNode;
+  if (k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    Scope *sc = comp_scope_of(c, id);
+    return enum_local_written_in_closure(nt, sc ? sc->body : -1, nt_str(nt, a, "name"));
+  }
+  if (k == NK_BlockArgumentNode || k == NK_SplatNode) return enum_operand_may_change(c, id, nt_ref(nt, a, "expression"));
+  if (k == NK_AssocSplatNode) return enum_operand_may_change(c, id, nt_ref(nt, a, "value"));
+  if (k == NK_AssocNode)
+    return enum_operand_may_change(c, id, nt_ref(nt, a, "key")) || enum_operand_may_change(c, id, nt_ref(nt, a, "value"));
+  if (k != NK_KeywordHashNode) return 0;
+  int n = 0;
+  const int *el = nt_arr(nt, a, "elements", &n);
+  for (int i = 0; i < n; i++) if (enum_operand_may_change(c, id, el[i])) return 1;
+  return 0;
+}
 /* Does an operand of call id run code, or read a variable that a method of another object, or a block the walk calls,
    can assign? */
 static int enum_operands_run_or_change(Compiler *c, int id) {
@@ -17628,16 +17647,10 @@ static int enum_operands_run_or_change(Compiler *c, int id) {
   for (int k = 0; k <= n; k++) {
     int a = k < n ? av[k] : blk;
     if (a < 0 || nt_kind(nt, a) == NK_BlockNode) continue;
-    if (!sd_quiet_operand(nt, a)) return 1;
-    if (nt_kind(nt, a) == NK_BlockArgumentNode || nt_kind(nt, a) == NK_SplatNode) a = nt_ref(nt, a, "expression");
-    if (a < 0) continue;
-    NodeKind ak = nt_kind(nt, a);
-    if (ak == NK_InstanceVariableReadNode || ak == NK_ClassVariableReadNode || ak == NK_GlobalVariableReadNode) return 1;
-    if (ak != NK_LocalVariableReadNode) continue;
-    Scope *sc = comp_scope_of(c, id);
-    if (enum_local_written_in_closure(nt, sc ? sc->body : -1, nt_str(nt, a, "name"))) return 1;
+    if (!sd_quiet_operand(nt, a) || enum_operand_may_change(c, id, a)) return 1;
     /* (`&c` of an object calls its to_proc) */
-    if (k == n && !call_block_arg_callable(c, id)) return 1;
+    int x = k == n && nt_kind(nt, a) == NK_BlockArgumentNode ? nt_ref(nt, a, "expression") : -1;
+    if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode && !call_block_arg_callable(c, id)) return 1;
   }
   return 0;
 }
@@ -18694,6 +18707,8 @@ static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
   if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) return 1;
   /* (the walk of builtins/enumerable.rb takes self for its receiver) */
   if (enum_stream_builtin_walk(c, id, ocid)) return demr_attach_self_recv(c, nt, id);
+  /* (the walk runs after the operands, as for an explicit receiver) */
+  if (enum_operands_run_or_change(c, id) && (id = enum_super_hold_operands(c, id)) < 0) return 0;
   int selfn = nt_new_node(nt, "SelfNode");
   int wrap = nt_new_node(nt, "CallNode");
   if (selfn < 0 || wrap < 0) return 0;

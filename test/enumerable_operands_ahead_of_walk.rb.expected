@@ -126,3 +126,33 @@ each
 11
 each
 [2, 3, 4]
+arg 1
+each
+[2, 3]
+each
+[2, 3]
+arg 3
+each
+true
+arg 4
+each
+[[1, 4], [2, 5], [3, 6]]
+arg 5
+each
+11
+arg 2
+each
+[1, 2]
+arg 7
+each
+13
+arg 1
+each
+[4, 6]
+arg 1
+each
+1
+2
+3
+1
+2

@@ -4,4 +4,5 @@
 /* Deliberately contains no CRuby FILE*, buffers, or encoding state. */
 typedef struct { int fd; int mode; } rb_io_t;
 #define FPTR_TO_FD(fptr) ((fptr)->fd)
+VALUE rb_io_path(VALUE);
 #endif

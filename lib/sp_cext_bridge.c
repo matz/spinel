@@ -5,6 +5,8 @@
 #include "sp_string.h"
 #include "sp_str.h"
 #include "sp_enum.h"
+#include "sp_io.h"
+#include <ruby/io.h>
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -700,6 +702,14 @@ VALUE rb_obj_init_copy(VALUE obj, VALUE orig) {
     return obj;
 }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
+VALUE rb_io_path(VALUE io) {
+    sp_RbVal value = sp_cext_rbval(io);
+    if (value.tag != SP_TAG_OBJ || value.cls_id != SP_BUILTIN_IO ||
+        !value.v.p || ((sp_File *)value.v.p)->stat_snap)
+        rb_raise(rb_eTypeError, "wrong argument type %s (expected File)", rb_obj_classname(io));
+    const char *path = ((sp_File *)value.v.p)->path;
+    return path && *path ? rb_utf8_str_new_cstr(path) : Qnil;
+}
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_instance_of(VALUE value,VALUE klass) {
     sp_RbVal k=sp_cext_rbval(klass);

@@ -1921,7 +1921,7 @@ static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
 }
 /* the def, class, module or file whose locals node id names: one a def's receiver, a class's path or superclass, or
    a `class <<`'s object reads is the frame's around it */
-static int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
+int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
   int a = par[id];
   for (int from = id; a >= 0 && par[a] >= 0; from = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
@@ -2791,7 +2791,7 @@ static void dmu_wide_build(Compiler *c, DmuWide *x) {
 }
 /* a constant path's text (`A::B`), rooted or not: 1, or 0 where it is no
    path of constants alone */
-static int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
+int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
   if (p < 0 || cap == 0) return 0;
   NodeKind k = nt_kind(nt, p);
   const char *nm = nt_str(nt, p, "name");
@@ -2814,7 +2814,7 @@ static int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
 }
 /* the full name of class or module definition k ("A::B"): 1, or 0 where a
    singleton class or a path that is not constants alone is around it */
-static int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap) {
+int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap) {
   buf[0] = '\0';
   for (int a = k; a >= 0; a = par[a]) {
     NodeKind ak = nt_kind(nt, a);
@@ -9468,6 +9468,22 @@ static void lvw_record_const(Lvw *x, int id, int rec) {
   int i = lvw_class(x, path);
   if (!x->k[i].nopen++) lvw_record(x, rec, i, id);
 }
+/* `K.class_eval do ... end` at the top level, or a bare class_eval in K's body, on a class the program has opened: its
+   block is an opening of the class */
+static void lvw_class_eval(Lvw *x, int id) {
+  const NodeTable *nt = x->nt;
+  int r = nt_ref(nt, id, "receiver"), b = nt_ref(nt, id, "block"), an = 0, k = -1;
+  if (b < 0 || nt_kind(nt, b) != NK_BlockNode || !is_class_eval_family(nt_str(nt, id, "name")) || nt_ref(nt, b, "parameters") >= 0) return;
+  (void)nt_call_args(nt, id, &an);
+  if (an || x->par[id] < 0 || nt_kind(nt, x->par[id]) != NK_StatementsNode) return;
+  int in = lvw_body_of(x, id), up = x->par[x->par[id]];
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) k = in >= 0 && in == up ? x->of[in] - 1 : -1;
+  else if (up >= 0 && nt_kind(nt, up) == NK_ProgramNode) k = lvw_resolve(x, r, -1);
+  if (k < 0) return;
+  x->of[id] = k + 1;
+  x->open[id] = x->k[k].nopen++;
+  lvw_words(x, nt_ref(nt, b, "body"), k, x->open[id]);
+}
 /* The openings under node id, in the program's order */
 static void lvw_openings(Lvw *x, int id) {
   const NodeTable *nt = x->nt;
@@ -9484,6 +9500,7 @@ static void lvw_openings(Lvw *x, int id) {
     lvw_words(x, class_def_body(nt, id), i, x->open[id]);
   }
   else if (k == NK_ConstantWriteNode && class_def_record(nt, id) >= 0) lvw_record_const(x, id, class_def_record(nt, id));
+  else if (k == NK_CallNode) lvw_class_eval(x, id);
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) lvw_openings(x, ch);
 }
@@ -9670,10 +9687,12 @@ static int lvw_vis_at(const Lvw *x, int k, const char *name, int at, int depth) 
   for (int i = x->k[k].inc; vis == -1 && i >= 0; i = x->inc[i].next) vis = lvw_vis_at(x, lvw_resolve(x, x->inc[i].con, k), name, at, depth + 1);
   return vis != -1 ? vis : lvw_vis_at(x, lvw_super(x, k), name, at, depth + 1);
 }
-/* Does the statement at id stand inside anything but class and module bodies? */
+/* Does the statement at id stand inside anything but class and module bodies, a class_eval's block among them? */
 static int lvw_under_condition(const Lvw *x, int id) {
   for (int p = x->par[id]; p >= 0; p = x->par[p]) {
     NodeKind k = nt_kind(x->nt, p);
+    int call = k == NK_BlockNode ? x->par[p] : -1;
+    if (call >= 0 && x->of[call] && is_class_eval_family(nt_str(x->nt, call, "name"))) { p = call; continue; }
     if (!nt_is_class_or_mod_kind(k) && k != NK_StatementsNode && k != NK_ProgramNode) return 1;
   }
   return 0;

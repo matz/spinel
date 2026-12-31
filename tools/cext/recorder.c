@@ -31,13 +31,13 @@ static unsigned function_index;
 static char **symbols;
 static size_t symbol_count;
 static unsigned anonymous_index;
-VALUE rb_mKernel;
-VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
-VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
+#define SP_CEXT_DEFINE(var, name, module) VALUE var;
+SP_CEXT_BUILTINS(SP_CEXT_DEFINE)
+#undef SP_CEXT_DEFINE
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError, rb_eLoadError;
-VALUE rb_cSymbol, rb_cNumeric, rb_eEOFError, rb_eFrozenError;
+VALUE rb_eEOFError, rb_eFrozenError;
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
 static void refuse(const char *api, const char *why) {
@@ -133,19 +133,15 @@ void sp_cext_record_begin(const char *name) {
     events = tmpfile();
     if (!events) refuse("recorder", "cannot create event spool");
 #define BUILTIN(var, name, module) var = named(name, module)
-    BUILTIN(rb_mKernel, "Kernel", 1);
-    BUILTIN(rb_cBasicObject, "BasicObject", 0); BUILTIN(rb_cObject, "Object", 0);
-    BUILTIN(rb_cClass, "Class", 0); BUILTIN(rb_cModule, "Module", 0);
-    BUILTIN(rb_cString, "String", 0); BUILTIN(rb_cArray, "Array", 0);
-    BUILTIN(rb_cHash, "Hash", 0); BUILTIN(rb_cInteger, "Integer", 0);
-    BUILTIN(rb_cFloat, "Float", 0); BUILTIN(rb_cIO, "IO", 0);
+#define SP_CEXT_INIT(var, name, module) BUILTIN(var, name, module);
+    SP_CEXT_BUILTINS(SP_CEXT_INIT)
+#undef SP_CEXT_INIT
     BUILTIN(rb_eException, "Exception", 0); BUILTIN(rb_eStandardError, "StandardError", 0);
     BUILTIN(rb_eRuntimeError, "RuntimeError", 0); BUILTIN(rb_eTypeError, "TypeError", 0);
     BUILTIN(rb_eArgError, "ArgumentError", 0); BUILTIN(rb_eRangeError, "RangeError", 0);
     BUILTIN(rb_eNoMemError, "NoMemoryError", 0); BUILTIN(rb_eSystemCallError, "SystemCallError", 0);
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
     BUILTIN(rb_eLoadError, "LoadError", 0);
-    BUILTIN(rb_cSymbol, "Symbol", 0); BUILTIN(rb_cNumeric, "Numeric", 0);
     BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
 #undef BUILTIN
     for (Node *n=nodes; n; n=n->next) { n->builtin=1; bind(rb_cObject,n->name,(VALUE)n); }
@@ -386,6 +382,7 @@ void rb_eof_error(void) { DENIED("rb_eof_error"); }
 void rb_loaderror(const char *fmt,...) { (void)fmt;DENIED("rb_loaderror"); }
 void rb_bug(const char *s,...) { (void)s;DENIED("rb_bug"); }
 void rb_fatal(const char *s,...) { (void)s;DENIED("rb_fatal"); }
+void rb_gc_adjust_memory_usage(ssize_t n) { (void)n;DENIED("rb_gc_adjust_memory_usage"); }
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }
 void rb_gc_mark_locations(const VALUE *a,const VALUE *b) { (void)a;(void)b;DENIED("rb_gc_mark_locations"); }
 void rb_check_frozen(VALUE v) { (void)v;DENIED("rb_check_frozen"); }
@@ -444,6 +441,7 @@ VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
 VALUE rb_str_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_subseq"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
+VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;(void)s;(void)n;(void)e;DENIED("rb_enc_str_buf_cat"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
 int rb_enc_mbminlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbminlen"); }
 int rb_enc_mbmaxlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbmaxlen"); }
@@ -503,6 +501,7 @@ VALUE rb_ary_clear(VALUE ary) { (void)ary; DENIED("rb_ary_clear"); }
 void rb_ary_store(VALUE v,long i,VALUE item) { (void)v;(void)i;(void)item;DENIED("rb_ary_store"); }
 VALUE rb_ary_resize(VALUE ary, long size) { (void)ary; (void)size; DENIED("rb_ary_resize"); }
 VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("rb_ary_delete_at"); }
+VALUE rb_ary_aref(int n,const VALUE *args,VALUE v) { (void)n;(void)args;(void)v;DENIED("rb_ary_aref"); }
 VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }
 VALUE rb_ary_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_ary_subseq"); }
@@ -532,9 +531,11 @@ int rb_block_given_p(void) { DENIED("rb_block_given_p"); }
 VALUE rb_block_proc(void) { DENIED("rb_block_proc"); }
 VALUE rb_yield_splat(VALUE v) { (void)v;DENIED("rb_yield_splat"); }
 VALUE rb_yield_block(VALUE v,VALUE d,int n,const VALUE *a,VALUE b) { (void)v;(void)d;(void)n;(void)a;(void)b;DENIED("rb_yield_block"); }
+VALUE rb_each(VALUE v) { (void)v;DENIED("rb_each"); }
 VALUE rb_yield(VALUE v) { (void)v;DENIED("rb_yield"); }
 VALUE rb_yield_values(int n,...) { (void)n;DENIED("rb_yield_values"); }
 VALUE rb_yield_values2(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_yield_values2"); }
+void rb_gc(void) { DENIED("rb_gc"); }
 void rb_gc_start(void) { DENIED("rb_gc_start"); }
 
 ID rb_intern2(const char *s, long len) {
@@ -549,9 +550,13 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     DENIED("rb_funcallv");
 }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
-VALUE rb_iv_set(VALUE v, const char *s, VALUE a) { (void)v;(void)s;(void)a;DENIED("rb_iv_set"); }
+VALUE rb_iv_set(VALUE v, const char *s, VALUE a) {
+    Node *n=owner(v,"rb_iv_set");
+    if (n->module<0 || !s || s[0]!='@') DENIED("rb_iv_set");
+    return a;
+}
 VALUE rb_ivar_get(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_get"); }
-VALUE rb_ivar_set(VALUE v, ID id, VALUE a) { (void)v;(void)id;(void)a;DENIED("rb_ivar_set"); }
+VALUE rb_ivar_set(VALUE v, ID id, VALUE a) { return rb_iv_set(v,rb_id2name(id),a); }
 VALUE rb_ivar_defined(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_defined"); }
 
 VALUE rb_proc_new(rb_block_call_func_t f,VALUE d) { (void)f;(void)d;DENIED("rb_proc_new"); }
@@ -587,6 +592,10 @@ VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
 VALUE rb_Rational(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_Rational"); }
 VALUE rb_complex_new(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_complex_new"); }
+struct timespec rb_time_timespec(VALUE v) { (void)v;DENIED("rb_time_timespec"); }
+struct timespec rb_time_timespec_interval(VALUE v) { (void)v;DENIED("rb_time_timespec_interval"); }
+struct timeval rb_time_timeval(VALUE v) { (void)v;DENIED("rb_time_timeval"); }
+struct timeval rb_time_interval(VALUE v) { (void)v;DENIED("rb_time_interval"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
 VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }
@@ -652,6 +661,11 @@ VALUE rb_enc_from_encoding(rb_encoding *e) { (void)e;DENIED("rb_enc_from_encodin
 VALUE rb_enc_associate_index(VALUE v,int i) { (void)v;(void)i;DENIED("rb_enc_associate_index"); }
 VALUE rb_str_export_to_enc(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_str_export_to_enc"); }
 VALUE rb_str_encode(VALUE v,VALUE to,int f,VALUE o) { (void)v;(void)to;(void)f;(void)o;DENIED("rb_str_encode"); }
+VALUE rb_enc_default_internal(void) { DENIED("rb_enc_default_internal"); }
+VALUE rb_enc_default_external(void) { DENIED("rb_enc_default_external"); }
+rb_encoding *rb_default_external_encoding(void) { DENIED("rb_default_external_encoding"); }
+rb_encoding *rb_locale_encoding(void) { DENIED("rb_locale_encoding"); }
+rb_encoding *rb_filesystem_encoding(void) { DENIED("rb_filesystem_encoding"); }
 rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_encoding"); }
 VALUE rb_enc_interned_str_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_interned_str_cstr"); }
 VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_interned_str"); }

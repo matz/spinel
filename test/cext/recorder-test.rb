@@ -116,6 +116,8 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "computed string ID" => ['extern ID rb_check_id(VALUE *); rb_check_id(0);', "runtime-computed"],
     "dynamic eval" => ['const char *code = "1"; rb_eval_string(code);', "literal"],
     "dynamic ivar" => ['const char *name = "@x"; rb_iv_get(rb_cObject, name);', "literal"],
+    "ivar read after write" => ['VALUE m=rb_define_module("M"); rb_iv_set(m, "@x", Qtrue); rb_iv_get(m, "@x");', "rb_iv_get"],
+    "ivar on unresolved constant" => ['rb_iv_set(rb_const_get(rb_cObject, rb_intern("External")), "@x", Qnil);', "rb_iv_set"],
     "hidden ivar during Init" => ['rb_iv_set(rb_cObject, "-state", Qnil);', "rb_iv_set"],
     "Ruby ivar defined?" => ['rb_ivar_defined(rb_cObject, rb_intern("@x"));', "hidden instance variable"],
     "bad hidden ivar" => ['rb_iv_get(rb_cObject, "-");', "invalid literal instance variable"],
@@ -184,10 +186,38 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(b, '#include "ruby.h"' + "\nvoid helper(void) { rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "cross-TU definition")
 
+  File.write(a, <<~C)
+    #include <ruby.h>
+    #include <netinet/in.h>
+    void Init_sample(void) {
+        if (in6addr_any.s6_addr[15] == 0 && in6addr_loopback.s6_addr[15] == 1)
+            rb_define_module("IPv6");
+    }
+  C
+  check(CextRecord.record(**options.merge(sources: [a]))["definitions"].first["path"] == "IPv6", "IPv6 address constants")
+
   # A frame larger than a page: Apple's clang probes it with __chkstk_darwin, which the compiler inserts as it does __stack_chk_fail (blurhash, bcrypt_pbkdf).
   File.write(a, '#include "ruby.h"' + "\nextern void helper(char *); void Init_sample(void) { char big[65536]; helper(big); }\n")
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
+
+  File.write(a, <<~C)
+    #include <ruby.h>
+    #include <string.h>
+    extern int (bcmp)(const void *, const void *, size_t);
+    extern void (bzero)(void *, size_t);
+    extern char *(stpcpy)(char *, const char *);
+    void Init_sample(void) {
+        char buf[16];
+        bzero(buf, sizeof(buf));
+        char *end = stpcpy(buf, "copy");
+        if (end == buf + 4 && !bcmp(buf, "copy", 5)) rb_define_module("Copied");
+    }
+  C
+  [[], ["-O2"]].each do |flags|
+    recorded = CextRecord.record(**options.merge(sources: [a], cflags: flags))
+    check(recorded["definitions"].first["path"] == "Copied", "libc memory helpers #{flags.inspect}")
+  end
 
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")

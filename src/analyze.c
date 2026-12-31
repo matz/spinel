@@ -34775,6 +34775,23 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
      entries the initialize wrote ahead of it. */
   int cap_kept = 0;
   if (init == 1 && sp_streq(bn, "Hash")) args = hash_super_drop_capacity(c, at, args, &an, &cap_kept);
+  if (!init && an == 0 && (blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode) &&
+      (is_then_alias(mn) || sp_streq(mn, "tap")) && s && !s->is_cmethod && comp_ary_root(c, s->class_id) >= 0) {
+    /* (the call on self would view it as the builtin's value: yield the instance itself) */
+    NodeTable *wnt = (NodeTable *)c->nt;
+    int y = sp_streq(mn, "tap") ? arysub_node(c, "YieldNode", at) : n;
+    nt_node_set_type(wnt, y, "YieldNode");
+    nt_node_set_ref(wnt, y, "arguments", arysub_args(c, at, &self, 1));
+    nt_node_set_ref(wnt, y, "block", -1);
+    if (y != n) {
+      int body[2] = { y, arysub_node(c, "SelfNode", at) }, st = arysub_node(c, "StatementsNode", at);
+      nt_node_set_arr(wnt, st, "body", body, 2);
+      nt_node_set_type(wnt, n, "ParenthesesNode");
+      nt_node_set_ref(wnt, n, "body", st);
+    }
+    free(mn);
+    return;
+  }
   if (!init) {
     /* (a Kernel module function takes no receiver: the bare call
        desugar_kernel_recv leaves `Kernel.format(x)` as) */

@@ -4921,6 +4921,31 @@ static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *
          object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (behind && is_method_ref_name(uname))) &&
          !comp_chain_core_answers(c, cls, uname) && (!is_send_family(uname) || behind);
 }
+/* Is cls a subclass of Array, Hash, String or Struct whose super of uname reaches Kernel's or BasicObject's method
+   that a call on self answers? (Not clone, which a Struct's subclasses cannot all share one result of; nor equal?,
+   which the view of self as the builtin's value answers wrong, nor a String's object_id, new at each view.) */
+static int cplan_builtin_sub_object_path(Compiler *c, int cls, const char *uname, const char *bowner) {
+  int slot = builtin_core_class_slot(bowner), ary = comp_ary_root(c, cls) >= 0;
+  if (sp_streq(uname, "clone") || (ary && sp_streq(uname, "equal?"))) return 0;
+  if (ary && is_object_id_name(uname) && sp_streq(core_class_name(comp_arysub_builtin(c, cls)), "String")) return 0;
+  return (slot == CORE_KERNEL || slot == CORE_BASIC_OBJECT) && (ary || c->classes[cls].is_struct) &&
+         object_public_method_name(uname) && !object_self_call_unanswered(uname) && !comp_chain_core_answers(c, cls, uname) &&
+         !is_send_family(uname);
+}
+/* Does super id pass on the block the method itself was given: `&b` of its own parameter, `&`, or a super with no
+   block in a method that names one? (A method with no block parameter is not handed a proc passed to it.) */
+static int cplan_super_own_block(Compiler *c, int id, const Scope *s) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk >= 0 && nt_kind(c->nt, blk) != NK_BlockArgumentNode) return 0;
+  int e = blk >= 0 ? nt_ref(c->nt, blk, "expression") : -1;
+  if (blk >= 0 && e < 0) return 1;
+  const char *n = blk < 0 ? s->blk_param : nt_kind(c->nt, e) == NK_LocalVariableReadNode ? nt_str(c->nt, e, "name") : NULL;
+  if (!n || !s->blk_param || !sp_streq(n, s->blk_param)) return 0;
+  /* (and the method does not set it) */
+  NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, w)
+    if (comp_scope_of(c, w) == s && sp_streq(nt_str(c->nt, w, "name"), n)) return 0;
+  return 1;
+}
 /* Is name an Enumerable method that Array defines itself too, whose Enumerable version answers an Array as Array's
    own does, and which takes no block (a bare super would hand on the caller's)? */
 static int array_enum_super_same(const char *name) {
@@ -5046,6 +5071,14 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
      whose super is the call the sends made before the mixin ran, the same run-time-name send; nor an argument
      list the call on self does not spell, cplan_object_args_spelled) */
   if (cplan_object_self_path(c, st->class_id, st->super_behind, uname, bowner) && cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_OBJECT;
+  /* an Array, Hash, String or Struct subclass's super into Kernel's or BasicObject's: the builtin adds nothing
+     of its own to the name, so it is the call on self too */
+  if (!self && !st->is_prepend_copy && cplan_builtin_sub_object_path(c, st->class_id, uname, bowner) &&
+      /* (a then or tap is lowered to a yield, which hands on no arguments and runs the method's own block) */
+      (!(is_then_alias(uname) || sp_streq(uname, "tap")) || comp_ary_root(c, st->class_id) < 0 ||
+       (cplan_super_argc(c, id, s) == 0 && cplan_super_own_block(c, id, s))) &&
+      cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* a reopened Array's, Hash's or String's dup or clone: its super is Kernel's, which copies the value as the
      builtin's own does, past the reopening's method that replaced it (the builtin's call on self, builtin_only) */

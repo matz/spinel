@@ -1,0 +1,15 @@
+[[98, 0, 99], "US-ASCII"]
+[[0, 99], "US-ASCII"]
+[[], "US-ASCII"]
+[[97, 98, 0, 99, 97], "US-ASCII"]
+invalid byte sequence in US-ASCII
+invalid byte sequence in US-ASCII
+incompatible character encodings: US-ASCII and UTF-8
+incompatible character encodings: US-ASCII and UTF-8
+incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)
+invalid byte sequence in US-ASCII
+invalid byte sequence in US-ASCII
+incompatible character encodings: UTF-8 and US-ASCII
+incompatible character encodings: BINARY (ASCII-8BIT) and US-ASCII
+invalid byte sequence in US-ASCII

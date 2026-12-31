@@ -2267,15 +2267,17 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_registry_conversion_writes_state.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_registry_store_of_an_aliased_name.rb [default] rc=1
-spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:28: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:34: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:40: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 3 refusals, nothing written
+spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:46: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:51: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 4 refusals, nothing written
 == test/reject/class_macro_registry_store_of_an_aliased_name.rb [promote] rc=1
-spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:28: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:34: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:40: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 3 refusals, nothing written
+spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:46: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_registry_store_of_an_aliased_name.rb:51: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 4 refusals, nothing written
 == test/reject/class_macro_remove_method_hook.rb [default] rc=1
 spinel: test/reject/class_macro_remove_method_hook.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_remove_method_hook.rb:8: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)

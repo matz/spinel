@@ -757,7 +757,11 @@ static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
   int asks = ct_store_converts(nt, nm, 0);
   for (int i = 0; i < n; i++) {
     Mv g;
-    if (asks && nt_kind(nt, av[i]) != NK_SplatNode && !ct_value(nt, e, av[i], &g)) return NULL;
+    if (asks) {   /* (an object the run holds without knowing it may be one of that class) */
+      int sp = nt_kind(nt, av[i]) == NK_SplatNode;
+      if (!ct_value(nt, e, sp ? nt_ref(nt, av[i], "expression") : av[i], &g) || g.k == MV_REF) return NULL;
+      for (int j = 0; sp && g.k == MV_ARR && j < g.n; j++) if (g.a[j].k == MV_REF) return NULL;
+    }
     int a = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i];
     Mv m;
     /* (`all.push(*names)`, of an Array the run knows) */

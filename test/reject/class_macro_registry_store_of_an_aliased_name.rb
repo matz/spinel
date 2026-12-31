@@ -1,6 +1,6 @@
 # The stores are the program's own methods, or run one of its own, which
-# write the state the macro reads next: CRuby defines a_false, b_false and
-# c_false.
+# write the state the macro reads next: CRuby defines a_false, b_false,
+# c_false and d_false.
 class Sink
   def add(names) = Form.instance_variable_set(:@enabled, false)
   alias update add
@@ -15,6 +15,12 @@ class Array
   def to_str
     Form.instance_variable_set(:@enabled, false)
     "x"
+  end
+end
+class Names
+  def to_ary
+    Form.instance_variable_set(:@enabled, false)
+    [:x]
   end
 end
 class Form
@@ -39,8 +45,14 @@ class Form
     @list.concat(*args)
     define_method("#{name}_#{@enabled}") { 1 }
   end
+  def self.object(*args)
+    @enabled = true
+    @list.concat(*args)
+    define_method("d_#{@enabled}") { 1 }
+  end
   aliased :a
   text :b
   splat :c
+  object Names.new
 end
 p Form.instance_methods(false)

@@ -588,6 +588,7 @@ static int map_next_may_be_nil(Compiler *c, int call) {
 static int nullable_int_elem_expr_at(Compiler *c, int v, int start_depth);
 static int nullable_int_elem_expr(Compiler *c, int v);
 
+static int cvar_slot(Compiler *c, int id, ClassInfo **cio);
 static int struct_member_slot(Compiler *c, int cid, const char *name, ClassInfo **out);
 /* What an object call (`k.arr`) hands out: *mi is the method the receiver's
    class chain resolves, whose tail decides, or else the answer is the ivar an
@@ -1236,6 +1237,15 @@ static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, 
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   const NodeTable *nt = c->nt;
   int r = 0;
+  if (nt_kind(nt, v) == NK_ClassVariableReadNode) {
+    ClassInfo *ci = NULL;
+    int cv = cvar_slot(c, v, &ci);
+    if (cv < 0 || !ty_is_num_array(ci->cvar_types[cv])) return 0;
+    int bits = ci->cvar_nullable_int_elem[cv];
+    r = fn(c, &bits, v, tail, ud);
+    ci->cvar_nullable_int_elem[cv] = (unsigned char)bits;
+    return r;
+  }
   /* an ivar write answers the Array its slot then holds: `@l ||= [1]` */
   if (is_ivar_write_kind(nt_kind(nt, v))) {
     ClassInfo *wc = NULL;
@@ -1538,6 +1548,11 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
     ClassInfo *ci = NULL;
     int iv = nullable_elem_ivar(c, v, &ci);
     return (iv >= 0 && (ci->ivar_nullable_int_elem[iv] & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_ClassVariableReadNode) {
+    ClassInfo *ci = NULL;
+    int cv = cvar_slot(c, v, &ci);
+    return (cv >= 0 && (ci->cvar_nullable_int_elem[cv] & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
   }
   if (is_ivar_write_kind(k)) {
     ClassInfo *ci = NULL;
@@ -8055,7 +8070,8 @@ static int nn_scope_marks(const Scope *s) {
 }
 static int nn_class_marks(const ClassInfo *ci) {
   int n = 0;
-  for (int i = 0; ci->cvar_nullable_int && i < ci->ncvars; i++) n += ci->cvar_nullable_int[i] ? 1 : 0;
+  for (int i = 0; ci->cvar_nullable_int && i < ci->ncvars; i++)
+    n += (ci->cvar_nullable_int[i] ? 1 : 0) + ci->cvar_nullable_int_elem[i];
   return n;
 }
 static int nn_gvar_marks(const Compiler *c) {
@@ -8567,6 +8583,13 @@ static int mark_nullable_cvars(Compiler *c) {
     int v = nt_ref(nt, id, "value");
     ClassInfo *ci = NULL;
     int cv = v >= 0 ? cvar_slot(c, id, &ci) : -1;
+    if (cv >= 0 && ty_is_num_array(ci->cvar_types[cv])) {
+      unsigned char *bits = &ci->cvar_nullable_int_elem[cv];
+      if (*bits & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(*bits));
+      if (!(*bits & NIE_REACH) && elem_nil_reach_expr(c, v)) { *bits |= NIE_REACH; changed = 1; }
+      if (!(*bits & NIE_MARKED) && nullable_int_elem_expr(c, v)) { *bits |= NIE_MARKED; changed = 1; }
+      continue;
+    }
     if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
     if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
     if (nullable_int_value(c, v)) { ci->cvar_nullable_int[cv] = 1; changed = 1; }

@@ -795,6 +795,7 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->cvars, ci->ncvars);
   free((TyKind *)ci->cvar_types);
   free(ci->cvar_nullable_int);
+  free(ci->cvar_nullable_int_elem);
   free_str_vec(ci->readers, ci->nreaders); free(ci->readers_ix.slot);
   free_str_vec(ci->own_readers, ci->nown_readers); free(ci->own_readers_ix.slot);
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
@@ -3081,12 +3082,14 @@ int comp_cvar_intern(ClassInfo *ci, const char *name) {
     ci->cvars = sp_xrealloc(ci->cvars, sizeof(char *) * (size_t)ci->ccvars);
     ci->cvar_types = sp_xrealloc((TyKind *)ci->cvar_types, sizeof(TyKind) * (size_t)ci->ccvars);
     ci->cvar_nullable_int = sp_xrealloc(ci->cvar_nullable_int, (size_t)ci->ccvars);
+    ci->cvar_nullable_int_elem = sp_xrealloc(ci->cvar_nullable_int_elem, (size_t)ci->ccvars);
   }
   comp_table_gen++;
   ci->cvars[ci->ncvars] = sp_xstrdup(name);
   ((TyKind *)ci->cvar_types)[ci->ncvars] = TY_UNKNOWN;
   comp_touch_class(ci->idx);    /* a new cvar is a change of the table */
   ci->cvar_nullable_int[ci->ncvars] = 0;
+  ci->cvar_nullable_int_elem[ci->ncvars] = 0;
   return ci->ncvars++;
 }
 

@@ -1143,7 +1143,7 @@ static inline int fx_plain_array(sp_RbVal r) {
    receiver whose names the program answers (fx_fast_off). */
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
   /* an instance of a subclass of Array, Hash or String can have its own [], << or size */
-  if (argc > 2 || fx_bsub_tail(r)) return 0;
+  if (argc > 2 || fx_bsub_tail(r) || fx_kernel_bsub(r) >= 0) return 0;
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (argc == 0) {

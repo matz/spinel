@@ -8605,7 +8605,7 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   SP_GC_ROOT(e);
   /* (a live one's walk reads a copy of its own: sp_enum_walk) */
   if (sp_enum_live(e)) return sp_box_obj(sp_enum_walk_copy(e), SP_BUILTIN_ENUMERATOR);
-  if (!e->gen && !e->endless) return sp_box_nil();
+  if (!e->gen && !e->endless && !(e->str_tail && sp_enum_str(e)->has_ary && !sp_enum_str(e)->ary_hash)) return sp_box_nil();
   sp_Enumerator *w = sp_enum_fresh_run(e);
   SP_GC_ROOT(w);
   sp_PolyArray *buf = sp_PolyArray_new();

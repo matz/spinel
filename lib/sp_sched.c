@@ -1241,8 +1241,12 @@ void sp_gc_start(int full_mark) {
 #else
   if (sp_gc_collect_fn) sp_gc_collect_fn();   /* (--gc=none: nothing to collect) */
 #endif
-  /* a request no collection took (a finalizer's GC.start inside the
-     collector's own sweep) does not reach a later threshold collection */
+  /* A minor request no collection took does not reach a later threshold
+     collection, where it would turn a full cycle nobody asked about into a
+     minor one: under threads, the collection this call parked for may have
+     read the flag before it was set. A full request is left as it was: it
+     only makes the next collection full, and the allocation that ran out of
+     memory may have set it too. */
   if (!full_mark) SP_ATOMIC_STORE(&sp_gc_minor_next, 0, __ATOMIC_RELAXED);
   /* GC.start is a call of the program's, a safe point: what it freed is
      finalized before it returns, after the barrier has lifted */

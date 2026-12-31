@@ -1842,6 +1842,8 @@ int sd_hold_discarded_call(Compiler *c, int id, int **prep);
 void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
 const int *call_keywords_to_hash(Compiler *c, int id, int *argc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
+/* ...where the writes run ahead of call id alone, not of other arms of its send */
+int sd_hold_call_own(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 /* The streaming helper (synth_enum_stream) of the Enumerable method that method s of an object's singleton class stands in

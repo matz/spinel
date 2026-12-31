@@ -206,7 +206,8 @@ tidiness:
 ## What a program can see
 
 ```ruby
-GC.start     # collect now
+GC.start     # collect now, in full
+GC.start(full_mark: false)   # collect now, a minor collection where the collector can
 GC.stat      # a Hash of counters
 GC.compact   # accepted, but see below
 GC.disable   # no collection but GC.start's; false, or true if it was disabled already
@@ -214,8 +215,19 @@ GC.enable    # collect again; true if it was disabled
 ```
 
 `GC.stat` reports `bytes`, `old_bytes`, `threshold`, `cycle`, `full_runs`,
-`remembered`, `remembered_peak` and `heap_live_slots`. String handles and
-their collected payloads contribute to the object heap's counters.
+`minor_gc_count`, `major_gc_count`, `remembered`, `remembered_peak` and
+`heap_live_slots`. String handles and their collected payloads contribute to
+the object heap's counters. `major_gc_count` is `full_runs` under CRuby's name,
+and `minor_gc_count` the cycles that were not full.
+
+`GC.start(full_mark: false)` (any falsy value) asks for a minor collection, as
+CRuby's does. The collection is still full when the collector needs one: a
+full one some allocation already asked for, an old generation that has
+outgrown what the last full collection found live in it, or a remembered set
+that overflowed. When only the cadence (`SPINEL_GC_FULL_INTERVAL`) would have
+made it full, the full collection moves to the next one instead. An object
+that was promoted and then dropped stays until a full collection; a plain
+`GC.start` frees it. `immediate_mark:` and `immediate_sweep:` change nothing.
 
 `GC.compact` is accepted and collects. **Nothing moves** -- the collector is
 non-moving, and the method exists so that code written for CRuby does not have

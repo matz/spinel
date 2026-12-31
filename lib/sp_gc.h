@@ -727,6 +727,7 @@ extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
+extern int sp_gc_minor_next;   /* GC.start(full_mark: false): the next collection may stay minor (sp_alloc.c) */
 long long sp_gc_live_objects(void);   /* GC.stat's heap_live_slots: the objects the heap holds (sp_gc.c) */   /* GC.start's: the next collection is a full one (sp_alloc.c) */
 long long sp_gc_total_allocated_objects(void);   /* GC.stat's total_allocated_objects: cumulative GC allocations (sp_slab.c) */
 #ifdef SP_THREADS
@@ -777,6 +778,7 @@ extern int sp_gc_trimmer_on;
 void sp_gc_collect_retune(void);
 void sp_stw_collect(void);
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_start(int full_mark);    /* GC.start(full_mark:): a full collection, or a minor one when 0 */
 /* ObjectSpace finalizers left pending by a collection. They run at a safe
    point of the program -- a method's entry, a loop's back-edge, GC.start,
    exit -- never inside the allocation that collected, where the runtime may

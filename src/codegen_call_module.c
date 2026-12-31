@@ -1776,7 +1776,9 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
   if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
   switch (arm->op) {
   case GCOP_START_KW:
-    /* GC.start(full_mark:, immediate_mark:, immediate_sweep:): hints, values evaluated for effects */
+    /* GC.start(full_mark:, immediate_mark:, immediate_sweep:): every value is
+       evaluated in source order; full_mark: false (any falsy value) asks for a
+       minor collection, the others are hints with nothing to change. */
     if (nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
       int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
       int ok = 1;
@@ -1787,11 +1789,18 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
                     sp_streq(kn, "immediate_sweep"));
       }
       if (ok) {
-        buf_puts(b, "(");
+        /* (a repeated full_mark: the last one counts, as in the Hash CRuby builds) */
+        int t = ++g_tmp;
+        buf_printf(b, "({ int _fm%d = 1; ", t);
         for (int e = 0; e < en; e++) {
-          buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(nt, els[e], "value"), b); buf_puts(b, "), ");
+          int key = nt_ref(nt, els[e], "key"), val = nt_ref(nt, els[e], "value");
+          if (sp_streq(nt_str(nt, key, "value"), "full_mark")) {
+            buf_printf(b, "_fm%d = (", t); emit_cond(c, val, b); buf_puts(b, ") ? 1 : 0; ");
+          } else {
+            buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, "); ");
+          }
         }
-        buf_puts(b, "sp_gc_collect_request(), (sp_int)0)");
+        buf_printf(b, "sp_gc_start(_fm%d); (sp_int)0; })", t);
         return 1;
       }
     }

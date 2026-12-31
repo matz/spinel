@@ -1227,14 +1227,23 @@ void sp_stw_collect(void) { sp_stw_collect_impl(0); }
    straight from a mutator, the collector waited on sweeps nobody would do and
    any threaded program calling GC.start hung (#3781). Forced: an explicit
    request collects even when neither heap is over its trigger. */
-void sp_gc_collect_request(void) {
+void sp_gc_collect_request(void) { sp_gc_start(1); }
+
+/* GC.start(full_mark:). A full collection by default, as CRuby's; with
+   full_mark: false a minor one, unless the collector needs a full one anyway
+   (sp_gc_collect). */
+void sp_gc_start(int full_mark) {
   sp_wait_room();
-  SP_ATOMIC_STORE(&sp_gc_full_next, 1, __ATOMIC_RELAXED);   /* GC.start: a full collection (sp_gc_collect) */
+  if (full_mark) SP_ATOMIC_STORE(&sp_gc_full_next, 1, __ATOMIC_RELAXED);   /* a full collection (sp_gc_collect) */
+  else SP_ATOMIC_STORE(&sp_gc_minor_next, 1, __ATOMIC_RELAXED);
 #ifdef SP_THREADS
   sp_stw_collect_impl(1);
 #else
   if (sp_gc_collect_fn) sp_gc_collect_fn();   /* (--gc=none: nothing to collect) */
 #endif
+  /* a request no collection took (a finalizer's GC.start inside the
+     collector's own sweep) does not reach a later threshold collection */
+  if (!full_mark) SP_ATOMIC_STORE(&sp_gc_minor_next, 0, __ATOMIC_RELAXED);
   /* GC.start is a call of the program's, a safe point: what it freed is
      finalized before it returns, after the barrier has lifted */
   sp_fin_run_pending();

@@ -8606,6 +8606,9 @@ sp_StrIntHash *sp_gc_stat(void) {
   sp_StrIntHash_set(stats, SPL("threshold"), (sp_int)sp_gc_threshold);
   sp_StrIntHash_set(stats, SPL("cycle"), (sp_int)sp_gc_cycle);
   sp_StrIntHash_set(stats, SPL("full_runs"), (sp_int)sp_gc_full_runs);
+  /* CRuby's names for the two kinds (GC.start(full_mark: false) asks for a minor one) */
+  sp_StrIntHash_set(stats, SPL("minor_gc_count"), (sp_int)(sp_gc_cycle - sp_gc_full_runs));
+  sp_StrIntHash_set(stats, SPL("major_gc_count"), (sp_int)sp_gc_full_runs);
   sp_StrIntHash_set(stats, SPL("retired_bytes"), (sp_int)sp_fd_retired_held());
   sp_StrIntHash_set(stats, SPL("remembered"), (sp_int)sp_gc_nremembered);
   sp_StrIntHash_set(stats, SPL("remembered_peak"), (sp_int)sp_gc_rem_peak);

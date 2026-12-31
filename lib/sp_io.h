@@ -157,6 +157,7 @@ void sp_io_release(sp_File *f);   /* drops sp_io_hold's use */
 
 /* Object#frozen? / #freeze on a handle. A nil slot is nil's answer: frozen. */
 sp_bool sp_io_frozen(sp_File *f);
+int sp_io_unwritten(sp_File *f);   /* output no write has taken yet */
 sp_File *sp_io_freeze(sp_File *f);
 /* Object#== on two handles: identity, except that two File::Stat handles
    compare as Comparable does for File::Stat -- by modification time. <=> reads
@@ -501,6 +502,10 @@ sp_int sp_File_syswrite(sp_File *f, const char *s, size_t n);
 sp_int sp_File_write_poly(sp_File *f, sp_RbVal v);
 sp_int sp_File_syswrite_poly(sp_File *f, sp_RbVal v);
 sp_int sp_File_close(sp_File *f);
+/* sp_File_close that answers -1 with errno set where it would raise */
+int sp_io_close_try(sp_File *f);
+void sp_io_write_through(sp_File *f);
+void sp_io_copy_flush(sp_File *f);
 
 /* Every operation on a handle whose descriptor is gone raises IOError in
    CRuby. Some of the read side already did; the write side and the position

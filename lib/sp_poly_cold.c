@@ -16278,7 +16278,7 @@ static void sp_copy_range_run(void *ctx) {
     if (c->length >= 0 && c->length - c->total < n) n = c->length - c->total;
     const char *chunk;
     /* the source may be the destination's file */
-    if (c->out) sp_io_flush_pending(c->out);
+    if (c->out && c->in) sp_io_flush_pending(c->out);
     if (!c->in) chunk = c->read_sio(c->src.v.p, sp_box_int(n));
     else if (c->offset < 0) {
       chunk = sp_io_copy_read(c->in, (size_t)n);
@@ -16290,8 +16290,11 @@ static void sp_copy_range_run(void *ctx) {
     /* a write cut short goes on from where it stopped */
     c->total += c->out ? sp_io_copy_write(c->out, chunk, sp_str_byte_len(chunk))
                        : c->write_sio(c->dst.v.p, chunk);
+    /* a chunk of an IO is in the file at once, or the copy raises */
+    if (c->out && c->in) sp_io_write_through(c->out);
   }
-  if (c->out) sp_io_flush_pending(c->out);
+  /* (a source that is no IO is written as IO#write writes, buffered) */
+  if (c->out && !c->in) sp_io_copy_flush(c->out);
 }
 
 sp_int sp_io_copy_stream_range(sp_RbVal src, sp_RbVal dst, sp_RbVal length, sp_RbVal offset,
@@ -16312,7 +16315,7 @@ sp_int sp_io_copy_stream_range(sp_RbVal src, sp_RbVal dst, sp_RbVal length, sp_R
   int end_raised = c.seeked && !sp_rbval_is_string(src) &&
                    sp_exc_call_guarded(sp_copy_range_end, &c, &end_st);
   int close_errno = 0;
-  if (c.out && sp_rbval_is_string(dst) && sp_File_close(c.out) != 0) close_errno = errno;
+  if (c.out && sp_rbval_is_string(dst) && sp_io_close_try(c.out) != 0) close_errno = errno;
   if (c.in && sp_rbval_is_string(src)) sp_File_close(c.in);
   if (raised) sp_exc_replay(&st);   /* the earlier failure is the one reported */
   if (end_raised) sp_exc_replay(&end_st);

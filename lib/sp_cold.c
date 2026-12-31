@@ -2937,7 +2937,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
   if (fclose(f) != 0 && !err) err = errno ? errno : EIO;
   if (err) {
     errno = err;
-    sp_raise_cls(err == ENOSPC ? "Errno::ENOSPC" : "SystemCallError",
+    sp_raise_cls(sp_errno_class_name(err),
                  sp_sprintf("%s @ rb_sys_fail_on_write - %s", strerror(err), path));
     return 0;
   }
@@ -4927,7 +4927,7 @@ sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) 
   if (fclose(fp) != 0 && !err) err = errno ? errno : EIO;
   if (err) {
     errno = err;
-    sp_raise_cls(err == ENOSPC ? "Errno::ENOSPC" : "SystemCallError",
+    sp_raise_cls(sp_errno_class_name(err),
                  sp_sprintf("%s @ rb_sys_fail_on_write - %s", strerror(err), path ? path : ""));
     return 0;
   }
@@ -4939,10 +4939,10 @@ sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, 
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   size_t w = fwrite(data ? data : "", 1, n, f->fp);
   int err = (w < n || ferror(f->fp) || fflush(f->fp) != 0) ? (errno ? errno : EIO) : 0;
-  if (sp_File_close(f) != 0 && !err) err = errno ? errno : EIO;
+  if (sp_io_close_try(f) != 0 && !err) err = errno ? errno : EIO;
   if (err) {
     errno = err;
-    sp_raise_cls(err == ENOSPC ? "Errno::ENOSPC" : "SystemCallError",
+    sp_raise_cls(sp_errno_class_name(err),
                  sp_sprintf("%s @ rb_sys_fail_on_write - %s", strerror(err), path ? path : ""));
     return 0;
   }
@@ -7238,6 +7238,15 @@ const char *sp_io_copy_stream_read(sp_File *f) {SP_GC_ROOT(f);
   return r;
 }
 
+/* IO.copy_stream(src, io): the bytes are in the file when it answers, and
+   a write that fails raises. */
+sp_int sp_io_copy_stream_write(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  sp_File_flush(f);
+  sp_int n = sp_File_write_bin(f, s);
+  sp_io_write_through(f);
+  return n;
+}
+
 /* IO.copy_stream(src_path, dst_path): stream one file to another, byte count. */
 sp_int sp_io_copy_stream(const char *src, const char *dst) {SP_GC_ROOT_STR(src);SP_GC_ROOT_STR(dst);
   FILE *in = sp_fopen_waits(src ? src : "", "rb");
@@ -7248,7 +7257,10 @@ sp_int sp_io_copy_stream(const char *src, const char *dst) {SP_GC_ROOT_STR(src);
   char buf[8192]; size_t got; sp_int total = 0;
   while ((got = SP_SIG_BLOCKING(fread(buf, 1, sizeof buf, in))) > 0) { fwrite(buf, 1, got, out); total += (sp_int)got; }
   if (ferror(in)) { int e = errno; fclose(in); fclose(out); sp_io_copy_stream_raise(e); }
-  fclose(in); fclose(out);
+  fclose(in);
+  int failed = ferror(out), e = errno;
+  if (fclose(out) != 0) { failed = 1; e = errno; }
+  if (failed) { errno = e; sp_file_raise_errno("copy_stream", dst); }
   return total;
 }
 

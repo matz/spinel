@@ -1,0 +1,50 @@
+close [Errno::EFBIG, nil]
+closed? true
+close again nil
+write after [IOError]
+block [Errno::EFBIG, nil]
+block raise [Errno::EFBIG, ArgumentError]
+block raise closed? true
+block break [Errno::EFBIG, nil]
+block return [Errno::EFBIG, nil]
+block return closed? true
+block throw [Errno::EFBIG, nil]
+append [Errno::EFBIG, nil]
+flush [Errno::EFBIG, nil]
+close after flush nil
+close_write [Errno::EFBIG, nil]
+closed? after close_write true
+boxed close [Errno::EFBIG, nil]
+send close [Errno::EFBIG, nil]
+each close [Errno::EFBIG, nil]
+File.write [Errno::EFBIG, nil]
+File.binwrite [Errno::EFBIG, nil]
+copy_stream paths [Errno::EFBIG, nil]
+copy_stream io [Errno::EFBIG, nil]
+reopen io [Errno::EFBIG, nil]
+reopen path [Errno::EFBIG, nil]
+close after dup nil
+close dup nil
+large write rescued [Errno::EFBIG, nil]
+large write close nil
+large puts rescued [Errno::EFBIG, nil]
+large puts close nil
+large << rescued [Errno::EFBIG, nil]
+large << close nil
+sync write rescued [Errno::EFBIG, nil]
+sync write close nil
+sync puts rescued [Errno::EFBIG, nil]
+sync puts close nil
+copy_stream rescued [Errno::EFBIG, nil]
+copy_stream close nil
+copy_stream length rescued [Errno::EFBIG, nil]
+copy_stream length close nil
+copy_stream offset rescued [Errno::EFBIG, nil]
+copy_stream offset close nil
+copy_stream file rescued [Errno::EFBIG, nil]
+copy_stream file close nil
+block after rescue :rescued
+copy_stream StringIO rescued 3
+copy_stream StringIO close [Errno::EFBIG, nil]
+small write rescued 3000
+small write close [Errno::EFBIG, nil]

@@ -620,8 +620,7 @@ __attribute__((used)) sp_RbVal fx_error_spot(sp_RbVal exc, sp_int location) {
   if (!src) return sp_box_nil();
   const uint8_t *ls = from;
   while (ls > src->start && ls[-1] != '\n') ls--;
-  const pm_parser_t *p = &src->parser;
-  int line = pm_newline_list_line_column(&p->newline_list, from, p->start_line).line;
+  int line = pm_newline_list_line_column(&src->newline_list, from, src->start_line).line;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_int(line));

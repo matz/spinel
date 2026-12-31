@@ -81,7 +81,7 @@ static FxSource *fx_source_of(const pm_node_t *n) {
 }
 
 static int fx_line(const pm_node_t *n) {
-  const pm_parser_t *p = &fx_source_of(n)->parser;
+  const FxSource *p = fx_source_of(n);
   const uint8_t *at = n->location.start;
   if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
     const pm_call_node_t *c = (const pm_call_node_t *)n;
@@ -4300,7 +4300,7 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
 static int fx_lit_binary(const pm_node_t *n) {
   if (!fx_other_encodings || PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_UTF8_ENCODING)) return 0;
   return PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_BINARY_ENCODING) ||
-         fx_source_of(n)->parser.encoding == PM_ENCODING_ASCII_8BIT_ENTRY;
+         fx_source_of(n)->encoding == PM_ENCODING_ASCII_8BIT_ENTRY;
 }
 
 static sp_RbVal fx_binary_literal(const pm_string_t *s) {
@@ -6183,7 +6183,7 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_FLIP_FLOP_NODE:
     return fx_flip_flop(f, (const pm_flip_flop_node_t *)n);
   case PM_SOURCE_ENCODING_NODE:
-    return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->parser.encoding->name));
+    return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->encoding->name));
   case PM_SOURCE_FILE_NODE: {
     const pm_string_t *s = &((const pm_source_file_node_t *)n)->filepath;
     if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))

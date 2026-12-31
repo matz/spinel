@@ -4719,7 +4719,14 @@ enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
 int cplan_is_ver_cell_write(const NodeTable *nt, int st);
 
 /* Pure poly-dispatch, keyword-splat, and exception-reentry queries (call_plan.c). */
-const char *kw_splat_bad_cls(Compiler *c, TyKind t);
+/* A `**` operand of a kind that is no Hash but can still be nil at run time
+   -- a nilable Integer or Float slot's nil, a pointer-backed kind's
+   NULL -- or that is true or false, which CRuby's TypeError names by value:
+   its conversion is checked on the boxed value, as a boxed one is. */
+int kw_splat_checked_boxed(Compiler *c, int node);
+/* A `**` operand that raises its TypeError whatever it holds: true or
+   false, or a kind that is no Hash and cannot be nil. */
+int kw_splat_raises(Compiler *c, int node);
 int kw_splat_operand_nilable(Compiler *c, int node, TyKind t);
 LocalVar *poly_anon_kwrest(Compiler *c, int node);
 int poly_kw_empty_literal(const NodeTable *nt, int src);

@@ -531,6 +531,7 @@ SPINEL_MEMBERS = \
 	method_table_check \
 	node_table \
 	order_plan \
+	param_layout \
 	poll_plan \
 	pre_const \
 	refine \

@@ -10,6 +10,7 @@
 #include "ast_build.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
+#include "param_layout.h"
 #include "repr.h"
 #include "codegen_call_arms.h"
 #include "implicit_calls.h"
@@ -47372,21 +47373,6 @@ void poly_arm_layout(Compiler *c, Scope *ms, const PolyArgs *A, ArgLayout *L) {
   kw_plan(c, ms, kwh, &P);
   arg_layout(c, ms, A->argv, A->pos_argc, P.role == KWH_POSITIONAL ? kwh : -1, 1, L);
   L->kw = P;
-}
-
-const char *kw_splat_bad_cls(Compiler *c, TyKind t) {
-  if (ty_is_hash(t) || t == TY_NIL) return NULL;
-  if (t == TY_BOOL) return "true or false";
-  if (t == TY_CLASS) return "Class";
-  if (t == TY_RATIONAL) return "Rational";
-  if (t == TY_COMPLEX) return "Complex";
-  if (ty_is_object(t) && (ty_object_class(t) < 0 ||
-      comp_name_responder(c, ty_object_class(t), "method_missing", 0) >= 0)) return NULL;
-  return conv_cls_name_of(c, t);
-}
-
-int kw_splat_user_may_convert(Compiler *c) {
-  return comp_name_answered(c, "method_missing", 0);
 }
 
 int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {

@@ -7717,68 +7717,9 @@ void emit_retf_return(int eid, int has_retval, Buf *b) {
    left the keywords out. The counts the compiler knows are written here;
    those only the run time knows go through sp_raise_arity (lib/sp_exc.c),
    which takes the same suffix. max < 0 is no upper bound. */
-void arity_expected(char *out, size_t n, int min, int max) {
-  if (min == max) snprintf(out, n, "%d", min);
-  else if (max < 0) snprintf(out, n, "%d+", min);
-  else snprintf(out, n, "%d..%d", min, max);
-}
-void arity_message(char *out, size_t n, int given, int min, int max, const char *kw) {
-  char exp[48];
-  arity_expected(exp, sizeof exp, min, max);
-  snprintf(out, n, "wrong number of arguments (given %d, expected %s%s)", given, exp, kw ? kw : "");
-}
-static int param_is_required_kw(const NodeTable *nt, int p) {
-  return nt_kind(nt, p) == NK_RequiredKeywordParameterNode;
-}
-/* The required-keyword suffix of a parameter list: a def's ParametersNode or
-   a block's BlockParametersNode. "" when it has none. */
-void arity_kw_suffix(const Compiler *c, int params, char *out, size_t n) {
-  const NodeTable *nt = c->nt;
-  out[0] = 0;
-  if (params >= 0 && nt_kind(nt, params) == NK_BlockParametersNode)
-    params = nt_ref(nt, params, "parameters");
-  if (params < 0) return;
-  int nk = 0; const int *kws = nt_arr(nt, params, "keywords", &nk);
-  int nreq = 0;
-  for (int i = 0; i < nk; i++) if (param_is_required_kw(nt, kws[i])) nreq++;
-  if (!nreq) return;
-  size_t off = (size_t)snprintf(out, n, "; required keyword%s: ", nreq > 1 ? "s" : "");
-  for (int i = 0, first = 1; i < nk && off < n; i++) {
-    if (!param_is_required_kw(nt, kws[i])) continue;
-    const char *kn = nt_str(nt, kws[i], "name") ? nt_wname(nt, kws[i]) : "?";
-    off += (size_t)snprintf(out + off, n - off, "%s%s", first ? "" : ", ", kn);
-    first = 0;
-  }
-}
-/* The suffix of method (or block) scope `m`, read off its own definition. */
-void scope_arity_kw_suffix(Compiler *c, const Scope *m, char *out, size_t n) {
-  out[0] = 0;
-  if (!m || m->def_node < 0) return;
-  arity_kw_suffix(c, nt_ref(c->nt, m->def_node, "parameters"), out, n);
-}
-/* "missing keyword: :b" / "missing keywords: :b, :d" for method scope `m`
-   called with no keyword: each required keyword of its definition. 0 when
-   it has none. */
-int scope_missing_kw_message(Compiler *c, const Scope *m, char *out, size_t n) {
-  out[0] = 0;
-  if (!m || m->def_node < 0) return 0;
-  const NodeTable *nt = c->nt;
-  int pn = nt_ref(nt, m->def_node, "parameters");
-  if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
-  if (pn < 0) return 0;
-  int nk = 0; const int *kws = nt_arr(nt, pn, "keywords", &nk);
-  char names[400] = "";
-  int count = 0;
-  for (int i = 0; i < nk; i++) {
-    if (!param_is_required_kw(nt, kws[i]) || !nt_str(nt, kws[i], "name")) continue;
-    char ki[200];
-    kw_key_inspect(nt_wname(nt, kws[i]), 1, ki, sizeof ki);
-    kw_names_add(names, sizeof names, &count, ki);
-  }
-  if (!count) return 0;
-  kw_error_message(out, n, "missing", count, names);
-  return 1;
-}
+/* arity_expected, arity_message, arity_kw_suffix, scope_arity_kw_suffix,
+   scope_missing_kw_message are defined in param_layout.c. */
+
 /* The raise of a count only the run time knows, the C expression `given`,
    as one statement. */
 void emit_arity_raise(Buf *b, const char *given, int min, int max, const char *kw) {

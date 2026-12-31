@@ -6026,10 +6026,11 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   }
   const char *wbase = NULL;
   int wr_kw = argc == 1 && ps.pos_argc == 0 && ps.kwh >= 0;
-  /* (one the analysis typed as the general Hash, as the attributes are then, is stored as it is: the builtin default
+  /* (one the analysis typed as the general Array or Hash, as the attributes are then, is stored as it is: the builtin default
      would build another) */
   int wr_empty = D.is_setter_val && ps.pos_argc == 1 && D.splat_a < 0 &&
-                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_POLY_HASH) && an_bare_empty_container(c, argv[0]);
+                 (D.atmp_ty[0] == TY_POLY || D.atmp_ty[0] == TY_POLY_ARRAY || D.atmp_ty[0] == TY_POLY_POLY_HASH) &&
+                 an_bare_empty_container(c, argv[0]);
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, ps.pos_argc, ps.kwh, D.splat_a, D.ret,
                                       ps.pos_argc == 1 ? poly_arg_temp_ty(c, name, ps.pos_argc, argv[0]) : TY_POLY,
                                       D.is_setter_val && !wr_empty, &wbase);

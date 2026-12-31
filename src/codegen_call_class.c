@@ -3364,13 +3364,13 @@ void emit_native_assign_read(Compiler *c, int id, const char *href, Buf *b) {
 static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
   int saved = g_cg.fn.setter_stmt_id;
   if (shr) g_cg.fn.setter_stmt_id = id;
-  int saved_effect = g_cg.fn.setter_effect_id;
-  g_cg.fn.setter_effect_id = id;
   g_cg.arm.setter_value_inner++;
   Buf call = {0};
+  /* (nothing reads what the writer returns, which may not fit the value's type) */
+  int vw = view_push(c, id, TY_VOID);
   emit_call_body(c, id, &call);
+  view_pop(c, vw);
   g_cg.arm.setter_value_inner--;
-  g_cg.fn.setter_effect_id = saved_effect;
   g_cg.fn.setter_stmt_id = saved;
   /* (what the writer returns is discarded: no TypeError for the nil it may be) */
   const char *s = call.p ? call.p : "";
@@ -3385,8 +3385,8 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
    what the writer's body returns. The generic call answered the body (a
    void, or a poly), and a block ending in `status.interrupt = true`
    handed that to a slot inference had typed from the right-hand side
-   (#4516). A side-effect-free argument (a literal, a variable) is
-   re-emitted after the call; any other is bound once to a temp `_tN`
+   (#4516). An argument the writer cannot change (a literal, a
+   local) is re-emitted after the call; any other is bound once to a temp `_tN`
    that the call reads through `g_argov`. Returns 0 where the argument has no type yet. */
 static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -3396,8 +3396,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
   int simple = (ak == NK_IntegerNode || ak == NK_FloatNode ||
                 ak == NK_TrueNode || ak == NK_FalseNode ||
                 ak == NK_NilNode || ak == NK_SymbolNode ||
-                ak == NK_StringNode || ak == NK_LocalVariableReadNode ||
-                ak == NK_InstanceVariableReadNode || ak == NK_SelfNode);
+                ak == NK_StringNode || ak == NK_LocalVariableReadNode || ak == NK_SelfNode);
   TyKind at = repr_as_ty(c, arg);
   /* where the rule shares the String (shr), the
      writer is handed its handle, not a copy of its bytes */
@@ -8308,9 +8307,7 @@ static void emit_sibling_cmethod_call(Compiler *c, int id, Scope *encl, int smi,
   Repr slot_tr = repr_of(c, id);
   TyKind slot_t = slot_tr.as_ty;
   TyKind kr = (TyKind)ms->ret;
-  /* (a writer's return nothing reads fills no slot, and may not fit it) */
-  if (!arm && id == g_cg.fn.setter_effect_id) buf_puts(b, cb.p ? cb.p : "");
-  else if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
+  if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
       !method_is_void(ms))
     emit_boxed_ret_call(c, ms, cb.p ? cb.p : "", b);
   /* ...and the other way: a user `self.new` answers a boxed object

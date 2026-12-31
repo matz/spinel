@@ -960,6 +960,8 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
   PolyConv convert = PC_VOID;
   buf_printf(b, " case %d: ", k);
   if (U->is_setter_val || method_is_void(callee)) {
+    char tmp[24]; snprintf(tmp, sizeof tmp, "_t%d", U->argc == 1 ? U->atmp[0] : 0);
+    if (U->is_setter_val && U->atmp_ty[0] == TY_POLY && emit_setter_empty_at(c, id, callee, tmp, b)) buf_puts(b, "; ");
     buf_puts(b, cb.p);
     /* A nil result replaces a builtin default (#8200). A setter keeps its argument. */
     if (!U->is_setter_val && U->ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", U->tr);

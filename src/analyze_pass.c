@@ -19193,6 +19193,7 @@ static int proc_param_leaf(Compiler *c, int fn, int leaf) {
   }
   return -1;
 }
+static int setter_src_walk(Compiler *c, int v, int mi, int apply, SrcWalk *st, int depth);
 static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth) {
   const NodeTable *nt = c->nt;
   st->meth[depth] = -1;
@@ -19377,10 +19378,10 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
     int pg = src_walk_poly_call(c, v, cn, apply, st, depth);
     return pg >= 0 ? pg : 0;
   }
-  /* `x = (o.v = a)`: the value is the argument, whatever the writer returns */
+  /* `x = (o.v = a)`: the value is the argument */
   if (call_is_setter_assign(nt, v) && !c->scopes[mi].yields) {
-    int an; const int *av = nt_call_args(nt, v, &an);
-    if (an == 1) return array_src_walk(c, av[0], pinned, apply, st, depth + 1);
+    int got = setter_src_walk(c, v, mi, apply, st, depth);
+    if (got >= 0) return got;
   }
   int ch = 0, got = src_method_values(c, v, mi, apply, 1, st, depth, &ch, src_leaf_walk, NULL);
   return got < 0 ? !apply : got && apply ? ch : got;
@@ -21861,6 +21862,31 @@ static int wbs_call_method(Compiler *c, int v, const BoxedStoreKind *bk, int *di
   }
   return mi;
 }
+/* The parameter of method m that takes the whole argument argv[0]: NULL where none does (a rest gathers it) */
+static LocalVar *first_arg_param(Compiler *c, Scope *m, const int *argv, const ArgLayout *L) {
+  for (int i = 0; i < m->nparams; i++)
+    if (i != m->rest_idx && layout_plain_arg(c, m, argv, L, i) == argv[0])
+      return m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+  return NULL;
+}
+
+/* A store of kind elem into the boxed value of `o.v = []`, where the run picks the writer: each writer's arm builds
+   the Array at its parameter's kind (emit_setter_empty_at), so a parameter that does not hold elem is the general one. */
+static int widen_setter_empty_params(Compiler *c, int call, const int *argv, TyKind elem) {
+  int tg[CPT_MAX], ntg = cplan_targets(c, call, tg, CPT_MAX), ch = 0;
+  for (int k = 0; k < ntg; k++) {
+    Scope *m = &c->scopes[tg[k]];
+    ArgLayout L;
+    call_layout(c, m, argv, 1, &L);
+    LocalVar *p = first_arg_param(c, m, argv, &L);
+    arg_layout_free(&L);
+    if (!p || p->rbs_seeded || !ty_is_array(p->type) || p->type == TY_POLY_ARRAY || ty_array_elem(p->type) == elem) continue;
+    lv_set_type(p, TY_POLY_ARRAY);
+    p->push_widened = 1;
+    ch = 1;
+  }
+  return ch;
+}
 /* The ways a boxed value that is a call is followed first: the arms of a run-time name's const_get, and a call
    with a block, whose value is what its block breaks with or what the method answers. *done is set when v is
    one, or has no name. */
@@ -21909,6 +21935,8 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
   if (nt_attr_write(nt, v)) {
     int an = 0;
     const int *av = nt_call_args(nt, v, &an);
+    if (an == 1 && !bk->is_hash && call_is_setter_assign(nt, v) && an_bare_empty_container(c, av[0]))
+      return widen_setter_empty_params(c, v, av, bk->elem);
     return an > 0 && nt_kind(nt, av[an - 1]) != NK_SplatNode ? wbs_walk(c, av[an - 1], bk, depth + 1) : 0;
   }
   if (nt_ref(nt, v, "block") < 0) { *done = 0; return 0; }
@@ -25644,32 +25672,53 @@ static void widen_boxed_param_arg(Compiler *c, LocalVar *p, int anode, TyKind at
 
 /* The value of `obj.x = []` is the container the writer was handed, so where something reads it the literal needs a
    kind of its own: that of the parameter p it binds, or the general one where no parameter takes it alone (a rest),
-   the parameter is boxed or an object Array, two calls' parameters differ, or nothing types it once the rounds settle.
-   Where the run picks the writer the value is boxed, and the literal takes a kind only from a parameter narrower than
-   the general one, which would be handed a copy. If an attr writer may answer too, which builds the literal at its own
-   slot's kind, the parameter is boxed instead. */
-static int setter_empty_value_want(Compiler *c, int call_id, LocalVar *p, int anode) {
+   the parameter is boxed or an object Array, two calls' parameters differ, the run picks the class whose writer it is,
+   or nothing types it once the rounds settle. A bare Hash.new is always the general Hash (infer_hash_new). Where the
+   run picks the object the value is boxed, and the arm that runs builds it (emit_setter_empty_at). */
+static int setter_empty_value_want(Compiler *c, int call_id, const LocalVar *p, int anode) {
   const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, call_id, "receiver");
+  int recv = nt_ref(nt, call_id, "receiver"), lit = nt_paren_single(nt, anode);
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN, pt = p ? p->type : TY_POLY;
-  int run_picks = rt == TY_POLY || (rt == TY_CLASS && nt_kind(nt, recv) != NK_SelfNode && class_recv_is_dynamic(c, recv));
-  int lit = nt_paren_single(nt, anode);
   if (lit < 0 || lit >= c->node_cap) return 0;
   int is_arr = an_empty_container_kind(c, lit) == 1;
   TyKind cur = is_arr ? c->arr_want[lit] : c->hash_want[lit];
   TyKind general = is_arr ? TY_POLY_ARRAY : TY_POLY_POLY_HASH, want = general;
-  if (is_arr ? ty_is_array(pt) : ty_is_hash(pt)) want = pt;
+  /* (one its own uses gave a kind is the general one: the arms' slots need not be of that kind) */
+  if (rt == TY_POLY && cur == TY_UNKNOWN && infer_type(c, call_id) == TY_POLY) return 0;
+  int run_picks = rt == TY_POLY ||
+                  (rt == TY_CLASS && nt_kind(nt, recv) != NK_SelfNode && class_recv_is_dynamic(c, recv));
+  if (is_arr ? ty_is_array(pt) : ty_is_hash(pt)) {
+    if (!run_picks && (is_arr || nt_kind(nt, lit) != NK_CallNode)) want = pt;
+  }
   else if (pt == TY_UNKNOWN ? !c->an.final_bind_pass : g_infer_optimistic) return 0;
   if (cur != TY_UNKNOWN && cur != want) want = general;
-  if (cur == want || (run_picks && cur == TY_UNKNOWN && want == general)) return 0;
-  const char *base = run_picks && cur == TY_UNKNOWN && !p->rbs_seeded ? setter_base(nt_str(nt, call_id, "name")) : NULL;
-  if (base && comp_name_writer_any(c, base)) {
-    slot_rule(c, p, TY_POLY, anode, "an empty literal whose value is read, through a writer the run picks among attribute writers: only the boxed slot shares it");
-    return 1;
-  }
+  if (cur == want) return 0;
   if (is_arr) comp_set_arr_want(c, lit, want);
   else comp_set_hash_want(c, lit, want);
   return 1;
+}
+
+/* array_src_walk's step for `x = (o.v = a)` through the writer mi: the value is the argument, whatever the writer
+   returns. A parameter declared as a typed Array cannot follow it. -1 for a new array another call makes, which is
+   built typed: the writer's own value decides. */
+static int setter_src_walk(Compiler *c, int v, int mi, int apply, SrcWalk *st, int depth) {
+  Scope *m = &c->scopes[mi];
+  int an; const int *av = nt_call_args(c->nt, v, &an);
+  if (an != 1) return 0;
+  ArgLayout L;
+  call_layout(c, m, av, an, &L);
+  const LocalVar *p = first_arg_param(c, m, av, &L);
+  arg_layout_free(&L);
+  if (p && p->rbs_seeded && ty_is_array(p->type) && p->type != TY_POLY_ARRAY) return 0;
+  int a = nt_paren_single(c->nt, av[0]);
+  if (nt_kind(c->nt, a) == NK_CallNode && an_bare_empty_container(c, a) && an_empty_container_kind(c, a) == 1) {
+    if (!apply) return 1;
+    if (c->arr_want[a] == TY_POLY_ARRAY) return 0;
+    comp_set_arr_want(c, a, TY_POLY_ARRAY);
+    return 1;
+  }
+  if (nt_kind(c->nt, a) == NK_CallNode && is_fresh_array(c, a)) return -1;
+  return array_src_walk(c, a, 0, apply, st, depth + 1);
 }
 
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
@@ -25758,12 +25807,8 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       changed = 1;
     }
   }
-  if (an_setter_empty_read(c, call_id, mi)) {
-    int at = 0;
-    while (at < m->nparams && (at == m->rest_idx || layout_plain_arg(c, m, argv, &L, at) != argv[0])) at++;
-    changed |= setter_empty_value_want(c, call_id, at < m->nparams && m->pnames[at] ? scope_local(m, m->pnames[at]) : NULL,
-                                       argv[0]);
-  }
+  if (an_setter_empty_read(c, call_id, mi))
+    changed |= setter_empty_value_want(c, call_id, first_arg_param(c, m, argv, &L), argv[0]);
   for (int i = 0; i < m->nparams; i++) {
     ArgFrom from = L.from[i];
     if (from == ARG_BY_NAME || from == ARG_DEFAULT || from == ARG_REST || i == m->rest_idx) continue;

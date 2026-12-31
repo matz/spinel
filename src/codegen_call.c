@@ -19219,6 +19219,13 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
   /* (by the C face: a void function, whose value nothing reads
      (an_unread_returns), boxes as nil after the call) */
   TyKind mret = repr_method_ret_ty(&c->scopes[ksym]);
+  Buf at = {0}, own = {0};
+  if (call_is_setter_assign(c->nt, id)) {
+    int an; const int *av = call_args(c->nt, id, &an);
+    if (an == 1 && an_bare_empty_container(c, av[0])) emit_boxed(c, av[0], &at);
+    if (at.p && !strncmp(at.p, "_t", 2)) emit_setter_empty_at(c, id, &c->scopes[ksym], at.p, &own);
+  }
+  if (own.len) buf_printf(b, "(%s, ", own.p);
   if (apre.p && apre.p[0]) { buf_puts(b, "({ "); buf_puts(b, apre.p); }
   if (mret == TY_POLY) buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
   else emit_boxed_ret_call(c, &c->scopes[ksym], cb.p ? cb.p : "0", b);
@@ -19228,6 +19235,9 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
                method_is_void(&c->scopes[ksym]) ? PC_VOID : mret == TY_POLY ? PC_SAME : PC_BOX);
   }
   if (apre.p && apre.p[0]) buf_puts(b, "; })");
+  if (own.len) buf_puts(b, ")");
+  free(own.p);
+  free(at.p);
   free(apre.p);
   free(cb.p);
   buf_puts(b, " : ");

@@ -515,7 +515,6 @@ typedef struct {
   const unsigned char *poly_new_only; /* classes admitted for boxed `new` arms (emit_call_new_arms) */
   int           poly_new_only_id;
   int           setter_stmt_id;    /* setter call (`obj.x = v`) whose value emit_stmt discards */
-  int           setter_effect_id;  /* setter call emitted for its effect: its value is the argument (emit_setter_call_for_effect) */
   int           cls_tag_skip;
   int           hc_cob_off;
   int           expr_depth;
@@ -1921,6 +1920,7 @@ void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
+int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */

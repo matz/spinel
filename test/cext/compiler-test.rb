@@ -254,6 +254,7 @@ end
 cruby_oracle('text_scan')
 cruby_oracle('strdump')
 cruby_oracle('objenc')
+cruby_oracle('musttype')
 cruby_oracle('private_sends')
 cruby_oracle('given_allocator')
 cruby_oracle('st_hashes')

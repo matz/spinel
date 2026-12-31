@@ -10423,7 +10423,10 @@ int cplan_splice_boxed(Compiler *c, int id, int mi) {
      checks the actual class and keeps the original for a missing arm. */
   if (mi < 0) return 1;
   Scope *m = &c->scopes[mi];
-  return !ty_is_array(m->ret) || m->entry != ENTRY_NONE || cplan_conditional_entry_selector(c, mi);
+  /* A single native-backed method may be installed after the first
+     call. It still needs the conversion cells even without an entry. */
+  return !ty_is_array(m->ret) || m->entry != ENTRY_NONE || cplan_conditional_entry_selector(c, mi) ||
+         (m->class_id >= 0 && c->classes[m->class_id].is_native_class && cplan_conv_may_be_gone(c, m->class_id, "to_ary"));
 }
 /* See call_plan.h. */
 int cplan_made_to_ary(const Compiler *c, int mi) {
@@ -10437,9 +10440,12 @@ static int cplan_to_ary_string_class(Compiler *c);
 /* Filter the survey, not the version at a call. pc_build already found
    the method in the chain, or left mi negative for a reader. Only
    ct_boxed_to_ary_classes needs to ask which version runs at a site. */
-static int cplan_to_ary_candidate(Compiler *c, const PolyCand *pc, int early, int require_zero) {
+static int cplan_to_ary_candidate(Compiler *c, const PolyCand *pc, int early, int require_table) {
   int k = pc->cls, mi = pc->mi;
-  if (pc->native || mi < 0 || comp_ary_is_array_proper(c, k) || (require_zero && !cplan_conv_zero_enters(c, mi))) return -1;
+  if (mi < 0 || comp_ary_is_array_proper(c, k)) return -1;
+  /* A native-backed class has no runtime switch row, but a splice
+     can call the Ruby method pc_build found on it directly. */
+  if (require_table && (pc->native || !cplan_conv_zero_enters(c, mi))) return -1;
   if (k == cplan_to_ary_string_class(c)) return mi;
   const ClassInfo *ci = &c->classes[k];
   return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
@@ -10583,8 +10589,8 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     /* An entry may default to the final definition before any def
        ran. A splice in that window keeps its source. */
     if (ml.kind == ML_ENTRY && splice) live = CTA_ENTRY_LIVE;
-    int string_splice = splice && (k == cplan_to_ary_string_class(c) || comp_ary_is_str(c, k));
-    if (vi < 0 || (ml.kind == ML_TABLE && !live && !string_splice)) continue;
+    int direct_splice = splice && (pc[i].native || k == cplan_to_ary_string_class(c) || comp_ary_is_str(c, k));
+    if (vi < 0 || (ml.kind == ML_TABLE && !live && !direct_splice)) continue;
     int enters = cplan_conv_zero_enters(c, vi);
     /* A splice raises for the selected method only when its class
        and any live-version test actually match the value. */
@@ -10593,10 +10599,10 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
        even when they inherit String's version, as one may undef it. */
     if (!splice && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) &&
         c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
-    /* A String subclass need not have an entry. At a splice in a
+    /* A direct conversion need not have an entry. At a splice in a
        method body its conversion can become live between two calls.
        Use the conversion hook's version cells in that case. */
-    if (id >= 0 && !ty_is_object(ot) && (string_splice || (k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k)))) {
+    if (id >= 0 && (direct_splice || (!ty_is_object(ot) && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k)))) {
       int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, k, "to_ary", 0, 0);
       if (framed) elab_plan_leave(c);
       if (at != ELAB_YES) {
@@ -10607,7 +10613,7 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     if (ans) {
       /* (an instance of a String subclass is a String box whose class the scan names: its own arm tests that, never a case of the class switches) */
       CtaHow how = k == cplan_to_ary_string_class(c) ? (splice ? CTA_EXACT_STRING : CTA_KIND)
-                 : !enters || comp_ary_is_str(c, k) || live ? CTA_VERSION
+                 : !enters || pc[i].native || comp_ary_is_str(c, k) || live ? CTA_VERSION
                  : ml.kind == ML_ENTRY && cplan_to_ary_entry_of(c, k) == vi ? CTA_ENTRY : vi == mi ? CTA_TABLE : CTA_VERSION;
       ans[n] = (CplanToAry){ vi, how, live, !enters };
     }

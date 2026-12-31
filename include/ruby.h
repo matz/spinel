@@ -406,6 +406,7 @@ VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
+void rb_gc_adjust_memory_usage(ssize_t);
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
 void rb_gc_mark_maybe(VALUE);
@@ -531,6 +532,7 @@ VALUE rb_each(VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
+void rb_gc(void);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);

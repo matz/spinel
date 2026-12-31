@@ -9009,6 +9009,10 @@ static int lr_const_stays_builtin(Compiler *c, const char *name, int opened, uns
   *memo = (unsigned char)(ok ? 1 : 2);
   return ok;
 }
+int elab_const_stays_builtin(Compiler *c, const char *name) {
+  unsigned char memo = 0;
+  return lr_const_stays_builtin(c, name, 1, &memo);
+}
 
 /* Is call n `Marshal.load(s)` (`::Marshal`; `Marshal.restore` is one by
    then), the builtin module's, which loads no file? Its `load` is
@@ -10330,6 +10334,16 @@ static int lr_remove_shadowed(Compiler *c, int node, const char *nm, int cls, in
   if (nt_int(c->nt, node, "attr_module_own", 0)) return 0;
   return sg ? (!nt_int(c->nt, node, "remove_builtin", 0) && lr_defines(c->lrec, nm)) : lr_runs(c, cls, nm, elab_point_of(c, node)) == ELAB_YES;
 }
+/* ...the undef_method at node, one told where its class body is walked (undef_override) or `C.undef_method :m`? Object's
+   own singleton method answers for a class too. */
+static int lr_undef_shadowed(Compiler *c, int node, int cls, int sg) {
+  if (nt_int(c->nt, node, "undef_override", 0)) return 1;
+  int r = nt_ref(c->nt, node, "receiver"), oc = comp_core_class(c, CORE_OBJECT);
+  if (sg || cls < 0 || r < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, r)) || !undef_method_own(c->nt, node)) return 0;
+  LoadPoint p = elab_point_of(c, node);
+  return lr_runs(c, cls, "undef_method", p) == ELAB_YES ||
+         (oc >= 0 && !comp_class_is_module(c, &c->classes[cls]) && lr_runs(c, oc, "undef_method", p) == ELAB_YES);
+}
 /* Use the registration's answer at this statement, including when a
    later definition shadows the macro only for subsequent calls. */
 int elab_class_remove_builtin(Compiler *c, int node, int cls) {
@@ -11162,7 +11176,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         lr_mix_event(x, cls, node, av[i], mod, lr_mix_kind(nt, node, nm, sg));
     }
     else if (is_undef_method_name(nm) || is_remove_method_name(nm)) {
-      if (is_remove_method_name(nm) ? lr_remove_shadowed(x->c, node, nm, cls, sg) : nt_int(nt, node, "undef_override", 0))
+      if (is_remove_method_name(nm) ? lr_remove_shadowed(x->c, node, nm, cls, sg) : lr_undef_shadowed(x->c, node, cls, sg))
         opaque = LR_OPAQUE_DEFINES;   /* (a program method answers: it may do anything) */
       else {
         /* An earlier failure may skip the suffix. Singleton dispatch and
@@ -35072,6 +35086,13 @@ static int lr_edit_override_side(Compiler *c, const LrDef *d) {
          nt_kind(c->nt, nt_ref(c->nt, d->node, "receiver")) == NK_SelfNode;
 }
 
+/* elab_method_at for the undef_method class cls answers at p: its own chain's, then a singleton method of Object, which
+   every class below it answers */
+static int lr_undef_word_at(Compiler *c, int cls, LoadPoint p, const LrDef **d) {
+  int o = elab_method_at(c, cls, "undef_method", 1, p, d), oc = comp_core_class(c, CORE_OBJECT);
+  if (o != ELAB_NO || oc < 0 || oc == cls || cls < 0 || comp_class_is_module(c, &c->classes[cls])) return o;
+  return elab_method_at(c, oc, "undef_method", 1, p, d);
+}
 /* Keep a user override as one call with the original argument list. */
 static int lr_builtin_edit(Compiler *c, LrKind kind, int node, int frame, int cls, int sg, LoadPoint before) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -35105,7 +35126,7 @@ static int lr_builtin_edit(Compiler *c, LrKind kind, int node, int frame, int cl
     if (nt_ref(nt, node, "receiver") >= 0) nt_node_set_ref(nt, node, "receiver", -1);
     return 1;
   }
-  if ((!kw || original >= 0) && elab_method_at(c, cls, "undef_method", 1, before, &d) == ELAB_YES &&
+  if ((!kw || original >= 0) && lr_undef_word_at(c, cls, before, &d) == ELAB_YES &&
       lr_edit_override_side(c, d) == sg) {
     int recv = sg ? lr_hook_recv(c, frame) : -1;
     if (recv == -2) return 0;
@@ -35406,12 +35427,16 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   if (cls < 0 || comp_class_anonymous(c, cls)) return -1;
   LoadPoint before = { r->st[e].region, e, -1 };
   /* (an undef_method left a call for a method of the program's by the name, where the class has none yet) */
-  if (kind == LR_UNDEF && !kw && !sg && undef_method_own(nt, node) && elab_method_at(c, cls, "undef_method", 1, before, NULL) == ELAB_NO &&
+  if (kind == LR_UNDEF && !kw && !sg && undef_method_own(nt, node) && lr_undef_word_at(c, cls, before, NULL) == ELAB_NO &&
       desugar_literal_undef_method_at(c, NULL, node)) {
     kw = 1;
     av = nt_arr(nt, node, "names", &n);
   }
-  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) return -1;
+  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) {
+    /* (a builtin class the program reopens can have an undef_method of its own all the same) */
+    if (kind == LR_UNDEF && !kw && undef_method_own(nt, node)) lr_builtin_edit(c, kind, node, frame, cls, sg, before);
+    return -1;
+  }
   if (!lr_builtin_edit(c, kind, node, frame, cls, sg, before)) return -1;
   const LrDef *hook = NULL;
   int live = lr_hook_live(c, cls, lr_event_hook(kind, sg), before, &hook);

@@ -21,6 +21,27 @@ Dir.mktmpdir do |dir|
   p require(ToPath.new("#{dir}/c"))
   p Kernel.require(ToStr.new("#{dir}/d.rb"))
   p load(Pathname(dir).join("a.rb"))
+
+  File.write("#{dir}/right.rb", "puts :right\n")
+  File.write("#{dir}/wrong.rb", "puts :wrong\n")
+  cls_req = Class.new
+  cls_req.define_singleton_method(:to_path) { "#{dir}/right" }
+  cls_req.define_singleton_method(:to_str) { "#{dir}/wrong" }
+  p require(cls_req)
+
+  mod_load = Module.new
+  mod_load.define_singleton_method(:to_path) { "#{dir}/right.rb" }
+  mod_load.define_singleton_method(:to_str) { "#{dir}/wrong.rb" }
+  p load(mod_load)
+
+  cls_bad = Class.new
+  cls_bad.define_singleton_method(:to_path) { 123 }
+  cls_bad.define_singleton_method(:to_str) { "#{dir}/wrong.rb" }
+  begin
+    require(cls_bad)
+  rescue TypeError => e
+    puts e.message
+  end
 end
 
 [3, nil, :sym].each do |x|

@@ -568,6 +568,20 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
     *yielded = 1;
     return -1;
   }
+  /* A class's own instance_eval which hands the block on by `super` rebinds it
+     as the parent's method does, the builtin where no parent defines one. */
+  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && s->name && is_instance_eval_family(s->name) &&
+      !s->is_cmethod && s->class_id >= 0 && self_cls >= 0) {
+    int barg = nt_ref(nt, node, "block");
+    int bexpr = barg >= 0 && nt_kind(nt, barg) == NK_BlockArgumentNode ? nt_ref(nt, barg, "expression") : -1;
+    const char *bvn = bexpr >= 0 ? nt_str(nt, bexpr, "name") : NULL;
+    if (barg < 0 || (nt_kind(nt, barg) == NK_BlockArgumentNode &&
+                     (bexpr < 0 || (bvn && s->blk_param && sp_streq(bvn, s->blk_param))))) {
+      int mi = cplan_super_target(c, node, (Scope *)s, NULL);
+      if (mi < 0) return self_cls;
+      return ie_forward_find(c, c->scopes[mi].body, &c->scopes[mi], self_cls, depth + 1, rb, yielded);
+    }
+  }
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, node, "name");
     int barg = nt_ref(nt, node, "block");
@@ -584,7 +598,8 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
         if (cm && rcls < 0 && r >= 0 && nt_kind(nt, r) == NK_SelfNode && s->is_cmethod) rcls = self_cls;
         int other = r >= 0 && nt_kind(nt, r) != NK_SelfNode;
         if (is_instance_eval_family(cn) &&
-            !(cm && rcls >= 0 && call_target(c, node, rcls, cn, CT_CMETHOD, NULL) >= 0)) {
+            !(rcls >= 0 && (cm ? call_target(c, node, rcls, cn, CT_CMETHOD, NULL) >= 0
+                               : cplan_ie_own_class(c, node, rcls) && elab_instance_settled(c, rcls, cn, 1)))) {
           if (!cm && (r < 0 || rcls >= 0)) { *rb |= other; return rcls; }
           if (cm) {
             int tc = rcls >= 0 ? rcls

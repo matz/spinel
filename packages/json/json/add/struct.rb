@@ -12,8 +12,8 @@ class Struct
 
   # Helper for JSON::Loader#__addition so `klass.new(*args)` is only compiled
   # when json/add/struct is required.
-  def self.__json_create_for(klass, object)
-    klass.new(*object['v'])
+  def self.__json_create_for(path, object)
+    Object.const_get(path).new(*object['v'])
   end
 
   # Methods <tt>Struct#as_json</tt> and +Struct.json_create+ may be used

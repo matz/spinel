@@ -2821,8 +2821,11 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     const char *fn = sp_streq(op, "&") ? "intersect" : (sp_streq(op, "|") ? "union" : "difference");
     size_t pre_mark = g_pre ? g_pre->len : 0;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (vt == TY_UNKNOWN) buf_puts(&rb, "NULL");
-    else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
+    /* An empty Array takes the slot's kind. Another unknown operand (`{}`)
+       stays NULL, which raises TypeError. */
+    if (vt == TY_UNKNOWN) {
+      if (!emit_empty_literal_as(c, v, t, &rb)) buf_puts(&rb, "NULL");
+    } else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
     else emit_expr(c, v, &rb);
     char tn[32];
     const char *src = array_op_assign_src(c, lval, k, v, pre_mark, tn, sizeof tn, b);
@@ -2834,7 +2837,8 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     return 1;
   }
   if (sp_streq(op, "+")) {
-    /* same-kind concat; an empty `[]` literal rhs concatenates NULL */
+    /* same-kind concat; an empty `[]` literal rhs takes the slot's kind (a
+       NULL is nil to the helper, which raises the TypeError of `a + nil`) */
     int rhs_empty = 0;
     NodeKind vk = nt_kind(c->nt, v);
     if (vk == NK_ArrayNode) {
@@ -2868,7 +2872,9 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     if (vt != t && !rhs_empty && !conv) return 0;
     size_t pre_mark = g_pre ? g_pre->len : 0;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (rhs_empty) buf_puts(&rb, "NULL");
+    if (rhs_empty) {
+      if (!emit_empty_literal_as(c, v, t, &rb)) { free(rb.p); return 0; }
+    }
     else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
     else emit_expr(c, v, &rb);
     char tn[32];
@@ -17957,6 +17963,7 @@ int sg_activates_ci(Compiler *c, int node) {
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b) {
   const char *ln = nt_kind(c->nt, recv) == NK_LocalVariableReadNode ? nt_str(c->nt, recv, "name") : NULL;
   if (ln) emit_local_ref(c, at, ln, b);
+  else if (nt_kind(c->nt, recv) == NK_SelfNode) buf_puts(b, g_cg.self.self);   /* (the object, not its boxed value) */
   else emit_expr(c, recv, b);
 }
 
@@ -17977,7 +17984,19 @@ void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b) {
 /* Several statements can put methods on one singleton class (`def o.a`, later `def o.b`), and the object's class id
    says only that one of them has run. Does an object of class ci, the last link of its chain (the class the object is
    built as), keep a bit for each statement of the chain (`_sp_sgdefs`)? */
+int sg_self_family(Compiler *c, int ci) {
+  if (!c->n_self_attrs || ci < 0) return 0;
+  int root = ci;
+  while (c->classes[root].parent >= 0) root = c->classes[root].parent;
+  for (int k = 0; k < c->nclasses; k++) {
+    int r = c->classes[k].sg_self ? k : -1;
+    while (r >= 0 && c->classes[r].parent >= 0) r = c->classes[r].parent;
+    if (r == root) return 1;
+  }
+  return 0;
+}
 int sg_def_bits(Compiler *c, int ci) {
+  if (ci >= 0 && c->classes[ci].sg_self == 2) return 0;   /* (its family's bits: sg_self_family) */
   if (ci < 0 || !c->classes[ci].is_singleton_of || c->classes[ci].is_value_type || class_is_exc_subclass(c, ci)) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if (c->classes[k].is_singleton_of && c->classes[k].parent == ci) return 0;
@@ -17989,6 +18008,7 @@ int sg_def_bits(Compiler *c, int ci) {
    id alone tells: the link's only statement, or one past the word. */
 static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
   int at = def - 1, end = ci;
+  if (def > 0 && c->classes[ci].sg_self == 2) { *last = ci; return at; }
   if (def <= 0 || c->classes[ci].sg_ndefs < 2) return -1;
   for (int k = c->classes[ci].parent; k >= 0 && c->classes[k].is_singleton_of; k = c->classes[k].parent) at += c->classes[k].sg_ndefs;
   for (int k = 0; k < c->nclasses; k++)
@@ -17999,6 +18019,12 @@ static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
 /* The mark singleton node `at` leaves on the object recv reads: its class id, and the statement's bit. */
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
   int last = -1, bit = sg_def_bit(c, ci, (int)nt_int(c->nt, at, "sg_def", 0), &last);
+  /* (self is of its singleton class from the start: ctor_cls_id) */
+  if (c->classes[ci].sg_self == 2) {
+    buf_printf(b, "((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
+    buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
+    return;
+  }
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
   buf_printf(b, ")->cls_id = %d", ci);
   if (bit < 0) return;
@@ -18014,7 +18040,17 @@ int sg_body_guards(Compiler *c, const Scope *s) {
   if (!why || s->class_id < 0 || !c->classes[s->class_id].is_singleton_of || c->classes[s->class_id].is_value_type ||
       c->classes[s->class_id].parent < 0) return 0;
   mtab_enter(c);   /* (asked of the def itself, in whichever call it is spliced) */
-  int own = call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0;
+  int up1 = c->classes[s->class_id].parent;
+  int own = call_target(c, -1, up1, s->name, CT_METHODS | CT_SHARED, NULL) >= 0;
+  if (!own && c->classes[s->class_id].sg_self) {   /* (an accessor a method gives its self: the class's own attr_*, or its method_missing) */
+    char at[256];
+    snprintf(at, sizeof at, "%s", s->name);
+    size_t l = strlen(at);
+    int w = l > 1 && at[l - 1] == '=';
+    if (w) at[l - 1] = 0;
+    own = call_attr_target(c, -1, up1, at, (w ? CT_ATTR | CT_WRITER : CT_ATTR) | CT_SHARED, NULL) != 0 ||
+          call_target(c, -1, up1, "method_missing", CT_METHODS | CT_SHARED, NULL) >= 0;
+  }
   mtab_leave(c);
   if (own) return why & SG_GUARD_PARAMS;
   int rec = 0, up = c->classes[s->class_id].parent;
@@ -18061,6 +18097,35 @@ int emit_sg_name_run(Compiler *c, int k, const char *name, const char *obj, Buf 
   }
   if (!mask) return 0;
   buf_printf(b, "(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, obj, mask);
+  return 1;
+}
+
+/* A variable-like call of an accessor a method gives its own self (register_self_accessors), written where no other
+   method answers the name: until the statement has run it is CRuby's NameError. Writes the test and the raise, to go
+   ahead of the call; 0 (nothing written) where id is no such call. */
+int emit_sg_vcall_check(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (!c->n_self_attrs || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || !nt_vcall(nt, id) ||
+      g_cg.self.ie_class_id >= 0 || !g_cg.self.self) return 0;
+  const Scope *in = comp_scope_of(c, id);
+  const char *nm = nt_str(nt, id, "name");
+  if (!in || !nm || in->is_cmethod || in->class_id < 0 || !c->classes[in->class_id].sg_self) return 0;
+  unsigned mask = 0;
+  int last = -1;
+  for (int si = an_scopes_named_first(c, nm); si >= 0; si = an_scopes_named_next(c, nm, si)) {
+    const Scope *o = &c->scopes[si];
+    if (o->is_cmethod || o->class_id < 0) continue;
+    if (c->classes[o->class_id].sg_self != 2 || sg_body_guards(c, o)) return 0;
+    int bit = sg_def_bit(c, o->class_id, o->sg_def, &last);
+    if (bit >= 0) mask |= 1u << bit;
+  }
+  if (!mask) return 0;
+  buf_printf(b, "if (SP_UNLIKELY(!(((sp_%s *)%s)->_sp_sgdefs & 0x%xu))) ", c->classes[last].c_name, g_cg.self.self, mask);
+  buf_puts(b, "sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%s' for %s\", ");
+  emit_str_literal(b, nm);
+  buf_puts(b, ", sp_nomethod_recv_desc("); emit_call_self_boxed(c, id, b);
+  buf_puts(b, ")), "); emit_call_self_boxed(c, id, b);
+  buf_puts(b, ")); ");
   return 1;
 }
 
@@ -20591,10 +20656,20 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
      it, not as the assignment it feeds */
   { int uv = nt_ref(nt, id, "value");
     if (uv >= 0 && nt_kind(nt, uv) == NK_CallNode && repr_of(c, uv).as_ty == TY_UNKNOWN) {
-      /* (only a call the tables prove no method answers, arg_static_nomethod: another of no type is a gap) */
+      /* a method whose C function answers no value (it only raises, or
+         returns nil) leaves nil to destructure once it returns, as a single
+         assignment takes it; its raise, if it raises, runs first */
+      if (call_answers_no_value(c, uv)) {
+        masgn_emit_poly_rhs(&M, TY_UNKNOWN);
+        return 1;
+      }
+      /* (a call the tables prove no method answers, arg_static_nomethod, or
+         one on a constant defined nowhere, reads_missing_const: another of
+         no type is a gap) */
       Buf vb = {0};
-      if (arg_static_nomethod(c, uv)) emit_expr(c, uv, &vb);
-      if (!vb.p || !strstr(vb.p, "sp_raise_nomethod(")) unsupported(c, uv, "call");
+      if (arg_static_nomethod(c, uv) || reads_missing_const(c, uv))
+        emit_expr(c, uv, &vb);
+      if (!vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
       emit_indent(b, indent);
       buf_printf(b, "(void)(%s);\n", vb.p);
       free(vb.p);
@@ -24200,6 +24275,9 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
       const char *cn = key_name(c, sexpr);
       class_self = cn && const_node_class_index(c, sexpr) >= 0;
     }
+    /* (`class << self; attr_accessor :x; end` in an instance method: its accessors are emitted with the singleton
+       class's methods, register_self_accessors) */
+    if (nt_int(nt, id, "sg_self_attrs", 0) && sg_activates_ci(c, id) >= 0) { emit_sg_activate(c, id, sexpr, b, indent); return; }
     if (class_self || nt_int(nt, nt_ref(nt, id, "body"), "singleton_body", 0)) {
       if (emit_const_read_stmt(c, sexpr, b, indent)) buf_puts(b, "\n");
       /* ... but the rest of the body runs here, top to bottom, like a class

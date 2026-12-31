@@ -2157,6 +2157,12 @@ int dedit_call_vis_exempt(const NodeTable *nt, int id);
 int an_missing_name_param(Compiler *c, int arg);
 /* ...or of a copy of one that takes its block as a Proc (`method_missing#pf`)? */
 int an_missing_name_param_any(Compiler *c, int arg);
+/* Is sc a method_missing, or a copy of one: its Proc form (`method_missing#pf`), an arm of a conditional one
+   (`method_missing#__cond1`)? A program's own `define_method(:"method_missing#x")` is none. */
+int an_scope_is_mm(Compiler *c, const Scope *sc);
+/* ...and the one that calls the arms, handing each what it was given (disp_def_build)? None where an alias of a
+   method_missing may be handed any name. */
+int an_scope_dispatches_mm(Compiler *c, const Scope *sc);
 /* Can the name `nm` be handed to a method_missing that forwards the names it
    is handed (compute_reachable)? The arm of a name that cannot is not emitted. */
 int an_fwd_name_arrives(const char *nm);

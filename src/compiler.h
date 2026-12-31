@@ -1147,6 +1147,7 @@ typedef struct {
   unsigned char *cvar_nullable_int; /* the Integer or Float class variable can
                                        hold nil (an oint), as
                                        ivar_nullable_int for an ivar */
+  unsigned char *cvar_nullable_int_elem; /* NIE_ bits for numeric arrays */
   int ncvars, ccvars;
   char **readers;      /* attr reader method names (no '@') */
   int nreaders, creaders;
@@ -1254,6 +1255,9 @@ typedef struct {
                           (#class, inspect, name), like CRuby's hidden
                           singleton class. See singleton_visible_ci. */
   int sg_ndefs;        /* of an is_singleton_of class, the statements that put methods on it (Scope.sg_def) */
+  unsigned char sg_self;   /* 1: a class one of whose methods gives self accessors of its own (`class << self;
+                              attr_accessor :x; end`, register_self_accessors); 2: the singleton class made for that,
+                              of the class or of one below it, of any object they may run on */
   int kw_init;         /* Struct#keyword_init?: 0 unspecified (nil), 1 true,
                           -1 explicit false. */
   /* Native-bound class (Path B typed object): C-backed, declared by a package
@@ -1862,6 +1866,8 @@ typedef struct {
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
+  /* an alias of a method_missing defined under a condition was made a dispatcher of its own (cdef_alias_snapshot) */
+  int mm_alias_made;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever
@@ -1982,6 +1988,7 @@ typedef struct {
   int *class_cname_slots, class_cname_cap, class_cname_n; /* c_name -> class index + 1 (comp_class_mangled_name_exists) */
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
   int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
+  int n_self_attrs;     /* the statements that give self accessors of its own, each a bit of _sp_sgdefs */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers

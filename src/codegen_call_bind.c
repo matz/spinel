@@ -831,7 +831,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
                  "  }\n");
   } else if (bam_binop_wrapper(c, tm->idx)) {
     buf_puts(pb, "  if (argc < 1) ");
-    emit_arity_raise(pb, "argc", 1, 2, NULL);
+    emit_arity_raise(pb, "argc", 1, name_is_plain_setter(bam_builtin_sym(c, mi, "")) ? 1 : 2, NULL);
     buf_puts(pb, ";\n");
   }
   if (takes_blk) { buf_puts(pb, "  "); emit_gc_root_var(c, TY_PROC, "_blk", pb); buf_puts(pb, "\n"); }

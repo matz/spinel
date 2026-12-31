@@ -2460,7 +2460,7 @@ static int bam_dyn_class_cmethod(Compiler *c, int id, int recv) {
   int ik = class_ivar_static_ci(c, recv);
   if (ik >= 0 && call_target(c, id, ik, sym, CT_CAPTURE | CT_CMETHOD, NULL) >= 0) return 0;
   if (is_new_name(sym)) return 1;
-  return cplan_any_cmethod_at(c, -1, sym);
+  return cplan_any_cmethod_at(c, -1, sym) || cls_value_sg_accessor_named(c, sym, name_is_plain_setter(sym));
 }
 
 /* Does native class k bind instance method sym, and with arity its Method#arity: the fixed count where every binding
@@ -3349,6 +3349,14 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
   }
   if (nfwd > 8 || p->sites_kw) nfwd = BAM_VARIADIC;
   if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
+  /* A singleton accessor has no method scope from which to infer the
+     arity. A splat cannot reach the class value's accessor arm. */
+  int writer = name_is_plain_setter(sym);
+  if (p->poly_self && comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_CLASS &&
+      cls_value_sg_accessor_named(c, sym, writer) && !cplan_any_cmethod_at(c, -1, sym)) {
+    p->have_arity = 1;
+    p->sym_arity = nfwd = writer;
+  }
   if (reader_id) nfwd = p->sites_kw = 0;
   p->nfwd = nfwd;
   return 1;

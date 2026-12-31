@@ -62,6 +62,8 @@ cd "$ROOT" || exit 2
 # conversion bridges' switch, which no call names.
 # root_display_mi: Object's to_s or inspect for the builtin values that have none of their own, the last arm of the
 # boxed display hook (sp_builtin_display), beside builtin_display_mi's arms; no call names the conversion.
+# class_or_below_defines: whether a class or one below it has a method of an aliased name, for the Enumerator an alias of
+# Enumerable's method makes, a survey of the subclasses with no call behind it.
 # class_eq_arm_scope: the scope of a class's own class method `==`, one arm of the boxed class-value equality
 # switch (sp_class_eq_dispatch), asked once for every class of the program with no call behind it; no call names the
 # class's `==`.
@@ -89,6 +91,7 @@ src/analyze.c:synth_state_dumps
 src/analyze.c:synth_struct_each
 src/analyze.c:struct_iter_written
 src/analyze.c:synth_to_enum_generators
+src/analyze.c:class_or_below_defines
 src/analyze_method_obj.c:bsu_own_method
 src/analyze_method_obj.c:desugar_builtin_method_obj
 src/analyze_method_obj.c:bam_desugar_receiverless

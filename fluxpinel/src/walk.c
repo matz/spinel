@@ -915,6 +915,11 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     if (argc != 0 && !loose) fx_arity_error(argc, 0, 0, 0);
     return;
   }
+  if (ps->requireds.size == (size_t)argc && !ps->optionals.size && !ps->rest && !ps->posts.size &&
+      !ps->keywords.size && !ps->keyword_rest && !ps->block) {
+    for (int i = 0; i < argc; i++) fx_bind_target(f, ps->requireds.nodes[i], argv[i]);
+    return;
+  }
   /* keyword parameters (and `...`) take the keyword Hash of the call, the
      last argument; a Hash literal in that place stays positional */
   const pm_node_t *kr = ps->keyword_rest;

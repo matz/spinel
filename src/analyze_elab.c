@@ -14594,7 +14594,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
     /* (what a super in a subclass's initialize or copy hook reaches: with no version run, BasicObject's or
        Kernel's, which the entry's else arm answers, ver_named_kind's VK_INIT, VK_NOOP and VK_COPY. A new, a dup and a
        clone ask for themselves, new_hook_meets_none) */
-    if ((is_initialize_name(x->name) || is_initialize_copy_name(x->name) || is_copy_hook_caller_name(x->name)) &&
+    if ((is_initialize_name(x->name) || is_initialize_copy_name(x->name) || is_initialize_copy_hook(x->name)) &&
         lr_class_plain_for(c, h->a, x->name)) {
       *maker = LR_ASK_SUPER;
       return 1;

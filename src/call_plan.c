@@ -34550,7 +34550,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      answer ver_named_kind gives: ver_init_else_kind, and for a class's `new`, whose else arm is the class's own
      constructor, a core class's under it too) */
   if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
-      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name) || is_copy_hook_caller_name(name))) ||
+      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name) || is_initialize_copy_hook(name))) ||
        (!sg && ver_exc_text(c, rcls, name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
@@ -37455,7 +37455,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return farther ? VK_KEEP : VK_NOOP;
   /* (a copy hook with no version run: Kernel's, initialize_copy, which does nothing a copy shows, or initialize_dup or
      initialize_clone, which calls initialize_copy. A class below BasicObject with no Kernel has none of them) */
-  int caller = is_copy_hook_caller_name(name);
+  int caller = is_initialize_copy_hook(name);
   if (!sg && cls >= 0 && (caller || (ar == 1 && !blk && is_initialize_copy_name(name))))
     return farther || cplan_class_kernel(c, cls) == KERN_LACKS ? VK_KEEP : caller ? VK_COPY : VK_NOOP;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, farther);

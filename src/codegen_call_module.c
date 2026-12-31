@@ -1067,7 +1067,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   {
     /* Dir.new / Dir.open -> a directory handle; the block form closes on
        exit and returns the block's value (#2821) */
-    if ((is_open_constructor(name)) && argc >= 1) {
+    if (is_open_constructor(name) && argc >= 1) {
       int dblk = nt_ref(nt, id, "block");
       /* (Dir.new takes no block: one given is left unused) */
       if (dblk < 0 || is_new_name(name)) {
@@ -2380,8 +2380,7 @@ int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b) {
 int emit_socket_option_cmethod(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv) {
   if (recv < 0 || !sp_feature_required("socket")) return 0;
   /* opt.instance_of? / is_a? / kind_of?(Socket::Option) */
-  if (argc == 1 && is_socket_option_const(c->nt, argv[0]) &&
-      (sp_streq(name, "instance_of?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))) {
+  if (argc == 1 && is_socket_option_const(c->nt, argv[0]) && is_kind_query(name)) {
     if (repr_as_ty(c, recv) == TY_SOCKOPT) {
       buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") != NULL)");
       return 1;
@@ -2394,8 +2393,7 @@ int emit_socket_option_cmethod(Compiler *c, Buf *b, const char *name, int recv, 
   /* a boxed value's, against Addrinfo: the sender #recvfrom pairs a payload
      with (a program's class of that name is asked as its own) */
   if (argc == 1 && repr_of(c, recv).kind == RK_BOXED && nt_kind(c->nt, argv[0]) == NK_ConstantReadNode &&
-      sp_streq(nt_str(c->nt, argv[0], "name"), "Addrinfo") && const_node_class_index(c, argv[0]) < 0 &&
-      (sp_streq(name, "instance_of?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))) {
+      sp_streq(nt_str(c->nt, argv[0], "name"), "Addrinfo") && const_node_class_index(c, argv[0]) < 0 && is_kind_query(name)) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
     buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ADDRINFO && _t%d.v.p; })", t, t, t);
@@ -2404,14 +2402,13 @@ int emit_socket_option_cmethod(Compiler *c, Buf *b, const char *name, int recv, 
   /* and of a typed option or Addrinfo against another constant: each is its
      own class, whose ancestors are Object, Kernel and BasicObject */
   TyKind rt = repr_as_ty(c, recv);
-  if (argc == 1 && (rt == TY_SOCKOPT || rt == TY_ADDRINFO) && nt_kind(c->nt, argv[0]) == NK_ConstantReadNode &&
-      (sp_streq(name, "instance_of?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))) {
+  if (argc == 1 && (rt == TY_SOCKOPT || rt == TY_ADDRINFO) && nt_kind(c->nt, argv[0]) == NK_ConstantReadNode && is_kind_query(name)) {
     const char *an = nt_str(c->nt, argv[0], "name");
     if (an && const_node_class_index(c, argv[0]) < 0) {
       int own = rt == TY_ADDRINFO && sp_streq(an, "Addrinfo");
       int anc = sp_streq(an, "Object") || sp_streq(an, "Kernel") || sp_streq(an, "BasicObject");
       buf_puts(b, "(("); emit_expr(c, recv, b);
-      buf_printf(b, ") != NULL && %d)", own || (!sp_streq(name, "instance_of?") && anc));
+      buf_printf(b, ") != NULL && %d)", own || (!is_instance_of_query(name) && anc));
       return 1;
     }
   }
@@ -2991,13 +2988,13 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (emit_call_reopen_arms(c, id, b, nt, name, recv, TY_ENUMERATOR)) return 1;
     /* find_index(v) { } where an Enumerable reopen of the program defines
        find_index: that method answers for the Enumerator, not a value row */
-    if (sp_streq(name, "find_index") && argc >= 1 && nt_ref(nt, id, "block") >= 0 &&
+    if (is_find_index(name) && argc >= 1 && nt_ref(nt, id, "block") >= 0 &&
         an_enum_own_find_index(c, id)) return 0;
     /* the readers that render the receiver and the arguments: builtin-op rows */
     if (emit_builtin_op(c, id, recv, TY_ENUMERATOR, name, b)) return 1;
     /* find_index(v) walks it only as far as the hit, so an endless one
        answers too; a block beside the value is not used */
-    if (sp_streq(name, "find_index") && argc == 1) {
+    if (is_find_index(name) && argc == 1) {
       int t = ++g_tmp;
       int as_int = repr_as_ty(c, id) == TY_INT;
       if (as_int && !repr_opt_producer(c, id)) buf_puts(b, "sp_oint_arg(");
@@ -3011,7 +3008,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     }
     /* Enumerator#+ chains two enumerators (#2481): the concatenation of their
        element sequences, materialized. */
-    if (sp_streq(name, "+") && argc == 1 && repr_as_ty(c, argv[0]) == TY_ENUMERATOR) {
+    if (is_plus_op(name) && argc == 1 && repr_as_ty(c, argv[0]) == TY_ENUMERATOR) {
       /* Both sides materialize before the concat, and materializing the second
          allocates: the first array has to be rooted across it. */
       { int t = ++g_tmp;
@@ -3022,7 +3019,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         emit_expr(c, argv[0], b); buf_puts(b, ")))); })"); }
       return 1;
     }
-    if ((is_to_array_alias(name)) && argc == 0) {
+    if (is_to_array_alias(name) && argc == 0) {
       /* the hop a block of map and its kin reads (desugar_enum_block_yield_view) */
       const char *view = nt_str(nt, id, "enum_yield_view");
       if (view) {
@@ -3161,9 +3158,9 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       return 1;
     }
     if (emit_builtin_op(c, id, recv, TY_RANDOM, name, b)) return 1;
-    if ((is_text_conversion(name)) && argc == 0) {
+    if (is_text_conversion(name) && argc == 0) {
       /* (nil.to_s is "" where nil.inspect is "nil": a nil slot of a Random) */
-      if (sp_streq(name, "to_s") && repr_of(c, recv).may_nil) {
+      if (is_to_s_name(name) && repr_of(c, recv).may_nil) {
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_Random *_t%d = ", tv); emit_expr(c, recv, b);
         buf_printf(b, "; _t%d ? sp_Random_inspect(_t%d) : sp_str_frozen_empty; })", tv, tv);
@@ -3175,7 +3172,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     /* equal? and eql? are identity; == compares by internal PRNG state
        (#2524). Random defines no eql? of its own, so Object's applies:
        Random.new(1).eql?(Random.new(1)) is false where == is true. */
-    if ((is_eql_or_equal(name)) && argc == 1) {
+    if (is_eql_or_equal(name) && argc == 1) {
       buf_puts(b, "((void *)("); emit_expr(c, recv, b); buf_puts(b, ") == (void *)(");
       if (repr_as_ty(c, argv[0]) == TY_RANDOM) emit_expr(c, argv[0], b);
       else buf_puts(b, "0");

@@ -643,6 +643,15 @@ def section_compile_reads(checks, root, _prefix, _sources)
   CODE
   out, err, st = run(where, "plug/address.rb", dir: File.dirname(where))
   checks << ["compile: resolve and unpack an address", st.success? && out.lines.last == "80\n" && err.empty?, out + err]
+  File.write(File.join(plug, "tcp.rb"), <<~CODE)
+    require "socket"
+    server = TCPServer.new("127.0.0.1", 0)
+    client = Socket.tcp("127.0.0.1", server.addr[1], connect_timeout: 2) { |socket| socket }
+    p client.closed?
+    server.close
+  CODE
+  out, err, st = run(where, "plug/tcp.rb", dir: File.dirname(where))
+  checks << ["compile: Socket.tcp closes after the block", st.success? && out.lines.last == "true\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]

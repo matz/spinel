@@ -1512,10 +1512,10 @@ static void ct_hidden_value(CtEnv *e, int node, CtVal *d) {
 }
 /* The value of a parameter's default, or of a local's write. A class by name (`type = String`) is one the run does not
    know: a hidden local's, as an argument's (ct_arg_value), written where the call stands if the name reads the same
-   class there. */
-static int ct_default_value(const NodeTable *nt, CtEnv *e, int node, CtVal *d) {
+   class there. A parameter's stays the constant itself where that reads the same (ct_const_stays). */
+static int ct_default_value(const NodeTable *nt, CtEnv *e, int node, int param, CtVal *d) {
   if (!ct_eval(nt, e, node, d)) return 0;
-  if (d->k == CT_VALUE || ct_const_stays(e, d)) return 1;
+  if (d->k == CT_VALUE || (param && ct_const_stays(e, d))) return 1;
   if (!e->more || d->k != CT_CONST || nt_kind(nt, node) != NK_ConstantReadNode) return 0;
   ct_hidden_value(e, node, d);
   return 1;
@@ -1563,7 +1563,7 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     CtVal d;
     const char *pname = nt_str(nt, opt[i], "name");
     if (rn + i < np) d = pv[rn + i];
-    else if (!ct_default_value(nt, e, nt_ref(nt, opt[i], "value"), &d)) return 0;
+    else if (!ct_default_value(nt, e, nt_ref(nt, opt[i], "value"), 1, &d)) return 0;
     if (nt_kind(nt, opt[i]) != NK_OptionalParameterNode || !pname || !ct_env_set(e, pname, d)) return 0;
     ct_param_holder(e, opt[i], pname, d);
   }
@@ -1588,7 +1588,7 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     if (!kname) return 0;
     if (q < nk) { d = kv[q]; used++; taken[q] = 1; }
     else if (nt_kind(nt, kws[i]) != NK_OptionalKeywordParameterNode ||
-             !ct_default_value(nt, e, nt_ref(nt, kws[i], "value"), &d)) return 0;
+             !ct_default_value(nt, e, nt_ref(nt, kws[i], "value"), 1, &d)) return 0;
     if (!ct_env_set(e, kname, d)) return 0;
     ct_param_holder(e, kws[i], kname, d);
   }
@@ -2655,7 +2655,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
       return ct_env_write(e, nm, v, n);
     }
     if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && nt_kind(nt, nt_ref(nt, n, "value")) == NK_ConstantReadNode &&
-        ct_default_value(nt, e, nt_ref(nt, n, "value"), &v) && v.k == CT_CODE) return ct_env_write(e, nm, v, n);
+        ct_default_value(nt, e, nt_ref(nt, n, "value"), 0, &v) && v.k == CT_CODE) return ct_env_write(e, nm, v, n);
     if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && ct_run_value(nt, nt_ref(nt, n, "value"))) {
       ct_hidden_value(e, nt_ref(nt, n, "value"), &v);
       return ct_env_write(e, nm, v, n);

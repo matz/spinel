@@ -1,0 +1,12 @@
+[1, 0, 0]
+[1, 2, 0, 0]
+["z", "z", "c"]
+[1.5, 2.5, 0.5, 0.5]
+[:x, :x, nil]
+[1, 10, 20]
+no implicit conversion of No into Integer
+[1, 0, 3]
+[1, 0, 0]
+[1, 0, 0]
+[1, 0, 3]
+RangeError

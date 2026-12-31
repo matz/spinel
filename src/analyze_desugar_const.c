@@ -695,13 +695,22 @@ static int scg_const_set_names(Compiler *c, const char *cname) {
   }
   return 0;
 }
-/* Is a `def self.const_missing` written on group `g` or a superclass? */
+/* Is a `def self.const_missing`, or a `def const_missing` in a `class << self`, written on group `g` or a superclass? */
 static int scg_calls_const_missing(const NodeTable *nt, const int *parent, const ScgQual *q, int g) {
   for (int i = 0; g >= 0 && i < 64; i++, g = scg_qual_super(nt, parent, q, g))
     for (int x = q->head[g]; x >= 0; x = q->next[x]) {
       int body = class_def_body(nt, x), n = 0;
       const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
       for (int k = 0; k < n; k++) {
+        if (nt_kind(nt, st[k]) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, st[k], "expression")) == NK_SelfNode) {
+          int sn = 0, sb = nt_ref(nt, st[k], "body");
+          const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+          for (int j = 0; j < sn; j++) {
+            int d = fwd_body_def(nt, ss[j]);
+            if (d >= 0 && nt_ref(nt, d, "receiver") < 0 && nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "const_missing")) return 1;
+          }
+          continue;
+        }
         if (nt_kind(nt, st[k]) != NK_DefNode || !nt_str(nt, st[k], "name") ||
             !sp_streq(nt_str(nt, st[k], "name"), "const_missing")) continue;
         int r = nt_ref(nt, st[k], "receiver");
@@ -1887,7 +1896,9 @@ int desugar_self_const_get(Compiler *c) {
        from const_get's, which does reach the top level) */
     const char *bo[1]; TyKind bt[1], brt;
     if (listing < 0) listing = scg_unlisted_names(nt, parent, n0, &unlisted);
-    int listed = listing && cpath && !of_object && dnode < 0 && !sp_strset_has(&unlisted, cname) &&
+    /* (nor does const_get where the program has no such name at the top level: one lookup, but for a private name) */
+    int as_path = cpath || (an_plain_const_name(cname) && cls_recv < 0 && !no_inherit && !anh_has(&facts.hidden, cname) && !const_name_resolves_top_level(c, cname));
+    int listed = listing && as_path && !of_object && dnode < 0 && !sp_strset_has(&unlisted, cname) &&
                  builtin_owners_of_const(c, cname, bo, bt, 1, &brt) == 0 && !is_builtin_toplevel_const(cname);
     if (listed) snprintf(mname, sizeof mname, "__spinel_cgm_%s", cname);
     char hold[1200];   /* (scg_holders) */
@@ -1960,7 +1971,7 @@ int desugar_self_const_get(Compiler *c) {
           continue;
         }
       }
-      int miss = r == 0 && dnode < 0 && cpath && listed && scg_calls_const_missing(nt, parent, &q, q.grp[m]);
+      int miss = r == 0 && listed && scg_calls_const_missing(nt, parent, &q, q.grp[m]);
       scg_add_def_body(nt, m, cname, id,
                        dnode >= 0 ? SCG_DEF_DEFINED_PATH : miss ? SCG_DEF_CONST_MISSING : SCG_DEF_RAISE_UNINIT,
                        NULL, dnode >= 0 ? dname : mname);

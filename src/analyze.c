@@ -19211,6 +19211,7 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (rt == TY_POLY && !chain_is_lazy_valued(c, recv) && (((blk >= 0 || enum_stream_asks(enum_stream_kind(nm, demr_call_argc(nt, id), 0))) && enum_stream_split(c, id, &ctx)) ||
                           enum_root_split(c, id, &ctx))) { changed = 1; continue; }
     if (rt == TY_POLY && blk >= 0 && sym_proc_poly_pair_view(c, id)) changed = 1;
+    if (rt == TY_ENUMERATOR && to_h_block_walked(nt, id)) continue;   /* (walked as its block runs: desugar_to_h_block) */
     if (rt == TY_ENUMERATOR && demr_desugar_enumerator(c, nt, id, nm, recv, rk, blk, rt, &changed)) continue;
     if (ctx.has_any_e2a && is_zip) changed |= demr_desugar_zip_args(c, nt, id, nm, qn, rt, &ctx);
     /* (a Range of other ends has no guard for an #each that may not have run) */

@@ -483,9 +483,13 @@ static int emit_numeric_clamp_range(Compiler *c, int id, const char *r, const ch
   }
   Buf cb = {0};
   int tr = ++g_tmp;
-  buf_printf(&cb, "({ sp_RbVal _t%d = %s(%s); sp_poly_clamp_range_box(_t%d, ", tr, box, r, tr);
-  emit_boxed(c, arg, &cb);
-  buf_puts(&cb, "); })");
+  buf_printf(&cb, "({ sp_RbVal _t%d = %s(%s); ", tr, box, r);
+  if (!emit_float_range_clamp(c, arg, tr, &cb)) {
+    buf_printf(&cb, "sp_poly_clamp_range_box(_t%d, ", tr);
+    emit_boxed(c, arg, &cb);
+    buf_puts(&cb, "); ");
+  }
+  buf_puts(&cb, "})");
   if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
   else emit_unbox_text(c, repr_as_ty(c, id), cb.p, b);
   free(cb.p);

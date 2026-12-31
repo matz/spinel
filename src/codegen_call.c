@@ -15575,11 +15575,7 @@ int range_has_boxed_bound(Compiler *c, int range) {
   return 0;
 }
 
-/* A case subject is already held and boxed. A written argument runs
-   after the two bounds and the check that they form a valid Range. */
-void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b) {
-  int lo = ++g_tmp, hi = ++g_tmp;
-  buf_puts(b, "({ ");
+static void emit_checked_range_bounds(Compiler *c, int range, int lo, int hi, Buf *b) {
   for (int i = 0; i < 2; i++) {
     int end = nt_ref(c->nt, range, i ? "right" : "left");
     int tmp = i ? hi : lo;
@@ -15588,6 +15584,28 @@ void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, B
     buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tmp);
   }
   buf_printf(b, "sp_range_poly_check(_t%d, _t%d); ", lo, hi);
+}
+
+/* A FloatRange would round an Integer endpoint above 2^53. Keep the
+   literal bounds in their own types until Comparable picks a value. */
+int emit_float_range_clamp(Compiler *c, int arg, int recv, Buf *b) {
+  int range = nt_paren_single(c->nt, arg);
+  if (range < 0 || nt_kind(c->nt, range) != NK_RangeNode || repr_as_ty(c, arg) != TY_FLOAT_RANGE) return 0;
+  int lo = ++g_tmp, hi = ++g_tmp;
+  emit_checked_range_bounds(c, range, lo, hi, b);
+  buf_printf(b, "sp_poly_recv_ck(_t%d, \"clamp\"); ", recv);
+  if (nt_range_excl(c->nt, range))
+    buf_printf(b, "if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\"); ", hi);
+  buf_printf(b, "sp_obj_clamp(_t%d, _t%d, _t%d); ", recv, lo, hi);
+  return 1;
+}
+
+/* A case subject is already held and boxed. A written argument runs
+   after the two bounds and the check that they form a valid Range. */
+void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b) {
+  int lo = ++g_tmp, hi = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_checked_range_bounds(c, range, lo, hi, b);
   int tx = ++g_tmp;
   if (held) buf_printf(b, "sp_RbVal _t%d = %s; ", tx, held);
   else emit_captured_init(c, CE_BOXED, arg, "sp_RbVal", tx, b);

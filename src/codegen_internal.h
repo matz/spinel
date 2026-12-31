@@ -3934,6 +3934,7 @@ int exc_um_state_reader(int id, const char *name);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
 int range_redefines(Compiler *c, int id, const char *name);
 int range_has_boxed_bound(Compiler *c, int range);
+int emit_float_range_clamp(Compiler *c, int arg, int recv, Buf *b);
 void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b);
 int emit_range_call(Compiler *c, int id, Buf *b);
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b);

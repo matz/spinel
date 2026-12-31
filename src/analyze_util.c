@@ -15903,11 +15903,7 @@ int fiber_body_uses_self(Compiler *c, int id) {
   if (id < 0) return 0;
   NodeKind ty_k = nt_kind(c->nt, id);
   if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableWriteNode ||
-      ty_k == NK_InstanceVariableOperatorWriteNode ||
-      ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode ||
-      ty_k == NK_SelfNode) return 1;
-  if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) return 1;
+  if (an_node_uses_self(c->nt, id, ty_k)) return 1;
   if (ty_k == NK_CallNode && sp_be_dedit_site_reads_self(c, id)) return 1;
   { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) if (_ch >= 0 && fiber_body_uses_self(c, _ch)) return 1; }
   return 0;

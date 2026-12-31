@@ -2140,6 +2140,12 @@ int dedit_edit_used(Compiler *c);
 int dedit_shape(Compiler *c, int id, const char *name);
 int dedit_vis_any(Compiler *c);
 int dedit_undef_any(Compiler *c);
+/* A receiver dependency in the node itself. A visibility guard added
+   during emission can require a capture even for an explicit receiver. */
+static inline int an_node_uses_self(const NodeTable *nt, int id, NodeKind k) {
+  return nt_is_ivar_kind(k) || nt_is_super_kind(k) || k == NK_SelfNode ||
+         (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0);
+}
 int an_recv_reads_self(const NodeTable *nt, int recv);
 int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);

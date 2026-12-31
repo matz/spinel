@@ -44726,49 +44726,47 @@ int cplan_class_opens_cmp(Compiler *c, int k) {
   return 0;
 }
 
-/* Does default node read a local other than one of the method's parameters
-   before parameter `upto` (which the bridge binds ahead of it,
-   bridge_call_text), or yield? A block's or a lambda's own locals, `lvl`
-   of them deep, are no such reads. */
-static int conv_dflt_reads_local_at(Compiler *c, const Scope *s, int upto, int node, int lvl);
-static int conv_dflt_reads_local(Compiler *c, const Scope *s, int upto, int node) {
-  return conv_dflt_reads_local_at(c, s, upto, node, 0);
-}
-static int conv_dflt_reads_local_at(Compiler *c, const Scope *s, int upto, int node, int lvl) {
+/* A conversion bridge binds earlier parameters. A coerce arm admits no
+   lexical self or parameter reads, but emit_arm_args_text binds the
+   receiver for visibility checks on explicit calls. Those checks affect
+   capture, never the shape of the method. */
+typedef enum { CONV_BRIDGE, CONV_COERCE } ConvDefaultSite;
+static int conv_default_needs_frame(const NodeTable *nt, const Scope *s, ConvDefaultSite site,
+                                    int upto, int node, int lvl) {
   if (node < 0) return 0;
-  NodeKind k = nt_kind(c->nt, node);
-  if (k == NK_YieldNode) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_YieldNode || (site == CONV_COERCE && an_node_uses_self(nt, node, k))) return 1;
+  /* A block or lambda binds its own locals. */
   if (k == NK_BlockNode || k == NK_LambdaNode) lvl++;
   if (k == NK_LocalVariableReadNode) {
-    const char *nm = nt_str(c->nt, node, "name");
-    int depth = (int)nt_int(c->nt, node, "depth", 0);
+    const char *nm = nt_str(nt, node, "name");
+    int depth = (int)nt_int(nt, node, "depth", 0);
     if (nm && depth < lvl) return 0;
     if (!nm || depth != lvl) return 1;
     for (int p = 0; p < upto; p++)
       if (p != s->kwrest_idx && s->pnames[p] && sp_streq(s->pnames[p], nm)) return 0;
     return 1;
   }
-  for (int i = 0, nr = nt_num_refs(c->nt, node); i < nr; i++)
-    if (conv_dflt_reads_local_at(c, s, upto, nt_ref_at(c->nt, node, i), lvl)) return 1;
-  for (int i = 0, na = nt_num_arrs(c->nt, node); i < na; i++) {
-    int an = 0; const int *ids = nt_arr_at(c->nt, node, i, &an);
-    for (int j = 0; j < an; j++)
-      if (conv_dflt_reads_local_at(c, s, upto, ids[j], lvl)) return 1;
-  }
+  int child;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
+    if (conv_default_needs_frame(nt, s, site, upto, child, lvl)) return 1;
   return 0;
 }
 
+static int conv_defaults_bind(const NodeTable *nt, const Scope *s, ConvDefaultSite site) {
+  /* (an omitted `*rest` is an empty Array and an omitted `**rest` an empty
+     Hash, emit_arg_or_default; an optional keyword takes its default as an
+     optional positional does, and a required one has none) */
+  for (int i = site == CONV_COERCE ? 1 : 0; i < s->nparams; i++)
+    if (i != s->rest_idx && i != s->kwrest_idx &&
+        (s->pdefault[i] < 0 || conv_default_needs_frame(nt, s, site, site == CONV_BRIDGE ? i : 0, s->pdefault[i], 0))) return 0;
+  return 1;
+}
 int conv_takes_no_args(Compiler *c, int mi) {
   Scope *s = &c->scopes[mi];
   if (s->nparams == 0) return 1;
   if (s->nrequired || !s->pdefault || s->def_node < 0) return 0;
-  /* (an omitted `*rest` is an empty Array and an omitted `**rest` an empty
-     Hash, emit_arg_or_default; an optional keyword takes its default as an
-     optional positional does, and a required one has none) */
-  for (int i = 0; i < s->nparams; i++)
-    if (i != s->rest_idx && i != s->kwrest_idx &&
-        (s->pdefault[i] < 0 || conv_dflt_reads_local(c, s, i, s->pdefault[i]))) return 0;
-  return 1;
+  return conv_defaults_bind(c->nt, s, CONV_BRIDGE);
 }
 int cplan_hash_conv_at_run(Compiler *c, int mi) {
   TyKind ret = (TyKind)c->scopes[mi].ret;
@@ -44799,10 +44797,8 @@ int conv_hook_is_mm(Compiler *c, int mi) {
 
 /* A method that a call passing one positional argument binds with nothing
    more, as the numeric coerce protocol calls #coerce with the other operand:
-   the first parameter is a positional one or a rest, and each after it is one that
-   conv_takes_no_args admits (a default reading neither self nor a local, a
-   rest, a keyword with a default). The caller fills those defaults with
-   emit_arm_args_text. */
+   the first parameter is positional or a rest. Each remaining parameter
+   must accept an empty rest or a default independent of the method frame. */
 int conv_takes_one_arg(Compiler *c, int mi) {
   Scope *s = &c->scopes[mi];
   if (s->nparams == 1) return s->kwrest_idx != 0;
@@ -44810,10 +44806,7 @@ int conv_takes_one_arg(Compiler *c, int mi) {
   if (s->nrequired > 1 || !s->pdefault || callee_param_is_declared_kwarg(c, s, s->pnames[0])) return 0;
   /* (`def coerce(*, o)`: the operand is the last) */
   if (s->rest_idx == 0 && s->npost_rest > 0) return 0;
-  for (int i = 1; i < s->nparams; i++)
-    if (i != s->rest_idx && i != s->kwrest_idx &&
-        (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s, 0, s->pdefault[i]))) return 0;
-  return 1;
+  return conv_defaults_bind(c->nt, s, CONV_COERCE);
 }
 
 static int conv_hook_callable(Compiler *c, int mi);

@@ -102,3 +102,32 @@ end
 seen, text = Seen.new, +"abc"
 show { text > seen }
 show { seen.other.equal?(text) }
+# growing the String inside <=> must not bypass the recursion guard
+class Growing
+  def initialize
+    @calls = 0
+  end
+  def <=>(s)
+    @calls += 1
+    if @calls == 1
+      s << ("x" * 10_000)
+      s < self
+    end
+    0
+  end
+end
+show { (+"abc") < Growing.new }
+class GrowingCmp
+  def initialize
+    @calls = 0
+  end
+  def <=>(s)
+    @calls += 1
+    if @calls == 1
+      s << ("x" * 10_000)
+      return s <=> self
+    end
+    0
+  end
+end
+show { (+"abc") <=> GrowingCmp.new }

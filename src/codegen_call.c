@@ -17546,8 +17546,9 @@ static int vis_operand_may_run(Compiler *c, int n) {
   }
 }
 /* The values call id evaluates before its method is looked up, the receiver and then each argument (a splat's and a
-   keyword's the value they spread or pass), into ops; their count, or -1 past cap */
-static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
+   keyword's the value they spread or pass), into ops, with spread[i] set on a splat's Array that a later operand may
+   change, so its elements are copied as it is read; their count, or -1 past cap or where no copy of it is made */
+static int vis_call_operands(Compiler *c, int id, int *ops, char *spread, int cap) {
   const NodeTable *nt = c->nt;
   int n = 0, recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), argc = 0;
   if (recv >= 0) ops[n++] = recv;
@@ -17558,17 +17559,25 @@ static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
     const int *els = k == NK_KeywordHashNode ? nt_arr(nt, argv[i], "elements", &en) : NULL;
     if (n + 2 * en + 1 >= cap) return -1;
     if (k == NK_SplatNode) {
-      int e = nt_ref(nt, argv[i], "expression");
-      /* (held, only the Array is: an operand after it that changes it would be seen, where the call as written
-         copies the elements first) */
-      for (int j = i + 1; j < argc; j++)
-        if (vis_operand_may_run(c, argv[j])) return -1;
-      if (e >= 0) ops[n++] = e;
+      int e = nt_ref(nt, argv[i], "expression"), later = 0;
+      for (int j = i + 1; j < argc && !later; j++) later = vis_operand_may_run(c, argv[j]);
+      /* (the binder's own rule: such a splat is read after what follows it) */
+      int kwh = argc && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+      if (later && call_reads_splat_late(c, argv, argc, kwh)) later = 0;
+      if (e < 0) continue;
+      TyKind at = repr_of(c, e).as_ty;
+      if (later && ty_is_array(at) && !splat_copy_fn(at)) return -1;
+      spread[n] = later;
+      ops[n++] = e;
     }
     else if (k == NK_KeywordHashNode) {
       for (int j = 0; j < en; j++) {
         int key = nt_ref(nt, els[j], "key");
-        if (key >= 0 && vis_operand_may_run(c, key)) ops[n++] = key;
+        /* (a key read from a variable too: its value may rebind it; a literal is the call's keyword by name) */
+        NodeKind kk = key >= 0 ? nt_kind(nt, key) : NK_NONE;
+        if (key >= 0 && kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
+            kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode)
+          ops[n++] = key;
         int v = nt_ref(nt, els[j], "value");
         if (v >= 0) ops[n++] = v;
       }
@@ -17581,7 +17590,8 @@ static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
    seen by that call. Where one may run code, hold them all in order into out, ahead of the word's test, and bind
    each for both forms. The g_argov mark to unbind, or -1 where nothing is held. */
 static int vis_stage_operands(Compiler *c, int id, Buf *out) {
-  int ops[MAX_ARG_OVERRIDE], n = vis_call_operands(c, id, ops, MAX_ARG_OVERRIDE), run = 0;
+  char spread[MAX_ARG_OVERRIDE] = {0};
+  int ops[MAX_ARG_OVERRIDE], n = vis_call_operands(c, id, ops, spread, MAX_ARG_OVERRIDE), run = 0;
   for (int i = 0; i < n; i++) run |= vis_operand_may_run(c, ops[i]);
   if (!run || g_cg.self.inline_recv_expr || g_argov.n + n >= MAX_ARG_OVERRIDE) return -1;
   int sv_argov = g_argov.n;
@@ -17589,7 +17599,10 @@ static int vis_stage_operands(Compiler *c, int id, Buf *out) {
   CgPre sv_p = cg_pre_enter(&pre, g_indent);
   for (int i = 0; i < n; i++)
     if (view_slot_for(ops[i]) >= 0) continue;
-    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) hold_and_bind_pre(c, ops[i], 1);
+    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) {
+      hold_and_bind_pre(c, ops[i], 1);
+      if (spread[i]) emit_splat_copy(c, ops[i], sv_argov);
+    }
     else if (vis_operand_may_run(c, ops[i])) {   /* (no value to hold: run it, and read nil after) */
       Buf e = {0};
       emit_expr(c, ops[i], &e);

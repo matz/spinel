@@ -3545,6 +3545,12 @@ const char *view_held_text(int node);
    lives. Called by the binder that rooted it, right after view_bind_temp.
    Only a ran-first slot takes it. */
 void view_hold(int slot);
+/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
+/* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
+   Array operand x ran into, binding x to it from g_argov mark start. */
+const char *splat_copy_fn(TyKind at);
+void emit_splat_copy(Compiler *c, int x, int start);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
 static inline void emit_argov_handle(int slot, Buf *b) {
   const char *t = g_argov.text[slot];

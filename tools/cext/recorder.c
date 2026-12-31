@@ -382,6 +382,7 @@ void rb_eof_error(void) { DENIED("rb_eof_error"); }
 void rb_loaderror(const char *fmt,...) { (void)fmt;DENIED("rb_loaderror"); }
 void rb_bug(const char *s,...) { (void)s;DENIED("rb_bug"); }
 void rb_fatal(const char *s,...) { (void)s;DENIED("rb_fatal"); }
+void rb_gc_adjust_memory_usage(ssize_t n) { (void)n;DENIED("rb_gc_adjust_memory_usage"); }
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }
 void rb_gc_mark_locations(const VALUE *a,const VALUE *b) { (void)a;(void)b;DENIED("rb_gc_mark_locations"); }
 void rb_check_frozen(VALUE v) { (void)v;DENIED("rb_check_frozen"); }

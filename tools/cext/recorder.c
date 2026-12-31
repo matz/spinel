@@ -354,10 +354,25 @@ void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }
 void rb_set_errinfo(VALUE v) { (void)v;DENIED("rb_set_errinfo"); }
 
-VALUE rb_protect(VALUE (*f)(VALUE), VALUE a, int *s) { (void)f;(void)a;(void)s;DENIED("rb_protect"); }
-VALUE rb_ensure(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE),VALUE b) { (void)f;(void)a;(void)g;(void)b;DENIED("rb_ensure"); }
-VALUE rb_rescue(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b) { (void)f;(void)a;(void)g;(void)b;DENIED("rb_rescue"); }
-VALUE rb_rescue2(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b,...) { (void)f;(void)a;(void)g;(void)b;DENIED("rb_rescue2"); }
+/* A recorder refusal aborts Init. Only callbacks that return normally
+ * reach the cleanup or supply a result. */
+VALUE rb_protect(VALUE (*f)(VALUE), VALUE a, int *s) {
+    VALUE result=f(a);
+    if (s) *s=0;
+    return result;
+}
+VALUE rb_ensure(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE),VALUE b) {
+    VALUE result=f(a);
+    g(b);
+    return result;
+}
+VALUE rb_rescue(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b) {
+    (void)g;(void)b;
+    return f(a);
+}
+VALUE rb_rescue2(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b,...) {
+    return rb_rescue(f,a,g,b);
+}
 VALUE rb_exc_new(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_exc_new"); }
 VALUE rb_exc_new_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_exc_new_cstr"); }
 VALUE rb_exc_new_str(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_exc_new_str"); }

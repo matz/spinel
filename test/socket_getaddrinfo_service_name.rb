@@ -41,6 +41,14 @@ try("nil") { Addrinfo.getaddrinfo("127.0.0.1", nil, nil, :STREAM).map(&:ip_port)
 try("a NUL") { types("8\0") }
 try("past an int") { Socket.getaddrinfo("127.0.0.1", 2**40) }
 
+# (CRuby takes a service of 31 bytes and no more, wherever one goes)
+[31, 32].each do |n|
+  zeros = "0" * n
+  try("#{n} bytes, UDPSocket#bind") { UDPSocket.new.bind("127.0.0.1", zeros) }
+  try("#{n} bytes, TCPServer.new") { TCPServer.new("127.0.0.1", zeros).close }
+  try("#{n} bytes, pack_sockaddr_in") { Socket.pack_sockaddr_in(zeros, "127.0.0.1").bytesize }
+end
+
 class Said
   def initialize(name, value)
     @name = name
@@ -57,3 +65,8 @@ h, po = said
 p Addrinfo.getaddrinfo(h, po, nil, :STREAM).size
 h, po = said
 p Socket.getaddrinfo(h, po, nil, :STREAM).size
+begin
+  TCPSocket.new("127.0.0.1", Said.new("a long port", "0" * 32))
+rescue ArgumentError => e
+  puts e.message
+end

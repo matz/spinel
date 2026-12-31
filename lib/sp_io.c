@@ -4820,28 +4820,8 @@ sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which) {
   }
 }
 
-/* A port argument: an Integer, a String of digits, or a service name the
-   system knows ("http", "smtp"), as CRuby's getaddrinfo takes one; a name
-   it does not know raises Socket::ResolutionError. _st looks the name up
-   for a socket type, so a service the type has no port for raises too. */
 static const char *sp_sock_str_arg(sp_RbVal v);
-sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
-  SP_GC_ROOT_RBVAL(v);   /* the String's bytes are read through the lookup and its message */
-  if (v.tag == SP_TAG_INT) return v.v.i;
-  if (v.tag == SP_TAG_NIL) return 0;
-  const char *s = sp_sock_str_arg(v);
-  SP_GC_ROOT_STR(s);
-  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
-  if (!*s) return 0;   /* (getaddrinfo's empty service) */
-  int port = sp_net_service_port(s, (int)socktype);
-  if (port < 0) {
-    sp_sock_raise_if_unresolved("getaddrinfo");
-    sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: unknown service %s", s));
-  }
-  return port;
-}
-/* The port argument as the text getaddrinfo(3) takes, for a call that hands
-   it on: NULL for nil and "" */
+/* The port argument as the text getaddrinfo(3) takes: NULL for nil and "" */
 static const char *sp_sock_service_arg(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_NIL) return NULL;
@@ -4852,6 +4832,23 @@ static const char *sp_sock_service_arg(sp_RbVal v) {
   if (strlen(s) >= 32)   /* (NI_MAXSERV, the buffer CRuby copies it to) */
     sp_raise_cls("ArgumentError", sp_sprintf("service name too long (%zu)", strlen(s)));
   return *s ? s : NULL;
+}
+/* A port argument: an Integer, a String of digits, or a service name the
+   system knows ("http", "smtp"), as CRuby's getaddrinfo takes one; a name
+   it does not know raises Socket::ResolutionError. _st looks the name up
+   for a socket type, so a service the type has no port for raises too. */
+sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
+  SP_GC_ROOT_RBVAL(v);   /* the String's bytes are read through the lookup and its message */
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  const char *s = sp_sock_service_arg(v);
+  SP_GC_ROOT_STR(s);
+  if (!s) return 0;
+  int port = sp_net_service_port(s, (int)socktype);
+  if (port < 0) {
+    sp_sock_raise_if_unresolved("getaddrinfo");
+    sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: unknown service %s", s));
+  }
+  return port;
 }
 sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
 sp_int sp_sock_port_arg_tcp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_STREAM); }

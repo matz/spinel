@@ -1625,7 +1625,7 @@ static int sp_net_connect_impl(const char *host, int port, const char *local_hos
         /* (an address no local one can reach is tried only for want of another, as in CRuby) */
         if (local && !sp_net_local_of(local, ai->ai_family) && (ai->ai_next || err)) continue;
         fd = sp_net_socket_cloexec(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) { err = errno; sp_net_connect_failed_len = 0; continue; }
+        if (fd < 0) { err = errno; at_local = 0; sp_net_connect_failed_len = 0; continue; }
         at_local = local && sp_net_bind_local(fd, local, ai) != 0;
         int rc = at_local ? -1
                : has_timeout ? sp_net_connect_until(fd, ai->ai_addr, ai->ai_addrlen, deadline)

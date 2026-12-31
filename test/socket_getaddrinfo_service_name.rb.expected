@@ -15,9 +15,17 @@ an empty String: [0]
 nil: [0]
 a NUL: ArgumentError
 past an int: [["AF_INET", 0, "127.0.0.1", "127.0.0.1", 2, 1, 6], ["AF_INET", 0, "127.0.0.1", "127.0.0.1", 2, 2, 17], ["AF_INET", 0, "127.0.0.1", "127.0.0.1", 2, 3, 0]]
+31 bytes, UDPSocket#bind: 0
+31 bytes, TCPServer.new: nil
+31 bytes, pack_sockaddr_in: 16
+32 bytes, UDPSocket#bind: ArgumentError
+32 bytes, TCPServer.new: ArgumentError
+32 bytes, pack_sockaddr_in: ArgumentError
 the host converts
 the port converts
 1
 the host converts
 the port converts
 1
+a long port converts
+service name too long (32)

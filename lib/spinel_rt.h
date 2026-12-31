@@ -8094,7 +8094,7 @@ static SP_O0_INLINE void sp_File_print_ors(sp_File *f) {
 static SP_O0_INLINE void sp_poly_print(sp_RbVal v) {
   if (sp_rbval_is_string(v)) { sp_print_str_bin(sp_rbval_string_bytes(v)); return; }
   const char *s = sp_poly_to_s(v);
-  if (s) sp_stdout_put(s, strlen(s), 0);
+  if (s) sp_print_str_bin(s);
 }
 void sp_puts_elems(sp_RbVal a);
 /* `puts *arr`: an empty array is a bare `puts` */

@@ -2496,7 +2496,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     case D0_DISPLAY:
       if (nt_ref(nt, id, "block") < 0) {
         if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_D_DISPLAY, -1, TY_UNKNOWN, PC_SAME);
-        buf_printf(b, " default: fputs(sp_poly_to_s(_t%d), stdout);", tv);
+        buf_printf(b, " default: sp_print_str_bin(sp_poly_to_s(_t%d));", tv);
         if (ret == TY_POLY) buf_printf(b, " _t%d = sp_box_nil();", tr);
         buf_puts(b, " break;");
         obj_default_done = 1;

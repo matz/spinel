@@ -168,6 +168,9 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
                           char *buf, size_t cap);
 const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap);
 int civ_defined_probed(Compiler *c, const char *nm);
+int civ_ordered(Compiler *c, int cid);
+int civ_mapped(Compiler *c, int cid);
+int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap);
 void emit_civ_slot_prelude(Buf *b);

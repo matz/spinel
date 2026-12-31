@@ -378,6 +378,13 @@ static int fx_bt_unstarted(const FxTrace *t) {
   return t->kind == FX_TR_TOP && !t->levels && !t->at && !t->body;
 }
 
+/* Whether a backtrace has the same text for two frames. */
+static int fx_bt_same(const FxTrace *a, const FxTrace *b) {
+  return a->at == b->at && a->body == b->body && a->kind == b->kind && a->scope == b->scope &&
+         a->singleton == b->singleton && a->levels == b->levels && a->method == b->method && a->cls == b->cls &&
+         a->bname == b->bname;
+}
+
 /* The backtrace of the frames of s below top, the innermost first, after
    the skip innermost ones: "file:line:in 'label'" for each, as CRuby
    writes a frame. */
@@ -385,15 +392,29 @@ static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
   SP_GC_SAVE();
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
+  enum { CACHE = 4 };
+  struct { const FxTrace *frame; sp_int index; } made[CACHE] = {0};
+  int next = 0;
   for (int d = top - 1 - skip; d >= 0; d--) {
     const FxTrace *t = &s->tr[d];
     if (fx_bt_unstarted(t)) continue;
+    /* Recursion repeats frames. Keep the text in the rooted array. */
+    int k = 0;
+    while (k < CACHE && made[k].frame && !fx_bt_same(t, made[k].frame)) k++;
+    if (k < CACHE && made[k].frame) {
+      fx_strs_push(a, sp_str_dup(sp_StrArray_get(a, made[k].index)));
+      continue;
+    }
     SP_GC_SAVE();
     const pm_node_t *n = t->at ? t->at : t->body;
     const char *label = fx_bt_label(t);
     SP_GC_ROOT_STR(label);
-    fx_strs_push(a, n ? sp_sprintf("%s:%d:in '%s'", fx_source_of(n)->path, fx_line(n), label)
-                          : sp_sprintf("%s:in '%s'", L.path, label));
+    const char *text = n ? sp_sprintf("%s:%d:in '%s'", fx_source_of(n)->path, fx_line(n), label)
+                         : sp_sprintf("%s:in '%s'", L.path, label);
+    fx_strs_push(a, text);
+    made[next].frame = t;
+    made[next].index = a->len - 1;
+    next = (next + 1) % CACHE;
   }
   return a;
 }
@@ -894,6 +915,11 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     if (argc != 0 && !loose) fx_arity_error(argc, 0, 0, 0);
     return;
   }
+  if (ps->requireds.size == (size_t)argc && !ps->optionals.size && !ps->rest && !ps->posts.size &&
+      !ps->keywords.size && !ps->keyword_rest && !ps->block) {
+    for (int i = 0; i < argc; i++) fx_bind_target(f, ps->requireds.nodes[i], argv[i]);
+    return;
+  }
   /* keyword parameters (and `...`) take the keyword Hash of the call, the
      last argument; a Hash literal in that place stays positional */
   const pm_node_t *kr = ps->keyword_rest;
@@ -998,7 +1024,12 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     if (fx_is_array_value(one)) argv = &one;
   }
   int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
-  int len = spread ? (int)sp_poly_length(argv[0]) : 0;
+  sp_int length = spread ? sp_poly_length(argv[0]) : 0;
+  /* A loose block with only required parameters drops the tail. */
+  if (spread && !lambda && ps && !ps->optionals.size && !ps->rest && !ps->posts.size &&
+      !ps->keywords.size && !ps->keyword_rest && length > (sp_int)ps->requireds.size)
+    length = (sp_int)ps->requireds.size;
+  int len = (int)length;
   sp_RbVal elts[len ? len : 1];
   if (spread) {
     sp_RbVal a = argv[0];
@@ -2176,6 +2207,16 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) && recv.tag == SP_TAG_NIL)
       return recv;
   }
+  /* A cached public reader needs only the receiver. Leave calls that
+     could select a refinement or singleton method to the usual lookup. */
+  if (c->receiver && !c->arguments && !c->block && cc->gen == fx_methods_gen &&
+      cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC &&
+      cc->cls_id == recv.cls_id && fx_is_fx_object(recv) &&
+      (!L.nusing || cc->no_using == L.nusing) && !(fx_singletons && fx_singleton_of(recv, 0))) {
+    L.kwhash = fx_flagged_kw = NULL;
+    f->fs->tr[f->depth].at = (const pm_node_t *)c;
+    return fx_ivar_get_c(fx_bsub_unview(recv), cc->m->ivar, &cc->m->ic);
+  }
   FX_ARGS_DYN(f, c->arguments, cc->dyn, argc, argv, kw, ok);
   if (!ok) return sp_box_nil();
   FxBlock lit;
@@ -2192,11 +2233,13 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   fx_flagged_kw = kw_flagged;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
   sp_RbVal v;
+  /* A splatted String#<< keeps its builtin frame in a backtrace. */
   /* require_relative and __dir__ answer from the file of the call, unless
      the program defines its own */
   if (L.nusing && cc->no_using != L.nusing &&
       fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
-  } else if (c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
+  } else if (c->receiver && !blk && !kw && !(cc->dyn && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_STRBUF) &&
+             fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (!blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
   } else if ((!c->receiver || fx_is_kernel(recv)) && !blk &&
              fx_load_call((const pm_node_t *)c, f->self, c->receiver != NULL, name, argc, argv, &v)) {
@@ -2456,12 +2499,23 @@ static void fx_sig_defaults_host(void) {
     if (old[i].sa_handler != SIG_DFL) sigaction(sigs[i], &old[i], NULL);
 }
 #else
+/* On a thread that is not main the signal is recorded: main raises it at its
+   next poll, or takes it in its wait (sp_sched_sig_exc_fn). */
 static void fx_sig_watch_handler(int no) {
   fx_sig_watch_tell(no);
+  const sp_thread *cur = sp_Thread_current();
+  if (cur && cur != sp_Thread_main()) {
+    sp_sig_default_pending[no == SIGTERM] = 1;
+    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
+    return;
+  }
   sp_sig_default_handler(no);
 }
 
 static void fx_sig_defaults_threaded(void) {
+  extern void sp_sig_default_exception(const char **, const char **, void **);
+  extern void (*sp_sched_sig_exc_fn)(const char **, const char **, void **);
+  sp_sched_sig_exc_fn = sp_sig_default_exception;
   if (!fx_sig_watch_start()) return;
   static const int sigs[] = { SIGINT, SIGTERM };
   for (int i = 0; i < 2; i++) {

@@ -5703,7 +5703,7 @@ static int give_self_predicates_a_receiver(Compiler *c) {
     } else {
       if (ocid < 0 || ocid >= c->nclasses) continue;
       /* (in a class method self is the class, which answers these on a written self) */
-      if (osc->is_cmethod && !is_tap_name(nm) && !sp_streq(nm, "yield_self") && !sp_streq(nm, "display")) continue;
+      if (osc->is_cmethod && !is_tap_name(nm) && !sp_streq(nm, "yield_self") && !sp_streq(nm, "display") && !sp_streq(nm, "instance_variables")) continue;
       if (call_target(c, id, ocid, nm, osc->is_cmethod ? CT_CMETHOD : 0, NULL) >= 0) continue;
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
     }
@@ -11114,7 +11114,7 @@ static int splat_kernel_fn_block(Compiler *c, int id, int blk) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (r >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_name_is(nt, r, SYM_KERNEL))) return 0;
-  return str_in(nt_str(nt, id, "name"), names) && !splat_blk_other_local(c, id, blk);
+  return str_in(nt_str(nt, id, "name"), names);
 }
 /* `File.open(*args, &b)`, b a local, and `File.open(*args) { |f| ... }`: the class method takes its counts with the
    block as without, and each count's call takes a read of b or a copy of the block */
@@ -27716,7 +27716,7 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
   NodeTable *nt = (NodeTable *)c->nt;
   int id = P->id;
   P->is_bcall = cplan_builtin_call(c, id);
-  P->ctor_convert = (P->ctor >= 0 || string_edit_ignores_block(nt, id, P->cnm)) &&
+  P->ctor_convert = (P->ctor >= 0 || string_edit_ignores_block(nt, id, P->cnm) || (P->spec && splat_class_block(c, id, P->blk))) &&
                     P->bxk != NK_SymbolNode && P->bxk != NK_NilNode && !an_call_blk_is_own_param(c, id);
   if (P->variadic == 2) {
     int args[32];
@@ -36286,6 +36286,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_toplevel_cond_include", desugar_toplevel_cond_include(c));   /* include M if c (top level) -> class ::Object; include M; end if c */
   AN_STEP_V("desugar_kernel_name_ahead", desugar_kernel_name_ahead(c));   /* def m = p(1); m; def p(x) -> def m = ($set ? p(1) : Kernel.p(1)) */
   AN_STEP_V("desugar_kernel_mixins", desugar_kernel_mixins(c));   /* module Kernel; prepend N; end -> + class ::Object; include N; end */
+  AN_STEP_V("desugar_object_hook_builtins", desugar_object_hook_builtins(c));   /* class Object; def method_missing -> + class Integer; end; class String; end ... */
   AN_STEP_V("desugar_object_kernel_def_supers", desugar_object_kernel_def_supers(c));   /* class Object; def puts(*a) = super(*a) -> Kernel.puts(*a) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
   AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
@@ -36295,6 +36296,7 @@ static void an_phase_desugar_register(Compiler *c) {
     lower_run(c, &lc, LW_SEQ_OPERAND);
   AN_STEP_V("desugar_cond_include_aliases", desugar_cond_include_aliases(c));   /* module M; def a; alias b a; end (M included under a condition) -> def b, a copy of a */
   AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */
+  AN_STEP_V("desugar_attr_word_loops", desugar_attr_word_loops(c));   /* for n in names do attr_reader n end -> names.each { |n| attr_reader n } */
   if (AN_STEP("desugar_vis_word_args", desugar_vis_word_args(c)))   /* class K; private (nil; :m) / n = :m; private n -> private :m */
     AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* (the words it writes under a case) */
   AN_STEP_V("desugar_module_method_vis_words", desugar_module_method_vis_words(c));   /* module H; def hide = private(:b) -> private("b".to_sym) */
@@ -36450,6 +36452,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* Class.new(B) do..end held by no constant -> an anonymous class, a body
      the host grafts (its class_eval "<text>") and lowers as a class body;
      a constant's builder keeps its block, the class's frame */
+  AN_STEP_V("desugar_class_new_self_super", desugar_class_new_self_super(c)); /* Class.new(self) in a class method -> a maker per subclass */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_class_new_blocks", desugar_class_new_blocks(c, &hs));
   host_end(c, &hs);
@@ -37246,7 +37249,7 @@ static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {
 static void desugar_ivar_reflection_self_recv(Compiler *c) {
   NodeTable *ntm = (NodeTable *)c->nt;
   int nend = ntm->count;
-  int *self_ids = NULL, *self_scopes = NULL, npend = 0, cap = 0, *cms = NULL, ncm = 0, ccap = 0;
+  int *self_ids = NULL, *self_scopes = NULL, *self_calls = NULL, npend = 0, cap = 0, *cms = NULL, ncm = 0, ccap = 0;
   for (int id = 0; id < nend; id++) {
     if (nt_kind(ntm, id) != NK_CallNode) continue;
     if (nt_ref(ntm, id, "receiver") >= 0) continue;
@@ -37270,12 +37273,17 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
     nt_set_self_receiver(ntm, id, sid);
     if (npend == cap) { cap = cap ? cap * 2 : 8;
       self_ids = sp_xrealloc(self_ids, (size_t)cap * sizeof(int));
-      self_scopes = sp_xrealloc(self_scopes, (size_t)cap * sizeof(int)); }
+      self_scopes = sp_xrealloc(self_scopes, (size_t)cap * sizeof(int));
+      self_calls = sp_xrealloc(self_calls, (size_t)cap * sizeof(int)); }
+    self_calls[npend] = id;
     self_ids[npend] = sid; self_scopes[npend] = c->nscope[id]; npend++;
   }
   if (ntm->count != nend) comp_grow_node_arrays(c);
-  for (int k = 0; k < npend; k++) c->nscope[self_ids[k]] = self_scopes[k];
-  free(self_ids); free(self_scopes);
+  for (int k = 0; k < npend; k++) {
+    c->nscope[self_ids[k]] = self_scopes[k];
+    if (c->node_cbody) c->node_cbody[self_ids[k]] = c->node_cbody[self_calls[k]];   /* (a class body's self is the class) */
+  }
+  free(self_ids); free(self_scopes); free(self_calls);
   /* a class method's call written in the def's own body: in a block or a
      lambda, self may be another value (`base.class_eval do ... end`) */
   int nok = 0;
@@ -38852,6 +38860,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_owned_require_loads, ANPF_NONE),  /* require(k) in a class with its own require -> the call */
   FP_MUT(desugar_masgn_store_evidence, ANPF_NONE),  /* h[k], o.x = v, w -> detached h[k] = v, o.x = w as type evidence */
   FP_MUT(desugar_index_assign_user_recv, ANPF_NONE),  /* r[k] ||= v on a user [] / []= receiver -> r[k] || (r[k] = v) */
+  FP_MUT(desugar_const_get_missing, ANPF_NONE),  /* K.const_get(:X) -> K.const_defined?(:X) ? K.const_get(:X) : K.const_missing(:X) */
   FP_TREE(desugar_dynamic_const_get_arms),  /* recv.const_get(var) on any other receiver -> static name dispatch */
   FP_TREE(desugar_held_const_get),  /* k.const_get(:X) -> k::X where classes hold X */
   FP_MUT(desugar_value_const_missing, ANPF_NONE),  /* v::X a Class value lacks -> K.const_missing(:X) arms */
@@ -45933,9 +45942,11 @@ static void an_private_ivar_names(Compiler *c) {
       continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || strncmp(nm, "@__sp_", 6)) continue;
-    char buf[256];
-    snprintf(buf, sizeof buf, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
+    size_t cap = strlen(nm) + 2;
+    char *buf = sp_xmalloc(cap);
+    snprintf(buf, cap, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
     nt_node_set_str(nt, id, "name", buf);
+    free(buf);
   }
 }
 /* `define_method(name, body) { }`: the body argument is the method, a Method, an UnboundMethod or a Proc, and the

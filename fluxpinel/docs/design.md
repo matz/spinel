@@ -778,7 +778,8 @@ work that each call does again on each run:
   at the end of a chain pays for each comparison before it.
   `fx_fast_call` answers the commonest calls first, by the Symbol: the
   operators of two Integers or two Floats, `Integer#[]`, `==` and `===`
-  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length` and `Hash#[]`.
+  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length`, `Hash#[]`
+  and `String#<<` with a String argument.
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.

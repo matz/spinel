@@ -7,24 +7,13 @@
 # in codegen*.o. Remove entries as #20000 severs each remaining reverse edge.
 analyze.o                    arg_layout_param_node                codegen_fold.o
 analyze.o                    arm_arg_local                        codegen_fold.o
-analyze.o                    codegen_out_path                     codegen_util.o
-analyze.o                    g_ext_init_name                      codegen.o
 analyze.o                    proc_param_name                      codegen.o
 analyze.o                    scope_creates_returning_proc         codegen.o
-analyze.o                    unsupported_feature                  codegen_util.o
-analyze.o                    unsupported_feature_collect          codegen_util.o
 analyze.o                    zsuper_param_source                  codegen_fold.o
-analyze_body_desugar.o       unsupported_feature                  codegen_util.o
 analyze_cext.o               emit_str_literal                     codegen_util.o
 analyze_cext.o               mc_method                            codegen_util.o
-analyze_cext.o               unsupported_feature                  codegen_util.o
 analyze_cls.o                arm_arg_param                        codegen_fold.o
-analyze_cls.o                unsupported_feature                  codegen_util.o
 analyze_desugar.o            builtin_display_has_to_s             codegen.o
-analyze_desugar.o            defer_refusals_at                    codegen_util.o
-analyze_desugar.o            unsupported_feature                  codegen_util.o
-analyze_desugar.o            unsupported_feature_collect          codegen_util.o
-analyze_elab.o               unsupported_feature                  codegen_util.o
 analyze_infer.o              arm_arg_param                        codegen_fold.o
 analyze_infer.o              builtin_arity_violation              codegen_call.o
 analyze_infer.o              builtin_count_refused_boxed          codegen_call.o
@@ -46,17 +35,14 @@ analyze_pass.o               arg_layout_untyped                   codegen_fold.o
 analyze_pass.o               arm_arg_local                        codegen_fold.o
 analyze_pass.o               arm_arg_param                        codegen_fold.o
 analyze_pass.o               reopen_yields_known_container        codegen_call.o
-analyze_pass.o               unsupported_feature                  codegen_util.o
 analyze_pass.o               zsuper_param_source                  codegen_fold.o
-analyze_program.o            unsupported_feature                  codegen_util.o
-analyze_scope.o              unsupported_feature                  codegen_util.o
 analyze_util.o               scope_is_shadowed                    codegen_util.o
 call_plan.o                  builtin_arity_violation              codegen_call.o
+call_plan.o                  call_args_need_spread                codegen_call.o
 call_plan.o                  call_static_arity_error              codegen_fold.o
 call_plan.o                  cg_natural_type                      codegen_util.o
 call_plan.o                  cmethod_takes_self_cls               codegen.o
 call_plan.o                  dedit_sdef_receiver                  codegen_call_class.o
-call_plan.o                  defer_refusals_at                    codegen_util.o
 call_plan.o                  diag_user_defines                    codegen_call.o
 call_plan.o                  dispatch_count_misfits               codegen_fold.o
 call_plan.o                  dsend_table_cells                    codegen_dsend.o
@@ -84,6 +70,7 @@ call_plan.o                  poly_arm_refuses_none                codegen_call_p
 call_plan.o                  poly_block_call_needs_dispatch       codegen_call.o
 call_plan.o                  poly_cls_sg_cands                    codegen_call.o
 call_plan.o                  poly_cls_value_cands                 codegen_call.o
+call_plan.o                  poly_cmethod_collision               codegen_call.o
 call_plan.o                  poly_exc_cand                        codegen_call.o
 call_plan.o                  poly_io_arm_name                     codegen_call_io.o
 call_plan.o                  poly_kw_any_key                      codegen_call_poly.o
@@ -100,6 +87,7 @@ call_plan.o                  sb_shadowed_reader                   codegen_util.o
 call_plan.o                  scope_is_shadowed                    codegen_util.o
 call_plan.o                  str_mut_var_recv                     codegen_util.o
 call_plan.o                  unsup_message                        codegen_util.o
+call_plan.o                  user_answers_call                    codegen_call.o
 call_plan.o                  view_call_name                       codegen_view.o
 call_plan.o                  view_class_is                        codegen_view.o
 call_plan.o                  view_depth                           codegen_view.o
@@ -117,6 +105,7 @@ compiler.o                   codegen_poly_plan_caches_free        codegen_poly_p
 compiler.o                   codegen_stmt_caches_free             codegen_stmt.o
 compiler.o                   codegen_util_caches_free             codegen_util.o
 compiler.o                   root_kinds_free                      codegen_call_poly.o
+emit_types.o                 g_nd                                 codegen_util.o
 holder.o                     emit_const_cmx_slot_read             codegen_util.o
 holder.o                     emit_const_slot_read                 codegen_util.o
 holder.o                     emit_local_ref                       codegen_util.o

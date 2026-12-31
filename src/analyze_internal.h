@@ -1852,9 +1852,11 @@ int attr_as_def(NodeTable *nt, int call, const char *base, int writer);   /* `de
    vcall, the NameError a variable-like call raises: disp_raise_no_method's
    vcall). An arm whose stmt is set (1 + a node) runs that statement in
    place of the call: a version entry's arm for an undef raises there */
-typedef struct { const char *sel; int val; const char *callee; int hist, stmt; } DispArm;
+typedef struct { const char *sel; int val; const char *callee; int hist, stmt;
+                 int branch, test, call;   /* node ids filled by disp_def_build */
+               } DispArm;
 int disp_def_build(NodeTable *nt, int like, const char *name, int sg, int ar, int blk,
-                   const DispArm *arm, int narm, int els);
+                   DispArm *arm, int narm, int els);
 /* `if <arm[0].sel> == <arm[0].val> || ... then <then> end`, a statement
    ahead of a call kept as it is behind its versions' cells, its test alone,
    `if <pred> then <then> else <els> end`, `case when <when[0]> then

@@ -997,6 +997,7 @@ void comp_free(Compiler *c) {
     free(sc->lidx);
     free_str_vec(sc->pnames, sc->nparams);
     free(sc->pdefault);
+    free(sc->entry_arms);
   }
   free(c->scopes);
   free(c->scope_super_facts);

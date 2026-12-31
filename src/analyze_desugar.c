@@ -39228,7 +39228,7 @@ int disp_send_behind_body(NodeTable *nt, int sup) {
    when blk. desugar_conditional_defs lowers a def chosen by a run-time
    condition to one. */
 int disp_def_build(NodeTable *nt, int like, const char *name, int sg, int ar, int blk,
-                   const DispArm *arm, int narm, int els) {
+                   DispArm *arm, int narm, int els) {
   char pn[32];
   int def = fwd_new_node_like(nt, like, "DefNode");
   nt_pass_flag_set(nt, def, NT_PF_DISP_MADE);   /* (the compiler's def: no slot of it is the program's, each_widened_slot) */
@@ -39237,7 +39237,10 @@ int disp_def_build(NodeTable *nt, int like, const char *name, int sg, int ar, in
   for (int k = narm - 1; k >= 0; k--) {
     int call = arm[k].stmt ? arm[k].stmt - 1 : disp_forward_call(nt, arm[k].callee, ar, blk);
     int ifn = nt_new_node(nt, "IfNode");
-    nt_node_set_ref(nt, ifn, "predicate", disp_arm_test(nt, &arm[k]));
+    arm[k].branch = ifn;
+    arm[k].call = call;
+    arm[k].test = disp_arm_test(nt, &arm[k]);
+    nt_node_set_ref(nt, ifn, "predicate", arm[k].test);
     nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, call));
     nt_node_set_ref(nt, ifn, "subsequent", chain);
     chain = ifn;
@@ -75983,7 +75986,6 @@ static int mm_pass_init(Compiler *c, MmPass *mp) {
   /* (a visibility edit by a name the run gives may close any method to a call from outside, which a class's
      method_missing then takes: dedit_vis_any) */
   mp->vis_rt = mp->mm_any && dedit_vis_any(c);
-  cplan_chain_undef_hold(1);
   c->an.ivn_entries_hold = 1;
   c->an.vsite_hold = 1;
   c->an.vsite_hold_ready = 0;
@@ -76001,7 +76003,6 @@ static int mm_pass_init(Compiler *c, MmPass *mp) {
 
 static void mm_pass_fini(Compiler *c, MmPass *mp) {
   AnDesugarCaches *ad = ad_caches(c);
-  cplan_chain_undef_hold(0);
   free(ad->mm_relowered.v); ad->mm_relowered.v = NULL; ad->mm_relowered.n = 0;
   c->an.ivn_entries_hold = 0;
   c->an.vsite_hold = 0;

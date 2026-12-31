@@ -2478,11 +2478,6 @@ int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *
 int cplan_string_may_undef(Compiler *c, const char *name);
 /* ...the same for the builtin class of core slot core */
 int cplan_builtin_may_undef(Compiler *c, int core, const char *name);
-/* While on, cplan_chain_undef (the undef of a name on a class's chain the
-   string questions above read) answers a class and name asked before as
-   it did: for a pass that asks it of many sites and changes no chain. Off
-   forgets the answers. */
-void cplan_chain_undef_hold(int on);
 /* Does this call's String arm reach the original builtin before a reopen,
    or after a guard has excluded the undef? */
 /* The pre-arm a boxed base String can take at this call. */

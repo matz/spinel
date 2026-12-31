@@ -704,6 +704,7 @@ typedef struct {
      named as a core one, `take`): ret_unread's looser half */
   unsigned char ret_unheld;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
+  struct VerArms *entry_arms;   /* version targets and cell tests, in dispatch order */
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments
                                here as one of the methods it may reach

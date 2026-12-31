@@ -1,0 +1,12 @@
+"base"
+"child+base"
+true
+true
+true
+false
+"parent"
+"child+parent"
+true
+true
+true
+true

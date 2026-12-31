@@ -2491,6 +2491,17 @@ int exc_has_nonstring_msg_override(Compiler *c) {
   return 0;
 }
 
+int exc_has_nonstring_inspect_override(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
+    int mi = cplan_exc_inspect_hook(c, i).mi;
+    if (mi < 0) continue;
+    TyKind rk = (TyKind)c->scopes[mi].ret;
+    if (rk != TY_STRING && rk != TY_UNKNOWN) return 1;
+  }
+  return 0;
+}
+
 /* Does class `cid` (or any ancestor) include module `mod` (a class index,
    or a builtin module's id): an include the load record holds on the class
    -- in a class or module body, a Struct.new or Data.define block wherever
@@ -2790,6 +2801,46 @@ int cplan_exc_object_reopened(Compiler *c, int id, int k, const char *name) {
   return hit < 0 || (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name));
 }
 
+/* The nearest method whose body holds def node dn, as a scope; -1 for a def of a class body */
+static int exc_def_outer(Compiler *c, int dn) {
+  const int *par = comp_parent_map(c);
+  for (int p = dn >= 0 ? par[dn] : -1; p >= 0; p = par[p])
+    if (nt_kind(c->nt, p) == NK_DefNode)
+      for (int s = 0; s < c->nscopes; s++) if (c->scopes[s].def_node == p) return s;
+  return -1;
+}
+/* Is method mi, a text method of an exception class, never in force where the runtime asks for the text: made by a
+   method that no call reaches, or removed in its class's body before an exception of the class can exist? */
+static int exc_def_gone(Compiler *c, int mi, const char *name) {
+  int dn = c->scopes[mi].def_node, k = c->scopes[mi].class_id, outer = exc_def_outer(c, dn);
+  if (outer >= 0) {
+    /* (one that a call may still have to make: a value that is no String waits for the version, as the text of it would) */
+    TyKind r = (TyKind)c->scopes[mi].ret;
+    return !c->scopes[outer].reachable || (is_inspect_name(name) && r != TY_STRING && r != TY_UNKNOWN);
+  }
+  LoadPoint end;
+  return k >= 0 && dn >= 0 && elab_own_method_at(c, k, name, (LoadPoint){ -1, -1, -1 }) == ELAB_NO &&
+         elab_version_end(c, k, name, 0, dn, &end) == ELAB_YES && end.node >= 0 && body_runs_first(c, k, end.node);
+}
+/* The method `name` that the text of an exception of class i runs, past the definitions that are never in force; -1 for none */
+static int exc_text_method(Compiler *c, int i, const char *name, int *def_class) {
+  for (int k = i, n = 0; k >= 0 && n <= c->nclasses; n++) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, -1, k, name, CT_METHODS, &ml);
+    if (mi < 0) return -1;
+    if (!exc_def_gone(c, mi, name)) {
+      *def_class = ml.def_class;
+      return c->scopes[mi].reachable ? mi : -1;
+    }
+    k = ml.def_class >= 0 ? c->classes[ml.def_class].parent : -1;
+  }
+  return -1;
+}
+/* ...or the entry that picks the version in force where the program runs, where the class has one */
+static int exc_text_entry(Compiler *c, int i, const char *name) {
+  int e = cplan_hook_entry(c, i, name, 0);
+  return e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i ? e : -1;
+}
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n) {
   int count;
   const int *ks = comp_exc_reopenings(c, &count);
@@ -2806,7 +2857,7 @@ CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse u
       if (at >= 0) mi = at;
     } else if (use == EXC_TEXT || use == EXC_INIT) {
       mi = call_target(c, -1, k, name, CT_METHODS | (use == EXC_TEXT ? CT_SHARED : 0), NULL);
-      if (mi < 0 || (use == EXC_TEXT && !c->scopes[mi].reachable)) continue;
+      if (mi < 0 || (use == EXC_TEXT && (!c->scopes[mi].reachable || exc_def_gone(c, mi, name)))) continue;
     } else if (id >= 0) {
       mi = call_target(c, id, k, name, 0, NULL);
       if (mi < 0) continue;
@@ -45279,28 +45330,23 @@ int cplan_builtin_inspect_hook(Compiler *c, int core_slot) {
 }
 
 CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message) {
-  MethodLookup ml_msg = { .def_class = -1 }, ml_tos = { .def_class = -1 };
-  int mi_msg = call_target(c, -1, i, "message", CT_METHODS, &ml_msg);
-  int mi_tos = call_target(c, -1, i, "to_s", CT_METHODS, &ml_tos);
-  if (mi_msg >= 0 && !c->scopes[mi_msg].reachable) mi_msg = -1;
-  if (mi_tos >= 0 && !c->scopes[mi_tos].reachable) mi_tos = -1;
+  int dc_msg = -1, dc_tos = -1;
+  int mi_msg = exc_text_method(c, i, "message", &dc_msg);
+  int mi_tos = exc_text_method(c, i, "to_s", &dc_tos);
   /* (the version in force where the program runs, or Exception's own text ahead of the first: the chain's entry) */
   for (int m = want_message; m >= 0; m--) {
-    int e = cplan_hook_entry(c, i, m ? "message" : "to_s", 0);
-    if ((m ? mi_msg : mi_tos) >= 0 && e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i)
-      return (CplanClassHook){ e, i };
+    int e = exc_text_entry(c, i, m ? "message" : "to_s");
+    if ((m ? mi_msg : mi_tos) >= 0 && e >= 0) return (CplanClassHook){ e, i };
     if (m && mi_msg >= 0) break;
   }
-  if (want_message && mi_msg >= 0) return (CplanClassHook){ mi_msg, ml_msg.def_class };
-  if (mi_tos >= 0) return (CplanClassHook){ mi_tos, ml_tos.def_class };
+  if (want_message && mi_msg >= 0) return (CplanClassHook){ mi_msg, dc_msg };
+  if (mi_tos >= 0) return (CplanClassHook){ mi_tos, dc_tos };
   return (CplanClassHook){ -1, -1 };
 }
-
 CplanClassHook cplan_exc_inspect_hook(Compiler *c, int i) {
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, i, "inspect", CT_METHODS, &ml);
-  if (mi < 0 || !c->scopes[mi].reachable) return (CplanClassHook){ -1, -1 };
-  return (CplanClassHook){ mi, ml.def_class };
+  int dc = -1, mi = exc_text_method(c, i, "inspect", &dc);
+  int e = mi >= 0 ? exc_text_entry(c, i, "inspect") : -1;
+  return e >= 0 ? (CplanClassHook){ e, i } : (CplanClassHook){ mi, mi >= 0 ? dc : -1 };
 }
 
 int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name) {

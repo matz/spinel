@@ -6,6 +6,7 @@ alias_kernel_function
 array_brackets
 array_cycle_count
 array_each_index_size
+array_search_results
 array_uniq_keys
 autoload_kernel_require
 autoload_prepend_require

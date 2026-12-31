@@ -18527,6 +18527,12 @@ static int dsend_mm_name_late(Compiler *c, int k, int mm, const char *nm) {
   for (int i = 0; i < nv; i++) if (vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 1;
   return nv < 0;
 }
+/* Add nm, which a call may come to hand on, with the block one comes with */
+static void dsend_mm_add_late(Compiler *c, const char *nm, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
+  dsend_add_name(names, n, cap, seen, nm);
+  for (int id = blocks ? an_calls_named_first(c, nm) : -1; id >= 0; id = an_calls_named_next(id))
+    if (nt_ref(c->nt, id, "block") >= 0) { dsend_mm_note_block(blocks, nm); break; }
+}
 static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
   /* the methods of each class with a hook, in one walk of the scopes: head by class, next by scope, in program order */
   int nk = c->nclasses, any = 0;
@@ -18549,10 +18555,17 @@ static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, AN
       const char *nm = c->scopes[s].name;
       if (is_method_missing_name(nm) || !dsend_method_name_shaped(nm) || an_calls_named_first(c, nm) < 0 ||
           !dsend_mm_name_late(c, k, hook[k], nm)) continue;
-      dsend_add_name(names, n, cap, seen, nm);
-      for (int id = blocks ? an_calls_named_first(c, nm) : -1; id >= 0; id = an_calls_named_next(id))
-        if (nt_ref(c->nt, id, "block") >= 0) { dsend_mm_note_block(blocks, nm); break; }
+      dsend_mm_add_late(c, nm, names, n, cap, seen, blocks);
     }
+  /* (one a class above has, which the class with the hook may undefine) */
+  for (int s = 0; any && s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    const char *nm = sc->name;
+    if (!nm || sc->is_cmethod || sc->class_id < 0 || sc->class_id >= nk || sc->def_node < 0 || is_method_missing_name(nm) ||
+        !dsend_method_name_shaped(nm) || an_calls_named_first(c, nm) < 0 || !elab_name_has_undef(c, nm)) continue;
+    for (int k = 0; k < nk; k++)
+      if (hook[k] >= 0 && is_descendant(c, k, sc->class_id)) { dsend_mm_add_late(c, nm, names, n, cap, seen, blocks); break; }
+  }
   free(hook); free(head); free(next);
 }
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands

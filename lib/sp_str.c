@@ -2602,15 +2602,50 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   if (n == 0) sp_str_mark_ascii7(r);
   return sp_str_bin_like(s, r);
 }
+/* ASCII sets keep a US-ASCII receiver's encoding. A translation with a
+   non-ASCII set takes the set's encoding when the translation changes s. */
+static const char *sp_str_tr_ascii(const char *s, const char *from, const char *to, int squeeze) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
+  if (!from || !to) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  if (!sp_str_byte_len(s)) { sp_str_tr_hit = 0; return sp_str_dup(s); }
+  int high = !sp_str_ascii_only(s);
+  int mode = SP_STR_US_ASCII;
+  const char *sets[] = {from, to};
+  for (int i = 0; i < 2; i++) {
+    if (sp_str_ascii_only(sets[i])) continue;
+    int other = sp_str_encoding_mode_of(sets[i]);
+    if (other == SP_STR_US_ASCII)
+      sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
+    if (high)
+      sp_raise_cls("Encoding::CompatibilityError", other == SP_STR_BINARY
+        ? "incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)"
+        : "incompatible character encodings: US-ASCII and UTF-8");
+    if (mode != SP_STR_US_ASCII && mode != other) sp_str_enc_incompatible(mode == SP_STR_BINARY);
+    mode = other;
+  }
+  if (high && (squeeze || !sp_str_byte_len(to)))
+    sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
+  const char *src = s;
+  if (high || (mode == SP_STR_BINARY && !sp_str_ascii_only(from)))
+    src = sp_str_apply_encoding(sp_str_dup(s), SP_STR_BINARY);
+  SP_GC_ROOT_STR(src);
+  const char *r = sp_str_tr_impl(src, from, to, squeeze);
+  if (squeeze && mode == SP_STR_UTF8 && sp_str_ascii_only(from) && !sp_str_tr_hit)
+    for (size_t i = 0, n = sp_str_byte_len(s); i < n; i++)
+      if (s[i]) { sp_str_tr_hit = 1; break; }
+  return sp_str_apply_encoding(r, sp_str_tr_hit && sp_str_byte_len(to) ? mode : SP_STR_US_ASCII);
+}
 /* Issue #798: guard NULL inputs (CRuby treats nil/no-op gracefully). */
 const char *sp_str_tr(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr");
+  if (SP_UNLIKELY(sp_str_ascii_name(s))) return sp_str_tr_ascii(s, from, to, 0);
   return sp_str_tr_impl(s, from, to, 0);
 }
 const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr_s");
+  if (SP_UNLIKELY(sp_str_ascii_name(s))) return sp_str_tr_ascii(s, from, to, 1);
   return sp_str_tr_impl(s, from, to, 1);
 }
 const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {

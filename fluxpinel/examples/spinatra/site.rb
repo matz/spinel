@@ -13,10 +13,13 @@ enable :footer
 module Format
   def post_line(id, title) = "post #{id}: #{title}"
   def counted(text) = "#{text} (#{POSTS.size} in all)"
-  def shout(text) = text.upcase
 end
 
 helpers Format
+
+helpers do
+  def shout(text) = text.upcase
+end
 
 before { content_type "text/plain" }
 

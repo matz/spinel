@@ -4387,7 +4387,8 @@ static int walk_scope_singleton_class(Compiler *c, int id, WalkCtx *wp) {
        methods no call on the object reaches: marked, and a call that
        would reach one is refused (refuse_self_singleton_calls, #11157) */
     Scope *es = scope_idx >= 0 ? &c->scopes[scope_idx] : NULL;
-    if (es && es->def_node >= 0 && nt_kind(c->nt, es->def_node) == NK_DefNode && !es->is_cmethod && class_id >= 0) {
+    if (es && es->def_node >= 0 && nt_kind(c->nt, es->def_node) == NK_DefNode && !es->is_cmethod && class_id >= 0 &&
+        !nt_int(c->nt, id, "sg_self_attrs", 0)) {
       int sb = nt_ref(c->nt, id, "body"), nsb = 0;
       const int *sbs = sb >= 0 && nt_kind(c->nt, sb) == NK_StatementsNode ? nt_arr(c->nt, sb, "body", &nsb) : NULL;
       for (int i = 0; i < nsb; i++)
@@ -5291,6 +5292,8 @@ void register_locals(Compiler *c) {
       if (nm) {
         LocalVar *lv = scope_local_intern(comp_scope_of(c, id), nm);
         if (k == NK_LocalVariableOrWriteNode) lv->or_written = 1;
+        /* (a type clone's own $_ too, whose name the clone's nodes keep) */
+        if (nm[0] == '_' && !lv->is_lastline) lv->is_lastline = (unsigned char)ll_is_frame_local(nt, id);
       }
     }
     const char *dl = nt_str(nt, id, "dead_locals");
@@ -7171,7 +7174,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
      another frame is another variable's, and a `def $_.m` at the top level
      and one in a method each trace their own frame's one `new` */
   const int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? nt_parents_pin(nt) : NULL;
-  int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
+  int ll_frame = ll_par ? ll_frame_def(c, nt, ll_par, use) : -1;
   for (int kd = 0; kd < NK__COUNT; kd++) {
     NodeKind k = (NodeKind)kd;
     int ivar_call = bk == SG_IVAR && k == NK_CallNode;
@@ -7184,7 +7187,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
         if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
         continue;
       }
-      if (ll_par && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
+      if (ll_par && ll_frame_def(c, nt, ll_par, w) != ll_frame) continue;
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, name)) continue;
       if (bk == SG_LOCAL && comp_scope_of(c, w) != owner_scope) continue;
@@ -8123,6 +8126,88 @@ static int sg_body_includes(Compiler *c, SgMap *m, SgIncIndex *ix, int id, int w
   return newci;
 }
 
+/* Is class k one whose objects can take a class of their own at run time: a plain class of the program, whose
+   superclasses are such, up to Object? */
+static int sg_self_class_ok(Compiler *c, int k) {
+  const ClassInfo *ci = &c->classes[k];
+  int up = an_class_parent(c, k), sup = up < 0 ? class_def_super(c->nt, ci->def_node) : -1;
+  if (sup >= 0 && !(nt_kind(c->nt, sup) == NK_ConstantReadNode && nt_name_is(c->nt, sup, SYM_OBJECT))) return 0;
+  if (up >= 0 && !sg_self_class_ok(c, up)) return 0;
+  return ci->name && !ci->is_struct && !ci->is_data && !ci->is_native_class && ci->core_slot < 0 && !ci->is_builtin_const &&
+         !is_builtin_reopen(ci->name) && !comp_class_is_module(c, ci) && !class_is_exc_subclass(c, k);
+}
+/* `class << self; attr_accessor :x; end` in an instance method (desugar_self_accessors): the object that runs it may be
+   of the method's class or of any below it. Each has one singleton class for all such statements, which holds a copy of
+   the accessors; a statement gives the object the one of its class and its own bit of _sp_sgdefs, which each accessor's
+   entry tests (emit_sg_not_yet). The ivars are the class's own, so that the object keeps the struct it was made with. */
+static void register_self_accessors(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, nk = c->nclasses;
+  if (!c->n_self_attrs) return;
+  int *of = sp_xcalloc((size_t)nk, sizeof(int));
+  for (int id = 0; id < n0; id++) {
+    int bit = nt_kind(nt, id) == NK_SingletonClassNode ? (int)nt_int(nt, id, "sg_self_attrs", 0) : 0;
+    int sc = bit && id < c->node_cap ? c->nscope[id] : -1, k = sc >= 0 ? c->scopes[sc].class_id : -1, first = -1;
+    if (k < 0 || k >= nk || c->scopes[sc].is_cmethod || !sg_self_class_ok(c, k)) continue;
+    int body = nt_ref(nt, id, "body"), bn = 0;
+    const int *bb = nt_arr(nt, body, "body", &bn);
+    int mis[64], vis[64], n = 0;
+    for (int i = 0; i < bn && n < 64; i++) {
+      int d = bb[i], an = 0;
+      vis[n] = SP_VIS_PUBLIC;
+      if (nt_kind(nt, d) == NK_CallNode) {
+        vis[n] = sp_streq(nt_str(nt, d, "name"), "private") ? SP_VIS_PRIVATE : SP_VIS_PROTECTED;
+        d = nt_call_args(nt, d, &an)[0];
+      }
+      mis[n] = -1;
+      for (int s = 1; s < c->nscopes && mis[n] < 0; s++) if (c->scopes[s].def_node == d) mis[n] = s;
+      n += mis[n] >= 0;
+    }
+    c->classes[k].sg_self = 1;
+    for (int q = 0; q < nk; q++) {
+      int p = q;
+      for (int h = 0; p >= 0 && p != k && h <= nk; h++) p = an_class_parent(c, p);   /* (the parents are not linked yet) */
+      if (p != k || !sg_self_class_ok(c, q)) continue;
+      if (!of[q]) {
+        char snm[256];
+        snprintf(snm, sizeof snm, "%s__sg_self", c->classes[q].name);
+        ClassInfo *sg = comp_class_new(c, snm, id);
+        of[q] = (int)(sg - c->classes);
+        sg->parent = q;
+        sg->is_singleton_of = q + 1;
+        sg->sg_self = 2;
+        comp_class_shape_changed();
+      }
+      for (int i = 0; i < n; i++) {
+        int mi = mis[i];
+        const char *nm = c->scopes[mi].name;
+        if (first < 0) {
+          c->scopes[mi].class_id = of[q];
+          c->scopes[mi].is_cmethod = 0;
+          comp_touch_scope_shape(c, mi);
+        }
+        else {
+          char *cp = sp_xstrdup(nm);
+          mi = scope_copy_to_class(c, mi, of[q], cp, 0);
+          free(cp);
+        }
+        c->scopes[mi].sg_def = bit;
+        nm = c->scopes[mi].name;
+        size_t nl = strlen(nm);
+        char iv[256];
+        snprintf(iv, sizeof iv, "@%.*s", (int)(nl - (nm[nl - 1] == '=')), nm);
+        comp_ivar_intern(&c->classes[k], iv, IVS_INST);
+        comp_method_vis_set(&c->classes[of[q]], nm, vis[i]);
+        comp_class_shape_changed();
+      }
+      if (first < 0) first = of[q];
+    }
+    if (first >= 0) { sg_mark_activation(nt, id, first); nt_node_set_int(nt, id, "sg_def", bit); }
+  }
+  free(of);
+  if (c->nclasses == nk) c->n_self_attrs = 0;   /* (every statement was of a class that takes none) */
+}
+
 void register_singleton_defs(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   /* not const: the pass marks a resolved dsm call on the node itself */
@@ -8393,6 +8478,7 @@ void register_singleton_defs(Compiler *c) {
   }
   free(ix.use); free(ix.link);
   free(m.wkey); free(m.wci);
+  register_self_accessors(c);
   mtab_leave(c);
 }
 
@@ -11947,6 +12033,7 @@ static TyKind gvar_join(TyKind cur, TyKind vt) {
    makes it. Region -1 when nothing could; a point in a file no load places
    as soon as something there could, since no write is known to run
    first. */
+static void first_method_run(Compiler *c, LoadPoint *best);
 static LoadPoint gvar_first_read(Compiler *c, const char *gname) {
   static const NodeKind rk[] = { NK_GlobalVariableReadNode, NK_GlobalVariableOperatorWriteNode,
                                  NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode };
@@ -11960,22 +12047,27 @@ static LoadPoint gvar_first_read(Compiler *c, const char *gname) {
       if (p.region > 0) return p;
       if (p.region == 0 && (best.region < 0 || p.seq < best.seq)) best = p;
     }
+  first_method_run(c, &best);
+  return best;
+}
+/* *best, or the first call before it that may reach a method of the program (gvar_first_read) */
+static void first_method_run(Compiler *c, LoadPoint *best) {
+  const NodeTable *nt = c->nt;
   int init_named = -1;   /* elab_names_method of `initialize`, asked once */
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     const char *nm = nt_str(nt, n, "name");
     if (!nm || elab_in_method_body(c, n)) continue;
     LoadPoint p = elab_point_from(c, n);
-    if (p.region < 0 || (p.region == 0 && best.region == 0 && p.seq >= best.seq)) continue;
+    if (p.region < 0 || (p.region == 0 && best->region == 0 && p.seq >= best->seq)) continue;
     if (is_new_name(nm)) {   /* `new` runs `initialize` */
       if (init_named < 0) init_named = elab_names_method(c, "initialize");
       if (!init_named) continue;
     } else if (is_method_naming_call(nm) || visibility_of_name(nm) || is_mixin_call(nm) ? elab_form_runs(c, n) == ELAB_NO
                                                                                        : !elab_names_method(c, nm))
       continue;
-    if (p.region > 0) { best = p; break; }
-    best = p;
+    if (p.region > 0) { *best = p; break; }
+    *best = p;
   }
-  return best;
 }
 
 /* Is global `gname` written a non-nil value before anything could read it,
@@ -12001,6 +12093,22 @@ int gvar_seeded_before_read(Compiler *c, const char *gname) {
   }
   if (g) g->gvar_seeded = yes ? 2 : 1;
   return yes;
+}
+
+/* Is main's ivar `name` written a non-nil value before any method of the program could run, on every path of the load
+   phase? A method that reads it reads nil otherwise, as one reading a global does (gvar_seeded_before_read). The
+   point is one for the program: kept while its tree stands. */
+int main_ivar_seeded_before_methods(Compiler *c, const char *name) {
+  static LoadPoint at;
+  static const NodeTable *of;
+  static int count;
+  if (of != c->nt || count != c->nt->count) {
+    at = (LoadPoint){ -1, -1, -1 };
+    first_method_run(c, &at);
+    of = c->nt;
+    count = c->nt->count;
+  }
+  return elab_written_before(c, ELAB_MAIN_IVAR, name, at) == ELAB_YES;
 }
 
 /* A global starts nil and keeps it until its first write: its static is an
@@ -12790,8 +12898,8 @@ static void check_builtin_subclasses(Compiler *c) {
     /* a reopen of an IO-family builtin with its own superclass
        (`class Socket < BasicSocket`); `Socket = Class.new(BasicSocket) {}`
        makes a new class */
-    /* Queue's and SizedQueue's subclasses, below builtins/queue.rb's classes */
-    if (par && is_queue_class_name(par)) {
+    /* Queue's, SizedQueue's and OpenStruct's subclasses, below the classes of builtins/queue.rb and builtins/ostruct.rb */
+    if (par && (is_queue_class_name(par) || sp_streq(par, "OpenStruct"))) {
       int qc = elab_header_class(c, id, NULL, NULL);
       if (qc >= 0 && (comp_queue_wrapper(c, qc) || comp_queue_wrapper(c, elab_class_super(c, qc)))) continue;
     }
@@ -22449,6 +22557,13 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
     int b = ie_rself_set_reaches(c, sr, k);
     if (b >= 0) return b;
   }
+  /* (self in a block instance_eval runs on a value that may be a class, desugar_class_value_eval_blocks: the classes
+     of that value) */
+  if (sr >= 0 && k >= 0 && k < c->nclasses && nt_kind(c->nt, sr) == NK_SelfNode && nt_pass_flag(c->nt, sr, NT_PF_IE_SELF)) {
+    int ev = -2 - ie_class_of(c, sr), r = ev >= 0 && ev < c->nt->count ? nt_ref(c->nt, ev, "receiver") : -1;
+    const ClsSet *cs = r >= 0 ? cls_fact_node(c, r) : NULL;
+    if (cs && !cs->all) return !cls_fact_excludes(c, r, k);
+  }
   const char *set = pivs_call_set(c, call, NULL, NULL, 0);
   if (k < 0 || k >= c->nclasses) return 0;
   if (set) return set[k];
@@ -24228,7 +24343,7 @@ static int bc_sg_chain(Bc *b, const char *k, const char *n, BcSet *seen, char **
     if (is_builtin_module_const_name(k)) return r;
     if (!m && !builtin_ancestor_at(k, 0)) r = bc_merge(r, BC_UNSURE);   /* not a class the model knows */
     const char *a;
-    for (int i = 1; (a = builtin_ancestor_at(k, i)) != NULL; i++)
+    for (int i = 0; (a = builtin_ancestor_above_at(k, i)) != NULL; i++)
       if (!is_builtin_module_const_name(a) && !sp_streq(a, "Object") && !sp_streq(a, "BasicObject"))
         r = bc_merge(r, bc_sg_own(b, a, n, seen, hit, many));
     break;

@@ -15,6 +15,9 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE 1
 #endif
+#ifdef RUBY_EXTCONF_H
+#include RUBY_EXTCONF_H
+#endif
 #include <stdint.h>
 #include <inttypes.h>
 #include <stddef.h>
@@ -55,6 +58,24 @@ typedef uintptr_t VALUE;
 typedef uintptr_t ID;
 typedef intptr_t SIGNED_VALUE;
 typedef pid_t rb_pid_t;
+
+/* config.h feature checks used by extensions for C library headers and prototypes. */
+#define HAVE_INTTYPES_H 1
+#define HAVE_LIMITS_H 1
+#define HAVE_STDBOOL_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDIO_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_TIME_H 1
+#define HAVE_PROTOTYPES 1
+#define HAVE_STDARG_PROTOTYPES 1
+#ifndef _WIN32
+#define HAVE_FCNTL_H 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_UNISTD_H 1
+#endif
 
 /* config.h's helper for a -D value an extension prints (racc's
    RACC_INFO_VERSION) */
@@ -110,6 +131,7 @@ typedef pid_t rb_pid_t;
 #define RUBY_Qtrue Qtrue
 #define RUBY_Qundef Qundef
 #define USE_FLONUM 0
+#define RUBY_INTEGER_UNIFICATION 1
 #define RUBY_FIXNUM_FLAG ((VALUE)1)
 #define RUBY_SYMBOL_FLAG ((VALUE)0x0c)
 #define RUBY_SPECIAL_SHIFT 8
@@ -192,7 +214,11 @@ char rb_num2chr(VALUE);
 VALUE rb_ull2inum(unsigned long long);
 VALUE rb_int2inum(intptr_t n);
 VALUE rb_uint2inum(uintptr_t n);
+#define rb_int_new rb_int2inum
+#define rb_uint_new rb_uint2inum
 VALUE rb_Rational(VALUE, VALUE);
+#define rb_rational_new rb_Rational
+#define rb_rational_new2(a, b) rb_rational_new((a), (b))
 VALUE rb_complex_new(VALUE, VALUE);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
@@ -309,6 +335,8 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 void *sp_cext_allocv(VALUE *, size_t, size_t);
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
 /* CRuby's value_type.h numbers */
+#define RUBY_T_MASK 0x1f
+#define T_MASK RUBY_T_MASK
 enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT = 0x04,
        T_STRING = 0x05, T_REGEXP = 0x06, T_ARRAY = 0x07, T_HASH = 0x08, T_STRUCT = 0x09,
        T_BIGNUM = 0x0a, T_FILE = 0x0b, T_DATA = 0x0c, T_MATCH = 0x0d, T_COMPLEX = 0x0e,
@@ -378,6 +406,7 @@ VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
+void rb_gc_adjust_memory_usage(ssize_t);
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
 void rb_gc_mark_maybe(VALUE);
@@ -503,6 +532,7 @@ VALUE rb_each(VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
+void rb_gc(void);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);

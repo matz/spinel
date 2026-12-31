@@ -69,7 +69,7 @@ static const char *const sp_gen_boot_builtins_integer[] = {
   "m:bit_length", "m:ceildiv", "m:digits", "m:fdiv", "m:gcd", "m:gcdlcm", "m:lcm", "m:remainder"
 };
 static const char *const sp_gen_boot_builtins_io_pipe[] = {
-  "l:__sp_pipe"
+  "l:__sp_pipe", "l:__sp_pipe_encoded"
 };
 static const char *const sp_gen_boot_builtins_io_popen[] = {
   "l:__sp_fd_number", "l:__sp_popen", "l:__sp_popen_io"
@@ -88,6 +88,9 @@ static const char *const sp_gen_boot_builtins_numeric[] = {
 };
 static const char *const sp_gen_boot_builtins_object_space[] = {
   "c:ObjectSpace::Finalizers__", "m:define_finalizer", "m:undefine_finalizer"
+};
+static const char *const sp_gen_boot_builtins_ostruct[] = {
+  "u:OpenStruct"
 };
 static const char *const sp_gen_boot_builtins_process_detach[] = {
   "m:pid", "r:Process.__send__", "r:Process.detach", "r:Process.method", "r:Process.methods",
@@ -161,13 +164,14 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },
   { "builtins/integer", sp_gen_boot_builtins_integer, 8 },
-  { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 1 },
+  { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 2 },
   { "builtins/io_popen", sp_gen_boot_builtins_io_popen, 3 },
   { "builtins/kernel_gem", sp_gen_boot_builtins_kernel_gem, 3 },
   { "builtins/monitor", sp_gen_boot_builtins_monitor, 1 },
   { "builtins/monitor_mixin", sp_gen_boot_builtins_monitor_mixin, 1 },
   { "builtins/numeric", sp_gen_boot_builtins_numeric, 1 },
   { "builtins/object_space", sp_gen_boot_builtins_object_space, 3 },
+  { "builtins/ostruct", sp_gen_boot_builtins_ostruct, 1 },
   { "builtins/process_detach", sp_gen_boot_builtins_process_detach, 11 },
   { "builtins/process_fork", sp_gen_boot_builtins_process_fork, 2 },
   { "builtins/queue", sp_gen_boot_builtins_queue, 4 },

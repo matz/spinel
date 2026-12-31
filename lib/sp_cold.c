@@ -4823,7 +4823,7 @@ sp_int sp_file_truncate(const char *path, sp_int n) {SP_GC_ROOT_STR(path);
   return 0;
 }
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
-  int fd = open(path ? path : "", O_WRONLY | O_CREAT, 0666);
+  int fd = sp_open_fifo_aware(path ? path : "", O_WRONLY | O_CREAT, 0666);
   if (fd < 0)
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
@@ -5599,6 +5599,29 @@ static const char *sp_file_dirname_raw(const char *path) {SP_GC_ROOT_STR(path); 
   char *buf = sp_str_alloc(n);
   memcpy(buf, path, n); buf[n] = 0;
   return buf;
+}
+/* File.dirname(path, level): the parent `level` times. The parent of "/" and
+   of "." is itself, so the walk ends there however high the level is. */
+const char *sp_file_dirname_level(const char *path, sp_int level) {
+  if (level < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level: %lld", (long long)level));
+  SP_GC_ROOT_STR(path);
+  sp_file_path_check(path);
+  if (!level) {
+    size_t start = 0;
+#if !defined(_WIN32)
+    while (path[start] == '/' && path[start + 1] == '/') start++;
+#endif
+    const char *r = !*path ? sp_str_dup(".") : start ? sp_str_from_bytes(path + start, strlen(path + start)) : sp_str_dup(path);
+    /* (the answer keeps a binary argument's encoding, an ASCII one's too) */
+    if (sp_str_is_binary(path)) sp_str_mark_binary((char *)r);
+    return r;
+  }
+  for (sp_int i = 0; i < level; i++) {
+    const char *up = sp_file_dirname(path);
+    if (!strcmp(up, path)) return up;
+    path = up;
+  }
+  return path;
 }
 const char *sp_dir_pwd(void) {
   char *tmp = sp_file_getcwd();

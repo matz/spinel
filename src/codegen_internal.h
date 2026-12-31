@@ -1024,11 +1024,15 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
    type with no boxed form, a nil where `may_nil` says the subject may be
    nil). (codegen.c) */
 int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
-/* Does the `<=>` method mi call == or != in its body? Comparable#== by such a
-   `<=>` runs under the recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal
-   does; one that does not compares unguarded. */
-int cmp_body_asks_eq(Compiler *c, int mi);
-int class_obj_cmp_arm_known(int k);
+/* The C test that the answer of a `<=>` reads as 0, as Comparable#== takes it (CRuby's rb_cmpint): `call`, run once, answers
+   a value of type t (oint: with its nil beside it, sp_oint or sp_ofloat). nil is no 0; a NaN, which is neither above 0
+   nor below it, is one; and an answer that is no number is asked its own `> 0` and `< 0`. */
+void emit_cmp_answer_is_zero(Compiler *c, TyKind t, int oint, const char *call, Buf *b);
+/* Does the `<=>` of class k, or with `below` of a class below it too, ask ==
+   again (ic_method_asks_eq)? Comparable#== by such a `<=>` runs under the
+   recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal does; one that does
+   not compares unguarded. Answered per class by prepare_obj_cmp_dispatch. */
+int class_cmp_asks_eq(Compiler *c, int k, int below);
 int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at, int may_nil);   /* sp_user_binop_dispatch's arm for k's op takes an argument of type at */
 /* May the class value row hold a class with its own self.=== (class_own_cmethod_eqq)? A constant holds its one class. */
 int class_value_may_own_eqq(Compiler *c, int row);
@@ -1250,6 +1254,7 @@ typedef struct {
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
+  int cmp_asks_eq;    /* some class's `<=>` asks == again (class_cmp_asks_eq): the guarded comparison's body is emitted */
   int has_user_coerce, has_user_to_io, has_user_write, has_native_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor, has_cycle_size;
   int prim_eq_open;   /* the primitives and Range whose == the program reopens, SP_OPEN_EQ_* bits (lib/sp_open_eq.h): containers compare boxed */
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;

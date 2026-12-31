@@ -1,0 +1,27 @@
+false
+[true, false, true]
+[true, false, true]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+[true, false, true]
+[true, false, true]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+[false, true, false]
+false
+1
+nil
+[nil, nil, nil]
+nil
+[nil, nil, false, false]
+[-1, 1, true, true]
+[nil, nil, false, false]
+[:out, :in, :out]
+[0, 1]
+[-1, -1]

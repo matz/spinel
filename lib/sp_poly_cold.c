@@ -31319,14 +31319,18 @@ sp_bool sp_cmp_eq_outer(sp_RbVal a, sp_RbVal b, sp_cmp_eq_fn body) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
   const void *kb = sp_poly_recur_val_bits(b);
   int bt = sp_poly_recur_val_tag(b);
-  if (sp_poly_recur_seen_tagged(SP_POLY_RECUR_CMP_EQ, a.v.p, kb, bt))
-    for (int i = sp_poly_recur_top - 1; i >= 0; i--)
-      if (sp_poly_recur_stack[i].kind == SP_POLY_RECUR_CMP_EQ &&
-          sp_poly_recur_stack[i].a == a.v.p && sp_poly_recur_stack[i].b == kb &&
-          sp_poly_recur_stack[i].b_tag == bt)
-        sp_throw((const char *)(intptr_t)sp_poly_recur_stack[i].hash_next, 1, sp_box_nil());
-  char token;   /* this call's catch tag: its address */
+  int o = 0;   /* the outermost == on the path, the one a repeated pair lands on */
+  while (o < sp_poly_recur_top && sp_poly_recur_stack[o].kind != SP_POLY_RECUR_CMP_EQ) o++;
+  int inner = o < sp_poly_recur_top;
+  if (inner && sp_poly_recur_seen_tagged(SP_POLY_RECUR_CMP_EQ, a.v.p, kb, bt))
+    sp_throw((const char *)(intptr_t)sp_poly_recur_stack[o].hash_next, 1, sp_box_nil());
   int mark = sp_poly_recur_push_tagged(SP_POLY_RECUR_CMP_EQ, a.v.p, kb, bt);
+  if (inner) {   /* never landed on: no catch, whose stack is SP_CATCH_STACK_MAX deep */
+    sp_bool in = body(a, b);
+    sp_poly_recur_pop(mark);
+    return in;
+  }
+  char token;   /* this call's catch tag: its address */
   sp_poly_recur_stack[mark].hash_next = (sp_int)(intptr_t)&token;
   sp_catch_check_depth();
   sp_catch_tag[sp_catch_top] = &token; sp_catch_tag_kind[sp_catch_top] = 1;

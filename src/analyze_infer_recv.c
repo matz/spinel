@@ -1872,7 +1872,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     /* default Object#<=> (no user method): 0 or nil (#2686), an Integer that may be nil where emit_op_cmp_arm
        answers, and boxed where a subclass, a native method or a value object does. */
     if (sp_streq(name, "<=>") && argc == 1 && call_target(c, id, cid, "<=>", 0, NULL) < 0) {
-      *out = comp_ty_value_obj(c, rt) || cplan_overridden(c, cid, "<=>", 0) ||
+      *out = comp_ty_value_obj(c, rt) || (!cplan_builtin_call(c, id) && cplan_overridden(c, cid, "<=>", 0)) ||
              comp_native_method_find(c, cid, "<=>", 1, 0) >= 0 ? TY_POLY : TY_INT;
       return 1;
     }

@@ -24268,13 +24268,10 @@ int class_has_obj_cmp_arm(Compiler *c, int k) {
   TyKind pt = api >= 0 ? scope_param_type(c, m, api) : TY_POLY;
   if (ty_is_object(pt) || pt == TY_POLY || pt == TY_INT || pt == TY_FLOAT ||
       pt == TY_RATIONAL || pt == TY_COMPLEX || pt == TY_TIME || pt == TY_MATCHDATA) return 1;
-  /* (a typed String, or the Array a reopened Array#<=> is only called
-     with: the arm takes the argument when it fits) */
-  if (ty_is_string(pt) || (breopen && ty_is_array(pt))) {
-    char sg[160], ab[160];
-    return user_dispatch_arg(c, m, api, "b", sg, sizeof sg, ab, sizeof ab);
-  }
-  return 0;
+  /* (another typed operand, a String, a Symbol, an Array: the arm takes the
+     argument when it fits) */
+  char sg[160], ab[160];
+  return user_dispatch_arg(c, m, api, "b", sg, sizeof sg, ab, sizeof ab);
 }
 /* The box id of the Array or Hash kind t a builtin subclass instance
    embeds (SP_BUILTIN_POLY_ARRAY, SP_BUILTIN_SYM_POLY_HASH, ...): 0 for
@@ -24301,50 +24298,74 @@ int embedded_box_id(TyKind t, char *out, size_t n) {
 /* The `<=>` answers whose own `> 0`, which rb_cmpint asks, is the program's:
    a String's or a Symbol's by a `>` or `<=>` of its class (Comparable#> asks
    `<=>`) or by Comparable's `>`; true's or false's by a `>` of its class or of
-   one every object has, which Comparable's hides from the other two. The
-   runtime cannot call that method on a boxed answer, so such an answer alone
-   stays not comparable; sp_cmpint_rest raises the builtin error for the rest,
-   and for these too until the reopening has run (its version cells).
-   (`<` is asked only once `>` has answered.) live: by answer, the C test that
-   one of its reopenings is live, empty with none; the caller frees each. */
-enum { CMPINT_STR = 1, CMPINT_SYM = 2, CMPINT_TRUE = 4, CMPINT_FALSE = 8, CMPINT_N = 4 };
+   one every object has, which Comparable's hides from the other two; an
+   Array's, a class's or another builtin value's by a `>` or `<` of any builtin
+   class or module but Object, whose the runtime does find; and an object's of
+   a program class with none the runtime finds, by a top-level def (a private
+   method of Object) or BasicObject's. The runtime cannot call that method on a
+   boxed answer, so such an answer alone stays not comparable; sp_cmpint_rest
+   raises the builtin error for the rest, and for these too until the reopening
+   has run (its version cells). (`<` is asked only once `>` has answered.)
+   live: by answer, the C test that one of its reopenings is live, empty with
+   none; the caller frees each. */
+enum { CMPINT_STR = 1, CMPINT_SYM = 2, CMPINT_TRUE = 4, CMPINT_FALSE = 8, CMPINT_VAL = 16, CMPINT_OBJ = 32, CMPINT_N = 6 };
+/* The C test that the boxed answer _r is one of each */
+static const char *const cmpint_is[CMPINT_N] = {
+  "sp_rbval_is_string(_r)", "_r.tag == SP_TAG_SYM", "(_r.tag == SP_TAG_BOOL && _r.v.b)", "(_r.tag == SP_TAG_BOOL && !_r.v.b)",
+  "(_r.tag == SP_TAG_CLASS || (_r.tag == SP_TAG_OBJ && !sp_poly_is_user_obj(_r) && !sp_rbval_is_string(_r) && !sp_poly_tower_p(_r)))",
+  "sp_poly_is_user_obj(_r)" };
+/* Adds a reopening to each of the answers `asked`: live by the C test `when`, or always (NULL) */
+static void cmpint_add(int asked, const char *when, Buf live[CMPINT_N]) {
+  for (int i = 0; i < CMPINT_N; i++)
+    if (asked & (1 << i)) buf_printf(&live[i], "%s%s", live[i].p && live[i].p[0] ? " || " : "", when ? when : "1");
+}
 static void cmpint_reopened(Compiler *c, Buf live[CMPINT_N]) {
   static const struct { const char *owner; int answers; } owners[] = {
-    { "String", CMPINT_STR }, { "Symbol", CMPINT_SYM }, { "Comparable", CMPINT_STR | CMPINT_SYM },
+    { "String", CMPINT_STR }, { "Symbol", CMPINT_SYM }, { "Comparable", CMPINT_STR | CMPINT_SYM | CMPINT_VAL },
     { "TrueClass", CMPINT_TRUE }, { "FalseClass", CMPINT_FALSE },
     { "Object", CMPINT_TRUE | CMPINT_FALSE }, { "Kernel", CMPINT_TRUE | CMPINT_FALSE },
-    { "BasicObject", CMPINT_TRUE | CMPINT_FALSE } };
+    { "BasicObject", CMPINT_TRUE | CMPINT_FALSE }, { "Module", CMPINT_VAL }, { "Class", CMPINT_VAL } };
   mtab_enter(c);   /* (a survey of the program's reopenings, no call's own read) */
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     int own = -1;
     for (int i = 0; kn && i < (int)(sizeof owners / sizeof *owners); i++)
       if (sp_streq(kn, owners[i].owner)) { own = i; break; }
-    if (own < 0) continue;
-    for (int o = 0; o < (own < 2 ? 2 : 1); o++) {
-      CplanClassHook h = cplan_op_hook(c, k, o ? "<=>" : ">", 1);
+    if (own < 0 && !is_builtin_reopen(kn)) continue;
+    int answers = own < 0 ? CMPINT_VAL : owners[own].answers, text = answers == CMPINT_STR || answers == CMPINT_SYM;
+    for (int o = 0; o < (text || (answers & CMPINT_VAL) ? 2 : 1); o++) {
+      const char *op = !o ? ">" : text ? "<=>" : "<";
+      CplanClassHook h = cplan_op_hook(c, k, op, 1);
       const char *dn = h.mi >= 0 && h.def_class >= 0 ? c->classes[h.def_class].name : NULL;
       if (h.mi < 0) continue;
       if (own < 2 && dn && (sp_streq(dn, "Object") || sp_streq(dn, "Kernel") || sp_streq(dn, "BasicObject"))) continue;
       CplanCells cells;
-      int guarded = cplan_hook_live_cells(c, k, o ? "<=>" : ">", 1, &cells);
-      for (int i = 0; i < CMPINT_N; i++) {
-        if (!(owners[own].answers & (1 << i))) continue;
-        if (live[i].p && live[i].p[0]) buf_puts(&live[i], " || ");
-        if (guarded) emit_cells_answer(c, &cells, &live[i]);
-        else buf_puts(&live[i], "1");
-      }
+      Buf when = {0};
+      if (cplan_hook_live_cells(c, k, op, 1, &cells)) emit_cells_answer(c, &cells, &when);
+      cmpint_add(o && !text ? CMPINT_VAL : answers, when.p, live);
+      free(when.p);
+    }
+  }
+  /* (a top-level def, Kernel's among them, and BasicObject's come behind those) */
+  int basic = comp_builtin_class_named(c, "BasicObject");
+  for (int o = 0; o < 2; o++) {
+    const char *op = o ? "<" : ">";
+    if (!cplan_has_method(c, -1, -1, op, CT_TOP) && (basic < 0 || !cplan_has_method(c, -1, basic, op, CT_OWN))) continue;
+    cmpint_add(CMPINT_VAL, NULL, live);
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name) || class_is_comparable(c, k) || cplan_op_hook(c, k, op, 1).mi >= 0) continue;
+      char of_k[40];
+      snprintf(of_k, sizeof of_k, "_r.cls_id == %d", k);
+      cmpint_add(CMPINT_OBJ, of_k, live);
     }
   }
   mtab_leave(c);
 }
 /* The end of a `<=>` arm whose boxed answer _r is no number */
 static void emit_cmpint_rest(const Buf live[CMPINT_N], Buf *b) {
-  static const char *const test[CMPINT_N] = { "sp_rbval_is_string(_r)", "_r.tag == SP_TAG_SYM",
-                                      "(_r.tag == SP_TAG_BOOL && _r.v.b)", "(_r.tag == SP_TAG_BOOL && !_r.v.b)" };
   for (int i = 0; i < CMPINT_N; i++)
     if (live[i].p && live[i].p[0])
-      buf_printf(b, "      if (%s && (%s)) { *comparable = FALSE; return 0; }\n", test[i], live[i].p);
+      buf_printf(b, "      if (%s && (%s)) { *comparable = FALSE; return 0; }\n", cmpint_is[i], live[i].p);
   buf_puts(b, "      return sp_cmpint_rest(_r, comparable);\n");
 }
 
@@ -24432,8 +24453,8 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       int pcls = ty_object_class(pt);
       const char *pcn = c->classes[pcls].c_name;
       pcid = pcls;   /* guard b against the OPERAND's class, not the receiver's */
-      snprintf(argbuf, sizeof argbuf, "%s(sp_%s *)b.v.p",
-               c->classes[pcls].is_value_type ? "*" : "", pcn);
+      if (c->classes[pcls].is_value_type) snprintf(argbuf, sizeof argbuf, "*(sp_%s *)b.v.p", pcn);
+      else snprintf(argbuf, sizeof argbuf, "(b.tag == SP_TAG_NIL ? NULL : (sp_%s *)b.v.p)", pcn);
       obj_operand = 1;
     }
     else if (pt == TY_POLY) {
@@ -24475,19 +24496,11 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     else if (pt == TY_MATCHDATA) {
       if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
     }
-    /* a String operand param (`def <=>(o) = Rational(@n - o.size, 3)`
-       compared with "ab"): the boxed String, as user_dispatch_arg takes it */
-    else if (ty_is_string(pt)) {
-      if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
-    }
-    /* the Array a reopened Array#<=> is only ever called with: that kind of
-       Array, as user_dispatch_arg takes it; another operand is not comparable */
-    else if (bcase && ty_is_array(pt)) {
-      if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
-    }
-    else {
-      continue;
-    }
+    /* another typed operand param, a String (`def <=>(o) = Rational(@n - o.size, 3)`
+       compared with "ab"), a Symbol, or the Array a reopened Array#<=> is only
+       ever called with: the boxed value, as user_dispatch_arg takes it;
+       another operand is not comparable */
+    else if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
     /* the call's arguments after self: the operand, then what the method's other
        parameters take (a default, the block slot), as the binop dispatch binds them */
     char armself[160];
@@ -24564,14 +24577,16 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
          instantiated subclass of it: a subclass shares pcid's layout, so the
          `(sp_pcn *)b` cast below stays valid, and comparing two different
          subclasses (Rectangle vs Square) no longer fails closed (#3188). */
-      buf_printf(b, "      if (b.tag != SP_TAG_OBJ || !(b.cls_id == %d", pcid);
+      /* (nil too, the NULL a direct call hands the method; no value object is one) */
+      int nil_ok = !c->classes[pcid].is_value_type;
+      buf_printf(b, "      if (%s(b.tag != SP_TAG_OBJ || !(b.cls_id == %d", nil_ok ? "b.tag != SP_TAG_NIL && " : "", pcid);
       for (int d = 0; d < c->nclasses; d++) {
         if (d == pcid || !c->classes[d].instantiated) continue;
         if (!is_descendant(c, d, pcid)) continue;
         int dcid = d;
         buf_printf(b, " || b.cls_id == %d", dcid);
       }
-      buf_puts(b, ")) { *comparable = FALSE; return 0; }\n");
+      buf_puts(b, "))) { *comparable = FALSE; return 0; }\n");
     }
     if (scalar_guard)
       buf_printf(b, "      if (b.tag != %s) { *comparable = FALSE; return 0; }\n", scalar_guard);
@@ -24581,9 +24596,9 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "      if (!(%s)) { *comparable = FALSE; return 0; }\n", str_guard);
     if (builds) buf_puts(b, "      SP_GC_ROOT_RBVAL(b);\n");
     if (pre.p && pre.p[0]) buf_printf(b, "      %s\n", pre.p);
-    if (non_numeric && (m->ret == TY_STRING || m->ret == TY_SYMBOL || m->ret == TY_BOOL)) {
-      /* a String, Symbol, true or false answer is read as rb_cmpint reads
-         it (sp_cmpint_rest), boxed (a String one is the method's handle) */
+    if (non_numeric && !ty_is_nil_void_or_unknown(m->ret)) {
+      /* any other answer, a String, true, an object, is read as rb_cmpint
+         reads it (sp_cmpint_rest), boxed (a String one is the method's handle) */
       Buf call = {0}, bx = {0};
       buf_printf(&call, "%s(%s%s)", callee, selfarg, args.p ? args.p : "");
       emit_proc_arg_boxed_h(c, m->ret, m->ret == TY_STRING && repr_method_ret_is_handle(m), call.p, -1, &bx);
@@ -25196,8 +25211,32 @@ int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at, int may_
   }
   return 1;
 }
-/* The emitted `<=>` scope behind Comparable's derived `==` arm in emit_user_op_dispatch, or -1 if none. */
-static int user_op_derive_eq_scope(Compiler *c, int k, int *cmp_defcls_out, CplanCells *eq_live_out, int *eq_guarded_out) {
+/* See codegen_internal.h. */
+void emit_cmp_answer_is_zero(Compiler *c, TyKind t, int oint, const char *call, Buf *b) {
+  /* (a Bignum answer is a pointer, NULL for nil, not a number to compare with 0) */
+  if (t == TY_BIGINT) buf_printf(b, "({ sp_Bigint *_c = %s; _c && sp_bigint_sign(_c) == 0; })", call);
+  else if (oint) buf_printf(b, "({ %s _c = %s; !_c.nil && %s; })", oint_ctype(t), call, t == TY_FLOAT ? "!(_c.v > 0 || _c.v < 0)" : "_c.v == 0");
+  else if (t == TY_FLOAT) buf_printf(b, "({ sp_float _c = %s; !(_c > 0 || _c < 0); })", call);
+  else if (t == TY_INT) buf_printf(b, "%s == 0", call);
+  /* a `<=>` that always raises or answers nil: called, and never equal */
+  else if (ty_is_nil_void_or_unknown(t)) buf_printf(b, "((void)%s, 0)", call);
+  /* any other as the arms of sp_obj_cmp_dispatch read it (emit_cmpint_rest), boxed */
+  else {
+    Buf ans = {0}, live[CMPINT_N] = {{0}};
+    emit_boxed_text(c, t, call, &ans);
+    cmpint_reopened(c, live);
+    buf_printf(b, "({ sp_RbVal _r = %s; sp_bool _ok = _r.tag == SP_TAG_INT; sp_int _n = _ok ? _r.v.i : ", ans.p);
+    for (int i = 0; i < CMPINT_N; i++) {
+      if (live[i].p && live[i].p[0]) buf_printf(b, "%s && (%s) ? 0 : ", cmpint_is[i], live[i].p);
+      free(live[i].p);
+    }
+    buf_puts(b, "sp_cmpint_rest(_r, &_ok); _ok && _n == 0; })");
+    free(ans.p);
+  }
+}
+/* The emitted `<=>` scope behind Comparable's derived `==` arm in emit_user_op_dispatch, or -1 if none. *direct: the arm
+   calls it itself, with the operand alone; one of another shape it asks through the table's own arm for `<=>`. */
+static int user_op_derive_eq_scope(Compiler *c, int k, int *direct, int *cmp_defcls_out, CplanCells *eq_live_out, int *eq_guarded_out) {
   CplanCells eq_live;
   int eq_has = cplan_op_hook(c, k, "==", 1).mi >= 0;
   int eq_guarded = eq_has && cplan_hook_live_cells(c, k, "==", 1, &eq_live);
@@ -25210,11 +25249,11 @@ static int user_op_derive_eq_scope(Compiler *c, int k, int *cmp_defcls_out, Cpla
   cmp_mi = scope_unspliced_fn(c, cmp_mi);
   if (cmp_mi < 0) return -1;
   Scope *cm2 = &c->scopes[cmp_mi];
-  if (cm2->yields || cm2->nparams != 1 || cm2->rest_idx >= 0) return -1;
-  LocalVar *cp2 = scope_local(cm2, cm2->pnames[0]);
+  LocalVar *cp2 = cm2->nparams == 1 ? scope_local(cm2, cm2->pnames[0]) : NULL;
   TyKind cpt = (cp2 && cp2->type != TY_UNKNOWN) ? cp2->type : TY_POLY;
   int cmp_ret_ok = (cm2->ret == TY_INT || cm2->ret == TY_FLOAT || cm2->ret == TY_BIGINT || cm2->ret == TY_POLY);
-  if (!cmp_ret_ok || !(ty_is_object(cpt) || cpt == TY_POLY)) return -1;
+  *direct = !cm2->yields && cm2->nparams == 1 && cm2->rest_idx < 0 && cmp_ret_ok && (ty_is_object(cpt) || cpt == TY_POLY);
+  if (!*direct && user_op_arm_scope(c, k, "<=>", 0, 0, NULL) < 0) return -1;
   if (cmp_defcls_out) *cmp_defcls_out = cmp_defcls;
   if (eq_live_out) *eq_live_out = eq_live;
   if (eq_guarded_out) *eq_guarded_out = eq_guarded;
@@ -25423,6 +25462,10 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
   if (xops) buf_puts(b, "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n");
   buf_printf(b, "static sp_RbVal %s(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {\n", fname);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
+  /* (the operand is rooted on entry too: an answer is boxed, or asked its `>`,
+     once the `<=>` that held it has returned, and Array#include? holds it in
+     nothing else) */
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "b");
   buf_puts(b, "  *handled = FALSE;\n");
   /* a builtin value whose class has no such comparison (true, nil, an
      Array's `<`) finds the program's Object method, as CRuby's lookup does */
@@ -25464,13 +25507,13 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       else continue;
     }
     else if (!c->classes[k].instantiated) continue;
-    int any = 0;
+    int any = 0, direct;
     for (int u = 0; uops[u] && !any; u++) {
       if (str_reopen && !sp_streq(uops[u], "<<") && !sp_streq(uops[u], "==")) continue;
       if (prim && !sp_streq(uops[u], "==")) continue;
       if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), NULL) >= 0) any = 1;
     }
-    if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
+    if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, &direct, NULL, NULL, NULL) >= 0) any = 1;
     /* (a class that undefines ==: Object's ==, which `!=` and `===` call too, is gone, CRuby's NoMethodError) */
     int eq_undef = derive_eq && !bcase && cplan_undefined(c, k, 0, "==");
     /* (one a later body undefines: the entry's arm below tells whether that has run) */
@@ -25506,10 +25549,10 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
        defining `<=>` alone compares by identity (class_is_comparable). */
     CplanCells eq_live;
     int eq_guarded = 0, cmp_defcls = -1;
-    int cmp_mi = (derive_eq && !bcase) ? user_op_derive_eq_scope(c, k, &cmp_defcls, &eq_live, &eq_guarded) : -1;
+    int cmp_mi = (derive_eq && !bcase) ? user_op_derive_eq_scope(c, k, &direct, &cmp_defcls, &eq_live, &eq_guarded) : -1;
     if (cmp_mi >= 0) {
       Scope *cm2 = &c->scopes[cmp_mi];
-      LocalVar *cp2 = scope_local(cm2, cm2->pnames[0]);
+      LocalVar *cp2 = direct ? scope_local(cm2, cm2->pnames[0]) : NULL;
       TyKind cpt = (cp2 && cp2->type != TY_UNKNOWN) ? cp2->type : TY_POLY;
       const char *ccn = c->classes[cmp_defcls].c_name;
       int cvt = c->classes[cmp_defcls].is_value_type;
@@ -25543,28 +25586,22 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       /* the receiver itself is equal without calling `<=>`, as CRuby's
          cmp_equal answers first */
       /* (a `<=>` that asks == again: the guarded comparison) */
-      if (g_cgp.has_user_cmp && class_has_obj_cmp_arm(c, k) && cmp_body_asks_eq(c, cmp_mi))
+      if (class_cmp_asks_eq(c, k, 0))
         buf_puts(b, "        *handled = TRUE; return sp_box_bool(sp_cmp_eq_outer(a, b, sp_obj_cmp_eq_body));\n      }\n");
-      /* a `<=>` answering its nil beside the value (sp_oint): equal
-         only when it answered 0 */
-      else if (method_ret_is_oint(cm2))
-        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                      "({ sp_oint _c = %s(%s(sp_%s *)a.v.p, %s%s); !_c.nil && _c.v == 0; }));\n      }\n",
-                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
-      /* a boxed answer (nil beside a Bignum) is read as cmp_equal reads it */
-      else if (cm2->ret == TY_POLY)
-        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                      "({ sp_RbVal _c = %s(%s(sp_%s *)a.v.p, %s%s); _c.tag != SP_TAG_NIL && sp_poly_eq(_c, sp_box_int(0)); }));\n      }\n",
-                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
-      /* a Bignum answer is a pointer (NULL for nil), not a number to compare with 0 */
-      else if (cm2->ret == TY_BIGINT)
-        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                      "({ sp_Bigint *_c = %s(%s(sp_%s *)a.v.p, %s%s); _c && sp_bigint_sign(_c) == 0; }));\n      }\n",
-                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
-      else
-        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                      "%s(%s(sp_%s *)a.v.p, %s%s) == 0);\n      }\n",
-                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
+      else if (!direct) {
+        buf_printf(b, "        if (b.tag == SP_TAG_OBJ && b.v.p == a.v.p) { *handled = TRUE; return sp_box_bool(TRUE); }\n"
+                      "        sp_RbVal _c = %s(\"<=>\", a, b, handled);\n        if (*handled) return sp_box_bool(", fname);
+        emit_cmp_answer_is_zero(c, TY_POLY, 0, "_c", b);
+        buf_puts(b, ");\n      }\n");
+      }
+      else {
+        Buf call = {0};
+        buf_printf(&call, "%s(%s(sp_%s *)a.v.p, %s%s)", mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
+        buf_puts(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || ");
+        emit_cmp_answer_is_zero(c, cm2->ret, method_ret_is_oint(cm2), call.p, b);
+        buf_puts(b, ");\n      }\n");
+        free(call.p);
+      }
     }
     buf_puts(b, "      break;\n    }\n");
   }
@@ -26580,42 +26617,6 @@ static int obj_valeq_user_scope(Compiler *c, int k, int *defcls_out, int *obj_pa
   return mi;
 }
 
-/* Does the body of the `<=>` mi ask ==: by a call of it, or by Object#<=>, which
-   asks == of the two objects? A super that reaches Object#<=> is by now the call
-   `self <=> o`. */
-int cmp_body_asks_eq(Compiler *c, int mi) {
-  if (mi < 0 || mi >= c->nscopes) return 0;
-  int def = c->scopes[mi].def_node;
-  if (def < 0) return 0;
-  const int *par = nt_parents((NodeTable *)c->nt);
-  int n = 0;
-  const int *calls = nt_nodes_of_kind(c->nt, NK_CallNode, &n);
-  for (int i = 0; i < n; i++) {
-    const char *nm = nt_str(c->nt, calls[i], "name");
-    if (!nm) continue;
-    int recv = nt_ref(c->nt, calls[i], "receiver");
-    if (!(is_eq_or_ne(nm) ||
-          (is_spaceship_name(nm) && recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode))) continue;
-    for (int p = par[calls[i]]; p >= 0; p = par[p])
-      if (p == def) return 1;
-  }
-  return 0;
-}
-/* Does any `<=>` of the program ask ==? Only then is the guarded comparison's
-   body (sp_obj_cmp_eq_body) emitted */
-static int prog_cmp_asks_eq(Compiler *c) {
-  for (int i = 0; i < c->nscopes; i++)
-    if (c->scopes[i].name && sp_streq(c->scopes[i].name, "<=>") && cmp_body_asks_eq(c, i)) return 1;
-  /* and the body a class's `<=>` resolves to, which the guarded arms read:
-     an `alias <=> order` makes no scope of the name */
-  mtab_enter(c);   /* (a survey of the program's classes, no call's own read) */
-  int asks = 0;
-  for (int k = 0; !asks && k < c->nclasses; k++)
-    asks = class_obj_cmp_arm_known(k) && cmp_body_asks_eq(c, cplan_op_hook(c, k, "<=>", 1).mi);
-  mtab_leave(c);
-  return asks;
-}
-
 static void emit_time_user_eq(Compiler *c, int mi, Buf *b) {
   Scope *s = &c->scopes[mi];
   int boxed = repr_of_slot(c, scope_local(s, s->pnames[0])).kind == RK_BOXED;
@@ -26663,7 +26664,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     if (ci->ary_str) continue;
     if (!class_is_comparable(c, k) || class_default_cmp(c, k) == BDC_BUILTIN) continue;
     if (cplan_op_hook(c, k, "==", 1).mi >= 0 || cplan_op_hook(c, k, "<=>", 1).mi < 0 || !class_has_obj_cmp_arm(c, k)) continue;
-    if (cmp_body_asks_eq(c, cplan_op_hook(c, k, "<=>", 1).mi))
+    if (class_cmp_asks_eq(c, k, 0))
       buf_printf(b, "    case %d: return sp_cmp_eq_outer(a, b, sp_obj_cmp_eq_body);\n", k);
     else
       buf_printf(b, "    case %d: { sp_bool _ok = FALSE; sp_int _c = sp_obj_cmp_dispatch(a, b, &_ok); return _ok && _c == 0; }\n", k);
@@ -26876,7 +26877,7 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
   if (f->builtin_cmp_reopens)
     buf_puts(b, "static int sp_builtin_cmp_rt(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);\n");
   /* Comparable#== by the class's `<=>`, the body sp_cmp_eq_outer guards */
-  if (g_cgp.has_user_cmp && prog_cmp_asks_eq(c))
+  if (g_cgp.cmp_asks_eq)
     buf_puts(b, "static SP_UNUSED sp_bool sp_obj_cmp_eq_body(sp_RbVal a, sp_RbVal b) {\n"
                 "  sp_bool _ok = FALSE; sp_int _c = sp_obj_cmp_dispatch(a, b, &_ok); return _ok && _c == 0;\n"
                 "}\n");
@@ -32931,12 +32932,21 @@ static void emit_exc_subclass_table(Compiler *c, Buf *b) {
   }
 }
 
-/* class_has_obj_cmp_arm, answered once per class by prepare_obj_cmp_dispatch,
-   so an emitted call site reads the answer and not the method table */
-static unsigned char *s_obj_cmp_arm;
-static int s_obj_cmp_arm_n;
-int class_obj_cmp_arm_known(int k) {
-  return s_obj_cmp_arm && k >= 0 && k < s_obj_cmp_arm_n && s_obj_cmp_arm[k];
+/* class_cmp_asks_eq, answered once per class by prepare_obj_cmp_dispatch, so
+   an emitted call site reads the answer and not the method table: it asks, or
+   sp_obj_cmp_dispatch has no arm for the `<=>` it runs (a parameter typed a
+   Symbol, say, or none at all), so the guarded comparison cannot answer for it */
+enum { CMP_ASKS_EQ = 1, CMP_NO_ARM = 2 };
+static unsigned char *s_cmp_asks_eq;
+static int s_cmp_asks_eq_n;
+int class_cmp_asks_eq(Compiler *c, int k, int below) {
+  int nd = 0, seen = 0;
+  const int *ds = below && g_cgp.cmp_asks_eq ? comp_descendants(c, k, &nd) : NULL;
+  for (int i = -1; i < nd; i++) {
+    int d = i < 0 ? k : ds[i];
+    if (d >= 0 && d < s_cmp_asks_eq_n) seen |= s_cmp_asks_eq[d];
+  }
+  return seen == CMP_ASKS_EQ;
 }
 
 static void prepare_obj_cmp_dispatch(Compiler *c) {
@@ -32946,9 +32956,9 @@ static void prepare_obj_cmp_dispatch(Compiler *c) {
      chain walk matters: a subclass may inherit `<=>` from a base class that
      is itself never instantiated. */
   c->gen_comparable = 0;
-  free(s_obj_cmp_arm);
-  s_obj_cmp_arm = sp_xcalloc(c->nclasses > 0 ? (size_t)c->nclasses : 1, 1);
-  s_obj_cmp_arm_n = c->nclasses;
+  free(s_cmp_asks_eq);
+  s_cmp_asks_eq = sp_xcalloc(c->nclasses > 0 ? (size_t)c->nclasses : 1, 1);
+  s_cmp_asks_eq_n = c->nclasses;
   for (int k = 0; k < c->nclasses; k++) {
     /* a reopened Time, Range or MatchData is instantiated by the runtime itself */
     const char *kn = c->classes[k].name;
@@ -32956,7 +32966,9 @@ static void prepare_obj_cmp_dispatch(Compiler *c) {
     if (!c->classes[k].instantiated && !breopen) continue;
     if (!breopen && class_default_cmp(c, k) == BDC_BUILTIN) continue;
     if (!breopen && class_is_comparable(c, k)) c->gen_comparable = 1;
-    if (class_has_obj_cmp_arm(c, k)) { g_cgp.has_user_cmp = 1; s_obj_cmp_arm[k] = 1; }
+    if (!class_has_obj_cmp_arm(c, k)) { s_cmp_asks_eq[k] = CMP_NO_ARM; continue; }
+    g_cgp.has_user_cmp = 1;
+    if (class_is_comparable(c, k) && ic_method_asks_eq(c, cplan_op_hook(c, k, "<=>", 1).mi)) { g_cgp.cmp_asks_eq = 1; s_cmp_asks_eq[k] = CMP_ASKS_EQ; }
   }
 }
 
@@ -33274,7 +33286,8 @@ static int class_has_user_binop(Compiler *c, int k) {
   const char *const *uops = user_binop_ops();
   for (int u = 0; uops[u]; u++)
     if (user_op_arm_scope(c, k, uops[u], breopen, 0, NULL) >= 0) return 1;
-  return !breopen && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0;
+  int direct;
+  return !breopen && user_op_derive_eq_scope(c, k, &direct, NULL, NULL, NULL) >= 0;
 }
 /* Does class k open the field-wise or user == the object dispatch (include?, index, uniq) must honor? */
 static int class_gen_valeq(Compiler *c, int k) {

@@ -2469,6 +2469,19 @@ void compute_reachable(Compiler *c, int typed) {
   }
   cr_implied_end();
 }
+/* May a <=> of the program's answer an object: a def of the name, from scope s on by link, or a method an alias names
+   so? Comparable reads the answer through its > and < (rb_cmpint, sp_poly_cmp_ans), which the program need not name. */
+static int cr_cmp_answers_object(Compiler *c, int typed, int s, const int *link) {
+  for (; s >= 0; s = link[s])
+    if (!typed || ty_is_object(c->scopes[s].ret) || c->scopes[s].ret == TY_POLY) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int i = 0; i < c->classes[k].naliases; i++) {
+      if (!c->classes[k].alias_new[i] || !sp_streq(c->classes[k].alias_new[i], "<=>")) continue;
+      int mi = comp_method_in_chain(c, k, "<=>", NULL);
+      if (mi >= 0 && (!typed || ty_is_object(c->scopes[mi].ret) || c->scopes[mi].ret == TY_POLY)) return 1;
+    }
+  return 0;
+}
 typedef struct {
   Compiler *c;
   int typed;
@@ -2996,6 +3009,7 @@ static void cr_mark_implicit_ast_calls(CrReachCtx *R) {
         if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Range")) { has_range = 1; break; }
     if (has_range) { cr_mark_name(R, "coerce"); cr_mark_name(R, "<=>"); }
   }
+  if (cr_cmp_answers_object(c, typed, cr_sn_first(R, "<=>"), R->sn_link)) { cr_mark_name(R, ">"); cr_mark_name(R, "<"); }
   cr_drain_bfs(R);
 
   if (cr_nt_has_kind(nt, NK_ArrayPatternNode) || cr_nt_has_kind(nt, NK_FindPatternNode))
@@ -45159,6 +45173,12 @@ static void an_phase_value_types(Compiler *c) {
     else if (lt == TY_POLY) vt_drop_boxed_fact_classes(c, st[n - 1]);
   }
   vt_drop_init_self_captures(c);
+  /* a <=> that asks == again compares under the recursion guard
+     (sp_cmp_eq_outer), which knows an object by its address: each box of a
+     by-value one is a new object */
+  for (int q = 0; q < c->nclasses; q++)
+    if (c->classes[q].is_value_type && class_is_comparable(c, q) && ic_method_asks_eq(c, cplan_op_hook(c, q, "<=>", 1).mi))
+      c->classes[q].is_value_type = 0;
   /* a class whose ivars' listing order is observed and not proven keeps the
      rank of each first assignment (ivar_order), which a by-value struct
      cannot: it, and the value types of its family, take the pointer layout */

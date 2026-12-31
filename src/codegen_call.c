@@ -9530,6 +9530,14 @@ static int eq_class_has_own_eq(Compiler *c, int cid) {
          call_answers(c, -1, cid, "<=>", 0, &ml) ||
          (c->classes[cid].is_native_class && comp_native_method_find(c, cid, "==", 1, 0) >= 0);
 }
+/* The C test that `recv <=> arg` answers 0, dispatched for call id on class ecid (cmi: its own `<=>`) with self text `self`. */
+static void emit_cmp_dispatch_is_zero(Compiler *c, int id, int recv, int ecid, int cmi, const char *self, Buf *b) {
+  Buf call = {0};
+  emit_delegated_dispatch(c, id, recv, ecid, "<=>", self, nt_ref(c->nt, id, "arguments"), -1, &call);
+  TyKind ans = dispatch_ret_over(c, ecid, "<=>", 0, cmi, cmi >= 0 ? c->scopes[cmi].ret : TY_UNKNOWN, -1);
+  emit_cmp_answer_is_zero(c, ans, 0, call.p, b);
+  free(call.p);
+}
 /* Comparable#== on a class with a `<=>` and no `==`: `(a <=> b) == 0`, but
    the receiver itself is equal without the call, as CRuby's cmp_equal
    answers before it calls `<=>`, which may have side effects. Both operands
@@ -9541,31 +9549,23 @@ static int operand_local_rebound_by(Compiler *c, int x, int after);
 static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid, int eq, Buf *b) {
   Repr ar = repr_of(c, arg);
   TyKind rt = repr_as_ty(c, recv), at = ar.as_ty;
-  int args = nt_ref(c->nt, id, "arguments");
   int same_ok = !comp_ty_value_obj(c, rt) &&
                 ((ty_is_object(at) && !comp_ty_value_obj(c, at)) || at == TY_POLY);
   int cmi = cplan_implied_target(c, id, recv, ecid, "<=>", 0, NULL);
-  /* a `<=>` that asks == again compares under the recursion guard, both
-     operands boxed (an object that can be the same object only), each
-     evaluated once, ahead */
-  if (same_ok && g_cgp.has_user_cmp && class_obj_cmp_arm_known(ecid) && cmp_body_asks_eq(c, cmi)) {
+  /* a `<=>` that asks == again, of the object's class or of one below it,
+     compares under the recursion guard, both operands boxed (which a value
+     object is not: each box of one is a new object), each evaluated once,
+     ahead */
+  if (!comp_ty_value_obj(c, rt) && !comp_ty_value_obj(c, at) && class_cmp_asks_eq(c, ecid, 1)) {
     int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, arg);
     buf_printf(b, "(%ssp_cmp_eq_outer(_t%d, _t%d, sp_obj_cmp_eq_body))", eq ? "" : "!", ta, tb2);
     return;
   }
   Buf selfb = emit_cmp_self(c, recv, rt, NULL);
-  /* a Bignum answer is a pointer, which `== 0` would read as NULL */
-  int big = cmi >= 0 && c->scopes[cmi].ret == TY_BIGINT;
   if (!same_ok) {
-    if (big) {
-      buf_printf(b, "(%s({ sp_Bigint *_cb = ", eq ? "" : "!");
-      emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
-      buf_puts(b, "; _cb && sp_bigint_sign(_cb) == 0; }))");
-    } else {
-      buf_puts(b, "(");
-      emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
-      buf_printf(b, " %s 0)", eq ? "==" : "!=");
-    }
+    buf_puts(b, eq ? "(" : "(!(");
+    emit_cmp_dispatch_is_zero(c, id, recv, ecid, cmi, selfb.p, b);
+    buf_puts(b, eq ? ")" : "))");
     free(selfb.p);
     return;
   }
@@ -9597,16 +9597,9 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
     buf_printf(b, "((%s).tag == SP_TAG_OBJ && (void *)(%s).v.p == (void *)(%s))", argb.p, argb.p, selfb.p);
   else
     buf_printf(b, "((void *)(%s) == (void *)(%s))", argb.p, selfb.p);
-  if (big) {
-    /* an unset Bignum ivar answers NULL, the nil an incomparable pair is */
-    buf_puts(b, " || ({ sp_Bigint *_cb = ");
-    emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
-    buf_puts(b, eq ? "; _cb && sp_bigint_sign(_cb) == 0; }))" : "; _cb && sp_bigint_sign(_cb) == 0; })))");
-  } else {
-    buf_puts(b, " || ");
-    emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
-    buf_puts(b, eq ? " == 0)" : " == 0))");
-  }
+  buf_puts(b, " || ");
+  emit_cmp_dispatch_is_zero(c, id, recv, ecid, cmi, selfb.p, b);
+  buf_puts(b, eq ? ")" : "))");
   if (mark >= 0) view_unbind(mark);
   free(argb.p);
   free(selfb.p);
@@ -9741,8 +9734,9 @@ static int eq_nil_slot_kind(Compiler *c, int node, TyKind t) {
 
 /* Does the boxed == run class cls's == with an Array as CRuby does: the ==
    takes one, or the <=> Comparable#== asks has one parameter of any kind and
-   an answer the derived == reads (user_op_derive_eq_scope)? Not where the
-   record places either def or its removal after call id. */
+   an answer the derived == reads (user_op_derive_eq_scope; one that is
+   always nil is left refused)? Not where the record places either def or
+   its removal after call id. */
 static int eq_boxed_takes_array(Compiler *c, int id, int op, int cls) {
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, cls, "==", 0, &ml), own = mi >= 0;
@@ -10770,8 +10764,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         unsupported_feature(c, id, "Comparable operator on an object whose #<=> returns a non-Integer (protocol requires Integer or nil)");
       if (user_cmp_needs_check(c, id, recv, ecid)) {
         int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
-        int asks = cmp_body_asks_eq(c, cplan_implied_target(c, id, recv, ecid, "<=>", 0, NULL));
-        buf_printf(b, "(%ssp_poly_cmp_eq%s(_t%d, _t%d))", eq ? "" : "!", asks ? "_guarded" : "", ta, tb2);
+        buf_printf(b, "(%ssp_poly_cmp_eq%s(_t%d, _t%d))", eq ? "" : "!", class_cmp_asks_eq(c, ecid, 1) ? "_guarded" : "", ta, tb2);
         return 1;
       }
       emit_cmp_derived_eq(c, id, recv, argv[0], ecid, eq, b);

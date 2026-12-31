@@ -1,0 +1,10 @@
+[Naming, [false, true, false], [false, true, false], [true, false, true], false, false]
+[Holding, [false, true, false], [false, true, false], [true, false, true], false, false]
+[Raising, [false, true, false], [false, true, false], [true, false, true], false, false]
+[Failing, [false, true, false], [false, true, false], [true, false, true], false, false]
+[Recording, [false, true, false], [false, true, false], [true, false, true], false, false]
+[Marking, [false, true, false], [false, true, false], [true, false, true], false, false]
+[Remarking, [false, true, false], [false, true, false], [true, false, true], false, false]
+-1
+true
+1

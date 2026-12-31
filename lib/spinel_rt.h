@@ -6374,7 +6374,10 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
      as Array#<=> does: their == finds the same NaN equal to itself */
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(a.cls_id) && SP_IS_BUILTIN_ARRAY(b.cls_id))
     return sp_oint_nil();
-  /* Module#<=> asks no == of the class, and a number none of a class */
+  /* a number has asked the other side's #coerce, before this, and asks no ==
+     (rb_num_coerce_cmp): `1 <=> obj` is nil where `obj == 1` is true */
+  if (sp_poly_tower_p(a)) return sp_oint_nil();
+  /* Module#<=> asks no == of the class */
   if (a.tag == SP_TAG_CLASS || b.tag == SP_TAG_CLASS) return sp_poly_equal(a, b) ? sp_oint_of(0) : sp_oint_nil();
   /* the default Object#<=> answers 0 when the operands are ==, nil otherwise
      -- so an object compared with itself is 0, not nil (#3017) */
@@ -6622,17 +6625,19 @@ static inline int sp_numeric_step_up(sp_RbVal unit) {
 /* Comparable#==: identity is equal; a nil `<=>` makes it false, never an
    error (CRuby cmp_equal). */
 static sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) SP_UNUSED;
-/* rb_cmpint for a user `<=>` answer that is no number: nil cannot compare,
-   and any other value orders by its own `> 0`. A String's or a Symbol's is
-   Comparable#>, whose `<=>` with 0 is nil: "comparison of String with 0
-   failed"; true and false have no `>`. Another value is still taken for
-   incomparable. */
+/* rb_cmpint for a user `<=>` answer that is no Integer: nil cannot compare,
+   and any other value orders by its own `> 0` and `< 0`, a number by its
+   sign. A String's or a Symbol's is Comparable#>, whose `<=>` with 0 is nil:
+   "comparison of String with 0 failed"; true and false have no `>`. */
 static sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) SP_UNUSED;
 static SP_O0_INLINE sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) {
   if (sp_rbval_is_string(r) || r.tag == SP_TAG_SYM)
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", r.tag == SP_TAG_SYM ? "Symbol" : "String"));
   if (r.tag == SP_TAG_BOOL) sp_raise_nomethod(sp_nomethod_msg(">", r));
-  *comparable = FALSE; return 0;
+  *comparable = r.tag != SP_TAG_NIL;
+  if (!*comparable) return 0;
+  SP_GC_ROOT_RBVAL(r);   /* (its `>` may allocate before its `<` is asked) */
+  return sp_poly_cmp_ans(r, r, r);
 }
 static SP_O0_INLINE sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) {
   if (a.tag == b.tag && a.v.p == b.v.p) return TRUE;

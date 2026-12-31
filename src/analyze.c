@@ -9969,7 +9969,8 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
     int sc = c->nscope[id];
     if (sc >= 0 && sc < c->nscopes)
       for (int j = base0; j < nt->count; j++)
-        if (nt_kind(nt, j) == NK_LocalVariableWriteNode && c->nscope[j] == sc)
+        if ((nt_kind(nt, j) == NK_LocalVariableWriteNode || nt_kind(nt, j) == NK_LocalVariableTargetNode) &&
+            c->nscope[j] == sc)
           scope_local_intern(&c->scopes[sc], nt_str(nt, j, "name"));
   }
   return 1;

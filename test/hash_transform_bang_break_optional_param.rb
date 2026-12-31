@@ -18,7 +18,7 @@ h = {a: [1, 2], b: nil, c: 9}
 t(h, h.transform_values! { |a, b = 1, *| break :x if a == 9; [a, b] })
 # a default that leaves, or goes on to the next
 h = {a: [1, 2], b: 3, c: 4}
-h = {a: [1, 2], b: 3, c: 4}
+h = {a: [1], b: 3, c: 4}
 t(h, h.transform_values! { |a, b = (break a if a == 3; 5)| [a, b] })
 # outer names, block-locals
 v = 100; k = 200; u = 300
@@ -63,3 +63,16 @@ p x
 h = {a: 1, b: 2}
 p(h.transform_keys! { |k, z = 1| break :e if k == :b; :c })
 p h
+
+# in a reopened Hash, and on a boxed receiver beside a class with a
+# transform_values! of its own
+class Hash
+  def bump! = transform_values! { |a, b = 6, *r| break r if a == 2; a + b }
+end
+h = {a: 1, b: 2}
+p h.bump!, h
+class Box
+  def transform_values! = :mine
+end
+[{a: 1, b: 2}].each { |x| p(x.transform_values! { |a, b = 6| break b if a == 2; a + b }); p x }
+p [Box.new, 1].first.transform_values!

@@ -39691,6 +39691,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
         ch = desugar_builtin_method_obj(c);
         c->an.bam_open_recv_boxed = 0;
       }
+      int settled = !ch;
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may
          need further rounds. Only programs that deferred a getter write
@@ -39701,7 +39702,9 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
       }
       /* (a join whose value a settled type shows where the class facts do not) */
       if (!ch) ch |= AN_PASS("cls_fact_join_verify", cls_fact_join_verify(c));
-      if (!ch && (infer_only || !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c)))) {
+      /* (beside a change of the two above as well: the rounds it asks for are the ones theirs do) */
+      if (settled && !infer_only) ch |= AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c));
+      if (!ch) {
         if (cmr_opt_exit(c, &fp_opt)) break;
         if (iter + 1 == rc.cap) rc.cap++;
         continue;

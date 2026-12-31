@@ -125,6 +125,14 @@ int lr_hook_has_super(const NodeTable *nt, int hb);
    and cleanup at the end of analysis. */
 int *du_parent_map(const NodeTable *nt);
 void du_memo_free(void);
+/* Shared nil-guard predicate recognizer (analyze_nil.c): whether NilClass or
+   an ancestor reopens a nil-test predicate, atomic nil-test classification on
+   a local, and composite predicate implication (&&, ||, !). */
+int an_guard_writes_local(const NodeTable *nt, int n, const char *nm, int captured_only);
+int an_nil_pred_reopened(Compiler *c, const char *cn);
+int an_nil_test_atom(Compiler *c, int node, int allow_write, int *out_var);
+int an_pred_implies_nonnil(Compiler *c, int pred, Scope *scope, const char *nm,
+                           int when_truthy, int allow_write);
 /* The edges an_value_dropped climbs: where a value is passed on to the
    statement or the block that holds it. */
 enum { AN_DROP_CLIMB = VPS_ALL };
@@ -286,6 +294,7 @@ int an_ty_holds_nil(TyKind t);
    a `**x` left whole, or one an RBS signature pins? */
 int pm_param_kept(const Scope *ms, const LocalVar *lv);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
+int main_ivar_seeded_before_methods(Compiler *c, const char *name);
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
@@ -394,6 +403,9 @@ int struct_aset_may_reach(Compiler *c, int id);
 /* Whether an index argument is a Range: a slice, not one element. */
 int an_range_index(Compiler *c, int n);
 int an_in_def_self(Compiler *c, int n);
+/* Is node `block` the block of a builtin iterator's call that runs it with the self around the call, so no
+   instance_eval, define_method or method of the program's can give it another (analyze_util.c)? par: the parent map. */
+int an_iter_block_keeps_self(const NodeTable *nt, const int *par, int block);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
 int yield_in_result_position(Compiler *c, int id);
@@ -856,6 +868,7 @@ int ret_seed_holds(Compiler *c, Scope *s, TyKind r);
 int replaced_ret_seed_gives_way(Compiler *c, int si);
 void apply_inline_rbs(Compiler *c);
 void apply_rbs_seeds(Compiler *c, const char *path);
+int pdl_is_absent_marker(const NodeTable *nt, int v);  /* the Symbol an omitted argument leaves for a default the body runs */
 void apply_seed_family_returns(Compiler *c);
 int inline_rbs_has_errors(const Compiler *c);
 void check_rbs_obj_array_seeds(Compiler *c);
@@ -991,6 +1004,7 @@ int respond_to_missing_reaches(Compiler *c, int cls);
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
 int respond_to_missing_answers(Compiler *c, int id, int cls);
 int exc_has_nonstring_msg_override(Compiler *c);                 /* call_plan.c */
+int exc_has_nonstring_inspect_override(Compiler *c);             /* call_plan.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */
@@ -1262,6 +1276,7 @@ int an_class_includes_enumerable(Compiler *c, int ci);
 int an_enum_reaches(Compiler *c, int ci);   /* analyze_enum.c: ...through a superclass or a mixin too; -1 where it may */
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
+int desugar_enumerable_via_to_a_settled(Compiler *c);
 int desugar_public_method(Compiler *c);
 int desugar_lister_flag_arg(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
@@ -1287,6 +1302,7 @@ int super_passes_copy_original(Compiler *c, int id, const char *param);
 int desugar_kw_init_zsuper(Compiler *c);
 int desugar_kw_init_hash_new(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
+int desugar_json_generate_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
 int desugar_bare_sg_reader_calls(Compiler *c);
 int desugar_ie_bare_object_calls(Compiler *c);
@@ -1323,6 +1339,8 @@ int desugar_path_exception_reopens(Compiler *c);
 void desugar_hook_param_defs(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
+int desugar_core_body_calls(Compiler *c);
+int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
@@ -1379,6 +1397,8 @@ int desugar_errpos_gvar(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
+int desugar_self_accessors(Compiler *c);
+void mark_self_accessors(Compiler *c);
 int desugar_protocol_readers(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
 void desugar_builtin_subclasses_include(Compiler *c);
@@ -1562,6 +1582,10 @@ void lower_finish(Compiler *c, LowerCtx *lc);   /* frees; under the check, repor
 /* the rows' functions, in the files that own the rewrites */
 LowerFn desugar_nil_block_arg_at, desugar_nil_block_arg_left;               /* analyze_desugar.c */
 LowerFn desugar_guarded_include_at, desugar_guarded_include_left;         /* analyze_desugar.c */
+/* the def, class, module or file whose locals node id names, by the parent map par (analyze_desugar_sce.c) */
+int dmu_local_frame(const NodeTable *nt, const int *par, int id);
+/* does every read of constant name that finds one find the builtin's class, reopened or not (analyze_elab.c)? */
+int elab_const_stays_builtin(Compiler *c, const char *name);
 LowerFn desugar_undef_rescued_at, desugar_undef_rescued_left;           /* analyze_desugar_sce.c */
 LowerFn desugar_const_local_mixin_at, desugar_const_local_mixin_left;     /* analyze_desugar_sce.c */
 /* A def made for a builtin class's reopening named cn after the step ran (a
@@ -1983,6 +2007,7 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
 int desugar_define_method_block_given(Compiler *c);
 int desugar_held_const_get(Compiler *c);
 int desugar_unused_block_arg(Compiler *c);
+int desugar_class_value_unused_block(Compiler *c);
 int desugar_unpack_block(Compiler *c);
 int desugar_interp_reopened_to_s(Compiler *c);
 int desugar_interp_elided_to_s(Compiler *c);
@@ -2303,6 +2328,7 @@ int kwh_arg_param(Compiler *c, Scope *m, int pos_argc);
 
 /* --ext-entry designations (see codegen_internal.h / ext-design.md) */
 extern const char *g_ext_entries;
+TyKind ext_param_scalar(const LocalVar *lv);   /* the number or bool a host's argument is held as, else TY_UNKNOWN */
 void ext_entries_each(void (*f)(const char *cls, const char *meth, void *ud), void *ud);   /* each --ext-entry: Module, method */
 extern const char *g_ext_classes;
 

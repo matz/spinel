@@ -1,0 +1,38 @@
+[NameError, "undefined local variable or method 'only_re_pub' for an instance of Plain"]
+[NameError, "undefined local variable or method 'only_re_pub' for main"]
+[:plain_mm, :only_re_pub, []]
+[:plain_mm, :only_re_pub, []]
+[NoMethodError, "undefined method 'only_re_pub' for an instance of Plain"]
+[:se_mm, :only_re_pub, []]
+:re
+:re
+[NameError, "undefined local variable or method 'only_re_pub' for an instance of Plain"]
+:re
+:re
+[:plain_mm, :only_re_pub, []]
+7
+{a: 1}
+[TypeError, "can't convert Plain into Hash"]
+30
+[TypeError, "no implicit conversion of Plain into Integer"]
+[[:[]=, [0, 99]]]
+[:nm, NoMethodError, :only_re_pub]
+[:nm, NoMethodError, :only_re_pub]
+[:nm, NoMethodError, :only_re_pub]
+[:nm, NoMethodError, :only_re_pub]
+[:typed_method, NoMethodError, :only_re_pub]
+[:typed_umethod, NoMethodError, :only_re_pub]
+[:typed_cls, NoMethodError, :only_re_pub]
+[:const_cls, NoMethodError, :only_re_pub]
+:re
+[:ie_int, NameError, :only_re_pub]
+[:ie_str, NameError, :only_re_pub]
+[:ie_obj, NameError, :only_re_pub]
+[:ie_obj_loc, NameError, :only_re_pub]
+[:ie_make_int, NameError, :only_re_pub]
+:re
+:own
+[:poly_ie, NameError, :only_re_pub]
+[:poly_ie, NameError, :only_re_pub]
+[:poly_ie, NameError, :only_re_pub]
+[:poly_ie, NameError, :only_re_pub]

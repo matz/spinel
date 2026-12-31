@@ -3201,6 +3201,14 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
         return 1;
       }
     }
+    /* `$. = n` as a value: n, after the write sets $. and ARGF's count */
+    if (nt_name_is(nt, id, SYM_GVAR_LINENO)) {
+      int lv = nt_ref(nt, id, "value");
+      buf_puts(b, "sp_set_last_lineno(");
+      if (lv >= 0) emit_int_expr(c, lv, b); else buf_puts(b, "0");
+      buf_puts(b, ")");
+      return 1;
+    }
     /* `$0 = v` as a value: the program name after the write */
     if (nm && is_program_name_global(nm)) {
       /* a String value is the expression's value; $0 holds a frozen copy */
@@ -3306,6 +3314,8 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       {"$$",     "((sp_int)getpid())",       SC_RAW},
       {"$;",     "0",                        SC_RAW},
       {"$,",     "0",                        SC_RAW},
+      {"$.",     "sp_last_lineno",           SC_RAW},   /* the line number of the last line a reader took */
+      {"$<",     "(&sp_argf_obj)",           SC_RAW},   /* ARGF's object, whatever a program's ARGF constant holds */
     };
     if (EMIT_SCOPED_CONST(gvar_rows, nm, b)) return 1;
     if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }

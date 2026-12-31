@@ -17720,11 +17720,12 @@ static TyKind infer_gvar_read(Compiler *c, const NodeTable *nt, int id) {
         sp_streq(nm, "$&") || sp_streq(nm, "$`") || sp_streq(nm, "$'") || sp_streq(nm, "$+"))
       return TY_STRING;
     if (sp_streq(nm, "$?")) return TY_PROCESS_STATUS;
-    if (sp_streq(nm, "$$")) return TY_INT;
+    if (sp_streq(nm, "$$") || sp_streq(nm, "$.")) return TY_INT;
     if (is_loaded_features_global(nm) || is_load_path_global(nm)) return TY_STR_ARRAY;
     if (is_errinfo_gvar_name(nm)) return TY_EXCEPTION;
     if (sp_streq(nm, "$;") || sp_streq(nm, "$,")) return TY_NIL;
     if (sp_streq(nm, "$~")) return TY_MATCHDATA;
+    if (sp_streq(nm, "$<")) return TY_ARGF;
   }
   const char *rn = NULL;
   LocalVar *lv = infer_gvar_slot(c, nt, id, &rn);

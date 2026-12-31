@@ -3888,9 +3888,9 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       free(obj.p);
       return 1;
     }
-    buf_puts(b, "((void)fputs(sp_poly_to_s(");
+    buf_puts(b, "((void)sp_print_str_bin(sp_poly_to_s(");
     emit_boxed(c, recv, b);
-    buf_puts(b, "), stdout))");
+    buf_puts(b, ")))");
     return 1;
   }
   if ((ty_builtin_ivar_less(rt) || is_bivar_access(name)) && cplan_core_method(c, id, CORE_OBJECT, name) < 0 &&

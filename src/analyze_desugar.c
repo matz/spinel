@@ -66842,7 +66842,8 @@ static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, Ty
 }
 /* May a method of the program's own be the one a call of nm on a value of type rt, or its rewrite to the name `to`,
    runs? (the rewrite runs on a Module alone: a boxed value is tested ahead of it) */
-static int cvce_own_eval(const NodeTable *nt, int n0, const char *nm, const char *to, TyKind rt, EvalDefs *own) {
+static int cvce_own_eval(const NodeTable *nt, int id, int n0, const char *nm, const char *to, TyKind rt, EvalDefs *own) {
+  if (nt_int(nt, id, "oce_builtin", 0)) return 0;   /* (Module's: desugar_own_class_eval) */
   return (rt == TY_CLASS ? program_evals_class(nt, n0, nm, own) : program_defines_eval(nt, n0, nm, own)) ||
          program_evals_class(nt, n0, to, own);
 }
@@ -66888,7 +66889,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
       const char *to = exec ? "instance_exec" : "instance_eval";
       TyKind rt = infer_type(c, r);
-      if (cvce_own_eval(nt, n0, nm, to, rt, &own_eval)) continue;
+      if (cvce_own_eval(nt, id, n0, nm, to, rt, &own_eval)) continue;
       if ((rt != TY_CLASS && rt != TY_POLY) || (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r))) continue;
       int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
       if (pp > 0) continue;
@@ -66906,7 +66907,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (sce_defines(nt, body)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
     TyKind rt = infer_type(c, r);
-    if (cvce_own_eval(nt, n0, nm, to, rt, &own_eval)) continue;
+    if (cvce_own_eval(nt, id, n0, nm, to, rt, &own_eval)) continue;
     if (rt != TY_CLASS && rt != TY_POLY) continue;
     if (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r)) continue;
     if (rt == TY_POLY) {
@@ -67988,6 +67989,127 @@ static int oce_def_elsewhere(HdCtx *h, const char *nm) {
   }
   return 0;
 }
+/* Has every def of nm the program writes its place on the singleton side of a class, or in a module no class includes? */
+static int oce_defs_class_side(HdCtx *h, const char *nm) {
+  const NodeTable *nt = h->nt;
+  if (oce_def_elsewhere(h, nm) || program_defines_name(nt, h->n0, "equal?")) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (d >= h->n0) break;
+    if (!hd_named(nt, d, nm) || nt_ref(nt, d, "receiver") >= 0) continue;
+    int o = h->parent[h->parent[d]];
+    if (nt_kind(nt, o) == NK_SingletonClassNode) continue;
+    if (nt_kind(nt, o) != NK_ModuleNode || !h->qn[o]) return 0;
+    for (int id = 0; id < h->n0; id++) {
+      const char *w = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+      if (!w || (!sp_streq(w, "include") && !sp_streq(w, "prepend"))) continue;
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      for (int a = 0; a < an; a++) {
+        const char *m = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? hd_class_named(h, av[a]) : NULL;
+        if (!m || sp_streq(m, h->qn[o])) return 0;
+      }
+    }
+  }
+  return 1;
+}
+/* May the def under n, whose block parameter is bp (NULL for none, "" for a bare `&`), run, keep or ask for the block it
+   is called with? */
+static int oce_uses_block(const NodeTable *nt, int n, const char *bp) {
+  static const char *const asks[] = { "block_given?", "iterator?", "binding", "eval", "proc", "lambda", NULL };
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  const char *nm = nt_str(nt, n, "name");
+  if (k == NK_YieldNode || k == NK_ForwardingParameterNode || k == NK_SuperNode || k == NK_ForwardingSuperNode ||
+      (k == NK_CallNode && nm && str_in(nm, asks)) || (k == NK_LocalVariableReadNode && nm && bp && sp_streq(nm, bp)) ||
+      (k == NK_BlockArgumentNode && nt_ref(nt, n, "expression") < 0)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) if (oce_uses_block(nt, ch, bp)) return 1;
+  return 0;
+}
+static int oce_takes_block(const NodeTable *nt, int def) {
+  int ps = nt_ref(nt, def, "parameters"), b = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  return oce_uses_block(nt, def, b >= 0 ? nt_str(nt, b, "name") : NULL);
+}
+/* r, a local's read, as the argument of each equal? under n */
+static void oce_test_args(NodeTable *nt, int n, int r) {
+  if (nt_kind(nt, n) == NK_CallNode) {
+    int x = nt_clone_subtree(nt, r);
+    nt_node_set_arr(nt, nt_ref(nt, n, "arguments"), "arguments", &x, 1);
+    return;
+  }
+  oce_test_args(nt, nt_ref(nt, n, "left"), r);
+  oce_test_args(nt, nt_ref(nt, n, "right"), r);
+}
+/* Call id of nm on a receiver only the run gives, a class with a def of nm of its own or another value:
+ *
+ *   o.class_eval { }     -> (r = o; K.equal?(r) || L.equal?(r) ? r.__spinel_own_class_eval : r.class_eval { })
+ *
+ * K and L are the classes that answer nm themselves, by a def that uses no block; the second call is Module's
+ * (oce_builtin). */
+static int oce_split(HdCtx *h, int id, const char *nm) {
+  NodeTable *nt = h->nt;
+  char own[64], test[2048] = "";
+  int len = 0, n = 0, blk = nt_ref(nt, id, "block");
+  snprintf(own, sizeof own, "__spinel_own_%s", nm);
+  int in = h->parent[id];
+  while (in >= 0 && nt_kind(nt, in) != NK_DefNode) in = h->parent[in];
+  int held = in >= 0;   /* (by a method, which may run after a def written below it) */
+  /* (`&expr` runs expr in either arm: only a block or a local's Proc is dropped) */
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, blk, "expression")) != NK_LocalVariableReadNode) return 0;
+  for (int pass = 0; pass < 2 && pass <= n; pass++)
+    for (int k = 0; k < h->n0; k++) {
+      if (!h->qn[k]) continue;
+      int seen = 0;
+      for (int j = 0; j < k && !seen; j++) seen = h->qn[j] && sp_streq(h->qn[j], h->qn[k]);
+      if (seen) continue;
+      OceDefs o;
+      const char *who = NULL;
+      int sg = 0, f = oce_find(h, h->qn[k], nm, &o, &who, &sg);
+      if (!f || (f > 0 && !held && qc_written_before(nt, id, o.def))) continue;   /* (Module's still ahead of the def) */
+      if (!pass) {
+        /* (a def that takes the block would have it run on two selves: left to the call as it is) */
+        if (f < 0 || o.off || oce_takes_block(nt, o.def) || oce_chain_words(h, h->qn[k], who, nm, NULL, o.def)) return 0;
+        len += snprintf(test + len, sizeof test - (size_t)len, "%s::%s.equal?(0)", n++ ? " || " : "", h->qn[k]);
+        if (len >= (int)sizeof test - 1) return 0;
+        continue;
+      }
+      if (!nt_int(nt, o.def, "oce_alias", 0)) {
+        nt_node_set_int(nt, o.def, "oce_alias", 1);
+        o.own = own;
+        oce_class_defs(h, who, nm, sg, &o);
+      }
+      oce_chain_words(h, h->qn[k], who, nm, own, o.def);
+    }
+  char text[2400], vn[48];
+  snprintf(text, sizeof text, "if %s then 1 else 2 end", test);
+  int x = n ? hd_import(h, text, id) : -1, r = nt_ref(nt, id, "receiver");
+  if (x < 0) return 0;
+  /* (a local is read again, any other receiver kept in one) */
+  int w = -1;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode) {
+    snprintf(vn, sizeof vn, "__spinel_oce_%d", id);
+    w = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
+    nt_node_set_str(nt, w, "name", vn);
+    nt_node_set_ref(nt, w, "value", r);
+    r = fwd_new_node_like(nt, id, "LocalVariableReadNode");
+    nt_node_set_str(nt, r, "name", vn);
+  }
+  oce_test_args(nt, nt_ref(nt, x, "predicate"), r);
+  int arm[2] = { nt_ref(nt, x, "statements"), nt_ref(nt, nt_ref(nt, x, "subsequent"), "statements") };
+  for (int i = 0; i < 2; i++) {
+    int call = nt_clone_subtree(nt, id);
+    nt_node_set_ref(nt, call, "receiver", nt_clone_subtree(nt, r));
+    nt_node_set_int(nt, call, i ? "oce_builtin" : "oce_own", 1);
+    if (i) nt_mark_builtin_call(nt, call);
+    if (!i) nt_node_set_str(nt, call, "name", own);
+    if (!i) nt_node_set_ref(nt, call, "block", -1);
+    nt_node_set_arr(nt, arm[i], "body", &call, 1);
+  }
+  int body = fwd_new_node_like(nt, id, "StatementsNode"), st[2] = { w, x };
+  nt_node_set_arr(nt, body, "body", w < 0 ? st + 1 : st, w < 0 ? 1 : 2);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  return 1;
+}
 int desugar_own_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, any = 0, changed = 0;
@@ -68003,7 +68125,13 @@ int desugar_own_class_eval(Compiler *c) {
   for (int id = 0; id < n0 && h.qn; id++) {
     int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     const char *nm = nt_str(nt, id, "name");
-    if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r)) || !is_eval_exec_family(nm) || nt_ref(nt, id, "block") < 0) continue;
+    if (r < 0 || !nm || !is_eval_exec_family(nm) || nt_ref(nt, id, "block") < 0) continue;
+    if (!nt_is_const_ref_kind(nt_kind(nt, r))) {
+      /* (a call in another's block, copied with it, is split in each copy's place: the outer one first is left alone) */
+      if (nt_kind(nt, r) != NK_SelfNode && !nt_safe_nav(nt, id) && program_defines_name(nt, n0, nm) && oce_defs_class_side(&h, nm))
+        changed |= oce_split(&h, id, nm);
+      continue;
+    }
     const char *full = hd_class_named(&h, r);
     OceDefs o;
     const char *who = NULL;

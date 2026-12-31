@@ -1271,11 +1271,8 @@ int cplan_targets_unsettled(void);
 int cplan_targets_has(Compiler *c, int id, int mi);
 /* The method the implied call `name` node id makes on operand op runs on
    an instance of cls (side 0; CT_CMETHOD its class object, CT_OWN its own
-   method, CT_TOP the top-level function of the name, cls not read; CIT_TABLE
-   the table's method alone: no undef the record proves, no version, which
-   is what a reader answered before the plan asked at its node, until step 4
-   plans its row): the
-   version the record proves there where a row of tools/implied_calls.yml is planned for the call (a multiple assignment's
+   method, CT_TOP the top-level function of the name, cls not read):
+   the version the record proves there where a row of tools/implied_calls.yml is planned for the call (a multiple assignment's
    to_ary of its value), else an entry whose every state finds a method;
    anything else the table's method (*ml ML_TABLE, or ML_METHOD where the
    name has one version), so a reader of the implied call asks here and
@@ -1283,8 +1280,6 @@ int cplan_targets_has(Compiler *c, int id, int mi);
    -1 with ML_NONE where the table has no method or an undef on the chain
    provably ran before the site (an undef the record cannot place there leaves
    the table's method, ML_TABLE). *ml may be NULL */
-/* A flag of cplan_implied_target's side alone (call_target does not read it): see there */
-enum { CIT_TABLE = 16384 };
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml);
 /* The method an implied `===` on an object of class cls runs (op the operand of the row at site: a `when` value, a
    pin, a pattern's value): the plan's `===`, else Kernel#===, which is rb_equal, so the class's `==` (*via_eq 1:
@@ -1392,6 +1387,9 @@ int cplan_type_made_to_ary(Compiler *c, TyKind at);
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */
 int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
+/* The same Array exclusion, but the table's method. Desugaring checks
+   its shape separately from the version that runs at the site. */
+int cplan_to_ary_table_method(Compiler *c, int site, int op, int cid);
 /* The method the builtin runs for node id on class ci: with name
    "initialize", the initialize Class#new runs when id (a `new` the
    program's `new` does not answer, a `raise K`) builds an instance of

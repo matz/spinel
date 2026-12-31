@@ -3053,6 +3053,11 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
       return table_param_int_returning(c, s, lv, nm, tw);
     }
   }
+  /* (in a caller the walk reached, a block's parameter, copied or not, is not proven by what the block is given;
+     nor is a Proc or a Method value other than a `method(:m)` above, whose answer the walk does not read: master
+     left such a relay's table boxed) */
+  if (tw->depth > 0 && ((is_local && table_arg_block_param_unproven(c, node)) || vt == TY_METHOD || vt == TY_PROC))
+    return 0;
   if (vt == TY_INT || vt == TY_INT_ARRAY || vt == TY_METHOD || vt == TY_PROC)
     return 1;
   /* a box is taken for a dispatch entry only as a parameter or a block's,

@@ -171,29 +171,79 @@ rl.hop2(2, "xyz")
 p rl.read(0) + rl.read(1), rl.read(2)
 
 # a block's boxed parameter handed on through relays: what the block is
-# given is not proven, so the String row stays a String
-class BlockRows
+# given is not proven, so the String row stays a String (each shape in its
+# own class, with a setter name used nowhere else)
+class BlockDirect
   def initialize = @t = [nil] * 2
-  def put(i, row) = @t[i] = row
-  def hop(i, row) = put(i, row)
+  def keep_blockdirect(i, row) = @t[i] = row
+  def hop(i, row) = keep_blockdirect(i, row)
   def relay(i, row) = hop(i, row)
   def pk(i) = i + 1
   def read(i) = @t[i][i]
 end
-br = BlockRows.new
+br = BlockDirect.new
 [[0, br.method(:pk)], [1, "xyz"]].each { |i, row| br.relay(i, row) }
 p br.read(0), br.read(1)
-bl = BlockRows.new
+class BlockLambda
+  def initialize = @t = [nil] * 2
+  def keep_blocklambda(i, row) = @t[i] = row
+  def hop(i, row) = keep_blocklambda(i, row)
+  def relay(i, row) = hop(i, row)
+  def pk(i) = i + 1
+  def read(i) = @t[i][i]
+end
+bl = BlockLambda.new
 put_on = ->(i, row) { bl.hop(i, row) }
 put_on.call(0, bl.method(:pk))
 put_on.(1, "xyz")
 p bl.read(0), bl.read(1)
-bc = BlockRows.new
+class BlockCopied
+  def initialize = @t = [nil] * 2
+  def keep_blockcopied(i, row) = @t[i] = row
+  def hop(i, row) = keep_blockcopied(i, row)
+  def relay(i, row) = hop(i, row)
+  def pk(i) = i + 1
+  def read(i) = @t[i][i]
+end
+bc = BlockCopied.new
 [[0, bc.method(:pk)], [1, "xyz"]].each { |i, row| x = row; bc.relay(i, x) }
 p bc.read(0), bc.read(1)
-ba = BlockRows.new
+class BlockArm
+  def initialize = @t = [nil] * 2
+  def keep_blockarm(i, row) = @t[i] = row
+  def hop(i, row) = keep_blockarm(i, row)
+  def relay(i, row) = hop(i, row)
+  def pk(i) = i + 1
+  def read(i) = @t[i][i]
+end
+ba = BlockArm.new
 [[0, ba.method(:pk)], [1, "xyz"]].each { |i, row| ba.relay(i, i > 5 ? nil : row) }
 p ba.read(0), ba.read(1)
+
+# a lambda handed through relays: what it answers is not proven
+class LambdaRows
+  def initialize = @t = [nil] * 2
+  def keep_lambdarows(i, row) = @t[i] = row
+  def hop(i, row) = keep_lambdarows(i, row)
+  def relay(i, row) = hop(i, row)
+  def pk(i) = i + 1
+  def read(i) = @t[i][i]
+end
+lr = LambdaRows.new
+lr.relay(0, lr.method(:pk))
+lr.relay(1, ->(i) { "xyz"[i] })
+p lr.read(0), lr.read(1)
+
+# a Method of a String-answering method, copied from a block parameter
+class MethodCopied
+  def initialize = @t = [[1, 2], nil]
+  def keep_copied(i, row) = @t[i] = row
+  def text(i) = "v#{i}"
+  def read(i) = @t[i][i]
+end
+mc = MethodCopied.new
+mc.method(:text).then { |row| x = row; mc.keep_copied(1, x) }
+p mc.read(0), mc.read(1)
 
 # a program's dig, which Hash#dig calls with what it holds
 class DigRows

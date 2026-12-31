@@ -24,7 +24,13 @@ static VALUE name_of(VALUE self, VALUE name) {
 }
 static VALUE literal(VALUE self, VALUE receiver) {
     (void)self;
-    return rb_funcall(receiver, rb_intern("area"), 0);
+    ID id, other, full, cached;
+    CONST_ID(id, "area");
+    CONST_ID_CACHE(other =, "area");
+    RUBY_CONST_ID(full, "area");
+    RUBY_CONST_ID_CACHE(cached =, "area");
+    if (id != other || id != full || id != cached) return Qnil;
+    return rb_funcall(receiver, id, 0);
 }
 static VALUE by_id(VALUE self, VALUE receiver, VALUE name) {
     (void)self;

@@ -1,0 +1,23 @@
+:base
+7
+7
+:base
+:base
+:own
+8
+8
+:own
+[:mm, :y]
+6
+6
+[:mm, :y]
+[:mm, :other]
+[:b, :own]
+3
+[:b, :own]
+3
+[3, [:b, :own]]
+[:b, :own]
+true
+6
+:base

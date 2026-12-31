@@ -1,0 +1,122 @@
+true
+true
+-3
+-3
+3
+[3, nil]
+3
+3
+false
+false
+3
+3.5
+[2, 1]
+nil
+[1, 2]
+3
+true
+true
+4
+4.5
+[2, 1, 1]
+nil
+[1, 2]
+4
+false
+false
+3
+3.5
+[2, 1]
+nil
+[1, 2]
+3
+true
+true
+-3
+-3
+3
+[3, nil]
+3
+3
+true
+true
+1
+1.5
+[1, 0]
+nil
+[0, 1]
+1
+[[0, 1], [2, 3], [4, 5]]
+[[4, 5]]
+[0, 1, 2]
+1
+0
+2
+1: ArgumentError invalid slice size
+2: ArgumentError invalid size
+3: [0, 1]
+4: TypeError no implicit conversion of String into Integer
+5: TypeError no implicit conversion from nil to integer
+6: [0, 1]
+7: TypeError no implicit conversion of true into Integer
+8: ArgumentError invalid slice size
+9: [[1], [2], [3]]
+10: TypeError no implicit conversion of String into Integer
+11: nil
+12: [[1, 7], [2, 8], [3, nil]]
+13: TypeError wrong argument type Integer (must respond to :each)
+8: ArgumentError invalid slice size
+9: [[3], [4]]
+10: TypeError no implicit conversion of String into Integer
+11: nil
+12: [[3, 7], [4, 8]]
+13: TypeError wrong argument type Integer (must respond to :each)
+14: [6, 7, 2.8]
+15: [2.0e+16, 2.0e+16, 7.0]
+16: [[[2, 8], 0], [[3, 7], [3, 5]], [nil, 0], [[2, nil], 0]]
+read
+[5, 1]
+[1, 5]
+[[5, 1], 1]
+[5, 1]
+[5, 1]
+[[5, 1]]
+nil
+[[5, 1], [6, 2]]
+nil
+[[5, 1], [6, 2]]
+5
+nil
+[nil, [5, 1], [6, 2], [7, 8]]
+nil
+18
+nil
+[[5, 1], [6, 2]]
+[nil, [7, 8]]
+Enumerator
+nil
+[[5, 1], [6, 2], nil, [7, 8]]
+plain
+[5, 1]
+[1, 5]
+[[5, 1], 1]
+[5, 1]
+[5, 1]
+[[5, 1]]
+[[5, 1], [6, 2]]
+[[5, 1], [6, 2]]
+5
+[nil, [5, 1], [6, 2], [7, 8]]
+18
+[[5, 1], [6, 2]]
+[nil, [7, 8]]
+Enumerator
+[[5, 1], [6, 2], nil, [7, 8]]
+[5, 6]
+[5, 6]
+[5]
+[:left, 1]
+[2, 1]
+[1, 2]
+[1, 2]
+:raised

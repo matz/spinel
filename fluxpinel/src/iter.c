@@ -101,6 +101,17 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p) {
     const sp_StrRange *g = (const sp_StrRange *)r.v.p;
     if (!g->first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    /* For one-byte ASCII endpoints the count is known without stepping
+       the range. A small Array costs less than the generator Fiber. */
+    if (g->last) {
+      const char *a = sp_srange_first(*g), *b = sp_srange_last(*g);
+      if (sp_str_byte_len(a) == 1 && sp_str_byte_len(b) == 1 &&
+          (unsigned char)*a < 128 && (unsigned char)*b < 128 && *b - *a + !g->excl <= 64) {
+        SP_GC_ROOT_RBVAL(r);
+        s->src = sp_box_poly_array(sp_srange_items_poly(*g));
+        return 1;
+      }
+    }
     r = s->src = sp_box_obj(g->last ? sp_srange_each(r) : sp_srange_endless_enum(r, 1), SP_BUILTIN_ENUMERATOR);
   }
   /* an Enumerator: its items, or one item at a time from a generator, so
@@ -663,6 +674,44 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   return 1;
 }
 
+/* A single element follows the live Array. Larger combinations use the
+   original elements even when the block changes the receiver. */
+static int fx_array_combination(sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  sp_int k = sp_poly_arg_int_chk(argv[0]);
+  sp_int n = sp_poly_length(r);
+  *out = r;
+  if (k < 0 || k > n) return 1;
+  if (k == 1) {
+    for (sp_int i = 0; i < sp_poly_length(r); i++) {
+      sp_PolyArray *row = sp_PolyArray_new();
+      SP_GC_ROOT(row);
+      sp_PolyArray_push(row, sp_poly_arr_get(r, i));
+      fx_y1(blk, sp_box_poly_array(row));
+      FX_STOP();
+    }
+    return 1;
+  }
+  sp_PolyArray *items = k ? fx_seq_array(r) : NULL;
+  SP_GC_ROOT(items);
+  sp_IntArray *at = sp_IntArray_new();
+  SP_GC_ROOT(at);
+  for (sp_int i = 0; i < k; i++) sp_IntArray_push(at, i);
+  for (;;) {
+    sp_PolyArray *row = sp_PolyArray_new();
+    SP_GC_ROOT(row);
+    for (sp_int i = 0; i < k; i++) sp_PolyArray_push(row, items->data[sp_IntArray_get(at, i)]);
+    fx_y1(blk, sp_box_poly_array(row));
+    FX_STOP();
+    /* Advance the rightmost index with room and reset the suffix. */
+    sp_int j = k - 1;
+    while (j >= 0 && sp_IntArray_get(at, j) == n - k + j) j--;
+    if (j < 0) return 1;
+    sp_int next = sp_IntArray_get(at, j) + 1;
+    for (sp_int i = j; i < k; i++) sp_IntArray_set(at, i, next++);
+  }
+}
+
 /* The methods of an Array or a Range that take a block. */
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
@@ -673,6 +722,20 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   sp_PolyArray *acc = NULL;
   SP_GC_ROOT(acc);
   int k;
+  if (FX_IS("cycle") && fx_is_array(r)) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+    const int endless = !argc || argv[0].tag == SP_TAG_NIL;
+    sp_int n = endless ? 1 : sp_poly_arg_int_chk(argv[0]);
+    while (n > 0 && sp_poly_length(r) > 0) {
+      for (sp_int i = 0; i < sp_poly_length(r); i++) {
+        fx_y1(blk, sp_poly_arr_get(r, i));
+        FX_STOP();
+      }
+      if (!endless) n--;
+    }
+    *out = sp_box_nil();
+    return 1;
+  }
   /* a beginless Range counts down from its end */
   if (argc == 0 && FX_IS("reverse_each") && fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) {
     const sp_Range *g = (const sp_Range *)r.v.p;
@@ -685,6 +748,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = r;
     return 1;
   }
+  if (FX_IS("combination") && fx_is_array(r)) return fx_array_combination(r, argc, argv, blk, out);
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
@@ -711,12 +775,45 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
     return 1;
   }
+  if (FX_IS("uniq!") && fx_is_array(r)) fx_array_mut(r);
+  if (FX_IS("uniq")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    if (fx_is_array(r) && sp_poly_length(r) < 2) {
+      *out = sp_box_poly_array(fx_seq_array(r));
+      return 1;
+    }
+    acc = sp_PolyArray_new();
+    sp_PolyPolyHash *seen = sp_PolyPolyHash_new();
+    SP_GC_ROOT(seen);
+    while (fx_seq_next(&s, &v)) {
+      y = fx_y1(blk, v);
+      FX_STOP();
+      /* A separate membership test would call hash twice for a new key. */
+      sp_int before = seen->len;
+      sp_PolyPolyHash_set(seen, y, sp_box_nil());
+      if (seen->len > before) {
+        if (sp_poly_is_pack(v)) v = sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v.v.p));
+        sp_PolyArray_push(acc, v);
+      }
+    }
+    *out = sp_box_poly_array(acc);
+    return 1;
+  }
   /* each_with_index, and Enumerator#with_index(offset) */
   if ((argc == 0 && FX_IS("each_with_index")) ||
       (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) {
     sp_int from = argc == 1 ? argv[0].v.i : 0;
     for (sp_int i = from; fx_seq_next(&s, &v); i++) { fx_y2(blk, v, sp_box_int(i)); FX_STOP(); }
     *out = fx_walk_answer(r, s.src);
+    return 1;
+  }
+  if (FX_IS("each_index") && fx_is_array(r)) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    for (sp_int i = 0; i < sp_poly_length(r); i++) {
+      fx_y1(blk, sp_box_int(i));
+      FX_STOP();
+    }
+    *out = r;
     return 1;
   }
   if (argc == 0 && FX_IS("reverse_each")) {
@@ -738,7 +835,13 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (k = fx_collector_kind(name))) {
-    acc = sp_PolyArray_new();
+    /* The block may break early or change the length during map. */
+    sp_int n = 0;
+    if (k == 1) {
+      if (s.hash) n = s.hash->len;
+      else if (fx_is_array(s.src)) n = sp_poly_length(s.src);
+    }
+    acc = sp_PolyArray_new_cap(n <= (1 << 20) ? n : 0);
     while (fx_seq_next(&s, &v)) {
       y = fx_y1(blk, v);
       FX_STOP();
@@ -1127,10 +1230,23 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   return 1;
 }
 
-/* String#each_char: one String per UTF-8 character. String#each_grapheme_cluster:
+/* String#each_char: one String per character. String#each_grapheme_cluster:
    one per match of \X (re.c). */
 static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
-  if (!fx_is_string(r) || argc != 0 || !blk) return 0;
+  if (!fx_is_string(r) || !blk) return 0;
+  if (FX_IS("each_byte")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    SP_GC_ROOT_RBVAL(r);
+    for (size_t i = 0;; i++) {
+      const char *s = sp_poly_recv_s(r, name);
+      if (i >= sp_str_byte_len(s)) break;
+      fx_y1(blk, sp_box_int((unsigned char)s[i]));
+      FX_STOP();
+    }
+    *out = r;
+    return 1;
+  }
+  if (argc) return 0;
   if (!FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
   SP_GC_ROOT_RBVAL(r);
   /* scrub { |bad| } and scrub! { }: the block answers the replacement of
@@ -1188,16 +1304,8 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
      length is the byte length, as a String can hold a NUL */
   for (size_t i = 0; i < sp_str_byte_len(sp_poly_recv_s(r, name));) {
     const char *s = sp_poly_recv_s(r, name);
-    size_t n = sp_str_byte_len(s), k = 1;
-    if (!sp_str_is_binary(s))
-      while (i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
-    char *c = sp_str_alloc(k);
-    memcpy(c, s + i, k);
-    c[k] = 0;
-    sp_str_bin_like(s, c);
-    fx_y1(blk, sp_box_str_new(c));
+    fx_y1(blk, sp_box_str_new(sp_str_char_step(s, sp_str_byte_len(s), &i)));
     FX_STOP();
-    i += k;
   }
   *out = r;
   return 1;
@@ -2511,6 +2619,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                /* max of a Range that leaves its end out: the last element of the walk */
                (FX_IS("max") && g->excl && g->last.tag != SP_TAG_NIL);
   if (!listed) return 0;
+  if (blk && FX_IS("uniq")) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
   sp_RbVal av = sp_box_poly_array(fx_orange_array(r));
   SP_GC_ROOT_RBVAL(av);
   /* to_a and entries: the table has rows for them, which find succ only
@@ -2589,20 +2698,22 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+  const int range = r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id);
+  if (range && (fx_range_to_set(r, name, argc, blk, out) || fx_orange_core(r, name, argc, argv, blk, out))) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
-  if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-  /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
-  if (blk && argc == 0 && FX_IS("each") &&
-      (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
-    return 1;
-  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
-              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
-      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
-    return 1;
-  if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
-  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR) {
+    /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
+    if (blk && argc == 0 && FX_IS("each") &&
+        (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
+      return 1;
+    if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+                (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+        fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+      return 1;
+    if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
+    if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+    if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  }
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
     SP_GC_ROOT_RBVAL(r);
@@ -2623,9 +2734,9 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (!blk)
     return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
            fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
-           fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
-           fx_range_via_array(r, name, argc, argv, NULL, out) || fx_seq_pattern(r, name, argc, argv, out);
-  if (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out)) return 1;
+           (range && (fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
+                      fx_range_via_array(r, name, argc, argv, NULL, out))) || fx_seq_pattern(r, name, argc, argv, out);
+  if (range && (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out))) return 1;
   if (argc == 0 && FX_IS("tap")) {
     fx_y1(blk, r);
     FX_STOP();
@@ -2724,7 +2835,7 @@ static sp_RbVal fx_curry_proc(sp_RbVal fn, sp_PolyArray *args, sp_int arity, int
 }
 
 static sp_RbVal fx_curry_step(void *ctx, int argc, sp_RbVal *argv) {
-  L.kwhash = NULL;   /* (keywords are a last positional Hash here) */
+  L.kwhash = L.kwnone = NULL;   /* (keywords are a last positional Hash here) */
   fx_flagged_kw = NULL;
   FxCurry *c = (FxCurry *)ctx;
   SP_GC_ROOT(c);
@@ -2749,7 +2860,7 @@ static void fx_compose_scan(void *p) {
 static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
   FxCompose *c = (FxCompose *)ctx;
   SP_GC_ROOT(c);
-  fx_flagged_kw = NULL;
+  fx_flagged_kw = L.kwnone = NULL;
   sp_RbVal v = fx_send(c->first, "call", argc, argv);
   SP_GC_ROOT_RBVAL(v);
   return fx_send(c->second, "call", 1, &v);
@@ -3265,6 +3376,7 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   fx_flagged_kw = NULL;   /* (as in CRuby, kept keywords do not go through a Method) */
+  L.kwnone = NULL;        /* (nor does an empty `**h`) */
   if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
   const char *mn = sp_sym_to_s(mv->name);
   /* respond_to_missing? of Kernel, false for each receiver: a call by name

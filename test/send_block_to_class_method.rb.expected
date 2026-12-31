@@ -1,0 +1,19 @@
+"zed!"
+2
+5
+"zed!"
+"zed!"
+[:one, 1]
+[[1, 2], 3]
+"zed!"
+2
+5
+"zed!"
+2
+8
+:still
+2
+:still
+0
+3
+undefined method 'zed' for class Run

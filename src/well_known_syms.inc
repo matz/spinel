@@ -195,6 +195,7 @@
   X(SYM_GVAR_ZERO, "$0") \
   X(SYM_GVAR_TILDE, "$~") \
   X(SYM_GVAR_BANG, "$!") \
+  X(SYM_GVAR_LINENO, "$.") \
   X(SYM_U_SELF, "__self") \
   X(SYM_U_ENUM_TO_A, "__enum_to_a") \
   X(SYM_U_IE_BIND, "__ie_bind") \

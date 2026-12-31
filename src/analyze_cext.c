@@ -46,6 +46,10 @@ static void symbol(Buf *b, const char *s) {
   }
   buf_puts(b, "'");
 }
+static void name_add(char ***names, int *count, const char *name) {
+  *names = sp_xrealloc(*names, sizeof(char *) * (size_t)(*count + 1));
+  (*names)[(*count)++] = name ? sp_xstrdup(name) : NULL;
+}
 static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity, const char *constant) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeTable *tmp = sp_parse_snippet(b->p ? b->p : "nil");
@@ -310,14 +314,18 @@ void desugar_cext_decls(Compiler *c) {
         }
         buf_puts(&b, ")\n");
         /* the bridge keeps the value of the constant Init bound it to, which this line defines */
-        if (boolean(c, site, av[2])) c->cext_extensions[ext].constants++;
+        if (boolean(c, site, av[2])) {
+          const char *key = strrchr(cn, ':');
+          name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key ? key + 1 : cn);
+        }
       } else if (sp_streq(name, "__cext_method")) {
         need(c, site, ac, 6);
         const char *cn = text(c, site, av[0]); (void)text(c, site, av[1]);
         const char *scope = text(c, site, av[2]), *vis = text(c, site, av[3]);
         arity = (int)integer(c, site, av[4]); slot = (int)integer(c, site, av[5]);
-        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots++)
+        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots)
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, text(c, site, av[1]));
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
         if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton"))
@@ -341,10 +349,11 @@ void desugar_cext_decls(Compiler *c) {
       } else if (sp_streq(name, "__cext_allocator")) {
         need(c, site, ac, 2); const char *cn = text(c, site, av[0]);
         int alloc = (int)integer(c, site, av[1]);
-        if (alloc != c->cext_extensions[ext].slots++) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        if (alloc != c->cext_extensions[ext].slots) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, NULL);
         int found = 0;
         for (int q = 0; q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn)) {
-          c->cext_classes[q].allocator = alloc; found = 1;
+          c->cext_classes[q].allocator = alloc; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
         buf_puts(&b, "nil");
@@ -380,7 +389,7 @@ void desugar_cext_decls(Compiler *c) {
         int r = boolean(c, site, av[2]), w = boolean(c, site, av[3]);
         if (r || w) { buf_printf(&b, "attr_%s ", r && w ? "accessor" : r ? "reader" : "writer"); symbol(&b, text(c, site, av[1])); }
         buf_puts(&b, "\nend\n");
-      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_extend")) {
+      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_prepend") || sp_streq(name, "__cext_extend")) {
         need(c, site, ac, 2); owner_open(c, site, &b, text(c, site, av[0]));
         const char *mod = text(c, site, av[1]); path(c, site, mod);
         buf_printf(&b, "%s %s\nend\n", name + 7, mod);
@@ -486,7 +495,8 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn = text(c, site, av[0]), *key = text(c, site, av[1]);
         path(c, site, cn); path(c, site, key);
         if (strstr(key, "::")) unsupported_feature(c, site, "C extension constant key must be a single name");
-        int idx = c->cext_extensions[ext].constants++;
+        int idx = c->cext_extensions[ext].constants;
+        name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key);
         if (!sp_streq(cn, "Object")) owner_open(c, site, &b, cn);
         /* BEGIN and END are keywords at the start of a statement. Give
            the imported assignment its recorded name after parsing. */
@@ -667,6 +677,8 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
+    /* The runtime supplies IO and File, and socket classes once socket is loaded. */
+    if (cid < 0 && cc->extension < 0 && io_family_name(cc->path)) continue;
     if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
     /* -2: the allocator is undefined, so instances come only from
      * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */
@@ -729,7 +741,8 @@ static void emit_missing_cext_send(Compiler *c, Buf *b) {
   for (int i = 0; i < count; i++) { emit_str_literal(b, names[i]); buf_puts(b, ",\n"); free(names[i]); }
   free(names);
   buf_puts(b, "NULL}; for (int i = 0; known[i]; i++) if (!strcmp(key, known[i]))\n"
-              "rb_bug(\"C extension called known method %s with uncompiled arity %d\", key, argc); }\n");
+              "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"C extension called %s with %d argument%s, \"\n"
+              "\"a call missing from the compiled send table\", key, argc, argc == 1 ? \"\" : \"s\")); }\n");
 }
 /* Stubs have ordinary call plans and representations; this table only adapts
  * the boxed external ABI to their permanently boxed parameters. */

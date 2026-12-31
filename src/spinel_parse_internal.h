@@ -101,6 +101,8 @@ struct PevCtx {
   int depth;              /* recursion guard (max 64) */
   int borrow_str;         /* borrow PM_STRING_NODE bytes (s + slen) without malloc */
   int pre_mode;           /* restrict evaluation to constant-guard node subset */
+  const unsigned char *own_calls;   /* [mv_call_index] the core methods the program defines itself (NULL: not asked) */
+  int own_call;           /* the evaluation ran one of them as the builtin */
 };
 
 void pev_bind(PevCtx *c, const char *name, Mv v);

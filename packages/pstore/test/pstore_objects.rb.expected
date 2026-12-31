@@ -1,0 +1,10 @@
+[]
+false
+#<struct Point x=1, y=2>
+1
+Account
+"ann"
+15
+[1, 2.5, nil, "x", :y, {k: [true]}]
+[:acct, :list, :origin]
+["a.store"]

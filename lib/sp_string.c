@@ -25,7 +25,7 @@ static int sp_bytes_ascii(const char *p, size_t n) {
    SP_STR_SIZE_ASCII7 records that every byte is ASCII. A splice preserves
    that proof only when the replacement and affected bytes are ASCII. An
    arbitrary splice leaves the next reader to check the resulting bytes. */
-static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v, size_t vl, int bin) {
+static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v, size_t vl, int bin, int v_usascii) {
   if (sp_String_is_immutable(s)) { sp_raise_frozen_str(s->data); return; }
   char *own = NULL;
   if ((uintptr_t)v >= (uintptr_t)s->data && (uintptr_t)v <= (uintptr_t)(s->data + s->len)) {
@@ -39,12 +39,15 @@ static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v,
   int ascii7 = nl == 0 ||
                (sp_str_is_ascii7(s->data) && sp_bytes_ascii(v, vl) && sp_bytes_ascii(s->data + b, e - b) &&
                 (b == 0 || o[b - 1] < 0x80) && (e == bl || o[e] < 0x80));
+  /* a US-ASCII String of ASCII that takes bytes above it is no longer one */
+  int retag = s->ascii_name && !v_usascii && !sp_bytes_ascii(v, vl) && sp_bytes_ascii(s->data, b) && sp_bytes_ascii(s->data + e, bl - e);
   if (!sp_fd_grow(s, (int64_t)nl)) { free(own); return; }
   char *d = s->data;
   memmove(d + b + vl, d + e, bl - e);
   memcpy(d + b, v, vl);
   s->len = (int64_t)nl; d[nl] = 0;
   free(own);
+  if (retag) s->ascii_name = 0;
   if (bin == 1) s->binary = 1;
   else if (bin == 0 && s->binary) { s->binary = 0; sp_str_as_text(d); }
   sp_fd_publish(s);
@@ -88,7 +91,7 @@ void sp_String_splice_chars(sp_String *s, sp_int from, sp_int n, const char *val
     for (sp_int k = n; k > 0 && e < bl; k--) e += sp_utf8_unit_len(d + e, bl - e);
     if (e > bl) e = bl;
   }
-  sp_String_splice_in(s, b, e, val, sp_str_byte_len(val), bin);
+  sp_String_splice_in(s, b, e, val, sp_str_byte_len(val), bin, sp_str_ascii_name(val));
 }
 /* String#bytesplice(start, len, val, vstart, vlen) in place: bytes
    start...start+len of s replaced by bytes vstart...vstart+vlen of val,
@@ -99,7 +102,8 @@ void sp_String_splice_bytes(sp_String *s, sp_int start, sp_int len, const char *
   if (SP_UNLIKELY(!s)) sp_nil_recv("bytesplice");
   if (!val) val = &("\xff" "")[1];
   int bin = sp_str_bytesplice_check(s->data, &start, &len, val, &vstart, &vlen);
-  sp_String_splice_in(s, (size_t)start, (size_t)(start + len), val + vstart, (size_t)vlen, keep_enc ? -1 : bin);
+  sp_String_splice_in(s, (size_t)start, (size_t)(start + len), val + vstart, (size_t)vlen, keep_enc ? -1 : bin,
+                      sp_str_ascii_name(val));
 }
 /* A match supplies a byte span in the pre-conversion String. The replacement
    may have changed the String, including the character boundaries at that span. */
@@ -116,7 +120,7 @@ void sp_String_splice_match(sp_String *s, sp_int start, sp_int len, const char *
     if (replacement == count) replacement = length - begin;
     count = length - begin;
   }
-  sp_String_splice_in(s, begin, begin + count, val, replacement, bin);
+  sp_String_splice_in(s, begin, begin + count, val, replacement, bin, sp_str_ascii_name(val));
 }
 /* String#replace(s): replace entire content. */
 void sp_String_replace(sp_String*s,const char*t){SP_GC_ROOT(s);SP_GC_ROOT_STR(t);if (SP_UNLIKELY(!s)) sp_nil_recv("replace"); if (!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}int64_t tl=(int64_t)strlen(t);if(!sp_fd_grow(s,tl))return;memcpy(s->data,t,tl);s->data[tl]='\0';s->len=tl;sp_fd_publish(s);}
@@ -315,6 +319,9 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
    the copy outside the heap lock and check for a peer's insertion when
    taking the lock again. */
 void sp_fstr_mark(sp_fstr_table *t) {
+  /* (an entry stays, so a table with no new one has nothing for a minor cycle) */
+  if (sp_gc_minor_keeps_marked() && t->marked == t->len) return;
+  t->marked = t->len;
   /* (read once: a mark adds no entry, and t could alias what it writes) */
   const char **tab = t->tab;
   size_t cap = t->cap;
@@ -429,7 +436,7 @@ sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const c
     c->tab = nt; c->cap = nc;
   }
   if (c->tab[id]) f = c->tab[id];   /* another thread's first */
-  else c->tab[id] = f;
+  else { c->tab[id] = f; c->added = 1; }
   SP_HEAP_UNLOCK();
   return f;
 }
@@ -439,6 +446,8 @@ sp_RbVal sp_sym_missing_name_in(sp_sym_name_cache *c, sp_fstr_table *t, const ch
   return sp_box_nullable_obj(sp_sym_name_handle_in(c, t, lits, (sp_sym)id), SP_BUILTIN_STRBUF);
 }
 void sp_sym_name_cache_mark(sp_sym_name_cache *c) {
+  if (sp_gc_minor_keeps_marked() && !c->added) return;
+  c->added = 0;
   sp_String **tab = c->tab;
   sp_int cap = c->cap;
   for (sp_int i = 0; i < cap; i++)

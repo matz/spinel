@@ -6080,6 +6080,12 @@ static int lr_path_sure(Compiler *c, int node) {
     if (kind == NK_ProgramNode) return a == nt_root(nt, 0);
     if (kind == NK_BeginNode && (nt_ref(nt, a, "rescue_clause") >= 0 || nt_ref(nt, a, "ensure_clause") >= 0)) return 0;
     if (kind == NK_BlockNode && a != node) {
+      /* (a class_eval's, which runs it once, where it stands) */
+      const char *en = par[a] >= 0 && nt_kind(nt, par[a]) == NK_CallNode ? nt_str(nt, par[a], "name") : NULL;
+      if (is_class_eval_family(en) && nt_ref(nt, par[a], "arguments") < 0 && !nt_safe_nav(nt, par[a]) && !elab_names_method(c, en)) {
+        a = par[a];
+        continue;
+      }
       int w = par[a] >= 0 ? par[par[a]] : -1;
       if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || class_def_body(nt, w) < 0 || class_def_body(nt, w) != nt_ref(nt, a, "body")) return 0;
       a = w;

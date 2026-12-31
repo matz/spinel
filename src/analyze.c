@@ -17412,7 +17412,8 @@ int demr_user_method_ignores_block(Compiler *c, int er) {
   if (ty_is_object(st)) {
     int cls = ty_object_class(st);
     int mi = call_target(c, er, cls, m, CT_METHODS, NULL);
-    if (mi >= 0) return !demr_def_takes_block(nt, c->scopes[mi].def_node);
+    /* (a super into Enumerable's makes an Enumerator that calls m again: the call with no block runs first) */
+    if (mi >= 0) return anh_has(&c->enum_again, m) || !demr_def_takes_block(nt, c->scopes[mi].def_node);
     /* (an attr_reader answers the Enumerator it holds) */
     for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent)
       if (name_list_has(c->classes[k].readers, c->classes[k].nreaders, m)) return 1;
@@ -17424,7 +17425,7 @@ int demr_user_method_ignores_block(Compiler *c, int er) {
   }
   for (int k = 0; k < c->nclasses; k++) {
     int mi = call_target(c, er, k, m, CT_OWN, NULL);
-    if (mi >= 0 && !demr_def_takes_block(nt, c->scopes[mi].def_node)) return 1;
+    if (mi >= 0 && (anh_has(&c->enum_again, m) || !demr_def_takes_block(nt, c->scopes[mi].def_node))) return 1;
   }
   return 0;
 }
@@ -17825,6 +17826,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   int gen = te_call(nt, grecv, nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
   nt_pass_flag_set(nt, gen, NT_PF_ENUM_STREAM_SPLIT);
   nt_set_send_blind(nt, gen, nt_send_blind(nt, id));   /* (a `__send__` reaches a private method in each arm too) */
+  if (nt_int(nt, id, "enum_walk_kept", 0)) nt_node_set_int(nt, gen, "enum_walk_kept", 1);
   if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, gen, "enum_copy", nt_int(nt, id, "enum_copy", -1));
   if (takes) nt_node_set_int(nt, gen, "enum_in_copy", (int)nt_int(nt, id, "enum_in_copy", -1));
   int *hcalls = sp_xmalloc(sizeof(int) * (size_t)narms);
@@ -18541,8 +18543,7 @@ static int desugar_native_open_none(Compiler *c) {
    A name File or IO answers itself, or one the program's reopening of the
    class or of an ancestor defines, keeps its call. 1 if any did. */
 static int desugar_io_enum_via_each(Compiler *c) {
-  static const char *const extra[] = { "tally", "lazy", "chunk", "minmax_by", "cycle", "drop_while", "take_while",
-                                       "grep", "grep_v", "collect_concat", "each_with_object", NULL };
+  static const char *const extra[] = { "lazy", "chunk", NULL };
   static const char *const blockless_enum[] = { "each_slice", "each_cons", "each_with_index", "each_with_object",
                                                 "lazy", "chunk_while", "slice_when", "chunk", NULL };
   static const char *const answers_self[] = { "each_slice", "each_cons", "each_with_index", "reverse_each", NULL };
@@ -27008,6 +27009,9 @@ int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
     return 1;
   }
   int row = nt_kind(nt, id) == NK_CallNode ? kwb_row(nt_str(nt, id, "name")) : -1;
+  /* (`clone(freeze: true)` of self, which the emitters read off a receiver) */
+  if (row >= 0 && nt_name_is(nt, id, SYM_CLONE) && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") >= 0)
+    nt_node_set_ref(nt, id, "receiver", nt_new_node(nt, "SelfNode"));
   if (row >= 0 && kwb_defined(nt, lc, kwb_rows[row][0])) row = -1;
   int an = row >= 0 ? nt_ref(nt, id, "arguments") : -1, n = 0, en = 0, args[16];
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -34900,6 +34904,95 @@ static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
   nt_pass_flag_set(nt, n, NT_PF_ENUM_SUPER);
 }
 
+/* Has class ci, or one below it, a method m of the program's (its own, or one it inherits)? An alias's Enumerator
+   calls the name the alias took, which without one is Enumerable's. */
+static int class_or_below_defines(Compiler *c, int ci, const char *m) {
+  int nd = 0, has = call_target(c, -1, ci, m, CT_METHODS | CT_SHARED, NULL) >= 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd && !has; i++) has = call_target(c, -1, ds[i], m, CT_METHODS | CT_SHARED, NULL) >= 0;
+  return has;
+}
+/* Does Enumerable's method mn, given argc arguments and no block, answer an Enumerator of its own call? */
+static int enum_blockless_enumerates(const char *mn, int argc) {
+  static const char *const none[] = { "each_with_index", "reverse_each", "find_index", "find_all", "select", "filter",
+    "filter_map", "reject", "collect", "map", "flat_map", "collect_concat", "partition", "group_by", "minmax_by",
+    "sort_by", "take_while", "drop_while", "find", "detect", "min_by", "max_by", NULL };
+  static const char *const one[] = { "each_with_object", "each_slice", "each_cons", "min_by", "max_by", "find", "detect", NULL };
+  const char *const *l = argc == 0 ? none : argc == 1 ? one : NULL;
+  for (; l && *l; l++) if (sp_streq(*l, mn)) return 1;
+  return 0;
+}
+/* Call n, a super into Enumerable's mn that hands on no block, as the Enumerator CRuby makes there, `to_enum(mn, arg)`,
+   which calls self's mn again with a block, the method the super stands in or one below it:
+     __sea = arg
+     Enumerator.new(-> { <n>.size }) { |__ey| mn(__sea) { |*__ev| __ey.yield(*__ev) } }
+   n's own Enumerator, which walks each, keeps the size. */
+static void enum_super_calls_again(Compiler *c, int id, int n, const char *mn) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc = 0; const int *av = nt_call_args(nt, n, &argc);
+  if (nt_ref(nt, n, "block") >= 0 || !enum_blockless_enumerates(mn, argc) ||
+      (argc && nt_is_nonpos_arg_kind(nt_kind(nt, av[0])))) return;
+  int base = nt->count, arg = argc ? av[0] : -1, hold = -1, si = c->nscope[id];
+  char held[64];
+  if (arg >= 0) {
+    snprintf(held, sizeof held, "__sea_%s", comp_node_tag(c, n));
+    scope_local_intern(&c->scopes[si], held);
+    hold = ast_lvar_write(nt, held, arg);
+    nt_node_set_ref(nt, n, "arguments", te_args1(nt, ast_lvar_read(nt, held)));
+  }
+  int inner = nt_clone_subtree(nt, n);
+  int sz = nt_new_node(nt, "LambdaNode");
+  nt_node_set_ref(nt, sz, "body", te_stmts1(nt, te_call(nt, inner, "size", -1, -1)));
+  int evrest = nt_new_node(nt, "RestParameterNode"); nt_node_set_str(nt, evrest, "name", "__ev");
+  int ps = nt_new_node(nt, "ParametersNode"); nt_node_set_ref(nt, ps, "rest", evrest);
+  int bp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, bp, "parameters", ps);
+  int step = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, step, "parameters", bp);
+  nt_node_set_ref(nt, step, "body", te_stmts1(nt, te_yield_step(nt)));
+  nt_node_set_str(nt, step, "enum_tramp", "1");
+  int again = te_call(nt, nt_new_node(nt, "SelfNode"), mn, arg >= 0 ? te_args1(nt, ast_lvar_read(nt, held)) : -1, step);
+  nt_set_ignore_visibility(nt, again, 1);
+  int walk = nt_new_node(nt, "BlockNode");
+  int ey = te_req_param(nt, "__ey"), wps = nt_new_node(nt, "ParametersNode"), wbp = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_arr(nt, wps, "requireds", &ey, 1);
+  nt_node_set_ref(nt, wbp, "parameters", wps);
+  nt_node_set_ref(nt, walk, "parameters", wbp);
+  nt_node_set_ref(nt, walk, "body", te_stmts1(nt, again));
+  int en = te_call(nt, te_const(nt, "Enumerator"), "new", te_args1(nt, sz), walk);
+  int shown = arg >= 0 ? ast_lvar_read(nt, held) : -1;
+  te_enum_shows_call(nt, en, mn, &shown, argc);
+  int body[2] = { hold >= 0 ? hold : en, en };
+  int st = ast_stmts(nt, body, hold >= 0 ? 2 : 1);
+  long long ln = nt_int(nt, n, "node_line", 0), fl = nt_int(nt, n, "node_file", 0);
+  nt_node_reset(nt, n, "ParenthesesNode");
+  if (ln) nt_node_set_int(nt, n, "node_line", ln);
+  if (fl) nt_node_set_int(nt, n, "node_file", fl);
+  nt_node_set_ref(nt, n, "body", st);
+  static const char *const own[] = { "__ey", "__ev" };
+  for (int i = 0; i < 2; i++) {
+    LocalVar *lv = scope_local_intern(&c->scopes[si], own[i]);
+    if (lv) lv->is_block_param = 1;
+  }
+  comp_stamp_nodes_from(c, base, id);
+  if (!anh_has(&c->enum_again, mn)) anh_add(&c->enum_again, sp_xstrdup(mn));
+}
+/* May the Enumerator of a blockless super in s call the method again (enum_super_calls_again)? Not in what stands behind
+   another method until that one's include or extend has run, which is Enumerable's own; nor in an object's own method,
+   which must stay one that is spliced in: its function hands a call ahead of its def or extend on only to a method
+   behind it of the same parameters, and has no other answer than NoMethodError. */
+static int super_may_call_again(Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && !s->super_behind && !c->classes[s->class_id].is_singleton_of &&
+         !(s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0)) && comp_enum_reaches(c, s->class_id);
+}
+/* Is blk, the block of a super in s, the method's own (`&`, or `&b` for its `&b`, never assigned)? */
+static int super_hands_own_block(Compiler *c, const Scope *s, int blk) {
+  const NodeTable *nt = c->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int x = nt_ref(nt, blk, "expression");
+  if (x < 0) return 1;
+  return nt_kind(nt, x) == NK_LocalVariableReadNode && s->blk_param && sp_streq(nt_str(nt, x, "name"), s->blk_param) &&
+         s->def_node >= 0 && !subtree_writes_var(c, nt_ref(nt, s->def_node, "body"), s->blk_param, VW_LOCAL);
+}
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self
    (CallPlan.bpath), is the builtin's own call on self: its name, with
@@ -35010,6 +35103,13 @@ static int super_one_keyword(Compiler *c, int id, const Scope *s, const char *mn
   comp_stamp_scope_from(c, base, id);
   return arysub_args(c, id, keep, n);
 }
+/* A super lowered to `self.clone(freeze: v)`, a v that is no literal: the sequence desugar_builtin_kwsplat, which ran
+   ahead of the lowering, checks a written call's keyword with */
+static void super_clone_keyword(Compiler *c, int id) {
+  int n0 = c->nt->count, orphan = kwb_clone_split(c, id, comp_scope_of(c, id));
+  comp_stamp_scope_from(c, n0, id);
+  if (orphan >= 0) nt_subtree_blank((NodeTable *)c->nt, orphan);
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -35061,6 +35161,11 @@ static void lower_builtin_supers(Compiler *c) {
     if (enum_super && defined_super_answered(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
+    /* (the method's own block, which it may have been given none of: the call with none is an Enumerator's) */
+    int calls_again = enum_super && !reopen_enum && !prog_enum && super_may_call_again(c, st) &&
+                      (enum_blockless_enumerates(mname, 0) || enum_blockless_enumerates(mname, 1)) &&
+                      (sp_streq(mname, comp_scope_user_name(st)) || class_or_below_defines(c, st->class_id, mname));
+    if (calls_again && super_hands_own_block(c, s, blk)) blk = -1;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave
        the `...`, the keywords among them, and the block, lower_super_call's) */
     unsigned sh = cplan_super_args_shape(c, id, s);
@@ -35096,8 +35201,9 @@ static void lower_builtin_supers(Compiler *c) {
     const char *rname = st->class_id >= 0 ? c->classes[st->class_id].name : NULL;
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
-    /* (String's line methods take their chomp written out, not from a `**k`) */
-    if (path == BSP_ARRAY && (sh & SAS_KW) && is_str_line_method(mname) && sp.bowner && sp_streq(sp.bowner, "String"))
+    /* (String's line methods take their chomp written out, not from a `**k`, and Object's clone its freeze) */
+    if ((path == BSP_ARRAY && (sh & SAS_KW) && is_str_line_method(mname) && sp.bowner && sp_streq(sp.bowner, "String")) ||
+        (path == BSP_OBJECT && (sh & SAS_KW) && is_clone_name(mname)))
       args = super_one_keyword(c, id, s, mname, args);
     if (!prep_init && !kfn && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
       assert(path != BSP_OBJECT);
@@ -35191,6 +35297,15 @@ static void lower_builtin_supers(Compiler *c) {
       }
       else if (path != BSP_PREPENDED) expand_static_splat_args(c, id, id + 1);
       arysub_keep_builtin_only(c, m0, mn);
+      if (path == BSP_OBJECT && is_clone_name(mn)) super_clone_keyword(c, id);
+    }
+    if (calls_again) {
+      int m1 = nt->count;
+      for (int n = id; n < m1; n = n == id ? pre : n + 1)
+        /* (not one a spread made the `itself` of its switch, which keeps the marks) */
+        if (nt_kind(nt, n) == NK_CallNode && lbs_named(nt, n, mn) && !sp_streq(nt_str(nt, n, "name"), "itself") &&
+            nt_pass_flag(nt, n, NT_PF_ENUM_SUPER) && cplan_builtin_call(c, n))
+          enum_super_calls_again(c, id, n, mn);
     }
     free(mn);
   }
@@ -36289,6 +36404,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("rf_raise_conditional", rf_raise_conditional(c));   /* a refine in a branch: NotImplementedError where it runs */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
   AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* define_method(:m) { it } -> { |_1| _1 } */
+  AN_STEP_V("desugar_errpos_gvar", desugar_errpos_gvar(c));   /* $@ -> $!&.backtrace */
   AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
@@ -36331,6 +36447,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_local_class_eval_recv", desugar_local_class_eval_recv(c));   /* t = [1, self][1]; t.module_eval { alias a b } -> self.module_eval { alias a b } */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
   AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* attr_reader :e; private :e if c -> def e = @e; private :e if c */
+  AN_STEP_V("desugar_object_named_attrs", desugar_object_named_attrs(c));   /* attr_reader :then -> def then = @then */
   AN_STEP_V("desugar_reopened_visibility_words", desugar_reopened_visibility_words(c));   /* class T; private :m; end, m inherited -> def m(a) = super; private :m */
   AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
   AN_STEP_V("desugar_toplevel_cond_extend", desugar_toplevel_cond_extend(c));   /* C.extend(M) if c (top level) -> class C; extend M; end if c */
@@ -38989,7 +39106,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_class_value_eval_blocks, ANPF_NONE),  /* c.instance_eval { cm; @civ } on a Class value -> self.cm; self.instance_variable_get(:@civ) */
   FP_MUT(desugar_main_singleton_calls, ANPF_NONE),  /* `to_s` on main: its singleton's, the builtin's */
   FP_TREE(desugar_bare_attr_method_obj),  /* method(:attr) in an instance method -> self.method(:attr) */
-  FP_TREE(desugar_bare_object_reopen_calls),  /* Object reopened: `helper` -> `self.helper` */
+  FP_MUT(desugar_bare_object_reopen_calls, ANPF_NONE),  /* Object reopened: `helper` -> `self.helper` */
   FP_MUT(desugar_bare_reopen_override_calls, ANPF_NONE),  /* reopened Array: `me` -> `self.me` */
   FP_TREE(desugar_descendant_reader_calls),
   FP_MUT(desugar_owned_require_loads, ANPF_NONE),  /* require(k) in a class with its own require -> the call */

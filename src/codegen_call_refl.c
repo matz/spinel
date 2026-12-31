@@ -735,8 +735,7 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
   int prot = 0, sg = 0;
   if (!object_method_list_form(name, &prot, &sg)) return 0;
   int all = an_object_methods_all_arg(c, -1, argc, argv);
-  int helper = sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-               sp_streq(name, "protected_methods");
+  int helper = !sg;
   if (all < 0 || (all == 1 && helper)) return 0;
   int tv = ++g_tmp, ta = ++g_tmp;
   char obj[24];
@@ -1100,8 +1099,7 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
   /* the builtin default of a boxed call beside a class's own `methods`
      (emit_poly_builtin_default): the list, for the receivers no arm took */
   if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
-      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "protected_methods")) &&
+      is_object_method_list(name) &&
       an_object_methods_all_arg(c, -1, argc, argv) == 1) cls = "";
   if (!cls) return 0;
   int form = value_methods_form(name), prot = form == 1;

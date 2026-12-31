@@ -41208,15 +41208,15 @@ static int lr_word_placed_node(Compiler *c, int node) {
   while (node >= 0 && node < np && elab_point_of(c, node).region < 0) node = par[node];
   return node >= 0 && node < np ? node : -1;
 }
-/* Is word node w a statement of a class method of class cls, outside any block, so it runs with cls or a subclass as
-   self? */
+/* Is word node w in a class method of class cls, outside any block or only in iterator blocks that keep self
+   (an_iter_block_keeps_self), so it runs with cls or a subclass as self? */
 static int lr_word_in_class_method(Compiler *c, const int *par, int np, int cls, int w) {
   const Scope *s = comp_scope_of(c, w);
   if (!s || !s->is_cmethod || s->class_id != cls) return 0;
   for (int a = w; a >= 0 && a < np; a = par[a]) {
     NodeKind k = nt_kind(c->nt, a);
     if (k == NK_DefNode) return a == s->def_node;
-    if (k == NK_BlockNode || k == NK_LambdaNode) return 0;
+    if (k == NK_LambdaNode || (k == NK_BlockNode && !an_iter_block_keeps_self(c->nt, par, a))) return 0;
   }
   return 0;
 }
@@ -41307,7 +41307,8 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     LoadPoint end = { -1, -1, -1 };
     if (!word || lr_word_overridden(c, h->a, word, end, NULL, NULL) != ELAB_NO ||
         lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
-        (skip && lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO)) return;
+        (skip && (lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), end, NULL, NULL) != ELAB_NO ||
+                  lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO))) return;
   }
   h->forward_owner = owner;
   int inherited = ELAB_YES;

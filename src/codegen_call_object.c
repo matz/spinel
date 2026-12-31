@@ -1492,7 +1492,7 @@ static int stringio_copy_def(Compiler *c, int s, int k, const char *const hooks[
 static const char *stringio_sub_copy_refusal(Compiler *c, int id, int cid, const char *name, int argc) {
   int root = c->classes[cid].nsub_root - 1;
   if (root < 0 || root == cid || !sp_streq(c->classes[root].name, "StringIO")) return NULL;
-  const char *hooks[2] = { sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", "initialize_copy" };
+  const char *hooks[2] = { is_clone_name(name) ? "initialize_clone" : "initialize_dup", "initialize_copy" };
   int own[2], odef[2];
   for (int h = 0; h < 2; h++) own[h] = stringio_copy_hook_fn(c, id, cid, hooks[h], &odef[h]);
   for (int d = 0; d < c->nclasses; d++) {
@@ -1552,7 +1552,7 @@ void check_stringio_sub_copy(Compiler *c, int id, int cid, const char *name, int
    does nothing. */
 void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, int ts, int td, int tz, Buf *b) {
   int defcls = -1, pi;
-  int ic = cplan_copy_hook_fn(c, id, cid, sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", &defcls);
+  int ic = cplan_copy_hook_fn(c, id, cid, is_clone_name(name) ? "initialize_clone" : "initialize_dup", &defcls);
   if (ic < 0) return;
   Scope *m = &c->scopes[ic];
   LocalVar *original = arm_arg_local(c, m, &pi);
@@ -1652,10 +1652,10 @@ static void emit_copy_hooks(Compiler *c, int id, const char *hook, int cid, int 
   if (any) buf_puts(b, " break; } ");
 }
 
-/* A dup (clone 0) or clone of an exception on a receiver typed as a subclass with a copy hook: the exception's
+/* A dup (clone 0) or clone (freeze: its keyword's 1 or 0, -1 for none) of an exception on a receiver typed as a subclass with a copy hook: the exception's
    copy, then the hook on it. Only an object of exactly that class runs it: one of a subclass, held there (self
    in a parent's method), is copied without, since the hook would see it as the parent. 0 for no hook. */
-int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b) {
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, int freeze, Buf *b) {
   TyKind rt = repr_of(c, recv).as_ty;
   if (!ty_is_object(rt) || !class_is_exc_subclass(c, ty_object_class(rt))) return 0;
   int cid = ty_object_class(rt), defcls = -1, below = 0;
@@ -1675,33 +1675,23 @@ int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b) {
     buf_puts(b, ")");
   }
   buf_puts(b, ") { ");
-  emit_copy_hook_on(c, id, ic, defcls, cid, to, td, -1, b);
+  emit_copy_hook_on(c, id, ic, defcls, cid, to, td, freeze, b);
   buf_puts(b, "} ");
   /* (clone keeps the frozen state, set once the hook has written the copy) */
-  if (clone) buf_printf(b, "if (_t%d && sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", td, to, td);
+  if (freeze == 1) buf_printf(b, "if (_t%d) sp_gc_freeze(_t%d); ", td, td);
+  else if (clone && freeze < 0) buf_printf(b, "if (_t%d && sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", td, to, td);
   buf_printf(b, "_t%d; })", td);
   return 1;
 }
 
-/* Does the clone mi call super? A bare super to the builtin copy stands as
-   self.clone here. */
-static int clone_calls_super(Compiler *c, int mi) {
-  if (scope_calls_super(c, mi)) return 1;
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
-    int r = nt_ref(c->nt, id, "receiver");
-    if (r >= 0 && nt_kind(c->nt, r) == NK_SelfNode && nt_name_is(c->nt, id, SYM_CLONE) &&
-        comp_scope_of(c, id) == &c->scopes[mi]) return 1;
-  }
-  return 0;
-}
 /* Is class k one of the program's whose objects run a clone it defines?
-   With a literal freeze: (lit), a clone which calls super is left to the
-   runtime's copy: the super of a clone takes no keyword here. */
+   With a literal freeze: (lit), a `clone(...)` which calls super is left to
+   the runtime's copy: its super hands on no keyword. */
 static int class_has_own_clone(Compiler *c, int id, int k, int lit) {
   if (class_is_builtin_reopen(c, k)) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = cplan_method_target(c, id, k, "clone", 0, &ml);
-  return mi >= 0 && !(lit && clone_calls_super(c, mi));
+  return mi >= 0 && !(lit && cplan_def_forwards(c, &c->scopes[mi]) && scope_calls_super(c, mi));
 }
 static int g_clone_dispatch_id = -1;   /* the call being emitted again as the program's */
 
@@ -1878,8 +1868,8 @@ static int emit_fd_freeze_frozen_arms(Compiler *c, int recv, int argc, uint8_t f
   return 0;
 }
 
-/* Parse optional literal `freeze: true/false` keyword on clone.
-   Sets *freeze_mode to -1 (not given), 0 (false), or 1 (true). */
+/* Parse optional literal `freeze: true/false/nil` keyword on clone.
+   Sets *freeze_mode to -1 (not given, or nil), 0 (false), or 1 (true). */
 static int fd_parse_clone_freeze_kw(const NodeTable *nt, int id, uint8_t fdm, int *freeze_mode) {
   int dargc; const int *dargv = nt_call_args(nt, id, &dargc);
   *freeze_mode = -1;
@@ -1894,11 +1884,15 @@ static int fd_parse_clone_freeze_kw(const NodeTable *nt, int id, uint8_t fdm, in
         NodeKind kvk = nt_kind(nt, kv);
         if (kvk == NK_TrueNode)  { *freeze_mode = 1; return 1; }
         if (kvk == NK_FalseNode) { *freeze_mode = 0; return 1; }
+        if (kvk == NK_NilNode) return 1;
       }
     }
   }
   return 0;
 }
+
+/* The same for a clone, id, whose name the caller read */
+int clone_freeze_literal(const NodeTable *nt, int id, int *freeze) { return fd_parse_clone_freeze_kw(nt, id, FDM_CLONE, freeze); }
 
 /* dup/clone of an Array or Hash subclass instance (sp_X__dup + initialize_copy hook). */
 static void emit_fd_arysub_copy(Compiler *c, int id, int recv, uint8_t fdm,
@@ -2057,6 +2051,22 @@ static int emit_fd_user_obj_copy(Compiler *c, int id, int recv, const char *name
   return 1;
 }
 
+/* The copy itself, with clone's literal freeze: (-1 for none or nil) */
+static int emit_fd_object_copy_as(Compiler *c, int id, const char *name, int recv, uint8_t fdm, Repr rr, TyKind rt,
+                                  int freeze_mode, Buf *b) {
+  if (comp_ty_ary_root(c, rt) >= 0) {
+    emit_fd_arysub_copy(c, id, recv, fdm, rt, freeze_mode, b);
+    return 1;
+  }
+  if (fdm == FDM_CLONE && ty_is_object(rt) && rr.kind != RK_VOBJ &&
+      c->classes[ty_object_class(rt)].is_native_class && c->classes[ty_object_class(rt)].nsub_root <= 0 &&
+      emit_fd_native_clone(c, recv, name, rr, rt, freeze_mode, b))
+    return 1;
+  if (ty_is_object(rt) && rr.kind != RK_VOBJ &&
+      emit_fd_user_obj_copy(c, id, recv, name, fdm, rr, rt, freeze_mode, b))
+    return 1;
+  return 0;
+}
 /* dup/clone of Array/Hash subclasses, native-bound objects, and user objects. */
 static int emit_fd_object_copy(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                const char *name, int recv, uint8_t fdm,
@@ -2074,19 +2084,35 @@ static int emit_fd_object_copy(Compiler *c, int id, Buf *b, const NodeTable *nt,
       sp_streq(c->classes[c->classes[ty_object_class(rt)].nsub_root - 1].name, "StringIO"))
     unsupported_feature(c, id, "dup or clone of an instance of a native class that has singleton methods");
   int freeze_mode = -1;
-  if (!fd_parse_clone_freeze_kw(nt, id, fdm, &freeze_mode)) return 0;
-  if (comp_ty_ary_root(c, rt) >= 0) {
-    emit_fd_arysub_copy(c, id, recv, fdm, rt, freeze_mode, b);
-    return 1;
+  if (!fd_parse_clone_freeze_kw(nt, id, fdm, &freeze_mode)) {
+    /* (a value only the run gives, where a program's clone keeps the call from being split over its values: a copy for
+       each, of a receiver that is read with no effect) */
+    int an = 0, fval = -1, cid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an == 1 && fdm == FDM_CLONE && nt_kind(nt, av[0]) == NK_KeywordHashNode) fval = kwh_lookup(nt, av[0], "freeze");
+    if (fval < 0 || cid < 0 || rr.kind == RK_VOBJ || c->classes[cid].is_native_class ||
+        !(nt_kind(nt, recv) == NK_SelfNode || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)))) return 0;
+    for (int k = 0; k < c->nclasses; k++)
+      if (is_descendant(c, k, cid) && class_has_own_clone(c, id, k, 0)) return 0;
+    Buf cp[3] = {{0}};
+    int ok = 1, tm = ++g_tmp;
+    for (int m = -1; m < 2; m++) {
+      Buf pre = {0};
+      Buf *sv = cg_pre_capture(&pre);
+      ok &= emit_fd_object_copy_as(c, id, name, recv, fdm, rr, rt, m, &cp[m + 1]);
+      cg_pre_restore(sv);
+      ok &= !pre.p || !*pre.p;
+      free(pre.p);
+    }
+    if (ok) {
+      buf_printf(b, "({ int _t%d = sp_clone_freeze_kw(", tm);
+      emit_boxed(c, fval, b);
+      buf_printf(b, "); _t%d == 1 ? %s : _t%d == 0 ? %s : %s; })", tm, cp[2].p, tm, cp[1].p, cp[0].p);
+    }
+    for (int m = 0; m < 3; m++) free(cp[m].p);
+    return ok;
   }
-  if (fdm == FDM_CLONE && ty_is_object(rt) && rr.kind != RK_VOBJ &&
-      c->classes[ty_object_class(rt)].is_native_class && c->classes[ty_object_class(rt)].nsub_root <= 0 &&
-      emit_fd_native_clone(c, recv, name, rr, rt, freeze_mode, b))
-    return 1;
-  if (ty_is_object(rt) && rr.kind != RK_VOBJ &&
-      emit_fd_user_obj_copy(c, id, recv, name, fdm, rr, rt, freeze_mode, b))
-    return 1;
-  return 0;
+  return emit_fd_object_copy_as(c, id, name, recv, fdm, rr, rt, freeze_mode, b);
 }
 
 /* Time#dup / Time#clone (with optional keyword arguments). */
@@ -3890,9 +3916,9 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       free(obj.p);
       return 1;
     }
-    buf_puts(b, "((void)fputs(sp_poly_to_s(");
+    buf_puts(b, "((void)sp_print_str_bin(sp_poly_to_s(");
     emit_boxed(c, recv, b);
-    buf_puts(b, "), stdout))");
+    buf_puts(b, ")))");
     return 1;
   }
   if ((ty_builtin_ivar_less(rt) || is_bivar_access(name)) && cplan_core_method(c, id, CORE_OBJECT, name) < 0 &&

@@ -1,0 +1,44 @@
+[[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:UTF-8>]]
+[[#<Encoding:UTF-16LE>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:ISO-8859-1>]]
+[["ISO-2022-JP", "stateless-ISO-2022-JP"], ["stateless-ISO-2022-JP", "EUC-JP"], ["EUC-JP", "Shift_JIS"]]
+[["CP50220", "CP51932"], ["CP51932", "CP50221"]]
+[[#<Encoding:SJIS-KDDI>, #<Encoding:UTF8-KDDI>], [#<Encoding:UTF8-KDDI>, #<Encoding:UTF8-SoftBank>], [#<Encoding:UTF8-SoftBank>, #<Encoding:SJIS-SoftBank>]]
+[["IBM037", "ISO-8859-1"], ["ISO-8859-1", "UTF-8"]]
+["xml_attr_content_escape", "xml_attr_quote", "crlf_newline", [#<Encoding:UTF-8>, #<Encoding:UTF-16BE>]]
+[[#<Encoding:EUC-JP>, #<Encoding:UTF-8>], "universal_newline"]
+["lf_newline", [#<Encoding:UTF8-MAC>, #<Encoding:UTF-8>]]
+[[#<Encoding:UTF-8>, #<Encoding:EUC-JP>], "cr_newline"]
+[[#<Encoding:US-ASCII>, #<Encoding:UTF-8>]]
+Encoding::ConverterNotFoundError
+"code converter not found (UTF-8 to UTF-8)"
+Encoding::ConverterNotFoundError
+"code converter not found (UTF-8 to unknown)"
+Encoding::ConverterNotFoundError
+"code converter not found (no-conversion)"
+Encoding::ConverterNotFoundError
+"code converter not found (UTF-7 to UTF-8)"
+TypeError
+"no implicit conversion of Symbol into String"
+ArgumentError
+"string contains null byte"
+ArgumentError
+"unexpected value for newline option: bad"
+Encoding::ConverterNotFoundError
+"code converter not found (UTF-8 to US-ASCII with crlf_newline,cr_newline)"
+ArgumentError
+"unknown value for invalid character option"
+ArgumentError
+"unknown value for undefined character option"
+ArgumentError
+"unexpected value for xml option: bad"
+TypeError
+"no implicit conversion of false into Integer"
+Encoding::ConverterNotFoundError
+"code converter not found (UTF-8 to US-ASCII with xml_text,xml_attr_content)"
+ArgumentError
+"wrong number of arguments (given 4, expected 2..3)"
+TypeError
+"can't convert BadFlags to Integer (BadFlags#to_int gives String)"
+"ASCII-8BIT"
+false
+"cr_newline"

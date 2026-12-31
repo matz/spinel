@@ -5578,8 +5578,13 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_send(s, "to_sym", 0, NULL);
   }
   case PM_SYMBOL_NODE: {
-    const pm_string_t *s = &((const pm_symbol_node_t *)n)->unescaped;
-    return sp_box_sym(fx_sym_intern_n((const char *)pm_string_source(s), pm_string_length(s)));
+    FxSide *side = fx_side(n);
+    if (!side->symbol.known) {
+      const pm_string_t *s = &((const pm_symbol_node_t *)n)->unescaped;
+      side->symbol.id = fx_sym_intern_n((const char *)pm_string_source(s), pm_string_length(s));
+      side->symbol.known = 1;
+    }
+    return sp_box_sym(side->symbol.id);
   }
   case PM_TRUE_NODE: return sp_box_bool(1);
   case PM_FALSE_NODE: return sp_box_bool(0);

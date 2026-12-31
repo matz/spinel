@@ -4362,6 +4362,20 @@ static int collect_constants_walk(Compiler *c, int ci, int inherit, const char *
   free(mods);
   return collect_constants_walk(c, c->classes[ci].parent, 1, out, shown, max, n, seen);
 }
+/* Does the program write the constant `nm` of class `ci`, or declare it
+   private? Its own collector then says whether it is listed. */
+int class_program_owns_constant(Compiler *c, int ci, const char *nm) {
+  if (ci < 0) return 0;
+  if (class_const_listed_private(c, ci, nm)) return 1;
+  for (int cap = 128; ; cap *= 2) {
+    const char **out = sp_xmalloc(sizeof *out * (size_t)cap), **shown = sp_xmalloc(sizeof *shown * (size_t)cap);
+    int n = class_body_constants(c, ci, out, shown, cap, 0), hit = 0;
+    n = class_path_constants(c, ci, out, shown, cap, n);
+    for (int k = 0; k < n && !hit; k++) hit = sp_streq(shown[k] ? shown[k] : out[k], nm);
+    free(out); free(shown);
+    if (hit || n < cap) return hit;
+  }
+}
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown, int max) {
   unsigned char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   int n = collect_constants_walk(c, ci, inherit, out, shown, max, 0, seen);
@@ -10977,6 +10991,16 @@ static void splice_hold_indices(Compiler *c, int start_node, int len_node, int r
   splice_hold_index(c, start_node, b);
   splice_hold_index(c, len_node, b);
 }
+/* Can reading the splice index `node` allocate? One that runs code there can,
+   and so can one that is no Integer yet: its to_int is the program's. */
+static int splice_index_allocates(Compiler *c, int node) {
+  if (node < 0) return 0;
+  int x = nt_paren_single(c->nt, node);
+  if (nt_kind(c->nt, x) == NK_RangeNode)
+    return splice_index_allocates(c, nt_ref(c->nt, x, "left")) || splice_index_allocates(c, nt_ref(c->nt, x, "right"));
+  TyKind t = repr_as_ty(c, node);
+  return operand_may_allocate(c, node) || !(ty_is_int_or_float(t) || t == TY_NIL || t == TY_RANGE);
+}
 static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
                                 int start_node, int len_node, int range_node,
                                 int rhs_node, Buf *b);
@@ -11022,6 +11046,12 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   }
   int ta = ++g_tmp, ts = ++g_tmp, tg = ++g_tmp;  /* recv, src, range temps */
   int tam = splice_to_ary_mi(c, rhs_node, rhs_ty);
+  /* The source is made before the indices are read, and stored and answered
+     after them, so it is held across an index that allocates. Reading it may
+     not allocate where its box or String handle does. */
+  int idx_alloc = splice_index_allocates(c, start_node) || splice_index_allocates(c, len_node) ||
+                  splice_index_allocates(c, range_node);
+  int hold_src = !rhs_empty && idx_alloc;
   const int splice_ops[4] = { start_node, len_node, range_node, rhs_node };   /* (what can drop the receiver) */
 
   if (rt == TY_POLY_ARRAY) {
@@ -11036,15 +11066,20 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
       emit_boxed_text(c, cty, call.p ? call.p : "", b);
       buf_puts(b, "; ");
       free(call.p);
+      if (hold_src) { emit_gc_root_tmp(c, TY_POLY, ts, b); buf_puts(b, " "); }
       emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
       buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); sp_box_obj(_tq%d, %d); })",
                  ta, ta, ta, ts, ta, ty_object_class(rhs_ty));
       return;
     }
-    buf_printf(b, "sp_RbVal _t%d = ", ts);
+    if (hold_src) {
+      emit_root_rbval(b, ts, NULL, " ");
+      buf_printf(b, "_t%d = ", ts);
+    } else buf_printf(b, "sp_RbVal _t%d = ", ts);
     if (rhs_empty) buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())");
     else emit_boxed(c, rhs_node, b);
     buf_puts(b, "; ");
+    if (rhs_empty) { emit_gc_root_tmp(c, TY_POLY, ts, b); buf_puts(b, " "); }
     emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
     buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); _t%d; })", ta, ta, ta, ts, ts);
     return;
@@ -11079,6 +11114,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     /* pure delete: the source is a fresh empty array (also the yielded value) */
     buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); _src%d = NULL; _srcn%d = 0; ",
                k, ts, k, ta, ta);
+    if (idx_alloc) { emit_gc_root_tmp(c, rt, ts, b); buf_puts(b, " "); }
   }
   else if (rhs_is_arr) {
     /* source array must share the receiver's element type; a poly/mismatched
@@ -11210,6 +11246,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     if (elem == TY_STRING) {
       vstr_h = 1;
       buf_printf(b, "sp_strelem _t%d = ", ts); emit_strbuf_handle_of(c, rhs_node, b); buf_puts(b, "; ");
+      if (hold_src) { emit_gc_root_tmp_h(c, TY_STRING, 1, ts, b); buf_puts(b, " "); }
     }
     else { emit_ctype(c, elem, b); buf_printf(b, " _t%d = ", ts); emit_expr(c, rhs_node, b); buf_puts(b, "; "); }
     buf_printf(b, "_src%d = &_t%d; _srcn%d = 1; ", ta, ts, ta);
@@ -13763,7 +13800,7 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
                                 int with_block, int *argc, int kwh, char *exp, size_t n) {
   const char *owner = is_new_name(name) ? NULL : bop_class_owner(cls, name);
   const char *a = cls;
-  for (int i = 0; a; a = builtin_ancestor_at(cls, ++i)) {
+  for (int i = 0; a; a = builtin_ancestor_above_at(cls, i++)) {
     if (i > 0 && is_builtin_module_name(a)) continue;
     int ci = i > 0 ? comp_builtin_class_named(c, a) : -1;
     if (ci >= 0 && cplan_cmethod_target(c, id, ci, name, 0) >= 0) return 0;
@@ -16818,11 +16855,15 @@ static int emit_vis_operands(Compiler *c, int id, int vrecv, Buf *args, Buf *b) 
   return tv;
 }
 
+/* The name an error of call id gives: a class's own class_eval is called by its second name (desugar_own_class_eval). */
+static const char *own_eval_shown_name(const NodeTable *nt, int id, const char *name) {
+  return name && nt_int(nt, id, "oce_own", 0) ? name + strlen("__spinel_own_") : name;
+}
 /* The class-method side of emit_vis_refusal: emit the NoMethodError for the
    class-method refusal decided by call_plan (CVR_CMETHOD). */
 static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, Buf *b) {
   int cid = vr->vcid, vis = vr->vis;
-  const char *vnm = vr->vnm;
+  const char *vnm = own_eval_shown_name(c->nt, id, vr->vnm);
   const char *vrn = vr->cname ? vr->cname : class_ruby_name(c, cid);
   if (!vrn) vrn = c->classes[cid].name;
   int is_mod = vr->cname ? is_builtin_module_name(vr->cname) : comp_class_is_module(c, &c->classes[cid]);
@@ -17037,10 +17078,48 @@ int emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage) {
   buf_puts(stage, "})");
   return 1;
 }
+/* The refusal of an accessor a method gives its own self (register_self_accessors), which the receiver has once the
+   statement has run: until then the call goes on, and the accessor's entry answers it as the class does. */
+static int g_vis_sg_call = -1;
+static int emit_sg_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, int vis_override, Buf *b) {
+  int k = vr->vcid, t = 0;
+  char o[32];
+  Buf on = {0}, no = {0}, call = {0};
+  if (!c->n_self_attrs || k < 0 || c->classes[k].sg_self != 2) return 0;
+  t = ++g_tmp;
+  snprintf(o, sizeof o, "_t%d", t);
+  if ( !ty_is_object(repr_as_ty(c, vr->vrecv)) || !emit_sg_name_run(c, k, vr->vnm, o, &on)) return 0;
+  buf_printf(b, "({ sp_%s *%s = (sp_%s *)", c->classes[k].c_name, o, c->classes[k].c_name);
+  emit_expr(c, vr->vrecv, b);
+  buf_puts(b, "; "); emit_gc_root_tmp(c, ty_object(k), t, b); buf_puts(b, " ");
+  const char *sv_r = g_cg.self.inline_recv_expr; int sv_c = g_cg.self.inline_recv_class, sv_g = g_vis_sg_call, sv_s = g_vis_skip_call;
+  g_cg.self.inline_recv_expr = o; g_cg.self.inline_recv_class = k;
+  g_vis_sg_call = id;
+  emit_vis_refusal_x(c, id, &no, 0, vis_override);
+  g_vis_sg_call = sv_g;
+  g_vis_skip_call = id;
+  emit_call(c, id, &call);
+  g_vis_skip_call = sv_s;
+  g_cg.self.inline_recv_expr = sv_r; g_cg.self.inline_recv_class = sv_c;
+  buf_printf(b, "if (%s) (void)%s; %s; })", on.p, no.p, call.p);
+  free(on.p); free(no.p); free(call.p);
+  return 1;
+}
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
   if (id == g_vis_skip_call) return 0;
+  Buf ck = {0};
+  if (emit_sg_vcall_check(c, id, &ck)) {
+    Buf call = {0};
+    int sv = g_vis_skip_call;
+    g_vis_skip_call = id;
+    emit_call(c, id, &call);
+    g_vis_skip_call = sv;
+    buf_printf(b, "({ %s%s; })", ck.p, call.p);
+    free(ck.p); free(call.p);
+    return 1;
+  }
   int vflags = (guard ? CVIS_GUARD : 0) | (sn_guard_pending(c, id) ? CVIS_SN_PENDING : 0);
   cplan_call_vis(c, id, vflags, &vr);
   if (id == g_vis_force_call && g_vis_force_cm >= 0 && vr.kind == CVR_NONE && vr.plain && vr.vnm) {
@@ -17059,6 +17138,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   if (vr.kind == CVR_ROOT) { emit_root_vis_refusal(c, id, &vr, guard, b); return 1; }
   if (vis_override >= 0) vr.vis = vis_override;
   if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, &vr, b);
+  if (vr.kind == CVR_INSTANCE && vr.vrecv >= 0 && !vr.at_main && id != g_vis_sg_call && emit_sg_vis_refusal(c, id, &vr, vis_override, b)) return 1;
   int vrecv = vr.vrecv, vcid = vr.vcid, at_main = vr.at_main, vis = vr.vis;
   const char *vnm = vr.vnm;
   const char *vrn = at_main ? "main" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
@@ -17836,6 +17916,9 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
     int sv_pd3 = g_prot_declared; g_prot_declared = id;
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
     g_prot_declared = sv_pd3;
+    /* (a protected accessor of an object's own is open to that object alone, of its singleton class) */
+    int own_prot = c->classes[k].sg_self == 2 && plain && cplan_method_vis(c, id, k, vnm, 0, NULL) == SP_VIS_PROTECTED;
+    if (own_prot) vis = SP_VIS_PROTECTED;
     /* (a word on an inherited method that a run of the call may come before: refused once a private one has run) */
     char fcond[256], fpcond[512];
     int fself = -1;
@@ -17892,8 +17975,26 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
       /* a protected method's owner below the caller's class: the caller's self may be an instance of it (a
          superclass's method run on a subclass's object), which the run time tells */
       /* (that arm reads the caller's self, which only the site has) */
-      if (vis == SP_VIS_PROTECTED && plain) { emit_protected_self_open(c, id, k, vnm, b); movable = 0; }
+      if (own_prot) {
+        const Scope *in = comp_scope_of(c, id);
+        if (in && in->class_id >= 0 && !in->is_cmethod && c->classes[in->class_id].sg_self && g_cg.self.self && self_class_body(c, id) < 0)
+          buf_printf(b, " && _t%d.v.p != (void *)%s", tv, g_cg.self.self);
+        movable = 0;
+      }
+      else if (vis == SP_VIS_PROTECTED && plain) { emit_protected_self_open(c, id, k, vnm, b); movable = 0; }
+      /* (an accessor a method gives its own self is hidden once the statement has run: before, the call goes on) */
+      if (c->classes[k].sg_self == 2) {
+        char o[32]; snprintf(o, sizeof o, "_t%d.v.p", tv);
+        Buf on = {0};
+        if (emit_sg_name_run(c, k, vnm, o, &on)) { buf_printf(b, " && %s", on.p); movable = 0; }
+        free(on.p);
+      }
       arms++;
+      if (c->classes[k].sg_self == 2) {   /* (named as itself, `#<K:0x...>`) */
+        buf_printf(b, ") { %s", stage); emit_vis_raise_boxed(vis, vnm, tv, b); buf_puts(b, "; } ");
+        free(head);
+        continue;
+      }
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); %ssp_raise_cls(\"NoMethodError\", ", tv, stage);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
@@ -18463,7 +18564,7 @@ static int dsend_method_call_arm(Compiler *c, int m) {
 static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise *vr, const char *self, int self_cls,
                                int anon, const OrderRun *run, int holder, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, m, "name");
+  const char *name = own_eval_shown_name(nt, m, nt_str(nt, m, "name"));
   int recv = nt_ref(nt, m, "receiver");
   int argc = 0; const int *argv = call_args(nt, m, &argc);
   if (kind == CM_NOMETHOD && recv >= 0 && dsend_method_call_arm(c, m)) {
@@ -24227,7 +24328,7 @@ int bigint_node_may_nil(Compiler *c, int n) {
 /* Does nil answer the name, so that a nil receiver is no NoMethodError? */
 static int bigint_nil_answers(Compiler *c, int id, const char *nm) {
   static const char *const own[] = { "&", "|", "^", "=~", "to_a", "to_h", "to_i", "to_f", "to_r", "to_c", "rationalize", NULL };
-  return str_in(nm, own) || builtin_object_method_known(nm) || cplan_nil_program_responds(c, id, nm, 1) >= 0;
+  return str_in(nm, own) || builtin_object_method_known(nm) || cplan_nil_program_responds(c, id, nm, 1) > 0;
 }
 /* What a NULL operand of a call does: raise ahead of the typed emission, or
    take the boxed dispatch. Only an answer true or false takes the dispatch:

@@ -890,13 +890,21 @@ void sp_IntArray_unshift(sp_IntArray*a,sp_int v){
   a->len++;
 }
 void sp_IntArray_unshift_nil(sp_IntArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("unshift");sp_IntArray_unshift(a,0);if(a->frozen)return;if(!a->nilbits)SP_NILBITS_NEW_A(a);SP_NILBIT_SET_A(a, a->start);}
+/* Integers, Floats and nil contribute only ASCII bytes. A separator
+   determines the result encoding only if it contributes a high byte. */
+static const char *sp_numeric_join_result(const char *r, sp_int n, const char *sep) {
+  if (n > 1 && sep && !sp_str_is_ascii7(sep) && !sp_bytes_all_ascii(sep, sp_str_byte_len(sep)))
+    return sp_str_apply_encoding(r, sp_str_encoding_mode_of(sep));
+  sp_str_mark_ascii7(r);
+  return sp_str_apply_encoding(r, SP_STR_US_ASCII);
+}
 /* A nil element joins as nil.to_s, the empty string, the way the Array's
    inspect renders it as nil. Two-pass exact-size write into sp_str_alloc. */
 const char*sp_IntArray_join(sp_IntArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (SP_UNLIKELY(!a)) sp_nil_recv("join");
   sp_int n = a->len;
-  if (n == 0) return sp_str_alloc(0);
+  if (n == 0) return sp_numeric_join_result(sp_str_alloc(0), n, sep);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   size_t total = 0;
   if (sl > 0 && n > 1) {
@@ -936,7 +944,7 @@ const char*sp_IntArray_join(sp_IntArray*a,const char*sep){
       p = sp_w_int(p, d[i]);
     }
   }
-  return r;
+  return sp_numeric_join_result(r, n, sep);
 }
 sp_bool sp_IntArray_eq(sp_IntArray*a,sp_IntArray*b){
   if(a==b)return TRUE;
@@ -1829,19 +1837,9 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (SP_UNLIKELY(!a)) sp_nil_recv("join");
   sp_int n = a->len;
-  if (n == 0) {
-    char *r = sp_str_alloc(0);
-    (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
-    return r;
-  }
-  if (n == 1) {
-    if (SP_UNLIKELY(a->nilbits && sp_nilbit_get(a->nilbits, 0))) {
-      char *r = sp_str_alloc(0);
-      (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
-      return r;
-    }
-    return sp_float_to_s(a->data[0]);
-  }
+  if (!n || (n == 1 && a->nilbits && sp_nilbit_get(a->nilbits, 0)))
+    return sp_numeric_join_result(sp_str_alloc(0), n, sep);
+  if (n == 1) return sp_numeric_join_result(sp_float_to_s(a->data[0]), n, sep);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   int has_nil = a->nilbits != NULL;
   sp_int non_nil = has_nil ? n - sp_FloatArray_nil_count(a) : n;
@@ -1851,8 +1849,6 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   if (cap <= SIZE_MAX - 64) cap += 64;
   if (cap < 256) cap = 256;
   if (cap == SIZE_MAX) sp_oom_die();
-  int sep_ascii7 = (sl == 0) || sp_str_is_ascii7(sep) || sp_bytes_all_ascii(sep, sl);
-  int sep_bin = (!sep_ascii7 && sep) ? sp_str_is_binary(sep) : 0;
   char *buf = (char *)sp_pl_alloc(cap);
   if (!buf) sp_oom_die();
   size_t len = 0;
@@ -1882,9 +1878,7 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   char *r = sp_str_alloc(len);
   memcpy(r, buf, len);
   sp_pl_free(buf);
-  if (sep_ascii7) (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
-  else if (sep_bin) sp_str_mark_binary(r);
-  return r;
+  return sp_numeric_join_result(r, n, sep);
 }
 /* Two nils are ==; a nil beside a number is not. */
 sp_bool sp_FloatArray_eq(sp_FloatArray*a,sp_FloatArray*b){
@@ -1978,7 +1972,8 @@ const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) {
 sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_IntArray *r = n > 0 ? sp_IntArray_new_cap(n) : sp_IntArray_new();
@@ -1990,7 +1985,8 @@ sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
 sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_StrArray *r = sp_StrArray_new();
@@ -2005,7 +2001,8 @@ sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
 sp_FloatArray *sp_FloatArray_concat(sp_FloatArray *a, sp_FloatArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_FloatArray *r = n > 0 ? sp_FloatArray_new_cap(n) : sp_FloatArray_new();

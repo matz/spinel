@@ -65,6 +65,27 @@ typedef pid_t rb_pid_t;
 #define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
 #define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
 #define PRIXPTRDIFF PRI_PTRDIFF_PREFIX "X"
+/* Widths for extension preprocessor tests, in bytes on the target. */
+#define SIZEOF_SHORT __SIZEOF_SHORT__
+#define SIZEOF_INT __SIZEOF_INT__
+#define SIZEOF_LONG __SIZEOF_LONG__
+#define SIZEOF_LONG_LONG __SIZEOF_LONG_LONG__
+#define SIZEOF_FLOAT __SIZEOF_FLOAT__
+#define SIZEOF_DOUBLE __SIZEOF_DOUBLE__
+#define SIZEOF_VOIDP __SIZEOF_POINTER__
+#define SIZEOF_VALUE __SIZEOF_POINTER__
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+#define SIZEOF_PTRDIFF_T __SIZEOF_PTRDIFF_T__
+#define SIZEOF_INTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_UINTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_INT8_T 1
+#define SIZEOF_INT16_T 2
+#define SIZEOF_INT32_T 4
+#define SIZEOF_INT64_T 8
+#define SIZEOF_UINT8_T 1
+#define SIZEOF_UINT16_T 2
+#define SIZEOF_UINT32_T 4
+#define SIZEOF_UINT64_T 8
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"

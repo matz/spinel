@@ -4,6 +4,30 @@
 #include <ruby/io.h>
 #include <assert.h>
 
+#if SIZEOF_VALUE == 0 || SIZEOF_VALUE != SIZEOF_VOIDP
+#error "VALUE must have pointer width"
+#endif
+_Static_assert(SIZEOF_SHORT == sizeof(short), "SIZEOF_SHORT");
+_Static_assert(SIZEOF_INT == sizeof(int), "SIZEOF_INT");
+_Static_assert(SIZEOF_LONG == sizeof(long), "SIZEOF_LONG");
+_Static_assert(SIZEOF_LONG_LONG == sizeof(long long), "SIZEOF_LONG_LONG");
+_Static_assert(SIZEOF_FLOAT == sizeof(float), "SIZEOF_FLOAT");
+_Static_assert(SIZEOF_DOUBLE == sizeof(double), "SIZEOF_DOUBLE");
+_Static_assert(SIZEOF_VOIDP == sizeof(void *), "SIZEOF_VOIDP");
+_Static_assert(SIZEOF_VALUE == sizeof(VALUE), "SIZEOF_VALUE");
+_Static_assert(SIZEOF_SIZE_T == sizeof(size_t), "SIZEOF_SIZE_T");
+_Static_assert(SIZEOF_PTRDIFF_T == sizeof(ptrdiff_t), "SIZEOF_PTRDIFF_T");
+_Static_assert(SIZEOF_INTPTR_T == sizeof(intptr_t), "SIZEOF_INTPTR_T");
+_Static_assert(SIZEOF_UINTPTR_T == sizeof(uintptr_t), "SIZEOF_UINTPTR_T");
+_Static_assert(SIZEOF_INT8_T == sizeof(int8_t), "SIZEOF_INT8_T");
+_Static_assert(SIZEOF_INT16_T == sizeof(int16_t), "SIZEOF_INT16_T");
+_Static_assert(SIZEOF_INT32_T == sizeof(int32_t), "SIZEOF_INT32_T");
+_Static_assert(SIZEOF_INT64_T == sizeof(int64_t), "SIZEOF_INT64_T");
+_Static_assert(SIZEOF_UINT8_T == sizeof(uint8_t), "SIZEOF_UINT8_T");
+_Static_assert(SIZEOF_UINT16_T == sizeof(uint16_t), "SIZEOF_UINT16_T");
+_Static_assert(SIZEOF_UINT32_T == sizeof(uint32_t), "SIZEOF_UINT32_T");
+_Static_assert(SIZEOF_UINT64_T == sizeof(uint64_t), "SIZEOF_UINT64_T");
+
 static VALUE once(int *calls) { ++*calls; return Qnil; }
 int main(void) {
     SIGNED_VALUE numbers[] = {RUBY_FIXNUM_MIN, -100, -1, 0, 1, 100, RUBY_FIXNUM_MAX};

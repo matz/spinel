@@ -1174,6 +1174,13 @@ static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
 
+/* Object#<=> returns 0 for the same object or an equal one, else nil. */
+static sp_RbVal fx_object_cmp(sp_RbVal self, int argc, sp_RbVal *argv) {
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  int same = self.tag == argv[0].tag && self.cls_id == argv[0].cls_id && self.v.i == argv[0].v.i;
+  return same || sp_poly_truthy(fx_send(self, "==", 1, argv)) ? sp_box_int(0) : sp_box_nil();
+}
+
 static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   return fx_invoke_at(m, NULL, self, argc, argv, blk);
 }
@@ -1234,6 +1241,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       fx_comparable_eq(self, argv[0], &out);
       return out;
     }
+    if (!strcmp(name, "<=>") && fx_is_fx_object(self)) return fx_object_cmp(self, argc, argv);
     /* an alias of an operator of Comparable, from the <=> of the program */
     if (!m->bound_mod && argc == 1 && fx_is_fx_object(self) &&
         (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
@@ -3365,12 +3373,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
        !strcmp(name, "singleton_method_undefined")))
     return sp_box_nil();
-  /* Object#<=>: 0 for the same object or an equal one, else nil */
-  if (!strcmp(name, "<=>") && fx_super_has(f, name)) {
-    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
-    int same = sp_poly_truthy(fx_send(f->self, "equal?", 1, argv)) || sp_poly_truthy(fx_send(f->self, "==", 1, argv));
-    return same ? sp_box_int(0) : sp_box_nil();
-  }
+  if (!strcmp(name, "<=>") && fx_super_has(f, name)) return fx_object_cmp(f->self, argc, argv);
   if (fx_super_has(f, name)) {
     if (fx_singleton_query(f->self, name, argc, argv, &out)) return out;
     /* a builtin method that Fluxpinel lacks */

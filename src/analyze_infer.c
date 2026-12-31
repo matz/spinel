@@ -2652,10 +2652,12 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   AnTableLv *tlv = &an_infer_caches(c)->tlv;
   int *at = table_walk_slot(tw, lv, 0);
   if (at && *at >= 0) { if (*at < tw->low) tw->low = *at; return 2; }
-  /* (a verdict kept over every table's check holds for a caller's local only: the rules that ask whether the
-     walk is in a caller, cdepth, judge a local of the setter itself, cdepth 0, otherwise; such a local is not
-     kept, and a group's first local, visited first, has the smallest cdepth of the group) */
-  int kept = tw->cdepth > 0 ? table_lv_get(tlv, lv, tw) : -1;
+  /* (a verdict kept over every table's check holds in the context it was found in: the rules that ask whether
+     the walk is in a caller, cdepth, judge a local of the setter itself, cdepth 0, otherwise. A local found at
+     cdepth 0 is kept under its pointer with the low bit set, a key no caller's local has; a group's first local,
+     visited first, has the smallest cdepth of the group, and its key holds for the group) */
+  const LocalVar *key = tw->cdepth > 0 ? lv : (const LocalVar *)((uintptr_t)lv | 1u);
+  int kept = table_lv_get(tlv, key, tw);
   if (kept >= 0) return kept;
   if (tw->depth == 64) { tw->low = -1; return 0; }
   int me = tw->nvis++, outer_low = tw->low, d0 = tw->ndeps, r0 = tw->nrefs, outer_floor = tw->dfloor;
@@ -2695,13 +2697,13 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (tw->low >= me) {
     const LocalVar *m;
     int nd = 0, nr = 0;
-    int ofs = tw->budget >= 0 && !an_pure_reads && tw->cdepth > 0 ? table_lv_deps(tlv, tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
+    int ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tlv, tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
     int rofs = ofs >= 0 ? table_lv_refs(tlv, tw->nrefs > r0 ? tw->refs + r0 : NULL, tw->nrefs - r0, &nr) : -1;
     int grp = ofs >= 0 ? table_lv_group(tlv) : -1;
     do {
       m = tw->stk[--tw->nstk];
       *table_walk_slot(tw, m, 0) = -1;
-      if (ofs >= 0) table_lv_put(tlv, m, k, ofs, nd, rofs, nr, st0, grp);
+      if (ofs >= 0) table_lv_put(tlv, tw->cdepth > 0 ? m : (const LocalVar *)((uintptr_t)m | 1u), k, ofs, nd, rofs, nr, st0, grp);
     } while (m != lv);
     tw->low = INT_MAX;
   }

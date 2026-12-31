@@ -21503,6 +21503,34 @@ int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int rest, i
   free(hv);
   return ch;
 }
+/* Each Array whose elements an iterator hands block parameter `nm` of scope `sc`, one by one (`a.each { |nm| }`), given
+   to `fn` until it answers nonzero; not one whose element several parameters take apart. */
+int block_param_element_sources(Compiler *c, Scope *sc, const char *nm, int (*fn)(Compiler *, int, void *), void *ctx) {
+  const NodeTable *nt = c->nt;
+  int si = (int)(sc - c->scopes), n = 0, cap = 8, got = 0;
+  int *src = sp_xmalloc(sizeof(int) * (size_t)cap);
+  /* (copied out first: a walk fn starts may rebuild the index) */
+  for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
+    if (bp_ix.scope[e] != si || bp_ix.idx[e] != 0 || !sp_streq(bp_ix.name[e], nm)) continue;
+    int call = bp_ix.call[e], r = nt_ref(nt, call, "receiver");
+    const char *cn = nt_str(nt, call, "name");
+    char ibuf[64];
+    if (r < 0 && cn && pivs_enum_iter(cn, ibuf, sizeof ibuf)) {   /* (an iterator moved onto its copy) */
+      int an; const int *av = nt_call_args(nt, call, &an);
+      if (an >= 1) { r = av[0]; cn = ibuf; }
+    }
+    if (r < 0 || !cn || !ty_is_array(infer_type(c, r))) continue;
+    TyKind yt[2];
+    const IterRow *ir = iter_row(BOP_ANY_ARRAY, cn, -1, IRF_GAP_FWD);
+    int beside = is_with_index_alias(cn) || is_with_object_alias(cn), ny = ty_block_yield(TY_POLY_ARRAY, cn, yt, 2);
+    if (!beside && (ny != 1 || iter_gives_rows(cn) || (ir && ir->yield[0] == YS_INDEX) || block_param_name(c, nt_ref(nt, call, "block"), 1))) continue;
+    if (n == cap) src = sp_xrealloc(src, sizeof(int) * (size_t)(cap *= 2));
+    src[n++] = r;
+  }
+  for (int i = 0; i < n && !got; i++) got = fn(c, src[i], ctx);
+  free(src);
+  return got;
+}
 /* A splat delivers the elements of its operand, and destructuring may
    take those apart once more. Both Array and Hash bindings use this walk. */
 static int wbp_elements(Compiler *c, int v, int how, BlockValueVisit visit, void *ctx) {

@@ -6076,18 +6076,56 @@ static int wnh_call_target(Compiler *c, int call) {
    The methods (by scope) and the locals already walked are not walked again,
    which ends a cycle; a walk that found no nil leaves them marked for the next
    key, one that found some starts over. */
-typedef struct { Compiler *c; unsigned char *mseen; LocalVar **lseen; int nl, lcap; int (*iseen)[2]; int ni, icap; } NilKeyWalk;
+typedef struct { Compiler *c; unsigned char *mseen; struct { const LocalVar *lv; int elems; } *lseen; int nl, lcap; int (*iseen)[2]; int ni, icap;
+  int elems;   /* asked of an Array: can an element of it be such a nil? */
+} NilKeyWalk;
 enum { NIL_KEY_VP = VPS_ALL | VP_AND_LEFT | VP_WRITES };
 static int nil_key_leaf(const VpLeaf *leaf, void *ud);
 /* A value a yield, a block's call or a Proc's binds a block parameter to. */
 static int nil_key_bound(Compiler *c, int v, int how, void *ctx) {
   return how == BV_WHOLE && v >= 0 && for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, ctx);
 }
+/* ...or an element of Array v: one its literal lists, or the answer of a map's block */
+static int nil_key_elems(Compiler *c, int v, void *ud) {
+  NilKeyWalk *k = ud;
+  int was = k->elems;
+  k->elems = 1;
+  int hit = for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, k);
+  k->elems = was;
+  return hit;
+}
+/* *out: whether v is one that decides, a literal, a map or a call that hands its receiver's elements on */
+static int nil_key_elems_leaf(NilKeyWalk *k, int v, int *out) {
+  Compiler *c = k->c;
+  const NodeTable *nt = c->nt;
+  static const char *const same[] = { "select", "filter", "find_all", "reject", "sort_by", "reverse", "uniq", "to_a", "entries", "dup",
+                                      "take", "drop", "take_while", "drop_while", "rotate", "shuffle", "freeze", "each", NULL };
+  int hit = 0, en = 0, tail = -1;
+  *out = 1;
+  if (nt_kind(nt, v) == NK_ArrayNode) {
+    const int *ev = nt_arr(nt, v, "elements", &en);
+    k->elems = 0;
+    for (int i = 0; i < en && !hit; i++) hit = for_each_value_position(nt, ev[i], NIL_KEY_VP, nil_key_leaf, k);
+    k->elems = 1;
+    return hit;
+  }
+  const char *nm = nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") >= 0 && cplan_user(c, v).mi < 0 ? nt_str(nt, v, "name") : NULL;
+  if (nm && is_map_alias(nm) && (tail = call_block_tail(c, v)) >= 0) {
+    k->elems = 0;
+    hit = for_each_value_position(nt, tail, NIL_KEY_VP, nil_key_leaf, k);
+    k->elems = 1;
+    return hit;
+  }
+  if (nm && str_in(nm, same) && ty_is_array(infer_type(c, nt_ref(nt, v, "receiver"))))
+    return for_each_value_position(nt, nt_ref(nt, v, "receiver"), NIL_KEY_VP, nil_key_leaf, k);
+  *out = 0;
+  return 0;
+}
 static int nil_key_method(NilKeyWalk *k, int mi) {
   Compiler *c = k->c;
   const NodeTable *nt = c->nt;
-  if (k->mseen[mi] & 1) return 0;
-  k->mseen[mi] |= 1;
+  if (k->mseen[mi] & (k->elems ? 4 : 1)) return 0;
+  k->mseen[mi] |= k->elems ? 4 : 1;
   if (c->scopes[mi].body < 0 ||
       for_each_value_position(nt, c->scopes[mi].body, NIL_KEY_VP | VP_FOLLOW_RETURN, nil_key_leaf, k)) return 1;
   NT_FOREACH_KIND(nt, NK_ReturnNode, r)
@@ -6146,15 +6184,17 @@ static int nil_key_call_gives(NilKeyWalk *k, int call, Scope *m, int pi) {
 static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv) {
   Compiler *c = k->c;
   const NodeTable *nt = c->nt;
-  for (int i = 0; i < k->nl; i++) if (k->lseen[i] == lv) return 0;
+  for (int i = 0; i < k->nl; i++) if (k->lseen[i].lv == lv && k->lseen[i].elems == k->elems) return 0;
   SP_VEC_ENSURE(k->lseen, k->lcap, k->nl + 1, 16);
-  k->lseen[k->nl++] = lv;
+  k->lseen[k->nl].lv = lv;
+  k->lseen[k->nl++].elems = k->elems;
   int si = (int)(s - c->scopes);
   for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w))
     if ((nt_kind(nt, w) == NK_LocalVariableWriteNode || nt_kind(nt, w) == NK_LocalVariableOrWriteNode ||
          nt_kind(nt, w) == NK_LocalVariableAndWriteNode) && comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), nm) &&
         for_each_value_position(nt, w, NIL_KEY_VP, nil_key_leaf, k)) return 1;
   if (lv->is_block_param && block_param_index_values(c, s, nm, 0, ELEM_ANY, nil_key_bound, k)) return 1;
+  if (lv->is_block_param && !k->elems && block_param_element_sources(c, s, nm, nil_key_elems, k)) return 1;
   if (!lv->is_param || !s->name) return 0;
   int pi = 0;
   while (pi < s->nparams && !(s->pnames[pi] && sp_streq(s->pnames[pi], nm))) pi++;
@@ -6181,11 +6221,11 @@ static int nil_key_ivar(NilKeyWalk *k, int v) {
   int n = ivar_src_slots(c, v, &ivn, &sl), hit = 0;
   for (int i = 0; i < n && !hit; i++) {
     int cls = sl.cls[i], iv = cls >= 0 ? comp_ivar_index(&c->classes[cls], ivn) : -1, seen = iv < 0;
-    for (int q = 0; q < k->ni && !seen; q++) seen = k->iseen[q][0] == cls && k->iseen[q][1] == iv;
+    for (int q = 0; q < k->ni && !seen; q++) seen = k->iseen[q][0] == cls && k->iseen[q][1] == 2 * iv + k->elems;
     if (seen) continue;
     SP_VEC_ENSURE(k->iseen, k->icap, k->ni + 1, 16);
     k->iseen[k->ni][0] = cls;
-    k->iseen[k->ni++][1] = iv;
+    k->iseen[k->ni++][1] = 2 * iv + k->elems;
     hit = ivar_given_values(c, cls, ivn, nil_key_given, k);
   }
   ivar_slots_free(&sl);
@@ -6195,17 +6235,19 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   NilKeyWalk *k = ud;
   Compiler *c = k->c;
   const NodeTable *nt = c->nt;
-  if (leaf->reach & VPR_TRUTHY) return 0;   /* the left of `||` */
-  if (leaf->kind == VPK_NIL) return 1;
+  if ((leaf->reach & VPR_TRUTHY) && !k->elems) return 0;   /* the left of `||` */
+  if (leaf->kind == VPK_NIL) return !k->elems;
   if (leaf->kind != VPK_EXPR || leaf->node < 0) return 0;
   int v = leaf->node;
-  if (nt_kind(nt, v) == NK_NilNode) return 1;
+  if (nt_kind(nt, v) == NK_NilNode) return !k->elems;
+  int told = 0, el = k->elems ? nil_key_elems_leaf(k, v, &told) : 0;
+  if (told) return el;
   if (nt_kind(nt, v) == NK_InstanceVariableReadNode) return nil_key_ivar(k, v);
   if (nt_kind(nt, v) == NK_YieldNode) {   /* (what the blocks of its method's calls answer) */
     Scope *ys = comp_scope_of(c, v);
     int mi = ys ? (int)(ys - c->scopes) : -1, few[64], *tails = few, hit = 0;
-    if (mi < 0 || (k->mseen[mi] & 2)) return 0;
-    k->mseen[mi] |= 2;
+    if (mi < 0 || (k->mseen[mi] & (k->elems ? 8 : 2))) return 0;
+    k->mseen[mi] |= k->elems ? 8 : 2;
     int n = yield_block_tails_all(c, mi, &tails, 64);
     for (int i = 0; i < n && !hit; i++) hit = tails[i] >= 0 && for_each_value_position(nt, tails[i], NIL_KEY_VP, nil_key_leaf, k);
     if (tails != few) free(tails);
@@ -6236,7 +6278,7 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
 int widen_nil_keyed_stores(Compiler *c) {
   const NodeTable *nt = c->nt;
   static const NodeKind sk[] = { NK_CallNode, NK_IndexOperatorWriteNode, NK_IndexOrWriteNode, NK_IndexAndWriteNode };
-  NilKeyWalk k = { c, sp_xcalloc((size_t)c->nscopes, 1), NULL, 0, 0, NULL, 0, 0 };
+  NilKeyWalk k = { c, sp_xcalloc((size_t)c->nscopes, 1), NULL, 0, 0, NULL, 0, 0, 0 };
   int changed = 0;
   nn_unmarked = 1; nn_nzs = 0;
   nn_inference_round(c);

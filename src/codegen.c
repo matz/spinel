@@ -15623,6 +15623,7 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
     buf_printf(b, "  if (mode < 4) { %s a = d->ary; *d = *o; d->ary = a; }\n", at);
     /* the bytes and the encoding tag; frozen is the header bit */
     buf_puts(b, "  d->ary.len = 0; sp_fd_append_len(&d->ary, o->ary.data, o->ary.len);\n"
+                "  d->ary.ascii_name = o->ary.ascii_name;\n"
                 "  if (o->ary.binary) { d->ary.binary = 1; sp_fd_publish(&d->ary); }\n");
     buf_puts(b, "  if (mode == 1 ? sp_gc_is_frozen(o) : (mode == 3 || mode == 5)) sp_gc_freeze(d);\n");
     if (c->classes[cid].computed_ivar_set) buf_puts(b, "  if (mode < 4) sp_bivar_copy_obj(o, d);\n");

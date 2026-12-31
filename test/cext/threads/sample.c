@@ -50,6 +50,10 @@ static VALUE reenter(VALUE self) {
 static VALUE callback(VALUE self) { (void)self; return rb_yield(INT2FIX(3)); }
 static VALUE number(VALUE self, VALUE value) { (void)self; return LONG2NUM(NUM2LONG(value) + 1); }
 static VALUE lookup(VALUE self, VALUE hash) { (void)self; return rb_hash_aref(hash, INT2NUM(1)); }
+static VALUE step(VALUE self, VALUE object) { (void)self; return rb_funcall(object, rb_intern("step"), 0); }
+static VALUE str_equal(VALUE self, VALUE a, VALUE b) { (void)self; return rb_str_equal(a, b); }
+static VALUE copy(VALUE self, VALUE object) { (void)self; return rb_obj_dup(object); }
+static VALUE wait_one(VALUE self, VALUE fd) { (void)self; return INT2FIX(rb_thread_fd_writable(NUM2INT(fd))); }
 static VALUE string_callback(VALUE self) {
     (void)self;
     VALUE text = rb_str_new_cstr("arena");
@@ -221,5 +225,9 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "callback", callback, 0);
     rb_define_singleton_method(module, "number", number, 1);
     rb_define_singleton_method(module, "lookup", lookup, 1);
+    rb_define_singleton_method(module, "step", step, 1);
+    rb_define_singleton_method(module, "str_equal", str_equal, 2);
+    rb_define_singleton_method(module, "copy", copy, 1);
+    rb_define_singleton_method(module, "wait_one", wait_one, 1);
     rb_define_singleton_method(module, "string_callback", string_callback, 0);
 }

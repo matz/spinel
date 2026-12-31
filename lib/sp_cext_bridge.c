@@ -33,6 +33,7 @@
 #include <math.h>
 #include "sp_setjmp.h"
 #include "sp_exc_ctx.h"
+#include "sp_fiber.h"
 _Static_assert(RB_WAITFD_IN == POLLIN && RB_WAITFD_PRI == POLLPRI && RB_WAITFD_OUT == POLLOUT,
                "ruby/io.h's events are poll's");
 void sp_exc_arm(jmp_buf);
@@ -80,12 +81,21 @@ static volatile InitRoots *init_roots;
 extern sp_RbVal sp_poly_str_mod(sp_RbVal, sp_RbVal);
 enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2, CEXT_STR_FORMAT = -3 };
 
+/* Raise SystemStackError ahead of taking or suspending the extension lock: a
+ * full handler stack, or a C stack with no room left, raises here while the
+ * frames below still hold the lock as they expect to. */
+static void cext_check_room(void) {
+    sp_exc_check_room();
+    if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();
+}
+
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
                                  int argc, const sp_RbVal *args, sp_Proc *block,
                                  sp_int *raw) {
 #ifdef SP_THREADS
+    cext_check_room();
     unsigned depth = sp_cext_lock_suspend();
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -190,6 +200,7 @@ static int wait_one(int fd,int events,const struct timeval *timeout,int32_t *set
 int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
     if(fd<0) { errno=EBADF;return -1; }
     if(timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000)) { errno=EINVAL;return -1; }
+    cext_check_room();
     int32_t *sets=NULL;
 #ifdef __APPLE__
     if(events&POLLPRI && !(sets=malloc(3*select_words(fd)*sizeof(*sets)))) { errno=ENOMEM;return -1; }
@@ -1081,6 +1092,7 @@ extern sp_RbVal sp_poly_copy_as(sp_RbVal,int,int,int);
 /* The program's copy hooks run with the extension lock released, as its other methods do. */
 static VALUE copy_unlocked(VALUE v,int clone) {
     sp_RbVal from=sp_cext_rbval(v);
+    cext_check_room();
     unsigned depth=sp_cext_lock_suspend();
     const int roots=sp_gc_nroots;
     jmp_buf frame;
@@ -1213,6 +1225,7 @@ VALUE rb_str_plus(VALUE a,VALUE b) { return sp_cext_value(sp_cext_str_plus(sp_ce
 int rb_str_cmp(VALUE a,VALUE b) { return sp_str_cmp_bytes(RSTRING_PTR(a),RSTRING_PTR(b)); }
 extern sp_bool sp_poly_str_eq_other(sp_RbVal,sp_RbVal);
 static sp_bool str_equal_other_unlocked(sp_RbVal a,sp_RbVal b) {
+    cext_check_room();
     unsigned depth=sp_cext_lock_suspend();
     const int roots=sp_gc_nroots;
     jmp_buf frame;
@@ -2839,6 +2852,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     const int entry_roots = sp_gc_nroots;
     CextCallback *cap = p;
     SP_GC_ROOT(cap);
+    cext_check_room();
     sp_cext_lock();
     sp_cext_arena_mark mark = sp_cext_arena_enter();
     sp_cext_frame saved = sp_cext_current_frame;
@@ -2997,6 +3011,7 @@ ID sp_cext_scanned_sym2id(VALUE v) {
 
 #ifdef SP_CEXT
 void sp_cext_init(sp_cext_extension *extension) {
+    cext_check_room();
     sp_cext_lock();
     if (SP_LIKELY(extension->initialized)) { sp_cext_unlock(); return; }
     const int roots = sp_gc_nroots;
@@ -3015,6 +3030,7 @@ void sp_cext_init(sp_cext_extension *extension) {
 
 #ifdef SP_CEXT
 void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
+    cext_check_room();
     sp_cext_lock();
     const int roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
@@ -3042,6 +3058,7 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
     const int entry_roots = sp_gc_nroots;
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
+    cext_check_room();
     sp_cext_lock();
     /* no exception is in flight where Ruby calls a C method: rb_errinfo()
        answers nil, as CRuby's does once a rescue is done, rather than the

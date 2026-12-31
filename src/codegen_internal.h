@@ -1597,6 +1597,7 @@ int  next_is_block_value(Compiler *c, int next);
 /* subtree_reads_local is declared in node_table.h. */
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
+int call_yield_target_has_pf(Compiler *c, int id);   /* a yielding method's call that runs its proc-form clone */
 void emit_cond(Compiler *c, int id, Buf *b);
 /* Is a value of type t (no by-value object's) a pointer whose NULL is nil, so its truth is `!= 0`: a condition's and
    `!`'s one list */

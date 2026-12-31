@@ -3851,7 +3851,7 @@ int call_targets_yielding_method(Compiler *c, int id) {
 /* ...one whose proc-form clone is written out, which a call that cannot
    splice it calls with its block as a proc (emit_dispatch_in), as a version
    entry's arm calls a yielding version the entry does not splice */
-static int call_yield_target_has_pf(Compiler *c, int id) {
+int call_yield_target_has_pf(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name) return 0;
   InlineTarget it;

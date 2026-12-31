@@ -33169,6 +33169,26 @@ static int ee_hook_extends_enumerable(const NodeTable *nt, const int *parent, in
   return 0;
 }
 
+/* Does the program reopen Enumerable with a method of its own of this name? */
+static int ee_reopens_walk(Compiler *c, const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    const char *key = class_def_key(c, m);
+    if (!key || !sp_streq(key, "Enumerable") || nt_int(nt, m, "node_bi", 0)) continue;
+    int bn = 0; const int *bb = ee_body_list(nt, m, &bn);
+    for (int j = 0; j < bn; j++) {
+      /* (`public def m`, `alias m x` and `alias_method :m, :x` too) */
+      int d = fwd_body_def(nt, bb[j]), an = 0, nn = -1;
+      if (d >= 0 && nt_ref(nt, d, "receiver") < 0 && nt_str_is(nt, d, "name", name)) return 1;
+      const int *av = nt_kind(nt, bb[j]) == NK_CallNode ? nt_call_args(nt, bb[j], &an) : NULL;
+      if (nt_kind(nt, bb[j]) == NK_AliasMethodNode) nn = nt_ref(nt, bb[j], "new_name");
+      else if (an > 0 && nt_ref(nt, bb[j], "receiver") < 0 &&
+               (nt_str_is(nt, bb[j], "name", "alias_method") || nt_str_is(nt, bb[j], "name", "define_method"))) nn = av[0];
+      const char *as = nn >= 0 ? an_literal_name(nt, nn) : NULL;
+      if (as && sp_streq(as, name)) return 1;
+    }
+  }
+  return 0;
+}
 int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
@@ -33427,6 +33447,20 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     v[ci].used = 1;
     changed = 1;
   }
+  /* the walks that answer the receiver with a block: the class, not the twin (a program's own answer stays) */
+  static const char *const answers_self[] = { "each_slice", "each_cons", "each_with_index", "each_entry", "reverse_each" };
+  enum { NSELF = sizeof answers_self / sizeof answers_self[0] };
+  int self_wanted[NSELF];
+  const char *self_params[NSELF];
+  for (int q = 0; q < NSELF; q++) {
+    const char *sn = answers_self[q];
+    /* (the builtin's own parameters, or any where the program's method takes its own) */
+    self_params[q] = ee_reopens_walk(c, nt, sn) ? "*a, **k" : q < 2 ? "n" : "*a";
+    int ni = extend_enumerable_name_index(sn);
+    self_wanted[q] = ni >= 0 && dyn_name[ni];
+    for (int k = 0; k < nsite && !self_wanted[q]; k += 2)
+      self_wanted[q] = sp_streq(nt_str(nt, site[k], "name"), sn) && nt_ref(nt, site[k], "block") >= 0;
+  }
   free(site);
   /* a class that extends Enumerable itself answers the names the program
      calls on a value that may be it, where no class method of its own comes
@@ -33452,9 +33486,11 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     size_t pl = strlen(path);
     if (pl >= 2) path[pl - 2] = 0;   /* the key's trailing "::" */
     Buf text; memset(&text, 0, sizeof text);
-    buf_printf(&text,
-               "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\nend\n"
-               "def self.%s\n  %s.new\nend\n", twin, path, acc, twin);
+    buf_printf(&text, "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\n", twin, path);
+    for (int q = 0; q < NSELF; q++)
+      if (self_wanted[q])
+        buf_printf(&text, "  def %s(%s, &b)\n    return super unless b\n    r = super\n    r.equal?(self) ? %s : r\n  end\n", answers_self[q], self_params[q], path);
+    buf_printf(&text, "end\ndef self.%s\n  %s.new\nend\n", acc, twin);
     int nwant = 2;
     for (int ni = 0; any_dyn && v[i].extends && ni < EXTEND_ENUMERABLE_NNAMES; ni++) {
       if (!dyn_name[ni] || ee_shadowed(v, nv, i, ni, 0)) continue;
@@ -33469,8 +33505,11 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
     int *add = sp_xmalloc(sizeof(int) * (size_t)nwant), na = 0;
     for (int j = 0; j < tn && na < nwant; j++) {
-      int imp = comp_import_subtree(c, tmp, ts[j]);
+      int before = nt->count, imp = comp_import_subtree(c, tmp, ts[j]);
       if (imp >= 0) add[na++] = imp;
+      /* (the identity test is the builtin's, not an `equal?` of the program's) */
+      for (int x = before; x < nt->count; x++)
+        if (nt_kind(nt, x) == NK_CallNode && nt_str_is(nt, x, "name", "equal?")) nt_mark_builtin_call(nt, x);
     }
     nt_free(tmp);
     if (na != nwant) { free(add); continue; }

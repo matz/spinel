@@ -50,6 +50,16 @@ end
 check(CextRecord.stub_ids('static ID a, b = 0; void f(VALUE o, const ID c) { a = rb_intern("@a"); b = rb_intern(n); if (a == b) g(&d); ' \
                           'rb_ivar_get(o, a); rb_ivar_set(o, ids->b, c); rb_ivar_get(o, rb_intern("@z")); rb_const_get(o, e[0]); }') ==
       [["a", "b", ""], ["a"], ["c", "b", "d"]], "stub IDs are followed by variable")
+{
+  'rb_ivar_get(o, rb_intern2("@x", 2));' => [[], [], []],
+  'rb_ivar_get(o, rb_intern("@" "x")); rb_ivar_get(o, (rb_intern("@y")));' => [[], [], []],
+  'rb_ivar_get(o, rb_intern2("@xy", n)); rb_ivar_get(o, rb_intern(p));' => [[""], [], []],
+  'a = rb_intern2("@x", 2); b = (rb_intern("@" "y")); c = rb_intern2("@x", n);' => [[], %w[a b], %w[c]],
+  '((id) = rb_intern("@x")); rb_ivar_get(o, id);' => [%w[id], %w[id], []],
+  'id = rb_intern("@x"); ((id) = rb_intern(sp(text))); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[id]],
+  '((s->id) = rb_intern(p)); if ((a) == b || (a) <= b) (a) = 0;' => [[], [], %w[id]],
+  'a = b = rb_intern("@x"); c = n ? rb_intern("@x") : d;' => [[], %w[b], %w[a c]],
+}.each { |c, ids| check(CextRecord.stub_ids(c) == ids, "stub IDs of #{c}: #{CextRecord.stub_ids(c)}") }
 check(!CextRecord.scan('rb_intern("a"); rb_intern2("abc", 2);')[2]["computed_ids"], "a literal ID is not a computed one")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")

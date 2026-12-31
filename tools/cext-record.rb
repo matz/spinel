@@ -338,6 +338,34 @@ module CextRecord
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
   end
 
+  # Is the expression a literal name's ID, rb_intern("@x") or rb_intern2("@x", 2), as scan reads one?
+  def literal_id?(tokens)
+    tokens = tokens[1...-1] while tokens[0] == "(" && arguments(tokens, 1) == [[tokens[1...-1]], tokens.length - 1]
+    return false unless %w[rb_intern rb_intern2].include?(tokens[0]) && tokens[1] == "("
+    args, close = arguments(tokens, 2)
+    close == tokens.length - 1 && args.length == (tokens[0] == "rb_intern2" ? 2 : 1) && !args[0].empty? &&
+      args[0].all? { |a| a.start_with?('"') } &&
+      (args.length == 1 || args[1].length == 1 && args[1][0].match?(/\A[0-9]+\z/))
+  end
+
+  # The variable tokens[..last] ends with, `id`, `s->id` or either in parentheses (RUBY_CONST_ID's `(id) = `), or nil
+  def assigned_name(tokens, last)
+    last -= 1 while last >= 0 && tokens[last] == ")"
+    last >= 0 && tokens[last] =~ /\A[A-Za-z_]/ ? tokens[last] : nil
+  end
+
+  # The expression an assignment at tokens[start] gives, to the `;`, `,` or `)` that ends it
+  def assigned_value(tokens, start)
+    depth = 0
+    (start...tokens.length).each do |i|
+      t = tokens[i]
+      return tokens[start...i] if depth == 0 && [";", ",", ")", "}"].include?(t)
+      depth += 1 if ["(", "[", "{"].include?(t)
+      depth -= 1 if [")", "]", "}"].include?(t)
+    end
+    tokens[start..]
+  end
+
   # The IDs the ivar and constant calls take, by variable: [[used, "" for any other expression], [assigned a literal name],
   # [assigned or passed anything else]]. An ivar or a constant is reached through the stub of its literal name.
   def stub_ids(text)
@@ -347,16 +375,16 @@ module CextRecord
     tokens.each_with_index do |t, i|
       if %w[rb_ivar_get rb_ivar_set rb_const_get rb_const_get_at].include?(t) && tokens[i+1] == "("
         id = arguments(tokens, i+2)[0][1] || []
-        next if id.length == 4 && id[0] == "rb_intern" && id[1] == "(" && id[2].start_with?('"') && id[3] == ")"
+        next if literal_id?(id)
         used << (!id.empty? && id.all? { |a| a =~ identifier || %w[. - >].include?(a) } ? id[-1] : "")
       elsif t == "ID" && tokens[i+1] =~ identifier && ["(", ","].include?(tokens[tokens[i-1] == "const" ? i-2 : i-1])
         open << tokens[i+1]
       elsif t == "&" && tokens[i+1] =~ identifier
         open << tokens[i+1]
-      elsif t == "=" && i > 0 && tokens[i-1] =~ identifier && tokens[i+1] != "="
-        next if tokens[i+1] == "0" && tokens[i+2] == ";"
-        named = tokens[i+1] == "rb_intern" && tokens[i+2] == "(" && tokens[i+3].to_s.start_with?('"') && tokens[i+4] == ")" && [";", ","].include?(tokens[i+5])
-        (named ? literal : open) << tokens[i-1]
+      elsif t == "=" && i > 0 && tokens[i+1] != "=" && (name = assigned_name(tokens, i-1))
+        value = assigned_value(tokens, i+1)
+        next if value == ["0"]
+        (literal_id?(value) ? literal : open) << name
       end
     end
     [used.uniq, literal.uniq, open.uniq]

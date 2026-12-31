@@ -4607,6 +4607,7 @@ void sp_poly_hash_pair(sp_RbVal v, sp_int i, sp_RbVal *k, sp_RbVal *out);
 sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b);
 /* Array's or Hash's own ==, the super of a subclass's (lib/sp_open_eq.c) */
 sp_bool sp_open_own_eq(sp_RbVal a, sp_RbVal b);
+sp_bool sp_exc_own_eq(sp_Exception *a, sp_RbVal b);   /* ...and Exception#== of a (lib/sp_poly_cold.c) */
 /* Two plain Integers are what a boxed comparison actually holds, and no
    arm of the body below can match either tag -- a user `==` needs a user
    object receiver, and every tower arm needs its own kind -- so answer
@@ -4648,6 +4649,7 @@ static SP_INLINE sp_bool sp_poly_rb_equal(sp_RbVal a, sp_RbVal b) {
    NaN there. Array#== and Hash#== compare their elements by
    sp_poly_rb_equal, so the same NaN met twice keeps `[x] == [x]` true. */
 sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b);
+sp_bool sp_poly_own_eql(sp_RbVal a, sp_RbVal b);   /* a.eql?(b) by the builtin's method: a Hash subclass's own is not asked */
 /* rb_eql as Array#eql? and Hash#eql? compare their elements: identity first,
    so the same NaN (its bits) is eql? to itself there, though Float#eql? is
    false for a NaN. */

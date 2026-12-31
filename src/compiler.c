@@ -4163,12 +4163,17 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
     else for (; dc >= 0; dc = mv_next(c, dc, is_cm))
       if ((mi = sm_version_renamed(c, dc, is_cm, def_node)) >= 0) break;
   }
-  /* an instance chain ends at Object, whose methods the top level defines */
+  /* an instance chain ends at Object: prefer Object's own copy (which takes self) over a top-level main-only scope,
+     including the Object clone made for a hoisted module Kernel def (kernel_copy) */
+  int oc = mi < 0 && class_id >= 0 && !is_cm ? comp_core_class(c, CORE_OBJECT) : -1;
+  int kd = oc >= 0 && oc != class_id && def_node >= 0 ? (int)nt_int(c->nt, def_node, "kernel_copy", 0) - 1 : -1;
+  if (oc >= 0 && oc != class_id) {
+    if ((mi = sm_version(c, oc, name, 0, def_node)) >= 0 || (mi = sm_version_renamed(c, oc, 0, def_node)) >= 0) dc = oc;
+    else if (kd >= 0 && ((mi = sm_version(c, oc, name, 0, kd)) >= 0 || (mi = sm_version_renamed(c, oc, 0, kd)) >= 0)) dc = oc;
+  }
+  /* (or a top-level def that has no Object copy) */
   if (mi < 0 && class_id >= 0 && !is_cm && (mi = sm_version(c, -1, name, 0, def_node)) < 0)
     mi = sm_version_renamed(c, -1, 0, def_node);
-  /* (or a `class Object` body does) */
-  int oc = mi < 0 && class_id >= 0 && !is_cm ? comp_core_class(c, CORE_OBJECT) : -1;
-  if (oc >= 0 && oc != class_id && ((mi = sm_version(c, oc, name, 0, def_node)) >= 0 || (mi = sm_version_renamed(c, oc, 0, def_node)) >= 0)) dc = oc;
   if (mi >= 0) { IMEMO_DEP_SCOPE(mi); if (def_class) *def_class = dc; }
   return mi;
 }

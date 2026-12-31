@@ -15604,6 +15604,27 @@ int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int i
   }
   return 0;
 }
+/* See analyze.h. */
+int elab_inherited_closed(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return 1;
+  const LrVers *x = lr_vers(r, name);
+  int owners[64], no = -2;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    int word = 0, own = 0;
+    for (int j = 0; j < h->n && !word; j++) {
+      const LrDef *v = &h->v[j];
+      if (v->kind == LR_VIS) word = !own && v->vis != SP_VIS_PUBLIC;
+      else if (lr_is_version(v)) own = v->kind != LR_REMOVE && (own || (!v->may && !v->body));
+    }
+    if (!word || h->b) continue;
+    if (no == -2) no = lr_ancestry_owners(c, cls, owners, 64, 0);
+    if (no < 0) return 1;
+    for (int k = 0; k < no; k++) if (owners[k] == h->a) return 1;
+  }
+  return 0;
+}
 
 /* Does every def and word of history h run, at a place the record knows? */
 static int lr_hist_words_sure(Compiler *c, const LrHist *h) {
@@ -18345,6 +18366,7 @@ typedef struct {
   ElabCaptureIncludes *includes;
   LrMixinPath *path;
   ElabVersion **dyn;
+  int ahead;   /* how many stand ahead of a core superclass's own method of the name (-1: none on the chain) */
 } LrVers_;
 static void lr_vv_forward(LrVers_ *v, int cls) {
   ElabCaptureIncludes *g = v->includes;
@@ -18520,9 +18542,14 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
   v->n = -1;
   return LR_W_STOP;
 }
-/* (the versions end at a reopened builtin's own singleton method of the name: lr_builtin_singleton_ends) */
+/* (the versions end at a reopened builtin's own singleton method of the name: lr_builtin_singleton_ends; those of a
+   class below a core class pass that class's own instance method here) */
 static int lr_vv_builtin(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
+  if (!sg && v->ahead < 0 && cls >= 0 && v->c->classes[cls].parent < 0) {
+    const char *root = comp_super_builtin_root(v->c, cls, NULL);
+    if (root && builtin_answers_ahead_of(root, v->name, "Object")) v->ahead = v->n;
+  }
   return lr_builtin_singleton_ends(v->c, cls, sg, v->name) ? LR_W_STOP : 0;
 }
 /* Object's private top-level def wins over an include that runs later.
@@ -18543,8 +18570,8 @@ static int lr_vv_hidden_include(void *ud, int cls, const LrMixin *m) {
   return lr_main_def_hides_include(v->c, cls, v->name, m);
 }
 static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap,
-                               const LoadPoint *capture, ElabCaptureIncludes *includes, ElabVersion **dyn) {
-  LrVers_ v = { c, name, out, 0, cap, 0, capture, includes, NULL, dyn };
+                               const LoadPoint *capture, ElabCaptureIncludes *includes, ElabVersion **dyn, int *ahead) {
+  LrVers_ v = { c, name, out, 0, cap, 0, capture, includes, NULL, dyn, .ahead = ahead ? -1 : 0 };   /* (asked for alone: every walk of a name comes here) */
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .path = capture ? &v.path : NULL,
                  .phase = capture && includes && includes->placed ? lr_capture_future : NULL,
@@ -18557,10 +18584,12 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
     return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;
   }
   v.from_class = 1;
-  return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
+  int r = lr_walk(c, &w, &v, cls, sg, 0);
+  if (ahead) *ahead = v.ahead;
+  return r < 0 || v.n < 0 ? -1 : v.n;
 }
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
-  return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL, NULL);
+  return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL, NULL, NULL);
 }
 /* Check the target's owner and visibility while building the record. For
    repeated defs the choice of body waits until run points are available. */
@@ -19634,11 +19663,15 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
 }
+int elab_versions_ahead_of_core(Compiler *c, int cls, const char *name, ElabVersion *out, int cap) {
+  int ahead = -1;
+  return c->lrec && c->lrec->recorded && cls >= 0 && lr_collect_versions(c, cls, 0, name, out, cap, NULL, NULL, NULL, &ahead) >= 0 ? ahead : -1;
+}
 int elab_chain_versions_all(Compiler *c, int cls, int sg, const char *name, ElabVersion **out) {
   LoadRecord *r = c->lrec;
   *out = NULL;
   if (!r || !r->recorded || !name || cls < LR_MAIN) return -1;
-  int n = lr_collect_versions(c, cls, sg, name, NULL, 0, NULL, NULL, out);
+  int n = lr_collect_versions(c, cls, sg, name, NULL, 0, NULL, NULL, out, NULL);
   if (n <= 0) { free(*out); *out = NULL; }
   return n;
 }
@@ -19678,7 +19711,7 @@ int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes) {
   LoadRecord *r = c->lrec;
-  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from, includes, NULL) : -1;
+  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from, includes, NULL, NULL) : -1;
 }
 
 /* Can the record answer at p: once it is made, and while the walk records

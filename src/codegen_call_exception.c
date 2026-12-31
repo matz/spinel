@@ -456,8 +456,10 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
     emit_exc_gated_acc(c, recv, name, accfn, b);
     return 1;
   }
+  /* (an == whose answer is boxed, or that a class below has one of its own for, is the boxed compare's) */
   if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
       !cplan_has_method(c, id, xc, name, 0) &&
+      !(is_eqeq_name(name) && cplan_object_equality(c, id, rt, name, 0, repr_of(c, id).kind == RK_BOXED).boxed) &&
       !(mk != EXCM_EXCEPTION && is_eqeq_name(name) && class_is_comparable(c, xc) &&
         cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
     if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
@@ -644,17 +646,17 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
     g_cg.arm.sn_skip = id;
     sn_tok = view_push_sn_hide(c, id);
   }
-  if (is_exception_full_message(name)) {   /* (its keywords' setup reads the boxed receiver) */
-    Buf call = {0}, pre = {0};
-    Buf *saved = g_pre;
-    g_pre = &pre;
-    emit_expr(c, id, &call);
-    g_pre = saved;
-    buf_printf(b, "({ %s%s; })", pre.p ? pre.p : "", call.p);
-    free(call.p); free(pre.p);
-  }
-  else if (so) emit_oint_expr(c, id, at, b);
-  else emit_expr(c, id, b);
+  /* (what the call hoists may read the boxed receiver, as its arguments' and its keywords' setup do: it runs after
+     that is held, and past the nil test) */
+  Buf call = {0}, pre = {0}, *saved = g_pre;
+  g_pre = &pre;
+  if (so) emit_oint_expr(c, id, at, &call);
+  else emit_expr(c, id, &call);
+  g_pre = saved;
+  if (pre.len) { buf_puts(b, "({ "); buf_puts(b, pre.p); }
+  buf_puts(b, call.p ? call.p : "");
+  if (pre.len) buf_puts(b, "; })");
+  free(call.p); free(pre.p);
   if (sn_tok >= 0) view_pop(c, sn_tok);
   g_cg.arm.sn_skip = sv_sn;
   (void)exc_um_skip_swap(sv_skip);

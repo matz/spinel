@@ -3209,7 +3209,7 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
   if (!p->owner_name && p->root_owner) p->owner_name = p->root_owner;
   if (p->native_ci < 0 && !bsm && p->sub_bcls && ty_is_object(rt) && !builtin_method_known(bcls, sym)) {
     const char *so = builtin_super_owner(bcls, sym, 0);
-    if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct"))) p->owner_name = so;
+    if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct") || is_builtin_exception_name(so))) p->owner_name = so;
   }
   if (op_owner) {
     p->owner_name = op_owner;

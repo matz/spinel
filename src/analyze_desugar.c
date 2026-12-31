@@ -40743,6 +40743,15 @@ int disp_cell_and(NodeTable *nt, int pred, const char *sel, int val) {
   nt_node_set_ref(nt, and, "right", disp_cell_match(nt, sel, val));
   return and;
 }
+/* `nil.equal?(self)`, true where a method made for one class runs on a variable of it that holds nil; with operand,
+   `nil.equal?(__cond0)`, what nil's own == answers for the dispatcher's operand */
+int disp_is_nil(NodeTable *nt, int operand) {
+  int n = operand ? cdef_local(nt, "LocalVariableReadNode", "__cond0") : nt_new_node(nt, "SelfNode");
+  int t = fwd_new_call(nt, nt_new_node(nt, "NilNode"), "equal?", n);
+  nt_mark_builtin_call(nt, t);
+  nt_set_ignore_visibility(nt, t, 1);
+  return t;
+}
 /* ...and `super(<args>)`, the same arguments passed on to the method the
    ancestors answer (the call that built them is left out of the tree);
    `method_missing(:name, <args>)` */
@@ -79293,17 +79302,34 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0 && !differs) continue;
     int k = sk >= 0 ? sk : rt == TY_BIGINT || rt == TY_INT ? comp_core_class(c, CORE_INTEGER)
           : rt == TY_FLOAT ? comp_core_class(c, CORE_FLOAT) : ty_object_class(rt);
-    if (!differs && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    /* (where the program gives nil an == through Object, Kernel, BasicObject or NilClass that is live at this call, a
+       nullable variable of a class whose own or core == answers ahead of it runs nil's == when it holds nil) */
+    int nil_eq_mi = ty_is_object(rt) && k >= 0 && k < c->nclasses && argc == 1 && is_eq_or_eqq_name(nm) &&
+                    !cplan_builtin_call(c, id) && cplan_nil_eq_reopened(c) ? cplan_nil_eq_live(c, id) : -1;
+    int nil_eq_split = nil_eq_mi >= 0 &&
+                       (cplan_core_eq_runs(c, k) || cplan_undefined(c, k, 0, "==") ||
+                        is_case_eq(nm) ||
+                        call_target(c, id, k, "==", 0, NULL) != nil_eq_mi);
+    static const NodeKind blk_k[] = { NK_BlockNode, NK_LambdaNode, NK_DefNode,
+                                      NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+    if (nil_eq_split) {
+      Scope *cs = comp_scope_of(c, id);
+      if ((cs && cs->entry != ENTRY_NONE) || nt_ref(nt, id, "block") >= 0) nil_eq_split = 0;
+      else if (nt_subtree_has_any_kind(nt, argv[0], blk_k, 6) &&
+               (nt_kind(nt, argv[0]) == NK_KeywordHashNode || nt_kind(nt, argv[0]) == NK_ForwardingArgumentsNode))
+        nil_eq_split = 0;
+    }
+    if (!differs && !nil_eq_split && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
     int splat = 0;
     for (int i = 0; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
       splat |= ak == NK_BlockArgumentNode;
       /* (one of a method the program gives NilClass is told by its own dispatch, whose refusal reads the arguments) */
-      splat |= ak == NK_SplatNode && (always == 2 || nilnm || nil_split_prog_name(c, id, nm));
+      splat |= ak == NK_SplatNode && (always == 2 || nilnm || nil_eq_split || nil_split_prog_name(c, id, nm));
     }
     if (splat) continue;
-    if (differs) { /* (a builtin's method, which no class of the program's holds) */ }
+    if (differs || nil_eq_split) { /* (a builtin's method, or an == where nil's differs from the class's) */ }
     else if (nilnm) { }
     else if (always == 2) {
       /* (the class's own method ran with a NULL self where CRuby runs NilClass's) */
@@ -79318,6 +79344,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     }
     /* (a builtin's answer that may be nil, `s[7, 1].empty?`, is told by its representation) */
     if (!nil_split_may_nil(c, recv, 0) &&
+        !(nil_eq_split && (call_answer_may_be_nil(c, recv) || nt_kind(nt, recv) == NK_GlobalVariableReadNode)) &&
         !(differs && (rt == TY_STRING || ty_is_int_or_float(rt)) && cplan_nil_scalar_value(c, recv, rt))) continue;
     SP_VEC_ENSURE(picks, cpicks, npicks + 1, 16);
     picks[npicks++] = id;
@@ -79334,18 +79361,47 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     if (up >= 0 && up < n0 && done[up]) continue;
     Scope *es = comp_scope_of(c, id);
     if (!es) continue;
-    char rn[64];
+    char rn[64], an[64];
     snprintf(rn, sizeof rn, "__nilr_%s", comp_node_tag(c, id));
     scope_local_intern(es, rn);
     if (!scope_local(es, rn)) continue;
+    /* (a scoped argument — block, lambda, def, class/module — cannot be cloned across both arms: hoist it once
+       after the receiver, preserving evaluation order and keeping its scope intact) */
+    static const NodeKind hoist_k[] = { NK_BlockNode, NK_LambdaNode, NK_DefNode,
+                                        NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+    int args_nd = nt_ref(nt, id, "arguments"), argc_i = 0, arg0 = -1;
+    const int *argv_i = nt_call_args(nt, id, &argc_i);
+    if (argc_i == 1 && args_nd >= 0 && nt_kind(nt, args_nd) == NK_ArgumentsNode &&
+        nt_kind(nt, argv_i[0]) != NK_KeywordHashNode && nt_kind(nt, argv_i[0]) != NK_ForwardingArgumentsNode &&
+        nt_kind(nt, argv_i[0]) != NK_SplatNode && nt_kind(nt, argv_i[0]) != NK_BlockArgumentNode &&
+        nt_subtree_has_any_kind(nt, argv_i[0], hoist_k, 6)) {
+      arg0 = argv_i[0];
+      snprintf(an, sizeof an, "__nila_%s", comp_node_tag(c, id));
+      scope_local_intern(es, an);
+      if (!scope_local(es, an)) continue;
+    }
     int base = nt->count;
     /* (cloned without the receiver, which each arm replaces: a copy of it left outside the tree is a read no
        write runs ahead of, and its local read as one that may be unset) */
     nt_node_set_ref(nt, id, "receiver", -1);
+    if (arg0 >= 0) nt_node_set_ref(nt, id, "arguments", -1);
     int nilc = nt_clone_subtree(nt, id);
     int keep = nt_clone_subtree(nt, id);
-    if (nilc < 0 || keep < 0) { nt_node_set_ref(nt, id, "receiver", recv); continue; }
+    if (nilc < 0 || keep < 0) {
+      nt_node_set_ref(nt, id, "receiver", recv);
+      if (arg0 >= 0) nt_node_set_ref(nt, id, "arguments", args_nd);
+      continue;
+    }
     int wr = ast_lvar_write(nt, rn, recv);
+    int wa = -1;
+    if (arg0 >= 0) {
+      nt_node_set_arr(nt, args_nd, "arguments", NULL, 0);
+      nt_subtree_blank(nt, args_nd);
+      wa = ast_lvar_write(nt, an, arg0);
+      int na1 = ast_lvar_read(nt, an), ka1 = ast_lvar_read(nt, an);
+      nt_node_set_ref(nt, nilc, "arguments", ast_args(nt, &na1, 1));
+      nt_node_set_ref(nt, keep, "arguments", ast_args(nt, &ka1, 1));
+    }
     const char *nilnm = nt_str(nt, nilc, "nil_name");
     if (nilnm && !sp_streq(nilnm, nt_str(nt, nilc, "name")) && nil_split_prog_name(c, id, nilnm)) {
       nt_node_set_str(nt, nilc, "name", nilnm);
@@ -79370,8 +79426,11 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     nt_node_set_ref(nt, ifn, "predicate", pred);
     nt_node_set_ref(nt, ifn, "statements", tst);
     nt_node_set_ref(nt, ifn, "subsequent", kel);
-    int all[2] = { wr, ifn };
-    int ost = ast_stmts(nt, all, 2);
+    int all[3], nall = 0;
+    all[nall++] = wr;
+    if (wa >= 0) all[nall++] = wa;
+    all[nall++] = ifn;
+    int ost = ast_stmts(nt, all, nall);
     /* (a computed send's arm keeps the marks the dispatch finds it by) */
     sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", ost);
@@ -88230,9 +88289,10 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       for (int q = no - 1; q >= 0; q--) {
         int ifn = fwd_new_node_like(nt, odef, "IfNode");
         nt_node_set_ref(nt, ifn, "predicate", mo_guard_pred(nt, odef, ocls[q]));
-        /* (Object's method holds the class's own: cplan_numeric_reach) */
+        /* (Object's method holds the class's own: cplan_numeric_reach, core_eq_reopened) */
         if (sp_streq(ocls[q], "Rational")) nt_node_set_int(nt, odef, "fold_rational", 1);
         if (sp_streq(ocls[q], "Complex")) nt_node_set_int(nt, odef, "fold_complex", 1);
+        nt_node_set_int(nt, odef, "fold_core", 1);
         int body = nt_ref(nt, ovr[q], "body");
         /* a copy: the same override may serve several Object definitions
            (one file inlined under several conditions) */

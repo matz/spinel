@@ -17751,9 +17751,9 @@ static TyKind ctr_site_join(TyKind nat, TyKind want) {
    (CallPlan.bsuper), the one the super emission renders */
 static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *uname) {
   g_cplan_inferring = 1;
-  BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
+  const CallPlan plan = cplan_user_fresh(c, id);
   g_cplan_inferring = 0;
-  switch (arm) {
+  switch ((BsuperArm)plan.bsuper) {
   case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_JSON_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
@@ -17767,7 +17767,14 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: case BSUP_INSTANCE_METHODS: case BSUP_INCLUDED_MODULES: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return is_len_alias(uname) ? TY_INT : sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
-  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL: return TY_BOOL;
+  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL:
+    {
+      /* (or what Object's method answers, where self is nil) */
+      if (plan.nil_mi < 0) return TY_BOOL;
+      IMEMO_DEP_SCOPE(plan.nil_mi);
+      TyKind t = super_target_ret(c, s, plan.nil_mi, id);
+      return t == TY_VOID ? TY_BOOL : ty_unify(TY_BOOL, t);
+    }
   case BSUP_SUPERCLASS: return TY_CLASS;
   case BSUP_CLASS_TEXT: return TY_STRING;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,

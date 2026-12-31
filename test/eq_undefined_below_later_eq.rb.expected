@@ -1,0 +1,42 @@
+Row first: [false, true]
+SubRow first: [false, true]
+SubRow != first: true
+SubRow in first: false
+known SubRow first: false
+OwnRow first: [false, true]
+known OwnRow first: false
+Spot first: [false, true]
+SubSpot first: [false, true]
+OwnSpot first: [false, true]
+Oops first: [false, true]
+SubOops first: [false, true]
+SubOops != first: true
+SubOops in first: false
+Row then: [true, true]
+SubRow then: [true, true]
+SubRow != then: false
+SubRow in then: true
+known SubRow then: true
+OwnRow then: [true, true]
+known OwnRow then: true
+Spot then: [true, true]
+SubSpot then: [true, true]
+OwnSpot then: [true, true]
+Oops then: [true, true]
+SubOops then: [true, true]
+SubOops != then: false
+SubOops in then: true
+Row later: [true, true]
+SubRow later: undefined method '==' for an instance of SubRow
+SubRow != later: undefined method '==' for an instance of SubRow
+SubRow in later: undefined method '==' for an instance of SubRow
+known SubRow later: undefined method '==' for an instance of SubRow
+OwnRow later: undefined method '==' for an instance of OwnRow
+known OwnRow later: undefined method '==' for an instance of OwnRow
+Spot later: [true, true]
+SubSpot later: undefined method '==' for an instance of SubSpot
+OwnSpot later: undefined method '==' for an instance of OwnSpot
+Oops later: [true, true]
+SubOops later: undefined method '==' for an instance of SubOops
+SubOops != later: undefined method '==' for an instance of SubOops
+SubOops in later: undefined method '==' for an instance of SubOops

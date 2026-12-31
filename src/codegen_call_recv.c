@@ -13585,14 +13585,36 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
   if (nt_kind(nt, recv) == NK_SelfNode && call_misses_enum_each(c, id))
     return emit_unresolved_call(c, id, b);
   TyKind ret_ty = repr_as_ty(c, id);
+  int boxed = repr_of(c, id).kind == RK_BOXED;
   const char *rdef = ret_ty == TY_RANGE ? "(sp_Range){0}" : ret_ty == TY_UNKNOWN ? "sp_box_nil()" : default_value_from_compiler(c, ret_ty);
   int hold = recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt);
+  int an = 0;
+  const int *argv = call_args(nt, id, &an);
+  int nil_eq = hold && an == 1 && is_eq_or_eqq_name(name) && nt_ref(nt, id, "block") < 0 &&
+               !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+               (ret_ty == TY_BOOL || boxed) && cplan_nil_program_responds(c, id, name, 1) != 0;
   int ht = ++g_tmp;
   buf_puts(b, "({ ");
   if (hold) {
     buf_printf(b, "void *_u%d = (void *)(", ht); emit_expr(c, recv, b); buf_puts(b, "); ");
   } else if (recv >= 0) {
     buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+  }
+  if (nil_eq) {
+    int ta = ++g_tmp;
+    emit_root_boxed_node(c, argv[0], ta, " ", b);
+    buf_printf(b, "if (_u%d) { ", ht);
+    char *head = nomethod_instance_head(SP_VIS_PUBLIC, name);
+    buf_puts(b, "sp_raise_cls(\"NoMethodError\",");
+    if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, c->classes[cid].name);
+    free(head);
+    buf_puts(b, "); } ");
+    if (is_case_eq(name))
+      buf_printf(b, "%s(sp_box_nil(), _t%d); })", boxed ? "sp_poly_case_eq_val" : "sp_poly_case_eq", ta);
+    else
+      buf_printf(b, "%ssp_poly_eq_value(sp_box_nil(), _t%d, %d)%s; })",
+                 boxed ? "" : "sp_poly_truthy(", ta, is_neq_name(name), boxed ? "" : ")");
+    return 1;
   }
   emit_raise_operands(c, id, 0, 0, b);
   if (hold) {

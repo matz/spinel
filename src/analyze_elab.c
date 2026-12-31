@@ -36457,6 +36457,10 @@ void elab_swap_nodes(Compiler *c, int a, int b) {
   if (sa || sb) { elab_def_scope(c, a, sb); elab_def_scope(c, b, sa); }
 }
 
+int elab_const_in(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out) {
+  if (!lr_ready(c, p)) return ELAB_UNKNOWN;
+  return lr_const_in(c, cls < 0 ? LR_MAIN : cls, name, p, p.region < 0, cls < 0, out, 0, LR_KEY_CONST);
+}
 int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out) {
   if (out) *out = NULL;
   const char *nm = node >= 0 ? nt_str(c->nt, node, "name") : NULL, *ky = node >= 0 ? elab_const_node_key(c, node) : NULL;
@@ -37310,6 +37314,10 @@ int elab_const_ref_at(Compiler *c, int ref, int site, const char **miss, int *ow
 
 /* The superclass the first header of cls naming one names, as the record
    resolved it there; -1 when it names none or one the record does not know */
+int elab_class_super(Compiler *c, int cls) {
+  const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  return k && k->has_sup && k->sup >= 0 ? k->sup : -1;
+}
 int elab_class_super_now(Compiler *c, int cls, int *core) {
   const LrClass *k = c->lrec ? lr_class(c->lrec, cls) : NULL;
   *core = -1;
@@ -37318,10 +37326,6 @@ int elab_class_super_now(Compiler *c, int cls, int *core) {
   if (k->sup >= 0) return k->sup;
   lr_class_ref_at(c, k->sup_ref, core);
   return *core >= 0 ? ELAB_SUP_CORE : ELAB_SUP_UNKNOWN;
-}
-int elab_class_super(Compiler *c, int cls) {
-  const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
-  return k && k->has_sup && k->sup >= 0 ? k->sup : -1;
 }
 /* See analyze.h */
 int elab_class_super_by_run(Compiler *c, int cls) {

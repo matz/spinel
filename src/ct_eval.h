@@ -70,6 +70,9 @@ typedef struct { CtKind k; Mv mv; int node; int cls; int stale, shared, inner; i
    is NULL until a const_set names it */
 typedef struct { int parent; char *name; } CtClass;
 
+/* a class or module a constant names, as the host knows it: cls the program's, or -1 and a builtin's name; mod: a module */
+typedef struct { int cls; const char *name; int mod; } CtNamed;
+
 typedef enum {
   CT_FX_CLASS_NEW,   /* cls: a class made, with its parent */
   CT_FX_CONST_SET,   /* name = val in the module whose body runs; names: val is the class it names */
@@ -154,6 +157,12 @@ typedef struct {
   /* what a super in macro `def`, a method of self's, reaches: a def of the program's, Module's own method of the
      name (CT_SUPER_CORE), or -1 where that is not known */
   int (*self_super)(void *host, int def);
+  /* the class or module constant read `node` names at the call, which nothing changes before it: 0 for another */
+  int (*self_class)(void *host, int node, CtNamed *out);
+  /* is a class b or below it: 1, 0, or -1 where that is not known */
+  int (*self_class_below)(void *host, const CtNamed *a, const CtNamed *b);
+  /* does class or module a answer meth by Module's own method, no singleton method of the program's? */
+  int (*self_class_plain)(void *host, const CtNamed *a, const char *meth);
   /* a node that reads the class self is, or -1 */
   int (*self_read)(void *host);
   /* macro mode: the value of constant read `node` (a read in the macro's

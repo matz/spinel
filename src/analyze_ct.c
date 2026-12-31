@@ -2457,6 +2457,70 @@ static int ct_macro_super(void *host, int def) {
   return to == ELAB_ABOVE_NONE ? CT_SUPER_CORE : to >= 0 && elab_def_applied(m->c, to) ? to : -1;
 }
 
+static int ct_macro_class(void *host, int node, CtNamed *out) {
+  const CtMacroHost *m = host;
+  Compiler *c = m->c;
+  const NodeTable *nt = c->nt;
+  if (!nt_is_const_ref_kind(nt_kind(nt, node))) return 0;
+  const char *nm = nt_str(nt, node, "qc_orig_name");
+  if (!nm) nm = nt_str(nt, node, "name");
+  if (!nm) return 0;
+  const LrDef *d = NULL;
+  int at, up = nt_kind(nt, node) == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1;
+  if (up >= 0) {   /* (`Types::Text`: a class of the program's, a constant of its own) */
+    CtNamed in;
+    if (!nt_is_const_ref_kind(nt_kind(nt, up)) || !ct_macro_class(host, up, &in) || in.cls < 0) return 0;
+    at = elab_const_in(c, in.cls, nm, m->p, &d);
+    if (at != ELAB_YES) return 0;
+  }
+  else if (nt_kind(nt, node) == NK_ConstantPathNode) at = elab_const_in(c, -1, nm, m->p, &d);
+  else {
+    /* (a read the walk has not placed yet stands where the nearest node around it that it has does) */
+    const int *par = comp_parent_map(c);
+    int from = node;
+    while (from >= 0 && elab_point_of(c, from).seq < 0) from = par[from];
+    if (from < 0 || elab_scopes_hold_builtin_consts(c, node)) return 0;
+    at = elab_const_at(c, from, nm, m->p, &d);
+  }
+  if (at == ELAB_NO) {
+    *out = (CtNamed){ -1, nm, is_builtin_module_name(nm) };
+    return builtin_method_table_has(nm) && elab_builtin_class_stays(c, nm);
+  }
+  if (at != ELAB_YES || !d || d->node < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, d->node)) || !elab_const_written_only_by(c, nm, d)) return 0;
+  int k = elab_header_class(c, d->node, NULL, NULL);
+  if (k < 0 || comp_class_anonymous(c, k)) return 0;
+  *out = (CtNamed){ k, class_ruby_name(c, k), comp_class_is_module(c, &c->classes[k]) };
+  /* (a builtin the program reopens) */
+  if (is_builtin_reopen(c->classes[k].name)) *out = (CtNamed){ -1, c->classes[k].name, is_builtin_module_name(c->classes[k].name) };
+  return out->cls >= 0 || builtin_method_table_has(out->name);
+}
+static int ct_macro_class_below(void *host, const CtNamed *a, const CtNamed *b) {
+  const CtMacroHost *m = host;
+  Compiler *c = m->c;
+  if (b->cls < 0 && (sp_streq(b->name, "Object") || sp_streq(b->name, "BasicObject"))) return a->cls < 0 ? builtin_class_below(a->name, b->name) : comp_class_is_module(c, &c->classes[a->cls]) ? -1 : 1;
+  if (a->cls < 0) {
+    if (b->cls >= 0) return comp_class_is_module(c, &c->classes[b->cls]) ? -1 : 0;
+    /* (a builtin module the program may mix in) */
+    return builtin_class_below(a->name, b->name) ? 1 : is_builtin_module_name(b->name) ? -1 : 0;
+  }
+  if (b->cls >= 0 ? comp_class_is_module(c, &c->classes[b->cls]) : is_builtin_module_name(b->name)) return a->cls == b->cls ? 1 : -1;
+  int k = a->cls;
+  for (int i = 0; i < 64; i++) {
+    if (k == b->cls) return 1;
+    int core = -1, up = elab_class_super_now(c, k, &core);
+    if (up == ELAB_SUP_NONE) return 0;
+    if (up == ELAB_SUP_CORE) return b->cls < 0 && builtin_class_below(core_class_name(core), b->name);
+    if (up < 0) return -1;
+    k = up;
+  }
+  return -1;
+}
+static int ct_macro_class_plain(void *host, const CtNamed *a, const char *meth) {
+  const CtMacroHost *m = host;
+  int k = a->cls >= 0 ? a->cls : comp_builtin_class_named(m->c, a->name);
+  return k < 0 || (elab_method_at(m->c, k, meth, 1, m->p, NULL) == ELAB_NO && !elab_name_body_any(m->c, meth, k, 0));
+}
+
 /* A read of the class whose body the macro runs in, by its name; -1 for one inside another */
 static int ct_macro_self_read(void *host) {
   const CtMacroHost *m = host;
@@ -3432,6 +3496,7 @@ static void ct_write_literal(CtBind *b, int id, Mv mv, int arr) {
 }
 static const char *ct_hidden_name(CtBind *b, int tmp);
 static int ct_str_exposed(const CtEnv *e, const char *s);
+static const char *ct_hidden_name(CtBind *b, int tmp);
 /* The kept block of define_method b->each reads local id of a loop's block it ran in: the value of that round, which
    no later statement of the round wrote (ct_fx_round). One a literal spells: no String but a frozen literal's, or
    one interpolated that no statement left as written holds, and no Array or Hash. */
@@ -3545,7 +3610,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   }
   /* (a value the run does not know, read by a define_method's block or a statement left as written: the hidden local
      that holds it, which nothing writes again) */
-  if (v && v->v.k == CT_CODE && v->v.tmp && (!b->fx || b->residual) && !b->each && nt_kind(nt, par) != NK_DefinedNode &&
+  if (v && v->v.k == CT_CODE && v->v.tmp && (!b->fx || b->residual) && nt_kind(nt, par) != NK_DefinedNode &&
       nt_kind(nt, par) != NK_BlockArgumentNode) {
     if (b->apply) ct_prom_spell(nt, id, ct_hidden_name(b, v->v.tmp));
     return 1;
@@ -5847,7 +5912,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   }
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_read = ct_macro_self_read; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_read = ct_macro_self_read; e.self_class = ct_macro_class; e.self_class_below = ct_macro_class_below; e.self_class_plain = ct_macro_class_plain; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;

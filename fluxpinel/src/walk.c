@@ -2016,10 +2016,13 @@ static void fx_spread(sp_PolyArray *out, sp_RbVal v) {
   for (sp_int i = 0; i < sp_poly_length(v); i++) sp_PolyArray_push(out, sp_poly_arr_get(v, i));
 }
 
-/* Evaluates arguments whose count is known at run time only into *out.
-   Sets *kw to the keyword Hash when it is the last argument. Answers 0
-   when a jump is pending. */
-static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyArray *out, const void **kw) {
+/* A sole short Array splat fits in the caller's argument slots. Copy the
+   elements before evaluating &block, which can change the Array. */
+#define FX_SPLAT_MAX 8
+static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyArray **heap,
+                          sp_RbVal *slots, int *argc, const void **kw) {
+  int single = args->arguments.size == 1 && PM_NODE_TYPE_P(args->arguments.nodes[0], PM_SPLAT_NODE);
+  sp_PolyArray *out = single ? NULL : (*heap = sp_PolyArray_new());
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   int last_splat = 0;   /* the last element of out came from a splat */
@@ -2033,6 +2036,18 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
       const pm_node_t *e = ((const pm_splat_node_t *)a)->expression;
       v = e ? fx_eval(f, e) : fx_method_frame(f)->anon[0];
       if (L.ctl != FX_CTL_NONE) return 0;
+      if (!out) {
+        if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p) {
+          const sp_PolyArray *array = (const sp_PolyArray *)v.v.p;
+          if (array->len <= FX_SPLAT_MAX && !(fx_r2k_used && array->len && fx_r2k_flagged(array->data[array->len - 1]))) {
+            for (sp_int j = 0; j < array->len; j++) slots[j] = array->data[j];
+            *argc = (int)array->len;
+            fx_flagged_kw = L.kwnone = NULL;
+            return 1;
+          }
+        }
+        out = *heap = sp_PolyArray_new();
+      }
       sp_int before = out->len;
       fx_spread(out, v);
       if (out->len > before) last_splat = 1;
@@ -2080,13 +2095,13 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
 }
 
 /* Declares argc and argv for a call site and evaluates the arguments: into
-   a C array when the count is fixed, else into a rooted Array. kw is the
+   a C array for fixed counts and short splats, else a rooted Array. kw is the
    keyword Hash of the call, or NULL. dyn is fx_args_dynamic(args), which a
    call node keeps in its record. */
 #define FX_ARGS(f, args, argc, argv, kw, ok) FX_ARGS_DYN(f, args, fx_args_dynamic(args), argc, argv, kw, ok)
 #define FX_ARGS_DYN(f, args, dyn, argc, argv, kw, ok)                                    \
   int argc = (dyn) ? -1 : (args) ? (int)(args)->arguments.size : 0;                        \
-  sp_RbVal argc##_vla[argc > 0 ? argc : 1];                                                \
+  sp_RbVal argc##_vla[argc < 0 ? FX_SPLAT_MAX : argc > 0 ? argc : 1];                      \
   sp_RbVal *argv = argc##_vla;                                                             \
   sp_PolyArray *argc##_spread = NULL;                                                      \
   SP_GC_ROOT(argc##_spread);                                                               \
@@ -2097,12 +2112,16 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
     if (ok && argc > 0 && PM_NODE_TYPE_P((args)->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE)) \
       kw = argv[argc - 1].v.p;                                                             \
   } else {                                                                                 \
-    argc##_spread = sp_PolyArray_new();                                                    \
-    ok = fx_args_spread(f, args, argc##_spread, &kw);                                    \
+    ok = fx_args_spread(f, args, &argc##_spread, argv, &argc, &kw);                         \
     if (ok) kw##_none = L.kwnone;                                                          \
     L.kwnone = NULL;                                                                       \
-    argc = (int)argc##_spread->len - (kw##_none != NULL);                                  \
-    argv = argc##_spread->data;                                                            \
+    if (argc##_spread) {                                                                   \
+      argc = (int)argc##_spread->len - (kw##_none != NULL);                                \
+      argv = argc##_spread->data;                                                          \
+    } else if (ok) {                                                                       \
+      for (int i = 0; i < argc; i++)                                                       \
+        _sp_gc_root_push((void **)((uintptr_t)&argv[i] | (uintptr_t)1));                     \
+    }                                                                                      \
   }                                                                                        \
   const void *const kw##_flagged __attribute__((unused)) = argc##_spread && kw && fx_flagged_kw == kw ? kw : NULL;
 

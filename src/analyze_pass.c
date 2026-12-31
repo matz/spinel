@@ -13658,6 +13658,7 @@ static int value_handed_on_d(VhoCtx *ctx, int u, int chosen, int depth) {
 static void vho_mark_desc(Compiler *c, char *esc, int cls) {
   if (cls < 0 || cls >= c->nclasses) return;
   esc[cls] = 1;
+  esc[singleton_visible_ci(c, cls)] = 1;   /* (`o.class` of an object with methods of its own: the class it was made of) */
   int nds = 0;
   const int *ds = comp_descendants(c, cls, &nds);
   for (int i = 0; i < nds; i++) {
@@ -14381,6 +14382,7 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
     else return 1;
   }
   if (self_cid >= 0 && class_reader_may_run(c, self_cid, 0)) return 1;
+  if (self_cid >= 0) self_cid = singleton_visible_ci(c, self_cid);   /* (never an object's singleton class) */
   if (self_cid >= 0) return cid == self_cid || is_descendant(c, cid, self_cid);
   /* a receiver that is one of a known set of constants reaches just those */
   AnPassCaches *ap = an_pass_caches(c);
@@ -42003,10 +42005,13 @@ static ANameHash g_cr_lit; static char **g_cr_lit_keys; static signed char *g_cr
 static const char *cr_lit_key(SpName *buf, int scope, const char *name) {
   return sp_namef(buf, "%d:%s", scope, name);
 }
-void cr_literal_locals_build(Compiler *c) {
-  const NodeTable *nt = c->nt;
+void cr_literal_locals_drop(void) {
   for (int i = 0; i < g_cr_lit.n; i++) free(g_cr_lit_keys[i]);
   anh_free(&g_cr_lit); memset(&g_cr_lit, 0, sizeof g_cr_lit);
+}
+void cr_literal_locals_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  cr_literal_locals_drop();
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     int write = k == NK_LocalVariableWriteNode, other = k == NK_LocalVariableTargetNode ||

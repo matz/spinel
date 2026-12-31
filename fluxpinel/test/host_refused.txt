@@ -30,6 +30,7 @@ each_byte_mutation
 enum_stream_aliased_helpers
 enum_stream_own_array_methods
 extend_no_receiver_undefined
+fast_array_ends
 fast_calls
 fast_calls_reopen
 gem_deprecate
@@ -66,6 +67,7 @@ string_byteindex_regexp
 string_order_override
 string_strip_bang_block
 super_object_hash
+symbol_block_dispatch
 time_compare_object
 time_copy_fresh
 time_copy_hooks

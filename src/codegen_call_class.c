@@ -7159,14 +7159,15 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
   return 1;
 }
 
-static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b) {
+static void emit_class_value_eqq(Compiler *c, int id, int recv, int arg, int clt, Buf *b) {
   int o = ++g_tmp;
   /* A class with its own class method `===` answers with it. The
      value is passed as is when the method's parameter has its type,
      boxed when the parameter is boxed. The answer is boxed when one of
-     those methods answers more than true or false. */
+     those methods answers more than true or false. (Module's own,
+     which such a method's super is, asks none of them.) */
   TyKind at = repr_as_ty(c, arg);
-  int own = some_class_own_cmethod_eqq(c, -1), bx = class_eqq_answers_value(c);
+  int own = !cplan_builtin_call(c, id) && some_class_own_cmethod_eqq(c, -1), bx = class_eqq_answers_value(c);
   int opt_arg = own && oint_kind(at) && repr_has_opt(c, arg);
   char oref[24];
   buf_printf(b, "({ sp_Class _cl%d = ", clt); emit_expr(c, recv, b);
@@ -7536,7 +7537,7 @@ static int emit_cls_value_case_eq_arm(Compiler *c, int id, const NodeTable *nt,
     const CallPlan eqp = cplan_user(c, id);
     if (eqp.via == UC_CMETH) eqmi = eqp.mi;
   }
-  if (eqmi >= 0 && !scope_calls_super(c, eqmi)) return 0;
+  if (eqmi >= 0) return 0;
   if (rcn2 && (rci2 >= 0 || is_boolean_class_name(rcn2) || is_object_root(rcn2) ||
                sp_streq(rcn2, "Class") || sp_streq(rcn2, "Module") || is_file_constants_name(rcn2))) {
     int o = ++g_tmp;
@@ -7559,7 +7560,7 @@ static int emit_cls_value_case_eq_arm(Compiler *c, int id, const NodeTable *nt,
     return 1;
   }
   if (!rcn2) {
-    emit_class_value_eqq(c, recv, arg, clt, b);
+    emit_class_value_eqq(c, id, recv, arg, clt, b);
     return 1;
   }
   return 0;

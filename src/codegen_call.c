@@ -4797,6 +4797,11 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
      when it is a Hash; the callee's keyword parameters must not bind from it */
   int kwpos = nargs == 0 || nargs < argc ? 0
             : nt_argv_kwh(c->nt, argv, argc) >= 0 ? 2 : 1;
+  char *left = emit_kw_left_text(c);
+  Buf kwt = {0};
+  if (left) buf_printf(&kwt, "sp_kw_none_give(3, %s)", left);
+  else if (kwpos) buf_printf(&kwt, "%d", kwpos);
+  free(left);
   if (any_poly) {
     g_cgp.needs_proc_poly_argslot = 1;  /* channel array now lives in spinel_rt.h */
     /* Each argument is evaluated once into a natural-typed temp so it can be
@@ -4867,7 +4872,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       else buf_puts(b, "sp_box_nil()");
       buf_puts(b, k < SP_PROC_ARG_SLOTS ? ", " : "), ");
     }
-    if (kwpos) buf_printf(b, "_sp_proc_kwpos = %d, ", kwpos);
+    if (kwt.p) buf_printf(b, "_sp_proc_kwpos = %s, ", kwt.p);
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       int at_h = 0;
@@ -4898,7 +4903,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
     free(atmp);
   }
   else {
-    if (kwpos) buf_printf(b, "(_sp_proc_kwpos = %d, ", kwpos);
+    if (kwt.p) buf_printf(b, "(_sp_proc_kwpos = %s, ", kwt.p);
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       if (k) buf_puts(b, ", ");
@@ -4906,8 +4911,9 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       else emit_expr(c, argv[k], b);
     }
     if (nargs == 0) buf_puts(b, "0");  /* C99: no empty initializer list */
-    buf_puts(b, kwpos ? "}))" : "})");
+    buf_puts(b, kwt.p ? "}))" : "})");
   }
+  free(kwt.p);
 }
 
 /* Emit a node as an sp_Rational value: a Rational stays as-is, an Integer is
@@ -5946,7 +5952,7 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
     NodeKind ak = nt_kind(nt, av[k]);
     if (ak == NK_SplatNode || (ak == NK_KeywordHashNode && kwh_only_spreads(nt, av[k]))) spread = 1;
   }
-  char cnt[48] = "0", vec[48] = "NULL", kwp[24] = "1";
+  char cnt[48] = "0", vec[48] = "NULL", kwp[56] = "1";
   if (spread) {
     g_pre = &pre;
     int ta = emit_spread_args_kw(c, av, ac, kwp, sizeof kwp);
@@ -5987,7 +5993,11 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
   }
   free(pre.p);
   int po = nt_name_is(nt, id, SYM_PUBLIC_SEND);
-  buf_printf(b, "_r%d = sp_dsend_dyn(_t%d, _t%d, %s, %s, %s, %s, %d); } } _r%d; })", t, tr, t, cnt, vec, blk, kwp, po, t);
+  char *left = emit_kw_left_text(c);
+  buf_printf(b, "_r%d = sp_dsend_dyn(_t%d, _t%d, %s, %s, %s, ", t, tr, t, cnt, vec, blk);
+  buf_printf(b, left ? "sp_kw_none_give(3, %s)" : "%s", left ? left : kwp);
+  buf_printf(b, ", %d); } } _r%d; })", po, t);
+  free(left);
   dsend_table_note_use(c);
 }
 
@@ -6879,9 +6889,13 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   else if (top) {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b);
-    buf_printf(b, "; const char *_s%d = sp_poly_to_s(_t%d); _t%d.tag == SP_TAG_SYM ? _s%d : sp_const_path_top(_s%d); })", tn, tn, tn, tn, tn);
+    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? sp_poly_to_s(_t%d) : sp_const_path_top(sp_poly_arg_str_chk(_t%d)); })", tn, tn, tn);
   }
-  else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, sym, b); buf_puts(b, ")"); }
+  else {
+    int tn = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? sp_poly_to_s(_t%d) : sp_poly_arg_str_chk(_t%d); })", tn, tn, tn);
+  }
   /* the arms are a flat run of `if (...) { ...; break; }` in one switch,
      not an else-if chain: thousands of candidates nest that chain as deep,
      past what the C compiler's parser takes. The switch, from the result's
@@ -13674,12 +13688,12 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
      probed with a block, so a call with a LITERAL block checks against that
      one (a row the probe could not characterize is the -1 sentinel quartet,
      which never fires). An `&expr` block argument can be nil at runtime,
-     where CRuby applies the bare-call arity: unknowable here, skip -- unless
+     where CRuby applies the bare-call arity: unknowable here, 2 -- unless
      it is typed nil, which is the bare call. */
   int blk = nt_ref(nt, id, "block");
   int with_block = 0;
   if (blk >= 0) {
-    if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) return -1; }
+    if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) with_block = 2; }
     else with_block = 1;
   }
   return arity_call_args(c, id, argc, kwh) ? with_block : -1;
@@ -13755,17 +13769,16 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
   }
   return 0;
 }
-/* Does call id pass a count CRuby refuses: then exp is the expected range,
-   eval_recv whether the receiver is evaluated first, and given the count
-   CRuby's message gives. */
-static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv,
-                           int *given) {
+/* arity_violation's answer, a call whose `&expr` may be a block or nil read as one with a block where either is 1 */
+static int arity_violation_as(Compiler *c, int id, int non_nil, int either, char *exp, size_t n, int *eval_recv,
+                              int *given) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (!name) return 0;
   int argc = 0, kwh, with_block = arity_call_block(c, id, non_nil, &argc, &kwh);
   if (with_block < 0) return 0;
+  if (with_block == 2) with_block = either;
   exp[0] = 0;
   *eval_recv = 1;
   NodeKind rty2_k = nt_kind(nt, recv);
@@ -13915,6 +13928,17 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
 #define POLY_ARITY_BUILTINS 22
 #define POLY_ARITY_EVERY 9
 #define POLY_ARITY_MAX (POLY_ARITY_BUILTINS + 7)
+/* Does call id pass a count CRuby refuses: then exp is the expected range,
+   eval_recv whether the receiver is evaluated first, and given the count
+   CRuby's message gives. A call with `&expr` does where the method refuses
+   the count with a block and without one, in the same words. */
+static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv,
+                           int *given) {
+  if (!arity_violation_as(c, id, non_nil, 0, exp, n, eval_recv, given)) return 0;
+  if (!nt_call_has_block_arg(c->nt, id) || block_arg_typed_nil(c, id)) return 1;
+  char with[32]; int er, g;
+  return arity_violation_as(c, id, non_nil, 1, with, sizeof with, &er, &g) && sp_streq(with, exp);
+}
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
                            char exps[][32], char ntst[][64]);
 static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
@@ -14384,7 +14408,7 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int p
   /* (a keyword hash the plan counts as a Hash, which poly_arity_rows checks
      every class passes as one; one it counts as nothing would change the
      count the guard words) */
-  if (with_block < 0 || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
+  if (with_block < 0 || with_block == 2 || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
   if ((cplan_recv_user_defines(c, name) && !(argc > 0 && !kwh && only_paramless_cmethods(c, name))) ||
       call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* a method_missing anywhere: the classes whose chain answers it, or every
@@ -14922,9 +14946,19 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
 int emit_builtin_arity_guard(Compiler *c, int id, Buf *b) {
   char exp[32]; int eval_recv, given;
   if (!arity_violation(c, id, 0, exp, sizeof exp, &eval_recv, &given)) return 0;
-  /* a `&` operand typed nil runs after the arguments, ahead of the raise */
+  /* a `&` operand known to be no block raises its TypeError in the count's place */
+  if (nt_call_has_block_arg(c->nt, id) && emit_ie_non_proc_block(c, id, nt_ref(c->nt, id, "receiver"), nt_ref(c->nt, id, "block"), b)) return 1;
+  /* any other runs, and is checked, after the arguments, ahead of the raise: here, where nothing went ahead of the
+     call to check it (emit_call_non_proc_block, which a statement's or a tail's guard does not pass through) */
   Buf eb; memset(&eb, 0, sizeof eb);
-  if (block_arg_typed_nil(c, id)) emit_block_arg_check_staged(c, id, &eb);
+  int fe = nt_call_has_block_arg(c->nt, id) ? nt_ref(c->nt, nt_ref(c->nt, id, "block"), "expression") : -1;
+  const char *cn;
+  if (fe >= 0 && np_block_node != id) {
+    if (cplan_block_arg_value(c, id, &cn) == CB_CHECK) {
+      buf_puts(&eb, " (void)"); emit_block_arg_check(c, fe, cn, &eb); buf_puts(&eb, ";");
+    }
+    else emit_block_arg_check_staged(c, id, &eb);
+  }
   /* One TyKind holds Queue and SizedQueue, and their push takes 1 and 1..2
      (SizedQueue's non_block): the table keeps the wider range, and the
      message is the receiver's own, read off its capacity */
@@ -17536,8 +17570,9 @@ static int vis_operand_may_run(Compiler *c, int n) {
   }
 }
 /* The values call id evaluates before its method is looked up, the receiver and then each argument (a splat's and a
-   keyword's the value they spread or pass), into ops; their count, or -1 past cap */
-static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
+   keyword's the value they spread or pass), into ops, with spread[i] set on a splat's Array that a later operand may
+   change, so its elements are copied as it is read; their count, or -1 past cap or where no copy of it is made */
+static int vis_call_operands(Compiler *c, int id, int *ops, char *spread, int cap) {
   const NodeTable *nt = c->nt;
   int n = 0, recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), argc = 0;
   if (recv >= 0) ops[n++] = recv;
@@ -17548,17 +17583,25 @@ static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
     const int *els = k == NK_KeywordHashNode ? nt_arr(nt, argv[i], "elements", &en) : NULL;
     if (n + 2 * en + 1 >= cap) return -1;
     if (k == NK_SplatNode) {
-      int e = nt_ref(nt, argv[i], "expression");
-      /* (held, only the Array is: an operand after it that changes it would be seen, where the call as written
-         copies the elements first) */
-      for (int j = i + 1; j < argc; j++)
-        if (vis_operand_may_run(c, argv[j])) return -1;
-      if (e >= 0) ops[n++] = e;
+      int e = nt_ref(nt, argv[i], "expression"), later = 0;
+      for (int j = i + 1; j < argc && !later; j++) later = vis_operand_may_run(c, argv[j]);
+      /* (the binder's own rule: such a splat is read after what follows it) */
+      int kwh = argc && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+      if (later && call_reads_splat_late(c, argv, argc, kwh)) later = 0;
+      if (e < 0) continue;
+      TyKind at = repr_of(c, e).as_ty;
+      if (later && ty_is_array(at) && !splat_copy_fn(at)) return -1;
+      spread[n] = later;
+      ops[n++] = e;
     }
     else if (k == NK_KeywordHashNode) {
       for (int j = 0; j < en; j++) {
         int key = nt_ref(nt, els[j], "key");
-        if (key >= 0 && vis_operand_may_run(c, key)) ops[n++] = key;
+        /* (a key read from a variable too: its value may rebind it; a literal is the call's keyword by name) */
+        NodeKind kk = key >= 0 ? nt_kind(nt, key) : NK_NONE;
+        if (key >= 0 && kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
+            kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode)
+          ops[n++] = key;
         int v = nt_ref(nt, els[j], "value");
         if (v >= 0) ops[n++] = v;
       }
@@ -17571,7 +17614,8 @@ static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
    seen by that call. Where one may run code, hold them all in order into out, ahead of the word's test, and bind
    each for both forms. The g_argov mark to unbind, or -1 where nothing is held. */
 static int vis_stage_operands(Compiler *c, int id, Buf *out) {
-  int ops[MAX_ARG_OVERRIDE], n = vis_call_operands(c, id, ops, MAX_ARG_OVERRIDE), run = 0;
+  char spread[MAX_ARG_OVERRIDE] = {0};
+  int ops[MAX_ARG_OVERRIDE], n = vis_call_operands(c, id, ops, spread, MAX_ARG_OVERRIDE), run = 0;
   for (int i = 0; i < n; i++) run |= vis_operand_may_run(c, ops[i]);
   if (!run || g_cg.self.inline_recv_expr || g_argov.n + n >= MAX_ARG_OVERRIDE) return -1;
   int sv_argov = g_argov.n;
@@ -17579,7 +17623,10 @@ static int vis_stage_operands(Compiler *c, int id, Buf *out) {
   CgPre sv_p = cg_pre_enter(&pre, g_indent);
   for (int i = 0; i < n; i++)
     if (view_slot_for(ops[i]) >= 0) continue;
-    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) hold_and_bind_pre(c, ops[i], 1);
+    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) {
+      hold_and_bind_pre(c, ops[i], 1);
+      if (spread[i]) emit_splat_copy(c, ops[i], sv_argov);
+    }
     else if (vis_operand_may_run(c, ops[i])) {   /* (no value to hold: run it, and read nil after) */
       Buf e = {0};
       emit_expr(c, ops[i], &e);
@@ -24119,7 +24166,24 @@ static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
   buf_printf(b, at == TY_POLY ? ", SPL(\"%s\"), _t%d); })" : ", SPL(\"%s\"), sp_box_float(_t%d)); })", nm, t);
   return 1;
 }
+static void emit_call_asked(Compiler *c, int id, Buf *b);
 void emit_call(Compiler *c, int id, Buf *b) {
+  CgKwCall outer = g_cg.arm.kwc;
+  g_cg.arm.kwc = (CgKwCall){0};
+  if (kw_lone_on(c)) {
+    const char *nm = nt_str(c->nt, id, "name");
+    int recv = nt_ref(c->nt, id, "receiver");
+    g_cg.arm.kwc.call = id;
+    g_cg.arm.kwc.drops = is_public_send(nm) || nt_vis_enforce(c->nt, id) || is_eval_exec_family(nm) || nt_int(c->nt, id, "method_call", 0) ||
+                         (recv >= 0 && repr_as_ty(c, recv) == TY_METHOD);
+    if (!g_cg.arm.kwc.drops) g_cg.arm.kwc.left = nt_str(c->nt, id, "kw_empty");
+    /* (an arm of a send of a computed name passes what the send does) */
+    if (outer.call > 0 && nt_str(c->nt, id, "dyn_name") && is_send_family(nt_str(c->nt, outer.call, "name"))) g_cg.arm.kwc = outer;
+  }
+  emit_call_asked(c, id, b);
+  g_cg.arm.kwc = outer;
+}
+static void emit_call_asked(Compiler *c, int id, Buf *b) {
   const char *ext_name = NULL;
   int ext_recv = ext_sub_receiver(c, id, &ext_name);
   if (ext_recv >= 0 && g_arm.ext_recv != ext_recv) {
@@ -26442,19 +26506,29 @@ int emit_spread_args_kw(Compiler *c, const int *argv, int argc, char *kwpos, siz
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "int _t%d = 3;\n", tk);
     snprintf(kwpos, kwsz, "_t%d", tk);
+    if (kw_lone_on(c) && !g_cg.arm.kwc.drops) {
+      int none = ++g_tmp;
+      char flag[24];
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, none, "sp_box_nil()", "\n");
+      snprintf(flag, sizeof flag, "%s", kwpos);
+      snprintf(kwpos, kwsz, "sp_kw_none_give(%s, _t%d)", flag, none);
+      return emit_spread_args_into(c, argv, argc, flag, none);
+    }
   }
   else snprintf(kwpos, kwsz, "%d", last_kwh ? 2 : 1);
-  return emit_spread_args_into(c, argv, argc, last_kwh && kwpos[0] == '_' ? kwpos : NULL);
+  return emit_spread_args_into(c, argv, argc, last_kwh && kwpos[0] == '_' ? kwpos : NULL, 0);
 }
 
 int emit_spread_args(Compiler *c, const int *argv, int argc) {
-  return emit_spread_args_into(c, argv, argc, NULL);
+  return emit_spread_args_into(c, argv, argc, NULL, 0);
 }
 
 /* Append operands in order, writing each prelude before its item. A
    generator builds directly into its step's pack. A trailing keyword
-   splat that contributes a Hash sets the optional kwflag to 2. */
-static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, const char *kwflag) {
+   splat that contributes a Hash sets the optional kwflag to 2, and an
+   empty one goes to temp none where that is given. */
+static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, const char *kwflag, int none) {
   const NodeTable *nt = c->nt;
   for (int k = 0; k < argc; k++) {
     Buf ab = {0};
@@ -26466,7 +26540,10 @@ static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, 
     }
     emit_boxed(c, argv[k], &ab);
     emit_indent(g_pre, g_indent);
-    if (kwh_only_spreads(nt, argv[k]))
+    if (none && k == argc - 1 && kwh_only_spreads(nt, argv[k]))
+      buf_printf(g_pre, "{ sp_RbVal _kh = %s; if (sp_poly_length(_kh) > 0) { sp_PolyArray_push(_t%d, _kh); %s = 2; } else _t%d = _kh; }\n",
+                 ab.p ? ab.p : "sp_box_nil()", ta, kwflag, none);
+    else if (kwh_only_spreads(nt, argv[k]))
       buf_printf(g_pre, "{ sp_RbVal _kh = %s; if (sp_poly_length(_kh) > 0) { sp_PolyArray_push(_t%d, _kh);%s%s%s } }\n",
                  ab.p ? ab.p : "sp_box_nil()", ta,
                  kwflag && k == argc - 1 ? " " : "", kwflag && k == argc - 1 ? kwflag : "",
@@ -26477,12 +26554,12 @@ static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, 
   }
 }
 
-int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag) {
+int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag, int none) {
   g_cgp.needs_proc_poly_argslot = 1;
   int ta = ++g_tmp;
   emit_indent(g_pre, g_indent);
   emit_root_new(g_pre, "sp_PolyArray", ta, "\n");
-  emit_argument_items(c, argv, argc, ta, kwflag);
+  emit_argument_items(c, argv, argc, ta, kwflag, none);
   return ta;
 }
 
@@ -26516,7 +26593,7 @@ int emit_yielder_call(Compiler *c, int id, int value, Buf *b) {
   int t = ++g_tmp;
   emit_indent(g_pre, g_indent);
   emit_root_ptr(g_pre, "sp_PolyArray", t, "sp_PolyArray_new_pack()", "\n");
-  emit_argument_items(c, av, ac, t, NULL);
+  emit_argument_items(c, av, ac, t, NULL, 0);
   if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, id, fe, g_pre);
   if (push) {
     char count[40];

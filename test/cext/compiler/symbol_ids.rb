@@ -46,3 +46,10 @@ rescue NoMethodError => e
   p e.class
 end
 p CextSymbolIds.by_id(shape, :area)
+[nil, false, true, 7, "area", shape].each do |name|
+  begin
+    p CextSymbolIds.name_of(name)
+  rescue TypeError => e
+    p e.message
+  end
+end

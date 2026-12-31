@@ -6295,6 +6295,13 @@ CallPlan cplan_to_ary_conversion(Compiler *c, int id, int op, int ci, int mi) {
   if (mi >= 0) {
     CallPlan p = conversion_plan(c, ci, "to_ary", mi);
     if (p.dispatch == CP_DIRECT) return p;
+    /* An override the operand cannot reach must not force a second
+       lookup in the final table. */
+    int nd;
+    const int *ds = comp_descendants(c, ci, &nd);
+    int exact = op >= 0;
+    for (int i = 0; exact && i < nd; i++) exact = cls_fact_excludes(c, op, ds[i]);
+    if (exact) { p.dispatch = CP_DIRECT; return p; }
   }
   return cplan_conversion(c, id, op, ci, "to_ary");
 }

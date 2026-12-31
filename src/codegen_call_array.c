@@ -1943,7 +1943,8 @@ static int concat_converter_mi(Compiler *c, int op, TyKind t) {
   int mi = cplan_to_ary_method(c, ic_operand_host(c, op), op, cid);
   /* (one made of method_missing whose result is typed as no Array) */
   if (cplan_made_to_ary(c, mi) && !ty_is_array((TyKind)c->scopes[mi].ret) && c->scopes[mi].ret != TY_POLY) return -1;
-  return mi >= 0 && c->scopes[mi].nparams == 0 ? mi : -1;
+  /* Dispatch owns the zero-argument call, including defaults and arity errors. */
+  return mi;
 }
 
 /* Capture before any later conversion this lowering may perform. Direct
@@ -1965,6 +1966,8 @@ static int prepare_concat_operands(Compiler *c, int id, const int *argv, int arg
       }
       int cid = ty_object_class(r.as_ty);
       out[i].conversion = cplan_to_ary_conversion(c, id, argv[i], cid, mi);
+      /* A switch uses its own base method for the common return layout. */
+      if (out[i].conversion.mi >= 0) mi = out[i].conversion.mi;
       out[i].conv_mi = mi;
       out[i].obj_ty = r.as_ty;
       out[i].obj_boxed = r.kind == RK_BOXED;

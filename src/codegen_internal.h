@@ -131,8 +131,9 @@ const char *raise_fn(const char *fn);
    code to run and always splices. (The super splice still declines past it,
    to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
-/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
-   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+/* Usual limit for ordered binding at the call site. A dispatch arm handing
+   off __callee__ must bind its defaults even past this limit. A Method call
+   with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
 #define ORDERED_BIND_MAX 64
 typedef struct {
   Buf *from;

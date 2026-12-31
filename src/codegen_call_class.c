@@ -1864,6 +1864,14 @@ static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind r
   return 1;
 }
 
+/* A boxed receiver stays live across include_all. Even when the
+   answer ignores the flag, the argument can act or raise. */
+static void emit_boxed_respond_flag(Compiler *c, int tv, int flag, int use, Buf *b) {
+  emit_gc_root_tmp(c, TY_POLY, tv, b);
+  if (use) { buf_printf(b, " int _ia%d = ", tv); emit_cond(c, flag, b); buf_puts(b, "; "); }
+  else { buf_puts(b, " (void)("); emit_expr_for_effect(c, flag, b); buf_puts(b, "); "); }
+}
+
 static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                         int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -1885,13 +1893,14 @@ static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt
   /* (a boxed value's classes that all answer no leave it the builtin's answer, as with none) */
   if (cls_arm && rt != TY_CLASS && !class_value_arms_yes(&cvl)) cplan_presence_list_free(&cvl), cls_arm = 0;
   int gone = rt != TY_CLASS && emit_undef_builtin_hides(c, id, -1, qm, NULL);
-  int tv = cls_arm || nil_arm || gone ? ++g_tmp : 0;
+  int ia_effect = !ia_once && argc >= 2 && !order_operand_inert(c, id, argv[1], 0);
+  int tv = cls_arm || nil_arm || gone || ia_effect ? ++g_tmp : 0;
   if (!tv && argc == 1 && ty_is_untyped(rt) &&
       emit_boxed_responds_builtin_absent(c, recv, qm, b))
     return 1;
   if (tv) {
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b); buf_puts(b, "; ");
-    if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+    if (ia_once || ia_effect) emit_boxed_respond_flag(c, tv, argv[1], ia_once, b);
     if (nil_arm) {
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
       emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
@@ -1966,7 +1975,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
   /* an include_all only the run time knows: read once */
   NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;
-  if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+  if (ia_once) emit_boxed_respond_flag(c, tv, argv[1], 1, b);
   /* (the classes whose versions' cells answer, the plan's list: cplan_presence_list) */
   CplanPresList pl;
   int listed = cplan_presence_list(c, id, rt, &pl) && pl.form == PRL_BOXED;
@@ -2277,11 +2286,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
     buf_puts(b, "; ");
-    if (ia_once || ia_effect) {
-      emit_gc_root_tmp(c, TY_POLY, tv, b);
-      if (ia_once) { buf_printf(b, " int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
-      else { buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); "); }
-    }
+    if (ia_once || ia_effect) emit_boxed_respond_flag(c, tv, argv[1], ia_once, b);
     emit_literal_builtin_responds(c, id, tv, rt, qm, iak == NK_TrueNode,
                                   ia_once, NULL, 0, 0, b);
     buf_puts(b, "; })");

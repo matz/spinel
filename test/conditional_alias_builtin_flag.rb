@@ -27,3 +27,9 @@ end
 n = ARGV.empty? ? 1 : nil
 p n.respond_to?(:succ, ARGV.empty?)
 p n.respond_to?(:succ, !ARGV.empty?)
+
+# A boxed builtin still evaluates the flag when its answer is fixed.
+symbols = [:a]
+p symbols.first.respond_to?(:id2name, include_all)
+symbols.clear
+p symbols.first.respond_to?(:id2name, include_all)

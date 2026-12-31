@@ -172,6 +172,7 @@ end
 cruby_oracle('hidden_ivars')
 cruby_oracle('errraise')
 cruby_oracle('attrget')
+cruby_oracle('initivar')
 cruby_oracle('raise_program_class')
 cruby_oracle('initpath')
 cruby_oracle('encraise')

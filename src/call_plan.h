@@ -2719,9 +2719,10 @@ void pa_report(void);
    be nil from a nil the program writes (NFW_NIL, NFW_NO_ELSE,
    NFW_SAFE_NAV, NFW_UNSET). An ivar keeps cplan_ivar_nil_recv_guard's policy;
    a local or a global qualifies when its slot holds the pointer or a
-   shared String's handle, where the test reads it. Inside the call's own
-   emission the receiver is seen as tested (Repr.nil_tested, a view), so
-   the call is armed once. */
+   shared String's handle, where the test reads it. An optional Integer or
+   Float local also qualifies for a call with arguments that nil does not
+   answer. Inside the call's own emission the receiver is seen as tested
+   (Repr.nil_tested, a view), so the call is armed once. */
 typedef enum {
   CN_NONE,     /* not nil here, a `&.` call, or a method the program gives nil */
   CN_RAISE,    /* nil has no such method: NoMethodError, after the operands */

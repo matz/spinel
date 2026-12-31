@@ -1,0 +1,15 @@
+NoMethodError
+NoMethodError
+NoMethodError
+RuntimeError
+nil
+NoMethodError
+2
+[:bounds, :mask, :float, :raise, :write]
+3
+2.5
+RuntimeError
+3
+3
+2
+[:bounds, :mask, :float, :raise, :safe, :write]

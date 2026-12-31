@@ -267,7 +267,8 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
      would be stale) */
   if (rk == NK_LocalVariableReadNode &&
       (ty_is_object(rty) || ty_is_array(rty) || ty_is_obj_array(rty) || ty_is_hash(rty) ||
-       rty == TY_IO || rty == TY_STRING || cplan_nil_thread_kind(rty) || (rty == TY_POLY))) {
+       rty == TY_IO || rty == TY_STRING || cplan_nil_thread_kind(rty) ||
+       rty == TY_POLY || ty_is_int_or_float(rty))) {
     const char *ln = nt_str(nt, r, "name");
     int blk = nt_ref(nt, id, "block");
     for (int i = 0; ln && i < an && !rebound; i++) rebound = subtree_writes_var(c, av[i], ln, VW_LOCAL);
@@ -478,7 +479,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        the test, or of a boxed receiver's dispatch: the method converts it,
        a TypeError for nil, where CRuby has found the receiver has no such
        method first */
-    int ko = oint_kind(ty[i]) && (poly_index_key_oint(c, id, node[i]) || ((test || boxed) && node[i] != r && repr_opt_producer(c, node[i])));
+    int ko = oint_kind(ty[i]) && (poly_index_key_oint(c, id, node[i]) || ((test || (boxed && node[i] != r)) && repr_opt_producer(c, node[i])));
     int want_hstr = !ko && ty[i] == TY_STRING &&
                     (rest_runs || later_operand_runs(c, node, n, -1, i) ||
                      nt_kind(c->nt, node[i]) == NK_CallNode);
@@ -568,10 +569,11 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
      value form makes */
   Buf sref; memset(&sref, 0, sizeof sref);
   if (rtext[0]) buf_puts(b, rtext);
+  else if (ty_is_int_or_float(rt)) emit_oint_expr(c, r, rt, b);
   else if (strbuf_slot_text(c, r, &sref)) buf_puts(b, sref.p);
   else emit_expr(c, r, b);
   free(sref.p);
-  buf_puts(b, ") == NULL)) ");
+  buf_puts(b, ty_is_int_or_float(rt) ? ").nil)) " : ") == NULL)) ");
   Buf rb; memset(&rb, 0, sizeof rb);
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;

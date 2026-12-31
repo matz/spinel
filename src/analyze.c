@@ -41270,6 +41270,21 @@ static int an_answers_own_call(Compiler *c, int mi, int n) {
   int recv = nt_ref(nt, n, "receiver");
   return recv < 0 || nt_kind(nt, recv) == NK_SelfNode || infer_type(c, recv) == ty_object(m->class_id);
 }
+/* Does method mi, the one definition of its name in its class, call that name on another object of the class
+   (`left&.each(&b)` in each)? */
+static int an_calls_own_name_on_object(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  if (!m->name || m->class_id < 0 || m->is_cmethod || m->entry != ENTRY_NONE) return 0;
+  for (int s = an_scopes_named_first(c, m->name); s >= 0; s = an_scopes_named_next(c, m->name, s))
+    if (s != mi && c->scopes[s].class_id == m->class_id && !c->scopes[s].is_cmethod) return 0;
+  for (int id = an_calls_named_first(c, m->name); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || comp_scope_of(c, id) != m) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && infer_type(c, recv) == ty_object(m->class_id)) return 1;
+  }
+  return 0;
+}
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads
    have settled (an_phase_method_backstops can still widen a receiver to
@@ -41295,7 +41310,8 @@ static int an_lower_yielders(Compiler *c) {
      known: `left&.each(&b)` in each, whose receiver is an object of the class itself, is told only now. */
   for (int mi = 1; mi < ns; mi++) {
     const Scope *m = &c->scopes[mi];
-    if (!cand[mi] && m->yields && !m->is_proc_form && m->blk_param && m->blk_param[0] && scope_calls_itself(c, mi)) cand[mi] = 1;
+    if (!cand[mi] && m->yields && !m->is_proc_form && m->blk_param && m->blk_param[0] &&
+        an_calls_own_name_on_object(c, mi) && scope_calls_itself(c, mi)) cand[mi] = 1;
   }
   for (int mi = 1; mi < ns; mi++) {
     Scope *m = &c->scopes[mi];

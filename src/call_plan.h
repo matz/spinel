@@ -300,6 +300,9 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
 int cplan_block_value_ignored(Compiler *c, int call);
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Is `name` a Kernel function's and class k, below the class a bare call of it stands in, one no reached code names?
+   It has no instance, and its def leaves the call Kernel's, as desugar_bare_kernel_split has it. */
+int cplan_kernel_def_unreached(Compiler *c, int k, const char *name);
 /* Descendants overriding an instance reader, including inherited overrides.
    The caller frees arm. The field read is the default. */
 CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);

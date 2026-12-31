@@ -5553,6 +5553,10 @@ static void cplan_resolve_poly(Compiler *c, int call, const char *name, CallPlan
   return;
 }
 
+/* See call_plan.h. */
+int cplan_kernel_def_unreached(Compiler *c, int k, const char *name) {
+  return c->classes[k].unreferenced && (is_kernel_module_function(name) || kernel_private_method(name));
+}
 /* A missing base implementation still dispatches to the existing descendants:
    the method call `call` runs on each. (Under CPX_BOUND the switch's form,
    a walk of every descendant's lookup, is left unasked.) */
@@ -5560,10 +5564,12 @@ static void cplan_descendant_call(Compiler *c, int call, int cid, const char *na
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   int reader = !cmeth && call_attr_target(c, -1, cid, name, CT_ATTR, NULL);
+  int bare = nt_ref(c->nt, call, "receiver") < 0;
   /* (where objects can be given accessors: the class cid's own objects with them become (sg_self) is named first, as
      a receiver known to be no subclass's has that arm alone, then a class that has objects, as the others have none) */
   for (int k = c->n_self_attrs && !cmeth ? 0 : 2 * nd; k < 3 * nd; k++) {
     int i = k % nd;
+    if (bare && cplan_kernel_def_unreached(c, ds[i], name)) continue;
     const ClassInfo *ci = &c->classes[ds[i]];
     if (k < nd ? ci->sg_self != 2 || ci->parent != cid || !c->classes[cid].instantiated :
         k < 2 * nd && !(ci->instantiated && (ci->sg_self != 2 || c->classes[ci->parent].instantiated))) continue;

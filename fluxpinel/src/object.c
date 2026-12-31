@@ -6062,6 +6062,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     sp_exc_stage_recv(fx_class_box(fx_meta_of(k)));
     sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Class: #<Class:%s>", k->name));
   }
+  if (argc && (!strcmp(name, "name") || (!k->is_module &&
+      (!strcmp(name, "superclass") || !strcmp(name, "subclasses") || !strcmp(name, "allocate")))))
+    fx_arity_error(argc, 0, 0, 0);
   if (argc == 0 && !blk && !strcmp(name, "singleton_class")) { *out = fx_class_box(fx_meta_of(k)); return 1; }
   if (argc == 0 && !strcmp(name, "singleton_class?")) { *out = sp_box_bool(k->singleton); return 1; }
   if (!k->is_module && !strcmp(name, "attached_object")) {
@@ -6376,7 +6379,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (name[0] == 'n') *out = fx_send(*out, "freeze", 0, NULL);
     return 1;
   }
-  if (argc == 0 && !strcmp(name, "superclass")) {
+  if (!k->is_module && !strcmp(name, "superclass")) {
     /* the singleton class of a clone is linked to the source's, which CRuby does not answer as the superclass */
     FxClass *sc = k->super;
     if (k->singleton && !k->attached)

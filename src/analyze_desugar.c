@@ -34207,6 +34207,15 @@ static const char *ee_each_params(const NodeTable *nt) {
   }
   return ps;
 }
+
+/* x of an `Enumerator::Lazy.__sp_of(x)` that desugar_lazy_values made, or -1 */
+static int ee_lazy_source(const NodeTable *nt, int id) {
+  int r = nt_str_is(nt, id, "name", "__sp_of") ? nt_ref(nt, id, "receiver") : -1;
+  int en = r >= 0 && nt_kind(nt, r) == NK_ConstantPathNode && nt_str_is(nt, r, "name", "Lazy") ? nt_ref(nt, r, "parent") : -1;
+  if (en < 0 || nt_kind(nt, en) != NK_ConstantReadNode || !nt_str_is(nt, en, "name", "Enumerator")) return -1;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  return an == 1 ? av[0] : -1;
+}
 int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
@@ -34395,13 +34404,15 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int is_test = sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?");
-    int ni = extend_enumerable_name_index(nm);
+    /* (`C.lazy` kept as a value is `Enumerator::Lazy.__sp_of(C)` by now, desugar_lazy_values: its argument goes to the twin) */
+    int lz = ee_lazy_source(nt, id);
+    int ni = extend_enumerable_name_index(lz >= 0 ? "lazy" : nm);
     if (is_test) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
       if (an != 1 || !ee_is_enumerable_ref(nt, av[0])) continue;
     }
     else if (ni < 0) continue;
-    int recv = nt_ref(nt, id, "receiver"), ci = -1, on_self = 0;
+    int recv = lz >= 0 ? lz : nt_ref(nt, id, "receiver"), ci = -1, on_self = 0;
     /* `self.class.count` in an instance method */
     int of_class = recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) && nt_ref(nt, recv, "arguments") < 0 &&
                    nt_ref(nt, recv, "block") < 0 &&
@@ -34422,7 +34433,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     }
     /* (a receiver that may be the class as a value, `k = C; k.to_a`: the
        class gets a class method of the name that goes to its twin, below) */
-    else if (!is_test) {
+    else if (!is_test && lz < 0) {
       dyn_name[ni] = 1;
       any_dyn = 1;
       continue;
@@ -34459,8 +34470,10 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     int tw = fwd_new_node_like(nt, id, "CallNode");
     if (tw < 0) break;
     nt_node_set_str(nt, tw, "name", acc);
-    nt_node_set_ref(nt, tw, "receiver", nt_ref(nt, id, "receiver"));
-    nt_node_set_ref(nt, id, "receiver", tw);
+    int lz = ee_lazy_source(nt, id);
+    nt_node_set_ref(nt, tw, "receiver", lz >= 0 ? lz : nt_ref(nt, id, "receiver"));
+    if (lz >= 0) nt_node_set_ref(nt, id, "arguments", ast_args(nt, &tw, 1));
+    else nt_node_set_ref(nt, id, "receiver", tw);
     nt_set_vcall(nt, id, 0);
     v[ci].used = 1;
     changed = 1;
@@ -34504,11 +34517,13 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     snprintf(path, sizeof path, "%s", v[i].key);
     size_t pl = strlen(path);
     if (pl >= 2) path[pl - 2] = 0;   /* the key's trailing "::" */
+    if (!strncmp(path, "::", 2)) memmove(path, path + 2, strlen(path + 2) + 1);   /* (and the leading one of `class ::K`) */
     Buf text; memset(&text, 0, sizeof text);
-    buf_printf(&text, "class %s\n  include Enumerable\n  def each%s\n    %s.each%s { |*x| yield(*x) }\n  end\n", twin, each_params, path, each_params);
+    buf_printf(&text, "class %s\n  include Enumerable\n  def each%s\n    ::%s.each%s { |*x| yield(*x) }\n  end\n"
+                      "  def inspect = ::%s.__send__(:inspect)\n", twin, each_params, path, each_params, path);   /* (`C.map` names its receiver) */
     for (int q = 0; q < NSELF; q++)
       if (self_wanted[q])
-        buf_printf(&text, "  def %s(%s, &b)\n    return super unless b\n    r = super\n    r.equal?(self) ? %s : r\n  end\n", answers_self[q], self_params[q], path);
+        buf_printf(&text, "  def %s(%s, &b)\n    return super unless b\n    r = super\n    r.equal?(self) ? ::%s : r\n  end\n", answers_self[q], self_params[q], path);
     buf_printf(&text, "end\ndef self.%s\n  %s.new\nend\n", acc, twin);
     int nwant = 2;
     for (int ni = 0; any_dyn && v[i].extends && ni < EXTEND_ENUMERABLE_NNAMES; ni++) {

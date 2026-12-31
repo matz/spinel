@@ -27938,7 +27938,9 @@ static int splat_rest_owner_split(Compiler *c, int id) {
       own[n] = k; cm[n++] = !!s->is_cmethod;
     }
   }
-  int base = nt->count, test = -1, classes = kw < 0;
+  int l = 0, h = -1;
+  /* (a builtin with an upper bound: the arms for its counts are all it takes, where `x.push(*a)` takes a longer list whole) */
+  int base = nt->count, test = -1, classes = kw < 0 && builtin_name_arity_span(nm, 0, &l, &h) && h >= 0;
   for (int q = 0; q < n; q++) {
     if (!cm[q]) classes = 0;
     int one = te_call(nt, nt_clone_subtree(nt, recv), cm[q] ? "equal?" : "is_a?",

@@ -18178,12 +18178,30 @@ static void emit_hold_receiver(Compiler *c, int recv, int hold, Buf *rb, Buf *b)
   free(rb->p); memset(rb, 0, sizeof *rb);
   buf_printf(rb, "_t%d", t);
 }
+/* A splat's list ta reached the arm for a call nothing takes: a receiver tr whose builtin class has the method, and
+   not for this many arguments, raises ArgumentError with that class's counts, as the call written with them does. */
+static void emit_gathered_count_raises(Compiler *c, int id, const char *nm, int tr, int ta, Buf *b) {
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32]; char ntst[POLY_ARITY_MAX][64];
+  int blk = nt_ref(c->nt, id, "block") >= 0;
+  /* (asked for more arguments than a builtin with an upper bound takes: one without never refuses them) */
+  int n = poly_arity_rows(c, id, nm, blk, 64, 0, 1, tests, exps, ntst);
+  for (int q = 0; q < n; q++) {
+    int lo = 0, hi = 0, got = sscanf(exps[q], "%d..%d", &lo, &hi);
+    if (got < 1) continue;
+    if (got == 1) hi = lo;
+    buf_puts(b, " if ((");
+    buf_printf(b, tests[q], tr, tr, tr);
+    buf_printf(b, ") && (_t%d->len < %d || _t%d->len > %d)) sp_raise_arity(_t%d->len, %d, %d, 0);", ta, lo, ta, hi, ta, lo, hi);
+  }
+}
 /* Stage a list whose final count depends on a splat or keywords. The
    receiver and arguments must survive a conversion of the block argument. */
 static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, const char *text, int tr,
                                        int argc, const int *argv, Buf *b) {
   int ta = ++g_tmp;
   emit_gather_call_args(c, argv, argc, ta, b);
+  if (nm && !text && nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT) && !nt_argv_has(c->nt, argv, argc, NT_ARG_KEYWORDS))
+    emit_gathered_count_raises(c, id, nm, tr, ta, b);
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
     CgPre sv = cg_pre_enter(b, 0);

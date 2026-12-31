@@ -910,9 +910,11 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
   }
   /* none on the class's chain: the roots' (a top-level def, a reopened Object's), which the boxed object's bridge
      calls and judges (emit_root_conv_arms) */
-  if (lacks || cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
+  /* (or a method_missing of the program's, by its helper, which the bridge calls too: desugar_conv_method_missing) */
+  int by_mm = mi < 0 && (sp_streq(conv, "to_int") || sp_streq(conv, "to_str")) && cplan_conv_mm_helper(c, cid, conv).mi >= 0;
+  if (lacks || by_mm || cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
     int ifn = -1;
-    if (!lacks && (sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
+    if (!lacks && !by_mm && (sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
       char rmsg[256];
       snprintf(rmsg, sizeof rmsg, "an implicit conversion of an object other than main through the top-level #%s, "
                "which reads self, is not supported: it would run with main as self; define #%s in a class or in a "
@@ -1924,7 +1926,7 @@ void emit_path_expr_slot(Compiler *c, int node, const char *slot, Buf *b) {
        object's bridges call them, #to_path first (emit_root_conv_arms) */
     if (mi < 0 && (cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_path") >= 0 ||
                    (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, NULL) < 0 &&
-                    cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0))) {
+                    (cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0 || cplan_conv_mm_helper(c, cid, "to_str").mi >= 0)))) {
       int tmp; Buf *hb = conv_hold_begin(b, &tmp);
       Buf *ob = hb ? hb : b;
       buf_printf(ob, "%s(", slot); emit_boxed(c, node, ob); buf_puts(ob, ")");
@@ -21535,11 +21537,12 @@ static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int l
   if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
   if (lead_comma) buf_puts(b, ", ");
   if (block_arg_typed_nil(c, id)) { buf_puts(b, "NULL"); return; }
-  /* (a fresh proc, `super(&:succ)` or a literal block, is held in a temp the enclosing frame roots, as the rest
+  /* (a fresh proc, `super(&:succ)`, a literal block, or the caller's literal block that an inlined body's super
+     forwards, is held in a temp the enclosing frame roots, as the rest
      Array beside it is (emit_super_gathered_args): C evaluates the arguments in no set order, and another
      argument's allocation could otherwise sweep the proc before the call holds it) */
   int blk = nt_ref(c->nt, id, "block");
-  if (g_pre && blk >= 0) {
+  if (g_pre && (blk >= 0 || (s->yields && g_cg.yield.block_id >= 0))) {
     int t = ++g_tmp;
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_Proc *_t%d = NULL;\n", t);
@@ -28317,6 +28320,10 @@ typedef struct EmitUnitState {
   int env_skip;
   /* --plan-check: non-probe ucall_emitted log mark, rolled back on abandoned units/statements */
   int ucemit_mark;
+  /* call_plan global override ids/flags that must unwind on longjmp */
+  int prot_declared, prot_rself_open;
+  int kernel_send_arm, kernel_send_default;
+  int dedit_send_refusal, cplan_inferring;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -28329,6 +28336,12 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->ie_depth = ie_frame_depth();
   s->env_skip = env_read_skip_mark();
   s->ucemit_mark = ucall_emitted_mark();
+  s->prot_declared = g_prot_declared;
+  s->prot_rself_open = g_prot_rself_open;
+  s->kernel_send_arm = g_kernel_send_arm;
+  s->kernel_send_default = g_kernel_send_default;
+  s->dedit_send_refusal = g_dedit_send_refusal;
+  s->cplan_inferring = g_cplan_inferring;
   s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
@@ -28346,6 +28359,12 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   ie_frame_depth_reset(s->ie_depth);
   env_read_skip_reset(s->env_skip);
   ucall_emitted_rollback(s->ucemit_mark);
+  g_prot_declared = s->prot_declared;
+  g_prot_rself_open = s->prot_rself_open;
+  g_kernel_send_arm = s->kernel_send_arm;
+  g_kernel_send_default = s->kernel_send_default;
+  g_dedit_send_refusal = s->dedit_send_refusal;
+  g_cplan_inferring = s->cplan_inferring;
   cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;

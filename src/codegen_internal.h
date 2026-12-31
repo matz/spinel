@@ -2911,6 +2911,8 @@ void emit_args_in_source_order(Compiler *c, const int *argv, int argc, Buf *b);
    receiverless call), which CRuby reads as the caller's, and each read a
    later argument rebinds (`instance_exec(x, (x = 2))` binds the 1). */
 void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b);
+/* ...and an argument that may raise is run too, for a check that raises once the arguments have. */
+void emit_args_off_self_raising(Compiler *c, const int *argv, int argc, Buf *b);
 /* emit_args_in_source_order, where the nodes `after` also run ahead of the
    binding reading the values -- a block's defaults -- and so can change what
    a read among them reads. */
@@ -3085,6 +3087,7 @@ void ty_recv_call_extra_args(const Compiler *c, const int *av, int argc,
 int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
+int emit_output_block_arg(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 /* The `&` argument of call id to a method that ignores its block (Dir[]), which CRuby still converts after the
    arguments: its conversion (a to_proc, the TypeError) as statements into b, ahead of the call, where the operand

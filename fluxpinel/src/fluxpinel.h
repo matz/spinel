@@ -475,7 +475,7 @@ typedef enum {
 /* A source file that Fluxpinel parsed: the main program or a file that
    require_relative loaded. Its AST and its bytes live until the end, since
    methods keep its nodes. */
-typedef struct {
+typedef struct FxSource {
   const char *path;          /* as given for the main program; real path otherwise */
   const char *real;          /* the real path, by which a file loads once */
   const uint8_t *start, *end;   /* the bytes, to find the file of a node */
@@ -489,6 +489,7 @@ typedef struct {
                                 from, 3 neither, 0 not asked yet */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
+  struct FxSource *running_next;
   sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
   unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
@@ -556,6 +557,7 @@ typedef struct {
   pm_constant_pool_t pool;   /* the constants of every file: a node's
                                 constant id indexes this one pool */
   FxSource **sources;      /* the parsed files; sources[0] is the main one */
+  FxSource *running;       /* files with a require lock */
   int nsources, sources_cap;
   struct {                 /* the sources by the pages of their bytes (fx_source_of, walk.c) */
     uintptr_t *pages;      /* page number + 1 of each slot; 0 for an empty one */

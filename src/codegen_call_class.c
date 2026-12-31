@@ -3366,8 +3366,7 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
   if (shr) g_cg.fn.setter_stmt_id = id;
   g_cg.arm.setter_value_inner++;
   Buf call = {0};
-  /* (nothing reads what the writer returns, which may not fit the value's type) */
-  int vw = view_push(c, id, TY_VOID);
+  int vw = view_push_effect(id);
   emit_call_body(c, id, &call);
   view_pop(c, vw);
   g_cg.arm.setter_value_inner--;
@@ -3380,13 +3379,23 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
   free(call.p);
 }
 
+/* Can a setter's argument, a variable, be read again after the call for the assignment's value: not an instance
+   variable or a local a closure captured, which the writer may assign. */
+int setter_arg_rereads(Compiler *c, int arg) {
+  NodeKind ak = nt_kind(c->nt, arg);
+  if (ak == NK_InstanceVariableReadNode) return 0;
+  if (ak != NK_LocalVariableReadNode) return 1;
+  LocalVar *lv = scope_local(comp_scope_of(c, arg), nt_str(c->nt, arg, "name"));
+  return !lv || !lv->is_cell;
+}
+
 /* An explicit `def x=(v)` reached as `obj.x = v` in value position: the
    expression's value is the right-hand side, as for every assignment, not
    what the writer's body returns. The generic call answered the body (a
    void, or a poly), and a block ending in `status.interrupt = true`
    handed that to a slot inference had typed from the right-hand side
    (#4516). An argument the writer cannot change (a literal, a
-   local) is re-emitted after the call; any other is bound once to a temp `_tN`
+   local no closure captured) is re-emitted after the call; any other is bound once to a temp `_tN`
    that the call reads through `g_argov`. Returns 0 where the argument has no type yet. */
 static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -3396,8 +3405,28 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
   int simple = (ak == NK_IntegerNode || ak == NK_FloatNode ||
                 ak == NK_TrueNode || ak == NK_FalseNode ||
                 ak == NK_NilNode || ak == NK_SymbolNode ||
-                ak == NK_StringNode || ak == NK_LocalVariableReadNode || ak == NK_SelfNode);
+                ak == NK_StringNode || ak == NK_SelfNode);
+  /* (a variable the receiver assigns is read after it, so not ahead of the call) */
+  int recv = nt_ref(nt, id, "receiver");
+  if (nt_is_lvar_or_ivar_read_kind(ak))
+    simple = setter_arg_rereads(c, arg) || (recv >= 0 && read_rebound_by(c, arg, recv));
   TyKind at = repr_as_ty(c, arg);
+  /* (an empty literal through a class the run picks: boxed, and the arm that runs builds it, emit_setter_empty_at) */
+  if (at == TY_UNKNOWN && g_pre && an_bare_empty_container(c, arg) && repr_of(c, id).kind == RK_BOXED) {
+    Buf lit = {0};
+    emit_boxed(c, arg, &lit);
+    int tv = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tv, lit.p ? lit.p : "sp_box_nil()", tv);
+    free(lit.p);
+    ViewMark mark = view_bind_typed_temp(c, arg, tv, TY_POLY);
+    view_hold(g_argov.n - 1);   /* (the dispatch takes this temp, not a copy: its arm fills it) */
+    buf_puts(b, "({ (void)(");
+    emit_setter_call_for_effect(c, id, 0, b);
+    view_unwind(mark);
+    buf_printf(b, "); _t%d; })", tv);
+    return 1;
+  }
   /* where the rule shares the String (shr), the
      writer is handed its handle, not a copy of its bytes */
   int shr = user_assign_handle(c, id), sv_h = (at == TY_STRING);
@@ -3539,7 +3568,7 @@ static void emit_accessor_call(Compiler *c, int id, int recv, const CplanAccesso
   }
   Repr rr = repr_of(c, id);
   TyKind res = rr.as_ty;
-  int res_h = res == TY_STRING, void_res = ty_is_unknown_or_void(res);
+  int res_h = res == TY_STRING, void_res = ty_is_unknown_or_void(res) || g_arm.effect_id == id;
   int tcid = ++g_tmp;
   Buf rv = {0};
   buf_puts(&rv, "("); emit_expr(c, recv, &rv); buf_puts(&rv, ")");
@@ -7851,6 +7880,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         emit_cmethod_block_arg(c, id, call_s9, -1, &cb9);
         g_pre = sv_apre9;
         buf_puts(&cb9, ")");
+        if (emit_setter_empty_at(c, id, call_s9, NULL, b)) buf_puts(b, "; ");
         if (apre9.p && apre9.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre9.p); }
         emit_class_arm_result(c, call_s9, cb9.p, tr9, slot9, slot9_h, onil9, b);
         if (apre9.p && apre9.p[0]) buf_puts(b, "; }");
@@ -8307,7 +8337,8 @@ static void emit_sibling_cmethod_call(Compiler *c, int id, Scope *encl, int smi,
   Repr slot_tr = repr_of(c, id);
   TyKind slot_t = slot_tr.as_ty;
   TyKind kr = (TyKind)ms->ret;
-  if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
+  if (!arm && g_arm.effect_id == id) buf_puts(b, cb.p ? cb.p : "");
+  else if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID &&
       !method_is_void(ms))
     emit_boxed_ret_call(c, ms, cb.p ? cb.p : "", b);
   /* ...and the other way: a user `self.new` answers a boxed object
@@ -8782,6 +8813,7 @@ static void emit_obj_class_single_cmethod(Compiler *c, int id, const NodeTable *
   } else {
     ld = emit_cmethod_self_cls_arg(c, defmi, cid, ocv, &dcb);
   }
+  if (g_pre && emit_setter_empty_at(c, id, ms, NULL, g_pre)) buf_puts(g_pre, "; ");
   emit_args_filled(c, defmi, nt_ref(nt, id, "arguments"), ld, &dcb);
   emit_cmethod_block_arg(c, id, ms, blk_tmp, &dcb);
   buf_puts(&dcb, ")");
@@ -8836,6 +8868,7 @@ static void emit_obj_class_multi_cmethod(Compiler *c, int id, int cid, const Cpl
     emit_cmethod_arm_call(c, id, kmi, k, ocv, blk_tmp, &call);
     if (fallback) buf_puts(b, " default: { ");
     else buf_printf(b, " case %d: { ", k);
+    if (emit_setter_empty_at(c, id, ms, NULL, b)) buf_puts(b, "; ");
     if (method_is_void(ms))
       buf_printf(b, "%s; _t%d = %s", call.p, rtmp,
                  unified == TY_POLY ? "sp_box_nil()" : oarms ? oint_nil(unified) : default_value_from_compiler(c, unified));

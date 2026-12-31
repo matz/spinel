@@ -21871,18 +21871,28 @@ static LocalVar *first_arg_param(Compiler *c, Scope *m, const int *argv, const A
 }
 
 /* A store of kind elem into the boxed value of `o.v = []`, where the run picks the writer: each writer's arm builds
-   the Array at its parameter's kind (emit_setter_empty_at), so a parameter that does not hold elem is the general one. */
+   the Array at its parameter's kind (emit_setter_empty_at), so a parameter that does not hold elem is the general
+   one. Where those declared as typed Arrays all cannot hold it, the literal is, and their writers convert it. */
 static int widen_setter_empty_params(Compiler *c, int call, const int *argv, TyKind elem) {
-  int tg[CPT_MAX], ntg = cplan_targets(c, call, tg, CPT_MAX), ch = 0;
+  int tg[CPT_MAX], ntg = cplan_targets(c, call, tg, CPT_MAX), ch = 0, fit = 0, misfit = 0;
+  int lit = nt_paren_single(c->nt, argv[0]);
   for (int k = 0; k < ntg; k++) {
     Scope *m = &c->scopes[tg[k]];
     ArgLayout L;
     call_layout(c, m, argv, 1, &L);
     LocalVar *p = first_arg_param(c, m, argv, &L);
     arg_layout_free(&L);
-    if (!p || p->rbs_seeded || !ty_is_array(p->type) || p->type == TY_POLY_ARRAY || ty_array_elem(p->type) == elem) continue;
+    if (!p || !ty_is_array(p->type) || p->type == TY_POLY_ARRAY) continue;
+    int fits = ty_array_elem(p->type) == elem;
+    if (p->rbs_seeded) { fit += fits; misfit += !fits; }
+    if (fits || p->rbs_seeded) continue;
     lv_set_type(p, TY_POLY_ARRAY);
     p->push_widened = 1;
+    ch = 1;
+  }
+  if (misfit && !fit && elem != TY_POLY && an_empty_container_kind(c, lit) == 1 &&
+      c->arr_want[lit] != TY_POLY_ARRAY) {
+    comp_set_arr_want(c, lit, TY_POLY_ARRAY);
     ch = 1;
   }
   return ch;
@@ -25672,9 +25682,9 @@ static void widen_boxed_param_arg(Compiler *c, LocalVar *p, int anode, TyKind at
 
 /* The value of `obj.x = []` is the container the writer was handed, so where something reads it the literal needs a
    kind of its own: that of the parameter p it binds, or the general one where no parameter takes it alone (a rest),
-   the parameter is boxed or an object Array, two calls' parameters differ, the run picks the class whose writer it is,
-   or nothing types it once the rounds settle. A bare Hash.new is always the general Hash (infer_hash_new). Where the
-   run picks the object the value is boxed, and the arm that runs builds it (emit_setter_empty_at). */
+   the parameter is boxed or an object Array, two calls' parameters differ, or nothing types it once the rounds settle.
+   A bare Hash.new is always the general Hash (infer_hash_new). Where the run picks the writer the value is boxed, and
+   the arm that runs builds it (emit_setter_empty_at). */
 static int setter_empty_value_want(Compiler *c, int call_id, const LocalVar *p, int anode) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call_id, "receiver"), lit = nt_paren_single(nt, anode);
@@ -25683,12 +25693,14 @@ static int setter_empty_value_want(Compiler *c, int call_id, const LocalVar *p, 
   int is_arr = an_empty_container_kind(c, lit) == 1;
   TyKind cur = is_arr ? c->arr_want[lit] : c->hash_want[lit];
   TyKind general = is_arr ? TY_POLY_ARRAY : TY_POLY_POLY_HASH, want = general;
-  /* (one its own uses gave a kind is the general one: the arms' slots need not be of that kind) */
-  if (rt == TY_POLY && cur == TY_UNKNOWN && infer_type(c, call_id) == TY_POLY) return 0;
   int run_picks = rt == TY_POLY ||
                   (rt == TY_CLASS && nt_kind(nt, recv) != NK_SelfNode && class_recv_is_dynamic(c, recv));
+  /* (a receiver of several classes in one round may be of one in the next) */
+  if (run_picks && cur == TY_UNKNOWN && g_infer_optimistic) return 0;
+  /* (one its own uses gave a kind is the general one: the arms' slots need not be of that kind) */
+  if (run_picks && cur == TY_UNKNOWN && infer_type(c, call_id) == TY_POLY) return 0;
   if (is_arr ? ty_is_array(pt) : ty_is_hash(pt)) {
-    if (!run_picks && (is_arr || nt_kind(nt, lit) != NK_CallNode)) want = pt;
+    if (rt != TY_POLY && (is_arr || nt_kind(nt, lit) != NK_CallNode)) want = pt;
   }
   else if (pt == TY_UNKNOWN ? !c->an.final_bind_pass : g_infer_optimistic) return 0;
   if (cur != TY_UNKNOWN && cur != want) want = general;

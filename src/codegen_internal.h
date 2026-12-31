@@ -1921,6 +1921,7 @@ void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, cons
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
+int setter_arg_rereads(Compiler *c, int arg);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
@@ -3416,7 +3417,7 @@ typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, facts_call, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; int at_checked; int root_split;
+                 int blank_slate_id; int native_handle_node; int at_checked; int effect_id; int root_split;
                  int ext_recv; const char *ext_name; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
@@ -3436,6 +3437,9 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 int view_push_native_handle(int node);
 /* The builtin index read already guarded for #at or an endpoint query. */
 int view_push_at_checked(int id);
+/* The setter call id emitted for its effect: nothing reads what its writer returns, which may not fit the call's
+   type (emit_setter_call_for_effect). */
+int view_push_effect(int id);
 /* the arm context with the boxed receiver of a call of the name asked for a host's own method (sp_ext_sub_recv);
    -1 and NULL for none */
 int view_push_ext_recv(int recv, const char *name);

@@ -7885,7 +7885,10 @@ static int infer_poly_plain_setter(Compiler *c, int id, const char *name, int ar
      attr writer is built at each arm's slot kind, and the value is
      that arm's container, boxed (emit_boxed_writer_arms); through a
      `def x=` it is the boxed argument, not what the writer returns */
-  if (owned && (has_writer || call_is_setter_assign(nt, id)) && an_bare_empty_container(c, argv[0])) { *out = TY_POLY; return 1; }
+  if (owned && (has_writer || call_is_setter_assign(nt, id)) && an_bare_empty_container(c, argv[0])) {
+    *out = TY_POLY;
+    return 1;
+  }
   return 0;
 }
 
@@ -13997,11 +14000,13 @@ static int infer_accessor_call(Compiler *c, int id, TyKind *out) {
     *out = an_user_call(c, id, first.mi, UC_CMETH, first.cls);
     return 1;
   }
-  TyKind r = TY_UNKNOWN;
-  for (int k = 0; k < a.n; k++)
-    r = ty_unify(r, method_call_ret(c, a.arm[k].mi, id));
+  /* (an assignment is its argument, whichever writer runs, and stays open with an empty literal) */
+  TyKind r = cmethod_setter_assign_ty(c, id, first.mi);
+  int open = r == TY_UNKNOWN && an_setter_empty_open(c, id, first.mi);
+  if (r == TY_UNKNOWN && !open)
+    for (int k = 0; k < a.n; k++) r = ty_unify(r, method_call_ret(c, a.arm[k].mi, id));
   free(a.arm);
-  if (r == TY_UNKNOWN) return 0;
+  if (r == TY_UNKNOWN && !open) return 0;
   an_user_call_record(c, id, first.mi, UC_CMETH, first.cls);
   *out = r;
   return 1;

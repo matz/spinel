@@ -3650,6 +3650,8 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     Buf dbk = {0};
     int ydef = 0;
     ArmDflt sv_ad = cmethod_arm_yield_default(c, id, cmi8[i], &blk_tmp, rcls8, &dbk, &ydef);
+    char at0[24]; snprintf(at0, sizeof at0, "_t%d", atmp && argc == 1 ? atmp[0] : 0);
+    if (atmp && argc == 1 && atmp_ty[0] == TY_POLY && emit_setter_empty_at(c, id, ks, at0, &pre)) buf_puts(&pre, "; ");
     emit_poly_arm_args(c, ks, ks, &L, &pargs, NULL, lead, &pre, &cb);
     if (ydef) arm_dflt_leave(sv_ad);
     free(dbk.p);
@@ -19219,12 +19221,8 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
   /* (by the C face: a void function, whose value nothing reads
      (an_unread_returns), boxes as nil after the call) */
   TyKind mret = repr_method_ret_ty(&c->scopes[ksym]);
-  Buf at = {0}, own = {0};
-  if (call_is_setter_assign(c->nt, id)) {
-    int an; const int *av = call_args(c->nt, id, &an);
-    if (an == 1 && an_bare_empty_container(c, av[0])) emit_boxed(c, av[0], &at);
-    if (at.p && !strncmp(at.p, "_t", 2)) emit_setter_empty_at(c, id, &c->scopes[ksym], at.p, &own);
-  }
+  Buf own = {0};
+  emit_setter_empty_at(c, id, &c->scopes[ksym], NULL, &own);
   if (own.len) buf_printf(b, "(%s, ", own.p);
   if (apre.p && apre.p[0]) { buf_puts(b, "({ "); buf_puts(b, apre.p); }
   if (mret == TY_POLY) buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
@@ -19237,7 +19235,6 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
   if (apre.p && apre.p[0]) buf_puts(b, "; })");
   if (own.len) buf_puts(b, ")");
   free(own.p);
-  free(at.p);
   free(apre.p);
   free(cb.p);
   buf_puts(b, " : ");
@@ -19382,7 +19379,8 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
   int targ0 = g_tmp;
   /* (the number of classes past which the arms are shared: a few
      keep their arguments where they stand) */
-  ViewMark args_mark = hoist_dispatch_args(c, argsN, arms->n >= 64);
+  int setter_val = argc == 1 && call_is_setter_assign(nt, id);
+  ViewMark args_mark = hoist_dispatch_args(c, argsN, arms->n >= 64 || (setter_val && !setter_arg_rereads(c, argv[0])));
   Buf miss = {0};
   cls_dispatch_miss(c, id, tv, nm, argc, argv, &miss);
   int targ1 = g_tmp, blk_tmp = -1;
@@ -19396,7 +19394,6 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
   }
   /* `k.label = v` answers v, whatever the writer's body answers: the
      chain runs for its effect and the hoisted argument is the value */
-  int setter_val = argc == 1 && call_is_setter_assign(nt, id);
   if (setter_val) buf_puts(b, "({ (void)");
   size_t chain_at = b->len;
   buf_printf(b, "({ (_t%d.tag == SP_TAG_CLASS) ? (", tv);

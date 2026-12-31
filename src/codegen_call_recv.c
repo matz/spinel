@@ -10692,8 +10692,7 @@ static void setter_value_close(Compiler *c, int id, TyKind vt, int so, Buf *b, i
   if (tv < 0) return;
   view_unbind(g_argov.n - 1);
   buf_puts(b, "); ");
-  if (repr_as_ty(c, id) == TY_VOID) buf_printf(b, "_t%d", tv);   /* (emitted for its effect: nothing reads it) */
-  else if (so) {
+  if (so) {
     /* the oint: boxed with its nil, as it is where the consumer takes the
        oint, unwrapped for a plain one */
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(_t%d)", oint_box(vt), tv);

@@ -17523,7 +17523,8 @@ int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b) {
 
 /* The arm of `o.v = []` that calls writer m, where the run picks the writer: the boxed temp tmp, which holds the empty
    literal and is the assignment's value, takes one built at the kind of m's parameter, as an attribute writer's arm
-   builds it at its slot's. Handed the general one, m would keep a copy. Returns 1 when it wrote `tmp = ...`. */
+   builds it at its slot's. Handed the general one, m would keep a copy. tmp NULL: the temp the argument is bound to.
+   Returns 1 when it wrote `tmp = ...`. */
 int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b) {
   int argc; const int *argv = call_args(c->nt, id, &argc);
   if (argc != 1 || !call_is_setter_assign(c->nt, id) || !an_bare_empty_container(c, argv[0])) return 0;
@@ -17534,10 +17535,12 @@ int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b)
     if (i != m->rest_idx && m->pnames[i] && arg_layout_plain_arg(c, m, argc, i) == 0) p = scope_local(m, m->pnames[i]);
   if (!p || p->type == TY_POLY_ARRAY || p->type == TY_POLY_POLY_HASH ||
       !(ty_is_array(p->type) || ty_is_ptr_array(p->type) || ty_is_hash(p->type))) return 0;
-  Buf lit = {0};
-  int ok = emit_empty_literal_as(c, argv[0], p->type, &lit);
+  Buf lit = {0}, bound = {0};
+  if (!tmp) { emit_boxed(c, argv[0], &bound); tmp = bound.p; }
+  int ok = tmp && !strncmp(tmp, "_t", 2) && emit_empty_literal_as(c, argv[0], p->type, &lit);
   if (ok) { buf_printf(b, "%s = ", tmp); emit_boxed_text(c, p->type, lit.p, b); }
   free(lit.p);
+  free(bound.p);
   return ok;
 }
 

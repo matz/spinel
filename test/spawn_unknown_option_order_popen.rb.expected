@@ -1,0 +1,10 @@
+spawn: wrong exec redirect symbol: nope
+uid
+true
+"hi\n"
+"hi\n"
+"hi\n"
+"hi\n"
+"hi\n"
+"hi\n"
+spawn: wrong exec option symbol: __sp_popen

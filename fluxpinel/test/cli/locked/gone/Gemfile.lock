@@ -1,0 +1,13 @@
+PATH
+  remote: part
+  specs:
+    gonepart (1.0.0)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  gonepart!
+
+BUNDLED WITH
+   4.0.10

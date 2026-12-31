@@ -4313,6 +4313,20 @@ static void dsend_made_names(Compiler *c, ANameHash *set) {
       }
   anh_free(&src);
 }
+/* A singleton alias has no scope of its own. Index the names once for
+   the captures whose receiver can hold a class. */
+static void dsend_class_aliases(Compiler *c, ANameHash *aliases) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->alias_sg) continue;
+    for (int a = 0; a < ci->naliases; a++) {
+      const char *nm = ci->alias_new[a];
+      if (ci->alias_sg[a] && nm && !anh_has(aliases, nm) &&
+          call_target(c, -1, k, nm, CT_CMETHOD | CT_SHARED, NULL) >= 0)
+        anh_add(aliases, nm);
+    }
+  }
+}
 static int dsend_capture_class_method(Compiler *c, const char *name) {
   for (int i = an_scopes_named_first(c, name); i >= 0; i = an_scopes_named_next(c, name, i)) {
     const Scope *sc = &c->scopes[i];
@@ -4322,6 +4336,8 @@ static int dsend_capture_class_method(Compiler *c, const char *name) {
 }
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  ANameHash aliases = {0};
+  int aliases_ready = 0;
   int n0 = nt->count, changed = 0;
   static const char *const m_names[] = { "method", NULL };
   int *mcalls = NULL, nmcalls = an_calls_named_any(c, m_names, n0, &mcalls);
@@ -4406,9 +4422,14 @@ static int desugar_dynamic_method_inner(Compiler *c) {
          the instance list. Use the same names as the computed send. */
       int classes = dynamic_class || (rt == TY_POLY && dsend_may_hold_class(c, recv));
       int computed = classes && an_send_computes_name(c, id, nt_arr(nt, args, "arguments", NULL)[0]);
+      if (classes && !aliases_ready) {
+        dsend_class_aliases(c, &aliases);
+        aliases_ready = 1;
+      }
       if (rt == TY_POLY) dsend_made_names(c, &made);
       for (int k = 0; k < ncand; k++) {
-        if (classes && (computed || anh_has(&c->dsn.lits, cand[k])) && dsend_capture_class_method(c, cand[k]))
+        if (classes && (computed || anh_has(&c->dsn.lits, cand[k])) &&
+            (dsend_capture_class_method(c, cand[k]) || anh_has(&aliases, cand[k])))
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
         if (anh_has(&made, cand[k]) && !an_user_defines_method(c, cand[k])) { free(cand[k]); continue; }
         /* (not a top-level def, Object's private: its arms are the receiver's classes' above. A method of the
@@ -4463,6 +4484,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
+  anh_free(&aliases);
   free(mcalls);
   return changed;
 }

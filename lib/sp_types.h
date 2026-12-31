@@ -795,8 +795,8 @@ void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
     (h)->len++; \
   } while (0)
 /* The entry of slot idx (`ent` in the order) leaves h's order: its place
-   becomes a tombstone, found through opos (built again, through FIND, when it
-   does not check out). The caller then takes len down. */
+   is found through opos (built again through FIND on a miss). The caller
+   then takes len down. */
 #define SP_HORD_DROP(h, idx, ent, FIND) do { \
     sp_int _op = (h)->ho.opos_cap == (h)->cap ? (h)->ho.opos[idx] : -1; \
     if (!SP_HOPOS_OK(h, _op, ent)) { SP_HORD_BUILD(h, FIND); _op = (h)->ho.opos[idx]; } \

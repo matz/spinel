@@ -1,0 +1,37 @@
+x
+x
+z1
+5
+5
+"1-2"
+["3", 1]
+1
+2
+[:own, "x"]
+[:own, "x"]
+[:own, "z1"]
+"own int 5"
+"own int 5"
+["%s-%s", [1, 2]]
+[["%d", [3]], 1]
+[:own, 1]
+[:own, 2]
+[:own, "ex"]
+[:own, "ex"]
+[:own, "ez1"]
+"own int 5"
+"own int 5"
+["%s-%s", [1, 2]]
+[["%d", [3]], 1]
+[:own, "e1"]
+[:own, "e2"]
+top
+[:own, "top"]
+c
+[:own, "d"]
+o
+[:own, "o"]
+made
+[:l, "made"]
+K
+L

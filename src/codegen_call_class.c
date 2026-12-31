@@ -2196,7 +2196,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   /* an exception whose class may be one that defines the name */
   if (rto.exc) {
     if (boxed) buf_puts(b, "sp_box_bool(");
-    emit_respond_to_exc_cls(c, recv, qm, argc, argv, b);
+    emit_respond_to_exc_cls(c, id, recv, qm, argc, argv, b);
     if (boxed) buf_puts(b, ")");
     return 1;
   }
@@ -5463,8 +5463,10 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         free(bx.p);
       }
       buf_puts(b, "; ");
-      if (civ_defined_probed(c, ivn))
-        buf_printf(b, "civ_%s_%s__set = 1; ", comp_class_sym(cls), iv_c(base));
+      char mk[256];
+      const char *mark = civ_set_mark(c, (int)(cls - c->classes), ivn, mk, sizeof mk);
+      if (mark) buf_printf(b, "%s ", mark);
+      if (mark != mk) free((char *)mark);
     }
   }
   if (tr >= 0) {
@@ -7228,7 +7230,7 @@ static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *nam
   buf_puts(b, ")); break;");
 }
 
-static int class_cmp_op_code(const char *op) {
+int class_cmp_op_code(const char *op) {
   if (!op) return -1;
   if (op[0] == '<') return !op[1] ? 0 : op[1] == '=' ? (!op[2] ? 1 : op[2] == '>' && !op[3] ? 4 : -1) : -1;
   if (op[0] == '>') return !op[1] ? 2 : op[1] == '=' && !op[2] ? 3 : -1;
@@ -8007,6 +8009,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       for (int k = 0; oci < 0 && !own_op && k < c->nclasses; k++)
         own_op = cplan_cmethod_target(c, id, k, name, 0) >= 0;
     }
+    /* (a boxed receiver may hold a class with the method: emit_poly_relop_arms has an arm for each) */
+    else if (cmp_op < 4) own_op = !g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name);
     if (!own_op && ((rty == TY_CLASS && cat != TY_CLASS) || (rr.kind == RK_BOXED && cat == TY_CLASS))) {
       buf_puts(b, "sp_class_op_rv("); emit_boxed(c, recv, b);
       buf_puts(b, ", "); emit_boxed(c, argv[0], b);

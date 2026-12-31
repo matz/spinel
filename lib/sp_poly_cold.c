@@ -3790,6 +3790,12 @@ void sp_kw_merge_any(sp_PolyPolyHash *dst, sp_RbVal h)
   }
 }
 
+sp_PolyPolyHash *sp_ext_sub_kwrest(sp_PolyPolyHash *kw, sp_RbVal h)
+{
+  if (SP_LIKELY(!sp_ext_sub_live) || h.tag != SP_TAG_OBJ || h.cls_id != SP_BUILTIN_POLY_POLY_HASH || !sp_ext_sub_p(h)) return kw;
+  return (sp_PolyPolyHash *)sp_ext_sub_copy(h, "**").v.p;
+}
+
 sp_PolyPolyHash *sp_PolyPolyHash_dup(sp_PolyPolyHash *h)
 {
   if (!h) return NULL;
@@ -4474,6 +4480,32 @@ static int sp_process_mode_flags(sp_RbVal mode) {
     default: return -1;
   }
 }
+/* A base that is nil, or a path that is absolute, leaves the path as it is. */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir) {
+  SP_GC_ROOT_RBVAL(path); SP_GC_ROOT_RBVAL(base);
+  const char *p = sp_poly_arg_path(path); SP_GC_ROOT_STR(p);
+  const char *b = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base); SP_GC_ROOT_STR(b);
+  if (b && !sp_file_absolute_path_p(p)) p = sp_file_join((const char *[]){b, p}, 2);
+  return dir ? sp_file_realdirpath(p) : sp_file_realpath(p);
+}
+/* The mode as File.open reads it: flags, or a String of its letters; nil is "r", and a perm that is nil 0666. */
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm) {
+  SP_GC_ROOT_RBVAL(path); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(perm);
+  const char *p = sp_poly_arg_path(path); SP_GC_ROOT_STR(p);
+  sp_int pm = perm.tag == SP_TAG_NIL ? 0666 : sp_poly_arg_int_chk(perm), fl = O_RDONLY;
+  int ok = mode.tag == SP_TAG_NIL;
+  if (mode.tag == SP_TAG_INT || mode.tag == SP_TAG_FLT) { fl = sp_poly_arg_int_chk(mode); ok = 1; }
+  else if (mode.tag == SP_TAG_OBJ && mode.cls_id >= 0 && mode.v.p && sp_obj_to_int_fn) {
+    sp_int v = sp_obj_to_int_fn((int)mode.cls_id, mode.v.p, &ok);
+    if (ok) fl = v;
+  }
+  if (!ok) {
+    const char *m = sp_poly_arg_str_chk(mode); SP_GC_ROOT_STR(m);
+    fl = sp_io_mode_open_flags(m);
+    if (fl < 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m));
+  }
+  return sp_io_sysopen(p, fl, pm);
+}
 /* A standard stream sent to `[path]`, `[path, mode]` or `[path, mode,
    perm]`: the file opened as File.open reads them, with the default of the
    slot for no mode. The fd is this spawn's (owned[slot]). */
@@ -4504,6 +4536,43 @@ static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int 
   sp_PolyArray_push(a, path);
   sp_PolyArray_push(a, sp_box_int(flags));
   sp_PolyArray_push(a, sp_box_int(perm));
+}
+/* The kind of a key of spawn's options, as CRuby's rb_execarg_addopt reads it: 0 a key it takes (an option Symbol, a
+   descriptor, an IO, an Array of them; a program's object, which may convert to an IO, too), 1 a Symbol that names no
+   option (`bogus:`, `rlimit_foo:`, `new_pgroup:`, which only Windows has), 2 `exception:`, which only system takes,
+   3 another value (true, false, nil, a Float, a String). */
+int sp_process_option_key_kind(sp_RbVal key) {
+  static const char *const names[] = { "in", "out", "err", "pgroup", "unsetenv_others", "chdir", "umask", "close_others",
+                                       "uid", "gid", NULL };
+  if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || key.tag == SP_TAG_BOOL || sp_rbval_is_string(key)) return 3;
+  if (key.tag != SP_TAG_SYM || !sp_sym_name_fn) return 0;
+  const char *name = sp_sym_name_fn((sp_sym)key.v.i);
+  /* (a name with a NUL byte in it is no option's, whatever its C string reads) */
+  sp_String *full = sp_sym_to_s_new((sp_sym)key.v.i);
+  if ((size_t)sp_str_bytesize_m(sp_strbuf_read(full)) != strlen(name)) return 1;
+#if defined(_WIN32)
+  if (strcmp(name, "new_pgroup") == 0) return 0;   /* (CRuby's option on Windows alone) */
+#endif
+  for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return 0;
+  if (strncmp(name, "rlimit_", 7) == 0 && sp_rlimit_option_known(name + 7)) return 0;
+  return strcmp(name, "exception") == 0 ? 2 : 1;
+}
+/* The message of CRuby's ArgumentError for the first key of spawn's options Hash that names no option, or NULL for
+   none. lib/sp_process.c raises it. */
+const char *sp_process_option_keys_error(sp_RbVal opts) {
+  if (sp_json_kind(opts) != 2) return NULL;
+  sp_int n = sp_poly_length(opts);
+  for (sp_int j = 0; j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(opts, j, &key, &value);
+    switch (sp_process_option_key_kind(key)) {
+    case 1: return sp_sprintf("wrong exec option symbol: %s", sp_sym_name_fn((sp_sym)key.v.i));
+    case 2: return "exception option is not allowed";
+    case 3: return "wrong exec option";
+    default: break;
+    }
+  }
+  return NULL;
 }
 /* Process.spawn's redirections of the descriptors past 2, as slot 10 of the
    options array of lib/sp_process.c reads them: six values for each
@@ -5544,8 +5613,9 @@ SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
      CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
   if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
-  /* (a BasicObject has no Kernel: its names are undefined there) */
-  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  /* A receiver without Kernel lacks its private methods. */
+  int basic = v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_BASIC_OBJECT ||
+                                      (v.cls_id >= 0 && sp_blank_slate_fn && sp_blank_slate_fn(v.cls_id, m)));
   /* #name is m itself, not read back from the text (sp_exc_name_close); staged
      after the class is asked for its name, which may raise */
   sp_exc_stage_name(m);
@@ -9522,6 +9592,10 @@ sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a) {
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   /* an Array or a Hash first: the common ones */
   if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id))) return sp_poly_length(v);
+  if (sp_rbval_is_string(v)) {
+    const char *s = sp_rbval_string_bytes(v);
+    return s ? sp_str_length(s) : 0;
+  }
   /* MatchData#size is its group count, 0 never: it had no arm */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) return sp_MatchData_length((sp_MatchData *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_frange_iter_raise((*(sp_FloatRange *)v.v.p), 0); return 0; }  /* a Float range has no size (TypeError) */
@@ -9564,8 +9638,6 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
       sp_raise_cls("NotImplementedError", sp_sprintf("Enumerator#size: %s on a boxed Enumerator is not an Integer this call can hold", sp_poly_inspect(es)));
     *none = TRUE; return 0;
   }
-  /* String#size is String#length: characters, not bytes (#4251) */
-  if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v) ? sp_str_length(sp_rbval_string_bytes(v)) : 0;
   return sp_poly_length(v);
 }
 
@@ -10179,6 +10251,8 @@ static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key) {
   if (sp_poly_obj_no_aref(v)) sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &key));
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH)
+    return sp_SymPolyHash_get((sp_SymPolyHash *)v.v.p, key);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
   if (sp_poly_plain_obj_misses(v, "[]")) { sp_RbVal k = sp_box_sym(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
   if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
@@ -10199,7 +10273,6 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   switch (v.cls_id) {
     case SP_BUILTIN_STRBUF: sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));   /* a shared String */
     case SP_BUILTIN_CURRY: return sp_curry_call_poly((sp_Curry *)v.v.p, 1, (sp_RbVal[]){sp_box_sym(key)});
-    case SP_BUILTIN_SYM_POLY_HASH: return sp_SymPolyHash_get((sp_SymPolyHash*)v.v.p, key);
     case SP_BUILTIN_POLY_POLY_HASH: return sp_PolyPolyHash_get((sp_PolyPolyHash*)v.v.p, sp_box_sym(key));
     case SP_BUILTIN_MATCHDATA: return v.v.p ? sp_poly_md_group((sp_MatchData *)v.v.p, sp_box_sym(key)) : sp_box_nil();
     /* a Symbol is no key of a String- or Integer-keyed Hash: a miss */
@@ -13154,10 +13227,17 @@ void sp_PolyArray_rotate_bang(sp_PolyArray*a,sp_int n){
   if (SP_UNLIKELY(!a)) sp_nil_recv("rotate!");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;}
   if(a->len<=0)return;
-  n=((n%a->len)+a->len)%a->len;
+  if(n<0||n>=a->len){
+    n%=a->len;
+    if(n<0)n+=a->len;
+  }
   if(n==0)return;
   sp_RbVal*d=a->data;
   sp_int rest=a->len-n;
+  if(n==rest){
+    for(sp_int i=0;i<n;i++){sp_RbVal t=d[i];d[i]=d[i+n];d[i+n]=t;}
+    return;
+  }
   sp_int keep=n<rest?n:rest;
   sp_RbVal stackbuf[32];
   sp_RbVal*t=keep<=32?stackbuf:(sp_RbVal*)malloc(sizeof(sp_RbVal)*(size_t)keep);
@@ -20609,6 +20689,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
     sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_PolyPolyHash_conv_dproc);
+  h = sp_ext_sub_kwrest(h, src);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }
@@ -27037,6 +27118,8 @@ sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded) 
   SP_GC_ROOT_STR(s);
   uint32_t f = sp_re_opts_to_flags(opts);
   if (!encoded && (opts & 48) == 16) f |= SP_RE_F_ENC_BINARY;
+  if (encoded == 3) f |= SP_RE_F_ENC_EUCJP;
+  if (encoded == 4) f |= SP_RE_F_ENC_SJIS;
   return sp_box_obj(re_compile(s, (int64_t)len, f), SP_BUILTIN_REGEX);
 }
 sp_RbVal sp_marv_plain_new(const char *cls) {

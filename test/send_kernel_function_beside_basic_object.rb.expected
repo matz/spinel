@@ -1,0 +1,56 @@
+"BasicObject"
+BasicObject
+rat 0: (1/3)
+fmt 0: "00007"
+fmt2 0: "00007"
+7
+out 0: nil
+int 0: 12
+lam 0: 1.5
+intlen 0: 6
+rat 1: (1/3)
+fmt 1: "00007"
+fmt2 1: "00007"
+7
+out 1: nil
+int 1: 12
+lam 1: 1.5
+intlen 1: 6
+rat 2: (1/3)
+fmt 2: "00007"
+fmt2 2: "00007"
+7
+out 2: nil
+int 2: 12
+lam 2: 1.5
+intlen 2: 6
+rat 3: (1/3)
+fmt 3: "00007"
+fmt2 3: "00007"
+7
+out 3: nil
+int 3: 12
+lam 3: 1.5
+intlen 3: 6
+rat 4: (1/3)
+fmt 4: "00007"
+fmt2 4: "00007"
+7
+out 4: nil
+int 4: 12
+lam 4: 1.5
+intlen 4: 6
+rat 5: NoMethodError: undefined method 'Rational' for an instance of BasicObject
+fmt 5: NoMethodError: undefined method 'format' for an instance of BasicObject
+fmt2 5: NoMethodError: undefined method 'send' for an instance of BasicObject
+out 5: NoMethodError: undefined method 'puts' for an instance of BasicObject
+int 5: NoMethodError: undefined method 'Integer' for an instance of BasicObject
+lam 5: NoMethodError: undefined method 'send' for an instance of BasicObject
+intlen 5: NoMethodError: undefined method 'format' for an instance of BasicObject
+rat 6: NoMethodError: undefined method 'Rational' for an instance of Blank
+fmt 6: NoMethodError: undefined method 'format' for an instance of Blank
+fmt2 6: NoMethodError: undefined method 'send' for an instance of Blank
+out 6: NoMethodError: undefined method 'puts' for an instance of Blank
+int 6: NoMethodError: undefined method 'Integer' for an instance of Blank
+lam 6: NoMethodError: undefined method 'send' for an instance of Blank
+intlen 6: NoMethodError: undefined method 'format' for an instance of Blank

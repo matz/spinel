@@ -84,9 +84,15 @@ static inline void sp_fd_own(sp_String *s){
 }
 static inline void sp_fd_publish(sp_String *s){
   sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
+#ifdef SP_THREADS
+  /* Another worker can set the flag while this worker still has an entry. */
+  int was_ascii = 0;
+#else
+  int was_ascii = (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) != 0;
+#endif
   h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
   sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
-  sp_str_lcache_drop_only(s->data);
+  if (SP_UNLIKELY(!was_ascii)) sp_str_lcache_drop_only(s->data);
 }
 static inline int sp_fd_is_ascii7(const sp_String *s){
   return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;
@@ -122,18 +128,17 @@ static inline int sp_bytes_all_ascii7_small(const char *t, size_t tl){
    payload out (sp_fd_grow_inline, lib/sp_string.c), off the inlined path. */
 static inline int sp_fd_is_inline(sp_String *s){return sp_fd_base(s->data)==(char*)(s+1);}
 SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
-/* The room a growth gives: twice what it needs, so a String built by
-   appending is copied O(log n) times. An empty String's first growth by
-   SP_FD_EXACT_MIN bytes or more is a copy of a known size (`+"" << s`, a
-   buffer filled once), and gets what it needs and a little over: doubling
-   there gave a 9.1 KB copy an 18.2 KB block, where dup and
-   String.new(s) give it its size. A String that goes on growing doubles from
-   its second growth. A smaller first append keeps the doubling: it is how a
-   builder starts, and the extra growth cost a 100-piece builder 17% more
-   CPU for a few hundred bytes. */
+/* A large first append to an empty String usually copies a known size.
+   When one append more than doubles the old capacity, leave an eighth
+   spare for a suffix. Small or incremental appends keep doubling the
+   requested size so a builder takes O(log n) copies. */
 #define SP_FD_EXACT_MIN 1024
 static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
-  return (s->len == 0 && need >= SP_FD_EXACT_MIN) ? need + 16 : (need * 2) + 16;
+  if (need >= SP_FD_EXACT_MIN) {
+    if (s->len == 0) return need + 16;
+    if (need > s->cap * 2) return need + (need >> 3) + 16;
+  }
+  return (need * 2) + 16;
 }
 /* An outside payload a growth moved is not freed there: a view of its bytes
    may still be held (a root, a Hash key, a box), and the mark reads the
@@ -188,10 +193,9 @@ static inline void sp_String_init_embedded(sp_String*r){
    bytes are read into a stack copy first, for the reason sp_String_new_len
    copies before it allocates. */
 #define SP_FD_INLINE_MAX 192
-static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
-  int64_t cap=(len*2)+16;
+static inline sp_String*sp_String_new_inline_cap(const char*s,int64_t len,int64_t cap){
   size_t sz=sizeof(sp_String)+SP_FD_OVH+(size_t)cap;
-  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len(s,len);
+  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len_cap(s,len,cap);
   char tmp[SP_FD_INLINE_MAX];
   memcpy(tmp,s,(size_t)len);
   sp_String*r=(sp_String*)sp_gc_alloc(sz,NULL,NULL);
@@ -201,6 +205,9 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   ((sp_str_hdr *)sp_fd_base(data))->len = (uint32_t)len;
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
+}
+static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
+  return sp_String_new_inline_cap(s,len,(len*2)+16);
 }
 /* A copy of a known size (String#b): the bytes and their NUL, rounded to a
    word, as sp_str_dup sizes dup's copy; a small one still goes inside its
@@ -317,16 +324,27 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
+static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a7){
+  int keep_a7=t_a7&&(s->len==0||sp_fd_is_ascii7(s));
+  if(SP_EXPECT(t_a7&&tl<(size_t)(s->cap-s->len),1)){
+    /* An ASCII append that fits preserves the encoding. t may alias s. */
+    memmove(s->data+s->len,t,tl);
+    s->len+=(int64_t)tl;
+    s->data[s->len]=0;
+    sp_fd_publish(s);
+  }else{
+    int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
+    sp_fd_append_encoded(s,t,(int64_t)tl,enc);
+  }
+  if(keep_a7)sp_fd_mark_ascii7(s);
+}
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
-  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
-  if(keep_a7)sp_fd_mark_ascii7(s);
+  sp_fd_append_known(s,t,tl,t_a7);
 }
 /* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
    and 7-bit bit, which its const header holds, are the compiler's constants */
@@ -334,10 +352,7 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
-  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
-  if(keep_a7)sp_fd_mark_ascii7(s);
+  sp_fd_append_known(s,t,tl,t_a7);
 }
 /* concat(a, b, ...) with the arguments already taken (CRuby's
    rb_str_concat_multi: every argument is a value before the first change, so

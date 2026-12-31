@@ -161,6 +161,7 @@ src/analyze.c:an_phase_procs
 src/analyze_desugar.c:send_split_by_owner
 src/analyze_desugar.c:reduce_sym_split_by_owner
 src/analyze_pass.c:bare_call_on_class
+src/analyze_desugar_send.c:dsend_class_aliases
 src/analyze_desugar_send.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/codegen.c:cycle_size_arm

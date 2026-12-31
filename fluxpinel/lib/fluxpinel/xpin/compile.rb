@@ -120,6 +120,9 @@ module Fluxpinel
           @log = File.join(work, "build.log")
           # the gems of RubyGems that the program requires (gems.rb)
           @gems = Gems.new(@kit.spinel, @root, file)
+          if (lock = @gems.unread_lock)
+            say "the binary does not read #{lock}: it takes the newest versions of the gems"
+          end
           places = @gems.deferred
           place = places.first
           if place && !select
@@ -302,7 +305,7 @@ module Fluxpinel
       # same places, and the C compiler does not run.
       def alone(file, out, *options)
         text = File.join(@work, "spinel.out")
-        line = [@kit.spinel, *(@dry ? [C_ONLY] : []), *options, *@gems.options, file, "-o", out].shelljoin
+        line = [@kit.spinel, *(@dry ? [C_ONLY] : []), *options, *bundler_stub, *@gems.options, file, "-o", out].shelljoin
         ok = system("cd #{@root.shellescape} && #{line} > #{text.shellescape} 2>&1")
         said = Select::Refusals.new(ok, File.readlines(text, chomp: true))
         # a place that spinel compiles to a raise: the binary of spinel
@@ -411,10 +414,38 @@ module Fluxpinel
       def trial(dir, file, kernel_c, gems, classes = nil)
         text = File.join(@work, "spinel.out")
         table = classes ? classes.join(",") : NativePart::ALL
-        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit, table), *gems].shelljoin
+        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit, table), *bundler_stub, *gems].shelljoin
         ok = system("cd #{dir.shellescape} && #{line} > #{text.shellescape} 2>&1")
         File.write(@log, "$ #{line}\n#{File.read(text)}", mode: "a")
         Select::Refusals.new(ok, File.readlines(text, chomp: true))
+      end
+
+      # The -I directory with a bundler/setup.rb stub for compiled code.
+      # The build puts the chosen gems in the binary, so bundler/setup
+      # defines the Bundler module and skips the Gemfile and lockfile.
+      def bundler_stub
+        dir = File.join(@work, "bundler_stub")
+        file = File.join(dir, "bundler", "setup.rb")
+        unless File.file?(file)
+          FileUtils.mkdir_p(File.dirname(file))
+          File.write(file, <<~RUBY)
+            module Bundler
+              class BundlerError < StandardError; end
+              class GemfileNotFound < BundlerError; end
+              class LockfileError < BundlerError; end
+
+              class << self
+                private
+
+                def method_missing(name, *args)
+                  raise NoMethodError.new("undefined method '\#{name}' for module Bundler: Fluxpinel does not have Bundler.\#{name}",
+                                          name, args, receiver: self)
+                end
+              end
+            end
+          RUBY
+        end
+        ["-I", dir]
       end
 
       # Gives a path for the link, and then gives the binary its name in

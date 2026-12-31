@@ -66,6 +66,16 @@ p HandedTable[1, 2], HandedTable[{ a: 1 }], HandedTable[3, 4].class
 class Blocked < Array
   def self.[](*items, &block) = super(*items, &block)
 end
+class Nested < Array
+  def self.[](*items, &block)
+    def self.other
+      block = 1
+      block
+    end
+    super(*items, &block)
+  end
+end
+p Nested[1, 2]
 class Quiet < Hash
   def self.[](*args) = super(*args) { puts "not run" }
 end

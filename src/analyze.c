@@ -34864,8 +34864,8 @@ static int arysub_brackets_value(Compiler *c, int id, int k, int args) {
   }
   return src;
 }
-/* The class whose side singleton class node sc is, or -1 where that is not told: `class << self` in a class's body, or
-   `class << K` */
+/* The class or module whose side singleton class node sc is, or -1 where that is not told: `class << self` in its body,
+   or `class << K` */
 static int sclass_node_class(Compiler *c, int sc) {
   const NodeTable *nt = c->nt;
   int ex = nt_ref(nt, sc, "expression");
@@ -34875,12 +34875,14 @@ static int sclass_node_class(Compiler *c, int sc) {
   int up = par[sc];
   while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode &&
          nt_kind(nt, up) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, up))) up = par[up];
-  return up >= 0 && nt_kind(nt, up) == NK_ClassNode ? const_node_class_index(c, nt_ref(nt, up, "constant_path")) : -1;
+  return up >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, up)) ? const_node_class_index(c, nt_ref(nt, up, "constant_path")) : -1;
 }
 /* Does the program undefine `[]` on the side of a class above cls, where a super of cls's own meets it: in a `class <<
    self`, or, on whichever class, by a call with a receiver (`singleton_class.undef_method(:[])`)? Read from the tree, as
-   the load record is not there yet; an undef whose class is not told, or a module's, counts */
-static int brackets_undef_above(Compiler *c, int cls) {
+   the load record is not there yet; an undef whose class is not told counts, one on a module's side, which no class
+   looks in, does not. With own set, the super is
+   a prepended module's, which meets cls's own undef too */
+static int brackets_undef_above(Compiler *c, int cls, int own) {
   const NodeTable *nt = c->nt;
   static const NodeKind kinds[] = { NK_UndefNode, NK_CallNode };
   for (int q = 0; q < 2; q++)
@@ -34899,11 +34901,12 @@ static int brackets_undef_above(Compiler *c, int cls) {
       while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode) up = par[up];
       if (up < 0 || nt_kind(nt, up) != NK_SingletonClassNode) continue;
       int k = sclass_node_class(c, up);
-      if (k < 0 || comp_class_is_module(c, &c->classes[k]) || (k != cls && is_descendant(c, cls, k))) return 1;
+      if (k >= 0 && comp_class_is_module(c, &c->classes[k])) continue;
+      if (k < 0 || (k == cls ? own : is_descendant(c, cls, k))) return 1;
     }
   return 0;
 }
-/* Is local name assigned anywhere under n? */
+/* Is local name of the scope n is in assigned under n? (a def there has locals of its own) */
 static int local_assigned_under(const NodeTable *nt, int n, const char *name) {
   NodeKind k = nt_kind(nt, n);
   if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
@@ -34911,7 +34914,7 @@ static int local_assigned_under(const NodeTable *nt, int n, const char *name) {
     return 1;
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
-    if (local_assigned_under(nt, ch, name)) return 1;
+    if (nt_kind(nt, ch) != NK_DefNode && local_assigned_under(nt, ch, name)) return 1;
   return 0;
 }
 /* Is blk, what a super in def hands on as its block, one that is never seen where the callee takes none: a literal
@@ -34930,7 +34933,7 @@ static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (s->def_node < 0 || comp_super_shadow(c, s) || !super_block_is_quiet(nt, s->def_node, nt_ref(nt, id, "block")) ||
       cplan_super_target(c, id, s, NULL) >= 0 || super_is_asked_defined(c, id) ||
-      brackets_undef_above(c, s->class_id)) return;
+      brackets_undef_above(c, s->class_id, s->is_extend_copy == 2)) return;
   int args = nt_ref(nt, id, "arguments"), na = 0, fwd = 0;
   const int *av = nt_call_args(nt, id, &na);
   for (int i = 0; i < na; i++) fwd |= nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode;

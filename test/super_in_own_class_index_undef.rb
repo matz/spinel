@@ -14,13 +14,19 @@ rescue NoMethodError => e
   puts e.message
 end
 
-# An undef on another class's side, on the class's own or below it is not in
-# the way.
+# An undef on another class's or a module's side, on the class's own or below
+# it is not in the way.
 module Tools
   class Deep < Array
     class << self
       undef_method :[]
     end
+  end
+end
+module Kit
+  def self.[](*) = :kit
+  class << self
+    undef_method :[]
   end
 end
 class Plain < Array
@@ -38,3 +44,19 @@ class Own < Array
   def self.[](*args) = super
 end
 p Plain[1], Own[2]
+
+# A module prepended to the class's side comes before the class's own undef.
+module Ahead
+  def [](*args) = super
+end
+class Behind < Array
+  class << self
+    undef_method :[]
+    prepend Ahead
+  end
+end
+begin
+  p Behind[1]
+rescue NoMethodError => e
+  puts e.message
+end

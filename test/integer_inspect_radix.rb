@@ -51,3 +51,22 @@ def nullable_base(k)
 end
 nullable_base(ARGV.size)
 nullable_base(ARGV.size + 1)
+
+class RadixPrinter
+  def inspect(base)
+    "custom"
+  end
+end
+def inspect_base(k)
+  n = [3, "3", RadixPrinter.new][k]
+  log = []
+  r = begin
+    n.inspect((log << :base; nil))
+  rescue => e
+    e.class.name.to_sym
+  end
+  p [r, log]
+end
+inspect_base(ARGV.size)
+inspect_base(ARGV.size + 1)
+inspect_base(ARGV.size + 2)

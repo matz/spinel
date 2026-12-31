@@ -3251,10 +3251,12 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     if (obj_spread && a < poly_last_splat(nt, argc, argv) && nt_kind(nt, argv[a]) != NK_KeywordHashNode &&
         (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) && !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
-    /* (a nil-typed argument of == or != held boxed: the comparison reads
-       it for its effect alone, emit_case_eq_call's a_niltyped) */
-    int nil_eq = is_eq_or_ne(name) && argc == 1 && repr_as_ty(c, argv[a]) == TY_NIL && atmp_ty[a] == TY_POLY;
-    if (poly_arm_reads_arg_temp(c, id, argv[a]) && !nil_eq &&
+    /* A nil argument held boxed also fits the radix arm: emit_base_arg
+       reads the box, so a side effect runs once and conversion still
+       happens after the receiver's arity check. */
+    int boxed_nil = argc == 1 && repr_as_ty(c, argv[a]) == TY_NIL && atmp_ty[a] == TY_POLY &&
+                    (is_eq_or_ne(name) || is_text_conversion(name));
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) && !boxed_nil &&
         (rereads || ((repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) && !held_h &&
                      !poly_arg_held_oint(c, argv[a], atmp_ty[a]))))
       return 0;

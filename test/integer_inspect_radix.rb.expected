@@ -22,3 +22,6 @@ ArgumentError
 "111"
 val
 TypeError
+[:TypeError, [:base]]
+[:ArgumentError, [:base]]
+["custom", [:base]]

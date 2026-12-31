@@ -41271,6 +41271,12 @@ static int an_lower_yielders(Compiler *c) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
     if (si >= 1 && si < ns && !cand[si] && an_reads_implicit_block(nt, id)) cand[si] = 1;
   }
+  /* A method that only calls its declared `&b`, or hands it on, was judged by scope_calls_itself before the types were
+     known: `left&.each(&b)` in each, whose receiver is an object of the class itself, is told only now. */
+  for (int mi = 1; mi < ns; mi++) {
+    const Scope *m = &c->scopes[mi];
+    if (!cand[mi] && m->yields && !m->is_proc_form && m->blk_param && m->blk_param[0] && scope_calls_itself(c, mi)) cand[mi] = 1;
+  }
   for (int mi = 1; mi < ns; mi++) {
     Scope *m = &c->scopes[mi];
     if (!cand[mi] || !m->name || !m->reachable || !m->yields || m->body < 0 ||
@@ -41550,9 +41556,9 @@ static void an_phase_procs(Compiler *c) {
      parameter -- the declared &block name when the def has one, else a
      synthetic __yblk__ -- so the method is emitted (yields=0) and each
      `yield` in its body calls sp_proc_call(<blk>, ...). A declared &block
-     that only does blk.call/&blk-forward never reaches here (the
-     blk_param pass above already kept it yields=0 when self-recursive);
-     this loop covers bodies with literal `yield`s (an_lower_yielders). */
+     that only does blk.call/&blk-forward reaches here where the type of
+     the receiver was not known to the blk_param pass above, which kept it
+     yields=0 otherwise (an_lower_yielders). */
   AN_STEP_V("an_lower_yielders", an_lower_yielders(c));
   an_unsplice_captured_block_params(c);
 

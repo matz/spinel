@@ -117,7 +117,15 @@ the field for the corresponding node kind.
 - A miss takes the general path (`fx_ivar_get`, `fx_ivar_set`), and then
   keeps the slot.
 
-### 3.3 Fields that the records do not keep
+### 3.3 Global variables
+
+A read or simple assignment can keep the index of an ordinary global.
+The array of globals moves when it grows. An alias can also remove a
+slot and move the last entry into the gap. A hit checks the index and
+the name before using the slot. Aliases and special names take the usual
+lookup path.
+
+### 3.4 Fields that the records do not keep
 
 A measurement or the code showed that these fields do not pay:
 

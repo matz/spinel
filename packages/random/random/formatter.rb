@@ -290,6 +290,128 @@ module Random::Formatter
     end
   end
 
+  # Spinel: random_number and rand, which CRuby writes in C (random.c), over
+  # the bytes of the object. A Random and the Random class keep their own.
+  def random_number(limit = nil)
+    case limit
+    when nil then __random_float
+    when Integer then limit > 0 ? __random_upto(limit - 1) : __random_float
+    when Float then __random_scaled(limit)
+    when Range then __random_range(limit)
+    else
+      return random_number(limit.to_int) if limit.respond_to?(:to_int)
+      return __random_scaled(limit.to_f) if limit.is_a?(Numeric)
+      raise ArgumentError, "invalid argument - #{limit}"
+    end
+  end
+
+  def rand(limit = nil) = random_number(limit)
+
+  private
+
+  def __random_bytes(n)
+    s = self.bytes(n)
+    raise RangeError, "random data too short #{s.bytesize}" if s.bytesize < n
+    raise RangeError, "random data too long #{s.bytesize}" if s.bytesize > n
+    s
+  end
+
+  # [0, 1), from two 32-bit words as genrand_res53
+  def __random_float
+    a, b = __random_bytes(8).unpack("VV")
+    ((a >> 5) * 67108864.0 + (b >> 6)) * (1.0 / 9007199254740992.0)
+  end
+
+  # [0, 1]: (x * (2**53 + 1)) >> 64 of the 64-bit x
+  def __random_float_inclusive
+    a, b = __random_bytes(8).unpack("VV")
+    carry = (a >> 21) + (b & 0x7ff) >= 2048 ? 1 : 0
+    (a * 2097152.0 + (b >> 11) + carry) * (1.0 / 9007199254740992.0)
+  end
+
+  def __random_scaled(max)
+    raise Errno::EDOM unless max.finite?
+    r = __random_float
+    max > 0.0 ? r * max : r
+  end
+
+  # An Integer from 0 to limit
+  def __random_upto(limit)
+    return 0 if limit == 0
+    width = limit.bit_length
+    return __random_big(limit, width) if width > 62
+    mask = (1 << width) - 1
+    bits = 0
+    left = 0
+    loop do
+      if width > 32
+        low, high = __random_bytes(8).unpack("VV")
+        value = low | (high & (mask >> 32)) << 32
+      else
+        if left < width
+          bits = __random_bytes(4).unpack1("V")
+          left = 32
+        end
+        value = bits & mask
+        bits >>= width
+        left -= width
+      end
+      return value if value <= limit
+    end
+  end
+
+  def __random_big(limit, width)
+    count = (width + 31) / 32
+    loop do
+      words = __random_bytes(count * 4).unpack("V*")
+      words[0] &= 0xffffffff >> (count * 32 - width)
+      zero = 2**64 - 2**64 # a Bignum, so the sum is one in each overflow mode
+      value = words.inject(zero) { |sum, word| sum * 0x100000000 + word }
+      return value if value <= limit
+    end
+  end
+
+  def __random_range(range)
+    first = range.begin
+    last = range.end
+    raise Errno::EDOM if first.nil? || last.nil?
+    raise ArgumentError, "invalid argument - #{range}" unless last.respond_to?(:-)
+    span = last - first
+    raise Errno::EDOM if span.nil?
+    if !span.is_a?(Float) && span.respond_to?(:to_int)
+      max = span.to_int
+      max -= 1 if range.exclude_end?
+      max < 0 ? __random_float : first + __random_upto(max)
+    elsif span.is_a?(Numeric)
+      __random_float_range(first, last, span.to_f, range.exclude_end?)
+    else
+      __random_float
+    end
+  end
+
+  def __random_float_range(first, last, max, excl)
+    raise Errno::EDOM if max.nan?
+    if max.infinite?
+      low = first.to_f / 2.0
+      high = last.to_f / 2.0
+      raise Errno::EDOM unless low.finite? && high.finite?
+      mid = high + low
+      half = high - low
+      return __random_float unless half > 0.0
+      r = excl ? __random_float : __random_float_inclusive
+      return (r - 0.5) * half * 2 + mid
+    end
+    if max > 0.0
+      (excl ? __random_float : __random_float_inclusive) * max + first.to_f
+    elsif max == 0.0 && !excl
+      0.0 + first.to_f
+    else
+      __random_float
+    end
+  end
+
+  public
+
   # Internal interface to Random; Generate random data _n_ bytes.
   private def gen_random(n)
     self.bytes(n)

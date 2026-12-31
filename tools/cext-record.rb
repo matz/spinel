@@ -369,6 +369,7 @@ module CextRecord
 
   # The IDs the ivar and constant calls take, by variable: [[used, "" for any other expression], [assigned a literal name],
   # [assigned or passed anything else]]. An ivar or a constant is reached through the stub of its literal name.
+  # A struct's member is any other expression: a copy or an initializer of the struct assigns it without its name.
   def stub_ids(text)
     tokens = source_only(text).scan(TOKEN)
     used = []; literal = []; open = []
@@ -377,11 +378,14 @@ module CextRecord
       if %w[rb_ivar_get rb_ivar_set rb_const_get rb_const_get_at].include?(t) && tokens[i+1] == "("
         id = arguments(tokens, i+2)[0][1] || []
         next if literal_id?(id)
-        used << (!id.empty? && id.all? { |a| a =~ identifier || %w[. - >].include?(a) } ? id[-1] : "")
+        used << (id.length == 1 && id[0] =~ identifier ? id[0] : "")
       elsif t == "ID" && tokens[i+1] =~ identifier && ["(", ","].include?(tokens[tokens[i-1] == "const" ? i-2 : i-1])
         open << tokens[i+1]
-      elsif t == "&" && tokens[i+1] =~ identifier
-        open << tokens[i+1]
+      elsif t == "ID" && tokens[i+1] == "&"
+        used << ""   # a C++ reference: a call may assign the variable it is given
+      elsif t == "&"
+        i += 1 while tokens[i+1] == "("
+        open << tokens[i+1] if tokens[i+1] =~ identifier
       elsif t == "=" && i > 0 && tokens[i+1] != "=" && (name = assigned_name(tokens, i-1))
         value = assigned_value(tokens, i+1)
         next if value == ["0"]

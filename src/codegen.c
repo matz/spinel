@@ -21634,6 +21634,29 @@ static int super_plan_mi(Compiler *c, int id) {
   return spl.via == UC_SUPER ? spl.mi : -1;
 }
 
+/* A plain local or literal argument, which binds the same before or after the
+   block operand runs. */
+static int super_arg_quiet(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  if (k == NK_LocalVariableReadNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode ||
+      k == NK_SymbolNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) return 1;
+  if (k == NK_SplatNode) return super_arg_quiet(nt, nt_ref(nt, a, "expression"));
+  if (k == NK_AssocSplatNode) return super_arg_quiet(nt, nt_ref(nt, a, "value"));
+  if (k == NK_AssocNode)
+    return super_arg_quiet(nt, nt_ref(nt, a, "key")) && super_arg_quiet(nt, nt_ref(nt, a, "value"));
+  if (k != NK_KeywordHashNode) return 0;
+  int n = 0; const int *el = nt_arr(nt, a, "elements", &n);
+  for (int i = 0; i < n; i++) if (!super_arg_quiet(nt, el[i])) return 0;
+  return 1;
+}
+/* May super's block operand run ahead of its arguments? */
+static int super_args_quiet(const NodeTable *nt, int id) {
+  int args = nt_ref(nt, id, "arguments"), n = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  for (int i = 0; i < n; i++) if (!super_arg_quiet(nt, av[i])) return 0;
+  return 1;
+}
+
 /* Inline super { block } when the parent method uses yield.
    Returns 1 if the expansion was emitted, 0 if it should fall through to a
    regular function call (parent doesn't yield, has early return, etc.). */
@@ -21687,6 +21710,8 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      being spliced into this (inlined) method. */
   Buf fwd_pb; memset(&fwd_pb, 0, sizeof fwd_pb);
   const char *fwd_yield_proc = NULL;
+  char held_proc[24] = "";
+  int held_proc_t = -1;
   int explicit_block_arg = 0;
   if (block < 0) block = g_cg.yield.block_id;
   /* So does `super(&)` or `super(&blk)` naming this method's block; a
@@ -21697,6 +21722,13 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     if (block >= 0 && nt_kind(c->nt, block) == NK_BlockArgumentNode) {
       if (!block_arg_typed_nil(c, id)) emit_forwarded_proc_arg(c, block, &fwd_pb);
       if (fwd_pb.p && !sp_streq(fwd_pb.p, "NULL")) fwd_yield_proc = fwd_pb.p;
+      /* a proc made here (a Method's, a boxed value's, a lambda literal) is one for all the yields, and held while they
+         run. It is built ahead of the arguments, so an argument which can act keeps the block operand at the yields. */
+      if (fwd_yield_proc && ctor_block_fresh(c, id) && super_args_quiet(c->nt, id)) {
+        held_proc_t = ++g_tmp;
+        snprintf(held_proc, sizeof held_proc, "_t%d", held_proc_t);
+        fwd_yield_proc = held_proc;
+      }
       explicit_block_arg = 1;
       block = -1;
     }
@@ -21778,6 +21810,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (as_expr) buf_puts(b, "({\n");
   else { emit_indent(b, indent); buf_puts(b, "{\n"); }
   int din = indent + 1;
+  if (held_proc_t >= 0) { emit_indent(b, din); emit_root_ptr(b, "sp_Proc", held_proc_t, fwd_pb.p, "\n"); }
 
   NodeKind k = nt_kind(c->nt, id);
   int is_forwarding = k == NK_ForwardingSuperNode;

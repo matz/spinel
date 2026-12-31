@@ -2370,48 +2370,9 @@ static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const cha
   return !vf->method || (vf->parent && vf->method == vf->parent->method);
 }
 
-static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
-  SP_GC_SAVE();
-  const sp_sym sym = fx_sym(c->name);
+static sp_RbVal fx_dispatch_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym,
+                                 sp_RbVal recv, int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk) {
   const char *name = sp_sym_to_s(sym);
-  FxCallCache *cc = &fx_side((const pm_node_t *)c)->call;
-  if (!cc->ready) {
-    cc->dyn = (uint8_t)fx_args_dynamic(c->arguments);
-    cc->fwd = (uint8_t)fx_has_forwarding(c->arguments);
-    cc->ready = 1;
-  }
-  sp_RbVal recv = sp_box_nil();
-  SP_GC_ROOT_RBVAL(recv);
-  if (c->receiver) {
-    recv = fx_eval(f, c->receiver);
-    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) && recv.tag == SP_TAG_NIL)
-      return recv;
-  }
-  /* A cached public reader needs only the receiver. Leave calls that
-     could select a refinement or singleton method to the usual lookup. */
-  if (c->receiver && !c->arguments && !c->block && cc->gen == fx_methods_gen &&
-      cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC &&
-      cc->cls_id == recv.cls_id && fx_is_fx_object(recv) &&
-      (!L.nusing || cc->no_using == L.nusing) && !(fx_singletons && fx_singleton_of(recv, 0))) {
-    L.kwhash = fx_flagged_kw = NULL;
-    f->fs->tr[f->depth].at = (const pm_node_t *)c;
-    return fx_ivar_get_c(fx_bsub_unview(recv), cc->m->ivar, &cc->m->ic);
-  }
-  FX_ARGS_DYN(f, c->arguments, cc->dyn, argc, argv, kw, ok);
-  if (!ok) return sp_box_nil();
-  FxBlock lit;
-  sp_RbVal holder = sp_box_nil();
-  SP_GC_ROOT_RBVAL(holder);
-  uint64_t outer = f->fs->tr[f->depth].call;
-  const FxBlock *blk = fx_make_block(f, c->block, &lit, &holder);
-  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-  if (!c->block && cc->fwd) blk = fx_method_frame(f)->block;
-  /* the callee's binder takes the keyword Hash; a builtin leaves it, so
-     it is cleared after the call, before its address can be reused */
-  L.kwhash = kw;
-  L.kwnone = kw_none;
-  fx_flagged_kw = kw_flagged;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
   sp_RbVal v;
   /* A splatted String#<< keeps its builtin frame in a backtrace. */
@@ -2437,11 +2398,93 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   L.kwhash = L.kwnone = NULL;
+  return v;
+}
+
+/* A cached public reader needs only the receiver. Leave calls that
+   could select a refinement or singleton method to the usual lookup. */
+static inline int fx_cached_reader(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_RbVal recv, sp_RbVal *v) {
+  if (!c->receiver || c->arguments || c->block || cc->gen != fx_methods_gen ||
+      !cc->m || cc->m->kind != FX_M_READER || cc->m->vis != FX_VIS_PUBLIC ||
+      cc->cls_id != recv.cls_id || !fx_is_fx_object(recv) ||
+      (L.nusing && cc->no_using != L.nusing) || (fx_singletons && fx_singleton_of(recv, 0)))
+    return 0;
+  L.kwhash = fx_flagged_kw = NULL;
+  f->fs->tr[f->depth].at = (const pm_node_t *)c;
+  *v = fx_ivar_get_c(fx_bsub_unview(recv), cc->m->ivar, &cc->m->ic);
+  return 1;
+}
+
+static SP_NOINLINE sp_RbVal fx_call_full(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym) {
+  SP_GC_SAVE();
+  sp_RbVal recv = sp_box_nil();
+  SP_GC_ROOT_RBVAL(recv);
+  if (c->receiver) {
+    recv = fx_eval(f, c->receiver);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) && recv.tag == SP_TAG_NIL)
+      return recv;
+  }
+  sp_RbVal v;
+  if (fx_cached_reader(f, c, cc, recv, &v)) return v;
+  FX_ARGS_DYN(f, c->arguments, cc->dyn, argc, argv, kw, ok);
+  if (!ok) return sp_box_nil();
+  FxBlock lit;
+  sp_RbVal holder = sp_box_nil();
+  SP_GC_ROOT_RBVAL(holder);
+  uint64_t outer = f->fs->tr[f->depth].call;
+  const FxBlock *blk = fx_make_block(f, c->block, &lit, &holder);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  if (!c->block && cc->fwd) blk = fx_method_frame(f)->block;
+  /* the callee's binder takes the keyword Hash; a builtin leaves it, so
+     it is cleared after the call, before its address can be reused */
+  L.kwhash = kw;
+  L.kwnone = kw_none;
+  fx_flagged_kw = kw_flagged;
+  v = fx_dispatch_call(f, c, cc, sym, recv, argc, argv, kw, blk);
   v = fx_catch_break(f, outer, &lit, v);
   if (!c->receiver) return v;
   /* `obj.x = v` answers v, whatever x= returns */
   if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && argc > 0) return argv[argc - 1];
   return v;
+}
+
+static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
+  const sp_sym sym = fx_sym(c->name);
+  FxCallCache *cc = &fx_side((const pm_node_t *)c)->call;
+  if (!cc->ready) {
+    cc->dyn = (uint8_t)fx_args_dynamic(c->arguments);
+    cc->fwd = (uint8_t)fx_has_forwarding(c->arguments);
+    cc->ready = 1;
+  }
+  size_t argc = c->arguments ? c->arguments->arguments.size : 0;
+  if (c->block || cc->dyn || argc > 3 ||
+      PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) ||
+      PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) ||
+      (argc && PM_NODE_TYPE_P(c->arguments->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE)))
+    return fx_call_full(f, c, cc, sym);
+
+  /* Keep the receiver and positional arguments in one root frame. */
+  SP_GC_SAVE();
+  sp_RbVal buf[5];
+  sp_RbVal *slots = &buf[1];
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));
+  hdr->nv = (int)argc + 1;
+  hdr->np = 0;
+  for (size_t i = 0; i <= argc; i++) slots[i] = sp_box_nil();
+  SP_GC_ROOT_FRAME(*hdr);
+  if (c->receiver) {
+    slots[0] = fx_eval(f, c->receiver);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    sp_RbVal v;
+    if (fx_cached_reader(f, c, cc, slots[0], &v)) return v;
+  }
+  for (size_t i = 0; i < argc; i++) {
+    slots[i + 1] = fx_eval(f, c->arguments->arguments.nodes[i]);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  }
+  L.kwhash = L.kwnone = fx_flagged_kw = NULL;
+  return fx_dispatch_call(f, c, cc, sym, slots[0], (int)argc, slots + 1, NULL, NULL);
 }
 
 static sp_RbVal fx_loop(const FxBlock *blk);   /* the exceptions section */

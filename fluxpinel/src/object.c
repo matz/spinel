@@ -83,7 +83,7 @@ static void fx_method_defn(FxMethod *m) {
 static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, const pm_def_node_t *def,
                                    sp_sym ivar, FxClass *owner) {
   FxMethod *m = calloc(1, sizeof *m);
-  *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner,
+  *m = (FxMethod){ .name = name, .kind = kind, .def = def, .at = def ? &def->base : fx_const_here(), .ivar = ivar, .owner = owner,
                    .builtin = FX_NO_SYM, .orig = FX_NO_SYM };
   fx_method_defn(m);
   if (kind == FX_M_DEF || kind == FX_M_PROC) m->r2k = calloc(1, 1);
@@ -757,6 +757,7 @@ static const struct {
   { "IO", "Object", "Enumerable", 0 },
   { "File", "IO", NULL, 0 },
   { "File::Stat", "Object", "Comparable", 0 },
+  { "Dir", "Object", "Enumerable", 0 },
   { "BasicSocket", "IO", NULL, 0 },
   { "IPSocket", "BasicSocket", NULL, 0 },
   { "TCPSocket", "IPSocket", NULL, 0 },
@@ -765,38 +766,6 @@ static const struct {
   { "UNIXSocket", "BasicSocket", NULL, 0 },
   { "UNIXServer", "UNIXSocket", NULL, 0 },
   { "Socket", "BasicSocket", NULL, 0 },
-  { "Exception", "Object", NULL, 0 },
-  { "ScriptError", "Exception", NULL, 0 },
-  { "NotImplementedError", "ScriptError", NULL, 0 },
-  { "SyntaxError", "ScriptError", NULL, 0 },
-  { "SecurityError", "Exception", NULL, 0 },
-  { "SignalException", "Exception", NULL, 0 },
-  { "Interrupt", "SignalException", NULL, 0 },
-  { "SystemExit", "Exception", NULL, 0 },
-  { "StandardError", "Exception", NULL, 0 },
-  { "RuntimeError", "StandardError", NULL, 0 },
-  { "FrozenError", "RuntimeError", NULL, 0 },
-  { "ArgumentError", "StandardError", NULL, 0 },
-  { "TypeError", "StandardError", NULL, 0 },
-  { "NameError", "StandardError", NULL, 0 },
-  { "NoMethodError", "NameError", NULL, 0 },
-  { "ZeroDivisionError", "StandardError", NULL, 0 },
-  { "IndexError", "StandardError", NULL, 0 },
-  { "KeyError", "IndexError", NULL, 0 },
-  { "StopIteration", "IndexError", NULL, 0 },
-  { "RangeError", "StandardError", NULL, 0 },
-  { "FloatDomainError", "RangeError", NULL, 0 },
-  { "IOError", "StandardError", NULL, 0 },
-  { "EOFError", "IOError", NULL, 0 },
-  { "LocalJumpError", "StandardError", NULL, 0 },
-  { "FiberError", "StandardError", NULL, 0 },
-  { "ThreadError", "StandardError", NULL, 0 },
-  { "RegexpError", "StandardError", NULL, 0 },
-  { "EncodingError", "StandardError", NULL, 0 },
-  { "NoMatchingPatternError", "StandardError", NULL, 0 },
-  { "NoMatchingPatternKeyError", "NoMatchingPatternError", NULL, 0 },
-  { "UncaughtThrowError", "ArgumentError", NULL, 0 },
-  { "Math::DomainError", "StandardError", NULL, 0 },
 };
 
 /* Core classes of CRuby that spinel's class table does not name. A class
@@ -807,13 +776,6 @@ static int fx_unknown_builtin(const char *name) {
                                        "RubyVM", NULL };
   for (int i = 0; names[i]; i++)
     if (!strcmp(names[i], name)) return 1;
-  return 0;
-}
-
-/* The runtime id of a builtin class name, or 0. */
-static sp_int fx_builtin_id(const char *name) {
-  for (int i = 0; i < FX_NBUILTIN_CLASSES; i++)
-    if (!strcmp(fx_builtin_class_names[i], name)) return -100 - i;
   return 0;
 }
 
@@ -860,7 +822,7 @@ static FxClass *fx_builtin(const char *name) {
   sp_int id = fx_builtin_id(name);
   /* an exception class that only the runtime knows (LoadError, ...): an id
      of its own below the table, and the runtime's superclass */
-  const char *exc_parent = id ? NULL : sp_exc_parent_of_name(name);
+  const char *exc_parent = sp_exc_parent_of_name(name);
   /* the runtime takes any name under Errno; a class of Errno is one that
      has a number, as CRuby defines them (Errno::ENOENT::Errno) */
   sp_int errnum = strncmp(name, "Errno::", 7) ? -1 : sp_errno_num(name);
@@ -870,7 +832,7 @@ static FxClass *fx_builtin(const char *name) {
     return fx_rs_errno_name(name + 7) ? fx_builtin("Errno::NOERROR") : NULL;
   /* two names of one number are one class (EWOULDBLOCK is EAGAIN) */
   if (errnum > 0 && strcmp(sp_errno_class_name((int)errnum), name)) return fx_builtin(sp_errno_class_name((int)errnum));
-  if (exc_parent) {
+  if (!id && exc_parent) {
     /* the superclass is set before the class is published: a mask match on
        another thread (fx_exc_mask_match) walks its ancestors */
     FxClass *sup = fx_builtin(exc_parent);
@@ -908,7 +870,7 @@ static FxClass *fx_builtin(const char *name) {
     return c;
   }
   if (!id) return NULL;
-  const char *super = "Object", *mixin = NULL;
+  const char *super = exc_parent ? exc_parent : "Object", *mixin = NULL;
   int is_module = 0;
   for (size_t i = 0; i < sizeof fx_builtin_tree / sizeof fx_builtin_tree[0]; i++) {
     if (strcmp(fx_builtin_tree[i].name, name)) continue;
@@ -917,7 +879,7 @@ static FxClass *fx_builtin(const char *name) {
     is_module = fx_builtin_tree[i].is_module;
   }
   FxClass *sup = super ? fx_builtin(super) : NULL;
-  FxClass *c = fx_class_alloc(id, fx_builtin_class_names[-100 - id], is_module, sup, NULL);
+  FxClass *c = fx_class_alloc(id, fx_builtin_name_of_id(id), is_module, sup, NULL);
   fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
   if (mixin) fx_include_module(c, fx_builtin(mixin));
   /* IO includes File::Constants, which comes before Enumerable */
@@ -949,19 +911,37 @@ static FxClass *fx_builtin_in(const FxClass *scope, sp_sym name) {
 
 static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a);
 
-/* The names of the builtin classes and modules at the top level, for
-   Object.constants: those of the table, without the nested ones
-   (Thread::Mutex), the ones that fx_builtin makes by name, and the
-   classes of the kernel. */
+/* Top-level names without a slot of their own, including aliases for
+   the nested thread classes. */
+static const char *const fx_builtin_top_names[] = {
+  "Process", "GC", "Errno", "Marshal", "FileTest", "Encoding", "Method", "UnboundMethod",
+  "Queue", "SizedQueue", "Mutex", "ConditionVariable", "LoadError", "NoMemoryError", "SystemStackError", NULL
+};
+
+/* ObjectSpace needs the full registry, including nested classes without
+   a hierarchy row. Leave optional classes lazy until their feature loads.
+   Kernel classes are already in L.builtins. */
+static void fx_materialize_builtins(void) {
+  for (int i = 0; i < FX_BUILTIN_NAME_SLOTS; i++) {
+    const char *name = fx_builtin_name_at(i);
+    if (!name) continue;
+    if (!strcmp(name, "Socket::Option") && !fx_feature_required("socket")) continue;
+    fx_builtin(name);
+  }
+  for (int i = 0; fx_builtin_top_names[i]; i++) fx_builtin(fx_builtin_top_names[i]);
+}
+
+/* Object.constants lists only the top-level names still in scope. */
 static void fx_builtin_const_names(sp_PolyArray *a) {
-  static const char *const more[] = { "Process", "GC", "Errno", "Marshal", "FileTest", "Encoding", "Method", "UnboundMethod",
-                                      "Queue", "SizedQueue", "Mutex", "ConditionVariable", "LoadError",
-                                      "NoMemoryError", "SystemStackError", NULL };
-  for (int i = 0; i < FX_NBUILTIN_CLASSES; i++)
-    if (!strstr(fx_builtin_class_names[i], "::") && !fx_const_gone(L.object, sp_sym_intern(fx_builtin_class_names[i])))
-      fx_names_push(a, sp_sym_intern(fx_builtin_class_names[i]));
-  for (int i = 0; more[i]; i++)
-    if (!fx_const_gone(L.object, sp_sym_intern(more[i]))) fx_names_push(a, sp_sym_intern(more[i]));
+  for (int i = 0; i < FX_BUILTIN_NAME_SLOTS; i++) {
+    const char *nm = fx_builtin_name_at(i);
+    if (nm && !strstr(nm, "::") && !fx_const_gone(L.object, sp_sym_intern(nm)))
+      fx_names_push(a, sp_sym_intern(nm));
+  }
+  for (int i = 0; fx_builtin_top_names[i]; i++) {
+    sp_sym sym = sp_sym_intern(fx_builtin_top_names[i]);
+    if (!fx_const_gone(L.object, sym)) fx_names_push(a, sym);
+  }
   fx_kernel_const_names(NULL, a);
 }
 
@@ -990,8 +970,8 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
     FxClass *base = fx_class_by_id(sp_sclass_base_id(cls_id));
     return base ? fx_meta_of(base) : NULL;
   }
-  int i = -100 - (int)cls_id;
-  if (i >= 0 && i < FX_NBUILTIN_CLASSES) return fx_builtin(fx_builtin_class_names[i]);
+  const char *bn = fx_builtin_name_of_id(cls_id);
+  if (bn) return fx_builtin(bn);
   /* a class that only the runtime names, or a class of the kernel (host.c) */
   for (int j = 0; (cls_id <= FX_EXC_CLS_BASE || fx_kernel_cls(cls_id)) && j < L.nbuiltins; j++)
     if (L.builtins[j]->cls_id == cls_id) return L.builtins[j];
@@ -1028,7 +1008,6 @@ static FxClass *fx_class_value(sp_RbVal v) {
   return fx_class_by_id(v.cls_id);
 }
 
-static void fx_builtin_const_names(sp_PolyArray *a);
 static int fx_class_inherits(const FxClass *k, const FxClass *o);
 
 static int fx_class_unfinished(const FxClass *c) {
@@ -1037,16 +1016,12 @@ static int fx_class_unfinished(const FxClass *c) {
 
 /* The classes and modules that are a kind of mod, for
    ObjectSpace.each_object (lib/fluxpinel/object_space.rb binds it with
-   native_func). fx_builtin makes a builtin class at its first use, so each
-   one is asked for first. */
+   native_func). */
 __attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
   const FxClass *of = fx_class_value(mod);
+  fx_materialize_builtins();
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  for (size_t i = 0; i < sizeof fx_builtin_tree / sizeof fx_builtin_tree[0]; i++) fx_builtin(fx_builtin_tree[i].name);
-  fx_builtin_const_names(a);
-  for (sp_int i = 0; i < a->len; i++) fx_builtin(sp_sym_to_s((sp_sym)a->data[i].v.i));
-  a = sp_PolyArray_new();
   /* the class of each one, and not its singleton class (fx_is_a), which
      would be made here and join the list */
   const FxClass *cls = fx_builtin("Class"), *module = fx_builtin("Module");
@@ -1133,17 +1108,23 @@ static int fx_env_responds(sp_RbVal v, const char *meth) {
   return fx_builtin_responds(snap, meth);
 }
 
+/* Whether the respond_to? of the program, if v has one, answers true for meth, private methods included. */
+static int fx_check_respond_to(sp_RbVal v, const char *meth) {
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (!rt) return 1;
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
+  return sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) && L.ctl == FX_CTL_NONE;
+}
+
 /* rb_check_funcall: the call of meth when v has it, by the respond_to? of the
    program, by the method, private too, or by its method_missing. Answers 0
    when v does not have it. A jump out of the methods is in L.ctl. */
 static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(v);
   FxMethod *rt = fx_find_hook(v, "respond_to?");
-  if (rt) {
-    SP_GC_SAVE();
-    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) || L.ctl != FX_CTL_NONE) return 0;
-  }
+  if (!fx_check_respond_to(v, meth)) return 0;
   if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
@@ -6888,9 +6869,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       /* and the nested ones (Process::Status) */
       else if (c->cls_id < 0) {
         const size_t len = strlen(c->name);
-        for (int j = 0; j < FX_NBUILTIN_CLASSES; j++) {
-          const char *full = fx_builtin_class_names[j];
-          if (strncmp(full, c->name, len) || strncmp(full + len, "::", 2) || strstr(full + len + 2, "::")) continue;
+        for (int j = 0; j < FX_BUILTIN_NAME_SLOTS; j++) {
+          const char *full = fx_builtin_name_at(j);
+          if (!full || strncmp(full, c->name, len) || strncmp(full + len, "::", 2) || strstr(full + len + 2, "::"))
+            continue;
           if (!fx_const_gone(c, sp_sym_intern(full + len + 2))) fx_names_push(a, sp_sym_intern(full + len + 2));
         }
       }

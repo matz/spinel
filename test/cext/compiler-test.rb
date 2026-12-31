@@ -86,6 +86,15 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
   command('make', "CC=#{ENV.fetch('CC', RbConfig::CONFIG['CC'])}", env: CextRecord::MAKE_ENV, chdir: native)
   expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
   raise "CRuby differs\nexpected:\n#{expected}\nactual:\n#{actual}" unless actual == expected
+  declarations = File.join(tmp, 'sample.rb')
+  original = File.read(declarations)
+  File.write(File.join(tmp, 'names.rb'), "module CextRubyOwner; class Failure < StandardError; end; end; require_relative 'sample'\n")
+  %w[store SYM].each do |name|
+    File.write(declarations, original.sub(name.dump, "Recorded".dump))
+    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'names.rb'), '--link', File.join(tmp, 'sample.a'), '-o', exe)
+    _out, err, status = Open3.capture3(exe)
+    raise "accepted a different registration for #{name}: #{err}" unless status.exitstatus == 1 && err.include?("#{name} where the recorder saw Recorded")
+  end
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
@@ -156,8 +165,10 @@ cruby_oracle('abstract_base')
 cruby_oracle('allocclass')
 cruby_oracle('const_defined')
 cruby_oracle('constwords')
+cruby_oracle('class_lookup')
 cruby_oracle('symbol_ids')
 cruby_oracle('kernelref')
+cruby_oracle('idname')
 cruby_oracle('encoding_indexes')
 cruby_oracle('rbint')
 cruby_oracle('symbol_names')
@@ -199,6 +210,7 @@ other_cc = %w[gcc clang].find { |cc| system("command -v #{cc} >/dev/null 2>&1") 
 cruby_oracle('conversions', cc: other_cc) if other_cc
 cruby_oracle('spread_sends')
 cruby_oracle('applyargs')
+cruby_oracle('callbacks')
 cruby_oracle('callback_versions')
 cruby_oracle('syserr')
 cruby_oracle('string_returns')

@@ -1,6 +1,5 @@
-# A class method of the macro's name, made by an alias in `class << self`,
-# answers the call: the macro is not expanded (its run-time public_send
-# refused), whichever order the class extends and aliases in.
+# A class method of the macro's name, made by an alias in `class << self`, answers the call, not the macro of the
+# module the class extends.
 module Consts
   def constant(c) = const_set(c, public_send("calc_#{c.to_s.downcase}"))
 end

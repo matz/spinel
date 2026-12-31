@@ -1971,9 +1971,9 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     buf_puts(b, "sp_process_setproctitle(sp_poly_arg_str_handle("); emit_boxed(c, argv[0], b); buf_puts(b, "))");
     return 1;
   case PROCOP_GETSID:
-    buf_puts(b, "((sp_int)getsid(");
+    buf_puts(b, "sp_process_getsid(");
     if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
-    buf_puts(b, "))");
+    buf_puts(b, ")");
     return 1;
   case PROCOP_CLOCK:
     emit_process_clock_arm(c, nt, arm->flag, argc, argv, b);

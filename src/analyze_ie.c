@@ -568,6 +568,20 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
     *yielded = 1;
     return -1;
   }
+  /* A class's own instance_eval which hands the block on by `super` rebinds it
+     as the parent's method does, the builtin where no parent defines one. */
+  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && s->name && is_instance_eval_family(s->name) &&
+      !s->is_cmethod && s->class_id >= 0 && self_cls >= 0) {
+    int barg = nt_ref(nt, node, "block");
+    int bexpr = barg >= 0 && nt_kind(nt, barg) == NK_BlockArgumentNode ? nt_ref(nt, barg, "expression") : -1;
+    const char *bvn = bexpr >= 0 ? nt_str(nt, bexpr, "name") : NULL;
+    if (barg < 0 || (nt_kind(nt, barg) == NK_BlockArgumentNode &&
+                     (bexpr < 0 || (bvn && s->blk_param && sp_streq(bvn, s->blk_param))))) {
+      int mi = cplan_super_target(c, node, (Scope *)s, NULL);
+      if (mi < 0) return self_cls;
+      return ie_forward_find(c, c->scopes[mi].body, &c->scopes[mi], self_cls, depth + 1, rb, yielded);
+    }
+  }
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, node, "name");
     int barg = nt_ref(nt, node, "block");
@@ -584,7 +598,8 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
         if (cm && rcls < 0 && r >= 0 && nt_kind(nt, r) == NK_SelfNode && s->is_cmethod) rcls = self_cls;
         int other = r >= 0 && nt_kind(nt, r) != NK_SelfNode;
         if (is_instance_eval_family(cn) &&
-            !(cm && rcls >= 0 && call_target(c, node, rcls, cn, CT_CMETHOD, NULL) >= 0)) {
+            !(rcls >= 0 && (cm ? call_target(c, node, rcls, cn, CT_CMETHOD, NULL) >= 0
+                               : cplan_ie_own_class(c, node, rcls) && elab_instance_settled(c, rcls, cn, 1)))) {
           if (!cm && (r < 0 || rcls >= 0)) { *rb |= other; return rcls; }
           if (cm) {
             int tc = rcls >= 0 ? rcls
@@ -2709,6 +2724,20 @@ static unsigned char *ie_blk_escape_table(Compiler *c) {
   return esc;
 }
 
+/* Is call id in a block that class_eval, class_exec or instance_eval runs on a class or module named there? */
+static int ie_in_named_class_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int count;
+  const int *par = elab_node_parents(c, &count);
+  for (int n = id; n >= 0 && n < count; n = par[n]) {
+    if (nt_is_class_mod_def_kind(nt_kind(nt, n)) || nt_kind(nt, n) == NK_LambdaNode) return 0;
+    int call = nt_kind(nt, n) == NK_BlockNode ? par[n] : -1;
+    int r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
+    if (r >= 0 && is_eval_exec_family(nt_str(nt, call, "name")) && class_recv_static_ci(c, r) >= 0) return 1;
+  }
+  return 0;
+}
+
 static void ie_rself_mark_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (c->an.ie_rself_done++) return;
@@ -2719,6 +2748,9 @@ static void ie_rself_mark_literals(Compiler *c) {
   unsigned char *live = ie_live_nodes(nt);
   int nlive = nt->count;   /* (a rewrite below adds nodes, which live does not cover) */
   SpBitset kept_blk = {0};
+  int missing = 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (esc[s] && is_method_missing_method(c->scopes[s].name)) { missing = 1; break; }
   /* Classify the inner calls before rewriting an enclosing literal. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (!live[id]) continue;
@@ -2736,6 +2768,12 @@ static void ie_rself_mark_literals(Compiler *c) {
     /* (a method of the name that may keep the block it is handed: one that only runs it leaves it on its maker's self) */
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
       take = c->scopes[s].blk_param && esc[s] && ie_scope_answers(c, s, sp_streq(nm, "new") ? "initialize" : nm);
+    /* A call on a held receiver may still have its original name here.
+       Mark a block that only method_missing can take before the outer
+       proc turns its ivars into reads on the proc's own receiver. */
+    if (missing && !take && known < 0 && r >= 0 && !builtin_some_class_answers_ahead_of(nm, NULL) &&
+        ie_rself_name_missing(c, nm) && !ie_in_named_class_block(c, id))
+      take = 1;
     if (take) {
       sp_bits_set(&kept_blk, blk);
       if (r >= 0 && !is_new_name(nm) && !is_instance_eval_family(nm))

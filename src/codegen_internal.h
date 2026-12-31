@@ -1007,10 +1007,9 @@ int block_of_body(Compiler *c, int body);
 
 /* When set inside a loop-as-expression, BreakNode assigns its value here. */
 /* Valued-break-from-block state (see codegen_util.c). */
-/* A block operation reached through a boxed Array (emit_face_arm): the
-   receiver node, the temp holding the box, and whether the emitter ran the
-   loop on the box itself (emit_array_filter_loop), so nothing is written
-   back from the poly copy. */
+/* The boxed receiver and its temp in emit_face_arm. Hash fetches keep
+   the original receiver for KeyError. An Array loop that works on the
+   box itself sets used to skip writing back the copy. */
 typedef struct { int recv, box, used; } CgFaceLive;
 extern CgFaceLive g_face_live;
 /* When set, tail positions assign to this var instead of `return`ing
@@ -2203,7 +2202,9 @@ int mixin_reads_maybe_absent(Compiler *c, int id);
 /* a copy hook that takes `*` alone, and the Array it is handed the original in */
 int init_copy_takes_star(const Scope *m);
 void init_copy_star_arg(const char *boxed, char *out, size_t n);
-int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b);
+int data_with_by_class(Compiler *c, int k);
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, int freeze, Buf *b);
+int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
 int pattern_is_str_obj(Compiler *c, int node);
@@ -3545,6 +3546,12 @@ const char *view_held_text(int node);
    lives. Called by the binder that rooted it, right after view_bind_temp.
    Only a ran-first slot takes it. */
 void view_hold(int slot);
+/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
+/* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
+   Array operand x ran into, binding x to it from g_argov mark start. */
+const char *splat_copy_fn(TyKind at);
+void emit_splat_copy(Compiler *c, int x, int start);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
 static inline void emit_argov_handle(int slot, Buf *b) {
   const char *t = g_argov.text[slot];

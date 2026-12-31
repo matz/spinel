@@ -67,7 +67,7 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
       static const char *const walks[] = {
         "sum", "count", "inject", "reduce", "any?", "all?", "none?", "one?", "to_h", "uniq", "min", "max", "minmax",
         "minmax_by", "sort", "take_while", "drop_while", "find_index", "chunk_while", "slice_when", "reverse_each",
-        "each_slice", "each_cons", "zip", "cycle", NULL };
+        "each_slice", "each_cons", "each_entry", "zip", "cycle", NULL };
       if (cn && in && poly_blockless_enum_name(in) && str_in(cn, walks)) return 0;
       /* an endless `cycle` is no chain emitter's: its map, select,
          take_while and the rest ask the Enumerator, which they walk a step

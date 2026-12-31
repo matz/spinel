@@ -16153,6 +16153,8 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
       nt_ref(nt, er, "block") >= 0 || nt_ref(nt, er, "receiver") < 0)
     return 0;
   const char *wrn = nt_str(nt, er, "name");
+  /* (an each_entry renamed to each answers the Enumerator, not what the map or select makes of the block's values) */
+  if (wrn && nt_int(nt, id, "enum_self_result", -1) == er && poly_blockless_enum_name(wrn)) return 0;
   /* ...also `v.with_object(memo).each { }` over a value known only at run
      time: with_object's own dispatch (desugar_builtin_enum_calls) answers
      it for an Enumerator and raises for the rest, as the inner call does */

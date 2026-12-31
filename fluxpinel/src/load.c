@@ -1954,6 +1954,15 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   char *real = pkg ? fx_real_path(sp_sprintf("%s.rb", path)) : NULL;
   if (real) {
     struct stat st;
+    /* io/console: a feature of the runtime (IO.console, winsize, raw, ...)
+       and a package file beside it (getpass, echo=, the cursor methods), so
+       the runtime's part is on before the file loads over it */
+    if (nl == 10 && !strncmp(name, "io/console", 10)) {
+      fx_feature_loaded = 1;
+      fx_console_loaded = 1;
+      fx_feature_add(name);   /* (the rows of the generated table it gates: winsize) */
+      fx_methods_gen++;
+    }
     extra = sp_sprintf("%s.share.rb", path);
     int has_extra = fx_path_embedded(extra) ? fx_embed_find(extra) >= 0 : !stat(extra, &st);
     /* (set and set.rb are one library) */

@@ -140,6 +140,24 @@ spinel: test/collect/inline_depth_after_refusals.rb:401: unsupported call: node 
 spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: 66 refusals, nothing written
+== test/reject/alias_before_conditional_name.rb [default] rc=1
+spinel: test/reject/alias_before_conditional_name.rb:5: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_name.rb [promote] rc=1
+spinel: test/reject/alias_before_conditional_name.rb:5: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_once.rb [default] rc=1
+spinel: test/reject/alias_before_conditional_once.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_once.rb [promote] rc=1
+spinel: test/reject/alias_before_conditional_once.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_vis_bare.rb [default] rc=1
+spinel: test/reject/alias_before_conditional_vis_bare.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_vis_bare.rb [promote] rc=1
+spinel: test/reject/alias_before_conditional_vis_bare.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_alias_sent.rb [default] rc=1
 spinel: test/reject/alias_guard_definer_alias_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_alias_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md

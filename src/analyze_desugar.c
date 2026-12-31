@@ -40513,29 +40513,32 @@ static void cdef_free_groups(struct CondGroups *cg) {
    core mixins for refuse_cond_core_mixins, records redefined conversion hooks for refuse_conv_hook_sites, and forms
    the groups of defs of one name (cdef_form_groups), marking `NT_PF_COND_LONE` on a lone def left to the load record,
    for desugar_conditional_defs to lower. */
-/* Does the subtree at id call `__method__` (which an alias answers with the original's name)? */
-static int cdef_calls_method_name(const NodeTable *nt, int id) {
+/* A copied def has a new name and new nodes. An alias instead keeps
+   the definition's __method__ (even through a literal send) and shares
+   the original interpolation cache of a once regexp. */
+static int cdef_needs_original_def(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
   if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "__method__")) return 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (cdef_calls_method_name(nt, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *a = nt_arr_at(nt, id, i, &m);
-    for (int j = 0; j < m; j++) if (cdef_calls_method_name(nt, a[j])) return 1;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_InterpolatedRegularExpressionNode && (nt_regexp_opts(nt, id) & NT_RE_ONCE)) return 1;
+  if (k == NK_CallNode) {
+    const char *name = tpo_called_name(c, id);
+    if (name && sp_streq(name, "__method__")) return 1;
   }
+  int child;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &child); )
+    if (cdef_needs_original_def(c, child)) return 1;
   return 0;
 }
-/* Does the statement list st change the default visibility (a bare `private`, `protected`, `public` or
-   `module_function`)? */
-static int cdef_body_sets_visibility(const NodeTable *nt, int st) {
-  int bn = 0; const int *b = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
-  for (int i = 0; i < bn; i++) {
-    if (nt_kind(nt, b[i]) != NK_CallNode || nt_ref(nt, b[i], "receiver") >= 0 || nt_ref(nt, b[i], "arguments") >= 0) continue;
-    const char *nm = nt_str(nt, b[i], "name");
-    if (nm && (sp_streq(nm, "private") || sp_streq(nm, "protected") || sp_streq(nm, "public") || sp_streq(nm, "module_function")))
-      return 1;
-  }
+/* A begin or branch can switch visibility in the same body. A method
+   or nested class has a separate scope. */
+static int cdef_body_sets_visibility(const NodeTable *nt, int id) {
+  if (id < 0 || nt_is_scope_owner_kind(nt_kind(nt, id))) return 0;
+  int argc = 0;
+  if (body_vis_word(nt, id) && (nt_call_args(nt, id, &argc), !argc)) return 1;
+  int child;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &child); )
+    if (cdef_body_sets_visibility(nt, child)) return 1;
   return 0;
 }
 /* `alias n m` under a condition the run decides, where the class body defined m above it by a plain def: the
@@ -40665,7 +40668,7 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     /* (none of the class's own: the superclass's, for a top-level class whose superclass is a top-level class of the
        program the bodies before it define m in under no condition) */
     if (d == -1 && !v[i].cm && !sgc) d = cdef_cond_alias_super_def(c, nt, v, i, on);
-    if (d < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_calls_method_name(nt, d) ||
+    if (d < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_needs_original_def(c, d) ||
         cdef_body_sets_visibility(nt, v[i].tst))
       continue;
     int bn = 0; const int *b = nt_arr(nt, v[i].st, "body", &bn);

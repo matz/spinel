@@ -118,6 +118,7 @@ typedef struct {
   /* a define_method, or a statement left as written, in the blocks of `loops` loops: the locals there */
   CtRound *round; int nround, loops;
   int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
+  int runs;             /* CT_FX_LOCAL: its value is made where the call stands, read or not (`item = new(name)`) */
   int in_def;           /* CT_FX_CODE: a parameter's default, code of the frame's def */
   int passed;           /* a define_method the class's own one hands on by a super: 1, its block the class body's, which reads no local
                            of a frame; 2, one of the frame (whose call of the class's own is site) */

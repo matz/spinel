@@ -1634,6 +1634,8 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
 static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtVal *value);
 static void ct_locals_opaque(CtEnv *e);
 static void ct_residual_opaque(CtEnv *e);
+static void ct_residual_forgets(const NodeTable *nt, CtEnv *e, int stmt, int plain);
+static void ct_cvars_forget(CtEnv *e);
 static void ct_residual_touches(CtEnv *e, int stmt);
 static int ct_run_macro(const NodeTable *nt, CtEnv *e, int call, int def) { return ct_run_macro_as(nt, e, call, def, NULL); }
 
@@ -1787,6 +1789,11 @@ static void ct_fold_sends(const NodeTable *nt, CtEnv *e, CtFx *f, int id) {
   }
 }
 
+/* Is node v `new(...)` on self, Class's? */
+static int ct_self_new(const NodeTable *nt, CtEnv *e, int v) {
+  const char *nm = nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "block") < 0 ? nt_str(nt, v, "name") : NULL;
+  return e->self_macro && nm && !strcmp(nm, "new") && ct_self_core(nt, e, v, nm);
+}
 /* Is node v `instance_method(name)` on self, Module's, with a name the run knows (*name)? */
 static int ct_self_instance_method(const NodeTable *nt, CtEnv *e, int v, Mv *name) {
   int argc = 0;
@@ -2463,7 +2470,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     if (!ct_value(nt, e, av[0], &cn) || !ct_const_name(cn)) return 0;
     /* a macro's value the evaluator does not know is its code, run where
        the call stands (vcode) */
-    int known = ct_eval(nt, e, av[1], &v);
+    int known = ct_eval(nt, e, av[1], &v) && v.k != CT_METHOD;   /* (an object a local holds: that local) */
     if (!known && !e->self_name) return 0;
     ct_env_ran(e, "Class", name);
     CtFx *f = ct_fx(e, CT_FX_CONST_SET, call);
@@ -2652,6 +2659,23 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
         ct_default_value(nt, e, nt_ref(nt, n, "value"), &v) && v.k == CT_CODE) return ct_env_write(e, nm, v, n);
     if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && ct_run_value(nt, nt_ref(nt, n, "value"))) {
       ct_hidden_value(e, nt_ref(nt, n, "value"), &v);
+      return ct_env_write(e, nm, v, n);
+    }
+    /* (an object of the class, `item = new(name)`: made there whether the kept code reads it or not, and its
+       initialize may do what a statement left as written may) */
+    if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->more && ct_self_new(nt, e, nt_ref(nt, n, "value"))) {
+      int made = nt_ref(nt, n, "value");
+      memset(&v, 0, sizeof v);
+      v.k = CT_METHOD;
+      CtFx *f = ct_fx(e, CT_FX_LOCAL, n);
+      f->name = ct_strdup(nm);
+      f->val = v;
+      f->runs = 1;
+      ct_fx_snap(e, f);
+      ct_residual_forgets(nt, e, made, 0);
+      ct_cvars_forget(e);
+      if (e->self_sends_computed && e->self_sends_computed(e->host, made)) ct_residual_opaque(e);
+      else ct_residual_touches(e, made);
       return ct_env_write(e, nm, v, n);
     }
     /* (a lambda or a proc written there: the object the local holds, which the kept code calls) */

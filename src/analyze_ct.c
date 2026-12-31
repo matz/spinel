@@ -3813,6 +3813,19 @@ static int ct_bind_kernel_value(const CtBind *b, int id) {
   return elab_method_at(m->c, m->cls, nm, 1, m->p, NULL) == ELAB_NO && !ct_macro_core_changed(m->c, m->h, &ran, 1);
 }
 
+/* Is call `id`, in a macro's residual, Class's `new` on self (`all << new(name)`), which no class method of the
+   program's answers? The class body's own makes the same object (desugar_class_body_bare_new). */
+static int ct_bind_self_new(const CtBind *b, int id) {
+  const char *nm = nt_str(b->nt, id, "name");
+  int rv = nt_ref(b->nt, id, "receiver");
+  if (!b->residual || b->e->self_macro != ct_macro_def || !nm || !sp_streq(nm, "new") ||
+      (rv >= 0 && nt_kind(b->nt, rv) != NK_SelfNode) || nt_ref(b->nt, id, "block") >= 0) return 0;
+  const CtMacroHost *m = b->e->host;
+  CtRan ran = { "Class", nm };
+  return !comp_class_is_module(m->c, &m->c->classes[m->cls]) && elab_method_at(m->c, m->cls, nm, 1, m->p, NULL) == ELAB_NO &&
+         !ct_macro_core_changed(m->c, m->h, &ran, 1);
+}
+
 static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   if (id < 0) return 1;
@@ -3830,7 +3843,7 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
                   (b->e->self_macro(b->e->host, nt_str(nt, id, "name")) >= 0 || ct_bind_self_reader(b, nt_str(nt, id, "name")));
   /* (the raise that ends the run, Kernel's: ct_raises) */
   int ends = id == b->root && b->fx && b->e->raised == b->fx->site + 1;
-  if (b->residual && !self_call && !ends && !(k == NK_CallNode && (ct_bind_self_name(b, id) || ct_bind_kernel_value(b, id))) &&
+  if (b->residual && !self_call && !ends && !(k == NK_CallNode && (ct_bind_self_name(b, id) || ct_bind_kernel_value(b, id) || ct_bind_self_new(b, id))) &&
       !ct_residual_node(nt, id, k)) return 0;
   switch (k) {
   case NK_LocalVariableReadNode:
@@ -3943,7 +3956,7 @@ static int ct_fx_takes_method(const CtFx *f) { return ((f->k == CT_FX_LOCAL && f
    statement left as written has removed it, read or not */
 static int ct_fx_kept(const CtBind *b, const CtFx *f) {
   if (f->k == CT_FX_CODE) return !f->names || ct_tmp_read(b->e, f->cls);
-  return f->k != CT_FX_LOCAL || ct_fx_takes_method(f) || ct_promoted(b, f->frame, f->name) != NULL;
+  return f->k != CT_FX_LOCAL || f->runs || ct_fx_takes_method(f) || ct_promoted(b, f->frame, f->name) != NULL;
 }
 
 static int ct_bind_fx(CtBind *b, Compiler *c, int list, const CtFx *f, int code) {
@@ -5881,12 +5894,12 @@ static int ct_reads_unknown(const NodeTable *nt, const CtEnv *e, const CtFx *f) 
   return 0;
 }
 /* Does the run that CtEnv.more widened do what the call cannot do when the
-   program runs: a text, a class variable by a computed name, a method
+   program runs: a text, an object a local holds, a class variable by a computed name, a method
    or an accessor made in a loop by one, of a splat or by a super, or a method whose
    block reads an argument the run does not know? Another call stays as it is without the second try. */
 static int ct_more_needed(const NodeTable *nt, const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++)
-    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET || (e->fx[f].k == CT_FX_DEFINE_METHOD && ct_reads_unknown(nt, e, &e->fx[f])) ||
+    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET || e->fx[f].runs || (e->fx[f].k == CT_FX_DEFINE_METHOD && ct_reads_unknown(nt, e, &e->fx[f])) ||
         ((e->fx[f].k == CT_FX_DEFINE_METHOD || e->fx[f].k == CT_FX_ATTR) && e->fx[f].looped) ||
         (e->fx[f].k == CT_FX_ATTR && (nt_pass_flag(nt, e->fx[f].site, NT_PF_ATTR_SPLAT) || nt_is_super_kind(nt_kind(nt, e->fx[f].site))))) return 1;
   return 0;
@@ -5998,7 +6011,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   for (int more = 1; ok && more; ) {
     more = 0;
     for (int f = 0; f < e.nfx && ok; f++)
-      if (e.fx[f].k == CT_FX_LOCAL && !bound[f] && ct_promoted(&b, e.fx[f].frame, e.fx[f].name) &&
+      if (e.fx[f].k == CT_FX_LOCAL && !bound[f] && (e.fx[f].runs || ct_promoted(&b, e.fx[f].frame, e.fx[f].name)) &&
           !ct_local_made(&b, &e.fx[f])) {   /* (a holder promoted later makes it so: asked again) */
         /* (one written in a loop's block, whose value may read that block's locals, is no statement of the call's) */
         ok = !(nt_kind(nt, e.fx[f].site) == NK_LocalVariableWriteNode && nt_int(nt, e.fx[f].site, "depth", 0) > 0) &&

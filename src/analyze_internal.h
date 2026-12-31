@@ -1691,6 +1691,8 @@ int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int desugar_reduce_splat_args(Compiler *c);
+int desugar_zip_splat_args(Compiler *c);
+int zip_splat_splits(Compiler *c, int id);   /* is call id a zip(*a) { } that pass is to tell apart by its count? */
 int desugar_block_capture_wrap(Compiler *c);
 int desugar_user_not_match(Compiler *c);
 int desugar_user_match_operand(Compiler *c);

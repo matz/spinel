@@ -11393,6 +11393,7 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;
+    if ((flags & LR_SPLATS) && k != NK_SplatNode) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == NK_KeywordHashNode || k == NK_BlockArgumentNode)) return 0;
   }
   if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0 &&

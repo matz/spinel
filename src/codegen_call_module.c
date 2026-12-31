@@ -343,13 +343,11 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
   return 1;
 }
 
-/* realdirpath takes (path, base), while join consumes (base, path).
-   Hold the values in Ruby's order before reversing the slots. */
-static void emit_file_realdirpath2(Compiler *c, const int *argv, Buf *b) {
+/* realpath's and realdirpath's (path, base): a base that is nil is the working directory. */
+static void emit_file_realpath2(Compiler *c, const int *argv, int dir, Buf *b) {
   buf_puts(b, "({ ");
-  int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_PATH, NULL, b);
-  buf_printf(b, "sp_file_realdirpath(sp_file_join((const char *[]){_t%d, _t%d}, 2)); })",
-             first + 1, first);
+  int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_BOXED, NULL, b);
+  buf_printf(b, "sp_file_realpath2(_t%d, _t%d, %d); })", first, first + 1, dir);
 }
 
 /* DOTMATCH applies to each pattern when the argument is an Array. */
@@ -892,7 +890,7 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
 
 static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int rcore, int argc, const int *argv) {
   enum {
-    FOP_BASENAME2 = MOD_OP_BASE, FOP_READ, FOP_PIPE_P, FOP_REALDIRPATH2, FOP_PATH_ID,
+    FOP_BASENAME2 = MOD_OP_BASE, FOP_READ, FOP_PIPE_P, FOP_REALPATH2, FOP_PATH_ID,
     FOP_EXPAND_PATH, FOP_ABSOLUTE_PATH, FOP_CHOWN, FOP_FNMATCH, FOP_DIRNAME2, FOP_CHMOD, FOP_TRUNCATE,
     FOP_WRITE, FOP_EXISTS_REMOVED, FOP_MKFIFO, FOP_UMASK, FOP_UTIME, FOP_FILE_P,
     FOP_DELETE, FOP_RENAME, FOP_JOIN, FOP_READLINES
@@ -921,7 +919,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"link", MOD_PATH2, 2, 2, "sp_file_do_link", 0},
     {"basename", FOP_BASENAME2, 2, 2, NULL, 0}, {"read", FOP_READ, 1, -1, NULL, 0},
     {"binread", FOP_READ, 1, 3, NULL, 1}, {"pipe?", FOP_PIPE_P, 1, 1, NULL, 0},
-    {"realdirpath", FOP_REALDIRPATH2, 2, 2, NULL, 0}, {"path", FOP_PATH_ID, 1, 1, NULL, 0},
+    {"realpath", FOP_REALPATH2, 2, 2, NULL, 0}, {"realdirpath", FOP_REALPATH2, 2, 2, NULL, 1}, {"path", FOP_PATH_ID, 1, 1, NULL, 0},
     {"absolute_path", FOP_ABSOLUTE_PATH, 1, 2, NULL, 0}, {"expand_path", FOP_EXPAND_PATH, 1, 2, NULL, 0},
     {"chown", FOP_CHOWN, 2, -1, "sp_file_chown", 0}, {"lchown", FOP_CHOWN, 2, -1, "sp_file_lchown", 0}, {"fnmatch", FOP_FNMATCH, 2, -1, NULL, 0},
     {"fnmatch?", FOP_FNMATCH, 2, -1, NULL, 0}, {"dirname", FOP_DIRNAME2, 2, 2, NULL, 0},
@@ -955,8 +953,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       buf_puts(b, "sp_file_pipe("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
     }
-    case FOP_REALDIRPATH2:
-      emit_file_realdirpath2(c, argv, b); return 1;
+    case FOP_REALPATH2:
+      emit_file_realpath2(c, argv, arm->flag, b); return 1;
     case FOP_PATH_ID:
       emit_path_expr(c, argv[0], b); return 1;
     case FOP_EXPAND_PATH: case FOP_ABSOLUTE_PATH:

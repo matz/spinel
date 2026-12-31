@@ -15658,6 +15658,7 @@ static int to_set_own_class(Compiler *c, int id, int k) {
   return !comp_enum_behind(c, k) && call_target(c, id, k, "method_missing", CT_METHODS, NULL) >= 0 ? 2 : 0;
 }
 static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *name);
+static int enum_sub_defines(Compiler *c, int ci, const char *name);
 /* What call id of `name` answers on the object in local rn, of class k, once an undef has taken the name away: the
    NoMethodError, or the program's method_missing once its def has run. arg: the call's one argument, or -1 */
 static int enum_undef_answer(Compiler *c, int id, int k, const char *name, const char *rn, int arg, int blk) {
@@ -15673,6 +15674,101 @@ static int enum_undef_answer(Compiler *c, int id, int k, const char *name, const
   int val = cplan_hook_definition_cell(c, id, mm, 1, cell);
   DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
   return val ? disp_choose(nt, disp_cell_any(nt, &ran, 1), to_mm, none) : to_mm;
+}
+/* Call id, an Enumerable name on a receiver of class k whose undef has taken the name away before the call: made what
+   it answers, `(r = recv; raise NoMethodError)`. Written as it is, a walk that knows the call by its name alone would
+   serve it (each_with_index, find, group_by). A subclass's object is named by its own class. 0 where the call has a
+   form left to the dispatch: more than one argument beside a method_missing, a splat, keywords, `&.` */
+#define ENUM_UNDEF_SUBS 8
+static int enum_undef_call(Compiler *c, int id, int k, TyKind rt) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), an = 0, nd = 0, sub[ENUM_UNDEF_SUBS], ns = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (recv < 0 || !name || an > 8 || nt_safe_nav(nt, id) || enum_sub_defines(c, k, name)) return 0;
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  for (int i = 0; i < an; i++)
+    if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+  if (an > 1 && call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = 0; i < nd; i++) {
+    if (ds[i] == k || c->classes[ds[i]].unreferenced || !c->classes[ds[i]].name) continue;
+    if (ns == ENUM_UNDEF_SUBS || c->classes[ds[i]].is_singleton_of ||
+        (an > 1 && call_target(c, -1, ds[i], METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0)) return 0;
+    sub[ns++] = ds[i];
+  }
+  int base = nt->count, args[8], pick = -1;
+  char rn[72];
+  snprintf(rn, sizeof rn, "__undefr_%s", comp_node_tag(c, id));
+  for (int i = 0; i < an; i++) args[i] = av[i];
+  int stmts[13], n = 0;
+  stmts[n++] = te_lvwrite(nt, rn, recv);
+  /* (`&x` runs ahead of the lookup, after the arguments, and once; a value that may be no Proc is converted there,
+     `proc(&x)`, whose to_proc runs or whose TypeError is raised) */
+  int given = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  TyKind gt = given >= 0 ? infer_type(c, given) : TY_PROC;
+  int read = given < 0 || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, given)) || nt_kind(nt, given) == NK_NilNode;
+  if (!read || (gt != TY_PROC && gt != TY_NIL)) {
+    Scope *as = comp_scope_of(c, id);
+    char hn[80];
+    if (!as) return 0;
+    for (int i = 0; i < an; i++) {
+      snprintf(hn, sizeof hn, "__undefa%d_%s", i, comp_node_tag(c, id));
+      stmts[n++] = te_lvwrite(nt, hn, args[i]);
+      lv_set_type(scope_local_intern(as, hn), infer_type(c, args[i]));
+      args[i] = te_lvread(nt, hn);
+    }
+    if (!read) {
+      snprintf(hn, sizeof hn, "__undefb_%s", comp_node_tag(c, id));
+      stmts[n++] = te_lvwrite(nt, hn, given);
+      lv_set_type(scope_local_intern(as, hn), gt == TY_PROC ? TY_PROC : TY_POLY);
+      given = te_lvread(nt, hn);
+    }
+    if (gt != TY_PROC && gt != TY_NIL) {
+      int none = te_call(nt, nt_clone_subtree(nt, given), "nil?", -1, -1), pass = nt_new_node(nt, "BlockArgumentNode");
+      nt_node_set_ref(nt, pass, "expression", given);
+      int conv = te_call(nt, -1, "proc", -1, pass);
+      nt_mark_builtin_call(nt, none);
+      nt_mark_builtin_call(nt, conv);
+      snprintf(hn, sizeof hn, "__undefp_%s", comp_node_tag(c, id));
+      stmts[n++] = te_lvwrite(nt, hn, disp_choose(nt, none, nt_new_node(nt, "NilNode"), conv));
+      lv_set_type(scope_local_intern(as, hn), TY_POLY);
+      given = te_lvread(nt, hn);
+    }
+    blk = nt_new_node(nt, "BlockArgumentNode");
+    nt_node_set_ref(nt, blk, "expression", given);
+  }
+  for (int i = -1; i < ns; i++) {
+    int of = i < 0 ? k : sub[i], no;
+    if (an > 1) {
+      int held[8];
+      for (int j = 0; j < an; j++) held[j] = nt_clone_subtree(nt, args[j]);
+      no = disp_raise_undefined_on(c, of, name, te_lvread(nt, rn), held, an);
+    }
+    else no = enum_undef_answer(c, id, of, name, rn, an ? args[0] : -1, blk);
+    if (i < 0) { pick = no; continue; }
+    int is = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, te_class_test(nt, c->classes[of].name)), -1);
+    nt_mark_builtin_call(nt, is);
+    pick = disp_choose(nt, is, no, pick);
+  }
+  /* (a variable of the class may hold nil, whose own NoMethodError it is) */
+  if (nt_kind(nt, recv) != NK_SelfNode) {
+    int held[8], none = te_call(nt, te_lvread(nt, rn), "nil?", -1, -1);
+    for (int j = 0; j < an; j++) held[j] = nt_clone_subtree(nt, args[j]);
+    nt_mark_builtin_call(nt, none);
+    pick = disp_choose(nt, none, disp_raise_nil_call(c, name, held, an), pick);
+  }
+  stmts[n++] = pick;
+  nt_node_set_type(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, stmts, n));
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, base, id);
+  Scope *es = comp_scope_of(c, id);
+  if (es) lv_set_type(scope_local_intern(es, rn), rt);
+  return 1;
 }
 /* `x.to_set` on a value whose class the run gives, where some class it can be has a to_set of its own:
 
@@ -18796,6 +18892,11 @@ static int demr_is_struct_native_name(const char *nm) {
   return 0;
 }
 
+/* Has an undef taken the Enumerable name qn away when call id runs on an object of class cid? */
+static int enum_call_undefined(Compiler *c, int id, int cid, const char *qn, int recv) {
+  if (nt_pass_flag(c->nt, id, NT_PF_ENUM_SUPER) && cplan_builtin_call(c, id)) return 0;
+  return cplan_enum_undefined(c, id, cid, qn) && !(nt_kind(c->nt, recv) == NK_SelfNode && enum_sub_defines(c, cid, qn));
+}
 static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const char *nm,
                                     const char *qn, int recv, int blk, TyKind rt, DemrPass *ctx) {
   int cid = ty_object_class(rt);
@@ -18806,7 +18907,8 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
     if (cid >= 0 && !nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) && call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 &&
         an_guard_enum_call(c, id, recv, EG_VERSION) >= 0) return 1;
     if (cid < 0 || cid >= c->nclasses || call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 ||
-        call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) return 0;
+        call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0)
+      return cid >= 0 && cid < c->nclasses && enum_call_undefined(c, id, cid, qn, recv) && enum_undef_call(c, id, cid, rt);
     ewi_mm = 1;
   }
   if (!demr_class_may_have_e2a(ctx, cid) ||
@@ -18838,9 +18940,10 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
   /* (a def, alias or undef of the name that may run after the object is made: the call as written where it has) */
   if (!enum_super && an_guard_enum_call(c, id, recv, EG_VERSION) >= 0) return 1;
   if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) return enum_unrename(nt, id);
-  if (!enum_super && cplan_enum_undefined(c, id, cid, qn) &&
-      !(nt_kind(nt, recv) == NK_SelfNode && enum_sub_defines(c, cid, qn)))
-    return enum_unrename(nt, id);
+  if (enum_call_undefined(c, id, cid, qn, recv)) {
+    int back = enum_unrename(nt, id);
+    return enum_undef_call(c, id, cid, rt) || back;
+  }
   if (an_enum_reopen_serves(c, id, rt, nm) && comp_enum_reaches(c, cid)) return 0;
   if (nt_int(nt, id, "enum_guard_skip", 0)) return 0;
   if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct) {

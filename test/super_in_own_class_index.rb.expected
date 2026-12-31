@@ -1,0 +1,29 @@
+{1 => 2}
+Table
+2
+{}
+{1 => 2, 3 => 4}
+Table
+{1 => 2, sub: true}
+SubTable
+{5 => 6}
+{7 => 8}
+odd number of arguments for Hash
+odd number of arguments for Hash
+odd number of arguments for Hash
+{1 => 2}
+{1 => 2, 3 => 4}
+nil
+{}
+{"a" => 1}
+Keyed
+:none
+[1]
+[2, 4]
+SubList
+["1", "b"]
+["2"]
+Texts
+{1 => 2, 7 => 8}
+[1, 7, 8]
+[:own, [3, 7, 8]]

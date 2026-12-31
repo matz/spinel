@@ -34840,6 +34840,52 @@ static void rewrite_time_maker_super(Compiler *c, int id, Scope *s) {
   arysub_set_call(c, id, alloc, "__sp_time_set", arysub_args(c, id, &made, 1), -1);
   nt_mark_builtin_call((NodeTable *)nt, id);
 }
+/* What Hash[args] or Array[args] makes, for node id: the contents of an instance of class k, which is under one of them
+   and is made without an initialize */
+static int arysub_brackets_value(Compiler *c, int id, int k, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!comp_ary_is_hash(c, k)) {
+    int an = 0, list = arysub_node(c, "ArrayNode", id);
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (list >= 0) nt_node_set_arr(nt, list, "elements", av, an);
+    return list;
+  }
+  /* Hash[...] made into the pairs' to_h, as the early pass does to a
+     written one: Hash has no `[]` of its own at run time */
+  int src = arysub_builtin_call(c, id, "Hash", "[]", args, -1);
+  if (src >= 0 && hash_brackets_desugar(c, src, 1) && nt_name_is(nt, src, SYM_TO_H)) {
+    /* one argument: H's own Hash of its pairs, not the argument itself
+       nor its default, and not through a to_h of the program's */
+    nt_mark_builtin_call(nt, src);
+    int empty = arysub_node(c, "HashNode", id);
+    int merged = empty >= 0 ? arysub_new_call(c, id, empty, "merge", arysub_args(c, id, &src, 1), -1) : -1;
+    if (merged >= 0) nt_mark_builtin_call(nt, merged);
+    src = merged;
+  }
+  return src;
+}
+/* `super` in an Array or Hash subclass's own `def self.[]`, with no method of the program's behind it: Array[] or
+   Hash[], into an instance of the class the call is made on. */
+static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (s->def_node < 0 || comp_super_shadow(c, s) || nt_ref(nt, id, "block") >= 0 || cplan_super_target(c, id, s, NULL) >= 0 ||
+      super_is_asked_defined(c, id)) return;
+  int args = nt_ref(nt, id, "arguments");
+  if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
+    /* (the parents, by which a rest assigned before the super is read; a copy, as the nodes made here renew the map) */
+    int *par = sp_xmalloc(sizeof(int) * (size_t)nt->count);
+    memcpy(par, comp_parent_map(c), sizeof(int) * (size_t)nt->count);
+    args = super_zsuper_args(c, id, s, par, 1);
+    free(par);
+    if (args < 0) return;
+  }
+  int self = arysub_node(c, "SelfNode", id);
+  int alloc = self >= 0 ? arysub_new_call(c, id, self, "allocate", -1, -1) : -1;
+  int src = arysub_brackets_value(c, id, s->class_id, args);
+  if (alloc < 0 || src < 0) return;
+  arysub_set_call(c, id, alloc, "replace", arysub_args(c, id, &src, 1), -1);
+  nt_mark_builtin_call(nt, id);
+}
 static void rewrite_array_subclass_super(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, id);
@@ -34853,6 +34899,10 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
        instance of the class */
     if (is_time_ctor_name(s->name) && comp_ary_is_time(c, s->class_id)) {
       rewrite_time_maker_super(c, id, s);
+      return;
+    }
+    if (sp_streq(comp_scope_user_name(s), "[]") && (comp_ary_is_hash(c, s->class_id) || comp_ary_is_array_proper(c, s->class_id))) {
+      rewrite_brackets_super(c, id, s);
       return;
     }
     /* (only the class's own: not a copy a module's extend, include or
@@ -35533,26 +35583,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   if (!brackets && !tim && !rng && an == 0 && blk < 0) { arysub_set_call(c, id, recv, "allocate", -1, -1); return; }
   int alloc = arysub_new_call(c, id, recv, "allocate", -1, -1);
   int src = -1;
-  int hash = comp_ary_is_hash(c, k);
-  if (brackets && hash) {
-    /* Hash[...] made into the pairs' to_h, as the early pass does to a
-       written one: Hash has no `[]` of its own at run time */
-    src = arysub_builtin_call(c, id, "Hash", "[]", args, -1);
-    if (src >= 0 && hash_brackets_desugar(c, src, 1) && nt_name_is(nt, src, SYM_TO_H)) {
-      /* one argument: H's own Hash of its pairs, not the argument itself
-         nor its default, and not through a to_h of the program's */
-      nt_mark_builtin_call((NodeTable *)nt, src);
-      int empty = arysub_node(c, "HashNode", id);
-      int merged = empty >= 0 ? arysub_new_call(c, id, empty, "merge", arysub_args(c, id, &src, 1), -1) : -1;
-      if (merged >= 0) nt_mark_builtin_call((NodeTable *)nt, merged);
-      src = merged;
-    }
-  }
-  else if (brackets) {
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    src = arysub_node(c, "ArrayNode", id);
-    if (src >= 0) nt_node_set_arr((NodeTable *)nt, src, "elements", av, an);
-  }
+  if (brackets) src = arysub_brackets_value(c, id, k, args);
   else src = arysub_builtin_call(c, id, core_class_name(comp_arysub_builtin(c, k)), tim ? nm : "new", args, blk);
   if (alloc < 0 || src < 0) return;
   arysub_set_call(c, id, alloc, tim ? "__sp_time_set" : rng ? "__sp_range_set" : "replace", arysub_args(c, id, &src, 1), -1);

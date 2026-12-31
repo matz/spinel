@@ -74,7 +74,7 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_SN_HIDE = -28, VK_DEDIT_OPEN = -27, VK_PROC_PARAMS = -26, VK_CORE_CLASS_IS = -25, VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_REF = -29, VK_SN_HIDE = -28, VK_DEDIT_OPEN = -27, VK_PROC_PARAMS = -26, VK_CORE_CLASS_IS = -25, VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_STR_TRANSFORM = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_BOXED_TEMPS = -22 };
@@ -690,6 +690,17 @@ int view_push_sn_hide(Compiler *c, int id) {
   return tok;
 }
 
+/* Override one hot ref field (arguments, block, body, ...) on node `id` for
+   one nested emission without mutating NodeTable storage, edits, or parent
+   maps. Unwound automatically on refusal via view_unwind. */
+int view_push_ref(Compiler *c, int id, const char *key, int child) {
+  int tok = view_open_mark(VK_REF, id, -1, key);
+  view_stack[tok].saved = nt_ref_view_push((NodeTable *)c->nt, id, key, child);
+  view_stack[tok].c = c;
+  view_nodes++;
+  return tok;
+}
+
 /* A Class-valued receiver known to name class ci for this emission (a
    class-tag arm's value of one class); view_class_is reads it and marks
    the entry with what the emitter answers from (ELAB_GAIN_*: the class's
@@ -974,6 +985,8 @@ static void view_close(int tok) {
     view_stack[tok].c->io_builtin_node = view_stack[tok].saved;
   } else if (view_stack[tok].kind == VK_SN_HIDE) {
     view_stack[tok].c->sn_hide_node = view_stack[tok].saved;
+  } else if (view_stack[tok].kind == VK_REF) {
+    nt_ref_view_pop((NodeTable *)view_stack[tok].c->nt, view_stack[tok].saved);
   } else if (view_stack[tok].kind == VK_BINDING) {
     BindingView *v = (BindingView *)view_stack[tok].pre;
     binding_view_restore(view_stack[tok].c, v);

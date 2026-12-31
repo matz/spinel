@@ -437,6 +437,9 @@ part_1b() {
   awk '/ sp_(rb_)?tern_loop\(sp_int lv_i.*\{ *$/,/^}/' "$tmp/fsp.c" > "$tmp/fsp_tl.c";
   grep -q 'SP_GC_ROOT(_t' "$tmp/fsp_tl.c" && ! grep -q 'SP_GC_SLOT_PTR(_t' "$tmp/fsp_tl.c" || { echo "infer-test: FAIL (a loop in a conditional expression's arm takes a frame slot the frame lacks: every call pays for the zeroing, only the calls taking the arm for the loop's passes)"; ok=0; };
   grep -A1 'sp_Maker \* _t[0-9]* = SP_FENCED(sp_Maker_new(lv_k));' "$tmp/fsp.c" | grep -q 'SP_GC_ROOT(_t' || { echo "infer-test: FAIL (a frame slot holds a temporary in a rescued body: a raise leaves it past the slot's clear, where the landing drops a root)"; ok=0; };
+  compile_c test/frame_slot_string_temp.rb fst.c
+  grep -qE 'const char \* ?_t[0-9]+ = [^;]*; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_STR\(_t[0-9]+\);' "$tmp/fst.c" &&
+  ! grep -qE 'const char \* ?_t[0-9]+ = [^;]*; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t' "$tmp/fst.c" || { echo "infer-test: FAIL (a String temporary's root is no frame slot marked as a String)"; ok=0; };
   compile_c test/infer/hash_one_class_each_value.rb hoc.c
   grep -q 'sp_Item \* lv_B[0-9]*_[A-Za-z0-9_]*_it' "$tmp/hoc.c" && grep -q 'sp_Item_describe((sp_Item \*)lv_B[0-9]*_[A-Za-z0-9_]*_it)' "$tmp/hoc.c" || { echo "infer-test: FAIL (#4846 a one-class hash's each_value is not typed)"; ok=0; };
   compile_c test/hc_store_targeted_refresh.rb hstr.c
@@ -483,7 +486,7 @@ part_1b() {
   { [ -n "$d" ] && cat "$d"/sp_sys_h*.h | grep -q '^# [0-9][0-9]* ".*" 3' && grep -q '^# [0-9][0-9]* "test/dispatch_override_param_list.rb"$' "$d"/sp_part*.c; } || { echo "infer-test: FAIL (#8579 a split build's parts lost the line markers: system headers and the .rb are unmarked)"; ok=0; };
   ! grep -q 'Wnullability-completeness' "$tmp/splitm.err" || { echo "infer-test: FAIL (#8579 a split build's system headers share a file with the program, and Apple clang warns -Wnullability-completeness on its pointers)"; ok=0; };
   { [ -n "$d" ] && grep -q 'SP_CSPLIT_HIDDEN' "$d/sp_split.h"; } || { echo "infer-test: FAIL (split header does not mark promoted static symbols hidden)"; ok=0; };
-  case "$d" in /tmp/spinel_split_*) rm -rf "$d";; esac;
+  case "$d" in "${TMPDIR:-/tmp}"/spinel_split_*) rm -rf "$d";; esac;
   SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR="$tmp/inc_vis" "$SPINEL" --incremental test/dispatch_override_param_list.rb -o "$tmp/splitinc" >/dev/null 2>&1 && "$tmp/splitinc" | cmp -s - test/dispatch_override_param_list.rb.expected || { echo "infer-test: FAIL (--incremental build of split visibility test)"; ok=0; };
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) ;;
@@ -1767,7 +1770,8 @@ run_pool() {
       trap '[ -n "$child_pid" ] && { kill_tree "$child_pid"; wait "$child_pid" 2>/dev/null || :; }; exit 130' INT
       i=1
       while [ "$i" -le "$njobs" ]; do
-        if mkdir "$pool/claim_$i" 2>/dev/null; then
+        # (one worker creates the file: some mkdirs, uutils' for one, tell several callers at once that they made it)
+        if ( set -C; : > "$pool/claim_$i" ) 2>/dev/null; then
           if ! IFS= read -r _spec < "$pool/spec_$i"; then
             _spec=
           fi

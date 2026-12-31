@@ -669,6 +669,8 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
    does not take: written into pre after the arguments run; 0 where none
    is raised. */
 int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre) {
+  /* An undefined allocator raises before initialize checks its arguments. */
+  if (ci >= 0 && c->classes[ci].cext_extension && c->classes[ci].cext_allocator < 0) return 0;
   const NodeTable *nt = c->nt;
   MethodLookup iml = { .def_class = -1 };
   int initm = cplan_hook_target(c, id, ci, "initialize", &iml);
@@ -5725,11 +5727,10 @@ static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, in
                       "_t%d = sp_re_unfrozen(re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d))); }\n",
                tv, tv, ts, tv, tp, ts, ts, ts);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "else { const char *_t%d = sp_poly_arg_str_chk(_t%d); "
-                      "_t%d = sp_re_unfrozen(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), ",
-               ts, tv, tp, ts, ts, ts);
-    if (to >= 0) buf_printf(g_pre, "sp_re_opts_from_poly(_t%d))); }\n", to);
-    else buf_puts(g_pre, "0)); }\n");
+    buf_printf(g_pre, "else { const char *_t%d = sp_poly_arg_str_chk(_t%d); _t%d = sp_re_new_string(_t%d, ",
+               ts, tv, tp, ts);
+    if (to >= 0) buf_printf(g_pre, "sp_re_opts_from_poly(_t%d)); }\n", to);
+    else buf_puts(g_pre, "0); }\n");
     free(bv.p);
     buf_printf(b, "_t%d", tp);
     return;
@@ -5756,8 +5757,8 @@ static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, in
     emit_regexp_new_kw(c, kw);
   }
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_re_unfrozen(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), %s));\n",
-             tp, ts, ts, ts, flagbuf.p ? flagbuf.p : "0");
+  buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_re_new_string(_t%d, %s);\n",
+             tp, ts, flagbuf.p ? flagbuf.p : "0");
   free(flagbuf.p);
   buf_printf(b, "_t%d", tp);
 }
@@ -6539,6 +6540,13 @@ static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b)
    a local holding that class use the same allocation/default decision. */
 static void emit_object_constructor(Compiler *c, int id, int ci, CtorPlan cp, const char *rcls,
                                     int argc, const int *argv, Buf *b) {
+  if (c->classes[ci].cext_extension && c->classes[ci].cext_allocator < 0) {
+    int mark = g_argov.n;
+    emit_args_run(c, argv, argc);
+    emit_obj_alloc_expr(c, ci, rcls, b);
+    view_unbind(mark);
+    return;
+  }
   if (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)) {
     emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(c->nt, id, "arguments"), id, rcls, b);
     return;
@@ -6755,15 +6763,18 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
                module ? "module" : "class", cn, ndflt);
     view_unbind(vmark);
   }
-  else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0)) {
+  else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0) ||
+           (nt_kind(nt, recv) == NK_ConstantReadNode && const_read_raises(c, recv))) {
     /* As for a missing rescue operand, name the first unresolved part,
-       even when the leaf is also a top-level class (#10577). */
+       even when the leaf is also a top-level class (#10577). A name alone
+       is looked up where it is written: `Holder::Nope` inside Holder. */
     buf_puts(b, "((void)(");
     emit_const_lookup_failure(c, recv, b);
     buf_printf(b, "), %s)", ndflt);
   }
-  /* (NameError#receiver: Object, the scope a top-level name is looked up in) */
-  else buf_printf(b, "(sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
+  /* (NameError#receiver: Object, the scope a top-level name is looked up in. The raise leads the text: a typed slot
+     the value goes into knows it by that, emit_unresolved_text_into) */
+  else buf_printf(b, "(sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), \"uninitialized constant %s\")), %s)",
                   builtin_class_id("Object"), cn, ndflt);
 }
 

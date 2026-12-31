@@ -1,0 +1,16 @@
+[:hey]
+[:hey]
+[:public, :hey]
+[:hey]
+[:hey, :hey]
+[:hey, :hey]
+[:again, :hey]
+[:hey, :hey]
+["ho", "ho"]
+["ho", "ho"]
+[:again, "ho"]
+["ho", "ho"]
+8
+12
+"ihey"
+"chey"

@@ -18,6 +18,14 @@ module Plain
   Space::Item.class_eval do
     alias title name
   end
+  target = defined?(Fast) && Fast.method_defined?(:one) ? Fast : self
+  target.module_eval do
+    alias eins one
+  end
+  other = defined?(Fast) && Fast.method_defined?(:three) ? Fast : self
+  other.module_eval do
+    alias ten one
+  end
 end
 
 class User
@@ -27,6 +35,6 @@ class PlainUser
   include Plain
 end
 u, q = User.new, PlainUser.new
-p u.uno, u.dos, Space::Item.new.title
-p q.one, q.respond_to?(:uno), q.respond_to?(:dos)
+p u.uno, u.dos, u.eins, Space::Item.new.title
+p q.ten, u.respond_to?(:ten), q.respond_to?(:eins), q.respond_to?(:uno)
 p Fast.instance_methods(false).sort, Plain.instance_methods(false).sort

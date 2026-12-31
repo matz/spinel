@@ -39450,7 +39450,7 @@ int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int
   /* (the classes from cls up, then a reopening of Enumerable itself, whose defs stand in place of the builtin's: not
      one behind a def that is there at every call) */
   int en = elab_module_named(c, "Enumerable"), sure = 0;
-  if (en >= c->nclasses) en = -1;
+  if (en >= c->nclasses || (how & EVG_CLASS) || (id >= 0 && nt_int(c->nt, id, "enum_reopen_ran", 0))) en = -1;
   for (int k = module ? en : cls, d = 0; k >= 0 && d <= c->nclasses; d++) {
     int mod = k == en;
     if (mod ? sure : comp_enum_prepended(c, k)) { if (mod) break; goto done; }

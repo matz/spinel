@@ -1,6 +1,8 @@
 # A splat to a method that a class of the program has with a rest, on a value
 # that may be a core class or an Array: the program's method takes the list
 # whole, the builtin takes its elements as arguments.
+require "tmpdir"
+
 class Lines
   def readlines(*a) = [:own, a]
   def self.join(*a) = [:own_join, a]
@@ -14,7 +16,7 @@ rescue ArgumentError, NoMethodError => e
   puts "#{e.class}: #{e.message}"
 end
 
-path = "/tmp/spinel_core_class_send_#{$$}.txt"
+path = File.join(Dir.tmpdir, "spinel_core_class_send_#{$$}.txt")
 File.write(path, "a\nb\n")
 name = (ARGV[0] || "readlines").to_sym
 p go(Lines.new, name, 1, 2)

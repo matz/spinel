@@ -1868,12 +1868,13 @@ static void nf_bind_params(NF *f, int id, int mi, const int *av, int an) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   Scope *m = &c->scopes[mi];
-  /* only an object parameter not yet known to take nil, or an Array one
-     not yet known to hold one, can learn anything */
+  /* only an object or boxed parameter not yet known to take nil, or an
+     Array one not yet known to hold one, can learn anything (a boxed one
+     hands its nil on: `def w(x) = f(x)` with w(nil) the only call) */
   int open = 0;
   for (int k = 0; k < m->nparams && !open; k++) {
     LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
-    open = p && ((nf_open(p->obj_may_nil) && nf_tracked(f->c, p->type)) || nf_elem_tracked(p->type) ||
+    open = p && ((nf_open(p->obj_may_nil) && (nf_tracked(f->c, p->type) || p->type == TY_POLY)) || nf_elem_tracked(p->type) ||
                  (p->type == TY_POLY && (p->obj_elem_may_nil & NF_EL_STORED)));
   }
   if (!open) return;
@@ -1895,7 +1896,7 @@ static void nf_bind_params(NF *f, int id, int mi, const int *av, int an) {
         nf_elem_add(f, &p->obj_elem_may_nil, NF_EL_HOLDS);
       if (a >= 0 && (p->obj_elem_may_nil & NF_EL_STORED)) nf_elem_mark_back(f, a, 0);
     }
-    if (!nf_open(p->obj_may_nil) || !nf_tracked(f->c, p->type)) continue;
+    if (!nf_open(p->obj_may_nil) || !(nf_tracked(f->c, p->type) || p->type == TY_POLY)) continue;
     int why;
     if (from == ARG_NODE) {
       int a = layout_plain_arg(c, m, av, &L, k);
@@ -2056,7 +2057,8 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
         int n = 0; const int *ps = nt_arr(nt, pn, other[o], &n);
         for (int i = 0; i < n; i++) {
           LocalVar *lv = nf_local_of(f, ps[i], nt_str(nt, ps[i], "name"));
-          if (lv && nf_open(lv->obj_may_nil) && nf_tracked(f->c, lv->type)) nf_set(f, &lv->obj_may_nil, NFW_OPAQUE);
+          if (lv && nf_open(lv->obj_may_nil) && (nf_tracked(f->c, lv->type) || lv->type == TY_POLY))
+            nf_set(f, &lv->obj_may_nil, NFW_OPAQUE);
         }
       }
     }
@@ -2473,7 +2475,7 @@ void an_nil_facts(Compiler *c) {
     for (int k = 0; k < m->nlocals; k++) m->locals[k].obj_may_nil = m->locals[k].obj_elem_may_nil = 0;
     for (int k = 0; k < m->nlocals; k++) {
       LocalVar *lv = &m->locals[k];
-      if (!nf_tracked(c, lv->type)) continue;
+      if (!nf_tracked(c, lv->type) && !(lv->is_param && lv->type == TY_POLY)) continue;
       /* the Array a *rest gathers and the Hash a **kwrest does are never nil, whoever calls */
       int gathers = lv->is_param && lv->name &&
                     ((m->rest_idx >= 0 && m->pnames[m->rest_idx] && sp_streq(lv->name, m->pnames[m->rest_idx])) ||

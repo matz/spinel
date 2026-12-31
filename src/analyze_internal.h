@@ -2592,6 +2592,7 @@ typedef struct AnMainCaches {
 /* shared between analyze.c and analyze_obj_array.c */
 AnMainCaches *an_main_get(Compiler *c);
 int an_prog_string_name(const char *nm);
+int an_prog_symbol_name(const char *nm);
 int prog_defines_method_named(const NodeTable *nt, const char *nm);
 int qc_written_before(const NodeTable *nt, int a, int b);
 

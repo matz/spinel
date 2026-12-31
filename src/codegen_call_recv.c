@@ -8518,7 +8518,7 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
   for (int i = 0; i < c->nclasses; i++) {
     int k = i;
     while (k >= 0 && k != cid) k = c->classes[k].parent;
-    if (k == cid && obj_conv_method(c, node, ty_object(i), "to_str", TY_STRING, NULL) >= 0) return 1;
+    if (k == cid && (obj_conv_method(c, node, ty_object(i), "to_str", TY_STRING, NULL) >= 0 || cplan_conv_mm_helper(c, i, "to_str").mi >= 0)) return 1;
   }
   return 0;
 }

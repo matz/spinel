@@ -55,6 +55,8 @@ void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *rec
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int cls_reader_is_boxed(Compiler *c, int id);
+/* Module's comparison operator's number for sp_class_op_rv, < <= > >= <=>; -1 for another name */
+int class_cmp_op_code(const char *op);
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 /* The name a class-value dispatch's NoMethodError names for call id of `name`: the written one where the
    desugar sent the call to method_missing (desugar_missing_cvalue_calls), whose BasicObject arm raises for it */
@@ -196,7 +198,7 @@ void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, i
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b);
 void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv);
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, const char *qm, int argc, const int *argv, Buf *b);
-int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
+int emit_respond_to_exc_cls(Compiler *c, int id, int recv, const char *qm, int argc, const int *argv, Buf *b);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
 /* Is version cell `cell` an Integer's own global, `static sp_int gv_<cell>`, not a boxed or an optional one? */
 int cell_is_plain_int(Compiler *c, const char *cell);
@@ -329,7 +331,6 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name);   /* call_plan.c *
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
 int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
 void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
-int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);   /* call_plan.c */
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);   /* call_plan.c */
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);

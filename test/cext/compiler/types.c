@@ -6,7 +6,7 @@ static VALUE type_of(VALUE self, VALUE value) {
 }
 static VALUE hash_p(VALUE self, VALUE value) {
     (void)self;
-    return RB_TYPE_P(value, T_HASH) ? Qtrue : Qfalse;
+    return RB_TYPE_P(value, RUBY_T_HASH) ? Qtrue : Qfalse;
 }
 static VALUE check_hash(VALUE self, VALUE value) {
     (void)self;
@@ -15,7 +15,7 @@ static VALUE check_hash(VALUE self, VALUE value) {
 }
 static VALUE check_array(VALUE self, VALUE value) {
     (void)self;
-    Check_Type(value, T_ARRAY);
+    Check_Type(value, RUBY_T_ARRAY);
     return value;
 }
 void Init_types(void) {

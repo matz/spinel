@@ -87,6 +87,39 @@ else {
   return v;
 }
 
+/* CRuby rejects a bare 0x prefix in String#to_f before consuming a
+   sign. With a sign, it accepts a hexadecimal prefix and stops at the
+   first invalid byte. Do not pass the trailing text to the reader. */
+static double sp_signed_hex_float(const char *start) {
+  const char *p = start + 3;
+  if (!isxdigit((unsigned char)*p) && *p != '.') return 0.0;
+  size_t len = 3 + strspn(p, "0123456789abcdefABCDEF._pP+-");
+  char local[128];
+  char *buf = len < sizeof local ? local : malloc(len + 1);
+  if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  memcpy(buf, start, 3);
+  size_t n = 3;
+  for (; p < start + len; p++) {
+    if (*p == '_') {
+      if (!isxdigit((unsigned char)p[-1]) || !isxdigit((unsigned char)p[1])) break;
+    }
+    else buf[n++] = *p;
+  }
+  buf[n] = 0;
+  locale_t loc = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+  double value;
+#if defined(__NetBSD__) || defined(__APPLE__)
+  value = loc ? strtod_l(buf, NULL, loc) : strtod(buf, NULL);
+#else
+  locale_t old = loc ? uselocale(loc) : (locale_t)0;
+  value = strtod(buf, NULL);
+  if (old) uselocale(old);
+#endif
+  if (loc) freelocale(loc);
+  if (buf != local) free(buf);
+  return value;
+}
+
 /* `String#to_f`: parse a leading float, tolerating `_` between digits as a
    separator (CRuby's `"1_000.5".to_f == 1000.5`), returning 0.0 when no
    number leads. Underscores are stripped into a small scratch buffer before
@@ -95,6 +128,8 @@ sp_float sp_str_to_f_cruby(const char *s) {
   if (!s) return 0.0;
   const char *p = s;
   while (isspace((unsigned char)*p)) p++;
+  if ((*p == '+' || *p == '-') && p[1] == '0' && (p[2] == 'x' || p[2] == 'X'))
+    return sp_signed_hex_float(p);
   /* copy the leading numeric run, dropping `_` that sit between two digits */
   char buf[512];
   size_t n = 0;

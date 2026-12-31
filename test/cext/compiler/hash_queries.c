@@ -21,7 +21,7 @@ static VALUE lookup2(VALUE self, VALUE hash, VALUE key, VALUE fallback) { return
 static VALUE built(VALUE self) {
     VALUE hash = rb_hash_new();
     rb_hash_aset(hash, rb_str_new_cstr("a"), INT2FIX(1));
-    rb_hash_aset(hash, ID2SYM(rb_intern("b")), INT2FIX(2));
+    rb_hash_aset(hash, RB_ID2SYM(rb_intern("b")), INT2FIX(2));
     VALUE copy = rb_hash_dup(hash);
     rb_hash_aset(copy, INT2FIX(3), Qnil);
     VALUE cleared = rb_hash_dup(hash);

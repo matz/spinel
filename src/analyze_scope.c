@@ -13170,8 +13170,9 @@ void resolve_parents(Compiler *c) {
      native class: its arguments written out, the method's positional
      parameters, as the native constructor's and binding's emitters take
      argument nodes; a rest passed on as a splat, which the binding's emitter
-     spreads by its run-time length. A method with a keyword or block
-     parameter keeps its bare super. */
+     spreads by its run-time length, and the keyword parameters as keywords
+     (`k: k, **rest`). A block parameter passes nothing: a binding takes no
+     block. */
   {
     NodeTable *ntw = (NodeTable *)c->nt;
     int n0 = ntw->count;
@@ -13183,9 +13184,13 @@ void resolve_parents(Compiler *c) {
       if (par >= 0 && call_target(c, id, par, s->name, CT_METHODS | CT_REACH, NULL) >= 0) continue;
       int pnd = s->def_node >= 0 ? nt_ref(ntw, s->def_node, "parameters") : -1, nkw = 0;
       if (pnd >= 0) (void)nt_arr(ntw, pnd, "keywords", &nkw);
-      if (s->kwrest_idx >= 0 || nkw > 0 || s->blk_param || s->nparams > 64) continue;
-      int ids[64], rd = -1;
-      for (int i = 0; i < s->nparams; i++) {
+      /* (the keywords are the last parameters, `**rest` after them) */
+      int npos = (s->kwrest_idx >= 0 ? s->kwrest_idx : s->nparams) - nkw;
+      if (s->nparams > 64 || npos < 0) continue;
+      /* (a copy hook stays the bare super that the copy looks for: super_passes_copy_original) */
+      if ((npos < s->nparams || s->blk_param) && is_initialize_hook_name(s->name) && !is_initialize_name(s->name)) continue;
+      int ids[64], base = ntw->count, nargs = npos;
+      for (int i = 0; i < npos; i++) {
         int rv = nt_new_node(ntw, "LocalVariableReadNode");
         nt_node_set_str(ntw, rv, "name", s->pnames[i]);
         nt_node_set_int(ntw, rv, "depth", 0);
@@ -13193,15 +13198,31 @@ void resolve_parents(Compiler *c) {
         if (i == s->rest_idx) {
           ids[i] = nt_new_node(ntw, "SplatNode");
           nt_node_set_ref(ntw, ids[i], "expression", rv);
-          rd = rv;
         }
       }
+      if (npos < s->nparams) {
+        int els[64], nel = 0;
+        for (int i = npos; i < s->nparams; i++) {
+          int rv = nt_new_node(ntw, "LocalVariableReadNode");
+          nt_node_set_str(ntw, rv, "name", s->pnames[i]);
+          nt_node_set_int(ntw, rv, "depth", 0);
+          int as = nt_new_node(ntw, i == s->kwrest_idx ? "AssocSplatNode" : "AssocNode");
+          if (i != s->kwrest_idx) {
+            int nkws = 0, key = nt_new_node(ntw, "SymbolNode");
+            nt_node_set_str(ntw, key, "value", nt_str(ntw, nt_arr(ntw, pnd, "keywords", &nkws)[i - npos], "name"));
+            nt_node_set_ref(ntw, as, "key", key);
+          }
+          nt_node_set_ref(ntw, as, "value", rv);
+          els[nel++] = as;
+        }
+        int kh = nt_new_node(ntw, "KeywordHashNode");
+        nt_node_set_arr(ntw, kh, "elements", els, nel);
+        ids[nargs++] = kh;
+      }
       int an = nt_new_node(ntw, "ArgumentsNode");
+      nt_node_set_arr(ntw, an, "arguments", ids, nargs);
       comp_grow_node_arrays(c);
-      for (int i = 0; i < s->nparams; i++) c->nscope[ids[i]] = c->nscope[id];
-      if (rd >= 0) c->nscope[rd] = c->nscope[id];
-      c->nscope[an] = c->nscope[id];
-      nt_node_set_arr(ntw, an, "arguments", ids, s->nparams);
+      for (int i = base; i < ntw->count; i++) c->nscope[i] = c->nscope[id];
       nt_node_set_type(ntw, id, "SuperNode");
       nt_node_set_ref(ntw, id, "arguments", an);
     }

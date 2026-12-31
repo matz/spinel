@@ -445,6 +445,9 @@ typedef enum { CP_CARM_METHOD, CP_CARM_READER, CP_CARM_WRITER, CP_CARM_ENTRY } C
 typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
 CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n);
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
+/* Can capture id of sym, on a receiver typed as class over, run while no class from k, one under over, up to over has
+   defined sym itself yet? */
+int cplan_capture_override_late(Compiler *c, int id, int k, int over, const char *sym);
 int cplan_alias_original(Compiler *c, int mi);
 /* out has room for 2 * (VER_MAX_ARMS + 1) scopes, as for cplan_method_held. */
 int cplan_capture_arm_bodies(Compiler *c, CplanClassArm arm, int capture, int *out);
@@ -1863,6 +1866,7 @@ int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc);
 /* The same regardless of argument count (any non-splat call, including wrong
    arity so the dispatch raises ArgumentError instead of NoMethodError). */
 int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name);
+int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);   /* call_plan.c */
 /* Can call id's boxed receiver hold a Class value whose class method of the
    call's name the dispatch arms? The builtin shortcuts for a boxed receiver
    then stand aside for the dispatch, whose arm for any other value takes

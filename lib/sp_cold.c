@@ -2058,6 +2058,20 @@ static int sp_rlimit_lookup(const char *name, int *id) {
   return 0;
 }
 
+/* Does `rlimit_<lower>`, an option key of spawn, name a resource of this machine (lower case only, as CRuby reads it)? */
+int sp_rlimit_option_known(const char *lower) {
+  char up[32];
+  size_t n = strlen(lower);
+  if (n == 0 || n >= sizeof up) return 0;
+  for (size_t i = 0; i < n; i++) {
+    if (lower[i] < 'a' || lower[i] > 'z') return 0;
+    up[i] = (char)(lower[i] - 'a' + 'A');
+  }
+  up[n] = 0;
+  int id;
+  return sp_rlimit_lookup(up, &id);
+}
+
 /* Process::RLIMIT_<name>, and defined?(Process::RLIMIT_<name>) */
 sp_int sp_process_rlimit_id(const char *name) {
   int id;
@@ -2895,7 +2909,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
   if (sp_file_directory(path)) {
     sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ rb_sysopen - %s", path));
   }
-  FILE *f = fopen(path, "wb");
+  FILE *f = sp_fopen_waits(path, "wb");   /* (a FIFO waits for its reader as in File.open) */
   if (!f) {
     sp_file_raise_errno("rb_sysopen", path);
     return 0;
@@ -4813,8 +4827,13 @@ sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_R
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   ssize_t w = pwrite(fd, data ? data : "", n, (off_t)off);
+  int err = errno;
   close(fd);
-  return w < 0 ? 0 : (sp_int)w;
+  if (w < 0) {
+    errno = err;
+    sp_file_raise_errno(off < 0 || err == ESPIPE ? "rb_io_seek" : "fptr_finalize_flush", path);
+  }
+  return (sp_int)w;
 }
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
   FILE *fp = sp_fopen_waits(path ? path : "", mode && mode[0] ? mode : "w");
@@ -7926,7 +7945,9 @@ void sp_sig_run_pending(void) {
   int here = sp_sig_procs_here();
   if (here) SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
   int dno = 0;
-  if (sp_sig_default_raiser) dno = sp_sig_default_take();
+  /* (a thread that is not main leaves a default signal recorded, as it does a
+     trapped one: raised here it would end this thread and main ran on) */
+  if (sp_sig_default_raiser && here) dno = sp_sig_default_take();
   sp_sig_take_end();
   sp_gc_poll_run();   /* (a collection sp_gc_alloc_nogc asked of this safe point) */
   /* a recorded default SIGINT / SIGTERM first: its raise leaves */
@@ -7966,14 +7987,9 @@ void sp_sig_run_pending(void) {
     sp_sig_run_one(no, p);
   }
 }
-/* SP_SIG_BLOCKING, with sp_sig_async_ok raised: a default signal recorded
-   before the call is raised here, so a SIGTERM held by a Process.spawn is
-   raised when the Process.wait after the spawn begins. While a spawn holds
-   signals it stays recorded. SIGINT and SIGTERM are blocked while the take
-   is held: the handler would raise out of it and leave sp_sig_taking at 1,
-   and the next sp_sig_hold_begin would wait on it. */
-void sp_sig_blocking_raise(void) {
-  if (!sp_sig_default_raiser) return;
+/* Block SIGINT and SIGTERM during the take. A jump out of a handler
+   would leave sp_sig_taking at 1 and the next spawn waiting for it. */
+static int sp_sig_default_claim(void) {
   sigset_t m, old; sigemptyset(&m); sigaddset(&m, SIGINT); sigaddset(&m, SIGTERM);
 #ifdef SP_THREADS
   pthread_sigmask(SIG_BLOCK, &m, &old);
@@ -7987,8 +8003,31 @@ void sp_sig_blocking_raise(void) {
 #elif !defined(SP_NO_SIGNALS)
   sigprocmask(SIG_SETMASK, &old, NULL);
 #endif
+  return no;
+}
+
+/* SP_SIG_BLOCKING: raise a default signal recorded before the wait. */
+void sp_sig_blocking_raise(void) {
+  if (!sp_sig_default_raiser || !sp_sig_procs_here()) return;
+  int no = sp_sig_default_claim();
   if (no) sp_sig_default_raiser(no);
 }
+
+#ifdef SP_THREADS
+/* The exception of sp_sig_default_raise for main waiting in the scheduler. */
+void sp_sig_default_exception(const char **cls, const char **msg, void **obj) {
+  int no = sp_sig_default_claim();
+  if (!no) return;
+  if (no == SIGINT) {
+    *cls = "Interrupt";
+    *msg = sp_exc_no_msg;
+  } else {
+    *obj = sp_signal_exc_new(sp_box_int(no));
+    *cls = "SignalException";
+    *msg = "SIGTERM";
+  }
+}
+#endif
 /* A wait for a child has answered and its caller has stored $?: the signals
    recorded while it went on run now, as CRuby runs them on the way out of
    its wait (a trap for CHLD, which the child's own end records; a default
@@ -11299,7 +11338,7 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
   /* flags are CRuby's File::Constants (O_* on this platform); 0 is O_RDONLY.
      They were dropped at codegen and every sysopen was O_RDONLY -- a FIFO
      opened for writing hung waiting for a writer of its own (#4206). */
-  int fd = open(path ? path : "", (int)flags, (mode_t)(perm ? perm : 0666));
+  int fd = open(path ? path : "", (int)flags, (mode_t)perm);
   if (fd < 0) {
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   }

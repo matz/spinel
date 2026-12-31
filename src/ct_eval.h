@@ -115,6 +115,8 @@ typedef struct {
   /* a define_method, or a statement left as written, in the blocks of `loops` loops: the locals there */
   CtRound *round; int nround, loops;
   int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
+  int in_def;           /* CT_FX_CODE: a parameter's default, code of the frame's def */
+  int under;            /* CT_FX_ATTR: the condition's node + 1 it is made under, negated for an unless; 0 for none */
 } CtFx;
 
 /* a core method the evaluation ran: on an instance of `cls`, or (a class
@@ -236,6 +238,8 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out);
 /* run statements node `stmts` (a StatementsNode, or -1 for none), 1 when
    every statement was followed */
 int ct_exec(const NodeTable *nt, CtEnv *e, int stmts);
+/* May effect f of a run, a statement left as written, define a method? */
+int ct_fx_may_define(const NodeTable *nt, CtEnv *e, const CtFx *f);
 /* bind local `name` (the block's parameters); 0 when the table is full */
 int ct_env_set(CtEnv *e, const char *name, CtVal v);
 /* local `name` of macro frame `frame`, as its body left it; NULL when it

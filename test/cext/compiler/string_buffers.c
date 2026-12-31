@@ -36,6 +36,12 @@ static VALUE reserved(VALUE self) {
     return rb_ary_new_from_args(2, rb_funcall(rb_funcall(out, rb_intern("encoding"), 0), rb_intern("to_s"), 0), LONG2NUM(RSTRING_LEN(out)));
 }
 
+static VALUE append(VALUE self, VALUE text) {
+    (void)self;
+    return rb_str_cat2(text, "abc\0unused");
+}
+
+
 static VALUE buffered(VALUE self) {
     (void)self;
     VALUE out = rb_str_buf_new(64);
@@ -48,7 +54,7 @@ static VALUE buffered(VALUE self) {
 static VALUE to_uint(VALUE self, VALUE n) { (void)self; return UINT2NUM(NUM2UINT(n)); }
 static VALUE to_ushort(VALUE self, VALUE n) { (void)self; return INT2NUM(NUM2USHORT(n)); }
 static VALUE to_short(VALUE self, VALUE n) { (void)self; return INT2NUM(NUM2SHORT(n)); }
-static VALUE chr(VALUE self, VALUE v) { (void)self; return INT2NUM((unsigned char)NUM2CHR(v)); }
+static VALUE chr(VALUE self, VALUE v) { (void)self; return CHR2FIX(RB_NUM2CHR(v)); }
 static VALUE quiet(VALUE self) { (void)self; rb_warning("verbose only %d", 1); return Qnil; }
 
 void Init_string_buffers(void) {
@@ -56,6 +62,7 @@ void Init_string_buffers(void) {
     rb_define_module_function(mod, "fill", fill, 1);
     rb_define_module_function(mod, "grow", grow, 1);
     rb_define_module_function(mod, "xor_in_place", xor_in_place, 2);
+    rb_define_module_function(mod, "append", append, 1);
     rb_define_module_function(mod, "buffered", buffered, 0);
     rb_define_module_function(mod, "reserved", reserved, 0);
     rb_define_module_function(mod, "uint", to_uint, 1);

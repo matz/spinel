@@ -4222,6 +4222,17 @@ int bop_class_answers(const char *name, int argc, int has_block) {
 }
 
 /* See builtin_ops.h. */
+int bop_class_reader(const char *name, int argc) {
+  static const struct { const char *name; int argc; } readers[] = {
+    { "hash", 0 }, { "frozen?", 0 }, { "itself", 0 }, { "nil?", 0 }, { "object_id", 0 }, { "display", 0 }, { "class", 0 },
+    { "ancestors", 0 }, { "constants", 0 }, { "class_variables", 0 }, { "method_defined?", 1 },
+    { "respond_to?", 1 }, { "is_a?", 1 }, { "instance_of?", 1 }, { NULL, 0 } };
+  for (int i = 0; name && readers[i].name; i++)
+    if (sp_streq(name, readers[i].name)) return argc == readers[i].argc;
+  return 0;
+}
+
+/* See builtin_ops.h. */
 BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, int argc, int blk) {
   BuiltinSingletonAt r = { BSA_UNKNOWN, 0 };
   if (!cls || !name || argc < 0 || is_object_base_name(cls) || is_new_name(name) || bop_class_answers(name, argc, 0) ||

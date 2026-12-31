@@ -5229,6 +5229,16 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
         emit_boxed_text(c, kl->type, lr.p ? lr.p : "0", &sb);
         free(lr.p);
       }
+      if (en == 1 && ext_classes_on()) {
+        int tb = ++g_tmp;
+        char tn[24];
+        snprintf(tn, sizeof tn, "_t%d", tb);
+        emit_root_rbval(b, tb, sb.p ? sb.p : "sp_box_nil()", " ");
+        buf_printf(b, "sp_kw_merge_any(_t%d, _t%d); ", th, tb);
+        emit_ext_kw_class(TY_POLY_POLY_HASH, th, TY_POLY, tn, b);
+        free(sb.p);
+        continue;
+      }
       buf_printf(b, "sp_kw_merge_any(_t%d, %s); ", th, sb.p ? sb.p : "sp_box_nil()");
       free(sb.p);
       if (src >= 0) ran |= subtree_has_side_effect(c, src);
@@ -5299,6 +5309,10 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
   return nmi;
 }
 
+/* Does a binding's :int or :string slot convert an operand held as t (#to_int, #to_str, or the TypeError)? */
+static int native_temp_converts(const char *spec, TyKind t) {
+  return spec && ((sp_streq(spec, "int") && t != TY_INT) || (sp_streq(spec, "string") && t != TY_STRING));
+}
 int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv,
                                 const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv,
                                 Buf *cb, TyKind *mret, int *mret_h) {
@@ -5339,11 +5353,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
                a, a, mre->csym, cs, tv, a, mstr->csym, cs, tv, a);
   }
   else buf_printf(cb, "%s((%s *)_t%d.v.p", nmet->csym, cs, tv);
-  int ok = 1;
+  int ok = 1, nconv = 0;
+  /* (two conversions or more run in the arguments' order ahead of the call, as emit_native_call_on has them) */
+  Buf pre; memset(&pre, 0, sizeof pre);
+  for (int ai = 0; ai < nmet->nargs && !pair; ai++) nconv += native_temp_converts(nmet->args[ai], atmp_ty[ai]);
   for (int ai = 0; ai < nmet->nargs && ok && !pair; ai++) {
     const char *spec = nmet->args[ai];
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[ai]);
     buf_puts(cb, ", ");
+    size_t at = cb->len;
     if (!spec || sp_streq(spec, "any")) {
       if (atmp_ty[ai] == TY_POLY) buf_puts(cb, tn);
       else emit_boxed_repr(c, repr_rendered(c, atmp_ty[ai], atmp_h && atmp_h[ai]), tn, cb);
@@ -5388,8 +5406,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
       }
       else { ok = 0; break; }
     }
+    if (nconv > 1 && native_temp_converts(spec, atmp_ty[ai])) {
+      int t = ++g_tmp;
+      if (sp_streq(spec, "int")) buf_printf(&pre, "sp_int _t%d = %s; ", t, cb->p + at);
+      else emit_root_cstrf(&pre, t, " ", "%s", cb->p + at);
+      cb->len = at; cb->p[at] = 0;
+      buf_printf(cb, "_t%d", t);
+    }
   }
-  if (!ok) { free(cb->p); memset(cb, 0, sizeof *cb); return 0; }
+  if (!ok) { free(cb->p); free(pre.p); memset(cb, 0, sizeof *cb); return 0; }
   if (nmet->rest) {
     buf_printf(cb, ", %d, ", n - nmet->nargs);
     if (n == nmet->nargs) buf_puts(cb, "NULL");
@@ -5405,6 +5430,11 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
     }
   }
   buf_puts(cb, ")");
+  if (pre.p) {
+    Buf wb; memset(&wb, 0, sizeof wb);
+    buf_printf(&wb, "({ %s%s; })", pre.p, cb->p);
+    free(cb->p); free(pre.p); *cb = wb;
+  }
   if (sp_streq(nmet->ret, "string?")) {
     Buf wb; memset(&wb, 0, sizeof wb);
     buf_printf(&wb, "sp_box_str_new(%s)", cb->p ? cb->p : "");
@@ -5498,6 +5528,19 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyT
   /* Both sum's initial value and fetch's key are one held positional. */
   int sum = is_sum_name(name);
   if (!sum && !(block && sp_streq(name, "fetch"))) return 0;
+  /* (a `&b` in a body inlined for a caller that gave no block passes none: the fetch without one) */
+  if (!sum && blk_tmp2 < 0 && !g_cg.yield.proc_ref && resolve_forwarded_block(c, nt_ref(nt, id, "block")) < 0) {
+    if ((T->argc != 1 && T->argc != 2) || T->atmp[0] <= 0 || nt_argv_has_splat(nt, T->argv, T->argc)) return 0;
+    buf_printf(b, " _t%d = sp_poly_fetch(_t%d, ", T->tr, T->tv);
+    for (int k = 0; k < T->argc; k++) {
+      char tn[32]; snprintf(tn, sizeof tn, "_t%d", T->atmp[k]);
+      if (k) buf_puts(b, ", 1, ");
+      if (T->atmp_ty[k] == TY_POLY) buf_puts(b, tn);
+      else emit_boxed_repr(c, repr_rendered(c, T->atmp_ty[k], T->atmp_h && T->atmp_h[k]), tn, b);
+    }
+    buf_puts(b, T->argc == 2 ? "); break;" : ", 0, sp_box_nil()); break;");
+    return 1;
+  }
   if (T->argc != 1 || T->atmp[0] <= 0 || nt_argv_has_splat(nt, T->argv, 1)) return 0;
   int tp = block ? poly_call_blk_proc(c, id, blk_tmp2) : -1;
   if (block && tp < 0) return 0;

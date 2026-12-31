@@ -972,8 +972,11 @@ ahead-of-time model:
   runtime behavior (an incomparable pair raises `ArgumentError`).
 - **`undef_method` / `remove_method` / `undef` on a class held in a variable,
   on a module, or outside the versioned method-body subset** (`k.send(:undef_method, :m)`,
-  `K.class_eval { remove_method :m }`) -- rejected at compile time. The call
-  is reported rather than silently ignored. Interpolated symbol names in `undef`
+  `k.class_eval { remove_method :m }`, `K.class_eval { undef_method :m }`) --
+  rejected at compile time. The call is reported rather than silently ignored.
+  (A `remove_method` in a top-level `K.class_eval` block, K a class or module
+  the program has opened ahead of it, runs as in the class's body, where the
+  block takes no parameter and reads no local from outside it.) Interpolated symbol names in `undef`
   and `alias` (`undef :"ab#{"cd"}"`, `alias :"ef#{"gh"}" :abcd`) are folded when
   their value is known at compile time and rejected at compile time when dynamic. `remove_class_variable` with a
   literal name answers the value and leaves the variable unset (a read after
@@ -1914,11 +1917,11 @@ look-behind the same `RegexpError` as CRuby's), `\G`, `\g<name>` and `\K`
 except that a `\K` inside a lookaround or an absent operator `(?~...)`, or in
 a pattern that also calls a group with `\g`, raises `RegexpError` too. `\X`
 (an extended grapheme cluster) is carried as far as the engine reads one
-without the grapheme tables: a pair of regional indicators (a flag); an emoji
-with the combining marks (`\p{M}`), the variation selector 16 and the joiner
+without the grapheme tables: CRLF, a lone CR or LF, a control, a pair of regional indicators (a flag); an emoji
+with the combining marks (`\p{M}`), emoji modifiers and the joiner
 sequences (a ZWJ and the emoji after it) that follow it; or any other
-character with the marks, a joiner or a selector that follow it, atomic, so a
-quantifier after it binds the whole cluster; on a binary string, one byte. That is the cluster a line editor or a width counter meets. Conjoining
+character with the marks, emoji modifiers or joiners that follow it, atomic, so a
+quantifier after it binds the whole cluster; on a binary string, CRLF or one byte. Conjoining
 Hangul jamo, prepend characters and the other rules of UAX #29 count per code
 point here, where CRuby joins them; and as CRuby, a `\X` in a look-behind
 raises `RegexpError`.

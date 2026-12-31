@@ -23,15 +23,6 @@
 # values.
 
 class Array
-  def each_index
-    i = 0
-    while i < self.size
-      yield i
-      i += 1
-    end
-    self
-  end
-
   def rindex(*args)
     return self.rindex(*args) unless args.empty?
     i = self.size - 1
@@ -59,18 +50,6 @@ class Array
   def detect(ifnone = nil)
     self.each { |e| return e if yield(e) }
     ifnone&.call
-  end
-
-  def uniq
-    seen = {}
-    out = []
-    self.each do |e|
-      k = yield(e)
-      next if seen.key?(k)
-      seen[k] = true
-      out << e
-    end
-    out
   end
 
   # nil when no element goes
@@ -250,21 +229,6 @@ class Array
     indexes.map { |i| self.fetch(i) { |j| yield j } }
   end
 
-  def cycle(n = nil)
-    if n.nil?
-      while true
-        return nil if self.empty?
-        self.each { |e| yield e }
-      end
-    end
-    n = n.to_int
-    while n > 0
-      self.each { |e| yield e }
-      n -= 1
-    end
-    nil
-  end
-
   def zip(*others)
     self.zip(*others).each { |t| yield t }
     nil
@@ -272,24 +236,6 @@ class Array
 
   def product(*others)
     self.product(*others).each { |t| yield t }
-    self
-  end
-
-  def combination(k)
-    n = self.size
-    if k == 0
-      yield []
-    elsif k > 0 && k <= n
-      idx = (0...k).to_a
-      while true
-        yield idx.map { |i| self[i] }
-        j = k - 1
-        j -= 1 while j >= 0 && idx[j] == j + n - k
-        break if j < 0
-        idx[j] += 1
-        ((j + 1)...k).each { |m| idx[m] = idx[m - 1] + 1 }
-      end
-    end
     self
   end
 
@@ -507,11 +453,6 @@ class Numeric
 end
 
 class String
-  def each_byte
-    self.bytes.each { |b| yield b }
-    self
-  end
-
   # The methods that answer an Array give its elements to a block, and
   # answer the receiver.
   def split(*args)
@@ -546,33 +487,6 @@ class String
 
   def each_codepoint
     self.codepoints.each { |c| yield c }
-    self
-  end
-
-  def each_line(sep = "\n", chomp: false)
-    if sep.nil?
-      yield self unless self.empty?
-      return self
-    end
-    __fx_gap__ "String#each_line in paragraph mode" if sep.empty?
-    i = 0
-    n = self.size
-    while i < n
-      j = self.index(sep, i)
-      if j.nil?
-        yield self[i, n - i]
-        break
-      end
-      e = j + sep.size
-      if chomp
-        line = self[i, j - i]
-        line = line[0, line.size - 1] if sep == "\n" && line.end_with?("\r")
-        yield line
-      else
-        yield self[i, e - i]
-      end
-      i = e
-    end
     self
   end
 

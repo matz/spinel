@@ -9201,13 +9201,20 @@ int method_obj_target_mi(Compiler *c, int node) {
   return pf >= 0 ? pf : mi;
 }
 
+/* Is capture node the `super` of the program's own `method` (`def method(n) = super`), which binds the builtin's on
+   self: a method of any class below, as a capture on self does? */
+static int method_obj_own_super(Compiler *c, int node) {
+  int recv = nt_ref(c->nt, node, "receiver");
+  Scope *s = recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode ? comp_scope_of(c, node) : NULL;
+  return s && !s->is_cmethod && s->class_id >= 0 && s->name && sp_streq(comp_scope_user_name(s), "method");
+}
 /* See analyze.h. */
 int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   const NodeTable *nt = c->nt;
   *cls_out = NULL; *mi_out = NULL;
   if (node < 0 || nt_kind(nt, node) != NK_CallNode || !nt_name_is(nt, node, SYM_METHOD)) return 0;
   const char *sym = method_sym_arg(c, node);
-  if (!sym || cplan_builtin_call(c, node) || method_user_override_recv(c, node)) return 0;
+  if (!sym || (cplan_builtin_call(c, node) ? !method_obj_own_super(c, node) : method_user_override_recv(c, node))) return 0;
   /* (a public_method keeps its own path: its visibility check reads the capture's static target) */
   if (nt_pass_flag(nt, node, NT_PF_PUBLIC_CAPTURE)) return 0;
   int recv = nt_ref(nt, node, "receiver"), sk;

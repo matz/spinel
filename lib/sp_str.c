@@ -562,10 +562,18 @@ sp_bool sp_str_include(const char*s,const char*sub){if(!sub)sp_raise_cls("TypeEr
 sp_bool sp_str_start_with(const char*s,const char*p){if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("start_with?");size_t lp=sp_str_byte_len(p),ls=sp_str_byte_len(s);return lp<=ls&&sp_str_split_at_char(s,lp,ls)&&memcmp(s,p,lp)==0;}
 sp_bool sp_str_end_with(const char*s,const char*suf){if(!suf)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("end_with?");size_t ls=sp_str_byte_len(s),lsuf=sp_str_byte_len(suf);/* byte-exact: a NUL is a byte, not the end (#4527) */if(lsuf>ls)return FALSE;return sp_str_split_at_char(s,ls-lsuf,ls)&&memcmp(s+ls-lsuf,suf,lsuf)==0;}
 /* partition: [before, sep, after] at the first sep; no match -> [s, "", ""]. */
+static void sp_str_check_compatible_encoding(const char *s, const char *other) {
+  int binary = sp_str_is_binary(s);
+  if (binary != sp_str_is_binary(other) && !sp_str_ascii_only(other) && !sp_str_ascii_only(s))
+    sp_raise_cls("Encoding::CompatibilityError", binary
+      ? "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+      : "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
+}
 /* partition: [before, sep, after] at the first sep; no match -> [s, "", ""]. */
 sp_StrArray *sp_str_partition(const char *s, const char *sep) {
   if (!s) sp_nil_recv("partition");
   if (!sep) sp_raise_cls("TypeError", "wrong argument type nil (expected Regexp)");
+  sp_str_check_compatible_encoding(s, sep);
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(sep);
   sp_StrArray *r = sp_StrArray_new();
   SP_GC_ROOT(r);   /* keep r (and its pushed slices) live across the byteslice allocs */
@@ -573,7 +581,7 @@ sp_StrArray *sp_str_partition(const char *s, const char *sep) {
      subject, so partitioning on one found nothing and answered ["", "", s] */
   sp_int bl = (sp_int)sp_str_byte_len(s), sl = (sp_int)sp_str_byte_len(sep);
   const char *f = sl > 0 ? sp_bytestr(s, (size_t)bl, sep, (size_t)sl) : s;
-  if (!f) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); return r; }
+  if (!f) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); return r; }
   sp_int pre = (sp_int)(f - s);
   sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, 0, pre)));
   /* (one representation: the separator found is the argument itself, as
@@ -586,12 +594,13 @@ sp_StrArray *sp_str_partition(const char *s, const char *sep) {
 sp_StrArray *sp_str_rpartition(const char *s, const char *sep) {
   if (!s) sp_nil_recv("rpartition");
   if (!sep) sp_raise_cls("TypeError", "wrong argument type nil (expected Regexp)");
+  sp_str_check_compatible_encoding(s, sep);
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(sep);
   sp_StrArray *r = sp_StrArray_new();
   SP_GC_ROOT(r);   /* keep r (and its pushed slices) live across the byteslice allocs */
   sp_int bl = (sp_int)sp_str_byte_len(s), sl = (sp_int)sp_str_byte_len(sep);
   const char *last = sp_rbytestr(s, (size_t)bl, sep, (size_t)sl);
-  if (!last) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); return r; }
+  if (!last) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); return r; }
   sp_int pre = (sp_int)(last - s);
   sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, 0, pre)));
   /* (one representation: the separator found is the argument itself, as
@@ -599,13 +608,6 @@ sp_StrArray *sp_str_rpartition(const char *s, const char *sep) {
   sp_StrArray_push_e(r, sp_String_new_shared(sep));
   sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, pre + sl, bl - pre - sl)));
   return r;
-}
-static void sp_str_check_compatible_encoding(const char *s, const char *other) {
-  int binary = sp_str_is_binary(s);
-  if (binary != sp_str_is_binary(other) && !sp_str_ascii_only(other) && !sp_str_ascii_only(s))
-    sp_raise_cls("Encoding::CompatibilityError", binary
-      ? "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
-      : "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
 }
 sp_String *sp_str_slice_key(const char *s, const char *key) {
   if (!s) sp_nil_recv("[]");
@@ -1103,10 +1105,8 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   if (!valid) return n;
   if (ascii) {
     sp_str_scan_commit_ascii7(s, &sn, bl);
-    /* Once SP_STR_SIZE_ASCII7 is stamped on the header, sp_str_fixed_width
-       answers in O(1) without needing a TLS lcache slot, keeping lcache
-       available for non-ASCII UTF-8 strings. */
-    if (sp_str_is_ascii7(s)) return n;
+    /* sp_fd_publish relies on ASCII bytes never entering the cache. */
+    return n;
   }
   if (!cacheable) return n;
 #ifdef SP_THREADS

@@ -1485,6 +1485,7 @@ static int bam_own_name_arg(Compiler *c, int id) {
   comp_stamp_nodes_from(c, base, id);
   return a;
 }
+static void bam_retarget(Compiler *c, int id, const char *sym, const char *wname);
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -1597,11 +1598,7 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
      `throw(*__bam_r)` would keep the splat its count-sized arms take) */
   if (knf == BAM_VARIADIC) expand_static_splat_args(c, kcall, kcall + 1);
   if (knf == BAM_VARIADIC && kbcall >= 0) expand_static_splat_args(c, kbcall, kbcall + 1);
-  int ka = bam_own_name_arg(c, id);
-  if (ka >= 0) {
-    nt_node_set_str(nt, ka, "bam_sym", ksym);   /* the name the program captured */
-    nt_node_set_str(nt, ka, "value", kwname);
-  }
+  bam_retarget(c, id, ksym, kwname);
   return 1;
 }
 
@@ -2780,10 +2777,10 @@ static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst
   if (!kknown && (sp_streq(ksym, "const_get") || sp_streq(ksym, "const_defined?"))) {
     int ks = c->nscope[id];
     int kd = 0;
-    if (ks >= 0 && ks < c->nscopes && c->scopes[ks].is_cmethod && c->scopes[ks].class_id >= 0 &&
-        call_target(c, id, c->scopes[ks].class_id, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 &&
-        (comp_descendants(c, c->scopes[ks].class_id, &kd), kd == 0))
-      kcls = c->scopes[ks].class_id;
+    /* (or in a class or module body) */
+    int kc = ks < 0 || ks >= c->nscopes ? -1 : c->scopes[ks].is_cmethod ? c->scopes[ks].class_id : self_class_body(c, id);
+    if (kc >= 0 && call_target(c, id, kc, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 && (comp_descendants(c, kc, &kd), kd == 0))
+      kcls = kc;
     if (kcls < 0) return 0;
   } else if (!kknown) {
     /* Object's own builtin method or a Module reader on implicit self: attach SelfNode so

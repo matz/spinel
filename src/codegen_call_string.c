@@ -1217,15 +1217,15 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     int nops = ru.nops;
     switch (ru.kind) {
     case RGU_ARRAY_EXPR: {
-      Repr uar = repr_of(c, ru.ua);
-      buf_puts(b, "sp_re_union_array(");
-      if (uar.elem == TY_STRING) { buf_puts(b, "sp_StrArray_to_poly_fmt("); emit_expr(c, ru.ua, b); buf_puts(b, ")"); }
-      else if (uar.elem == TY_POLY) emit_expr(c, ru.ua, b);
-      /* any other splatted value -- boxed, a scalar, nil, a typed array --
-         is the Array its splat makes, and each element is checked at run
-         time (a non-String, non-Regexp one raises TypeError) */
-      else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, ru.ua, b); buf_puts(b, "))"); }
-      buf_puts(b, ")");
+      if (repr_of(c, ru.ua).elem != TY_STRING) { buf_puts(b, "sp_re_union_boxed("); emit_boxed(c, ru.ua, b); buf_puts(b, ")"); return 1; }
+      buf_puts(b, "sp_re_union_array(sp_StrArray_to_poly_fmt("); emit_expr(c, ru.ua, b); buf_puts(b, "))");
+      return 1;
+    }
+    case RGU_GATHER: {
+      int ta = ++g_tmp;
+      buf_puts(b, "({");
+      emit_gather_call_args(c, ops, nops, ta, b);
+      buf_printf(b, " sp_re_union_gathered(_t%d, %d); })", ta, ru.splat);
       return 1;
     }
     case RGU_BOXED_ARG:

@@ -2004,6 +2004,7 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
 int desugar_define_method_block_given(Compiler *c);
 int desugar_held_const_get(Compiler *c);
 int desugar_unused_block_arg(Compiler *c);
+int desugar_class_value_unused_block(Compiler *c);
 int desugar_unpack_block(Compiler *c);
 int desugar_interp_reopened_to_s(Compiler *c);
 int desugar_interp_elided_to_s(Compiler *c);

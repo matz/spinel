@@ -1868,6 +1868,8 @@ typedef struct {
   int alias_unsure;
   /* an alias of a method_missing defined under a condition was made a dispatcher of its own (cdef_alias_snapshot) */
   int mm_alias_made;
+  /* a call on a class value had its unused `&b` taken off (desugar_class_value_unused_block) */
+  int cls_drops;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever

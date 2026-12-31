@@ -19036,9 +19036,17 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   int proc = literal ? hoist_call_block_proc(c, id) : -1;
   if (literal && proc < 0) return 0;
   buf_puts(&expr, "({ ");
+  /* (the receiver first: it may rebind what the block argument reads, `src.map(&@list.method(:include?))`) */
+  if (!literal && subtree_has_side_effect(c, recv)) {
+    int tr = ++g_tmp;
+    emit_boxed(c, recv, &rb);
+    emit_root_rbval(&expr, tr, rb.p ? rb.p : "sp_box_nil()", " ");
+    free(rb.p); memset(&rb, 0, sizeof rb);
+    buf_printf(&rb, "_t%d", tr);
+  }
   if (!literal) proc = emit_block_proc_temp(c, blk, &expr);
   if (!literal && rt != TY_POLY && an_fwd_block_may_be_nil(c, id)) emit_fwd_proc_nil_check(proc, name, &expr);
-  emit_boxed(c, recv, &rb);
+  if (!rb.p) emit_boxed(c, recv, &rb);
   emit_poly_iter_recv_reject(c, id, name, &rb, &expr, 0);
   /* (nil has none of these but to_a and to_h: its NoMethodError after the block argument's to_proc) */
   if (!literal && !window && rt == TY_POLY && !comp_safe_nav(c, id) && !sp_streq(name, "to_a") && !sp_streq(name, "to_h")) {

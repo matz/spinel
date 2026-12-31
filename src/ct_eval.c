@@ -698,6 +698,20 @@ static int ct_plain_store(const char *nm) {
   for (int i = 0; nm && S[i]; i++) if (strcmp(S[i], nm) == 0) return 1;
   return 0;
 }
+/* May store nm ask its argument for the Array or the Hash it adds (`list.concat(x)`, `table.update(x)`), by a method of
+   the program's own, which may do anything? A program that names no such method has none, by a def or another word. */
+static int ct_store_converts(const NodeTable *nt, const char *nm) {
+  const char *conv = !strcmp(nm, "concat") ? "to_ary" : !strcmp(nm, "merge!") || !strcmp(nm, "update") ? "to_hash" : NULL;
+  static const char *const any[] = { "method_missing", "respond_to_missing?", NULL };
+  if (!conv) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && (!strcmp(dn, conv) || str_in(dn, any))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) { const char *v = nt_str(nt, y, "value"); if (v && !strcmp(v, conv)) return 1; }
+  NT_FOREACH_KIND(nt, NK_StringNode, y) { const char *v = nt_str(nt, y, "content"); if (v && !strcmp(v, conv)) return 1; }
+  return 0;
+}
 /* Is statement stmt a store into an object self holds and nothing more (`@seen << name`, `(@seen ||= []) << name`,
    `table[name] = Array(to)`)? The holder's name: the instance variable written there, or the one a macro's method
    answers that does nothing else (`def self.table = (@table ||= {})`, an attr_reader's), or a constant
@@ -709,7 +723,11 @@ static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
   if (!ct_plain_store(nm) || rv < 0) return NULL;
   NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && !strcmp(dn, nm)) return NULL; }
   const int *av = nt_call_args(nt, stmt, &n);
+  int asks = ct_store_converts(nt, nm);
   for (int i = 0; i < n; i++) {
+    Mv g;
+    if (asks && nt_kind(nt, av[i]) != NK_SplatNode &&
+        !(ct_value(nt, e, av[i], &g) && g.k == (strcmp(nm, "concat") ? MV_HASH : MV_ARR))) return NULL;
     int a = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i];
     Mv m;
     /* (`all.push(*names)`, of an Array the run knows) */

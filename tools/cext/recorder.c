@@ -440,6 +440,7 @@ void rb_category_warn(rb_warning_category_t c,const char *s,...) { (void)c;(void
 void rb_category_warning(rb_warning_category_t c,const char *s,...) { (void)c;(void)s;DENIED("rb_category_warning"); }
 void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
+VALUE rb_str_to_interned_str(VALUE v) { (void)v;DENIED("rb_str_to_interned_str"); }
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
 VALUE rb_str_inspect(VALUE str) { (void)str; DENIED("rb_str_inspect"); }
 VALUE rb_str_dump(VALUE str) { (void)str; DENIED("rb_str_dump"); }

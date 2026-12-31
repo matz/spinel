@@ -1282,6 +1282,10 @@ unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *length,rb_enc
     if(length)*length=n;
     return cp;
 }
+VALUE rb_str_to_interned_str(VALUE value) {
+    if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
+    return sp_cext_value(sp_cext_intern_string(RSTRING_PTR(value)));
+}
 VALUE rb_str_new_frozen(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     sp_RbVal r=sp_cext_rbval(value);

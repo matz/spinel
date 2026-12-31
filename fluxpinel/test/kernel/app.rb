@@ -729,6 +729,12 @@ class FxAsks
   def self.sent(a) = [a.send(:size), a.public_send(:first), a.__send__(:include?, 1)]
   def self.sent_to(a) = a.send(:push, 3)
   def self.responds_any(a, m) = a.respond_to?(m)
+  def self.exc_readers(a) = [a.respond_to?(:name), a.respond_to?(:key), a.respond_to?(:status), a.respond_to?(:message)]
+  def self.raised(x)
+    raise x
+  rescue Exception => e
+    [e.class.to_s, e.message]
+  end
   def self.fields(a) = a.instance_variables
   def self.field?(a) = a.instance_variable_defined?(:@v)
   def self.named(a) = a.class.to_s

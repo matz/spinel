@@ -63,3 +63,11 @@ end
 p CextSymbolIds.by_text(shape, "area")
 p CextSymbolIds.by_text([3, 1, 2], "sort")
 p CextSymbolIds.by_text("text", "up" + "case")
+# a name with a NUL is not the method its first part names
+[-> { CextSymbolIds.by_text(shape, "area\0junk") }, -> { CextSymbolIds.call0(shape, :"area\0junk") }].each do |call|
+  begin
+    p call.call
+  rescue NoMethodError => e
+    p e.class
+  end
+end

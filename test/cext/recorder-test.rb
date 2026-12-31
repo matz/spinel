@@ -47,6 +47,9 @@ check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["c
   ids, _, bridge = CextRecord.scan(call)
   check(ids.empty? && bridge["computed_ids"], "#{call} is a computed ID")
 end
+check(CextRecord.ivar_ids('static ID a, b = 0; void f(VALUE o, const ID c) { a = rb_intern("@a"); b = rb_intern(n); if (a == b) g(&d); ' \
+                          'rb_ivar_get(o, a); rb_ivar_set(o, ids->b, c); rb_ivar_get(o, rb_intern("@z")); rb_ivar_get(o, e[0]); }') ==
+      [["a", "b", ""], ["a"], ["c", "b", "d"]], "ivar IDs are followed by variable")
 check(!CextRecord.scan('rb_intern("a"); rb_intern2("abc", 2);')[2]["computed_ids"], "a literal ID is not a computed one")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")
@@ -118,6 +121,8 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "computed string ID" => ['extern ID rb_check_id(VALUE *); rb_check_id(0);', "runtime-computed"],
     "dynamic eval" => ['const char *code = "1"; rb_eval_string(code);', "literal"],
     "dynamic ivar" => ['const char *name = "@x"; rb_iv_get(rb_cObject, name);', "literal"],
+    "computed ivar ID" => ['const char *name = "@x"; rb_ivar_get(rb_cObject, rb_intern(name));', "beside a computed rb_intern"],
+    "computed ivar ID in a variable" => ['const char *name = "@x"; ID id = rb_intern("@y"); id = rb_intern(name); rb_ivar_set(rb_cObject, id, Qnil);', "beside a computed rb_intern"],
     "ivar read after write" => ['VALUE m=rb_define_module("M"); rb_iv_set(m, "@x", Qtrue); rb_iv_get(m, "@x");', "rb_iv_get"],
     "ivar on unresolved constant" => ['rb_iv_set(rb_const_get(rb_cObject, rb_intern("External")), "@x", Qnil);', "rb_iv_set"],
     "hidden ivar during Init" => ['rb_iv_set(rb_cObject, "-state", Qnil);', "rb_iv_set"],

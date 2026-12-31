@@ -239,6 +239,7 @@ extern int sp_bt_nblocks;
 sp_Exception *sp_exc_new_sub(const char *cls_name, const char *parent_cls, const char *msg);
 sp_Exception *sp_exc_dup(sp_Exception *e);
 sp_Exception *sp_exc_clone(sp_Exception *e);
+sp_Exception *sp_exc_clone_freeze(sp_Exception *e, int freeze);
 void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj);
 int sp_exc_exit_status(void *obj);
 sp_Exception *sp_exc_exception(sp_Exception *e, const char *msg);

@@ -2203,7 +2203,8 @@ int mixin_reads_maybe_absent(Compiler *c, int id);
 /* a copy hook that takes `*` alone, and the Array it is handed the original in */
 int init_copy_takes_star(const Scope *m);
 void init_copy_star_arg(const char *boxed, char *out, size_t n);
-int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b);
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, int freeze, Buf *b);
+int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
 int pattern_is_str_obj(Compiler *c, int node);

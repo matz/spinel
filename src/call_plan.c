@@ -4861,9 +4861,16 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
       is_object_copy(uname) && cplan_super_argc(c, id, s) == 0 &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
-  /* ...and an Array or Hash subclass's, whose instance is the builtin's value */
-  if (!self && !st->is_prepend_copy && (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id)) &&
+  /* ...and an Array or Hash subclass's, whose instance is the builtin's value, or a Struct's */
+  if (!self && !st->is_prepend_copy &&
+      (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id) || c->classes[st->class_id].is_struct) &&
       is_object_copy(uname) && cplan_super_argc(c, id, s) == 0 &&
+      cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_OBJECT;
+  /* ...and its clone that hands on a keyword, freeze, as a Struct's and an exception's do */
+  if (!self && !st->is_prepend_copy && is_clone_name(uname) && (cplan_super_args_shape(c, id, s) & ~(unsigned)SAS_BARE) == SAS_KW &&
+      (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id) || c->classes[st->class_id].is_struct ||
+       class_is_exc_subclass(c, st->class_id)) &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* a builtin subclass's class: Kernel's answers the instance's own class,

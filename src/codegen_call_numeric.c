@@ -223,12 +223,9 @@ int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "({ sp_Range _t%d = %s(", trb, repr_as_ty(c, argv[0]) == TY_RANGE ? "sp_int_aref_range" : "sp_int_aref_frange");
       emit_expr(c, argv[0], b);
       buf_printf(b, "); sp_int_bit_range_of((%s), _t%d); })", r, trb);
-    } else if (repr_of(c, argv[0]).big) {
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-      buf_printf(b, "); (sp_int)((%s) < 0 ? 1 : 0); })", r);
     } else {
       Repr ar = repr_of(c, argv[0]);
-      if (ar.kind == RK_BOXED && ar.as_ty != TY_FLOAT) {
+      if (ar.big || (ar.kind == RK_BOXED && ar.as_ty != TY_FLOAT)) {
         buf_printf(b, "sp_int_aref_poly((%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       } else {
         buf_printf(b, "sp_int_bit((%s), ", r);
@@ -474,6 +471,27 @@ static int emit_clamp_not_range(Compiler *c, int id, const char *r, int arg, Buf
   return 1;
 }
 
+/* A Float range can return the original receiver or either bound. Let
+   Comparable check the bounds and keep the chosen value's type. */
+static int emit_numeric_clamp_range(Compiler *c, int id, const char *r, const char *box, int arg, Buf *b) {
+  TyKind t = repr_as_ty(c, arg);
+  if (t != TY_POLY && t != TY_FLOAT_RANGE) {
+    int rn = nt_paren_single(c->nt, arg);
+    if (t != TY_RANGE || rn < 0 || nt_kind(c->nt, rn) != NK_RangeNode) return 0;
+    int lo = nt_ref(c->nt, rn, "left"), hi = nt_ref(c->nt, rn, "right");
+    if ((lo < 0 || repr_as_ty(c, lo) != TY_FLOAT) && (hi < 0 || repr_as_ty(c, hi) != TY_FLOAT)) return 0;
+  }
+  Buf cb = {0};
+  int tr = ++g_tmp;
+  buf_printf(&cb, "({ sp_RbVal _t%d = %s(%s); sp_poly_clamp_range_box(_t%d, ", tr, box, r, tr);
+  emit_boxed(c, arg, &cb);
+  buf_puts(&cb, "); })");
+  if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
+  else emit_unbox_text(c, repr_as_ty(c, id), cb.p, b);
+  free(cb.p);
+  return 1;
+}
+
 int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->rtext) return 0;
   const NodeTable *nt = c->nt;
@@ -498,41 +516,7 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc == 1 && emit_clamp_not_range(c, id, r, argv[0], b)) return 1;
   if (argc == 1) {
     TyKind t0 = repr_as_ty(c, argv[0]);
-    if (t0 == TY_POLY) {
-      Buf cb; memset(&cb, 0, sizeof cb);
-      buf_printf(&cb, "sp_poly_clamp_range_box(sp_box_int(%s), ", r); emit_boxed(c, argv[0], &cb); buf_puts(&cb, ")");
-      if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
-      else emit_unbox_text(c, repr_as_ty(c, id), cb.p, b);
-      free(cb.p);
-      return 1;
-    }
-    if (t0 == TY_FLOAT_RANGE) {
-      int tv3 = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = (%s); sp_FloatRange _fr%d = ", tv3, r, tv3); emit_expr(c, argv[0], b);
-      buf_printf(b, "; (sp_int_flt_cmp(_t%d, _fr%d.first) < 0) ? sp_box_float(_fr%d.first)"
-                    " : (sp_int_flt_cmp(_t%d, _fr%d.last) == 1) ? sp_box_float(_fr%d.last)"
-                    " : sp_box_int(_t%d); })", tv3, tv3, tv3, tv3, tv3, tv3, tv3);
-      return 1;
-    }
-    if (t0 == TY_RANGE && nt_kind(nt, argv[0]) == NK_RangeNode &&
-        ((nt_ref(nt, argv[0], "left") >= 0 && repr_as_ty(c, nt_ref(nt, argv[0], "left")) == TY_FLOAT) ||
-         (nt_ref(nt, argv[0], "right") >= 0 && repr_as_ty(c, nt_ref(nt, argv[0], "right")) == TY_FLOAT))) {
-      int lo3 = nt_ref(nt, argv[0], "left"), hi3 = nt_ref(nt, argv[0], "right");
-      int tv3 = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = (%s);", tv3, r);
-      /* an excluded end cannot clamp, as CRuby says (after the receiver) */
-      if (hi3 >= 0 && nt_kind(nt, hi3) != NK_NilNode && nt_range_excl(nt, argv[0]))
-        buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
-      buf_printf(b, " sp_float _lo%d = ", tv3);
-      if (lo3 >= 0) emit_float_expr(c, lo3, b); else buf_puts(b, "-HUGE_VAL");
-      buf_printf(b, "; sp_float _hi%d = ", tv3);
-      if (hi3 >= 0) emit_float_expr(c, hi3, b); else buf_puts(b, "HUGE_VAL");
-      buf_printf(b, "; (sp_int_flt_cmp(_t%d, _lo%d) < 0) ? sp_box_float(_lo%d)"
-                    " : (sp_int_flt_cmp(_t%d, _hi%d) == 1) ? sp_box_float(_hi%d)"
-                    " : sp_box_int(_t%d); })",
-                 tv3, tv3, tv3, tv3, tv3, tv3, tv3);
-      return 1;
-    }
+    if (emit_numeric_clamp_range(c, id, r, "sp_box_int", argv[0], b)) return 1;
     if (t0 == TY_RANGE && repr_of(c, id).kind == RK_BOXED && an_range_may_fend(c, argv[0])) {
       /* a held Range whose end may be a Float: that Float end for a receiver past it */
       buf_printf(b, "sp_int_clamp_range_box(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
@@ -572,14 +556,8 @@ int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc != 1) return 0;
   const char *r = x->rtext;
   int mode = x->op->arg[0] - '0';
-  if (repr_of(c, argv[0]).big) {
-    if (mode == 0) {
-      buf_printf(b, "((void)(%s), (void)(", r); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)");
-    } else {
-      buf_printf(b, "(((%s) & sp_bigint_to_int(", r); emit_expr(c, argv[0], b);
-      buf_printf(b, ")) %s 0)", mode == 1 ? "!=" : "==");
-    }
-  } else if (repr_of(c, argv[0]).kind == RK_BOXED || node_num_own_to_int(c, argv[0])) {
+  Repr mask = repr_of(c, argv[0]);
+  if (mask.big || mask.kind == RK_BOXED || node_num_own_to_int(c, argv[0])) {
     buf_printf(b, "sp_int_bits_test_arg(%s, ", r); emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d)", mode);
   } else if (mode == 0) {
@@ -706,9 +684,6 @@ int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                   " sp_FloatArray_push(_t%d, _t%d);"
                   " sp_FloatArray_push(_t%d, (sp_float)(%s)); _t%d; })", o, o, o, ta, o, r, o);
-  } else if (a0 == TY_COMPLEX) {
-    buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b);
-    buf_puts(b, "), (sp_raise_cls(\"RangeError\", \"can't convert Complex into Integer\"), (sp_FloatArray *)0))");
   } else if (a0 != TY_INT && a0 != TY_POLY && a0 != TY_UNKNOWN) {
     int o = ++g_tmp;
     buf_printf(b, "({ sp_float _tc%d = sp_poly_Float(", o); emit_boxed(c, argv[0], b);
@@ -790,69 +765,12 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc == 1 && emit_clamp_not_range(c, x->id, r, argv[0], b)) return 1;
   if (argc == 1) {
     TyKind t0 = repr_as_ty(c, argv[0]);
-    /* a boxed argument: its Range's bounds, at run time, as Integer#clamp reads one */
-    if (t0 == TY_POLY) {
-      Buf cb; memset(&cb, 0, sizeof cb);
-      buf_printf(&cb, "sp_poly_clamp_range_box(sp_box_float(%s), ", r); emit_boxed(c, argv[0], &cb); buf_puts(&cb, ")");
-      if (repr_of(c, x->id).kind == RK_BOXED) buf_puts(b, cb.p);
-      else emit_unbox_text(c, repr_as_ty(c, x->id), cb.p, b);
-      free(cb.p);
-      return 1;
-    }
-    if (t0 == TY_FLOAT_RANGE &&
-        nt_type(nt, nt_paren_single(nt, argv[0])) &&
-        nt_kind(nt, nt_paren_single(nt, argv[0])) != NK_RangeNode) {
-      int tf = ++g_tmp;
-      buf_printf(b, "({ sp_float _t%d = (%s); sp_FloatRange _fr%d = ", tf, r, tf); emit_expr(c, argv[0], b);
-      buf_printf(b, "; sp_box_float(_t%d < _fr%d.first ? _fr%d.first : (_t%d > _fr%d.last ? _fr%d.last : _t%d)); })",
-                 tf, tf, tf, tf, tf, tf, tf);
-      return 1;
-    }
-    if (t0 == TY_RANGE || t0 == TY_FLOAT_RANGE) {
-      int rn3 = nt_paren_single(nt, argv[0]);
-      int is_lit = rn3 >= 0 && nt_kind(nt, rn3) == NK_RangeNode;
-      int flo = is_lit ? nt_ref(nt, rn3, "left") : -1;
-      int fhi = is_lit ? nt_ref(nt, rn3, "right") : -1;
-      int any_f = is_lit && (t0 == TY_FLOAT_RANGE ||
-                             (flo >= 0 && repr_as_ty(c, flo) == TY_FLOAT) ||
-                             (fhi >= 0 && repr_as_ty(c, fhi) == TY_FLOAT));
-      if (any_f) {
-        int excl3 = nt_range_excl(nt, rn3);
-        int tf3 = ++g_tmp, tlo = -1, thi = -1;
-        int lo_f = flo >= 0 && repr_as_ty(c, flo) == TY_FLOAT;
-        int hi_f = fhi >= 0 && repr_as_ty(c, fhi) == TY_FLOAT;
-        buf_printf(b, "({ sp_float _t%d = (%s);", tf3, r);
-        if (flo >= 0) {
-          tlo = ++g_tmp;
-          buf_printf(b, " %s _t%d = ", lo_f ? "sp_float" : "sp_int", tlo);
-          emit_expr(c, flo, b); buf_puts(b, ";");
-        }
-        if (fhi >= 0) {
-          thi = ++g_tmp;
-          buf_printf(b, " %s _t%d = ", hi_f ? "sp_float" : "sp_int", thi);
-          emit_expr(c, fhi, b); buf_puts(b, ";");
-        }
-        if (excl3 && fhi >= 0)
-          buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
-        if (flo >= 0 || fhi >= 0) {
-          int nb = flo >= 0 ? tlo : thi, nf = flo >= 0 ? lo_f : hi_f;
-          buf_printf(b, " if (_t%d != _t%d) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"comparison of Float with %%s failed\", %s(_t%d)));",
-                     tf3, tf3, nf ? "sp_float_to_s" : "sp_int_to_s", nb);
-        }
-        buf_puts(b, " ");
-        if (flo >= 0)
-          buf_printf(b, "(_t%d < (sp_float)_t%d) ? %s(_t%d) : ", tf3, tlo,
-                     lo_f ? "sp_box_float" : "sp_box_int", tlo);
-        if (fhi >= 0)
-          buf_printf(b, "(_t%d > (sp_float)_t%d) ? %s(_t%d) : ", tf3, thi,
-                     hi_f ? "sp_box_float" : "sp_box_int", thi);
-        buf_printf(b, "sp_box_float(_t%d); })", tf3);
-      } else {
-        int tf2 = ++g_tmp, trg2 = ++g_tmp;
-        buf_printf(b, "({ sp_float _t%d = (%s); sp_Range _t%d = ", tf2, r, trg2);
-        emit_expr(c, argv[0], b);
-        buf_printf(b, "; sp_float_clamp_range(_t%d, _t%d); })", tf2, trg2);
-      }
+    if (emit_numeric_clamp_range(c, x->id, r, "sp_box_float", argv[0], b)) return 1;
+    if (t0 == TY_RANGE) {
+      int tf2 = ++g_tmp, trg2 = ++g_tmp;
+      buf_printf(b, "({ sp_float _t%d = (%s); sp_Range _t%d = ", tf2, r, trg2);
+      emit_expr(c, argv[0], b);
+      buf_printf(b, "; sp_float_clamp_range(_t%d, _t%d); })", tf2, trg2);
       return 1;
     }
     return 0;

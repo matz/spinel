@@ -8871,7 +8871,8 @@ static int iwcu_method_sites(Compiler *c, int id, int an, const int *argv, int b
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   *out = NULL;
-  if (method_expr_kind(c, recv) != MK_BOUND) return 0;
+  /* (a local written inside a condition, as a forwarded `&m` is, is of no told kind: the captures it is traced to are) */
+  if (method_expr_kind(c, recv) == MK_UNBOUND) return 0;
   /* (a splatted argument reaches the capture's rest whole: its elements are no evidence of their own here) */
   for (int i = 0; i < an; i++)
     if (nt_kind(nt, argv[i]) == NK_SplatNode) return 0;

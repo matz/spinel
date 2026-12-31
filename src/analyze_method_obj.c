@@ -3645,6 +3645,29 @@ static int bam_widen_stored_array(Compiler *c, const char *sym, int r, TyKind rt
     if (sp_streq(sym, stores[k])) return rt == TY_POLY ? widen_boxed_arrays_of(c, r) : widen_arg_array(c, r);
   return 0;
 }
+/* Is push Method capture id, of an Integer or String Array of type rt, the block of a call that may hand it something
+   else (`["x", nil].each(&strs.method(:push))`)? The typed adapter raised for that, where a call of the Method in
+   sight widens the Array (iwcu_method_sites). A call that yields the elements of an Array of the same type one by
+   one hands it what it holds. */
+static int bam_push_given_other(Compiler *c, int id, TyKind rt) {
+  static const char *const each[] = { "each", "reverse_each", "each_entry", "map", "collect", "select", "filter", "reject", NULL };
+  const NodeTable *nt = c->nt;
+  if (g_infer_optimistic || (rt != TY_INT_ARRAY && rt != TY_STR_ARRAY)) return 0;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, b) {
+    int ex = nt_ref(nt, b, "expression"), *ms, hit = 0;
+    int n = ex >= 0 ? method_recv_nodes(c, ex, &ms) : 0;
+    for (int k = 0; k < n && !hit; k++) hit = ms[k] == id;
+    if (ex >= 0) free(ms);
+    int u = hit ? nt_parents((NodeTable *)nt)[b] : -1;
+    if (u < 0 || nt_kind(nt, u) != NK_CallNode) continue;
+    int r = nt_ref(nt, u, "receiver"), an = 0;
+    TyKind t = r >= 0 ? infer_type(c, r) : TY_POLY;
+    nt_call_args(nt, u, &an);
+    if (t != TY_UNKNOWN && !(an == 0 && str_in(nt_str(nt, u, "name"), each) && (t == rt || (rt == TY_INT_ARRAY && t == TY_RANGE))))
+      return 1;
+  }
+  return 0;
+}
 /* Is the Method of capture id, on a container of type rt, unbound and bound again to a value of another type
    (`[1].method(:first).unbind.bind(["a"])`)? A wrapper that takes its receiver as rt read such a value's storage as
    its own; it takes the receiver boxed instead. With `any`, bound again to a value of any type. */
@@ -3885,8 +3908,10 @@ int desugar_builtin_method_obj(Compiler *c) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     if (r >= 0) changed |= an_bam_widen_literal(c, id);
     rt_of[q] = bam_prescan_recv_type(c, id, r, &reader_of[q]);
-    if (r >= 0 && sp_streq(nt_str(nt, id, "name"), "method") &&
-        bam_widen_stored_array(c, method_sym_arg(c, id), r, rt_of[q])) { mcalls[q] = -1; changed = 1; }
+    const char *msym = r >= 0 && sp_streq(nt_str(nt, id, "name"), "method") ? method_sym_arg(c, id) : NULL;
+    if (msym && (bam_widen_stored_array(c, msym, r, rt_of[q]) ||
+                 (sp_streq(msym, "push") && bam_push_given_other(c, id, rt_of[q]) && widen_arg_array(c, r)))) {
+      mcalls[q] = -1; changed = 1; }
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];

@@ -95,3 +95,27 @@ end
 def letter(b) = print(counted(65).chr, &b)
 letter(nil)
 puts
+
+# a splat beside a block argument only the run time knows
+def spread(l, b)
+  puts(*l, &b)
+  p(*l, &b)
+rescue TypeError => e
+  puts e.message
+end
+def literal(b)
+  print("a", *Listed.new([7, 8]), &b)
+  puts
+rescue TypeError => e
+  puts e.message
+end
+def pairs(b)
+  puts(a: 1, &b)
+rescue TypeError => e
+  puts e.message
+end
+[nil, 5, "s"].each do |b|
+  [Listed.new([1, 2]), [3, 4], nil, 6].each { |l| spread(l, b) }
+  literal(b)
+  pairs(b)
+end

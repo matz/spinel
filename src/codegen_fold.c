@@ -10784,7 +10784,12 @@ static void emit_args_off_self_ex(Compiler *c, const int *argv, int argc, int ra
   for (int i = 0; i < nv; i++) {
     int x = nt_kind(c->nt, vals[i]) == NK_SplatNode ? nt_ref(c->nt, vals[i], "expression") : vals[i];
     int rb = raising && arg_may_raise(c, x) ? 2 : value_rebound(c, vals, ds, nv, i, NULL, 0) || fiber_body_uses_self(c, x);
+    int na = g_argov.n;
     emit_arg_first(c, vals[i], rb, b);
+    /* (a boxed splat's to_a runs where it stands: its uses read the elements) */
+    if (!raising || x == vals[i] || repr_as_ty(c, x) != TY_POLY) continue;
+    if (!arg_ran_first(x, 0)) emit_arg_temp(c, x);
+    emit_splat_copy(c, x, na);
   }
   g_pre = sv_pre;
   free(vals); free(ds);

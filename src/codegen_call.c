@@ -1604,17 +1604,16 @@ int emit_output_block_arg(Compiler *c, int id, Buf *b, int indent) {
   if (cb == CB_BINDS) return 0;
   int an = 0, fe = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
   const int *av = call_args(nt, id, &an);
-  if (cb != CB_RAISE && (!np_operand_pure(c, fe) || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS))) return 0;
+  if (cb != CB_RAISE && !np_operand_pure(c, fe)) return 0;
   CgPre sv = cg_pre_enter(b, indent);
   Buf ck = {0};
   /* (an argument that raises does so ahead of the check) */
   if (cb != CB_RAISE) emit_args_off_self_raising(c, av, an, g_pre);
-  /* (...and a splat of what is no Array runs its to_a) */
+  /* (...and a splat of an object runs its to_a) */
   for (int i = 0; cb == CB_RAISE && i < an; i++) {
     emit_args_off_self_raising(c, av + i, 1, g_pre);
     int x = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
-    TyKind xt = x >= 0 ? repr_as_ty(c, x) : TY_UNKNOWN;
-    if (!ty_is_object(xt) && xt != TY_POLY) continue;
+    if (x < 0 || !ty_is_object(repr_as_ty(c, x))) continue;
     Buf sb = {0};
     emit_splat_operand_array(c, x, &sb);
     emit_indent(g_pre, indent);

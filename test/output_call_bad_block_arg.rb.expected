@@ -48,3 +48,35 @@ no implicit conversion of Integer into Proc
 no implicit conversion of Integer into Proc
 counted
 A
+to_a
+1
+2
+to_a
+1
+2
+3
+4
+3
+4
+
+6
+6
+to_a
+a78
+{a: 1}
+to_a
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+to_a
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+to_a
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc
+to_a
+no implicit conversion of String into Proc
+no implicit conversion of String into Proc

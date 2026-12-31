@@ -16,3 +16,4 @@ true
 c
 c (NoMatchingPatternError)
 "zz": "a" === "zz" does not return true
+"told"

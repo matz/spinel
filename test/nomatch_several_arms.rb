@@ -38,3 +38,17 @@ begin
 rescue => e
   puts e.message
 end
+
+# an object's to_str comes ahead of its to_s, as in raise
+class Told
+  def to_str = "told"
+  def to_s = "shown"
+end
+begin
+  case Told.new
+  in "x" then 1
+  in [1] then 2
+  end
+rescue NoMatchingPatternError => e
+  p e.message
+end

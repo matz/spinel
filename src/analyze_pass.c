@@ -20759,7 +20759,7 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
    ends the generation at the next store or walk. */
 typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } WbasRec;
 /* the walks for a container's stores, each at 4 levels (widen_container_call_stores) */
-enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_INNER, SW_HANDED, SW_COUNT, STORE_LEVELS = 4 };
+enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_WRITES, SW_INNER, SW_HANDED, SW_COUNT, STORE_LEVELS = 4 };
 #define STORE_WALK(walk, level) ((walk) * STORE_LEVELS + (level))
 enum { WBAS_WALKS = 5, WBAS_KINDS = WBAS_WALKS + SW_COUNT * STORE_LEVELS };
 static struct { int cap; WbasRec *rec; } wbas_memo[WBAS_KINDS];
@@ -22880,6 +22880,20 @@ static int widen_hash_default_sources(Compiler *c, int v, TyKind elem, int depth
 }
 static int value_goes_to(const NodeTable *nt, const int *par, int n, int recv);
 static int widen_answer_stores(Compiler *c, int v, TyKind elem, int depth, int level);
+static int widen_once(Compiler *c, int r, TyKind elem, int depth, int level, int walk_id,
+                      int (*walk)(Compiler *, int, TyKind, int, int));
+/* The same for the stores whose receiver is a write of the variable that write `v` is of: `(h ||= []) << a`,
+   `(h || (h = [])) << a` */
+static int widen_write_stores(Compiler *c, int v, TyKind elem, int depth, int level) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  int ch = 0;
+  for (int e = par ? comp_vsite_first_of(c, VS_STORE, v) : -1; e >= 0; e = comp_vsite_next(c, e)) {
+    int w = comp_vsite_node(c, e);
+    if (value_goes_to(nt, par, w, 1) >= 0 && comp_same_variable(c, comp_vsite_var(c, e), v)) ch |= widen_answer_stores(c, w, elem, depth, level);
+  }
+  return ch;
+}
 /* The same for the container the variable read `r` names, by any call in the program whose receiver names it, a `||=`
    of an element, and the default a Hash written to it was made with. */
 static int widen_stored_sources(Compiler *c, int r, TyKind elem, int depth, int level) {
@@ -22897,13 +22911,10 @@ static int widen_stored_sources(Compiler *c, int r, TyKind elem, int depth, int 
       ch |= widen_level_sources(c, nt_ref(nt, w, "value"), elem, depth + 1, level);
     else if (!level) ch |= widen_hash_default_sources(c, nt_ref(nt, w, "value"), elem, depth);
   }
-  /* (and one whose receiver is a write of it: `(h ||= []) << a`, `(h || (h = [])) << a`) */
-  const int *par = nt_parents((NodeTable *)nt);
-  for (int e = par ? comp_vsite_first_of(c, VS_STORE, r) : -1; e >= 0; e = comp_vsite_next(c, e)) {
-    int w = comp_vsite_node(c, e);
-    if (comp_same_variable(c, comp_vsite_var(c, e), r) && value_goes_to(nt, par, w, 1) >= 0) ch |= widen_answer_stores(c, w, elem, depth, level);
-  }
-  return ch;
+  /* (and one whose receiver is a write of it, asked once for all its reads) */
+  int e = comp_vsite_first_of(c, VS_STORE, r);
+  while (e >= 0 && !comp_same_variable(c, comp_vsite_var(c, e), r)) e = comp_vsite_next(c, e);
+  return e >= 0 ? ch | widen_once(c, comp_vsite_node(c, e), elem, depth, level, SW_WRITES, widen_write_stores) : ch;
 }
 /* The first read of the variable that `r` reads: one node for all its reads. */
 static int first_read_of(Compiler *c, int r) {

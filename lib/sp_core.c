@@ -2,6 +2,7 @@
  * libspinel_rt.a. See sp_core.h for the rationale. */
 #include "sp_core.h"
 #include <float.h>
+#include <math.h>
 #include <limits.h>
 #include <string.h>
 #include "sp_alloc.h"   /* sp_str_byte_len: embedded-NUL detection in Integer()/Float() */
@@ -87,37 +88,53 @@ else {
   return v;
 }
 
-/* CRuby rejects a bare 0x prefix in String#to_f before consuming a
-   sign. With a sign, it accepts a hexadecimal prefix and stops at the
-   first invalid byte. Do not pass the trailing text to the reader. */
+static int sp_digit36(int c);
+
+/* String#to_f rejects an unsigned 0x before parsing, but a signed
+   hexadecimal input follows Ruby's digit-by-digit binary rounding.
+   Accumulate the significand near one and apply the exponent once. */
 static double sp_signed_hex_float(const char *start) {
   const char *p = start + 3;
-  if (!isxdigit((unsigned char)*p) && *p != '.') return 0.0;
-  size_t len = 3 + strspn(p, "0123456789abcdefABCDEF._pP+-");
-  char local[128];
-  char *buf = len < sizeof local ? local : malloc(len + 1);
-  if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate memory");
-  memcpy(buf, start, 3);
-  size_t n = 3;
-  for (; p < start + len; p++) {
-    if (*p == '_') {
-      if (!isxdigit((unsigned char)p[-1]) || !isxdigit((unsigned char)p[1])) break;
+  const char *first = p + strspn(p, "0");
+  int fraction = 0, separated = 0;
+  int64_t scale = -4;
+  double value = 0.0, weight = 1.0;
+  if (*p != '.' && !isxdigit((unsigned char)*p)) return 0.0;
+  for (; *p; p++) {
+    if (*p == '.' && !fraction) { fraction = 1; continue; }
+    if (*p == '_' && isxdigit((unsigned char)p[-1]) && isxdigit((unsigned char)p[1])) {
+      separated = 1;
+      continue;
     }
-    else buf[n++] = *p;
+    int digit = sp_digit36((unsigned char)*p);
+    if (digit < 0 || digit >= 16) break;
+    if (digit == 0 && value == 0.0) {
+      if (fraction) scale -= 4;
+      continue;
+    }
+    if (!fraction) scale += 4;
+    value += digit * weight;
+    weight *= 0.0625;
   }
-  buf[n] = 0;
-  locale_t loc = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
-  double value;
-#if defined(__NetBSD__) || defined(__APPLE__)
-  value = loc ? strtod_l(buf, NULL, loc) : strtod(buf, NULL);
-#else
-  locale_t old = loc ? uselocale(loc) : (locale_t)0;
-  value = strtod(buf, NULL);
-  if (old) uselocale(old);
-#endif
-  if (loc) freelocale(loc);
-  if (buf != local) free(buf);
-  return value;
+  if (*p == 'p' || *p == 'P') {
+    p++;
+    int negative = *p == '-';
+    if (negative || *p == '+') p++;
+    if (!isdigit((unsigned char)*p)) return 0.0;
+    int64_t exponent = 0;
+    do {
+      if (exponent <= INT_MAX) exponent = exponent * 10 + (*p - '0');
+      p++;
+      if (*p == '_' && isdigit((unsigned char)p[1])) { separated = 1; p++; }
+    } while (isdigit((unsigned char)*p));
+    scale += negative ? -exponent : exponent;
+  }
+  /* Ruby retries partial input without leading zeros. A zero-only
+     integer part then leaves no digit before a separator or exponent. */
+  if ((*p || separated) && first > start + 3 && *first != '.' && !isxdigit((unsigned char)*first))
+    return 0.0;
+  double result = ldexp(value, scale < INT_MIN ? INT_MIN : scale > INT_MAX ? INT_MAX : (int)scale);
+  return *start == '-' ? -result : result;
 }
 
 /* `String#to_f`: parse a leading float, tolerating `_` between digits as a

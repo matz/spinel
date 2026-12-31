@@ -5010,8 +5010,10 @@ int exc_own_method_name(const char *name, int ar) {
 }
 /* See call_plan.h. */
 int kernel_fn_super_path(const char *uname) {
-  return is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
-         (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
+  /* (of those that read a frame, the ones whose super reads what a call in the def reads) */
+  static const char *const frame[] = { "block_given?", "caller", "caller_locations", NULL };
+  if (is_frame_reading_function(uname)) return str_in(uname, frame);
+  return is_kernel_module_function(uname) && (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
 }
 /* Does a super in class method s for uname reach past the program: no method of the name in the singleton chain (ml),
    nor one the program gives Class, Module, Object or Kernel, whose instance the class is? */
@@ -5078,7 +5080,7 @@ static int behind_reached_from_outside(Compiler *c, const Scope *st, const char 
 static int behind_kernel_fn_takes(Compiler *c, int id, const Scope *s, const char *uname) {
   static const char *const some[] = { "load", "select", "spawn", "system", "trap", NULL };
   static const char *const keyed[] = { "Integer", "Float", "Rational", "Complex", "warn", NULL };
-  if (is_proc_constructor(uname) || sp_streq(uname, "at_exit")) return 0;
+  if (is_proc_constructor(uname) || sp_streq(uname, "at_exit") || is_frame_reading_function(uname)) return 0;
   int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1, nk = 0;
   if (pn >= 0) (void)nt_arr(c->nt, pn, "keywords", &nk);
   if (nk > 0 && !str_in(uname, keyed)) return 0;

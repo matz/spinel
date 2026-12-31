@@ -8648,6 +8648,8 @@ static int proc_off_its_classes(Compiler *c, int id) {
   }
   return 1;
 }
+/* Is call id the proc, lambda or at_exit lower_super_call made of a `super` with a plain block? */
+static int super_made_kernel_call(const NodeTable *nt, int id) { return nt_int(nt, id, "super_kfn", 0); }
 /* Is call id Kernel's proc or lambda, or Proc.new, with nothing but its block? The Proc it answers to a lambda's is the
    block itself. */
 static int block_makes_proc_call(Compiler *c, int id) {
@@ -8656,6 +8658,7 @@ static int block_makes_proc_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   nt_call_args(nt, id, &ac);
   if (!nm || ac > 0 || nt_safe_nav(nt, id)) return 0;
+  if (super_made_kernel_call(nt, id)) return is_proc_constructor(nm);
   if (sp_streq(nm, "proc") || sp_streq(nm, "lambda"))
     return (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL))) &&
            ((!an_user_defines_method_any_side(c, nm) && !ct_method_defined(nt, nm)) || (recv < 0 && proc_off_its_classes(c, id)));
@@ -33048,7 +33051,10 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
        desugar_kernel_recv leaves `Kernel.format(x)` as) */
     arysub_set_call(c, n, kfn ? -1 : self, mn, args, blk);
     nt_mark_builtin_call((NodeTable *)c->nt, n);
-    if (kfn) nt_node_set_int((NodeTable *)c->nt, n, "kernel_recv", 1);
+    if (kfn) {
+      nt_node_set_int((NodeTable *)c->nt, n, "kernel_recv", 1);
+      if (kfn == 2) nt_node_set_int((NodeTable *)c->nt, n, "super_kfn", 1);   /* (into proc, lambda or at_exit) */
+    }
     /* (transform_keys's mapping is a block, as the load lowered a call the
        program wrote with one: this call is made after that) */
     if ((sp_streq(mn, "transform_keys") || sp_streq(mn, "transform_keys!")) && lower_transform_keys_mapping(c, n, 2) &&
@@ -33306,6 +33312,80 @@ static int kfn_kwless_args(Compiler *c, int id, int args, const char **k) {
   for (int i = n0; i < nt->count; i++) c->nscope[i] = c->nscope[id];
   return kn ? arysub_args(c, id, keep, kn) : -1;
 }
+/* Node n, made `raise ::ArgumentError, text` */
+static void super_set_argerr(Compiler *c, int at, int n, int text) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ra[2] = { arysub_node(c, "ConstantPathNode", at), text };
+  if (ra[0] < 0 || ra[1] < 0) return;
+  nt_node_set_str(nt, ra[0], "name", "ArgumentError");
+  arysub_set_call(c, n, -1, "raise", arysub_args(c, at, ra, 2), -1);
+  nt_mark_builtin_call(nt, n);
+}
+/* What the Kernel function name raises with no block, a call that has no other form, or NULL */
+static const char *kfn_blockless_error(const char *name) {
+  return is_proc_constructor(name) ? "tried to create Proc object without a block" : sp_streq(name, "at_exit") ? "called without a block" : NULL;
+}
+static void super_set_blockless(Compiler *c, int at, int n, const char *name) {
+  int t = arysub_node(c, "StringNode", at);
+  if (t < 0) return;
+  nt_node_set_str((NodeTable *)c->nt, t, "content", kfn_blockless_error(name));
+  super_set_argerr(c, at, n, t);
+}
+/* `n = val` in Scope s, n a local of the prefix pre for call id, whose name goes to nm */
+static int super_set_local(Compiler *c, int id, Scope *s, const char *pre, int val, char *nm, size_t cap) {
+  snprintf(nm, cap, "%s%s", pre, comp_node_tag(c, id));
+  scope_local_intern(s, nm);
+  int wr = arysub_node(c, "LocalVariableWriteNode", id);
+  if (wr < 0) return -1;
+  nt_node_set_str((NodeTable *)c->nt, wr, "name", nm); nt_node_set_int((NodeTable *)c->nt, wr, "depth", 0);
+  nt_node_set_ref((NodeTable *)c->nt, wr, "value", val);
+  return wr;
+}
+/* The nodes st, one after another, as one value */
+static int super_seq(Compiler *c, int id, const int *st, int n) {
+  int body = arysub_node(c, "StatementsNode", id), seq = arysub_node(c, "ParenthesesNode", id);
+  nt_node_set_arr((NodeTable *)c->nt, body, "body", st, n);
+  nt_node_set_ref((NodeTable *)c->nt, seq, "body", body);
+  return seq;
+}
+/* `recv.name(arg)` (arg -1: none) as the builtin's own, whatever the program defines */
+static int super_own_call(Compiler *c, int id, int recv, const char *name, int arg) {
+  int n = arysub_new_call(c, id, recv, name, arg >= 0 ? arysub_args(c, id, &arg, 1) : -1, -1);
+  if (n >= 0) nt_mark_builtin_call((NodeTable *)c->nt, n);
+  return n;
+}
+/* `super(a, *b)` into a Kernel function that takes a block alone -> `(n = [a, *b].size; n > 0) ? raise(ArgumentError, ...) :
+   super()`: the id of that last call, or -1. */
+static int super_count_args(Compiler *c, int id, Scope *s, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0;
+  const int *av = nt_arr(nt, args, "arguments", &an);
+  int *el = sp_xmalloc(sizeof *el * (size_t)(an ? an : 1));
+  memcpy(el, av, sizeof *el * (size_t)an);
+  char nm[64];
+  int list = arysub_node(c, "ArrayNode", id), zero = arysub_node(c, "IntegerNode", id), ten = arysub_node(c, "IntegerNode", id);
+  int t0 = arysub_node(c, "StringNode", id), t1 = arysub_node(c, "StringNode", id);
+  int bad = arysub_node(c, "CallNode", id), rest = arysub_node(c, "CallNode", id);
+  nt_node_set_arr(nt, list, "elements", el, an);
+  free(el);
+  int st[2];
+  st[0] = super_set_local(c, id, s, "__sargc", super_own_call(c, id, list, "size", -1), nm, sizeof nm);
+  nt_node_set_int(nt, zero, "value", 0);
+  nt_node_set_int(nt, ten, "value", 10);
+  nt_node_set_str(nt, t0, "content", "wrong number of arguments (given ");
+  nt_node_set_str(nt, t1, "content", ", expected 0)");
+  /* (with its base: a count held boxed, in promote mode, is then written by no to_s of the program's) */
+  int num = super_own_call(c, id, zsuper_read(c, id, nm), "to_s", ten);
+  super_set_argerr(c, id, bad, super_own_call(c, id, super_own_call(c, id, t0, "+", num), "+", t1));
+  st[1] = super_own_call(c, id, zsuper_read(c, id, nm), ">", zero);
+  arysub_set_if(c, id, super_seq(c, id, st, 2), bad, rest);
+  return rest;
+}
+/* Is the block blk of a super in method s none, a literal one or the method's own (by `&` or its parameter)? */
+static int super_block_plain(const NodeTable *nt, int blk, const Scope *s) {
+  int x = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return x < 0 || (nt_kind(nt, x) == NK_LocalVariableReadNode && s->blk_param && nt_str_is(nt, x, "name", s->blk_param));
+}
 /* Node id, a `super` into a builtin (the plan's bowner, or Array's
    initialize), as the builtin's call: mname on self marked builtin_only, with
    args, and the block it passes. init: 1 in initialize, 2 in the class's own
@@ -33316,6 +33396,12 @@ static int kfn_kwless_args(Compiler *c, int id, int args, const char **k) {
    was given (resolve_forwarded_block). `super(&nil)` passes none. */
 static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, int init, int args, int blk, int kfn, int own_block_only) {
   const NodeTable *nt = c->nt;
+  int blocked = kfn && kfn_blockless_error(mname) && super_block_plain(nt, blk, s), given = 0;
+  /* (`super(&x)` of another x into proc or lambda is a call whose block's use is not known) */
+  int takes = kfn && kernel_fn_takes_block(mname) && (blocked || !is_proc_constructor(mname));
+  if (blocked) kfn = 2;
+  if (blocked && args >= 0) nt_arr(nt, args, "arguments", &given);
+  if (given > 0) { id = super_count_args(c, id, s, args); args = -1; }
   /* (`super(**k)` with nothing ahead: Array.new reads an empty one as its argument) */
   if (init == 2 && args >= 0 && comp_ary_is_array_proper(c, s->class_id)) {
     int an = 0;
@@ -33338,7 +33424,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
                    nt_str(nt, bx, "name") && sp_streq(nt_str(nt, bx, "name"), s->blk_param)))
     blk = -1;
   /* (a Kernel function that takes no block leaves a local's unread) */
-  if (kfn && blk >= 0 && !kernel_fn_takes_block(mname) && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+  if (kfn && blk >= 0 && !takes && nt_kind(nt, blk) == NK_BlockArgumentNode &&
       (nt_ref(nt, blk, "expression") < 0 || nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_LocalVariableReadNode)) blk = -1;
   if (blk >= 0) { arysub_super_into(c, id, id, mname, init, args, blk, kfn); return; }
   /* (a Kernel function but loop and the like ignores a block: the call takes none, and so does a
@@ -33361,7 +33447,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
     }
     mtab_leave(c);
   }
-  if ((kfn && !kernel_fn_takes_block(mname)) || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
+  if ((kfn && !takes) || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
     int kwless = kfn ? kfn_kwless_args(c, id, args, &ks) : -2;
     if (kwless == -2) { arysub_super_into(c, id, id, mname, init, args, -1, kfn); return; }
     /* `super(*a, **k)`: an empty `**` passes nothing, any other the Hash */
@@ -33415,7 +33501,8 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   int bg = arysub_node(c, "CallNode", id);
   if (with < 0 || without < 0 || bg < 0) return;
   arysub_super_into(c, id, with, mname, init, args, fwd, kfn);
-  arysub_super_into(c, id, without, mname, init, args, -1, kfn);
+  if (blocked) super_set_blockless(c, id, without, mname);
+  else arysub_super_into(c, id, without, mname, init, args, -1, kfn);
   arysub_set_call(c, bg, -1, "block_given?", -1, -1);
   nt_mark_builtin_call(wnt, bg);
   arysub_set_if(c, id, bg, with, without);

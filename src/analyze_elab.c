@@ -2612,7 +2612,7 @@ static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
 /* cls's history (LR_MAIN: main's, Object's), NULL for a class the record
    does not hold (one registration made after the walk) */
 LrClass *lr_class(LoadRecord *r, int cls) {
-  return cls >= LR_MAIN && cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
+  return cls >= LR_MAIN && cls + 1 < r->ncls && !r->cls[cls + 1].unrecorded ? &r->cls[cls + 1] : NULL;
 }
 
 /* Body node's entry among the bodies in a value (LoadRecord.nb), made when make; NULL for none */
@@ -38964,24 +38964,28 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {
   *n = k ? k->nmix : 0;
   return k ? k->mix : NULL;
 }
-/* `o.extend(M)`: M joins the singleton class register_singleton_defs made for o, after the record, which has no
-   such class at the walk. Recorded as that class's include, so M's defs there are versions of it and read the
-   cells M's visibility words write. */
-void elab_note_singleton_extend(Compiler *c, int cls, int mod, int node, int arg) {
+/* A history for singleton class cls, which register_singleton_defs made after the record: empty, for a link that holds
+   only what the record is then told of. Every other class made since stays not held (lr_class answers NULL), as one
+   with a `def o.x` of its own, which the record cannot tell, must. */
+void elab_hold_singleton(Compiler *c, int cls) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return;
+  int old = r->ncls;
   lr_fit_classes(r, c);
-  LrClass *k = lr_class(r, cls);
+  for (int i = old; i < r->ncls; i++) r->cls[i].unrecorded = 1;
+  if (cls >= 0 && cls + 1 < r->ncls) r->cls[cls + 1].unrecorded = 0;
+}
+/* `o.extend(M)`: M joins the singleton class register_singleton_defs made for o. Recorded as that class's include,
+   so M's defs there are versions of it and read the cells M's visibility words write. */
+void elab_note_singleton_extend(Compiler *c, int cls, int mod, int node, int arg) {
+  elab_hold_singleton(c, cls);
+  LoadRecord *r = c->lrec;
+  LrClass *k = r && r->recorded ? lr_class(r, cls) : NULL;
   if (!k) return;
   k->mix = lr_grow(k->mix, &k->cmix, k->nmix, sizeof *k->mix);
   k->mix[k->nmix++] = (LrMixin){ node, LR_INCLUDE, mod, arg, .applied = 1, .open = -1 };
   r->hgen++;
   lr_chain_invalidate(r, cls, 0);
-}
-/* A history, empty where no extend noted one, for each class made since the record: a link with a `def o.x` or a
-   `class << o` body stands in front of the noted ones, and the chain is read through it */
-void elab_fit_singleton_classes(Compiler *c) {
-  if (c->lrec && c->lrec->recorded) lr_fit_classes(c->lrec, c);
 }
 /* See analyze.h. */
 int elab_class_mixin_repeats(Compiler *c, int cls, int i) {

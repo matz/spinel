@@ -55,3 +55,27 @@ t.extend(Skipped)
 def t.x = 3
 refused { t.a }
 p t.x
+
+# A def on another object's singleton is still the one that answers.
+module Named
+  def who = 1
+  private :who if ARGV.size > 0
+end
+class Parent
+  def who = 11
+end
+class Child < Parent; end
+class Plain; end
+
+u = Child.new
+def u.who = 22
+v = Child.new
+class << v
+  def who = 33
+end
+w = Plain.new
+w.extend(Named)
+p u.who
+p v.who
+p Child.new.who
+p w.who

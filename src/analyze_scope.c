@@ -7656,6 +7656,13 @@ static int sg_module_name_redefined(Compiler *c, int mod, int root) {
   return 0;
 }
 
+/* Does singleton class k have a def of its own, not a module's copy? */
+static int sg_link_has_def(const Compiler *c, int k) {
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && !c->scopes[s].origin_module_ci) return 1;
+  return 0;
+}
+
 /* Do the pending extends over class root leave a method's visibility to the run, with no singleton def over a
    module method's name? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
    1 no, 2 yes). */
@@ -7693,6 +7700,11 @@ static void sg_note_extends(Compiler *c) {
       elab_note_singleton_extend(c, g_sg_ext.v[i].cls, g_sg_ext.v[i].mod, g_sg_ext.v[i].node, g_sg_ext.v[i].arg);
       noted = 1;
     }
+    /* (a link of those objects with no def of its own, a `class << o; include M` body's, is read through to reach the
+       noted ones; one with a def stays not held, as every other singleton class does) */
+    for (int k = 0; noted && k < c->nclasses; k++)
+      if (c->classes[k].is_singleton_of > 0 && takes[sg_link_root(c, k)] == 2 && !sg_link_has_def(c, k))
+        elab_hold_singleton(c, k);
     free(roots);
     free(vis);
     free(takes);
@@ -7700,9 +7712,6 @@ static void sg_note_extends(Compiler *c) {
   free(g_sg_ext.v);
   g_sg_ext.v = NULL;
   g_sg_ext.n = g_sg_ext.cap = 0;
-  /* (a link made after the last one noted, a `def o.x` in front, needs a history to read the chain through; a
-     program with nothing noted keeps the record without them, which reads as not held) */
-  if (noted) elab_fit_singleton_classes(c);
 }
 
 /* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */

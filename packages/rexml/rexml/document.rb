@@ -609,7 +609,11 @@ module REXML
       out
     end
 
-    def length = to_a.length
+    def length
+      count = 0
+      @groups.each { |group| count += group.length }
+      count
+    end
     alias size length
 
     def empty? = @keys.empty?

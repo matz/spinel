@@ -15852,7 +15852,7 @@ static int lr_def_block(Compiler *c, int def);
 static int lr_name_runs_block_now(Compiler *c, const char *name, int self, int other);
 static int lr_def_off_chain(Compiler *c, int def, int self);
 static int lr_def_block_self(Compiler *c, int def, int other);
-static int lr_name_taken_away(const NodeTable *nt, const char *name);
+static int lr_name_taken_away(Compiler *c, const char *name);
 static int lr_block_value(Compiler *c, int x, int def, const char **names, int *nn);
 
 /* When call q, in the body of def node `def`, runs the block the body
@@ -16271,7 +16271,7 @@ static int lr_name_runs_block_now(Compiler *c, const char *name, int self, int o
     if (lr_def_block_self(c, d[i].node, other) <= 0) return 0;
     on++;
   }
-  return on && !lr_name_taken_away(c->nt, name);
+  return on && !lr_name_taken_away(c, name);
 }
 /* Does def node `def` hand its block on: a `&b`, `...` or super in its body? */
 static int lr_def_hands_on(const NodeTable *nt, int def) {
@@ -23091,15 +23091,23 @@ static void lr_rta(Compiler *c) {
   int *hang = r->plan_depth ? sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1)) : NULL;
   if (hang) {
     const int *tp = comp_parent_map(c);
+    /* near[i]: the nearest placed node above an unplaced i, -1 none, -2 not asked yet. A climb leaves its answer on
+       each node it passed, so the nodes of one deep unplaced tree climb it once between them. */
+    int *near = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
+    for (int i = 0; i < n; i++) near[i] = -2;
     for (int i = 0; i < n; i++) {
       hang[i] = -1;
       if ((i < rn && r->at[i] != -2) || t.key[i] >= 0) continue;
-      int a = tp[i];
-      for (int d = 0; a >= 0 && a < n && (a >= rn || r->at[a] == -2) && d < 4096; d++) a = tp[a];
-      if (a < 0 || a >= rn || r->at[a] == -2) continue;
+      int a = i;
+      while (a >= 0 && a < n && (a >= rn || r->at[a] == -2) && near[a] == -2) { near[a] = -1; a = tp[a]; }
+      if (a < 0 || a >= n) a = -1;
+      else if (a >= rn || r->at[a] == -2) a = near[a];
+      if (a < 0) continue;
+      for (int b = i; b != a && (b >= rn || r->at[b] == -2) && near[b] == -1; b = tp[b]) near[b] = a;
       hang[i] = a;
       t.key[i] = nt_kind(c->nt, a) == NK_DefNode ? a : t.key[a];
     }
+    free(near);
   }
   for (int i = 0; i < n; i++)   /* grouped: a def's nodes; the others by their statement */
     t.key[i] = t.key[i] >= 0 ? r->nst + t.key[i] : (i < rn && r->at[i] >= 0) ? r->at[i] : hang && hang[i] >= 0 && r->at[hang[i]] >= 0 ? r->at[hang[i]] : -1;
@@ -26048,31 +26056,43 @@ static int lr_super_uses_block(Compiler *c, const char *name) {
   return 0;
 }
 
+/* The names the n arguments v spell, into the record's taken-away names; one the tree does not spell is any name. */
+static void lr_taken_add(LoadRecord *r, const NodeTable *nt, const int *v, int n) {
+  for (int i = 0; i < n; i++) {
+    const char *s = vis_arg_name(nt, v[i]);
+    if (!s) r->taken.any = 1;
+    else if (!anh_has(&r->taken.names, s)) anh_add(&r->taken.names, s);
+  }
+}
 /* Does the program take a method named `name` away anywhere: an undef, an
    undef_method or a remove_method that names it, or one whose argument the
    tree does not spell? (One sent by name makes the record answer for any
    name: lr_names_take.) Read from the tree, as lr_def_uses_block is: one
    in a method body, which the record holds at no point, may have run
    before any call. */
-static int lr_name_taken_away(const NodeTable *nt, const char *name) {
-  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
-    int n = 0;
-    const int *v = nt_arr(nt, u, "names", &n);
-    for (int i = 0; i < n; i++) {
-      const char *s = vis_arg_name(nt, v[i]);
-      if (!s || sp_streq(s, name)) return 1;
+static int lr_name_taken_away(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  unsigned long edits = nt->edits - nt->int_edits;
+  /* (the names are read once for each state of the tree: a walk of every call at each name asked took most of a
+     large program's analysis) */
+  if (r->taken.nt != nt || r->taken.cnt != nt->count || r->taken.ver != nt->version || r->taken.edits != edits) {
+    anh_free(&r->taken.names);
+    memset(&r->taken, 0, sizeof r->taken);
+    r->taken.nt = nt; r->taken.cnt = nt->count; r->taken.ver = nt->version; r->taken.edits = edits;
+    NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+      int n = 0;
+      const int *v = nt_arr(nt, u, "names", &n);
+      lr_taken_add(r, nt, v, n);
+    }
+    NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      const char *nm = nt_str(nt, k, "name");
+      if (!is_undef_method_name(nm) && !is_remove_method_name(nm)) continue;
+      int n; const int *v = nt_call_args(nt, k, &n);
+      lr_taken_add(r, nt, v, n);
     }
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    const char *nm = nt_str(nt, k, "name");
-    if (!is_undef_method_name(nm) && !is_remove_method_name(nm)) continue;
-    int n; const int *v = nt_call_args(nt, k, &n);
-    for (int i = 0; i < n; i++) {
-      const char *s = vis_arg_name(nt, v[i]);
-      if (!s || sp_streq(s, name)) return 1;
-    }
-  }
-  return 0;
+  return r->taken.any || anh_has(&r->taken.names, name);
 }
 
 /* Does every method a call of `name` may run drop the block it is given:
@@ -26092,7 +26112,7 @@ static int lr_name_drops_block(Compiler *c, const char *name) {
   if (!nd || nd < nn) return 0;
   for (int i = 0; i < nd; i++)
     if (lr_def_uses_block(c->nt, d[i].node, 1)) return 0;
-  return !lr_name_taken_away(c->nt, name);
+  return !lr_name_taken_away(c, name);
 }
 
 /* See analyze.h. */
@@ -39143,6 +39163,7 @@ void elab_free(Compiler *c) {
     fprintf(stderr, "spinel-elab-check: family=\"%s\" asked=%ld differ=%ld\n", r->fam[i].reader, r->fam[i].asked, r->fam[i].differ);
   lr_record_drop(r);
   anh_free_owned(&r->cn_name); anh_free(&r->cn_leaf); free(r->cn_cls);
+  anh_free(&r->taken.names);
   for (int i = 0; i < r->cfirst.n; i++) free(r->cfirst_cs[i].st);
   for (int i = 0; i < r->cregion.n; i++) free(r->cregion_cs[i].st);
   anh_free(&r->cregion); free(r->cregion_cs);

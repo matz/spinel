@@ -373,6 +373,7 @@ struct LoadRecord {
   signed char fin_guard;     /* ...elab_dsend_guards_consts' answer for this index, -1 not asked */
   /* Cached AST-scan portion of lr_plain_head_decls_ok (val: 0 uncached, 1 ok, -1 not ok). */
   struct { int builds, nst, nnames; long entries; const int *at; unsigned ver; unsigned long edits; signed char val; } plain_head_of;
+  struct { const NodeTable *nt; int cnt, any; unsigned ver; unsigned long edits; ANameHash names; } taken;   /* lr_name_taken_away's: the names taken away, any for one not spelled */
   int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
   unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */

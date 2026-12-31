@@ -38,6 +38,13 @@ p [:plain_dup, try_call { Plain.new.dup }]
 module Kernel
   private :itself
 end
+# An unplaced word on String cannot open Integer's lookup chain.
+edit_string = -> { class String; private :itself; end; nil }
+begin
+  p [:before_obj_open_int, 42.itself]
+rescue NoMethodError => e
+  p [:before_obj_open_int, e.name, e.receiver]
+end
 begin
   Plain.new.itself
   p [:before_obj_open, :unexpected]

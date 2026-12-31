@@ -3,6 +3,7 @@
 [:flt_dup, 1.5]
 [:str_dup, "hi"]
 [:plain_dup, [:nme, :dup]]
+[:before_obj_open_int, :itself, 42]
 [:before_obj_open, :nme, :itself]
 [:after_obj_open_int, 42]
 [:after_obj_open_plain, Plain]

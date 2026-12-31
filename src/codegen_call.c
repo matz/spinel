@@ -10628,6 +10628,15 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   if (emit_eq_nil_arm(c, id, nt, recv, argv[0], rt, a0, eq, b)) return 1;
   {
     int scid = cplan_struct_equality(c, id, rt, a0, op);
+    /* (a slot of a Struct's class may hold an instance of one below it, which equals only one of its own class) */
+    if (recv >= 0 && cplan_struct_family_equality(c, id, rt, a0, op)) {
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      if (boxed) buf_puts(b, "sp_box_bool(");
+      buf_puts(b, eq ? "(" : "(!");
+      emit_poly_cmp_ordered(c, op == CVE_STRICT ? "sp_poly_eql" : "sp_poly_rb_equal", recv, argv[0], b);
+      buf_puts(b, boxed ? "))" : ")");
+      return 1;
+    }
     if (scid >= 0) {
       emit_eq_struct_arm(c, id, scid, recv, argv[0], op, eq, b);
       return 1;

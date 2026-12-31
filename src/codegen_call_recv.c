@@ -11983,6 +11983,14 @@ static void emit_data_with(Compiler *c, int id, ClassInfo *sc, int recv, Buf *b,
     return;
   }
   int scid = (int)(sc - c->classes);
+  /* (an object of a class below this one is copied as its own class, which the run tells) */
+  if (data_with_by_class(c, scid)) {
+    int tr = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, "", b);
+    int th = emit_data_with_poly_hash(c, id, wkwh, b);
+    buf_printf(b, " (sp_%s *)sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)).v.p; })", sc->c_name, tr, th);
+    return;
+  }
   int wimi = cplan_hook_target(c, -1, scid, "initialize", NULL);
   int simi = cplan_hook_target(c, id, scid, "initialize", NULL);
   if (simi >= 0 && c->scopes[simi].reachable) {
@@ -12378,6 +12386,15 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     const char *cn = obj_str_cname(c, recv, ty_object_class(rt), is_inspect_name(name));
     if (cn) {
       int want_h = native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id);
+      /* (an object of a class below shows as its own) */
+      if (obj_display_varies(c, recv, ty_object_class(rt), is_inspect_name(name))) {
+        Buf rb = expr_buf(c, recv);
+        if (want_h) buf_puts(b, "sp_String_new_fresh(");
+        emit_obj_display(c, recv, ty_object_class(rt), is_inspect_name(name) ? DISPLAY_INSPECT : DISPLAY_TO_S, rb.p ? rb.p : "NULL", b);
+        if (want_h) buf_puts(b, ")");
+        free(rb.p);
+        *out = 1; return 1;
+      }
       if (!want_h) buf_puts(b, "sp_strbuf_read(");
       buf_printf(b, "%s((sp_%s *)", obj_str_fn(c, recv, ty_object_class(rt), is_inspect_name(name)), cn);
       emit_expr(c, recv, b);

@@ -52,18 +52,6 @@ class Array
     ifnone&.call
   end
 
-  def uniq
-    seen = {}
-    out = []
-    self.each do |e|
-      k = yield(e)
-      next if seen.key?(k)
-      seen[k] = true
-      out << e
-    end
-    out
-  end
-
   # nil when no element goes
   def uniq!
     out = self.uniq { |e| yield(e) }

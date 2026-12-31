@@ -1,0 +1,10 @@
+[Integer, [:to_s]]
+"3"
+[Integer, [:to_i, :to_f]]
+3.0
+[Foo, [:a]]
+[Foo, [:a]]
+1
+[Integer, [:x]]
+[Integer, [1, 2]]
+[Foo, [:y]]

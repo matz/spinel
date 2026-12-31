@@ -1861,7 +1861,7 @@ static char **ct_word_names(const NodeTable *nt, CtEnv *e, int call, int attr, i
 /* Does ct_attr_answer tell what the call effect f stands for answers? */
 static int ct_names_answer(const NodeTable *nt, const CtFx *f) {
   if (f->sg) return 0;
-  return f->k == CT_FX_ATTR ? is_attr_name(f->name) || (nt_is_super_kind(nt_kind(nt, f->site)) && is_class_body_word_name(f->name)) : f->k == CT_FX_DEFINE_METHOD && f->passed;
+  return f->k == CT_FX_ATTR ? is_attr_name(f->name) || (nt_is_super_kind(nt_kind(nt, f->site)) && is_class_body_word_name(f->name) && !is_method_removal_name(f->name)) : f->k == CT_FX_DEFINE_METHOD && f->passed;
 }
 /* What the word of effect f answers: the Array of Symbols of an attr_*, each name's reader and writer; the name
    alias_method and define_method make; nil for private_constant */

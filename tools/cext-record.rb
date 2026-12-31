@@ -29,8 +29,15 @@ module CextRecord
             strcmp strncmp strcpy strncpy strcat strchr strrchr strstr
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
-            __chkstk_darwin].freeze
+            __chkstk_darwin in6addr_any in6addr_loopback].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
+  # Optimizers substitute these for operations such as memcmp and memset.
+  # Leave platform-specific names available to extension libraries elsewhere.
+  LIBC_HELPERS = [
+    *%w[bcmp bzero stpcpy __stpcpy_chk],
+    *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
+    *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux")),
+  ].freeze
   # Match C tokens after preprocessing, not source-text strings/comments.
   TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*|[^\s]/m
   module_function
@@ -150,7 +157,8 @@ module CextRecord
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
-    rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
+    rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
+    rb_gc_adjust_memory_usage
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
     rb_range_new rb_range_values
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
@@ -334,6 +342,7 @@ module CextRecord
     File.delete(temp) if temp && File.exist?(temp)
   end
 
+  CXX = %w[.cc .cpp .cxx].freeze
   ASSEMBLY = %w[.S .s].freeze
   # Ruby's C API and the bridge's: an assembly source calling these would hide the call from the scanner.
   RUBY_API = /\A(?:rb_|ruby_|sp_|onig)/
@@ -343,16 +352,27 @@ module CextRecord
   end
 
   def source?(path)
-    File.file?(path) && (File.extname(path) == '.c' || assembly?(path))
+    File.file?(path) && (File.extname(path) == '.c' || cxx?(path) || assembly?(path))
   end
 
-  # Not C's -std for an assembly source: the assembler-with-cpp driver rejects it.
-  def source_flags(path, flags)
-    assembly?(path) ? flags.reject { |flag| flag.start_with?('-std=') } : flags
+  def cxx?(path)
+    CXX.include?(File.extname(path))
+  end
+
+  # In the absence of CXX the configured driver selects C++ by filename.
+  def cxx_compiler(compiler)
+    named = Shellwords.split(ENV.fetch('CXX', ''))
+    named.empty? ? compiler : named
+  end
+
+  def compile_with(compiler, path, flags)
+    compiler = cxx_compiler(compiler) if cxx?(path)
+    flags = flags.reject { |flag| flag.start_with?('-std=') } if cxx?(path) || assembly?(path)
+    compiler + flags
   end
 
   def validate_flags(flags)
-    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|99|11|17|18|23)|-O[0-3sg]|-g(?:gdb)?[0-3]?|-pipe|-pthread|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|no-strict-aliasing|no-strict-overflow|wrapv|no-omit-frame-pointer|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
+    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|9x|99|1x|11|17|18|2x|23)|-O[0-3sg]?|-g(?:gdb)?[0-3]?|-pipe|-pthread|-pedantic|-f(?:(?:un)?signed-char|(?:function|data)-sections|PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|no-strict-aliasing|no-strict-overflow|wrapv|no-omit-frame-pointer|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
     raise Refusal, "unsupported C extension compiler flag" unless flags.all? { |flag| flag.match?(safe) }
     flags
   end
@@ -499,9 +519,10 @@ module CextRecord
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
         obj = File.join(dir, "extension#{i}.o")
+        compile = compile_with(compiler, source, flags)
         if assembly?(source)
           # Not scanned: machine code names no Ruby method, and nm below refuses one that calls Ruby's C API.
-          command(*compiler, *source_flags(source, flags), "-c", source, "-o", obj)
+          command(*compile, "-c", source, "-o", obj)
           called = command("nm", "-u", "-P", obj).lines.map { |line| line.split.first.to_s }
           called = called.map { |sym| sym.delete_prefix("_") } if RUBY_PLATFORM.include?("darwin")
           ruby = called.grep(RUBY_API)
@@ -509,7 +530,7 @@ module CextRecord
           objects << obj
           next
         end
-        preprocessed=command(*compiler,*flags,"-E",source)
+        preprocessed=command(*compile,"-E",source)
         tokens=preprocessed.scan(TOKEN)
         callable.concat(callable_symbols(tokens))
         ids, argc, bridge = scan(preprocessed)
@@ -520,7 +541,7 @@ module CextRecord
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
-        command(*compiler, *flags, "-c", source, "-o", obj)
+        command(*compile, "-c", source, "-o", obj)
         objects << obj
       end
       rec = File.join(dir, "recorder.o")
@@ -544,7 +565,7 @@ module CextRecord
         end
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
-      unknown = (undefined.uniq - defined - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
+      unknown = (undefined.uniq - defined - LIBC - LIBC_HELPERS - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
       imports=[]; links=[]; record_objects=objects
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
@@ -572,7 +593,10 @@ module CextRecord
       exe = File.join(dir, "record")
       archive = File.join(dir, "libspinel_cext_rec.a")
       command("ar", "rcs", archive, rec)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, *record_objects, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      # Match the program's archive link so an unrelated object defining main stays out.
+      recorded = File.join(dir, "recorded.a")
+      command("ar", "rcs", recorded, *record_objects)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -618,8 +642,11 @@ module CextRecord
       manifest["host"] = host_facts(undefined.uniq - own, paths, host_open, computed_ids, constructors)
       ruby = render(manifest)
       if object_archive
-        extension_archive = File.join(dir, "extension.a")
-        command("ar", "rcs", extension_archive, *objects)
+        extension_archive = recorded
+        unless record_objects.equal?(objects)
+          extension_archive = File.join(dir, "extension.a")
+          command("ar", "rcs", extension_archive, *objects)
+        end
         write_atomic(object_archive, File.binread(extension_archive))
       end
       write_atomic(declarations, ruby) if declarations

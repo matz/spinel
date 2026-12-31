@@ -1,0 +1,8 @@
+[[32, 65, 32, 32], "US-ASCII"]
+[[46, 46, 65], "US-ASCII"]
+[[65, 195, 169, 195, 169], "UTF-8"]
+[[195, 65, 195, 169], "ASCII-8BIT"]
+[[32, 195, 169, 32], "US-ASCII"]
+[[97, 195, 169, 195], "US-ASCII"]
+[[195, 195, 169], "US-ASCII"]
+incompatible character encodings: US-ASCII and UTF-8

@@ -140,7 +140,7 @@ static struct {
 } fx_name_cache[1024];
 
 static inline sp_sym fx_name_sym(const char *name) {
-  size_t h = ((uintptr_t)name >> 3) & 1023;
+  size_t h = ((uintptr_t)name ^ (uintptr_t)name >> 10) & 1023;
   if (fx_name_cache[h].p == name) return fx_name_cache[h].s;
   sp_sym s = sp_sym_intern(name);
   if (sp_sym_to_s(s) == name) {
@@ -868,6 +868,12 @@ static int fx_keyword_literal(const pm_node_t *n) {
   }
 }
 
+/* Does an empty `**h` still give `**k` something of h: its class, that of a
+   script, or its ivars? */
+static int fx_kw_kept(sp_RbVal h) {
+  return h.tag == SP_TAG_OBJ && h.v.p && (fx_hashsub_of(h) || sp_ivtbl_get(h.v.p));
+}
+
 /* Binds the keyword parameters from the Hash kw (nil for none): each
    keyword, then **rest. A missing required keyword and an unknown key
    raise ArgumentError, as CRuby does. */
@@ -913,6 +919,7 @@ static sp_PolyArray *fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps
     sp_RbVal k = h->keys[h->order[i]];
     if (!sp_PolyArray_include(used, k)) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
   }
+  if (!own && h) sp_bivar_copy(kw, sp_box_obj(rest, SP_BUILTIN_POLY_POLY_HASH));   /* (as `**h` alone gave them) */
   const pm_node_t *kr = ps->keyword_rest;
   if (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE)) {
     pm_constant_id_t rn = ((const pm_keyword_rest_parameter_node_t *)kr)->name;
@@ -1167,8 +1174,23 @@ static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
 
+/* Object#<=> returns 0 for the same object or an equal one, else nil. */
+static sp_RbVal fx_object_cmp(sp_RbVal self, int argc, sp_RbVal *argv) {
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  int same = self.tag == argv[0].tag && self.cls_id == argv[0].cls_id && self.v.i == argv[0].v.i;
+  return same || sp_poly_truthy(fx_send(self, "==", 1, argv)) ? sp_box_int(0) : sp_box_nil();
+}
+
 static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   return fx_invoke_at(m, NULL, self, argc, argv, blk);
+}
+
+static int fx_singleton_query(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (name[0] != 's') return 0;
+  int methods = !strcmp(name, "singleton_methods");
+  if (!methods && strcmp(name, "singleton_class")) return 0;
+  if (argc > methods) fx_arity_error(argc, 0, methods, 0);
+  return fx_singleton_core(r, name, argc, argv, NULL, out);
 }
 
 /* Calls the method m. at is the entry of the ancestors where a super found
@@ -1204,6 +1226,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       if (argc != 1) fx_arity_error(argc, 1, 0, 0);
       return sp_box_nil();
     }
+    if (fx_singleton_query(self, name, argc, argv, &out)) return out;
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
     if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
         fx_singleton_core(self, name, argc, argv, blk, &out))
@@ -1218,11 +1241,16 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       fx_comparable_eq(self, argv[0], &out);
       return out;
     }
+    if (!strcmp(name, "<=>") && fx_is_fx_object(self)) return fx_object_cmp(self, argc, argv);
     /* an alias of an operator of Comparable, from the <=> of the program */
     if (!m->bound_mod && argc == 1 && fx_is_fx_object(self) &&
         (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
         fx_find_method(fx_lookup_class(self), sp_sym_intern("<=>")) && fx_comparable(name, self, argv[0], &out))
       return out;
+    if (!strcmp(name, "hash") && fx_is_fx_object(self) && !fx_record_of(fx_class_of(self))) {
+      if (argc) fx_arity_error(argc, 0, 0, 0);
+      return sp_box_int(fx_identity_hash(self));
+    }
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
     if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||
@@ -1230,6 +1258,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
                                     fx_object_core(self, name, argc, argv, &out)
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
       return out;
+    if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum_b(self, argc, argv, blk);
     /* a function of Kernel (puts, format, ...) under an alias */
     const int no_blk = !blk || fx_kernel_drops_block(name);
     if (no_blk && fx_kernel(name, argc, argv, &out)) return out;
@@ -1344,7 +1373,10 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   if (!b->node) {
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
     if (argc == 1) L.kwhash = NULL;
-    return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, mblk, 2, NULL);
+    sp_RbVal result;
+    if (!mblk && !L.kwhash && fx_fast_call(argv[0], b->sym, argc - 1, argv + 1, &result)) return result;
+    /* A Symbol block calls a public method. The receiver supplies the builtin backtrace frame. */
+    return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, mblk, 2, argv);
   }
   /* a home on the heap outlives its scope; one on the C stack does not */
   FxFrame *h = b->home;
@@ -1567,6 +1599,7 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     definee = k->attached;
     sdefs = 1;
   }
+  L.kwnone = NULL;   /* (CRuby's instance_exec drops an empty `**h`) */
   *out = fx_yield_in(blk, exec ? argc : 1, exec ? argv : &self, 0, &self, definee, sdefs, NULL, NULL);
   return 1;
 }
@@ -1579,6 +1612,7 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
    the class. mblk goes to the block parameter of b. */
 static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int mod, int argc, sp_RbVal *argv,
                                   const FxBlock *mblk) {
+  L.kwnone = NULL;   /* (CRuby's instance_exec drops an empty `**h`) */
   FxClass *k = fx_class_value(*r);
   FxClass *definee = k ? k : fx_class_of(*r);
   int sdefs = mod && k ? 0 : k ? 4 : 3;
@@ -1615,12 +1649,19 @@ static sp_RbVal fx_native_block_step(void *ctx, int argc, sp_RbVal *argv) {
   SP_GC_ROOT(blk);
   /* what the last argument is, for the keyword parameters of the block
      (_sp_proc_kwpos): 2 keywords, 1 a positional argument */
-  const int kw = !argc ? 0 : fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash ? 2 : 1;
+  int kw = !argc ? 0 : fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash ? 2 : 1;
+  sp_RbVal none = sp_box_nil();   /* the empty `**h` of the call */
+  if (L.kwnone && kw != 2) {
+    none = sp_box_obj((void *)L.kwnone, SP_BUILTIN_POLY_POLY_HASH);
+    kw = 3;
+  }
+  SP_GC_ROOT_RBVAL(none);
+  L.kwnone = NULL;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
   sp_RbVal r = sp_box_nil();
-  FX_UNLOCKED_ROOT({ sp_proc_call_spread(blk, sp_box_poly_array(a), kw); r = _sp_proc_poly_ret; },
+  FX_UNLOCKED_ROOT({ sp_proc_call_spread(blk, sp_box_poly_array(a), kw == 3 ? sp_kw_none_give(3, none) : kw); r = _sp_proc_poly_ret; },
                    SP_GC_ROOT_RBVAL(r));
   return r;
 }
@@ -1661,9 +1702,10 @@ static FxProc *fx_proc_dup(FxProc *src) {
    last argument is keywords (kw is 2, _sp_proc_kwpos) and with the block
    of the caller (blk, or NULL for none). A jump that the call leaves
    pending goes to *ctl. */
-static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, const sp_RbVal *self,
-                                int mod, FxCtl *ctl) {
+static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, sp_RbVal none, const FxBlock *blk,
+                                const sp_RbVal *self, int mod, FxCtl *ctl) {
   L.kwhash = kw == 2 && argc > 0 && fx_is_hash(argv[argc - 1]) ? argv[argc - 1].v.p : NULL;
+  L.kwnone = !self && fx_kw_kept(none) ? none.v.p : NULL;   /* (instance_exec gives a plain Hash, as in CRuby) */
   /* self: the receiver of a compiled instance_eval or instance_exec, or
      NULL */
   sp_RbVal r = self ? fx_yield_instance(&p->b, self, mod, argc, argv, blk) : fx_yield_xb(&p->b, argc, argv, blk);
@@ -1702,6 +1744,8 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   const int mod = sp_ie_class_take();
   sp_RbVal iself = sp_ie_rself(sp_box_nil());
   SP_GC_ROOT_RBVAL(iself);  const int kw = _sp_proc_kwpos;
+  sp_RbVal none = kw == 4 ? _sp_proc_kwnone : sp_box_nil();
+  SP_GC_ROOT_RBVAL(none);
   _sp_proc_kwpos = 0;
   /* the block of the call, which the next call of a Proc replaces */
   sp_Proc *nblk = _sp_proc_blk;
@@ -1740,7 +1784,7 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;
-  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, bound ? &iself : NULL, mod, &ctl));
+  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, none, blk, bound ? &iself : NULL, mod, &ctl));
   if (ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
   if (ctl != FX_CTL_NONE) sp_raise_cls("LocalJumpError", "break from proc-closure");
   sp_proc_ret_set(r);
@@ -2028,7 +2072,7 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
     }
   }
   L.kwnone = NULL;
-  if (none.tag != SP_TAG_NIL && fx_hashsub_of(none)) {
+  if (fx_kw_kept(none)) {
     sp_PolyArray_push(out, none);
     L.kwnone = none.v.p;
   }
@@ -3040,14 +3084,19 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
                               : ((const pm_optional_keyword_parameter_node_t *)p)->name;
     sp_PolyPolyHash_set(h, sp_box_sym(fx_sym(name)), *fx_local(f, n, name, 0));
   }
+  if (!own) {
+    sp_RbVal hv = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+    sp_bivar_copy(kwrest, hv);
+    kwrest = hv;
+  }
   if (h->len == 0) {
-    if (own) {
+    if (fx_kw_kept(kwrest)) {
       sp_PolyArray_push(out, kwrest);
       L.kwnone = kwrest.v.p;
     }
     return NULL;
   }
-  sp_PolyArray_push(out, own ? kwrest : sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
+  sp_PolyArray_push(out, kwrest);
   return own ? kwrest.v.p : (void *)h;
 }
 
@@ -3211,6 +3260,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       m->owner != L.object && !fx_super_has(f, name) && !fx_builtin_above(m->owner->name, name))
     return fx_super_missing(f->self, name, argc, argv, blk);
   /* Kernel#require_relative goes by the file that holds the super */
+  if ((!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) && fx_super_has(f, name))
+    return fx_to_enum_b(f->self, argc, argv, blk);
   if (!strcmp(name, "require_relative") && fx_super_has(f, name)) {
     if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     if (fx_load_call(n, f->self, 1, name, argc, argv, &out)) return out;
@@ -3222,6 +3273,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
   if (fx_is_fx_object(f->self)) {
+    /* Comparable must occur after the method that calls super. */
+    if (argc == 1 && (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") ||
+                      !strcmp(name, ">=") || !strcmp(name, "=="))) {
+      const FxClass *k = fx_lookup_class(f->self), *cmp = fx_builtin("Comparable");
+      for (const FxEntry *e = fx_super_start(k, m, f->entry, f->gen); e; e = fx_entry_up(e))
+        if (!e->bare && e->mod == cmp && fx_comparable(name, f->self, argv[0], &out)) return out;
+    }
     /* a Struct's or a Data's own method (each, to_a, select, ...) reads the members; the names of Enumerable alone
        go over the each of the object */
     /* (a Data that includes Enumerable answers to_h from Enumerable, which comes before Data's own) */
@@ -3235,6 +3293,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       if (argc) fx_arity_error(argc, 0, 0, 0);
       return sp_box_int(fx_identity_hash(f->self));
     }
+    if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
+        fx_super_has(f, name) && fx_singleton_core(f->self, name, argc, argv, blk, &out))
+      return out;
     /* a method of Enumerable, over the each of the object */
     if (fx_enum_core(f->self, name, argc, argv, blk, &out)) return out;
     /* (a record whose class has no each of the program: the members) */
@@ -3329,13 +3390,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
        !strcmp(name, "singleton_method_undefined")))
     return sp_box_nil();
-  /* Object#<=>: 0 for the same object or an equal one, else nil */
-  if (!strcmp(name, "<=>") && fx_super_has(f, name)) {
-    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
-    int same = sp_poly_truthy(fx_send(f->self, "equal?", 1, argv)) || sp_poly_truthy(fx_send(f->self, "==", 1, argv));
-    return same ? sp_box_int(0) : sp_box_nil();
-  }
+  if (!strcmp(name, "<=>") && fx_super_has(f, name)) return fx_object_cmp(f->self, argc, argv);
   if (fx_super_has(f, name)) {
+    if (fx_singleton_query(f->self, name, argc, argv, &out)) return out;
     /* a builtin method that Fluxpinel lacks */
     fx_trace_missing("super#", name, argc);
     fx_no_super(f->self, name, argc, argv);
@@ -4114,8 +4171,7 @@ static sp_RbVal fx_new_string_like(const char *src, const uint8_t *p, size_t len
 typedef struct {
   uint64_t hash;
   size_t len;
-  uint8_t *bytes;
-  sp_RbVal str;
+  sp_RbVal str;   /* the frozen String supplies the key bytes */
 } FxLit;
 static struct {
   FxLit *v;
@@ -4131,7 +4187,8 @@ static uint64_t fx_lit_hash(const uint8_t *p, size_t len) {
 static FxLit *fx_lit_slot(FxLit *v, size_t cap, uint64_t h, const uint8_t *p, size_t len) {
   for (size_t i = (size_t)h & (cap - 1);; i = (i + 1) & (cap - 1)) {
     FxLit *e = &v[i];
-    if (!e->bytes || (e->hash == h && e->len == len && memcmp(e->bytes, p, len) == 0)) return e;
+    if (!sp_rbval_is_string(e->str) ||
+        (e->hash == h && e->len == len && memcmp(sp_rbval_string_bytes(e->str), p, len) == 0)) return e;
   }
 }
 
@@ -4139,14 +4196,16 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
   uint64_t h = fx_lit_hash(p, len);
   if (fx_lits.cap) {
     const FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
-    if (e->bytes) return e->str;
+    if (sp_rbval_is_string(e->str)) return e->str;
   }
   if ((fx_lits.n + 1) * 2 > fx_lits.cap) {
     size_t cap = fx_lits.cap ? fx_lits.cap * 2 : 256;
     FxLit *v = calloc(cap, sizeof *v);
+    if (!v) sp_oom_die();
     for (size_t i = 0; i < fx_lits.cap; i++) {
       const FxLit *o = &fx_lits.v[i];
-      if (o->bytes) *fx_lit_slot(v, cap, o->hash, o->bytes, o->len) = *o;
+      if (sp_rbval_is_string(o->str))
+        *fx_lit_slot(v, cap, o->hash, (const uint8_t *)sp_rbval_string_bytes(o->str), o->len) = *o;
     }
     FxLit *old = fx_lits.v;
     fx_lits.v = v;
@@ -4159,8 +4218,6 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
   FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
   e->hash = h;
   e->len = len;
-  e->bytes = malloc(len + 1);   /* never NULL for len 0: it marks a used slot */
-  if (len) memcpy(e->bytes, p, len);
   e->str = str;
   fx_lits.n++;
   return str;
@@ -4186,7 +4243,7 @@ static sp_RbVal fx_binary_literal(const pm_string_t *s) {
 /* The collector keeps the Strings of the table (fx_hook_mark). */
 static void fx_lit_mark(void) {
   for (size_t i = 0; i < fx_lits.cap; i++)
-    if (fx_lits.v[i].bytes) sp_mark_rbval(fx_lits.v[i].str);
+    if (sp_rbval_is_string(fx_lits.v[i].str)) sp_mark_rbval(fx_lits.v[i].str);
 }
 
 /* v is the String that String#-@ answers for its text, in the table of
@@ -4295,6 +4352,7 @@ static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts, int kw) {
       sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
       if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
       for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
+      if (kw && elts->size == 1) sp_bivar_copy(v, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));   /* and its ivars */
       continue;
     }
     const pm_assoc_node_t *a = (const pm_assoc_node_t *)e;
@@ -6020,7 +6078,13 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_GLOBAL_VARIABLE_READ_NODE: {
     /* $!: the exception that a rescue handles; $~: the last match; an
        alias of either reads the same */
-    const char *g = fx_gvar_canon(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)));
+    sp_sym s = fx_sym(((const pm_global_variable_read_node_t *)n)->name);
+    const FxConst *slot = fx_gvar_cached(n, s);
+    if (slot) {
+      if (SP_UNLIKELY(slot->value.v.p == fx_lp.key)) fx_load_path_touch();
+      return slot->value;
+    }
+    const char *g = fx_gvar_canon(sp_sym_to_s(s));
     if (!strcmp(g, "$~")) return fx_re_last();
     if (strcmp(g, "$!")) return fx_gvar_eval(f, n);
     /* nil while a kill unwinds the thread (sp_errinfo) */

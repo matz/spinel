@@ -13,8 +13,7 @@ The file is only `alias $NEW $special` lines. The front end resolves an alias
 of a special global at parse time (`sp_gvar_alias_collect`,
 src/spinel_parse.c): a read of `$NEW` is the node `$special` would have been.
 
-Spinel refuses to read `$@`, `$\`, `$.`, `$>`, `$<` and `$*` today, so
-their English names (`$ERROR_POSITION`, `$ORS` / `$OUTPUT_RECORD_SEPARATOR`,
-`$NR` / `$INPUT_LINE_NUMBER`, `$DEFAULT_OUTPUT`, `$DEFAULT_INPUT`, `$ARGV`)
-are refused at the read the same way. They are not a silent nil.
+Every name reads its special as CRuby does, `$ERROR_POSITION` (`$@`),
+`$NR` / `$INPUT_LINE_NUMBER` (`$.`), `$DEFAULT_OUTPUT` (`$>`, which is
+`$stdout`) and `$DEFAULT_INPUT` (`$<`, ARGF) among them.
 

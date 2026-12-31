@@ -81,3 +81,6 @@ end
 check_exc(1)
 check_exc(2)
 check_exc(0)
+
+# A literal nil follows the same visibility words as a nullable receiver.
+p [nil.respond_to?(:to_a), nil.respond_to?(:to_a, true), nil.respond_to?(:puts)]

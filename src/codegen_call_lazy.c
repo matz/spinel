@@ -335,10 +335,10 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
   while (cur >= 0 && nt_kind(nt, cur) == NK_CallNode) {
     const char *nm = nt_str(nt, cur, "name");
     if (!nm) return 0;
-    if (sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) { lazy_src = nt_paren_single(c->nt, nt_ref(nt, cur, "receiver")); break; }
+    if (is_lazy_name(nm) && nt_ref(nt, cur, "block") < 0) { lazy_src = nt_paren_single(c->nt, nt_ref(nt, cur, "receiver")); break; }
     int blk = nt_ref(nt, cur, "block");
     if (nops >= 32) return 0;
-    if ((is_take_drop(nm)) && blk < 0) {
+    if (is_take_drop(nm) && blk < 0) {
       int ar = nt_ref(nt, cur, "arguments"); int ac = 0; const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &ac) : NULL;
       if (ac != 1 || !av) return 0;
       ops[nops].kind = sp_streq(nm, "take") ? LK_TAKE : LK_DROP; ops[nops].arg = av[0]; nops++;
@@ -436,7 +436,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
 int emit_lazy_class_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !sp_streq(nm, "class") || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!nm || !is_class_query(nm) || nt_ref(nt, id, "block") >= 0) return 0;
   { int ar = nt_ref(nt, id, "arguments"); int ac = 0;
     if (ar >= 0) nt_arr(nt, ar, "arguments", &ac);
     if (ac != 0) return 0; }
@@ -626,7 +626,7 @@ static int lazy_pipe_collect_ops(LazyPipeCtx *P, int recv) {
   while (cur >= 0 && nt_kind(nt, cur) == NK_CallNode) {
     const char *nm = nt_str(nt, cur, "name");
     if (!nm) return 0;
-    if (sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) {
+    if (is_lazy_name(nm) && nt_ref(nt, cur, "block") < 0) {
       int lrcv = nt_paren_single(nt, nt_ref(nt, cur, "receiver"));
       /* re-lazy on an already-lazy chain (`...lazy.each_cons(2).lazy.select`)
          is transparent: keep walking the underlying chain (#3318) */
@@ -652,10 +652,10 @@ static int lazy_pipe_collect_ops(LazyPipeCtx *P, int recv) {
        its block's answer) it has not passed before; zip pairs each element
        with the next of each argument's own walk (arg: the call, its
        arguments read at the emission) */
-    else if ((sp_streq(nm, "compact") || sp_streq(nm, "uniq") || sp_streq(nm, "zip")) &&
+    else if ((sp_streq(nm, "compact") || sp_streq(nm, "uniq") || is_zip_name(nm)) &&
              (sp_streq(nm, "uniq") || nt_ref(nt, cur, "block") < 0)) {
       int zc; const int *zv = nt_call_args(nt, cur, &zc);
-      if (P->nops >= 16 || (!sp_streq(nm, "zip") && zc > 0)) return 0;
+      if (P->nops >= 16 || (!is_zip_name(nm) && zc > 0)) return 0;
       for (int k = 0; k < zc; k++)
         if (!zv || nt_kind(nt, zv[k]) == NK_SplatNode || nt_kind(nt, zv[k]) == NK_BlockArgumentNode) return 0;
       int ub = nt_ref(nt, cur, "block");

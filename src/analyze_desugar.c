@@ -33804,6 +33804,19 @@ static int ee_reopens_walk(Compiler *c, const NodeTable *nt, const char *name) {
   }
   return 0;
 }
+/* What a twin's each takes and hands on (`K.to_a(5)` walks `K.each(5)`): nothing, unless an each of the program's has
+   parameters; keywords only where one names some. */
+static const char *ee_each_params(const NodeTable *nt) {
+  const char *ps = "";
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int pn = nt_str_is(nt, d, "name", "each") && !nt_int(nt, d, "node_bi", 0) ? nt_ref(nt, d, "parameters") : -1, kn = 0;
+    if (pn < 0) continue;
+    nt_arr(nt, pn, "keywords", &kn);
+    if (kn > 0 || nt_ref(nt, pn, "keyword_rest") >= 0) return "(*a, **k)";
+    ps = "(*a)";
+  }
+  return ps;
+}
 int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
@@ -34094,6 +34107,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   /* then the twins, each the first statements of its class's first body:
      only where a call asks for one, as a class that never calls them need
      not define #each */
+  const char *each_params = ee_each_params(nt);
   for (int i = 0; i < nv; i++) {
     if (!v[i].in_set || !v[i].used) continue;
     char path[512];
@@ -34101,7 +34115,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     size_t pl = strlen(path);
     if (pl >= 2) path[pl - 2] = 0;   /* the key's trailing "::" */
     Buf text; memset(&text, 0, sizeof text);
-    buf_printf(&text, "class %s\n  include Enumerable\n  def each\n    %s.each { |*x| yield(*x) }\n  end\n", twin, path);
+    buf_printf(&text, "class %s\n  include Enumerable\n  def each%s\n    %s.each%s { |*x| yield(*x) }\n  end\n", twin, each_params, path, each_params);
     for (int q = 0; q < NSELF; q++)
       if (self_wanted[q])
         buf_printf(&text, "  def %s(%s, &b)\n    return super unless b\n    r = super\n    r.equal?(self) ? %s : r\n  end\n", answers_self[q], self_params[q], path);

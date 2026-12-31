@@ -6504,21 +6504,3 @@ spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [promote] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class method 'title' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass.rb:11: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass.rb:11: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_statement.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass_statement.rb:6: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_statement.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass_statement.rb:6: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_when.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_when.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written

@@ -1035,7 +1035,7 @@ static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *arg
 static struct {
   int ready;
   sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
-    length;
+    length, pop, shift;
 } fx_ops;
 
 /* The kinds of receiver of fx_fast_call, with the names that it answers
@@ -1049,7 +1049,7 @@ static const struct {
   { "Integer", { "[]", "==", "===", "+", "-", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=", "!=", "*", "/", "%" } },
   { "Float", { "+", "-", "*", "/", "<", "<=", ">", ">=" } },
   { "Symbol", { "==", "===" } },
-  { "Array", { "size", "length", "[]", "[]=", "<<" } },
+  { "Array", { "size", "length", "[]", "[]=", "<<", "pop", "shift" } },
   { "Hash", { "[]" } },
   { "String", { "<<" } },
 };
@@ -1079,6 +1079,8 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.push = sp_sym_intern("<<");
   fx_ops.size = sp_sym_intern("size");
   fx_ops.length = sp_sym_intern("length");
+  fx_ops.pop = sp_sym_intern("pop");
+  fx_ops.shift = sp_sym_intern("shift");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
   fx_ops.ready = 1;
@@ -1132,7 +1134,7 @@ static inline int fx_plain_array(sp_RbVal r) {
    fx_builtin_call:
    - the operators of two Integers or two Floats, and Integer#[]
    - == and === of two Symbols
-   - Array#[] and #[]= with an Integer index, Array#<<, size and length
+   - Array#[] and #[]= with an Integer index, Array#<<, size, length, pop and shift
    - Hash#[]
    - String#<< with a String
    A call passes the name as a Symbol. The answers are the ones of that
@@ -1148,6 +1150,12 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
         r.v.p && fx_fast_obj(r, FX_FAST_ARY)) {
       if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
       *out = sp_box_int(sp_poly_length(r));
+      return 1;
+    }
+    if ((s == fx_ops.pop || s == fx_ops.shift) && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_POLY_ARRAY &&
+        r.v.p && fx_fast_obj(r, FX_FAST_ARY) && !sp_gc_is_frozen(r.v.p) && !sp_poly_array_frozen(r)) {
+      if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
+      *out = s == fx_ops.pop ? sp_poly_pop(r) : sp_poly_shift(r);
       return 1;
     }
     return 0;
@@ -1789,10 +1797,13 @@ static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *
     for (int i = 0; i < argc; i++)
       if (argv[i].v.p == fx_lp.key) fx_load_path_touch();
   }
-  if (SP_LIKELY(!kept) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
+  const void *const none = L.kwnone;
+  if (SP_LIKELY(!kept && !none) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
   fx_flagged_kw = NULL;
+  L.kwnone = NULL;
   if (fx_builtin_call_k(recv, name, argc, argv, blk, out)) return 1;
   fx_flagged_kw = kept;   /* (no such builtin method: method_missing gets the mark) */
+  L.kwnone = none;
   return 0;
 }
 static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -2115,7 +2126,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     return out;
   }
   if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
-    if (name[0] == 'p') fx_flagged_kw = NULL;   /* (fx_passes_kept) */
+    if (name[0] == 'p') fx_flagged_kw = L.kwnone = NULL;   /* (fx_passes_kept) */
     return fx_send_v(recv, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
   }
   /* a method of Object (a top-level def) after the builtin methods of
@@ -2163,6 +2174,13 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       fx_load_call(NULL, recv, 1, name, argc, argv, &out))
     return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
+  /* A builtin that declined the argument count still owns the call. */
+  if (!priv && fx_object_method_name(name)) {
+    int arity;
+    if (fx_builtin_arity("Kernel", name, 0, &arity) && arity >= 0 && argc != arity)
+      fx_arity_error(argc, arity, 0, 0);
+    if (!blk && !strcmp(name, "tap")) sp_raise_cls("LocalJumpError", "no block given (yield)");
+  }
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
   FxClass *rk = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : NULL;

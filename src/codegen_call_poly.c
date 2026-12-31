@@ -1340,6 +1340,7 @@ int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
    any key instead, for a `**kwrest` that takes one (kwrest_any_key). */
 static void emit_kwh_sym_fill(Compiler *c, int th, const PolyKw *kw, Scope *skip_kw, int any, Buf *out) {
   const NodeTable *nt = c->nt;
+  if ((!kw || (kw->kwall < 0 && kw->kwn == 0)) && skip_kw && skip_kw->kwrest_idx >= 0) emit_kw_left_out(c, skip_kw, any, th, out);
   if (!kw) return;
   if (kw->kwall >= 0) {
     if (any && kw->kwall_any) buf_printf(out, " sp_PolyPolyHash_update(_t%d, _t%d);", th, kw->kwall);
@@ -1347,6 +1348,11 @@ static void emit_kwh_sym_fill(Compiler *c, int th, const PolyKw *kw, Scope *skip
     else if (kw->kwall_any)
       buf_printf(out, " sp_kwrest_merge_poly(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH));", th, kw->kwall);
     else buf_printf(out, " sp_SymPolyHash_update(_t%d, _t%d);", th, kw->kwall);
+    if (c->bivar_table) {   /* (kwall has instance variables where it is `**h` alone) */
+      char tn[24];
+      snprintf(tn, sizeof tn, "_t%d", kw->kwall);
+      emit_kw_lone_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, th, kw->kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, tn, out);
+    }
     int pn = skip_kw && skip_kw->def_node >= 0 ? nt_ref(nt, skip_kw->def_node, "parameters") : -1;
     int kn = 0; const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
     for (int k = 0; k < kn; k++) {
@@ -5228,13 +5234,8 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
         emit_boxed_text(c, kl->type, lr.p ? lr.p : "0", &sb);
         free(lr.p);
       }
-      if (en == 1 && ext_classes_on()) {
-        int tb = ++g_tmp;
-        char tn[24];
-        snprintf(tn, sizeof tn, "_t%d", tb);
-        emit_root_rbval(b, tb, sb.p ? sb.p : "sp_box_nil()", " ");
-        buf_printf(b, "sp_kw_merge_any(_t%d, _t%d); ", th, tb);
-        emit_ext_kw_class(TY_POLY_POLY_HASH, th, TY_POLY, tn, b);
+      if (en == 1 && kw_lone_on(c)) {
+        emit_kw_lone_merge(c, TY_POLY_POLY_HASH, th, TY_POLY, sb.p, b);
         free(sb.p);
         continue;
       }
@@ -5247,7 +5248,8 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
       LocalVar *kl = poly_anon_kwrest(c, els[e]);
       Buf lr; memset(&lr, 0, sizeof lr);
       emit_local_ref(c, els[e], "__anon_kwrest", &lr);
-      if (kl->type == TY_SYM_POLY_HASH)
+      if (en == 1 && c->bivar_table) emit_kw_lone_merge(c, TY_SYM_POLY_HASH, th, kl->type, lr.p, b);
+      else if (kl->type == TY_SYM_POLY_HASH)
         buf_printf(b, "sp_SymPolyHash_update(_t%d, %s); ", th, lr.p ? lr.p : "NULL");
       else {
         buf_printf(b, "sp_kwrest_merge_poly(_t%d, ", th);
@@ -5261,7 +5263,8 @@ void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b) {
     Buf sb; memset(&sb, 0, sizeof sb);
     int sym = repr_hash_is(repr_of(c, src), TY_SYMBOL, TY_POLY);
     poly_kw_held(c, src, !sym, ran, b, &sb);
-    buf_printf(b, sym ? "sp_SymPolyHash_update(_t%d, %s); " : "sp_kwrest_merge_poly(_t%d, %s); ",
+    if (en == 1 && c->bivar_table) emit_kw_lone_merge(c, TY_SYM_POLY_HASH, th, sym ? TY_SYM_POLY_HASH : TY_POLY, sb.p, b);
+    else buf_printf(b, sym ? "sp_SymPolyHash_update(_t%d, %s); " : "sp_kwrest_merge_poly(_t%d, %s); ",
                th, sb.p ? sb.p : (sym ? "NULL" : "sp_box_nil()"));
     free(sb.p);
     ran |= subtree_has_side_effect(c, src);

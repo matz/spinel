@@ -7371,7 +7371,7 @@ SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_mutated(
   return FALSE;
 }
 
-sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
+sp_bool sp_PolyPolyHash_try_delete(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal *out) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k);
   sp_bool ident_before = h->ident;
@@ -7391,32 +7391,43 @@ sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
         found_k = h->keys[idx];
         sp_bool eq = sp_pph_eql_key(h, found_k, k);
         if (SP_LIKELY(h->mod_gen == gen && h->ident == ident_before)) {
-          if (eq) return sp_pph_remove_slot(h, idx, -1);
+          if (eq) {
+            *out = sp_pph_remove_slot(h, idx, -1);
+            return TRUE;
+          }
         } else {
           if (eq) {
             if (h->ident == ident_before && idx < h->cap && h->occ[idx] &&
                 h->hs[idx] == hs && sp_rbval_raw_eq(h->keys[idx], found_k)) {
-              return sp_pph_remove_slot(h, idx, -1);
+              *out = sp_pph_remove_slot(h, idx, -1);
+              return TRUE;
             }
             for (sp_int m = 0; m < SP_HLEN(h); m++) {
               sp_int oi = h->order[m];
-              if (sp_rbval_raw_eq(h->keys[oi], found_k))
-                return sp_pph_remove_slot(h, oi, m);
+              if (sp_rbval_raw_eq(h->keys[oi], found_k)) {
+                *out = sp_pph_remove_slot(h, oi, m);
+                return TRUE;
+              }
             }
-            if (h->len == 0) return sp_box_nil();
+            if (h->len == 0) return FALSE;
             restart = 1;
             break;
           }
-          if (h->len == 0) return sp_box_nil();
+          if (h->len == 0) return FALSE;
           restart = 1;
           break;
         }
       }
       idx = (idx + 1) & h->mask;
     }
-    if (!restart) return sp_box_nil();
+    if (!restart) return FALSE;
   }
-  return sp_box_nil();
+  return FALSE;
+}
+
+sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
+  sp_RbVal value;
+  return sp_PolyPolyHash_try_delete(h, k, &value) ? value : sp_box_nil();
 }
 
 sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
@@ -12252,6 +12263,7 @@ sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {
   sp_Proc *blk = _sp_proc_blk;
   _sp_proc_blk = NULL;
   SP_GC_ROOT(blk);
+  if (_sp_proc_kwpos == 4) _sp_proc_kwpos = 3;   /* (CRuby's composed proc drops an empty `**h`) */
   /* The composed proc is usually anonymous at its call site -- `(f >> g).call`
      holds it in no variable -- so nothing keeps the capture alive while this
      body runs, and a collection triggered by the inner proc's own allocations
@@ -12751,9 +12763,9 @@ sp_int sp_poly_to_i_meth(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) sp_raise_nomethod(sp_nomethod_msg("to_i", v));
   /* IO#to_i is its file descriptor, as the typed call answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_File_fileno((sp_File *)v.v.p);
-  /* true, false, a Symbol, an Array, a Hash and a Range have no #to_i: the
+  /* true, false, a Symbol, a Class or Module, an Array, a Hash and a Range have no #to_i: the
      conversion below answered 1, 0 or the Symbol's id where CRuby raises */
-  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM ||
+  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM || v.tag == SP_TAG_CLASS ||
       (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
                                v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
                                v.cls_id == SP_BUILTIN_STR_RANGE)))
@@ -20739,6 +20751,7 @@ sp_SymPolyHash *sp_SymPolyHash_from_poly(sp_RbVal src) {
     sp_SymPolyHash_set(h, (sp_sym)k.v.i, v);
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_SymPolyHash_conv_dproc);
+  if (src.tag == SP_TAG_OBJ) sp_bivar_copy_obj(src.v.p, h);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }
@@ -20752,6 +20765,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_PolyPolyHash_conv_dproc);
   h = sp_ext_sub_kwrest(h, src);
+  if (src.tag == SP_TAG_OBJ) sp_bivar_copy_obj(src.v.p, h);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }

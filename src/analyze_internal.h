@@ -1604,6 +1604,9 @@ LowerFn desugar_stored_enum_each_at;                                         /* 
 int program_makes_method(const NodeTable *nt, int n0, const char *name);   /* analyze_desugar.c */
 int own_enum_block_exits(const NodeTable *nt, int id);   /* a return or a break under id; analyze_desugar.c */
 LowerFn desugar_literal_undef_method_at, desugar_literal_undef_method_left;
+/* May undef_method call st be answered by a method of the program's own, which the class-body macro's run and the load walk
+   follow as a call? */
+int undef_method_own(const NodeTable *nt, int st);
 LowerFn desugar_alias_method_values_at, desugar_alias_method_values_left;
 LowerFn desugar_class_body_values_at, desugar_class_body_values_left;
 LowerFn desugar_singleton_class_define_method_at, desugar_singleton_class_define_method_left;
@@ -1737,6 +1740,8 @@ int attr_words_to_defs(Compiler *c, const ANameHash *h);
 /* Write the accessors h names of the members of record call rec as defs, `def a = <the member>` and `def a=(val)`, which a later
    def or visibility word of the program's has versions of: in its block where node at gives a constant the class (`S =
    Struct.new(:a)`), in the class's body where at is a class over it (`class S < Struct.new(:a)`). 1 if any was. */
+int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap);   /* constant p's text, `A::B`: 0 where it is not all constants */
+int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap);   /* class or module node k's full name */
 int record_members_to_defs(Compiler *c, int at, int rec, const ANameHash *h);
 int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);

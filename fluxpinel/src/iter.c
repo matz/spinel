@@ -2706,20 +2706,22 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+  const int range = r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id);
+  if (range && (fx_range_to_set(r, name, argc, blk, out) || fx_orange_core(r, name, argc, argv, blk, out))) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
-  if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-  /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
-  if (blk && argc == 0 && FX_IS("each") &&
-      (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
-    return 1;
-  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
-              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
-      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
-    return 1;
-  if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
-  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR) {
+    /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
+    if (blk && argc == 0 && FX_IS("each") &&
+        (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
+      return 1;
+    if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+                (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+        fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+      return 1;
+    if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
+    if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+    if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  }
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
     SP_GC_ROOT_RBVAL(r);
@@ -2740,9 +2742,9 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (!blk)
     return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
            fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
-           fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
-           fx_range_via_array(r, name, argc, argv, NULL, out) || fx_seq_pattern(r, name, argc, argv, out);
-  if (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out)) return 1;
+           (range && (fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
+                      fx_range_via_array(r, name, argc, argv, NULL, out))) || fx_seq_pattern(r, name, argc, argv, out);
+  if (range && (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out))) return 1;
   if (argc == 0 && FX_IS("tap")) {
     fx_y1(blk, r);
     FX_STOP();
@@ -2841,7 +2843,7 @@ static sp_RbVal fx_curry_proc(sp_RbVal fn, sp_PolyArray *args, sp_int arity, int
 }
 
 static sp_RbVal fx_curry_step(void *ctx, int argc, sp_RbVal *argv) {
-  L.kwhash = NULL;   /* (keywords are a last positional Hash here) */
+  L.kwhash = L.kwnone = NULL;   /* (keywords are a last positional Hash here) */
   fx_flagged_kw = NULL;
   FxCurry *c = (FxCurry *)ctx;
   SP_GC_ROOT(c);
@@ -2866,7 +2868,7 @@ static void fx_compose_scan(void *p) {
 static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
   FxCompose *c = (FxCompose *)ctx;
   SP_GC_ROOT(c);
-  fx_flagged_kw = NULL;
+  fx_flagged_kw = L.kwnone = NULL;
   sp_RbVal v = fx_send(c->first, "call", argc, argv);
   SP_GC_ROOT_RBVAL(v);
   return fx_send(c->second, "call", 1, &v);
@@ -3382,6 +3384,7 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   fx_flagged_kw = NULL;   /* (as in CRuby, kept keywords do not go through a Method) */
+  L.kwnone = NULL;        /* (nor does an empty `**h`) */
   if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
   const char *mn = sp_sym_to_s(mv->name);
   /* respond_to_missing? of Kernel, false for each receiver: a call by name

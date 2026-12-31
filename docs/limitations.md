@@ -973,8 +973,11 @@ ahead-of-time model:
   runtime behavior (an incomparable pair raises `ArgumentError`).
 - **`undef_method` / `remove_method` / `undef` on a class held in a variable,
   on a module, or outside the versioned method-body subset** (`k.send(:undef_method, :m)`,
-  `K.class_eval { remove_method :m }`) -- rejected at compile time. The call
-  is reported rather than silently ignored. Interpolated symbol names in `undef`
+  `k.class_eval { remove_method :m }`, `K.class_eval { undef_method :m }`) --
+  rejected at compile time. The call is reported rather than silently ignored.
+  (A `remove_method` in a top-level `K.class_eval` block, K a class or module
+  the program has opened ahead of it, runs as in the class's body, where the
+  block takes no parameter and reads no local from outside it.) Interpolated symbol names in `undef`
   and `alias` (`undef :"ab#{"cd"}"`, `alias :"ef#{"gh"}" :abcd`) are folded when
   their value is known at compile time and rejected at compile time when dynamic. `remove_class_variable` with a
   literal name answers the value and leaves the variable unset (a read after

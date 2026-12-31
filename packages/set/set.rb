@@ -36,14 +36,18 @@ class Set
   end
   private_constant :RecursionGuard
 
+  # The first insertion gives the Set its own member array.
+  NO_MEMBERS = [].freeze
+  private_constant :NO_MEMBERS
+
   # Set[1, 2, 3] builds a Set from the given elements (CRuby's Set.[]).
   def self.[](*args)
     new(args)
   end
 
   def initialize(enum = nil)
-    @data = []
-    @hashes = []
+    @data = NO_MEMBERS
+    @hashes = nil
     @index = nil
     @ident = false
     @iter = 0
@@ -85,11 +89,16 @@ class Set
   protected :member_index
 
   def copy_members_of(orig)
+    from = orig.to_a
+    if from.empty?
+      install(NO_MEMBERS, nil, nil, orig.compare_by_identity?)
+      return self
+    end
     idx = orig.member_index
     # (pushed one by one: @data assigned what to_a answers, a copy of @data,
     # would have its type depend on itself and widen to a boxed value)
     members = []
-    orig.to_a.each { |x| members.push(x) }
+    from.each { |x| members.push(x) }
     install(members, orig.member_hashes.dup, idx ? idx.dup : nil, orig.compare_by_identity?)
     self
   end
@@ -114,7 +123,7 @@ class Set
     check_iterating("compare_by_identity during iteration")
     @ident = true
     @index = nil
-    @hashes = []
+    @hashes = nil
     self
   end
 
@@ -128,8 +137,9 @@ class Set
   # for against the one it holds -- as CRuby's Set finds them: through @index past
   # eight members, along @data up to eight. Either way a member changed after
   # it joined is looked for under the hash it had then, until reset: @hashes
-  # keeps, beside each member of @data, the hash it joined with (a Set that
-  # has an @index or compares by identity keeps none).
+  # keeps, beside each member of @data, the hash it joined with. (It is nil
+  # for a Set that no member joined yet, has an @index or compares by
+  # identity.)
   def find_member(x)
     return @data.any? { |e| e.equal?(x) } if @ident
     idx = @index
@@ -139,8 +149,10 @@ class Set
   private :find_member
 
   # Where along @data the member that x (whose hash is h) names is, or nil.
+  # (A Set with no @hashes is empty, or x's own hash gave it an @index.)
   def walk_find(x, h)
     hs = @hashes
+    return nil unless hs
     _i = 0
     n = @data.size
     while _i < n
@@ -179,7 +191,7 @@ class Set
   def remove_member(x)
     check_frozen
     if @ident
-      @data.delete_if { |e| e.equal?(x) }
+      @data.delete_if { |e| e.equal?(x) } unless @data.empty?
       return
     end
     idx = @index
@@ -219,7 +231,7 @@ class Set
   # starts over on the Set as it then stands.
   def remove_current(x, attempts = 0, h = nil)
     if @ident
-      @data.delete_if { |e| e.equal?(x) }
+      @data.delete_if { |e| e.equal?(x) } unless @data.empty?
       return
     end
     idx = @index
@@ -256,10 +268,11 @@ class Set
         end
       end
       hs = @hashes
+      return unless hs
       _i = 0
       while _i < @data.size
         e = @data[_i]
-        if (h.nil? || @hashes[_i] == h) && (e.equal?(x) || x.eql?(e))
+        if (h.nil? || hs[_i] == h) && (e.equal?(x) || x.eql?(e))
           if @index || @ident || !@hashes.equal?(hs)
             remove_current(x, attempts + 1, h) if attempts < 2
             return
@@ -267,7 +280,7 @@ class Set
           j = (_i < @data.size && @data[_i].equal?(e)) ? _i : @data.rindex { |m| m.equal?(e) }
           if j
             @data.delete_at(j)
-            @hashes.delete_at(j)
+            @hashes.delete_at(j) if @hashes
           end
           return
         end
@@ -336,6 +349,7 @@ class Set
   # own type, frozen? would mark that class as one whose instances can be
   # frozen, and guard every store to its ivars.
   def push_member(x, h)
+    @data = [] if !@hashes && @data.empty?
     @data.push(x)
     return if @ident
     e = @data[-1]
@@ -346,9 +360,11 @@ class Set
       idx[k] = k
     elsif !walk_size?(@data.size)
       @index = index_of(@data)
-      @hashes = []
-    else
+      @hashes = nil
+    elsif @hashes
       @hashes.push(h)
+    else
+      @hashes = [h]
     end
   end
   private :push_member
@@ -443,9 +459,9 @@ class Set
 
   def clear
     check_frozen
-    @data = []
+    @data = NO_MEMBERS
     @index = nil
-    @hashes = []
+    @hashes = nil
     self
   end
 
@@ -521,9 +537,9 @@ class Set
     # comes first, then the refusal)
     # (one the block froze cannot count its walk back, and is refused below)
     check_iterating("cannot replace set during iteration") unless frozen?
-    @data = []
+    @data = NO_MEMBERS
     @index = nil
-    @hashes = []
+    @hashes = nil
     @ident = false
     t.each { |v| push_member(v, v.hash) }
     self
@@ -546,7 +562,7 @@ class Set
   def filter_out(i)
     x = @data[i]
     @index.delete_if { |k, _v| k.equal?(x) } if @index
-    @hashes.delete_at(i) if i < @hashes.size
+    @hashes.delete_at(i) if @hashes && i < @hashes.size
     @data.delete_at(i)
   end
   private :filter_out
@@ -554,23 +570,24 @@ class Set
   # The members of gone, in the Set's order, leave together. (One the block
   # itself deleted is not found again and is passed over.)
   def filter_out_all(gone)
-    return if gone.empty?
+    return if gone.empty? || @data.empty?
     out = {}.compare_by_identity
     gone.each { |x| out[x] = true }
     @index.delete_if { |k, _v| out.key?(k) } if @index
     kept = []
     hs = []
+    old = @hashes
     _i = 0
     while _i < @data.size
       x = @data[_i]
       unless out.key?(x)
         kept.push(x)
-        hs.push(@hashes[_i]) if _i < @hashes.size
+        hs.push(old[_i]) if old && _i < old.size
       end
       _i += 1
     end
     @data.replace(kept)
-    @hashes.replace(hs)
+    old.replace(hs) if old
   end
   private :filter_out_all
 
@@ -703,9 +720,9 @@ class Set
       copy_members_of(enum)
       return self
     end
-    @data = []
+    @data = NO_MEMBERS
     @index = nil
-    @hashes = []
+    @hashes = nil
     Set.elements(enum).each { |x| add(x) }
     self
   end
@@ -724,9 +741,11 @@ class Set
       idx[x] = x
       t.push(x)
     end
+    walk = walk_size?(t.size)
+    hs = walk ? hashes_of(t) : nil
     @data = t
-    @index = walk_size?(t.size) ? nil : idx
-    @hashes = walk_size?(t.size) ? hashes_of(t) : []
+    @index = walk ? nil : idx
+    @hashes = hs
     self
   end
 
@@ -1169,9 +1188,9 @@ class Set
     @data.each { |x| nested = true if x.is_a?(Set) }
     return nil unless nested
     f = flatten
-    @data = []
+    @data = NO_MEMBERS
     @index = nil
-    @hashes = []
+    @hashes = nil
     # CRuby replaces the Set with the flat one, which compares by eql?
     @ident = false
     f.each { |y| add(y) }

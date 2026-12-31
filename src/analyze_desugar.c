@@ -37229,7 +37229,7 @@ int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visi
     if (nt_kind(nt, ids[i]) == NK_OptionalKeywordParameterNode)
       keyopt |= visit_parameter(nt, ids[i], "key", NULL, visit, data);
   int kwr = nt_ref(nt, pn, "keyword_rest");
-  if (nt_kind(nt, kwr) == NK_NoKeywordsParameterNode) visit(data, "nokey", NULL);
+  if (nt_kind(nt, kwr) == NK_NoKeywordsParameterNode) { if (visit) visit(data, "nokey", NULL); }
   else if (nt_kind(nt, kwr) == NK_KeywordRestParameterNode)
     keyopt |= visit_parameter(nt, kwr, "keyrest", "**", visit, data);
   int block = nt_ref(nt, pn, "block");

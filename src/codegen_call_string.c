@@ -1814,7 +1814,7 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   int bind;
   ViewMark v;
   /* the second argument runs before either form reads the first */
-  int b2 = -1;
+  ViewMark second = view_mark();
   if (two) {
     int argc;
     const int *argv = call_args(c->nt, id, &argc);
@@ -1822,9 +1822,8 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
       /* held as what it is, an Integer or a box (the row converts it) */
       Repr r1 = repr_of(c, argv[1]);
       int bx = r1.kind == RK_BOXED || r1.as_ty != TY_INT || r1.kind == RK_OPT || r1.may_nil;
-      b2 = g_argov.n;
       int t2 = hold_operand(c, argv[1], bx ? TY_POLY : TY_INT, bx, ++g_tmp, 1, " ", b);
-      view_bind_temp(argv[1], t2);
+      view_bind_typed_temp(c, argv[1], t2, bx ? TY_POLY : TY_INT);
     }
   }
   /* a nil receiver raises once the arguments ran, before the form is picked */
@@ -1853,7 +1852,7 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   emit_op_string_slice(c, &arm, b);
   view_unbind(bind);
   buf_printf(b, "; } _t%d; }); })", tr);
-  if (b2 >= 0) view_unbind(b2);
+  view_unwind(second);
   return 1;
 }
 

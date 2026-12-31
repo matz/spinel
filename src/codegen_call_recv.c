@@ -21025,9 +21025,10 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM ||"
                         " (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id))) ? ",
                      tsv, tsv, tsv, tsv);
-          if (g_arm.builtin_arm) {
+          if (g_arm.builtin_arm || user_defines_or_reads(c, "[]")) {
             /* there the `[]` re-entry below would ask that class's `[]` too
-               and find no arm for an Array (#5114) */
+               and find no arm for an Array (#5114); and an Array subclass's
+               own `[]` is no slice */
             if (argc == 1) {
               buf_printf(b, "sp_poly_index_poly(_t%d, ", tsv); emit_boxed(c, argv[0], b); buf_puts(b, ")");
             }

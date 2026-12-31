@@ -153,6 +153,15 @@ VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
   rb_type(sp_cm_v_) == sp_cm_t_ && sp_cm_t_ != T_DATA ? sp_cm_v_ : sp_cext_convert_must(sp_cm_v_, sp_cm_t_, (tname), (method), \
     rb_obj_respond_to(sp_cm_v_, rb_intern(method), 1) ? rb_funcall(sp_cm_v_, rb_intern(method), 0) : Qundef); })
 #define rb_check_string_type(v) rb_check_convert_type((v), T_STRING, "String", "to_str")
+/* ex as in CRuby: 1 or 4 leaves out private methods, and 2 with either of
+   them protected ones */
+#define rb_method_boundp(klass, id, ex) ({ \
+  VALUE sp_mb_klass_ = (klass); VALUE sp_mb_name_ = ID2SYM(id); int sp_mb_ex_ = (ex); \
+  int sp_mb_public_ = sp_mb_ex_ & 5; \
+  RTEST(sp_mb_public_ && (sp_mb_ex_ & 2) \
+        ? rb_funcall(sp_mb_klass_, rb_intern("public_method_defined?"), 1, sp_mb_name_) \
+        : rb_funcall(sp_mb_klass_, rb_intern("method_defined?"), 1, sp_mb_name_)) || \
+  (!sp_mb_public_ && RTEST(rb_funcall(sp_mb_klass_, rb_intern("private_method_defined?"), 1, sp_mb_name_))); })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 VALUE rb_any_to_s(VALUE);

@@ -2564,7 +2564,9 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
       in_set = hit[cp];
       if (in_set && tn > 0) rep = rep256[cp];
     } else if (hi_from_count == 0) {
-      in_set = negate;
+      /* With only a byte table, tr_s leaves wide characters alone.
+         An empty replacement still deletes the entire complement. */
+      in_set = negate && (!squeeze || tn == 0);
       if (in_set && tn > 0) rep = tcps[tn - 1];
     } else if (hi_map.tab) {
       uint32_t found_rep = 0;
@@ -2583,7 +2585,10 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
       n += (size_t)cn;
       last_translated = 0;
     } else if (tn > 0 && !(squeeze && last_translated && last == rep)) {
-      n += (size_t)sp_utf8_encode(rep, buf + n);
+      /* For a seven-bit receiver CRuby's complemented tr table stores
+         the last replacement as one byte. tr_s encodes a codepoint. */
+      if (!squeeze && negate && s_a7 && !hi_from_count) buf[n++] = (char)(uint8_t)rep;
+      else n += (size_t)sp_utf8_encode(rep, buf + n);
       last = rep;
       last_translated = 1;
     }

@@ -15,7 +15,6 @@ src/emit_types.c codegen_internal.h Diagnostic --emit-types/--emit-rbs/--warn-* 
 src/ty_traits_check.c codegen_internal.h Self-check verifying ty_traits C names against codegen helpers
 
 # Remaining frontend -> codegen reverse edges (#20000; shrink to 0)
-src/analyze_cext.c codegen_internal.h Remaining frontend -> codegen edge (#20000)
 src/analyze_desugar.c codegen_internal.h Remaining frontend -> codegen edge (#20000)
 src/call_plan.c codegen_call_arms.h Remaining frontend -> codegen edge (#20000)
 src/call_plan.c codegen_internal.h Remaining frontend -> codegen edge (#20000)

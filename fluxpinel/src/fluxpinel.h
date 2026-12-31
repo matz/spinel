@@ -59,6 +59,7 @@ typedef struct {
   FxMethodKind kind;
   int vis;                    /* FX_VIS_* */
   const pm_def_node_t *def;   /* FX_M_DEF */
+  const pm_node_t *at;        /* the node that ran when the method was made: whose code it is of (fx_mixes_compiled) */
   sp_sym ivar;                /* FX_M_READER / FX_M_WRITER: "@name" */
   FxIvarCache ic;             /* FX_M_READER / FX_M_WRITER: the slot of ivar */
   struct FxClass *owner;    /* the class or module that defines it */
@@ -572,7 +573,6 @@ typedef struct {
   sp_RbVal main;         /* the top-level self; a GC root */
   FxCtl ctl;
   sp_RbVal ctl_val;      /* the value that the jump carries; a GC root */
-  sp_RbVal console;      /* IO.console: the terminal, once opened; a GC root (file.c) */
   sp_RbVal popens;       /* IO.popen: the pid of each open child by its IO, a Hash or nil; a GC root (global.c) */
   const void *ctl_target;   /* FX_CTL_RETURN: a FxFrame; FX_CTL_BREAK_BLOCK: a FxBlock */
   uint64_t serial;       /* the last FxFrame.serial */

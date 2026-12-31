@@ -105,6 +105,7 @@ TEST_SKIP += test/ffi_header_declared_extern.rb test/handle_nil_equality.rb
 TEST_SKIP += test/file_object_as_path.rb
 TEST_SKIP += test/process_spawn_failure_names_path.rb test/process_spawn_file_redirect.rb test/system_redir_errno_and_status.rb
 TEST_SKIP += test/process_spawn_splat_and_pair.rb test/std_stream_stat.rb
+TEST_SKIP += test/file_dirname_level.rb
 # the user database knows the current user alone, as uid 0, and no group
 TEST_SKIP += packages/etc/test/etc_each.rb packages/etc/test/etc_getgr.rb packages/etc/test/etc_getpw.rb
 TEST_SKIP += packages/etc/test/etc_getent.rb

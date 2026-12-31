@@ -3018,9 +3018,12 @@ static void fx_hook_ext_sub_u(sp_RbVal v, const char *name, int typed, const cha
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("compiled code asks an object of %s for its class where it has it as %s: put it in a local variable first",
                             k->name, fx_builtin_base(k)->name));
-  if (!strcmp(name, "[] []=")) {   /* `r[i] op= v` */
-    fx_hook_ext_sub_u(v, "[]", typed, at);
-    fx_hook_ext_sub_u(v, "[]=", typed, at);
+  const char *second = strchr(name, ' ');
+  if (second) {   /* two names: "[] []=" of `r[i] op= v`, "method size" of `x.method(:size)` */
+    char first[32];
+    snprintf(first, sizeof first, "%.*s", (int)(second - name), name);
+    fx_hook_ext_sub_u(v, first, typed, at);
+    fx_hook_ext_sub_u(v, second + 1, typed, at);
     return;
   }
   const int text = v.cls_id == SP_BUILTIN_STRBUF, time_value = v.cls_id == SP_BUILTIN_TIME;
@@ -3890,7 +3893,8 @@ static sp_RbVal fx_hook_ext_object(sp_RbVal v, const char *name, int argc, sp_Rb
   *ok = v.cls_id >= FX_CLS_BASE || (v.cls_id < 0 && fx_bsub_tail(v));
   /* (the walker asks the runtime for the copy that it makes the object from, and for the ivars that the map keeps) */
   if (*ok && name && fx_lock_depth()) { *ok = FALSE; return r; }
-  if (*ok && name) FX_HOOKED(r = fx_send(v, name, argc, argv));
+  if (*ok && name && !strcmp(name, "**")) FX_HOOKED(r = fx_bsub_copy(v, 0));   /* the keywords of `**v` */
+  else if (*ok && name) FX_HOOKED(r = fx_send(v, name, argc, argv));
   return r;
 }
 static const char *fx_hook_ext_cls_name(sp_int cls_id) {

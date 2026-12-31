@@ -20661,6 +20661,11 @@ static int emit_zsuper_kwrest(Compiler *c, Scope *s, Scope *pm) {
     buf_printf(g_pre, "%s(_t%d, ", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", t);
     emit_zsuper_boxed(c, kv, kv ? kv->type : TY_SYM_POLY_HASH, txt.p, g_pre);
     buf_puts(g_pre, ");\n");
+    if (any && kv && nextra == 0 && ext_classes_on()) {
+      emit_indent(g_pre, g_indent);
+      emit_ext_kw_class(TY_POLY_POLY_HASH, t, kv->type, txt.p, g_pre);
+      buf_puts(g_pre, "\n");
+    }
     free(txt.p);
     /* less the keywords the parent names: those bind from it by name */
     for (int i = 0; i < pm->nparams; i++) {

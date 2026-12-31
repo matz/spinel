@@ -3790,6 +3790,12 @@ void sp_kw_merge_any(sp_PolyPolyHash *dst, sp_RbVal h)
   }
 }
 
+sp_PolyPolyHash *sp_ext_sub_kwrest(sp_PolyPolyHash *kw, sp_RbVal h)
+{
+  if (SP_LIKELY(!sp_ext_sub_live) || h.tag != SP_TAG_OBJ || h.cls_id != SP_BUILTIN_POLY_POLY_HASH || !sp_ext_sub_p(h)) return kw;
+  return (sp_PolyPolyHash *)sp_ext_sub_copy(h, "**").v.p;
+}
+
 sp_PolyPolyHash *sp_PolyPolyHash_dup(sp_PolyPolyHash *h)
 {
   if (!h) return NULL;
@@ -20610,6 +20616,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
     sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_PolyPolyHash_conv_dproc);
+  h = sp_ext_sub_kwrest(h, src);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }

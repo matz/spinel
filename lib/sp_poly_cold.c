@@ -16548,6 +16548,10 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) { v = sp_arr_res(v);
   }
   return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
+mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args) {
+  if (args && a->len == 1) return sp_re_union_boxed(sp_PolyArray_get(a, 0));
+  return sp_re_union_boxed(sp_box_poly_array(a));
+}
 
 sp_float sp_poly_to_f_meth(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return 0.0;

@@ -23422,11 +23422,11 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* `k[args]` on a boxed receiver that may hold the class Array or Hash
+/* `k[args]` on a boxed receiver that may hold the class Array, Hash or Dir
    itself: those classes' own `[]` builds an Array of the arguments or a
-   Hash of them (sp_builtin_class_aref); any other value takes the call as
-   it compiles without this test. The receiver and the arguments run once,
-   ahead of the test. */
+   Hash of them, or globs them (sp_builtin_class_aref), and runs no block;
+   any other value takes the call as it compiles without this test. The
+   receiver and the arguments run once, ahead of the test. */
 static int g_core_aref_skip = -1;
 /* Does call id's class value, when it is Array or Hash (core: CORE_ARRAY
    or CORE_HASH), answer [] by a class method that the program defines on
@@ -23445,14 +23445,15 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || g_core_aref_skip == id || !g_pre || !is_aref_name(view_swap_name(c, id)) ||
       (core_class_own_aref(c, id, CORE_ARRAY) && core_class_own_aref(c, id, CORE_HASH)) ||
-      nt_ref(nt, id, "block") >= 0 || comp_safe_nav(c, id) || repr_as_ty(c, recv) != TY_POLY ||
-      repr_of(c, id).kind != RK_BOXED)
+      comp_safe_nav(c, id) || repr_as_ty(c, recv) != TY_POLY || repr_of(c, id).kind != RK_BOXED)
     return 0;
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) ||
-      g_argov.n + argc + 2 > MAX_ARG_OVERRIDE || !cplan_core_aref_class_valued(c))
+      g_argov.n + argc + 2 > MAX_ARG_OVERRIDE)
     return 0;
+  int valued = cplan_core_aref_class_valued(c);
+  if (!valued) return 0;
   /* The holds and the call's own statements are written into buffers of
      this expression's, not the statement's prelude: the call may be an
      operand that an enclosing emitter renders inside its own `({ })`,
@@ -23487,7 +23488,20 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   /* (a class whose own `self.[]` the program defines takes the call's own
      dispatch, which runs that def: only the other class's builtin []) */
   int test_a = !core_class_own_aref(c, id, CORE_ARRAY), test_h = !core_class_own_aref(c, id, CORE_HASH);
-  char cond[160];
+  char cond[256];
+  if (valued & 2) {
+    int kd = comp_builtin_class_named(c, "Dir");
+    if (kd < 0) kd = builtin_class_id("Dir");
+    snprintf(cond, sizeof cond, "(%s == %d", key, kd);
+    if ((valued & 1) && test_a) snprintf(cond + strlen(cond), sizeof cond - strlen(cond), " || %s == %d", key, ka);
+    if ((valued & 1) && test_h) snprintf(cond + strlen(cond), sizeof cond - strlen(cond), " || %s == %d", key, kh);
+    buf_printf(b, "({ %s(%s.tag == SP_TAG_CLASS && %s)) ? "
+                  "sp_builtin_class_aref(%s == %d ? 'D' : %s == %d ? 'A' : 'H', %d, %s) : ({ %s%s; }); })",
+               hp.p ? hp.p : "", tvn, cond, key, kd, key, ka, argc, ab.p, ip.p ? ip.p : "",
+               eb.p ? eb.p : "sp_box_nil()");
+    free(ab.p); free(eb.p); free(hp.p); free(ip.p);
+    return 1;
+  }
   if (test_a && test_h) snprintf(cond, sizeof cond, "(%s == %d || %s == %d)", key, ka, key, kh);
   else snprintf(cond, sizeof cond, "%s == %d", key, test_a ? ka : kh);
   buf_printf(b, "({ %s(%s.tag == SP_TAG_CLASS && %s) ? "

@@ -1,0 +1,65 @@
+-- Dir
+index: ["held_dir_class_index.rb"]
+dotted: ["held_dir_class_index.rb"]
+splat: ["held_dir_class_index.rb"]
+splat block: ["held_dir_class_index.rb"]
+block: ["held_dir_class_index.rb"]
+two: ["held_dir_class_index.rb", "held_dir_class_index.rb"]
+two block: ["held_dir_class_index.rb", "held_dir_class_index.rb"]
+-- Array
+index: [3]
+dotted: [3]
+splat: [3]
+splat block: [3]
+block: [3]
+two: [3, 4]
+two block: [3, 4]
+-- Hash
+index: {1 => 2}
+dotted: {1 => 2}
+splat: {1 => 2}
+splat block: {1 => 2}
+block: {1 => 2}
+two: {[[1, 2]] => 5}
+two block: {[[1, 2]] => 5}
+-- [10, 20, 30]
+index: 20
+dotted: 20
+splat: 20
+splat block: 20
+block: 20
+two: [20, 30]
+two block: [20, 30]
+-- {1 => 5}
+index: 5
+dotted: 5
+splat: 5
+splat block: 5
+block: 5
+two: "ArgumentError: wrong number of arguments (given 2, expected 1)"
+two block: "ArgumentError: wrong number of arguments (given 2, expected 1)"
+-- "abcd"
+index: "b"
+dotted: "b"
+splat: "b"
+splat block: "b"
+block: "b"
+two: "bc"
+two block: "bc"
+-- String
+index: "NoMethodError: undefined method '[]' for class String"
+dotted: "NoMethodError: undefined method '[]' for class String"
+splat: "NoMethodError: undefined method '[]' for class String"
+splat block: "NoMethodError: undefined method '[]' for class String"
+block: "NoMethodError: undefined method '[]' for class String"
+two: "NoMethodError: undefined method '[]' for class String"
+two block: "NoMethodError: undefined method '[]' for class String"
+-- nil
+index: "NoMethodError: undefined method '[]' for nil"
+dotted: "NoMethodError: undefined method '[]' for nil"
+splat: "NoMethodError: undefined method '[]' for nil"
+splat block: "NoMethodError: undefined method '[]' for nil"
+block: "NoMethodError: undefined method '[]' for nil"
+two: "NoMethodError: undefined method '[]' for nil"
+two block: "NoMethodError: undefined method '[]' for nil"
+not a path: "TypeError: no implicit conversion of Integer into String"

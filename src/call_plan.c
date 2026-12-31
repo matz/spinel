@@ -45783,13 +45783,14 @@ int cplan_core_aref_class_valued(Compiler *c) {
   const NodeTable *nt = c->nt;
   struct CplanMemo *cm = cplan_memo(c);
   if (cm->core_aref.nt != nt) { cm->core_aref.nt = nt; cm->core_aref.count = 0; cm->core_aref.ans = 0; }
-  if (cm->core_aref.ans || cm->core_aref.count >= nt->count) return cm->core_aref.ans;
+  if (cm->core_aref.ans == 3 || cm->core_aref.count >= nt->count) return cm->core_aref.ans;
   const int *par = comp_parent_map(c);
-  int r = 0;
+  int r = cm->core_aref.ans;
   for (int n = cm->core_aref.count; n < nt->count; n++) {
     if (nt_kind(nt, n) != NK_ConstantReadNode) continue;
     const char *cn = nt_str(nt, n, "name");
-    if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash"))) continue;
+    int bit = !cn ? 0 : sp_streq(cn, "Array") || sp_streq(cn, "Hash") ? 1 : sp_streq(cn, "Dir") ? 2 : 0;
+    if (!bit || (r & bit)) continue;
     int p = par ? par[n] : -1;
     NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
     if (pk == NK_ConstantPathNode || pk == NK_ClassNode || pk == NK_WhenNode || pk == NK_InNode ||
@@ -45799,8 +45800,8 @@ int cplan_core_aref_class_valued(Compiler *c) {
       const char *pn = nt_str(nt, par[p], "name");
       if (is_kind_query(pn) || is_case_eq(pn)) continue;
     }
-    r = 1;
-    break;
+    r |= bit;
+    if (r == 3) break;
   }
   cm->core_aref.count = nt->count; cm->core_aref.ans = r;
   return r;

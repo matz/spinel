@@ -640,6 +640,23 @@ static void emit_object_methods_list(Compiler *c, int id, int cid, const char *n
   refl_free(&ro);
 }
 
+/* The list emit_object_methods_list makes, into _t<ta>, for _t<tv>, a boxed instance of class k: where k is an object's
+   singleton class, a dup of that object has the layout, and so the box, of k and the id of its class in the object
+   (sp_poly_copy), and has that class's list. */
+static void emit_boxed_methods_list(Compiler *c, int id, int k, const char *name, int pub, int prot, int sg, int all,
+                                    int arg, int tv, int ta, const char *obj, Buf *b) {
+  int v = c->classes[k].is_singleton_of ? visible_cls_id(c, k) : k;
+  if (v != k && v >= 0) {
+    /* (an object of a class under a builtin has no id there, and no box of k) */
+    buf_printf(b, "if (_t%d.cls_id == %d && *(sp_int *)%s != %d) _t%d = ", tv, k, obj, k, ta);
+    emit_object_methods_list(c, id, v, name, pub, prot, sg, all, arg, obj, b);
+    buf_puts(b, "; else ");
+  }
+  buf_printf(b, "_t%d = ", ta);
+  emit_object_methods_list(c, id, k, name, pub, prot, sg, all, arg, obj, b);
+  buf_puts(b, "; break;");
+}
+
 /* The form of an object's method list `name` (methods, public_methods,
    singleton_methods): 1, with *prot whether it shows protected methods
    and *sg whether it is the singleton list; 0 for any other name */
@@ -699,10 +716,9 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                  k, name, c->classes[k].name);
       continue;
     }
-    buf_printf(b, " case %d: _t%d = ", k, ta);
-    emit_object_methods_list(c, id, k, name, pub, prot, sg, an_object_methods_all_arg(c, k, argc, argv),
-                             argc > 0 ? argv[0] : -1, obj, b);
-    buf_puts(b, "; break;");
+    buf_printf(b, " case %d: ", k);
+    emit_boxed_methods_list(c, id, k, name, pub, prot, sg, an_object_methods_all_arg(c, k, argc, argv),
+                            argc > 0 ? argv[0] : -1, tv, ta, obj, b);
   }
   buf_puts(b, " default: break; }");
   /* (a builtin value has no singleton method, the forms that would give it one being refused: its singleton list is
@@ -753,9 +769,8 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
                  k, name, c->classes[k].name);
       continue;
     }
-    buf_printf(b, " case %d: _t%d = ", k, ta);
-    emit_object_methods_list(c, id, k, name, 1, prot, sg, all, argc > 0 ? argv[0] : -1, obj, b);
-    buf_puts(b, "; break;");
+    buf_printf(b, " case %d: ", k);
+    emit_boxed_methods_list(c, id, k, name, 1, prot, sg, all, argc > 0 ? argv[0] : -1, tv, ta, obj, b);
   }
   buf_printf(b, " default: break; } if (!_t%d) ", ta);
   /* (a builtin value: its whole list where the call asks it and the shared helper makes it) */

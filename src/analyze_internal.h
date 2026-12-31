@@ -1922,6 +1922,7 @@ int desugar_toplevel_cond_include(Compiler *c);
 int desugar_toplevel_cond_extend(Compiler *c);
 int desugar_kernel_name_ahead(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
+int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);
 int desugar_object_kernel_def_supers(Compiler *c);
 int desugar_cond_mixin_chain(Compiler *c);

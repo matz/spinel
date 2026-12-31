@@ -58254,6 +58254,68 @@ static int kmx_refuse_inner(NodeTable *nt, const SpBitset *kmx_done, int n, int 
   nt_node_set_ref(nt, n, "arguments", ast_args(nt, ea, 2));
   return 1;
 }
+/* Is node n the constant Object, Kernel or BasicObject, written plainly or from the root? */
+static int ohb_root_const(const NodeTable *nt, int n) {
+  if (!nt_is_const_ref_kind(nt_kind(nt, n)) || (nt_kind(nt, n) == NK_ConstantPathNode && nt_ref(nt, n, "parent") >= 0)) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  return is_object_base_name(nm) || (nm && sp_streq(nm, "Kernel"));
+}
+/* The class or module body, or the literal block of a call on a constant (`Object.class_eval { }`), node n stands in:
+   its constant in *k, -1 for the top level or another block; 0 inside a def, a singleton class or a lambda. */
+static int ohb_home(const NodeTable *nt, const int *par, int n, int *k) {
+  *k = -1;
+  for (int p = par[n]; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode || pk == NK_SingletonClassNode || pk == NK_LambdaNode) return 0;
+    if (nt_is_class_or_mod_kind(pk)) { *k = nt_ref(nt, p, "constant_path"); return 1; }
+    int r = pk == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode ? nt_ref(nt, par[p], "receiver") : -1;
+    if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) { *k = r; return 1; }
+  }
+  return 1;
+}
+/* `class Object; def method_missing(n, *a) = ...; end`, or one of Kernel's, BasicObject's or of a module mixed into
+   those: 5.zork and "s".zork reach it too. The split of a call into its hook's arms (desugar_missing_method_calls)
+   goes by the classes the program opens, so it opens the value classes, each with an empty body, ahead of the
+   program. Regexp, Rational, Complex and Proc have no class of their own to split by (mo_guard_class). A hook defined at
+   the top level is a function of main's, which no such arm calls (MmOwner.call). */
+int desugar_object_hook_builtins(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const vals[] = { "Integer", "Float", "String", "Symbol", "Array", "Hash", "NilClass", "TrueClass",
+                                      "FalseClass", "Range" };
+  enum { NVALS = sizeof vals / sizeof vals[0] };
+  int *par = NULL, found = 0, k;
+  ANameHash mods = {0};   /* the modules with a method_missing */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (found || !is_method_missing_method(nt_str(nt, d, "name")) || nt_ref(nt, d, "receiver") >= 0) continue;
+    if (!par && !(par = an_parent_map(nt))) break;
+    if (!ohb_home(nt, par, d, &k) || k < 0) continue;
+    if (ohb_root_const(nt, k)) found = 1;
+    else if (nt_str(nt, k, "name")) anh_add(&mods, nt_str(nt, k, "name"));
+  }
+  if (par && !found && mods.n) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (found || !(nt_name_is(nt, id, SYM_INCLUDE) || sp_streq(nt_str(nt, id, "name"), "prepend"))) continue;
+    int r = nt_ref(nt, id, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) { if (!ohb_home(nt, par, id, &k)) continue; }
+    else k = r;
+    if (k >= 0 && !ohb_root_const(nt, k)) continue;
+    for (int i = 0; i < an && !found; i++)
+      found = nt_is_const_ref_kind(nt_kind(nt, av[i])) && nt_str(nt, av[i], "name") && anh_has(&mods, nt_str(nt, av[i], "name"));
+  }
+  free(par);
+  anh_free(&mods);
+  int top = found ? nt_ref(nt, nt_root(nt, 0), "statements") : -1, n = 0;
+  const int *st = top >= 0 ? nt_arr(nt, top, "body", &n) : NULL;
+  if (!st || !n) return 0;
+  int first = st[0], at = nt->count, *nb = sp_xmalloc(sizeof(int) * (size_t)(n + NVALS));
+  memcpy(nb + NVALS, st, sizeof(int) * (size_t)n);
+  for (int i = 0; i < NVALS; i++) nb[i] = kmx_opening(nt, first, NK_ClassNode, vals[i], NULL, 0);
+  nt_node_set_arr(nt, top, "body", nb, n + NVALS);
+  for (int j = at; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+  free(nb);
+  comp_grow_node_arrays(c);
+  return 1;
+}
 int desugar_kernel_mixins(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0, changed = 0, listed = 0;
@@ -72573,6 +72635,7 @@ int desugar_nil_count_arg(Compiler *c) {
 /* The classes a rebound self (ie_rself) that answers no name nm takes to its method_missing: every class of
    the program whose own or inherited hook a run may reach, as no fact tells which object the run binds. Into
    miss from nmiss; -1 past 16. */
+static int mm_miss_full(const Compiler *c, const int *miss, int n);
 static int mm_rself_misses(Compiler *c, int id, const char *nm, const int *mm_cls_cache, int *miss, int nmiss,
                            int *ansg, int *nansg) {
   for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
@@ -72586,10 +72649,17 @@ static int mm_rself_misses(Compiler *c, int id, const char *nm, const int *mm_cl
     if (comp_class_is_module(c, &c->classes[k]) || comp_class_anonymous(c, k)) continue;
     if (mm_user_cached(c, id, k, mm_cls_cache) < 0) continue;
     if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
-    if (nmiss >= 16) return -1;
+    if (mm_miss_full(c, miss, nmiss)) return -1;
     miss[nmiss++] = k;
   }
   return nmiss;
+}
+/* Has a split's list of the classes that miss a name no room for one more? 16 of the program's; the builtin classes
+   it reopens (all the value classes, where the hook is Object's: desugar_object_hook_builtins) take none of those. */
+static int mm_miss_full(const Compiler *c, const int *miss, int n) {
+  int own = 0;
+  for (int i = 0; i < n; i++) own += c->classes[miss[i]].core_slot < 0;
+  return own >= 16 || n >= 48;
 }
 const char *const dsend_miss_names_key[DSEND_MISS_MAX] = {
   "dsend_miss_names0", "dsend_miss_names1", "dsend_miss_names2", "dsend_miss_names3" };
@@ -73259,7 +73329,7 @@ static int mm_try_add_builtin_miss(Compiler *c, MmSite *s, int *mm_cls_cache, in
     }
   }
   if (mu < 0 || mm_top_default_hook(c, s, mu)) { if (set_others) s->others = 1; return 1; }
-  if (s->nmiss >= 16) { s->nmiss = -1; return 0; }
+  if (mm_miss_full(c, s->miss, s->nmiss)) { s->nmiss = -1; return 0; }
   s->miss[s->nmiss++] = bk;
   return 1;
 }
@@ -73296,7 +73366,7 @@ static int mm_collect_bare_misses(Compiler *c, MmPass *mp, MmSite *s, int nroot,
       if (mu >= 0 && cplan_root_scope(c, mu)) mu = -1;
       if (mu < 0 || mm_class_answers(c, id, k, nm)) continue;
       if (s->vcall_site && mm_made_after_a_call(c, nm, mu, k)) continue;
-      if (s->nmiss >= 16) { s->nmiss = -1; break; }
+      if (mm_miss_full(c, s->miss, s->nmiss)) { s->nmiss = -1; break; }
       s->miss[s->nmiss++] = k;
     }
     return 1;
@@ -73319,7 +73389,7 @@ static int mm_collect_bare_misses(Compiler *c, MmPass *mp, MmSite *s, int nroot,
       continue;
     }
     if (s->vcall_site && mm_made_after_a_call(c, nm, mu, k)) { s->others = 1; continue; }
-    if (s->nmiss >= 16) { s->nmiss = -1; break; }
+    if (mm_miss_full(c, s->miss, s->nmiss)) { s->nmiss = -1; break; }
     s->miss[s->nmiss++] = k;
   }
   /* (in a literal whose self is the one its runner binds at run time, ie_rself_literal, self may be an
@@ -73412,7 +73482,7 @@ static int mm_collect_set_misses(Compiler *c, MmPass *mp, MmSite *s, const ClsSe
       s->others = 1;
       continue;
     }
-    if (s->nmiss >= 16) { s->nmiss = -1; break; }
+    if (mm_miss_full(c, s->miss, s->nmiss)) { s->nmiss = -1; break; }
     s->miss[s->nmiss++] = k;
   }
   int bk_hook = mp->mm_any_builtin && cls_bk_any(set) && mm_bk_has_hook(c, id, set, nm);
@@ -73541,7 +73611,7 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
     s->others = 1;
     s->nmiss = mm_rself_misses(c, id, nm, mp->mm_cls_cache, s->miss, s->nmiss, s->ansg, &s->nansg);
   } else if (!s->str_arm) return 0;
-  if (s->str_arm && s->nmiss >= 0 && s->nmiss < 16) {
+  if (s->str_arm && s->nmiss >= 0 && !mm_miss_full(c, s->miss, s->nmiss)) {
     s->miss[s->nmiss++] = s->str_class;
     s->others = 1;
     s->bk_only = 0;
@@ -73552,7 +73622,7 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
      where nil answers no method of the name, an arm of its own on nil itself (nil_arm); the class's part keeps
      its own dispatch */
   int nk = comp_core_class(c, CORE_NILCLASS);
-  if (!s->object_answers && !nt_safe_nav(nt, id) && rt != TY_POLY && rt != TY_NIL && !s->non_nil_lit && s->nmiss >= 0 && s->nmiss < 16 &&
+  if (!s->object_answers && !nt_safe_nav(nt, id) && rt != TY_POLY && rt != TY_NIL && !s->non_nil_lit && s->nmiss >= 0 && !mm_miss_full(c, s->miss, s->nmiss) &&
       nk >= 0 && nk < c->nclasses && !s->str_arm &&
       ((rt == TY_INT || rt == TY_FLOAT) ? nullable_int_value(c, r)
        : ty_is_object(rt) ? nil_split_may_nil(c, r, 0) : mm_value_may_be_nil(c, r))) {

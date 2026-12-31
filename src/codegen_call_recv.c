@@ -19996,7 +19996,8 @@ static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
     buf_puts(b, " break;");
   }
   buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-  if (c->toplevel_class >= 0) {
+  /* (main's are kept in order where a boxed receiver may be main: a class method's own self is not) */
+  if (c->toplevel_class >= 0 && main_ivars_ordered(c)) {
     char ob[24], an[24];
     snprintf(ob, sizeof ob, "_t%d", tv); snprintf(an, sizeof an, "_ivl%d", tv);
     buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);

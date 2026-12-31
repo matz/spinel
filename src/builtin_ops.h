@@ -652,6 +652,10 @@ int bop_instance_answers(const char *name);
    `included`, ...) whose version entry falls back to super, the core's
    no-op (ver_named_kind). */
 int bop_class_answers(const char *name, int argc, int has_block);
+/* ...or a reader every class and module answers on itself that has no row there (`frozen?`, `ancestors`,
+   `method_defined?`), at argc arguments and with no block, whose call on the class is right as it is lowered: the else
+   arm of an entry over the program's later defs of it. */
+int bop_class_reader(const char *name, int argc);
 /* The builtin's own singleton `name` at argc arguments, for a program's def of it that runs after the call: what the
    call finds with no version of the program's run (BSA_*), and the facts a call to the builtin needs (BSF_*).
    BSA_YES: the builtin answers, and a call of it, as lowered, is right: a Kernel module function a row takes at argc

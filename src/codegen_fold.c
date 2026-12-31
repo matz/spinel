@@ -4552,6 +4552,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
              !comp_ty_value_obj(c, acc_ty)) {
       buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), NULL)");
     }
+    /* (a `break` or a `return`, in parentheses or not, gives no value, and renders as 0) */
+    else if (acc_ty == TY_POLY && (nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_BreakNode ||
+                                   nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_ReturnNode)) {
+      buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), sp_box_nil())");
+    }
     else emit_expr(c, bb[bn - 1], &tail);
     g_pre = saved_pre;
     buf_printf(b, "_t%d = %s; } } ", tacc, tail.p ? tail.p : "0");
@@ -5613,6 +5618,12 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
     emit_elem_entry(g_pre, 0, rt, k, "set", "");
     buf_printf(g_pre, "(_t%d, _t%d, sp_%sArray_get%s(_t%d, _t%d));\n", trv, tw, k, typed_elem_store_sfx(rt), tres, tw);
     buf_printf(b, "_t%d", trv);
+    return 1;
+  }
+  /* (a send of the name beside a top-level def of it is typed boxed, as either may answer) */
+  if (repr_of(c, id).kind == RK_BOXED) {
+    char rs[24]; snprintf(rs, sizeof rs, "_t%d", tres);
+    emit_boxed_text(c, rt, rs, b);
     return 1;
   }
   buf_printf(b, "_t%d", tres);
@@ -10796,6 +10807,15 @@ int emit_merged_keyword_hash(Compiler *c, int kwh) {
   return ht;
 }
 
+/* The same as emit_ext_kw_class, of the anonymous `**` in local name */
+static void emit_ext_kw_lone_local(TyKind dt, int dst, const char *name) {
+  char src[160];
+  snprintf(src, sizeof src, "lv_%s", rename_local(name));
+  if (!ext_classes_on()) return;
+  emit_indent(g_pre, g_indent);
+  emit_ext_kw_class(dt, dst, TY_POLY_POLY_HASH, src, g_pre);
+  buf_puts(g_pre, "\n");
+}
 /* See codegen_internal.h. */
 int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
   const NodeTable *nt = c->nt;
@@ -10850,6 +10870,7 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
         if (any_key && !aany) buf_printf(g_pre, "sp_kw_merge_any(_t%d, sp_box_obj(lv_%s, SP_BUILTIN_SYM_POLY_HASH));\n",
                                          mh, rename_local(akw));
         else buf_printf(g_pre, "sp_%sHash_update(_t%d, lv_%s);\n", hk, mh, rename_local(akw));
+        if (en == 1 && aany) emit_ext_kw_lone_local(*out_type, mh, akw);
       }
     }
     else {
@@ -10868,6 +10889,18 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
            runtime walk, which takes nil as no keywords and raises CRuby's
            TypeError for anything else that is not a Hash */
         emit_boxed(c, v, &vb);
+        if (en == 1 && any_key && ext_classes_on()) {
+          int tb = ++g_tmp;
+          char tn[24];
+          snprintf(tn, sizeof tn, "_t%d", tb);
+          emit_indent(g_pre, g_indent);
+          emit_root_rbval(g_pre, tb, vb.p ? vb.p : "sp_box_nil()", " ");
+          buf_printf(g_pre, "sp_kw_merge_any(_t%d, _t%d); ", mh, tb);
+          emit_ext_kw_class(*out_type, mh, TY_POLY, tn, g_pre);
+          buf_puts(g_pre, "\n");
+          free(vb.p);
+          continue;
+        }
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s(_t%d, %s);\n", any_key ? "sp_kw_merge_any" : "sp_kwrest_merge_poly",
                    mh, vb.p ? vb.p : "sp_box_nil()");
@@ -11301,6 +11334,13 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
       /* (a lone `**h` hands on h's identity mode, as CRuby's copy does) */
       if (en3 == 1 && nt_kind(nt, elems3[0]) == NK_AssocSplatNode)
         emit_hash_ident_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, ds_hash_type, ds_hash_tmp, g_pre, g_indent);
+      if (en3 == 1 && ext_classes_on() && nt_kind(nt, elems3[0]) == NK_AssocSplatNode) {
+        char tn[24];
+        snprintf(tn, sizeof tn, "_t%d", ds_hash_tmp);
+        emit_indent(g_pre, g_indent);
+        emit_ext_kw_class(any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, ds_hash_type, tn, g_pre);
+        buf_puts(g_pre, "\n");
+      }
       splat_seen = 1;
     }
     for (int e3 = 0; e3 < en3 && !merged; e3++) {
@@ -11321,6 +11361,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
             buf_printf(g_pre, "sp_kw_merge_any(_t%d, sp_box_obj(lv_%s, SP_BUILTIN_SYM_POLY_HASH));\n",
                        krhash, rename_local(akw));
           else buf_printf(g_pre, "sp_%sHash_update(_t%d, lv_%s);\n", hk, krhash, rename_local(akw));
+          if (en3 == 1 && any && anon_kwrest_type(c, elems3[e3]) == TY_POLY_POLY_HASH) emit_ext_kw_lone_local(TY_POLY_POLY_HASH, krhash, akw);
           continue;
         }
         TyKind sty = repr_as_ty(c, inner3);
@@ -11357,11 +11398,25 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
           else emit_boxed(c, inner3, &pb);
           splat_seen = 1;
           emit_indent(g_pre, g_indent);
-          if (en3 == 1 && cg_program_cbi(c)) {
+          if (en3 == 1 && cg_program_cbi(c) && !ext_classes_on()) {
             /* (a lone `**h` hands on h's identity mode, as CRuby's copy does) */
             int tb = ++g_tmp;
             buf_printf(g_pre, "{ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d, _t%d); _t%d->ident = sp_poly_hash_ident(_t%d); }\n",
                        tb, pb.p ? pb.p : "sp_box_nil()", tb, any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", krhash, tb, krhash, tb);
+          }
+          else if (en3 == 1 && ext_classes_on()) {
+            int tb = ++g_tmp;
+            char tn[24];
+            snprintf(tn, sizeof tn, "_t%d", tb);
+            emit_root_rbval(g_pre, tb, pb.p ? pb.p : "sp_box_nil()", " ");
+            if (!any && m->class_id >= 0) {
+              buf_puts(g_pre, "\n");
+              emit_ext_param_check(c, m->class_id, m->idx, m->pnames[m->kwrest_idx], tn, NULL, -1, g_pre);
+            }
+            buf_printf(g_pre, "%s(_t%d, _t%d); ", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", krhash, tb);
+            if (cg_program_cbi(c)) buf_printf(g_pre, "_t%d->ident = sp_poly_hash_ident(_t%d); ", krhash, tb);
+            emit_ext_kw_class(any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, TY_POLY, tn, g_pre);
+            buf_puts(g_pre, "\n");
           }
           else
             buf_printf(g_pre, "%s(_t%d, %s);\n", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly",
@@ -11409,6 +11464,13 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
         if (en3 == 1) {
           TyKind kt = any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
           emit_hash_ident_copy(c, kt, krhash, kt, src, g_pre, g_indent);
+          if (ext_classes_on()) {
+            char tn[24];
+            snprintf(tn, sizeof tn, "_t%d", src);
+            emit_indent(g_pre, g_indent);
+            emit_ext_kw_class(kt, krhash, kt, tn, g_pre);
+            buf_puts(g_pre, "\n");
+          }
         }
         continue;
       }
@@ -11590,6 +11652,25 @@ static void emit_arg_spread(Compiler *c, int v) {
   else if (kw_splat_bad_cls(c, t)) emit_kw_splat_bad_operand(c, v);
 }
 
+/* Copy a `**` hash operand into its own storage so a later argument or
+   default cannot mutate it in place before binding. */
+static void emit_kw_splat_snapshot(Compiler *c, int v, int start) {
+  if (view_copied(v)) return;
+  int t = ran_first_temp_of(v);
+  if (t < 0) return;
+  Repr r = repr_of(c, v);
+  if (r.kind != RK_BOXED && !ty_is_hash(r.as_ty)) return;
+  char name[24]; snprintf(name, sizeof name, "_t%d", t);
+  t = spread_copy_temp(c, v, start, name);
+  view_mark_copied(v, start);
+  emit_indent(g_pre, g_indent);
+  if (r.kind == RK_BOXED)
+    buf_printf(g_pre, "if (_t%d.tag != SP_TAG_NIL) _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);\n",
+               t, t, t);
+  else
+    buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+}
+
 /* A dynamic call can use the whole keyword Hash or bind the individual
    arguments. Keep each operand as the literal encounters it. */
 void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
@@ -11605,18 +11686,7 @@ void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
   emit_arg_spread(c, v);
   /* A later expression can mutate the source before an initializer binds
      it. Copy the storage without calling a subclass's initialize_copy. */
-  int t = ran_first_temp_of(v);
-  if (!snapshot || t < 0) return;
-  Repr r = repr_of(c, v);
-  if (r.kind != RK_BOXED && !ty_is_hash(r.as_ty)) return;
-  char name[24]; snprintf(name, sizeof name, "_t%d", t);
-  t = spread_copy_temp(c, v, start, name);
-  view_mark_copied(v, start);
-  if (r.kind == RK_BOXED)
-    buf_printf(g_pre, "if (_t%d.tag != SP_TAG_NIL) _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);\n",
-               t, t, t);
-  else
-    buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+  if (snapshot) emit_kw_splat_snapshot(c, v, start);
 }
 
 /* A parameter binder can read a keyword's value directly. Hold every
@@ -11656,9 +11726,19 @@ int arg_may_raise(Compiler *c, int v) {
 static void args_run(Compiler *c, const int *argv, int argc, int raising) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
+  int last_eff = -1;
+  for (int i = 0; i < nv; i++)
+    if (subtree_has_side_effect(c, vals[i])) last_eff = i;
   for (int i = 0; i < nv; i++) {
-    emit_arg_first(c, vals[i], raising && arg_may_raise(c, vals[i]) ? 2 : value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
-    if (ds[i] == 1) emit_arg_spread(c, vals[i]);
+    int start = g_argov.n;
+    int snap = ds[i] == 1 && i < last_eff;
+    int rb = raising && arg_may_raise(c, vals[i]) ? 2 :
+             snap || value_rebound(c, vals, ds, nv, i, NULL, 0);
+    emit_arg_first(c, vals[i], rb, g_pre);
+    if (ds[i] == 1) {
+      emit_arg_spread(c, vals[i]);
+      if (snap) emit_kw_splat_snapshot(c, vals[i], start);
+    }
   }
   free(vals); free(ds);
 }

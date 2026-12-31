@@ -20,3 +20,13 @@
 [2, 0]
 42
 {}
+[1, 5.0, nil, [:two, "three"], [nil, 5.0], nil, [:two, "three", nil, 5.0], [:two, "three", nil], nil, [1, "three", 5.0]]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+TypeError: no implicit conversion of String into Integer
+[1, :two]
+["three", nil]
+[]
+nil
+:two
+[:two, "three"]

@@ -609,6 +609,7 @@ static void tramp_emit_bound_params(Compiler *c, Scope *tm, const ScopeAbi *tm_a
       emit_named_root(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, "_a", j, pb);
       buf_printf(pb, " if (_sp_haskw) %s(_a%d, _sp_kwh);",
                  any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", j);
+      if (any && ext_classes_on()) buf_printf(pb, " if (_sp_haskw) _a%d = sp_ext_sub_kwrest(_a%d, _sp_kwh);", j, j);
       for (int q = shift; q < np; q++)
         if (tm->pnames[q] && callee_param_is_declared_kwarg(c, tm, tm->pnames[q]))
           buf_printf(pb, any ? " sp_PolyPolyHash_delete(_a%d, sp_box_sym((sp_sym)%d));"
@@ -830,7 +831,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
                  "  }\n");
   } else if (bam_binop_wrapper(c, tm->idx)) {
     buf_puts(pb, "  if (argc < 1) ");
-    emit_arity_raise(pb, "argc", 1, 2, NULL);
+    emit_arity_raise(pb, "argc", 1, name_is_plain_setter(bam_builtin_sym(c, mi, "")) ? 1 : 2, NULL);
     buf_puts(pb, ";\n");
   }
   if (takes_blk) { buf_puts(pb, "  "); emit_gc_root_var(c, TY_PROC, "_blk", pb); buf_puts(pb, "\n"); }
@@ -964,7 +965,12 @@ void emit_method_call_block(Compiler *c, int id, Scope *tm, int lead_comma, Buf 
     buf_printf(b, "_t%d", tb);
   }
   else if (fwd) buf_puts(b, fwd);
-  else if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+  else {
+    int hold = g_pre && ctor_block_fresh(c, id);
+    if (hold) emit_ctor_block_hold_open(b);
+    if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+    if (hold) buf_puts(b, ")");
+  }
 }
 
 /* Whether a Method call passes more than plain positionals: a splat,

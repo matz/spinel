@@ -1,0 +1,25 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    io-console (0.0.1)
+    json (0.0.1)
+    lostgem (2.0.0)
+      io-console
+    prism (0.0.1)
+    platgem (3.0.0-x86-mswin32)
+    tablegem (1.2.0)
+    tablegem-dep (0.9.0)
+
+PLATFORMS
+  ruby
+  x86-mswin32
+
+DEPENDENCIES
+  json
+  lostgem
+  platgem
+  prism
+  tablegem
+
+BUNDLED WITH
+   4.0.10

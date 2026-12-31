@@ -5452,8 +5452,12 @@ TyKind infer_call(Compiler *c, int id) {
      builtin's answer alone (an_builtin_answer), which the dispatch's builtin
      arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
      a Symbol was read as the box and assigned its Boolean to the slot. */
-  /* The module's own method can return a different type from Enumerable's. */
-  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) return TY_POLY;
+  /* The module's own method can return a different type from Enumerable's. (A receiver typed since as an Array is no
+     module: the arm is Array's own loop, as below.) */
+  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) {
+    int crv = nt_ref(c->nt, id, "receiver");
+    if (crv < 0 || !ty_is_array(comp_ntype(c, crv)) || face_active() || view_depth() != 0) return TY_POLY;
+  }
   if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
@@ -7645,6 +7649,12 @@ static int infer_poly_core_face(Compiler *c, int id, const char *name, int recv,
      type the call is UNKNOWN, and emit_boxed's untyped arm renders
      `(expr, sp_box_nil())` -- it evaluates the answer and throws it away. */
   if (sp_streq(name, "encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* Data#with on a boxed receiver: mirrors PC_WITH in codegen_call_recv.c so
+     zero-argument `d.with` stays TY_POLY rather than TY_UNKNOWN. */
+  if (blk < 0 && is_with_name(name) &&
+      (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode)) &&
+      !cplan_boxed_own_arm(c, name, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* a boxed Thread's thread variables: the value, boxed (sp_poly_thread_tls) */
   if (blk < 0 &&
       ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
@@ -11352,7 +11362,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_BOOL; return 1; }
   }
   if (recv >= 0 && sp_streq(name, "instance_variables") && argc == 0 &&
-      (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
+      (rt == TY_POLY || rt == TY_CLASS || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
       nt_ref(nt, id, "block") < 0)
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_POLY_ARRAY; return 1; }
 
@@ -11798,7 +11808,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      answers (and the dispatch's, for a boxed receiver that may hold one) */
   if (is_then_alias(name) &&
       !(recv >= 0 && ty_is_object(rt) && call_target(c, id, ty_object_class(rt), name, 0, NULL) >= 0) &&
-      !(recv >= 0 && rt == TY_POLY && an_user_defines_or_reads(c, name))) {
+      !(recv >= 0 && rt == TY_POLY && !cplan_builtin_call(c, id) && an_user_defines_or_reads(c, name))) {
     int blk_id = nt_ref(nt, id, "block");
     /* with NO block it is an enumerator of one element, the receiver (#4028) */
     if (blk_id < 0 && nt_ref(nt, id, "arguments") < 0) { *out = TY_ENUMERATOR; return 1; }
@@ -14659,6 +14669,7 @@ static int infer_env_and_late_cmethod_call(Compiler *c, const NodeTable *nt, int
       { "Signal",  "signame",     1, 1,          0, TY_STRING         },
       { "Process", "kill",        2, APR_AC_ANY, 0, TY_INT            },
       { "Process", "spawn",       1, APR_AC_ANY, 0, TY_INT            },
+      { "Process", "__sp_popen_spawn", 1, APR_AC_ANY, 0, TY_INT       },
       { "Process", "exec",        1, APR_AC_ANY, 0, TY_NIL            },
       { "Process", "waitpid2",    0, 1,          0, TY_POLY_ARRAY     },
       { "Process", "wait2",       0, 1,          0, TY_POLY_ARRAY     },
@@ -17793,6 +17804,8 @@ static TyKind infer_self_node(Compiler *c, const NodeTable *nt, int id) {
   Scope *s = comp_scope_of(c, id);
   int self_cls = s->class_id;
   int iec = ie_class_of(c, id);
+  /* (a builtin's object, held boxed) */
+  if (iec == -1 && ie_nonobj_node(c, id)) return TY_POLY;
   /* inside a class method, bare `self` is the Class object (#2443) --
      unless an instance_eval/exec block there rebinds it to an object */
   if (self_cls >= 0 && s->is_cmethod) {
@@ -18769,7 +18782,7 @@ unsigned long infer_memo_edits(const Compiler *c) {
   return comp_ty_edits + c->nt->edits + c->nt->version;
 }
 int infer_memo_usable(void) {
-  return !face_active() && !an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  return !face_active() && !an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0 && !nt_ref_views_active();
 }
 /* The generation of the top-level inference tree now open (the memo above), 0 outside one or in a transient mode:
    within one tree the tables do not move, so a lookup may keep its answers for the tree (cplan_bare_lookup) */
@@ -18866,7 +18879,7 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
-  int bo_ok = an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  int bo_ok = an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0 && !nt_ref_views_active();
   if (bo_ok) {
     unsigned long e = infer_memo_edits(c);
     if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }

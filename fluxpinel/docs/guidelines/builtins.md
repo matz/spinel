@@ -47,7 +47,8 @@ interpreter finds a builtin method. Section 3.2.2 describes the checks.
 7. **Do not add a line with no reason to `tools/shadowed_known.txt`.**
    The reason tells what the row of spinel lacks for the interpreter.
    Use it as the text of an issue of spinel. The issue does not wait for
-   a target. The list only gets shorter.
+   a target. When the row of spinel has the thing, remove the line and
+   the method.
 8. **A wrapper that the build turns off has a line with a reason in
    `tools/bop_off_known.txt`.**
 

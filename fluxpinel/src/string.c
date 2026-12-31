@@ -174,7 +174,7 @@ static void fx_str_out_add(FxStrOut *o, const char *p, size_t n) {
    opt holds dst, src, invalid:, undef: and replace: for sp_str_encode, which
    makes the replacement of an invalid byte and raises each error. */
 static sp_RbVal fx_str_encode_ask_each(sp_RbVal r, const char *name, const sp_RbVal *opt, int from, int to,
-                                       sp_RbVal fallback) {
+                                       sp_RbVal fallback, int mode) {
   SP_GC_SAVE();
 #define FX_ENCODE_REST(s) sp_str_encode(s, 2, opt[0], opt[1], opt[2], opt[3], opt[4])
   const char *s = sp_poly_recv_s(r, name);
@@ -212,17 +212,17 @@ static sp_RbVal fx_str_encode_ask_each(sp_RbVal r, const char *name, const sp_Rb
     fx_str_out_add(&out, t, n);
   }
 #undef FX_ENCODE_REST
-  return sp_box_str_new(fx_str_encode_part(out.p, out.n, to));
+  return sp_box_str_new(sp_str_newline_apply(fx_str_encode_part(out.p, out.n, to), mode));
 }
 
 /* String#encode(dst = nil, src = nil, invalid:, undef:, replace:, fallback:), as
    codegen passes them to sp_str_encode: the destination and the source
    encodings, and the keywords that put a replacement in for a bad byte or
    an unmappable character. fallback: gives the text for such a character
-   (fx_str_encode_ask_each). Another keyword (xml:, a newline option) is a
-   gap. Answers a new String. */
+   (fx_str_encode_ask_each). Apply newline options to the result. */
 static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *argv) {
   sp_RbVal nil = sp_box_nil(), invalid = nil, undef = nil, replace = nil, fallback = nil;
+  sp_RbVal nl[5] = { nil, nil, nil, nil, nil };
   if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
     sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
     SP_GC_ROOT(kw);
@@ -234,16 +234,23 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
       else if (!strcmp(kn, "undef")) undef = v;
       else if (!strcmp(kn, "replace")) replace = v;
       else if (!strcmp(kn, "fallback")) fallback = v;
+      else if (!strcmp(kn, "newline")) nl[0] = v;
+      else if (!strcmp(kn, "universal_newline")) nl[1] = v;
+      else if (!strcmp(kn, "crlf_newline")) nl[2] = v;
+      else if (!strcmp(kn, "cr_newline")) nl[3] = v;
+      else if (!strcmp(kn, "lf_newline")) nl[4] = v;
       else fx_gap(sp_sprintf("String#encode with the keyword %s", kn));
     }
   }
   if (argc > 2)
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..2)", argc));
+  int mode = sp_enc_newline_mode(nl[0], nl[1], nl[2], nl[3], nl[4]);
   SP_GC_ROOT_RBVAL(invalid);
   SP_GC_ROOT_RBVAL(undef);
   SP_GC_ROOT_RBVAL(replace);
   SP_GC_ROOT_RBVAL(fallback);
   const char *s = sp_poly_recv_s(r, name);
+  const char *result;
   /* undef: :replace, and a replace: with no invalid: :replace, win over a fallback: */
   if (argc > 0 && sp_poly_truthy(argv[0]) && !sp_poly_truthy(undef) && (replace.tag == SP_TAG_NIL || sp_poly_truthy(invalid)) &&
       !sp_bytes_all_ascii(s, sp_str_byte_len(s)) && fx_str_encode_asks(fallback)) {
@@ -259,11 +266,11 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
     const int to = fx_str_encode_mode(opt[0]), from = fx_str_encode_mode(opt[1]);
     /* (each high byte of US-ASCII is invalid, so it has no character to ask for) */
     if (from >= 0 && to >= 0 && from != to && from != SP_STR_US_ASCII)
-      return fx_str_encode_ask_each(r, name, opt, from, to, fallback);
-    return sp_box_str_new(sp_str_encode(s, 2, opt[0], opt[1], invalid, undef, replace));
+      return fx_str_encode_ask_each(r, name, opt, from, to, fallback, mode);
+    result = sp_str_encode(s, 2, opt[0], opt[1], invalid, undef, replace);
   }
-  return sp_box_str_new(sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil,
-                                      invalid, undef, replace));
+  else result = sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil, invalid, undef, replace);
+  return sp_box_str_new(sp_str_newline_apply(result, mode));
 }
 
 /* A field of s in the encoding of s (the shared empty String cannot be

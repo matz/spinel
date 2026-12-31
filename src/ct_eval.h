@@ -238,6 +238,8 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out);
 /* run statements node `stmts` (a StatementsNode, or -1 for none), 1 when
    every statement was followed */
 int ct_exec(const NodeTable *nt, CtEnv *e, int stmts);
+/* May effect f of a run, a statement left as written, define a method? */
+int ct_fx_may_define(const NodeTable *nt, CtEnv *e, const CtFx *f);
 /* bind local `name` (the block's parameters); 0 when the table is full */
 int ct_env_set(CtEnv *e, const char *name, CtVal v);
 /* local `name` of macro frame `frame`, as its body left it; NULL when it

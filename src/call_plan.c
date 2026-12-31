@@ -226,6 +226,8 @@ struct CplanMemo {
   /* cplan_targets per-Compiler cache (previously file-scope g_ct_*) */
   struct {
     int *n, *off, cap;
+    unsigned *was;                      /* (the call an answer was made for, ct_call_stamp) */
+    int kept_nscopes; unsigned kept_edits;   /* (the methods as ver_memo_drop_kept last found them) */
     int *pool, npool, poolcap;
     int *idx, nidx, idx_nscopes;
     unsigned idx_sgen, idx_sc_name, drops, ver_memo_gen;
@@ -588,7 +590,7 @@ void cplan_memo_free(Compiler *c) {
   free(m->many_cm.kept);
   free(m->ie_own.ks[0]); free(m->ie_own.ks[1]);
   free(m->ce.stamp); free(m->ce.n); free(m->ce.off); free(m->ce.pool);
-  free(m->ct.n); free(m->ct.off); free(m->ct.pool); free(m->ct.idx);
+  free(m->ct.n); free(m->ct.off); free(m->ct.was); free(m->ct.pool); free(m->ct.idx);
   for (int i = 0; i < m->cu.cap; i++) free(m->cu.tab[i].name);
   free(m->cu.tab);
   anh_free_owned(&m->bmu.yes); anh_free_owned(&m->bmu.no);
@@ -25728,6 +25730,18 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *o
 static int g_ct_depth;
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }
 
+/* The call id as it stands: its name, its parts and its receiver's type, which a pass may rewrite or settle after it
+   was answered (`inject` to __enum_s_inject) */
+static unsigned ct_call_stamp(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver");
+  unsigned h = (unsigned)nt_kind(nt, id) * 31u + (nm ? (unsigned)sp_strhash(nm) : 0u);
+  h = h * 131u + (unsigned)r;
+  h = h * 131u + (r >= 0 ? (unsigned)comp_ntype(c, r) : 0u);
+  h = h * 131u + (unsigned)nt_ref(nt, id, "arguments");
+  return h * 131u + (unsigned)nt_ref(nt, id, "block");
+}
 static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
   if (g_ct_depth == 0) g_ct_unsettled = 0;
   *items = NULL;
@@ -25738,6 +25752,7 @@ static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
     int ncap = c->node_cap;
     m->ct.n = (int *)sp_xrealloc(m->ct.n, (size_t)ncap * sizeof *m->ct.n);
     m->ct.off = (int *)sp_xrealloc(m->ct.off, (size_t)ncap * sizeof *m->ct.off);
+    m->ct.was = (unsigned *)sp_xrealloc(m->ct.was, (size_t)ncap * sizeof *m->ct.was);
     for (int i = m->ct.cap; i < ncap; i++) m->ct.n[i] = CT_NONE;
     m->ct.cap = ncap;
   }
@@ -25761,6 +25776,7 @@ static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
       int ncap = c->node_cap > id ? c->node_cap : id + 1;
       m->ct.n = (int *)sp_xrealloc(m->ct.n, (size_t)ncap * sizeof *m->ct.n);
       m->ct.off = (int *)sp_xrealloc(m->ct.off, (size_t)ncap * sizeof *m->ct.off);
+      m->ct.was = (unsigned *)sp_xrealloc(m->ct.was, (size_t)ncap * sizeof *m->ct.was);
       for (int i = m->ct.cap; i < ncap; i++) m->ct.n[i] = CT_NONE;
       m->ct.cap = ncap;
     }
@@ -25774,6 +25790,7 @@ static int ct_held(Compiler *c, int id, int *tmp, const int **items) {
       m->ct.npool += n;
     }
     m->ct.n[id] = n;
+    m->ct.was[id] = ct_call_stamp(c, id);
   }
   int n = m->ct.n[id];
   *items = n > 0 ? m->ct.pool + m->ct.off[id] : NULL;
@@ -42806,10 +42823,10 @@ static int ver_cells_put(Compiler *c) {
   free(made); free(all); free(hz); free(w);
   return nm;
 }
-void ver_memo_drop(Compiler *c) {
+/* The version answers of c and every plan that binds them, but the target answers */
+static void ver_answers_free(Compiler *c) {
   c->ver_memo_gen++;
-  cplan_targets_drop();
-  /* (and the user/refuse/limits/poly/ce plans, which bind those versions and
+  /* (the user/refuse/limits/poly/ce plans, which bind those versions and
      entries; the arms handed out stay kept with the Compiler; struct_conv is
      intentionally preserved as the inference-to-codegen latch for to_h super) */
   struct CplanMemo *m = c->cplan_memo;
@@ -42848,6 +42865,37 @@ void ver_memo_drop(Compiler *c) {
   c->meet_memo = (struct MeetMemo){ NULL, 0 };
   new_sites_free(c);
   attr_facts_free(c);
+}
+void ver_memo_drop(Compiler *c) {
+  ver_answers_free(c);
+  cplan_targets_drop();   /* (they bind those versions too) */
+}
+/* The target answers held of the calls under node id forgotten: whether there were any */
+static int ct_forget_under(Compiler *c, struct CplanMemo *m, int id) {
+  if (id < 0) return 0;
+  int held = id < m->ct.cap && m->ct.n[id] != CT_NONE, ch;
+  if (held) m->ct.n[id] = CT_NONE;
+  for (NtChildIter it = nt_children(c->nt, id); nt_child_next(c->nt, &it, &ch); ) held |= ct_forget_under(c, m, ch);
+  return held;
+}
+/* See call_plan.h. */
+void ver_memo_drop_kept(Compiler *c, const int *calls, int n) {
+  struct CplanMemo *m = cplan_memo(c);
+  ct_sync(c, m);   /* (what is held now stands, or is gone) */
+  ver_answers_free(c);
+  if (m->ct.kept_nscopes != c->nscopes || m->ct.kept_edits != c->scope_edit_gen) {
+    /* (a method made since, a copy of one for the types a call hands it, may be what a call reaches now) */
+    m->ct.kept_nscopes = c->nscopes; m->ct.kept_edits = c->scope_edit_gen;
+    cplan_targets_drop();
+    return;
+  }
+  int held = 0;
+  for (int i = 0; i < n; i++) held |= ct_forget_under(c, m, nt_ref(c->nt, calls[i], "block"));
+  /* (and those made for the call as it was before a pass rewrote it, or its receiver took the type it has now) */
+  for (int id = 0; id < m->ct.cap; id++)
+    if (m->ct.n[id] != CT_NONE && m->ct.was[id] != ct_call_stamp(c, id)) { m->ct.n[id] = CT_NONE; held = 1; }
+  if (held) g_ct_drops++;
+  m->ct.drops = g_ct_drops; m->ct.ver_memo_gen = c->ver_memo_gen;   /* (the rest are this version's) */
 }
 static int ver_late_key_cmp(const struct VerLate *x, const struct VerLate *y) {
   int d = strcmp(x->name, y->name);

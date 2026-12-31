@@ -1405,8 +1405,8 @@ int an_mark_kept_blocks(Compiler *c) {
   }
   for (int i = 0; i < nmark; i++)
     nt_node_set_int(nt, cids[i], "blk_kept", 1);
+  if (nmark) ver_memo_drop_kept(c, cids, nmark);   /* (the versions kept before are asked again) */
   free(cids);
-  if (nmark) ver_memo_drop(c);   /* (the versions kept before are asked again) */
   return nmark > 0;
 }
 

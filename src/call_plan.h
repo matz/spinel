@@ -1091,6 +1091,11 @@ int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
+/* ...for n calls whose blocks were marked kept (an_mark_kept_blocks). The mark is asked of a call by its own place
+   (elab_in_kept_block), so of the target answers only those of the calls in the blocks are dropped, and those a fresh
+   answer may differ from: a program marks blocks over many rounds, and answering every call anew at each was 5% of a
+   Rails app's analysis */
+void ver_memo_drop_kept(Compiler *c, const int *calls, int n);
 int ver_entries_demand(Compiler *c);
 /* Pure Layer 1 dispatch / reader-override / conversion queries (call_plan.c) */
 int dispatch_arm_scope(Compiler *c, int kmi);

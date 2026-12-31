@@ -761,7 +761,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     for (int i = e->nfx - 1; i >= 0; i--) {
       const CtFx *f = &e->fx[i];
       if (f->k == CT_FX_DEFINE_METHOD && f->sg && !strcmp(f->name, m.s)) return ct_truth(out, 1);
-      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names) ||
+      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names && !f->nfold) ||
           (f->k == CT_FX_ATTR && f->sg)) return 0;
     }
     int r = e->self_responds(e->host, m.s);
@@ -774,7 +774,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     if (!ct_value(nt, e, av[0], &m) || (m.k != MV_SYM && m.k != MV_STR)) return 0;
     for (int i = e->nfx - 1; i >= 0; i--) {
       const CtFx *f = &e->fx[i];
-      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names)) return 0;
+      if ((f->k == CT_FX_RESIDUAL && ct_fx_may_define(nt, e, f)) || f->k == CT_FX_EVAL || (f->k == CT_FX_CODE && !f->names && !f->nfold)) return 0;
       if (f->under) return 0;
       if (f->sg || (f->k != CT_FX_DEFINE_METHOD && f->k != CT_FX_ATTR)) continue;
       /* (a name a visibility word or an alias takes: not told here) */
@@ -2403,6 +2403,17 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
       f->val = v;
       ct_fold_name(f, ct_args(nt, nt_ref(nt, n, "value"), &argc)[0], mn.s);
       ct_fx_snap(e, f);
+      return ct_env_write(e, nm, v, n);
+    }
+    /* (in a loop's block, `old = instance_method(n)`: each round takes a method of its own, which a hidden local holds) */
+    if (e->more && e->blk && nt_int(nt, n, "depth", 0) == 0 && ct_self_instance_method(nt, e, nt_ref(nt, n, "value"), &mn)) {
+      CtFx *f = ct_fx(e, CT_FX_CODE, n);
+      int argc = 0;
+      f->block = nt_ref(nt, n, "value");
+      f->cls = ++e->ntmp;
+      ct_fold_name(f, ct_args(nt, f->block, &argc)[0], mn.s);
+      memset(&v, 0, sizeof v);
+      v.mv = mv_nil(); v.mv.k = MV_REF; v.mv.i = -(long long)f->cls;
       return ct_env_write(e, nm, v, n);
     }
     /* (the call's block, under another name: `conv ||= ->(v) { v }` moves the parameter to a local of its own) */

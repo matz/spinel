@@ -105,7 +105,7 @@ typedef struct {
   int vcode;   /* a macro's const_set whose value the run does not know: the value's node + 1 (0: val holds it) */
   /* ...and in that code, the name argument of each send on self the run
      knows (fold[i], a node of the macro's body), spelled foldv[i]; or the
-     name instance_method takes in a local's write (val CT_METHOD) */
+     name instance_method takes in a local's write (val CT_METHOD, or a CT_FX_CODE in a loop's block) */
   int *fold; char **foldv; int nfold;
   char **attrs; int nattrs;
   CtVal recv, key, val;

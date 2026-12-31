@@ -1,0 +1,40 @@
+# A singleton def after `obj.extend(M)` that calls super reaches the module's
+# method, in every way of writing it.
+module Base
+  def x = 11
+  def y = 2
+end
+class Holder; end
+
+a = Holder.new
+a.extend(Base)
+def a.x = super + 1
+def a.y = super * 5
+p a.x, a.y
+
+b = Holder.new
+b.extend(Base)
+b.define_singleton_method(:x) { super() + 2 }
+p b.x
+
+c = Holder.new
+c.extend(Base)
+p c.x
+class << c
+  def x = super + 3
+  def y = 40
+end
+p c.x, c.y
+
+d = Holder.new
+d.extend(Base)
+2.times { def d.x = super + 4 }
+p d.x
+
+3.times do
+  e = Holder.new
+  e.extend(Base)
+  def e.x = super + 5
+  p e.x
+end
+p [a, Holder.new].map { |q| q.respond_to?(:x) ? q.x : 0 }

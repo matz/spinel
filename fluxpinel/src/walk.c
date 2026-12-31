@@ -1168,6 +1168,11 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
         fx_singleton_core(self, name, argc, argv, blk, &out))
       return out;
+    if (!strcmp(name, "tap") || !strcmp(name, "then") || !strcmp(name, "yield_self")) {
+      if (argc) fx_arity_error(argc, 0, 0, 0);
+      if (!blk && !strcmp(name, "tap")) sp_raise_cls("LocalJumpError", "no block given (yield)");
+      if (fx_iter(self, name, argc, argv, blk, &out)) return out;
+    }
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
     if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
       fx_comparable_eq(self, argv[0], &out);

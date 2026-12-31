@@ -38394,6 +38394,11 @@ static void an_round_cap_step(Compiler *c, AnRoundCap *rc, int iter) {
   rc->seen[rc->nseen++] = st;
   if (iter >= 64 && !grew && iter + 1 == rc->cap && rc->cap < 128 + 4 * an_type_slots(c)) rc->cap++;
 }
+static void an_round_cap_free(AnRoundCap *rc) {
+  free(rc->seen);
+  free(rc->seen_at);
+  *rc = (AnRoundCap){0};
+}
 
 /* Parameters a reverse binding widened to the general Array for a callee's
    parameter that is no longer one (#7948): reset them, and bar the reverse
@@ -39648,7 +39653,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
     if (iter + 1 == rc.cap) g_fixpoint_capped = 1;
   }
   cmr_opt_end(c, &fp_opt);
-  free(rc.seen); free(rc.seen_at);
+  an_round_cap_free(&rc);
   g_infer_optimistic = 0; comp_touch_global();   /* (a mode inference reads) */
   }
 }
@@ -40057,7 +40062,7 @@ static void renarrow_run_loop(Compiler *c, RenarrowState *st, int widened0, int 
   }
 
   cmr_opt_end(c, &rn_opt);
-  free(rc.seen); free(rc.seen_at);
+  an_round_cap_free(&rc);
   /* The bind lags one iteration; take the settled state once more. */
   AN_PASS_V("infer_param_types", infer_param_types_opt(c));
   free(prev); free(lprev); free(prevd); free(lprevd);
@@ -41778,174 +41783,103 @@ static unsigned char *env_hosts_read(const Compiler *c) {
   return h;
 }
 
-static void an_phase_method_backstops(Compiler *c) {
-  /* Backstop step 1: a method reached only via method(:sym) is invoked through
-     the bound Method ABI, which passes sp_int args -- default its untyped
-     params/ret to int rather than dropping it (which would leave it undeclared).
-     Done before the drop decision below so the freshly-typed params can
-     propagate through poly-dispatch param binding (e.g. a poke dispatch table
-     entry typed here flows into `@pads[0].poke(data)` -> Pad#poke). */
-  /* Collect the names referenced by `method(:sym)` nodes once (they are
-     rare), instead of rescanning every node per scope: the old shape was
-     O(scopes * nodes) and dominated the post-fixpoint tail on large trees. */
-  ANameHash msym_set; memset(&msym_set, 0, sizeof msym_set);
+/* Gather per-position argument type evidence across dynamic Method invocations
+   (`.call` / `.()` / `[]` / `===` on Method/Proc/boxed receivers, plus `&m`
+   block arguments) for pinning untyped parameters of `method(:sym)` targets. */
+static void an_backstop_collect_dyn_evidence(Compiler *c, TyKind *dyn_arg,
+                                             int *dyn_seen, int ndyn) {
+  AnMethodHolders mholders = {0};
+  an_method_holders_build(c, &mholders);
+  int meth_procs = an_program_makes_method_procs(c, &mholders);
+  int *dids = NULL, ndids = an_calls_named_if(c, is_proc_invoke, c->nt->count, &dids);
+  for (int di = 0; di < ndids; di++) {
+    int id = dids[di];
+    const char *nm = nt_str(c->nt, id, "name");
+    if (!nm) continue;
+    int r = nt_ref(c->nt, id, "receiver");
+    if (r < 0) continue;
+    TyKind rt = comp_ntype(c, r);
+    if (rt == TY_PROC) {
+      if (!meth_procs || !an_proc_may_hold_unnamed_method(c, r)) continue;
+    }
+    else if (!is_method_invoke(nm) || (rt != TY_METHOD && rt != TY_POLY)) continue;
+    int a = nt_ref(c->nt, id, "arguments");
+    int an = 0; const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &an) : NULL;
+    /* `[]` on a boxed value is usually a Hash/Array read and `===` a case test:
+       only count `[]` with numeric args (dispatch-table shape) or either when
+       the receiver may hold a Method (an_poly_may_be_method, #6179). */
+    if (sp_streq(nm, "===") && an != 1) continue;
+    if ((sp_streq(nm, "[]") || sp_streq(nm, "===")) && rt == TY_POLY) {
+      int numeric = an > 0 && sp_streq(nm, "[]");
+      for (int k = 0; k < an && numeric; k++) {
+        if (!ty_is_int_or_float(comp_ntype(c, av[k]))) numeric = 0;
+      }
+      if (!numeric && !an_poly_may_be_method(c, &mholders, r, 0)) continue;
+    }
+    an_dyn_evidence_add(c, av, an, dyn_arg, dyn_seen, ndyn);
+  }
+  free(dids);
+  /* `run(&m)` with an unnamed Method: each yield site calls m's target. */
+  int *baids = NULL, nba = an_calls_with_block_arg(c, c->nt->count, &baids);
+  for (int bi = 0; bi < nba; bi++) {
+    int u = baids[bi];
+    int ba = nt_ref(c->nt, u, "block");
+    int bx = ba >= 0 && nt_kind(c->nt, ba) == NK_BlockArgumentNode ? nt_ref(c->nt, ba, "expression") : -1;
+    if (bx < 0 || !an_block_arg_unnamed_method(c, &mholders, bx)) continue;
+    AnDynEvidence ev = {dyn_arg, dyn_seen, ndyn};
+    int ur = nt_ref(c->nt, u, "receiver");
+    if (nt_name_is(c->nt, u, SYM_INSTANCE_EVAL) && ur >= 0) an_dyn_evidence_add(c, &ur, 1, dyn_arg, dyn_seen, ndyn);
+    method_obj_block_sites_each(c, cplan_user_fresh(c, u).mi, u, 0, an_dyn_evidence_site, &ev);
+  }
+  free(baids);
+  free(mholders.scope); free(mholders.name); free(mholders.memo[0]); free(mholders.memo[1]);
+}
+
+/* Backstop step 1: pin untyped parameters and unknown returns of methods
+   referenced via `method(:sym)` using dynamic call-site evidence.
+   - Non-`__bam_` params pin to int for int-only evidence, else poly (#4597).
+   - Known returns are left alone so direct callers are not retyped (#4451);
+     only TY_UNKNOWN returns default to int.
+   - Synthesized `__bam_` wrappers keep legacy adapter signatures (shifted by 1
+     for receiver wrappers whose param 0 is `__bam_r`), matching single-kind
+     evidence or boxing fixed-arity poly evidence, and widening non-int under
+     `--int-overflow=promote` (#4785). */
+static void an_backstop_pin_method_syms(Compiler *c) {
+  ANameHash msym_set = {0};
   for (int id = an_calls_named_first(c, "method"); id >= 0; id = an_calls_named_next(id)) {
     const char *msym = method_sym_arg(c, id);
     if (msym && !anh_has(&msym_set, msym)) anh_add(&msym_set, msym);
   }
-  /* The evidence for those parameters: what the program passes at every
-     DYNAMIC call of a Method value (`.call` / `.()` / `[]` on a receiver
-     typed Method or boxed), per position, over the whole program. A
-     captured method reached only out of a container cannot be tied to one
-     site, so the union over all of them stands in: optcarrot's dispatch
-     table is called as `@store[addr][addr, value]` with two Integers, so its
-     handlers keep sp_int parameters, while `exports.fetch(name).call(*args)`
-     splats a boxed array and widens every position. A position no dynamic
-     site reaches keeps the int default it always had. */
+  if (msym_set.n == 0) { anh_free(&msym_set); return; }
   int ndyn = 0;
-  for (int s = 0; msym_set.n > 0 && s < c->nscopes; s++)
+  for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].nparams > ndyn) ndyn = c->scopes[s].nparams;
   TyKind *dyn_arg = sp_xcalloc((size_t)ndyn + 1, sizeof *dyn_arg);
   int *dyn_seen = sp_xcalloc((size_t)ndyn + 1, sizeof *dyn_seen);   /* (zeroed: TY_UNKNOWN, unseen) */
-  if (msym_set.n > 0) {
-    AnMethodHolders mholders = {0};
-    an_method_holders_build(c, &mholders);
-    int meth_procs = an_program_makes_method_procs(c, &mholders);
-    int *dids = NULL, ndids = an_calls_named_if(c, is_proc_invoke, c->nt->count, &dids);
-    for (int di = 0; di < ndids; di++) {
-      int id = dids[di];
-      const char *nm = nt_str(c->nt, id, "name");
-      if (!nm) continue;
-      int r = nt_ref(c->nt, id, "receiver");
-      if (r < 0) continue;
-      TyKind rt = comp_ntype(c, r);
-      if (rt == TY_PROC) {
-        if (!meth_procs || !an_proc_may_hold_unnamed_method(c, r)) continue;
-      }
-      else if (!is_method_invoke(nm) || (rt != TY_METHOD && rt != TY_POLY)) continue;
-      int a = nt_ref(c->nt, id, "arguments");
-      int an = 0; const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &an) : NULL;
-      /* `[]` on a boxed value is mostly a Hash or Array read (`h[:k]`,
-         `row["name"]`), and `===` a case comparison, which are no evidence
-         about a Method: count `[]` with numeric arguments, the shape a
-         dispatch table is called in (`@store[addr][addr, value]`), and
-         either with any argument on a value that can be a Method read out
-         of a literal (an_poly_may_be_method). A String into
-         `[method(:len), 1][i]["abc"]` kept the int default, and the call
-         raised TypeError where `.call` answered (#6179). */
-      if (sp_streq(nm, "===") && an != 1) continue;
-      if ((sp_streq(nm, "[]") || sp_streq(nm, "===")) && rt == TY_POLY) {
-        int numeric = an > 0 && sp_streq(nm, "[]");
-        for (int k = 0; k < an && numeric; k++) {
-          TyKind at = comp_ntype(c, av[k]);
-          if (!ty_is_int_or_float(at)) numeric = 0;
-        }
-        if (!numeric && !an_poly_may_be_method(c, &mholders, r, 0)) continue;
-      }
-      an_dyn_evidence_add(c, av, an, dyn_arg, dyn_seen, ndyn);
-    }
-    free(dids);
-    /* `run(&m)` with a Method m the analysis does not name (an instance
-       variable, a constant, a parameter): each place run calls its block
-       calls m's target */
-    int *baids = NULL, nba = an_calls_with_block_arg(c, c->nt->count, &baids);
-    for (int bi = 0; bi < nba; bi++) {
-      int u = baids[bi];
-      int ba = nt_ref(c->nt, u, "block");
-      int bx = ba >= 0 && nt_kind(c->nt, ba) == NK_BlockArgumentNode ? nt_ref(c->nt, ba, "expression") : -1;
-      if (bx < 0 || !an_block_arg_unnamed_method(c, &mholders, bx)) continue;
-      AnDynEvidence ev = {dyn_arg, dyn_seen, ndyn};
-      /* (instance_eval calls it with its receiver) */
-      int ur = nt_ref(c->nt, u, "receiver");
-      if (nt_name_is(c->nt, u, SYM_INSTANCE_EVAL) && ur >= 0) an_dyn_evidence_add(c, &ur, 1, dyn_arg, dyn_seen, ndyn);
-      method_obj_block_sites_each(c, cplan_user_fresh(c, u).mi, u, 0, an_dyn_evidence_site, &ev);
-    }
-    free(baids);
-    free(mholders.scope); free(mholders.name); free(mholders.memo[0]); free(mholders.memo[1]);
-  }
+  an_backstop_collect_dyn_evidence(c, dyn_arg, dyn_seen, ndyn);
   int msym_pinned = 0;
-  for (int s = 0; msym_set.n > 0 && s < c->nscopes; s++) {
+  for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (!sc->reachable || !sc->name) continue;
-    int taken = anh_has(&msym_set, sc->name);
-    if (taken) {
-      /* The bound-Method ABI passes sp_int args, so a param nothing else
-         typed is pinned to int rather than left undeclared. The return is
-         NOT pinned any more: the bind site stamps the kind of the C return
-         and every Method call reads it (SP_BM_RET_POLY takes the sp_RbVal
-         cast, d879c8b0 / 21f32341), so a poly-returning target is called
-         correctly as it is. Pinning it to int retyped the method for its
-         DIRECT callers too -- `ip = obj.ip` read a String's to_i once
-         `method(:ip)` appeared anywhere in the program (#4451). An UNKNOWN
-         return still defaults to int, as before, so the method is emitted
-         with a value rather than as void. */
-      /* POLY, not int, for a method whose parameters nothing typed: the
-         bound-Method ABI describes each argument's kind and carries the poly
-         ones boxed, so it never needed the int guess -- and the guess is
-         wrong for every program that puts a Float, a boolean or a hash in
-         one. A Float read as an integer is how the bit pattern of NaN came
-         to be compared as a number (#4597). This is the judgement #4451
-         already made for the RETURN of these same methods.
-
-         A synthesized __bam_ wrapper keeps the int: it is not a user method
-         with no evidence but a wrapper around a builtin whose C signature
-         the adapter emission fixes, and its bind site stamps a legacy sig to
-         match. Widening it left the stamp describing a poly parameter that
-         no call site asks for, and the Method stopped being callable at
-         all. */
-      int is_bam_wrap = bam_is_wrapper(c, sc->idx);
-      /* A receiver's wrapper takes the receiver as its first parameter
-         (__bam_r), which the Method carries in its self slot: a call's
-         first argument is its second parameter. Read at the parameter's
-         own index, `[h.method(:[])][0].call("a")` took the evidence of a
-         second argument no site passes and pinned the key to Integer. */
-      int ev_shift = is_bam_wrap && !bam_kernel_wrapper(c, sc->idx) ? 1 : 0;
-      for (int i = 0; i < sc->nparams; i++) {
-        LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
-        if (p && p->type == TY_UNKNOWN) {
-          /* the position's evidence (above): Integer-only keeps the int
-             lane, anything else rides the boxed channel; a bam wrapper's
-             signature is fixed by the adapter emission */
-          int ei = i - ev_shift;
-          TyKind ev = (ei >= 0 && ei < ndyn && dyn_seen[ei]) ? dyn_arg[ei] : TY_INT;
-          /* A bam wrapper's parameter takes the one kind the sites pass when
-             the legacy signature carries it as itself (a String, a Symbol, a
-             bool, a typed array): `method(:Integer).call("42")` stamped an
-             Integer slot the String argument could never match, and with no
-             thunk on a builtin's wrapper the Method was uncallable in the
-             default mode (#4785). Mixed or boxed evidence makes a wrapper
-             of a fixed count take the value boxed: its thunk converts from
-             the box, where the int default refused a String key the
-             program's other Method calls mixed with an Integer. A rest
-             wrapper's thunk takes the rest whatever this says.
-             Under --int-overflow=promote the int default is what widens to
-             the poly signature every call site there rides, so it stays --
-             but only for Integer evidence: a parameter the sites pass any
-             other value takes the poly type it would widen to now, as the
-             widening comes after the blocks it reaches are bound
-             (`[1, 2].method(:each_with_object).call([]) { |x, a| a << x }`
-             typed the forwarded block's memo Integer, and the Array read as
-             one). */
-          if (is_bam_wrap)
-            lv_set_type(p, g_promote_mode ? (ev == TY_INT ? TY_INT : TY_POLY) :
-                           (ev == TY_STRING || ev == TY_SYMBOL || ev == TY_BOOL || ty_is_array(ev)) ? ev :
-                           ev == TY_POLY && sc->rest_idx < 0 ? TY_POLY : TY_INT);
-          else
-            lv_set_type(p, ev == TY_INT ? TY_INT : TY_POLY);
-          msym_pinned = 1;
-        }
-      }
-      if (sc->ret == TY_UNKNOWN) { scope_set_ret(sc, TY_INT); msym_pinned = 1; }
+    if (!sc->reachable || !sc->name || !anh_has(&msym_set, sc->name)) continue;
+    int is_bam_wrap = bam_is_wrapper(c, sc->idx);
+    int ev_shift = is_bam_wrap && !bam_kernel_wrapper(c, sc->idx) ? 1 : 0;
+    for (int i = 0; i < sc->nparams; i++) {
+      LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
+      if (!p || p->type != TY_UNKNOWN) continue;
+      int ei = i - ev_shift;
+      TyKind ev = (ei >= 0 && ei < ndyn && dyn_seen[ei]) ? dyn_arg[ei] : TY_INT;
+      if (is_bam_wrap)
+        lv_set_type(p, g_promote_mode ? (ev == TY_INT ? TY_INT : TY_POLY) :
+                       (ev == TY_STRING || ev == TY_SYMBOL || ev == TY_BOOL || ty_is_array(ev)) ? ev :
+                       ev == TY_POLY && sc->rest_idx < 0 ? TY_POLY : TY_INT);
+      else
+        lv_set_type(p, ev == TY_INT ? TY_INT : TY_POLY);
+      msym_pinned = 1;
     }
+    if (sc->ret == TY_UNKNOWN) { scope_set_ret(sc, TY_INT); msym_pinned = 1; }
   }
   anh_free(&msym_set); free(dyn_arg); free(dyn_seen);
-  /* A pin here is a type change after the fixpoint: what the body computes
-     from that parameter -- an ivar it stores, the return it becomes -- and
-     every direct caller of the method still carry the types they had before
-     it. `def poke(a, v) = @latch = v.odd? ? "s" : v` had @latch a String
-     while v was unknown and a poly once v was an int, and `p pad.peek(0)`
-     kept the String reading over a poly-returning callee (the C did not
-     compile). Let the writes settle again. */
+  /* Settle writes, globals, and returns driven by newly pinned parameters. */
   if (msym_pinned)
     for (int k = 0; k < 8; k++) {
       int ch = infer_write_types(c);
@@ -41953,233 +41887,167 @@ static void an_phase_method_backstops(Compiler *c) {
       ch |= infer_return_types(c);
       if (!ch) break;
     }
+}
 
-  /* Widen inherited ivars to their union across the hierarchy (see
-     propagate_ivars_up). Monotonic, so iterate to a fixpoint. */
+/* Widen inherited ivars to their hierarchy union, rebuild the ie map, re-bind
+   params/writes/ivars/returns to fixpoint under AnRoundCap (re-asserting RBS
+   param seeds BEFORE each round so seeded callers hold callees open, #4165,
+   and settling writes/ivars/returns each round, #4684), then check block splats. */
+static void an_backstop_rebind_pass(Compiler *c) {
   for (int iter = 0; iter < 16; iter++) if (!propagate_ivars_up(c)) break;
-
-  /* Re-run param binding now that method(:sym) targets are int-typed (step 1
-     above) and ivars carry their inheritance-unioned types: a base method
-     calling `@x.foo(arg)` on a poly @x (only widened to poly by the up-propagation
-     just above) can finally bind foo's params. Without this the bound method
-     would stay TY_UNKNOWN and be dropped below, leaving an undefined function at
-     the poly-dispatch call site. */
   AN_STEP_V("build_ie_map", build_ie_map(c));
-  /* Re-assert BEFORE each binding round, not after. A seeded parameter is a
-     call site of everything its body calls, and this loop is the last place
-     those bindings happen: entering it with the seed already lost, the seeded
-     caller contributed UNKNOWN and the callee narrowed to whatever its one
-     other call site said. `M.wrapper` declared `(untyped)` in an .rbs stopped
-     holding `M.callee`'s parameter open, and the .rbs never mentioned callee
-     (#4165). The fixpoint's own copy runs after its binding, which is why it
-     recovered on the next iteration and this loop never did. */
-  /* The rounds run until one changes nothing, under the fixpoint's cap
-     (an_round_cap_step), which a chain extends and an oscillation does not.
-     A type crosses one call a round here too, and the re-narrow before this
-     phase can leave a chain mid-way: stopped at a fixed eight rounds, a
-     boxed value following an Integer down eleven methods reached the tenth
-     and not the last, which kept its Integer parameter, and the call into it
-     converted a Float to an Integer and a String to 0 with nothing raised. */
-  AnRoundCap brc = { 128, 0, 0, NULL, 0 };
+  AnRoundCap brc = { .cap = 128 };
   for (int it = 0; it < brc.cap; it++) {
     reassert_rbs_param_seeds(c);
     int ch = infer_param_types_settle(c);
-    /* A binding here is a type change after the fixpoint too: a parameter
-       just typed feeds the callee's locals and its return, and those feed
-       the arguments of the calls that follow, so the round is not settled
-       until the writes and returns are -- and a round that bound nothing
-       may still be carrying a return the previous one changed. Binding
-       alone, the second `m64(l3 + l2)` in a method reachable only through
-       `method(:f)` kept binding from an UNKNOWN `l3` while the first call
-       had typed the parameter int, and codegen then derived the Bignum both
-       sides in fact carry and passed it to the int parameter (the C did not
-       build, #4684). */
     ch |= infer_write_types(c);
-    /* ... and the ivars it is stored in, whose readers' returns follow */
     ch |= infer_ivar_types(c);
     ch |= infer_return_types(c);
     if (!ch) break;
     an_round_cap_step(c, &brc, it);
     if (it + 1 == brc.cap) g_fixpoint_capped = 1;   /* (warned of with the fixpoint's) */
   }
-  free(brc.seen);
+  an_round_cap_free(&brc);
   reassert_rbs_param_seeds(c);
-
-  /* Block splat params reach only the lowerings that bind them; the rest
-     reject loudly here rather than emitting nil-bound or misdeclared bodies. */
   check_block_rest_support(c);
+}
 
-  /* Backstop step 2: a reachable method whose parameter STILL has TY_UNKNOWN was
-     never bound by a typed call site -- every call reached it with a poly/untyped
-     argument (e.g. an FFI :pointer return). The method is still genuinely called,
-     so it cannot just be dropped: codegen would still emit the call and dangle on
-     the missing symbol (#1606 -- the direct-call sibling of #1583). Widen the
-     unknown parameter to TY_POLY so the body emits with a poly parameter and the
-     call links. A truly-dead method (no real call) gets the same harmless poly
-     body and is dropped by --gc-sections at link.
+/* Lazily inverted scan of `new` call sites to check whether an `initialize`
+   scope can be reached, re-checking dynamic receivers if `comp_ty_edits` moves. */
+typedef struct {
+  unsigned char *called;
+  int *dyn_rv, ndyn, cdyn;
+  unsigned long dyn_edits;
+  int ready, any_dyn;
+} AnInitNewScan;
 
-     A method that IS called is widened first, and its parameters are then
-     bound onward. Pool#insert, reached only as `db.insert(...)` on a `db` no
-     typed site binds, got a poly `binds` here and hands it to
-     `conn.execute(sql, binds)`. The main fixpoint had seen that argument as
-     unknown, which binds nothing, so execute's `binds` was typed from its
-     other caller alone: a dead `execute("...", [str])` made it a String array,
-     the live Integer-and-nil array was converted to one at the call, and its
-     Integer read as a string pointer. A method no call can reach stays unknown
-     through that re-bind and is widened only afterwards, so its harmless poly
-     body does not widen the methods it would call (a user `[]=` that only a
-     Hash index write names must not box `poke`, #4889). */
-  {
-    const NodeTable *nt = c->nt;
-    int widened = 0;
-    unsigned char *init_called = NULL;
-    int *dyn_rv = NULL, ndyn = 0, cdyn = 0;
-    unsigned long dyn_edits = 0;
-    int init_ready = 0, any_dyn_new = 0;
-    for (int s = 0; s < c->nscopes; s++) {
-      Scope *sc = &c->scopes[s];
-      if (!sc->reachable || sc->nparams == 0 || !sc->name) continue;
-      int unknown = 0;
-      for (int i = 0; i < sc->nparams && !unknown; i++) {
-        LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
-        unknown = p && p->type == TY_UNKNOWN;
-      }
-      if (!unknown) continue;
-      /* a call that can land here: implicit self, a receiver of this class
-         or a subclass, or one whose type is poly or never settled */
-      int called = 0;
-      /* (the calls of the name, from the index: this walked every node of
-         the program for each such method, and a Rails application has
-         thousands of them over 2.3 million nodes) */
-      for (int id = an_calls_named_first(c, sc->name); id >= 0 && !called; id = an_calls_named_next(id)) {
-        if (nt_kind(nt, id) != NK_CallNode) continue;
-        const char *nm = nt_str(nt, id, "name");
-        if (!nm || !sp_streq(nm, sc->name)) continue;
-        int rv = nt_ref(nt, id, "receiver");
-        if (rv < 0) { called = 1; break; }
+static int an_init_new_scan_called(Compiler *c, AnInitNewScan *st, int scope_idx) {
+  const NodeTable *nt = c->nt;
+  if (!st->ready) {
+    st->ready = 1;
+    st->called = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+    st->dyn_edits = comp_ty_edits;
+    for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      int rv = nt_ref(nt, id, "receiver");
+      Scope *cs = comp_scope_of(c, id);
+      int cid = -1;
+      if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) cid = cs && cs->is_cmethod ? cs->class_id : -1;
+      else if (nt_is_const_ref_kind(nt_kind(nt, rv))) cid = const_node_class_index(c, rv);
+      else {
         TyKind rt = infer_type(c, rv);
-        if (ty_is_untyped(rt)) called = 1;
-        else if (ty_is_object(rt) && sc->class_id >= 0 && !sc->is_cmethod &&
-                 is_descendant(c, ty_object_class(rt), sc->class_id)) called = 1;
+        if (rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_CLASS) { st->any_dyn = 1; break; }
+        SP_VEC_ENSURE(st->dyn_rv, st->cdyn, st->ndyn + 1, 8);
+        st->dyn_rv[st->ndyn++] = rv;
+        continue;
       }
-      /* an initialize is called by name nowhere: `Klass.new(...)` reaches
-         it, and missing that left its parameter to be widened after the
-         re-bind below, so a boxed value it forwarded reached a parameter
-         typed from the other callers alone and was read as their kind.
-         Invert the static `new` scan once across all unknown-param
-         initializers, and re-check only any remaining non-const receivers if
-         an earlier `slot_rule` moved `comp_ty_edits`. */
-      if (!called && sc->class_id >= 0 && !sc->is_cmethod && sp_streq(sc->name, "initialize")) {
-        if (!init_ready) {
-          init_ready = 1;
-          init_called = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-          dyn_edits = comp_ty_edits;
-          for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
-            if (nt_kind(nt, id) != NK_CallNode) continue;
-            int rv = nt_ref(nt, id, "receiver");
-            Scope *cs = comp_scope_of(c, id);
-            int cid = -1;
-            if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) cid = cs && cs->is_cmethod ? cs->class_id : -1;
-            else if (nt_is_const_ref_kind(nt_kind(nt, rv)))
-              cid = const_node_class_index(c, rv);
-            else {
-              TyKind rt = infer_type(c, rv);
-              if (rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_CLASS) { any_dyn_new = 1; break; }
-              SP_VEC_ENSURE(dyn_rv, cdyn, ndyn + 1, 8);
-              dyn_rv[ndyn++] = rv;
-              continue;
-            }
-            if (cid >= 0) {
-              int t = cplan_hook_target(c, id, cid, "initialize", NULL);
-              if (t >= 0 && t < c->nscopes) init_called[t] = 1;
-            }
-          }
-        }
-        else if (!any_dyn_new && !init_called[s] && ndyn > 0 && comp_ty_edits != dyn_edits) {
-          dyn_edits = comp_ty_edits;
-          for (int di = 0; di < ndyn; di++) {
-            TyKind rt = infer_type(c, dyn_rv[di]);
-            if (rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_CLASS) { any_dyn_new = 1; break; }
-          }
-        }
-        if (any_dyn_new || init_called[s]) called = 1;
-      }
-      /* an --ext-entry method is called from C: its untyped parameters bind
-         onward as a called method's do. Left to the widening below, a
-         callee it shares with a typed entry kept the typed entry's kind, and
-         a later re-bind widened that parameter after the instance variables
-         it is stored in had settled */
-      if (!called && sc->is_ext_entry) called = 1;
-      if (!called) continue;
-      for (int i = 0; i < sc->nparams; i++) {
-        LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
-        if (p && p->type == TY_UNKNOWN) { slot_rule(c, p, TY_POLY, -1, "never bound: no call site gives it a type"); widened = 1; }
+      if (cid >= 0) {
+        int t = cplan_hook_target(c, id, cid, "initialize", NULL);
+        if (t >= 0 && t < c->nscopes) st->called[t] = 1;
       }
     }
-    free(init_called);
-    free(dyn_rv);
-    /* A widened value travels a call a round, as a type does in the main
-       fixpoint: through a callee's return into its caller's local, and on
-       into the next parameter. A chain of calls through other classes
-       takes about two rounds a link, so the rounds run under that loop's
-       cap (an_round_cap_step), which a chain extends and an oscillation
-       does not. */
-    if (widened) {
-      AnRoundCap rc = { 128, 0, 0, NULL, 0 };
-      int bs_opt = cmr_opt_begin(c);
-      for (int iter = 0; iter < rc.cap; iter++) {
-        cmr_opt_iter(bs_opt);
-        int ch = infer_param_types_settle(c);
-        ch |= infer_write_types(c);
-        /* and into the ivars it is stored in. The main fixpoint can have
-           typed such an ivar from another source: a recursive call handing
-           Hop#run back Secure#wrap's Sealed made its `conn` one,
-           `Sealed.new(conn)` made `@io` one, and `def write(b) =
-           @io.write(b)` then called only itself and had no value. Left to
-           the late passes, `@io` widened after the last one that gives a
-           method with no value its return, and `write`, with each method
-           answering through it, was emitted void and answered nil. */
-        ch |= infer_ivar_types(c);
-        ch |= infer_return_types(c);
-        if (!ch) {
-          if (cmr_opt_exit(c, &bs_opt)) break;
-          if (iter + 1 == rc.cap) rc.cap++;
-          continue;
-        }
-        an_round_cap_step(c, &rc, iter);
-      }
-      cmr_opt_end(c, &bs_opt);
-      free(rc.seen); free(rc.seen_at);
+  }
+  else if (!st->any_dyn && !st->called[scope_idx] && st->ndyn > 0 && comp_ty_edits != st->dyn_edits) {
+    st->dyn_edits = comp_ty_edits;
+    for (int di = 0; di < st->ndyn; di++) {
+      TyKind rt = infer_type(c, st->dyn_rv[di]);
+      if (rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_CLASS) { st->any_dyn = 1; break; }
     }
+  }
+  return st->any_dyn || st->called[scope_idx];
+}
+
+static void an_init_new_scan_free(AnInitNewScan *st) {
+  free(st->called);
+  free(st->dyn_rv);
+}
+
+static int an_scope_has_direct_caller(Compiler *c, const Scope *sc) {
+  const NodeTable *nt = c->nt;
+  for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, sc->name)) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv < 0) return 1;
+    TyKind rt = infer_type(c, rv);
+    if (ty_is_untyped(rt)) return 1;
+    if (ty_is_object(rt) && sc->class_id >= 0 && !sc->is_cmethod &&
+        is_descendant(c, ty_object_class(rt), sc->class_id))
+      return 1;
+  }
+  return 0;
+}
+
+static int an_widen_scope_unknown_params(Compiler *c, Scope *sc) {
+  int ch = 0;
+  for (int i = 0; i < sc->nparams; i++) {
+    LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
+    if (p && p->type == TY_UNKNOWN) {
+      slot_rule(c, p, TY_POLY, -1, "never bound: no call site gives it a type");
+      ch = 1;
+    }
+  }
+  return ch;
+}
+
+/* Backstop step 2: widen unknown params of genuinely called (or --ext-entry)
+   methods first and propagate them onward via fixpoint, then widen remaining
+   reachable or env-host scopes so uncalled methods link without polluting live
+   callees (#1583, #1606, #4889). */
+static void an_backstop_widen_unknown_params(Compiler *c) {
+  int widened = 0;
+  AnInitNewScan init_scan = {0};
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!sc->reachable || sc->nparams == 0 || !sc->name) continue;
+    int unknown = 0;
+    for (int i = 0; i < sc->nparams && !unknown; i++) {
+      LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
+      unknown = p && p->type == TY_UNKNOWN;
+    }
+    if (!unknown) continue;
+    int called = an_scope_has_direct_caller(c, sc);
+    if (!called && sc->class_id >= 0 && !sc->is_cmethod && sp_streq(sc->name, "initialize"))
+      called = an_init_new_scan_called(c, &init_scan, s);
+    if (!called && sc->is_ext_entry) called = 1;
+    if (called) widened |= an_widen_scope_unknown_params(c, sc);
+  }
+  an_init_new_scan_free(&init_scan);
+  if (widened) {
+    AnRoundCap rc = { .cap = 128 };
+    int bs_opt = cmr_opt_begin(c);
+    for (int iter = 0; iter < rc.cap; iter++) {
+      cmr_opt_iter(bs_opt);
+      int ch = infer_param_types_settle(c);
+      ch |= infer_write_types(c);
+      ch |= infer_ivar_types(c);
+      ch |= infer_return_types(c);
+      if (!ch) {
+        if (cmr_opt_exit(c, &bs_opt)) break;
+        if (iter + 1 == rc.cap) rc.cap++;
+        continue;
+      }
+      an_round_cap_step(c, &rc, iter);
+    }
+    cmr_opt_end(c, &bs_opt);
+    an_round_cap_free(&rc);
   }
   unsigned char *eh = env_hosts_read(c);
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if ((!sc->reachable && !eh[s]) || sc->nparams == 0) continue;
-    for (int i = 0; i < sc->nparams; i++) {
-      LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
-      if (p && p->type == TY_UNKNOWN) slot_rule(c, p, TY_POLY, -1, "never bound: no call site gives it a type");
-    }
+    an_widen_scope_unknown_params(c, sc);
   }
   free(eh);
+}
 
-  /* The method-reference backstop and ivar up-propagation above changed param
-     and ivar types after the main fixpoint, so re-run local write-type inference:
-     a local like `xfine = 8 - (data & 0x7)` only becomes int once its method's
-     `data` param is pinned to int by the backstop. Return types alternate with
-     the write re-runs: a method returning through a local (`r = expr; r`) whose
-     expr only settles here re-derives its return, which in turn types callers'
-     locals (`a = m()`) -- and the callers' own returns -- on the next round.
-     A write-only re-run would strand such a caller's return at UNKNOWN, and
-     the method would emit as void, silently dropping its value (#1670). */
-  /* Settle the container-flow bits ONCE, on the types the main fixpoint left,
-     then let the write/return re-runs below propagate the widening they gate.
-     Not inside the fixpoint: a bit arriving mid-run re-types a call after its
-     neighbours have settled, and whether it arrived at all depended on node
-     order -- a --line-map and a --no-line-map run of the same program then
-     disagreed about whether a program compiled at all. Not before it either:
-     the evidence is a container-typed producer, which the fixpoint is what
-     establishes. (#3459) */
+/* Settle container-flow bits once outside the main fixpoint (#3459), alternate
+   write/return inference so locals and returns fed by backstopped params settle
+   (#1670), apply post-write ivar/bound-slot widenings (#3154), rejoin widened
+   local writes and enum-copy receivers, re-pin block params, and re-apply
+   bigint loop-variable promotion. */
+static void an_backstop_post_widen_settle(Compiler *c) {
   for (int iter = 0; iter < 8; iter++) if (!infer_container_flow(c)) break;
 
   c->an.ret_no_new_poly = 1;
@@ -42190,24 +42058,17 @@ static void an_phase_method_backstops(Compiler *c) {
   }
   c->an.ret_no_new_poly = 0;
 
-  /* Widen an ivar shared with a push-widened helper param -- after the write
-     re-run above (which would re-narrow it from its empty-`[]` write) so the
-     poly widening sticks, then re-derive return types only so a manual reader
-     (`def flags; @flags; end`) reports the now-poly array (#3154). */
+  /* Widen ivars shared with push-widened params after write re-runs so empty-[]
+     writes do not re-narrow them, then re-derive returns (#3154). */
   SlotTypesSnap pre_widen;
   slot_types_snap(c, &pre_widen);
   AN_STEP_V("widen_ivars_from_pushed_params", widen_ivars_from_pushed_params(c));
   AN_STEP_V("widen_ivars_read_into_poly", widen_ivars_read_into_poly(c));
-  /* ...and the slots bound from those ivars before they widened */
   AN_STEP_V("widen_bound_from_general_slots", widen_bound_from_general_slots(c));
   c->an.ret_no_new_poly = 1;
   for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
   c->an.ret_no_new_poly = 0;
   reassert_rbs_param_seeds(c);   /* the post-fixpoint passes narrow too */
-  /* The returns settled above may have widened past the locals that were
-     derived from them (the write re-run ran first, and its `no new poly` gate
-     kept a return narrow until now): the locals re-join the writes whose
-     values widened (rejoin_local_writes). */
   for (int iter = 0; iter < 8; iter++) {
     int ch = rejoin_local_writes(c);
     ch |= widen_arrays_from_map_bang(c);
@@ -42216,16 +42077,19 @@ static void an_phase_method_backstops(Compiler *c) {
     if (!ch) break;
   }
   slot_types_snap_free(&pre_widen);
-  /* The write-type re-run can re-derive a hash/array container type for an
-     iteration-bound block param from its element-index usage (e.g. `a[1]=v`),
-     clobbering the TY_POLY the block-param pass pinned for a poly-collection
-     `.each`. Re-pin block-param types so poly elements stay poly. */
+  /* Re-pin block params that write re-runs may have narrowed from index usage. */
   for (int iter = 0; iter < 8; iter++) if (!infer_block_params(c)) break;
   intern_block_params(c);   /* a parameter nothing reads still needs its slot */
-  /* infer_write_types resets non-param locals, undoing the earlier bigint
-     loop-variable promotion, so re-apply it. */
+  /* infer_write_types resets non-param locals, so re-apply bigint promotion. */
   detect_bigint_loop_vars(c);
   AN_STEP_V("propagate_bigint_cascade", propagate_bigint_cascade(c));
+}
+
+static void an_phase_method_backstops(Compiler *c) {
+  an_backstop_pin_method_syms(c);
+  an_backstop_rebind_pass(c);
+  an_backstop_widen_unknown_params(c);
+  an_backstop_post_widen_settle(c);
 }
 
 /* The ivar slots of every class, counted: a class that gained a slot since
@@ -45589,7 +45453,7 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
     an_round_cap_step(c, &rc, iter);
   }
   free(settled.ty);
-  free(rc.seen); free(rc.seen_at);
+  an_round_cap_free(&rc);
   c->an.ret_no_new_poly = 0;
   /* infer_block_params above entered lazy nn_inference_round; settle whole-program
      nn facts once so storage/value_types/codegen never compute frames lazily. */
@@ -45811,7 +45675,7 @@ static void an_phase_enum_late(Compiler *c) {
     AN_STEP_V("mark_empty_literal_args", mark_empty_literal_args(c));
     infer_memo_boundary();
   }
-  free(rc.seen); free(rc.seen_at);
+  an_round_cap_free(&rc);
   infer_memo_boundary();
   g_enum_late = 0;
 }

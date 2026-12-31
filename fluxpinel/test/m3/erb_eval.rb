@@ -57,6 +57,14 @@ IOTemplate.new("hello <%= 1 + 1 %>\n", eoutvar: "io").result(binding)
 p io
 require "erb/util"
 require "erb/version"
+require "erb/def_method"
+p ERB.new("<%# coding: US-ASCII %>hello").encoding, ERB.new("hello").encoding
+class Noted < ERB
+  def src = "# #{encoding}\n" + super
+end
+puts Noted.new("a").src
+frozen = ERB.new("a<%= 1 %>").freeze
+p frozen.result, frozen.result_with_hash({}), frozen.src.frozen?
 
 t = ERB.new("l1\n<%= raise 'boom' %>\n")
 t.filename = "tpl.erb"

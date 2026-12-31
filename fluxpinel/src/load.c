@@ -1818,7 +1818,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
     if (after && !strcmp(name, "pty")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pty.rb")), NULL);
     /* erb: the methods that need eval, as result with a binding (lib/fluxpinel/erb.rb) */
-    if (after && !strcmp(name, "erb")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/erb.rb")), NULL);
+    if (after && nl == 3 && !strncmp(name, "erb", 3)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/erb.rb")), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
     if (after && !strcmp(name, "etc")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/etc.rb")), NULL);
     /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */

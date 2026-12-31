@@ -10,6 +10,13 @@
 require "erb/compiler"
 
 class ERB
+  # The encoding that a magic comment in the template gives
+  # (`<%# coding: NAME %>`), as the compiler answers it. It does not go
+  # through src, which a subclass can override.
+  def encoding
+    make_compiler(@trim ? "-" : nil).compile(@input)[1]
+  end
+
   def result(b = nil)
     eval(src, b || TOPLEVEL_BINDING.dup, @filename || "(erb)", @lineno)
   end

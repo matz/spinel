@@ -169,3 +169,33 @@ rl.keep(0, [1, 2])
 rl.keep(1, rl.method(:pk))
 rl.hop2(2, "xyz")
 p rl.read(0) + rl.read(1), rl.read(2)
+
+# a block's boxed parameter handed on through relays: what the block is
+# given is not proven, so the String row stays a String
+class BlockRows
+  def initialize = @t = [nil] * 2
+  def put(i, row) = @t[i] = row
+  def hop(i, row) = put(i, row)
+  def relay(i, row) = hop(i, row)
+  def pk(i) = i + 1
+  def read(i) = @t[i][i]
+end
+br = BlockRows.new
+[[0, br.method(:pk)], [1, "xyz"]].each { |i, row| br.relay(i, row) }
+p br.read(0), br.read(1)
+bl = BlockRows.new
+put_on = ->(i, row) { bl.hop(i, row) }
+put_on.call(0, bl.method(:pk))
+put_on.(1, "xyz")
+p bl.read(0), bl.read(1)
+
+# a program's dig, which Hash#dig calls with what it holds
+class DigRows
+  def initialize = @t = [[1, 2], nil]
+  def dig(i, row) = @t[i] = row
+  def read(i) = @t[i][i]
+end
+dr = DigRows.new
+dr.dig(0, [3, 4])
+{"row" => dr}.dig("row", 1, "str")
+p dr.read(0), dr.read(1)

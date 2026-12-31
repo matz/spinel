@@ -2895,6 +2895,19 @@ static int table_call_spreads_nothing(const NodeTable *nt, const int *av, int an
    call spreads its arguments, when the parameter is no required positional
    one, or when the walk comes back to the parameter (a method that hands it
    on to itself). */
+/* Is node a read of a block's parameter that holds a box or a value not
+   typed yet: what the block is given is not proven by its type. */
+static int table_arg_block_param_unproven(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  Scope *s = comp_scope_of(c, node);
+  LocalVar *lv = nm && s ? scope_local(s, nm) : NULL;
+  if (!lv || !lv->is_block_param) return 0;
+  TyKind vt = comp_ntype(c, node);
+  return vt != TY_INT && vt != TY_INT_ARRAY && vt != TY_NIL;
+}
+
 static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const char *nm, TableWalk *tw) {
   const NodeTable *nt = c->nt;
   int mi = lv->owner >= 0 && lv->owner < c->nscopes ? lv->owner : (int)(s - c->scopes);
@@ -2903,7 +2916,8 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (m->def_node < 0 || !mn || !m->pnames) return 0;
   size_t ml = strlen(mn);
   if (!ml || mn[ml - 1] == '=' || !(mn[0] == '_' || (mn[0] >= 'a' && mn[0] <= 'z')) ||
-      sp_streq(mn, "initialize") || sp_streq(mn, "method_missing") || sp_streq(mn, "respond_to_missing?"))
+      sp_streq(mn, "initialize") || sp_streq(mn, "method_missing") || sp_streq(mn, "respond_to_missing?") ||
+      sp_streq(mn, "dig"))   /* (Hash#dig and Array#dig call a program's dig with what they hold) */
     return 0;
   int pi = -1;
   for (int i = 0; i < m->nparams; i++)
@@ -2962,6 +2976,9 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
        the method, raises ArgumentError before it binds the parameter: a
        probe a respond_to? arm makes, `r.map`) */
     if (a < 0 && table_call_spreads_nothing(nt, av, an)) continue;
+    /* (a block's boxed parameter handed on, `each { |i, row| t.relay(i, row) }`:
+       nothing here proves what the block is given) */
+    if (a >= 0 && table_arg_block_param_unproven(c, a)) { k = 0; break; }
     int ak = a >= 0 ? table_elem_int_returning_d(c, a, tw) : 0;
     if (ak == 0) k = 0;
     else if (ak == 1) k = 1;

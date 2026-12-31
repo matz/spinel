@@ -47,6 +47,7 @@ int sp_cext_enc_coderange(VALUE);
 VALUE rb_enc_sprintf(rb_encoding *, const char *, ...);
 void rb_enc_raise(rb_encoding *, VALUE, const char *, ...) SP_CEXT_NORETURN;
 VALUE rb_enc_str_new(const char *, long, rb_encoding *);
+VALUE rb_enc_str_buf_cat(VALUE, const char *, long, rb_encoding *);
 const char *rb_enc_name(rb_encoding *);
 int rb_enc_mbminlen(rb_encoding *);
 #define rb_enc_asciicompat(enc) (rb_enc_mbminlen(enc) == 1)

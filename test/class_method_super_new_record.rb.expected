@@ -1,0 +1,29 @@
+#<struct R1 a=2>
+#<struct R2 a=2>
+[[R3, #<struct R3 a=1>], [R3, #<struct R3 a=1>]]
+R3
+#<F4: x>
+#<F4: y>
+#<data F5 a=2>
+#<data F5 a=3>
+#<struct F6 a=4>
+#<struct E6 a=2>
+#<struct G6 a=4>
+#<F7: x>
+#<G7: x!g>
+#<E7: x>
+4
+#<struct Q8 x=2, y=2>
+#<struct P8 x=1, y=2>
+#<struct Q8 x=0, y=0>
+#<struct Q8 x=1, y=2>
+[#<struct Q8 x=1, y=1>, #<struct Q8 x=2, y=2>]
+true
+false
+true
+false
+#<struct Q9 x=3, y=4>
+[#<struct Q9 x=5, y=1>]
+#<struct Q9 x=1, y=2>
+#<struct P9 x=3, y=4>
+4

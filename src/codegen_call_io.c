@@ -2655,12 +2655,12 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
   } else if (emit_builtin_op_text(c, id, recv, TY_IO, name, r, b)) {
     ok = 1;
   } else if (argc == 1 && is_kind_query(name)) {
-    const char *fn = sp_streq(name, "instance_of?") ? "sp_io_instance_of" : "sp_io_is_a";
+    const char *fn = is_instance_of_query(name) ? "sp_io_instance_of" : "sp_io_is_a";
     char icq[192];
     const char *icn = isa_match_name(nt, argv[0], icq, sizeof icq);
     int mod = -1;
     char mq[192];
-    if (icn && !sp_streq(name, "instance_of?") && isa_match_class(c, argv[0], mq, sizeof mq, &mod) && mod >= 0 &&
+    if (icn && !is_instance_of_query(name) && isa_match_class(c, argv[0], mq, sizeof mq, &mod) && mod >= 0 &&
         builtin_reopen_includes_module(c, mod)) {
       /* (a module the program mixes into IO or File is on no list of the handle's) */
       g_cgp.needs_class_machinery = 1;
@@ -2793,7 +2793,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
    chomp: (emit_io_line_args_spread), as IO's read them; Kernel#readlines
    is ARGF's */
 int emit_argf_line_args(Compiler *c, const char *name, int argc, const int *argv, Buf *b) {
-  int many = sp_streq(name, "readlines") || sp_streq(name, "to_a");
+  int many = sp_streq(name, "readlines") || is_to_a_name(name);
   if (argc == 0 || (!many && !is_line_read(name))) return 0;
   int ls = ++g_tmp, ll = ++g_tmp, lc = ++g_tmp, tl = ++g_tmp;
   buf_puts(b, "({ ");

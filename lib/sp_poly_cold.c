@@ -712,6 +712,13 @@ sp_RbVal sp_cext_str_plus(sp_RbVal a, sp_RbVal b) {
   if (sp_str_is_binary(x) || sp_str_is_binary(y)) sp_String_force_encoding(r, 1);
   return sp_box_obj(r, SP_BUILTIN_STRBUF);
 }
+int sp_cext_range_values(sp_RbVal r, VALUE *first, VALUE *last, int *excl) {
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id)) return 0;
+  *first = sp_cext_value(sp_poly_range_begin_v(r));
+  *last = sp_cext_value(sp_poly_range_end_v(r));
+  *excl = sp_poly_range_exclude_end_p(r);
+  return 1;
+}
 /* An Array a method yields to a C extension's block (rb_block_call) that
    the analysis did not widen, since the block reaches the method through
    a name the extension computes (racc's yyparse(recv, mid)): C reads it as

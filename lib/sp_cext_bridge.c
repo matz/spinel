@@ -4,6 +4,7 @@
 #include "sp_cext.h"
 #include "sp_string.h"
 #include "sp_str.h"
+#include "sp_enum.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -1310,6 +1311,21 @@ static sp_PolyArray *array(VALUE value) {
     rb_raise(rb_eTypeError,"expected a widened Array");
 }
 VALUE rb_ary_new(void) { return sp_cext_value(sp_box_poly_array(sp_PolyArray_new())); }
+extern sp_RbVal sp_range_new_box(sp_RbVal,sp_RbVal,sp_int);
+VALUE rb_range_new(VALUE first,VALUE last,int excl) {
+    return sp_cext_value(sp_range_new_box(sp_cext_rbval(first),sp_cext_rbval(last),excl!=0));
+}
+int rb_range_values(VALUE range,VALUE *first,VALUE *last,int *excl) {
+    sp_RbVal r=sp_cext_rbval(range);
+    if(sp_cext_range_values(r,first,last,excl))return 1;
+    if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_ENUMERATOR && ((sp_Enumerator *)r.v.p)->is_aseq)return 0;
+    if(!rb_respond_to(range,rb_intern("begin")) || !rb_respond_to(range,rb_intern("end")) ||
+       !rb_respond_to(range,rb_intern("exclude_end?")))return 0;
+    *first=rb_funcall(range,rb_intern("begin"),0);
+    *last=rb_funcall(range,rb_intern("end"),0);
+    *excl=RTEST(rb_funcall(range,rb_intern("exclude_end?"),0));
+    return 1;
+}
 VALUE rb_hash_new(void) { return sp_cext_value(sp_cext_hash_new()); }
 VALUE rb_hash_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative hash size");

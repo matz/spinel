@@ -286,7 +286,8 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
     collide = !sp_streq(es[g0].path, es[i].path) || !sp_streq(es[g1 - 1].path, es[i].path);
     /* a singleton's constant beside its class's own of the leaf */
     for (int j = g0; h->b < 0 && j < g1 && !sgc; j++) sgc = j != i && r->hist[es[j].h].b == -h->b;
-    if (!collide && nested && builtin_class_id(h->name) != 0) collide = 1;
+    /* (a nested constant of a builtin's name, or of one the runtime defines, `ARGV`: a read outside means that one) */
+    if (!collide && nested && (builtin_class_id(h->name) != 0 || is_runtime_const_name(h->name))) collide = 1;
     /* a Struct or Data holder's constant a subclass also writes keeps its
        leaf: `self::NAME` in the holder's block stays a read through the
        class value (desugar_holder_block_self_const), which finds it so */

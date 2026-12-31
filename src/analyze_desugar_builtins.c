@@ -2650,11 +2650,11 @@ static int enum_walk_steps_code(Compiler *c, int recv, int poly_walk, int no_gsu
    at a time) */
 static int enum_walk_poly_helper(const char *hn) {
   static const char *const hs[] = { "__enumw_inject1", "__enumw_sum0", "__enumw_sum1", "__enumw_each_slice",
-                                    "__enumw_each_cons", NULL };
+                                    "__enumw_each_cons", "__enumw_sort_by", "__enumw_zip1", "__enumw_uniq", NULL };
   for (int i = 0; hs[i]; i++) if (sp_streq(hn, hs[i])) return 1;
   return 0;
 }
-/* `recv.m(args) { }` on a boxed receiver that may hold such an Enumerator ->
+/* `recv.m(args) { }` on a boxed receiver that may hold such an Enumerator, or any for a block that leaves it ->
      (__ewrecv = recv; __ewrecv.is_a?(Enumerator) ? __enumw_m(__ewrecv, args) { } : __ewrecv.m(args') { }')
    the Enumerator walked one step at a time, as a typed one is, and any other value taking the call as written
    (marked enum_walk_kept, which this rewrite leaves alone), with a copy of the arguments and of the block. 0 where
@@ -2671,6 +2671,18 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn, int ary_arg
   int ifn = nt_new_node(nt, "IfNode"), ts = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
   int eln = nt_new_node(nt, "ElseNode"), body = nt_new_node(nt, "StatementsNode"), wargs = nt_new_node(nt, "ArgumentsNode");
   int pred = enum_is_a_named(c, rn, "Enumerator");
+  /* (a Lazy's own uniq answers a Lazy, with a block too) */
+  if (pred >= 0 && sp_streq(hn, "__enumw_uniq")) {
+    int lazy = nt_new_node(nt, "ConstantPathNode"), both = nt_new_node(nt, "AndNode");
+    if (lazy < 0 || both < 0) return 0;
+    nt_node_set_str(nt, lazy, "name", "Lazy");
+    nt_node_set_ref(nt, lazy, "parent", ast_const_read(nt, "Enumerator"));
+    int is_lazy = ast_call(nt, ast_lvar_read(nt, rn), "is_a?", ast_args(nt, &lazy, 1));
+    int not_lazy = ast_call(nt, is_lazy, "!", -1);
+    nt_mark_builtin_call(nt, is_lazy); nt_mark_builtin_call(nt, not_lazy);
+    nt_node_set_ref(nt, both, "left", pred); nt_node_set_ref(nt, both, "right", not_lazy);
+    pred = both;
+  }
   char gn[64]; snprintf(gn, sizeof gn, "__ewarg_%s", comp_node_tag(c, id));
   int aw = -1, ar = -1;
   if (ary_arg && an == 1) {
@@ -2683,13 +2695,30 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn, int ary_arg
     nt_node_set_ref(nt, both, "left", pred); nt_node_set_ref(nt, both, "right", is_ary);
     pred = both;
   }
+  /* a lone splat is held as an Array: the helper takes the one value it may have, and any other count is the call's */
+  int splat = an == 1 && nt_kind(nt, av[0]) == NK_SplatNode, sar = -1;
+  if (splat) {
+    int held = nt_new_node(nt, "ArrayNode"), both = nt_new_node(nt, "AndNode"), sp = av[0];
+    sar = nt_new_node(nt, "SplatNode"); aw = nt_new_node(nt, "LocalVariableWriteNode");
+    if (held < 0 || both < 0 || sar < 0 || aw < 0 || pred < 0) return 0;
+    nt_node_set_arr(nt, held, "elements", &sp, 1);
+    nt_node_set_str(nt, aw, "name", gn); nt_node_set_int(nt, aw, "depth", 0);
+    nt_node_set_ref(nt, aw, "value", held);
+    int one = ast_int(nt, 1), zero = ast_int(nt, 0);
+    int size = ast_call(nt, ast_lvar_read(nt, gn), "size", -1), is_one = ast_call(nt, size, "==", ast_args(nt, &one, 1));
+    ar = ast_call(nt, ast_lvar_read(nt, gn), "[]", ast_args(nt, &zero, 1));
+    nt_mark_builtin_call(nt, size); nt_mark_builtin_call(nt, is_one); nt_mark_builtin_call(nt, ar);
+    nt_node_set_ref(nt, sar, "expression", ast_lvar_read(nt, gn));
+    nt_node_set_ref(nt, both, "left", pred); nt_node_set_ref(nt, both, "right", is_one);
+    pred = both;
+  }
   if (w < 0 || r1 < 0 || r2 < 0 || walk < 0 || kept < 0 || ifn < 0 || ts < 0 || es < 0 || eln < 0 || body < 0 ||
       wargs < 0 || pred < 0) return 0;
   int *na = sp_xmalloc(sizeof(int) * (size_t)(an + 1)), *ka = sp_xmalloc(sizeof(int) * (size_t)(an ? an : 1));
   na[0] = r1;
   for (int j = 0; j < an; j++) {
     na[j + 1] = ar >= 0 ? ar : av[j];
-    ka[j] = nt_clone_subtree(nt, na[j + 1]);
+    ka[j] = splat ? sar : nt_clone_subtree(nt, na[j + 1]);
     if (ka[j] < 0) { free(na); free(ka); return 0; }
   }
   int kargs = -1;
@@ -2714,6 +2743,14 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn, int ary_arg
   if (kargs >= 0) nt_node_set_ref(nt, kept, "arguments", kargs);
   if (kblk >= 0) nt_node_set_ref(nt, kept, "block", kblk);
   nt_node_set_int(nt, kept, "enum_walk_kept", 1);
+  /* (the local has no class facts of its own yet: the receiver's. The call keeps what the original one was marked with) */
+  int fl = (int)nt_int(nt, recv, "fact_like", 0);
+  nt_node_set_int(nt, r2, "fact_like", fl ? fl : recv + 1);
+  if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, kept, "enum_copy", nt_int(nt, id, "enum_copy", -1));
+  if (nt_int(nt, id, "enum_in_copy", -1) >= 0) nt_node_set_int(nt, kept, "enum_in_copy", nt_int(nt, id, "enum_in_copy", -1));
+  if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, kept, "orig_name", nt_str(nt, id, "orig_name"));
+  /* (nor does the split by the program's classes take it again: enum_stream_split) */
+  if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT)) nt_pass_flag_set(nt, kept, NT_PF_ENUM_STREAM_SPLIT);
   nt_node_set_arr(nt, ts, "body", &walk, 1);
   nt_node_set_arr(nt, es, "body", &kept, 1);
   nt_node_set_ref(nt, eln, "statements", es);
@@ -2862,10 +2899,11 @@ int desugar_enum_walk_calls(Compiler *c) {
       stepped = 0;
     }
     int no_gsub = enum_walk_gsub_kept(nt, id, hn);
-    /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators are all generators or
-       endless ones (with a breaking block too: any other keeps its path): a test of the value at the run */
+    /* a boxed receiver that may hold an Enumerator the walk takes: any for a block that leaves the walk, else one
+       whose Enumerators are all generators or endless ones: a test of the value at the run */
     /* (zip's helper reads the other side by index: an Array, which the run tells of a boxed one) */
     int ary_arg = 0;
+    if (rt == TY_POLY && sp_streq(hn, "__enumw_zip1") && nt_kind(nt, av[0]) == NK_SplatNode) continue;
     if (sp_streq(hn, "__enumw_zip1") && !ty_is_array(infer_type(c, av[0]))) {
       if (infer_type(c, av[0]) != TY_POLY || nt_int(nt, id, "enum_walk_kept", 0)) continue;
       ary_arg = 1;
@@ -2873,7 +2911,7 @@ int desugar_enum_walk_calls(Compiler *c) {
     if (!zip0 && rt == TY_POLY && enum_walk_poly_helper(hn) && !nt_int(nt, id, "enum_walk_kept", 0) && cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) &&
         !nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") &&
         comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) < 0 &&
-        enum_walk_steps_code(c, recv, 1, no_gsub) &&
+        (!stepped || enum_walk_steps_code(c, recv, 1, no_gsub)) &&
         call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) >= 0) {
       if (enum_walk_poly_split(c, id, hn, ary_arg)) changed = 1;
       continue;

@@ -6938,7 +6938,7 @@ static int infer_poly_user_cands(Compiler *c, int id, const NodeTable *nt, const
        boxed result alone, and a call typed by the builtin left those arms nowhere to go) */
     int facts_out = argc == 0 && nt_ref(nt, id, "block") < 0 && poly_facts_rule_out_all(c, recv, all, nall);
     if (nall > 0 && !an_builtin_only && (!an_poly_name_live(c, name) || facts_out)) {
-      TyKind bt = an_builtin_answer(c, id);
+      TyKind bt = an_splat_count_join(c, id, an_builtin_answer(c, id));
       if (!ty_is_unknown_or_void(bt)) {
         if (an_bop_records(c, id) && !c->bop_inf[id]) {
           int blk = nt_ref(nt, id, "block") >= 0;

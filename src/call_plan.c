@@ -4772,7 +4772,7 @@ static int class_self_call_method(const char *uname) {
   static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
     "singleton_class", "method_defined?", "constants", "class_variables", "is_a?", "kind_of?", "instance_of?", "equal?",
     "class", "class_variable_get", "public_method_defined?", "private_method_defined?", "protected_method_defined?",
-    "then", "yield_self", "tap", "object_id", "instance_variables", "display", "<", "<=", ">", ">=", "<=>", NULL };
+    "then", "yield_self", "tap", "object_id", "instance_variables", "display", "<", "<=", ">", ">=", "<=>", "===", NULL };
   return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
@@ -24655,6 +24655,40 @@ static int ct_template_self(Compiler *c, int id, int *out) {
     out[n++] = mi;
   }
   return n > 0 ? n : -2;
+}
+
+/* Is call id such a call with a block (`each { }`, or on a written self), and does one of those methods yield? Its
+   body is spliced into a caller that names it, and a switch on self's class has no body to splice: the call is made
+   one on self as a boxed value (write_block_call_self), whose arms run the methods' proc forms. 2 for one that no
+   class answers, a builtin's name (`each { }` in a module's method, copied into a class with no each): NoMethodError,
+   as on a written self. */
+int cplan_template_self_yields(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), lo, hi, nd = 0;
+  if (!name || nt_ref(nt, id, "block") < 0 || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || cplan_builtin_call(c, id) ||
+      (recv < 0 && builtin_kernel_fn_span(name, 0, &lo, &hi))) return 0;
+  Scope *sc = comp_scope_of(c, id);
+  int cid = sc ? sc->class_id : -1;
+  if (!sc || sc->is_cmethod || cid < 0 || cid >= c->nclasses || c->classes[cid].core_slot >= 0 || ie_class_of(c, id) != -1 ||
+      ie_rebound_node(c, id)) return 0;
+  MethodLookup aml = { .def_class = -1 };
+  if (call_target(c, id, cid, name, 0, &aml) >= 0 || aml.kind != ML_NONE || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
+  if (bare_builtin_ahead(c, id, cid, name)) return 0;
+  /* (a method every object has, Kernel's or the program's own of Object, answers on self's own class, or is undefined
+     there: those calls have their switch) */
+  if (cplan_undefined(c, cid, 0, name)) return 0;
+  BareKind own = cplan_bare_arm(c, id, cid).kind;
+  if (own == BA_CLASS || own == BA_TOP || own == BA_ROW || own == BA_BUILTIN) return 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  int below = 0;
+  for (int i = 0; i < nd; i++) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = ds[i] == cid ? -1 : call_target(c, id, ds[i], name, 0, &ml);
+    if (mi >= 0 && c->scopes[mi].yields) return 1;
+    below |= mi >= 0 || ml.kind != ML_NONE;
+  }
+  return recv < 0 && !below && core_method_name_any(name) && !comp_class_is_module(c, &c->classes[cid]) && cplan_bare_misses(c, id) ? 2 : 0;
 }
 
 /* The methods plan p, a switch on class owner_ci of a call of `name`, has

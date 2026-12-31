@@ -131,9 +131,7 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (argc == 1) h->default_v = argv[0];
   if (blk) {
     if (argc) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
-    FxBlock b = *blk;
-    b.site = NULL;
-    sp_RbVal p = fx_block_proc(&b);
+    sp_RbVal p = fx_block_proc(blk);
     /* h can be old after the allocation of p */
     sp_gc_wb(h);
     h->dproc = fx_hash_dproc;
@@ -394,7 +392,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if ((argc == 1 || argc == 2) && FX_IS("fetch")) {
-    if (sp_PolyPolyHash_has_key(h, argv[0])) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
+    if (sp_PolyPolyHash_try_get(h, argv[0], out)) return 1;
     if (blk) { *out = fx_y1(blk, argv[0]); return 1; }
     if (argc == 2) { *out = argv[1]; return 1; }
     fx_key_missing(r, argv[0]);
@@ -470,12 +468,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (argc == 1 && FX_IS("delete")) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
-    if (sp_PolyPolyHash_has_key(m, argv[0])) {
-      *out = sp_PolyPolyHash_get(m, argv[0]);
-      sp_PolyPolyHash_delete(m, argv[0]);
-    } else {
-      *out = blk ? fx_y1(blk, argv[0]) : sp_box_nil();
-    }
+    if (!sp_PolyPolyHash_try_delete(m, argv[0], out)) *out = blk ? fx_y1(blk, argv[0]) : sp_box_nil();
     return 1;
   }
   if (argc == 1 && FX_IS("key")) {

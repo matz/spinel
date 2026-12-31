@@ -73,8 +73,35 @@ static SP_NOINLINE SP_COLD void sp_dyn_syms_grow(void) {
   sp_dyn_cap = nc;
 }
 
-static void sp_mark_dyn_syms(void) {
-  for (int i = 0; i < sp_ndyn; i++) sp_mark_string(sp_dyn_syms[i]);
+/* Symbol names live for the process. Only a name with an embedded NUL
+   needs an aligned header to record the length. */
+static const char *fx_sym_text(const char *s, size_t n) {
+  static char *at;
+  static size_t room;
+  const size_t hdr = n && memchr(s, 0, n) ? sizeof(sp_str_hdr) : 0;
+  if (n > SIZE_MAX - hdr - 2 || (hdr && n > UINT32_MAX >> 3))
+    sp_raise_cls("NoMemoryError", "failed to grow the symbol table");
+  const size_t need = hdr + n + 2, pad = hdr ? (-(uintptr_t)at & (_Alignof(sp_str_hdr) - 1)) : 0;
+  char *p;
+  if (need >= 1024) {
+    p = (char *)malloc(need);
+  } else if (need + pad <= room) {
+    p = at + pad;
+    at += pad + need;
+    room -= pad + need;
+  } else {
+    enum { BLOCK = 32 * 1024 };
+    if ((p = (char *)malloc(BLOCK))) { at = p + need; room = BLOCK - need; }
+  }
+  if (!p) sp_raise_cls("NoMemoryError", "failed to grow the symbol table");
+  if (hdr) {
+    *(sp_str_hdr *)(void *)p = (sp_str_hdr){ .size = (uint32_t)n + 1, .len = (uint32_t)n };
+    p += hdr;
+  }
+  *p++ = (char)(hdr ? SP_STR_MARKER_STATIC_HDR : SP_STR_MARKER_STATIC);
+  if (n) memcpy(p, s, n);
+  p[n] = 0;
+  return p;
 }
 
 static const char *sp_sym_to_s(sp_sym id) {
@@ -118,9 +145,7 @@ static sp_sym sp_sym_intern_n(const char *s, size_t n) {
     if (sp_str_byte_len(c) == n && (n == 0 || memcmp(c, s, n) == 0)) return (sp_sym)(e - 1);
   }
   if (sp_ndyn >= sp_dyn_cap) sp_dyn_syms_grow();
-  char *d = sp_str_alloc_nogc(n);
-  if (n) memcpy(d, s, n);
-  sp_dyn_syms[sp_ndyn] = d;
+  sp_dyn_syms[sp_ndyn] = fx_sym_text(s, n);
   sp_sym_index[i] = sp_ndyn + 1;
   return (sp_sym)sp_ndyn++;
 }
@@ -471,7 +496,6 @@ static void fx_mark_globals(void) {
 #endif
 #ifndef FX_KERNEL
   sp_re_mark_globals();
-  sp_mark_dyn_syms();
 #endif
   /* The objects of a Marshal.load in progress are in a table of the
      reader, which only this call shows to the collector. The code that

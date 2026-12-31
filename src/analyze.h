@@ -2852,5 +2852,6 @@ void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src'
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
+const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 
 #endif

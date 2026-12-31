@@ -4111,7 +4111,8 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     nt_node_set_ref(nt, dm, "block", -1);
     if (nt_is_super_kind(nt_kind(nt, f->site))) {
       nt_node_set_int(nt, dm, "attr_module_own", 1);
-      if (is_class_body_word_name(f->name)) nt_mark_builtin_call(nt, dm);
+      if (is_undef_method_name(f->name)) desugar_literal_undef_method_at(c, NULL, dm);
+      else if (is_class_body_word_name(f->name) && !is_remove_method_name(f->name)) nt_mark_builtin_call(nt, dm);
     }
     if (f->under) {
       int pred = (f->under > 0 ? f->under : -f->under) - 1, arm = ct_node_at(nt, "StatementsNode", call);

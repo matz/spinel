@@ -19828,7 +19828,9 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   if (!spl) return 0;
   TyKind rt = infer_type(c, recv);
   /* (what its receiver may hold, the helper's send asks too: a class whose method_missing takes a name it has not) */
-  int any = computed && rt == TY_POLY && c->cls_fact &&
+  /* (a lambda made once the types have settled has a parameter with none yet: it takes any value too) */
+  int open = rt == TY_POLY || (rt == TY_UNKNOWN && !g_infer_optimistic);
+  int any = computed && open && c->cls_fact &&
             (mode == 1 ? cls_fact_node(c, recv) != NULL : nuse >= DTB_ANY_NAMES && cls_fact_unbounded(c, recv));
   /* (the helper sends with __send__, which one of the receivers may answer itself where the site's `send` is Kernel's) */
   if (any && !sp_streq(sn, "public_send") && dtb_dunder_send_defined(c)) return 0;

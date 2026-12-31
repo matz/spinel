@@ -12880,7 +12880,9 @@ static int ver_first_stmt(const NodeTable *nt, int stmts);
 static const char *disp_arms_selector(const NodeTable *nt, int def) {
   int body = nt_ref(nt, def, "body"), first = ver_first_stmt(nt, body), n = 0;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  if (n > 1 && nt_kind(nt, first) == NK_CallNode && sp_streq(nt_str(nt, first, "name"), "__mm_why_enter")) first = st[1];
+  /* (a method_missing's own prelude stands ahead of the arms: the reason it was called for, the locals its super reads) */
+  if (n > 1 && nt_kind(nt, first) == NK_CallNode && sp_streq(nt_str(nt, first, "name"), "__mm_why_enter"))
+    for (int i = 1; i < n && nt_kind(nt, first) != NK_IfNode; i++) first = st[i];
   int predicate = nt_ref(nt, first, "predicate");
   int selector = nt_ref(nt, predicate, "receiver");
   return nt_kind(nt, selector) == NK_GlobalVariableReadNode ? nt_str(nt, selector, "name") : NULL;
@@ -39976,6 +39978,9 @@ static int conv_asked_versions(Compiler *c, int *cls, const char *name, ElabVers
   int nv = hook_versions(c, *cls, name, vs, VER_MAX_ARMS), oc = class_is_blank_slate(c, *cls) ? -1 : comp_core_class(c, CORE_OBJECT);
   if (oc >= 0 && (nv == 0 || (nv < 0 && call_target(c, -1, *cls, name, CT_METHODS | CT_SHARED, NULL) < 0)))
     nv = hook_versions(c, *cls = oc, name, vs, VER_MAX_ARMS);
+  /* (a dispatcher whose selector is not told is not known, either) */
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->arm1 && !cond_disp_selector(c->nt, vs[i].v->node)) return -1;
   return nv;
 }
 /* A test of the version cells: is the version of cls's `name` that stands one of those marked in yes? */

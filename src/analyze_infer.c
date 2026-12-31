@@ -2393,6 +2393,7 @@ int an_unpack_lit_may_pad(const NodeTable *nt, int arg) {
    and per boxed value visited. */
 typedef struct {
   int budget, depth, low, nvis;
+  int cdepth;   /* (how many callers' walks the check is in: a parameter's callers, not a local's writes) */
   const LocalVar **hk; int *hv; int hcap, hn;
   const LocalVar **stk; int nstk, stkcap;
   int *deps; int ndeps, depcap, dfloor;
@@ -2618,7 +2619,7 @@ static void table_lv_put(AnTableLv *tlv, const LocalVar *lv, int v, int ofs, int
 }
 static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw);
 static int table_elem_int_returning(Compiler *c, int node, TableWalk *tw) {
-  tw->depth = 0; tw->low = INT_MAX;
+  tw->depth = 0; tw->cdepth = 0; tw->low = INT_MAX;
   int k = table_elem_int_returning_d(c, node, tw);
   /* (a group left open went deeper than the walk keeps: walked again) */
   while (tw->nstk) *table_walk_slot(tw, tw->stk[--tw->nstk], 0) = -1;
@@ -2968,7 +2969,7 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   }
   if (table_name_reached_unseen(c, mn)) return 0;
   *table_walk_slot(tw, lv, 1) = -2;
-  tw->depth++;
+  tw->depth++; tw->cdepth++;
   int k = 2, outer_low = tw->low, outer_pc = tw->pcycle, outer_tc = g_tint_cycle;
   tw->low = INT_MAX; tw->pcycle = 0; g_tint_cycle = 0;
   for (int id = an_calls_named_first(c, mn); id >= 0 && k; id = an_calls_named_next(id)) {
@@ -2988,7 +2989,7 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
     if (ak == 0) k = 0;
     else if (ak == 1) k = 1;
   }
-  tw->depth--;
+  tw->depth--; tw->cdepth--;
   /* (a verdict is kept only when its walk met no local group still open,
      no parameter still being walked and no table check asked again) */
   int clean = tw->low == INT_MAX && !tw->pcycle && !g_tint_cycle && tw->budget >= 0;
@@ -3052,7 +3053,7 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
   /* (...and so does one typed an Integer row in a caller the walk reached: a pass types it from the callers it has
      typed so far, `relay(0, [1, 2])`, before one that hands `@r`) */
   if (is_local && (vt == TY_METHOD || vt == TY_PROC || vt == TY_POLY || vt == TY_UNKNOWN ||
-                   (tw->depth > 0 && (vt == TY_INT_ARRAY || vt == TY_INT)))) {
+                   (tw->cdepth > 0 && (vt == TY_INT_ARRAY || vt == TY_INT)))) {
     const char *nm = nt_str(nt, node, "name");
     Scope *s = comp_scope_of(c, node);
     LocalVar *lv = nm && s ? scope_local(s, nm) : NULL;
@@ -3064,11 +3065,11 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
   /* (in a caller the walk reached, a block's parameter, copied or not, is not proven by what the block is given;
      nor is a Proc or a Method value other than a `method(:m)` above, whose answer the walk does not read: master
      left such a relay's table boxed) */
-  if (tw->depth > 0 && ((is_local && table_arg_block_param_unproven(c, node)) || vt == TY_METHOD || vt == TY_PROC))
+  if (tw->cdepth > 0 && ((is_local && table_arg_block_param_unproven(c, node)) || vt == TY_METHOD || vt == TY_PROC))
     return 0;
   /* (...nor a call there whose answer is typed an Integer row: a Struct member's reader, typed from the first
      member value a pass saw) */
-  if (tw->depth > 0 && nt_kind(nt, node) == NK_CallNode && vt == TY_INT_ARRAY) return 0;
+  if (tw->cdepth > 0 && nt_kind(nt, node) == NK_CallNode && vt == TY_INT_ARRAY) return 0;
   if (vt == TY_INT || vt == TY_INT_ARRAY || vt == TY_METHOD || vt == TY_PROC)
     return 1;
   /* a box is taken for a dispatch entry only as a parameter or a block's,
@@ -3080,10 +3081,10 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
     /* (...but in a caller the walk reached, a block's boxed parameter,
        copied or in an arm, `{ |i, row| x = row; t.relay(i, x) }`, is not
        proven by what the block is given) */
-    if (is_local && tw->depth > 0 && table_arg_block_param_unproven(c, node)) return 0;
+    if (is_local && tw->cdepth > 0 && table_arg_block_param_unproven(c, node)) return 0;
     if (is_local) return 1;
     /* (...nor a box read from an ivar, a reader or another call there, whose writes the arms below do not see) */
-    if (tw->depth > 0) return 0;
+    if (tw->cdepth > 0) return 0;
     TableArms a = { c, node, 2, tw };
     for_each_value_position(nt, node, VP_WRITES | VPS_ALL, table_arm_int_returning, &a);
     return a.k;
@@ -3093,7 +3094,7 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
      a String or a box is no entry, whatever the walk takes it for) */
   if (vt == TY_UNKNOWN && nt_kind(nt, node) == NK_CallNode && table_call_ret_no_entry(c, node, tw)) return 0;
   /* (in a caller the walk reached, a value not typed yet, as an ivar a later pass types, proves nothing) */
-  if (vt == TY_UNKNOWN && tw->depth > 0) return 0;
+  if (vt == TY_UNKNOWN && tw->cdepth > 0) return 0;
   if (vt == TY_NIL || vt == TY_UNKNOWN) return 2;
   return 0;
 }

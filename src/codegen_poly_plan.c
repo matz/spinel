@@ -1220,7 +1220,7 @@ void emit_boxed_superclass(Compiler *c, int tv, int module_raises, Buf *b) {
    of the arm's statement; nothing for a name Module does not have. */
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b) {
   if (!cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name) || poly_class_reflect_arm(c, id, name, NULL)) return;
-  if (sp_streq(name, "freeze") && nt_ref(c->nt, id, "arguments") < 0) return;   /* (emit_poly_obj_default_own_guard serves it) */
+  if (is_freeze_name(name) && nt_ref(c->nt, id, "arguments") < 0) return;   /* (emit_poly_obj_default_own_guard serves it) */
   /* (a record class's own members or keyword_init? is no Module method: the
      class arm ahead took a record class, and any other class value answers
      the program's method, as in CRuby) */
@@ -1253,7 +1253,7 @@ static void emit_poly_obj_default_own_guard(Compiler *c, int id, const char *nam
     buf_puts(b, "; break; } ");
     return;
   }
-  if (argc != 0 || !sp_streq(name, "freeze")) return;
+  if (argc != 0 || !is_freeze_name(name)) return;
   buf_puts(b, "if ("); emit_freeze_own_test(c, tv, b); buf_puts(b, ") { ");
   if (ret == TY_POLY) buf_printf(b, "_t%d = sp_poly_freeze(_t%d); ", tr, tv);
   else buf_printf(b, "(void)sp_poly_freeze(_t%d); ", tv);
@@ -1641,6 +1641,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   /* to_a on a runtime builtin hash/array: pair-array via the boxed
      converter (#3278) */
   if (is_poly_to_a) {
+    const char *view = nt_str(nt, id, "enum_yield_view");
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
                   " || sp_poly_is_array_kind(_t%d.cls_id)",
@@ -1657,6 +1658,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       if (program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(_t%d) < 0", tv);
       buf_printf(b, " ? _t%d : sp_box_poly_array(sp_enum_items_from(_t%d))", tv, tv);
     }
+    /* (the hop of a map and its kin reads each step as its block binds it, as the call without a dispatch does,
+       emit_poly0_to_a) */
+    else if (view) buf_printf(b, "sp_poly_to_a_yielded(_t%d, %d)", tv, !sp_streq(view, "first"));
     else buf_printf(b, "sp_poly_to_a_arr(_t%d)", tv);
     buf_puts(b, "; }\nelse ");
     /* an Enumerator materializes through its own reader (#3624) */
@@ -1664,6 +1668,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
                tv, tv, tr);
     if (ret == TY_POLY)
       buf_printf(b, "sp_box_poly_array(sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p))", tv);
+    else if (view)
+      buf_printf(b, "sp_Enumerator_to_a_yielded((sp_Enumerator *)_t%d.v.p, %d)", tv, !sp_streq(view, "first"));
     else buf_printf(b, "sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p)", tv);
     buf_puts(b, "; }\nelse ");
   }
@@ -1967,7 +1973,7 @@ int poly_struct_walks(Compiler *c, int id, int k, const char *name) {
     int m = comp_builtin_class_named(c, reopened[i]);
     if (m >= 0 && call_answers(c, id, m, name, 0, NULL)) return 0;
   }
-  if (sp_streq(name, "select") || sp_streq(name, "filter")) return 1;
+  if (is_select_alias(name)) return 1;
   /* (the `each` a Struct class is given has no source line; an undefined one
      or a member of the name leaves the walk nothing to run) */
   if (cplan_undefined(c, k, 0, "each")) return 0;
@@ -2035,7 +2041,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     } }
   /* ...and an IO's each (each_line) reads its lines to the end, where a class of the program's own each beside it
      made this dispatch: its arms had no IO among them (a forwarding `@io.each(*args, **opts, &block)`) */
-  if (blk_tmp0 >= 0 && sp_streq(name, "each")) {
+  if (blk_tmp0 >= 0 && is_each_name(name)) {
     int io = comp_builtin_class_named(c, "IO"), fl = comp_builtin_class_named(c, "File");
     if (!(io >= 0 && call_answers(c, id, io, name, 0, NULL)) && !(fl >= 0 && call_answers(c, id, fl, name, 0, NULL))) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_PROC, -1, TY_UNKNOWN, PC_SAME);
@@ -2209,7 +2215,7 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
   const char *bclose = (ret == TY_POLY || lso) ? ")" : "";
   const char *ebopen = (ret == TY_POLY) ? "sp_box_bool(" : "";
   const char *ebclose = (ret == TY_POLY) ? ")" : "";
-  if (sp_streq(name, "<<")) {
+  if (is_shovel_name(name)) {
     poly_array_push_cases(b);
     buf_puts(b, " sp_raise_arity(0, 1, 1, NULL); break;");
   }
@@ -2496,7 +2502,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     case D0_DISPLAY:
       if (nt_ref(nt, id, "block") < 0) {
         if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_D_DISPLAY, -1, TY_UNKNOWN, PC_SAME);
-        buf_printf(b, " default: fputs(sp_poly_to_s(_t%d), stdout);", tv);
+        buf_printf(b, " default: sp_print_str_bin(sp_poly_to_s(_t%d));", tv);
         if (ret == TY_POLY) buf_printf(b, " _t%d = sp_box_nil();", tr);
         buf_puts(b, " break;");
         obj_default_done = 1;
@@ -2831,7 +2837,7 @@ void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecia
   /* a boxed Range of Times answers its methods through sp_trange_send, but include? and === the program's
      Range defines are the switch's own arm (not for the super inside it) */
   int rci = comp_core_class(c, CORE_RANGE);
-  int reopened = g_range_self_boxed && !g_range_walk_owned && rci >= 0 && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
+  int reopened = g_range_self_boxed && !g_range_walk_owned && rci >= 0 && (sp_streq(name, "include?") || is_case_eq(name)) &&
                  !cplan_builtin_call(c, T->id) && call_answers(c, -1, rci, name, 0, NULL);
   if (!reopened && trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
       (ret == TY_POLY || is_scalar_ret(ret))) {
@@ -4408,7 +4414,7 @@ static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const Po
   }
   if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
-    if (sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;
+    if (is_each_name(name) && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;
     buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
     return;
   }

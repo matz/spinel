@@ -10325,8 +10325,9 @@ static int lr_mix_hook_unknown(ElabRec *x, int arg) {
    singleton's chain. On a singleton class (a `class << X` body) the record
    does not hold the singleton class's own singleton, where an extend of a
    module would put one: a program that defines a method of the name is
-   taken to answer it. */
+   taken to answer it. (A call the class's own method's super stands for is Module's: ct_fx_stmt.) */
 static int lr_remove_shadowed(Compiler *c, int node, const char *nm, int cls, int sg) {
+  if (nt_int(c->nt, node, "attr_module_own", 0)) return 0;
   return sg ? (!nt_int(c->nt, node, "remove_builtin", 0) && lr_defines(c->lrec, nm)) : lr_runs(c, cls, nm, elab_point_of(c, node)) == ELAB_YES;
 }
 /* Use the registration's answer at this statement, including when a
@@ -35403,8 +35404,14 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   lr_record_upto(r, e);
   int f = r->st[e].frame, sg, cls = lr_definee(r->rec->fc[f], r->rec->fs[f], &sg);
   if (cls < 0 || comp_class_anonymous(c, cls)) return -1;
-  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) return -1;
   LoadPoint before = { r->st[e].region, e, -1 };
+  /* (an undef_method left a call for a method of the program's by the name, where the class has none yet) */
+  if (kind == LR_UNDEF && !kw && !sg && undef_method_own(nt, node) && elab_method_at(c, cls, "undef_method", 1, before, NULL) == ELAB_NO &&
+      desugar_literal_undef_method_at(c, NULL, node)) {
+    kw = 1;
+    av = nt_arr(nt, node, "names", &n);
+  }
+  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) return -1;
   if (!lr_builtin_edit(c, kind, node, frame, cls, sg, before)) return -1;
   const LrDef *hook = NULL;
   int live = lr_hook_live(c, cls, lr_event_hook(kind, sg), before, &hook);
@@ -41201,15 +41208,15 @@ static int lr_word_placed_node(Compiler *c, int node) {
   while (node >= 0 && node < np && elab_point_of(c, node).region < 0) node = par[node];
   return node >= 0 && node < np ? node : -1;
 }
-/* Is word node w a statement of a class method of class cls, outside any block, so it runs with cls or a subclass as
-   self? */
+/* Is word node w in a class method of class cls, outside any block or only in iterator blocks that keep self
+   (an_iter_block_keeps_self), so it runs with cls or a subclass as self? */
 static int lr_word_in_class_method(Compiler *c, const int *par, int np, int cls, int w) {
   const Scope *s = comp_scope_of(c, w);
   if (!s || !s->is_cmethod || s->class_id != cls) return 0;
   for (int a = w; a >= 0 && a < np; a = par[a]) {
     NodeKind k = nt_kind(c->nt, a);
     if (k == NK_DefNode) return a == s->def_node;
-    if (k == NK_BlockNode || k == NK_LambdaNode) return 0;
+    if (k == NK_LambdaNode || (k == NK_BlockNode && !an_iter_block_keeps_self(c->nt, par, a))) return 0;
   }
   return 0;
 }
@@ -41300,7 +41307,8 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     LoadPoint end = { -1, -1, -1 };
     if (!word || lr_word_overridden(c, h->a, word, end, NULL, NULL) != ELAB_NO ||
         lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
-        (skip && lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO)) return;
+        (skip && (lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), end, NULL, NULL) != ELAB_NO ||
+                  lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO))) return;
   }
   h->forward_owner = owner;
   int inherited = ELAB_YES;

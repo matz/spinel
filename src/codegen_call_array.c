@@ -836,7 +836,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
       emit_expr(c, argv[0], b); buf_puts(b, ")); })"); return 1;
     }
     /* variadic named set ops on a poly array: fold over each argument */
-    if ((is_named_set_operator(name)) && argc >= 2) {
+    if (is_named_set_operator(name) && argc >= 2) {
       int ok = 1;
       for (int j = 0; j < argc; j++) {
         Repr atr = repr_of(c, argv[j]);
@@ -902,7 +902,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
   }
   /* variadic named set ops: union/intersection/difference(*others) fold the
      binary operator over each argument, accumulating in a rooted temp. */
-  if ((is_named_set_operator(name)) && argc >= 2) {
+  if (is_named_set_operator(name) && argc >= 2) {
     int ok = 1;
     for (int j = 0; j < argc; j++) {
       Repr atr = repr_of(c, argv[j]);
@@ -2023,7 +2023,7 @@ static void emit_concat_hold(Compiler *c, int node, TyKind type, int boxed, int 
    receiver raises; an operand that is the receiver is copied before the
    first append. 0 when the call is not that. */
 int emit_ptr_array_concat(Compiler *c, int id, int recv, const char *name, const int *argv, int argc, Buf *b) {
-  if (!name || !sp_streq(name, "concat") || argc < 1 || nt_ref(c->nt, id, "block") >= 0) return 0;
+  if (!name || !is_concat_name(name) || argc < 1 || nt_ref(c->nt, id, "block") >= 0) return 0;
   Repr rr = repr_of(c, recv);
   if (!ty_is_ptr_array(rr.as_ty) || nt_argv_has_splat(c->nt, argv, argc)) return 0;
   for (int a = 0; a < argc; a++)

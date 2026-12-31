@@ -1,0 +1,25 @@
+[7]
+[8]
+[7]
+7
+7
+[8]
+[4]
+"R5#<struct R5 a=4>"
+#<struct R6 a=6>
+8
+[5]
+[7]
+#<struct Outer8::R8 a=1, b=2>
+5
+true
+{a: 1, b: 2}
+[:a, :b]
+[:a, :b]
+<s1>
+"Outer8::R8"
+Outer8::R8(keyword_init: true)
+true
+[:to_s, :z]
+[:K, :R8]
+Outer8::R8(keyword_init: true)

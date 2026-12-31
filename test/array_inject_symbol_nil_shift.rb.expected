@@ -1,0 +1,27 @@
+TypeError: nil can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: no implicit conversion of nil into Integer
+NoMethodError: undefined method '+' for nil
+NoMethodError: undefined method '-' for nil
+TypeError: nil can't be coerced into Integer
+[nil]
+nil
+TypeError: nil can't be coerced into Float
+TypeError: nil can't be coerced into Float
+9
+30
+9.0
+0
+-1
+1
+20
+64
+9
+15
+-3
+TypeError: nil can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: nil can't be coerced into Integer

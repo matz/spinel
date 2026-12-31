@@ -20,7 +20,10 @@ p Items.new([1, 2]).with_block { |x| x > 1 }.to_a
 
 class Table < Hash
   def bare(*a) = select(*a)
+  def with_block(*a, &b) = select(*a, &b)
 end
 t = Table.new
 t[:a] = 1
 p t.bare.class
+p t.with_block { |k, v| v > 1 }.to_a
+p t.with_block { |k, v| v == 1 }.to_a

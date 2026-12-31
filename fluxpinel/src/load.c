@@ -1165,11 +1165,44 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
+/* A real path can have several sources after a deletion from
+   $LOADED_FEATURES. Keep the sources in chains by path, newest first.
+   Indices start at one so a zero bucket ends the chain. */
+static struct {
+  struct { FxSource *s; size_t next; } *entries;
+  size_t *heads;
+  size_t n, cap;
+} fx_required;
+
+static size_t fx_required_bucket(const char *real) {
+  return fx_eval_hash(real, strlen(real)) & (fx_required.cap - 1);
+}
+
+static void fx_required_link(size_t i) {
+  size_t b = fx_required_bucket(fx_required.entries[i].s->real);
+  fx_required.entries[i].next = fx_required.heads[b];
+  fx_required.heads[b] = i;
+}
+
+static void fx_required_add(FxSource *s) {
+  if (fx_required.n >= fx_required.cap / 2) {
+    fx_required.cap = fx_required.cap ? fx_required.cap * 2 : 256;
+    free(fx_required.heads);
+    fx_required.heads = calloc(fx_required.cap, sizeof *fx_required.heads);
+    fx_required.entries = realloc(fx_required.entries, (fx_required.cap / 2 + 1) * sizeof *fx_required.entries);
+    if (!fx_required.heads || !fx_required.entries) sp_oom_die();
+    for (size_t i = 1; i <= fx_required.n; i++) fx_required_link(i);
+  }
+  fx_required.entries[++fx_required.n].s = s;
+  fx_required_link(fx_required.n);
+}
+
 static const FxSource *fx_source_held(const char *real) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
+  if (!fx_required.n) return NULL;
+  for (size_t i = fx_required.heads[fx_required_bucket(real)]; i; i = fx_required.entries[i].next) {
+    const FxSource *s = fx_required.entries[i].s;
     if (!s->loaded || strcmp(s->real, real)) continue;
     if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return s;
   }
@@ -1317,6 +1350,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));
   }
   s->file = 1;
+  fx_required_add(s);
   s->loaded = 1;
   s->lock = sp_Mutex_new();
   s->fiber = sp_fiber_current_uid();

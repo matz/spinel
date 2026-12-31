@@ -2889,23 +2889,20 @@ int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name);
    dependencies (a class's method_missing, its chain), so a type that
    rests on its answer is asked again when they move. */
 int cplan_root_closed(Compiler *c, int id, int *vis);
-/* Is call id, on an explicit receiver that enforces visibility, closed by a `private :name` word of an Object or
-   Kernel reopening on a builtin method of Object's or Kernel's that no program method of the name stands before?
-   It raises CRuby's NoMethodError, 'private method ... called for' the receiver (emit_root_word_refusal). */
-int cplan_root_word_closed(Compiler *c, int id);
+/* A private word on Object or Kernel can be reopened independently on
+   TrueClass and FalseClass. A conditional word also needs its version and
+   visibility cells checked at run time. */
+typedef enum { CRW_OPEN, CRW_TRUE, CRW_FALSE, CRW_CLOSED = CRW_TRUE | CRW_FALSE } CplanRootRefusal;
+CplanRootRefusal cplan_root_word_refusal(Compiler *c, int id, const LocalVar **ver, const LocalVar **vis);
 /* The program's classes whose instances refuse call id, on a boxed explicit receiver, though they have no method of the
    name but the builtin's: one a `private :name` word of the class (or of one above it) closed, or one it undefined
    (gone[i] 1), where the word surely ran before the call; and the builtins the program opened with such an undef.
    Into out[0..cap), their number. The builtin arms of such a
    call answer by the value and ask no class (emit_boxed_word_refusal). */
 int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap);
-/* The same with mm_aside set: a method_missing of the program's does not leave the call alone, as the split that
-   hands the call to it (desugar_missing_method_calls) asks. */
+/* Is the call closed for every possible receiver? The method_missing
+   split asks this before handing a refused call to the program's hook. */
 int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside);
-/* Is call id closed by a conditional `private :name` word on Object's one history of builtin method `name`
-   where it has run, as cplan_root_word_closed_x has it for one that runs surely: the call reads the cells
-   (*ver, *vis), and raises CRuby's NoMethodError where they say the word ran */
-int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, const LocalVar **vis);
 int io_given_count(Compiler *c, int id, const char *name);
 int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, const char *name);
 enum {

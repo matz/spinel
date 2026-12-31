@@ -65,6 +65,13 @@ class FalseClass
   public :frozen?
 end
 p [:false_frozen, false.frozen?]
+p [:true_frozen, try_call { true.frozen? }]
+def probe_frozen(value)
+  value.frozen?
+rescue NoMethodError => e
+  [e.name, e.receiver]
+end
+p [:bool_frozen, probe_frozen(true), probe_frozen(false)]
 p [:plain_frozen, try_call { Plain.new.frozen? }]
 
 # 4. Protected top-level def called from BasicObject subclass vs Object subclass

@@ -8,6 +8,8 @@
 [:after_obj_open_int, 42]
 [:after_obj_open_plain, Plain]
 [:false_frozen, true]
+[:true_frozen, [:nme, :frozen?]]
+[:bool_frozen, [:frozen?, true], true]
 [:plain_frozen, [:nme, :frozen?]]
 [:blank_prot, [:nme, :top_prot]]
 [:obj_prot, :secret_top]

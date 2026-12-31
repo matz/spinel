@@ -33218,9 +33218,6 @@ int cplan_root_closed(Compiler *c, int id, int *vis) {
    Object's or Kernel's closed, so the call is left alone. A receiver whose
    class is not known may be any builtin class below Object. */
 static int root_word_class_owns(Compiler *c, TyKind rt, const char *name) {
-  if (rt == TY_BOOL)
-    return builtin_answers_ahead_of("TrueClass", name, "Object") ||
-           builtin_answers_ahead_of("FalseClass", name, "Object");
   if (ty_is_object(rt)) {
     /* (an object of a class under a builtin one, an exception: that builtin class may define the method) */
     const char *root = comp_super_builtin_root(c, ty_object_class(rt), NULL);
@@ -33316,20 +33313,7 @@ static int root_word_public_in_body(Compiler *c, const char *name) {
   return 0;
 }
 
-/* See call_plan.h. */
-static int root_word_closed_as(Compiler *c, int id, int mm_aside, int may);
-int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside) {
-  return root_word_closed_as(c, id, mm_aside, 0);
-}
-/* See call_plan.h. */
-int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, const LocalVar **vis) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_kind(nt, id) == NK_CallNode ? view_swap_name(c, id) : NULL;
-  *ver = *vis = NULL;
-  if (!name || cplan_root_word_closed_x(c, id, 0) || !cplan_root_word_cells(c, name, ver, vis)) return 0;
-  return root_word_closed_as(c, id, 0, 1);
-}
-static int root_word_closed_as(Compiler *c, int id, int mm_aside, int may) {
+static CplanRootRefusal root_word_closed_as(Compiler *c, int id, int mm_aside, int may) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? view_swap_name(c, id) : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
@@ -33339,7 +33323,12 @@ static int root_word_closed_as(Compiler *c, int id, int mm_aside, int may) {
   int closed = may || cplan_root_declared_vis(c, id, name, CPV_ROOT) == SP_VIS_PRIVATE;
   if (!closed) return 0;
   TyKind rt = comp_ntype(c, recv);
-  if (root_word_class_owns(c, rt, name) || !elab_root_private_word_before(c, id, name, may) ||
+  int res = CRW_CLOSED;
+  if (rt == TY_BOOL) {
+    if (builtin_answers_ahead_of("TrueClass", name, "Object")) res &= ~CRW_TRUE;
+    if (builtin_answers_ahead_of("FalseClass", name, "Object")) res &= ~CRW_FALSE;
+  } else if (root_word_class_owns(c, rt, name)) return CRW_OPEN;
+  if (!res || !elab_root_private_word_before(c, id, name, may) ||
       root_word_public_computed(c) || root_word_public_in_body(c, name))
     return 0;
   /* (a class that opens the name again, `public :methods`, answers its own instances: a receiver that may be
@@ -33354,12 +33343,16 @@ static int root_word_closed_as(Compiler *c, int id, int mm_aside, int may) {
   }
   int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
   LoadPoint p = id >= 0 ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
-  int res = 1;
   for (int k = 0; k < c->nclasses && res; k++) {
     int at = -1;
     if (p.region >= 0 && elab_vis_absent_at(c, k, name, p)) continue;
     if (cplan_method_vis(c, id, k, name, CPV_ROOT, &at) != SP_VIS_PUBLIC || at != k) continue;
-    if (rt == TY_POLY || rt == TY_UNKNOWN || (!ty_is_object(rt) && rt != TY_BOOL && core_of_type(rt) < 0)) { res = 0; break; }
+    if (rt == TY_BOOL) {
+      if (k == comp_core_class(c, CORE_TRUECLASS)) res &= ~CRW_TRUE;
+      if (k == comp_core_class(c, CORE_FALSECLASS)) res &= ~CRW_FALSE;
+      continue;
+    }
+    if (rt == TY_POLY || rt == TY_UNKNOWN || (!ty_is_object(rt) && core_of_type(rt) < 0)) { res = 0; break; }
     if (rt == TY_EXCEPTION && (class_is_exc_subclass(c, k) || is_builtin_exception_name(c->classes[k].name))) { res = 0; break; }
     if (rt == TY_IO && io_family_class(c, k)) { res = 0; break; }
     for (int i = 0; i < ncis && res; i++) {
@@ -33368,10 +33361,22 @@ static int root_word_closed_as(Compiler *c, int id, int mm_aside, int may) {
     }
   }
   if (framed) elab_plan_leave(c);
-  return res;
+  if (rt == TY_BOOL) {
+    if (nt_kind(nt, recv) == NK_TrueNode) return res & CRW_TRUE ? CRW_CLOSED : CRW_OPEN;
+    if (nt_kind(nt, recv) == NK_FalseNode) return res & CRW_FALSE ? CRW_CLOSED : CRW_OPEN;
+  }
+  return (CplanRootRefusal)res;
 }
-int cplan_root_word_closed(Compiler *c, int id) {
-  return cplan_root_word_closed_x(c, id, 0);
+int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside) {
+  return root_word_closed_as(c, id, mm_aside, 0) == CRW_CLOSED;
+}
+CplanRootRefusal cplan_root_word_refusal(Compiler *c, int id, const LocalVar **ver, const LocalVar **vis) {
+  *ver = *vis = NULL;
+  CplanRootRefusal r = root_word_closed_as(c, id, 0, 0);
+  if (r != CRW_OPEN) return r;
+  const char *name = nt_kind(c->nt, id) == NK_CallNode ? view_swap_name(c, id) : NULL;
+  if (!name || !cplan_root_word_cells(c, name, ver, vis)) return CRW_OPEN;
+  return root_word_closed_as(c, id, 0, 1);
 }
 
 /* Does visibility word w, of class k's body, surely run before call id: on a straight line from the top level, and

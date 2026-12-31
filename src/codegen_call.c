@@ -23774,40 +23774,52 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_closed): CRuby's
+/* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_refusal): CRuby's
    NoMethodError, 'private method 'name' called for' the receiver, after the receiver and the arguments have run. */
 static void emit_root_word_raise(Compiler *c, int id, Buf *b);
 static int g_root_word_open_id = -1;   /* (the call whose open arm emit_root_word_refusal is emitting) */
 static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
   if (id == g_root_word_open_id) return 0;
-  if (cplan_root_word_closed(c, id)) {
+  const LocalVar *ver, *vis;
+  CplanRootRefusal refuse = cplan_root_word_refusal(c, id, &ver, &vis);
+  if (refuse == CRW_OPEN) return 0;
+  if (refuse == CRW_CLOSED && !ver) {
     emit_root_word_raise(c, id, b);
     return 1;
   }
-  /* (a word under a condition: the raise where its cells say it ran, the call as it was elsewhere; the operands
-     are emitted in both arms, so only where they run nothing else) */
-  const LocalVar *ver, *vis;
-  if (!cplan_root_word_closed_cells(c, id, &ver, &vis) || nt_ref(c->nt, id, "block") >= 0 ||
-      subtree_has_side_effect(c, nt_ref(c->nt, id, "receiver")))
-    return 0;
-  int argc;
-  const int *argv = call_args(c->nt, id, &argc);
-  for (int k = 0; k < argc; k++) if (subtree_has_side_effect(c, argv[k])) return 0;
-  /* (the test, then the call: a comma, so the raise's placeholder need not be of the call's type) */
-  /* (a cell the program's other globals box, --int-overflow=promote's, compares as a boxed Integer) */
-  char vt[160], wt[160];
-  if (repr_slot_kind(c, ver) == RK_BOXED) snprintf(vt, sizeof vt, "sp_poly_eq(gv_%s, sp_box_int(1LL))", ver->name);
-  else snprintf(vt, sizeof vt, "gv_%s == 1LL", ver->name);
-  if (repr_slot_kind(c, vis) == RK_BOXED) snprintf(wt, sizeof wt, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", vis->name, SP_VIS_PRIVATE);
-  else snprintf(wt, sizeof wt, "gv_%s == %dLL", vis->name, SP_VIS_PRIVATE);
-  buf_printf(b, "(((%s && %s) ? (void)(", vt, wt);
-  emit_root_word_raise(c, id, b);
-  buf_puts(b, ") : (void)0), ");
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (ver) {
+    /* The operands must not change the cells between the test and dispatch. */
+    if (nt_ref(c->nt, id, "block") >= 0 || subtree_has_side_effect(c, recv)) return 0;
+    int argc;
+    const int *argv = call_args(c->nt, id, &argc);
+    for (int k = 0; k < argc; k++) if (subtree_has_side_effect(c, argv[k])) return 0;
+  }
+  ViewMark vm = view_mark();
+  Buf pre = {0}, val = {0};
+  CgPre pp = cg_pre_enter(&pre, 0);
+  /* Both the refusal and the public call read the value tested here. */
+  int t = refuse == CRW_CLOSED ? -1 : hold_and_bind_pre(c, recv, 0);
+  buf_puts(&pre, "if (");
+  if (t >= 0) buf_printf(&pre, "%s_t%d", refuse == CRW_FALSE ? "!" : "", t);
+  if (ver) {
+    if (t >= 0) buf_puts(&pre, " && ");
+    emit_vis_cell_eq(c, ver, 1, &pre);
+    buf_puts(&pre, " && ");
+    emit_vis_cell_eq(c, vis, SP_VIS_PRIVATE, &pre);
+  }
+  buf_puts(&pre, ") ");
+  emit_root_word_raise(c, id, &pre);
+  buf_puts(&pre, "; ");
   int sv = g_root_word_open_id;
   g_root_word_open_id = id;
-  emit_call(c, id, b);
+  emit_call(c, id, &val);
   g_root_word_open_id = sv;
-  buf_puts(b, ")");
+  cg_pre_leave(pp);
+  view_unwind(vm);
+  buf_printf(b, "({ %s %s; })", pre.p, val.p ? val.p : "0");
+  free(pre.p);
+  free(val.p);
   return 1;
 }
 static void emit_root_word_raise(Compiler *c, int id, Buf *b) {

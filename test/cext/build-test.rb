@@ -53,6 +53,11 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   File.write(header, "#define ANSWER 9\n")
   changed = CextBuild.build(recipe, cache: cache)
   raise 'included header did not invalidate cache' if changed == first
+  bundled = File.join(root, 'bundled')
+  libs = ['-lz', File.join(root, 'vendor.a'), '-Wl,-U,_optional_hook', '-Wl,-other']
+  CextBuild.bundle(bundled, File.join(bundled, 'out'), [changed.merge('libs' => libs, 'recipe' => recipe)])
+  line = File.read(File.join(bundled, 'sample.rb')).lines.last
+  raise "wrong bundle link inputs: #{line}" unless line.chomp == '__cext_link("out/sample.a", "z;-Wl,-U,_optional_hook")'
   mt = File.join(changed.fetch('directory'), 'extension_mt.a')
   File.delete(mt)
   CextBuild.build(recipe, cache: cache)

@@ -1572,27 +1572,45 @@ int emit_op_string_scan_checked(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, x->id, "block");
-  if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
+  int pass = block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode;
+  if (block < 0 || (!pass && nt_kind(nt, block) != NK_BlockNode)) return 0;
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
-  Buf rb = {0};
+  /* Evaluate the receiver, argument and & expression before dispatch.
+     The receiver check still precedes the argument/block conflict. */
+  int tr = 0, ta = 0, proc = 0;
   if (x->rt == TY_POLY) {
-    buf_puts(&rb, "sp_poly_recv_s(");
-    emit_expr(c, x->recv, &rb);
-    buf_puts(&rb, ", \"scrub\")");
+    Buf rb = {0}; emit_expr(c, x->recv, &rb);
+    tr = ++g_tmp;
+    emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tr, rb.p, "\n");
+    free(rb.p);
+  } else {
+    emit_indent(g_pre, g_indent); emit_root_cstrf(g_pre, ts, "\n", "%s", x->rtext);
   }
-  emit_indent(g_pre, g_indent);
-  emit_root_cstrf(g_pre, ts, "\n", "sp_strface_bc_bytes(%s)", rb.p ? rb.p : x->rtext);
-  free(rb.p);
   if (argc == 1 && nt_kind(nt, argv[0]) != NK_NilNode) {
-    Buf ab; memset(&ab, 0, sizeof ab); emit_boxed(c, argv[0], &ab);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!sp_poly_nil_p(%s)) sp_raise_cls(\"ArgumentError\", \"both of block and replacement given\");\n",
-               ab.p ? ab.p : "sp_box_nil()");
+    Buf ab = {0}; emit_boxed(c, argv[0], &ab);
+    ta = ++g_tmp;
+    emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, ta, ab.p ? ab.p : "sp_box_nil()", "\n");
     free(ab.p);
   }
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_is_binary(_t%d);\n", tbin, ts);
+  if (pass) proc = emit_block_proc_temp(c, block, g_pre);
+  if (tr) {
+    emit_indent(g_pre, g_indent);
+    emit_root_cstrf(g_pre, ts, "\n", "sp_poly_recv_s(_t%d, \"scrub\")", tr);
+  }
+  if (ta) {
+    emit_indent(g_pre, g_indent);
+    buf_puts(g_pre, "if (");
+    if (proc) buf_printf(g_pre, "_t%d && ", proc);
+    buf_printf(g_pre, "!sp_poly_nil_p(_t%d)) sp_raise_cls(\"ArgumentError\", \"both of block and replacement given\");\n", ta);
+  }
+  emit_indent(g_pre, g_indent);
+  if (proc) buf_printf(g_pre, "if (_t%d) ", proc);
+  buf_printf(g_pre, "{ sp_str_utf8_checked(_t%d); _t%d = sp_strface_bc_bytes(_t%d); }\n", ts, ts, ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_is_binary(_t%d)", tbin, ts);
+  if (proc) buf_printf(g_pre, " || !_t%d", proc);
+  buf_puts(g_pre, ";\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_int _t%d = _t%d ? 0 : (sp_int)sp_str_byte_len(_t%d), _t%d = 0;\n", tl, tbin, ts, tp);
   emit_indent(g_pre, g_indent); emit_root_ptr(g_pre, "sp_String", tout, "sp_String_new(\"\")", "\n");
@@ -1602,29 +1620,37 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d, _t%d - _t%d));\n", tout, ts, tp, tb, tp);
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d >= _t%d) break;\n", tb, tl);
-  const char *p0 = block_param_name(c, block, 0);
-  if (p0) {
-    Scope *ps = comp_scope_of(c, block);
-    LocalVar *plv = ps ? scope_local(ps, p0) : NULL;
-    int box = plv && plv->type == TY_POLY;
-    /* a parameter held as a shared handle takes a fresh
-       String of the match */
-    int hnd = !box && plv && repr_of_slot(c, plv).handle;
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "lv_%s = %ssp_str_substr(_t%d, _t%d, _t%d)%s;\n",
-               rename_local(p0), box ? "sp_box_str_new(" : hnd ? "sp_strface_h_bytes(" : "", ts, tb, tn,
-               (box || hnd) ? ")" : "");
+  Buf vb = {0};
+  if (proc) {
+    buf_printf(&vb, "sp_penum_call1(_t%d, sp_box_str_new(sp_str_substr(_t%d, _t%d, _t%d)))", proc, ts, tb, tn);
+  } else {
+    const char *p0 = block_param_name(c, block, 0);
+    if (p0) {
+      Scope *ps = comp_scope_of(c, block);
+      LocalVar *plv = ps ? scope_local(ps, p0) : NULL;
+      int box = plv && plv->type == TY_POLY;
+      /* a parameter held as a shared handle takes a fresh
+         String of the match */
+      int hnd = !box && plv && repr_of_slot(c, plv).handle;
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "lv_%s = %ssp_str_substr(_t%d, _t%d, _t%d)%s;\n",
+                 rename_local(p0), box ? "sp_box_str_new(" : hnd ? "sp_strface_h_bytes(" : "", ts, tb, tn,
+                 (box || hnd) ? ")" : "");
+    }
+    int save = g_indent; g_indent++;
+    IterStep st; emit_iter_step_open(c, block, 1, g_indent, &st);
+    emit_iter_step_tail(c, &st, &vb);
+    g_indent = save;
   }
-  int save = g_indent; g_indent++;
-  IterStep st; emit_iter_step_open(c, block, 1, g_indent, &st);
-  Buf vb; memset(&vb, 0, sizeof vb); emit_iter_step_tail(c, &st, &vb);
-  g_indent = save;
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_str_scrub_repl(sp_poly_arg_str_chk(%s)));\n", tout, vb.p ? vb.p : "sp_box_nil()");
   free(vb.p);
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = _t%d + _t%d;\n", tp, tb, tn);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  buf_printf(b, "(_t%d ? sp_str_scrub(_t%d, 0) : _t%d->data)", tbin, ts, tout);
+  buf_printf(b, "(_t%d ? sp_str_scrub(_t%d, ", tbin, ts);
+  if (proc && ta) buf_printf(b, "sp_poly_arg_str_chk_nil(_t%d)", ta);
+  else buf_puts(b, "0");
+  buf_printf(b, ") : _t%d->data)", tout);
   return 1;
 }
 

@@ -257,14 +257,17 @@ static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s
    alias and container holding it observes the new value; #3227). A US-ASCII
    name's copy that takes bytes above ASCII is a UTF-8 String. */
 static inline int sp_str_ascii_name(const char *s);
+static inline int sp_str_utf8_unchecked(const char *s);
 static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(!s||!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   int a7=(tl==0)||sp_str_is_ascii7(t);
   if(SP_UNLIKELY(s->ascii_name)&&!a7&&!sp_str_ascii_name(t)&&!sp_str_ascii_only(t))s->ascii_name=0;
+  int unchecked = sp_str_utf8_unchecked(t);
   s->len=0;
   sp_fd_append_len(s,t,(int64_t)tl);
+  SP_ATOMIC_STORE(&s->utf8_unchecked, unchecked, __ATOMIC_RELAXED);
   if(a7)sp_fd_mark_ascii7(s);
 }
 /* The bytes a read put into its (len, outbuf) buffer: binary-safe, and the
@@ -456,12 +459,27 @@ static inline sp_String*sp_str_born_owner(const char*s){
 }
 /* A copy can be interned before a slot adopts its bytes. Read the
    name encoding from either form, independently of the ASCII7 cache. */
-static inline int sp_str_ascii_name(const char *s) {
-  if (!s) return 0;
+static inline sp_String *sp_str_encoding_owner(const char *s) {
+  if (!s) return NULL;
   unsigned char mk = sp_str_marker_load(s);
-  sp_String *owner = mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
+  return mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
     (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
+}
+static inline int sp_str_ascii_name(const char *s) {
+  sp_String *owner = sp_str_encoding_owner(s);
   return owner && owner->ascii_name;
+}
+/* A change of encoding can leave the coderange unknown. This affects
+   scrub even if the bytes happen to be valid. Unlike the length cache,
+   the distinction must survive eviction and follow a copy. */
+static inline int sp_str_utf8_unchecked(const char *s) {
+  sp_String *owner = sp_str_encoding_owner(s);
+  return owner && SP_ATOMIC_LOAD(&owner->utf8_unchecked, __ATOMIC_RELAXED);
+}
+static inline void sp_str_utf8_checked(const char *s) {
+  sp_String *owner = sp_str_encoding_owner(s);
+  if (owner && SP_ATOMIC_LOAD(&owner->utf8_unchecked, __ATOMIC_RELAXED))
+    SP_ATOMIC_STORE(&owner->utf8_unchecked, 0, __ATOMIC_RELAXED);
 }
 /* A slot takes such a String: its handle becomes the String, over the bytes
    where they are (the length and the binary tag from the header, a frozen
@@ -568,11 +586,16 @@ enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2 };
 static inline int sp_str_encoding_mode_of(const char *s) {
   return sp_str_is_binary(s) ? SP_STR_BINARY : sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
 }
+static inline void sp_str_retag(sp_String *s, int mode, int previous, int ascii) {
+  if (previous != mode)
+    SP_ATOMIC_STORE(&s->utf8_unchecked, mode == SP_STR_UTF8 && !ascii, __ATOMIC_RELAXED);
+  s->ascii_name = mode == SP_STR_US_ASCII;
+}
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  s->ascii_name=mode==SP_STR_US_ASCII;
+  sp_str_retag(s, mode, sp_str_encoding_mode_of(s->data), a7);
   s->binary=mode==SP_STR_BINARY;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
   if(s->binary)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);
@@ -592,7 +615,7 @@ static inline const char *sp_str_apply_encoding(const char *s, int mode) {
   }
   if (sp_str_marker_load(s) == SP_STR_MARKER_HEAP) {
     owner = sp_str_born_owner(s);
-    if (owner) owner->ascii_name = mode == SP_STR_US_ASCII;
+    if (owner) sp_str_retag(owner, mode, sp_str_encoding_mode_of(s), !sp_str_byte_len(s) || sp_str_is_ascii7(s));
   }
   return mode == SP_STR_BINARY ? sp_str_as_binary(s) : sp_str_as_text(s);
 }

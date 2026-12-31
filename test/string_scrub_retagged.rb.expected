@@ -1,0 +1,39 @@
+"Encoding::CompatibilityError"
+"Encoding::CompatibilityError"
+"ArgumentError"
+"ArgumentError"
+true
+[97, 0, 98]
+"Encoding::CompatibilityError"
+"Encoding::CompatibilityError"
+"ArgumentError"
+"ArgumentError"
+true
+[195, 169]
+"Encoding::CompatibilityError"
+"Encoding::CompatibilityError"
+"ArgumentError"
+"ArgumentError"
+true
+[240, 159, 153, 130]
+"Encoding::CompatibilityError"
+"Encoding::CompatibilityError"
+"ArgumentError"
+"ArgumentError"
+false
+"Encoding::CompatibilityError"
+[]
+[]
+[]
+[]
+true
+[]
+[195, 169]
+[195, 169]
+[97]
+"é"
+[195, 169]
+"é"
+[195, 169]
+[97, 98, 99]
+[]

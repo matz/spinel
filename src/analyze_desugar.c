@@ -40985,6 +40985,22 @@ static int cdef_alias_rebind(Compiler *c, int node, const char *name) {
   }
   return cdef_alias_vis_names(nt, av, an, name, -1) != 0;
 }
+static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDef *src);
+/* Another namespace can contain a reopening of the source class.
+   Look through it for such bodies, ignoring its own visibility words. */
+static int cdef_alias_reopened(Compiler *c, int node, const char *name, const CondDef *src) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) == NK_DefNode) return 0;
+  if (nt_is_class_or_mod_kind(nt_kind(nt, node))) {
+    const char *owner = class_def_name(nt, src->cls), *nested = class_def_name(nt, node);
+    if (!owner || !nested || sp_streq(owner, nested))
+      return cdef_alias_edit(c, class_def_body(nt, node), name, src) != 0;
+  }
+  int child;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
+    if (cdef_alias_reopened(c, child, name, src)) return 1;
+  return 0;
+}
 /* A visibility edit under another condition need not run, even if a
    later alias does. Only honor literal edits on the path to the alias. */
 static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDef *src) {
@@ -41034,11 +41050,8 @@ static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDe
   }
   /* A nested reopening runs now. Its edits invalidate an earlier
      word in the outer body, but do not belong to its statement list. */
-  if (nt_is_class_or_mod_kind(nt_kind(nt, node))) {
-    const char *owner = class_def_name(nt, src->cls), *nested = class_def_name(nt, node);
-    if ((!owner || !nested || sp_streq(owner, nested)) && cdef_alias_edit(c, class_def_body(nt, node), name, src)) return -1;
-  }
-  if (nt_kind(nt, node) == NK_DefNode || nt_is_module_body_kind(nt_kind(nt, node))) return 0;
+  if (nt_is_module_body_kind(nt_kind(nt, node))) return cdef_alias_reopened(c, node, name, src) ? -1 : 0;
+  if (nt_kind(nt, node) == NK_DefNode) return 0;
   /* A preceding if/unless always evaluates its predicate. Keep an
      edit there only when neither branch can change it again. */
   int pred = nt_is_cond_kind(nt_kind(nt, node)) ? nt_ref(nt, node, "predicate") : -1;

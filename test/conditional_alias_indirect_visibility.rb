@@ -29,3 +29,15 @@ class Unrelated
   alias copied read if ARGV.empty?
 end
 p Unrelated.private_method_defined?(:copied)
+
+class Nested
+  private def read = 5
+  public :read
+  module Other
+    class ::Nested
+      private :read
+    end
+  end
+  alias pinned read if ARGV.empty?
+end
+p Nested.private_method_defined?(:pinned)

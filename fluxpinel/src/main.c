@@ -681,8 +681,6 @@ static void fx_body(void) {
   SP_GC_SAVE();
   L.ctl_val = sp_box_nil();
   _sp_gc_root_push((void **)((uintptr_t)&L.ctl_val | (uintptr_t)1));
-  L.console = sp_box_nil();
-  _sp_gc_root_push((void **)((uintptr_t)&L.console | (uintptr_t)1));
   L.popens = sp_box_nil();
   _sp_gc_root_push((void **)((uintptr_t)&L.popens | (uintptr_t)1));
   L.main = sp_box_nil();

@@ -18,22 +18,6 @@
 
 #include "fluxpinel.h"
 #include <sys/ioctl.h>
-#ifdef _WIN32
-/* The console of Windows has no termios: IO#raw and IO#noecho set the mode
-   of the console handle. Only the calls the file makes are declared, as
-   <windows.h> would bring its own sockets next to the shim's. */
-#include <io.h>
-__declspec(dllimport) int __stdcall GetConsoleMode(void *h, unsigned long *mode);
-__declspec(dllimport) int __stdcall SetConsoleMode(void *h, unsigned long mode);
-#define FX_CON_PROCESSED_INPUT 0x0001
-#define FX_CON_LINE_INPUT      0x0002
-#define FX_CON_ECHO_INPUT      0x0004
-#define FX_CON_VT_INPUT        0x0200
-typedef unsigned long fx_tty_state;
-#else
-#include <termios.h>
-typedef struct termios fx_tty_state;
-#endif
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
@@ -870,130 +854,112 @@ static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
   return r;
 }
 
-/* The terminal modes of io/console, once it is required: CRuby's
-   set_rawmode and set_noecho over termios(3). The options of IO#raw: min:
-   and time: set VMIN and VTIME, and intr: true keeps the signal keys
-   (BRKINT, ISIG and OPOST stay). A handle that is not a terminal raises the
-   Errno of tcgetattr (ENOTTY), as CRuby does. Fluxpinel keeps the saved
-   settings itself, on the C stack of the block form, so a raw! (which
-   restores nothing) takes no slot of the runtime. */
-static __attribute__((noreturn)) void fx_tty_raise(void) {
-  int e = errno;
-  sp_raise_cls(sp_errno_class_name(e), strerror(e));
+/* The terminal modes of io/console, once it is required: delegated to
+   libspinel_rt's sp_File_tty_mode_ds / sp_File_tty_set_ds / sp_File_tty_restore
+   (lib/sp_io.c). */
+
+/* Convert a raw(min:/time:) option as CRuby's rawmode_opt does (NUM2INT(v) for
+   min: with scale 1, NUM2INT(v * 10) for time: with scale 10). Negative or nil
+   leaves the setting unchanged (-1); out-of-range values raise RangeError. */
+static sp_int fx_tty_num_opt(sp_RbVal v, int scale) {
+  if (v.tag == SP_TAG_NIL) return -1;
+  if (sp_poly_is_rat_kind(v)) {
+    /* VTIME is in tenths. Scale exactly before truncating, even when
+       the intermediate numerator needs a Bignum. */
+    SP_GC_ROOT_RBVAL(v);
+    if (scale != 1) v = sp_poly_mul_cold(v, sp_box_int(scale), SP_OV_PROMOTE);
+    v = sp_poly_truncate(v);
+    scale = 1;
+  }
+  if (v.tag == SP_TAG_INT) {
+    if (v.v.i < (sp_int)INT_MIN / scale || v.v.i > (sp_int)INT_MAX / scale)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)v.v.i));
+    sp_int n = v.v.i * scale;
+    return n < 0 ? -1 : n;
+  }
+  if (v.tag == SP_TAG_FLT) {
+    double d = v.v.f * (double)scale;
+    if (!isfinite(d))
+      sp_raise_cls("RangeError", sp_sprintf("float %s out of range of integer",
+                                            isnan(d) ? "NaN" : (d < 0 ? "-Inf" : "Inf")));
+    double t = trunc(d);
+    if (t < (double)INT_MIN || t > (double)INT_MAX)
+      sp_raise_cls("RangeError", sp_sprintf("float %g out of range of integer", d));
+    int n = (int)t;
+    return n < 0 ? -1 : (sp_int)n;
+  }
+  if (v.tag == SP_TAG_BIGINT)
+    sp_raise_cls("RangeError", "bignum too big to convert into `int'");
+  sp_int n = sp_poly_arg_int_chk(v);
+  if (n < (sp_int)INT_MIN / scale || n > (sp_int)INT_MAX / scale)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)n));
+  n *= scale;
+  return n < 0 ? -1 : n;
 }
 
 /* the keywords of IO#raw and IO#raw! */
-static void fx_tty_opts(sp_RbVal kw, int *min, int *time, int *intr) {
+static void fx_tty_opts(sp_RbVal kw, sp_int *min, sp_int *time_ds, sp_int *intr) {
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
   for (sp_int i = 0; i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
     sp_RbVal v = sp_PolyPolyHash_get(h, k);
-    if (!strcmp(kn, "min")) *min = (int)sp_poly_arg_int_chk(v);
-    else if (!strcmp(kn, "time")) *time = (int)sp_poly_arg_int_chk(v);
+    if (!strcmp(kn, "min")) *min = fx_tty_num_opt(v, 1);
+    else if (!strcmp(kn, "time")) *time_ds = fx_tty_num_opt(v, 10);
     else if (!strcmp(kn, "intr")) *intr = sp_poly_truthy(v);
     else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: :%s", kn));
   }
 }
 
-/* Sets the mode kind (1 raw, 2 noecho) on fd and leaves the settings before
-   it in *saved. */
-#ifdef _WIN32
-static void fx_tty_set(int fd, const fx_tty_state *st) {
-  SetConsoleMode((void *)_get_osfhandle(fd), *st);
-}
-
-/* min: and time: have no console mode; they are read and left. intr: keeps
-   Ctrl-C as a signal. */
-static void fx_tty_mode(int fd, fx_tty_state *saved, int kind, sp_RbVal kw) {
-  void *h = (void *)_get_osfhandle(fd);
-  if (h == (void *)-1 || !GetConsoleMode(h, saved)) { errno = ENOTTY; fx_tty_raise(); }
-  unsigned long m = *saved;
-  if (kind == 1) {
-    int min = -1, time = -1, intr = 0;
-    if (kw.tag != SP_TAG_NIL) fx_tty_opts(kw, &min, &time, &intr);
-    m &= ~(unsigned long)(FX_CON_LINE_INPUT | FX_CON_ECHO_INPUT);
-    /* set, not kept: an outer raw (or a raw!) has cleared it */
-    if (intr) m |= FX_CON_PROCESSED_INPUT;
-    else m &= ~(unsigned long)FX_CON_PROCESSED_INPUT;
-    m |= FX_CON_VT_INPUT;
-  } else {
-    m &= ~(unsigned long)FX_CON_ECHO_INPUT;
-  }
-  if (!SetConsoleMode(h, m)) { errno = ENOTTY; fx_tty_raise(); }
-}
-#else
-static void fx_tty_set(int fd, const fx_tty_state *st) {
-  tcsetattr(fd, TCSANOW, st);
-}
-
-static void fx_tty_mode(int fd, fx_tty_state *saved, int kind, sp_RbVal kw) {
-  if (tcgetattr(fd, saved) != 0) fx_tty_raise();
-  struct termios t = *saved;
-  if (kind == 1) {
-    int min = -1, time = -1, intr = 0;
-    if (kw.tag != SP_TAG_NIL) fx_tty_opts(kw, &min, &time, &intr);
-    cfmakeraw(&t);
-    t.c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
-    if (min >= 0) t.c_cc[VMIN] = (cc_t)min;
-    if (time >= 0) t.c_cc[VTIME] = (cc_t)time;
-    if (intr) {
-      t.c_iflag |= BRKINT;
-      t.c_lflag |= ISIG;
-      t.c_oflag |= OPOST;
-    }
-  } else {
-    t.c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
-  }
-  if (tcsetattr(fd, TCSANOW, &t) != 0) fx_tty_raise();
-}
-#endif
-
 /* The block form: the block takes the IO, and the settings come back when
    the block ends, also by a raise or a jump. Answers the value of the
    block. */
-static sp_RbVal fx_tty_with(sp_RbVal r, int kind, sp_RbVal kw, const FxBlock *blk) {
-  int fd = (int)sp_File_fileno((sp_File *)r.v.p);
-  fx_tty_state saved;
-  fx_tty_mode(fd, &saved, kind, kw);
+static sp_RbVal fx_tty_with(sp_RbVal r, int kind, sp_int intr, sp_int vmin, sp_int vtime_ds, const FxBlock *blk) {
+  const sp_int slot = sp_File_tty_mode_ds((sp_File *)r.v.p, kind, intr, vmin, vtime_ds);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(r);
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    if (!blk) sp_raise_cls("LocalJumpError", "no block given (yield)");
     v = fx_y1(blk, r);
     sp_exc_top--;
   } else {
     FX_TRY_LANDED(depth);
-    fx_tty_set(fd, &saved);
+    sp_File_tty_restore((sp_File *)r.v.p, slot);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
   }
-  fx_tty_set(fd, &saved);
+  sp_File_tty_restore((sp_File *)r.v.p, slot);
   return v;
 }
 
-/* IO#raw(**opts) { |io| }, IO#raw!(**opts) and IO#noecho { |io| }. Answers
-   1 and sets *out when it handles the call. */
+/* IO#raw(**opts) { |io| }, IO#raw!(**opts), IO#noecho { |io| },
+   IO#cooked { |io| } and IO#cooked!. Answers 1 and sets *out when it handles
+   the call. */
 static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
-  if (!fx_console_loaded || !fx_is_io(r)) return 0;
-  int raw = FX_IS("raw"), bang = FX_IS("raw!");
-  if (!raw && !bang && !FX_IS("noecho")) return 0;
+  if (!fx_console_loaded || !fx_is_io(r) || fx_is_stat(r)) return 0;
+  int kind = 0, bang = 0;
+  if (FX_IS("raw")) { kind = 1; }
+  else if (FX_IS("raw!")) { kind = 1; bang = 1; }
+  else if (FX_IS("noecho")) { kind = 2; }
+  else if (FX_IS("cooked")) { kind = 3; }
+  else if (FX_IS("cooked!")) { kind = 3; bang = 1; }
+  else return 0;
   int kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
   if (argc - kw != 0)
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc - kw));
-  if (kw && !raw && !bang) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
-  sp_RbVal opts = kw ? argv[0] : sp_box_nil();
+  if (kw && kind != 1) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
+  sp_int vmin = -1, vtime_ds = -1, intr = -1;
+  if (kw) fx_tty_opts(argv[0], &vmin, &vtime_ds, &intr);
   if (bang) {
-    fx_tty_state saved;
-    fx_tty_mode((int)sp_File_fileno((sp_File *)r.v.p), &saved, 1, opts);
+    sp_File_tty_set_ds((sp_File *)r.v.p, kind, intr, vmin, vtime_ds);
     *out = r;
     return 1;
   }
-  if (!blk) sp_raise_cls("LocalJumpError", "no block given (yield)");
-  *out = fx_tty_with(r, raw ? 1 : 2, opts, blk);
+  *out = fx_tty_with(r, kind, intr, vmin, vtime_ds, blk);
   return 1;
 }
 

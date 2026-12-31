@@ -539,6 +539,10 @@ def section_compile(checks, root, _prefix, _sources)
              st.success? && out.lines.include?("#{copy} = true\n") && err.empty?, out + err]
   out, err, st = run(plain, "x", dir: File.dirname(plain))
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
+  expr = 'begin; "f".freeze << "x"; rescue FrozenError => e; e.backtrace_locations.first.label != "String#<<"; end'
+  out, err, st = run(calc, "Ruby", expr, dir: File.dirname(calc))
+  checks << ["compile: a direct String append has no builtin frame",
+             st.success? && out.lines.include?("#{expr} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))
   checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
   writer = "require 'ostruct'; OpenStruct.new(a: 1).respond_to?(:a=)"
@@ -749,6 +753,15 @@ def section_compile_irb(checks, root, _prefix, _sources)
   expr = 'ENV["GEM_HOME"] = "/some/where"; Gem.dir'
   out, err, st = run(binary, "Ruby", expr, dir: away)
   checks << ["compile: Gem.dir reads GEM_HOME", st.success? && out == "hello, Ruby\n/some/where\n" && err.empty?, out + err]
+  expr = 'require "socket"; BasicSocket.do_not_reverse_lookup && Socket.ip_address_list.all?(Addrinfo)'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: socket addresses and the lookup default", st.success? && out == "hello, Ruby\ntrue\n" && err.empty?, out + err]
+  FileUtils.mkdir_p(File.join(away, "specifications"))
+  File.write(File.join(away, "specifications/fxdemo-1.0.gemspec"), "# gem\n# stub: fxdemo 1.0 ruby lib\n")
+  expr = 'begin; gem("fxdemo"); rescue LoadError; :missing; end'
+  env = ENV_OF_RUN.merge("GEM_HOME" => away, "GEM_PATH" => away)
+  out, err, st = Open3.capture3(env, binary, "Ruby", expr, chdir: away)
+  checks << ["compile: gem ignores host specifications", st.success? && out == "hello, Ruby\nmissing\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)

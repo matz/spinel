@@ -1866,6 +1866,7 @@ int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc);
 /* The same regardless of argument count (any non-splat call, including wrong
    arity so the dispatch raises ArgumentError instead of NoMethodError). */
 int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name);
+int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);   /* call_plan.c */
 /* Can call id's boxed receiver hold a Class value whose class method of the
    call's name the dispatch arms? The builtin shortcuts for a boxed receiver
    then stand aside for the dispatch, whose arm for any other value takes
@@ -2009,7 +2010,8 @@ typedef enum {
   RGU_LIT_PAT,         /* single regex literal operand: emit_regex_pat_to_buf(ops[0]) */
   RGU_REGEX_EXPR,      /* single non-boxed runtime Regexp operand: emit_expr(ops[0]) */
   RGU_BOXED_OP,        /* single boxed operand from unwrapped array/splat */
-  RGU_OTHER_OP         /* single non-String, non-splat operand: sp_re_union_one(boxed) */
+  RGU_OTHER_OP,        /* single non-String, non-splat operand: sp_re_union_one(boxed) */
+  RGU_GATHER           /* a splat among the ops: gathered at run time, splat where they are the call's arguments */
 } RegexpUnionKind;
 
 typedef struct {

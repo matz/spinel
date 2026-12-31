@@ -8287,6 +8287,7 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
     return;
   }
   if (ty_k == NK_UndefNode) {
+    if (g_plan_check) ucall_emitted(id);
     if (!emit_body_remove_undef(c, id, b, 0, 1)) {
       Repr r = repr_of(c, id);
       buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil()" : "0");

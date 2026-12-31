@@ -3512,19 +3512,25 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
-  const char *s = sp_re_escape_operand(v);
-  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
+  uint32_t flags = 0;
+  const char *s = v.tag == SP_TAG_SYM ? sp_re_escape_operand(v) : sp_re_union_operand_f(v, &flags);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
    operand. */
 mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
+/* ...and of the operands gathered into a: the call's arguments where args, one of which may be the Array of them */
+mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args);
 /* A boxed value entering a PATH slot (File, Dir and IO's path arguments).
    CRuby's rb_get_path asks #to_path before #to_str, which is how a Pathname,
    or any user class that names a file, is accepted wherever a String path is.
    Everything else is the strict String slot's protocol, unchanged. */
 const char *sp_Dir_path(sp_Dir *d);
 const char *sp_poly_arg_path_slow(sp_RbVal v);   /* lib/sp_poly_cold.c */
+/* File.realpath(path, base), and File.realdirpath where dir; IO.sysopen(path, mode, perm). lib/sp_poly_cold.c */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir);
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm);
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_path_slow(v);
@@ -8523,7 +8529,7 @@ sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v);
    params (codegen emits it). Called by _get on a miss. Issue #912. */
 typedef struct sp_StrPolyHash sp_StrPolyHash;
 typedef sp_RbVal (*sp_strpoly_dproc_t)(sp_StrPolyHash *, const char *, void *);
-struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;sp_HOrd ho;};
+struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;SP_HORD_FIELD};
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_STRPOLYHASH_SLOT (2*sizeof(const char*)+sizeof(sp_RbVal))
@@ -8613,7 +8619,7 @@ sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h);
 /* dproc holds a Hash.new{} default block (symbol-keyed), lowered to a C fn
    with a typed sp_sym key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_sympoly_dproc_t)(sp_SymPolyHash *, sp_sym, void *);
-typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;sp_HOrd ho;}sp_SymPolyHash;
+typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;SP_HORD_FIELD}sp_SymPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_SYMPOLYHASH_SLOT (2*sizeof(sp_sym)+sizeof(sp_RbVal))
@@ -8917,7 +8923,7 @@ sp_bool sp_rbval_eql_key(sp_RbVal a, sp_RbVal b);
 /* dproc holds a Hash.new{} default block (arbitrary keys), lowered to a C fn
    with a boxed sp_RbVal key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_polypoly_dproc_t)(sp_PolyPolyHash *, sp_RbVal, void *);
-typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;sp_HOrd ho;}sp_PolyPolyHash;
+typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;SP_HORD_FIELD}sp_PolyPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, hs, order, occ),
    counted to the header as the tables grow (sp_gc_payload_resize) */
 #define SP_POLYPOLYHASH_SLOT (2*sizeof(sp_RbVal)+2*sizeof(sp_int)+sizeof(sp_bool))

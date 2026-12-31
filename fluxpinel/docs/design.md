@@ -223,8 +223,8 @@ keep some of the rules:
   receiver (sources 1 and 2 of section 3.2) answered while a generated
   wrapper fits it (a shadow). A core method that calls one `sp_poly_*`
   function (sources 3 and 4) is no shadow: it is the runtime of spinel too.
-  `tools/shadowed_known.txt` lists the shadows that are known, and the
-  list only shrinks. A line with no reason is a method to remove. A line
+  `tools/shadowed_known.txt` lists the shadows that are known. A line
+  with no reason is a method to remove. A line
   with a reason names what the row lacks for the walker (`$~`, the
   identity of the receiver, a form with more arguments): the method stays
   until spinel gives it, and the reason is the text of a spinel issue.
@@ -778,7 +778,8 @@ work that each call does again on each run:
   at the end of a chain pays for each comparison before it.
   `fx_fast_call` answers the commonest calls first, by the Symbol: the
   operators of two Integers or two Floats, `Integer#[]`, `==` and `===`
-  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length` and `Hash#[]`.
+  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length`, `Hash#[]`
+  and `String#<<` with a String argument.
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.

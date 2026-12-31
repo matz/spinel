@@ -5463,8 +5463,10 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         free(bx.p);
       }
       buf_puts(b, "; ");
-      if (civ_defined_probed(c, ivn))
-        buf_printf(b, "civ_%s_%s__set = 1; ", comp_class_sym(cls), iv_c(base));
+      char mk[256];
+      const char *mark = civ_set_mark(c, (int)(cls - c->classes), ivn, mk, sizeof mk);
+      if (mark) buf_printf(b, "%s ", mark);
+      if (mark != mk) free((char *)mark);
     }
   }
   if (tr >= 0) {
@@ -8092,7 +8094,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     };
     int ncm = 0;
     comp_cmethod_candidates(c, name, &ncm);
-    if (repr_as_ty(c, argv[0]) == TY_CLASS && ncm == 0) {
+    if (repr_as_ty(c, argv[0]) == TY_CLASS && (ncm == 0 || cplan_builtin_call(c, id) ||
+                                                (class_recv_static_ci(c, recv) >= 0 && class_recv_user_cmethod(c, id, recv, name) < 0))) {
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       buf_printf(b, "; sp_Class _cl%da = ", _clt); emit_expr(c, argv[0], b);
       buf_printf(b, "; %s(_cl%d, _cl%da); })", cls_cmp_fns[cmp_op], _clt, _clt);

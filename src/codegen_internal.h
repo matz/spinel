@@ -168,6 +168,9 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
                           char *buf, size_t cap);
 const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap);
 int civ_defined_probed(Compiler *c, const char *nm);
+int civ_ordered(Compiler *c, int cid);
+int civ_mapped(Compiler *c, int cid);
+int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap);
 void emit_civ_slot_prelude(Buf *b);
@@ -2163,6 +2166,9 @@ void ucall_arm_pop(void);
 void ucall_report(Compiler *c);
 /* --plan-check: codegen emitted the call node id (whatever it bound) */
 void ucall_emitted(int id);
+/* --plan-check: save/rollback non-probe ucall_emitted marks across EmitUnitState unwinds */
+int ucall_emitted_mark(void);
+void ucall_emitted_rollback(int mark);
 /* --plan-check: codegen emitted the visibility refusal for node id */
 void ucall_refused(int id);
 /* how deep emit_inline_call_x is in spliced bodies (codegen_iter.c) */
@@ -3330,6 +3336,7 @@ int view_push_proc_params(Compiler *c, int block, int pn);
 int view_proc_params(const Compiler *c, int block);
 int view_push_dedit_open(Compiler *c, int id);
 int view_push_sn_hide(Compiler *c, int id);
+int view_push_ref(Compiler *c, int id, const char *key, int child);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */

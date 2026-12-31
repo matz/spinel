@@ -35,3 +35,11 @@ false
 false
 true
 true
+:a
+:b
+:alpha
+:d
+true
+"5 is not a symbol nor a string"
+"nil is not a symbol nor a string"
+42

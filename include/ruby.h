@@ -122,6 +122,7 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
+VALUE rb_Integer(VALUE);
 VALUE rb_ll2inum(long long);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))
@@ -294,6 +295,7 @@ int rb_type(VALUE);
 static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
 #define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
+VALUE rb_obj_id(VALUE);
 const char *rb_class2name(VALUE);
 VALUE rb_mod_name(VALUE klass);
 VALUE rb_class_name(VALUE);
@@ -399,6 +401,7 @@ char *sp_cext_string_cstr(VALUE);
 VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
 VALUE rb_str_concat(VALUE, VALUE);
+#define rb_str_cat2 rb_str_cat_cstr
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
 /* a String filled in place through RSTRING_PTR: grown or cut to a length,
@@ -406,6 +409,8 @@ VALUE rb_str_concat(VALUE, VALUE);
 VALUE rb_str_resize(VALUE, long);
 VALUE rb_str_times(VALUE, VALUE);
 VALUE rb_str_split(VALUE, const char *);
+VALUE rb_str_locktmp(VALUE);
+VALUE rb_str_unlocktmp(VALUE);
 void rb_str_modify(VALUE);
 void rb_str_modify_expand(VALUE, long);
 void rb_str_set_len(VALUE, long);
@@ -430,6 +435,7 @@ VALUE rb_block_proc(void);
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
 VALUE rb_struct_new(VALUE, ...);
+#define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
 #define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
 #define NORETURN(x) __attribute__((__noreturn__)) x
@@ -441,6 +447,8 @@ VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);
+VALUE rb_range_new(VALUE, VALUE, int);
+int rb_range_values(VALUE, VALUE *, VALUE *, int *);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
@@ -485,6 +493,8 @@ void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);
 VALUE rb_ary_entry(VALUE, long);
+VALUE rb_ary_each(VALUE);
+VALUE rb_ary_includes(VALUE, VALUE);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)

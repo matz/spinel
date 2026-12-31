@@ -285,14 +285,23 @@ static void fx_side_broken(uint32_t id) {
   _exit(2);
 }
 
-/* Grows the side table to hold the node ids up to last. A new chunk is
-   all zero: no record keeps a field yet. */
+/* Grows the side table to hold the node ids up to last. */
 static void fx_side_grow(uint32_t last) {
   uint32_t need = (last >> FX_SIDE_BITS) + 1;
   if (need <= L.side_chunks) return;
-  L.side = realloc(L.side, sizeof *L.side * need);
-  for (uint32_t i = L.side_chunks; i < need; i++) L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
-  L.side_chunks = need;
+  uint32_t cap = L.side_chunks + L.side_chunks / 4;
+  if (cap < need) cap = need;
+  L.side = realloc(L.side, sizeof *L.side * cap);
+  if (!L.side) sp_oom_die();
+  memset(L.side + L.side_chunks, 0, sizeof *L.side * (cap - L.side_chunks));
+  L.side_chunks = cap;
+}
+
+/* Unused records start at zero. */
+static __attribute__((noinline)) FxSide *fx_side_chunk(uint32_t i) {
+  L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
+  if (!L.side[i]) sp_oom_die();
+  return L.side[i];
 }
 
 /* ---- the message of a SyntaxError, as prism's formatter writes it for CRuby
@@ -1165,11 +1174,44 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
+/* A real path can have several sources after a deletion from
+   $LOADED_FEATURES. Keep the sources in chains by path, newest first.
+   Indices start at one so a zero bucket ends the chain. */
+static struct {
+  struct { FxSource *s; size_t next; } *entries;
+  size_t *heads;
+  size_t n, cap;
+} fx_required;
+
+static size_t fx_required_bucket(const char *real) {
+  return fx_eval_hash(real, strlen(real)) & (fx_required.cap - 1);
+}
+
+static void fx_required_link(size_t i) {
+  size_t b = fx_required_bucket(fx_required.entries[i].s->real);
+  fx_required.entries[i].next = fx_required.heads[b];
+  fx_required.heads[b] = i;
+}
+
+static void fx_required_add(FxSource *s) {
+  if (fx_required.n >= fx_required.cap / 2) {
+    fx_required.cap = fx_required.cap ? fx_required.cap * 2 : 256;
+    free(fx_required.heads);
+    fx_required.heads = calloc(fx_required.cap, sizeof *fx_required.heads);
+    fx_required.entries = realloc(fx_required.entries, (fx_required.cap / 2 + 1) * sizeof *fx_required.entries);
+    if (!fx_required.heads || !fx_required.entries) sp_oom_die();
+    for (size_t i = 1; i <= fx_required.n; i++) fx_required_link(i);
+  }
+  fx_required.entries[++fx_required.n].s = s;
+  fx_required_link(fx_required.n);
+}
+
 static const FxSource *fx_source_held(const char *real) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
+  if (!fx_required.n) return NULL;
+  for (size_t i = fx_required.heads[fx_required_bucket(real)]; i; i = fx_required.entries[i].next) {
+    const FxSource *s = fx_required.entries[i].s;
     if (!s->loaded || strcmp(s->real, real)) continue;
     if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return s;
   }
@@ -1317,6 +1359,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));
   }
   s->file = 1;
+  fx_required_add(s);
   s->loaded = 1;
   s->lock = sp_Mutex_new();
   s->fiber = sp_fiber_current_uid();
@@ -1353,9 +1396,12 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
-  /* the feature path now names this file: an earlier file that the same
-     path named (a link pointed elsewhere then) is no longer held by it */
-  for (int i = 0; i < L.nsources; i++) {
+  /* A link can be retargeted or replaced by a regular file. Until a
+     feature has a path different from its real path, no earlier source
+     can have the same feature path and a different real path. */
+  static int linked;
+  if (s->path != s->real && strcmp(s->path, s->real)) linked = 1;
+  for (int i = 0; linked && i < L.nsources; i++) {
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }
@@ -1793,6 +1839,37 @@ static int fx_gem_known(const char *name) {
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
   return 0;
 }
+/* Kernel#gem can name an installed gem before require adds its lib
+   directory. Check the name in the stub without running the gemspec. */
+static int fx_gem_installed(const char *name) {
+  size_t n = strlen(name);
+  for (const char *r = n ? fx_gem_roots_read(0) : ""; *r;) {
+    size_t rn = strcspn(r, FX_PATH_SEP_S);
+    char dir[PATH_MAX], file[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/specifications", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+      const char *base = e->d_name;
+      size_t len = strlen(base);
+      if (len < n + 10 || strncmp(base, name, n) || base[n] != '-' || !isdigit((unsigned char)base[n + 1]) ||
+          strcmp(base + len - 8, ".gemspec")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%s/%s", dir, base) >= sizeof file) continue;
+      FILE *f = fopen(file, "r");
+      if (!f) continue;
+      char *line = NULL;
+      size_t cap = 0;
+      if (getline(&line, &cap, f) > 0 && getline(&line, &cap, f) > (ssize_t)(8 + n))
+        found = !strncmp(line, "# stub: ", 8) && !strncmp(line + 8, name, n) && line[8 + n] == ' ';
+      free(line);
+      fclose(f);
+    }
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
+  return 0;
+}
+
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
 static int fx_gem_activate(const char *name) {
   if (!fx_gem_active_init) {

@@ -629,9 +629,18 @@ static int ct_store_arg(const NodeTable *nt, CtEnv *e, int id) {
   const int *av = nt_call_args(nt, id, &n);
   return n == 1 ? av[0] : id;
 }
-/* Is statement stmt a store into an object self holds and nothing more (`@seen << name`, `table[name] = Array(to)`)?
-   The holder's name: the instance variable written there, or the one a macro's method answers that does nothing else
-   (`def self.table = (@table ||= {})`), where the program writes no method of the store's name. NULL for any other. */
+/* The instance variable `@table ||= {}` (or `[]`) writes; NULL for another node or another value */
+static const char *ct_empty_or_write(const NodeTable *nt, int id) {
+  if (nt_kind(nt, id) != NK_InstanceVariableOrWriteNode) return NULL;
+  int v = nt_ref(nt, id, "value"), en = 0;
+  if (nt_kind(nt, v) != NK_HashNode && nt_kind(nt, v) != NK_ArrayNode) return NULL;
+  nt_arr(nt, v, "elements", &en);
+  return en ? NULL : nt_str(nt, id, "name");
+}
+/* Is statement stmt a store into an object self holds and nothing more (`@seen << name`, `(@seen ||= []) << name`,
+   `table[name] = Array(to)`)? The holder's name: the instance variable written there, or the one a macro's method
+   answers that does nothing else (`def self.table = (@table ||= {})`), where the program writes no method of the
+   store's name. NULL for any other. */
 static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
   if (nt_kind(nt, stmt) != NK_CallNode || nt_ref(nt, stmt, "block") >= 0) return NULL;
   const char *nm = nt_str(nt, stmt, "name"), *rn;
@@ -641,22 +650,41 @@ static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
   const int *av = nt_call_args(nt, stmt, &n);
   for (int i = 0; i < n; i++) if (!ct_only_reads(nt, ct_store_arg(nt, e, av[i]))) return NULL;
   if (nt_kind(nt, rv) == NK_InstanceVariableReadNode) return nt_str(nt, rv, "name");
+  int in = rv;
+  while (in >= 0 && nt_kind(nt, in) == NK_ParenthesesNode) in = ct_single(nt, nt_ref(nt, in, "body"));
+  if (ct_empty_or_write(nt, in)) return ct_empty_or_write(nt, in);
   rn = nt_kind(nt, rv) == NK_CallNode && e->self_macro ? nt_str(nt, rv, "name") : NULL;
   if (!rn || nt_ref(nt, rv, "receiver") >= 0 || nt_ref(nt, rv, "arguments") >= 0 || nt_ref(nt, rv, "block") >= 0 ||
       (def = e->self_macro(e->host, rn)) < 0) return NULL;
   int one = ct_single(nt, nt_ref(nt, def, "body"));
   while (one >= 0 && nt_kind(nt, one) == NK_ParenthesesNode) one = ct_single(nt, nt_ref(nt, one, "body"));
-  if (one >= 0 && nt_kind(nt, one) == NK_InstanceVariableOrWriteNode) {
-    int v = nt_ref(nt, one, "value"), en = 0;
-    if (nt_kind(nt, v) == NK_HashNode || nt_kind(nt, v) == NK_ArrayNode) nt_arr(nt, v, "elements", &en);
-    else en = 1;
-    return en ? NULL : nt_str(nt, one, "name");
-  }
+  if (one >= 0 && nt_kind(nt, one) == NK_InstanceVariableOrWriteNode) return ct_empty_or_write(nt, one);
   return one >= 0 && nt_kind(nt, one) == NK_InstanceVariableReadNode ? nt_str(nt, one, "name") : NULL;
 }
+/* Is node id a value read, or a String of values read (`"#{name} #{type}"`)? */
+static int ct_only_prints(const NodeTable *nt, int id) {
+  int n = 0;
+  if (nt_kind(nt, id) == NK_EmbeddedStatementsNode) return ct_only_reads(nt, ct_single(nt, nt_ref(nt, id, "statements")));
+  if (nt_kind(nt, id) != NK_InterpolatedStringNode) return ct_only_reads(nt, id);
+  const int *p = nt_arr(nt, id, "parts", &n);
+  for (int i = 0; i < n; i++) if (!ct_only_prints(nt, p[i])) return 0;
+  return 1;
+}
+/* Is statement stmt Kernel's puts, print or p of values read, in a program with no method of its own that writing one
+   out calls (to_s and its like)? */
+static int ct_output_only(const NodeTable *nt, CtEnv *e, int stmt) {
+  static const char *const asked[] = { "to_s", "inspect", "to_ary", "to_str", "write", "method_missing", "respond_to_missing?", NULL };
+  const char *nm = nt_kind(nt, stmt) == NK_CallNode ? nt_str(nt, stmt, "name") : NULL;
+  int n = 0;
+  if (!is_stmt_output_name(nm) || nt_ref(nt, stmt, "receiver") >= 0 || nt_ref(nt, stmt, "block") >= 0 || !ct_self_core(nt, e, stmt, nm)) return 0;
+  const int *av = nt_call_args(nt, stmt, &n);
+  for (int i = 0; i < n; i++) if (!ct_only_prints(nt, av[i])) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (str_in(nt_str(nt, d, "name"), asked)) return 0;
+  return 1;
+}
 /* May effect f of a run, a statement left as written, define a method? */
-static int ct_fx_may_define(const NodeTable *nt, CtEnv *e, const CtFx *f) {
-  return f->k != CT_FX_RESIDUAL || !ct_store_only(nt, e, f->site);
+int ct_fx_may_define(const NodeTable *nt, CtEnv *e, const CtFx *f) {
+  return f->k != CT_FX_RESIDUAL || !(ct_store_only(nt, e, f->site) || ct_output_only(nt, e, f->site));
 }
 
 static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
@@ -1232,19 +1260,36 @@ static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken
   h->shared = any_shared && mv_holds_mutable(h->mv);   /* (as a literal Hash: ct_eval) */
   return 1;
 }
-/* The value of a parameter's default. A class by name (`type = String`) is one the run does not know: a hidden local's, as
-   an argument's (ct_arg_value), written where the call stands if the name reads the same class there. */
-static int ct_default_value(const NodeTable *nt, CtEnv *e, int node, CtVal *d) {
-  if (!ct_eval(nt, e, node, d)) return 0;
-  if (d->k == CT_VALUE) return 1;
-  if (!e->more || d->k != CT_CONST || nt_kind(nt, node) != NK_ConstantReadNode) return 0;
+/* *d: the hidden local that holds expression node's value, written where the call stands */
+static void ct_hidden_value(CtEnv *e, int node, CtVal *d) {
   memset(d, 0, sizeof *d);
   d->k = CT_CODE;
   CtFx *f = ct_fx(e, CT_FX_CODE, node);
   f->block = node;
   f->cls = d->tmp = ++e->ntmp;
   f->in_def = 1;
+}
+/* The value of a parameter's default, or of a local's write. A class by name (`type = String`) is one the run does not
+   know: a hidden local's, as an argument's (ct_arg_value), written where the call stands if the name reads the same
+   class there. */
+static int ct_default_value(const NodeTable *nt, CtEnv *e, int node, CtVal *d) {
+  if (!ct_eval(nt, e, node, d)) return 0;
+  if (d->k == CT_VALUE) return 1;
+  if (!e->more || d->k != CT_CONST || nt_kind(nt, node) != NK_ConstantReadNode) return 0;
+  ct_hidden_value(e, node, d);
   return 1;
+}
+/* Is node an expression only the run time answers, which reads nothing of the frame or of self: `rand`, `rand(6)`,
+   `ENV["HOME"]`? */
+int ct_run_value(const NodeTable *nt, int node) {
+  int n = 0, r = nt_kind(nt, node) == NK_CallNode ? nt_ref(nt, node, "receiver") : -1;
+  if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
+  if (r < 0 ? strcmp(nt_str(nt, node, "name"), "rand")
+            : nt_kind(nt, r) != NK_ConstantReadNode || strcmp(nt_str(nt, r, "name"), "ENV") || strcmp(nt_str(nt, node, "name"), "[]")) return 0;
+  const int *a = ct_args(nt, node, &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, a[i]) != NK_IntegerNode && nt_kind(nt, a[i]) != NK_FloatNode && nt_kind(nt, a[i]) != NK_StringNode) return 0;
+  return n == 1 || r < 0;
 }
 static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *pv, int np, const char **kn, const CtVal *kv, int nk) {
   int nfx0 = e->nfx;
@@ -2286,6 +2331,12 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
       f->name = ct_strdup(nm);
       f->val = v;
       ct_fx_snap(e, f);
+      return ct_env_write(e, nm, v, n);
+    }
+    if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && nt_kind(nt, nt_ref(nt, n, "value")) == NK_ConstantReadNode &&
+        ct_default_value(nt, e, nt_ref(nt, n, "value"), &v) && v.k == CT_CODE) return ct_env_write(e, nm, v, n);
+    if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && ct_run_value(nt, nt_ref(nt, n, "value"))) {
+      ct_hidden_value(e, nt_ref(nt, n, "value"), &v);
       return ct_env_write(e, nm, v, n);
     }
     /* (a lambda or a proc written there: the object the local holds, which the kept code calls) */

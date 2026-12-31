@@ -11,6 +11,7 @@
 #include "repr.h"
 #include "value_origin.h"
 #include "repr.h"
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <unistd.h>   /* getcwd: an_file_in_package */
@@ -2649,6 +2650,11 @@ int an_calls_named_first(Compiler *c, const char *name) {
 }
 int an_calls_named_next(int id) { return (id >= 0 && id < g_cn_cnt) ? g_cn_next[id] : -1; }
 /* A Symbol or String argument's text, or NULL. */
+int an_plain_const_name(const char *s) {
+  if (!s || s[0] < 'A' || s[0] > 'Z') return 0;
+  while (isalnum((unsigned char)*s) || *s == '_' || (unsigned char)*s >= 0x80) s++;   /* (any character past ASCII may be in a name) */
+  return !*s;
+}
 const char *an_literal_name(const NodeTable *nt, int node) {
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
   if (!nt_is_str_or_sym_kind(k)) return NULL;
@@ -9180,13 +9186,20 @@ int method_obj_target_mi(Compiler *c, int node) {
   return pf >= 0 ? pf : mi;
 }
 
+/* Is capture node the `super` of the program's own `method` (`def method(n) = super`), which binds the builtin's on
+   self: a method of any class below, as a capture on self does? */
+static int method_obj_own_super(Compiler *c, int node) {
+  int recv = nt_ref(c->nt, node, "receiver");
+  Scope *s = recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode ? comp_scope_of(c, node) : NULL;
+  return s && !s->is_cmethod && s->class_id >= 0 && s->name && sp_streq(comp_scope_user_name(s), "method");
+}
 /* See analyze.h. */
 int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   const NodeTable *nt = c->nt;
   *cls_out = NULL; *mi_out = NULL;
   if (node < 0 || nt_kind(nt, node) != NK_CallNode || !nt_name_is(nt, node, SYM_METHOD)) return 0;
   const char *sym = method_sym_arg(c, node);
-  if (!sym || cplan_builtin_call(c, node) || method_user_override_recv(c, node)) return 0;
+  if (!sym || (cplan_builtin_call(c, node) ? !method_obj_own_super(c, node) : method_user_override_recv(c, node))) return 0;
   /* (a public_method keeps its own path: its visibility check reads the capture's static target) */
   if (nt_pass_flag(nt, node, NT_PF_PUBLIC_CAPTURE)) return 0;
   int recv = nt_ref(nt, node, "receiver"), sk;

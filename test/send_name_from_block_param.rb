@@ -58,6 +58,29 @@ Handed.new(["#{wid}th"]).held
 Handed.new.list(wid.empty? ? [] : ["#{wid}th"])
 Handed.new.list([wid.sub("d", "dth").to_sym])
 
+# A parameter's default, a rest parameter, and lists `||=` and `+=` make.
+class Handed
+  def default(stem, names = ["#{stem}th"]) = names.each { |name| send(name, 7) }
+  def rest(*names) = names.each { |name| send(name, 8) }
+  def memo(stem) = (@memo ||= ["#{stem}th"]).each { |name| send(name, 9) }
+
+  def lazy(stem)
+    @lazy ||= ["#{stem}th"]
+    more = []
+    more += ["#{stem}th"]
+    kept = nil
+    kept ||= ["#{stem}th"]
+    @lazy.each { |name| send(name, 10) }
+    more.each { |name| send(name, 11) }
+    kept.each { |name| send(name, 12) }
+  end
+end
+
+Handed.new.default(wid)
+Handed.new.rest("#{wid}th")
+Handed.new.memo(wid)
+Handed.new.lazy(wid)
+
 # An iterator of the program's own may hand a value first.
 class Hash
   def each_swapped

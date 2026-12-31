@@ -725,7 +725,7 @@ int base_arg_may_gc(Compiler *c, int arg) {
 }
 
 void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b) {
-  int ib = repr_as_ty(c, arg) == TY_INT;
+  int ib = repr_as_ty(c, arg) == TY_INT && !repr_opt_producer(c, arg);
   snprintf(bv, n, ib ? "_t%d" : "sp_poly_arg_int_chk(_t%d)", t);
   buf_printf(b, ib ? "; sp_int _t%d = " : "; sp_RbVal _t%d = ", t);
   if (ib) emit_int_expr(c, arg, b);

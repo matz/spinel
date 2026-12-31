@@ -1074,6 +1074,7 @@ static const BigintArm *find_bigint_arm(const char *name, int argc) {
     { "ceil",        1, 1, BG_ROUND1,    "2",                          NULL },
     { "truncate",    1, 1, BG_ROUND1,    NULL,                         NULL },
     { "to_s",        1, 1, BG_INTOP,     "sp_bigint_to_s_base",        NULL },
+    { "inspect",     1, 1, BG_INTOP,     "sp_bigint_to_s_base",        NULL },
     { "pow",         1, 1, BG_INTOP,     "sp_bigint_pow",              NULL },
     { "fdiv",        1, 1, BG_FDIV,      NULL,                         NULL },
     { "modulo",      1, 1, BG_MOD,       "sp_poly_modulo",             "sp_bigint_mod" },

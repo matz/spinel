@@ -10093,16 +10093,17 @@ static int emit_scalar_early_arms(Compiler *c, int id, Buf *b, const NodeTable *
       return 1;
   }
   if (rt == TY_STRING && str_partition_shared(c, id, b, name, recv, argc, argv)) return 1;
-  /* `x.to_s(base)` on an Integer that may be nil: nil's to_s takes no
-     argument, so a nil one is its ArgumentError, the receiver and the base run first */
-  if (rt == TY_INT && is_to_s_name(name) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      a0 == TY_INT && cmp_operand_may_be_nil(c, recv) && repr_opt_producer(c, recv) &&
+  /* Integer#inspect and #to_s take a radix. On nil, evaluate the argument
+     but raise the arity error before converting it to an Integer. */
+  if (rt == TY_INT && is_text_conversion(name) && argc == 1 &&
+      cmp_operand_may_be_nil(c, recv) && repr_opt_producer(c, recv) &&
       cplan_user(c, id).mi < 0 && cplan_user(c, id).dispatch == CP_NONE) {
     int tr = ++g_tmp, tb = ++g_tmp;
+    char base[48];
     buf_printf(b, "({ sp_oint _t%d = ", tr); emit_oint_expr(c, recv, TY_INT, b);
-    buf_printf(b, "; sp_int _t%d = ", tb); emit_int_expr(c, argv[0], b);
+    emit_base_arg(c, argv[0], tb, base, sizeof base, b);
     buf_printf(b, "; if (_t%d.nil) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); "
-                  "sp_int_to_s_base(_t%d.v, _t%d); })", tr, tr, tb);
+                  "sp_int_to_s_base(_t%d.v, %s); })", tr, tr, base);
     return 1;
   }
   /* an encoding mutator over a call that hands on a handle takes that handle alone */

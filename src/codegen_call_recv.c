@@ -5694,6 +5694,9 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
          they stopped at the 16th and dropped the rest without a word */
       if (splZ || (sp_streq(nmZ, "zip") && acZ > 16)) {
         int tops = ++g_tmp;
+        /* (typed boxed beside a method of the name of the program's, one `extend Enumerable` makes included) */
+        int boxedZ = repr_as_ty(c, id) == TY_POLY;
+        if (boxedZ) buf_puts(b, "sp_box_poly_array(");
         buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tops, "");
         for (int ai = 0; ai < acZ; ai++) {
           if (nt_kind(ntZ, avZ[ai]) == NK_SplatNode) {
@@ -5714,7 +5717,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
         }
         buf_printf(b, " sp_poly_%s_n(", sp_streq(nmZ, "zip") ? "zip" : "product");
         emit_boxed(c, recvZ, b);
-        buf_printf(b, ", _t%d); })", tops);
+        buf_printf(b, ", _t%d); })%s", tops, boxedZ ? ")" : "");
         return 1;
       }
     }
@@ -6617,7 +6620,12 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"zip\")", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
-    return emit_redispatch_poly_array(c, id, recv, ta, b);
+    /* (typed boxed beside a zip of the program's, one `extend Enumerable` makes included) */
+    int boxed = repr_as_ty(c, id) == TY_POLY;
+    if (boxed) buf_puts(b, "sp_box_poly_array(");
+    emit_redispatch_poly_array(c, id, recv, ta, b);
+    if (boxed) buf_puts(b, ")");
+    return 1;
   }
   if (sp_streq(name, "each_index") && blk >= 0 && argc == 0)
     return emit_poly_array_each_index(c, recv, blk, b, nt);
@@ -6705,19 +6713,34 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && ty_is_ptr_array(rt))
     return emit_ptr_array_call(c, id, b, nt, name, recv, argc, argv, rt);
   { int r; if (emit_str_mutator_call(c, id, b, nt, name, recv, argc, argv, rt, &r)) return r; }
-  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` on an
+  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` / `enum.sum(init) { }` on an
      Enumerator: materialize to a poly array and re-dispatch (#2878, #2943). */
   if (recv >= 0 && rt == TY_ENUMERATOR && g_argov.n < MAX_ARG_OVERRIDE &&
       ((sp_streq(name, "drop") && argc == 1 && nt_ref(nt, id, "block") < 0) ||
        ((sp_streq(name, "reject") || sp_streq(name, "select") || sp_streq(name, "filter") ||
          sp_streq(name, "sort_by") || is_map_alias(name) || is_sum_name(name)) &&
-        argc == 0 && nt_ref(nt, id, "block") >= 0))) {
+        (argc == 0 || (argc == 1 && is_sum_name(name) && !nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])))) &&
+        nt_ref(nt, id, "block") >= 0))) {
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
-    emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    ViewMark seed = view_mark();
+    /* (sum's start value is read once the Enumerator is made and before it is walked) */
+    if (argc == 1 && is_sum_name(name)) {
+      int te = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "%s", rb.p ? rb.p : "");
+      hold_and_bind_pre(c, argv[0], 1);
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(_t%d)", te);
+    }
+    else {
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    }
     free(rb.p);
-    return emit_redispatch_poly_array(c, id, recv, ta, b);
+    emit_redispatch_poly_array(c, id, recv, ta, b);
+    view_unwind(seed);
+    return 1;
   }
   if (recv >= 0 && rt == TY_POLY && emit_poly_array_call_arms(c, id, b, nt, name, recv, argc, argv))
     return 1;
@@ -19996,7 +20019,8 @@ static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
     buf_puts(b, " break;");
   }
   buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-  if (c->toplevel_class >= 0) {
+  /* (main's are kept in order where a boxed receiver may be main: a class method's own self is not) */
+  if (c->toplevel_class >= 0 && main_ivars_ordered(c)) {
     char ob[24], an[24];
     snprintf(ob, sizeof ob, "_t%d", tv); snprintf(an, sizeof an, "_ivl%d", tv);
     buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);

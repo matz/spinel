@@ -211,6 +211,10 @@ void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) 
 void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) { (void)o;bind_function((VALUE (*)(ANYARGS))fn); }
 void rb_define_alias(VALUE o,const char *n,const char *old) { (void)o;(void)n;(void)old; }
 void rb_define_attr(VALUE o,const char *n,int r,int w) { (void)o;(void)n;(void)r;(void)w; }
+void rb_prepend_module(VALUE o,VALUE m) {
+    (void)o;(void)m;
+    if(!binding)sp_raise_cls("RuntimeError","C extension definitions outside Init are unsupported");
+}
 void rb_include_module(VALUE o,VALUE m) { (void)o;(void)m; }
 void rb_extend_object(VALUE o,VALUE m) { (void)o;(void)m; }
 void rb_undef_method(VALUE o,const char *n) { (void)o;(void)n; }
@@ -1009,6 +1013,14 @@ static int string_binary(VALUE value) {
 }
 rb_encoding *rb_enc_get(VALUE value) { return string_binary(value) ? &ascii8bit : &utf8; }
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
+VALUE rb_obj_encoding(VALUE value) {
+    sp_RbVal v=sp_cext_rbval(value);
+    if(v.tag==SP_TAG_ENCODING)return value;
+    const char *name=sp_cext_encoding_name(v);
+    if(!name)rb_raise(rb_eTypeError,"unknown encoding");
+    sp_RbVal enc={SP_TAG_ENCODING,0,{.s=name}};
+    return sp_cext_value(enc);
+}
 VALUE rb_enc_from_encoding(rb_encoding *encoding) {
     if(!encoding)return Qnil;
     sp_RbVal v={SP_TAG_ENCODING,0,{.s=encoding->name}};
@@ -1686,6 +1698,7 @@ typedef struct {
     sp_RbVal data;
     sp_Proc *outer;
 } CextCallback;
+typedef struct { CextCallback base; void (*fn)(VALUE); } CextEndProc;
 static void callback_scan(void *p) {
     sp_gc_mark(p);
     CextCallback *cap = p;
@@ -1716,7 +1729,9 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
-    VALUE result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
+    VALUE result = Qnil;
+    if (!cap->callback) ((CextEndProc *)cap)->fn(sp_cext_value(cap->data));
+    else result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
     sp_cext_current_block = saved;
@@ -1724,6 +1739,15 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
     return boxed.v.i;
+}
+void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
+    CextEndProc *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
+    SP_GC_ROOT(cap);
+    cap->base = (CextCallback){NULL, sp_cext_rbval(data), NULL};
+    cap->fn = fn;
+    sp_Proc *block = sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, 0, FALSE, 0, NULL, NULL);
+    SP_GC_ROOT(block);
+    dispatch(4, "at_exit(&block)", Qnil, 0, NULL, block);
 }
 sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
 void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);

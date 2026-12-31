@@ -138,8 +138,8 @@ module CextRecord
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
-    rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
-    rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method
+    rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
+    rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
@@ -152,7 +152,7 @@ module CextRecord
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
     rb_range_new rb_range_values
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
-    rb_id2name rb_include_module rb_integer_pack
+    rb_id2name rb_include_module rb_prepend_module rb_integer_pack
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
@@ -160,7 +160,7 @@ module CextRecord
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
-    rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_freeze
+    rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
     rb_check_frozen rb_error_frozen_object rb_error_frozen
     rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
@@ -182,13 +182,14 @@ module CextRecord
     rb_Rational rb_complex_new
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
+    rb_category_warn rb_category_warning
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
     ruby_scan_digits ruby_scan_hex ruby_scan_oct
     ruby_strtod
     ruby_malloc_size_overflow
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
-    sp_cext_int2fix sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
+    sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
     sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
     sp_cext_struct_get sp_cext_to_str sp_st_murmur_finish sp_st_murmur_step
@@ -201,7 +202,7 @@ module CextRecord
   # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
-    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
@@ -595,6 +596,7 @@ module CextRecord
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
+      manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -683,7 +685,7 @@ module CextRecord
              when "allocator" then d.values_at("owner", "function")
              when "alias" then d.values_at("owner", "name", "original")
              when "attribute" then d.values_at("owner", "name", "read", "write")
-             when "include", "extend" then d.values_at("owner", "module")
+             when "include", "prepend", "extend" then d.values_at("owner", "module")
              when "undef_method" then d.values_at("owner", "name")
              when "undef_allocator" then [d["owner"]]
              when "constant"
@@ -707,6 +709,7 @@ module CextRecord
       end
     end
     # Keep the class-value allocation path reachable even for a class only C builds.
+    lines << '__cext_stub(4, "at_exit(&block)", 0)' if manifest["end_proc"]
     lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"

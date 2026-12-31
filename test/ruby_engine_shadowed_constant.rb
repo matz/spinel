@@ -7,4 +7,5 @@ module Shim
 end
 p Shim::VALUE
 p Shim.engine
-p(RUBY_ENGINE == "spinel")
+# (outside the module it is the running engine's own)
+p(RUBY_ENGINE == "jruby")

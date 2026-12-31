@@ -4772,7 +4772,7 @@ static int class_self_call_method(const char *uname) {
   static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
     "singleton_class", "method_defined?", "constants", "class_variables", "is_a?", "kind_of?", "instance_of?", "equal?",
     "class", "class_variable_get", "public_method_defined?", "private_method_defined?", "protected_method_defined?",
-    "then", "yield_self", "tap", NULL };
+    "then", "yield_self", "tap", "object_id", "instance_variables", "display", "<", "<=", ">", ">=", "<=>", NULL };
   return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
@@ -42762,7 +42762,7 @@ int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class
 /* See call_plan.h. */
 int cplan_class_value_falls_back(Compiler *c, int id, const char *name) {
   if (!name || is_new_name(name) || is_name_reader(name) || is_respond_to_name(name) || is_send_family(name) ||
-      is_instance_eval_family(name) || is_class_eval_family(name) || sp_streq(name, "instance_variables") || !isalpha((unsigned char)name[0])) return 0;
+      is_instance_eval_family(name) || is_class_eval_family(name) || !isalpha((unsigned char)name[0])) return 0;
   if (core_method_vis("Class", name, 1, NULL) != 1) return 0;
   int ncc = 0;
   if (!comp_cmethod_candidates(c, name, &ncc) || !ncc) return 0;
@@ -45925,14 +45925,15 @@ static int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
   return nc;
 }
 
-static int self_method_object(Compiler *c, int ex) {
+/* `&method(:m)`, or `&obj.method(:m)` whose obj may be asked for ahead of the call's receiver */
+static int written_method_object(Compiler *c, int ex) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, ex) != NK_CallNode || nt_ref(nt, ex, "block") >= 0) return 0;
   const char *nm = nt_str(nt, ex, "name");
   int recv = nt_ref(nt, ex, "receiver"), argc = 0;
   const int *argv = nt_call_args(nt, ex, &argc);
   return nm && sp_streq(nm, "method") && !an_user_defines_method(c, "method") && argc == 1 && nt_kind(nt, argv[0]) == NK_SymbolNode &&
-         (recv < 0 || nt_kind(nt, recv) == NK_SelfNode);
+         (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || !subtree_has_side_effect(c, recv));
 }
 
 static int fwd_block_typed_callable(Compiler *c, int id) {
@@ -45940,7 +45941,7 @@ static int fwd_block_typed_callable(Compiler *c, int id) {
   int ex = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
   if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
       (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode &&
-       !self_method_object(c, ex)))
+       !written_method_object(c, ex)))
     return 0;
   Repr xr = repr_of(c, ex);
   return xr.kind == RK_BOXED || xr.ty == TY_PROC || xr.ty == TY_METHOD || xr.ty == TY_CURRY;

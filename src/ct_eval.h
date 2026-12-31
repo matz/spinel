@@ -116,6 +116,7 @@ typedef struct {
   CtRound *round; int nround, loops;
   int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
   int in_def;           /* CT_FX_CODE: a parameter's default, code of the frame's def */
+  int passed;           /* a define_method whose block is the caller's, handed on by a super: it reads no local of the frame */
   int under;            /* CT_FX_ATTR: the condition's node + 1 it is made under, negated for an unless; 0 for none */
 } CtFx;
 

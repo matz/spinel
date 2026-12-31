@@ -1611,10 +1611,9 @@ spinel refuses. spinel compiles the rest of the program. With no
     block with a `redo` and a `begin` with a `retry` are such loops.
   - A block of the place writes such a local.
   - The place gives such a local a Proc or a Method, such as `-> { }`,
-    or another local with such a value. The interpreter does not call a
-    Proc of the compiled part. The check reads the text of the place
-    only. It does not see a Proc that comes through a parameter or from
-    a call.
+    or another local with such a value. The check reads the text of the
+    place only. It does not see a Proc that comes through a parameter or
+    from a call.
 - **The text needs the place.** `eval_with.rb` also leaves a node whose
   text has one of these:
   - a `yield`, or a block parameter of the method
@@ -1786,6 +1785,11 @@ spinel refuses. spinel compiles the rest of the program. With no
     its names. The `eval` gets each local of the place: the locals of
     the method and of the blocks around the place. A local that the
     place writes only after the call is `nil`, as in CRuby.
+  - The template has the block of the method of the place, so a
+    `yield` of a layout works. The call of the interpreter is
+    `Fluxpinel.eval_with_block` (section 3.6.5). The rule gives it a
+    Proc that yields: `proc { |*a, **k| yield(*a, **k) }`, or `nil`
+    with no block. A place in no `def` has no block.
   - The rule leaves these forms, and the interpreter then runs all of
     the program:
     - a `binding` in a local, or as an argument of another call
@@ -1807,13 +1811,13 @@ spinel refuses. spinel compiles the rest of the program. With no
     result that is not the result of CRuby, with no error:
     - A write of a local in the template does not change the local of
       the method.
-    - `block_given?` is false, and `__method__` is `nil`.
+    - `__method__` is `nil`.
     - A global variable of the program is `nil`, but the ones that the
       two parts share (`eval_with.rb`).
     - A block that the method keeps and calls later sees the value of
       a local at the call.
   - These cases stop with an error:
-    - `yield` and `return` (`LocalJumpError`)
+    - `return` (`LocalJumpError`)
     - a class variable (`NameError`)
     - a write of an instance variable that the compiled class names
       (`NotImplementedError`)
@@ -2479,11 +2483,16 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
     write of one of them stays in the code.
   - `path` and `line` name the place in a backtrace.
   - Each call parses the String again, as `eval` does.
+- `Fluxpinel.eval_with_block(recv, scope, src, names, values, path,
+  line, block)` does the same, and the code has a block. `block` is a
+  Proc or `nil`. A `yield` of the code calls the Proc, and
+  `block_given?` tells whether it is there. The Proc can be one of
+  compiled code or one of a script.
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
-A Proc or a block of a script can end a run of `load`, `eval`, `call`
-or `eval_with` with a jump: a `return` from the method of the script
+A Proc or a block of a script can end a run of `load`, `eval`, `call`,
+`eval_with` or `eval_with_block` with a jump: a `return` from the method of the script
 that made it, or a `break` from the call that passed the block. The
 frames of the kernel are between the run and the place where the jump
 ends.

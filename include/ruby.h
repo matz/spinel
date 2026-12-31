@@ -104,16 +104,13 @@ static inline int sp_cext_special_const_p(VALUE v) {
 
 /* Unsigned shifting avoids undefined behaviour for negative integers. Decode
  * without an implementation-defined unsigned-to-signed conversion or shift. */
-static inline VALUE sp_cext_int2fix(SIGNED_VALUE n) {
-    return ((VALUE)n << 1) | RUBY_FIXNUM_FLAG;
-}
+#define INT2FIX(n) (((VALUE)(SIGNED_VALUE)(n) << 1) | RUBY_FIXNUM_FLAG)
 static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
     VALUE magnitude = v >> 1;
     return (v & ((VALUE)1 << (sizeof(VALUE) * CHAR_BIT - 1)))
         ? -1 - (SIGNED_VALUE)(~magnitude & (VALUE)INTPTR_MAX)
         : (SIGNED_VALUE)magnitude;
 }
-#define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
@@ -418,6 +415,12 @@ VALUE rb_str_buf_new(long);
 VALUE rb_str_append(VALUE, VALUE);
 VALUE rb_str_buf_append(VALUE, VALUE);
 /* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
+typedef enum {
+    RB_WARN_CATEGORY_NONE, RB_WARN_CATEGORY_DEPRECATED, RB_WARN_CATEGORY_EXPERIMENTAL,
+    RB_WARN_CATEGORY_PERFORMANCE, RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK
+} rb_warning_category_t;
+void rb_category_warn(rb_warning_category_t, const char *, ...);
+void rb_category_warning(rb_warning_category_t, const char *, ...);
 void rb_warn(const char *, ...);
 void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);
@@ -435,6 +438,7 @@ VALUE rb_block_proc(void);
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
 VALUE rb_struct_new(VALUE, ...);
+#define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
 #define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
 #define NORETURN(x) __attribute__((__noreturn__)) x

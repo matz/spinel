@@ -7425,6 +7425,12 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
       emit_call_self_boxed(c, id, b);
       return;
     }
+    /* (of a builtin's reopening: a super's method_missing that yields, mm_below_pick) */
+    if (bs && bs->class_id >= 0 && bs->class_id != comp_core_class(c, CORE_STRING) && bs->class_id != comp_core_class(c, CORE_TIME)) {
+      if (repr_self_boxed(c, (int)(bs - c->scopes))) buf_puts(b, g_cg.self.self);
+      else emit_boxed_text(c, ty_object(g_cg.self.emitting_class_id >= 0 ? g_cg.self.emitting_class_id : bs->class_id), g_cg.self.self, b);
+      return;
+    }
     int str = bs && bs->class_id >= 0 && bs->class_id == comp_core_class(c, CORE_STRING);
     buf_printf(b, "%s(%s)", !str ? "sp_box_time" : repr_self_handle(c, (int)(bs - c->scopes)) ? "sp_strface_box_h" : "sp_box_str",
                g_cg.self.self);

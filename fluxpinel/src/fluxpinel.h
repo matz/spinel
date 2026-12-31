@@ -1194,6 +1194,7 @@ static const char *const fx_warn_names[] = { "deprecated", "experimental", "perf
 #define FX_WARN_N ((int)(sizeof fx_warn_names / sizeof fx_warn_names[0]))
 static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_gem_known(const char *name);
+static int fx_gem_installed(const char *name);
 static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
 static int fx_other_encodings;   /* a source is in another encoding than UTF-8 */

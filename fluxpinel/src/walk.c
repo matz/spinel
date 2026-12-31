@@ -1703,6 +1703,11 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
    the heap. */
 static sp_RbVal fx_block_proc(const FxBlock *b) {
   if (b->proc) return sp_box_obj(b->proc, SP_BUILTIN_PROC);
+  /* Repeated captures of a literal through & compare equal but have
+     distinct identities. Only the original block owns the caller's slot. */
+  sp_RbVal *first = b->node && b->site == b ? b->ctx : NULL;
+  if (first && first->tag == SP_TAG_OBJ)
+    return sp_box_obj(fx_proc_dup((FxProc *)first->v.p), SP_BUILTIN_PROC);
   /* the env of a home on the C stack stays a root of that frame here */
   FxFrame *home = b->node && fx_frame_live(b) ? fx_frame_heap(b->home) : b->home;
   FxProc *p = (FxProc *)sp_gc_alloc(sizeof *p, NULL, fx_proc_scan);
@@ -1714,7 +1719,10 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
   p->b = *b;
   p->b.home = home;
   p->b.proc = p;
-  return sp_box_obj(p, SP_BUILTIN_PROC);
+  if (b->node) p->b.ctx = NULL;
+  sp_RbVal v = sp_box_obj(p, SP_BUILTIN_PROC);
+  if (first) *first = v;
+  return v;
 }
 
 #ifdef FX_KERNEL
@@ -1749,13 +1757,13 @@ static sp_RbVal fx_proc_in(sp_RbVal v) {
 }
 
 /* The block that a call passes: a block literal (into *lit), `&expr` or
-   `&`. *holder roots the Proc of `&expr`. Answers NULL for no block, and
-   also when a jump is pending. */
+   `&`. *holder roots the first capture of a literal or the Proc of
+   `&expr`. Answers NULL for no block or a pending jump. */
 static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *lit, sp_RbVal *holder) {
   if (!bn) return NULL;
   if (PM_NODE_TYPE_P(bn, PM_BLOCK_NODE)) {
     *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit,
-                      .call = ++L.serial };
+                      .call = ++L.serial, .ctx = holder };
     /* the call of f with this block runs from here to fx_catch_break */
     f->fs->tr[f->depth].call = lit->call;
     return lit;
@@ -2645,10 +2653,12 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     return 1;
   }
   /* __method__ and __callee__: the name of the running method, through
-     the frames of its blocks; nil outside a method */
+     the frames of its blocks; nil outside a method. For an alias,
+     __method__ gives the original name and __callee__ the alias. */
   if (argc == 0 && (!strcmp(name, "__method__") || !strcmp(name, "__callee__"))) {
     const FxMethod *m = fx_frame_method(f);
-    *out = m ? sp_box_sym(m->name) : sp_box_nil();
+    if (m && m->orig != FX_NO_SYM && !strcmp(name, "__method__")) *out = sp_box_sym(m->orig);
+    else *out = m ? sp_box_sym(m->name) : sp_box_nil();
     return 1;
   }
   /* caller(start = 1, length = nil) or caller(range): the backtrace of the
@@ -4689,6 +4699,8 @@ static sp_RbVal fx_call_op_write(FxFrame *f, const pm_call_operator_write_node_t
   return nv;
 }
 
+static inline int fx_plain_array(sp_RbVal r);   /* builtin.c */
+
 static sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node_t *n) {
   SP_GC_SAVE();
   if (n->block) fx_unsupported((const pm_node_t *)n, "block");
@@ -4704,12 +4716,23 @@ static sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node
     aset = sp_sym_intern("[]=");
   }
   sp_RbVal cur;
-  if (!fx_fast_call(recv, aref, argc, argv, &cur)) cur = fx_send(recv, "[]", argc, argv);
+  int plain = argc == 1 && argv[0].tag == SP_TAG_INT && fx_plain_array(recv);
+  if (plain) cur = sp_PolyArray_get(recv.v.p, argv[0].v.i);
+  else if (!fx_fast_call(recv, aref, argc, argv, &cur)) cur = fx_send(recv, "[]", argc, argv);
   SP_GC_ROOT_RBVAL(cur);
   sp_RbVal v = fx_eval(f, n->value);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   argv[argc] = fx_op(cur, n->binary_operator, v);
   _sp_gc_root_push((void **)((uintptr_t)&argv[argc] | (uintptr_t)1));
+  /* The right hand side or the operator can freeze the Array or change []=. */
+  if (plain && fx_plain_array(recv)) {
+    sp_PolyArray *a = recv.v.p;
+    sp_int i = argv[0].v.i;
+    if (i >= 0 && i < a->len && !a->frozen && !sp_gc_is_frozen(a)) {
+      sp_PolyArray_set(a, i, argv[1]);
+      return argv[1];
+    }
+  }
   sp_RbVal set;
   if (!fx_fast_call(recv, aset, argc + 1, argv, &set)) fx_send(recv, "[]=", argc + 1, argv);
   return argv[argc];

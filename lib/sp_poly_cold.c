@@ -2839,7 +2839,7 @@ int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, s
   if (!cursor->hashes) return sp_poly_hash_find_live_by_raw_key(h, i, raw_k, out_v);
   sp_PolyPolyHash *x = h.v.p;
   sp_int hash = cursor->hashes->data[i];
-  sp_int slot = i < x->len && !x->ho.ndead ? x->order[i] : -1;
+  sp_int slot = i < x->len && SP_HOLEN(x) == x->len ? x->order[i] : -1;
   if (slot < 0 || x->hs[slot] != hash || !sp_rbval_raw_eq(x->keys[slot], raw_k))
     slot = sp_hash_raw_slot(x, hash, raw_k);
   if (slot < 0) return 0;

@@ -671,19 +671,20 @@ static sp_bool sp_poly_rel_match(sp_int cmp, int rel) {
 }
 
 /* Shared slow path for < (0), <= (1), > (2), >= (3). */
-static sp_bool sp_poly_rel_slow(sp_RbVal a, sp_RbVal b, int rel, const char *op) {
+static sp_RbVal sp_poly_rel_slow(sp_RbVal a, sp_RbVal b, int rel, const char *op) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
   sp_int cr = 0;
   int ck = sp_poly_class_ord(a, b, &cr);
-  if (ck) return ck > 0 && sp_poly_rel_match(cr, rel);
+  if (ck) return sp_box_bool(ck > 0 && sp_poly_rel_match(cr, rel));
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)
-    return sp_poly_rel_match((a.v.i > b.v.i) - (a.v.i < b.v.i), rel);
+    return sp_box_bool(sp_poly_rel_match((a.v.i > b.v.i) - (a.v.i < b.v.i), rel));
   if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id))
-    return sp_poly_hash_rel(a, b, rel);
-  SP_POLY_USER_CMP(op);
+    return sp_box_bool(sp_poly_hash_rel(a, b, rel));
+  sp_RbVal value;
+  if (sp_poly_user_cmp(op, a, b, &value)) return value;
   SP_POLY_NIL_RECV(op);
   sp_poly_recv_ck(a, op);
-  SP_POLY_COERCE_CMP(op);
+  if (sp_poly_coerce_binop(op, a, b, &value)) return value;
   /* an Integer or a Float beside a Complex is coerced to one, which has no such operator but the program's */
   if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT || a.tag == SP_TAG_FLT)) {
     if (a.tag == SP_TAG_BIGINT) sp_poly_recv_ck(b, op);   /* (a Complex holds no Bignum part) */
@@ -691,11 +692,11 @@ static sp_bool sp_poly_rel_slow(sp_RbVal a, sp_RbVal b, int rel, const char *op)
   }
   /* (a Rational has the operators of Comparable, which raise where its <=> is nil) */
   if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b) &&
-      !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) return FALSE;
+      !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) return sp_box_bool(FALSE);
   sp_bool comparable;
   sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (!comparable) cmp = sp_poly_cmp_other(a, b);
-  return sp_poly_rel_match(cmp, rel);
+  return sp_box_bool(sp_poly_rel_match(cmp, rel));
 }
 
 sp_float sp_rational_cmp_flt_opnd(sp_float f) {
@@ -703,10 +704,15 @@ sp_float sp_rational_cmp_flt_opnd(sp_float f) {
   return f;
 }
 
-sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 0, "<"); }
-sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 1, "<="); }
-sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 2, ">"); }
-sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 3, ">="); }
+sp_RbVal sp_poly_relop_v(const char *op, sp_RbVal a, sp_RbVal b) {
+  int rel = (op[0] == '>' ? 2 : 0) + (op[1] == '=');
+  return sp_poly_rel_slow(a, b, rel, op);
+}
+
+sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_truthy(sp_poly_rel_slow(a, b, 0, "<")); }
+sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_truthy(sp_poly_rel_slow(a, b, 1, "<=")); }
+sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_truthy(sp_poly_rel_slow(a, b, 2, ">")); }
+sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_truthy(sp_poly_rel_slow(a, b, 3, ">=")); }
 
 /* ---- Standalone cold dispatch helpers ------------------------------------ */
 

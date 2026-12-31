@@ -3026,6 +3026,7 @@ int is_numeric_coerce_op(const char *op) {
 int numeric_coerce_boxed_op(Compiler *c, const char *op, TyKind rt, TyKind at) {
   static const char *const set[] = { "div", "divmod", "quo", "fdiv", NULL };
   if (at != TY_POLY || !op) return 0;
+  if (is_cmp_op(op)) return an_user_defines_method(c, "coerce") && an_user_defines_method(c, op);
   if (!str_in(op, set) && !(sp_streq(op, "pow") && (rt == TY_INT || rt == TY_BIGINT))) return 0;
   return an_user_defines_method(c, "coerce");
 }
@@ -11271,6 +11272,27 @@ const int *comp_parent_map(Compiler *c) {
 int comp_value_dropped(Compiler *c, int n) {
   VpUp up;
   return n >= 0 && n < c->nt->count && vp_climb(c->nt, comp_parent_map(c), n, VPS_NONE, &up) == VPU_DROPPED;
+}
+
+/* Is node n's value read for its truth alone: the test of an if, unless, while, until or ternary, an operand of !,
+   or an operand of && or || there (the left of && anywhere: where it is the answer, it is false or nil)? */
+int comp_value_tested(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || n >= nt->count) return 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode) {
+      int cnt = 0; nt_arr(nt, p, "body", &cnt);
+      if (cnt != 1 || par[p] < 0 || nt_kind(nt, par[p]) != NK_ParenthesesNode) return 0;
+    }
+    else if (nt_is_cond_kind(k) || nt_is_while_or_until_kind(k)) return nt_ref(nt, p, "predicate") == n;
+    else if (k == NK_CallNode)
+      return nt_ref(nt, p, "receiver") == n && sp_streq(nt_str(nt, p, "name"), "!") && !an_user_defines_method(c, "!");
+    else if (k == NK_AndNode && nt_ref(nt, p, "left") == n) return 1;
+    else if (k != NK_ParenthesesNode && k != NK_AndNode && k != NK_OrNode) return 0;
+  }
+  return 0;
 }
 
 

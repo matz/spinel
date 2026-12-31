@@ -28359,6 +28359,9 @@ int bind_coerce_operator_params(Compiler *c) {
         if (m->nparams < 1 || !m->pnames[0]) continue;
         LocalVar *p = scope_local(m, m->pnames[0]);
         if (!p || p->rbs_seeded) continue;
+        /* The comparison receives the second member of the coerced pair.
+           A local at the call site cannot narrow that argument. */
+        if (is_cmp_op(nm)) p->poly_dispatch_widened = 1;
         if (lv_widen(p, TY_POLY)) changed = 1;
       }
     }

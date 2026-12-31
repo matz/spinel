@@ -2954,6 +2954,7 @@ int comp_lwrite_next(const Compiler *c, int w);
 /* Is node n a statement the next statement follows (through parentheses),
    so its value is dropped? (analyze_util.c, on vp_climb) */
 int comp_value_dropped(Compiler *c, int n);
+int comp_value_tested(Compiler *c, int n);   /* read for its truth alone */
 int comp_kind_first(Compiler *c, int kind);
 int comp_kind_next(const Compiler *c, int id);
 /* Does a bare-form gets or readline read ARGF's next line (compiler.c, bare_gets_scan)? kernel_self: the call's self

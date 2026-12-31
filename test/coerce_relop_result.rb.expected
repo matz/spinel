@@ -1,0 +1,12 @@
+3
+:less
+"greater"
+false
+:less
+true
+[3]
+:yes
+:error
+[:unless, :else, :not, false, :other]
+[:if, :then, :and, :value, [], :while]
+"comparison of Integer with Answer failed"

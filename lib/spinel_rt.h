@@ -6512,12 +6512,7 @@ SP_BIGINT_POLY_CMP(ge, sp_poly_ge, >=)
 /* `a < b` etc. where a user class's operator may answer a non-bool (ruby-vips'
    Image#> builds an image): the user method's own value, else the builtin
    comparison boxed. */
-static SP_O0_INLINE sp_RbVal sp_poly_relop_v(const char *op, sp_RbVal a, sp_RbVal b) {
-  sp_RbVal u;
-  if (sp_poly_user_cmp(op, a, b, &u)) return u;
-  if (op[0] == '<') return sp_box_bool(op[1] == '=' ? sp_poly_le(a, b) : sp_poly_lt(a, b));
-  return sp_box_bool(op[1] == '=' ? sp_poly_ge(a, b) : sp_poly_gt(a, b));
-}
+sp_RbVal sp_poly_relop_v(const char *op, sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
 /* Comparable#between? is defined on `<=>` alone: CRuby computes
    `(self <=> min) >= 0 && (self <=> max) <= 0` and raises "comparison failed"
    when either answers nil. Lowering it to `>=` and `<=` instead would

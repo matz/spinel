@@ -296,12 +296,12 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      own `def coerce(v) = [2.0, v]` turns an Integer receiver's #modulo into a
      Float. Typed from the receiver instead, the named methods reinterpreted
      the boxed result under the wrong tag: 5.modulo(obj) read the bits of 2.0
-     as an Integer and printed 4611686018427387904. The comparisons keep their
-     bool and `<=>` its int, which the protocol cannot widen. This mirrors
-     emit_numeric_coerce_call's guard so the two agree on every shape. */
+     as an Integer and printed 4611686018427387904. Ordered comparisons
+     can likewise return the pair's own value, where it is read for
+     more than its truth. */
   if (argc == 1 && recv >= 0 &&
       (is_numeric_coerce_op(name) || (sp_streq(name, "pow") && (rt == TY_INT || rt == TY_BIGINT))) &&
-      !is_cmp_op(name) && !sp_streq(name, "<=>") &&
+      !sp_streq(name, "<=>") && !(is_cmp_op(name) && comp_value_tested(c, id)) &&
       nt_ref(nt, id, "block") < 0 &&
       (rt == TY_INT || rt == TY_FLOAT || rt == TY_RATIONAL || rt == TY_BIGINT)) {
     TyKind ac = comp_ntype(c, argv[0]);

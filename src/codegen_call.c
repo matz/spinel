@@ -26102,7 +26102,8 @@ static int emit_numeric_coerce_call(Compiler *c, int id, Buf *b) {
   }
 
   if (argc != 1) return 0;
-  if (!coercing_object_arg(c, argv[0]) && !numeric_coerce_boxed_op(c, name, rt, repr_as_ty(c, argv[0])) &&
+  if (!coercing_object_arg(c, argv[0]) &&
+      !((!is_cmp_op(name) || repr_of(c, id).kind == RK_BOXED) && numeric_coerce_boxed_op(c, name, rt, repr_as_ty(c, argv[0]))) &&
       !(is_cmp_op(name) && ty_is_object(repr_as_ty(c, argv[0])))) return 0;
   TyKind answers;
   const char *fn = numeric_coerce_fn(name, &answers);
@@ -26133,6 +26134,10 @@ static int emit_numeric_coerce_call(Compiler *c, int id, Buf *b) {
      nil here, so the slot takes the answer back as any boxed one */
   if (sp_streq(fn, "sp_poly_spaceship")) {
     buf_printf(&call, "sp_box_oint(%s(_t%d, _t%d))", fn, tr, to);
+    answers = TY_POLY;
+  }
+  else if (answers == TY_BOOL && rr.kind == RK_BOXED) {
+    buf_printf(&call, "sp_poly_relop_v(\"%s\", _t%d, _t%d)", name, tr, to);
     answers = TY_POLY;
   }
   else buf_printf(&call, "%s(_t%d, _t%d)", fn, tr, to);

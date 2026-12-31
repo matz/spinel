@@ -33926,6 +33926,17 @@ static void emit_program_defines(Compiler *c, Buf *b, ProgramHeader *header) {
   if (c->n_cext_extensions) buf_puts(b, "#define SP_CEXT 1\n/* SPINEL_USES_CEXT */\n");
 }
 
+/* What the recorder saw an extension's Init bind, in order: the runtime's Init has to bind the same. */
+static void emit_cext_names(Buf *b, const char *what, int ext, char **names, int count) {
+  buf_printf(b, "static const char *const _sp_cext_%s_names_%d[] = {", what, ext);
+  for (int k = 0; k < count; k++) {
+    if (names[k]) emit_str_literal(b, names[k]);
+    else buf_puts(b, "NULL");
+    buf_puts(b, ", ");
+  }
+  buf_puts(b, "NULL};\n");
+}
+
 static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   emit_runtime_include(c, b, 0);
   if (g_gc_none) buf_puts(b, "void (*sp_gc_collect_fn)(void) = NULL;   /* --gc=none */\n");
@@ -33933,13 +33944,15 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
+      emit_cext_names(b, "fn", x, ext->slot_names, ext->slots);
+      emit_cext_names(b, "const", x, ext->constant_names, ext->constants);
       buf_printf(b, "extern void %s(void);\nstatic VALUE (*_sp_cext_fns_%d[%d])(ANYARGS);\n"
                  "static VALUE _sp_cext_consts_%d[%d];\n"
                  "static sp_cext_extension _sp_cext_%d = {%s, _sp_cext_fns_%d, %d, 0, _sp_cext_consts_%d, %d, ",
                  ext->init, x, ext->slots ? ext->slots : 1, x, ext->constants ? ext->constants : 1,
                  x, ext->init, x, ext->slots, x, ext->constants);
       emit_str_literal(b, ext->name);
-      buf_puts(b, "};\n");
+      buf_printf(b, ", _sp_cext_fn_names_%d, _sp_cext_const_names_%d};\n", x, x);
     }
   }
   /* the frozen literals' file-scope objects go here, once the unit is done */

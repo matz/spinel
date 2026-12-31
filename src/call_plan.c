@@ -12579,9 +12579,9 @@ int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const cha
 
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out);
 /* Read a singleton table directly when all versions belong to it:
-   a builtin reopening, or a program class whose removal can stop
-   between callbacks. An alias, a copied entry or another owner
-   requires the normal dispatch lookup. */
+   a builtin reopening, an undef that blocks lookup only once it
+   runs, or a removal that can stop between callbacks. An alias,
+   a copied entry or another owner requires normal dispatch lookup. */
 static int ver_cside_reads(Compiler *c, int cls, const char *name) {
   ElabVersion vs[VER_MAX_ARMS], own[VER_MAX_ARMS];
   if (cls < 0 || cls >= c->nclasses) return 0;
@@ -12589,12 +12589,12 @@ static int ver_cside_reads(Compiler *c, int cls, const char *name) {
   if (!builtin && !elab_method_replaced(c, name)) return 0;
   int nv = elab_chain_versions(c, cls, 1, name, vs, VER_MAX_ARMS);
   if (nv <= 0 || elab_history_versions(c, cls, 1, name, own, VER_MAX_ARMS) != nv) return 0;
-  int ordered = 0;
+  int direct = builtin;
   for (int i = 0; i < nv; i++) {
-    if (!builtin && vs[i].v->ordered_remove) ordered = 1;
-    else if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_UNDEF) return 0;
+    if (vs[i].v->kind == LR_UNDEF || (!builtin && vs[i].v->ordered_remove)) direct = 1;
+    else if (vs[i].v->kind != LR_DEF) return 0;
   }
-  return builtin || ordered;
+  return direct;
 }
 /* Does presence reader id ask the version cells of cls's class method name:
    one the record cannot order there (on a builtin's class side, one before

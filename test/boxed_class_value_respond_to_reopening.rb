@@ -12,3 +12,18 @@ class Array
   def self.from_value = :arr
 end
 p query(items)
+
+# An undef blocks the name only after the singleton class executes it.
+class Maker; end
+items = [Maker, 1, nil]
+p query(items)
+class Maker
+  def self.from_value = :made
+end
+p query(items)
+class Maker
+  class << self
+    undef_method :from_value
+  end
+end
+p query(items)

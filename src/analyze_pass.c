@@ -10575,6 +10575,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       continue;
     } else if ((st.is_push || st.is_idx_write) && rk == NK_CallNode && nt_ref(nt, recv, "block") >= 0) {
       iwcu_call_recv_widen(c, id, recv, &st, &changed);
+      if (st.is_idx_write && !st.is_push && !st.is_splice) changed |= widen_call_recv_hash(c, recv, st.kt, st.vt);
       continue;
     } else continue;
     changed |= iwcu_fold_slot(c, nt, &ivw_ix, id, recv, &st, slot, slot_lv, slot_reset, watch_nm, watch_cls);
@@ -20688,6 +20689,21 @@ static int widen_boxed_writer_hashes(Compiler *c, int v, int *done) {
   return ch;
 }
 static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
+/* What a builtin call on an Array or a Hash hands on of its receiver's elements (a Hash's: its values): one of them
+   (`dig(k)`, `shift`), a new container of them (`select`, `merge`, a Hash's pair), a list of a Hash's pairs (`to_a`),
+   whose own elements they are, or none. */
+enum { HO_NONE, HO_ELEM, HO_SAME, HO_NESTED };
+static int handed_on_recv(const NodeTable *nt, int v);
+static int elem_hand_on(Compiler *c, int v);
+/* The Hashes that are elements of container r (rk: under that Symbol key alone), by its literals and the stores into it */
+static int widen_hash_elems_of(Compiler *c, int r, const char *rk, TyKind hk, TyKind hv, int depth) {
+  ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
+  container_literals(c, r, &lits, 0);
+  int ch = widen_hash_elems_of_lits(c, &lits, rk, hk, hv, depth);
+  ch |= widen_hash_elems_of_stores(c, r, hk, hv, depth);
+  free_container_literals(&lits);
+  return ch;
+}
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
 static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
@@ -20739,12 +20755,14 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
         const char *rk = (ek == 1 && arg0 >= 0 && nt_kind(nt, arg0) == NK_SymbolNode &&
                           (sp_streq(cn, "[]") || sp_streq(cn, "delete") || sp_streq(cn, "fetch")))
                            ? nt_str(nt, arg0, "value") : NULL;
-        ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
-        if (rr >= 0) container_literals(c, rr, &lits, 0);
-        else container_reopen_self_literals(c, comp_scope_of(c, v), &lits, 0);
-        int ch = widen_hash_elems_of_lits(c, &lits, rk, hk, hv, depth);
-        if (rr >= 0) ch |= widen_hash_elems_of_stores(c, rr, hk, hv, depth);
-        free_container_literals(&lits);
+        int ch = 0;
+        if (rr >= 0) ch = widen_hash_elems_of(c, rr, rk, hk, hv, depth);
+        else {
+          ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
+          container_reopen_self_literals(c, comp_scope_of(c, v), &lits, 0);
+          ch = widen_hash_elems_of_lits(c, &lits, rk, hk, hv, depth);
+          free_container_literals(&lits);
+        }
         if (dflt >= 0) ch |= widen_boxed_store_hash_sources(c, dflt, hk, hv, depth + 1);
         return ch;
       }
@@ -22305,6 +22323,11 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
   int nj = body >= 0 ? block_jump_values(nt, body, VJ_BREAK, jv, 0, 16) : 0;
   if (nj < 0) return 0;
   for (int i = 0; i < nj; i++) ch |= wbs_walk(c, jv[i], bk, depth + 1);
+  /* (`rows.max_by(&:size)`, `rows.find { }`: one of the receiver's elements) */
+  if (elem_hand_on(c, v) == HO_ELEM) {
+    int from = handed_on_recv(nt, v);
+    ch |= bk->is_hash ? widen_hash_elems_of(c, from, NULL, bk->hk, bk->hv, depth) : widen_boxed_elem_sources(c, from, bk->elem, depth + 1);
+  }
   int direct = 0, mi = wbs_call_method(c, v, bk, &direct);
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   if (!m || m->ret_rbs_seeded || m->cs_synth || (!direct && method_has_other_body(c, mi))) {
@@ -22403,11 +22426,6 @@ static int widen_bam_call_elem_sources(Compiler *c, int v, TyKind elem, int dept
   }
   return ch;
 }
-/* What a builtin call on an Array or a Hash hands on of its receiver's elements (a Hash's: its values): one of them
-   (`dig(k)`, `shift`), a new container of them (`select`, `merge`, a Hash's pair), a list of a Hash's pairs (`to_a`),
-   whose own elements they are, or none. */
-enum { HO_NONE, HO_ELEM, HO_SAME, HO_NESTED };
-static int elem_hand_on(Compiler *c, int v);
 /* A row read out of a typed table that widen_arg_array does not follow, as one a parameter holds (`yield t[0]`), or a
    local written such rows (`r = t[0]; yield r`): the rows are built as the general Array where the table's literals
    are, as those an element iterator yields are (widen_iter_param_elems). */
@@ -22580,8 +22598,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   }
   /* (`h.dig(k, i)`: an element of an element) */
   if (sp_streq(nm, "dig") && an > 1 && an <= 4 && no_program_method(c, v)) return widen_level_sources(c, r, elem, depth + 1, an);
-  /* (`h.dig(k)`, `rows.shift`: an element too) */
-  if (elem_hand_on(c, v) == HO_ELEM) return widen_boxed_elem_sources(c, r, elem, depth + 1);
+  /* (`h.dig(k)`, `rows.shift`, `rows.max_by(&:size)`: an element too) */
+  if (elem_hand_on(c, v) == HO_ELEM) return widen_boxed_elem_sources(c, handed_on_recv(nt, v), elem, depth + 1);
   int bcall = cplan_builtin_call(c, v);
   int mi = bcall ? -1 : backprop_call_target(c, v);
   TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
@@ -22907,6 +22925,11 @@ static const struct { const char *name; int on, min, max, what; } elem_hand_ons[
   { "take_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME }, { "drop_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME },
   { "min", HO_ARRAY, 1, 1, HO_SAME }, { "max", HO_ARRAY, 1, 1, HO_SAME }, { "minmax", HO_ARRAY, 0, 0, HO_SAME },
   { "min_by", HO_ARRAY | HO_BLOCK, 1, 1, HO_SAME }, { "max_by", HO_ARRAY | HO_BLOCK, 1, 1, HO_SAME },
+  /* (one element of it, not a list of them) */
+  { "min", HO_ARRAY, 0, 0, HO_ELEM }, { "max", HO_ARRAY, 0, 0, HO_ELEM },
+  { "min_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM }, { "max_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM },
+  { "find", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM }, { "detect", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM },
+  { "minmax_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME },
   { "-", HO_ARRAY, 1, 1, HO_SAME }, { "&", HO_ARRAY, 1, 1, HO_SAME }, { "*", HO_ARRAY, 1, 1, HO_SAME },
   { "difference", HO_ARRAY, 0, 127, HO_SAME }, { "intersection", HO_ARRAY, 0, 127, HO_SAME },
   { "union", HO_ARRAY, 0, 127, HO_SAME }, { "slice!", HO_ARRAY, 2, 2, HO_SAME },
@@ -22932,6 +22955,13 @@ static const char *hand_on_call(const NodeTable *nt, int v, char *buf, int *recv
   *recv = av[0];
   --*an;
   return buf;
+}
+/* ...its receiver */
+static int handed_on_recv(const NodeTable *nt, int v) {
+  char buf[64];
+  int recv = -1, an = 0;
+  hand_on_call(nt, v, buf, &recv, &an);
+  return recv;
 }
 /* (which: elem_hand_ons's row for the receiver's kind, the arguments and the block) */
 static int elem_hand_on(Compiler *c, int v) {
@@ -23121,7 +23151,7 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
     return widen_level_sources(c, recv, elem, depth, level + 1);
   /* (`h.to_a[0]`, `z = a.zip(b); z[0]`) */
   if (elem_read_call(nt, r) || what == HO_ELEM) {
-    ch |= widen_handed_on_level(c, recv, elem, depth, level + 1);
+    ch |= what == HO_ELEM ? widen_level_sources(c, recv, elem, depth, level + 1) : widen_handed_on_level(c, recv, elem, depth, level + 1);
     if (what == HO_ELEM || no_program_method(c, r)) return ch;
   }
   if (level == 1) return ch | widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1);

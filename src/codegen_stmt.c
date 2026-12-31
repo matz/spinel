@@ -411,7 +411,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
   {
     const NodeTable *nt = c->nt;
     NodeKind ak = nt_kind(nt, arg);
-    if (ak == NK_CallNode &&
+    if (ak == NK_CallNode && !arg_ran_first(arg, 0) &&
         nt_str(nt, arg, "name") && sp_streq(nt_str(nt, arg, "name"), "chr")) {
       int crecv = nt_ref(nt, arg, "receiver");
       int cargs = nt_ref(nt, arg, "arguments");
@@ -1747,6 +1747,7 @@ static int emit_output_rand(Compiler *c, const NodeTable *nt, const int *argv, i
 }
 
 /* See codegen_internal.h. */
+static int emit_output_call_op(Compiler *c, int id, const char *name, Buf *b, int indent);
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -1760,6 +1761,16 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
     if (refused) { emit_indent(b, indent); buf_printf(b, "%s;\n", gb.p ? gb.p : ""); }
     free(gb.p);
     if (refused) return 1; }
+  int op = output_call_op(name);
+  if ((op < OCO_PUTS || op > OCO_PP) && op != OCO_PRINTF && op != OCO_PUTC) return emit_output_call_op(c, id, name, b, indent);
+  int mark = g_argov.n;
+  int r = emit_output_block_arg(c, id, b, indent) || emit_output_call_op(c, id, name, b, indent);
+  view_unbind(mark);
+  return r;
+}
+/* ...the function itself, its `&` argument checked */
+static int emit_output_call_op(Compiler *c, int id, const char *name, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
   int argc = 0;
   const int *argv = nt_call_args(nt, id, &argc);
   int op = output_call_op(name);

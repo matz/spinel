@@ -10439,12 +10439,23 @@ static void ino_clean_fresh(Compiler *c) {
   nt = c->nt; count = nt->count; nclasses = c->nclasses; scopes = c->scope_edit_gen; st = nt_stamp(nt);
   ino_names_free(&g_ino_clean);
 }
-static int ino_enter(Compiler *c, int r, int idx) {
+/* (seen from this depth or a shallower one, whose reach was as long; seen only from deeper, where the depth cap cut
+   the walk short: again, from here) */
+static int ino_enter(Compiler *c, int r, int idx, int depth) {
+  static int *from, cap;   /* the depth each entry of g_ino_seen was last walked from */
   int o = nt_kind(c->nt, r) == NK_LocalVariableReadNode ? (int)(comp_scope_of(c, r) - c->scopes)
         : nt_kind(c->nt, r) == NK_InstanceVariableReadNode ? comp_ivar_owner(c, r) : -1;
   char *k = g_crh_key(nt_kind(c->nt, r), nt_str(c->nt, r, "name"), o, idx + 8);
-  if (anh_has(&g_ino_seen, k)) { free(k); return 0; }
+  int at = anh_find(&g_ino_seen, k);
+  if (at >= 0) {
+    free(k);
+    if (from[at] <= depth) return 0;
+    from[at] = depth;
+    return 1;
+  }
   anh_add(&g_ino_seen, k);
+  if (cap < g_ino_seen.cap) { cap = g_ino_seen.cap; from = sp_xrealloc(from, sizeof *from * (size_t)cap); }
+  from[g_ino_seen.n - 1] = depth;
   return 1;
 }
 /* The same for the program methods named cn, whose answer is the depth's too: many that hand on each other's
@@ -10519,7 +10530,7 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
   }
   if (nt_is_const_ref_kind(k) && name_eq(nt, n, "ARGV")) return 1;
   if (!nt_is_const_ref_kind(k) && !nt_is_lvar_or_ivar_read_kind(k)) return 0;
-  if (!nt_str(nt, n, "name") || !ino_enter(c, n, -3)) return 0;
+  if (!nt_str(nt, n, "name") || !ino_enter(c, n, -3, depth)) return 0;
   if (k == NK_LocalVariableReadNode) {
     int nw = 0;
     for (int w = an_local_writes_named_first(c, nt_str(nt, n, "name")); w >= 0; w = an_local_writes_named_next(w)) {
@@ -11049,7 +11060,7 @@ static int iter_hands_computed(VoWalk *w, Compiler *c, int n, int idx, int depth
       for (int i = 0; i < an; i++) if (iter_hands_computed(w, c, av[i], idx, depth + 1)) return 1;
     return 0;
   }
-  if ((!nt_is_const_ref_kind(k) && !nt_is_lvar_or_ivar_read_kind(k)) || !nt_str(nt, n, "name") || !ino_enter(c, n, idx)) return 0;
+  if ((!nt_is_const_ref_kind(k) && !nt_is_lvar_or_ivar_read_kind(k)) || !nt_str(nt, n, "name") || !ino_enter(c, n, idx, depth)) return 0;
   if (k == NK_LocalVariableReadNode) {
     for (int x = an_local_writes_named_first(c, nt_str(nt, n, "name")); x >= 0; x = an_local_writes_named_next(x))
       if (container_same(c, n, x) && iter_hands_computed(w, c, nt_ref(nt, x, "value"), idx, depth + 1)) return 1;

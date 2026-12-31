@@ -9907,6 +9907,43 @@ static int lazy_source_effect(Compiler *c, int node) {
 }
 static int block_conversion_call(NodeTable *nt, int expr);
 static int any_class_to_proc(Compiler *c);
+/* a read of a variable that a method called meanwhile may write */
+static int lazy_shared_read(NodeKind k) {
+  return k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode;
+}
+/* Does what the lazy chain at node is built from read such a variable: -2 where only its source is one (*src: the call whose
+   receiver that is), 1 where anything else reads one, 0 where nothing does */
+static int lazy_source_shared(const NodeTable *nt, int node, int *src) {
+  static const NodeKind ks[] = { NK_InstanceVariableReadNode, NK_GlobalVariableReadNode, NK_ClassVariableReadNode };
+  int call = -1;
+  while (nt_kind(nt, node) == NK_CallNode) {
+    int args = nt_ref(nt, node, "arguments"), lazy = nt_name_is(nt, node, SYM_LAZY) && nt_ref(nt, node, "block") < 0;
+    if (args >= 0 && nt_subtree_has_any_kind(nt, args, ks, 3)) return 1;
+    call = node;
+    node = nt_ref(nt, node, "receiver");
+    if (lazy) break;
+  }
+  if (node < 0 || !nt_subtree_has_any_kind(nt, node, ks, 3)) return 0;
+  *src = call;
+  return call >= 0 && lazy_shared_read(nt_kind(nt, node)) ? -2 : 1;
+}
+/* Is the variable the read at ex names written in more than one place */
+static int lazy_shared_rewritten(const NodeTable *nt, int ex) {
+  const char *nm = nt_str(nt, ex, "name");
+  int writes = 0;
+  for (int i = 0; nm && i < nt->count; i++)
+    if (nt_kind(nt, i) != nt_kind(nt, ex) && nt_str(nt, i, "name") && sp_streq(nt_str(nt, i, "name"), nm)) writes++;
+  return writes > 1;
+}
+/* Has a stage below the one at id a `&pr` that is not a block yet: it is held first, as CRuby reads and converts them */
+static int lazy_stage_below_waits(const NodeTable *nt, int id) {
+  for (int n = nt_ref(nt, id, "receiver"); nt_kind(nt, n) == NK_CallNode; n = nt_ref(nt, n, "receiver")) {
+    int b = nt_ref(nt, n, "block");
+    if (nt_kind(nt, b) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, b, "expression")) != NK_SymbolNode) return 1;
+    if (nt_name_is(nt, n, SYM_LAZY) && b < 0) return 0;
+  }
+  return 0;
+}
 /* The node by which the block built for `&ex` of lazy stage id reads the proc, or -1. The chain is run where it is forced.
    One held in a local (`l = a.lazy.map(&pr)`) keeps the proc ex holds where the local is written, so a name that may hold
    another by then is kept ahead of the write, `h = pr; l = a.lazy.map { |x| h.call(x) }`. An expression (`&make(3)`) is run
@@ -9933,7 +9970,13 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple, int conv) {
   int top = id;
   while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_CallNode && nt_ref(nt, par[top], "receiver") == top) top = par[top];
   int forced = !chain_is_lazy_valued(c, top);   /* (where it is written) */
-  if (forced && !conv) return simple ? ex : -1;
+  if (forced && !conv) {
+    /* (a stage's block or the handler itself may write the variable it is read from: CRuby has read it by then) */
+    if (!simple || !lazy_shared_read(k) || top == id) return simple ? ex : -1;
+    if (lazy_source_effect(c, nt_ref(nt, id, "receiver"))) return lazy_shared_rewritten(nt, ex) ? -1 : ex;
+  }
+  int src = -1, shared = conv || !simple ? lazy_source_shared(nt, nt_ref(nt, id, "receiver"), &src) : 0;
+  if (shared == 1) return -1;   /* (what runs ahead of the chain may write what the chain is built from) */
   if (effect || (forced && top == id)) return -1;   /* (it may write the @ivar or $global, which CRuby reads after it) */
   int w = par[top], st = w >= 0 ? par[w] : -1, n = 0, at = -1;
   if (!forced && (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_kind(nt, st) != NK_StatementsNode)) return -1;
@@ -9942,23 +9985,32 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple, int conv) {
   if (!forced && at < 0) return -1;
   char hn[72];
   snprintf(hn, sizeof hn, conv ? "__tpconv_lz_%s" : "__lazyb_%s", comp_node_tag(c, id));   /* (nt_held_block_conv) */
+  int stm[3], ns = 0;   /* (fwd_wrap_call adds the chain) */
+  if (shared == -2) {   /* (its source is read first) */
+    char sn[72];
+    snprintf(sn, sizeof sn, "__lazysrc_%s", comp_node_tag(c, id));
+    int read = nt_ref(nt, src, "receiver");
+    TyKind srt = infer_type(c, read);
+    stm[ns++] = ast_lvar_write(nt, sn, read);
+    nt_node_set_ref(nt, src, "receiver", ast_lvar_read(nt, sn));
+    lv_set_type(scope_local_intern(s, sn), srt);
+  }
   TyKind t = infer_type(c, ex);
   if (conv) {
     ex = block_conversion_call(nt, ex);
     c->uses_blk_conv = 1;
   }
-  int hw = ast_lvar_write(nt, hn, ex);
+  stm[ns++] = ast_lvar_write(nt, hn, ex);
   if (forced) {
-    int stm[2] = { hw };
-    fwd_wrap_call(c, top, stm, 1);
+    fwd_wrap_call(c, top, stm, ns);
     lv_set_type(scope_local_intern(s, hn), t);
     return ast_lvar_read(nt, hn);
   }
   bv = nt_arr(nt, st, "body", &n);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
-  for (int i = 0; i < n; i++) nb[i + (i >= at)] = bv[i];
-  nb[at] = hw;
-  nt_node_set_arr(nt, st, "body", nb, n + 1);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + ns));
+  for (int i = 0; i < n; i++) nb[i + (i >= at ? ns : 0)] = bv[i];
+  for (int i = 0; i < ns; i++) nb[at + i] = stm[i];
+  nt_node_set_arr(nt, st, "body", nb, n + ns);
   free(nb);
   lv_set_type(scope_local_intern(s, hn), t);
   return ast_lvar_read(nt, hn);
@@ -10097,6 +10149,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
     /* (and an instance variable or a global that holds one, `@by = by`: a type of Proc carries no nil) */
     if ((exk == NK_InstanceVariableReadNode || exk == NK_GlobalVariableReadNode) && (is_sort_family(nm) || is_extrema_family(nm))) continue;
 
+    if (lazyp && lazy_stage_below_waits(nt, id)) continue;
     int base = nt->count;
     int multi = lazyp && lazy_source_multi(c, nt_ref(nt, id, "receiver"));
     ex = lazyp ? lazy_hold_block(c, id, ex, simple, conv) : fold_hold_block(c, id, ex);
@@ -26089,6 +26142,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
          (ty_is_object(ct) && cplan_block_arg_to_proc(c, blk, ex, ty_object_class(ct)) == BTP_UNKNOWN)) &&
         !nt_held_block_conv(nt, ex)) {
       /* (a lazy chain's stage goes to desugar_reduce_proc_arg first, which keeps the chain whole: this one's temp would part it) */
+      if (ct == TY_POLY && chain_is_lazy_valued(c, id) && lazy_stage_below_waits(nt, id)) continue;
       if (ct == TY_POLY && !nt_int(nt, blk, "lazy_conv", 0) && chain_is_lazy_valued(c, id)) {
         nt_node_set_int(nt, blk, "lazy_conv", 1);
         changed = 1;

@@ -207,6 +207,13 @@ static void nil_operands_add(NilOperands *o, int v, TyKind t) {
   }
   o->node[o->n] = v; o->ty[o->n] = t; o->n++;
 }
+
+/* An argument can prevent the call without mutating anything: a scalar
+   operation can raise, or the argument can return, break or next. Use the
+   same test for operands held before dispatch and the remainder on nil. */
+static int nil_target_must_run(Compiler *c, int v) {
+  return subtree_has_side_effect(c, v) || operand_op_may_raise(c, v) || an_subtree_has_local_jump(c->nt, v);
+}
 static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands *o) {
   const NodeTable *nt = c->nt;
   /* a `*` or `**` operand is expanded where it stands, into a copy of what
@@ -218,7 +225,7 @@ static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands 
   if (v >= 0 && (nt_kind(nt, v) == NK_AssocSplatNode || nt_kind(nt, v) == NK_SplatNode)) return 0;
   int read = v >= 0 && nil_target_read_rebound(c, v, a);
   if (read && strbuf_slot_has(c, v)) return 0;
-  if (v < 0 || (!read && !subtree_has_side_effect(c, v))) return 1;
+  if (v < 0 || (!read && !nil_target_must_run(c, v))) return 1;
   NodeKind k = nt_kind(nt, v);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
     int en = 0;
@@ -334,7 +341,7 @@ static void emit_nil_target_rest(Compiler *c, int v, const int *node, int n, Buf
       return;
     }
   }
-  if (v < 0 || !subtree_has_side_effect(c, v)) return;
+  if (v < 0 || !nil_target_must_run(c, v)) return;
   for (int i = 0; i < n; i++) if (node[i] == v) return;
   NodeKind k = nt_kind(nt, v);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
@@ -376,7 +383,7 @@ static int poly_target_call(Compiler *c, int id) {
   int r = nt_ref(nt, id, "receiver"), a = nt_ref(nt, id, "arguments");
   const char *nm = nt_str(nt, id, "name");
   if (r < 0 || a < 0 || !nm || sn_guard_pending(c, id) || comp_ntype_settled(c, r) != TY_POLY ||
-      repr_as_ty(c, r) != TY_POLY || !subtree_has_side_effect(c, a) ||
+      repr_as_ty(c, r) != TY_POLY || !nil_target_must_run(c, a) ||
       cplan_has_method(c, id, -1, nm, CT_TOP) || any_class_defines(c, nm) ||
       (nil_target_read_rebound(c, r, a) && nt_kind(nt, r) != NK_LocalVariableReadNode))
     return 0;
@@ -431,7 +438,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   for (int i = 0; i < la_an && !rest_runs; i++) {
     int held_whole = 0;
     for (int j = 0; j < n; j++) if (node[j] == la_av[i]) held_whole = 1;
-    rest_runs = !held_whole && subtree_has_side_effect(c, la_av[i]);
+    rest_runs = !held_whole && nil_target_must_run(c, la_av[i]);
   }
   *held = -1;
   int recv_route_th = -1;

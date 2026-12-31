@@ -10,6 +10,19 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror $ubsan -Iinclude test/cext/immediates.c
 # what CRuby's ruby.h brings in: a -std=c11 extension reads the clock, its pid and bool (sqlite3)
 cat > "$tmp/libc.c" <<'EOF'
 #include <ruby.h>
+#if !HAVE_INTTYPES_H || !HAVE_LIMITS_H || !HAVE_STDBOOL_H || !HAVE_STDINT_H || !HAVE_STDIO_H || !HAVE_STDLIB_H || !HAVE_STRING_H || !HAVE_TIME_H
+#error missing standard header feature macros
+#endif
+#if !HAVE_PROTOTYPES || !HAVE_STDARG_PROTOTYPES
+#error missing prototype feature macros
+#endif
+#ifndef _WIN32
+#if !HAVE_FCNTL_H || !HAVE_SYS_TIME_H || !HAVE_SYS_TYPES_H || !HAVE_UNISTD_H
+#error missing POSIX feature macros
+#endif
+#include <fcntl.h>
+#include <sys/time.h>
+#endif
 struct deadline { struct timespec at; rb_pid_t owner; bool armed; };
 int main(void) {
     struct deadline d;

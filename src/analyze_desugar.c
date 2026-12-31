@@ -47322,6 +47322,102 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
   return ans == ty_matches_class(c, TY_NIL, kn, mod, exact) ? ans : -1;
 }
 
+/* Has argument a of a call no type yet (an empty `[]`, or a local that
+   holds one)? */
+static int fold_arg_open(Compiler *c, int a) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, a);
+  if (k == NK_SplatNode || k == NK_BlockArgumentNode) return 0;
+  if (k != NK_KeywordHashNode) return infer_type(c, a) == TY_UNKNOWN;
+  int n = 0; const int *ev = nt_arr(nt, a, "elements", &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, ev[i]) == NK_AssocNode && infer_type(c, nt_ref(nt, ev[i], "value")) == TY_UNKNOWN) return 1;
+  return 0;
+}
+/* ...any argument of call id, one outside the ndrop nodes a class test
+   would drop (`t.sum { |e| f(e) }` in f)? */
+static int fold_call_open(Compiler *c, int id, const int *drop, int ndrop) {
+  int n, open = 0; const int *av = nt_call_args(c->nt, id, &n);
+  for (int i = 0; i < n && !open; i++) open = fold_arg_open(c, av[i]);
+  for (int i = 0; i < ndrop && open; i++) open = drop[i] < 0 || !nt_subtree_contains(c->nt, drop[i], id);
+  return open;
+}
+/* The names a method called nm answers to: its own, and each alias of one in the list. */
+static void fold_method_names(Compiler *c, const char *nm, ANameHash *names) {
+  const NodeTable *nt = c->nt;
+  anh_add(names, nm);
+  for (int i = 0; i < names->n; i++) {
+    NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+      const char *old = an_literal_name(nt, nt_ref(nt, id, "old_name")), *nw = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+      if (old && nw && sp_streq(old, names->key[i]) && anh_find(names, nw) < 0) anh_add(names, nw);
+    }
+    for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
+      int n; const int *av = nt_call_args(nt, id, &n);
+      const char *nw = n == 2 ? an_literal_name(nt, av[0]) : NULL, *old = n == 2 ? an_literal_name(nt, av[1]) : NULL;
+      if (old && nw && sp_streq(old, names->key[i]) && anh_find(names, nw) < 0) anh_add(names, nw);
+    }
+  }
+}
+/* Does the program take one of the names as a Method, or a Method by a name only the run knows? */
+static int fold_method_captured(Compiler *c, const ANameHash *names) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; method_object_maker_names[k]; k++)
+    for (int id = an_calls_named_first(c, method_object_maker_names[k]); id >= 0; id = an_calls_named_next(id)) {
+      int n; const int *av = nt_call_args(nt, id, &n);
+      const char *nm = n ? an_literal_name(nt, av[0]) : NULL;
+      if (n && (!nm || anh_find(names, nm) >= 0)) return 1;
+    }
+  return 0;
+}
+/* Does call id, which may run a captured method with parameter lv, pass an empty container that has its general kind by
+   now, which lv is not bound to yet? */
+static int fold_call_unbound(Compiler *c, int id, const LocalVar *lv) {
+  int n; const int *av = nt_call_args(c->nt, id, &n);
+  for (int i = 0; i < n && lv->type != TY_POLY; i++) {
+    TyKind t = infer_type(c, av[i]);
+    if ((t == TY_POLY_ARRAY || t == TY_POLY_POLY_HASH) && t != lv->type) return 1;
+  }
+  return 0;
+}
+/* Does a yield, or a call on a Method, a Proc or a boxed value, each of which may run a captured method, pass such
+   an argument? */
+static int fold_invoke_open(Compiler *c, const LocalVar *lv, const int *drop, int ndrop) {
+  static const char *const runs[] = { "call", "()", "[]", "===", "yield", "bind_call", NULL };
+  const NodeTable *nt = c->nt;
+  for (int k = 0; runs[k]; k++)
+    for (int id = an_calls_named_first(c, runs[k]); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_ref(nt, id, "receiver");
+      TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_NIL;
+      if ((rt == TY_METHOD || rt == TY_PROC || rt == TY_POLY || rt == TY_UNKNOWN) &&
+          (fold_call_open(c, id, drop, ndrop) || fold_call_unbound(c, id, lv))) return 1;
+    }
+  NT_FOREACH_KIND(nt, NK_YieldNode, id)
+    if (fold_call_open(c, id, drop, ndrop) || fold_call_unbound(c, id, lv)) return 1;
+  return 0;
+}
+/* Does a call of lv's method pass an argument of no type yet? Parameter
+   lv then has the type of its other calls alone (infer_param_types binds
+   such an argument last), which decides no class test: `x = []; f(x); f(5)`
+   read f's parameter as an Integer, and its is_a?(Array) arm was dropped. */
+static int fold_param_open(Compiler *c, const Scope *s, const LocalVar *lv, const int *drop, int ndrop) {
+  if (!lv->is_param || !s->name) return 0;
+  const NodeTable *nt = c->nt;
+  ANameHash names = {0};
+  fold_method_names(c, sp_streq(s->name, "initialize") ? "new" : s->name, &names);
+  int open = 0;
+  for (int i = 0; i < names.n && !open; i++)
+    for (int id = an_calls_named_first(c, names.key[i]); id >= 0 && !open; id = an_calls_named_next(id))
+      open = nt_kind(nt, id) == NK_CallNode && fold_call_open(c, id, drop, ndrop);
+  if (!open && fold_method_captured(c, &names)) open = fold_invoke_open(c, lv, drop, ndrop);
+  anh_free(&names);
+  if (open) return 1;
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    Scope *cs = comp_scope_of(c, id);
+    if (cs && cs->name && sp_streq(cs->name, s->name) && fold_call_open(c, id, drop, ndrop)) return 1;
+  }
+  return 0;
+}
+
 /* `case v` on a local of settled type t: a `when` whose every test is a
    bare class constant v can never be an instance of (settled_local_is_a,
    the `K === v` form) leaves the case, as an if's arm not taken does, so
@@ -47349,6 +47445,7 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
   int nw = 0; const int *wv = nt_arr(nt, id, "conditions", &nw);
   if (!wv || nw <= 0) return 0;
   int *keep = sp_xmalloc(sizeof(int) * (size_t)nw), nk = 0, ndrop = 0;
+  int *drop = sp_xmalloc(sizeof(int) * (size_t)nw);
   for (int w = 0; w < nw; w++) {
     int wn = wv[w], dead = nt_kind(nt, wn) == NK_WhenNode;
     int nc = 0; const int *cv = dead ? nt_arr(nt, wn, "conditions", &nc) : NULL;
@@ -47373,9 +47470,11 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
           (kci >= 0 && call_target(c, wn, kci, "===", CT_CMETHOD, NULL) >= 0) ||
           settled_local_is_a(c, s, lv, t, kn, kci, 0, 1) != 0) dead = 0;
     }
-    if (dead) ndrop++;
+    if (dead) drop[ndrop++] = wn;
     else keep[nk++] = wn;
   }
+  if (ndrop && lv && fold_param_open(c, s, lv, drop, ndrop)) ndrop = 0;
+  free(drop);
   if (ndrop && *blocks < 0) *blocks = merge_block_recorded(c);
   if (!ndrop || *blocks || class_case_eq_defined(c, id)) { free(keep); return 0; }
   for (int w = 0; w < nw; w++) {
@@ -47523,6 +47622,8 @@ int fold_static_is_a(Compiler *c) {
     if (blocks) continue;
     int ans = settled_local_is_a(c, s, lv, t, kn, kci, exact, case_eq);
     if (ans < 0 || (from_kept && ans)) continue;
+    int drop = nt_ref(nt, id, andor ? "right" : ans != (k == NK_UnlessNode) ? (k == NK_IfNode ? "subsequent" : "else_clause") : "statements");
+    if (fold_param_open(c, s, lv, &drop, 1)) continue;
     if ((ary_test || ty_is_array(t) || ty_is_obj_array(t)) && ans == 0 && !from_kept) {
       if (nkept == capkept) kept = sp_xrealloc(kept, sizeof *kept * (size_t)(capkept = capkept ? capkept * 2 : 16));
       kept[nkept].lv = lv;

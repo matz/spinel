@@ -86,3 +86,11 @@ end
 copied
 poked
 p Tables.rebound
+# A Range reads a table, even when the same method also receives one row.
+def show_rows(value)
+  p value
+end
+
+rows = [["a", "b"], ["c"]]
+show_rows(rows[0])
+show_rows(rows[0..0])

@@ -41895,7 +41895,6 @@ static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char *
     }
     free(ak); free(am);
   }
-  ct_implied_classes(c, id, ct_version_marked, cr_mark_version, &m);
 }
 
 /* What a node makes CRuby call that the program does not name (implicit_calls.h):
@@ -42681,6 +42680,10 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   if (nm && names[0] && (unsigned char)names[0][0] != 1) cr_mark_hook_entries(c, nm, out, n, cap);
   for (int j = 1; j < 3; j++) if (names[j] && (unsigned char)names[j][0] > 4) cr_mark_hook_entries(c, names[j], out, n, cap);
   if (!builtin_recv) cr_collect_versions(c, nt, id, out, n, cap, on_self);
+  /* Even a builtin receiver can run a replaced version on an operand,
+     such as String#to_ary on the source of a slice assignment. */
+  CrMarks implied = { out, n, cap, on_self };
+  ct_implied_classes(c, id, ct_version_marked, cr_mark_version, &implied);
   /* the method a super reaches is what the plan says (cplan_resolve_super), for the instance and the class side, a module and a prepend alike */
   if (g_cr_typed && (nt_is_super_kind(ty_k))) cr_add_targets(c, id, 1, out, n, cap);
   if (k0 == NK_CallNode || nt_implied_possible(nt, id)) cr_collect_implied(c, nt, id, out, n, cap);

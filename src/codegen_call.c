@@ -10811,7 +10811,7 @@ static void emit_splice_bounds(Compiler *c, TyKind rt, int ta, int tg,
    (their instances are not boxed). The plan answers it at the call op is an
    argument of. */
 static int splice_converter_mi(Compiler *c, int id, int op, TyKind rhs_ty, int *checked) {
-  *checked = 0;
+  *checked = rhs_ty == TY_POLY && cplan_splice_boxed(c, id, -1);
   if (!ty_is_object(rhs_ty)) return -1;
   int cid = ty_object_class(rhs_ty);
   if (c->classes[cid].is_value_type) return -1;
@@ -10936,7 +10936,11 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
     emit_indent(b, indent);
     /* (the program's String is no class id of the box: its kind's test, a subclass with a to_ary of its own left to its class) */
     buf_printf(b, "if (%s", guard);
-    if (vs[i].how == CTA_KIND) emit_str_kind_test(c, "to_ary", STROWN_ANY, b, "%s", v);
+    if (vs[i].how == CTA_EXACT_STRING) {
+      buf_printf(b, "sp_rbval_is_string(%s)", v);
+      if (program_has_strsub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
+    }
+    else if (vs[i].how == CTA_KIND) emit_str_kind_test(c, "to_ary", STROWN_ANY, b, "%s", v);
     else if (comp_ary_is_str(c, ks[i])) buf_printf(b, "sp_rbval_is_string(%s) && sp_bsub_cls_of(%s) == %d", v, v, ks[i]);
     else {
       buf_printf(b, "%s.tag == SP_TAG_OBJ && ", v);
@@ -10990,10 +10994,16 @@ TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty,
    run into a temp right after the receiver's binding and bound to it, so
    the bounds read the temp. */
 static int g_splice_hold;   /* the splice's index runs ahead of its value */
-static void splice_hold_index(Compiler *c, int node, Buf *b) {
-  if (node < 0 || arg_ran_first(node, 0) || !subtree_has_side_effect(c, node)) return;
+static void splice_hold_index(Compiler *c, int node, int checked, Buf *b) {
+  if (node < 0 || arg_ran_first(node, 0) || (!checked && !subtree_has_side_effect(c, node))) return;
   TyKind t = repr_of(c, node).as_ty;
-  if (ty_is_nil_void_or_unknown(t)) return;
+  if (ty_is_nil_void_or_unknown(t)) {
+    if (checked && ty_is_nil_or_void(t)) {
+      buf_puts(b, "(void)("); emit_expr(c, node, b); buf_puts(b, "); ");
+      view_bind(node, "0");
+    }
+    return;
+  }
   int tr = ++g_tmp;
   if (oint_kind(t) && repr_opt_producer(c, node)) {
     buf_printf(b, "%s _t%d = ", oint_ctype(t), tr); emit_oint_expr(c, node, t, b); buf_puts(b, "; ");
@@ -11004,12 +11014,14 @@ static void splice_hold_index(Compiler *c, int node, Buf *b) {
   emit_gc_root_tmp(c, t, tr, b); buf_puts(b, " ");
   view_bind_temp(node, tr);
 }
-static void splice_hold_indices(Compiler *c, int start_node, int len_node, int range_node, Buf *b) {
-  if (!g_splice_hold) return;
+static void splice_hold_indices(Compiler *c, int start_node, int len_node, int range_node, int checked, Buf *b) {
+  /* The checked path tests the receiver before coercing indices.
+     Evaluate the raw indices first, even arithmetic that can raise. */
+  if (!g_splice_hold && !checked) return;
   g_splice_hold = 0;
-  splice_hold_index(c, range_node, b);
-  splice_hold_index(c, start_node, b);
-  splice_hold_index(c, len_node, b);
+  splice_hold_index(c, range_node, checked, b);
+  splice_hold_index(c, start_node, checked, b);
+  splice_hold_index(c, len_node, checked, b);
 }
 /* Can reading the splice index `node` allocate? One that runs code there can,
    and so can one that is no Integer yet: its to_int is the program's. */
@@ -11077,7 +11089,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   if (rt == TY_POLY_ARRAY) {
     buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, recv, b); buf_puts(b, "; ");
     emit_index_recv_root(c, rt, id, recv, splice_ops, 4, ta, 1, b);
-    splice_hold_indices(c, start_node, len_node, range_node, b);
+    splice_hold_indices(c, start_node, len_node, range_node, checked, b);
     if (tam >= 0 && !checked) {
       /* object RHS with to_ary: splice the coercion, yield the object */
       Buf call; memset(&call, 0, sizeof call);
@@ -11138,7 +11150,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   int vstr_h = 0;    /* the value is the String handle _t<ts>, answered as its bytes */
   buf_printf(b, "({ sp_%sArray *_t%d = ", k, ta); emit_expr(c, recv, b); buf_puts(b, "; ");
   emit_index_recv_root(c, rt, id, recv, splice_ops, 4, ta, 1, b);
-  splice_hold_indices(c, start_node, len_node, range_node, b);
+  splice_hold_indices(c, start_node, len_node, range_node, 0, b);
   buf_printf(b, "%s_src%d; sp_int _srcn%d; ", srcty, ta, ta);
 
   if (rhs_empty) {

@@ -6501,8 +6501,11 @@ static int builtin_arg_calls(Compiler *c, int id, const char *out[ARG_CALLS], co
        dispatch tests the cells) */
     if (!nm || (is_eqeq_name(nm) && !is_eq_op(nt_str(nt, id, "name")))) continue;
     int s = an_scopes_named_first(c, nm);
+    /* Slice assignment may run before the only to_ary definition.
+       Plan the call even when there is no second version. */
     if ((s >= 0 && an_scopes_named_next(c, nm, s) >= 0) || elab_name_has_multi(c, nm) || elab_name_has_undef(c, nm) ||
-        (is_eqeq_name(nm) && elab_method_late(c, nm))) out[n++] = nm;
+        (is_eqeq_name(nm) && elab_method_late(c, nm)) ||
+        (s >= 0 && is_index_assign(nt_str(nt, id, "name")) && sp_streq(nm, "to_ary"))) out[n++] = nm;
   }
   if (!n) return 0;
   *av = call_args(nt, id, ac);
@@ -6857,6 +6860,8 @@ static int ver_call_n(Compiler *c, int id, const char *name) {
   /* (a node's implied call of the name passes the count its row says: a when's or a pattern's === one) */
   if (n < 0) n = nt_implied_args(nt, id, name);
   const char *cn = kind == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  /* A slice offers its source to to_ary without the arguments of []=. */
+  if (cn && is_index_assign(cn) && name && sp_streq(name, "to_ary")) return 0;
   if (cn && is_send_family(cn) && n > 0 && !(name && sp_streq(cn, name))) n--;
   /* (a zsuper passes its method's parameters: their count, unless one is a rest or a keyword, which pass as the
      explicit super's would, the count the run time's) */
@@ -10358,7 +10363,10 @@ static int splice_site(Compiler *c, int id) {
    a nil answer it keeps the original object, even when all actual
    conversions return typed arrays. */
 int cplan_splice_boxed(Compiler *c, int id, int mi) {
-  if (mi < 0 || !splice_site(c, id)) return 0;
+  if (!splice_site(c, id)) return 0;
+  /* A boxed source has no single method. The ordinary boxed conversion
+     checks the actual class and keeps the original for a missing arm. */
+  if (mi < 0) return 1;
   Scope *m = &c->scopes[mi];
   return !ty_is_array(m->ret) || m->entry != ENTRY_NONE || cplan_conditional_entry_selector(c, mi);
 }
@@ -10507,6 +10515,8 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
   if (ot != TY_POLY && cplan_to_ary_class_of(c, ot) < 0) return 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np && n < cap; i++) {
+    /* Reachability skips versions the splice source cannot hold. */
+    if (splice_site(c, id) && op >= 0 && cls_fact_excludes(c, op, pc[i].cls)) continue;
     int k = pc[i].cls, mi = cplan_to_ary_candidate(c, id, op, &pc[i], early);
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
@@ -10524,8 +10534,10 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     /* A splice raises for the selected method only when its class
        and any live-version test actually match the value. */
     if (!enters && (!splice_site(c, id) || c->scopes[vi].is_cmethod)) continue;
-    /* (a String subclass that inherits the program's String's to_ary is that String's arm) */
-    if (k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) && c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
+    /* A splice tests String exactly. Subclasses get their own arms
+       even when they inherit String's version, as one may undef it. */
+    if (!splice_site(c, id) && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) &&
+        c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
     /* (a String subclass's to_ary has no version entry, so the plan answers its one method wherever it is asked: a value of unknown class gets the arm only where the record proves the method is there when the call runs, and a call it cannot place keeps the String, as the call did before) */
     if (id >= 0 && !ty_is_object(ot) && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k)) {
       int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, k, "to_ary", 0, 0);
@@ -10534,7 +10546,8 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     }
     if (ans) {
       /* (an instance of a String subclass is a String box whose class the scan names: its own arm tests that, never a case of the class switches) */
-      CtaHow how = k == cplan_to_ary_string_class(c) ? CTA_KIND : !enters || comp_ary_is_str(c, k) || live ? CTA_VERSION
+      CtaHow how = k == cplan_to_ary_string_class(c) ? (splice_site(c, id) ? CTA_EXACT_STRING : CTA_KIND)
+                 : !enters || comp_ary_is_str(c, k) || live ? CTA_VERSION
                  : ml.kind == ML_ENTRY && cplan_to_ary_entry_of(c, k) == vi ? CTA_ENTRY : vi == mi ? CTA_TABLE : CTA_VERSION;
       ans[n] = (CplanToAry){ vi, how, live, !enters };
     }

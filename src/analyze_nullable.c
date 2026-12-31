@@ -565,7 +565,7 @@ static int map_with_index_call(Compiler *c, int call) {
    a bare `next`, or one whose value can be nil? Too many to read is a yes:
    an_block_nexts stops at a full buffer, so one slot past the 32 read tells
    a block with more `next`s (whose rest went unread) from one with 32. */
-static int map_next_may_be_nil(Compiler *c, int call) {
+static int map_next_may_be_nil_w(Compiler *c, int call, VoWalk *flat, int depth) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, call, "block");
   int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
@@ -577,8 +577,13 @@ static int map_next_may_be_nil(Compiler *c, int call) {
   for (int k = 0; k < nn; k++) {
     int an; const int *av = nt_call_args(nt, nx[k], &an);
     if (an == 0 || (an == 1 && nullable_int_value(c, av[0]))) return 1;
+    if (flat && an == 1 && ty_is_array(infer_type(c, av[0])) && vo_walk_node(flat, av[0], depth + 1)) return 1;
   }
   return 0;
+}
+
+static int map_next_may_be_nil(Compiler *c, int call) {
+  return map_next_may_be_nil_w(c, call, NULL, 0);
 }
 
 /* Can an ELEMENT of this array-valued expression be nil? A slot
@@ -1597,11 +1602,15 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, v, "name");
     int tail = call_block_tail(c, v);
-    /* the mapped element IS the block's value: its tail's, or a `next`'s
-       (a bare `next` or `next nil` lands a nil in the Array) */
-    if (nm && tail >= 0 && (is_map_alias(nm) ||
-                            sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat") ||
-                            map_with_index_call(c, v)))
+    /* flat_map also spreads the elements of arrays returned from the
+       block, including in a per-site Enumerable copy. */
+    char iter[32];
+    const char *fn = nm;
+    if (nm && tail >= 0 && nt_ref(nt, v, "receiver") < 0 && pivs_enum_iter(nm, iter, sizeof iter)) fn = iter;
+    if (fn && tail >= 0 && (sp_streq(fn, "flat_map") || sp_streq(fn, "collect_concat")))
+      return (nullable_int_value(c, tail) || map_next_may_be_nil_w(c, v, w, depth) ||
+              (ty_is_array(infer_type(c, tail)) && vo_walk_node(w, tail, depth + 1))) ? VO_STOP_1 : VO_STOP_0;
+    if (nm && tail >= 0 && (is_map_alias(nm) || map_with_index_call(c, v)))
       return (nullable_int_value(c, tail) || map_next_may_be_nil(c, v)) ? VO_STOP_1 : VO_STOP_0;
     int rc = nt_ref(nt, v, "receiver");
     /* the values of a typed Integer-valued Hash that may hold a nil (D3b-ii) */

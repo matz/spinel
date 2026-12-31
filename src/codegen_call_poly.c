@@ -3318,7 +3318,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   Buf ib; memset(&ib, 0, sizeof ib);
   if (ok && nb->p) {
     /* a raise token is no value to box: the test below reads it bare */
-    int is_raise = strncmp(nb->p, "sp_raise_", 9) == 0;
+    /* (as is a refusal's of a wrong count, which ends in the boxed nil it never answers) */
+    int is_raise = strncmp(nb->p, "sp_raise_", 9) == 0 || (ret == TY_POLY && text_ends_boxed_nil(nb->p));
     if (box_o && !is_raise) buf_printf(&ib, "%s(%s)", bt == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", nb->p);
     else if (ret == TY_POLY && bt != TY_POLY && !is_raise && !arm_calls_boxed_reopen(c, id, name, nb->p))
       emit_builtin_arm_boxed(c, id, result, nb->p, &ib);

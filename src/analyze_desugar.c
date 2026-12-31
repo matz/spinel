@@ -19471,7 +19471,9 @@ static int dsend_poly_builtin_classes(Compiler *c, const char **out, int cap) {
    method_missing? */
 static int dsend_name_only_outside(Compiler *c, int id, int recv, const char *name) {
   int lo = 0, hi = -1;
-  if (builtin_recv_arity_span(name, &lo, &hi) || cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
+  /* (`select` has no arity row, being Kernel's private function too, and an Array answers it) */
+  if (builtin_name_below_object(name) || builtin_recv_arity_span(name, &lo, &hi) ||
+      cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int any = 0;
   for (int k = 0; k < c->nclasses; k++)
     if (!cls_fact_excludes(c, recv, k) && call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
@@ -46504,6 +46506,13 @@ int desugar_builtin_splat_forward(Compiler *c) {
          the list its send held, spread as any splat call's) */
       if (kwn && !g_infer_optimistic && dsend_kwless_fallback(c, id)) {
         expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+      }
+      /* (a method of the program's of the name keeps the call whole for it, and a builtin's had no arm for the
+         keywords: without any, the call is one with the splat alone) */
+      else if (kwn && rt == TY_POLY && !g_infer_optimistic && builtin_name_below_object(nm) &&
+               recv_may_reach_program_method(c, id, TY_POLY, nm)) {
+        spl_forward_optional_keywords(c, id, rt, kwn);
         changed = 1;
       }
       continue;

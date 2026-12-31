@@ -2411,6 +2411,8 @@ const char *conv_builtin_class_name(TyKind t);
 void ty_traits_render(const char *cell, const char *expr, Buf *b);
 const char *raise_tail_value_c(Compiler *c, TyKind t);
 const char *raise_tail_value_node(Compiler *c, int id);
+/* Is `text` a statement expression that ends in a boxed nil (a call refused with a raise)? A box of it is itself. */
+int text_ends_boxed_nil(const char *text);
 const char *array_times_type_error(TyKind at);
 void emit_array_repeat_chk(Compiler *c, int node, int tn, int ta, Buf *b);
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b);

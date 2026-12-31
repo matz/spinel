@@ -27370,6 +27370,11 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   if (P->recv < 0 && ((!P->kfn_own && !an_kernel_fn_own_call(c, id, cnm) && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
                       (!builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) && !kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi))))
     return 0;
+  /* (Kernel's select takes 1..4 where an Array's of the name takes none: a count the function does not take was an arm
+     no code could be written for, and a send dropped the whole name with it) */
+  int kfn = P->recv < 0 || (nt_kind(nt, P->recv) == NK_ConstantReadNode && nt_str_is(nt, P->recv, "name", "Kernel") &&
+                            (builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) || kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi)));
+  if (kfn && kfn_hi >= 0 && kfn_hi <= 8 && (P->hi < kfn_lo || P->lo > kfn_hi)) { P->lo = kfn_lo; P->hi = kfn_hi; }
   return 1;
 }
 

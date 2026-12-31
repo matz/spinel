@@ -1,0 +1,29 @@
+[:@s, :@b]
+[:@s, :@b]
+[[:@s, :@b], [:@a], [:@i], [], [:@s, :@b], [:@a], [:@i]]
+[1, nil, nil, nil, 1, nil, nil]
+[false, true, false, false, false, true, false]
+5
+[:@s, :@b, :@n]
+[:@s, :@b, :@n]
+5
+6
+[:@s, :@b, :@n]
+5
+[:@o]
+[:@m, :@o]
+1
+1
+9
+[:@bo]
+[:@kk]
+[:@f]
+[]
+[:@o]
+1
+[:@f]
+nil
+[:@kk]
+nil
+[:@m, :@o]
+9

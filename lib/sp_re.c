@@ -255,18 +255,18 @@ static void sp_re_load_from(const sp_re_frame *f) {
    returns. The registers here are per-worker globals, so a method that matches
    saves them on entry and puts them back on the way out; the emitter gives
    such a method one of these frames (#3629). */
-/* A frame's registers once it has returned (sp_re_home): the strings a
-   frame holds saved, kept by the box's scan where a frame's are rooted */
+/* Procs can outlive the frame that holds their last match. Allocate
+   the saved registers only when a match needs to survive a return. */
 struct sp_re_home_box {
   uint64_t serial;   /* the frame's (sp_re_frame.serial) */
-  int returned;      /* its frame has popped; f holds what it left */
+  sp_re_frame *f;    /* what the frame left; NULL: no match */
+  int returned;      /* its frame has popped */
 #ifdef SP_THREADS
   char lock;         /* threads that call its procs at once copy f in turn */
 #endif
-  sp_re_frame f;
 };
 /* Held only over a copy of f and its write barrier, neither of which
-   allocates or switches */
+   allocates from the collector or switches */
 static inline void sp_re_box_lock(sp_re_home_box *h) {
 #ifdef SP_THREADS
   while (__atomic_test_and_set(&h->lock, __ATOMIC_ACQUIRE)) ;
@@ -281,14 +281,31 @@ static inline void sp_re_box_unlock(sp_re_home_box *h) {
   (void)h;
 #endif
 }
-static void sp_re_home_box_free(void *p) { free(((sp_re_home_box *)p)->f.caps_big); }
+static void sp_re_home_box_free(void *p) {
+  sp_re_frame *f = ((sp_re_home_box *)p)->f;
+  if (f) { free(f->caps_big); free(f); }
+}
 static void sp_re_home_box_scan(void *p) {
-  sp_re_home_box *h = (sp_re_home_box *)p;
-  for (int i = 0; i < 10; i++) if (h->f.captures[i]) sp_mark_string(h->f.captures[i]);
-  if (h->f.last_str) sp_mark_string(h->f.last_str);
-  if (h->f.match_str) sp_mark_string(h->f.match_str);
-  if (h->f.match_pre) sp_mark_string(h->f.match_pre);
-  if (h->f.match_post) sp_mark_string(h->f.match_post);
+  const sp_re_frame *f = ((sp_re_home_box *)p)->f;
+  if (!f) return;
+  for (int i = 0; i < 10; i++) if (f->captures[i]) sp_mark_string(f->captures[i]);
+  if (f->last_str) sp_mark_string(f->last_str);
+  if (f->match_str) sp_mark_string(f->match_str);
+  if (f->match_pre) sp_mark_string(f->match_pre);
+  if (f->match_post) sp_mark_string(f->match_post);
+}
+static void sp_re_box_keep(sp_re_home_box *h) {
+  sp_re_box_lock(h);
+  sp_gc_wb((void *)h);
+  if (sp_re_last_str && !h->f) {
+    h->f = (sp_re_frame *)calloc(1, sizeof *h->f);
+    if (!h->f) sp_oom_die();
+    ((sp_gc_hdr *)h - 1)->size += sizeof *h->f;   /* charge the saved registers to the box */
+    sp_gc_bytes_add(sizeof *h->f);
+  }
+  if (h->f) sp_re_save_into(h->f);
+  h->returned = 1;
+  sp_re_box_unlock(h);
 }
 void sp_re_frame_push(sp_re_frame *f) {
   if (!f) return;
@@ -333,13 +350,7 @@ void sp_re_frame_pop(sp_re_frame *f) {
   /* what a frame leaves (a proc's, for a home that has returned) is its
      box's, for the procs made in it that run after */
   sp_re_home_box *h = f->kind == 0 ? f->box : f->kind == 3 ? f->box : NULL;
-  if (h) {
-    sp_re_box_lock(h);
-    sp_gc_wb((void *)h);
-    sp_re_save_into(&h->f);
-    h->returned = 1;
-    sp_re_box_unlock(h);
-  }
+  if (h) sp_re_box_keep(h);
   sp_re_frame_top = f->prev;
   sp_re_load_from(f);
   if (f->caps_big) { free(f->caps_big); f->caps_big = NULL; }
@@ -401,7 +412,8 @@ void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *hb) {
     f->home = home;
     f->box = hb;
     sp_re_box_lock(hb);
-    sp_re_load_from(&hb->f);
+    if (hb->f) sp_re_load_from(hb->f);
+    else if (sp_re_last_str) sp_re_clear_last_match();
     sp_re_box_unlock(hb);
     return;
   }

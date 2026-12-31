@@ -3511,6 +3511,17 @@ static int ct_const_reads_alike(const CtBind *b, int id, int lv) {
 /* ...and the constant a parameter's default reads (f->in_def), a builtin class or one write's, at the call? */
 static int ct_default_reads_alike(Compiler *c, const CtEnv *e, const CtFx *f, int call) {
   int def = e->frames[f->frame].def;
+  if (ct_run_value(c->nt, f->block)) {   /* (Kernel's rand, or ENV where the program writes no constant of the name) */
+    const CtMacroHost *m = e->host;
+    int env = nt_ref(c->nt, f->block, "receiver") >= 0;
+    if (e->self_macro != ct_macro_def) return 0;
+    if (env) {
+      NT_FOREACH_KIND(c->nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(c->nt, w, "name"), "ENV")) return 0;
+      return 1;
+    }
+    CtRan ran = { "Kernel", "rand" };
+    return elab_method_at(m->c, m->cls, "rand", 1, m->p, NULL) == ELAB_NO && !ct_macro_core_changed(m->c, m->h, &ran, 1);
+  }
   const char *nm = nt_str(c->nt, f->block, "qc_orig_name");
   if (!nm) nm = nt_str(c->nt, f->block, "name");
   if (!nm) return 0;
@@ -3660,7 +3671,7 @@ static void ct_bind_free(CtBind *b) {
 /* the code effect f of the macro becomes, bound: its node (a
    define_method's block, a residual statement, a local write's value) */
 static int ct_fx_code(const CtFx *f, const NodeTable *nt) {
-  return f->k == CT_FX_DEFINE_METHOD ? f->block : f->k == CT_FX_RESIDUAL ? f->site :
+  return f->k == CT_FX_DEFINE_METHOD ? (f->passed ? -1 : f->block) : f->k == CT_FX_RESIDUAL ? f->site :
          f->k == CT_FX_LOCAL ? (ct_fx_local_code(nt, f) ? nt_ref(nt, f->site, "value") : -1) :
          f->k == CT_FX_CONST_SET ? f->vcode - 1 : -1;
 }
@@ -4098,7 +4109,10 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
   if (f->k == CT_FX_ATTR) {
     nt_node_set_str(nt, dm, "name", f->name);
     nt_node_set_ref(nt, dm, "block", -1);
-    if (nt_is_super_kind(nt_kind(nt, f->site))) nt_node_set_int(nt, dm, "attr_module_own", 1);
+    if (nt_is_super_kind(nt_kind(nt, f->site))) {
+      nt_node_set_int(nt, dm, "attr_module_own", 1);
+      if (is_class_body_word_name(f->name)) nt_mark_builtin_call(nt, dm);
+    }
     if (f->under) {
       int pred = (f->under > 0 ? f->under : -f->under) - 1, arm = ct_node_at(nt, "StatementsNode", call);
       int w = ct_node_at(nt, f->under > 0 ? "IfNode" : "UnlessNode", call);
@@ -4116,6 +4130,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
   }
   int site = f->site, blk = nt_clone_subtree(nt, f->block);
   if (f->sg) nt_node_set_str(nt, dm, "name", "define_singleton_method");   /* (singleton_class.define_method, too) */
+  else if (f->passed) { nt_node_set_str(nt, dm, "name", "define_method"); nt_node_set_int(nt, dm, "attr_module_own", 1); nt_mark_builtin_call(nt, dm); }
   else nt_node_set_str(nt, dm, "name", nt_str(nt, site, nt_int(nt, site, "define_method_name", 0) ? "dm_name" : "name"));
   if (f->lam) {   /* `define_method(:name, -> { })`: the lambda stays the argument */
     int av2[2] = { syms0_of(nt, da), blk };
@@ -4123,7 +4138,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     nt_node_set_ref(nt, dm, "block", -1);
   }
   else nt_node_set_ref(nt, dm, "block", blk);
-  ct_bind_fx(b, c, list, f, blk);
+  if (!f->passed) ct_bind_fx(b, c, list, f, blk);
   return dm;
 }
 
@@ -5315,14 +5330,16 @@ static int ct_took_unknown(const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++) if (e->fx[f].k == CT_FX_CODE && !e->fx[f].names) return 1;
   return 0;
 }
-/* Did the run follow the class's own attr_* method, one that may call Module's (super)? What the run defines, nothing
+/* Did the run follow the class's own attr_* method, or one of another word that changes the class, one that may call Module's (super)? What the run defines, nothing
    too, is what the call does: left as written, it would declare its arguments and run no method. */
 static NtWalkAction ct_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth; (void)ud;
   return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 static int ct_ran_own_attr(const NodeTable *nt, const CtEnv *e) {
-  return e->nframes && is_attr_name(nt_str(nt, e->frames[0].def, "name")) &&
+  const char *nm = e->nframes ? nt_str(nt, e->frames[0].def, "name") : NULL;
+  if (is_class_body_word_name(nm)) return 1;   /* (without a super too: the word would still be Module's) */
+  return is_attr_name(nm) &&
          nt_walk_preorder(nt, nt_ref(nt, e->frames[0].def, "body"), ct_super_cb, NULL);
 }
 
@@ -5587,7 +5604,7 @@ static int ct_mv_hidden(Mv v, int depth, int *budget) {
 /* does define_method effect f's block read a local of the macro's whose value the run does not know? */
 static int ct_reads_unknown(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
   const CtFrame *fr = &e->frames[f->frame];
-  for (int i = 0; i < fr->nloc; i++) {
+  for (int i = 0; i < fr->nloc && !f->passed; i++) {
     const CtVal *v = &fr->loc[i].v;
     int budget = 4096;
     if ((v->k == CT_CODE || v->k == CT_VALUE) && ct_reads_name(nt, f->block, fr->loc[i].name) &&

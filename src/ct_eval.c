@@ -734,20 +734,48 @@ static int ct_program_names_method(const NodeTable *nt, const char *nm, int core
   }
   return 0;
 }
-/* May store nm ask its argument for the Array, Hash or String it adds (`list.concat(x)`, `table.update(x)`,
-   `text << x`) by a method of the program's own, which may do anything? With `core`, an argument of a builtin class. */
+/* May store nm run a method of the program's own on an argument, which may do anything: one that gives the Array, Hash
+   or String it adds (`list.concat(x)`, `table.update(x)`, `text << x`), or a key's hash or eql? (`table[x] = 1`)? With
+   `core`, an argument of a builtin class. */
 static int ct_store_converts(const NodeTable *nt, const char *nm, int core) {
   int text = !strcmp(nm, "concat") || !strcmp(nm, "<<"), hash = !strcmp(nm, "merge!") || !strcmp(nm, "update");
+  if ((hash || !strcmp(nm, "[]=") || !strcmp(nm, "store")) &&
+      (ct_program_names_method(nt, "hash", core) || ct_program_names_method(nt, "eql?", core))) return 1;
   if (!text && !hash) return 0;
   return ct_program_names_method(nt, "method_missing", core) || ct_program_names_method(nt, "respond_to_missing?", core) ||
          ct_program_names_method(nt, hash ? "to_hash" : "to_str", core) ||
          (!strcmp(nm, "concat") && ct_program_names_method(nt, "to_ary", core));
 }
+/* Does holder iv, an instance variable, hold an Array or a Hash whatever wrote it: is each write of the name in the
+   program one of a literal, and may no writer method or instance_variable_set write it? */
+static int ct_iv_container(const NodeTable *nt, const char *iv) {
+  static const char *const writers[] = { "attr_accessor", "attr_writer", "attr", NULL };
+  static const NodeKind writes[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode,
+                                     NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode };
+  int found = 0;
+  for (size_t q = 0; q < sizeof writes / sizeof *writes; q++)
+    NT_FOREACH_KIND(nt, writes[q], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || strcmp(wn, iv)) continue;
+      NodeKind v = q < 2 ? nt_kind(nt, nt_ref(nt, w, "value")) : NK_NilNode;
+      if (v != NK_ArrayNode && v != NK_HashNode) return 0;
+      found = 1;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *mk = nt_str(nt, k, "name");
+    if (mk && !strcmp(mk, "instance_variable_set")) return 0;
+    if (!mk || !str_in(mk, writers)) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, k, &n);
+    for (int i = 0; i < n; i++) { const char *an = ct_word_text(nt, av[i]); if (!an || !strcmp(an, iv + 1)) return 0; }
+  }
+  return found;
+}
 /* Is statement stmt a store into an object self holds and nothing more (`@seen << name`, `(@seen ||= []) << name`,
    `table[name] = Array(to)`)? The holder's name: the instance variable written there, or the one a macro's method
    answers that does nothing else (`def self.table = (@table ||= {})`, an attr_reader's), or a constant
    (`LIST << names`), where the program writes no method of the store's name. NULL for any other. */
-static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
+static const char *ct_store_holder(const NodeTable *nt, CtEnv *e, int stmt) {
   if (nt_kind(nt, stmt) != NK_CallNode || nt_ref(nt, stmt, "block") >= 0) return NULL;
   const char *nm = nt_str(nt, stmt, "name"), *rn;
   int rv = nt_ref(nt, stmt, "receiver"), n = 0, def;
@@ -780,6 +808,11 @@ static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
   while (one >= 0 && nt_kind(nt, one) == NK_ParenthesesNode) one = ct_single(nt, nt_ref(nt, one, "body"));
   if (one >= 0 && nt_kind(nt, one) == NK_InstanceVariableOrWriteNode) return ct_empty_or_write(nt, one);
   return one >= 0 && nt_kind(nt, one) == NK_InstanceVariableReadNode ? nt_str(nt, one, "name") : NULL;
+}
+/* ...and one whose holder answers the store itself, not by a method_missing of the program's */
+static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
+  const char *held = ct_store_holder(nt, e, stmt);
+  return held && held[0] == '@' && ct_program_names_method(nt, "method_missing", 0) && !ct_iv_container(nt, held) ? NULL : held;
 }
 /* Is node id a value read, or a String of values read (`"#{name} #{type}"`)? */
 static int ct_only_prints(const NodeTable *nt, int id) {

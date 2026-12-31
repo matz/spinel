@@ -24900,7 +24900,7 @@ int elab_class_live_at(Compiler *c, int cls, int sg, LoadPoint p) {
   LoadRecord *r = elab_fresh(c);
   return !r->recorded || p.region < 0 || p.seq >= lr_live_from(c, cls, sg, p.region);
 }
-/* elab_method_span; *idle when no statement of w that may run code of the
+/* elab_method_span, asked anew (lr_span_live keeps it); *idle when no statement of w that may run code of the
    program's sees a version (the one version counts all the same); every:
    the version over each stretch of w, whatever runs there (a body's own
    statement, which runs wherever the body is called: lr_body_copy_scope) */
@@ -24910,7 +24910,7 @@ int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w,
 }
 /* ...where with on_class the call asks the class object of an instance-side history (a method_defined? kin, a list
    of the class's instance methods), which may run from the header that opens the class, as a class method's call */
-static int lr_span_live(Compiler *c, int cls, const char *name, int sg, int on_class, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every) {
+static int lr_span_walk(Compiler *c, int cls, const char *name, int sg, int on_class, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every) {
   LoadRecord *r = c->lrec;
   LoadPoint p0 = w->from, p1 = w->to;
   if (!r || !r->recorded || !name || cls < LR_MAIN || p0.region < 0 || elab_cmp(p0, p1) != PROG_BEFORE) return -1;
@@ -24969,6 +24969,70 @@ static int lr_span_live(Compiler *c, int cls, const char *name, int sg, int on_c
   }
   for (int k = 0; k < n && k < cap; k++) out[k] = got[k];
   free(cp); free(got);
+  return n;
+}
+static unsigned lr_span_hash(const LrSpanKept *k) {
+  unsigned h = (unsigned)k->vers * 0x9E3779B1u ^ (unsigned)k->cls * 0x85EBCA77u ^ (unsigned)k->p0.seq * 0xC2B2AE3Du ^
+               (unsigned)k->p1.seq * 0x27D4EB2Fu ^ ((unsigned)k->p0.node * 32u + k->bits) * 0x165667B1u;
+  return h ^ h >> 15;
+}
+/* The versions a window holds, kept (LoadRecord.spans): the calls of one body share its window, and each is asked of
+   every class its receiver may be, again by each round. Kept once the entries are made, and as long as the versions
+   the plan keeps (Compiler.ver_memo): until ver_memo_drop, or until the record or the shape of the classes moves. */
+static int lr_point_same(LoadPoint a, LoadPoint b) { return a.region == b.region && a.seq == b.seq && a.node == b.node; }
+static LrSpanKept *lr_span_kept(Compiler *c, const LrSpanKept *k) {
+  LrSpanTable *t = &c->lrec->spans;
+  LrSpanTableOf of = { elab_stamp(c), c->ver_memo_gen, comp_class_shape_gen(), c->nclasses, c->lrec->nentries };
+  if (!elab_stamp_same(t->of.rec, of.rec) || t->of.vers != of.vers || t->of.shape != of.shape ||
+      t->of.nclasses != of.nclasses || t->of.nentries != of.nentries) {
+    t->of = of;
+    t->n = 0;
+    if (++t->gen == 0) { memset(t->at, 0, sizeof *t->at * (size_t)t->cap); t->gen = 1; }
+  }
+  if (2 * (t->n + 1) > t->cap) {   /* (past half full: the kept ones move) */
+    LrSpanKept *old = t->at;
+    int ocap = t->cap;
+    t->cap = ocap ? 2 * ocap : 1024;
+    t->at = sp_xcalloc((size_t)t->cap, sizeof *t->at);
+    for (int i = 0; i < ocap; i++) {
+      if (old[i].gen != t->gen) continue;
+      unsigned h = lr_span_hash(&old[i]) & (unsigned)(t->cap - 1);
+      while (t->at[h].gen == t->gen) h = (h + 1) & (unsigned)(t->cap - 1);
+      t->at[h] = old[i];
+    }
+    free(old);
+  }
+  unsigned h = lr_span_hash(k) & (unsigned)(t->cap - 1);
+  for (; t->at[h].gen == t->gen; h = (h + 1) & (unsigned)(t->cap - 1)) {
+    const LrSpanKept *x = &t->at[h];
+    if (x->vers == k->vers && x->cls == k->cls && x->bits == k->bits && lr_point_same(x->p0, k->p0) && lr_point_same(x->p1, k->p1)) break;
+  }
+  return &t->at[h];
+}
+static int lr_span_live(Compiler *c, int cls, const char *name, int sg, int on_class, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded && name && c->ver_built && !idle && !every && !elab_check_on(c) ? lr_vers(r, name) : NULL;
+  if (!x) return lr_span_walk(c, cls, name, sg, on_class, w, out, cap, idle, every);
+  LrSpanKept k = { .vers = (int)(x - r->vers), .cls = cls, .p0 = w->from, .p1 = w->to,
+                   .bits = (unsigned char)((sg != 0) | (on_class != 0) << 1 | (w->closed != 0) << 2 | (w->wraps != 0) << 3 | (w->post != 0) << 4) };
+  /* (the node a window starts at is read only against its own statement, lr_after_in_start: past that one, as a
+     body's window that starts where the body first runs, the calls of the body ask alike) */
+  if (k.p0.node < 0 || k.p0.node >= r->n || r->at[k.p0.node] < k.p0.seq) k.p0.node = -1;
+  const LrSpanKept *hit = lr_span_kept(c, &k);
+  if (hit->gen == r->spans.gen) {
+    for (int i = 0; i < hit->n && i < cap; i++) out[i] = hit->v[i];
+    return hit->n;
+  }
+  unsigned gen = r->spans.gen;
+  int n = lr_span_walk(c, cls, name, sg, on_class, w, out, cap, NULL, 0);
+  if (n > cap || n > LR_SPAN_KEPT_MAX) return n;
+  k.n = n;
+  for (int i = 0; i < n; i++) k.v[i] = out[i];
+  LrSpanKept *to = lr_span_kept(c, &k);   /* (asked again: the walk may have moved the table, or what it is of) */
+  if (r->spans.gen != gen) return n;
+  if (to->gen != gen) r->spans.n++;
+  k.gen = gen;
+  *to = k;
   return n;
 }
 
@@ -39250,6 +39314,7 @@ void elab_free(Compiler *c) {
   elab_unplaced_headers_free(r);
   free(r->lambda_hdrs.idx); free(r->body_hdrs.idx);
   free(r->ver_mixed.edge);
+  free(r->spans.at);
   g_nprov = 0;
   elab_prov_free_leaves();
   free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->walks); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); free(r->dmix); anh_free(&r->own_defs); free(r);

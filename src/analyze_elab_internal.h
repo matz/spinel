@@ -116,7 +116,14 @@ typedef struct {
   struct { int def, alone; } of[2][1024];
 } ElabSuperCache;
 
+/* The versions of a name a window holds on a class, as lr_span_live keeps them: what it was asked (vers the name's
+   place in LoadRecord.vers, p0 and p1 the window, bits its side and flags), how many there are, and which */
+enum { LR_SPAN_KEPT_MAX = 3 };
+typedef struct { unsigned gen; int vers, cls, n; LoadPoint p0, p1; unsigned char bits; const LrDef *v[LR_SPAN_KEPT_MAX]; } LrSpanKept;
+typedef struct { ElabStamp rec; unsigned vers, shape; int nclasses; long nentries; } LrSpanTableOf;   /* what they were answered from */
+typedef struct { LrSpanKept *at; int n, cap; unsigned gen; LrSpanTableOf of; } LrSpanTable;
 struct LoadRecord {
+  LrSpanTable spans;
   unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
   int cdefiner;
   signed char const_set_any;   /* an_const_set_any, asked once: 1 yes, -1 no */

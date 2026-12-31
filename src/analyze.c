@@ -36485,7 +36485,7 @@ static void rewrite_array_subclass_calls(Compiler *c) {
         nt_ref(nt, id, "block") < 0)
       opnd = nt_ref(nt, id, "receiver");
     if (opnd >= 0 && nt_kind(nt, opnd) != NK_ArrayNode)
-      nt_node_set_int((NodeTable *)nt, opnd, "ary_operand", 1);
+      nt_node_set_int((NodeTable *)nt, opnd, "ary_operand", k == NK_SplatNode ? 4 : 1);   /* (4: by a to_a of its own first) */
     /* ... and the argument of `Array.new(x)`, which copies an Array x even with a block (3:
        an Array subclass instance only; a Hash or String one is a size).
        Only self, a plain read or a call with no block: the view of a value an

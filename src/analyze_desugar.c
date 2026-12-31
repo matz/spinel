@@ -976,9 +976,12 @@ int desugar_copy_hook_supers(Compiler *c) {
   for (int mi = 1; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
     if (!s->name || s->def_node < 0 || s->class_id < 0 || s->is_cmethod || s->nparams < 1 || !s->pnames[0]) continue;
-    if (!sp_streq(s->name, "initialize_dup") && !sp_streq(s->name, "initialize_clone")) continue;
+    /* (a module's method behind the class's own has a hidden name) */
+    const char *un = comp_scope_user_name(s);
+    if (!un || (!sp_streq(un, "initialize_dup") && !sp_streq(un, "initialize_clone"))) continue;
     int k = s->class_id, p = c->classes[k].parent;
-    if (p >= 0 && call_target(c, -1, p, s->name, 0, NULL) >= 0) continue;
+    if (comp_class_is_module(c, &c->classes[k])) continue;   /* (the includer decides) */
+    if (comp_super_shadow(c, s) || (p >= 0 && call_target(c, -1, p, un, 0, NULL) >= 0)) continue;
     /* (self's own class picks it: a subclass's initialize_copy is reached from here too) */
     int copy = call_target(c, -1, k, "initialize_copy", 0, NULL) >= 0;
     for (int d = 0; d < c->nclasses && !copy; d++)
@@ -988,20 +991,19 @@ int desugar_copy_hook_supers(Compiler *c) {
     for (int id = lo + 1; id < hi; id++) {
       NodeKind nk = nt_kind(nt, id);
       if (!nt_is_super_kind(nk)) continue;
-      /* (one of this def's own: its enclosing def is this one, and no block or other scope lies between) */
-      int q = par[id], own = 0;
-      for (; q >= 0; q = par[q]) {
-        NodeKind qk = nt_kind(nt, q);
-        if (q == s->def_node) { own = 1; break; }
-        if (nt_is_scope_owner_kind(qk) || nt_is_block_kind(qk)) break;
+      /* (one of this scope's own, with no block or other scope between; the includer's copy of a module's method has
+         a body of its own under the module's def) */
+      if (c->nscope[id] != mi) continue;
+      int q = id;
+      while (q >= 0 && q != s->def_node && q != s->body) {
+        q = par[q];
+        if (q >= 0 && q != s->def_node && (nt_is_scope_owner_kind(nt_kind(nt, q)) || nt_is_block_kind(nt_kind(nt, q)))) q = -1;
       }
-      if (!own) continue;
-      /* (defined?(super) asks about the super and calls nothing: "super", Object's being there. In a
-         module's def the includer decides, so it keeps the rewrite.) */
+      if (q < 0) continue;
+      /* (defined?(super) asks about the super and calls nothing: "super", Object's being there) */
       int up = par[id];
       while (up >= 0 && (nt_kind(nt, up) == NK_ParenthesesNode || nt_kind(nt, up) == NK_StatementsNode)) up = par[up];
-      if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode && !comp_class_is_module(c, &c->classes[k]))
-        continue;
+      if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode) continue;
       /* (a super of the original itself, which check_stringio_sub_copy takes) */
       int plain = super_passes_copy_original(c, id, s->pnames[0]);
       if (!copy) {
@@ -4690,6 +4692,19 @@ static int mta_def_of(const NodeTable *nt, const int *bb, int bn, const char *na
     if (e >= 0 && nt_ref(nt, e, "receiver") < 0 && nt_str(nt, e, "name") && sp_streq(nt_str(nt, e, "name"), name)) d = e;
   }
   return d;
+}
+/* The statement lists of the branches under statement st of a class body, an `if` or `unless`, that a run may skip,
+   into out (at most cap): answers how many */
+static int mta_branches(const NodeTable *nt, int st, int *out, int n, int cap) {
+  NodeKind k = st >= 0 ? nt_kind(nt, st) : NK_NONE;
+  if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode) return n;
+  int b = nt_ref(nt, st, "statements"), bn = 0;
+  if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode && n < cap) {
+    out[n++] = b;
+    const int *bb = nt_arr(nt, b, "body", &bn);
+    for (int i = 0; i < bn; i++) n = mta_branches(nt, bb[i], out, n, cap);
+  }
+  return mta_branches(nt, nt_ref(nt, st, k == NK_UnlessNode ? "else_clause" : "subsequent"), out, n, cap);
 }
 /* Is n the name a method_missing was called with, read in that def, which neither assigns it nor gives a parameter
    its name? It is one the program spells, or sends elsewhere. */
@@ -8801,7 +8816,7 @@ int desugar_compose_method_operand(Compiler *c) {
 int ary_operand_has_to_ary(Compiler *c, int id, int op) {
   TyKind t = infer_type(c, op);
   if (!ty_is_object(t) || comp_ary_is_array_proper(c, ty_object_class(t))) return 0;
-  return comp_implicit_to_ary_mi(c, id, op, ty_object_class(t)) >= 0 ||
+  return cplan_to_ary_table_method(c, id, op, ty_object_class(t)) >= 0 ||
          call_attr_target(c, id, ty_object_class(t), "to_ary", 0, NULL);
 }
 /* `op` converted by the runtime: to an Array (`__ary_operand`), or boxed for a call which converts it once every
@@ -8895,7 +8910,7 @@ int desugar_array_op_to_ary(Compiler *c) {
     if (cplan_user_fresh(c, id).dispatch != CP_NONE) continue;
     TyKind at = infer_type(c, av[0]);
     if (!ty_is_object(at)) continue;
-    int mi = comp_implicit_to_ary_mi(c, id, av[0], ty_object_class(at)), root = 0;
+    int mi = cplan_to_ary_table_method(c, id, av[0], ty_object_class(at)), root = 0;
     /* (none on the chain: the roots', a top-level def's or a reopened Object's, as an implied call) */
     if (mi < 0 && (mi = cplan_conv_root_method(c, id, ty_object_class(at), "to_ary")) >= 0) {
       root = 1;
@@ -52272,8 +52287,10 @@ static void copy_nscope_along(Compiler *c, int orig, int copy) {
       elsif a.length == 1 then r.inject(a[0]) { blk }
       else r.inject { blk } end)
    The block goes on the forms that take it (a seed and an operator leave it
-   unused). Over an Array, a Hash or a Range, whose inject is the builtin. */
-int desugar_reduce_splat_args(Compiler *c) {
+   unused). Over an Array, a Hash or a Range, whose inject is the builtin.
+   late: for a boxed receiver in a program with a method_missing, after the
+   passes that send the call as written to one (desugar_missing_splat_args). */
+static int reduce_splat_args(Compiler *c, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
@@ -52302,6 +52319,7 @@ int desugar_reduce_splat_args(Compiler *c) {
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE &&
         (rt != TY_POLY || an_user_recv_defines_method(c, nm) || an_native_defines_method(c, nm)))
       continue;
+    if (!late && rt == TY_POLY && iter_program_missing(c)) continue;
     int blk = nt_ref(nt, id, "block");
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     char rn[96], an[96];
@@ -52411,7 +52429,16 @@ static int iter_name_class_method(Compiler *c, const char *nm) {
       return 1;
   return 0;
 }
-int desugar_iter_splat_args(Compiler *c) {
+/* See analyze_internal.h. */
+int iter_program_missing(Compiler *c) {
+  return an_user_defines_method(c, "method_missing") || iter_name_class_method(c, "method_missing");
+}
+/* Do the class facts tell which classes the value of recv may have? */
+static int iter_recv_classes_told(Compiler *c, int recv) {
+  const ClsSet *set = cls_fact_node(c, nt_int(c->nt, recv, "fact_like", 0) ? (int)nt_int(c->nt, recv, "fact_like", 0) - 1 : recv);
+  return set && !set->all;
+}
+static int iter_splat_args(Compiler *c, int late) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
     "find_all", "reject", "sort_by", "group_by", "partition", "take_while", "drop_while",
@@ -52450,11 +52477,12 @@ int desugar_iter_splat_args(Compiler *c) {
        empty keeps the call as written, and the empty one makes the call
        with no argument:
          (r = recv; s = [*args]; s.length > 0 ? r.each(*s, &b) : r.each(&b)) */
-    /* (not in a program with a method_missing: the calls made here come
-       after its hook took the calls it splits, and a value whose class has
-       one reached no hook from them) */
+    /* (a value whose class has a method_missing went to its hook ahead of
+       this pass, where the facts tell the value's classes; where they do
+       not, the call stays as written: no hook is reached from the calls
+       made here) */
     int poly = 0;
-    if (rt == TY_POLY && (an_user_defines_method(c, "method_missing") || nt_safe_nav(nt, id))) continue;
+    if (rt == TY_POLY && (nt_safe_nav(nt, id) || (iter_program_missing(c) && (!late || !iter_recv_classes_told(c, recv))))) continue;
     if (rt == TY_POLY && cmeth[ni] < 0) cmeth[ni] = (signed char)iter_name_class_method(c, nm);
     if (rt == TY_POLY)
       poly = an_user_defines_method(c, nm) || cmeth[ni] || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
@@ -52590,6 +52618,12 @@ int desugar_iter_splat_args(Compiler *c) {
   }
   free(calls);
   return changed;
+}
+int desugar_iter_splat_args(Compiler *c) { return iter_splat_args(c, 0); }
+int desugar_reduce_splat_args(Compiler *c) { return reduce_splat_args(c, 0); }
+/* The two for the boxed receivers they left to the method_missing passes, which have run */
+int desugar_missing_splat_args(Compiler *c) {
+  return iter_program_missing(c) ? iter_splat_args(c, 1) | reduce_splat_args(c, 1) : 0;
 }
 
 static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n);
@@ -59796,6 +59830,76 @@ static const char *mta_alias_of(const NodeTable *nt, int id, int *v) {
   *v = av[1];
   return vis_arg_name(nt, av[0]);
 }
+/* Does the body of class or module node m define method_missing, or a branch there? */
+static int mta_body_hook(const NodeTable *nt, int m) {
+  int list[32], n = 1, bn = 0;
+  list[0] = nt_ref(nt, m, "body");
+  const int *bb = list[0] >= 0 ? nt_arr(nt, list[0], "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) n = mta_branches(nt, bb[i], list, n, 32);
+  for (int i = 0; i < n; i++) {
+    int ln = 0; const int *lb = list[i] >= 0 ? nt_arr(nt, list[i], "body", &ln) : NULL;
+    if (n == 32 || mta_def_of(nt, lb, ln, METHOD_MISSING_NAME) >= 0) return 1;
+  }
+  return 0;
+}
+/* May an object of class id's have a method_missing from elsewhere: a superclass's, a module's, that of another
+   `class` of its name (whatever that one is nested in), or of a class a constant write or const_set gives the name? */
+static int mta_hook_elsewhere(const NodeTable *nt, int id) {
+  int cp = nt_ref(nt, id, "constant_path");
+  const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (!nm || class_def_super(nt, id) >= 0) return 1;
+  for (int w = 0, v; w < nt->count; w++) {
+    const char *wn = mta_alias_of(nt, w, &v);
+    if (wn && sp_streq(wn, nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) if (mta_body_hook(nt, m)) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int kp = k == id ? -1 : nt_ref(nt, k, "constant_path");
+    const char *kn = kp >= 0 ? nt_str(nt, kp, "name") : NULL;
+    if (kn && sp_streq(kn, nm) && (class_def_super(nt, k) >= 0 || mta_body_hook(nt, k))) return 1;
+  }
+  return 0;
+}
+/* ...for class id, whose body has a hook under a condition (mm, rtm: the ones that stand in the body itself, or -1).
+   The to_ary asks first whether a branch with a method_missing ran, by a flag set after the def there; a
+   respond_to_missing? under a condition needs none: Kernel's, false, answers where its branch did not run. Not where
+   another method_missing may answer in its place (mta_hook_elsewhere). */
+static int mta_make_in_branches(NodeTable *nt, int id, int mm, int rtm, int joins) {
+  int body = nt_ref(nt, id, "body"), list[32], n = 0, bn = 0, hook = mm;
+  if (nt_kind(nt, id) != NK_ClassNode) return 0;
+  const int *bb = nt_arr(nt, body, "body", &bn);
+  for (int i = 0; i < bn; i++) n = mta_branches(nt, bb[i], list, n, 32);
+  if (!n || n == 32) return 0;
+  for (int i = 0; i < n; i++) {
+    int ln = 0; const int *lb = nt_arr(nt, list[i], "body", &ln);
+    int d = mta_def_of(nt, lb, ln, RESPOND_TO_MISSING_NAME), h = mta_def_of(nt, lb, ln, METHOD_MISSING_NAME);
+    if ((d >= 0 && !mta_takes(nt, d, 2)) || (h >= 0 && !mta_takes(nt, h, 1))) return 0;
+    if (d >= 0) rtm = d;
+    if (h >= 0) hook = h;
+  }
+  if (hook < 0 || rtm < 0 || !mta_takes(nt, hook, 1) || !mta_takes(nt, rtm, 2)) return 0;
+  if (mm < 0 && mta_hook_elsewhere(nt, id)) return 0;
+  char flag[48];
+  snprintf(flag, sizeof flag, "$__spinel_mta_%d", id);
+  for (int i = 0; mm < 0 && i < n; i++) {
+    int ln = 0; const int *lb = nt_arr(nt, list[i], "body", &ln);
+    if (mta_def_of(nt, lb, ln, METHOD_MISSING_NAME) >= 0) nt_arr_append(nt, list[i], "body", ast_gvar_write(nt, flag, nt_new_node(nt, "TrueNode")));
+  }
+  int add[3] = { fwd_new_call(nt, -1, "private", -1) };
+  for (int k = 0; k <= joins; k++) {
+    int def = mta_make_def(nt, hook, k ? MISSING_TO_STR_NAME : "to_ary", k ? "to_str" : "to_ary");
+    nt_node_set_int(nt, def, "missing_to_ary", 1);
+    if (mm < 0) {
+      int bs = 0, ifn = nt_arr(nt, nt_ref(nt, def, "body"), "body", &bs)[0], both = fwd_new_node_like(nt, hook, "AndNode");
+      nt_node_set_ref(nt, both, "left", ast_gvar_read(nt, flag));
+      nt_node_set_ref(nt, both, "right", nt_ref(nt, ifn, "predicate"));
+      nt_node_set_ref(nt, ifn, "predicate", both);
+    }
+    add[1 + k] = def;
+  }
+  nt_arr_splice(nt, body, "body", -1, 0, add, 2 + joins);
+  return 1;
+}
 int desugar_missing_to_ary(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, asked = 0, changed = 0;
@@ -59836,7 +59940,11 @@ int desugar_missing_to_ary(Compiler *c) {
         body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
     const int *bb = nt_arr(nt, body, "body", &bn);
     int mm = mta_def_of(nt, bb, bn, METHOD_MISSING_NAME), rtm = mta_def_of(nt, bb, bn, RESPOND_TO_MISSING_NAME);
-    if (mm < 0 || rtm < 0 || !mta_takes(nt, mm, 1) || !mta_takes(nt, rtm, 2)) continue;
+    if (mm < 0 || rtm < 0) {
+      changed |= mta_make_in_branches(nt, id, mm, rtm, joins);
+      continue;
+    }
+    if (!mta_takes(nt, mm, 1) || !mta_takes(nt, rtm, 2)) continue;
     int add[3];
     add[0] = fwd_new_call(nt, -1, "private", -1);
     add[1] = mta_make_def(nt, mm, "to_ary", "to_ary");
@@ -79162,6 +79270,18 @@ static int sam_head(Compiler *c, int d, const char *text) {
   nt_arr_splice(nt, body, "body", 0, 0, &x, 1);
   return 1;
 }
+/* The program text, a def, put at the head of the body of the class or module node cls */
+static int sam_def_into(Compiler *c, int cls, const char *text) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeTable *tmp = sp_parse_snippet(text);
+  int n = 0, body = nt_ref(nt, cls, "body");
+  const int *b = tmp ? nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &n) : NULL;
+  int x = n && body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? comp_import_subtree(c, tmp, b[0]) : -1;
+  if (tmp) nt_free(tmp);
+  if (x < 0) return 0;
+  nt_arr_splice(nt, body, "body", 0, 0, &x, 1);
+  return 1;
+}
 /* What the program says of name wn, read once per name */
 typedef struct { int kept, listed, named, in_module, args; } SamName;   /* (args: called with arguments or a block) */
 static SamName sam_name(Compiler *c, const char *nm, const char *wn) {
@@ -79248,7 +79368,8 @@ static int sam_accessor(Compiler *c, int cls, const char *cn, const SelfAttr *v)
       if (!dn || core_class_ancestors(dn) || (cn && !sam_in(ch, nch, dn) && !sam_in(dch, dnc, cn))) continue;
       own |= !mm && cn && sam_in(ch, nch, dn);
     }
-    if (mm) { sam_missing(c, d, v->name, v->writer); hit = 1; continue; }
+    /* (a call with a receiver finds no private accessor, and still reaches method_missing) */
+    if (mm) { if (v->vis == BVIS_PUBLIC) { sam_missing(c, d, v->name, v->writer); hit = 1; } continue; }
     int ps = nt_ref(nt, d, "parameters"), rn = 0, x = -1;
     const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
     if (v->writer) {   /* (the value under the name the def gives it) */
@@ -79264,20 +79385,58 @@ static int sam_accessor(Compiler *c, int cls, const char *cn, const SelfAttr *v)
   }
   /* a builtin's answer: a def of the class's own over it, unless a query of the program's would show the def */
   if (cn && nch && root && !own && !s.listed && !s.named && !s.in_module && (v->writer || member || !s.args) && core) {
-    NodeTable *tmp = sp_parse_snippet(t.p);
-    int n = 0, body = nt_ref(nt, cls, "body");
-    const int *b = tmp ? nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &n) : NULL;
-    int x = n && body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? comp_import_subtree(c, tmp, b[0]) : -1;
-    if (tmp) nt_free(tmp);
-    if (x >= 0) { nt_arr_splice(nt, body, "body", 0, 0, &x, 1); hit = 1; }
+    hit |= sam_def_into(c, cls, t.p);
   }
   free(t.p);
   free(g.p);
   return hit;
 }
+/* Does the program copy an object by a clone, or name the method? */
+static int sam_clones(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, k) if (nt_name_is(nt, k, SYM_CLONE)) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, k) if (nt_str(nt, k, "value") && sp_streq(nt_str(nt, k, "value"), "clone")) return 1;
+  return 0;
+}
+/* The mark of accessor nm (`@__sp_sg_x`, the object itself) carried to a clone, as CRuby carries the singleton class:
+   by the initialize_clone that the class (cn, its node cls; a module: cn NULL) or one above it has, else by one
+   written into it, whose super runs what the class had before (a module's too). A dup keeps the original's mark, which is not its own. */
+static void sam_clone(Compiler *c, int cls, const char *cn, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *ch[SAM_CHAIN], *root = NULL, *in = NULL;
+  int mem = -1, nch = cn ? sam_chain(nt, cn, ch, &root, &mem) : 0, at = SAM_CHAIN, own = -1;
+  static const char *const roots[] = { "Object", "Struct", "Array", "Hash", "String", "Time", "Range", NULL };
+  if (cn && (!root || !(str_in(root, roots) || (core_method_vis(root, "full_message", 1, &in) == 1 && in && sp_streq(in, "Exception"))))) return;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sam_def_is(nt, d, "initialize_clone") || nt_ref(nt, d, "receiver") >= 0) continue;
+    int p = par[d];
+    while (p >= 0 && !nt_is_module_body_kind(nt_kind(nt, p))) p = par[p];
+    if (!cn) { if (p == cls) { own = d; break; } continue; }
+    const char *dn = sam_class_name(nt, p);
+    for (int i = 0; dn && i < nch && i <= at; i++) if (sp_streq(ch[i], dn)) { at = i; own = d; }
+  }
+  /* (a copy hook of a class under a native one takes no more) */
+  if (!cn) NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int s = nt_ref(nt, k, "superclass");
+    const char *sn = s >= 0 && nt_kind(nt, s) == NK_ConstantReadNode ? nt_str(nt, s, "name") : NULL;
+    if (sn && (sp_streq(sn, "StringIO") || sp_streq(sn, "StringScanner"))) return;
+  }
+  const char *o = "__sp_o";
+  if (own >= 0) {
+    int ps = nt_ref(nt, own, "parameters"), rn = 0;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+    o = rn == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
+    if (!o) return;
+  }
+  Buf t = {0};
+  buf_printf(&t, "def initialize_clone(%s, **__sp_kw)\n@__sp_sg_%s = self if @__sp_sg_%s.equal?(%s)\nsuper\nend\n", o, nm, nm, o);
+  if (own >= 0) sam_head(c, own, t.p);
+  else sam_def_into(c, cls, t.p);
+  free(t.p);
+}
 void mark_self_accessors(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, taken = 0, changed = 0, own_attr = 0;
+  int n0 = nt->count, taken = 0, changed = 0, own_attr = 0, clones = sam_clones(nt);
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     own_attr |= sam_def_is(nt, d, "attr_accessor") || sam_def_is(nt, d, "attr_reader") || sam_def_is(nt, d, "attr_writer");
   for (int id = 0; id < n0; id++) {
@@ -79294,9 +79453,16 @@ void mark_self_accessors(Compiler *c) {
     if (!mod) sam_chain(nt, cn, ch, &root, &mem);
     if (!mod && root && sp_streq(root, "Object") && sat_body(nt, id, v, 0) && taken++ < 32) continue;
     n = sat_body(nt, id, v, 1);
+    char marked[64] = {0};
     for (int i = 0; i < n; i++) {
-      if (v[i].vis != BVIS_PUBLIC || !sam_accessor(c, cls, mod ? NULL : cn, &v[i])) continue;
+      if (!sam_accessor(c, cls, mod ? NULL : cn, &v[i])) continue;
       any = 1;
+      if (clones) {
+        int seen = 0;   /* (attr_accessor's two share the mark) */
+        for (int j = 0; j < i; j++) seen |= marked[j] && sp_streq(v[j].name, v[i].name);
+        marked[i] = 1;
+        if (!seen) sam_clone(c, cls, mod ? NULL : cn, v[i].name);
+      }
       int x = nt_new_node(nt, "InstanceVariableWriteNode"), self = nt_new_node(nt, "SelfNode");
       char iv[256];
       snprintf(iv, sizeof iv, "@__sp_sg_%s", v[i].name);

@@ -1409,6 +1409,7 @@ typedef struct {
   int cmp_extended;     /* Comparable is on its singleton chain: `extend
                           Comparable` in a body, `include Comparable` in its
                           `class << self`, `K.extend(Comparable)` */
+  int enum_extended;    /* ...and Enumerable, the same ways */
   int enum_prepended;   /* its bodies `prepend Enumerable`: in front of the class itself */
   /* The attr_reader / attr_accessor names this class's own bodies declare,
      as against readers[], which also holds those a module it includes and a
@@ -2747,6 +2748,8 @@ static inline int comp_node_plain(const Compiler *c, int id) {
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
 extern int g_cmr_opt;
+void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept through such a loop: forgotten, */
+int psb_no_hold(Compiler *c);    /* and whether each still holds */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_drop_typed(Compiler *c);
@@ -2867,7 +2870,8 @@ int comp_lvw_first(Compiler *c, const char *name);
 int comp_mixes_in(Compiler *c, int m, int k, int prepends);   /* is module k m, or does m include it (prepends: or prepend it), through m's own mixins? */
 int comp_class_singleton_has_module(Compiler *c, int ci, int mod);
 int comp_class_singleton_has_comparable(Compiler *c, int ci);
-/* May `case k when M` (want: M's class, or -1 for Comparable; label: the
+int comp_class_singleton_has_enumerable(Compiler *c, int ci);
+/* May `case k when M` (want: M's class, -1 for Comparable or -2 for Enumerable; label: the
    `when` label's node) be answered by the class-match test of a Class
    value? 1 only where some class has want on its singleton chain, and each
    such class got it from an extend that has run, for certain, by the
@@ -3698,7 +3702,6 @@ int        send_family_defined_anywhere(Compiler *c, const char *name);   /* ana
    inference is past its optimistic stage with no element seen. */
 int        comp_ary_root(Compiler *c, int cid);
 int        comp_ary_is_array_proper(Compiler *c, int cid);
-int        comp_implicit_to_ary_mi(Compiler *c, int site, int op, int cid);
 int        comp_ty_ary_root(Compiler *c, TyKind t);
 int        comp_ty_arysub_array(Compiler *c, TyKind t);
 /* Which of a method's visibilities make a String subclass answer it as its own: an

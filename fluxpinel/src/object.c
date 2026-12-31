@@ -5864,6 +5864,8 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
   SP_GC_ROOT_RBVAL(src);
   SP_GC_ROOT_RBVAL(dst);
   FxClass *dg = fx_singleton_of(dst, 1);
+  fx_copy_vars(&dg->consts, &dg->nconsts, &dg->consts_cap, sg->consts, sg->nconsts);
+  fx_copy_autoloads(dg);
   /* the modules before the singleton class in its ancestry (prepended) and after it (included), in order */
   int n = 0, cap = 8, at = -1;
   FxClass **mods = malloc(sizeof *mods * (size_t)cap);
@@ -5879,12 +5881,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     fx_class_set_super(dg, sg->super);
     for (int i = n - 1; i > at; i--)
       if (!fx_class_inherits(sg->super, mods[i])) fx_include_module(dg, mods[i]);
-    for (int i = 0; i < sg->methods.n; i++) {
-      FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
-      if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
-      else c->owner = dg;
-      fx_table_put(&dg->methods, c);
-    }
+    fx_copy_methods(sg, dg, 0);
     fx_methods_gen++;
   } else if (at > 0) {
     /* CRuby's layout when the source singleton class has prepended modules: the clone's singleton class is empty
@@ -5896,12 +5893,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     /* otherwise an independent copy: the included modules (an include adds right after the class, so the last of
        them goes first) and the methods, each a copy owned by the new class */
     for (int i = n - 1; i > at; i--) fx_include_module(dg, mods[i]);
-    for (int i = 0; i < sg->methods.n; i++) {
-      FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
-      if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
-      else c->owner = dg;
-      fx_table_put(&dg->methods, c);
-    }
+    fx_copy_methods(sg, dg, 0);
   }
   free(mods);
   /* the ivars of the singleton class, a holder of their own */

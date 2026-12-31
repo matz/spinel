@@ -7430,10 +7430,10 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
 }
 
 /* Does an instance of class cid, or of one below it, answer the call `self.class`
-   at recv with a method `class` of the program's? */
+   at recv with a method `class` of the program's, or a reader? */
 static int own_class_method_below(Compiler *c, int recv, int cid) {
   for (int k = 0; k < c->nclasses; k++)
-    if ((k == cid || is_descendant(c, k, cid)) && call_target(c, recv, k, "class", 0, NULL) >= 0) return 1;
+    if ((k == cid || is_descendant(c, k, cid)) && call_answers(c, recv, k, "class", 0, NULL)) return 1;
   return 0;
 }
 /* See compiler.h */

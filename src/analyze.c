@@ -37362,9 +37362,13 @@ static void desugar_sclass_reader_self_recv(Compiler *c) {
     Scope *s = comp_scope_of(c, id);
     if (!s || !s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) continue;
     if (!comp_is_sg_reader(&c->classes[s->class_id], nm)) continue;
-    nt_set_self_receiver(ntm, id, nt_new_node(ntm, "SelfNode"));
+    if (cplan_sg_accessor_gone_at(c, id, s->class_id, nm)) continue;   /* (undefined: the call is method_missing's) */
+    int self = nt_new_node(ntm, "SelfNode");
+    if (self < 0) continue;
+    nt_set_self_receiver(ntm, id, self);
+    comp_grow_node_arrays(c);
+    c->nscope[self] = c->nscope[id];   /* (the class, not main: a builtin's name, `count`, is the reader's all the same) */
   }
-  if (ntm->count != nend) comp_grow_node_arrays(c);
 }
 /* A receiverless `instance_variable_get`/`_set`/`_defined?` inside an
    instance method operates on self; give it an explicit self receiver so it

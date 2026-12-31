@@ -7,6 +7,11 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_io.h"
+#include <ruby/io.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -1723,6 +1728,37 @@ static const char *required_id_name(ID id) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
+}
+int rb_io_mode(VALUE io) {
+    int saved = errno;
+    rb_check_type(io, T_FILE);
+    sp_File *file = sp_cext_rbval(io).v.p;
+    if (!file || file->stat_snap) rb_raise(rb_eTypeError, "expected IO");
+    int mode = sp_File_binmode_p(file) ? FMODE_BINMODE : 0;
+    if (sp_File_sync_p(file)) mode |= FMODE_SYNC;
+    int flags = file->mode ? sp_io_mode_open_flags(file->mode) : -1;
+    int fd = sp_io_fd_use(file);
+    if (flags < 0) flags = fcntl(fd, F_GETFL);
+    if (isatty(fd)) mode |= FMODE_TTY | FMODE_DUPLEX;
+    sp_io_fd_unuse(file);
+    if (flags >= 0) {
+        if ((flags & O_ACCMODE) != O_WRONLY) mode |= FMODE_READABLE;
+        if ((flags & O_ACCMODE) != O_RDONLY) mode |= FMODE_WRITABLE;
+        if (flags & O_APPEND) mode |= FMODE_APPEND;
+        /* A pipe writer uses "w" too, without creating or truncating a file. */
+        if (file->path) {
+            if (flags & O_CREAT) mode |= FMODE_CREATE;
+            if (flags & O_EXCL) mode |= FMODE_EXCL;
+            if (flags & O_TRUNC) mode |= FMODE_TRUNC;
+        }
+    }
+    if (file->is_sock) {
+        mode |= FMODE_DUPLEX;
+        if (file->shut & 1) mode &= ~FMODE_READABLE;
+        if (file->shut & 2) mode &= ~FMODE_WRITABLE;
+    }
+    errno = saved;
+    return mode;
 }
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }

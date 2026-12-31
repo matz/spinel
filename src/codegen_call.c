@@ -1251,9 +1251,9 @@ emit:;
     buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
                exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (_t%d->ie_cls != -1 && !(_t%d.tag == SP_TAG_OBJ && sp_class_le_ids(_t%d.cls_id, (int)_t%d->ie_cls - 1))) "
+    buf_printf(g_pre, "if (_t%d->ie_cls != -1 && _t%d->ie_cls != -3 && !(_t%d.tag == SP_TAG_OBJ && sp_class_le_ids(_t%d.cls_id, (int)_t%d->ie_cls - 1))) "
                "sp_raise_cls(\"NotImplementedError\", \"instance_eval of a proc spinel could not trace to the receiver's class\");\n",
-               tp, ts, ts, tp);
+               tp, tp, ts, ts, tp);
     Buf ref; memset(&ref, 0, sizeof ref);
     buf_printf(&ref, "(_t%d->ie_cls == -1 ? %s(_t%d, _t%d) : (_sp_ie_self = _t%d.v.p, _t%d))", tp, ie_bind_fn(nt, id), tp, ts, ts, tp);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
@@ -1281,12 +1281,8 @@ emit:;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
              exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
-  /* (a Proc reading its self at run time, a split call's block handed to
-     this method, ie_own_split_blocks: the receiver is bound as that self) */
-  int rs = c->an.ie_own_procs;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
-  if (rs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
+  buf_printf(g_pre, "if (_t%d->ie_cls != -1 && _t%d->ie_cls != -3 && ", tp, tp);
   /* (the object's own class: a method a subclass inherits runs the block its caller made for the subclass;
      an exception's struct holds no class id) */
   char oc[64];

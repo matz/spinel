@@ -10468,6 +10468,28 @@ static int uniq_compares_by_program(Compiler *c) {
   }
   return 0;
 }
+static const char *const OPEN_RANGE_WALKS[] = {
+  "with_index", "each_with_index",
+  "map", "collect", "select", "filter", "find_all", "reject", "sort_by", "uniq",
+  "any?", "all?", "none?", "one?", "zip",
+  "each_slice", "each_cons", "inject", "reduce", "sum", "find_index", NULL };
+/* The open sides (open_range_receiver) of the Range call `id` walks, where desugar_open_range_walk takes the call by its
+   own name, else 0. The other passes that list a Range's members leave it such a call, whichever of them comes to it
+   first. */
+static int open_range_walk_side(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), an = 0;
+  if (!nm || recv < 0 || !str_in(nm, OPEN_RANGE_WALKS + 2)) return 0;
+  call_args(nt, id, &an);
+  int lit_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+  /* (the predicates and find_index with a block, and inject with no seed, walk each already) */
+  int asks = is_quantifier(nm) || sp_streq(nm, "find_index");
+  if (enum_gathers(nm) ? an != 0 || !lit_blk : asks ? blk >= 0 : is_reduce_alias(nm) ? an == 0 : !lit_blk) return 0;
+  int open = open_range_receiver(c, recv);
+  if (sp_streq(nm, "uniq") && (open & 1) && uniq_compares_by_program(c)) return 0;
+  return open && range_walk_is_builtin(c, id) ? open : 0;
+}
 /* A walk of a Range literal with an open side, by a method that listed the
    members first, which such a Range has not:
    - (1..).map { } -> (1..).each { }, and so for select, reject and sort_by.
@@ -10481,21 +10503,16 @@ static int uniq_compares_by_program(Compiler *c) {
      with no begin raises each's TypeError. */
 int desugar_open_range_walk(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const WALKS[] = {
-    "map", "collect", "select", "filter", "find_all", "reject", "sort_by", "uniq",
-    "with_index", "each_with_index", "any?", "all?", "none?", "one?", "zip",
-    "each_slice", "each_cons", "inject", "reduce", "sum", "find_index", NULL };
   int changed = 0, n0 = nt->count;
-  int *calls, ncalls = an_calls_named_any(c, WALKS, n0, &calls);
+  int *calls, ncalls = an_calls_named_any(c, OPEN_RANGE_WALKS, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
-    int id = calls[q], an = 0;
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-    call_args(nt, id, &an);
     if (!nm || recv < 0) continue;
-    int lit_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
     if (sp_streq(nm, "with_index") || sp_streq(nm, "each_with_index")) {
+      int lit_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
       /* the blockless call the index counts for */
       recv = past_made_to_a(nt, recv);
       const char *in = recv >= 0 && nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
@@ -10511,14 +10528,9 @@ int desugar_open_range_walk(Compiler *c) {
       changed = 1;
       continue;
     }
-    int gathers = enum_gathers(nm);
-    /* (the predicates and find_index with a block, and inject with no seed, walk each already) */
-    int asks = is_quantifier(nm) || sp_streq(nm, "find_index");
-    if (gathers ? an != 0 || !lit_blk : asks ? blk >= 0 : is_reduce_alias(nm) ? an == 0 : !lit_blk) continue;
-    int open = open_range_receiver(c, recv);
-    if (sp_streq(nm, "uniq") && (open & 1) && uniq_compares_by_program(c)) continue;
-    if (!open || !range_walk_is_builtin(c, id)) continue;
-    if (gathers && (open & 1)) nt_node_set_str(nt, id, "name", "each");
+    int open = open_range_walk_side(c, id);
+    if (!open) continue;
+    if (enum_gathers(nm) && (open & 1)) nt_node_set_str(nt, id, "name", "each");
     else if (an_interpose_recv_call(c, id, "each", -1) < 0) continue;
     changed = 1;
   }
@@ -32381,6 +32393,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        arm (sp_range_minmax_poly): the hop built the whole member array to
        read two numbers, and an end written as a Float was truncated */
     if (rt == TY_RANGE && sp_streq(nm, "minmax") && nt_ref(nt, id, "block") < 0) continue;
+    if (open_range_walk_side(c, id)) continue;
     /* A one-sided Range cannot become an array at all, and find / detect
        have their own walk from the bounded end: routing them through to_a
        turned a working search into a RangeError (#3863). The other names

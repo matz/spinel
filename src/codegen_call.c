@@ -24417,7 +24417,7 @@ static void emit_call_asked(Compiler *c, int id, Buf *b) {
 
 /* Is node n a Bignum pointer that can be NULL, a nil? */
 int bigint_node_may_nil(Compiler *c, int n) {
-  if (n < 0) return 0;
+  if (n < 0 || view_nil_tested_mode(c, n) == 1) return 0;
   Repr r = repr_of(c, n);
   return r.big && r.may_nil && nn_bigint_can_be_nil(c->nt, n);
 }

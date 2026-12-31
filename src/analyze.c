@@ -12929,8 +12929,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
   /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
-  if (ek == NK_SymbolNode || nt_safe_nav(nt, id) || nt_int(nt, id, "stp_poly_else", 0) ||
+  if (ek == NK_SymbolNode || nt_int(nt, id, "stp_poly_else", 0) ||
       nt_int(nt, id, "dyn_arm", 0) || infer_type(c, ex) != TY_POLY) return 0;
+  int safe = nt_safe_nav(nt, id);   /* (`v&.to_proc`: nil is no Symbol, and the other arm's `&.` answers it) */
   if (psb_parent_block_arg(nt, id) >= 0) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (what no local holds is desugar_poly_symbol_to_proc's, whose procs each keep their own Symbol) */
   if (ek != NK_LocalVariableReadNode && an_program_symbol_in_value(c)) return 0;
@@ -12982,6 +12983,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   int tp = te_call(nt, rds[2], "to_proc", -1, -1);
   nt_node_set_int(nt, tp, "stp_poly_else", 1);
   if (blind) nt_set_send_blind(nt, tp, 1);
+  if (safe) nt_set_safe_nav(nt, tp, 1);
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
   int ifn = els;
@@ -30788,6 +30790,21 @@ static void psb_pip_add_lambda(Compiler *c, struct PsbIndex *ix, int made, int b
   PsbBinder b = { c->nt, c, ix, made, -1, PSB_OF_CALL };
   psb_bind_params(&b, blk, 0, 0);
 }
+/* The name, receiver and arguments of a call. One desugar_builtin_enum_calls moved onto its builtin's copy,
+   `__enum_each_with_index__N(recv, ...)`, goes by the name it had (written to nb) */
+static const char *psb_call_parts(const NodeTable *nt, int call, char *nb, size_t cap, int *recv, const int **av, int *an) {
+  const char *cn = nt_str(nt, call, "name");
+  *recv = nt_ref(nt, call, "receiver");
+  *av = nt_call_args(nt, call, an);
+  if (!cn || *recv >= 0 || strncmp(cn, "__enum_", 7) != 0) return cn;
+  const char *sep = strstr(cn + 7, "__");
+  if (!sep || *an < 1 || (size_t)(sep - cn - 7) >= cap) return NULL;
+  memcpy(nb, cn + 7, (size_t)(sep - cn - 7)); nb[sep - cn - 7] = 0;
+  *recv = (*av)[0];
+  (*av)++;
+  --*an;
+  return nb;
+}
 static void psb_pip_add(Compiler *c, struct PsbIndex *ix, int call, int blk) {
   static const char *const items[] = { "each", "each_pair", "map", "collect", "flat_map", "collect_concat", "filter_map", "find",
     "detect", "find_all", "find_index", "partition", "group_by", "sort_by", "sort_by!", "min_by", "max_by", "each_entry",
@@ -30795,18 +30812,10 @@ static void psb_pip_add(Compiler *c, struct PsbIndex *ix, int call, int blk) {
     "collect!", "cycle", "chunk_while", "slice_when", "tally_by", "to_set", "index", "rindex", NULL };
   static const char *const firsts[] = { "select", "filter", "reject", "select!", "filter!", "reject!", "keep_if", "delete_if", NULL };
   const NodeTable *nt = c->nt;
-  const char *cn = nt_str(nt, call, "name");
-  int recv = nt_ref(nt, call, "receiver");
   char nb[64];
-  /* a call desugar_builtin_enum_calls moved onto its builtin's copy,
-     `__enum_each_with_index__N(recv, ...)`, by the name it had */
-  int an = 0; const int *av = nt_call_args(nt, call, &an);
-  if (cn && recv < 0 && strncmp(cn, "__enum_", 7) == 0) {
-    const char *sep = strstr(cn + 7, "__");
-    if (!sep || an < 1 || (size_t)(sep - cn - 7) >= sizeof nb) return;
-    memcpy(nb, cn + 7, (size_t)(sep - cn - 7)); nb[sep - cn - 7] = 0;
-    cn = nb; recv = av[0]; av++; an--;
-  }
+  int recv, an;
+  const int *av;
+  const char *cn = psb_call_parts(nt, call, nb, sizeof nb, &recv, &av, &an);
   if (!cn || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return;
   if ((recv < 0 && (sp_streq(cn, "lambda") || sp_streq(cn, "proc"))) ||
       (sp_streq(cn, "new") && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Proc"))) {
@@ -30818,7 +30827,14 @@ static void psb_pip_add(Compiler *c, struct PsbIndex *ix, int call, int blk) {
   psb_bind_params(&y, blk, 0, 0);
   if (recv < 0) return;
   PsbBinder b = { nt, c, ix, call, recv, PSB_OF_VALUE };
-  if (str_in(cn, items)) psb_bind_params(&b, blk, PS_ITEM, PS_ITEM);
+  /* (over an Enumerator the block of `&:sym` takes a step's values as one Array: `{ |__spa| x = __spa[0]; ... }`) */
+  const char *view = nt_str(nt, recv, "enum_yield_view");
+  if (view && sp_streq(view, "args") && (str_in(cn, items) || str_in(cn, firsts))) {
+    int ps = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters"), rn = 0;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+    if (rn == 1) psb_bind_add(&b, rq[0], 0, 1);
+  }
+  else if (str_in(cn, items)) psb_bind_params(&b, blk, PS_ITEM, PS_ITEM);
   else if (str_in(cn, firsts)) psb_bind_params(&b, blk, PS_FIRST, PS_ITEM);
   else if (sp_streq(cn, "each_value") || sp_streq(cn, "transform_values") || sp_streq(cn, "transform_values!"))
     psb_bind_params(&b, blk, PS_ELEM, PS_ELEM);
@@ -31492,7 +31508,7 @@ static void psb_collect_named(Compiler *c, const char *name, int elems, PsbSyms 
 
 /* The builtins that answer a part of the receiver, or a container of its parts: the part of the receiver at the path
    elems of call node's answer */
-static void psb_collect_container(Compiler *c, int node, const char *nm, int elems, PsbSyms *s, int depth) {
+static void psb_collect_container(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   static const char *const elem[] = { "[]", "sample", "fetch", "at", "delete", "delete_at", "dig", NULL };
   static const char *const item[] = { "first", "last", "pop", "shift", "find", "detect", "min", "max", "min_by", "max_by", NULL };
   /* the same container (and the same value, `v.tap { }`) */
@@ -31505,9 +31521,11 @@ static void psb_collect_container(Compiler *c, int node, const char *nm, int ele
   static const char *const walk[] = { "each", "each_pair", "map", "collect", "flat_map", "filter_map", "each_entry", "reverse_each",
     "select", "filter", "reject", "partition", "group_by", "sort_by", "lazy", NULL };
   const NodeTable *nt = c->nt;
-  int rv = nt_ref(nt, node, "receiver"), an = 0, st = elems & 15, in = elems >> 4;
-  const int *av = nt_call_args(nt, node, &an);
-  if (rv < 0) return;
+  char nb[64];
+  int rv, an, st = elems & 15, in = elems >> 4;
+  const int *av;
+  const char *nm = psb_call_parts(nt, node, nb, sizeof nb, &rv, &av, &an);
+  if (!nm || rv < 0) return;
   if (str_in(nm, elem)) {
     int in_all = ps_cat(PS_ELEM, elems);
     for (int k = 1; k < an && sp_streq(nm, "dig") && in_all > 0; k++) in_all = ps_cat(PS_ELEM, in_all);
@@ -31524,8 +31542,13 @@ static void psb_collect_container(Compiler *c, int node, const char *nm, int ele
   }
   else if (str_in(nm, list) && (an || !str_in(nm, item))) psb_collect(c, rv, ps_cat(PS_ITEM, in), s, depth + 1);
   else if (str_in(nm, walk) && nt_ref(nt, node, "block") < 0) psb_collect(c, rv, elems, s, depth + 1);
-  else if (sp_streq(nm, "values") || sp_streq(nm, "values_at")) psb_collect(c, rv, ps_cat(PS_ELEM, in), s, depth + 1);
-  else if (sp_streq(nm, "keys")) psb_collect(c, rv, ps_cat(PS_KEY, in), s, depth + 1);
+  else if (sp_streq(nm, "values") || sp_streq(nm, "values_at") || (sp_streq(nm, "each_value") && nt_ref(nt, node, "block") < 0))
+    psb_collect(c, rv, ps_cat(PS_ELEM, in), s, depth + 1);
+  else if (sp_streq(nm, "keys") || (sp_streq(nm, "each_key") && nt_ref(nt, node, "block") < 0)) psb_collect(c, rv, ps_cat(PS_KEY, in), s, depth + 1);
+  /* Arrays of items: `a.each_slice(2)`, `a.partition { }` */
+  else if (sp_streq(nm, "partition") || ((sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons")) && nt_ref(nt, node, "block") < 0)) {
+    if (st != PS_KEY && (in & 15)) psb_collect(c, rv, ps_cat(PS_ITEM, in >> 4), s, depth + 1);
+  }
   /* pairs: `a.zip(b)`, `a.each_with_index` */
   else if (sp_streq(nm, "zip") || (sp_streq(nm, "each_with_index") && nt_ref(nt, node, "block") < 0)) {
     int at = in & 15;
@@ -31737,7 +31760,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     /* a send by a run-time name: whatever the method the name picks answers, a Symbol a Hash holds
        (`h.public_send(name, :x)`, name :fetch), or an Array of them (name :instance_methods) */
     if (!s->spec && psb_runtime_named_send(nt, node)) s->dyn = 1;
-    if (nm) psb_collect_container(c, node, nm, elems, s, depth);
+    if (nm) psb_collect_container(c, node, elems, s, depth);
     if (nm) psb_collect_mapped(c, node, nm, elems, s, depth);
     if (nm && psb_builtin_symbol(c, node, nm, elems)) { if (!s->spec) s->dyn = 1; return; }
     /* a Proc's or a Method's call (`b ? b.call : :swapcase`): what its body answers, which the walk does not follow,
@@ -32631,7 +32654,7 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || !sp_streq(nm, "to_proc") || recv < 0 || nt_ref(nt, id, "arguments") >= 0 ||
-        nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+        nt_ref(nt, id, "block") >= 0) continue;
     if (infer_type(c, recv) != TY_POLY ||
         (nt_kind(nt, recv) == NK_LocalVariableReadNode && !an_local_from_symbol_entry(c, recv, &se))) continue;
     /* (not a call in a defined? operand, a chain's receiver included:
@@ -39102,7 +39125,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_class_value_eval_blocks, ANPF_NONE),  /* c.instance_eval { cm; @civ } on a Class value -> self.cm; self.instance_variable_get(:@civ) */
   FP_MUT(desugar_main_singleton_calls, ANPF_NONE),  /* `to_s` on main: its singleton's, the builtin's */
   FP_TREE(desugar_bare_attr_method_obj),  /* method(:attr) in an instance method -> self.method(:attr) */
-  FP_TREE(desugar_bare_object_reopen_calls),  /* Object reopened: `helper` -> `self.helper` */
+  FP_MUT(desugar_bare_object_reopen_calls, ANPF_NONE),  /* Object reopened: `helper` -> `self.helper` */
   FP_MUT(desugar_bare_reopen_override_calls, ANPF_NONE),  /* reopened Array: `me` -> `self.me` */
   FP_TREE(desugar_descendant_reader_calls),
   FP_MUT(desugar_owned_require_loads, ANPF_NONE),  /* require(k) in a class with its own require -> the call */

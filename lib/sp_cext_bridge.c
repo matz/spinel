@@ -293,6 +293,7 @@ static sp_cext_data *data_object(VALUE object) {
 }
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {
+    rb_check_type(klass,T_CLASS);
     if(!strcmp(class_name(klass),"Object"))return sp_cext_value(sp_cext_plain_object_new());
     sp_RbVal value=sp_cext_rbval(klass);
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
@@ -726,6 +727,7 @@ VALUE rb_ary_each(VALUE ary) {
     return ary;
 }
 VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
+void rb_gc(void) { sp_gc_collect_request(); }
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;
 static size_t permanent_n,permanent_cap;

@@ -10124,14 +10124,9 @@ SP_UNUSED static SP_O0_INLINE void sp_ivar_frozen_check(sp_RbVal o) {
 SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
   if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
-static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
-  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
-    sp_bool ok = FALSE;
-    sp_RbVal a[2] = { sp_box_sym(k), v };
-    sp_ext_object_fn(o, "instance_variable_set", 2, a, &ok);
-    if (ok) return v;
-  }
-  sp_bivar_frozen_check(o);
+/* The map's part of sp_bivar_set. Marshal.load restores through it, onto an
+   object which `freeze: true` may already have frozen. */
+static SP_O0_INLINE sp_RbVal sp_bivar_store(sp_RbVal o, sp_sym k, sp_RbVal v) {
   const void *key = sp_bivar_key(o);
   if (!key)
     sp_raise_cls("NotImplementedError",
@@ -10141,7 +10136,11 @@ static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   /* a new name of a program object is placed after the declared ivars set so far (its cut), which the class's
      function counts (sp_bivar_nstatic_fn) */
   sp_int cut = -1;
-  if (sp_bivar_nstatic_fn && o.tag == SP_TAG_OBJ && !sp_bivar_defined(o, k)) cut = sp_bivar_nstatic_fn(o.v.p, o.cls_id);
+  if (sp_bivar_nstatic_fn && o.tag == SP_TAG_OBJ && !sp_bivar_defined(o, k)) {
+    /* (a boxed subclass of a builtin carries the builtin's id) */
+    int id = o.cls_id < 0 && sp_bsub_cls_fn ? sp_bsub_cls_fn(o) : o.cls_id;
+    cut = sp_bivar_nstatic_fn(o.v.p, id);
+  }
   /* (the table is made and written under the tables' lock: two threads
      setting two names on one object each keep theirs, #12254) */
   sp_ivtbl_tables_lock();
@@ -10155,6 +10154,16 @@ static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   if (cut >= 0) sp_SymPolyHash_set(t, sp_bivar_marker_of(k), sp_box_int(cut));
   sp_ivtbl_tables_unlock();
   return v;
+}
+static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a[2] = { sp_box_sym(k), v };
+    sp_ext_object_fn(o, "instance_variable_set", 2, a, &ok);
+    if (ok) return v;
+  }
+  sp_bivar_frozen_check(o);
+  return sp_bivar_store(o, k, v);
 }
 /* Object#dup / #clone: the copy takes the original's ivars */
 static SP_O0_INLINE void sp_bivar_copy(sp_RbVal from, sp_RbVal to) {
@@ -12997,6 +13006,7 @@ static SP_O0_INLINE const char *sp_file_join_vals(sp_RbVal *vals, int n) {
 }
 /* Issue #892: File.dirname / File.extname / Dir.pwd. */
 const char *sp_file_dirname(const char *path);
+const char *sp_file_dirname_level(const char *path, sp_int level);
 /* sp_file_extname: moved to lib/sp_cold.c */
 const char *sp_file_extname(const char *path);
 const char *sp_dir_pwd(void);
@@ -15623,7 +15633,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, cons
    handle can change under the hold (`s.concat(s, s)` reads s after the first
    append grew it) */
 static inline const char *sp_strface_bc_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_dup(s);
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }

@@ -1684,6 +1684,7 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
         return rb_class_new(argc ? args[0] : rb_cObject);
     return dispatch(0, name, receiver, argc, args, NULL);
 }
+VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NULL); }
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {

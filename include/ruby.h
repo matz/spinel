@@ -455,6 +455,7 @@ VALUE sp_cext_struct_get(VALUE, int);
 #define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield_splat(VALUE);
 VALUE rb_yield_block(VALUE, VALUE, int, const VALUE *, VALUE);
+VALUE rb_each(VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);

@@ -530,6 +530,7 @@ int rb_block_given_p(void) { DENIED("rb_block_given_p"); }
 VALUE rb_block_proc(void) { DENIED("rb_block_proc"); }
 VALUE rb_yield_splat(VALUE v) { (void)v;DENIED("rb_yield_splat"); }
 VALUE rb_yield_block(VALUE v,VALUE d,int n,const VALUE *a,VALUE b) { (void)v;(void)d;(void)n;(void)a;(void)b;DENIED("rb_yield_block"); }
+VALUE rb_each(VALUE v) { (void)v;DENIED("rb_each"); }
 VALUE rb_yield(VALUE v) { (void)v;DENIED("rb_yield"); }
 VALUE rb_yield_values(int n,...) { (void)n;DENIED("rb_yield_values"); }
 VALUE rb_yield_values2(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_yield_values2"); }

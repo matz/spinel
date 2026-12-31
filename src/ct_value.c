@@ -345,6 +345,17 @@ static const struct { const char *name; int argc; MvOp op; } mv_ops[] = {
   { "split", 1, MVOP_SPLIT }, { "dup", 0, MVOP_DUP }, { "index", 1, MVOP_INDEX }, { "find_index", 1, MVOP_INDEX }, { "count", 0, MVOP_COUNT },
 };
 
+int mv_call_index(const char *name, size_t len) {
+  static const char *const subs[] = { "sub", "gsub" };
+  int n = (int)(sizeof mv_ops / sizeof mv_ops[0]);
+  _Static_assert(sizeof mv_ops / sizeof mv_ops[0] + 2 <= MV_CALL_NAMES, "a number for each name");
+  for (int i = 0; i < n + 2; i++) {
+    const char *s = i < n ? mv_ops[i].name : subs[i - n];
+    if (strlen(s) == len && memcmp(s, name, len) == 0) return i;
+  }
+  return -1;
+}
+
 /* r's elements joined, with sep between them (NULL: none); 0 for a nested
    Array, which CRuby flattens, and for a Hash, which CRuby spells with
    Hash#to_s (mv_to_s writes nothing for one) */

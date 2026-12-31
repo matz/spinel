@@ -1,0 +1,12 @@
+[[3, 3]]
+[1, 1]
+[2, 2]
+[[:A1, :A1]]
+[:a, :b, :c]
+[:a, :b, :c]
+[:a, :b, :c]
+[:c]
+[2, 4]
+[2, 4]
+[7]
+undefined method 'nothing' for class 'Module'

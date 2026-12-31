@@ -5291,6 +5291,8 @@ void register_locals(Compiler *c) {
       if (nm) {
         LocalVar *lv = scope_local_intern(comp_scope_of(c, id), nm);
         if (k == NK_LocalVariableOrWriteNode) lv->or_written = 1;
+        /* (a type clone's own $_ too, whose name the clone's nodes keep) */
+        if (nm[0] == '_' && !lv->is_lastline) lv->is_lastline = (unsigned char)ll_is_frame_local(nt, id);
       }
     }
     const char *dl = nt_str(nt, id, "dead_locals");
@@ -7171,7 +7173,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
      another frame is another variable's, and a `def $_.m` at the top level
      and one in a method each trace their own frame's one `new` */
   const int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? nt_parents_pin(nt) : NULL;
-  int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
+  int ll_frame = ll_par ? ll_frame_def(c, nt, ll_par, use) : -1;
   for (int kd = 0; kd < NK__COUNT; kd++) {
     NodeKind k = (NodeKind)kd;
     int ivar_call = bk == SG_IVAR && k == NK_CallNode;
@@ -7184,7 +7186,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
         if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
         continue;
       }
-      if (ll_par && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
+      if (ll_par && ll_frame_def(c, nt, ll_par, w) != ll_frame) continue;
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, name)) continue;
       if (bk == SG_LOCAL && comp_scope_of(c, w) != owner_scope) continue;
@@ -25148,9 +25150,10 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         BcMod *m = bc_mod(b, cn, 1);
         if (!m->super) m->super = sp_xstrdup(other);
       }
-      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
+      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_prepend") || sp_streq(nm, "__cext_extend")) {
         /* (Object's includes are the top level's, which the lookup keys "", as `class Object; include M; end` does) */
-        BcMod *m = bc_mod(b, sp_streq(nm, "__cext_include") && sp_streq(cn, "Object") ? "" : cn, 1);
+        BcMod *m = bc_mod(b, !sp_streq(nm, "__cext_extend") && sp_streq(cn, "Object") ? "" : cn, 1);
+        if (sp_streq(nm, "__cext_prepend")) m->prepends = 1;
         if (sp_streq(nm, "__cext_extend")) { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = sp_xstrdup(other); }
         else { m->inc = sp_xrealloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = sp_xstrdup(other); }
       }

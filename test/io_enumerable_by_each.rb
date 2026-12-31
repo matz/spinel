@@ -1,6 +1,7 @@
 # Enumerable's methods on a File walk the lines its each reads from where
 # the handle is, on a typed handle and on a boxed one
-path = "/tmp/sp_io_enum_#{Process.pid}.txt"
+require "tmpdir"
+path = File.join(Dir.tmpdir, "sp_io_enum_#{Process.pid}.txt")
 File.write(path, "a\nb\nc\n")
 def typed(path) = File.open(path)
 def boxed(path) = [File.open(path), 1].first

@@ -531,12 +531,19 @@ typedef struct {
   CgCtorBlock   ctor_block;
 } CgFnState;
 
+/* The empty `**h` of the call being emitted (kw_lone_on), of which a `**k` it binds is a copy still */
+typedef struct {
+  const char *left;  /* the local that holds the one the call left out (split_kwsplat_calls), or NULL */
+  int call;          /* that call */
+  int drops;         /* a method CRuby writes in C is between (Method#call, public_send, instance_exec): it drops an empty one */
+} CgKwCall;
 typedef struct {
   int ie_poly_node;
   int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
+  CgKwCall kwc;
   int one_elem_raw;
   int poly_new_skip;
   int sock_name;         /* boxed temp of the name of the lookup on Socket whose table has been asked, or 0 (emit_sock_const_lookup) */
@@ -1000,10 +1007,9 @@ int block_of_body(Compiler *c, int body);
 
 /* When set inside a loop-as-expression, BreakNode assigns its value here. */
 /* Valued-break-from-block state (see codegen_util.c). */
-/* A block operation reached through a boxed Array (emit_face_arm): the
-   receiver node, the temp holding the box, and whether the emitter ran the
-   loop on the box itself (emit_array_filter_loop), so nothing is written
-   back from the poly copy. */
+/* The boxed receiver and its temp in emit_face_arm. Hash fetches keep
+   the original receiver for KeyError. An Array loop that works on the
+   box itself sets used to skip writing back the copy. */
 typedef struct { int recv, box, used; } CgFaceLive;
 extern CgFaceLive g_face_live;
 /* When set, tail positions assign to this var instead of `return`ing
@@ -1811,6 +1817,8 @@ int kwrest_any_key(Compiler *c, const Scope *m);
    temp of the hash `m`'s `**kwrest` is (sp_SymPolyHash, or sp_PolyPolyHash
    when kwrest_any_key); returns the temp id. */
 int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp, TyKind ds_hash_type, int argsNode);
+char *emit_kw_left_text(Compiler *c);
+void emit_kw_left_out(Compiler *c, Scope *m, int any, int dst, Buf *b);
 /* The `unknown keyword` raise for a call's keyword hash, the last of its
    arguments `argv`, into `m`, once those have run (emit_call_arity_check). */
 int emit_unknown_kwarg_raise(Compiler *c, Scope *m, const int *argv, int argc);
@@ -2020,7 +2028,7 @@ void emit_proc_arg_boxed(Compiler *c, TyKind at, const char *tn, int hold, Buf *
 int call_args_need_spread(const NodeTable *nt, const int *argv, int argc);
 int emit_spread_args(Compiler *c, const int *argv, int argc);
 int emit_spread_args_kw(Compiler *c, const int *argv, int argc, char *kwpos, size_t kwsz);
-int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag);
+int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag, int none);
 void emit_lowered_yield(Compiler *c, int id, Buf *b);
 void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, Buf *b);
 /* Unbox the boxed proc result (_sp_proc_poly_ret) to a call's inferred type. */
@@ -2157,6 +2165,9 @@ void ucall_arm_pop(void);
 void ucall_report(Compiler *c);
 /* --plan-check: codegen emitted the call node id (whatever it bound) */
 void ucall_emitted(int id);
+/* --plan-check: save/rollback non-probe ucall_emitted marks across EmitUnitState unwinds */
+int ucall_emitted_mark(void);
+void ucall_emitted_rollback(int mark);
 /* --plan-check: codegen emitted the visibility refusal for node id */
 void ucall_refused(int id);
 /* how deep emit_inline_call_x is in spliced bodies (codegen_iter.c) */
@@ -2182,7 +2193,9 @@ int mixin_reads_maybe_absent(Compiler *c, int id);
 /* a copy hook that takes `*` alone, and the Array it is handed the original in */
 int init_copy_takes_star(const Scope *m);
 void init_copy_star_arg(const char *boxed, char *out, size_t n);
-int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b);
+int data_with_by_class(Compiler *c, int k);
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, int freeze, Buf *b);
+int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
 int pattern_is_str_obj(Compiler *c, int node);
@@ -3324,6 +3337,7 @@ int view_push_proc_params(Compiler *c, int block, int pn);
 int view_proc_params(const Compiler *c, int block);
 int view_push_dedit_open(Compiler *c, int id);
 int view_push_sn_hide(Compiler *c, int id);
+int view_push_ref(Compiler *c, int id, const char *key, int child);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */
@@ -3434,7 +3448,9 @@ int ext_sub_ahead(Compiler *c, int recv);
 int ext_sub_receiver_now(Compiler *c, int recv);
 int ext_sub_class_views(Compiler *c, int id, int recv, int *views);
 int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b);
-void emit_ext_kw_class(TyKind dt, int dst, TyKind st, const char *src, Buf *b);
+int kw_lone_on(const Compiler *c);
+void emit_kw_lone_copy(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b);
+void emit_kw_lone_merge(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b);
 int emit_ext_sub_literal_max(Compiler *c, int id, Buf *b);
 static inline int ext_classes_on(void) { return g_ext_classes && *g_ext_classes; }
 int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b);
@@ -3521,6 +3537,12 @@ const char *view_held_text(int node);
    lives. Called by the binder that rooted it, right after view_bind_temp.
    Only a ran-first slot takes it. */
 void view_hold(int slot);
+/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
+/* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
+   Array operand x ran into, binding x to it from g_argov mark start. */
+const char *splat_copy_fn(TyKind at);
+void emit_splat_copy(Compiler *c, int x, int start);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
 static inline void emit_argov_handle(int slot, Buf *b) {
   const char *t = g_argov.text[slot];

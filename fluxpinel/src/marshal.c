@@ -118,7 +118,7 @@ static int fx_marshal_set_load(sp_RbVal into, const sp_PolyArray *a) {
     FX_HOOKED({
       fx_ivar_set(into, sp_sym_intern("@ident"), sp_box_bool(1));
       fx_ivar_set(into, sp_sym_intern("@index"), sp_box_nil());
-      fx_ivar_set(into, sp_sym_intern("@hashes"), sp_box_poly_array(sp_PolyArray_new()));
+      fx_ivar_set(into, sp_sym_intern("@hashes"), sp_box_nil());
     });
   }
   const FxMethod *join = fx_find_method(fx_set_base(fx_class_of(into)), sp_sym_intern("join_member"));

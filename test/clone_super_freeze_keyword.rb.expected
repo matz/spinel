@@ -1,0 +1,26 @@
+[false, true, false, true, [3]]
+[false, true, false, true, [3]]
+[true, false]
+[false, true, false]
+[false, true, false]
+[[9], [3]]
+[[ArgumentError, "unexpected value for freeze: Integer"]]
+[[ArgumentError, "unknown keyword: :foo"]]
+[false, true]
+[[3, 0], [4, 0], [3, 0], true]
+[[nil], [nil], [false], [true]]
+[Pt, Pt, [false, true, false]]
+[S2, S2, [false, true, false]]
+[Ar, Ar, [false, true, false]]
+[Mk, Mk, [false, true, false]]
+[Ex, Ex, [false, true, false]]
+true
+false
+1
+1
+[1]
+#<struct Rc x=[5, 0, 1]>
+true
+false
+#<data Dt x=1>
+true

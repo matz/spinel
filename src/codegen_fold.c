@@ -1045,7 +1045,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "transform_keys") && !sp_streq(name, "transform_values"))) return 0;
+  if (!name || (!is_hash_transform(name))) return 0;
   int keys = sp_streq(name, "transform_keys");
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
@@ -1721,7 +1721,7 @@ int block_tail_is_unresolved(Compiler *c, int node) {
   Repr rr2 = repr_of(c, r);
   TyKind rt2 = rr2.as_ty;
   /* (the builtin tap or itself of one answers that one: `a.nope.tap { }`) */
-  if (rt2 == TY_UNKNOWN && rr2.kind != RK_BOXED && (sp_streq(nm, "tap") || sp_streq(nm, "itself")) &&
+  if (rt2 == TY_UNKNOWN && rr2.kind != RK_BOXED && (is_tap_name(nm) || is_itself_name(nm)) &&
       !diag_user_defines(c, node, nm))
     return block_tail_is_unresolved(c, r);
   if (rt2 == TY_UNKNOWN || rr2.kind == RK_BOXED) return 0;
@@ -2095,7 +2095,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = view_call_name(c, id);
-  if (!name || (!sp_streq(name, "gsub") && !sp_streq(name, "sub"))) return 0;
+  if (!name || (!is_substitution(name))) return 0;
   int once = sp_streq(name, "sub");
   int recv = nt_ref(nt, id, "receiver");
   Repr recv_r = repr_of(c, recv);
@@ -2274,6 +2274,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      since it was written; the subject never was (#4369's rule, at the one site
      that walks a STRING rather than an array). */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new_empty_like(_t%d); SP_GC_ROOT(_t%d);\n", tout, ts, tout);
   /* (one representation: when the program reads the match registers, every
      turn's match keeps its target, sp_re_set_captures, and a live payload
      is kept as a copy; the subject is kept once here, not copied per match,
@@ -2283,7 +2284,6 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* the SUBJECT's length bounds the scan, and strlen stops at an embedded
      NUL: `"a\0b".gsub(/./m) { }` walked one character and stopped. */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tslen, ts);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new(\"\"); _t%d->binary = sp_str_is_binary(_t%d); SP_GC_ROOT(_t%d);\n", tout, tout, ts, tout);
   /* `$~` is each turn's match inside the block and the last one after the
      call, or nil when nothing matched: the registers start cleared, every
      match sets them, and the miss that ends the loop leaves them alone
@@ -2557,7 +2557,7 @@ int emit_sum_of_map_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int map = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
-  if (!name || !sp_streq(name, "sum") || nt_ref(nt, id, "block") >= 0 || args >= 0 ||
+  if (!name || !is_sum_name(name) || nt_ref(nt, id, "block") >= 0 || args >= 0 ||
       map < 0 || nt_kind(nt, map) != NK_CallNode || !nt_int(nt, map, "sum_map", 0)) return 0;
   int recv = nt_ref(nt, map, "receiver");
   int block = resolve_forwarded_block(c, nt_ref(nt, map, "block"));
@@ -2865,7 +2865,7 @@ static int chunk_key_int_fold(Compiler *c, int block, int key, int keeps_boxed, 
 int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "inspect")) return 0;
+  if (!name || !is_inspect_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   int materialized = nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_TO_A);
@@ -3193,7 +3193,7 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
 int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "to_a")) return 0;
+  if (!name || !is_to_a_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
@@ -3276,7 +3276,7 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
 int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "first") && !sp_streq(name, "take"))) return 0;
+  if (!name || (!is_first_or_take(name))) return 0;
   /* a program's own Enumerator#first / #take runs instead of the bounded fold */
   if (comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) >= 0) return 0;
   int ac; const int *av = nt_call_args(nt, id, &ac);
@@ -3718,7 +3718,7 @@ int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
 int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "inspect")) return 0;
+  if (!name || !is_inspect_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   /* allow an intervening .to_a */
@@ -3885,7 +3885,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "step")) return 0;
+  if (!name || !is_step_call(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   TyKind rt = repr_as_ty(c, recv);
@@ -4155,8 +4155,8 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     int symarg = (sym_node >= 0) ? sym_node : argv[argc - 1];
     int rinit = (init >= 0) ? init : ((block < 0 && argc == 2) ? argv[0] : -1);
     int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp, tsy = ++g_tmp;
-    const char *boxfn = et == TY_INT ? "sp_box_int" : et == TY_FLOAT ? "sp_box_float"
-                      : et == TY_STRING ? "sp_box_str_new" : NULL;
+    const char *boxfn = et == TY_STRING ? "sp_box_str_new" : NULL;
+    int num = ty_is_int_or_float(et);
     buf_printf(b, "({ sp_%sArray *_t%d = ", k, ta); emit_expr(c, recv, b);
     /* The receiver temp has to be a GC root for the whole fold: the boxed seed
        allocates before the loop and every sp_poly_binop_sym allocates inside
@@ -4176,20 +4176,24 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     if (rinit < 0) {
       buf_printf(b, "if (_t%d > 0) _t%d = ", tn, tacc);
       char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, 0", ta);
-      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd);
+      if (num) buf_printf(b, "sp_%sArray_box_elem(_t%d, 0)", k, ta);
+      else if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd);
+      else buf_puts(b, rd);
       buf_puts(b, "; ");
     }
     buf_printf(b, "for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = sp_poly_binop_sym(_t%d, _t%d, ",
                ti, rinit < 0, ti, tn, ti, tacc, tacc, tsy);
     { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", ta, ti);
-      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd); }
+      if (num) buf_printf(b, "sp_%sArray_box_elem(_t%d, _t%d)", k, ta, ti);
+      else if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd);
+      else buf_puts(b, rd); }
     buf_printf(b, "); _t%d; })", tacc);
     return 1;
   }
   if (!op) return 0;
 
   const char *ifn = (et == TY_INT) ? int_arith_fn(op) : NULL;
-  /* bitwise ops on integers: &, |, ^, <<, >> -- use operator directly */
+  /* Shifts use the same count checks as the binary operators. */
   int int_bitop = (et == TY_INT) && !ifn &&
                   is_int_bit_op(op);
   int float_op = (et == TY_FLOAT) && is_basic_arith(op);
@@ -4219,14 +4223,25 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     { char first[96]; typed_elem_getf(first, sizeof first, rt, k, "_t%d, 0", ta); buf_printf(b, "_t%d > 0 ? %s : %s", tn, first, mt); }
     start = 1;
   }
-  buf_printf(b, "; for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = ", ti, start, ti, tn, ti, tacc);
-  if (ifn) {
-    if (is_add_sub_mul(op) &&
-        (init < 0 || int_value_plain(c, init)))
-      buf_printf(b, "(SP_MAY_NIL(_t%d) ? %s(_t%d, sp_%sArray_get(_t%d, _t%d)) : %s_nn(_t%d, sp_%sArray_get(_t%d, _t%d)))",
-                 ta, ifn, tacc, k, ta, ti, ifn, tacc, k, ta, ti);
-    else buf_printf(b, "%s(_t%d, sp_%sArray_get(_t%d, _t%d))", ifn, tacc, k, ta, ti);
+  int num = ty_is_int_or_float(et);
+  /* a first element that is nil is the accumulator: the answer when it is the
+     only one, else the operator's receiver (NilClass answers &, | and ^ with
+     true or false, which no Integer slot holds) */
+  if (start == 1 && num) {
+    buf_printf(b, "; if (_t%d > 0 && sp_%sArray_elem_nil(_t%d, 0)) { if (_t%d > 1) ", tn, k, ta, tn);
+    buf_printf(b, int_bitop && !is_shift_op(op) ? "sp_raise_nil_bitop(\"%s\")" : "sp_nil_recv(\"%s\")", op);
+    buf_printf(b, "; _t%d = 0; }", tn);
   }
+  buf_printf(b, "; for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = ", ti, start, ti, tn, ti, tacc);
+  /* the element as the operator's right operand: a nil one raises its
+     TypeError, looked for only where the Array has nil bits */
+  char opnd[192] = "";
+  if (num)
+    snprintf(opnd, sizeof opnd, "(SP_MAY_NIL(_t%d) ? %s(sp_%sArray_oget(_t%d, _t%d)) : sp_%sArray_get(_t%d, _t%d))", ta,
+             et == TY_FLOAT ? "sp_ofloat_opnd" : is_shift_op(op) ? "sp_oint_arg_of" : "sp_oint_opnd", k, ta, ti, k, ta, ti);
+  if (ifn) buf_printf(b, "%s%s(_t%d, %s)", ifn, is_add_sub_mul(op) && (init < 0 || int_value_plain(c, init)) ? "_nn" : "", tacc, opnd);
+  /* (a shift by the operator's own rules: past the word, a negative count) */
+  else if (int_bitop && is_shift_op(op)) buf_printf(b, "%s(_t%d, %s)", sp_streq(op, "<<") ? "sp_int_shl_ck" : "sp_int_shr_ck", tacc, opnd);
   /* String#+'s nil checks, inline: a nil accumulator raises NoMethodError
      and a nil element TypeError, as CRuby's do, where sp_str_concat reads a
      nil as "" */
@@ -4238,7 +4253,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
                   " sp_str_concat(_t%d, _t%d); })", te, rd, tacc, te, tacc, te);
   }
   else /* int_bitop or float direct-op */
-    buf_printf(b, "_t%d %s sp_%sArray_get(_t%d, _t%d)", tacc, op, k, ta, ti);
+    buf_printf(b, "_t%d %s %s", tacc, op, opnd);
   buf_puts(b, "; ");
   emit_seedless_fold_answer(c, id, start == 1 && oint_kind(et) ? et : TY_UNKNOWN, tn, tacc, b);
   buf_puts(b, "; })");
@@ -5620,6 +5635,12 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
     buf_printf(b, "_t%d", trv);
     return 1;
   }
+  /* (a send of the name beside a top-level def of it is typed boxed, as either may answer) */
+  if (repr_of(c, id).kind == RK_BOXED) {
+    char rs[24]; snprintf(rs, sizeof rs, "_t%d", tres);
+    emit_boxed_text(c, rt, rs, b);
+    return 1;
+  }
   buf_printf(b, "_t%d", tres);
   return 1;
 }
@@ -6571,7 +6592,7 @@ static int emit_collect_each_cons_with_index_map(Compiler *c, int id, int recv, 
 static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, const char *name, Buf *b) {
   const NodeTable *nt = c->nt;
   int is_map2 = ty_iter_shape(name) == TY_ITER_MAP;
-  int is_flat2 = (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) && !user_defines_or_reads(c, name);
+  int is_flat2 = is_flat_map_alias(name) && !user_defines_or_reads(c, name);
   if (!is_map2 && !is_flat2) return 0;
   Repr res_r2 = repr_of(c, id);
   TyKind restype2 = res_r2.as_ty;
@@ -7541,7 +7562,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int take = name && sp_streq(name, "take_while");
-  int inc = name && (is_membership_alias(name));
+  int inc = name && is_membership_alias(name);
   /* any? / all? / none? / one? with no block: each element's truth, or a
      pattern's === of it, pulled until the answer is known */
   int quant = name && is_quantifier(name) && nt_ref(nt, id, "block") < 0;
@@ -7960,7 +7981,7 @@ static void emit_pred_cond(Buf *b, int pred_kind, const char *cond, int acc, int
 int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !(is_string_index(name))) return 0;
+  if (!name || !is_string_index(name)) return 0;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   int recv = nt_ref(nt, id, "receiver");
   if (block < 0 || recv < 0) return 0;
@@ -7970,7 +7991,7 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return 0;
-  int rev = sp_streq(name, "rindex");
+  int rev = is_rindex_name(name);
   const char *p0raw = block_param_name(c, block, 0);
   const char *p0 = p0raw ? rename_local(p0raw) : NULL;
   int trecv = ++g_tmp, tlen = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp;
@@ -9107,6 +9128,14 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   }
   if (provided < 0 && idx == m->kwrest_idx && (ty_is_hash(pt) || pt == TY_POLY)) {
     const char *hcn = ty_is_hash(pt) ? ty_hash_cname(pt) : NULL;
+    if (g_cg.arm.kwc.left && (pt == TY_POLY || pt == TY_SYM_POLY_HASH || pt == TY_POLY_POLY_HASH)) {
+      int any = pt == TY_POLY_POLY_HASH, t = ++g_tmp;
+      buf_puts(out, pt == TY_POLY ? "sp_box_obj(({ " : "({ ");
+      emit_root_new(out, any ? "sp_PolyPolyHash" : "sp_SymPolyHash", t, "");
+      emit_kw_left_out(c, m, any, t, out);
+      buf_printf(out, pt == TY_POLY ? " _t%d; }), SP_BUILTIN_SYM_POLY_HASH)" : " _t%d; })", t);
+      return;
+    }
     if (hcn) { buf_printf(out, "sp_%sHash_new()", hcn); return; }
     if (pt == TY_POLY) { buf_puts(out, "sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH)"); return; }
   }
@@ -9910,7 +9939,7 @@ static int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {
       /* nor is the object `Foo.new` builds, short of a `def self.new` */
       const char *cn = nt_str(c->nt, node, "name");
       int rcv = nt_ref(c->nt, node, "receiver");
-      if (cn && sp_streq(cn, "new") && rcv >= 0 &&
+      if (cn && is_new_name(cn) && rcv >= 0 &&
           (nt_is_const_ref_kind(nt_kind(c->nt, rcv)))) {
         int ci = const_node_class_index(c, rcv);
         if (ci >= 0 && cplan_user_new(c, node, ci) < 0) return 0;
@@ -10468,7 +10497,7 @@ int read_code_rebound_by(Compiler *c, int x, int after) { return rebound_walk(c,
    change what it reads (read_rebound_by): `m(b: x, a: (x = 2))` bound b the
    2. */
 static int g_arg_range_ends;
-static const char *splat_copy_fn(TyKind at) {
+const char *splat_copy_fn(TyKind at) {
   return at == TY_POLY ? "sp_splat_snapshot" :
          at == TY_INT_ARRAY ? "sp_IntArray_dup" : at == TY_FLOAT_ARRAY ? "sp_FloatArray_dup" :
          at == TY_STR_ARRAY ? "sp_StrArray_dup" : at == TY_POLY_ARRAY ? "sp_PolyArray_dup" : NULL;
@@ -10492,7 +10521,7 @@ static int spread_copy_temp(Compiler *c, int x, int start, const char *name) {
   return nt;
 }
 /* Hold a copy of the Array splat operand x ran into. */
-static void emit_splat_copy(Compiler *c, int x, int start) {
+void emit_splat_copy(Compiler *c, int x, int start) {
   const char *dup = splat_copy_fn(repr_as_ty(c, x));
   int from = ran_first_temp_of(x);
   if (!dup || from < 0 || view_copied(x)) return;
@@ -10801,13 +10830,13 @@ int emit_merged_keyword_hash(Compiler *c, int kwh) {
   return ht;
 }
 
-/* The same as emit_ext_kw_class, of the anonymous `**` in local name */
-static void emit_ext_kw_lone_local(TyKind dt, int dst, const char *name) {
+/* The same as emit_kw_lone_copy, of the anonymous `**` in local name */
+static void emit_kw_lone_local(Compiler *c, TyKind dt, int dst, TyKind st, const char *name) {
   char src[160];
   snprintf(src, sizeof src, "lv_%s", rename_local(name));
-  if (!ext_classes_on()) return;
+  if (!c->bivar_table && (!ext_classes_on() || st != TY_POLY_POLY_HASH)) return;
   emit_indent(g_pre, g_indent);
-  emit_ext_kw_class(dt, dst, TY_POLY_POLY_HASH, src, g_pre);
+  emit_kw_lone_copy(c, dt, dst, st, src, g_pre);
   buf_puts(g_pre, "\n");
 }
 /* See codegen_internal.h. */
@@ -10864,7 +10893,7 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
         if (any_key && !aany) buf_printf(g_pre, "sp_kw_merge_any(_t%d, sp_box_obj(lv_%s, SP_BUILTIN_SYM_POLY_HASH));\n",
                                          mh, rename_local(akw));
         else buf_printf(g_pre, "sp_%sHash_update(_t%d, lv_%s);\n", hk, mh, rename_local(akw));
-        if (en == 1 && aany) emit_ext_kw_lone_local(*out_type, mh, akw);
+        if (en == 1) emit_kw_lone_local(c, *out_type, mh, aany ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, akw);
       }
     }
     else {
@@ -10877,20 +10906,22 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
         emit_root_ptr(g_pre, "sp_SymPolyHash", src, vb.p ? vb.p : "", "\n");
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_SymPolyHash_update(_t%d, _t%d);\n", mh, src);
+        if (en == 1 && c->bivar_table) {
+          char tn[24];
+          snprintf(tn, sizeof tn, "_t%d", src);
+          emit_indent(g_pre, g_indent);
+          emit_kw_lone_copy(c, *out_type, mh, TY_SYM_POLY_HASH, tn, g_pre);
+          buf_puts(g_pre, "\n");
+        }
       }
       else if (tr.key != TY_UNKNOWN || tr.kind == RK_BOXED) {
         /* another hash kind, or one only known at run time: merged by a
            runtime walk, which takes nil as no keywords and raises CRuby's
            TypeError for anything else that is not a Hash */
         emit_boxed(c, v, &vb);
-        if (en == 1 && any_key && ext_classes_on()) {
-          int tb = ++g_tmp;
-          char tn[24];
-          snprintf(tn, sizeof tn, "_t%d", tb);
+        if (en == 1 && (c->bivar_table || (any_key && ext_classes_on()))) {
           emit_indent(g_pre, g_indent);
-          emit_root_rbval(g_pre, tb, vb.p ? vb.p : "sp_box_nil()", " ");
-          buf_printf(g_pre, "sp_kw_merge_any(_t%d, _t%d); ", mh, tb);
-          emit_ext_kw_class(*out_type, mh, TY_POLY, tn, g_pre);
+          emit_kw_lone_merge(c, *out_type, mh, TY_POLY, vb.p, g_pre);
           buf_puts(g_pre, "\n");
           free(vb.p);
           continue;
@@ -11307,6 +11338,28 @@ int kwrest_any_key(Compiler *c, const Scope *m) {
    SymPolyHash, or a PolyPolyHash keeping a String or other key where some
    call brings one (kwrest_any_key). Returns the hash temp id. Shared by
    emit_args_filled and emit_dispatch. */
+/* The empty `**h` that the call being emitted left out, boxed, or NULL (the caller frees it) */
+char *emit_kw_left_text(Compiler *c) {
+  const char *nm = g_cg.arm.kwc.left;
+  LocalVar *lv = nm ? scope_local(comp_scope_of(c, g_cg.arm.kwc.call), nm) : NULL;
+  if (!lv || !(lv->type == TY_POLY || ty_is_hash(lv->type))) return NULL;
+  char src[160];
+  Buf bx = {0};
+  snprintf(src, sizeof src, "lv_%s", rename_local(nm));
+  emit_boxed_text(c, lv->type, src, &bx);
+  return bx.p;
+}
+/* The new Hash _t<dst>, the `**k` of m, is of a call whose empty `**h` was left out: a copy of that h still. */
+void emit_kw_left_out(Compiler *c, Scope *m, int any, int dst, Buf *b) {
+  char *h = emit_kw_left_text(c);
+  if (!h) return;
+  if (!any && ext_classes_on() && m->class_id >= 0)
+    emit_ext_param_check(c, m->class_id, m->idx, m->pnames[m->kwrest_idx], h, NULL, -1, b);
+  if (b == g_pre) emit_indent(b, g_indent);
+  emit_kw_lone_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, dst, TY_POLY, h, b);
+  if (b == g_pre) buf_puts(b, "\n");
+  free(h);
+}
 int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
                                TyKind ds_hash_type, int argsNode) {
   const NodeTable *nt = c->nt;
@@ -11317,6 +11370,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
   buf_printf(g_pre, "sp_%sHash *_t%d = sp_%sHash_new();\n", hk, krhash, hk);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", krhash);
+  if (kwh < 0) emit_kw_left_out(c, m, any, krhash, g_pre);
   if (kwh >= 0) {
     int en3 = 0; const int *elems3 = nt_arr(nt, kwh, "elements", &en3);
     int splat_seen = 0, nsplat3 = 0, merged = kwh_merged(c, m, kwh);
@@ -11328,11 +11382,11 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
       /* (a lone `**h` hands on h's identity mode, as CRuby's copy does) */
       if (en3 == 1 && nt_kind(nt, elems3[0]) == NK_AssocSplatNode)
         emit_hash_ident_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, ds_hash_type, ds_hash_tmp, g_pre, g_indent);
-      if (en3 == 1 && ext_classes_on() && nt_kind(nt, elems3[0]) == NK_AssocSplatNode) {
+      if (en3 == 1 && kw_lone_on(c) && nt_kind(nt, elems3[0]) == NK_AssocSplatNode) {
         char tn[24];
         snprintf(tn, sizeof tn, "_t%d", ds_hash_tmp);
         emit_indent(g_pre, g_indent);
-        emit_ext_kw_class(any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, ds_hash_type, tn, g_pre);
+        emit_kw_lone_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, ds_hash_type, tn, g_pre);
         buf_puts(g_pre, "\n");
       }
       splat_seen = 1;
@@ -11355,7 +11409,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
             buf_printf(g_pre, "sp_kw_merge_any(_t%d, sp_box_obj(lv_%s, SP_BUILTIN_SYM_POLY_HASH));\n",
                        krhash, rename_local(akw));
           else buf_printf(g_pre, "sp_%sHash_update(_t%d, lv_%s);\n", hk, krhash, rename_local(akw));
-          if (en3 == 1 && any && anon_kwrest_type(c, elems3[e3]) == TY_POLY_POLY_HASH) emit_ext_kw_lone_local(TY_POLY_POLY_HASH, krhash, akw);
+          if (en3 == 1) emit_kw_lone_local(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, anon_kwrest_type(c, elems3[e3]), akw);
           continue;
         }
         TyKind sty = repr_as_ty(c, inner3);
@@ -11392,24 +11446,24 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
           else emit_boxed(c, inner3, &pb);
           splat_seen = 1;
           emit_indent(g_pre, g_indent);
-          if (en3 == 1 && cg_program_cbi(c) && !ext_classes_on()) {
+          if (en3 == 1 && cg_program_cbi(c) && !kw_lone_on(c)) {
             /* (a lone `**h` hands on h's identity mode, as CRuby's copy does) */
             int tb = ++g_tmp;
             buf_printf(g_pre, "{ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d, _t%d); _t%d->ident = sp_poly_hash_ident(_t%d); }\n",
                        tb, pb.p ? pb.p : "sp_box_nil()", tb, any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", krhash, tb, krhash, tb);
           }
-          else if (en3 == 1 && ext_classes_on()) {
+          else if (en3 == 1 && kw_lone_on(c)) {
             int tb = ++g_tmp;
             char tn[24];
             snprintf(tn, sizeof tn, "_t%d", tb);
             emit_root_rbval(g_pre, tb, pb.p ? pb.p : "sp_box_nil()", " ");
-            if (!any && m->class_id >= 0) {
+            if (!any && ext_classes_on() && m->class_id >= 0) {
               buf_puts(g_pre, "\n");
               emit_ext_param_check(c, m->class_id, m->idx, m->pnames[m->kwrest_idx], tn, NULL, -1, g_pre);
             }
             buf_printf(g_pre, "%s(_t%d, _t%d); ", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", krhash, tb);
             if (cg_program_cbi(c)) buf_printf(g_pre, "_t%d->ident = sp_poly_hash_ident(_t%d); ", krhash, tb);
-            emit_ext_kw_class(any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, TY_POLY, tn, g_pre);
+            emit_kw_lone_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, TY_POLY, tn, g_pre);
             buf_puts(g_pre, "\n");
           }
           else
@@ -11458,11 +11512,11 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
         if (en3 == 1) {
           TyKind kt = any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
           emit_hash_ident_copy(c, kt, krhash, kt, src, g_pre, g_indent);
-          if (ext_classes_on()) {
+          if (kw_lone_on(c)) {
             char tn[24];
             snprintf(tn, sizeof tn, "_t%d", src);
             emit_indent(g_pre, g_indent);
-            emit_ext_kw_class(kt, krhash, kt, tn, g_pre);
+            emit_kw_lone_copy(c, kt, krhash, kt, tn, g_pre);
             buf_puts(g_pre, "\n");
           }
         }
@@ -12040,7 +12094,7 @@ static int bam_variadic_kernel(const Compiler *c, const Scope *m) {
   if (nt_ref(nt, bb[0], "receiver") >= 0) return 0;   /* (Kernel's own call, where the program defines the name) */
   const char *nm = nt_str(nt, bb[0], "name");
   if (!nm) return 0;
-  return sp_streq(nm, "puts") || sp_streq(nm, "print") || sp_streq(nm, "p") ||
+  return is_puts_name(nm) || sp_streq(nm, "print") || sp_streq(nm, "p") ||
          sp_streq(nm, "pp") || sp_streq(nm, "Rational") || sp_streq(nm, "Complex");
 }
 
@@ -13455,6 +13509,21 @@ static int kw_value_plain(const NodeTable *nt, int x) {
   }
 }
 
+/* Does a call of argv read its splat after the positionals that follow it: keywords, one splat, and no keyword more
+   than a plain read, as CRuby takes such a splat's elements (`m(*b, b.pop, k: 5)` spreads what the pop left)? */
+int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh) {
+  const NodeTable *nt = c->nt;
+  if (kwh < 0) return 0;
+  int nsplat = 0, kn = 0;
+  for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
+  const int *el = nt_arr(nt, kwh, "elements", &kn);
+  for (int j = 0; j < kn; j++) {
+    int key = kw_operand_key(nt, el[j]), v = nt_ref(nt, el[j], "value");
+    if ((key >= 0 && !kw_value_plain(nt, key)) || (v >= 0 && !kw_value_plain(nt, v))) return 0;
+  }
+  return nsplat == 1;
+}
+
 /* The operands of a call with keywords, ahead of the defaults it fills. A
    spread is copied only where a later operand or such a default runs code
    that may change its source. CRuby takes the elements of the one splat
@@ -13463,14 +13532,10 @@ static int kw_value_plain(const NodeTable *nt, int x) {
    left, and `m(*b, b.pop, k: f)` what b held before it. */
 static void emit_operands_before_defaults(Compiler *c, Scope *m, const ArgLayout *L, const int *argv, int argc, int kwh) {
   const NodeTable *nt = c->nt;
-  int dflt_runs = 0, nsplat = 0, kn = 0, plain = 1;
+  int dflt_runs = 0, nsplat = 0, kn = 0, reads_late = call_reads_splat_late(c, argv, argc, kwh);
   for (int i = 0; m->pdefault && i < m->nparams && !dflt_runs; i++)
     dflt_runs = m->pdefault[i] >= 0 && call_fills_default(c, m, L, i) && subtree_may_change_object(c, m->pdefault[i]);
   const int *el = nt_arr(nt, kwh, "elements", &kn);
-  for (int j = 0; j < kn && plain; j++) {
-    int key = kw_operand_key(nt, el[j]), v = nt_ref(nt, el[j], "value");
-    plain = (key < 0 || kw_value_plain(nt, key)) && (v < 0 || kw_value_plain(nt, v));
-  }
   for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
   int kw_runs = 0, late = -1, start = g_argov.n;
   for (int j = 0; j < kn && !kw_runs; j++) kw_runs = dispatch_operand_runs(c, el[j]);
@@ -13478,7 +13543,7 @@ static void emit_operands_before_defaults(Compiler *c, Scope *m, const ArgLayout
     if (nt_kind(nt, argv[i]) != NK_SplatNode) { emit_arg_first(c, argv[i], 1, g_pre); continue; }
     int later = kw_runs;
     for (int j = i + 1; j < argc && !later; j++) later = subtree_may_change_object(c, argv[j]);
-    if (later && (nsplat > 1 || !plain)) { emit_arg_first(c, argv[i], 1, g_pre); continue; }
+    if (later && !reads_late) { emit_arg_first(c, argv[i], 1, g_pre); continue; }
     /* the Array itself, which a later operand may still change */
     int x = nt_ref(nt, argv[i], "expression");
     if (x < 0) continue;
@@ -15401,7 +15466,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   nd_stamp(g_nd.call_id, virtual ? ND_SWITCH : ND_DIRECT);
   if (!virtual && m) nd_callee(c, g_nd.call_id, mi, defcls, 0);
   Repr slot = repr_dispatch_slot(c, virtual ? result_id : -1, ret, repr_storage_is_handle(ret));
-  if (result_id < 0 && sp_streq(name, "==") &&
+  if (result_id < 0 && is_eqeq_name(name) &&
       disp_delegated_oint(c, cid, name, virtual, m, ret, g_nd.call_id)) {
     slot.kind = RK_OPT;
     slot.opt_producer = 1;

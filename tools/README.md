@@ -158,6 +158,19 @@ Spinel follows (4.0); `SPINEL` names the compiler to probe (default
 `./spinel`). Exit status 0 is no wrong answer, 1 a wrong answer, 4 the
 tool's own error.
 
+The probes using `probe_common.rb` accept a comma-separated list of modes.
+For example, `ruby tools/share_probe.rb --strength 1 --modes gcstress,O0`
+runs the plain build, repeats the run with collection and verification at
+each allocation, then builds and runs the program at `-O0`. The other modes
+are `gcgen` for generational GC checks and `nodecide` for an empty compiler
+decisions file.
+
+The runner compares the plain build with CRuby and each requested mode
+with the plain build. It reports the first mode difference as `gc-root`,
+`gc-barrier` or `mode-diff`, and keeps a separate finding when the plain
+build also disagrees with CRuby. Run `ruby tools/probe_modes_test.rb` to
+check how the runner classifies differences.
+
 ## value_flow_probe
 
 `ruby tools/value_flow_probe.rb [--strength T | --random N] [--seed S]` asks
@@ -293,6 +306,21 @@ about 15 minutes at `--jobs 2` on a loaded machine; `--no-confirm` takes a
 difference in a program that ran to its end as its case's own), then reduce
 one op at a time (`--ops`, which also confirms). Like the other probes it is a
 probe to run by hand, not a gate.
+
+## opseq_gen
+
+`ruby tools/opseq_gen.rb --kind array_int --seed 1 --ops 20 --cases 2`
+prints a Ruby program with two sequences of array operations. Each step
+prints a case and step number, the result when requested, and both arrays.
+Run the program with `ruby --enable-frozen-string-literal` and compare the
+output with the compiled program.
+
+Use `--list` to see the element types. The generator runs candidate steps
+on CRuby and keeps the arrays within the selected type and size limits.
+The seed advances by one per case. Use `--holder` to place the arrays in
+method locals (`local`), instance variables (`ivar`), captured locals
+(`block`), globals (`global`), accessors (`attr`) or top-level locals
+(`top`). Run `ruby tools/opseq_gen_test.rb` to check the generator.
 
 ## share_probe
 

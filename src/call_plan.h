@@ -2010,7 +2010,8 @@ typedef enum {
   RGU_LIT_PAT,         /* single regex literal operand: emit_regex_pat_to_buf(ops[0]) */
   RGU_REGEX_EXPR,      /* single non-boxed runtime Regexp operand: emit_expr(ops[0]) */
   RGU_BOXED_OP,        /* single boxed operand from unwrapped array/splat */
-  RGU_OTHER_OP         /* single non-String, non-splat operand: sp_re_union_one(boxed) */
+  RGU_OTHER_OP,        /* single non-String, non-splat operand: sp_re_union_one(boxed) */
+  RGU_GATHER           /* a splat among the ops: gathered at run time, splat where they are the call's arguments */
 } RegexpUnionKind;
 
 typedef struct {
@@ -3092,6 +3093,7 @@ int cplan_runs_at_once(Compiler *c, int node);
    proves it has (the call runs once, at a point after the undef), 0 where it proves it has not, -1 where it cannot
    tell (the table's undef then stands for a reader that always took it). */
 int cplan_undef_at(Compiler *c, int id, int cls, const char *name);
+int cplan_template_self_yields(Compiler *c, int id);
 /* Has a remove_method of `name` run where call id runs, taking the method away: for side CT_OWN, class cls's own
    def (an own list's ask); for an instance side, every method of the chain (none is left behind it), as the record
    proves at the call. 0 where it has not, or the record cannot tell. */
@@ -3535,6 +3537,10 @@ int cplan_instance_bind_call(Compiler *c, int id);
    Where a removal leaves no target, the class named by NameError, else -1. */
 int cplan_fixed_instance(Compiler *c, int id, const char *sym);
 int cplan_missing_instance_class(Compiler *c, int id);
+/* Latch whole-program call-plan summaries once repr_seal() has finalized
+   analysis types, before any codegen view, yield-site hook, or ie_body_retype
+   mutation runs. */
+void cplan_seal(Compiler *c);
 /* Is capture id a `method` / `public_method` of a name no object has
    (an_name_never_made): CRuby's NameError whatever the receiver is? */
 int cplan_capture_never_made(Compiler *c, int id);
@@ -4115,9 +4121,13 @@ int root_reopen_holds(Compiler *c, const char *qm);
 PresenceKind presence_at(Compiler *c, int id, int cls, unsigned side, const char *qm, CplanPresence *pr);   /* what class cls holds of qm where call id runs (the call plan: cplan_presence; the final tables alone for a super or no id) */
 int root_guard_classes(Compiler *c, const char *qm, const char **out);   /* the guard classes Object's marked method qm is for, or those whose own def it holds as a branch, into out (8 at most) */
 int root_name_both(Compiler *c, const char *qm);   /* the program defines qm in a builtin class or a module and in Object, Kernel or BasicObject too: a boxed call of it keeps to the plain default where Object's method holds the class's def (cplan_root_split0) */
+int root_guard_admits_def(const Compiler *c, int def, const char *bcls);   /* as below, for the definition already selected at a load point */
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls);   /* may a value of builtin class bcls (NULL: a program object) call Object's method qm, which a guard class's reopening gave Object */
 int root_guard_serves(Compiler *c, int oc, const char *qm, const char *cls);   /* Object's method qm is guard class cls's: moved from its reopening, or holding its def as a branch */
 int root_guard_marked(Compiler *c, const char *qm);   /* Object's method qm was moved from a guard class's reopening */
+/* Does Object's mo_guard method `name` admit instances of program class `cid`?
+   Returns 1 when `name` is not mo_guard-marked. */
+int cplan_root_guard_admits_class(Compiler *c, int cid, const char *name);
 int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const char *bcls);   /* an Object, Kernel or BasicObject reopening's method qm: its visibility, or -1 */
 /* The table part of that answer alone, with no site (table, vis and undef;
    the record is not asked): what a list holds before any point is asked. */
@@ -4518,6 +4528,9 @@ typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
 CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
 CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
 int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
+/* Do rt and at name classes of one Struct family, one above the other or the same, with a class below the upper that
+   the program makes? The members alone do not tell their equality then: the objects' classes are compared too. */
+int cplan_struct_family_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
 int cplan_core_eq_overridden(Compiler *c, int id, int core);
 typedef enum { CNE_BUILTIN, CNE_OBJECT, CNE_NUMERIC } CplanNilEq;
 CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq);

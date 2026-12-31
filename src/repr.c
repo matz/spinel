@@ -2657,7 +2657,7 @@ static int class_is_allocated(Compiler *c, int cid) {
     int overridden = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *nm = nt_str(nt, u, "name");
-      if (!nm || !sp_streq(nm, "allocate")) continue;
+      if (!nm || !is_allocate_name(nm)) continue;
       int r = nt_ref(nt, u, "receiver");
       int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
       if (rc < 0) any = 1;

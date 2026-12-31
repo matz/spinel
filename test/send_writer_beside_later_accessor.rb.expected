@@ -1,0 +1,19 @@
+level 3
+ratio 2.5
+tag t
+items [1, "x"]
+err e
+[nil, nil, nil, nil, nil]
+undefined method 'level=' for an instance of Report
+level 3
+ratio 2.5
+tag t
+items [1, "x"]
+err e
+[Integer, Float, Tag, Array, StandardError]
+[nil, nil, nil, nil, nil]
+3
+2.5
+true
+true
+true

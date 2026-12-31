@@ -522,14 +522,27 @@ class Pathname
   end
 
   # With a block, answers nil (CRuby's Pathname#each_line is IO.foreach's);
-  # without one, an Enumerator over the lines. A separator, a limit and chomp:
-  # as IO.foreach takes them.
-  def each_line(*args, chomp: false)
-    return to_enum(:each_line, *args, chomp: chomp) unless block_given?
-    if args.empty?
+  # without one, an Enumerator over the lines. The encoding options follow readlines.
+  def each_line(*args, chomp: false, **opts)
+    unless block_given?
+      return to_enum(:each_line, *args, chomp: chomp) if opts.empty?
+      return Enumerator.new { |y| each_line(*args, chomp: chomp, **opts) { |line| y << line } }
+    end
+    if args.empty? && opts.empty?
       File.foreach(@path, chomp: chomp) { |line| yield line }
-    else
-      readlines(*args, chomp: chomp).each { |line| yield line }
+      return nil
+    end
+    kind = __spinel_read_kind(opts)
+    first = true
+    emit = proc do |line|
+      yield __spinel_read_as(line, kind, first)
+      first = false
+    end
+    case args.size
+    when 0 then File.foreach(@path, chomp: chomp) { |line| emit.call(line) }
+    when 1 then File.foreach(@path, args[0], chomp: chomp) { |line| emit.call(line) }
+    when 2 then File.foreach(@path, args[0], args[1], chomp: chomp) { |line| emit.call(line) }
+    else raise ArgumentError, "wrong number of arguments (given #{args.size + 1}, expected 1..3)"
     end
     nil
   end
@@ -554,14 +567,56 @@ class Pathname
 
   # The number of a new file descriptor, which the caller closes.
   def sysopen(mode = "r", perm = 0o666)
-    flags = mode
-    if mode.is_a?(String)
-      plus = mode.include?("+")
-      flags = case mode[0]
-              when "r" then plus ? File::RDWR : File::RDONLY
-              when "w" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::TRUNC
-              when "a" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::APPEND
-              else raise ArgumentError, "invalid access mode #{mode}"
+    mode = "r" if mode.nil?
+    perm = 0o666 if perm.nil?
+    if mode.is_a?(Integer)
+      flags = mode
+    elsif !mode.is_a?(String) && mode.respond_to?(:to_int) && (iv = mode.to_int).is_a?(Integer)
+      flags = iv
+    else
+      if mode.is_a?(String)
+        s = mode
+      elsif mode.respond_to?(:to_str)
+        s = mode.to_str
+        raise TypeError, "can't convert #{mode.class} to String (#{mode.class}#to_str gives #{s.class})" unless s.is_a?(String)
+      else
+        name = mode.equal?(true) ? "true" : mode.equal?(false) ? "false" : mode.class.to_s
+        raise TypeError, "no implicit conversion of #{name} into String"
+      end
+      raise ArgumentError, "string contains null byte" if s.include?("\0")
+      m = s.split(":", 2)[0] || ""
+      plus = false
+      bin = false
+      text = false
+      excl = false
+      i = 1
+      while i < m.length
+        ch = m[i]
+        if ch == "+"
+          plus = true
+        elsif ch == "b"
+          bin = true
+        elsif ch == "t"
+          text = true
+        elsif ch == "x"
+          excl = true
+        else
+          raise ArgumentError, "invalid access mode #{s}"
+        end
+        i += 1
+      end
+      raise ArgumentError, "invalid access mode #{s}" if bin && text
+      flags = case m[0]
+              when "r"
+                raise ArgumentError, "invalid access mode #{s}" if excl
+                plus ? File::RDWR : File::RDONLY
+              when "w"
+                (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::TRUNC | (excl ? File::EXCL : 0)
+              when "a"
+                raise ArgumentError, "invalid access mode #{s}" if excl
+                (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::APPEND
+              else
+                raise ArgumentError, "invalid access mode #{s}"
               end
     end
     IO.sysopen(@path, flags, perm)

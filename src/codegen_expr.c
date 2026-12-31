@@ -1,3 +1,4 @@
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include <ctype.h>
 
@@ -5764,8 +5765,22 @@ else {
         if (shn && sp_streq(shn, hn)) {
           /* same-variant source: a direct typed merge. */
           Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, src, &sb);
+          int lone = n == 1 && kw_lone_on(c) && (nt_kind(nt, id) == NK_KeywordHashNode || nt_int(nt, id, "kw_hash", 0));
+          char tn[24];
+          if (lone && c->bivar_table) {   /* (held: its variables are read after its pairs) */
+            char ct[64];
+            snprintf(ct, sizeof ct, "sp_%sHash", hn);
+            snprintf(tn, sizeof tn, "_t%d", ++g_tmp);
+            emit_indent(g_pre, g_indent);
+            emit_root_ptr(g_pre, ct, g_tmp, sb.p ? sb.p : "NULL", "\n");
+          }
+          const char *from = lone && c->bivar_table ? tn : sb.p ? sb.p : "";
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_%sHash_update(_t%d, %s);\n", hn, t, sb.p ? sb.p : "");
+          buf_printf(g_pre, "sp_%sHash_update(_t%d, %s);\n", hn, t, from);
+          if (lone && (c->bivar_table || (poly_poly && ext_sub_ahead(c, src)))) {
+            emit_kw_lone_copy(c, sh, t, sh, from, g_pre);
+            buf_puts(g_pre, "\n");
+          }
           free(sb.p);
         }
         else if ((shr.kind == RK_BOXED || ty_is_unknown_or_void(sh) || shn) && poly_poly) {
@@ -5779,6 +5794,12 @@ else {
           st = hold_operand_pre(c, src, TY_POLY, 1, st, 1);
           emit_indent(g_pre, g_indent);
           buf_printf(g_pre, "sp_kw_merge_any(_t%d, _t%d);\n", t, st);
+          if (n == 1 && kw_lone_on(c) && (nt_kind(nt, id) == NK_KeywordHashNode || nt_int(nt, id, "kw_hash", 0))) {
+            char tn[24];
+            snprintf(tn, sizeof tn, "_t%d", st);
+            emit_kw_lone_copy(c, TY_POLY_POLY_HASH, t, TY_POLY, tn, g_pre);
+            buf_puts(g_pre, "\n");
+          }
         }
         else {
           unsupported(c, id, "hash double-splat of an unmergeable source"); return 1;
@@ -7410,6 +7431,16 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
   }
   if (nt_int(c->nt, id, "box_self", 0)) {   /* (self of a reopened Time or String, read as a boxed value: bsc_box_self) */
     const Scope *bs = comp_scope_of(c, id);
+    if (bs && bs->class_id >= 0 && c->classes[bs->class_id].core_slot < 0) {   /* (of a class: write_block_call_self) */
+      emit_call_self_boxed(c, id, b);
+      return;
+    }
+    /* (of a builtin's reopening: a super's method_missing that yields, mm_below_pick) */
+    if (bs && bs->class_id >= 0 && bs->class_id != comp_core_class(c, CORE_STRING) && bs->class_id != comp_core_class(c, CORE_TIME)) {
+      if (repr_self_boxed(c, (int)(bs - c->scopes))) buf_puts(b, g_cg.self.self);
+      else emit_boxed_text(c, ty_object(g_cg.self.emitting_class_id >= 0 ? g_cg.self.emitting_class_id : bs->class_id), g_cg.self.self, b);
+      return;
+    }
     int str = bs && bs->class_id >= 0 && bs->class_id == comp_core_class(c, CORE_STRING);
     buf_printf(b, "%s(%s)", !str ? "sp_box_time" : repr_self_handle(c, (int)(bs - c->scopes)) ? "sp_strface_box_h" : "sp_box_str",
                g_cg.self.self);
@@ -8276,6 +8307,7 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
     return;
   }
   if (ty_k == NK_UndefNode) {
+    if (g_plan_check) ucall_emitted(id);
     if (!emit_body_remove_undef(c, id, b, 0, 1)) {
       Repr r = repr_of(c, id);
       buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil()" : "0");

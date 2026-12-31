@@ -1,0 +1,35 @@
+k [:a, :b]
+"undefined method 'a' for an instance of K1"
+"undefined method 'b' for an instance of K1"
+"undefined method 'a' for an instance of Z1"
+"undefined method 'c' for an instance of Z1"
+u q
+k a
+k c
+1
+"undefined method 'b' for an instance of K2"
+"undefined method 'b' for an instance of L2"
+1
+1
+1
+"undefined method 'a' for an instance of K3"
+"undefined method 'a' for an instance of Q3"
+k [:a, :b]
+"undefined method 'a' for an instance of K4"
+"undefined method 'b' for an instance of K4"
+"undefined method 'a' for an instance of Z4"
+"undefined method 'c' for an instance of Z4"
+u q
+k a
+k c
+1
+"undefined method 'b' for an instance of K5"
+"undefined method 'b' for an instance of L5"
+1
+1
+t
+"undefined method 'a' for an instance of K6"
+1
+"undefined method 'a' for an instance of K8"
+um
+2

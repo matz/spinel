@@ -354,6 +354,7 @@ static char *sc_substr(const char *src, int64_t start, int64_t len) {SP_GC_ROOT_
   out[len] = 0;
   sp_str_set_len(out, (size_t)len);
   if (sp_str_is_binary(src)) sp_str_mark_binary(out);
+  else if (sp_str_ascii_name(src)) sp_str_apply_encoding(out, SP_STR_US_ASCII);
   return out;
 }
 

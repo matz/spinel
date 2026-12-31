@@ -289,6 +289,8 @@ void rf_drop_unactivated(Compiler *c);
 void rf_raise_conditional(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
+int prog_class_answers(Compiler *c, int id, int ci, const char *name);
+int prog_declaration_overridden(Compiler *c, int id, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
 /* The class of the value node v, a literal or one frozen (own_freeze: the program defines a freeze), as CRuby's
    "wrong argument type" names it ("Integer", "nil"); NULL for any other node */
@@ -506,15 +508,13 @@ static inline const char *const_key_at(Compiler *c, int node) {
 /* The value constant slot the node names (its entity's key, const_key_at),
    or NULL for none registered: the analysis readers ask by node (#10787
    PR 3a), so a slot can later be the entity's instead of a name's */
+#ifndef SP_CODEGEN_TU
 LocalVar *comp_const_at(Compiler *c, int node);
+#endif
 /* A constant can hold an ordinary receiver, even one named like a
    builtin class. Its new is a method call. Keep class aliases on the
    constructor path and missing constants on the lookup-error path. */
-static inline int const_recv_is_value(Compiler *c, int recv) {
-  return nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&
-         const_node_class_ref(c, recv) == CLASS_REF_NONE &&
-         comp_const_at(c, recv) && !comp_const_undefined(c, recv);
-}
+int const_recv_is_value(Compiler *c, int recv);
 /* The constant writes (`NAME = v`, `NAME ||= v`, ...) of the slot key
    `key` (const_key_at), newest first: const_writes_head gives the first or
    -1, const_writes_next the one after a write or -1. The chain holds until
@@ -592,7 +592,7 @@ int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, 
    class cls (-1: any)? Such a version is in no history yet, so elab_method_at answers past it; a body that ran before
    the point may have replaced the method it answers */
 int elab_name_body_held(Compiler *c, const char *name, int cls);
-int elab_name_body_any(Compiler *c, const char *name, int cls);   /* ...or by one the record cannot follow, on any class */
+int elab_name_body_any(Compiler *c, const char *name, int cls, int answered);   /* ...or by one the record cannot follow, on any class */
 /* does a call of `name` on class cls at p meet an undef first on the class side: the class's own singleton, its
    extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
    tell, or for p with no point */
@@ -1504,6 +1504,9 @@ int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVe
 /* All versions of one history, for a cell reader with no dispatch arms.
    The caller frees *out. */
 int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion **out);
+/* All versions along cls's chain, growing *out dynamically past VER_MAX_ARMS.
+   Returns -1 (with *out = NULL) if the chain cannot be walked. Caller frees *out. */
+int elab_chain_versions_all(Compiler *c, int cls, int sg, const char *name, ElabVersion **out);
 /* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
    alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
    the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
@@ -2142,7 +2145,8 @@ int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);
 
 /* Is `arg` a read of the name parameter of the method_missing it stands in
-   (its first required parameter, which nothing in the method binds again)?
+   (its first required parameter, or the first of its rest where it has no other, `*args` or `args[0]`, which nothing in the
+   method binds again or changes)?
    A send of it forwards the names the method_missing is handed. */
 int an_missing_name_param(Compiler *c, int arg);
 /* ...or of a copy of one that takes its block as a Proc (`method_missing#pf`)? */
@@ -2172,9 +2176,11 @@ void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
    method of the name the receiver may reach answers another type. */
 TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t);
 
+#ifndef SP_CODEGEN_TU
 /* Infer (and cache) the type of node `id`. Used during analysis; codegen
-   reads the cached results via comp_ntype. */
+   reads the settled results via Repr / CallPlan (cg_infer_calls == 0). */
 TyKind infer_type(Compiler *c, int id);
+#endif
 /* Does a receiver of type `rt` have a real method named `name`, among the
    per-call-site-cloned generic Enumerable names (analyze_desugar.c's
    builtin_enum_name_index list) or transform_keys!/transform_values!?
@@ -2279,7 +2285,9 @@ TyKind tuple_elem_read_unboxed(Compiler *c, int node);
    -- a call's type is its callee's return -- so an argument that reads the
    re-typed param kept its stale widened type and was passed unboxed. Stops at
    nested defs/classes (their locals are outside the shadow). */
+#ifndef SP_CODEGEN_TU
 void infer_subtree(Compiler *c, int id);
+#endif
 
 /* Unified type of every value-carrying `break`/`next` in a block body (not
    descending into nested blocks/loops), or TY_UNKNOWN if none. Lets a
@@ -2822,12 +2830,21 @@ int dsend_env_mode(void);
 /* Analyzer queries shared with codegen (analyze*.c) */
 const int *comp_parent_map(Compiler *c);
 int *du_parent_map(const NodeTable *nt);
+int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
+int enum_call_blockless_enumerator(const NodeTable *nt, int id);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_calls_named_first(Compiler *c, const char *name);
 int an_calls_named_next(int id);
 int ie_forwards_block_tail(Compiler *c, int node);
 int an_user_method_kinds(Compiler *c, const char *name);
 const char *builtin_class_of_type(TyKind t);
+const char *root_receiver_class(TyKind t);
+int anh_has(const ANameHash *st, const char *nm);
+int anh_find(const ANameHash *st, const char *nm);   /* insertion index, or -1 */
+void anh_add(ANameHash *st, const char *nm);
+void anh_free(ANameHash *st);
+void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
+void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
 
 /* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
    takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile

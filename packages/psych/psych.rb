@@ -175,6 +175,10 @@ module Psych
         else
           string
         end
+      # Both integer patterns accept plain decimal digits. Leave leading
+      # zeroes to the octal rule and larger values to Integer.
+      elsif string.match?(/\A(?:0|[1-9][0-9]{0,17})\z/)
+        string.to_i
       elsif string.match?(TIME_RE)
         return :sp_time if @for_dump
         raise DisallowedClass.new("load", "Time") unless permits?("Time")

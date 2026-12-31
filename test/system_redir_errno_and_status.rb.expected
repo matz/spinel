@@ -1,0 +1,2 @@
+[:eisdir, Errno::EISDIR, nil]
+[:typeerr, TypeError, 0]

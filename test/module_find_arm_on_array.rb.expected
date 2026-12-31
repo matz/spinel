@@ -1,0 +1,16 @@
+["/a/q", nil, "zzz", "/A/Q"]
+[40, nil, 41]
+[4.5, nil, 9.0]
+["/a/qqqq", 21, 3, false, ["/a/qqqq", "/b/qqqq"], [["/a/qqqq", "/b/qqqq"], ["/a", "/b", "zzz"]]]
+true
+"b"
+"b"
+["a"]
+"aa"
+[2]
+[1]
+"2"
+"3"
+"some"
+"kept"
+"out"

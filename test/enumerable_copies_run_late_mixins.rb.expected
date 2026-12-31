@@ -1,0 +1,17 @@
+relay: ["banana", "kiwi"]
+relay none: true
+relay find: "fig"
+loud min_by
+super: "fig"
+loud min_by
+super n: ["fig", "kiwi"]
+loud min_by
+alias_method: "fig"
+included: 1
+extended: "a"
+extended find: "b"
+enum: ["banana", "kiwi"]
+enum with_index: ["fig", "pear"]
+ArgumentError: negative size (-1)
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of false into Integer

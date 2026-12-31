@@ -2,7 +2,7 @@
 
 static VALUE to_long(VALUE self, VALUE value) {
     (void)self;
-    return LONG2NUM(NUM2LONG(value));
+    return RB_LONG2NUM(RB_NUM2LONG(value));
 }
 static VALUE next_long(VALUE self, VALUE value) {
     (void)self;
@@ -10,7 +10,7 @@ static VALUE next_long(VALUE self, VALUE value) {
 }
 static VALUE double_int(VALUE self, VALUE value) {
     (void)self;
-    return INT2NUM(NUM2INT(value) * 2);
+    return RB_INT2NUM(RB_NUM2INT(value) * 2);
 }
 void Init_numbers(void) {
     VALUE mod = rb_define_module("CextNumbers");

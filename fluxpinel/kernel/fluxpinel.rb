@@ -32,6 +32,9 @@
 #   the code stays in the code. path and line name the place in a
 #   backtrace. `xpin compile --select` writes the call for a place that
 #   spinel does not compile.
+# - Fluxpinel.eval_with_block(recv, scope, src, names, values, path, line,
+#   block) does the same, and the code has the block: a Proc, or nil for
+#   none. A yield of the code calls it.
 # - Fluxpinel.session answers a new console session (src/console.c).
 # - Fluxpinel.feed(session, line) adds a line to the session, and evaluates
 #   the piece when it is complete. It answers the reply and the next prompt:
@@ -54,6 +57,7 @@ module Fluxpinel
   native_func :defines?, [:any, :string], :bool, "fx_api_defines"
   native_func :constant, [:any, :string, :any], :runtime, "fx_api_constant"
   native_func :eval_with, [:any, :string, :string, :any, :any, :string, :any], :runtime, "fx_api_eval_with"
+  native_func :eval_with_block, [:any, :string, :string, :any, :any, :string, :any, :any], :runtime, "fx_api_eval_with_block"
   native_func :session, [], :any, "fx_api_session"
   native_func :feed, [:any, :string], :string, "fx_api_feed"
 end

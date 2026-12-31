@@ -14,7 +14,7 @@ module CextExtconf
     scripts = Dir.glob(File.join(root, 'ext/**/extconf.rb')).sort
     return [] if scripts.empty?
     ruby = ENV.fetch('SPIN_CEXT_RUBY', 'ruby')
-    out, err, status = Open3.capture3(ruby, '-e', 'abort unless RUBY_ENGINE == "ruby"; print RUBY_DESCRIPTION')
+    out, err, status = Open3.capture3(ruby, '-e', 'abort unless RUBY_ENGINE == "ruby"; print RbConfig.ruby, "\n", RUBY_DESCRIPTION')
     raise Refusal, 'C extension needs [cext.*] in spin.toml or a host CRuby (SPIN_CEXT_RUBY)' unless status.success?
     files = Dir.glob(File.join(root, '**/*'), File::FNM_DOTMATCH).select do |path|
       relative = path.delete_prefix(root + '/')
@@ -50,7 +50,7 @@ module CextExtconf
             copied = File.join(scratch, script.delete_prefix(root + '/'))
             output, errors, configured = Open3.capture3({'CC' => cc}, ruby, File.basename(copied), '--use-system-libraries', chdir: File.dirname(copied))
             raise Refusal, "extconf failed: #{output}#{errors}; provide [cext.*] in spin.toml" unless configured.success?
-            recipe(File.join(File.dirname(copied), 'Makefile'))
+            recipe(File.join(File.dirname(copied), 'Makefile'), out.lines.first.chomp)
           end
           # mkmf and extconf can embed absolute paths to generated vendor
           # archives. Preserve those references when publishing the cache.
@@ -68,9 +68,30 @@ module CextExtconf
         end
       end
     end
-    scripts.map { |script| recipe(File.join(target, File.dirname(script.delete_prefix(root + '/')), 'Makefile')) }
+    scripts.map do |script|
+      dir = File.dirname(script.delete_prefix(root + '/'))
+      made = recipe(File.join(target, dir, 'Makefile'))
+      dir == 'ext' ? made : in_place(root, dir.delete_prefix('ext/'), made)
+    end
   rescue Errno::ENOENT => error
     raise Refusal, "C extension needs [cext.*] in spin.toml or a host CRuby: #{error.message}"
+  end
+
+  # A gem with ext/ on the load path can require the extension beside its Makefile.
+  def in_place(root, dir, made)
+    installed = made.fetch('require')
+    local = File.join(dir, made.fetch('name'))
+    return made if local == installed
+    found = false
+    Dir.glob(File.join(root, 'lib/**/*.rb')).each do |file|
+      File.binread(file).each_line do |line|
+        match = line.match(/^\s*(?:Kernel\.)?require(?:\s+|\s*\(\s*)["']([^"']+)["']/)
+        next unless match
+        return made if match[1] == installed
+        found = true if match[1] == local
+      end
+    end
+    found ? made.merge('require' => local) : made
   end
 
   def variables(path)
@@ -101,7 +122,20 @@ module CextExtconf
     raise Refusal, 'extconf Makefile flag expansion exceeds 30 levels'
   end
 
-  def recipe(makefile)
+  # mkmf includes the extension's depend rules for generating C from templates.
+  def generate(makefile, sources, ruby)
+    dir = File.dirname(File.expand_path(makefile))
+    missing = sources.select { |path| File.dirname(path) == dir && path.end_with?('.c') && !File.file?(path) }
+    return if missing.empty?
+    rules = File.read(makefile).scan(/^([A-Za-z0-9_][A-Za-z0-9_. -]*):(?!=)/).flat_map { |match| match[0].split }
+    targets = missing.map { |path| File.basename(path) } & rules
+    return if targets.empty?
+    path = File.dirname(ruby) + File::PATH_SEPARATOR + ENV.fetch('PATH', '')
+    output, errors, status = Open3.capture3(CextRecord::MAKE_ENV.merge('PATH' => path), 'make', '--', *targets, chdir: dir)
+    raise Refusal, "make #{targets.join(' ')} failed: #{output}#{errors}" unless status.success?
+  end
+
+  def recipe(makefile, ruby = nil)
     values = variables(makefile)
     dir = File.dirname(makefile)
     get = ->(key) { expand(values.fetch(key, ''), values) }
@@ -114,11 +148,18 @@ module CextExtconf
     sources = if objects.empty?
       Shellwords.split(get.call('SRCS')).map { |file| File.expand_path(file, srcdir) }
     else
+      places = [srcdir, *get.call('VPATH').split(/[:\s]+/).map { |path| File.expand_path(path, dir) }, dir].uniq
       objects.map do |object|
-        stem = File.expand_path(object, srcdir).delete_suffix('.o')
-        ['.c', *CextRecord::ASSEMBLY].map { |ext| stem + ext }.find { |candidate| File.file?(candidate) } || stem + '.c'
+        stem = object.delete_suffix('.o')
+        found = nil
+        ['.c', *CextRecord::ASSEMBLY].each do |ext|
+          found = places.map { |place| File.expand_path(stem + ext, place) }.find { |path| File.file?(path) }
+          break if found
+        end
+        found || File.expand_path(stem + '.c', srcdir)
       end
     end.uniq
+    generate(makefile, sources, ruby) if ruby
     raise Refusal, 'extconf did not name its C sources' if sources.empty? || sources.any? { |path| !CextRecord.source?(path) }
     ruby_dirs = %w[hdrdir rubyhdrdir arch_hdrdir rubyarchhdrdir].map { |key| File.expand_path(get.call(key), dir) }.uniq
     words = Shellwords.split(%w[INCFLAGS CPPFLAGS CFLAGS].map { |key| get.call(key) }.join(' '))
@@ -142,7 +183,7 @@ module CextExtconf
         index += 1
         # mkmf's stdbool preinclude is redundant with the restricted ruby.h.
         raise Refusal, 'extconf preincluded headers require an explicit [cext.*] recipe' unless words[index] == 'stdbool.h'
-      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f') || word == '-pipe' || word == '-pthread'
+      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f') || %w[-pipe -pthread -pedantic].include?(word)
         flags << word
       elsif word.match?(/\A-l[A-Za-z0-9_.+-]+\z/)
         # mkmf links with CFLAGS too, so CRuby links a library named there (blurhash's `$CFLAGS += ' -lm'`).
@@ -169,8 +210,16 @@ module CextExtconf
     end
     libs = libs.reject { |word| libruby.include?(word) }
     libs = libs.map { |word| word.start_with?('-L') ? '-L' + File.expand_path(word[2..], dir) : word.start_with?('-l') ? word : File.expand_path(word, dir) }
+    # A later archive may reference symbols from an earlier library on a single-pass linker.
+    libs = libs.uniq
+    last = libs.rindex { |word| word.end_with?('.a') }
+    if last
+      earlier = libs.first(last)
+      libs.concat(earlier.reject { |word| word.start_with?('-') })
+      libs.concat(earlier.select { |word| word.start_with?('-l') })
+    end
     prefix = get.call('target_prefix').sub(/\A\//, '')
     feature = prefix.empty? ? name : prefix + '/' + name
-    {'name' => name, 'init' => 'Init_' + name, 'sources' => sources, 'cflags' => flags.uniq, 'libs' => libs.uniq, 'require' => feature}
+    {'name' => name, 'init' => 'Init_' + name, 'sources' => sources, 'cflags' => flags.uniq, 'libs' => libs, 'require' => feature}
   end
 end

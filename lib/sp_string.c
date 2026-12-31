@@ -208,14 +208,16 @@ const char*sp_sym_to_s_frozen(sp_sym id){
 }
 
 const char *sp_str_keep_copy(const char *s) { return sp_str_concat(s, sp_str_empty); }
-/* A Hash's String key made from `len` bytes at `data`: a frozen handle over
-   a copy, whose payload is the key (sp_hash_key_str, sp_hash_key_from_bytes) */
+/* A key freezes on insertion, so the copy needs no growth capacity. */
+static sp_String *sp_hash_key_new(const char *data, size_t len) {
+  return sp_String_new_inline_cap(data, (int64_t)len, (int64_t)len);
+}
 /* The raw-byte entry (package ABI): data may be any C buffer, with no
    Spinel header or marker byte before it, so nothing here reads data[-1]
    or roots data as a String. sp_hash_key_from_str is the marked-String
    entry, which roots its source and carries a verified cached hash. */
 const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin) {
-  sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
+  sp_String *h = sp_hash_key_new(data, len);
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   return h->data;
@@ -256,7 +258,7 @@ const char *sp_hash_key_from_str(const char *data) {
 #endif
     }
   }
-  sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
+  sp_String *h = sp_hash_key_new(data, len);
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
@@ -313,6 +315,9 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
    the copy outside the heap lock and check for a peer's insertion when
    taking the lock again. */
 void sp_fstr_mark(sp_fstr_table *t) {
+  /* (an entry stays, so a table with no new one has nothing for a minor cycle) */
+  if (sp_gc_minor_keeps_marked() && t->marked == t->len) return;
+  t->marked = t->len;
   /* (read once: a mark adds no entry, and t could alias what it writes) */
   const char **tab = t->tab;
   size_t cap = t->cap;
@@ -427,7 +432,7 @@ sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const c
     c->tab = nt; c->cap = nc;
   }
   if (c->tab[id]) f = c->tab[id];   /* another thread's first */
-  else c->tab[id] = f;
+  else { c->tab[id] = f; c->added = 1; }
   SP_HEAP_UNLOCK();
   return f;
 }
@@ -437,6 +442,8 @@ sp_RbVal sp_sym_missing_name_in(sp_sym_name_cache *c, sp_fstr_table *t, const ch
   return sp_box_nullable_obj(sp_sym_name_handle_in(c, t, lits, (sp_sym)id), SP_BUILTIN_STRBUF);
 }
 void sp_sym_name_cache_mark(sp_sym_name_cache *c) {
+  if (sp_gc_minor_keeps_marked() && !c->added) return;
+  c->added = 0;
   sp_String **tab = c->tab;
   sp_int cap = c->cap;
   for (sp_int i = 0; i < cap; i++)

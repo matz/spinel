@@ -25,3 +25,17 @@ p "a\u{200D}b".b.scan(/\X/).map(&:bytesize), "a\u{FE0F}b".b.scan(/\X/).map(&:byt
 # next emoji is its own (GB11 asks for one joiner right before it); a mark
 # between the emoji and the joiner does not
 p "\u{1F469}\u{200D}\u{200D}\u{1F4BB}".scan(/\X/).map(&:size), "\u{1F469}\u{301}\u{200D}\u{1F4BB}".scan(/\X/).map(&:size)
+# A skin tone extends the preceding character, including before a joiner.
+# A quantifier consumes the complete cluster. A binary subject still walks bytes.
+["👍🏽", "👩🏻‍💻👨🏿‍💻", "a🏽", "🧑🏽‍🚀", "👍🏻🏿"].each do |s|
+  p s.scan(/\X/) == s.grapheme_clusters
+end
+p "👩🏻‍💻👍🏽!".match(/\A\X{2}/)[0]
+p "👍🏽".b.scan(/\X/).size
+# CR and LF stay together even in binary mode, and break before a mark.
+p "a\r\nb\r\u0301\n\u0301".scan(/\X/)
+p "a\r\nb".b.scan(/\X/n)
+# GB4: control characters break before marks, modifiers and joiners.
+["\t", "\0", "\u0085", "\u200b", "\u2028", "\u2060"].each do |control|
+  p (control + "🏽").scan(/\X/).size, (control + "\u0301").scan(/\X/).size
+end

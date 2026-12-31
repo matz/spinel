@@ -339,11 +339,15 @@ static void fx_exc_given_bt(sp_RbVal e, int argc, sp_RbVal *argv) {
   fx_send(e, "set_backtrace", 1, argv + 2);
 }
 
-/* The exception of a raise of the class klass: the klass.exception of the
-   program, where it has one, else klass.new. argv[1] is the message. */
+/* A raise of a class uses its exception method. The builtin exception
+   creates the instance without calling an override of new. */
 static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv) {
-  const char *name = fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")) ? "exception" : "new";
-  return fx_send(klass, name, argc >= 2 ? 1 : 0, argv + 1);
+  int n = argc >= 2 ? 1 : 0;
+  if (fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")))
+    return fx_send(klass, "exception", n, argv + 1);
+  FxClass *k = fx_class_value(klass);
+  if (fx_kernel_cls(k->cls_id)) return fx_send(klass, "new", n, argv + 1);
+  return fx_exc_new(k, n, argv + 1, NULL);
 }
 
 /* Raises the exception that a raise of a, an exception or its class, gives.
@@ -592,6 +596,42 @@ static int fx_mark_span(const pm_node_t *t, const FxSource *src, const uint8_t *
   return 1;
 }
 
+static const FxSource *fx_mark_source(const sp_Exception *e, int location, const uint8_t **from, const uint8_t **to) {
+  const pm_node_t *at = fx_mark_node(e);
+  if (!at) return NULL;
+  const pm_node_t *t = fx_mark_target(at, e->xname);
+  /* An explicit location carries no name to pick a component of a path. */
+  if (!t || (location && PM_NODE_TYPE_P(t, PM_CONSTANT_PATH_NODE))) return NULL;
+  const FxSource *src = fx_source_of(t);
+  if (!src->file || !fx_mark_span(t, src, from, to) || memchr(*from, '\n', (size_t)(*to - *from))) return NULL;
+  return src;
+}
+
+/* ErrorHighlight.spot uses the same node as the detailed message.
+   Only the innermost location has a recorded node. */
+__attribute__((used)) sp_RbVal fx_error_spot(sp_RbVal exc, sp_int location) {
+  if (!fx_is_exc(exc)) return sp_box_nil();
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(exc);
+  const sp_Exception *e = exc.v.p;
+  const uint8_t *from, *to;
+  const FxSource *src = fx_mark_source(e, location, &from, &to);
+  if (!src) return sp_box_nil();
+  const uint8_t *ls = from;
+  while (ls > src->start && ls[-1] != '\n') ls--;
+  const pm_parser_t *p = &src->parser;
+  int line = pm_newline_list_line_column(&p->newline_list, from, p->start_line).line;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_int(line));
+  sp_PolyArray_push(a, sp_box_int(from - ls));
+  sp_PolyArray_push(a, sp_box_int(to - ls));
+  sp_RbVal text = fx_new_string(src->start, (size_t)(src->end - src->start));
+  SP_GC_ROOT_RBVAL(text);
+  sp_PolyArray_push(a, text);
+  return sp_box_poly_array(a);
+}
+
 /* The mark of e for its detailed message, or NULL: an empty line, the line
    of the raise and the carets, when the mark is on one line of ASCII, as
    error_highlight writes it. With hl, the two lines are bold. Code from a
@@ -599,15 +639,9 @@ static int fx_mark_span(const pm_node_t *t, const FxSource *src, const uint8_t *
    reads the file of the raise back, and marks a string only where
    RubyVM.keep_script_lines kept it, which Fluxpinel has no RubyVM for. */
 static const char *fx_mark_text(const sp_Exception *e, int hl) {
-  const pm_node_t *at = fx_mark_node(e);
-  if (!at) return NULL;
-  const pm_node_t *t = fx_mark_target(at, e->xname);
-  if (!t) return NULL;
-  const FxSource *src = fx_source_of(t);
-  if (!src->file) return NULL;
   const uint8_t *from, *to;
-  if (!fx_mark_span(t, src, &from, &to)) return NULL;
-  if (memchr(from, '\n', (size_t)(to - from))) return NULL;
+  const FxSource *src = fx_mark_source(e, 0, &from, &to);
+  if (!src) return NULL;
   const uint8_t *ls = from, *le = to;
   while (ls > src->start && ls[-1] != '\n') ls--;
   while (le < src->end && *le != '\n') le++;

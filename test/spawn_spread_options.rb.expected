@@ -1,0 +1,23 @@
+3
+0
+5
+3
+0
+5
+6
+1
+2
+7
+0
+"out\n"
+0
+["out", "b", "1"]
+0
+2
+4
+wrong number of arguments (given 0, expected 1+)
+0
+TypeError
+TypeError
+TypeError
+TypeError

@@ -9963,6 +9963,102 @@ static void emit_md_rows(const MdRows *r, char **names, const int *order, int nn
               "  }\n"
               "  return -1;\n}\n");
 }
+/* Does an ancestor of root nearer than `to` have m in the runtime's table? It
+   decides then, and a farther reopened row must not answer. */
+static int refl_md_nearer_defines(const char *root, const char *to, const char *m) {
+  size_t l;
+  for (const char *p = core_class_ancestors(root), *nx; p && p != to; p = nx) {
+    nx = core_ancestor_step(p, &l);
+    char name[128];
+    if (l >= sizeof name) continue;
+    memcpy(name, p, l);
+    name[l] = 0;
+    if (core_method_vis(name, m, 0, NULL) > 0) return 1;
+  }
+  return 0;
+}
+/* Rows for reopened builtin ancestors of root (below Object) so subclasses
+   of a builtin see undef_method, visibility words, prepends and defs on
+   reopened ancestors before falling back to the static core method table. */
+static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, const ReflNames *asked, int only,
+                                    const int *callers, int ncallers, Buf *rows) {
+  int nrows = 0;
+  ReflNames seen = {0};
+  for (const char *p = core_class_ancestors(root); p; ) {
+    size_t l;
+    const char *nx = core_ancestor_step(p, &l);
+    if (l == 6 && !memcmp(p, "Object", 6)) break;
+    char aname[128];
+    if (l < sizeof aname) {
+      memcpy(aname, p, l);
+      aname[l] = 0;
+      int ac = comp_builtin_class_named(c, aname);
+      if (ac >= 0 && ac != k) {
+        ReflNames an = {0};
+        cplan_chain_names(c, ac, md_name_note, &an);
+        for (int j = 0; j < c->classes[ac].nvis; j++) refl_note(&an, c->classes[ac].vis_names[j], 0);
+        for (int j = 0; j < c->classes[ac].nundefs; j++) refl_note(&an, c->classes[ac].undefs[j], 0);
+        for (int i = 0; i < an.n; i++) {
+          const char *qm = an.v[i];
+          if ((only && !refl_names_has(asked, qm)) || refl_names_has(&seen, qm)) continue;
+          if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ac, qm)) continue;
+          if (refl_md_nearer_defines(root, p, qm)) continue;
+          CplanCells cs;
+          if (cplan_guarded_presence(c, ac, qm, 0, &cs)) {
+            buf_puts(rows, "      if (inherit && !strcmp(name, \"");
+            emit_c_escaped(rows, qm);
+            buf_puts(rows, "\")) return ((");
+            emit_guarded_presence(c, &cs, rows);
+            buf_puts(rows, ") & mask) != 0;\n");
+            refl_note(&seen, qm, 0);
+            nrows++;
+            continue;
+          }
+          int settled = cplan_undefined(c, ac, 0, qm) ? refl_md_undef_settled(c, ac, qm, callers, ncallers) : -1;
+          if (settled >= 0) {
+            int cells = !settled && cplan_undef_cells(c, ac, qm, 0, &cs) && cplan_cells_testable(c, &cs);
+            if (settled || cells) {
+              buf_puts(rows, "      if (inherit && !strcmp(name, \"");
+              emit_c_escaped(rows, qm);
+              if (cells) {
+                cs.els = -1;
+                buf_puts(rows, "\")) { int _v = (");
+                emit_guarded_presence(c, &cs, rows);
+                buf_puts(rows, "); if (_v >= 0) return (_v & mask) != 0; }\n");
+              } else buf_puts(rows, "\")) return 0;\n");
+              refl_note(&seen, qm, 0);
+              nrows++;
+            }
+            continue;
+          }
+          CplanPresence pr;
+          cplan_table_presence(c, ac, 0, qm, &pr);
+          int vis = -1;
+          if (pr.table) {
+            vis = core_bit_of_vis(pr.vis);
+            if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
+          } else {
+            int ev = refl_explicit_vis(&c->classes[ac], qm);
+            if (ev > 0) vis = ev;
+          }
+          if (vis > 0) {
+            buf_puts(rows, "      if (inherit && !strcmp(name, \"");
+            emit_c_escaped(rows, qm);
+            buf_puts(rows, "\")) return (");
+            refl_vis_bits(c, ac, qm, vis, rows);
+            buf_puts(rows, " & mask) != 0;\n");
+            refl_note(&seen, qm, 0);
+            nrows++;
+          }
+        }
+        refl_free(&an);
+      }
+    }
+    p = nx;
+  }
+  refl_free(&seen);
+  return nrows;
+}
 /* The end of the case of a class k the program made with no Object above it, a module or a blank slate: Kernel's
    methods where it includes Kernel, BasicObject's for a blank slate, and none past them (the tail answers Object's).
    0 for any other class, and for a builtin's reopening, whose own methods the runtime's table has. */
@@ -10158,6 +10254,20 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
                         "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
       nrows++;
+    }
+    /* Inherited builtin methods below Object follow the program's own
+       rows. Leave methods reached through Object to the shared tail. */
+    const char *root = refl_builtin_root(c, k);
+    if (root && *root && !sp_streq(root, "Object") && core_class_ancestors(root)) {
+      nrows += refl_md_builtin_anc_rows(c, k, root, &asked, only, callers, ncallers, &rows);
+      int needed = !only;
+      for (int j = 0; j < asked.n && !needed; j++)
+        needed = core_method_vis(root, asked.v[j], 1, NULL) > 0;
+      if (needed) {
+        buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
+                          "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", root);
+        nrows++;
+      }
     }
     nrows += refl_md_ends(c, k, &rows);
     if (nrows) {

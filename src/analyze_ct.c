@@ -1405,6 +1405,7 @@ struct CtMacroFacts {
   int n, cap;
   ElabMade made;
   signed char texts;   /* ct_may_write_text's answer: 1 no, 2 yes, 0 until asked */
+  int met_alias;   /* the first try of the call at hand came to an alias of a macro */
   /* a macro call left as written whose run the evaluator followed, and
      the instance variables of self it writes when it runs */
   int *scall; CtIvs *sw; int nscall, cscall;
@@ -2355,6 +2356,7 @@ static int ct_macro_def(void *host, const char *meth) {
   if (m->more && elab_name_body_any(m->c, meth, m->cls, elab_method_at(m->c, m->cls, meth, 0, m->p, NULL) == ELAB_YES)) return -1;
   if (m->past && !elab_name_stays(m->c, meth)) return -1;
   if (o == ELAB_YES && ct_object_answers(m->c, m->cls, name, p, d)) return -1;
+  if (!m->more && o == ELAB_YES && d->kind == LR_ALIAS && m->h && m->h->ct) m->h->ct->met_alias = 1;
   for (int i = 0; m->more && o == ELAB_YES && d->kind == LR_ALIAS && !d->may && d->target && i < 4; i++) {
     int own = d->owner, sg = own < 0 ? -1 : ct_alias_side(m->c, own, name, p, d);
     if (sg < 0 || elab_name_body_any(m->c, d->target, own, 0)) return -1;
@@ -5551,15 +5553,19 @@ void ct_note_computed_definer(Compiler *c) {
   if (h && h->ct && h->ct->texts) h->ct->texts = 2;
 }
 int ct_macro_form(Compiler *c, int call, int list, int j) {
+  HostStep *h = elab_walk_host(c);
+  if (h && h->ct) h->ct->met_alias = 0;
   int first = ct_macro_form_as(c, call, list, j, 0, 0, 1);
   if (first == -2) return -1;
   if (first >= 0) return first;
   /* (no facts: the run did not get as far as making them, nor would the second) */
-  HostStep *h = elab_walk_host(c);
+  h = elab_walk_host(c);
   struct CtMacroFacts *f = h ? h->ct : NULL;
   if (f && !f->texts) f->texts = ct_may_write_text(c->nt) || ct_may_define_computed(c->nt) ? 2 : 1;
-  if (f && f->texts == 1 && first != CT_LEFT_MACRO) return first;
-  int second = f && f->texts == 1 ? -1 : ct_macro_form_as(c, call, list, j, 0, 1, 0);
+  /* (nothing for the second try to add, unless the first stopped at an alias, which only the second follows) */
+  int once = f && f->texts == 1 && !f->met_alias;
+  if (once && first != CT_LEFT_MACRO) return first;
+  int second = once ? -1 : ct_macro_form_as(c, call, list, j, 0, 1, 0);
   /* (neither run is whole: the first, which leaves the other macro's call to be taken where it then stands) */
   if (second < 0 && first == CT_LEFT_MACRO) second = ct_macro_form_as(c, call, list, j, 0, 0, 0);
   return second < 0 ? -1 : second;

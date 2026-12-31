@@ -48,6 +48,14 @@ int main(void) {
 EOF
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude "$tmp/clib.c" -o "$tmp/clib"
 "$tmp/clib"
+# and the file mkmf's create_header wrote, which CRuby's config.h includes (raindrops)
+printf '#define HAVE_SAMPLE 3\n' > "$tmp/extconf.h"
+cat > "$tmp/extconf.c" <<'EOF'
+#include <ruby.h>
+int main(void) { return HAVE_SAMPLE == 3 ? 0 : 1; }
+EOF
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude -I"$tmp" '-DRUBY_EXTCONF_H="extconf.h"' "$tmp/extconf.c" -o "$tmp/extconf"
+"$tmp/extconf"
 "$tmp/immediates"
 for header in defines encoding io re st thread util version; do
     macro=$(printf '%s' "$header" | tr 'a-z' 'A-Z')

@@ -58974,24 +58974,36 @@ static const char *mta_alias_of(const NodeTable *nt, int id, int *v) {
   *v = av[1];
   return vis_arg_name(nt, av[0]);
 }
-/* Does a module of the program's define method_missing in its body, or in a branch there? */
-static int mta_module_hook(const NodeTable *nt) {
-  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
-    int list[32], n = 1, bn = 0;
-    list[0] = nt_ref(nt, m, "body");
-    const int *bb = list[0] >= 0 ? nt_arr(nt, list[0], "body", &bn) : NULL;
-    for (int i = 0; i < bn; i++) n = mta_branches(nt, bb[i], list, n, 32);
-    for (int i = 0; i < n; i++) {
-      int ln = 0; const int *lb = list[i] >= 0 ? nt_arr(nt, list[i], "body", &ln) : NULL;
-      if (n == 32 || mta_def_of(nt, lb, ln, METHOD_MISSING_NAME) >= 0) return 1;
-    }
+/* Does the body of class or module node m define method_missing, or a branch there? */
+static int mta_body_hook(const NodeTable *nt, int m) {
+  int list[32], n = 1, bn = 0;
+  list[0] = nt_ref(nt, m, "body");
+  const int *bb = list[0] >= 0 ? nt_arr(nt, list[0], "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) n = mta_branches(nt, bb[i], list, n, 32);
+  for (int i = 0; i < n; i++) {
+    int ln = 0; const int *lb = list[i] >= 0 ? nt_arr(nt, list[i], "body", &ln) : NULL;
+    if (n == 32 || mta_def_of(nt, lb, ln, METHOD_MISSING_NAME) >= 0) return 1;
+  }
+  return 0;
+}
+/* May an object of class id's have a method_missing from elsewhere: a superclass's, a module's, or that of another
+   `class` of its name (whatever that one is nested in)? */
+static int mta_hook_elsewhere(const NodeTable *nt, int id) {
+  int cp = nt_ref(nt, id, "constant_path");
+  const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (!nm || class_def_super(nt, id) >= 0) return 1;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) if (mta_body_hook(nt, m)) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int kp = k == id ? -1 : nt_ref(nt, k, "constant_path");
+    const char *kn = kp >= 0 ? nt_str(nt, kp, "name") : NULL;
+    if (kn && sp_streq(kn, nm) && (class_def_super(nt, k) >= 0 || mta_body_hook(nt, k))) return 1;
   }
   return 0;
 }
 /* ...for class id, whose body has a hook under a condition (mm, rtm: the ones that stand in the body itself, or -1).
    The to_ary asks first whether a branch with a method_missing ran, by a flag set after the def there; a
-   respond_to_missing? under a condition needs none: Kernel's, false, answers where its branch did not run. Not where a
-   method_missing of a superclass or a module may answer in its place. */
+   respond_to_missing? under a condition needs none: Kernel's, false, answers where its branch did not run. Not where
+   another method_missing may answer in its place (mta_hook_elsewhere). */
 static int mta_make_in_branches(NodeTable *nt, int id, int mm, int rtm, int joins) {
   int body = nt_ref(nt, id, "body"), list[32], n = 0, bn = 0, hook = mm;
   if (nt_kind(nt, id) != NK_ClassNode) return 0;
@@ -59006,7 +59018,7 @@ static int mta_make_in_branches(NodeTable *nt, int id, int mm, int rtm, int join
     if (h >= 0) hook = h;
   }
   if (hook < 0 || rtm < 0 || !mta_takes(nt, hook, 1) || !mta_takes(nt, rtm, 2)) return 0;
-  if (mm < 0 && (class_def_super(nt, id) >= 0 || mta_module_hook(nt))) return 0;
+  if (mm < 0 && mta_hook_elsewhere(nt, id)) return 0;
   char flag[48];
   snprintf(flag, sizeof flag, "$__spinel_mta_%d", id);
   for (int i = 0; mm < 0 && i < n; i++) {

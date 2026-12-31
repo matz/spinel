@@ -39335,6 +39335,11 @@ int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]) {
   return cplan_hook_definition_cell(c, id, o.hook, 1, cell);
 }
 /* See call_plan.h. */
+int cplan_class_hook_ran(Compiler *c, int id, int k) {
+  MmOwner o = cplan_mm_owner_run(c, id, k, 1);
+  return o.hook >= 0 && o.run == MM_RAN && c->scopes[o.hook].entry == ENTRY_NONE && !mm_hook_taken_out(c, o.hook);
+}
+/* See call_plan.h. */
 int cplan_late_class_hook_guard(Compiler *c, int id, int k) {
   char cell[32];
   int val = cplan_late_class_hook_cell(c, id, k, cell);

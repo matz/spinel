@@ -498,6 +498,29 @@ module CextRecord
     names
   end
 
+  # `link` builds the import probe. Each name of `data` is the linked archive's own, and leads to no code but the
+  # functions Init may call.
+  def check_imported_data(dir, link, data, init_imports, darwin)
+    program=File.join(dir,'import-probe')
+    list=command('nm','-P',program)
+    placed=list.lines.map(&:split).select { |_,type| DATA_TYPES.include?(type) }.map { |sym,| darwin ? sym.delete_prefix('_') : sym }
+    # A shared library's object the program's code reads is copied into the program, and stays a dynamic symbol.
+    placed-=command('nm','-D','-P',program).lines.map { |line| line.split.first.to_s.split('@').first.to_s } unless darwin
+    invalid=data-placed
+    raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset, unless a linked archive defines it" unless invalid.empty?
+    scan=File.join(dir,'import-scan')
+    source=File.join(dir,'import-scan.c')
+    File.write(source,File.read(File.join(dir,'import-probe.c')).sub(/int main.*/m,"int sp_cext_import_scan(int, char **);\nint main(int argc, char **argv) { return imports[0]==0 ? 1 : sp_cext_import_scan(argc, argv); }\n"))
+    probe=File.join(dir,'import-probe.c')
+    command(*link.map { |arg| arg==probe ? source : arg },"#{ROOT}/tools/cext/import-scan.c",*(darwin ? [] : ['-ldl']),'-o',scan)
+    symbols=File.join(dir,'import-scan.txt')
+    File.write(symbols,command('nm','-P',scan))
+    reached=command(scan,scan,symbols,*data.map { |sym| darwin ? '_'+sym : sym }).lines.map(&:chomp)
+    reached=reached.map { |sym| sym.delete_prefix('_') } if darwin
+    reached=reached.uniq-init_imports
+    raise Refusal,"#{data.sort.join(', ')}: imported native data that leads to #{reached.sort.join(', ')} is outside the recorder subset; init_imports lists what Init may call" unless reached.empty?
+  end
+
   def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
     raise Refusal, "invalid extension name" unless name =~ /\A[A-Za-z_][A-Za-z_0-9]*\z/
     raise Refusal, "invalid Init symbol" unless init =~ /\AInit_[A-Za-z_0-9]+\z/
@@ -576,14 +599,9 @@ module CextRecord
         File.write(probe,probe_declarations+"\nvoid (*volatile imports[])(void)={"+unknown.join(',')+"};\nint main(void){return imports[0]==0;}\n")
         command(*compiler,probe,*links,'-o',File.join(dir,'import-probe'))
         # Data is no call the recorder could stand in for: Init reads it where the linked archive defines it. A name the
-        # sources never call may also be a function, and one of a shared library is not told apart: both refuse.
+        # sources never call may also be a function, and one of a shared library is not the archive's: both refuse.
         data=unknown-callable
-        unless data.empty?
-          placed=command('nm','-P',File.join(dir,'import-probe')).lines.map(&:split)
-          placed=placed.select { |_,type| DATA_TYPES.include?(type) }.map { |sym,| darwin ? sym.delete_prefix('_') : sym }
-          invalid=data-placed
-          raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset, unless a linked archive defines it" unless invalid.empty?
-        end
+        check_imported_data(dir,[*compiler,probe,*links],data,init_imports,darwin) unless data.empty?
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports-data).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }

@@ -220,6 +220,54 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('native_runtime') && error.message.include?('imported native data')
   end
+  # The data may hold pointers, as long as none leads to code Init could then run unseen
+  File.write(source, <<~C)
+    #include <ruby.h>
+    typedef struct { int size; const void *next; } linked_T;
+    extern const linked_T native_linked;
+    void Init_sample(void) { rb_define_const(rb_define_module("BuildSample"),"SIZE",INT2FIX(native_linked.size)); }
+  C
+  leads=lambda do |body|
+    File.write(library_source,"#include <stdlib.h>\ntypedef struct { int size; const void *next; } linked_T;\n"+body)
+    CextRecord.command('cc','-c',library_source,'-o',library_object)
+    CextRecord.command('ar','rcs',library_archive,library_object)
+  end
+  leads.call("static const char *const names[]={\"a\",\"b\"};\nstatic const linked_T inner={2,names};\nconst linked_T native_linked={5,&inner};\n")
+  CextBuild.build(data_recipe,cache:cache)
+  hidden="static int hidden(void){return 3;}\nstatic int (*const table[])(void)={0,hidden};\nconst linked_T native_linked={5,table};\n"
+  {'hidden'=>hidden,'getenv'=>"const linked_T native_linked={5,(const void *)getenv};\n"}.each do |function,body|
+    leads.call(body)
+    begin
+      CextBuild.build(data_recipe,cache:cache)
+      raise "data that leads to #{function} accepted"
+    rescue CextBuild::Refusal => error
+      raise unless error.message.include?('native_linked') && error.message.include?("leads to #{function}")
+    end
+  end
+  leads.call(hidden)
+  CextBuild.build(data_recipe.merge('init_imports'=>['hidden']),cache:cache)
+  # ...nor a shared library's, also where the archive's own code has it copied into the program
+  leads.call("extern int native_shared;\nint native_runtime(void){return native_shared;}\n")
+  shared_source=File.join(root,'shared.c')
+  shared_library=File.join(root,RUBY_PLATFORM.include?('darwin') ? 'libshared.dylib' : 'libshared.so')
+  File.write(shared_source,"int native_shared=9;\n")
+  CextRecord.command('cc','-shared','-fPIC',shared_source,'-o',shared_library)
+  File.write(source, <<~C)
+    #include <ruby.h>
+    extern int native_shared, native_runtime(void);
+    static VALUE runtime(VALUE self) { (void)self; return INT2FIX(native_runtime()); }
+    void Init_sample(void) {
+      VALUE m=rb_define_module("BuildSample");
+      rb_define_const(m,"SHARED",INT2FIX(native_shared));
+      rb_define_singleton_method(m,"runtime",runtime,0);
+    }
+  C
+  begin
+    CextBuild.build(recipe.merge('libs'=>[library_archive,shared_library]),cache:cache)
+    raise 'a shared library\'s data accepted'
+  rescue CextBuild::Refusal => error
+    raise unless error.message.include?('native_shared: imported native data')
+  end
   File.write(source, <<~C)
     #include <ruby.h>
     void Init_sample(void) {

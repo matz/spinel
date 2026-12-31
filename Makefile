@@ -1375,7 +1375,7 @@ bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_
 	@mkdir -p bin
 	$(TOOL_SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
-bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
+bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h tools/cext/import-scan.c include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
 
 # The builds, gate driver, non-corpus verifiers and OpenSSL prefix probes need
 # no corpus scan. gate-legs and any mixed invocation with a test goal still load
@@ -1436,7 +1436,7 @@ install: all bin/spin noexc-runtimes
 	install -d $(SPNLDIR)/include/ruby $(SPNLDIR)/tools/cext $(SPNLDIR)/tools/spin
 	install -m 644 include/ruby.h $(SPNLDIR)/include/
 	for h in include/ruby/*.h; do install -m 644 $$h $(SPNLDIR)/include/ruby/; done
-	install -m 644 tools/cext/recorder.c tools/cext/recorder.h $(SPNLDIR)/tools/cext/
+	install -m 644 tools/cext/recorder.c tools/cext/recorder.h tools/cext/import-scan.c $(SPNLDIR)/tools/cext/
 	install -m 644 tools/cext-record.rb tools/cext-build.rb tools/cext-extconf.rb $(SPNLDIR)/tools/
 	install -m 644 tools/spin/toml.rb $(SPNLDIR)/tools/spin/
 	@# Every lib/*.h is installed, derived from the tree rather than

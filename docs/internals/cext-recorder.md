@@ -40,7 +40,9 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    With the libraries of the extension given, a function of theirs is replaced
    by one that refuses during `Init_*`, and data (`extern const options_T
    defaults`) is read where a linked archive or object defines it. Data of a
-   shared library refuses.
+   shared library refuses, and so does data whose pointers lead to a function
+   (`import-scan.c` follows them) that `init_imports` does not list: `Init_*`
+   could call it with no stand-in to refuse.
 3. Link those objects with `libspinel_cext_rec.a` and a generated `Init_*`
    launcher. Run it in a child process, with a ten-second limit. Ruby execution
    (`rb_funcall`, `rb_const_get`, `rb_eval_string`, protection/exception APIs,

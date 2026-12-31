@@ -3040,12 +3040,11 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   fx_no_method_args(self, name, argc, argv, why);
 }
 
-/* The arguments that a bare super passes, into out: the current values of
+/* The arguments that a bare super passes, into slots or out: the current values of
    the parameters, in order, with *rest spread, then a keyword Hash of the
    keywords and **rest. Answers that Hash, or NULL for none. */
-static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *out) {
-  f = fx_method_frame(f);   /* a super in a block reads the method's parameters */
-  const pm_parameters_node_t *ps = f->method->def ? f->method->def->parameters : NULL;
+static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, const pm_parameters_node_t *ps,
+                                  sp_PolyArray *out, sp_RbVal *slots) {
   if (!ps) return NULL;
   const pm_node_list_t *lists[3] = { &ps->requireds, &ps->optionals, NULL };
   for (int l = 0; lists[l]; l++)
@@ -3056,8 +3055,11 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
                                 : ((const pm_required_parameter_node_t *)p)->name;
       if (!PM_NODE_TYPE_P(p, PM_OPTIONAL_PARAMETER_NODE) && !PM_NODE_TYPE_P(p, PM_REQUIRED_PARAMETER_NODE))
         fx_unsupported(n, "bare super with a parameter pattern");
-      sp_PolyArray_push(out, *fx_local(f, n, name, 0));
+      sp_RbVal v = *fx_local(f, n, name, 0);
+      if (out) sp_PolyArray_push(out, v);
+      else *slots++ = v;
     }
+  if (!out) return NULL;
   const pm_node_t *kr = ps->keyword_rest;
   int fwd = kr && PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE);
   if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
@@ -3219,15 +3221,23 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (forward && f->method->kind == FX_M_PROC)
     sp_raise_cls("RuntimeError", "implicit argument passing of super from method defined by define_method() is "
                                  "not supported. Specify all arguments explicitly.");
+  /* A super in a block reads the method's parameters. */
+  FxFrame *mf = forward ? fx_method_frame(f) : NULL;
+  const pm_parameters_node_t *ps = mf && mf->method->def ? mf->method->def->parameters : NULL;
+  int fixed = forward && (!ps || (!ps->rest && !ps->posts.size && !ps->keywords.size && !ps->keyword_rest));
+  int count = fixed && ps ? (int)(ps->requireds.size + ps->optionals.size) : 0;
+  sp_RbVal slots[count ? count : 1];
   if (forward) {
-    argc_spread = sp_PolyArray_new();
+    if (!fixed) argc_spread = sp_PolyArray_new();
     fx_flagged_kw = NULL;
-    kw = fx_zsuper_args(f, n, argc_spread);
+    kw = fx_zsuper_args(mf, n, ps, argc_spread, slots);
     flagged = fx_flagged_kw;
     kw_none = L.kwnone;
     L.kwnone = NULL;
-    argc = (int)argc_spread->len - (kw_none != NULL);
-    argv = argc_spread->data;
+    argc = fixed ? count : (int)argc_spread->len - (kw_none != NULL);
+    argv = fixed ? slots : argc_spread->data;
+    if (fixed)
+      for (int i = 0; i < argc; i++) _sp_gc_root_push(SP_GC_ENTRY_RBVAL(slots[i]));
   }
   /* the block after the arguments, as a call does: `super((s = :b; a), &s)`
      reads the s that the argument wrote */

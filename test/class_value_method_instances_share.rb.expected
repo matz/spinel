@@ -1,0 +1,15 @@
+"ab\ncd\n"
+["ab\n", "cd\n"]
+"ab"
+"ab\ncd\n"
+"ab"
+[:reader, 1, 2, 3, 4, 5]
+"ab\ncd\n"
+["ab\n", "cd\n"]
+"b.rb"
+"b"
+"a\\.b"
+[:reader_base, 1, 2, 3, 4, 5]
+"c.rb"
+"c"
+:no_read

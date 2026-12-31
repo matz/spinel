@@ -1,7 +1,6 @@
 # Each English name reads the special global it aliases: errinfo, the match
-# globals, the separators, the process id and status. (The English names of
-# the specials Spinel refuses to read today -- $@, $\, $., $>, $<, $* -- are
-# refused the same way, at the read.)
+# globals, the separators, the process id and status, the line number, the
+# error position and the default output and input.
 require "English"
 
 begin
@@ -46,3 +45,18 @@ begin
 rescue
   p $never_aliased
 end
+
+r, w = IO.pipe
+w.write("a\nb\n")
+w.close
+r.gets
+r.gets
+p $NR, $INPUT_LINE_NUMBER
+begin
+  raise "y"
+rescue => e
+  p $ERROR_POSITION.equal?(e.backtrace)
+end
+p $ERROR_POSITION
+p $DEFAULT_OUTPUT.equal?($stdout), $DEFAULT_INPUT.class
+p $ARGV, $ORS

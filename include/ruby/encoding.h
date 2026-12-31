@@ -14,11 +14,14 @@ int rb_ascii8bit_encindex(void);
 int rb_utf8_encindex(void);
 int rb_usascii_encindex(void);
 int rb_enc_get_index(VALUE);
+rb_encoding *rb_enc_compatible(VALUE, VALUE);
+rb_encoding *rb_enc_check(VALUE, VALUE);
 rb_encoding *rb_enc_get(VALUE);
 rb_encoding *rb_enc_find(const char *);
 int rb_enc_find_index(const char *);
 rb_encoding *rb_enc_from_index(int);
 int rb_enc_to_index(rb_encoding *);
+VALUE rb_obj_encoding(VALUE);
 VALUE rb_enc_from_encoding(rb_encoding *);
 VALUE rb_enc_associate(VALUE, rb_encoding *);
 VALUE rb_enc_associate_index(VALUE, int);
@@ -32,8 +35,14 @@ VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_enc_interned_str(const char *, long, rb_encoding *);
 VALUE rb_enc_interned_str_cstr(const char *, rb_encoding *);
 VALUE rb_str_encode(VALUE, VALUE, int, VALUE);
+VALUE rb_str_conv_enc(VALUE, rb_encoding *, rb_encoding *);
 VALUE rb_str_export_to_enc(VALUE, rb_encoding *);
 rb_encoding *rb_default_internal_encoding(void);
+rb_encoding *rb_default_external_encoding(void);
+rb_encoding *rb_locale_encoding(void);
+rb_encoding *rb_filesystem_encoding(void);
+VALUE rb_enc_default_internal(void);
+VALUE rb_enc_default_external(void);
 #define ENCODING_GET(v) rb_enc_get_index((VALUE)(v))
 #define ENCODING_GET_INLINED(v) ENCODING_GET(v)
 #define ENCODING_SET(v, index) ((void)rb_enc_associate_index((VALUE)(v), (index)))
@@ -46,6 +55,7 @@ int sp_cext_enc_coderange(VALUE);
 VALUE rb_enc_sprintf(rb_encoding *, const char *, ...);
 void rb_enc_raise(rb_encoding *, VALUE, const char *, ...) SP_CEXT_NORETURN;
 VALUE rb_enc_str_new(const char *, long, rb_encoding *);
+VALUE rb_enc_str_buf_cat(VALUE, const char *, long, rb_encoding *);
 const char *rb_enc_name(rb_encoding *);
 int rb_enc_mbminlen(rb_encoding *);
 #define rb_enc_asciicompat(enc) (rb_enc_mbminlen(enc) == 1)

@@ -82,6 +82,26 @@ class Frame
     out = ERB.new(tpl).result(binding)
     "#{out} #{x}"
   end
+
+  # the template has the block of the method: one with a name
+  def given(tpl, &inner) = ERB.new(tpl).result(binding)
+
+  # a parameter of a block hides the name, and the def writes it
+  def hidden(tpl, &item) = [1, 2].map { |item| ERB.new(tpl).result(binding) }
+
+  def written(tpl, &b)
+    b ||= proc { "default" }
+    ERB.new(tpl).result(binding)
+  end
+
+  # one with no name, also from a block of the method
+  def bare(tpl) = [1].map { |i| ERB.new(tpl).result(binding) }.first
+
+  # a return of the block leaves this method
+  def left(tpl)
+    out = bare(tpl) { |x| return "returned #{x}" }
+    "not returned #{out}"
+  end
 end
 
 f = Frame.new
@@ -94,6 +114,19 @@ puts f.heredoc
 puts f.heredocs
 puts f.inner
 puts f.outer
-want = ARGV.empty? ? "true G :frame 9" : "false  nil 5"
+puts f.given("<%= yield 1 %> <%= inner.call(2) %> <%= block_given? %>") { |x| "g#{x}" }
+puts f.given("<%= block_given? %>")
+p f.hidden("<%= item %><%= yield item %>") { |n| n * 2 }
+puts f.written("<%= block_given? %> <%= b.call %>")
+puts f.bare("<%= yield i, k: 2 %>") { |x, k: 0| "b#{x}#{k}" }
+puts f.bare("<%= [1, 2].map { |n| yield n }.inspect %>") { |n| next n * 2 }
+puts f.bare("a<%= yield %>b") { break "broke" }
+puts f.left("a<%= yield 7 %>b")
+begin
+  f.bare("<%= yield %>")
+rescue LocalJumpError => e
+  puts e.message
+end
+want = ARGV.empty? ? "true G :frame 9" : "true  nil 5"
 got = f.frame("<% x = 9 %><%= block_given? %> <%= $mark %> <%= __method__.inspect %>") { 1 }
 puts got == want ? "frame: as the build tells" : "frame: #{got}"

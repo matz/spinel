@@ -59,6 +59,7 @@ typedef struct {
   FxMethodKind kind;
   int vis;                    /* FX_VIS_* */
   const pm_def_node_t *def;   /* FX_M_DEF */
+  const pm_node_t *at;        /* the node that ran when the method was made: whose code it is of (fx_mixes_compiled) */
   sp_sym ivar;                /* FX_M_READER / FX_M_WRITER: "@name" */
   FxIvarCache ic;             /* FX_M_READER / FX_M_WRITER: the slot of ivar */
   struct FxClass *owner;    /* the class or module that defines it */
@@ -352,19 +353,21 @@ typedef struct FxBlock {
   struct FxFrame *home;         /* the frame where the block was written */
   uint64_t serial;                /* home->serial then */
   FxFrameStack *fs;             /* the frame stack of home */
-  int depth;                      /* home->depth; the home is live while
-                                     fs->serial[depth] == serial */
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
   uint64_t call;                  /* the serial of that call; the call runs while
                                      fs->tr[depth].call == call */
-  sp_sym sym;                     /* &:sym */
+  int depth;                      /* home->depth; the home is live while
+                                     fs->serial[depth] == serial */
   int lambda;
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
      that it was given to with fx_cblock_stop. */
   sp_RbVal (*cfn)(void *ctx, int argc, sp_RbVal *argv);
-  void *ctx;
+  union {
+    void *ctx;                    /* cfn is set */
+    sp_sym sym;                   /* &:sym, with no cfn or node */
+  };
 } FxBlock;
 
 /* A Proc value. It starts with a spinel sp_Proc, so that the runtime reads
@@ -472,18 +475,21 @@ typedef enum {
 /* A source file that Fluxpinel parsed: the main program or a file that
    require_relative loaded. Its AST and its bytes live until the end, since
    methods keep its nodes. */
-typedef struct {
+typedef struct FxSource {
   const char *path;          /* as given for the main program; real path otherwise */
   const char *real;          /* the real path, by which a file loads once */
   const uint8_t *start, *end;   /* the bytes, to find the file of a node */
-  pm_options_t options;      /* the parser reads its filepath from here */
-  pm_parser_t parser;
+  pm_newline_list_t newline_list;
+  const pm_encoding_t *encoding;
+  int32_t start_line;
+  uint8_t warned;             /* a cached eval would skip the warnings */
   pm_node_t *root;
   uint8_t of_kernel;         /* its defs are the kernel's own (fx_redefines_compiled): 1 a text the kernel
                                 handed over with Fluxpinel.eval_with, 2 a file the kernel was compiled
                                 from, 3 neither, 0 not asked yet */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
+  struct FxSource *running_next;
   sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
   unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
@@ -526,6 +532,7 @@ typedef struct {
 
 typedef struct {
   union {
+    int gvar;           /* global slot plus one, zero unknown, negative for special names */
     FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
     FxCallCache call;   /* a call node */
     struct { sp_sym id; uint8_t known; } symbol;   /* a literal Symbol */
@@ -533,13 +540,14 @@ typedef struct {
     uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
-    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
+    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 until classified by re.c */
   };
 } FxSide;
 
 /* The side table is a list of chunks of FX_SIDE_CHUNK records, so that a
-   record never moves when the table grows. */
-#define FX_SIDE_BITS 16
+   record never moves when the table grows. The first access to a record
+   allocates the chunk containing it. */
+#define FX_SIDE_BITS 5
 #define FX_SIDE_CHUNK ((uint32_t)1 << FX_SIDE_BITS)
 
 typedef struct {
@@ -549,6 +557,7 @@ typedef struct {
   pm_constant_pool_t pool;   /* the constants of every file: a node's
                                 constant id indexes this one pool */
   FxSource **sources;      /* the parsed files; sources[0] is the main one */
+  FxSource *running;       /* files with a require lock */
   int nsources, sources_cap;
   struct {                 /* the sources by the pages of their bytes (fx_source_of, walk.c) */
     uintptr_t *pages;      /* page number + 1 of each slot; 0 for an empty one */
@@ -558,8 +567,8 @@ typedef struct {
   uint32_t node_ids;     /* the last node id of all parses: each parse
                             continues the count of the one before */
   FxSide **side;         /* the side table: chunk i holds the records of the
-                            node ids from i << FX_SIDE_BITS */
-  uint32_t side_chunks;
+                            node ids from i << FX_SIDE_BITS, or is NULL */
+  uint32_t side_chunks;  /* the length of side */
   FxClass **classes;   /* Fluxpinel classes; classes[i] has cls_id FX_CLS_BASE + i */
   int nclasses, classes_cap;
   FxClass **builtins;  /* builtin classes made so far */
@@ -568,7 +577,6 @@ typedef struct {
   sp_RbVal main;         /* the top-level self; a GC root */
   FxCtl ctl;
   sp_RbVal ctl_val;      /* the value that the jump carries; a GC root */
-  sp_RbVal console;      /* IO.console: the terminal, once opened; a GC root (file.c) */
   sp_RbVal popens;       /* IO.popen: the pid of each open child by its IO, a Hash or nil; a GC root (global.c) */
   const void *ctl_target;   /* FX_CTL_RETURN: a FxFrame; FX_CTL_BREAK_BLOCK: a FxBlock */
   uint64_t serial;       /* the last FxFrame.serial */
@@ -673,12 +681,15 @@ static void fx_park_restore(const FxPark *p) {
 }
 
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
+static FxSide *fx_side_chunk(uint32_t i);
 
 /* The record of the node n in the side table. */
 static inline FxSide *fx_side(const pm_node_t *n) {
   uint32_t id = n->node_id;
   if (__builtin_expect(id == 0 || id > L.node_ids, 0)) fx_side_broken(id);
-  return &L.side[id >> FX_SIDE_BITS][id & (FX_SIDE_CHUNK - 1)];
+  FxSide *chunk = L.side[id >> FX_SIDE_BITS];
+  if (__builtin_expect(!chunk, 0)) chunk = fx_side_chunk(id >> FX_SIDE_BITS);
+  return &chunk[id & (FX_SIDE_CHUNK - 1)];
 }
 
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
@@ -774,6 +785,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
    it unwinds. The two go in one scope. */
 #define FX_TRY_PUSH()                                                                \
   int _fx_lockmark = fx_lock_depth();                                                  \
+  const uint64_t _fx_callmark =   /* FxTrace.call of the frame that lands */         \
+    fx_fs()->depth ? fx_fs()->tr[fx_fs()->depth - 1].call : 0;                       \
   sp_exc_check_depth();                                                                \
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;                                          \
   sp_rescue_mark[sp_exc_top] = sp_rescue_sp;                                           \
@@ -801,6 +814,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
+  if ((d)) fx_fs()->tr[(d) - 1].call = _fx_callmark;                                 \
   fx_load_path_landed(__builtin_frame_address(0));                                   \
   L.kwhash = L.kwnone = NULL
 
@@ -837,6 +851,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
 /* object.c: the operator that the script gives a class of the kernel */
 static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);
 /* iter.c: Method values */
+static int fx_builtin_arity(const char *cls, const char *name, int side, int *out);
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);
 static int fx_is_method_value(sp_RbVal v);
@@ -875,6 +890,7 @@ static void fx_re_set_last(sp_RbVal v);
 static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
+static FxConst *fx_gvar_cached(const pm_node_t *n, sp_sym s);
 static FxConst *fx_gvar_slot(sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);
@@ -1120,6 +1136,8 @@ static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound);
 static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_PolyArray *fx_enum_first_n(sp_RbVal r, sp_int n);
+static sp_RbVal fx_hook_to_a_u(sp_RbVal v);
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
@@ -1190,6 +1208,7 @@ static const char *const fx_warn_names[] = { "deprecated", "experimental", "perf
 #define FX_WARN_N ((int)(sizeof fx_warn_names / sizeof fx_warn_names[0]))
 static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_gem_known(const char *name);
+static int fx_gem_installed(const char *name);
 static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
 static int fx_other_encodings;   /* a source is in another encoding than UTF-8 */

@@ -35,7 +35,7 @@ int emit_op_thread_tls(Compiler *c, const BopCtx *x, Buf *b) {
   int tv_get = sp_streq(name, "thread_variable_get"), tv_set = sp_streq(name, "thread_variable_set"),
       tv_key = sp_streq(name, "thread_variable?");
   /* fetch(key[, default]): the local, the default, or the KeyError */
-  if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) {
+  if (is_fetch_name(name) && (argc == 1 || argc == 2)) {
     int tt = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
     buf_printf(b, "({ sp_thread *_t%d = ", tt); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tt, tk); emit_boxed(c, argv[0], b);
@@ -44,8 +44,8 @@ int emit_op_thread_tls(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Thread_tls_fetch(_t%d, _t%d, %d, _t%d); })", tv, tt, tk, argc == 2, tv);
     return 1;
   }
-  if (((sp_streq(name, "[]") || sp_streq(name, "key?") || tv_get || tv_key) && argc == 1) ||
-      ((sp_streq(name, "[]=") || tv_set) && argc == 2)) {
+  if (((is_aref_name(name) || sp_streq(name, "key?") || tv_get || tv_key) && argc == 1) ||
+      ((is_index_assign(name) || tv_set) && argc == 2)) {
     int tt = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
     buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_thread", recv, tt, " ", b);
     emit_root_boxed_node(c, argv[0], tk, "", b);
@@ -54,7 +54,7 @@ int emit_op_thread_tls(Compiler *c, const BopCtx *x, Buf *b) {
     }
     buf_printf(b, " sp_Thread_%s_%s(_t%d, sp_thread_local_key(_t%d)",
                (tv_get || tv_set || tv_key) ? "tvar" : "tls",
-               argc == 2 ? "set" : (sp_streq(name, "[]") || tv_get) ? "get" : "key", tt, tk);
+               argc == 2 ? "set" : (is_aref_name(name) || tv_get) ? "get" : "key", tt, tk);
     if (argc == 2) buf_printf(b, ", _t%d", tv);
     buf_puts(b, "); })"); return 1;
   }

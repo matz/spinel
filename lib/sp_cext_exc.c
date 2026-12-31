@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
@@ -90,7 +91,15 @@ VALUE rb_exc_new_str(VALUE klass, VALUE message) {
     StringValue(message);
     const char *text = sp_exc_msg_given(RSTRING_PTR(message));
     SP_GC_ROOT_STR(text);
-    return new_exception(class_name(klass), text);
+    /* "" and a String with a NUL travel as other bytes: the exception is
+     * handed the String itself, a frozen literal too */
+    sp_RbVal value = sp_cext_rbval(message);
+    sp_String *owner = value.tag == SP_TAG_OBJ && value.cls_id == SP_BUILTIN_STRBUF ?
+        value.v.p : NULL;
+    SP_GC_ROOT(owner);
+    VALUE error = new_exception(class_name(klass), text);
+    sp_exc_attach_msg(sp_cext_rbval(error).v.p, owner);
+    return error;
 }
 const char *sp_poly_to_s(sp_RbVal);
 const char *sp_poly_inspect(sp_RbVal);
@@ -116,6 +125,7 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
         const char *start = p++;
         int plus = 0;
         while (*p && strchr("-+ #0", *p)) { if (*p == '+') plus = 1; p++; }
+        const char *width = p;
         int star = 0;
         if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++;
         if (*p == '.') { p++; if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++; }
@@ -148,11 +158,32 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
         for (int i = 0; i < star; i++) widths[i] = va_arg(args, int);
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
-            if (bytes && strcmp(spec, "%" PRIiPTR) && strcmp(spec, "%+" PRIiPTR))
+            if (bytes && strcmp(spec + (modifier - start), PRIiPTR))
                 sp_raise_cls("ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
             const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
-            append(&out, &length, &capacity, text, sp_str_byte_len(text));
+            const char *dot = memchr(width, '.', (size_t)(modifier - width));
+            long field = *width == '*' ? widths[0] : strtol(width, NULL, 10);
+            long limit = !dot ? -1 : dot[1] == '*' ? widths[star - 1] : strtol(dot + 1, NULL, 10);
+            if (field > INT_MAX || field < -INT_MAX || limit > INT_MAX) {
+                free(out);
+                sp_raise_cls("ArgumentError", "VALUE field too long");
+            }
+            size_t n = sp_str_byte_len(text);
+            if (limit >= 0 && (size_t)limit < n) n = (size_t)limit;
+            size_t pad = (size_t)labs(field) > n ? (size_t)labs(field) - n : 0;
+            int left = field < 0 || memchr(start, '-', (size_t)(width - start));
+            if (left) append(&out, &length, &capacity, text, n);
+            if (pad) {
+                char fill[128];
+                memset(fill, !left && memchr(start, '0', (size_t)(width - start)) ? '0' : ' ', sizeof fill);
+                while (pad) {
+                    size_t chunk = pad < sizeof fill ? pad : sizeof fill;
+                    append(&out, &length, &capacity, fill, chunk);
+                    pad -= chunk;
+                }
+            }
+            if (!left) append(&out, &length, &capacity, text, n);
             continue;
         }
         char piece[512]; int n;
@@ -236,12 +267,32 @@ void rb_loaderror(const char *fmt, ...) {
     rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
-void rb_warn(const char *fmt, ...) {
-    va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args, NULL); va_end(args);
+static void print_warning(const char *fmt, va_list args) {
+    const char *message = format(fmt, args, NULL);
     fprintf(stderr, "warning: %s\n", message);
 }
+void rb_warn(const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    print_warning(fmt, args); va_end(args);
+}
 void rb_warning(const char *fmt, ...) { (void)fmt; }
+sp_bool sp_warning_enabled(const char *);
+void rb_category_warn(rb_warning_category_t category, const char *fmt, ...) {
+    const char *name;
+    switch(category) {
+    case RB_WARN_CATEGORY_DEPRECATED: name="deprecated"; break;
+    case RB_WARN_CATEGORY_EXPERIMENTAL: name="experimental"; break;
+    case RB_WARN_CATEGORY_PERFORMANCE: name="performance"; break;
+    case RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK: name="strict_unused_block"; break;
+    default: name=NULL; break;
+    }
+    if(name && !sp_warning_enabled(name))return;
+    va_list args; va_start(args, fmt);
+    print_warning(fmt, args); va_end(args);
+}
+void rb_category_warning(rb_warning_category_t category, const char *fmt, ...) {
+    (void)category; (void)fmt;
+}
 void rb_error_arity(int argc, int min, int max) {
     if (min == max) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, min);
     if (max == UNLIMITED_ARGUMENTS) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d+)", argc, min);
@@ -253,6 +304,7 @@ void rb_exc_raise(VALUE value) {
     sp_fiber_reraise(e->cls_name, sp_exc_raise_msg(e), e);
     abort();
 }
+VALUE rb_make_backtrace(void) { return sp_cext_value(sp_cext_backtrace()); }
 VALUE rb_errinfo(void) { return errinfo; }
 void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);
@@ -261,7 +313,8 @@ void rb_set_errinfo(VALUE value) {
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
-    /* The body may store handles in the caller's struct for cleanup. */
+    /* The body may store handles in the caller's struct for cleanup. The
+       result can be an opaque C pointer, so it is not read as a VALUE. */
     sp_cext_arena_mark checkpoint = sp_cext_arena_snapshot();
     checkpoint.handles = SP_CEXT_KEEP_PINS;
     jmp_buf frame;
@@ -269,12 +322,11 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
         sp_exc_arm(frame);
         sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
         VALUE result = body(argument);
-        sp_RbVal returned = sp_cext_rbval(result);
         sp_exc_disarm();
         sp_cext_arena_restore(checkpoint);
         sp_gc_nroots = roots;
         if (state) *state = 0;
-        return sp_cext_value(returned);
+        return result;
     }
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
@@ -294,13 +346,13 @@ VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE e
     int state;
     VALUE result = rb_protect(body, arg, &state);
     VALUE raised = errinfo;
-    sp_RbVal saved = sp_cext_rbval(raised), returned = sp_cext_rbval(result);
-    SP_GC_ROOT_RBVAL(saved); SP_GC_ROOT_RBVAL(returned);
+    sp_RbVal saved = sp_cext_rbval(raised);
+    SP_GC_ROOT_RBVAL(saved);
     int handled = state ? sp_cext_handled_push(exception(raised)) : -1;
     ensure(ensure_arg); /* An exception here supersedes the body's exception. */
     if (handled >= 0) sp_cext_handled_restore(handled);
     if (state) rb_exc_raise(sp_cext_value(saved));
-    return sp_cext_value(returned);
+    return result;
 }
 static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE),
                     VALUE handler_arg, VALUE klass, va_list *classes) {
@@ -336,6 +388,12 @@ VALUE rb_rescue2(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE)
     return rescue(body, arg, handler, handler_arg, Qnil, &classes);
 }
 
+sp_Exception *sp_syserr_new_v(sp_int, const sp_RbVal *);
+void rb_sys_fail_str(VALUE message) {
+    int error = errno;
+    sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
+    rb_exc_raise(box_exception(sp_syserr_new_v(2, args)));
+}
 void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);

@@ -90,6 +90,12 @@ module Spinatra
     def self.not_found(&block) = @@missing[self] = block
     def self.error(klass, &block) = @@errors[self][klass] = block
 
+    # the defs of the block become methods of the app, for each block of it
+    def self.helpers(&block)
+      class_eval(&block) if block
+      self
+    end
+
     def self.chain = @@chains[self]
     def self.own_routes = @@routes[self]
     def self.own_befores = @@befores[self]

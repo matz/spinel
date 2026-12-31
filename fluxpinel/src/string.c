@@ -169,6 +169,38 @@ static void fx_str_out_add(FxStrOut *o, const char *p, size_t n) {
   o->n += n;
 }
 
+/* The newline options on an encoded text, which keeps its encoding. */
+static const char *fx_str_newline(const char *s, int mode) {
+  const int enc = sp_str_encoding_mode_of(s);
+  return sp_str_apply_encoding(sp_str_newline_apply(s, mode), enc);
+}
+
+static const char *fx_str_encode_xml(const char *s, int attr, int mode) {
+  SP_GC_ROOT_STR(s);
+  FxStrOut out = { SPL(""), 0, 0 };
+  SP_GC_ROOT_STR(out.p);
+  if (attr) fx_str_out_add(&out, SPL("\""), 1);
+  size_t start = 0, len = sp_str_byte_len(s);
+  for (size_t i = 0; i < len; i++) {
+    const char *escaped = NULL;
+    switch (s[i]) {
+      case '&': escaped = SPL("&amp;"); break;
+      case '<': escaped = SPL("&lt;"); break;
+      case '>': escaped = SPL("&gt;"); break;
+      case '"': if (attr) escaped = SPL("&quot;"); break;
+      case '\'': if (attr) escaped = SPL("&apos;"); break;
+      default: break;
+    }
+    if (!escaped) continue;
+    fx_str_out_add(&out, s + start, i - start);
+    fx_str_out_add(&out, escaped, strlen(escaped));
+    start = i + 1;
+  }
+  fx_str_out_add(&out, s + start, len - start);
+  if (attr) fx_str_out_add(&out, SPL("\""), 1);
+  return fx_str_encode_part(out.p, out.n, mode);
+}
+
 /* The encode of r from one encoding of the runtime to another, where
    fallback gives the text for each character that the destination lacks.
    opt holds dst, src, invalid:, undef: and replace: for sp_str_encode, which
@@ -212,16 +244,18 @@ static sp_RbVal fx_str_encode_ask_each(sp_RbVal r, const char *name, const sp_Rb
     fx_str_out_add(&out, t, n);
   }
 #undef FX_ENCODE_REST
-  return sp_box_str_new(sp_str_newline_apply(fx_str_encode_part(out.p, out.n, to), mode));
+  return sp_box_str_new(fx_str_newline(fx_str_encode_part(out.p, out.n, to), mode));
 }
 
 /* String#encode(dst = nil, src = nil, invalid:, undef:, replace:, fallback:), as
    codegen passes them to sp_str_encode: the destination and the source
    encodings, and the keywords that put a replacement in for a bad byte or
    an unmappable character. fallback: gives the text for such a character
-   (fx_str_encode_ask_each). Apply newline options to the result. */
+   (fx_str_encode_ask_each). xml: escapes the markup characters where no
+   byte has to change for the destination. Apply newline options to the
+   result. */
 static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *argv) {
-  sp_RbVal nil = sp_box_nil(), invalid = nil, undef = nil, replace = nil, fallback = nil;
+  sp_RbVal nil = sp_box_nil(), invalid = nil, undef = nil, replace = nil, fallback = nil, xml = nil;
   sp_RbVal nl[5] = { nil, nil, nil, nil, nil };
   if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
     sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
@@ -239,6 +273,7 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
       else if (!strcmp(kn, "crlf_newline")) nl[2] = v;
       else if (!strcmp(kn, "cr_newline")) nl[3] = v;
       else if (!strcmp(kn, "lf_newline")) nl[4] = v;
+      else if (!strcmp(kn, "xml")) xml = v;
       else fx_gap(sp_sprintf("String#encode with the keyword %s", kn));
     }
   }
@@ -249,8 +284,39 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   SP_GC_ROOT_RBVAL(undef);
   SP_GC_ROOT_RBVAL(replace);
   SP_GC_ROOT_RBVAL(fallback);
+  SP_GC_ROOT_RBVAL(xml);
   const char *s = sp_poly_recv_s(r, name);
   const char *result;
+  if (xml.tag != SP_TAG_NIL) {
+    if (xml.tag != SP_TAG_SYM) sp_raise_cls("ArgumentError", "unexpected value for xml option");
+    int attr = xml.v.i == (sp_int)sp_sym_intern("attr");
+    if (!attr && xml.v.i != (sp_int)sp_sym_intern("text"))
+      sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for xml option: %s", sp_sym_to_s((sp_sym)xml.v.i)));
+    if (invalid.tag != SP_TAG_NIL || undef.tag != SP_TAG_NIL ||
+        replace.tag != SP_TAG_NIL || fallback.tag != SP_TAG_NIL)
+      fx_gap("String#encode with xml and conversion options");
+    int enc = sp_str_encoding_mode_of(s);
+    if (argc) {
+      /* (a nil source encoding is one left out) */
+      const int src = argc > 1 && argv[1].tag != SP_TAG_NIL;
+      for (int i = 0; i <= src; i++)
+        if (argv[i].tag != SP_TAG_ENCODING && !fx_is_string(argv[i]))
+          fx_gap("String#encode with xml and conversion options");
+      int to = fx_str_encode_mode(argv[0]), from = src ? fx_str_encode_mode(argv[1]) : enc;
+      if (to < 0 || from < 0 || (to != from && !sp_bytes_all_ascii(s, sp_str_byte_len(s))))
+        fx_gap("String#encode with xml and transcoding");
+      enc = to;
+    }
+    else {
+      sp_RbVal internal = sp_encoding_default_internal();
+      if (internal.tag != SP_TAG_NIL) {
+        enc = fx_str_encode_mode(internal);
+        if (enc < 0 || (enc != sp_str_encoding_mode_of(s) && !sp_bytes_all_ascii(s, sp_str_byte_len(s))))
+          fx_gap("String#encode with xml and transcoding");
+      }
+    }
+    return sp_box_str_new(fx_str_newline(fx_str_encode_xml(s, attr, enc), mode));
+  }
   /* undef: :replace, and a replace: with no invalid: :replace, win over a fallback: */
   if (argc > 0 && sp_poly_truthy(argv[0]) && !sp_poly_truthy(undef) && (replace.tag == SP_TAG_NIL || sp_poly_truthy(invalid)) &&
       !sp_bytes_all_ascii(s, sp_str_byte_len(s)) && fx_str_encode_asks(fallback)) {
@@ -270,7 +336,7 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
     result = sp_str_encode(s, 2, opt[0], opt[1], invalid, undef, replace);
   }
   else result = sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil, invalid, undef, replace);
-  return sp_box_str_new(sp_str_newline_apply(result, mode));
+  return sp_box_str_new(fx_str_newline(result, mode));
 }
 
 /* A field of s in the encoding of s (the shared empty String cannot be
@@ -427,19 +493,45 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     fx_arity_error(argc, 1, 1, 0);
   if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
   if (fx_str_strip_sets(r, name, argc, argv, out)) return 1;
+  if (blk && FX_IS("each_line")) {
+    sp_RbVal kw = sp_box_nil();
+    if (argc && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) kw = argv[--argc];
+    sp_StringLineWalk walk = {0};
+    SP_GC_ROOT_STR(walk.text);
+    SP_GC_ROOT_STR(walk.separator);
+    SP_GC_ROOT(walk.whole);
+    sp_string_line_begin(&walk, r, argc ? argv[0] : sp_box_nil(), kw, argc, name);
+    const size_t len = argc && fx_is_string(argv[0]) && walk.separator ? sp_str_byte_len(walk.separator) : 0;
+    for (sp_String *line; (line = sp_string_line_step(&walk));) {
+      /* Ruby checks a separator after a match, but not after the tail. */
+      int matched = len && walk.offset >= len && !memcmp(walk.text + walk.offset - len, walk.separator, len);
+      SP_GC_ROOT(line);
+      fx_y1(blk, sp_box_obj(line, SP_BUILTIN_STRBUF));
+      if (L.ctl != FX_CTL_NONE) break;
+      if (matched) {
+        walk.separator = sp_poly_recv_s(argv[0], name);
+        if (sp_str_byte_len(walk.separator) != len) sp_raise_cls("RuntimeError", "string modified");
+      }
+    }
+    *out = L.ctl == FX_CTL_NONE ? r : sp_box_nil();
+    return 1;
+  }
   if (blk) return 0;
   SP_GC_ROOT_RBVAL(r);
   if (fx_str_bang(r, name, argc, argv, out)) return 1;
   /* encode with an encoding or options: the table has encode with none */
   if (argc >= 1 && FX_IS("encode")) { *out = fx_str_encode(r, name, argc, argv); return 1; }
-  /* encode!: the String takes the bytes of its encode */
+  /* encode!: the String takes the bytes and the encoding of its encode */
   if (FX_IS("encode!")) {
     fx_str_mut(r, name);
     sp_RbVal t = fx_str_encode(r, name, argc, argv);
     if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     SP_GC_ROOT_RBVAL(t);
     fx_str_mut(r, name);   /* (a fallback: may freeze it) */
-    sp_poly_str_become(r, sp_poly_to_s(t));
+    const char *bytes = sp_poly_to_s(t);
+    const int mode = sp_str_encoding_mode_of(bytes);
+    sp_poly_str_become(r, bytes);
+    sp_String_force_encoding((sp_String *)r.v.p, mode);
     *out = r;
     return 1;
   }

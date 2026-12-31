@@ -1921,7 +1921,7 @@ static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
 }
 /* the def, class, module or file whose locals node id names: one a def's receiver, a class's path or superclass, or
    a `class <<`'s object reads is the frame's around it */
-static int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
+int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
   int a = par[id];
   for (int from = id; a >= 0 && par[a] >= 0; from = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
@@ -2791,7 +2791,7 @@ static void dmu_wide_build(Compiler *c, DmuWide *x) {
 }
 /* a constant path's text (`A::B`), rooted or not: 1, or 0 where it is no
    path of constants alone */
-static int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
+int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
   if (p < 0 || cap == 0) return 0;
   NodeKind k = nt_kind(nt, p);
   const char *nm = nt_str(nt, p, "name");
@@ -2814,7 +2814,7 @@ static int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
 }
 /* the full name of class or module definition k ("A::B"): 1, or 0 where a
    singleton class or a path that is not constants alone is around it */
-static int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap) {
+int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap) {
   buf[0] = '\0';
   for (int a = k; a >= 0; a = par[a]) {
     NodeKind ak = nt_kind(nt, a);
@@ -9369,7 +9369,9 @@ int desugar_alias_runtime_names(Compiler *c) {
    subclass's, stands over is written as the def it is (attr_words_to_defs), which the versions fall back on. */
 typedef struct { int node, k, open; } LvwDef;                /* one definer of a name: a def, an attr word, ..., in opening `open` of class k */
 typedef struct { int node, open, k, vis; const char *name; } LvwWord;   /* a word's name, in opening `open` of class k */
-typedef struct { int sup, nopen, inc; } LvwClass;            /* `sup`: the superclass's constant, -1 for none, -2 for any other */
+typedef struct { int sup, nopen, inc, rec, at; } LvwClass;   /* `sup`: the superclass's constant, -1 for none, -2 for any other;
+   `rec`: the Struct.new or Data.define call a constant's write makes it of or its header names as the superclass, or -1; `at`: that
+   write or class node */
 typedef struct { int con, next; } LvwInc;                    /* a module a class includes; the class's next */
 typedef struct {
   Compiler *c; const NodeTable *nt; const int *par;
@@ -9389,6 +9391,7 @@ static int lvw_body_of(const Lvw *x, int id) {
   for (int p = x->par[id]; p >= 0; p = x->par[p]) {
     NodeKind k = nt_kind(x->nt, p);
     if (nt_is_class_or_mod_kind(k)) return p;
+    if (k == NK_BlockNode && x->of[x->par[p]]) return x->par[p];   /* (a Struct.new's or Data.define's: lvw_record) */
     if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_ProgramNode) return -1;
   }
   return -1;
@@ -9407,10 +9410,16 @@ static int lvw_resolve(const Lvw *x, int con, int at) {
     if (cut) *cut = '\0'; else *pre = '\0';
   }
 }
+/* The class above class k in the program, or -1 */
+static int lvw_super(const Lvw *x, int k) {
+  if (x->k[k].sup < 0) return -1;
+  int sup = lvw_resolve(x, x->k[k].sup, strstr(x->paths.key[k], "::") ? k : -1);
+  return sup == k ? -1 : sup;
+}
 /* The words of a class's or module's body, opening `open` of class k, and what its defs start with */
-static void lvw_words(Lvw *x, int id, int k, int open) {
+static void lvw_words(Lvw *x, int body, int k, int open) {
   const NodeTable *nt = x->nt;
-  int body = class_def_body(nt, id), bn = 0, cur = SP_VIS_PUBLIC;
+  int bn = 0, cur = SP_VIS_PUBLIC;
   const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
   for (int s = 0; s < bn; s++) {
     int an = 0, v = nt_kind(nt, b[s]) == NK_CallNode && nt_ref(nt, b[s], "receiver") < 0 ? visibility_of_name(nt_str(nt, b[s], "name")) : 0;
@@ -9428,6 +9437,53 @@ static void lvw_words(Lvw *x, int id, int k, int open) {
     }
   }
 }
+/* The class of full name `path`, new where the program has not opened it yet */
+static int lvw_class(Lvw *x, const char *path) {
+  int i = anh_find(&x->paths, path);
+  if (i >= 0) return i;
+  SP_VEC_ENSURE(x->k, x->ck, x->nk + 1, 16);
+  anh_add(&x->paths, sp_xstrdup(path));
+  x->k[x->nk] = (LvwClass){ -1, 0, -1, -1, -1 };
+  return x->nk++;
+}
+/* The record call `rec`, which makes class i at node `at`: its block is of the class's first opening, and its members'
+   accessors are methods the class has from there on */
+static void lvw_record(Lvw *x, int rec, int i, int at) {
+  const NodeTable *nt = x->nt;
+  int blk = nt_ref(nt, rec, "block"), body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  x->of[rec] = i + 1;
+  x->open[rec] = 0;
+  x->k[i].rec = rec;
+  x->k[i].at = at;
+  if (body >= 0) lvw_words(x, body, i, x->open[rec]);
+}
+/* ...one a constant is given, in the body of a class or at the top level */
+static void lvw_record_const(Lvw *x, int id, int rec) {
+  int at = lvw_body_of(x, id);
+  char path[512];
+  for (int p = x->par[id]; at < 0 && p >= 0; p = x->par[p])
+    if (nt_kind(x->nt, p) != NK_StatementsNode && nt_kind(x->nt, p) != NK_ProgramNode) return;
+  if (at >= 0 && (!x->of[at] || !nt_is_class_or_mod_kind(nt_kind(x->nt, at)))) return;
+  snprintf(path, sizeof path, "%s%s%s", at >= 0 ? x->paths.key[x->of[at] - 1] : "", at >= 0 ? "::" : "", nt_str(x->nt, id, "name"));
+  int i = lvw_class(x, path);
+  if (!x->k[i].nopen++) lvw_record(x, rec, i, id);
+}
+/* `K.class_eval do ... end` at the top level, or a bare class_eval in K's body, on a class the program has opened: its
+   block is an opening of the class */
+static void lvw_class_eval(Lvw *x, int id) {
+  const NodeTable *nt = x->nt;
+  int r = nt_ref(nt, id, "receiver"), b = nt_ref(nt, id, "block"), an = 0, k = -1;
+  if (b < 0 || nt_kind(nt, b) != NK_BlockNode || !is_class_eval_family(nt_str(nt, id, "name")) || nt_ref(nt, b, "parameters") >= 0) return;
+  (void)nt_call_args(nt, id, &an);
+  if (an || x->par[id] < 0 || nt_kind(nt, x->par[id]) != NK_StatementsNode) return;
+  int in = lvw_body_of(x, id), up = x->par[x->par[id]];
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) k = in >= 0 && in == up ? x->of[in] - 1 : -1;
+  else if (up >= 0 && nt_kind(nt, up) == NK_ProgramNode) k = lvw_resolve(x, r, -1);
+  if (k < 0) return;
+  x->of[id] = k + 1;
+  x->open[id] = x->k[k].nopen++;
+  lvw_words(x, nt_ref(nt, b, "body"), k, x->open[id]);
+}
 /* The openings under node id, in the program's order */
 static void lvw_openings(Lvw *x, int id) {
   const NodeTable *nt = x->nt;
@@ -9435,19 +9491,16 @@ static void lvw_openings(Lvw *x, int id) {
   char path[512];
   x->ord[id] = x->nord++;
   if (nt_is_class_or_mod_kind(k) && dmu_class_path(nt, x->par, id, path, sizeof path)) {
-    int i = anh_find(&x->paths, path);
-    if (i < 0) {
-      SP_VEC_ENSURE(x->k, x->ck, x->nk + 1, 16);
-      i = x->nk++;
-      anh_add(&x->paths, sp_xstrdup(path));
-      x->k[i] = (LvwClass){ -1, 0, -1 };
-    }
+    int i = lvw_class(x, path);
     int sup = k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
     x->of[id] = i + 1;
     x->open[id] = x->k[i].nopen++;
     if (sup >= 0) x->k[i].sup = nt_is_const_ref_kind(nt_kind(nt, sup)) ? sup : -2;
-    lvw_words(x, id, i, x->open[id]);
+    if (class_def_is_record_call(nt, sup) && !x->open[id]) lvw_record(x, sup, i, id);
+    lvw_words(x, class_def_body(nt, id), i, x->open[id]);
   }
+  else if (k == NK_ConstantWriteNode && class_def_record(nt, id) >= 0) lvw_record_const(x, id, class_def_record(nt, id));
+  else if (k == NK_CallNode) lvw_class_eval(x, id);
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) lvw_openings(x, ch);
 }
@@ -9457,6 +9510,13 @@ static int lvw_def_add(Lvw *x, int node) {
   SP_VEC_ENSURE(x->d, x->cd, x->nd + 1, 16);
   x->d[x->nd] = (LvwDef){ node, x->of[b] - 1, x->open[b] };
   return x->nd++;
+}
+/* `name`= in x's own names */
+static const char *lvw_writer_name(Lvw *x, const char *name) {
+  char buf[300];
+  snprintf(buf, sizeof buf, "%s=", name);
+  SP_VEC_ENSURE(x->own, x->cown, x->nown + 1, 16);
+  return x->own[x->nown++] = sp_xstrdup(buf);
 }
 /* What makes the program's methods, by the names each makes: the defs, the attr words, and any other statement */
 static void lvw_definers(Lvw *x) {
@@ -9498,14 +9558,21 @@ static void lvw_definers(Lvw *x) {
         const char *v = sym_or_str_literal(nt, av[a]);
         if (!v) continue;
         if (attr != 2) ani_add(&x->by, v, d);
-        if (attr & 2) {
-          char buf[300];
-          snprintf(buf, sizeof buf, "%s=", v);
-          SP_VEC_ENSURE(x->own, x->cown, x->nown + 1, 16);
-          ani_add(&x->by, x->own[x->nown++] = sp_xstrdup(buf), d);
-        }
+        if (attr & 2) ani_add(&x->by, lvw_writer_name(x, v), d);
       }
     }
+  }
+  for (int k = 0; k < x->nk; k++) {
+    const char *mem[256];
+    int rec = x->k[k].rec, n = rec >= 0 ? struct_member_names(x->c, rec, mem, 256) : 0;
+    if (!n) continue;
+    SP_VEC_ENSURE(x->d, x->cd, x->nd + 1, 16);
+    x->d[x->nd] = (LvwDef){ rec, k, 0 };
+    for (int m = 0; m < n; m++) {
+      ani_add(&x->by, mem[m], x->nd);
+      if (!class_def_record_is_data(nt, rec)) ani_add(&x->by, lvw_writer_name(x, mem[m]), x->nd);
+    }
+    x->nd++;
   }
   ani_sort(&x->by);
   ani_sort(&x->wby);
@@ -9514,7 +9581,7 @@ static void lvw_definers(Lvw *x) {
 static int lvw_makes(const Lvw *x, const LvwDef *d, const char *name) {
   if (nt_kind(x->nt, d->node) == NK_DefNode) return 1;
   const char *w = nt_kind(x->nt, d->node) == NK_CallNode ? nt_str(x->nt, d->node, "name") : "";
-  if (strncmp(w, "attr", 4)) return 4;
+  if (strncmp(w, "attr", 4) && !class_def_is_record_call(x->nt, d->node)) return 4;
   return name[strlen(name) - 1] == '=' ? 3 : 2;
 }
 /* The shape of parameter list ps, in buf: its kinds, and its keywords' names. 0 for one a copy cannot carry: a
@@ -9566,9 +9633,7 @@ static void lvw_inherited(const Lvw *x, int k, const char *name, int depth, LvwF
     else if (m == 4) f->how = m;
   }
   for (int i = x->k[k].inc; i >= 0; i = x->inc[i].next) lvw_inherited(x, lvw_resolve(x, x->inc[i].con, k), name, depth + 1, f);
-  if (x->k[k].sup < 0) return;
-  int sup = lvw_resolve(x, x->k[k].sup, strstr(x->paths.key[k], "::") ? k : -1);
-  if (sup != k) lvw_inherited(x, sup, name, depth + 1, f);
+  lvw_inherited(x, lvw_super(x, k), name, depth + 1, f);
 }
 /* The def of `name` that stands for what f found, at the def's or the attr's place in the source */
 static int lvw_def_build(Compiler *c, const char *name, const LvwFound *f) {
@@ -9595,7 +9660,7 @@ static int lvw_own_ahead(const Lvw *x, int k, const char *name, int at) {
   }
   return 0;
 }
-/* Does an attr word of class k's own make `name`? */
+/* Does an attr word of class k's own, or the record call that makes it, make `name`? */
 static int lvw_own_attr(const Lvw *x, int k, const char *name) {
   for (int e = ani_first(&x->by, name); e < x->by.n && sp_streq(x->by.e[e].name, name); e++) {
     const LvwDef *d = &x->d[x->by.e[e].v];
@@ -9620,14 +9685,14 @@ static int lvw_vis_at(const Lvw *x, int k, const char *name, int at, int depth) 
     if (w->k == k && x->ord[w->node] < at && x->ord[w->node] > last) last = x->ord[w->node], vis = w->vis;
   }
   for (int i = x->k[k].inc; vis == -1 && i >= 0; i = x->inc[i].next) vis = lvw_vis_at(x, lvw_resolve(x, x->inc[i].con, k), name, at, depth + 1);
-  if (vis != -1 || x->k[k].sup < 0) return vis;
-  int sup = lvw_resolve(x, x->k[k].sup, strstr(x->paths.key[k], "::") ? k : -1);
-  return sup == k ? -1 : lvw_vis_at(x, sup, name, at, depth + 1);
+  return vis != -1 ? vis : lvw_vis_at(x, lvw_super(x, k), name, at, depth + 1);
 }
-/* Does the statement at id stand inside anything but class and module bodies? */
+/* Does the statement at id stand inside anything but class and module bodies, a class_eval's block among them? */
 static int lvw_under_condition(const Lvw *x, int id) {
   for (int p = x->par[id]; p >= 0; p = x->par[p]) {
     NodeKind k = nt_kind(x->nt, p);
+    int call = k == NK_BlockNode ? x->par[p] : -1;
+    if (call >= 0 && x->of[call] && is_class_eval_family(nt_str(x->nt, call, "name"))) { p = call; continue; }
     if (!nt_is_class_or_mod_kind(k) && k != NK_StatementsNode && k != NK_ProgramNode) return 1;
   }
   return 0;
@@ -9647,7 +9712,8 @@ static void lvw_plan(Lvw *x, int *made, ANameHash *attrs) {
       continue;
     }
     if (!x->w[i].open) continue;
-    if (hook && lvw_own_attr(x, x->w[i].k, x->w[i].name)) anh_add(attrs, x->w[i].name);
+    if (lvw_own_attr(x, x->w[i].k, x->w[i].name) &&
+        (hook || lvw_vis_at(x, x->w[i].k, x->w[i].name, x->ord[x->w[i].node], 1) != x->w[i].vis)) anh_add(attrs, x->w[i].name);
     snprintf(key, sizeof key, "%d %s", x->w[i].k, x->w[i].name);
     if (!anh_has(&late, key)) anh_add(&late, sp_xstrdup(key));
   }
@@ -9681,9 +9747,34 @@ static void lvw_plan_defs(const Lvw *x, ANameHash *attrs) {
     /* (a def under a condition may not run) */
     if (!d->open || !x->vis[d->node] || nt_kind(x->nt, d->node) != NK_DefNode || !anh_has(&made, name) || anh_has(attrs, name)) continue;
     if (!lvw_own_ahead(x, d->k, name, d->node)) lvw_inherited(x, d->k, name, 0, &f);
+    else f.attr = x->k[d->k].rec >= 0 && lvw_own_attr(x, d->k, name);   /* (a member's accessor is no entry of its own) */
     if (f.attr) anh_add(attrs, name);
   }
   anh_free(&made);
+}
+/* The members' accessors among `attrs`, written as defs: not where a class written over the record call defines the name
+   itself, whose `super` is the accessor */
+static int lvw_members_to_defs(const Lvw *x, const ANameHash *attrs) {
+  int changed = 0;
+  /* (the accessor stands at no line, and its writer's parameter has no name) */
+  if (an_calls_named_first(x->c, "source_location") >= 0 || an_calls_named_first(x->c, "parameters") >= 0) return 0;
+  for (int k = 0; k < x->nk; k++) {
+    if (x->k[k].rec < 0) continue;
+    ANameHash take = {0};
+    for (int i = 0; i < attrs->n; i++) {
+      const char *name = attrs->key[i];
+      int member = 0, own = 0;
+      for (int e = ani_first(&x->by, name); e < x->by.n && sp_streq(x->by.e[e].name, name); e++) {
+        const LvwDef *d = &x->d[x->by.e[e].v];
+        if (d->k == k && d->node == x->k[k].rec) member = 1;
+        else if (d->k == k) own = 1;
+      }
+      if (member && !(own && nt_kind(x->nt, x->k[k].at) == NK_ClassNode)) anh_add(&take, name);
+    }
+    if (take.n) changed |= record_members_to_defs(x->c, x->k[k].at, x->k[k].rec, &take);
+    anh_free(&take);
+  }
+  return changed;
 }
 int desugar_reopened_visibility_words(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -9712,7 +9803,7 @@ int desugar_reopened_visibility_words(Compiler *c) {
       nt_arr_insert(nt, list, "body", at, made[i] - 1);
       changed = 1;
     }
-    if (attrs.n) changed |= attr_words_to_defs(c, &attrs);
+    if (attrs.n) changed |= lvw_members_to_defs(&x, &attrs) | attr_words_to_defs(c, &attrs);
     anh_free(&attrs);
     free(made);
   }

@@ -1,0 +1,8 @@
+[Base, true, false, false, false, false, false]
+[Child, false, false, false, false, false, false]
+[Other, false, true, false, false, false, false]
+[Object, false, false, false, true, false, true]
+[Float, false, false, false, false, true, false]
+true
+"no implicit conversion of Integer into String"
+"no implicit conversion of nil into String"

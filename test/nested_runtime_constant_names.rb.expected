@@ -1,0 +1,21 @@
+[["a", "b"], :out, "mine", [3], 1]
+[["a", "b"], :out, "mine", [3], 1]
+7
+[["a", "b"], :out, [3]]
+["a", "b"]
+:out
+[3]
+[3]
+[:ARGV, :DATA, :ENV, :In, :RUBY_VERSION, :STDOUT, :Sub]
+true
+[]
+IO
+String
+nil
+[]
+nil
+true
+1
+1
+ARGF.class
+x

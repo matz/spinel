@@ -1,0 +1,22 @@
+[:lent, [1, 2], {}, nil]
+[:lent, [], {}, nil]
+[:real, [3]]
+[:lent, [1, 2, 0], {}, nil]
+[:lent, [0], {}, nil]
+[:real, [3, 0]]
+[:lent, [0, 1, 2], {}, nil]
+[:real, [0]]
+[:lent, [1, 2, 3], {}, nil]
+[:real, [4]]
+[:lent, [1], {k: 2}, 3]
+[:lent, [], {}, nil]
+[:real, [5]]
+arg 1
+arg 2
+arg 3
+arg 1
+arg 2
+arg 3
+[:lent, [1, 2], {k: 3}, nil]
+[:other, [1, 2], {k: 3}, nil]
+[7, 1, 2]

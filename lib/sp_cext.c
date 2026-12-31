@@ -91,6 +91,7 @@ void sp_cext_set_errinfo(VALUE value) {
     sp_cext_errinfo = value;
 }
 int (*sp_cext_data_class_fn)(int);
+int (*sp_cext_package_data_fn)(int);
 static sp_cext_handle **table;
 static size_t capacity, count;
 static SP_TLS sp_cext_handle **arena;
@@ -233,6 +234,22 @@ void sp_cext_arena_restore(sp_cext_arena_mark mark) {
 }
 size_t sp_cext_handle_count(void) { return count; }
 size_t sp_cext_handle_capacity(void) { return capacity; }
+
+/* The extension lock serializes reports. Update the shared counter directly
+ * so a release on another worker can offset the allocation. */
+void rb_gc_adjust_memory_usage(ssize_t diff) {
+    if (diff > 0) {
+        size_t n = (size_t)diff;
+        if (n > SIZE_MAX / 2 - sp_gc_cext_bytes) n = SIZE_MAX / 2 - sp_gc_cext_bytes;
+        sp_gc_cext_bytes += n;
+        SP_GC_CTR_ADD(sp_gc_bytes, n);
+    } else if (diff < 0) {
+        size_t n = 0 - (size_t)diff;
+        if (n > sp_gc_cext_bytes) n = sp_gc_cext_bytes;
+        sp_gc_cext_bytes -= n;
+        SP_GC_CTR_SUB(sp_gc_bytes, n);
+    }
+}
 
 void rb_gc_mark(VALUE v) {
     if (SPECIAL_CONST_P(v)) return;

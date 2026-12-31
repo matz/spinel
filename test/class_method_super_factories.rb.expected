@@ -1,0 +1,27 @@
+#<struct Q1 x=1, y=2>
+#<struct Q1 x=1, y=2>
+#<struct Q1 x=3, y=4>
+#<struct Q1 x=0, y=nil>
+#<struct Q1 x=9, y=9>
+#<struct P1 x=9, y=9>
+true
+#<struct Q1 x=4, y=6>
+#<struct P1 x=3, y=3>
+#<Sub2: wrapped: q>
+#<Sub2: sub>
+#<Sub2: m{a: 1}>
+#<Sub2: boom>
+#<RuntimeError: special>
+[R13]
+[R23]
+R13
+4
+6
+R23
+0
+true
+#<struct Pq4 x=1, y=5>
+#<struct Pq4 x=1, y=2>
+[#<struct Pq4 x=1, y=1>, #<struct Pq4 x=2, y=1>]
+#<struct Pq4 x=6, y=5>
+#<struct Pt4 x=1, y=0>

@@ -9653,8 +9653,11 @@ int an_bam_widen_literal(Compiler *c, int cap) {
   if (mi < 0 || !bam_recv_wrapper(c, mi) || nt_int(c->nt, c->scopes[mi].def_node, "bam_site", 0) == cap + 1) return 0;
   LocalVar *plv = scope_local(&c->scopes[mi], "__bam_r");
   TyKind pt = plv && plv->rbs_seeded ? plv->type : TY_UNKNOWN, rt = infer_type(c, recv);
-  if (!ty_is_hash(pt) || !ty_is_hash(rt) || rt == pt) return 0;
-  if (pt != TY_POLY_POLY_HASH && !(ty_hash_key(pt) == ty_hash_key(rt) && ty_hash_val(pt) == TY_POLY)) return 0;
+  /* (an empty one has no kind of its own, and with none to take is built as nil) */
+  int lit = nt_paren_single(c->nt, recv), n = -1;
+  if (rt == TY_UNKNOWN && lit >= 0 && nt_kind(c->nt, lit) == NK_HashNode) nt_arr(c->nt, lit, "elements", &n);
+  if (!ty_is_hash(pt) || (!ty_is_hash(rt) && n != 0) || rt == pt) return 0;
+  if (n != 0 && pt != TY_POLY_POLY_HASH && !(ty_hash_key(pt) == ty_hash_key(rt) && ty_hash_val(pt) == TY_POLY)) return 0;
   widen_value_hash_literals(c, recv, pt);
   return infer_type(c, recv) != rt;
 }

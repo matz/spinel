@@ -3047,6 +3047,9 @@ int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b) {
 /* Codegen callback for str_mut_var_recv (call_plan.c) on a ConstantPathNode:
    checks whether emit_expr renders it as a plain cst_* lvalue. */
 int str_const_path_is_slot(Compiler *c, int recv) {
+  /* emit_const_recv_wrap already holds the slot for a path with a receiver. */
+  if (view_const_slot(c, recv)) return 1;
+  if (repr_as_ty(c, recv) != TY_STRING) return 0;
   int save = g_tmp;
   Buf rb = expr_buf(c, recv);
   g_tmp = save;

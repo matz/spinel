@@ -4271,6 +4271,7 @@ typedef struct {
   const int *tmp_counter;
   const int *gen_obj_struct_values;
   const int *gen_cls_answers;
+  int (*view_type_top)(int node, TyKind *kind);
   int (*inline_splice_depth)(void);
   int (*dedit_site_reads_self)(Compiler *c, int id);
   int (*str_const_path_is_slot)(Compiler *c, int recv);
@@ -4290,9 +4291,9 @@ static inline TyKind sp_be_fn_ret_type(void) { return g_backend.fn_ret_type ? *g
 static inline int sp_be_tmp(void) { return g_backend.tmp_counter ? *g_backend.tmp_counter : 0; }
 static inline int sp_be_gen_obj_struct_values(void) { return g_backend.gen_obj_struct_values ? *g_backend.gen_obj_struct_values : 0; }
 static inline int sp_be_gen_cls_answers(void) { return g_backend.gen_cls_answers ? *g_backend.gen_cls_answers : 0; }
+static inline int sp_be_view_type_top(int node, TyKind *kind) { return g_backend.view_type_top && g_backend.view_type_top(node, kind); }
 static inline int sp_be_inline_splice_depth(void) { return g_backend.inline_splice_depth ? g_backend.inline_splice_depth() : 0; }
 static inline int sp_be_dedit_site_reads_self(Compiler *c, int id) { return g_backend.dedit_site_reads_self ? g_backend.dedit_site_reads_self(c, id) : 0; }
-static inline int sp_be_str_const_path_is_slot(Compiler *c, int recv) { return g_backend.str_const_path_is_slot ? g_backend.str_const_path_is_slot(c, recv) : 0; }
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {

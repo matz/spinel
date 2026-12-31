@@ -2622,7 +2622,7 @@ TyKind yield_site_type(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   int blk_id = sp_be_yield_block_id();
   if (node < 0 || nt_kind(nt, node) != NK_YieldNode || blk_id < 0) return u;
-  { TyKind vt; if (view_type_top(node, &vt)) return vt; }
+  { TyKind vt; if (sp_be_view_type_top(node, &vt)) return vt; }
   int body = nt_ref(nt, blk_id, "body");
   if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return u;
   int n = 0; const int *st = nt_arr(nt, body, "body", &n);

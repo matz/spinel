@@ -33963,6 +33963,7 @@ static void prepare_program_emission(Compiler *c) {
     .tmp_counter = &g_tmp,
     .gen_obj_struct_values = &g_cgp.gen_obj_struct_values,
     .gen_cls_answers = &g_cgp.gen_cls_answers,
+    .view_type_top = view_type_top,
     .inline_splice_depth = inline_splice_depth,
     .dedit_site_reads_self = dedit_site_reads_self,
     .str_const_path_is_slot = str_const_path_is_slot,

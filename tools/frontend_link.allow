@@ -16,8 +16,6 @@ analyze_cls.o                arm_arg_param                        codegen_fold.o
 analyze_desugar.o            builtin_display_has_to_s             codegen.o
 analyze_desugar.o            emit_c_escaped                       codegen_util.o
 analyze_infer.o              arm_arg_param                        codegen_fold.o
-analyze_infer.o              builtin_arity_violation              codegen_call.o
-analyze_infer.o              builtin_count_refused_boxed          codegen_call.o
 analyze_infer.o              poly_splat_keyed                     codegen_call_poly.o
 analyze_infer.o              view_depth                           codegen_view.o
 analyze_infer.o              view_face_top                        codegen_view.o
@@ -38,7 +36,6 @@ analyze_pass.o               arm_arg_param                        codegen_fold.o
 analyze_pass.o               reopen_yields_known_container        codegen_call.o
 analyze_pass.o               zsuper_param_source                  codegen_fold.o
 analyze_util.o               scope_is_shadowed                    codegen_util.o
-call_plan.o                  builtin_arity_violation              codegen_call.o
 call_plan.o                  call_args_need_spread                codegen_call.o
 call_plan.o                  call_static_arity_error              codegen_fold.o
 call_plan.o                  cg_natural_type                      codegen_util.o
@@ -49,17 +46,11 @@ call_plan.o                  dispatch_count_misfits               codegen_fold.o
 call_plan.o                  dsend_table_cells                    codegen_dsend.o
 call_plan.o                  emit_owner_class_test                codegen_call_method.o
 call_plan.o                  emit_poly_native_splat_arm           codegen_call.o
-call_plan.o                  emit_self_class_body                 codegen_util.o
 call_plan.o                  exc_um_reentered                     codegen_call_exception.o
 call_plan.o                  exc_um_state_reader                  codegen_call_exception.o
-call_plan.o                  fiber_body_uses_self                 codegen.o
 call_plan.o                  g_argov                              codegen_view.o
 call_plan.o                  g_arm                                codegen_view.o
 call_plan.o                  g_cg                                 codegen_util.o
-call_plan.o                  g_cgp                                codegen_util.o
-call_plan.o                  g_debug                              codegen_stmt.o
-call_plan.o                  g_tmp                                codegen_util.o
-call_plan.o                  inline_splice_depth                  codegen_iter.o
 call_plan.o                  ivar_has_nilbit                      codegen_util.o
 call_plan.o                  ivar_read_slot_is_oint               codegen_util.o
 call_plan.o                  node_may_be_null_nil                 codegen.o
@@ -86,7 +77,6 @@ call_plan.o                  refl_md_version_reads                codegen_call_c
 call_plan.o                  resolve_forwarded_block              codegen_fold.o
 call_plan.o                  sb_shadowed_reader                   codegen_util.o
 call_plan.o                  scope_is_shadowed                    codegen_util.o
-call_plan.o                  str_mut_var_recv                     codegen_util.o
 call_plan.o                  unsup_message                        codegen_util.o
 call_plan.o                  user_answers_call                    codegen_call.o
 call_plan.o                  view_call_name                       codegen_view.o
@@ -121,14 +111,10 @@ repr.o                       attr_orw_slot                        codegen_call_c
 repr.o                       block_jump_may_be_nil                codegen_call.o
 repr.o                       cmethod_takes_self_cls               codegen.o
 repr.o                       g_arm                                codegen_view.o
-repr.o                       g_cg                                 codegen_util.o
-repr.o                       implicit_self_reader_cid             codegen_call.o
 repr.o                       ivar_has_nilbit                      codegen_util.o
 repr.o                       ivar_read_slot_is_oint               codegen_util.o
 repr.o                       ivar_value_carries_nil               codegen_util.o
 repr.o                       resolve_forwarded_block              codegen_fold.o
-repr.o                       sn_guard_pending                     codegen_call.o
-repr.o                       store_value_kind                     codegen_util.o
 repr.o                       strbuf_io_outbuf                     codegen_call_io.o
 repr.o                       view_call_name                       codegen_view.o
 repr.o                       view_depth                           codegen_view.o

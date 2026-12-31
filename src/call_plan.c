@@ -46893,9 +46893,8 @@ int str_mut_var_recv(Compiler *c, int recv) {
            ch.r.as_ty != TY_UNKNOWN && !ch.lv->init_guarded;
   }
   case NK_ConstantPathNode: {
-    if (view_const_slot(c, recv)) return 1;
-    if (repr_as_ty(c, recv) != TY_STRING) return 0;
     if (g_backend.str_const_path_is_slot) return g_backend.str_const_path_is_slot(c, recv);
+    if (repr_as_ty(c, recv) != TY_STRING) return 0;
     HolderRef ch;
     return holder_of_node(c, recv, &ch) && ch.lv && ch.r.as_ty == TY_STRING && !ch.lv->init_guarded;
   }

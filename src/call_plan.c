@@ -12053,15 +12053,20 @@ struct VerActive {
   int nclasses, nscopes, ver_built, nver_entries;
   int *act_ix;
   int nact_ix, act_built;
+  int refs;
 };
-void ver_active_free(Compiler *c) {
-  struct VerActive *m = c->ver_active;
-  if (!m) return;
+/* The compiler and each active walk hold a reference. A nested reader
+   can invalidate the cache while its caller still uses this generation. */
+static void ver_active_release(struct VerActive *m) {
+  if (!m || --m->refs) return;
   for (int i = 0; i < m->names.n; i++) free(m->key[i]);
   anh_free(&m->names);
   free(m->key); free(m->lo); free(m->n); free(m->pool);
   free(m->act_ix);
   free(m);
+}
+void ver_active_free(Compiler *c) {
+  ver_active_release(c->ver_active);
   c->ver_active = NULL;
 }
 static int ver_active_class_ok(Compiler *c, int k, const char *nm, int mi, int oc,
@@ -12086,6 +12091,7 @@ static struct VerActive *ver_active_sync(Compiler *c) {
   }
   if (!m) {
     c->ver_active = m = sp_xcalloc(1, sizeof *m);
+    m->refs = 1;
     m->stamp = st;
     m->tgen = tgen;
     m->shape = shape;
@@ -12100,8 +12106,7 @@ static void ver_active_add(struct VerActive *m, int cls, unsigned char always) {
   SP_VEC_ENSURE(m->pool, m->cpool, m->npool + 1, 64);
   m->pool[m->npool++] = (struct VerActiveCls){ cls, always };
 }
-static const struct VerActiveCls *ver_reader_active(Compiler *c, const char *nm, int *n_out) {
-  struct VerActive *m = ver_active_sync(c);
+static int ver_reader_active(Compiler *c, struct VerActive *m, const char *nm) {
   int ix = anh_find(&m->names, nm);
   if (ix < 0) {
     int lo = m->npool, nc = c->nclasses;
@@ -12154,8 +12159,7 @@ static const struct VerActiveCls *ver_reader_active(Compiler *c, const char *nm,
     m->lo[ix] = lo;
     m->n[ix] = m->npool - lo;
   }
-  *n_out = m->n[ix];
-  return m->pool + m->lo[ix];
+  return ix;
 }
 /* Build once per stamp the list of active-name indices (into VerActive) for
    every elab_version_name that has at least one active instance-side class. */
@@ -12165,8 +12169,7 @@ static struct VerActive *ver_reader_active_all(Compiler *c) {
   for (int i = 0; elab_version_name(c, i); i++) {
     const char *nm = elab_version_name(c, i);
     if (!ct_version_named(c, nm)) continue;
-    int na = 0;
-    (void)ver_reader_active(c, nm, &na);
+    (void)ver_reader_active(c, ver_active_sync(c), nm);
     if (c->ver_active != m) { m = c->ver_active; i = -1; }
   }
   m = c->ver_active;
@@ -12196,6 +12199,30 @@ static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsig
   }
 }
 static int kernel_inner_def(Compiler *c, int r, int ci, const char *qm);
+/* Walk one name or all active names. Nested queries may also grow the
+   current pool, so retain indices, never pointers into its arrays. */
+static void reader_active_classes(Compiler *c, int id, int r, const char *qm, int rtm, int class_values, CtClassFn fn, void *arg) {
+  struct VerActive *m = qm ? ver_active_sync(c) : ver_reader_active_all(c);
+  m->refs++;
+  int one = qm ? ver_reader_active(c, m, qm) : -1;
+  int count = qm ? 1 : m->nact_ix;
+  for (int ai = 0; ai < count; ai++) {
+    int ix = qm ? one : m->act_ix[ai];
+    const char *nm = m->key[ix];
+    int lo = m->lo[ix], n = m->n[ix];
+    for (int j = 0; j < n; j++) {
+      struct VerActiveCls ac = m->pool[lo + j];
+      if (class_values) {
+        if (!comp_class_may_be_value(c, ac.cls)) continue;
+      } else {
+        if (!ac.always && cls_fact_excludes(c, r, ac.cls)) continue;
+        if (rtm && respond_to_missing_answers(c, id, ac.cls)) continue;
+      }
+      fn(c, id, nm, ac.cls, 0, arg);
+    }
+  }
+  ver_active_release(m);
+}
 /* The classes reader id, which names no one method (a chain's list, list_chain_shape, or a respond_to? of a name
    only the run knows), may ask name qm of, each handed to fn as a literal respond_to?'s are: a list of an
    object's methods (`x.methods`) or the respond_to?, the classes its receiver may hold; a list of a class's
@@ -12210,14 +12237,7 @@ static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn f
   if (!is_instance_method_list(ln)) {
     NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
     if (r >= 0 && rk != NK_SelfNode && !nt_is_const_ref_kind(rk) && !ty_is_object(comp_ntype(c, r))) {
-      int na = 0;
-      const struct VerActiveCls *ac = ver_reader_active(c, qm, &na);
-      for (int i = 0; i < na; i++) {
-        int k = ac[i].cls;
-        if (!ac[i].always && cls_fact_excludes(c, r, k)) continue;
-        if (rtm && respond_to_missing_answers(c, id, k)) continue;
-        fn(c, id, qm, k, 0, arg);
-      }
+      reader_active_classes(c, id, r, qm, rtm, 0, fn, arg);
       return;
     }
     ct_version_instance_classes(c, id, qm, pres_ask_one, &a);
@@ -12226,10 +12246,7 @@ static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn f
   else if (r >= 0 && kernel_inner_def(c, r, class_recv_static_ci(c, r), qm)) reader_name_filter(c, id, qm, comp_core_class(c, CORE_OBJECT), 0, &f);
   else if (class_receiver_instances(c, id, r, qm, reader_name_filter, &f)) return;
   else if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {   /* (a class the run gives: each class with versions of the name that a value may be) */
-    int na = 0;
-    const struct VerActiveCls *ac = ver_reader_active(c, qm, &na);
-    for (int i = 0; i < na; i++)
-      if (comp_class_may_be_value(c, ac[i].cls)) reader_name_filter(c, id, qm, ac[i].cls, 0, &f);
+    reader_active_classes(c, id, r, qm, 0, 1, reader_name_filter, &f);
   }
   else {
     const Scope *cm;
@@ -12447,20 +12464,7 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
     NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
     if (!is_instance_method_list(rn) && r >= 0 && rk != NK_SelfNode && !nt_is_const_ref_kind(rk) &&
         !ty_is_object(comp_ntype(c, r))) {
-      int rtm = is_respond_to_name(rn);
-      struct VerActive *m = ver_reader_active_all(c);
-      for (int ai = 0; ai < m->nact_ix; ai++) {
-        int ix = m->act_ix[ai];
-        const char *nm = m->key[ix];
-        const struct VerActiveCls *ac = m->pool + m->lo[ix];
-        int na = m->n[ix];
-        for (int j = 0; j < na; j++) {
-          int k = ac[j].cls;
-          if (!ac[j].always && cls_fact_excludes(c, r, k)) continue;
-          if (rtm && respond_to_missing_answers(c, id, k)) continue;
-          fn(c, id, nm, k, 0, arg);
-        }
-      }
+      reader_active_classes(c, id, r, NULL, is_respond_to_name(rn), 0, fn, arg);
       return;
     }
     for (int i = 0; elab_version_name(c, i); i++) {

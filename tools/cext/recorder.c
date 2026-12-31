@@ -483,6 +483,9 @@ void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }
 void rb_fd_set(int fd,rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_set"); }
 int rb_fd_isset(int fd,const rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_isset"); }
+VALUE rb_io_flush(VALUE io) { (void)io;DENIED("rb_io_flush"); }
+VALUE rb_io_close(VALUE io) { (void)io;DENIED("rb_io_close"); }
+VALUE rb_io_closed_p(VALUE io) { (void)io;DENIED("rb_io_closed_p"); }
 int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct timeval *t) { (void)n;(void)r;(void)w;(void)e;(void)t;DENIED("rb_thread_fd_select"); }
 void *sp_cext_allocv(VALUE *v,size_t s,size_t n) { (void)v;(void)s;(void)n;DENIED("RB_ALLOCV_N"); }
 rb_encoding *rb_ascii8bit_encoding(void) { DENIED("rb_ascii8bit_encoding"); }

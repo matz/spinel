@@ -94,6 +94,47 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     return result;
 }
 
+static sp_File *io_handle(VALUE io) {
+    rb_check_type(io, T_FILE);
+    sp_File *f = sp_cext_rbval(io).v.p;
+    if (!f || f->stat_snap) rb_raise(rb_eTypeError, "expected IO");
+    return f;
+}
+VALUE rb_io_closed_p(VALUE io) {
+    return sp_File_closed_p(io_handle(io)) ? Qtrue : Qfalse;
+}
+
+/* Both operations can wait for buffered output or a pipe child. */
+static void finish_io(sp_File *f, sp_int (*operation)(sp_File *)) {
+    sp_exc_check_room();   /* (raised with the lock held) */
+    unsigned depth = sp_cext_lock_suspend();
+    const int roots = sp_gc_nroots;
+    jmp_buf frame;
+    if (setjmp(frame) != 0) {
+        CextExit left = cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots = roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    sp_int failed = operation(f);
+    int error = errno;
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+    if (failed) { errno = error; rb_sys_fail(f->path && f->path[0] ? f->path : NULL); }
+}
+VALUE rb_io_flush(VALUE io) {
+    /* as CRuby: an object that is no IO gets #flush */
+    if (rb_type(io) != T_FILE) return rb_funcall(io, rb_intern("flush"), 0);
+    sp_File *f = io_handle(io);
+    sp_io_check_frozen(f);
+    finish_io(f, sp_File_flush);
+    return io;
+}
+VALUE rb_io_close(VALUE io) {
+    finish_io(io_handle(io), sp_File_close);
+    return Qnil;
+}
+
 static const char *class_name(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);
     if (r.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module expected");

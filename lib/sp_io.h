@@ -157,6 +157,7 @@ void sp_io_release(sp_File *f);   /* drops sp_io_hold's use */
 
 /* Object#frozen? / #freeze on a handle. A nil slot is nil's answer: frozen. */
 sp_bool sp_io_frozen(sp_File *f);
+void sp_io_check_frozen(sp_File *f);
 sp_File *sp_io_freeze(sp_File *f);
 /* Object#== on two handles: identity, except that two File::Stat handles
    compare as Comparable does for File::Stat -- by modification time. <=> reads
@@ -263,10 +264,10 @@ static inline void sp_io_clear_stale(FILE *fp) {
    counted. */
 #ifdef SP_THREADS
 FILE *sp_io_enter(sp_File *f);
-void sp_io_leave(sp_File *f);
+int sp_io_leave(sp_File *f);   /* the errno of the release of a closed handle's stream, or 0 */
 #else
 static inline FILE *sp_io_enter(sp_File *f) { return f->fp; }
-static inline void sp_io_leave(sp_File *f) { (void)f; }
+static inline int sp_io_leave(sp_File *f) { (void)f; return 0; }
 #endif
 /* Readers of an IO handle's stream call these instead of stdio: each is the
    stdio call of the same name on the handle's FILE, or, for a handle with

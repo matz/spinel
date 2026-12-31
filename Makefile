@@ -1076,7 +1076,7 @@ endef
 
 # Its output is checked against CRuby's, so it needs a Ruby 4.0 (GATE_RUBY or
 # PATH) and is skipped without one.
-cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
+cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
 	@$(call CEXT_RUN_WITH_CRUBY,$@,CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb && CC="$(CC)" "$$r" test/cext/api-test.rb)
 
 # The lock test needs only a C compiler; threads-test.rb checks against CRuby,

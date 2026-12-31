@@ -777,15 +777,17 @@ void refuse_initialize_call_value(Compiler *c) {
    sets the members, which has no method scope to forward into. Spell the
    forward out from the synthesized params, `super(__fwd_0, .., k: k)`, so it
    sets the members as the same explicit super would. A Data's bare `super` with positional parameters is
-   spelled out too: a sole Hash among them is the keywords (emit_struct_super_spread). */
-static void expand_data_zsuper(Compiler *c, int id) {
+   spelled out too: a sole Hash among them is the keywords (emit_struct_super_spread). So is a Struct's that hands on
+   a rest, keywords beside positionals, or more than there are members: which of them reach a member, and the error
+   for the ones that do not, are the explicit super's to tell. */
+static void expand_record_zsuper(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int si = id < c->node_cap ? c->nscope[id] : -1;
   if (si <= 0 || si >= c->nscopes) return;
   Scope *s = &c->scopes[si];
   if (s->is_cmethod || s->class_id < 0 || !s->name || !is_initialize_name(s->name) || s->def_node < 0) return;
   ClassInfo *cls = &c->classes[s->class_id];
-  if (!cls->is_data || (cls->parent >= 0 && call_target(c, -1, cls->parent, "initialize", 0, NULL) >= 0)) return;
+  if ((!cls->is_data && !cls->is_struct) || (cls->parent >= 0 && call_target(c, -1, cls->parent, "initialize", 0, NULL) >= 0)) return;
   int pn = nt_ref(nt, s->def_node, "parameters");
   if (pn < 0) return;
   int nreq = 0, nopt = 0, npost = 0;
@@ -793,7 +795,17 @@ static void expand_data_zsuper(Compiler *c, int id) {
   nt_arr(nt, pn, "optionals", &nopt);
   nt_arr(nt, pn, "posts", &npost);
   int rest = s->rest_idx >= 0 && s->rest_idx < s->nparams;
-  if (npost || nreq + nopt + rest == 0) return;
+  int kwrest = s->kwrest_idx >= 0 && s->kwrest_idx < s->nparams, npos = nreq + nopt;
+  if (npost || (cls->is_data ? npos + rest == 0
+                             : !rest && !kwrest && npos <= cls->nmembers && (!npos || s->nparams == npos))) return;   /* (nparams counts no block) */
+  /* (a Struct's in a block is left: the block may run with another self. desugar_kw_init_zsuper knows which do not) */
+  if (!cls->is_data) {
+    const int *par = nt_parents_pin(nt);
+    int q = par[id];
+    while (q >= 0 && q != s->def_node && !nt_is_block_kind(nt_kind(nt, q))) q = par[q];
+    nt_parents_unpin(nt);
+    if (q != s->def_node) return;
+  }
   for (int p = 0; p < s->nparams; p++)
     if (!s->pnames[p] || !scope_local(s, s->pnames[p])) return;
   /* (a rest the body assigned again is read from the copy its writes moved to) */
@@ -810,7 +822,7 @@ static void expand_data_zsuper(Compiler *c, int id) {
   for (int p = 0; p < s->nparams; p++) {
     int lr = ast_lvar_read(nt, rest && p == s->rest_idx ? rn : s->pnames[p]);
     nt_node_set_int(nt, lr, "depth", 0);
-    if (p < nreq + nopt) na[nn++] = lr;
+    if (p < nreq + nopt || strncmp(s->pnames[p], "__fwd_", 6) == 0) na[nn++] = lr;   /* (a positional of `...` too) */
     else if (p == s->rest_idx) {
       int sp = nt_new_node(nt, "SplatNode");
       nt_node_set_ref(nt, sp, "expression", lr);
@@ -848,7 +860,7 @@ void expand_struct_forwarding_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_data_zsuper(c, id); continue; }
+    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_record_zsuper(c, id); continue; }
     if (nt_kind(nt, id) != NK_SuperNode) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0;

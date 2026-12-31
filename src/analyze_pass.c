@@ -28395,6 +28395,8 @@ int struct_super_spreads(Compiler *c, const ClassInfo *cls, int args) {
   /* (a Data's positional may be the Hash of its keywords) */
   if (cls->is_data && an > 0 && nt_kind(nt, av[0]) != NK_KeywordHashNode && nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode)
     return 1;
+  /* (more than a Struct has members: the spread raises, `struct size differs`) */
+  if (!cls->is_data && cls->nmembers > 0 && an > cls->nmembers) return 1;
   return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 

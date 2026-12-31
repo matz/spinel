@@ -1,0 +1,36 @@
+#<struct Rest x=1, y=9>
+#<struct Rest x=1, y=2>
+ArgumentError: struct size differs
+#<struct KwRest x=1, y=9>
+#<struct KwRest x=1, y=2>
+ArgumentError: unknown keywords: z
+#<struct Opt x=1, y=2>
+#<struct Kw x=1, y=5>
+ArgumentError: struct size differs
+2
+#<struct Below x=3, y=nil>
+#<struct A x=1, y={y: 5}>
+#<struct A x=1, y={y: 2}>
+#<struct B x=1, y=2>
+#<struct B x=2, y=1>
+ArgumentError: struct size differs
+ArgumentError: unknown keywords: z
+#<struct C x=2, y=5>
+#<struct C x="aa", y=nil>
+#<struct D x=1, y=nil>
+#<struct D x=1, y=2.5>
+#<struct E1 x=1, y=nil>
+#<struct E1 x=1, y=3>
+ArgumentError: unknown keywords: z
+1
+#<struct Sub x=3, y=3>
+ArgumentError: struct size differs
+#<struct H x=7>
+#<struct H x="s">
+#<struct J first=1, mid=2, last=3>
+ArgumentError: struct size differs
+#<struct Forward x=1, y=2>
+#<struct WithBlock x=1, y={k: 5}>
+#<struct WithBlock x=1, y={k: 2}>
+#<struct Optional x=1, y=9>
+#<struct Optional x=1, y=2>

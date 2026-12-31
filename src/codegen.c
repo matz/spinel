@@ -22116,8 +22116,19 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     free(key.p);
     buf_printf(&ev, " : (%d < _t%d ? sp_PolyArray_get(_t%d, %d) : sp_box_nil()))", a, tl, ta, a);
     buf_printf(b, " %s->iv_%s = ", g_cg.self.self, iv_c(mname));
-    if (cls->ivar_types[a] == TY_POLY) buf_puts(b, ev.p);
-    else emit_unbox_nilable_repr(c, repr_storage(c, cls->ivar_types[a]), ev.p, b);
+    TyKind ivt = cls->ivar_types[a];
+    int scid = (int)(cls - c->classes);
+    if (ivt == TY_POLY) buf_puts(b, ev.p);
+    /* (a number member, which --rbs may pin: its nil goes to its nil bit, and one without takes the plain number) */
+    else if (oint_kind(ivt) && ivar_has_nilbit(c, scid, a)) {
+      char pfx[160]; snprintf(pfx, sizeof pfx, "%s->", g_cg.self.self);
+      Buf ot; memset(&ot, 0, sizeof ot);
+      buf_printf(&ot, "%s(%s)", oint_unbox(ivt), ev.p);
+      emit_ivar_text_nilbit(c, scid, a, pfx, ot.p, b);
+      free(ot.p);
+    }
+    else if (oint_kind(ivt)) emit_unbox_text(c, ivt, ev.p, b);
+    else emit_unbox_nilable_repr(c, repr_storage(c, ivt), ev.p, b);
     buf_puts(b, ";");
     free(ev.p);
   }

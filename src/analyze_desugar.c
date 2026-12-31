@@ -26628,6 +26628,16 @@ int desugar_to_hash_splat(Compiler *c) {
     MethodLookup hml = { .def_class = -1 };
     int hmi = cid >= 0 ? cplan_implied_target(c, id, val, cid, "to_hash", 0, &hml) : -1, hdc = hml.def_class;
     if (sub && hmi >= 0 && hdc == comp_arysub_reopen(c, cid)) sub = 0;
+    /* (one a method_missing answers: the run time asks the class's helper for it, desugar_conv_method_missing) */
+    if (cid >= 0 && !sub && hmi < 0 && cplan_conv_mm_made(c, cid, "to_hash")) {
+      int base = nt->count, conv = fwd_new_call(nt, -1, "__kw_hash", val);
+      if (conv < 0) continue;
+      nt_mark_builtin_call(nt, conv);
+      nt_node_set_ref(nt, id, "value", conv);
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     if (cid < 0 || (!sub && hmi < 0)) continue;
     int base = nt->count;
     int clone = nt_clone_subtree(nt, val);

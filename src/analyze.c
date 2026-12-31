@@ -40006,6 +40006,22 @@ static int renarrow_verify_floors(Compiler *c, RenarrowState *st) {
   return fl_undone;
 }
 
+/* A boxed receiver may only become a Hash after re-narrowing. */
+static int desugar_settled_hash_walks(Compiler *c) {
+  static const char *const walks[] = { "each_entry", "reverse_each", "lazy", NULL };
+  int *calls, seen = 0, ncalls = an_calls_named_any(c, walks, c->nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int recv = nt_kind(c->nt, calls[q]) == NK_CallNode ? nt_ref(c->nt, calls[q], "receiver") : -1;
+    if (recv < 0 || !ty_is_hash(infer_type(c, recv))) continue;
+    infer_type(c, calls[q]);
+    seen = 1;
+  }
+  free(calls);
+  if (!seen) return 0;
+  int changed = desugar_enum_method_recv(c);
+  return changed | desugar_dir_surface(c);
+}
+
 static void an_phase_infer_fixpoint(Compiler *c) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
@@ -40037,6 +40053,8 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     if (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c))) continue;
   /* (`x += v` where only the re-narrow shows x to be an object) */
   if (AN_PASS("desugar_var_op_write_user", desugar_var_op_write_user(c))) continue;
+    if (AN_PASS("desugar_enumerable_via_to_a", desugar_enumerable_via_to_a_settled(c))) continue;
+    if (AN_PASS("desugar_settled_hash_walks", desugar_settled_hash_walks(c))) continue;
     break;
   }
 }

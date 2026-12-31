@@ -2060,6 +2060,7 @@ int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_record_to_h_super(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
+int desugar_class_new_self_super(Compiler *c);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
 int desugar_include_math_methods(Compiler *c, HostStep *h);
 int desugar_delegate_class_superclass(Compiler *c, HostStep *h);   /* class X < DelegateClass(C) -> a Delegator subclass of C's delegating methods ahead of it */

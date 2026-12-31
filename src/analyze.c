@@ -36452,6 +36452,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* Class.new(B) do..end held by no constant -> an anonymous class, a body
      the host grafts (its class_eval "<text>") and lowers as a class body;
      a constant's builder keeps its block, the class's frame */
+  AN_STEP_V("desugar_class_new_self_super", desugar_class_new_self_super(c)); /* Class.new(self) in a class method -> a maker per subclass */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_class_new_blocks", desugar_class_new_blocks(c, &hs));
   host_end(c, &hs);

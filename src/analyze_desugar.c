@@ -61035,7 +61035,6 @@ int desugar_inline_struct_blocks(Compiler *c) {
     changed = 1;
   }
   free(parent);
-  if (changed) comp_grow_node_arrays(c);
   return changed;
 }
 
@@ -65209,6 +65208,1172 @@ static int cvce_module_guard(Compiler *c, NodeTable *nt, int like, const char *n
   nt_node_set_ref(nt, unl, "statements", ust);
   return unl;
 }
+/* ---- Class.new(self) in a class method ----
+ *
+ * `Class.new(self) do ... end` in a class method of Base: self is Base or
+ * one of its subclasses, which the program's class table enumerates. The
+ * call becomes a dispatch on self to a maker method injected into each
+ * candidate class, `def self.__spinel_cn_make_N(captures..., &block)`,
+ * whose body is the Class.new with that candidate as the constant
+ * superclass, so the existing lowering makes a class of its own at each
+ * evaluation, under the parent the call ran on. A self the table does not
+ * enumerate (a class made at run time) raises NotImplementedError there.
+ *
+ * Two block forms that read the enclosing method's locals are carried
+ * through the maker as arguments:
+ * - `define_method(:m) { ... }`, also under a pure `if`/`unless` on the
+ *   method's locals: the block becomes a def of m in the made class that
+ *   runs, by instance_exec, a Proc of the block kept in a table keyed by
+ *   the made class, so each evaluation's method closes over that call's
+ *   locals. A conditional one splits the maker's Class.new by the
+ *   condition, so the method is there only where the condition held.
+ * - `class_eval(&block)` (and its kin) of the method's block or a local
+ *   Proc: run on the made class by instance_eval after it is made. Where
+ *   a block the program may hand on holds a def or another declaration,
+ *   which instance_eval would land in the wrong class, the call raises
+ *   NotImplementedError when a block is given instead.
+ * Any other statement reading the method's locals keeps the refusal the
+ * non-constant superclass has today, as does a captured local the method
+ * writes, a define_method block that returns, breaks at its top level,
+ * yields, calls super or asks of its frame, and a maker candidate count
+ * or condition split past the cap below. */
+typedef struct {
+  int stmt;        /* the block statement */
+  int kind;        /* 0 other, 1 capturing define_method, 2 class_eval(&local) */
+  int cond;        /* kind 1: the pure condition node, or -1 */
+  int neg;         /* kind 1: the condition is an unless */
+  const char *mname;
+  int dblk;        /* kind 1: the define_method block */
+  int eval_local;  /* kind 2: the local read handed over */
+  int eval_cond;   /* kind 2: run only when the local is given */
+} CnsStmt;
+typedef struct {
+  const char *name;
+  char renamed[80];
+  int read_node;   /* a read of it, for the dispatch argument */
+  int read_sub;    /* scopes between that read and the call */
+} CnsCap;
+static int cns_local_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode;
+}
+static int cns_cap_index(const CnsCap *caps, int ncap, const char *name) {
+  for (int i = 0; i < ncap; i++) if (sp_streq(caps[i].name, name)) return i;
+  return -1;
+}
+/* Collect the locals node reads from at least min_depth scopes out into
+   caps (a read at exactly the enclosing method's locals has depth
+   min_depth where the call stands in the method itself). -1 where such a
+   local is written there: the maker takes its value, and a later write
+   would not reach the closure. */
+static int cns_collect(const NodeTable *nt, int node, int min_depth, CnsCap *caps, int *ncap, int capmax, int site) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  if (cns_local_kind(k) && nt_int(nt, node, "depth", 0) >= min_depth) {
+    const char *nm = nt_str(nt, node, "name");
+    if (!nm) return -1;
+    if (k != NK_LocalVariableReadNode) return -1;
+    if (cns_cap_index(caps, *ncap, nm) < 0) {
+      if (*ncap >= capmax) return -1;
+      CnsCap *cp = &caps[(*ncap)];
+      cp->name = nm;
+      snprintf(cp->renamed, sizeof cp->renamed, "__spinel_cn_cap_%d_%d", site, *ncap);
+      cp->read_node = node;
+      cp->read_sub = min_depth;
+      (*ncap)++;
+    }
+    return 0;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (cns_collect(nt, ch, min_depth, caps, ncap, capmax, site) < 0) return -1;
+  return 0;
+}
+/* Rename the captured reads in a clone: a read of depth d at min_depth or
+   more becomes the maker's parameter at base + (d - min_depth). */
+static void cns_rewrite(const NodeTable *nt, int node, int min_depth, int base, const CnsCap *caps, int ncap) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return;
+  if (cns_local_kind(k)) {
+    long long d = nt_int(nt, node, "depth", 0);
+    const char *nm = nt_str(nt, node, "name");
+    int i = nm && d >= min_depth ? cns_cap_index(caps, ncap, nm) : -1;
+    if (i >= 0) {
+      nt_node_set_str((NodeTable *)nt, node, "name", caps[i].renamed);
+      nt_node_set_int((NodeTable *)nt, node, "depth", base + (d - min_depth));
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    cns_rewrite(nt, ch, min_depth, base, caps, ncap);
+}
+/* A condition the maker may ask ahead of the class being made, and more
+   than once: locals and literals under !, && and ||, nothing that runs. */
+static int cns_cond_pure(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  switch (nt_kind(nt, node)) {
+    case NK_LocalVariableReadNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode:
+      return 1;
+    case NK_AndNode: case NK_OrNode:
+      return cns_cond_pure(nt, nt_ref(nt, node, "left")) && cns_cond_pure(nt, nt_ref(nt, node, "right"));
+    case NK_ParenthesesNode: {
+      int body = nt_ref(nt, node, "body"), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      return bn == 1 && cns_cond_pure(nt, bb[0]);
+    }
+    case NK_CallNode: {
+      const char *nm = nt_str(nt, node, "name");
+      return nm && sp_streq(nm, "!") && nt_ref(nt, node, "arguments") < 0 && nt_ref(nt, node, "block") < 0 &&
+             cns_cond_pure(nt, nt_ref(nt, node, "receiver"));
+    }
+    default:
+      return 0;
+  }
+}
+/* What a define_method block may not do once it runs as a Proc by
+   instance_exec: return or break out of the method, yield to its block,
+   call its super, or ask of its frame. A break inside a block of its own
+   is that block's, as it was. */
+static int cns_body_bad(const NodeTable *nt, int node, int blocks) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  if (k == NK_ReturnNode || k == NK_YieldNode || nt_is_super_kind(k)) return 1;
+  if (k == NK_BreakNode && blocks == 0) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && nt_ref(nt, node, "receiver") < 0 &&
+        (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?") || sp_streq(nm, "__method__") ||
+         sp_streq(nm, "__callee__") || sp_streq(nm, "binding")))
+      return 1;
+  }
+  int inner = blocks + (nt_is_block_kind(k) ? 1 : 0), ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (cns_body_bad(nt, ch, inner)) return 1;
+  return 0;
+}
+/* Does a block the program may hand on as a Proc hold a def or a bare
+   declaration call? Running it by instance_eval on the made class would
+   land those in the class the block was written in. */
+static int cns_decl_in_proc_block(const NodeTable *nt, int n0, const int *parent) {
+  static const char *const DECL[] = { "define_method", "define_singleton_method", "attr_reader",
+    "attr_writer", "attr_accessor", "alias_method", "include", "prepend", "extend",
+    "private", "protected", "public", "module_function", "const_set", NULL };
+  for (int b = 0; b < n0; b++) {
+    NodeKind bk = nt_kind(nt, b);
+    if (bk != NK_BlockNode && bk != NK_LambdaNode) continue;
+    if (bk == NK_BlockNode) {
+      int call = parent[b];
+      const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      int r = cn ? nt_ref(nt, call, "receiver") : -1;
+      if (!cn) continue;
+      if (sp_streq(cn, "new") && block_maker_builtin(nt, n0, parent, r)) continue;
+      if (!(sp_streq(cn, "proc") || sp_streq(cn, "lambda") || program_defines_name(nt, n0, cn) ||
+            (sp_streq(cn, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+             sp_streq(nt_str(nt, r, "name"), "Proc"))))
+        continue;
+    }
+    int body = nt_ref(nt, b, "body");
+    if (body < 0) continue;
+    /* a def or declaration in the block, not in a def or class of its own */
+    int stack[512], sp = 0;
+    stack[sp++] = body;
+    while (sp > 0) {
+      int n = stack[--sp];
+      if (n < 0) continue;
+      NodeKind k = nt_kind(nt, n);
+      if (k == NK_DefNode) return 1;
+      if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) continue;
+      if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0) {
+        const char *nm = nt_str(nt, n, "name");
+        for (int i = 0; nm && DECL[i]; i++) if (sp_streq(nm, DECL[i])) return 1;
+      }
+      int ch;
+      for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+        if (sp < 512) stack[sp++] = ch;
+    }
+  }
+  return 0;
+}
+/* `::A::B` (root) or `A::B` for a qualified class name. */
+static int cns_path(NodeTable *nt, int like, const char *qual, int root) {
+  int par = -1;
+  for (const char *p = qual; ; ) {
+    const char *e = strstr(p, "::");
+    char seg[256];
+    snprintf(seg, sizeof seg, "%.*s", (int)(e ? (size_t)(e - p) : strlen(p)), p);
+    int node;
+    if (par < 0 && !root) {
+      node = fwd_new_node_like(nt, like, "ConstantReadNode");
+      nt_node_set_str(nt, node, "name", seg);
+    }
+    else {
+      node = fwd_new_node_like(nt, like, "ConstantPathNode");
+      nt_node_set_str(nt, node, "name", seg);
+      if (par >= 0) nt_node_set_ref(nt, node, "parent", par);
+    }
+    par = node;
+    if (!e) break;
+    p = e + 2;
+  }
+  return par;
+}
+static int cns_lvar(NodeTable *nt, int like, const char *name) {
+  int n = fwd_new_node_like(nt, like, "LocalVariableReadNode");
+  nt_node_set_str(nt, n, "name", name);
+  nt_node_set_int(nt, n, "depth", 0);
+  return n;
+}
+static int cns_call(NodeTable *nt, int like, int recv, const char *name, const int *argv, int argc) {
+  int call = fwd_new_node_like(nt, like, "CallNode");
+  nt_node_set_str(nt, call, "name", name);
+  if (recv >= 0) nt_node_set_ref(nt, call, "receiver", recv);
+  if (argc > 0) {
+    int args = fwd_new_node_like(nt, like, "ArgumentsNode");
+    nt_node_set_arr(nt, args, "arguments", argv, argc);
+    nt_node_set_ref(nt, call, "arguments", args);
+  }
+  return call;
+}
+static int cns_stmts(NodeTable *nt, int like, const int *body, int n) {
+  int st = fwd_new_node_like(nt, like, "StatementsNode");
+  nt_node_set_arr(nt, st, "body", body, n);
+  return st;
+}
+/* The arguments that hand a def's parameters on to the Proc: the names in
+   their places, a splat for the rest, a keyword hash for the keywords.
+   -1 where a parameter has no name to hand on (a destructured or
+   anonymous one), or a block parameter the body reads, whose block the
+   instance_exec cannot also take. */
+static int cns_forward_args(NodeTable *nt, int like, int params, int dblk, int *argv, int cap) {
+  int n = 0;
+  if (params < 0) return 0;
+  static const char *const LISTS[] = { "requireds", "optionals", "posts", NULL };
+  for (int l = 0; LISTS[l]; l++) {
+    int cnt = 0;
+    const int *v = nt_arr(nt, params, LISTS[l], &cnt);
+    for (int i = 0; i < cnt; i++) {
+      const char *nm = nt_str(nt, v[i], "name");
+      if (!nm || !nm[0] || n >= cap) return -1;
+      argv[n++] = cns_lvar(nt, like, nm);
+    }
+    if (l == 0) {
+      int rest = nt_ref(nt, params, "rest");
+      if (rest >= 0) {
+        const char *nm = nt_str(nt, rest, "name");
+        if (!nm || !nm[0] || n >= cap) return -1;
+        int sp = fwd_new_node_like(nt, like, "SplatNode");
+        nt_node_set_ref(nt, sp, "expression", cns_lvar(nt, like, nm));
+        argv[n++] = sp;
+      }
+    }
+  }
+  int kn = 0;
+  nt_arr(nt, params, "keywords", &kn);
+  int kwrest = nt_ref(nt, params, "keyword_rest");
+  if (kn > 0 || kwrest >= 0) {
+    int elems[64], ne = 0;
+    {
+      const int *kv = nt_arr(nt, params, "keywords", &kn);
+      for (int i = 0; i < kn; i++) {
+        /* the label is the written name; the parameter's own name is its
+           slot name, which only the local read uses */
+        const char *nm = nt_str(nt, kv[i], "name");
+        const char *wn = nt_str(nt, kv[i], "wname");
+        if (!nm || !nm[0] || ne >= 64) return -1;
+        int as = fwd_new_node_like(nt, like, "AssocNode");
+        int key = fwd_new_node_like(nt, like, "SymbolNode");
+        nt_node_set_str(nt, key, "value", wn ? wn : nm);
+        nt_node_set_ref(nt, as, "key", key);
+        nt_node_set_ref(nt, as, "value", cns_lvar(nt, like, nm));
+        elems[ne++] = as;
+      }
+    }
+    if (kwrest >= 0) {
+      if (nt_kind(nt, kwrest) == NK_NoKeywordsParameterNode) {
+        int as = fwd_new_node_like(nt, like, "AssocSplatNode");
+        nt_node_set_ref(nt, as, "value", fwd_new_node_like(nt, like, "NilNode"));
+        if (ne >= 64) return -1;
+        elems[ne++] = as;
+      }
+      else {
+        const char *nm = nt_str(nt, kwrest, "name");
+        if (!nm || !nm[0] || ne >= 64) return -1;
+        int as = fwd_new_node_like(nt, like, "AssocSplatNode");
+        nt_node_set_ref(nt, as, "value", cns_lvar(nt, like, nm));
+        elems[ne++] = as;
+      }
+    }
+    if (n >= cap) return -1;
+    int kh = fwd_new_node_like(nt, like, "KeywordHashNode");
+    nt_node_set_arr(nt, kh, "elements", elems, ne);
+    argv[n++] = kh;
+  }
+  int blk = nt_ref(nt, params, "block");
+  if (blk >= 0) {
+    const char *nm = nt_str(nt, blk, "name");
+    if (nm && nm[0]) {
+      /* the body reading it would read the Proc the instance_exec takes */
+      int body = nt_ref(nt, dblk, "body");
+      int stack[512], sp = 0;
+      if (body >= 0) stack[sp++] = body;
+      while (sp > 0) {
+        int x = stack[--sp];
+        if (x < 0) continue;
+        NodeKind k = nt_kind(nt, x);
+        if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) continue;
+        if (cns_local_kind(k) && nt_int(nt, x, "depth", 0) == 0 && sp_streq(nt_str(nt, x, "name"), nm))
+          return -1;
+        int ch;
+        for (NtChildIter ci = nt_children(nt, x); nt_child_next(nt, &ci, &ch); )
+          if (sp < 512) stack[sp++] = ch;
+      }
+    }
+  }
+  return n;
+}
+/* The def a capturing define_method becomes in the made class: it asks
+   the table for the Proc the evaluation that made its class kept, up the
+   superclass chain for a subclass instance, and runs it on self. */
+static int cns_env_def(NodeTable *nt, int like, const CnsStmt *s) {
+  int bp = nt_ref(nt, s->dblk, "parameters");
+  int params = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int argv[64];
+  int argc = cns_forward_args(nt, like, params, s->dblk, argv, 64);
+  if (argc < 0) return -1;
+  int env = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
+  nt_node_set_str(nt, env, "name", "$__spinel_cn_env");
+  int ew = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+  nt_node_set_str(nt, ew, "name", "__spinel_cn_e");
+  nt_node_set_int(nt, ew, "depth", 0);
+  nt_node_set_ref(nt, ew, "value", env);
+  int self = fwd_new_node_like(nt, like, "SelfNode");
+  int kw = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+  nt_node_set_str(nt, kw, "name", "__spinel_cn_kk");
+  nt_node_set_int(nt, kw, "depth", 0);
+  nt_node_set_ref(nt, kw, "value", cns_call(nt, like, self, "class", NULL, 0));
+  /* while __spinel_cn_kk && !(__spinel_cn_e && __spinel_cn_e.key?(__spinel_cn_kk) &&
+        __spinel_cn_e[__spinel_cn_kk].key?(:m)) */
+  int sym = fwd_new_node_like(nt, like, "SymbolNode");
+  nt_node_set_str(nt, sym, "value", s->mname);
+  int kk1 = cns_lvar(nt, like, "__spinel_cn_kk");
+  int key1 = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_e"), "key?", &kk1, 1);
+  int kk2 = cns_lvar(nt, like, "__spinel_cn_kk");
+  int idx = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_e"), "[]", &kk2, 1);
+  int key2 = cns_call(nt, like, idx, "key?", &sym, 1);
+  int both = fwd_new_node_like(nt, like, "AndNode");
+  nt_node_set_ref(nt, both, "left", cns_lvar(nt, like, "__spinel_cn_e"));
+  int both2 = fwd_new_node_like(nt, like, "AndNode");
+  nt_node_set_ref(nt, both2, "left", key1);
+  nt_node_set_ref(nt, both2, "right", key2);
+  nt_node_set_ref(nt, both, "right", both2);
+  int notb = cns_call(nt, like, both, "!", NULL, 0);
+  int pred = fwd_new_node_like(nt, like, "AndNode");
+  nt_node_set_ref(nt, pred, "left", cns_lvar(nt, like, "__spinel_cn_kk"));
+  nt_node_set_ref(nt, pred, "right", notb);
+  int sup = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_kk"), "superclass", NULL, 0);
+  int kw2 = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+  nt_node_set_str(nt, kw2, "name", "__spinel_cn_kk");
+  nt_node_set_int(nt, kw2, "depth", 0);
+  nt_node_set_ref(nt, kw2, "value", sup);
+  int wh = fwd_new_node_like(nt, like, "WhileNode");
+  nt_node_set_ref(nt, wh, "predicate", pred);
+  nt_node_set_ref(nt, wh, "statements", cns_stmts(nt, like, &kw2, 1));
+  /* instance_exec(args..., &__spinel_cn_e[__spinel_cn_kk][:m]) */
+  int sym2 = fwd_new_node_like(nt, like, "SymbolNode");
+  nt_node_set_str(nt, sym2, "value", s->mname);
+  int kk3 = cns_lvar(nt, like, "__spinel_cn_kk");
+  int idx2 = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_e"), "[]", &kk3, 1);
+  int proc = cns_call(nt, like, idx2, "[]", &sym2, 1);
+  int exec = cns_call(nt, like, -1, "instance_exec", argv, argc);
+  int ba = fwd_new_node_like(nt, like, "BlockArgumentNode");
+  nt_node_set_ref(nt, ba, "expression", proc);
+  nt_node_set_ref(nt, exec, "block", ba);
+  int body_stmts[4];
+  int nb = 0;
+  body_stmts[nb++] = ew;
+  body_stmts[nb++] = kw;
+  body_stmts[nb++] = wh;
+  body_stmts[nb++] = exec;
+  int def = fwd_new_node_like(nt, like, "DefNode");
+  nt_node_set_str(nt, def, "name", s->mname);
+  if (params >= 0) nt_node_set_ref(nt, def, "parameters", nt_clone_subtree(nt, params));
+  nt_node_set_ref(nt, def, "body", cns_stmts(nt, like, body_stmts, nb));
+  return def;
+}
+typedef struct {
+  Compiler *c;
+  NodeTable *nt;
+  int site;
+  int blk;                 /* the Class.new block, or -1 */
+  CnsStmt *stmts;
+  int nstmts;
+  CnsCap *caps;
+  int ncap;
+  int block_cap;           /* capture index handed as &block, or -1 */
+  int decl_in_proc;
+  char maker[64];
+} CnsSite;
+/* One arm's Class.new(parent) with the block variant combo picks: a
+   conditional define_method is in where its bit is set, a class_eval
+   statement is out (the maker runs it after), the rest as written. */
+static int cns_arm_class_new(CnsSite *s, const char *qual, int combo, const int *cond_idx) {
+  NodeTable *nt = s->nt;
+  int like = s->site;
+  int call = fwd_new_node_like(nt, like, "CallNode");
+  nt_node_set_str(nt, call, "name", "new");
+  nt_node_set_ref(nt, call, "receiver", ast_const_read(nt, "Class"));
+  int super_node = cns_path(nt, like, qual, 1);
+  int args = fwd_new_node_like(nt, like, "ArgumentsNode");
+  nt_node_set_arr(nt, args, "arguments", &super_node, 1);
+  nt_node_set_ref(nt, call, "arguments", args);
+  if (s->blk >= 0) {
+    int blk = nt_clone_subtree(nt, s->blk);
+    int body = nt_ref(nt, blk, "body");
+    int *out = sp_xmalloc(sizeof(int) * (size_t)(s->nstmts > 0 ? s->nstmts : 1));
+    int nout = 0;
+    int orig_body = nt_ref(nt, s->blk, "body");
+    int obn = 0;
+    const int *ob = orig_body >= 0 && nt_kind(nt, orig_body) == NK_StatementsNode
+                    ? nt_arr(nt, orig_body, "body", &obn) : NULL;
+    (void)ob; (void)obn;
+    for (int i = 0; i < s->nstmts; i++) {
+      CnsStmt *st = &s->stmts[i];
+      if (st->kind == 2) continue;
+      if (st->kind == 1) {
+        if (st->cond >= 0 && !(combo & (1 << cond_idx[i]))) continue;
+        int def = cns_env_def(nt, like, st);
+        if (def < 0) { free(out); return -1; }
+        out[nout++] = def;
+      }
+      else out[nout++] = nt_clone_subtree(nt, st->stmt);
+    }
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
+      body = cns_stmts(nt, like, out, nout);
+      nt_node_set_ref(nt, blk, "body", body);
+    }
+    else nt_node_set_arr(nt, body, "body", out, nout);
+    free(out);
+    nt_node_set_ref(nt, call, "block", blk);
+  }
+  return call;
+}
+/* The condition of a conditional define_method, cloned for the maker and
+   renamed, negated where the statement was an unless. */
+static int cns_cond_clone(CnsSite *s, const CnsStmt *st) {
+  int cond = nt_clone_subtree(s->nt, st->cond);
+  cns_rewrite(s->nt, cond, 1, 0, s->caps, s->ncap);
+  if (st->neg) cond = cns_call(s->nt, s->site, cond, "!", NULL, 0);
+  return cond;
+}
+/* The maker's statements after the class is made, in the block's order:
+   keep each capturing define_method's Proc in the table, and run a
+   class_eval's block on the class (or raise where it may declare). */
+static int cns_after_stmts(CnsSite *s, int *out, int cap) {
+  NodeTable *nt = s->nt;
+  int like = s->site, n = 0;
+  for (int i = 0; i < s->nstmts; i++) {
+    CnsStmt *st = &s->stmts[i];
+    int stmts[4], ns = 0;
+    if (st->kind == 1) {
+      /* $__spinel_cn_env = {} unless $__spinel_cn_env */
+      int env1 = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
+      nt_node_set_str(nt, env1, "name", "$__spinel_cn_env");
+      int envw = fwd_new_node_like(nt, like, "GlobalVariableWriteNode");
+      nt_node_set_str(nt, envw, "name", "$__spinel_cn_env");
+      int hash = fwd_new_node_like(nt, like, "HashNode");
+      nt_node_set_arr(nt, hash, "elements", NULL, 0);
+      nt_node_set_ref(nt, envw, "value", hash);
+      int un1 = fwd_new_node_like(nt, like, "UnlessNode");
+      nt_node_set_ref(nt, un1, "predicate", env1);
+      nt_node_set_ref(nt, un1, "statements", cns_stmts(nt, like, &envw, 1));
+      stmts[ns++] = un1;
+      /* $__spinel_cn_env[__spinel_cn_k] = {} unless $__spinel_cn_env.key?(__spinel_cn_k) */
+      int k1 = cns_lvar(nt, like, "__spinel_cn_k");
+      int env2 = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
+      nt_node_set_str(nt, env2, "name", "$__spinel_cn_env");
+      int has = cns_call(nt, like, env2, "key?", &k1, 1);
+      int env3 = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
+      nt_node_set_str(nt, env3, "name", "$__spinel_cn_env");
+      int k2 = cns_lvar(nt, like, "__spinel_cn_k");
+      int hash2 = fwd_new_node_like(nt, like, "HashNode");
+      nt_node_set_arr(nt, hash2, "elements", NULL, 0);
+      int set_args[2] = { k2, hash2 };
+      int set = cns_call(nt, like, env3, "[]=", set_args, 2);
+      int un2 = fwd_new_node_like(nt, like, "UnlessNode");
+      nt_node_set_ref(nt, un2, "predicate", has);
+      nt_node_set_ref(nt, un2, "statements", cns_stmts(nt, like, &set, 1));
+      stmts[ns++] = un2;
+      /* $__spinel_cn_env[__spinel_cn_k][:m] = proc { ... } */
+      int env4 = fwd_new_node_like(nt, like, "GlobalVariableReadNode");
+      nt_node_set_str(nt, env4, "name", "$__spinel_cn_env");
+      int k3 = cns_lvar(nt, like, "__spinel_cn_k");
+      int slot = cns_call(nt, like, env4, "[]", &k3, 1);
+      int sym = fwd_new_node_like(nt, like, "SymbolNode");
+      nt_node_set_str(nt, sym, "value", st->mname);
+      int blk = nt_clone_subtree(nt, st->dblk);
+      cns_rewrite(nt, nt_ref(nt, blk, "body"), 2, 1, s->caps, s->ncap);
+      int proc = cns_call(nt, like, -1, "proc", NULL, 0);
+      nt_mark_builtin_call(nt, proc);
+      nt_node_set_ref(nt, proc, "block", blk);
+      int set2_args[2] = { sym, proc };
+      stmts[ns++] = cns_call(nt, like, slot, "[]=", set2_args, 2);
+    }
+    else if (st->kind == 2) {
+      const char *lname = nt_str(nt, st->eval_local, "name");
+      int ci = cns_cap_index(s->caps, s->ncap, lname);
+      if (ci < 0) return -1;
+      int run;
+      if (s->decl_in_proc) {
+        int ex = ast_const_read(nt, "NotImplementedError");
+        int msg = ast_str(nt, "spinel: class_eval with a block that defines methods on a class "
+                              "made by Class.new(self) is not supported");
+        int rargs[2] = { ex, msg };
+        run = cns_call(nt, like, -1, "raise", rargs, 2);
+      }
+      else {
+        run = cns_call(nt, like, cns_lvar(nt, like, "__spinel_cn_k"), "instance_eval", NULL, 0);
+        int ba = fwd_new_node_like(nt, like, "BlockArgumentNode");
+        nt_node_set_ref(nt, ba, "expression", cns_lvar(nt, like, s->caps[ci].renamed));
+        nt_node_set_ref(nt, run, "block", ba);
+      }
+      if (st->eval_cond) {
+        int ifn = fwd_new_node_like(nt, like, "IfNode");
+        nt_node_set_ref(nt, ifn, "predicate", cns_lvar(nt, like, s->caps[ci].renamed));
+        nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, like, &run, 1));
+        run = ifn;
+      }
+      stmts[ns++] = run;
+    }
+    else continue;
+    if (st->kind == 1 && st->cond >= 0) {
+      int ifn = fwd_new_node_like(nt, like, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", cns_cond_clone(s, st));
+      nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, like, stmts, ns));
+      if (n >= cap) return -1;
+      out[n++] = ifn;
+    }
+    else {
+      for (int j = 0; j < ns; j++) {
+        if (n >= cap) return -1;
+        out[n++] = stmts[j];
+      }
+    }
+  }
+  return n;
+}
+/* The maker def for one candidate, appended to its class body (or, for a
+   constant assignment, a singleton def after the assignment). 0 where the
+   candidate has no place for it. */
+static int cns_make_maker(CnsSite *s, const char *qual, int dn, int is_assign, const int *parent) {
+  NodeTable *nt = s->nt;
+  int like = s->site;
+  int in_body = !is_assign;
+  int after_stmt = -1, after_parent = -1;
+  if (!in_body) {
+    after_parent = parent[dn];
+    if (after_parent < 0 || nt_kind(nt, after_parent) != NK_StatementsNode) return 0;
+    int bn = 0;
+    const int *bb = nt_arr(nt, after_parent, "body", &bn);
+    for (int i = 0; i < bn; i++) if (bb[i] == dn) after_stmt = i;
+    if (after_stmt < 0) return 0;
+  }
+  /* the condition split */
+  int cond_idx[64], ncond = 0;
+  for (int i = 0; i < s->nstmts && i < 64; i++) {
+    cond_idx[i] = -1;
+    if (s->stmts[i].kind == 1 && s->stmts[i].cond >= 0) cond_idx[i] = ncond++;
+  }
+  if (ncond > 5) return 0;
+  int ncombo = 1 << ncond;
+  int made;
+  if (ncombo == 1) {
+    made = cns_arm_class_new(s, qual, 0, cond_idx);
+    if (made < 0) return 0;
+  }
+  else {
+    int arm0 = cns_arm_class_new(s, qual, 0, cond_idx);
+    if (arm0 < 0) return 0;
+    int els = fwd_new_node_like(nt, like, "ElseNode");
+    nt_node_set_ref(nt, els, "statements", cns_stmts(nt, like, &arm0, 1));
+    made = els;
+    for (int combo = 1; combo < ncombo; combo++) {
+      int arm = cns_arm_class_new(s, qual, combo, cond_idx);
+      if (arm < 0) return 0;
+      int pred = -1;
+      for (int i = 0; i < s->nstmts; i++) {
+        if (cond_idx[i] < 0) continue;
+        int term = cns_cond_clone(s, &s->stmts[i]);
+        if (!(combo & (1 << cond_idx[i]))) term = cns_call(nt, like, term, "!", NULL, 0);
+        if (pred < 0) pred = term;
+        else {
+          int both = fwd_new_node_like(nt, like, "AndNode");
+          nt_node_set_ref(nt, both, "left", pred);
+          nt_node_set_ref(nt, both, "right", term);
+          pred = both;
+        }
+      }
+      int ifn = fwd_new_node_like(nt, like, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", pred);
+      nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, like, &arm, 1));
+      nt_node_set_ref(nt, ifn, "subsequent", made);
+      made = ifn;
+    }
+  }
+  int kw = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+  nt_node_set_str(nt, kw, "name", "__spinel_cn_k");
+  nt_node_set_int(nt, kw, "depth", 0);
+  nt_node_set_ref(nt, kw, "value", made);
+  int after[256];
+  int nafter = cns_after_stmts(s, after, 250);
+  if (nafter < 0) return 0;
+  int body_stmts[260];
+  int nb = 0;
+  body_stmts[nb++] = kw;
+  for (int i = 0; i < nafter; i++) body_stmts[nb++] = after[i];
+  body_stmts[nb++] = cns_lvar(nt, like, "__spinel_cn_k");
+  int def = fwd_new_node_like(nt, like, "DefNode");
+  nt_node_set_str(nt, def, "name", s->maker);
+  if (in_body) {
+    int self = fwd_new_node_like(nt, like, "SelfNode");
+    nt_node_set_ref(nt, def, "receiver", self);
+  }
+  else nt_node_set_ref(nt, def, "receiver", cns_path(nt, like, qual, 0));
+  int params = fwd_new_node_like(nt, like, "ParametersNode");
+  int reqs[64], nreq = 0;
+  for (int i = 0; i < s->ncap; i++) {
+    if (i == s->block_cap) continue;
+    int rp = fwd_new_node_like(nt, like, "RequiredParameterNode");
+    nt_node_set_str(nt, rp, "name", s->caps[i].renamed);
+    reqs[nreq++] = rp;
+  }
+  if (nreq > 0) nt_node_set_arr(nt, params, "requireds", reqs, nreq);
+  if (s->block_cap >= 0) {
+    int bp = fwd_new_node_like(nt, like, "BlockParameterNode");
+    nt_node_set_str(nt, bp, "name", s->caps[s->block_cap].renamed);
+    nt_node_set_ref(nt, params, "block", bp);
+  }
+  nt_node_set_ref(nt, def, "parameters", params);
+  nt_node_set_ref(nt, def, "body", cns_stmts(nt, like, body_stmts, nb));
+  if (in_body) {
+    int body = nt_ref(nt, dn, "body");
+    if (body < 0) {
+      body = cns_stmts(nt, like, &def, 1);
+      nt_node_set_ref(nt, dn, "body", body);
+    }
+    else if (nt_kind(nt, body) == NK_StatementsNode) {
+      int bn = 0;
+      nt_arr(nt, body, "body", &bn);
+      nt_arr_insert(nt, body, "body", bn, def);
+    }
+    else {
+      int two[2] = { body, def };
+      nt_node_set_ref(nt, dn, "body", cns_stmts(nt, like, two, 2));
+    }
+  }
+  else nt_arr_insert(nt, after_parent, "body", after_stmt + 1, def);
+  return 1;
+}
+/* Can the define_method block's parameters be handed on by name, with no
+   default reading the method's locals and no block parameter the body
+   reads? (cns_forward_args builds the handing-on.) */
+static int cns_params_ok(const NodeTable *nt, int params, int dblk) {
+  if (params < 0) return 1;
+  /* keyword parameters keep the refusal: their names are slot names by
+     now, and no label the generated def forwards matches the Proc's */
+  {
+    int kwn = 0;
+    nt_arr(nt, params, "keywords", &kwn);
+    if (kwn > 0) return 0;
+  }
+  int stack[256], sp = 0;
+  stack[sp++] = params;
+  while (sp > 0) {
+    int x = stack[--sp];
+    if (x < 0) continue;
+    if (cns_local_kind(nt_kind(nt, x)) && nt_int(nt, x, "depth", 0) >= 1) return 0;
+    int ch;
+    for (NtChildIter ci = nt_children(nt, x); nt_child_next(nt, &ci, &ch); )
+      if (sp < 256) stack[sp++] = ch;
+  }
+  static const char *const LISTS[] = { "requireds", "optionals", "posts", "keywords", NULL };
+  for (int l = 0; LISTS[l]; l++) {
+    int cnt = 0;
+    const int *v = nt_arr(nt, params, LISTS[l], &cnt);
+    for (int i = 0; i < cnt; i++) {
+      const char *nm = nt_str(nt, v[i], "name");
+      if (!nm || !nm[0] || strncmp(nm, "__spinel_cn_", 12) == 0) return 0;
+    }
+  }
+  int rest = nt_ref(nt, params, "rest");
+  if (rest >= 0 && (!nt_str(nt, rest, "name") || !nt_str(nt, rest, "name")[0])) return 0;
+  int kwrest = nt_ref(nt, params, "keyword_rest");
+  if (kwrest >= 0 && nt_kind(nt, kwrest) != NK_NoKeywordsParameterNode &&
+      (!nt_str(nt, kwrest, "name") || !nt_str(nt, kwrest, "name")[0])) return 0;
+  int blk = nt_ref(nt, params, "block");
+  if (blk >= 0) {
+    const char *nm = nt_str(nt, blk, "name");
+    if (nm && nm[0]) {
+      int body = nt_ref(nt, dblk, "body");
+      int st2[512], sp2 = 0;
+      if (body >= 0) st2[sp2++] = body;
+      while (sp2 > 0) {
+        int x = st2[--sp2];
+        if (x < 0) continue;
+        NodeKind k = nt_kind(nt, x);
+        if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) continue;
+        if (cns_local_kind(k) && nt_int(nt, x, "depth", 0) == 0 && sp_streq(nt_str(nt, x, "name"), nm))
+          return 0;
+        int ch;
+        for (NtChildIter ci = nt_children(nt, x); nt_child_next(nt, &ci, &ch); )
+          if (sp2 < 512) st2[sp2++] = ch;
+      }
+    }
+  }
+  return 1;
+}
+/* A class the program defines, by qualified name, for enumerating the
+   subclasses self can be. This pass runs before classes are registered,
+   so the enumeration reads the tree: a class body, or a constant
+   assignment of Class.new(parent). */
+typedef struct {
+  char qual[160];
+  char super_qual[160];
+  int node;       /* ClassNode, or ConstantWriteNode */
+  int is_assign;
+} CnsClassDef;
+static int cns_path_qual(const NodeTable *nt, int node, char *out, size_t cap) {
+  if (node < 0) return 0;
+  if (nt_kind(nt, node) == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (!nm) return 0;
+    snprintf(out, cap, "%s", nm);
+    return 1;
+  }
+  if (nt_kind(nt, node) == NK_ConstantPathNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int parent = nt_ref(nt, node, "parent");
+    if (!nm) return 0;
+    if (parent < 0) { snprintf(out, cap, "%s", nm); return 1; }
+    char pq[160];
+    if (!cns_path_qual(nt, parent, pq, sizeof pq)) return 0;
+    snprintf(out, cap, "%s::%s", pq, nm);
+    return 1;
+  }
+  return 0;
+}
+/* The qualified name of the class or module a node sits in, from the
+   nesting of class and module bodies around it ("" at the top). */
+static void cns_nesting_qual(const NodeTable *nt, const int *parent, int node, char *out, size_t cap) {
+  char parts[16][64];
+  int n = 0;
+  for (int p = parent[node]; p >= 0 && n < 16; p = parent[p]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, p))) continue;
+    int cp = nt_ref(nt, p, "constant_path");
+    char q[160];
+    if (!cns_path_qual(nt, cp, q, sizeof q)) continue;
+    const char *seg = strrchr(q, ':');
+    snprintf(parts[n], sizeof parts[n], "%s", seg ? seg + 1 : q);
+    n++;
+  }
+  out[0] = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
+    strncat(out, parts[i], cap - strlen(out) - 1);
+  }
+}
+static int cns_collect_defs(const NodeTable *nt, const int *parent, int n0,
+                            CnsClassDef *defs, int cap) {
+  int n = 0;
+  for (int id = 0; id < n0 && n < cap; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode) {
+      int cp = nt_ref(nt, id, "constant_path");
+      char q[160], nest[160];
+      if (!cns_path_qual(nt, cp, q, sizeof q)) continue;
+      /* a path with a parent is already qualified; a bare name takes the
+         nesting around it */
+      int par = nt_kind(nt, cp) == NK_ConstantPathNode ? nt_ref(nt, cp, "parent") : -2;
+      CnsClassDef *d = &defs[n];
+      memset(d, 0, sizeof *d);
+      if (par == -2) {
+        cns_nesting_qual(nt, parent, id, nest, sizeof nest);
+        if (nest[0]) snprintf(d->qual, sizeof d->qual, "%s::%s", nest, q);
+        else snprintf(d->qual, sizeof d->qual, "%s", q);
+      }
+      else snprintf(d->qual, sizeof d->qual, "%s", q);
+      int super_node = nt_ref(nt, id, "superclass");
+      if (super_node >= 0) {
+        char sq[160];
+        if (cns_path_qual(nt, super_node, sq, sizeof sq)) {
+          int spar = nt_kind(nt, super_node) == NK_ConstantPathNode
+                     ? nt_ref(nt, super_node, "parent") : -2;
+          if (spar == -2 && !strchr(sq, ':')) {
+            cns_nesting_qual(nt, parent, id, nest, sizeof nest);
+            /* resolved against the defs below, once all are known */
+            snprintf(d->super_qual, sizeof d->super_qual, "?%s|%s", nest, sq);
+          }
+          else snprintf(d->super_qual, sizeof d->super_qual, "%s", sq);
+        }
+      }
+      d->node = id;
+      n++;
+    }
+    else if (k == NK_ConstantWriteNode) {
+      int v = nt_ref(nt, id, "value");
+      if (v < 0 || nt_kind(nt, v) != NK_CallNode) continue;
+      int r = nt_ref(nt, v, "receiver");
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      if (!is_class_new(rn, nt_str(nt, v, "name"))) continue;
+      int ac = 0;
+      const int *av = nt_call_args(nt, v, &ac);
+      if (ac > 1) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm) continue;
+      char nest[160];
+      cns_nesting_qual(nt, parent, id, nest, sizeof nest);
+      CnsClassDef *d = &defs[n];
+      memset(d, 0, sizeof *d);
+      if (nest[0]) snprintf(d->qual, sizeof d->qual, "%s::%s", nest, nm);
+      else snprintf(d->qual, sizeof d->qual, "%s", nm);
+      if (ac == 1) {
+        char sq[160];
+        if (!cns_path_qual(nt, av[0], sq, sizeof sq)) continue;
+        int spar = nt_kind(nt, av[0]) == NK_ConstantPathNode ? nt_ref(nt, av[0], "parent") : -2;
+        if (spar == -2 && !strchr(sq, ':'))
+          snprintf(d->super_qual, sizeof d->super_qual, "?%s|%s", nest, sq);
+        else snprintf(d->super_qual, sizeof d->super_qual, "%s", sq);
+      }
+      d->node = id;
+      d->is_assign = 1;
+      n++;
+    }
+  }
+  /* a bare superclass name: the innermost nesting prefix that defines it */
+  for (int i = 0; i < n; i++) {
+    char *sq = defs[i].super_qual;
+    if (sq[0] != '?') continue;
+    char *bar = strchr(sq, '|');
+    if (!bar) { sq[0] = 0; continue; }
+    char nest[160], name[64];
+    snprintf(nest, sizeof nest, "%.*s", (int)(bar - sq - 1), sq + 1);
+    snprintf(name, sizeof name, "%s", bar + 1);
+    char resolved[160];
+    snprintf(resolved, sizeof resolved, "%s", name);
+    for (;;) {
+      char cand[160];
+      if (nest[0]) snprintf(cand, sizeof cand, "%s::%s", nest, name);
+      else snprintf(cand, sizeof cand, "%s", name);
+      int found = 0;
+      for (int j = 0; j < n; j++) if (sp_streq(defs[j].qual, cand)) { found = 1; break; }
+      if (found) { snprintf(resolved, sizeof resolved, "%s", cand); break; }
+      char *sep = strrchr(nest, ':');
+      if (!sep) break;
+      sep[-1] = 0;
+    }
+    snprintf(sq, sizeof defs[i].super_qual, "%s", resolved);
+  }
+  return n;
+}
+/* Does qual's superclass chain reach base (or is it base)? */
+static int cns_reaches(const CnsClassDef *defs, int n, const char *qual, const char *base) {
+  char cur[160];
+  snprintf(cur, sizeof cur, "%s", qual);
+  for (int depth = 0; depth < 64; depth++) {
+    if (sp_streq(cur, base)) return 1;
+    const char *next = NULL;
+    for (int i = 0; i < n; i++)
+      if (sp_streq(defs[i].qual, cur) && defs[i].super_qual[0]) { next = defs[i].super_qual; break; }
+    if (!next) return 0;
+    snprintf(cur, sizeof cur, "%s", next);
+  }
+  return 0;
+}
+static int cns_transform_site(Compiler *c, const int *parent, int n0, int site, int *decl_in_proc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, site, "receiver");
+  const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (!is_class_new(rn, nt_str(nt, site, "name"))) return 0;
+  int ac = 0;
+  const int *av = nt_call_args(nt, site, &ac);
+  if (ac != 1 || nt_kind(nt, av[0]) != NK_SelfNode) return 0;
+  int blk = nt_ref(nt, site, "block");
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return 0;
+  /* the enclosing class method, with no class, module, singleton or
+     builder block between it and the call */
+  int def = -1;
+  for (int p = parent[site]; p >= 0; p = parent[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode) { def = p; break; }
+    if (nt_is_class_or_mod_kind(pk) || pk == NK_SingletonClassNode) return 0;
+    if (pk == NK_BlockNode) {
+      int call = parent[p];
+      const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      int r = cn ? nt_ref(nt, call, "receiver") : -1;
+      const char *crn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      if (is_class_new(crn, cn) || is_module_new(crn, cn)) return 0;
+    }
+  }
+  if (def < 0) return 0;
+  /* the class self can be: the def's receiver, or the class body the
+     def sits in (def self.m, or def m in class << self) */
+  char base_qual[160];
+  {
+    int drecv = nt_ref(nt, def, "receiver");
+    if (drecv >= 0 && nt_kind(nt, drecv) != NK_SelfNode) {
+      char q[160], nest[160];
+      if (!cns_path_qual(nt, drecv, q, sizeof q)) return 0;
+      int par = nt_kind(nt, drecv) == NK_ConstantPathNode ? nt_ref(nt, drecv, "parent") : -2;
+      if (par == -2) {
+        cns_nesting_qual(nt, parent, def, nest, sizeof nest);
+        if (nest[0]) snprintf(base_qual, sizeof base_qual, "%s::%s", nest, q);
+        else snprintf(base_qual, sizeof base_qual, "%s", q);
+      }
+      else snprintf(base_qual, sizeof base_qual, "%s", q);
+    }
+    else {
+      int cls = -1, singleton = drecv < 0;
+      for (int p = parent[def]; p >= 0; p = parent[p]) {
+        NodeKind pk = nt_kind(nt, p);
+        if (pk == NK_SingletonClassNode) {
+          int expr = nt_ref(nt, p, "expression");
+          if (!singleton || expr < 0 || nt_kind(nt, expr) != NK_SelfNode) return 0;
+          continue;
+        }
+        if (pk == NK_ClassNode) { cls = p; break; }
+        if (pk == NK_ModuleNode || pk == NK_DefNode) return 0;
+      }
+      if (cls < 0) return 0;
+      int cp = nt_ref(nt, cls, "constant_path");
+      char q[160], nest[160];
+      if (!cns_path_qual(nt, cp, q, sizeof q)) return 0;
+      int par = nt_kind(nt, cp) == NK_ConstantPathNode ? nt_ref(nt, cp, "parent") : -2;
+      if (par == -2) {
+        cns_nesting_qual(nt, parent, cls, nest, sizeof nest);
+        if (nest[0]) snprintf(base_qual, sizeof base_qual, "%s::%s", nest, q);
+        else snprintf(base_qual, sizeof base_qual, "%s", q);
+      }
+      else snprintf(base_qual, sizeof base_qual, "%s", q);
+    }
+  }
+  /* the block's statements, classified */
+  CnsStmt stmts[64];
+  int nstmts = 0;
+  CnsCap caps[32];
+  int ncap = 0;
+  int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
+  int bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn)
+                 : body >= 0 ? (bn = 1, &body) : NULL;
+  if (bn > 64) return 0;
+  if (blk >= 0) {
+    int bp = nt_ref(nt, blk, "parameters");
+    if (bp >= 0 && cn_reads_outer_local(nt, bp, 0)) return 0;
+  }
+  const char *def_block_param = NULL;
+  {
+    int ps = nt_ref(nt, def, "parameters");
+    int bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+    if (bp >= 0) def_block_param = nt_str(nt, bp, "name");
+  }
+  for (int i = 0; i < bn; i++) {
+    CnsStmt *st = &stmts[nstmts];
+    memset(st, 0, sizeof *st);
+    st->stmt = bb[i];
+    st->cond = -1;
+    int node = bb[i], cond = -1, neg = 0;
+    if (nt_kind(nt, node) == NK_IfNode || nt_kind(nt, node) == NK_UnlessNode) {
+      int sub = nt_ref(nt, node, "subsequent");
+      int ss = nt_ref(nt, node, "statements"), sn = 0;
+      const int *sv = ss >= 0 && nt_kind(nt, ss) == NK_StatementsNode ? nt_arr(nt, ss, "body", &sn) : NULL;
+      if (sub < 0 && sn == 1) {
+        cond = nt_ref(nt, node, "predicate");
+        neg = nt_kind(nt, node) == NK_UnlessNode;
+        node = sv[0];
+      }
+    }
+    const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+    int r = nm ? nt_ref(nt, node, "receiver") : -1;
+    int self_recv = r < 0 || nt_kind(nt, r) == NK_SelfNode;
+    int dac = 0;
+    const int *dav = nm ? nt_call_args(nt, node, &dac) : NULL;
+    int dblk = nm ? nt_ref(nt, node, "block") : -1;
+    if (nm && self_recv && is_define_method_name(nm) && dac == 1 && dblk >= 0 &&
+        nt_kind(nt, dblk) == NK_BlockNode &&
+        (nt_kind(nt, dav[0]) == NK_SymbolNode || nt_kind(nt, dav[0]) == NK_StringNode) &&
+        cn_reads_outer_local(nt, nt_ref(nt, dblk, "body"), 1)) {
+      st->kind = 1;
+      st->cond = cond;
+      st->neg = neg;
+      st->mname = nt_kind(nt, dav[0]) == NK_SymbolNode ? nt_str(nt, dav[0], "value")
+                                                       : nt_str(nt, dav[0], "content");
+      st->dblk = dblk;
+      if (!st->mname || !st->mname[0]) return 0;
+      if (cond >= 0 && !cns_cond_pure(nt, cond)) return 0;
+      if (cns_body_bad(nt, nt_ref(nt, dblk, "body"), 0)) return 0;
+      int bp = nt_ref(nt, dblk, "parameters");
+      int params = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+      if (!cns_params_ok(nt, params, dblk)) return 0;
+      if (cond >= 0 && cns_collect(nt, cond, 1, caps, &ncap, 32, site) < 0) return 0;
+      if (cns_collect(nt, nt_ref(nt, dblk, "body"), 2, caps, &ncap, 32, site) < 0) return 0;
+    }
+    else if (nm && self_recv && is_eval_exec_family(nm) && is_class_eval_family(nm) && dac == 0 &&
+             dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode &&
+             nt_kind(nt, nt_ref(nt, dblk, "expression")) == NK_LocalVariableReadNode) {
+      if (neg) return 0;
+      st->kind = 2;
+      st->eval_local = nt_ref(nt, dblk, "expression");
+      const char *lname = nt_str(nt, st->eval_local, "name");
+      if (!lname) return 0;
+      if (cond >= 0) {
+        st->eval_cond = 1;
+        int cond_local = nt_kind(nt, cond) == NK_LocalVariableReadNode &&
+                         sp_streq(nt_str(nt, cond, "name"), lname);
+        int cond_given = nt_kind(nt, cond) == NK_CallNode &&
+                         sp_streq(nt_str(nt, cond, "name"), "block_given?") &&
+                         nt_ref(nt, cond, "receiver") < 0 && def_block_param &&
+                         sp_streq(def_block_param, lname);
+        if (!cond_local && !cond_given) return 0;
+      }
+      if (cns_collect(nt, st->eval_local, 1, caps, &ncap, 32, site) < 0) return 0;
+    }
+    else {
+      if (cn_reads_outer_local(nt, bb[i], 0)) return 0;
+    }
+    nstmts++;
+  }
+  int has_define = 0, has_eval = 0, ncond = 0;
+  for (int i = 0; i < nstmts; i++) {
+    has_define |= stmts[i].kind == 1;
+    has_eval |= stmts[i].kind == 2;
+    ncond += stmts[i].kind == 1 && stmts[i].cond >= 0;
+  }
+  if (has_define && an_user_method_kinds(c, "define_method")) return 0;
+  if (has_eval && (an_user_method_kinds(c, "class_eval") || an_user_method_kinds(c, "instance_eval")))
+    return 0;
+  /* a captured local the method writes anywhere: the maker holds the
+     value at the call, and a write after it would not reach the closure */
+  {
+    int stack[1024], sp = 0;
+    int dbody = nt_ref(nt, def, "body");
+    if (dbody >= 0) stack[sp++] = dbody;
+    while (sp > 0) {
+      int x = stack[--sp];
+      if (x < 0) continue;
+      NodeKind k = nt_kind(nt, x);
+      if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) continue;
+      if (cns_local_kind(k) && k != NK_LocalVariableReadNode &&
+          cns_cap_index(caps, ncap, nt_str(nt, x, "name")) >= 0)
+        return 0;
+      int ch;
+      for (NtChildIter ci = nt_children(nt, x); nt_child_next(nt, &ci, &ch); )
+        if (sp < 1024) stack[sp++] = ch;
+    }
+  }
+  /* the candidates: the base class and its enumerated subclasses */
+  CnsClassDef defs[512];
+  int ndefs = cns_collect_defs(nt, parent, n0, defs, 512);
+  int cands[32], ncand = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < ndefs; i++) {
+      int is_base = sp_streq(defs[i].qual, base_qual);
+      if (pass == 0 ? !is_base : is_base) continue;
+      if (!is_base && !cns_reaches(defs, ndefs, defs[i].qual, base_qual)) continue;
+      int dup = 0;
+      for (int j = 0; j < ncand; j++) dup |= sp_streq(defs[cands[j]].qual, defs[i].qual);
+      if (dup) continue;
+      if (defs[i].is_assign) {
+        int par = parent[defs[i].node];
+        if (par < 0 || nt_kind(nt, par) != NK_StatementsNode) continue;
+      }
+      if (ncand >= 32) return 0;
+      cands[ncand++] = i;
+    }
+  }
+  if (ncand == 0 || !sp_streq(defs[cands[0]].qual, base_qual)) return 0;
+  if (ncand * (1 << ncond) > 96) return 0;
+  CnsSite s;
+  memset(&s, 0, sizeof s);
+  s.c = c;
+  s.nt = nt;
+  s.site = site;
+  s.blk = blk;
+  s.stmts = stmts;
+  s.nstmts = nstmts;
+  s.caps = caps;
+  s.ncap = ncap;
+  s.block_cap = -1;
+  if (has_eval && def_block_param) {
+    for (int i = 0; i < nstmts; i++)
+      if (stmts[i].kind == 2 && sp_streq(nt_str(nt, stmts[i].eval_local, "name"), def_block_param))
+        s.block_cap = cns_cap_index(caps, ncap, def_block_param);
+  }
+  if (has_eval) {
+    if (*decl_in_proc < 0) *decl_in_proc = cns_decl_in_proc_block(nt, n0, parent);
+    s.decl_in_proc = *decl_in_proc;
+  }
+  snprintf(s.maker, sizeof s.maker, "__spinel_cn_make_%d", site);
+  for (int i = 0; i < ncand; i++)
+    if (!cns_make_maker(&s, defs[cands[i]].qual, defs[cands[i]].node, defs[cands[i]].is_assign, parent)) return 0;
+  /* the dispatch on self, in the call's place */
+  int ex = ast_const_read(nt, "NotImplementedError");
+  int msg = ast_str(nt, "spinel: Class.new(self) where self is a class made at run time "
+                        "is not supported");
+  int rargs[2] = { ex, msg };
+  int raise = cns_call(nt, site, -1, "raise", rargs, 2);
+  int els = fwd_new_node_like(nt, site, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", cns_stmts(nt, site, &raise, 1));
+  int chain = els;
+  for (int i = ncand - 1; i >= 0; i--) {
+    const char *qual = defs[cands[i]].qual;
+    int path1 = cns_path(nt, site, qual, 1);
+    int self = fwd_new_node_like(nt, site, "SelfNode");
+    int eq = cns_call(nt, site, self, "==", &path1, 1);
+    int path2 = cns_path(nt, site, qual, 1);
+    int argv[32], argc = 0;
+    for (int j = 0; j < ncap; j++) {
+      if (j == s.block_cap) continue;
+      int rd = nt_clone_subtree(nt, caps[j].read_node);
+      nt_node_set_int(nt, rd, "depth",
+                      nt_int(nt, caps[j].read_node, "depth", 0) - caps[j].read_sub);
+      argv[argc++] = rd;
+    }
+    int call = cns_call(nt, site, path2, s.maker, argv, argc);
+    if (s.block_cap >= 0) {
+      int rd = nt_clone_subtree(nt, caps[s.block_cap].read_node);
+      nt_node_set_int(nt, rd, "depth",
+                      nt_int(nt, caps[s.block_cap].read_node, "depth", 0) - caps[s.block_cap].read_sub);
+      int ba = fwd_new_node_like(nt, site, "BlockArgumentNode");
+      nt_node_set_ref(nt, ba, "expression", rd);
+      nt_node_set_ref(nt, call, "block", ba);
+    }
+    int ifn = fwd_new_node_like(nt, site, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", eq);
+    nt_node_set_ref(nt, ifn, "statements", cns_stmts(nt, site, &call, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", chain);
+    chain = ifn;
+  }
+  int par = parent[site];
+  if (par < 0) return 0;
+  an_replace_child(c, par, site, chain);
+  return 1;
+}
+int desugar_class_new_self_super(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, decl_in_proc = -1;
+  int *parent = an_parent_map(nt);
+  if (!parent) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    changed |= cns_transform_site(c, parent, n0, id, &decl_in_proc);
+  }
+  free(parent);
+  return changed;
+}
 /* Does block blk take parameters whose defaults run code (an optional or
    a keyword one), which would run before a guard its body begins with? */
 static int cvce_param_defaults(const NodeTable *nt, int blk) {
@@ -68424,7 +69589,6 @@ int desugar_user_send_others(Compiler *c) {
     changed = 1;
   }
   free(parent);
-  if (changed) comp_grow_node_arrays(c);
   return changed;
 }
 

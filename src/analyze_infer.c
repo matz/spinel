@@ -8002,6 +8002,8 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         if (class_inherits_builtin_exception(c, ci) && ucnew < 0)
           { *out = ty_object(ci); return 1; }
         if (ucnew >= 0) {
+          /* (a yielding one is typed by the call's block, as any class method's call is) */
+          if (c->scopes[ucnew].yields && !an_new_keeps_return(c, ci, ucnew)) { *out = an_user_call(c, id, ucnew, UC_CMETH, ci); return 1; }
           an_user_call_record(c, id, ucnew, UC_CMETH, ci);
           TyKind rr = cmethod_receiver_ret(c, ucnew, ci);
           *out = rr != TY_UNKNOWN ? rr : (TyKind)c->scopes[ucnew].ret; return 1;
@@ -8058,6 +8060,8 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         if (class_inherits_builtin_exception(c, ci) && ucnew < 0)
           { *out = ty_object(ci); return 1; }
         if (ucnew >= 0) {
+          /* (a yielding one is typed by the call's block, as any class method's call is) */
+          if (c->scopes[ucnew].yields && !an_new_keeps_return(c, ci, ucnew)) { *out = an_user_call(c, id, ucnew, UC_CMETH, ci); return 1; }
           an_user_call_record(c, id, ucnew, UC_CMETH, ci);
           TyKind rr = cmethod_receiver_ret(c, ucnew, ci);
           *out = rr != TY_UNKNOWN ? rr : (TyKind)c->scopes[ucnew].ret; return 1;

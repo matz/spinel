@@ -199,6 +199,10 @@ fi
 # code (test/scale/alias_raise_targets.sh), at 400 and 800 sites: the same
 # question, asked by the raise and the rescue arm (const_node_match_class).
 : "${ALIAS_RAISE_LIMIT:=2.2}"
+# N yielding `self.new` calls beside N classes each made with and without a
+# block (test/scale/new_block_sites.sh), at 100 and 200: 3.2x, 7.3x where each
+# site's ask walked the program's calls again.
+: "${NEW_BLOCK_SITES_LIMIT:=4.5}"
 # Computed sends nested in each other's arguments (test/scale/nested_sends.sh),
 # at 2 and 4 deep: with the argument under each arm of the send, the walks
 # met the innermost one once for each way to it, 585x.
@@ -1266,6 +1270,9 @@ add_job case_ratio alias_receivers 400 800 "$ALIAS_RECEIVERS_LIMIT" \
 add_job case_ratio alias_raise_targets 400 800 "$ALIAS_RAISE_LIMIT" \
   "alias raise and rescue work at 2x the sites is" \
   "a raised or rescued alias's ask rebuilt the load record, see const_node_match_class"
+add_job case_ratio new_block_sites 100 200 "$NEW_BLOCK_SITES_LIMIT" \
+  "new-with-a-block work at 2x the sites is" \
+  "a site's ask walked the program's calls again, see an_new_keeps_return"
 add_job case_ratio -f --emit-rbs -L 4.00 str_chain 100 400 "$STR_CHAIN_LIMIT" \
   "the analysis of a String chain at 4x the links is" \
   "the analysis grew superlinearly in the length of a chain: infer_type re-inferred the chain per node, see infer_memo_boundary and SPINEL_IMEMO=shadow, #8852"

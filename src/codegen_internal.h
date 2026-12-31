@@ -2721,6 +2721,7 @@ int emit_lazy_class_expr(Compiler *c, int id, Buf *b);
 int emit_lazy_pipeline_expr(Compiler *c, int id, Buf *b);
 int ie_self_outside(Compiler *c, int node, CgSelfState *out);   /* the self around the instance_eval blocks node is outside of */
 void ie_frame_scope(Compiler *c, int frame, int outside, int *moved);   /* ...and the class-method scope around them */
+int ie_frame_holds(Compiler *c, int node);   /* node is in a literal block an instance_eval being emitted runs in place */
 int ie_frame_depth(void);              /* instance_eval splices in flight (EmitUnitState) */
 void ie_frame_depth_reset(int d);
 int env_read_skip_mark(void);         /* the call emitted past its read through ENV (emit_call_env_box_read), for a refusal to put back */

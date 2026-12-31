@@ -1,7 +1,7 @@
 # The rows of a table a seed declares Array[Array[Integer]] are built at the seed's kind. What a program hands a C
 # extension is widened to the general Array where it is made, and a call on an unknown value may reach a row here. The
 # widening took the row's `[]` and the seed took it back, each round: 128 rounds, and types that never settled.
-# spinel: rbs-seed-check
+# spinel: rbs-seed-check-sqlite3
 require "sqlite3"
 class SeedRound
   def initialize = @calls = Array.new(4) { [] }

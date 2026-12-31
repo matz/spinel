@@ -4232,6 +4232,12 @@ spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_forced_by_eager.rb [promote] rc=1
 spinel: test/reject/lazy_chain_forced_by_eager.rb:5: unsupported a lazy chain forced by `eager` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `eager`) recv=CallNode/ty0 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/lazy_held_stage_block_argument.rb [default] rc=1
+spinel: test/reject/lazy_held_stage_block_argument.rb:11: unsupported a lazy chain held in a local with a stage given this block argument (it may be nil, or written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force the chain where it is built: node N (CallNode `map`) recv=CallNode/ty0 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/lazy_held_stage_block_argument.rb [promote] rc=1
+spinel: test/reject/lazy_held_stage_block_argument.rb:11: unsupported a lazy chain held in a local with a stage given this block argument (it may be nil, or written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force the chain where it is built: node N (CallNode `map`) recv=CallNode/ty0 argc=0
+spinel: 1 refusal, nothing written
 == test/reject/lazy_with_index_float_offset.rb [default] rc=1
 spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
 spinel: 1 refusal, nothing written

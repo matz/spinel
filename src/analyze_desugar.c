@@ -9857,6 +9857,54 @@ static int fold_hold_block(Compiler *c, int id, int ex) {
   lv_set_type(scope_local_intern(s, hn), bt);
   return ast_lvar_read(nt, hn);
 }
+typedef struct { Compiler *c; Scope *s; int hit, depth; } LazyNilLeaf;
+static int lazy_name_wrote_nil(Compiler *c, Scope *s, const char *nm, int depth);
+static int lazy_nil_leaf(const VpLeaf *leaf, void *ud) {
+  LazyNilLeaf *a = ud;
+  const NodeTable *nt = a->c->nt;
+  if (leaf->reach & VPR_TRUTHY) return 0;
+  NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(nt, leaf->node) : NK_NilNode;
+  if (leaf->kind == VPK_NIL || (leaf->kind == VPK_EXPR && k == NK_NilNode)) a->hit = 1;
+  else if (leaf->kind == VPK_EXPR && k == NK_LocalVariableReadNode && a->depth < 4)
+    a->hit |= lazy_name_wrote_nil(a->c, a->s, nt_str(nt, leaf->node, "name"), a->depth + 1);
+  return a->hit;
+}
+/* Does a write of local nm in s give it a nil the program writes (`f = nil`, `f = pr if x` read as a value)? */
+static int lazy_name_wrote_nil(Compiler *c, Scope *s, const char *nm, int depth) {
+  LazyNilLeaf a = { c, s, 0, depth };
+  for (int w = nm ? comp_lvw_first(c, nm) : -1; w >= 0 && !a.hit; w = comp_lvw_next(c, w))
+    if (comp_scope_of(c, w) == s) for_each_value_position(c->nt, nt_ref(c->nt, w, "value"), VP_AND_LEFT | VP_WRITES | VPS_ALL, lazy_nil_leaf, &a);
+  return a.hit;
+}
+/* May local write w run again once stage id's chain is built: 1 in a loop, or a block that holds id too; 2 in a block
+   that does not, which anything may call */
+static int lazy_write_again(Compiler *c, int w, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int again = 0;
+  for (int p = par[w]; p >= 0 && nt_kind(nt, p) != NK_DefNode; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) again = 1;
+    else if (k == NK_BlockNode || k == NK_LambdaNode) {
+      int q = id;
+      while (q >= 0 && q != p) q = par[q];
+      if (q < 0) return 2;
+      again = 1;
+    }
+  }
+  return again;
+}
+/* Has what runs as the lazy chain at node is built an effect: its source and the arguments of its stages, not their blocks */
+static int lazy_source_effect(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  while (nt_kind(nt, node) == NK_CallNode) {
+    if (subtree_has_side_effect(c, nt_ref(nt, node, "arguments"))) return 1;
+    int lazy = nt_name_is(nt, node, SYM_LAZY) && nt_ref(nt, node, "block") < 0;
+    node = nt_ref(nt, node, "receiver");
+    if (lazy) return subtree_has_side_effect(c, node);
+  }
+  return subtree_has_side_effect(c, node);
+}
 /* The node by which the block built for `&ex` of lazy stage id reads the proc, or -1. The chain is run where it is forced.
    One held in a local (`l = a.lazy.map(&pr)`) keeps the proc ex holds where the local is written, so a name that may hold
    another by then is kept ahead of the write, `h = pr; l = a.lazy.map { |x| h.call(x) }`. An expression (`&make(3)`) is run
@@ -9868,17 +9916,20 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple) {
   Scope *s = comp_scope_of(c, id);
   const char *nm = k == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
   if (nm) {
-    int writes = 0;
-    for (int w = comp_lvw_first(c, nm); w >= 0; w = comp_lvw_next(c, w)) writes += comp_scope_of(c, w) == s;
+    int writes = 0, one = -1;
+    for (int w = comp_lvw_first(c, nm); w >= 0; w = comp_lvw_next(c, w)) if (comp_scope_of(c, w) == s) { writes++; one = w; }
     const LocalVar *lv = scope_local(s, nm);
-    if (writes == 0 || (writes == 1 && !(lv && lv->is_param))) return ex;
-    if (feat_ck_closure_writes(nt, s->def_node >= 0 ? s->def_node : nt->root_id, nm, 0)) return -1;
+    int again = writes == 1 && !(lv && lv->is_param) ? lazy_write_again(c, one, id) : 2;
+    if (writes == 0 || !again) return ex;
+    if (again == 2 && feat_ck_closure_writes(nt, s->def_node >= 0 ? s->def_node : nt->root_id, nm, 0)) return -1;
   }
-  if (!simple && subtree_has_side_effect(c, nt_ref(nt, id, "receiver"))) return -1;
+  int effect = !nm && lazy_source_effect(c, nt_ref(nt, id, "receiver"));
+  if (!simple && effect) return -1;
   const int *par = comp_parent_map(c);
   int top = id;
   while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_CallNode && nt_ref(nt, par[top], "receiver") == top) top = par[top];
   if (!chain_is_lazy_valued(c, top)) return simple ? ex : -1;   /* (forced where it is written) */
+  if (effect) return -1;   /* (it may write the @ivar or $global, which CRuby reads after it) */
   int w = par[top], st = w >= 0 ? par[w] : -1, n = 0, at = -1;
   if (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_kind(nt, st) != NK_StatementsNode) return -1;
   const int *bv = nt_arr(nt, st, "body", &n);
@@ -9897,10 +9948,15 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple) {
   lv_set_type(scope_local_intern(s, hn), t);
   return ast_lvar_read(nt, hn);
 }
-/* May the source of the lazy chain at node yield several values at once: not an Array, a Hash (a pair is one) or a Range */
+/* May the lazy chain at node yield several values at once: an item and its index, or what its source yields, unless that is
+   an Array, a Hash (a pair is one) or a Range */
 static int lazy_source_multi(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  while (nt_kind(nt, node) == NK_CallNode && !(nt_name_is(nt, node, SYM_LAZY) && nt_ref(nt, node, "block") < 0)) node = nt_ref(nt, node, "receiver");
+  while (nt_kind(nt, node) == NK_CallNode && !(nt_name_is(nt, node, SYM_LAZY) && nt_ref(nt, node, "block") < 0)) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && (sp_streq(nm, "with_index") || sp_streq(nm, "each_with_index"))) return 1;
+    node = nt_ref(nt, node, "receiver");
+  }
   if (nt_kind(nt, node) != NK_CallNode) return 1;
   TyKind t = infer_type(c, nt_ref(nt, node, "receiver"));
   return !(ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE || t == TY_STR_RANGE || t == TY_FLOAT_RANGE);
@@ -10010,6 +10066,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
       if (own && !reduce && !iterp && !lazyp && !srec) continue;
       /* (a Lazy's stage without a block raises where it is called, not where the chain runs) */
       if (own && lazyp && fwd_method_called_blockless(c, es)) continue;
+      if (!own && lazyp && lazy_name_wrote_nil(c, es, en, 0)) continue;
       /* (a lambda's or a block's `&b` is no method's: it may be nil, and nothing branches on it) */
       if (!own && (iterp || srec) && es && en) {
         LocalVar *blv = scope_local_intern(es, en);
@@ -10025,6 +10082,14 @@ int desugar_reduce_proc_arg(Compiler *c) {
     int multi = lazyp && lazy_source_multi(c, nt_ref(nt, id, "receiver"));
     ex = lazyp ? lazy_hold_block(c, id, ex, simple) : fold_hold_block(c, id, ex);
     if (ex < 0) continue;
+    if (lazyp && ext == TY_POLY) {   /* (a Symbol, or another object that answers to_proc) */
+      int tp = nt_new_node(nt, "CallNode");
+      nt_node_set_ref(nt, tp, "receiver", ex);
+      nt_node_set_str(nt, tp, "name", "to_proc");
+      nt_node_set_ref(nt, tp, "arguments", -1);
+      nt_node_set_ref(nt, tp, "block", -1);
+      ex = tp;
+    }
     char pn[3][64]; int reqs[3], reads[3];
     int ok = 1;
     for (int k = 0; k < arity && ok; k++) {

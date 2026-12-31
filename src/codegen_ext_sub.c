@@ -179,12 +179,56 @@ int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b) {
   buf_puts(b, " : ");
   return 1;
 }
-/* The Hash in temp dst has the keywords of `**h` alone, of h in temp or local src of type st: it takes the class of h
-   (sp_ext_sub_kwrest). One of Symbol keys alone has none: the method that takes it is asked (emit_ext_param_check). */
-void emit_ext_kw_class(TyKind dt, int dst, TyKind st, const char *src, Buf *b) {
-  if (!ext_classes_on() || dt != TY_POLY_POLY_HASH || (st != TY_POLY && st != TY_POLY_POLY_HASH)) return;
-  buf_printf(b, st == TY_POLY ? "_t%d = sp_ext_sub_kwrest(_t%d, %s);" : "_t%d = sp_ext_sub_kwrest(_t%d, sp_box_nullable_obj(%s, SP_BUILTIN_POLY_POLY_HASH));",
-             dst, dst, src);
+/* Does `**h` alone hand on more of h than its pairs? Its class (a host's) or its instance variables, as CRuby's copy
+   does. */
+int kw_lone_on(const Compiler *c) { return ext_classes_on() || c->bivar_table; }
+/* The Hash in temp dst (of type dt) has the keywords of `**h` alone, of h in temp or local src of type st: it takes the
+   class of h (sp_ext_sub_kwrest) and its instance variables. One of Symbol keys alone has no class to take: the method
+   that takes it is asked (emit_ext_param_check). */
+static void emit_kw_lone_copy_all(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b);
+void emit_kw_lone_copy(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b) {
+  if (!g_cg.arm.kwc.drops || (st != TY_POLY && !ty_is_hash(st))) {
+    emit_kw_lone_copy_all(c, dt, dst, st, src, b);
+    return;
+  }
+  buf_puts(b, " if (sp_poly_length(");
+  emit_boxed_text(c, st, src, b);
+  buf_puts(b, ") > 0) { ");
+  emit_kw_lone_copy_all(c, dt, dst, st, src, b);
+  buf_puts(b, " }");
+}
+static void emit_kw_lone_copy_all(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b) {
+  if (ext_classes_on() && dt == TY_POLY_POLY_HASH && (st == TY_POLY || st == TY_POLY_POLY_HASH))
+    buf_printf(b, st == TY_POLY ? "_t%d = sp_ext_sub_kwrest(_t%d, %s);" : "_t%d = sp_ext_sub_kwrest(_t%d, sp_box_nullable_obj(%s, SP_BUILTIN_POLY_POLY_HASH));",
+               dst, dst, src);
+  if (!c->bivar_table || (st != TY_POLY && !ty_is_hash(st))) return;
+  char dn[24];
+  snprintf(dn, sizeof dn, "_t%d", dst);
+  buf_puts(b, " sp_bivar_copy(");
+  emit_boxed_text(c, st, src, b);
+  buf_puts(b, ", ");
+  emit_boxed_text(c, dt, dn, b);
+  buf_puts(b, ");");
+}
+/* `**h` alone into the empty Hash _t<dst>, h the expression src of type st: held, since it is read more than once */
+void emit_kw_lone_merge(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b) {
+  int any = dt == TY_POLY_POLY_HASH, t = ++g_tmp;
+  char tn[24];
+  snprintf(tn, sizeof tn, "_t%d", t);
+  if (st == dt) {
+    emit_root_ptr(b, any ? "sp_PolyPolyHash" : "sp_SymPolyHash", t, src ? src : "NULL", " ");
+    buf_printf(b, any ? "sp_PolyPolyHash_update(_t%d, _t%d); " : "sp_SymPolyHash_update(_t%d, _t%d); ", dst, t);
+  }
+  else {
+    Buf bx = {0};
+    emit_boxed_text(c, st, src ? src : "sp_box_nil()", &bx);
+    emit_root_rbval(b, t, bx.p, " ");
+    free(bx.p);
+    buf_printf(b, any ? "sp_kw_merge_any(_t%d, _t%d); " : "sp_kwrest_merge_poly(_t%d, _t%d); ", dst, t);
+    st = TY_POLY;
+  }
+  emit_kw_lone_copy(c, dt, dst, st, tn, b);
+  buf_puts(b, " ");
 }
 /* `["b", s].max` of an Array literal of Strings: the elements are asked for the `<=>` that CRuby runs. Answers 0 for
    another call. */

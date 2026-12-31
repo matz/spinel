@@ -555,7 +555,7 @@ int sp_cext_type(sp_RbVal v, int (*data_class)(int)) { v = sp_arr_res(v);
   case SP_TAG_FLT: return T_FLOAT;
   case SP_TAG_SYM: return T_SYMBOL;
   case SP_TAG_CLASS:
-    return sp_class_is_module_fn && sp_class_is_module_fn((sp_Class){v.cls_id, NULL}) ? T_MODULE : T_CLASS;
+    return sp_class_is_module_fn && sp_class_is_module_fn(sp_unbox_class(v)) ? T_MODULE : T_CLASS;
   case SP_TAG_OBJ:
     if (v.cls_id == SP_BUILTIN_STRBUF) return T_STRING;
     if (sp_poly_is_array_kind(v.cls_id)) return T_ARRAY;
@@ -637,15 +637,36 @@ static sp_RbVal sp_cext_array_recv(sp_RbVal v) {
 }
 sp_int sp_cext_ary_len(sp_RbVal ary) { return sp_poly_arr_len(sp_cext_array_recv(ary)); }
 sp_RbVal sp_cext_ary_get(sp_RbVal ary, sp_int i) { return sp_poly_arr_get(sp_cext_array_recv(ary), i); }
-/* rb_ary_delete: every element == item goes, and the answer is item, or nil
-   when none was there */
+/* A block can hand C a typed Array. Compact the same Array so Ruby
+   aliases see the deletion, and keep the last matching element (2 when
+   the search argument is 2.0). */
 sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
-  if (ary.tag != SP_TAG_OBJ || ary.cls_id != SP_BUILTIN_POLY_ARRAY)
-    sp_raise_cls("TypeError", "expected a widened Array");
-  return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
+  ary = sp_arr_res(ary);
+  if (ary.tag != SP_TAG_OBJ || !ary.v.p || !sp_poly_is_array_kind(ary.cls_id))
+    sp_raise_cls("TypeError", "expected an Array");
+  if (ary.cls_id == SP_BUILTIN_POLY_ARRAY)
+    return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
+  sp_RbVal removed = sp_box_nil(), e = sp_box_nil();
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item); SP_GC_ROOT_RBVAL(removed); SP_GC_ROOT_RBVAL(e);
+  sp_int kept = 0;
+  for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) {
+    e = sp_poly_arr_get(ary, i);
+    if (sp_poly_rb_equal(e, item)) { removed = e; continue; }
+    if (kept != i) sp_poly_arr_set(ary, kept, e);
+    kept++;
+  }
+  while (sp_poly_arr_len(ary) > kept) (void)sp_poly_pop(ary);
+  return removed;
 }
 sp_RbVal sp_cext_rational(sp_RbVal a, sp_RbVal b) {
   return sp_poly_kernel_rational_v_m(a, b, 2, 0, SP_OV_PROMOTE);
+}
+/* A trailing Hash from rb_yield_values2 is positional. As in
+   sp_curry_call_target, skip method procs that do not consume the flag. */
+void sp_cext_yield_last(sp_Proc *block, int cls) {
+  if (!sp_poly_is_hash_kind(cls)) return;
+  sp_BoundMethod *m = block->fn == (void *)sp_method_proc_entry ? (sp_BoundMethod *)block->cap : NULL;
+  if (!m || (m->thunk && !m->unbound)) _sp_proc_kwpos = 1;
 }
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */
@@ -7343,7 +7364,7 @@ SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_mutated(
   return FALSE;
 }
 
-sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
+sp_bool sp_PolyPolyHash_try_delete(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal *out) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k);
   sp_bool ident_before = h->ident;
@@ -7363,32 +7384,43 @@ sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
         found_k = h->keys[idx];
         sp_bool eq = sp_pph_eql_key(h, found_k, k);
         if (SP_LIKELY(h->mod_gen == gen && h->ident == ident_before)) {
-          if (eq) return sp_pph_remove_slot(h, idx, -1);
+          if (eq) {
+            *out = sp_pph_remove_slot(h, idx, -1);
+            return TRUE;
+          }
         } else {
           if (eq) {
             if (h->ident == ident_before && idx < h->cap && h->occ[idx] &&
                 h->hs[idx] == hs && sp_rbval_raw_eq(h->keys[idx], found_k)) {
-              return sp_pph_remove_slot(h, idx, -1);
+              *out = sp_pph_remove_slot(h, idx, -1);
+              return TRUE;
             }
             for (sp_int m = 0; m < SP_HLEN(h); m++) {
               sp_int oi = h->order[m];
-              if (sp_rbval_raw_eq(h->keys[oi], found_k))
-                return sp_pph_remove_slot(h, oi, m);
+              if (sp_rbval_raw_eq(h->keys[oi], found_k)) {
+                *out = sp_pph_remove_slot(h, oi, m);
+                return TRUE;
+              }
             }
-            if (h->len == 0) return sp_box_nil();
+            if (h->len == 0) return FALSE;
             restart = 1;
             break;
           }
-          if (h->len == 0) return sp_box_nil();
+          if (h->len == 0) return FALSE;
           restart = 1;
           break;
         }
       }
       idx = (idx + 1) & h->mask;
     }
-    if (!restart) return sp_box_nil();
+    if (!restart) return FALSE;
   }
-  return sp_box_nil();
+  return FALSE;
+}
+
+sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
+  sp_RbVal value;
+  return sp_PolyPolyHash_try_delete(h, k, &value) ? value : sp_box_nil();
 }
 
 sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
@@ -12224,6 +12256,7 @@ sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {
   sp_Proc *blk = _sp_proc_blk;
   _sp_proc_blk = NULL;
   SP_GC_ROOT(blk);
+  if (_sp_proc_kwpos == 4) _sp_proc_kwpos = 3;   /* (CRuby's composed proc drops an empty `**h`) */
   /* The composed proc is usually anonymous at its call site -- `(f >> g).call`
      holds it in no variable -- so nothing keeps the capture alive while this
      body runs, and a collection triggered by the inner proc's own allocations
@@ -20711,6 +20744,7 @@ sp_SymPolyHash *sp_SymPolyHash_from_poly(sp_RbVal src) {
     sp_SymPolyHash_set(h, (sp_sym)k.v.i, v);
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_SymPolyHash_conv_dproc);
+  if (src.tag == SP_TAG_OBJ) sp_bivar_copy_obj(src.v.p, h);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }
@@ -20724,6 +20758,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_PolyPolyHash_conv_dproc);
   h = sp_ext_sub_kwrest(h, src);
+  if (src.tag == SP_TAG_OBJ) sp_bivar_copy_obj(src.v.p, h);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }

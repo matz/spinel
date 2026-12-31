@@ -1789,10 +1789,13 @@ static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *
     for (int i = 0; i < argc; i++)
       if (argv[i].v.p == fx_lp.key) fx_load_path_touch();
   }
-  if (SP_LIKELY(!kept) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
+  const void *const none = L.kwnone;
+  if (SP_LIKELY(!kept && !none) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
   fx_flagged_kw = NULL;
+  L.kwnone = NULL;
   if (fx_builtin_call_k(recv, name, argc, argv, blk, out)) return 1;
   fx_flagged_kw = kept;   /* (no such builtin method: method_missing gets the mark) */
+  L.kwnone = none;
   return 0;
 }
 static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -2115,7 +2118,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     return out;
   }
   if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
-    if (name[0] == 'p') fx_flagged_kw = NULL;   /* (fx_passes_kept) */
+    if (name[0] == 'p') fx_flagged_kw = L.kwnone = NULL;   /* (fx_passes_kept) */
     return fx_send_v(recv, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
   }
   /* a method of Object (a top-level def) after the builtin methods of
@@ -2163,6 +2166,13 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       fx_load_call(NULL, recv, 1, name, argc, argv, &out))
     return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
+  /* A builtin that declined the argument count still owns the call. */
+  if (!priv && fx_object_method_name(name)) {
+    int arity;
+    if (fx_builtin_arity("Kernel", name, 0, &arity) && arity >= 0 && argc != arity)
+      fx_arity_error(argc, arity, 0, 0);
+    if (!blk && !strcmp(name, "tap")) sp_raise_cls("LocalJumpError", "no block given (yield)");
+  }
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
   FxClass *rk = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : NULL;

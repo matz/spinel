@@ -9078,6 +9078,7 @@ sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h);
    anew -- would cost a delete what filling the table costs. */
 sp_RbVal sp_PolyPolyHash_compact_bang(sp_PolyPolyHash *h);
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k);
+sp_bool sp_PolyPolyHash_try_delete(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out);
 sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash*h,sp_RbVal k);
 /* Named formatting accepts a stored nil or a non-nil Hash default. */
 sp_bool sp_fmt_hash_lookup(sp_RbVal h, sp_sym name, sp_RbVal *value);
@@ -14382,12 +14383,22 @@ static inline sp_bool sp_ie_rself_bound(void) { return _sp_ie_rself_on; }
    (an empty `**h`, which passes no argument), 0 not said (a runtime path).
    The boxed channel carries both the same way, and since Ruby 3 a proc
    binds keywords only from a keyword argument. Every proc prologue
-   consumes (and clears) it, the same discipline as _sp_proc_blk. */
+   consumes (and clears) it, the same discipline as _sp_proc_blk. Where a
+   Hash can hold instance variables or be of a script's class, 3 goes as 4
+   (sp_kw_none_give): _sp_proc_kwnone is the empty `**h`, of which a `**k`
+   is still a copy. It is read with the flag, ahead of any other call. */
 /* shared with lib/sp_poly_cold.c: this unit owns the storage (written on every proc call) */
 extern SP_TLS int _sp_proc_kwpos;
+extern SP_TLS sp_RbVal _sp_proc_kwnone;
 #ifndef SPINEL_EXT_HOST
 SP_TLS int _sp_proc_kwpos;
+SP_TLS sp_RbVal _sp_proc_kwnone;
 #endif
+static inline int sp_kw_none_give(int kwpos, sp_RbVal h) {
+  if (kwpos != 3) return kwpos;
+  _sp_proc_kwnone = h;
+  return 4;
+}
 /* CRuby's proc distribution of n positional values into P leading
    requireds, O optionals, Q posts and a rest marker R, at run time (the
    compiler's block_fill decides it when n is static): *ot is how many

@@ -72,6 +72,7 @@ int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
 extern SP_TLS void *sp_cext_current_block;
+void sp_cext_yield_last(sp_Proc *, int);
 extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */

@@ -27886,7 +27886,8 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
       (sp_streq(P->cnm, "transform_keys") || sp_streq(P->cnm, "transform_keys!")) &&
       lower_transform_keys_mapping(c, cl, 2) && sp_streq(P->cnm, "transform_keys!"))
     transform_bang_splice(c, cl, 1);
-  if ((P->vob || P->beside) && m == 0 && nt_int(nt, id, "enum_copy", -1) >= 0) {
+  /* (and so does the one arm of a name of one count, minmax's) */
+  if ((((P->vob || P->beside) && m == 0) || (P->spec && P->lo == P->hi)) && nt_int(nt, id, "enum_copy", -1) >= 0) {
     int cp = (int)nt_int(nt, id, "enum_copy", -1);
     nt_node_set_int(nt, cl, "enum_copy", cp);
     if (nt_int(nt, cp, "enum_site", -1) == id) nt_node_set_int(nt, cp, "enum_site", cl);
@@ -29180,7 +29181,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
     /* `{**e1, **e2}` converts as the call would (nil, to_hash, TypeError) */
     int hash = nt_new_node(nt, "HashNode");
     nt_node_set_arr(nt, hash, "elements", dyn, ndyn);
-    nt_node_set_int(nt, hash, "kw_hash", 1);
+    if (ndyn == ne) nt_node_set_int(nt, hash, "kw_hash", 1);   /* (`**nil, **h` is a plain Hash in CRuby too) */
     int kread = sd_hold(c, nt, hsc, id, "kwk", -1, hash, pre, &npre);
     if (!simple && bexp >= 0 && !splat_leaf_node(nt, bexp))
       nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, hsc, id, "kwb", -1, bexp, pre, &npre));
@@ -29204,6 +29205,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
     int bare = nt_clone_subtree(nt, call);
     if (taken) nt_node_set_int(nt, kh, "kwsplit_taken", 0);
     else kwsplat_drop_rows(nt, bare);
+    if (!taken && ne == 1) nt_node_set_str(nt, bare, "kw_empty", nt_str(nt, kread, "name"));   /* (a `**k` it reaches is a copy all the same) */
     /* each branch runs where the call stood, in its frame, once, and so does
        every node of its copy: node_in_place says so to the load record
        (lr_unplaced), which places them there */
@@ -37456,6 +37458,23 @@ static int a_block_given_needs_frame(Compiler *c, int si) {
   free(names);
   return needs;
 }
+/* `each { |s| ... }` in a class whose subclasses alone define each, which yields: self as a boxed value answers it.
+   Where no class does, self is written out. */
+static void write_block_call_self(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    int how = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 ? cplan_template_self_yields(c, id) : 0;
+    if (!how) continue;
+    int base = nt->count, self = nt_ref(nt, id, "receiver");
+    if (self < 0) self = nt_new_node(nt, "SelfNode");
+    if (how == 1) nt_node_set_int(nt, self, "box_self", 1);
+    nt_node_set_ref(nt, id, "receiver", self);
+    nt_node_set_int(nt, id, "self_call", 1);
+    comp_stamp_nodes_from(c, base, id);
+  }
+}
+
 static void an_phase_block_inline(Compiler *c) {
   AN_STEP_V("desugar_begin_args", desugar_begin_args(c));
   AN_STEP_V("desugar_diverging_args", desugar_diverging_args(c));
@@ -46186,6 +46205,7 @@ void analyze_program(Compiler *c) {
   AN_STEP_V("resolve_yielder_args", resolve_yielder_args(c));
   if (c->n_cext_extensions) { AN_STEP_V("register_cext_layouts", register_cext_layouts(c)); inherit_cext_layouts(c); }
   AN_PHASE("block_inline", an_phase_block_inline(c));
+  AN_STEP_V("write_block_call_self", write_block_call_self(c));
   AN_PHASE("pre_fixpoint", an_phase_pre_fixpoint(c));
   /* the classes a value can hold, decided once from the program's shape
      (#8530): the fixpoint's binding of a boxed receiver's call reads it */

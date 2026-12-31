@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <time.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -64,6 +65,27 @@ typedef pid_t rb_pid_t;
 #define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
 #define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
 #define PRIXPTRDIFF PRI_PTRDIFF_PREFIX "X"
+/* Widths for extension preprocessor tests, in bytes on the target. */
+#define SIZEOF_SHORT __SIZEOF_SHORT__
+#define SIZEOF_INT __SIZEOF_INT__
+#define SIZEOF_LONG __SIZEOF_LONG__
+#define SIZEOF_LONG_LONG __SIZEOF_LONG_LONG__
+#define SIZEOF_FLOAT __SIZEOF_FLOAT__
+#define SIZEOF_DOUBLE __SIZEOF_DOUBLE__
+#define SIZEOF_VOIDP __SIZEOF_POINTER__
+#define SIZEOF_VALUE __SIZEOF_POINTER__
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+#define SIZEOF_PTRDIFF_T __SIZEOF_PTRDIFF_T__
+#define SIZEOF_INTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_UINTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_INT8_T 1
+#define SIZEOF_INT16_T 2
+#define SIZEOF_INT32_T 4
+#define SIZEOF_INT64_T 8
+#define SIZEOF_UINT8_T 1
+#define SIZEOF_UINT16_T 2
+#define SIZEOF_UINT32_T 4
+#define SIZEOF_UINT64_T 8
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
@@ -84,6 +106,16 @@ typedef pid_t rb_pid_t;
 #define RUBY_SPECIAL_SHIFT 8
 #define RUBY_FIXNUM_MAX (INTPTR_MAX / 2)
 #define RUBY_FIXNUM_MIN (INTPTR_MIN / 2)
+
+#define FIXNUM_MIN RUBY_FIXNUM_MIN
+#define FIXNUM_MAX RUBY_FIXNUM_MAX
+/* The exclusive upper bound is exactly representable as a double. */
+#define RB_POSFIXABLE(n) ((n) < (RUBY_FIXNUM_MAX + 1))
+#define RB_NEGFIXABLE(n) ((n) >= RUBY_FIXNUM_MIN)
+#define RB_FIXABLE(n) (RB_POSFIXABLE(n) && RB_NEGFIXABLE(n))
+#define POSFIXABLE RB_POSFIXABLE
+#define NEGFIXABLE RB_NEGFIXABLE
+#define FIXABLE RB_FIXABLE
 
 #define NIL_P(v) ((VALUE)(v) == Qnil)
 #define RTEST(v) (((VALUE)(v) & ~(VALUE)Qnil) != Qfalse)
@@ -201,6 +233,11 @@ VALUE rb_uint2big(uintptr_t);
 VALUE rb_big_norm(VALUE);
 VALUE rb_dbl2big(double);
 VALUE rb_big2str(VALUE, int);
+struct timespec rb_time_timespec(VALUE);
+struct timespec rb_time_timespec_interval(VALUE);
+struct timeval rb_time_timeval(VALUE);
+struct timeval rb_time_interval(VALUE);
+
 double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);
@@ -292,6 +329,8 @@ enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT 
 #define RUBY_T_UNDEF T_UNDEF
 int rb_type(VALUE);
 #define TYPE(v) rb_type((VALUE)(v))
+#define RB_BUILTIN_TYPE(v) rb_type((VALUE)(v))
+#define BUILTIN_TYPE RB_BUILTIN_TYPE
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
 #define RB_FLOAT_TYPE_P(v) RB_TYPE_P((v), T_FLOAT)
 static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
@@ -309,9 +348,11 @@ VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
+#define RB_OBJ_FREEZE OBJ_FREEZE
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
+#define RB_OBJ_FROZEN OBJ_FROZEN
 #define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
 /* the class of the value; a singleton class is not told apart */
 #define rb_class_of(v) rb_obj_class((VALUE)(v))
@@ -449,6 +490,7 @@ VALUE sp_cext_struct_get(VALUE, int);
 #define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield_splat(VALUE);
 VALUE rb_yield_block(VALUE, VALUE, int, const VALUE *, VALUE);
+VALUE rb_each(VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);

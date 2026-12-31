@@ -42203,7 +42203,8 @@ int cr_miscalls(Compiler *c, int mi, int argc) {
    count raises ArgumentError there at run time. A target that cannot take
    the count the call shows is marked "\x09<scope>": the call names it but
    never runs its body (comp_scope_only_miscalled), and a class method a
-   receiver nothing is known of lists "\x0b<scope>" (comp_scope_only_sent). A replaced version or an
+   receiver nothing is known of lists "\x0b<scope>" (comp_scope_only_sent),
+   as any method a send's arm lists is. A replaced version or an
    entry is reached by the calls bound to it (cr_collect_versions), but a
    super's entry (sup) by the super: the entry over a layer of versions the
    call plan binds it to (super_layer_entry). A named entry (ENTRY_NAMED:
@@ -42220,7 +42221,7 @@ static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int
     int en = c->scopes[tg[i]].entry;
     if (c->scopes[tg[i]].replaced ||
         (en != ENTRY_NONE && en != ENTRY_NAMED && !(sup && en == ENTRY_DISPATCH))) continue;
-    int guess = !sup && c->scopes[tg[i]].is_cmethod && cr_recv_unknown(c, id);
+    int guess = !sup && (nt_int(c->nt, id, "dyn_arm", 0) > 0 || (c->scopes[tg[i]].is_cmethod && cr_recv_unknown(c, id)));
     snprintf(m, sizeof m, "%c%d", cr_miscalls(c, tg[i], argc) ? '\x09' : guess ? '\x0b' : '\x01', tg[i]);
     cr_add_name(out, n, cap, m);
   }

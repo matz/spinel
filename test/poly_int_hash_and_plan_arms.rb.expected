@@ -1,0 +1,9 @@
+false
+true
+42
+42
+-1
+[99, true, ["second", 1]]
+["missing", true, ["second"]]
+123
+"high"

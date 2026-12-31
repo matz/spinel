@@ -1,0 +1,37 @@
+5
+"private method 'show' called for an instance of P1"
+5
+1
+6
+9
+5
+1
+"private method 'show' called for an instance of P3"
+"private method 'a' called for an instance of P3"
+5
+"undefined method 'show' for an instance of P4"
+5
+6
+"private method 'show' called for an instance of K5"
+5
+"private method 'show' called for an instance of P6"
+5
+x
+"private method 'show' called for an instance of P7"
+1
+"private method 'a' called for an instance of P8"
+1
+"private method 's' called for an instance of Out9::K9"
+nil
+"private method 's' called for an instance of L10"
+nil
+1
+"private method 's' called for an instance of L11"
+1
+"private method 's' called for an instance of L11"
+2
+2
+1
+x
+"private method 's' called for an instance of K12"
+"private method 't' called for an instance of K12"

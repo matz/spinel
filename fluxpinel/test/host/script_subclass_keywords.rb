@@ -16,6 +16,7 @@ end
 PASSED = %i[passed passed_read passed_class passed_named passed_only passed_last passed_pos passed_more passed_sent
             passed_anon passed_block written]
 DIRECT = %i[size_of read class_of named only last_of pos]
+def yield_to(h) = yield(**h)
 def filled(k) = k.new.merge!({ a: 1, b: 2 })
 [Plain, Sized].each { |k|
   puts "-- #{k} to compiled code"
@@ -77,6 +78,13 @@ t("proc") { proc { |a, **k| [a, k.class] }.call(**h) }
 t("yield") { def y(h) = yield(**h); y(h) { |**k| k.class } }
 t("the call after it") { none(**h); [all, rest(2)] }
 t("a call in the callee") { def inner(*) = all; inner(**h) }
+puts "-- a Proc of compiled code"
+[filled(Plain), Plain.new].each { |x|
+  t("rest") { FxKeywords.taker.call(**x) }
+  t("rest after one") { FxKeywords.taker.call(1, **x) }
+  t("named") { FxKeywords.named_taker.call(**x) }
+  t("as a block") { [1].each { |v| break yield_to(x, &FxKeywords.taker) } }
+}
 puts "-- the class has its own `method`"
 class Asked < String
   def method(n) = "asked for #{n}"

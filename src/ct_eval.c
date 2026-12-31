@@ -7,6 +7,8 @@
 #include "types.h"
 #include "builtin_names.h"
 
+int is_builtin_class_name(const char *n);   /* analyze_util.c */
+
 int sp_re_literal_match(const char *src, int len, int flags, const char *str, int slen);   /* re_lit_check.c */
 
 static void *ct_grow(void *p, int *cap, int need, size_t elem) {
@@ -698,19 +700,48 @@ static int ct_plain_store(const char *nm) {
   for (int i = 0; nm && S[i]; i++) if (strcmp(S[i], nm) == 0) return 1;
   return 0;
 }
-/* May store nm ask its argument for the Array or the Hash it adds (`list.concat(x)`, `table.update(x)`), by a method of
-   the program's own, which may do anything? A program that names no such method has none, by a def or another word. */
-static int ct_store_converts(const NodeTable *nt, const char *nm) {
-  const char *conv = !strcmp(nm, "concat") ? "to_ary" : !strcmp(nm, "merge!") || !strcmp(nm, "update") ? "to_hash" : NULL;
-  static const char *const any[] = { "method_missing", "respond_to_missing?", NULL };
-  if (!conv) return 0;
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    const char *dn = nt_str(nt, d, "name");
-    if (dn && (!strcmp(dn, conv) || str_in(dn, any))) return 1;
+/* a Symbol or String node's text, NULL for any other */
+static const char *ct_word_text(const NodeTable *nt, int id) {
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NilNode;
+  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+/* Is def d a statement of the body of a class the program names itself, no builtin one's? */
+static int ct_def_of_own_class(const NodeTable *nt, int d) {
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int n = 0, body = nt_ref(nt, k, "body"), cp = nt_ref(nt, k, "constant_path");
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (b[i] == d) return nt_kind(nt, cp) == NK_ConstantReadNode && !is_builtin_class_name(nt_str(nt, cp, "name"));
   }
-  NT_FOREACH_KIND(nt, NK_SymbolNode, y) { const char *v = nt_str(nt, y, "value"); if (v && !strcmp(v, conv)) return 1; }
-  NT_FOREACH_KIND(nt, NK_StringNode, y) { const char *v = nt_str(nt, y, "content"); if (v && !strcmp(v, conv)) return 1; }
   return 0;
+}
+/* May the program have a method nm of its own: is it a def's name, an alias's, or one a call that makes methods names?
+   With `core`, one that an object of a builtin class may have. */
+static int ct_program_names_method(const NodeTable *nt, const char *nm, int core) {
+  static const char *const makers[] = { "alias_method", "define_method", "define_singleton_method", "attr_reader", "attr_accessor",
+                                        "attr", "def_delegator", "def_delegators", "def_instance_delegator", "def_instance_delegators", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && !strcmp(dn, nm) && !(core && ct_def_of_own_class(nt, d))) return 1; }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *an = ct_word_text(nt, nt_ref(nt, a, "new_name"));
+    if (!an || !strcmp(an, nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *mk = nt_str(nt, k, "name");
+    if (!mk || !str_in(mk, makers)) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, k, &n);
+    for (int i = 0; i < n; i++) { const char *an = ct_word_text(nt, av[i]); if (an && !strcmp(an, nm)) return 1; }
+  }
+  return 0;
+}
+/* May store nm ask its argument for the Array, Hash or String it adds (`list.concat(x)`, `table.update(x)`,
+   `text << x`) by a method of the program's own, which may do anything? With `core`, an argument of a builtin class. */
+static int ct_store_converts(const NodeTable *nt, const char *nm, int core) {
+  int text = !strcmp(nm, "concat") || !strcmp(nm, "<<"), hash = !strcmp(nm, "merge!") || !strcmp(nm, "update");
+  if (!text && !hash) return 0;
+  return ct_program_names_method(nt, "method_missing", core) || ct_program_names_method(nt, "respond_to_missing?", core) ||
+         ct_program_names_method(nt, hash ? "to_hash" : "to_str", core) ||
+         (!strcmp(nm, "concat") && ct_program_names_method(nt, "to_ary", core));
 }
 /* Is statement stmt a store into an object self holds and nothing more (`@seen << name`, `(@seen ||= []) << name`,
    `table[name] = Array(to)`)? The holder's name: the instance variable written there, or the one a macro's method
@@ -721,13 +752,12 @@ static const char *ct_store_only(const NodeTable *nt, CtEnv *e, int stmt) {
   const char *nm = nt_str(nt, stmt, "name"), *rn;
   int rv = nt_ref(nt, stmt, "receiver"), n = 0, def;
   if (!ct_plain_store(nm) || rv < 0) return NULL;
-  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && !strcmp(dn, nm)) return NULL; }
+  if (ct_program_names_method(nt, nm, 0) || ct_store_converts(nt, nm, 1)) return NULL;
   const int *av = nt_call_args(nt, stmt, &n);
-  int asks = ct_store_converts(nt, nm);
+  int asks = ct_store_converts(nt, nm, 0);
   for (int i = 0; i < n; i++) {
     Mv g;
-    if (asks && nt_kind(nt, av[i]) != NK_SplatNode &&
-        !(ct_value(nt, e, av[i], &g) && g.k == (strcmp(nm, "concat") ? MV_HASH : MV_ARR))) return NULL;
+    if (asks && nt_kind(nt, av[i]) != NK_SplatNode && !ct_value(nt, e, av[i], &g)) return NULL;
     int a = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i];
     Mv m;
     /* (`all.push(*names)`, of an Array the run knows) */

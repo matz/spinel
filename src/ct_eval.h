@@ -161,6 +161,9 @@ typedef struct {
      method's answer on such a constant (`RESERVED_PARAMETERS_COMPAT.keys`,
      `%w[a b].freeze`). 0 leaves the read a name (CT_CONST). */
   int (*self_const)(void *host, int node, Mv *out);
+  /* macro mode: is constant read `node` the core class or module of its name (`Symbol`), and no constant of the
+     program's? eqq: and has it the core Module#===, no singleton method of its own? */
+  int (*self_core_class)(void *host, int node, int eqq);
   /* macro mode: may statement or code `stmt`, run as written, reach a send
      of a computed name, which may run any method of the program's: one that
      changes any object the run holds (ct_residual_opaque) */

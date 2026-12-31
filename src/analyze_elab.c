@@ -10325,8 +10325,9 @@ static int lr_mix_hook_unknown(ElabRec *x, int arg) {
    singleton's chain. On a singleton class (a `class << X` body) the record
    does not hold the singleton class's own singleton, where an extend of a
    module would put one: a program that defines a method of the name is
-   taken to answer it. */
+   taken to answer it. (A call the class's own method's super stands for is Module's: ct_fx_stmt.) */
 static int lr_remove_shadowed(Compiler *c, int node, const char *nm, int cls, int sg) {
+  if (nt_int(c->nt, node, "attr_module_own", 0)) return 0;
   return sg ? (!nt_int(c->nt, node, "remove_builtin", 0) && lr_defines(c->lrec, nm)) : lr_runs(c, cls, nm, elab_point_of(c, node)) == ELAB_YES;
 }
 /* Use the registration's answer at this statement, including when a
@@ -35403,8 +35404,14 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   lr_record_upto(r, e);
   int f = r->st[e].frame, sg, cls = lr_definee(r->rec->fc[f], r->rec->fs[f], &sg);
   if (cls < 0 || comp_class_anonymous(c, cls)) return -1;
-  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) return -1;
   LoadPoint before = { r->st[e].region, e, -1 };
+  /* (an undef_method left a call for a method of the program's by the name, where the class has none yet) */
+  if (kind == LR_UNDEF && !kw && !sg && undef_method_own(nt, node) && elab_method_at(c, cls, "undef_method", 1, before, NULL) == ELAB_NO &&
+      desugar_literal_undef_method_at(c, NULL, node)) {
+    kw = 1;
+    av = nt_arr(nt, node, "names", &n);
+  }
+  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) return -1;
   if (!lr_builtin_edit(c, kind, node, frame, cls, sg, before)) return -1;
   const LrDef *hook = NULL;
   int live = lr_hook_live(c, cls, lr_event_hook(kind, sg), before, &hook);

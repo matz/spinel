@@ -46074,6 +46074,8 @@ int cplan_core_aref_class_valued(Compiler *c) {
     if (pk == NK_ArgumentsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
       const char *pn = nt_str(nt, par[p], "name");
       if (is_kind_query(pn) || is_case_eq(pn)) continue;
+      /* (nor do these hand Dir to the program: the test an index on a value takes ahead of Dir.glob is one) */
+      if (bit == 2 && (is_eq_or_ne(pn) || sp_streq(pn, "equal?"))) continue;
     }
     r |= bit;
     if (r == 3) break;

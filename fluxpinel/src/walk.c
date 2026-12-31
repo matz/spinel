@@ -203,10 +203,11 @@ _Static_assert(sizeof(sp_gc_frame_hdr) <= sizeof(sp_RbVal), "a frame header fits
   f##_hdr->np = 0;                                                                \
   for (size_t f##_i = 0; f##_i < f##_n + 3; f##_i++) f##_slots[f##_i] = sp_box_nil(); \
   SP_GC_ROOT_FRAME(*f##_hdr);                                                     \
+  uint64_t f##_serial = ++L.serial;                                             \
   FxFrame f __attribute__((cleanup(fx_frame_exit))) = {                       \
     .locals = f##_slots, .names = (namelist), .self = (self_), .cref = (cref_),   \
-    .it = &f##_slots[f##_n], .anon = &f##_slots[f##_n + 1], .serial = ++L.serial, \
-    .depth = fx_frame_enter(L.serial), .fs = fx_fs() };                       \
+    .it = &f##_slots[f##_n], .anon = &f##_slots[f##_n + 1], .serial = f##_serial, \
+    .depth = fx_frame_enter(f##_serial), .fs = fx_fs() };                       \
   _sp_gc_root_push((void **)&f.env)
 
 /* The frame stacks tell whether the home frame of a block is live. They
@@ -649,14 +650,14 @@ static sp_RbVal fx_block_proc(const FxBlock *b);
 static FxFrame *fx_frame_heap(FxFrame *f) {
   if (f->heap) return f;
   if (f->env) return &f->env->frame;
-  size_t n = f->names->size + 3;
+  size_t n = f->names->size + (f->extra_slots ? 3 : 0);
   FxEnv *e = (FxEnv *)sp_gc_alloc(sizeof *e + sizeof(sp_RbVal) * n, NULL, fx_env_scan);
   memcpy(e->slots, f->locals, sizeof(sp_RbVal) * n);
   e->nslots = n;
   e->frame = *f;
   e->frame.locals = e->slots;
-  e->frame.it = &e->slots[n - 3];
-  e->frame.anon = &e->slots[n - 2];
+  e->frame.it = f->extra_slots ? &e->slots[n - 3] : NULL;
+  e->frame.anon = f->extra_slots ? &e->slots[n - 2] : NULL;
   e->frame.heap = 1;
   e->frame.env = NULL;
   e->frame.parent = NULL;
@@ -664,8 +665,7 @@ static FxFrame *fx_frame_heap(FxFrame *f) {
   e->stack = f;
   f->env = e;   /* the root of e */
   f->locals = e->slots;
-  f->it = e->frame.it;
-  f->anon = e->frame.anon;
+  if (f->extra_slots) { f->it = e->frame.it; f->anon = e->frame.anon; }
   /* each can collect, and e can be old by the store */
   if (f->parent) {
     FxFrame *parent = fx_frame_heap(f->parent);
@@ -940,6 +940,12 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
      last argument; a Hash literal in that place stays positional */
   const pm_node_t *kr = ps->keyword_rest;
   int fwd = kr && PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE);
+  /* A default can capture the frame before the rest arguments are bound. */
+  if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) &&
+              !((const pm_rest_parameter_node_t *)ps->rest)->name) ||
+      (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE) &&
+       !((const pm_keyword_rest_parameter_node_t *)kr)->name))
+    f->extra_slots = 1;
   int haskw = ps->keywords.size || fwd || (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE));
   if (kr && PM_NODE_TYPE_P(kr, PM_NO_KEYWORDS_PARAMETER_NODE) && kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
       argv[argc - 1].v.p == kwp && !kept)   /* a flagged Hash of a splat stays positional */
@@ -1049,6 +1055,7 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
   }
   if (PM_NODE_TYPE_P(params, PM_IT_PARAMETERS_NODE)) {
     if (lambda && argc != 1) fx_arity_error(argc, 1, 0, 0);
+    f->extra_slots = 1;
     *f->it = argc ? argv[0] : sp_box_nil();
     return;
   }

@@ -2554,6 +2554,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   size_t n = 0;
   const char *p = s, *pe = s + bl;
   uint32_t last = 0;
+  int byte_complement = !squeeze && negate && s_a7 && !hi_from_count;
   int last_translated = 0;   /* squeeze only a translated character after an equal one */
   while (p < pe) {
     uint32_t cp;
@@ -2587,7 +2588,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
     } else if (tn > 0 && !(squeeze && last_translated && last == rep)) {
       /* For a seven-bit receiver CRuby's complemented tr table stores
          the last replacement as one byte. tr_s encodes a codepoint. */
-      if (!squeeze && negate && s_a7 && !hi_from_count) buf[n++] = (char)(uint8_t)rep;
+      if (byte_complement) buf[n++] = (char)(uint8_t)rep;
       else n += (size_t)sp_utf8_encode(rep, buf + n);
       last = rep;
       last_translated = 1;
@@ -2602,7 +2603,9 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   char *r = sp_str_alloc(n);
   memcpy(r, buf, n + 1);
   free(buf);
-  if (n == 0) sp_str_mark_ascii7(r);
+  /* The byte-table complement path keeps the receiver's seven-bit
+     coderange, even when truncating a replacement above 127. */
+  if (n == 0 || byte_complement) sp_str_mark_ascii7(r);
   return sp_str_bin_like(s, r);
 }
 /* ASCII sets keep a US-ASCII receiver's encoding. A translation with a

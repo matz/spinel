@@ -11,3 +11,9 @@ p "x🙂🙂y".tr("^a", "_")
 p "x".tr_s("^é", "é").bytes
 s = +"🙂"
 p s.tr_s!("^a", "x"), s
+
+s = "b".tr("^a", "é")
+p s.bytes, s.valid_encoding?, s.ascii_only?
+t = +"abc"
+t.tr!("^a", "é")
+p t.bytes, t.valid_encoding?, t.ascii_only?

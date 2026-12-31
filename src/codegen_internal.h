@@ -3333,6 +3333,7 @@ int view_push_proc_params(Compiler *c, int block, int pn);
 int view_proc_params(const Compiler *c, int block);
 int view_push_dedit_open(Compiler *c, int id);
 int view_push_sn_hide(Compiler *c, int id);
+int view_push_ref(Compiler *c, int id, const char *key, int child);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */

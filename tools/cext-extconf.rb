@@ -183,7 +183,7 @@ module CextExtconf
         index += 1
         # mkmf's stdbool preinclude is redundant with the restricted ruby.h.
         raise Refusal, 'extconf preincluded headers require an explicit [cext.*] recipe' unless words[index] == 'stdbool.h'
-      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f') || word == '-pipe' || word == '-pthread'
+      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f') || %w[-pipe -pthread -pedantic].include?(word)
         flags << word
       elsif word.match?(/\A-l[A-Za-z0-9_.+-]+\z/)
         # mkmf links with CFLAGS too, so CRuby links a library named there (blurhash's `$CFLAGS += ' -lm'`).

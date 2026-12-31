@@ -116,6 +116,8 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "computed string ID" => ['extern ID rb_check_id(VALUE *); rb_check_id(0);', "runtime-computed"],
     "dynamic eval" => ['const char *code = "1"; rb_eval_string(code);', "literal"],
     "dynamic ivar" => ['const char *name = "@x"; rb_iv_get(rb_cObject, name);', "literal"],
+    "ivar read after write" => ['VALUE m=rb_define_module("M"); rb_iv_set(m, "@x", Qtrue); rb_iv_get(m, "@x");', "rb_iv_get"],
+    "ivar on unresolved constant" => ['rb_iv_set(rb_const_get(rb_cObject, rb_intern("External")), "@x", Qnil);', "rb_iv_set"],
     "hidden ivar during Init" => ['rb_iv_set(rb_cObject, "-state", Qnil);', "rb_iv_set"],
     "Ruby ivar defined?" => ['rb_ivar_defined(rb_cObject, rb_intern("@x"));', "hidden instance variable"],
     "bad hidden ivar" => ['rb_iv_get(rb_cObject, "-");', "invalid literal instance variable"],

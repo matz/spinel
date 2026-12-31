@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <time.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -183,6 +184,11 @@ VALUE rb_complex_new(VALUE, VALUE);
 #define SSIZET2NUM(v) SP_CEXT_TO_NUM(ssize_t, v)
 #define NUM2DEVT(v) SP_CEXT_NUM_TO(dev_t, v)
 #define DEVT2NUM(v) SP_CEXT_TO_NUM(dev_t, v)
+#define RB_INT2NUM INT2NUM
+#define RB_UINT2NUM UINT2NUM
+#define RB_LONG2NUM LONG2NUM
+#define RB_NUM2LONG NUM2LONG
+#define RB_NUM2INT NUM2INT
 /* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
    RangeError when the value does not fit */
 int sp_cext_integer_sign(VALUE);
@@ -196,6 +202,11 @@ VALUE rb_uint2big(uintptr_t);
 VALUE rb_big_norm(VALUE);
 VALUE rb_dbl2big(double);
 VALUE rb_big2str(VALUE, int);
+struct timespec rb_time_timespec(VALUE);
+struct timespec rb_time_timespec_interval(VALUE);
+struct timeval rb_time_timeval(VALUE);
+struct timeval rb_time_interval(VALUE);
+
 double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);
@@ -444,6 +455,7 @@ VALUE sp_cext_struct_get(VALUE, int);
 #define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield_splat(VALUE);
 VALUE rb_yield_block(VALUE, VALUE, int, const VALUE *, VALUE);
+VALUE rb_each(VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
@@ -486,6 +498,7 @@ size_t sp_cext_hash_size(VALUE);
 size_t rb_hash_size_num(VALUE);
 VALUE rb_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
+#define RHASH_EMPTY_P(hash) (RHASH_SIZE(hash) == 0)
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_cat(VALUE, const VALUE *, long);
 VALUE rb_ary_pop(VALUE);
@@ -495,6 +508,7 @@ VALUE rb_ary_clear(VALUE ary);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);
+VALUE rb_ary_aref(int, const VALUE *, VALUE);
 VALUE rb_ary_entry(VALUE, long);
 VALUE rb_ary_each(VALUE);
 VALUE rb_ary_includes(VALUE, VALUE);
@@ -502,6 +516,7 @@ VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)
 #define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
+#define RARRAY_ASET(v,i,x) rb_ary_store((v),(i),(x))
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;

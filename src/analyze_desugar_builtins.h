@@ -52,6 +52,7 @@ int body_vis_word(const NodeTable *nt, int n);
 int def_at_top_level(const NodeTable *nt, int n0, int def);
 int enum_def_supers(const NodeTable *nt, int n);
 int enum_sym_proc_block(const NodeTable *nt, int blk);
+int enum_walk_reserves_zip(Compiler *c, int id, int recv);
 int module_answers_own_defs(const NodeTable *nt, int mod);
 int program_defines_eval(const NodeTable *nt, int n0, const char *nm, EvalDefs *own);
 int program_defines_name(const NodeTable *nt, int n0, const char *name);

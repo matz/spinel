@@ -13,10 +13,32 @@
 #define RB_NO_KEYWORDS 0
 #define RB_PASS_KEYWORDS 1
 VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);
-extern VALUE rb_mKernel;
-extern VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
-extern VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
-extern VALUE rb_cSymbol, rb_cNumeric;
+#define SP_CEXT_BUILTINS(X) \
+    X(rb_mKernel, "Kernel", 1) \
+    X(rb_cBasicObject, "BasicObject", 0) \
+    X(rb_cObject, "Object", 0) \
+    X(rb_cClass, "Class", 0) \
+    X(rb_cModule, "Module", 0) \
+    X(rb_cString, "String", 0) \
+    X(rb_cArray, "Array", 0) \
+    X(rb_cHash, "Hash", 0) \
+    X(rb_cInteger, "Integer", 0) \
+    X(rb_cFloat, "Float", 0) \
+    X(rb_cIO, "IO", 0) \
+    X(rb_cSymbol, "Symbol", 0) \
+    X(rb_cNumeric, "Numeric", 0) \
+    X(rb_cTime, "Time", 0) \
+    X(rb_cFile, "File", 0) \
+    X(rb_cDir, "Dir", 0) \
+    X(rb_cRandom, "Random", 0) \
+    X(rb_cRegexp, "Regexp", 0) \
+    X(rb_cRange, "Range", 0) \
+    X(rb_cProc, "Proc", 0) \
+    X(rb_cStruct, "Struct", 0) \
+    X(rb_cThread, "Thread", 0)
+#define SP_CEXT_DECLARE(var, name, module) extern VALUE var;
+SP_CEXT_BUILTINS(SP_CEXT_DECLARE)
+#undef SP_CEXT_DECLARE
 VALUE rb_define_class(const char *, VALUE);
 VALUE rb_obj_alloc(VALUE);
 VALUE rb_define_class_under(VALUE, const char *, VALUE);
@@ -81,6 +103,7 @@ VALUE rb_block_call(VALUE, ID, int, const VALUE *, rb_block_call_func_t, VALUE);
 VALUE rb_iv_get(VALUE, const char *);
 VALUE rb_iv_set(VALUE, const char *, VALUE);
 VALUE rb_ivar_get(VALUE, ID);
+#define rb_attr_get rb_ivar_get
 VALUE rb_ivar_set(VALUE, ID, VALUE);
 VALUE rb_ivar_defined(VALUE, ID);
 VALUE rb_const_get(VALUE, ID);

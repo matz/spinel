@@ -1168,6 +1168,11 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
         fx_singleton_core(self, name, argc, argv, blk, &out))
       return out;
+    if (!strcmp(name, "tap") || !strcmp(name, "then") || !strcmp(name, "yield_self")) {
+      if (argc) fx_arity_error(argc, 0, 0, 0);
+      if (!blk && !strcmp(name, "tap")) sp_raise_cls("LocalJumpError", "no block given (yield)");
+      if (fx_iter(self, name, argc, argv, blk, &out)) return out;
+    }
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
     if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
       fx_comparable_eq(self, argv[0], &out);
@@ -5798,9 +5803,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_YIELD_NODE: {
     SP_GC_SAVE();
     const pm_arguments_node_t *args = ((const pm_yield_node_t *)n)->arguments;
-    if (!f->block) sp_raise_cls("LocalJumpError", "no block given (yield)");
     FX_ARGS(f, args, argc, argv, kw, ok);
     if (!ok) return sp_box_nil();
+    if (!f->block) sp_raise_cls("LocalJumpError", "no block given (yield)");
     L.kwhash = kw;
     L.kwnone = kw_none;
     fx_flagged_kw = kw_flagged;

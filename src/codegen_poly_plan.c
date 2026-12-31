@@ -2313,6 +2313,7 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
     buf_printf(b, " case SP_BUILTIN_POLY_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:"
                   " case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_STR_STR_HASH:"
                   " case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_INT_STR_HASH:"
+                  " case SP_BUILTIN_INT_INT_HASH:"
                   " _t%d = %s0%s; break;", tr, ebopen, ebclose);
   }
 }
@@ -4144,7 +4145,7 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
     buf_puts(b, " case SP_BUILTIN_POLY_POLY_HASH:");
     emit_poly_hash_get_or_fetch(c, T, is_fetch, trt, getx, hasx, b);
   }
-  if (kt0 == TY_SYMBOL) {
+  else if (kt0 == TY_SYMBOL) {
     poly_obs_builtin(PB_AREF_SYM);
     char getx[200]; snprintf(getx, sizeof getx, "sp_SymPolyHash_get((sp_SymPolyHash *)_t%d.v.p, _t%d)", T->tv, T->atmp[0]);
     buf_printf(b, " case SP_BUILTIN_SYM_POLY_HASH: _t%d = ", T->tr);
@@ -4164,11 +4165,12 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
     buf_puts(b, " case SP_BUILTIN_POLY_POLY_HASH:");
     emit_poly_hash_get_or_fetch(c, T, is_fetch, trt, getx2, hasx2, b);
   }
-  if (k0.kind == RK_BOXED || kt0 == TY_UNKNOWN) {
+  else if (k0.kind == RK_BOXED || kt0 == TY_UNKNOWN) {
     poly_obs_builtin(PB_AREF_POLY);
     buf_puts(b, " case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH:"
                 " case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_STR_STR_HASH:"
-                " case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_INT_STR_HASH:");
+                " case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_INT_STR_HASH:"
+                " case SP_BUILTIN_INT_INT_HASH:");
     char gx[64], hx[64];
     snprintf(gx, sizeof gx, "sp_poly_index_poly(_t%d, _t%d)", T->tv, T->atmp[0]);
     snprintf(hx, sizeof hx, "sp_poly_has_key(_t%d, _t%d)", T->tv, T->atmp[0]);

@@ -1,0 +1,42 @@
+Failure: [:failure, 1] zap 1 true
+  unbound [:failure, 2] [:failure, 3]
+  as a proc [:failure, 4], as a block [[:failure, 5], [:failure, 6]]
+  through self [:failure, 7]
+Redefined: [:redefined, 1] zap 1 true
+  unbound [:redefined, 2] [:redefined, 3]
+  as a proc [:redefined, 4], as a block [[:redefined, 5], [:redefined, 6]]
+  through self [:redefined, 7]
+Hidden: [:hidden, 1] zap 1 true
+  unbound [:hidden, 2] [:hidden, 3]
+  as a proc [:hidden, 4], as a block [[:hidden, 5], [:hidden, 6]]
+  through self [:hidden, 7]
+Aliased: [:other, 1] zap 1 true
+  unbound [:other, 2] [:other, 3]
+  as a proc [:other, 4], as a block [[:other, 5], [:other, 6]]
+  through self [:other, 7]
+Defined: [:defined, 1] zap 1 true
+  unbound [:defined, 2] [:defined, 3]
+  as a proc [:defined, 4], as a block [[:defined, 5], [:defined, 6]]
+  through self [:defined, 7]
+Extending: [[:redefined, 1], :extending] zap 1 true
+  unbound [[:redefined, 2], :extending] [[:redefined, 3], :extending]
+  as a proc [[:redefined, 4], :extending], as a block [[[:redefined, 5], :extending], [[:redefined, 6], :extending]]
+  through self [[:redefined, 7], :extending]
+Inheriting: [:redefined, 1] zap 1 true
+  unbound [:redefined, 2] [:redefined, 3]
+  as a proc [:redefined, 4], as a block [[:redefined, 5], [:redefined, 6]]
+  through self [:redefined, 7]
+Shown: [:hidden, 1] zap 1 true
+  unbound [:hidden, 2] [:hidden, 3]
+  as a proc [:hidden, 4], as a block [[:hidden, 5], [:hidden, 6]]
+  through self [:hidden, 7]
+Wider: [:wider, 1, []] zap -2 true
+  unbound [:wider, 2, []] [:wider, 3, []]
+  as a proc [:wider, 4, []], as a block [[:wider, 5, []], [:wider, 6, []]]
+  through self [:wider, 7, []]
+Early: early
+Late: NameError: undefined method 'code' for class 'Late'
+Never: NameError: undefined method 'code' for class 'Never'
+Fault: NameError: undefined method 'code' for class 'Fault'
+:code
+Early: early

@@ -1,0 +1,195 @@
+0 rest: [[5, 6], 7]
+0 rest reduce: [[[], 6], 7]
+0 req rest: [[5, [6]], [7]]
+0 opt: [[5, 6], 7]
+0 opt2: [[5, 6, 3], 7, 3]
+0 post: [[[[5], 6]], 7]
+0 multi: [[5, 6, []], 7, []]
+0 three: [[5, 6, nil], 7, nil]
+0 one: 5
+0 kw: [[5, 6, 1], 7, 1]
+0 anon: 5
+0 nums: [[5, 6], 7]
+0 break: [5, 6]
+0 next: 2
+0 str: [["s", 6], 7]
+1 rest: [[5, [:a, 1]], [:b, 2]]
+1 rest reduce: [[[], [:a, 1]], [:b, 2]]
+1 req rest: [[5, [[:a, 1]]], [[:b, 2]]]
+1 opt: [[5, [:a, 1]], [:b, 2]]
+1 opt2: [[5, [:a, 1], 3], [:b, 2], 3]
+1 post: [[[[5], [:a, 1]]], [:b, 2]]
+1 multi: [[5, :a, [1]], :b, [2]]
+1 three: [[5, [:a, 1], nil], [:b, 2], nil]
+1 one: 5
+1 kw: [[5, [:a, 1], 1], [:b, 2], 1]
+1 anon: 5
+1 nums: [[5, [:a, 1]], [:b, 2]]
+1 break: [5, [:a, 1]]
+1 next: 2
+1 str: [["s", [:a, 1]], [:b, 2]]
+2 rest: [[[5, 1], 2], 3]
+2 rest reduce: [[[[], 1], 2], 3]
+2 req rest: [[[5, [1]], [2]], [3]]
+2 opt: [[[5, 1], 2], 3]
+2 opt2: [[[5, 1, 3], 2, 3], 3, 3]
+2 post: [[[[[[5], 1]], 2]], 3]
+2 multi: [[[5, 1, []], 2, []], 3, []]
+2 three: [[[5, 1, nil], 2, nil], 3, nil]
+2 one: 5
+2 kw: [[[5, 1, 1], 2, 1], 3, 1]
+2 anon: 5
+2 nums: [[[5, 1], 2], 3]
+2 break: [5, 1]
+2 next: 2
+2 str: [[["s", 1], 2], 3]
+3 rest: 5
+3 rest reduce: []
+3 req rest: 5
+3 opt: 5
+3 opt2: 5
+3 post: 5
+3 multi: 5
+3 three: 5
+3 one: 5
+3 kw: 5
+3 anon: 5
+3 nums: 5
+3 break: 5
+3 next: 5
+3 str: "s"
+4 rest: [[5, [1, 2]], [3, [4, 5]]]
+4 rest reduce: [[[], [1, 2]], [3, [4, 5]]]
+4 req rest: [[5, [[1, 2]]], [[3, [4, 5]]]]
+4 opt: [[5, [1, 2]], [3, [4, 5]]]
+4 opt2: [[5, [1, 2], 3], [3, [4, 5]], 3]
+4 post: [[[[5], [1, 2]]], [3, [4, 5]]]
+4 multi: [[5, 1, [2]], 3, [[4, 5]]]
+4 three: [[5, [1, 2], nil], [3, [4, 5]], nil]
+4 one: 5
+4 kw: [[5, [1, 2], 1], [3, [4, 5]], 1]
+4 anon: 5
+4 nums: [[5, [1, 2]], [3, [4, 5]]]
+4 break: [5, [1, 2]]
+4 next: 2
+4 str: [["s", [1, 2]], [3, [4, 5]]]
+5 rest: [[5, "x"], "y"]
+5 rest reduce: [[[], "x"], "y"]
+5 req rest: [[5, ["x"]], ["y"]]
+5 opt: [[5, "x"], "y"]
+5 opt2: [[5, "x", 3], "y", 3]
+5 post: [[[[5], "x"]], "y"]
+5 multi: [[5, "x", []], "y", []]
+5 three: [[5, "x", nil], "y", nil]
+5 one: 5
+5 kw: [[5, "x", 1], "y", 1]
+5 anon: 5
+5 nums: [[5, "x"], "y"]
+5 break: [5, "x"]
+5 next: 2
+5 str: [["s", "x"], "y"]
+6 rest: [5, "x"]
+6 rest reduce: [[], "x"]
+6 req rest: [5, ["x"]]
+6 opt: [5, "x"]
+6 opt2: [5, "x", 3]
+6 post: [[5], "x"]
+6 multi: [5, "x", []]
+6 three: [5, "x", nil]
+6 one: 5
+6 kw: [5, "x", 1]
+6 anon: 5
+6 nums: [5, "x"]
+6 break: [5, "x"]
+6 next: 2
+6 str: ["s", "x"]
+7 rest: [[5, 8], 9]
+7 rest reduce: [[[], 8], 9]
+7 req rest: [[5, [8]], [9]]
+7 opt: [[5, 8], 9]
+7 opt2: [[5, 8, 3], 9, 3]
+7 post: [[[[5], 8]], 9]
+7 multi: [[5, 8, []], 9, []]
+7 three: [[5, 8, nil], 9, nil]
+7 one: 5
+7 kw: [[5, 8, 1], 9, 1]
+7 anon: 5
+7 nums: [[5, 8], 9]
+7 break: [5, 8]
+7 next: 2
+7 str: [["s", 8], 9]
+8 rest: [[5, 1], [2, 3]]
+8 rest reduce: [[[], 1], [2, 3]]
+8 req rest: [[5, [1]], [[2, 3]]]
+8 opt: [[5, 1], [2, 3]]
+8 opt2: [[5, 1, 3], [2, 3], 3]
+8 post: [[[[5], 1]], [2, 3]]
+8 multi: [[5, 1, []], 2, [3]]
+8 three: [[5, 1, nil], [2, 3], nil]
+8 one: 5
+8 kw: [[5, 1, 1], [2, 3], 1]
+8 anon: 5
+8 nums: [[5, 1], [2, 3]]
+8 break: [5, 1]
+8 next: 2
+8 str: [["s", 1], [2, 3]]
+9 rest: [[[5, "a"], "b"], "c"]
+9 rest reduce: [[[[], "a"], "b"], "c"]
+9 req rest: [[[5, ["a"]], ["b"]], ["c"]]
+9 opt: [[[5, "a"], "b"], "c"]
+9 opt2: [[[5, "a", 3], "b", 3], "c", 3]
+9 post: [[[[[[5], "a"]], "b"]], "c"]
+9 multi: [[[5, "a", []], "b", []], "c", []]
+9 three: [[[5, "a", nil], "b", nil], "c", nil]
+9 one: 5
+9 kw: [[[5, "a", 1], "b", 1], "c", 1]
+9 anon: 5
+9 nums: [[[5, "a"], "b"], "c"]
+9 break: [5, "a"]
+9 next: 2
+9 str: [[["s", "a"], "b"], "c"]
+10 rest: [5, 1]
+10 rest reduce: [[], 1]
+10 req rest: [5, [1]]
+10 opt: [5, 1]
+10 opt2: [5, 1, 3]
+10 post: [[5], 1]
+10 multi: [5, 1, []]
+10 three: [5, 1, nil]
+10 one: 5
+10 kw: [5, 1, 1]
+10 anon: 5
+10 nums: [5, 1]
+10 break: [5, 1]
+10 next: 2
+10 str: ["s", 1]
+11 rest: NoMethodError undefined method 'inject' for nil
+11 rest reduce: NoMethodError undefined method 'reduce' for nil
+11 req rest: NoMethodError undefined method 'inject' for nil
+11 opt: NoMethodError undefined method 'inject' for nil
+11 opt2: NoMethodError undefined method 'inject' for nil
+11 post: NoMethodError undefined method 'inject' for nil
+11 multi: NoMethodError undefined method 'inject' for nil
+11 three: NoMethodError undefined method 'inject' for nil
+11 one: NoMethodError undefined method 'inject' for nil
+11 kw: NoMethodError undefined method 'inject' for nil
+11 anon: NoMethodError undefined method 'inject' for nil
+11 nums: NoMethodError undefined method 'inject' for nil
+11 break: NoMethodError undefined method 'inject' for nil
+11 next: NoMethodError undefined method 'inject' for nil
+11 str: NoMethodError undefined method 'inject' for nil
+12 rest: NoMethodError undefined method 'inject' for an instance of Integer
+12 rest reduce: NoMethodError undefined method 'reduce' for an instance of Integer
+12 req rest: NoMethodError undefined method 'inject' for an instance of Integer
+12 opt: NoMethodError undefined method 'inject' for an instance of Integer
+12 opt2: NoMethodError undefined method 'inject' for an instance of Integer
+12 post: NoMethodError undefined method 'inject' for an instance of Integer
+12 multi: NoMethodError undefined method 'inject' for an instance of Integer
+12 three: NoMethodError undefined method 'inject' for an instance of Integer
+12 one: NoMethodError undefined method 'inject' for an instance of Integer
+12 kw: NoMethodError undefined method 'inject' for an instance of Integer
+12 anon: NoMethodError undefined method 'inject' for an instance of Integer
+12 nums: NoMethodError undefined method 'inject' for an instance of Integer
+12 break: NoMethodError undefined method 'inject' for an instance of Integer
+12 next: NoMethodError undefined method 'inject' for an instance of Integer
+12 str: NoMethodError undefined method 'inject' for an instance of Integer

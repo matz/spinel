@@ -10488,7 +10488,13 @@ static int proc_ret_write_cmp(const void *a, const void *b) {
    join; the last write's alone was read at the first call's type. What counts
    as a change is the value the pass leaves against the one it found. Comparing
    write by write reported both writes of `sh = ->(x) { x }; sh = ->(a, b, c) {
-   a + b + c }` as changes every round, and the fixpoint ran to its cap (#4962). */
+   a + b + c }` as changes every round, and the fixpoint ran to its cap (#4962).
+   A parameter written in the method still answers what its callers' procs do (its proc_ret so far, which
+   bind_call_params joins), and a method's own `&b` whatever the block it is given does: of no kind known here. */
+/* Is lv the `&b` of method s? */
+static int proc_ret_block_param(const Scope *s, const LocalVar *lv) {
+  return s && lv && lv->is_param && s->blk_param && lv->name && sp_streq(s->blk_param, lv->name);
+}
 int join_local_proc_rets(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes, nproc = 0, any_cross = 0;
@@ -10517,7 +10523,10 @@ int join_local_proc_rets(Compiler *c) {
     if (!lv || lv->type != TY_PROC) continue;
     int vnode = nt_ref(nt, id, "value");
     TyKind pr = vnode >= 0 ? proc_ret_of(c, vnode) : TY_UNKNOWN;
+    Scope *vs = vnode >= 0 && pr == TY_UNKNOWN && nt_kind(nt, vnode) == NK_LocalVariableReadNode ? comp_scope_of(c, vnode) : NULL;
+    if (vs && proc_ret_block_param(vs, scope_local(vs, nt_str(nt, vnode, "name")))) pr = TY_POLY;
     if (pr == TY_UNKNOWN) continue;
+    if (proc_ret_block_param(comp_scope_of(c, id), lv)) pr = TY_POLY;
     SP_VEC_ENSURE(ws, cap, n + 1, 16);
     ws[n].lv = lv; ws[n].pr = (int)pr; ws[n].seq = n; n++;
   }
@@ -10525,6 +10534,7 @@ int join_local_proc_rets(Compiler *c) {
   if (n > 1) qsort(ws, (size_t)n, sizeof(ProcRetWrite), proc_ret_write_cmp);
   for (int i = 0; i < n; ) {
     int j = i, joined = ws[i].pr;
+    if (ws[i].lv->is_param && ws[i].lv->proc_ret != TY_UNKNOWN) joined = (int)ty_unify((TyKind)ws[i].lv->proc_ret, (TyKind)joined);
     while (++j < n && ws[j].lv == ws[i].lv) joined = (int)ty_unify((TyKind)joined, (TyKind)ws[j].pr);
     if (ws[i].lv->proc_ret != joined) { lv_set_proc_ret(ws[i].lv, joined); changed = 1; }
     i = j;
@@ -19824,7 +19834,10 @@ int proc_lit_carrier(Compiler *c, int v, int lit) {
    went into a String-keyed Hash as a NULL String. Returns 1 on a change. */
 static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt) {
   TyKind rt = infer_type(c, recv);
-  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH || kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
+  if (kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
+  /* (a boxed answer, `def cache(k) = k::CACHE` over Hashes of several kinds: each that cannot hold the store) */
+  if (rt == TY_POLY) return widen_boxed_store_hash_sources(c, recv, kt, vt, 0);
+  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH) return 0;
   /* (a boxed value is exempt, as for an ivar's Hash: the typed setter
      converts it at run time, #651) */
   if (vt == TY_POLY) vt = ty_hash_val(rt);
@@ -22143,6 +22156,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver"), a = nt_ref(nt, v, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int read = 0;
   if (elem_read_call(nt, v)) {
     int ch = 0;
     /* (a slice of an Array; a Hash's value at a Range key is an element) */
@@ -22153,8 +22167,10 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
               : widen_boxed_array_sources(c, r, elem, depth + 1);
       if (infer_type(c, av[0]) == TY_RANGE) return ch;
     }
-    return ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1) |
+    read = ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1) |
            widen_call_value_elem_sources(c, r, elem_read_index(c, v), elem, depth + 1);
+    /* (one the program defines, `def last = @rows.last`, answers what it answers, below) */
+    if (no_program_method(c, v)) return read;
   }
   /* (`h.dig(k, i)`: an element of an element) */
   if (sp_streq(nm, "dig") && an > 1 && an <= 4 && no_program_method(c, v)) return widen_level_sources(c, r, elem, depth + 1, an);
@@ -22175,7 +22191,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   }
   /* A builtin copy, slice, or receiver-returning mutator preserves the
      receiver's typed-array storage kind. */
-  int ch = lifted;
+  int ch = lifted | read;
   if (mi < 0 && array_preserves_recv_kind(c, nm, av, an)) {
     if (r < 0) return widen_reopen_self_arrays(c, comp_scope_of(c, v), elem, depth);
     ch |= nt_kind(nt, r) == NK_SelfNode
@@ -22579,8 +22595,11 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
   if (sp_streq(nm, "to_h") && recv >= 0 && nt_ref(nt, r, "block") < 0 && !an && no_program_method(c, r))
     return widen_level_sources(c, recv, elem, depth + 1, level + 1);
   /* (`h.to_a[0]`, `z = a.zip(b); z[0]`) */
-  if (elem_read_call(nt, r) || what == HO_ELEM) return widen_handed_on_level(c, recv, elem, depth + 1, level + 1);
-  return level == 1 ? widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1) : 0;
+  if (elem_read_call(nt, r) || what == HO_ELEM) {
+    ch = widen_handed_on_level(c, recv, elem, depth + 1, level + 1);
+    if (what == HO_ELEM || no_program_method(c, r)) return ch;
+  }
+  return ch | (level == 1 ? widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1) : 0);
 }
 static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
   return widen_handed_on_level(c, r, elem, depth, 1);
@@ -34641,6 +34660,7 @@ int kernel_open_as_file(Compiler *c, int id) {
   int base = nt->count, file = nt_new_node(nt, "ConstantReadNode");
   nt_node_set_str(nt, file, "name", "File");
   nt_node_set_ref(nt, id, "receiver", file);
+  nt_node_set_int(nt, id, "kernel_open", 1);   /* Kernel.open accepts only a path. */
   nt_mark_builtin_call(nt, id);
   comp_stamp_scope_from(c, base, id);
   int an = 0;
@@ -38303,8 +38323,10 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
     }
     /* A class in a variable (`k.with_text { }`): the class methods of the name it can run. Not one written, the arm
-       `Dir.glob(a) { }` of a call split by class: a method of another class yields nothing to it. */
-    if (mi < 0 && rt0 == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv))) {
+       `Dir.glob(a) { }` of a call split by class: a method of another class yields nothing to it. (Nor does one yield
+       to a `self.then { }` the plan gives no method of the program's, which is Kernel's.) */
+    if (mi < 0 && rt0 == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        !(is_tap_alias(name) && cplan_user_fresh(c, id).mi < 0)) {
       int found = -1;
       if (yielding_cmethods(c, id, name, &found) > 1) { *out_changed |= block_params_box(c, block); return 1; }
       /* (a container it yields is of the proc form's kind, which the block is a Proc for) */
@@ -39217,6 +39239,7 @@ static TyKind ibp_iter_elem_type(Compiler *c, const NodeTable *nt, int id, int b
   if (sp_streq(name, "step") && rt == TY_FLOAT_RANGE && ibp_float_range_float_step(c, nt, id))
     return TY_FLOAT;
   if (rt == TY_STR_RANGE && is_range_member_walk(name)) return TY_STRING;
+  if (rt == TY_TIME_RANGE && sp_streq(name, "step")) return TY_TIME;
   if (rt == TY_OBJ_RANGE && is_range_member_walk(name)) return TY_POLY;
   if (sp_streq(name, "step") && (rt == TY_RATIONAL || rt == TY_BIGINT ||
                                  (rt == TY_POLY && an_rat_value(c, recv))))
@@ -43530,12 +43553,12 @@ void refuse_bigint_values(Compiler *c) {
 
 /* `x.tap` with no block, or with the `&nil` a block argument that is always nil makes: Object#tap has no block to
    run, and raises CRuby's LocalJumpError once the receiver is evaluated. A program that defines its own tap keeps its
-   call. */
+   call, but for a boxed receiver, whose own is told apart first (an_split_own_kernel_call). */
 int desugar_blockless_tap(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (g_infer_optimistic) return 0;
   int n0 = nt->count, changed = 0;
-  if (an_user_defines_method(c, "tap")) return 0;
+  int own = an_user_defines_method(c, "tap"), boxed = an_kernel_tap_alone(c);
   for (int id = an_calls_named_first(c, "tap"); id >= 0; id = an_calls_named_next(id)) {
     if (id >= n0 || nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), argc = 0;
@@ -43544,10 +43567,14 @@ int desugar_blockless_tap(Compiler *c) {
     if (argc != 0) continue;
     /* (an OpenStruct, or a value only the run types, may have a member named tap: its blockless call answers it) */
     TyKind rt = infer_type(c, recv);
-    if (rt == TY_OPENSTRUCT || rt == TY_POLY || rt == TY_UNKNOWN) continue;
+    if (rt == TY_OPENSTRUCT || rt == TY_UNKNOWN || (rt == TY_POLY && !boxed)) continue;
     if (blk >= 0) {
       int bx = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
       if (bx < 0 || (nt_kind(nt, bx) != NK_NilNode && infer_type(c, bx) != TY_NIL)) continue;
+    }
+    if (own && !cplan_builtin_call(c, id)) {
+      changed |= rt == TY_POLY && an_split_own_kernel_call(c, id, recv, "tap");
+      continue;
     }
     int base0 = nt->count;
     int items[2];

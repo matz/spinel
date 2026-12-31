@@ -559,6 +559,8 @@ static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const 
   char next_pfx[512];
   const char *sub_pfx = pfx;
   if (k == NK_ClassNode || k == NK_ModuleNode) {
+    if (k == NK_ClassNode)
+      sce_declare_consts_walk(t, nt_ref(t, id, "superclass"), stmt, pfx);
     int cp = nt_ref(t, id, "constant_path");
     char rel[256];
     int rooted = 0;
@@ -571,6 +573,8 @@ static void sce_declare_consts_walk(const NodeTable *t, int id, int stmt, const 
         sce_pending_const_add(stmt, next_pfx, 1);
         sub_pfx = next_pfx;
       }
+    } else if (cp >= 0) {
+      sce_declare_consts_walk(t, cp, stmt, pfx);
     }
     sce_declare_consts_walk(t, nt_ref(t, id, "body"), stmt, sub_pfx);
     return;

@@ -2292,8 +2292,8 @@ static int emit_fd_self_copy_arms(Compiler *c, int id, Buf *b, const NodeTable *
     buf_puts(b, "sp_File_dup("); emit_expr(c, recv, b); buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
     return 1;
   }
-  /* an Array of a class's instances, kept as pointers (narrow_object_arrays) */
-  if (fdm == FDM_DUP && ty_is_obj_array(rt) && rr.kind != RK_BOXED) {
+  /* Arrays of objects and tables of numeric rows both store pointers. */
+  if (fdm == FDM_DUP && ty_is_ptr_array(rt) && rr.kind != RK_BOXED) {
     buf_puts(b, "sp_PtrArray_dup("); emit_expr(c, recv, b); buf_puts(b, ")");
     return 1;
   }
@@ -3811,7 +3811,7 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
   /* a builtin class's own ivar, and the reflection on a value whose ivars
      the runtime's map holds once the program can store one */
   if (x->op->arg[0] == 'b') return emit_bivar_table_op(c, x, x->op->arg[1], b);
-  if (c->bivar_table && ty_bivar_keyed(rt)) return emit_bivar_table_op(c, x, x->op->arg[0], b);
+  if ((c->bivar_table || ext_classes_on()) && ty_bivar_keyed(rt)) return emit_bivar_table_op(c, x, x->op->arg[0], b);
   /* A set raises on a frozen kind, or is refused where no ivar slot exists.
      The receiver and arguments run first, including before a bad name. */
   int is_set = x->op->arg[0] == 's';

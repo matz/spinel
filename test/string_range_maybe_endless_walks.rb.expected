@@ -1,0 +1,74 @@
+slice: ["c", "d"]
+cons: ["c", "d"]
+inject: "abc"
+inject arg: "-abc"
+map: "d"
+select: "d"
+reject: "d"
+filter_map: "d"
+sum: "d"
+zip: ["d", nil]
+object: ["a", "b", "c"]
+sort_by: "d"
+group_by: "d"
+flat_map: "d"
+partition: "d"
+min_by: "d"
+max_by: "d"
+minmax_by: "d"
+uniq: "d"
+slice: ["c"]
+cons: "a".."c"
+inject: "abc"
+inject arg: "-abc"
+map: ["aa", "bb", "cc"]
+select: ["b", "c"]
+reject: ["a"]
+filter_map: ["b", "c"]
+sum: "abc"
+zip: nil
+object: ["a", "b", "c"]
+sort_by: ["c", "b", "a"]
+group_by: {true => ["a"], false => ["b", "c"]}
+flat_map: ["a", "a", "b", "b", "c", "c"]
+partition: [["a"], ["b", "c"]]
+min_by: "c"
+max_by: ["c", "b"]
+minmax_by: ["a", "c"]
+uniq: ["a", "b"]
+slice: ["c", "d"]
+cons: ["c", "d"]
+inject: "abc"
+inject arg: "-abc"
+map: "d"
+select: "d"
+reject: "d"
+filter_map: "d"
+sum: "d"
+zip: ["d", nil]
+object: ["a", "b", "c"]
+sort_by: "d"
+group_by: "d"
+flat_map: "d"
+partition: "d"
+min_by: "d"
+max_by: "d"
+minmax_by: "d"
+uniq: "d"
+"c"
+["a", "b"]
+size 0: ArgumentError invalid slice size
+size -1: ArgumentError invalid size
+made
+once: ["x", "y"]
+made
+enumerator size 0: ArgumentError invalid slice size
+enumerator size -1: ArgumentError invalid size
+["a", 1]
+["b", 3]
+:raised
+:raised
+:raised
+:raised
+:raised
+:raised

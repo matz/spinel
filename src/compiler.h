@@ -3479,6 +3479,8 @@ int        const_defined_from(Compiler *c, int rk, const char *cgn);   /* ... an
 int        const_defined_own(Compiler *c, int rk, const char *cgn);
 int        class_below_object(Compiler *c, int k);   /* below BasicObject, or BasicObject itself: its constants reach no Object */    /* R.const_defined?(N, false): R's own, Object's builtin names too */
 int        const_seen_by_class(Compiler *c, int k, const char *cgn);
+#define CG_TAIL_UNASKED (-2)
+int        const_seen_by_class_tail(Compiler *c, int k, const char *cgn, int tail[2]);
 LocalVar  *const_defined_slot(Compiler *c, int rk, const char *cgn);
 typedef struct {
   const LocalVar **lvs;

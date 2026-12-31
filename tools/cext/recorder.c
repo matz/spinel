@@ -578,6 +578,8 @@ VALUE rb_path2class(const char *path) {
     owner(v,"rb_path2class");
     return v;
 }
+VALUE rb_ary_each(VALUE v) { (void)v;DENIED("rb_ary_each"); }
+VALUE rb_ary_includes(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_includes"); }
 VALUE rb_ary_delete(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_delete"); }
 VALUE sp_cext_obj_write(VALUE o,VALUE *s,VALUE v) { (void)o;(void)s;(void)v;DENIED("RB_OBJ_WRITE"); }
 void sp_cext_obj_written(VALUE o,VALUE v) { (void)o;(void)v;DENIED("RB_OBJ_WRITTEN"); }

@@ -489,6 +489,8 @@ void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);
 VALUE rb_ary_entry(VALUE, long);
+VALUE rb_ary_each(VALUE);
+VALUE rb_ary_includes(VALUE, VALUE);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)

@@ -672,6 +672,11 @@ void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
 VALUE rb_path2class(const char *path) { return lookup(path); }
+VALUE rb_ary_each(VALUE ary) {
+    if(!rb_block_given_p())return rb_funcall(ary,rb_intern("each"),0);
+    for(long i=0;i<RARRAY_LEN(ary);i++)rb_yield(rb_ary_entry(ary,i));
+    return ary;
+}
 VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;
@@ -1309,6 +1314,10 @@ static sp_PolyArray *array(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_POLY_ARRAY)return r.v.p;
     rb_raise(rb_eTypeError,"expected a widened Array");
+}
+extern sp_bool sp_PolyArray_include(sp_PolyArray *,sp_RbVal);
+VALUE rb_ary_includes(VALUE ary,VALUE item) {
+    return sp_PolyArray_include(array(ary),sp_cext_rbval(item)) ? Qtrue : Qfalse;
 }
 VALUE rb_ary_new(void) { return sp_cext_value(sp_box_poly_array(sp_PolyArray_new())); }
 extern sp_RbVal sp_range_new_box(sp_RbVal,sp_RbVal,sp_int);

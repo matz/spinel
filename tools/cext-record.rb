@@ -96,7 +96,8 @@ module CextRecord
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append
                rb_to_symbol
-               rb_range_values].freeze
+               rb_range_values
+               rb_ary_each].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
@@ -127,6 +128,7 @@ module CextRecord
     rb_ary_resize rb_ary_delete_at
     rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ary_plus rb_ary_concat rb_ary_replace
+    rb_ary_each rb_ary_includes
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
@@ -271,6 +273,9 @@ module CextRecord
       when "rb_range_values"
         names.concat(%w[respond_to? begin end exclude_end?])
         arities.concat([0, 1])
+      when "rb_ary_each"
+        names << "each"
+        arities << 0
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true

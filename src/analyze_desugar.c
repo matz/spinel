@@ -13381,6 +13381,44 @@ int attr_cond_worded_defs(Compiler *c, int call, int **defs, int *nd) {
     }
   return 0;
 }
+/* See analyze_internal.h. */
+int record_members_to_defs(Compiler *c, int at, int rec, const ANameHash *h) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *mem[256];
+  int n = struct_member_names(c, rec, mem, 256), bn = 0, *defs = NULL, nd = 0;
+  int over = nt_kind(nt, at) == NK_ClassNode, blk = over ? at : nt_ref(nt, rec, "block");   /* (what holds the body) */
+  if (blk >= 0 && !over && nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
+  if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *b = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int m = 0; m < n; m++)
+    for (int w = 0; w < 2; w++) {
+      char nm[300];
+      int have = 0;
+      snprintf(nm, sizeof nm, "%s%s", mem[m], w ? "=" : "");
+      for (int i = 0; i < bn && !have; i++) have = nt_kind(nt, b[i]) == NK_DefNode && sp_streq(nt_str(nt, b[i], "name"), nm);
+      if (have || !anh_has(h, nm) || (w && class_def_record_is_data(nt, rec))) continue;
+      int v = fwd_new_node_like(nt, rec, w ? "InstanceVariableWriteNode" : "InstanceVariableReadNode");
+      nt_node_set_str(nt, v, "name", ivar_name_of(mem[m]));
+      if (w) nt_node_set_ref(nt, v, "value", local_read_like(nt, rec, "val"));
+      int d = ma_def(nt, name_keep(nm, strlen(nm)), 0, w, v, nt_int(nt, rec, "node_line", 0));
+      if (d < 0) continue;
+      nt_node_set_int(nt, d, "member_def", 1);   /* (its @a is the member's slot: desugar_struct_member_ivars) */
+      xc_push(&defs, &nd, d);
+    }
+  for (int i = 0; i < bn; i++) xc_push(&defs, &nd, nt_arr(nt, body, "body", &bn)[i]);
+  int changed = nd > bn;
+  if (changed && blk < 0) {
+    blk = fwd_new_node_like(nt, rec, "BlockNode");
+    nt_node_set_ref(nt, blk, "parameters", -1);
+    nt_node_set_ref(nt, rec, "block", blk);
+  }
+  if (changed && body < 0) nt_node_set_ref(nt, blk, "body", body = fwd_new_node_like(nt, rec, "StatementsNode"));
+  if (changed) nt_node_set_arr(nt, body, "body", defs, nd);
+  free(defs);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_cond_visibility_attrs(Compiler *c) {
   const NodeTable *nt = c->nt;
   ANameHash h = {0};
@@ -21345,6 +21383,20 @@ static void dsend_made_names(Compiler *c, ANameHash *set) {
       }
   anh_free(&src);
 }
+/* A singleton alias has no scope of its own. Index the names once for
+   the captures whose receiver can hold a class. */
+static void dsend_class_aliases(Compiler *c, ANameHash *aliases) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->alias_sg) continue;
+    for (int a = 0; a < ci->naliases; a++) {
+      const char *nm = ci->alias_new[a];
+      if (ci->alias_sg[a] && nm && !anh_has(aliases, nm) &&
+          call_target(c, -1, k, nm, CT_CMETHOD | CT_SHARED, NULL) >= 0)
+        anh_add(aliases, nm);
+    }
+  }
+}
 static int dsend_capture_class_method(Compiler *c, const char *name) {
   for (int i = an_scopes_named_first(c, name); i >= 0; i = an_scopes_named_next(c, name, i)) {
     const Scope *sc = &c->scopes[i];
@@ -21354,6 +21406,8 @@ static int dsend_capture_class_method(Compiler *c, const char *name) {
 }
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  ANameHash aliases = {0};
+  int aliases_ready = 0;
   int n0 = nt->count, changed = 0;
   static const char *const m_names[] = { "method", NULL };
   int *mcalls = NULL, nmcalls = an_calls_named_any(c, m_names, n0, &mcalls);
@@ -21380,6 +21434,8 @@ static int desugar_dynamic_method_inner(Compiler *c) {
          `method(method_key)` for a key the Mash answers. */
       Scope *ss = comp_scope_of(c, id);
       if (!ss || ss->class_id < 0) continue;
+      /* (a call of the class's own `method` is none of Object's, and stays as it is written) */
+      if (!cplan_builtin_call(c, id) && call_target(c, id, ss->class_id, "method", ss->is_cmethod ? CT_CMETHOD : CT_METHODS, NULL) >= 0) continue;
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) continue;
       comp_stamp_nodes_from(c, sn, id);
@@ -21438,9 +21494,14 @@ static int desugar_dynamic_method_inner(Compiler *c) {
          the instance list. Use the same names as the computed send. */
       int classes = dynamic_class || (rt == TY_POLY && dsend_may_hold_class(c, recv));
       int computed = classes && an_send_computes_name(c, id, nt_arr(nt, args, "arguments", NULL)[0]);
+      if (classes && !aliases_ready) {
+        dsend_class_aliases(c, &aliases);
+        aliases_ready = 1;
+      }
       if (rt == TY_POLY) dsend_made_names(c, &made);
       for (int k = 0; k < ncand; k++) {
-        if (classes && (computed || anh_has(&c->dsn.lits, cand[k])) && dsend_capture_class_method(c, cand[k]))
+        if (classes && (computed || anh_has(&c->dsn.lits, cand[k])) &&
+            (dsend_capture_class_method(c, cand[k]) || anh_has(&aliases, cand[k])))
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
         if (anh_has(&made, cand[k]) && !an_user_defines_method(c, cand[k])) { free(cand[k]); continue; }
         /* (not a top-level def, Object's private: its arms are the receiver's classes' above. A method of the
@@ -21496,6 +21557,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
+  anh_free(&aliases);
   free(mcalls);
   return changed;
 }
@@ -38982,6 +39044,71 @@ int desugar_method_override_super(Compiler *c) {
     }
     dmo_rewrite(nt, nt_ref(nt, id, "body"), preq, npreq, &changed);
   }
+  return changed;
+}
+
+/* Is class body a one of the class body b opens: the same plain name, in the same class and module bodies? */
+static int mbv_same_class(const NodeTable *nt, const int *parent, int a, int b) {
+  while (a >= 0 && b >= 0) {
+    NodeKind ak = nt_kind(nt, a), bk = nt_kind(nt, b);
+    if (ak == NK_StatementsNode) { a = parent[a]; continue; }
+    if (bk == NK_StatementsNode) { b = parent[b]; continue; }
+    if (ak == NK_ProgramNode && bk == NK_ProgramNode) return 1;
+    if ((ak != NK_ClassNode && ak != NK_ModuleNode) || ak != bk) return 0;
+    int ap = nt_ref(nt, a, "constant_path"), bp = nt_ref(nt, b, "constant_path");
+    if (nt_kind(nt, ap) != NK_ConstantReadNode || nt_kind(nt, bp) != NK_ConstantReadNode ||
+        !sp_streq(nt_str(nt, ap, "name"), nt_str(nt, bp, "name"))) return 0;
+    a = parent[a]; b = parent[b];
+  }
+  return a < 0 && b < 0;
+}
+/* The first body of def d's class that has run when d does, or -1 where d's own is the first, or the order is not known */
+static int mbv_first_body(Compiler *c, const int *parent, int own, int n0) {
+  const NodeTable *nt = c->nt;
+  int first = own;
+  for (int k = 0; k < n0; k++) {
+    if (nt_kind(nt, k) != NK_ClassNode || k == own || !mbv_same_class(nt, parent, k, own)) continue;
+    int o = elab_cmp(elab_point_of(c, k), elab_point_of(c, first));
+    if (o != PROG_BEFORE && o != PROG_AFTER) return -1;
+    if (o == PROG_BEFORE) first = k;
+  }
+  int body = first != own ? nt_ref(nt, first, "body") : -1;
+  return first == own || elab_point_may(c, first) || (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) ? -1 : first;
+}
+/* A program's own `method`, written in a later body of its class, replaces Object#method, which answers until then:
+
+     class A; end                  class A; def method(n) = super; end
+     ...                      ->   ...
+     class A; def method(n) ...    class A; def method(n) ...
+
+   so that a call which may run on either side of the def chooses by the usual version cells. A `method` that takes no
+   argument (a request's verb) is no replacement a call of the builtin meets. */
+int desugar_method_builtin_version(Compiler *c) {
+  if (an_prog_never_gives("method", 0)) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || !nt_name_is(nt, id, SYM_METHOD) || cdef_arity(nt, id) == 0) continue;
+    int r = nt_ref(nt, id, "receiver"), cm = r >= 0 && nt_kind(nt, r) == NK_SelfNode;
+    if (r >= 0 && !cm) continue;
+    const int *parent = nt_parents_pin(nt);
+    int st = parent[id], own = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? parent[st] : -1;
+    int first = own >= 0 && nt_kind(nt, own) == NK_ClassNode ? mbv_first_body(c, parent, own, n0) : -1;
+    nt_parents_unpin(nt);
+    if (first < 0 || dmo_body_has(nt, first, cm)) continue;
+    int def = fwd_new_node_like(nt, first, "DefNode"), params = nt_new_node(nt, "ParametersNode");
+    int pv = cdef_local(nt, "RequiredParameterNode", "__cond0"), body = nt_ref(nt, first, "body");
+    nt_pass_flag_set(nt, def, NT_PF_DISP_MADE);
+    nt_node_set_arr(nt, params, "requireds", &pv, 1);
+    nt_node_set_str(nt, def, "name", "method");
+    nt_node_set_ref(nt, def, "receiver", cm ? nt_new_node(nt, "SelfNode") : -1);
+    nt_node_set_ref(nt, def, "parameters", params);
+    nt_node_set_ref(nt, def, "body", cdef_stmts(nt, fwd_new_node_like(nt, first, "ForwardingSuperNode")));
+    if (body < 0) nt_node_set_ref(nt, first, "body", cdef_stmts(nt, def));
+    else nt_arr_prepend(nt, body, "body", def);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
   return changed;
 }
 
@@ -81992,7 +82119,7 @@ int desugar_struct_member_ivars(Compiler *c) {
       /* a member's bind_call helper (desugar_bind_member_helpers) is the
          accessor, which reads the member */
       const char *dn = nt_str(nt, d, "name");
-      if (dn && !strncmp(dn, "__bind ", 7)) continue;
+      if ((dn && !strncmp(dn, "__bind ", 7)) || nt_int(nt, d, "member_def", 0)) continue;
       int before = nt->count;
       smiv_def(c, nt, d);
       if (nt->count != before) changed = 1;

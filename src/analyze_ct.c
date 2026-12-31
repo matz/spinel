@@ -3511,6 +3511,17 @@ static int ct_const_reads_alike(const CtBind *b, int id, int lv) {
 /* ...and the constant a parameter's default reads (f->in_def), a builtin class or one write's, at the call? */
 static int ct_default_reads_alike(Compiler *c, const CtEnv *e, const CtFx *f, int call) {
   int def = e->frames[f->frame].def;
+  if (ct_run_value(c->nt, f->block)) {   /* (Kernel's rand, or ENV where the program writes no constant of the name) */
+    const CtMacroHost *m = e->host;
+    int env = nt_ref(c->nt, f->block, "receiver") >= 0;
+    if (e->self_macro != ct_macro_def) return 0;
+    if (env) {
+      NT_FOREACH_KIND(c->nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(c->nt, w, "name"), "ENV")) return 0;
+      return 1;
+    }
+    CtRan ran = { "Kernel", "rand" };
+    return elab_method_at(m->c, m->cls, "rand", 1, m->p, NULL) == ELAB_NO && !ct_macro_core_changed(m->c, m->h, &ran, 1);
+  }
   const char *nm = nt_str(c->nt, f->block, "qc_orig_name");
   if (!nm) nm = nt_str(c->nt, f->block, "name");
   if (!nm) return 0;

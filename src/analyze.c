@@ -1063,14 +1063,14 @@ static void cr_live_add(CrLive *lv, int s, int kind, const char *nm, const char 
   lv->reads[s][lv->nreads[s]++] = (CrRead){ nm, call, cls, kind, persist };
 }
 
-/* A send's Symbol names the method it calls, and `method(:m)`'s the one it
+/* A send's Symbol or String names the method it calls, and `method(:m)`'s the one it
    takes */
 static const char *cr_live_call_name(const NodeTable *nt, int id) {
   const char *call = nt_str(nt, id, "name");
   if (call && (is_send_family(call) ||
                sp_streq(call, "method") || sp_streq(call, "public_method") || sp_streq(call, "singleton_method"))) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
-    return an >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+    return an >= 1 ? vis_arg_name(nt, av[0]) : NULL;
   }
   return call;
 }
@@ -36416,6 +36416,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
   AN_STEP_V("desugar_feature_hook_removes", desugar_feature_hook_removes(c));   /* a mark after a removal of a feature hook */
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));
+  AN_STEP_V("desugar_method_builtin_version", desugar_method_builtin_version(c));   /* class A; end ... class A; def method(n) -> class A; def method(n) = super; end ... */
   AN_STEP_V("desugar_method_override_super", desugar_method_override_super(c));   /* super in a program's own def method -> self.method, builtin_only */
   lower_run(c, &lc, LW_MARK_MATCH_RANGES);   /* when 0..0.05 matches as 0.0..0.05 */
   lower_run(c, &lc, LW_MARK_RANGE_LOCALS);

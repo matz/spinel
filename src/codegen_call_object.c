@@ -887,9 +887,6 @@ static void ie_nonobj_pop_ctx(Compiler *c, int nsnap, CgYieldState sv_nyield, in
 static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int recv,
                                  TyKind nrt, int nblk, int nblk_fwd, int nexec, Buf *b) {
   int nbp = nt_ref(nt, nblk, "parameters");
-  int ninner = nbp >= 0 ? nt_ref(nt, nbp, "parameters") : -1;
-  int npnode = ninner >= 0 ? ninner : nbp;
-  int nnp = 0; const int *nreqs = npnode >= 0 ? nt_arr(nt, npnode, "requireds", &nnp) : NULL;
   int niac; const int *niav = nt_call_args(nt, id, &niac);
   int nbody = nt_ref(nt, nblk, "body");
   int nbn = 0; const int *nbb = nbody >= 0 ? nt_arr(nt, nbody, "body", &nbn) : NULL;
@@ -936,32 +933,21 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
   BiRen nbi = { .cs_nren = g_ren.n, .ie_exec = nexec };
   nbi.bi_nren = nblk_fwd && g_cg.yield.block_nren < nbi.cs_nren ? g_cg.yield.block_nren : nbi.cs_nren;
   nbi.cnt = nbi.cs_nren - nbi.bi_nren;
-  if (nexec) {
+  /* (instance_eval's one argument is the receiver, which has run) */
+  if (nexec || nbp >= 0) {
+    int narg = recv >= 0 ? recv : id;
     Buf bb; memset(&bb, 0, sizeof bb);
     char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
     CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_cg.self.emitting_class_id);
     int dsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
-    emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
+    ViewMark vm = view_mark();
+    if (!nexec) vm = view_bind_typed_temp(c, narg, tself, is_cls_ie ? TY_CLASS : TY_POLY);
+    emit_block_binds(c, nblk, nexec ? niav : &narg, nexec ? niac : 1, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
+    if (!nexec) view_unwind(vm);
     view_pop(c, dsnap);
     cg_self_unbind(sv_dsb);
     buf_drain_to(&bb, g_pre);
   }
-  else {
-    if (nblk_fwd) bi_block_side(&nbi);
-    for (int p = 0; p < nnp; p++) {
-      const char *pn = nreqs ? nt_str(nt, nreqs[p], "name") : NULL;
-      if (!pn) continue;
-      LocalVar *plv = scope_local(comp_scope_of(c, nreqs[p]), pn);
-      if (!plv || plv->type == TY_UNKNOWN) continue;   /* unused param */
-      emit_indent(g_pre, g_indent);
-      if (plv->type == TY_POLY) buf_printf(g_pre, is_cls_ie ? "lv_%s = sp_box_class(_t%d);\n" : "lv_%s = _t%d;\n", rename_local(pn), tself);
-      else if (plv->type == TY_CLASS) buf_printf(g_pre, is_cls_ie ? "lv_%s = _t%d;\n" : "lv_%s = sp_poly_to_class(_t%d);\n", rename_local(pn), tself);
-      else { buf_printf(g_pre, "lv_%s = ", rename_local(pn)); emit_ie_param_default(c, plv->type, g_pre); buf_puts(g_pre, ";\n"); }
-    }
-    if (nblk_fwd) bi_method_side(&nbi);
-  }
-  if (!nexec && (block_keyword_name(c, nblk, 0) || block_kwrest_name(c, nblk)))
-    emit_block_kw_binds(c, nblk, -1, comp_scope_of(c, nblk), g_pre, g_indent, 0, nblk_fwd ? &nbi : NULL);
   view_unbind(sv_nargov);
 
   Repr nbtr = repr_of(c, nbn > 0 ? nbb[nbn - 1] : -1);

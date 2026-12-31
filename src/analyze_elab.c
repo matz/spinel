@@ -6069,7 +6069,8 @@ static int elab_object_has_method_m(Compiler *c, int mod, const char *nm) {
 }
 /* ...does the node run whenever the program does, each node on the way up to the main file's top level one of a
    straight-line form: a statement list, a class or module body or a `class << x` body, a `begin` with no rescue or
-   ensure clause, and a def a visibility word takes (`private def m`)? Not a block, a condition, a loop, parentheses under
+   ensure clause, a def a visibility word takes (`private def m`), and the block a class builder runs as the body of the
+   class a constant is given (`K = Struct.new(:a) do`)? Not another block, a condition, a loop, parentheses under
    a rescue modifier or a rescued begin, where an earlier statement's raise, or none, decides. */
 static int lr_path_sure(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
@@ -6078,6 +6079,12 @@ static int lr_path_sure(Compiler *c, int node) {
     NodeKind kind = nt_kind(nt, a);
     if (kind == NK_ProgramNode) return a == nt_root(nt, 0);
     if (kind == NK_BeginNode && (nt_ref(nt, a, "rescue_clause") >= 0 || nt_ref(nt, a, "ensure_clause") >= 0)) return 0;
+    if (kind == NK_BlockNode && a != node) {
+      int w = par[a] >= 0 ? par[par[a]] : -1;
+      if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || class_def_body(nt, w) < 0 || class_def_body(nt, w) != nt_ref(nt, a, "body")) return 0;
+      a = w;
+      continue;
+    }
     if (kind == NK_CallNode && a != node) {
       if (!vis_word_call(nt, a, NULL)) return 0;   /* (the call a def is the argument of) */
       continue;

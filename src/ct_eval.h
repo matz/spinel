@@ -270,6 +270,7 @@ int ct_env_drop_past_raise(CtEnv *e);
 
 /* is nm a method that reads its receiver and changes nothing of it */
 int ct_readonly_call(const char *nm);
+int ct_run_value(const NodeTable *nt, int node);   /* an expression only the run time answers, of nothing of the frame's or self's */
 int ct_scalar_call(const char *nm);
 
 #endif

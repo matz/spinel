@@ -1,0 +1,51 @@
+true
+[:one, 3]
+[:one, 4]
+B
+1
+true
+[:one, 3]
+[:one, 4]
+B
+1
+true
+[:go, 1]
+true
+B
+true
+[:kid, 3, 2]
+[:kid, 4, 2]
+K
+-2
+true
+[:one, 3]
+[:one, 4]
+B
+1
+true
+[:kid_go, 1]
+true
+K
+true
+[:kid, 3, 2]
+[:kid, 4, 2]
+K
+-2
+true
+:base2
+:base2
+B
+-1
+true
+[:m1, 1]
+[[:m1, 2]]
+true
+[:c1, 1]
+[[:c1, 2]]
+:none
+:late
+[P, P, Q]
+Q
+P
+Q
+P

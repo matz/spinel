@@ -412,6 +412,10 @@ VALUE rb_class_inherited_p(VALUE, VALUE);
 #define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
+#define RB_SCAN_ARGS_PASS_CALLED_KEYWORDS 0
+#define RB_SCAN_ARGS_KEYWORDS 1
+#define RB_SCAN_ARGS_LAST_HASH_KEYWORDS 3
+int rb_scan_args_kw(int, int, const VALUE *, const char *, ...);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_adjust_memory_usage(ssize_t);

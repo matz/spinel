@@ -939,7 +939,7 @@ void rb_check_arity(int argc,int min,int max) {
 /* rb_scan_args: leading mandatory and optional counts, a rest `*`, trailing
  * mandatory, `:` for keywords (taken as a trailing Hash) and `&` for the
  * block, as CRuby's format reads */
-int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
+static int scan_args(int flag,int argc,const VALUE *argv,const char *fmt,va_list ap) {
     const char *p=fmt;
     int lead=0,opt=0,rest=0,trail=0,kw=0,blk=0;
     if(*p>='0' && *p<='9')lead=*p++-'0';
@@ -950,10 +950,13 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     if(*p=='&') { blk=1;p++; }
     if(*p)rb_raise(rb_eNotImpError,"rb_scan_args format \"%s\" is not supported",fmt);
     VALUE keywords=Qnil;
-    if(kw && argc>lead+trail && rb_type(argv[argc-1])==T_HASH) { keywords=argv[argc-1];argc--; }
+    /* Without a call-site keyword bit, keep mandatory arguments positional in the default mode. */
+    if(kw && argc>0 && (flag!=RB_SCAN_ARGS_PASS_CALLED_KEYWORDS || argc>lead+trail)) {
+        if(flag==RB_SCAN_ARGS_KEYWORDS)Check_Type(argv[argc-1],T_HASH);
+        if(rb_type(argv[argc-1])==T_HASH)keywords=rb_hash_dup(argv[--argc]);
+    }
     int min=lead+trail;
     rb_check_arity(argc,min,rest ? UNLIMITED_ARGUMENTS : min+opt);
-    va_list ap;va_start(ap,fmt);
     int i=0;
     for(int k=0;k<lead;k++) { VALUE *v=va_arg(ap,VALUE *);if(v)*v=argv[i];i++; }
     int avail=argc-min;
@@ -967,8 +970,17 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     for(int k=0;k<trail;k++) { VALUE *v=va_arg(ap,VALUE *);if(v)*v=argv[i];i++; }
     if(kw) { VALUE *v=va_arg(ap,VALUE *);if(v)*v=keywords; }
     if(blk) { VALUE *v=va_arg(ap,VALUE *);if(v)*v=rb_block_given_p()?rb_block_proc():Qnil; }
-    va_end(ap);
     return argc;
+}
+int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
+    va_list ap;va_start(ap,fmt);
+    int n=scan_args(RB_SCAN_ARGS_PASS_CALLED_KEYWORDS,argc,argv,fmt,ap);
+    va_end(ap);return n;
+}
+int rb_scan_args_kw(int flag,int argc,const VALUE *argv,const char *fmt,...) {
+    va_list ap;va_start(ap,fmt);
+    int n=scan_args(flag,argc,argv,fmt,ap);
+    va_end(ap);return n;
 }
 int rb_type(VALUE value) {
     sp_RbVal v = sp_cext_rbval(value);

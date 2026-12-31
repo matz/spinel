@@ -1880,6 +1880,15 @@ void emit_path_expr_slot(Compiler *c, int node, const char *slot, Buf *b) {
     return;
   }
   TyKind t = repr_as_ty(c, node);
+  /* an open File or Dir is its own path (`File.unlink(tmp)`): the slot asks the handle, which is nil, a pipe or a
+     File::Stat too. (A test of the mode bits takes no open File, path1_slot's: refused here.) */
+  if ((t == TY_IO || t == TY_DIR) && !sp_streq(slot, "sp_poly_arg_mode_path")) {
+    int tmp; Buf *hb = conv_hold_begin(b, &tmp);
+    Buf *ob = hb ? hb : b;
+    buf_printf(ob, "%s(", slot); emit_boxed(c, node, ob); buf_puts(ob, ")");
+    if (hb) conv_hold_end(tmp);
+    return;
+  }
   int cid = ty_is_object(t) ? ty_object_class(t) : -1;
   /* (a String subclass instance is a String: CRuby reads its bytes, calling neither #to_path nor #to_str) */
   if (cid >= 0 && cid < c->nclasses && comp_ary_is_str(c, cid)) {
@@ -4677,7 +4686,7 @@ void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
     if (!nf) continue;
     const char *iv = iv_c(di->ivars[j] + 1);
     for (int set = 0; set < 2; set++) {
-      if (set && !civ_defined_probed(c, di->ivars[j])) break;
+      if (set && !civ_slot_flagged(c, d, di->ivars[j])) break;
       const char *sf = set ? "__set" : "";
       if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s%s\")\n", comp_class_sym(di), iv, sf); continue; }
       buf_printf(b, "#pragma push_macro(\"civ_%s_%s%s\")\n#undef civ_%s_%s%s\n#define civ_%s_%s%s (*(", comp_class_sym(di), iv, sf,
@@ -4687,6 +4696,12 @@ void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
       if (civ_slot_per_builtin(c, d)) buf_printf(b, "&civ_%s_%s%s__tab[SP_CIV_SLOT(_sp_cls)]))\n", comp_class_sym(di), iv, sf);
       else buf_printf(b, "&civ_%s_%s%s))\n", comp_class_sym(di), iv, sf);
     }
+    if (!civ_mapped(c, d)) continue;
+    if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s__k\")\n", comp_class_sym(di), iv); continue; }
+    buf_printf(b, "#pragma push_macro(\"civ_%s_%s__k\")\n#undef civ_%s_%s__k\n#define civ_%s_%s__k ((sp_Class){", comp_class_sym(di), iv,
+               comp_class_sym(di), iv, comp_class_sym(di), iv);
+    for (int f = 0; f < nf; f++) buf_printf(b, "!_sp_cls.name && _sp_cls.cls_id == %d ? %d : ", fam[f], fam[f]);
+    buf_printf(b, "%d, NULL})\n", d);
   }
   free(fam);
 }
@@ -18132,14 +18147,14 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
     int mi = -1, kind = obj_with_class_kind(c, i, &mi);
     if (kind == OWK_NONE) continue;
     if (kind == OWK_VENTRY) {
-      buf_printf(b, "    case %d: {\n      if (sp_poly_length(ov) == 0) return v;\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
+      buf_printf(b, "    case %d: {\n      if (ov.tag == SP_TAG_NIL || sp_poly_length(ov) == 0) return v;\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
       int tn = emit_data_with_entry_body(c, i, &c->scopes[mi], "o", "ov", b);
       buf_printf(b, "\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, i);
       continue;
     }
     if (kind == OWK_KW_INIT) {
       Scope *m = &c->scopes[mi];
-      buf_printf(b, "    case %d: {\n      if (sp_poly_length(ov) == 0) return v;\n", i);
+      buf_printf(b, "    case %d: {\n      if (ov.tag == SP_TAG_NIL || sp_poly_length(ov) == 0) return v;\n", i);
       buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
       /* Required non-member keywords not in ov -> missing keyword; members not
          accepted by initialize, plus keys in ov not accepted by initialize (or
@@ -18281,7 +18296,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
       }
       continue;
     }
-    buf_printf(b, "    case %d: {\n      if (sp_poly_length(ov) == 0) return v;\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
+    buf_printf(b, "    case %d: {\n      if (ov.tag == SP_TAG_NIL || sp_poly_length(ov) == 0) return v;\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
     int tn = emit_data_with_plain_poly(c, i, "o", "ov", 0, b);
     buf_printf(b, "\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, i);
   }
@@ -20481,6 +20496,11 @@ static int emit_zsuper_kwrest(Compiler *c, Scope *s, Scope *pm) {
     buf_printf(g_pre, "%s(_t%d, ", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", t);
     emit_zsuper_boxed(c, kv, kv ? kv->type : TY_SYM_POLY_HASH, txt.p, g_pre);
     buf_puts(g_pre, ");\n");
+    if (any && kv && nextra == 0 && ext_classes_on()) {
+      emit_indent(g_pre, g_indent);
+      emit_ext_kw_class(TY_POLY_POLY_HASH, t, kv->type, txt.p, g_pre);
+      buf_puts(g_pre, "\n");
+    }
     free(txt.p);
     /* less the keywords the parent names: those bind from it by name */
     for (int i = 0; i < pm->nparams; i++) {
@@ -22587,8 +22607,8 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
       return;
     }
   }
-  /* (a splat's count is the run's: the bindings by its length) */
-  if (nt_argv_has_splat(c->nt, sav, sac) && emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
+  /* (a splat's count is the run's, and so is whether a `**h` passes anything: the bindings by its length) */
+  if (emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
   emit_native_super_call(c, id, cplan_super_native(c, id), sac, sav, b);
 }
 
@@ -32214,7 +32234,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     }
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");
     buf_puts(b, "static void *_sp_cext_class_alloc(int cls) { switch (cls) {\n");
-    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension && c->classes[k].cext_allocator >= 0)
+    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return sp_cext_allocate(&_sp_cext_%d, %d, %d);\n", k,
                  c->classes[k].cext_extension - 1, c->classes[k].cext_allocator, k);
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");
@@ -32730,7 +32750,7 @@ static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
       int table = civ_slot_per_builtin(c, i);
       if (table && !civ_prelude) { emit_civ_slot_prelude(b); civ_prelude = 1; }
       const char *iv = ci->ivars[j];
-      if (i == c->toplevel_class && !main_n && main_ivars_ordered(c)) { buf_puts(b, "static int sp_main_ivars_n = 0;\n"); main_n = 1; }
+      if (!main_n && civ_ordered(c, i)) { buf_puts(b, "static int sp_main_ivars_n = 0;\n"); main_n = 1; }
       emit_civ_slot_decl(c, i, iv, optional ? oint_ctype(t) : NULL, t, static_slot_init(t, optional), b);
       /* A reopening of Class can share Module's table, marked there. */
       if (table && holder_shared_module_ivar(c, i, iv) >= 0) continue;

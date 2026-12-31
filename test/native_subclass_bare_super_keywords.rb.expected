@@ -1,0 +1,43 @@
+"AB\n"
+"CD"
+"E"
+"\n"
+nil
+"AB\n"
+"CD"
+"EF"
+"\n"
+["a", "b"]
+["a\n", "b\n"]
+"a"
+"a\n"
+"ab"
+"c"
+4
+3
+"<x>y<z>"
+block
+1
+2
+"xyz"
+"x"
+"yzyz"
+"AB\n"
+"CD"
+"E"
+"\n"
+["gh", "ij"]
+ab
+"ab"
+nil
+"q"
+""
+not opened for writing
+"t"
+:none
+1
+7
+"xy{a: 1}"
+"ab"
+""
+"cd"

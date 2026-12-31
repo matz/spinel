@@ -440,6 +440,19 @@ int main_ivars_ordered(Compiler *c) {
   return ans;
 }
 
+int class_ivars_ordered(Compiler *c) {
+  static const NodeTable *seen_nt;
+  static int seen_count = -1, ans;
+  if (seen_nt == c->nt && seen_count == c->nt->count) return ans;
+  ans = 0;
+  for (int id = an_calls_named_first(c, "instance_variables"); id >= 0 && !ans; id = an_calls_named_next(id)) {
+    int r = nt_ref(c->nt, id, "receiver");
+    ans = r >= 0 && (comp_ntype(c, r) == TY_POLY || comp_ntype(c, r) == TY_CLASS);
+  }
+  seen_nt = c->nt; seen_count = c->nt->count;
+  return ans;
+}
+
 /* Is the write or assignment target `id` a statement of a class or module
    body that runs when the program loads, under no condition? */
 static int cvar_write_in_body(Compiler *c, const int *par, int id) {

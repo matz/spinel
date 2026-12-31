@@ -1012,6 +1012,7 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) comp_class_free(&c->classes[i]);
   free(c->classes);
   free(c->capt_names);
+  free(c->capt_open);
   free(c->anon_struct_ids);
   free(c->class_head);
   free(c->class_next);

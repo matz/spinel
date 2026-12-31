@@ -10487,7 +10487,12 @@ int cplan_to_ary_takes(Compiler *c, int k, TyKind t) {
    `instantiated`, ctor_reachable stands in), or the program's String. */
 static int cplan_to_ary_candidate(Compiler *c, int id, int op, const PolyCand *pc, int early) {
   int k = pc->cls, mi = comp_implicit_to_ary_mi(c, id, op, k);
-  if (pc->native || mi < 0 || mi != pc->mi || !cplan_conv_zero_enters(c, mi)) return -1;
+  /* A destructure checks the selected method below. Other readers,
+     including unsited inference, still require a callable table method. */
+  int owner = id;
+  while (owner >= 0 && nt_kind(c->nt, owner) == NK_MultiTargetNode) owner = comp_parent_map(c)[owner];
+  int destructure = owner >= 0 && nt_kind(c->nt, owner) == NK_MultiWriteNode;
+  if (pc->native || mi < 0 || mi != pc->mi || (!destructure && !cplan_conv_zero_enters(c, mi))) return -1;
   if (k == cplan_to_ary_string_class(c)) return mi;
   const ClassInfo *ci = &c->classes[k];
   return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
@@ -10596,9 +10601,9 @@ int cplan_typed_to_ary_held(Compiler *c, TyKind t, int at, int op, int *boxed, i
     }
   }
   int mi = cls >= 0 ? comp_implicit_to_ary_mi(c, at, op, cls) : -1;
-  /* (a to_ary the zero-argument call can enter: the desugared `t&.to_ary` call
-     fills its defaults as any call does) */
-  if (mi < 0 || !cplan_conv_zero_enters(c, mi)) return -1;
+  /* The table method contributes shape below. Only the version at
+     the destructuring site has to accept the zero-argument call. */
+  if (mi < 0) return -1;
   MethodLookup ml;
   int vi = cplan_implied_target(c, at, op, cls, "to_ary", 0, &ml);
   if (vi < 0 || ml.kind == ML_TABLE || !cplan_conv_zero_enters(c, vi)) return -1;

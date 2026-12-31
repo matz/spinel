@@ -198,7 +198,11 @@ unsigned long rb_num2ulong(VALUE);
 #define NUM2ULONG(v) rb_num2ulong((VALUE)(v))
 unsigned long long rb_num2ull(VALUE);
 #define NUM2ULL(v) rb_num2ull((VALUE)(v))
-#define NUM2SIZET(v) ((size_t)rb_num2ulong((VALUE)(v)))
+#if SIZE_MAX == ULLONG_MAX
+#define NUM2SIZET(v) ((size_t)NUM2ULL(v))
+#else
+#define NUM2SIZET(v) ((size_t)NUM2ULONG(v))
+#endif
 /* the narrower conversions take CRuby's ranges: a negative number down to the
    signed type's minimum wraps, past either end raises its RangeError */
 unsigned int rb_num2uint(VALUE);

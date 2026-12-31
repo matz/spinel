@@ -6377,11 +6377,20 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         }
       }
     }
-    /* a nested array joins recursively with the same separator (CRuby) */
-    if (!part) part = (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id))
-                        ? sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1)
-                        : sp_poly_to_s(e);
+    int is_array = e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id);
+    if (!part) part = is_array ? sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1)
+                               : sp_poly_to_s(e);
     if (part) {
+      /* Nested arrays and built-in scalar text start in US-ASCII.
+         A high byte (e.g. in a Symbol) can still change it below.
+         A user conversion supplies its own encoding even when empty. */
+      if (i == 0) {
+        if (is_array || e.tag == SP_TAG_BOOL || e.tag == SP_TAG_FLT ||
+            e.tag == SP_TAG_BIGINT || e.tag == SP_TAG_SYM)
+          st = SP_STR_US_ASCII;
+        else
+          st = sp_str_encoding_mode_of(part);
+      }
       size_t plen = sp_str_byte_len(part);
       if (plen > 0) {
         sp_join_enc_step(&st, &acc_non_ascii, part, plen,
@@ -6398,10 +6407,8 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
      heap string instead (#3151). */
   sp_poly_recur_pop(rmark);
   char *r = (char *)sp_str_from_bytes(s->data, (size_t)s->len);
-  /* (by the length: a join whose first byte is a NUL, `[0.chr, 200.chr]`, is no empty String) */
-  if (st == 1 && r && s->len > 0) sp_str_mark_binary(r);
   if (!acc_non_ascii && r) sp_str_mark_ascii7(r);
-  return r;
+  return sp_str_apply_encoding(r, st);
 }
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) { return sp_PolyArray_join_in(a, sep, 0); }
 
@@ -10179,65 +10186,9 @@ static const char *sp_poly_join_in(sp_RbVal a, const char *sep, int nested) { a 
     case SP_BUILTIN_STR_ARRAY: return sp_StrArray_join((sp_StrArray *)a.v.p, sep);
     case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_join_in((sp_PolyArray *)a.v.p, sep, nested);
     case SP_BUILTIN_PTR_ARRAY: return sp_PolyArray_join_in(sp_PtrArray_to_poly((sp_PtrArray *)a.v.p), sep, nested);
-    case SP_BUILTIN_INT_ARRAY: {
-      sp_IntArray *ar = (sp_IntArray *)a.v.p;
-      if (!ar || ar->len == 0) {
-        char *r = sp_str_alloc(0);
-        sp_str_mark_ascii7(r);
-        return r;
-      }
-      sp_int n = ar->len;
-      size_t sl = sep ? sp_str_byte_len(sep) : 0;
-      int sep_bin = sl > 0 ? sp_str_is_binary(sep) : 0;
-      int sep_a7 = sl == 0 ? 1 : (sp_str_is_ascii7(sep) || sp_bytes_all_ascii(sep, sl));
-      size_t total = 0;
-      int st = 0;
-      int acc_non_ascii = 0;
-      if (sl > 0 && n > 1) {
-        if ((size_t)(n - 1) > SIZE_MAX / sl) sp_oom_die();
-        total = (size_t)(n - 1) * sl;
-        sp_join_enc_step(&st, &acc_non_ascii, sep, sl, sep_bin, sep_a7);
-      }
-      const sp_int *d = ar->data + ar->start;
-      if (SP_UNLIKELY(ar->nilbits != NULL)) {
-        for (sp_int i = 0; i < n; i++) {
-          if (sp_IntArray_elem_nil(ar, i)) continue;
-          sp_int iv = d[i];
-          uint64_t u = iv < 0 ? (uint64_t)(-(iv + 1)) + 1 : (uint64_t)iv;
-          size_t nd = (size_t)sp_u64_ndigits(u) + (iv < 0);
-          if (total > SIZE_MAX - nd) sp_oom_die();
-          total += nd;
-        }
-      } else {
-        for (sp_int i = 0; i < n; i++) {
-          sp_int iv = d[i];
-          uint64_t u = iv < 0 ? (uint64_t)(-(iv + 1)) + 1 : (uint64_t)iv;
-          size_t nd = (size_t)sp_u64_ndigits(u) + (iv < 0);
-          if (total > SIZE_MAX - nd) sp_oom_die();
-          total += nd;
-        }
-      }
-      char *r = sp_str_alloc(total);
-      char *p = r;
-      d = ar->data + ar->start;
-      if (SP_UNLIKELY(ar->nilbits != NULL)) {
-        for (sp_int i = 0; i < n; i++) {
-          if (i > 0 && sl > 0) { memcpy(p, sep, sl); p += sl; }
-          if (!sp_IntArray_elem_nil(ar, i)) p = sp_w_int(p, d[i]);
-        }
-      } else {
-        for (sp_int i = 0; i < n; i++) {
-          if (i > 0 && sl > 0) { memcpy(p, sep, sl); p += sl; }
-          p = sp_w_int(p, d[i]);
-        }
-      }
-      if (st == 1 && total > 0) sp_str_mark_binary(r);
-      if (!acc_non_ascii) sp_str_mark_ascii7(r);
-      return r;
-    }
-    /* a Float or Symbol array had no arm and joined as its inspect text: a
-       row of a nested Float table is boxed as one (#4486) */
-    case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_SYM_ARRAY:
+    case SP_BUILTIN_INT_ARRAY: return sp_IntArray_join((sp_IntArray *)a.v.p, sep);
+    case SP_BUILTIN_FLT_ARRAY: return sp_FloatArray_join((sp_FloatArray *)a.v.p, sep);
+    case SP_BUILTIN_SYM_ARRAY:
       return sp_PolyArray_join_in(sp_poly_to_poly_array(a), sep, nested);
     default: return sp_poly_to_s(a);
   }
@@ -24483,8 +24434,9 @@ sp_PolyArray *sp_PolyArray_concat_into(sp_PolyArray *a, sp_RbVal other) {
 }
 sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   SP_GC_ROOT(a); SP_GC_ROOT(b);
-  sp_int an = a->len, bn = b ? b->len : 0;
+  sp_int an = a->len, bn = b->len;
   if (bn > SP_ARY_MAX_SIZE - an) sp_ary_size_too_big();
   sp_int total = an + bn;
   sp_PolyArray *r = total > 0 ? sp_PolyArray_new_cap(total) : sp_PolyArray_new();

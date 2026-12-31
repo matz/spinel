@@ -7956,14 +7956,10 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
   }
 }
 
-/* Does class ci, or a link its singleton chain stands on, define `name`? 2 where the nearest such definition is
-   a module's copy (`obj.extend(M)`). */
+/* Does class ci, or a link its singleton chain stands on, define `name`? */
 static int sg_chain_defines(Compiler *c, int ci, const char *name) {
   for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent)
-  {
-    int mi = comp_method_in_class(c, ci, name);
-    if (mi >= 0) return c->scopes[mi].origin_module_ci ? 2 : 1;
-  }
+    if (comp_method_in_class(c, ci, name) >= 0) return 1;
   return 0;
 }
 /* Does a def in the body of a `class << obj`, or under an `if` in it, name a
@@ -7973,23 +7969,27 @@ static int sg_body_replaces(Compiler *c, int node, int ci) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_module_body_kind(k)) return 0;
-  if (k == NK_DefNode) return nt_ref(nt, node, "receiver") < 0 ? sg_chain_defines(c, ci, nt_str(nt, node, "name")) : 0;
-  int most = 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) {
-      int hit = sg_body_replaces(c, _ch, ci);
-      if (hit > most) most = hit;
-  } }
-  return most;
+  if (k == NK_DefNode) return nt_ref(nt, node, "receiver") < 0 && sg_chain_defines(c, ci, nt_str(nt, node, "name"));
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (sg_body_replaces(c, _ch, ci)) return 1; }
+  return 0;
 }
+/* Is link ci one an `extend` or an include made, holding a module's copies, and singleton node `id` one that
+   defines a method? Ruby's singleton class stands above every module the object takes, so the def gets a link of
+   its own there: on the module's it would write over the copy that super is to reach. */
+static int sg_over_module_link(Compiler *c, int id, int ci, int is_scls) {
+  if (is_scls && !nt_subtree_has_kind(c->nt, id, NK_DefNode)) return 0;
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && c->scopes[s].origin_module_ci) return 1;
+  return 0;
+}
+
 /* Does singleton node `id` define again a method the object of write `wnode`,
    whose singleton chain ends at `ci`, has from an earlier one? The calls
    between the two run the first body, so the second gets a link of its own,
    activated where it stands. One whose body calls super keeps the shared
-   link: super skips the replaced method, and a link would reach it. Over
-   a module's copy it takes a link wherever it stands: super is to reach the
-   copy, which sharing the link would write over. Else one in a loop or a
-   block the object outlives shares it too: its earlier definition may run
-   again after it. */
+   link: super skips the replaced method, and a link would reach it. So does
+   one in a loop or a block the object outlives, whose earlier definition may
+   run again after it. */
 static int sg_replaces(Compiler *c, int id, int wnode, int ci, int is_dsm, int is_scls) {
   const NodeTable *nt = c->nt;
   int hit;
@@ -8001,8 +8001,7 @@ static int sg_replaces(Compiler *c, int id, int wnode, int ci, int is_dsm, int i
                                   ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL);
   }
   else hit = sg_chain_defines(c, ci, nt_str(nt, id, "name"));
-  if (!hit) return 0;
-  if (nt_subtree_has_kind(nt, id, NK_SuperNode) || nt_subtree_has_kind(nt, id, NK_ForwardingSuperNode)) return hit == 2;
+  if (!hit || nt_subtree_has_kind(nt, id, NK_SuperNode) || nt_subtree_has_kind(nt, id, NK_ForwardingSuperNode)) return 0;
   const int *up = nt_parents((NodeTable *)nt);
   for (int p = up[id]; p >= 0; p = up[p]) {
     NodeKind k = nt_kind(nt, p);
@@ -8465,7 +8464,8 @@ void register_singleton_defs(Compiler *c) {
     /* (the body's defs go on a link of their own, ahead of the modules the body includes) */
     int incl = is_scls ? sg_body_includes(c, &m, &ix, id, wnode, parent_ci) : -1;
     if (incl >= 0) newci = sg_chain_link(c, &m, wnode, parent_ci);
-    else newci = curci >= 0 && sg_replaces(c, id, wnode, curci, is_dsm, is_scls)
+    else newci = curci >= 0 && (sg_over_module_link(c, id, curci, is_scls) ||
+                                sg_replaces(c, id, wnode, curci, is_dsm, is_scls))
                ? sg_chain_link(c, &m, wnode, parent_ci) : sg_get_or_make(c, &m, wnode, parent_ci);
     sg_mark_activation(nt, id, newci);
     /* reattach every DefNode in a singleton-class body, or the scope of a def

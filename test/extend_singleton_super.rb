@@ -38,3 +38,21 @@ p d.x
   p e.x
 end
 p [a, Holder.new].map { |q| q.respond_to?(:x) ? q.x : 0 }
+
+# The object's own defs stand together above the module: one that calls super
+# shares their link, and replaces them there.
+f = Holder.new
+f.extend(Base)
+def f.y = 100
+class << f
+  def x = super + 3
+  def y = super + 1
+end
+p f.y, f.x
+
+g = Holder.new
+g.extend(Base)
+def g.x = 22
+def g.y = super * 5
+def g.x = super + 100
+p g.x, g.y

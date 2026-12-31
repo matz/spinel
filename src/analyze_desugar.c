@@ -1120,12 +1120,12 @@ int desugar_copy_hook_supers(Compiler *c) {
       /* (one of this scope's own, with no block or other scope between; the includer's copy of a module's method has
          a body of its own under the module's def) */
       if (c->nscope[id] != mi) continue;
-      int q = par[id], own = 1;
-      for (; q >= 0 && q != s->def_node && own; q = par[q]) {
-        NodeKind qk = nt_kind(nt, q);
-        own = !nt_is_scope_owner_kind(qk) && !nt_is_block_kind(qk);
+      int q = id;
+      while (q >= 0 && q != s->def_node && q != s->body) {
+        q = par[q];
+        if (q >= 0 && q != s->def_node && (nt_is_scope_owner_kind(nt_kind(nt, q)) || nt_is_block_kind(nt_kind(nt, q)))) q = -1;
       }
-      if (!own) continue;
+      if (q < 0) continue;
       /* (defined?(super) asks about the super and calls nothing: "super", Object's being there) */
       int up = par[id];
       while (up >= 0 && (nt_kind(nt, up) == NK_ParenthesesNode || nt_kind(nt, up) == NK_StatementsNode)) up = par[up];

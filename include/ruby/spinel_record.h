@@ -39,6 +39,12 @@ ID rb_intern(const char *);
 ID rb_intern2(const char *, long);
 #define rb_intern_const rb_intern
 const char *rb_id2name(ID);
+static inline VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE superclass) {
+    return rb_define_class_under(outer, rb_id2name(id), superclass);
+}
+static inline VALUE rb_define_module_id_under(VALUE outer, ID id) {
+    return rb_define_module_under(outer, rb_id2name(id));
+}
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);
 #define rb_str_new2 rb_str_new_cstr

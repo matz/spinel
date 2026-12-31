@@ -1340,6 +1340,7 @@ int desugar_path_exception_reopens(Compiler *c);
 void desugar_hook_param_defs(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
+int desugar_own_allocate_super(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
@@ -1965,6 +1966,7 @@ int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an an
 int desugar_toplevel_cond_include(Compiler *c);
 int desugar_toplevel_cond_extend(Compiler *c);
 int desugar_kernel_name_ahead(Compiler *c);
+int desugar_kernel_kwsplat(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
 int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);
@@ -2020,6 +2022,9 @@ int desugar_index_value_block_pass(Compiler *c);
 int desugar_display_port(Compiler *c);
 int desugar_value_form_drop_block(Compiler *c);
 int desugar_iter_splat_args(Compiler *c);
+int desugar_missing_splat_args(Compiler *c);
+/* Does a class of the program define method_missing, for its instances or for itself? */
+int iter_program_missing(Compiler *c);
 int desugar_builtin_iter_block_shapes(Compiler *c);
 /* m of a block written out for `&:m`, or NULL */
 const char *sym_proc_block_name(const NodeTable *nt, int blk);
@@ -2041,6 +2046,7 @@ int pum_name_is_implicit_callback(const char *nm);   /* the names builtin code c
 /* The fixpoint's rounds infer the methods a run may reach alone (analyze.c; SPINEL_REACH_SKIP=0 infers them all) */
 int an_reach_skip_on(void);
 void an_reach_live_update(Compiler *c);
+int an_reach_woken(void);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
 int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi);
@@ -2588,6 +2594,7 @@ typedef struct AnMainCaches {
 /* shared between analyze.c and analyze_obj_array.c */
 AnMainCaches *an_main_get(Compiler *c);
 int an_prog_string_name(const char *nm);
+int an_prog_symbol_name(const char *nm);
 int prog_defines_method_named(const NodeTable *nt, const char *nm);
 int qc_written_before(const NodeTable *nt, int a, int b);
 

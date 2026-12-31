@@ -335,6 +335,12 @@ static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
   if (n->r->at) vis = cplan_cmethod_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_cand_note(ud, nm, vis);
 }
+/* The class can change the visibility of a method installed by its hook. */
+static void refl_hook_method_note(void *ud, const char *nm, int vis) {
+  const ReflCand *n = ud;
+  if (n->r->at) vis = cplan_method_vis(n->c, n->r->at - 1, n->cls, nm, CPV_CMETHOD, NULL);
+  refl_cand_note(ud, nm, vis);
+}
 /* The class methods `ci` defines (defs, `class << self` aliases and
    accessors) of the visibilities asked, then with `all` those of its
    superclasses and extended modules. */
@@ -343,18 +349,18 @@ static void refl_class_cmethods(Compiler *c, int ci, int all, int pub, int prot,
   r->vis_mask = (!!pub) | ((!!prot) << 1) | ((!!priv) << 2);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, CT_CMETHOD | (all ? 0 : CT_OWN), refl_cmethod_cand_note, &n);
+  /* (a hook's `def base.m` is the class's own: the module desugar_hook_param_defs made for it is extended) */
+  for (int e = 0; !all && e < c->classes[ci].nextended_mods; e++) {
+    int m = c->classes[ci].extended_mods[e];
+    if (m >= 0 && c->classes[m].def_node >= 0 && nt_int(c->nt, c->classes[m].def_node, "hook_defs", 0))
+      cplan_module_methods(c, m, 1, refl_hook_method_note, &n);
+  }
   mtab_build_leave(c);
 }
 /* The names Klass.singleton_methods lists (a class's methods(false) is the
    same list): its public and protected class methods. */
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r) {
   refl_class_cmethods(c, ci, all, 1, 1, 0, r);
-  /* (a hook's `def base.m` is the class's own: the module desugar_hook_param_defs made for it is extended) */
-  for (int e = 0; !all && e < c->classes[ci].nextended_mods; e++) {
-    int m = c->classes[ci].extended_mods[e];
-    if (m >= 0 && c->classes[m].def_node >= 0 && nt_int(c->nt, c->classes[m].def_node, "hook_defs", 0))
-      refl_module_own_methods(c, m, 1, 1, 0, r);
-  }
 }
 /* The names Klass.private_methods(false) lists: the private class methods
    the class defines, beside Class's own private instance methods (inherited,

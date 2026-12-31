@@ -8722,6 +8722,9 @@ sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
 sp_bool sp_OpenStruct_eql(sp_OpenStruct *a, sp_OpenStruct *b);
+/* An OpenStruct a and an object b of a subclass of the program's: 1, and their member tables, which are what
+   OpenStruct#== and #eql? compare; 0 for another pair. */
+int sp_ostruct_sub_pair(sp_RbVal *a, sp_RbVal *b);
 /* #inspect: #<OpenStruct a=1, b="hi"> */
 const char *sp_OpenStruct_inspect(sp_OpenStruct *o);
 /* MatchData#named_captures(symbolize_names: true) and #deconstruct_keys: the

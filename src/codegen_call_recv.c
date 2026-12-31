@@ -13184,6 +13184,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
     /* (...a builtin's too: `A = Array`) */
     const char *held = target < 0 ? const_alias_builtin(c, argv[0]) : NULL;
     if (held) cn = held;
+    if (target < 0 && is_openstruct_class_name(cn)) target = comp_queue_base(c, cn);
     if (class_is_exc_subclass(c, cid)) {
       char qbuf[192];
       const char *qn = isa_exc_class_name(c, argv[0], qbuf, sizeof qbuf);
@@ -22581,11 +22582,17 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
     buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && _u%d.cls_id == SP_BUILTIN_TIME && _u%d.v.p == (void *)_t%d)",
                t, t, t, t);
   }
-  else if (at == TY_POLY && kind == 2) {
+  else if ((at == TY_POLY && kind == 2) ||
+           /* (an object of a subclass of OpenStruct may be equal, builtins/ostruct.rb) */
+           (rt == TY_OPENSTRUCT && !is_equal && (at == TY_POLY || ty_is_object(at)) && comp_queue_base(c, "OpenStruct") >= 0)) {
     Buf rb; memset(&rb, 0, sizeof rb);
     char tref[24]; snprintf(tref, sizeof tref, "_t%d", t);
     emit_boxed_text(c, rt, tref, &rb);
-    buf_printf(b, "sp_RbVal _u%d = %s; ", t, a);
+    Buf ab; memset(&ab, 0, sizeof ab);
+    if (at == TY_POLY) buf_puts(&ab, a);
+    else emit_boxed_text(c, at, a, &ab);
+    buf_printf(b, "sp_RbVal _u%d = %s; ", t, ab.p ? ab.p : a);
+    free(ab.p);
     buf_printf(&test, "%s(%s, _u%d)", is_eql ? "sp_poly_eql" : "sp_poly_eq", rb.p ? rb.p : tref, t);
     free(rb.p);
   }

@@ -5795,6 +5795,16 @@ sp_bool sp_poly_str_eq_other(sp_RbVal a, sp_RbVal b) {
   return FALSE;
 }
 
+int sp_ostruct_sub_pair(sp_RbVal *a, sp_RbVal *b) {
+  if (SP_LIKELY(!sp_ostruct_sub_fn) || a->tag != SP_TAG_OBJ || a->cls_id != SP_BUILTIN_OPENSTRUCT || !a->v.p ||
+      !sp_poly_is_user_obj(*b) || !b->v.p) return 0;
+  sp_SymPolyHash *t = ((sp_OpenStruct *)a->v.p)->tbl;
+  sp_RbVal u = sp_ostruct_sub_fn((int)b->cls_id, b->v.p);
+  if (!t || u.tag != SP_TAG_OBJ || !u.v.p) return 0;
+  *a = sp_box_obj(t, SP_BUILTIN_SYM_POLY_HASH);
+  *b = u;
+  return 1;
+}
 sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b);
   if (sp_aseq_boxed_p(a) && sp_aseq_boxed_p(b)) return sp_aseq_eq((sp_Enumerator *)a.v.p, (sp_Enumerator *)b.v.p);
   /* An Integer against a value that can never equal one -- `case op when 1`
@@ -5805,6 +5815,7 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
      other operators now do; the field-wise hook below stays the default for
      a class that does not define one (#3501) */
   { sp_RbVal _u; if (sp_poly_user_cmp("==", a, b, &_u)) return sp_poly_truthy(_u); }
+  if (sp_ostruct_sub_pair(&a, &b)) return sp_poly_eq_slow(a, b);
   if (a.tag == SP_TAG_CLASS && SP_UNLIKELY(sp_class_eq_fn != NULL)) {
     sp_bool eq;
     if (sp_class_eq_fn(a, b, &eq)) return eq;
@@ -6615,7 +6626,7 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
       /* The other values eql? compares by content hash by it, so that equal
          ones meet in uniq and the set operations, which match by hash first:
          a Process::Tms (a Struct of four Floats), an OpenStruct (by its
-         members, in any order, as its table compares) and a Rational too
+         member table, whose hash is a Hash's) and a Rational too
          large for the word-sized one. */
       if (v.cls_id == SP_BUILTIN_TMS) {
         sp_Tms *t = (sp_Tms *)v.v.p;
@@ -6629,16 +6640,10 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
         sp_OpenStruct *o = (sp_OpenStruct *)v.v.p;
         if (!o || !o->tbl) return 0;
         if (sp_poly_recur_seen(SP_POLY_RECUR_HASH, v.v.p, NULL)) { sp_poly_recur_hash_cycles++; return SP_POLY_RECUR_HASH_VALUE; }
-        uint64_t h = (uint64_t)o->tbl->len;
         int mark = sp_poly_recur_push(SP_POLY_RECUR_HASH, v.v.p, NULL);
-        for (sp_int i = 0; i < SP_HLEN(o->tbl); i++) {
-          sp_sym k = o->tbl->order[i];
-          uint64_t t = ((uint64_t)k * 0x9E3779B97F4A7C15ULL) + (uint64_t)sp_rbval_hash_member(sp_SymPolyHash_get(o->tbl, k));
-          t ^= t >> 33; t *= 0xff51afd7ed558ccdULL; t ^= t >> 33;
-          h += t;
-        }
+        sp_int h = sp_rbval_hash_member(sp_box_obj(o->tbl, SP_BUILTIN_SYM_POLY_HASH));
         sp_poly_recur_pop(mark);
-        return (sp_int)h;
+        return h;
       }
       if (v.cls_id == SP_BUILTIN_BIG_RATIONAL) {
         sp_BigRational *r = (sp_BigRational *)v.v.p;
@@ -7666,6 +7671,7 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(rec
 
 sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b);
   if (sp_aseq_boxed_p(a) && sp_aseq_boxed_p(b)) return sp_aseq_eq((sp_Enumerator *)a.v.p, (sp_Enumerator *)b.v.p);
+  if (sp_ostruct_sub_pair(&a, &b)) return sp_poly_eql(a, b);
   /* Random inherits Object#eql?: only == compares generator state. */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_RANDOM)
     return b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_RANDOM && a.v.p == b.v.p;
@@ -10513,6 +10519,7 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) { a
     sp_poly_recur_pop(mark);
     return r;
   }
+  if (sp_ostruct_sub_pair(&a, &b)) return sp_eql_strict_obj_inner(a, b, hash_key);
   sp_bool ur;
   if ((a.cls_id == SP_BUILTIN_TIME || (SP_UNLIKELY(sp_ext_sub_live) && (sp_poly_is_array_kind(a.cls_id) || sp_poly_is_hash_kind(a.cls_id)))) &&
       sp_bsub_eql(a, b, &ur)) return ur;

@@ -1,0 +1,94 @@
+#<Point x=1, y=2>
+#<Point x=1, y=2>
+3
+2
+[1, {k: "v"}]
+[1, {k: "v"}]
+[1, {k: "v"}]
+nil
+nil
+12
+{x: 10, y: 2, z: [1, {k: "v"}], w: nil}
+nil
+true
+true
+false
+true
+true
+"v"
+nil
+1 is not a symbol nor a string
+[1, {k: "v"}]
+:none
+no field 'zz' in #<Point x=10, y=2, w=nil>
+zz
+[[:x, 10], [:y, 2], [:w, nil]]
+[:x, 10]
+[:y, 2]
+[:w, nil]
+{"x" => "10", "y" => "2", "w" => ""}
+10
+0
+false
+true
+true
+true
+true
+false
+#<Point x=10, y=2, w=nil, q=1>
+{x: 10, y: 2, w: nil}
+{x: 10, y: 2, w: nil}
+OpenStruct
+true
+true
+true
+true
+[Point, OpenStruct, Object]
+Point
+false
+Point
+an OpenStruct
+[10, 5, 3]
+#<Named x=3, label="n">
+"x of n: 3"
+"n"
+Point
+FrozenError
+:foo
+"hello you"
+#<Loose a=1>
+#<Loose>
+#<Loose>
+#<Deep::Item a=1, b=2>
+#<Deep::Item c=3, a=1, b=2>
+[:b]
+#<Point x=1, me=#<Point ...>>
+true
+true
+false
+true
+true
+true
+true
+true
+true
+1
+1
+2
+[]
+true
+false
+true
+true
+false
+false
+false
+true
+false
+true
+true
+the same members
+true
+[:a, :a=]
+true
+wrong number of arguments (given 1, expected 0)

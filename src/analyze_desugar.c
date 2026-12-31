@@ -37811,7 +37811,7 @@ static int fwd_string_counts_ok(FwdCtx *fx, int def, int call, int is_super, con
 /* Does a bare `super` in instance method `def` reach only a builtin's
    method of its name, as the record reads its class's chain (or, in a
    module, every position the module is mixed into)? */
-static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) {
+static int fwd_super_bits_within(FwdCtx *fx, int def, const char *name, int none) {
   const NodeTable *nt = fx->nt;
   if (nt_ref(nt, def, "receiver") >= 0) return 0;
   int cls = fwd_enclosing_class(nt, def);
@@ -37820,13 +37820,16 @@ static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) {
     int bits = elab_class_super_owner(fx->c, elab_header_class(fx->c, cls, NULL, NULL), 0, name,
                                       &reach, &nreach, &reader, &opaque);
     free(reach);
-    return bits == (1 << MX_BUILTIN) && !reader && !opaque;
+    return (bits & ~none) == (1 << MX_BUILTIN) && !reader && !opaque;
   }
   int holder = fwd_lex_parent(nt, def);
   if (holder < 0 || nt_kind(nt, holder) != NK_ModuleNode) return 0;
   const FwdSuper *m = fwd_super_owners(fx, holder, name);
-  return m->bits == (1 << MX_BUILTIN) && !m->reader && !m->opaque;
+  return (m->bits & ~none) == (1 << MX_BUILTIN) && !m->reader && !m->opaque;
 }
+static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) { return fwd_super_bits_within(fx, def, name, 0); }
+/* ...or, where a module is mixed into a class with no such method too, nothing there */
+static int fwd_super_builtin_or_none(FwdCtx *fx, int def, const char *name) { return fwd_super_bits_within(fx, def, name, 1 << MX_NONE); }
 /* A replacement of Module's own word supers past the builtin. Even a
    missing super observes the actual arguments (NoMethodError#args).
    A union of the callers' named slots would turn keys into positionals
@@ -37915,6 +37918,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       if (nt_kind(nt, reqs[i]) != NK_RequiredParameterNode) nlead = -1;
     int leads[nlead + 1 > 0 ? nlead + 1 : 1];
     for (int i = 0; i < nlead; i++) leads[i] = i < nreq ? reqs[i] : opts[i - nreq];
+    int list_super = 0;   /* (a `super(...)` in the body) */
+    for (int si = 0; si < nsub && !list_super; si++) {
+      int sac = 0;
+      const int *sav = nt_kind(nt, sub[si]) == NK_SuperNode ? nt_call_args(nt, sub[si], &sac) : NULL;
+      list_super = sac > 0 && nt_kind(nt, sav[sac - 1]) == NK_ForwardingArgumentsNode;
+    }
     for (int si = 0; si < nsub; si++) {
       int id = sub[si];
       if (id == def || id >= n0) continue;
@@ -37945,7 +37954,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       /* A super forwarding self.new(...) can build a subclass with a different
          initialize. The fixed slots inferred from all calls named new lose
          both the count and the keys. Keep both channels. */
-      int sh = self_new && is_super ? 3 : fwd_target_shape(fx, def, id, is_super);
+      int sh = self_new && is_super ? 3 : fwd_target_shape(fx, def, id, is_super), to_builtin = 0;
       /* a bare or forwarding super that reaches only a builtin's method, from calls that differ in their positional
          count: the builtin takes each count, spread from the rest, as a call of it does */
       if (sh == -1 && is_super && !nlead && fwd_fixed_arity(fx, dname) < 0 && fwd_keywords_spread(fx, dname) &&
@@ -37955,6 +37964,15 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
           fwd_super_only_builtin(fx, def, dname)) {
         nt_node_set_int(nt, def, "fwd_builtin", 1);
         sh = 1 | fwd_caller_channels(fx, dname, 6, 0);
+      }
+      /* ...and so does a method of a builtin's own (Enumerable#first, Array#push; not one every object has), for a
+         `super(...)` and for calls that differ in their count: `def first(*, &) = super(*, &)` */
+      if (sh == -1 && is_super && nlead >= 0 && (!is_zsuper || list_super || fwd_fixed_arity(fx, dname) < 0) && !builtin_object_method_known(dname) &&
+          !is_method_missing_name(dname) && !is_initialize_name(dname) && !fwd_enumerated(fx, dname) &&
+          fwd_super_builtin_or_none(fx, def, dname)) {
+        nt_node_set_int(nt, def, "fwd_builtin", 1);
+        to_builtin = 1;
+        sh = 1 | fwd_caller_channels(fx, dname, 6, 0) | (method_may_get_block(c, dname) ? 4 : 0);
       }
       if (!is_super) only_super = 0;
       else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
@@ -38051,7 +38069,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       /* So must a target whose arguments may be left out: a slot the call does
          not fill was handed on as a zero, in place of the default. */
       /* (A super into several versions goes to the entry over them, which takes the lists and the block.) */
-      if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && !(is_super && fwd_super_versioned(fx, def, dname)) &&
+      if ((is_new || (is_super && !lead && !to_builtin)) && !dyn_new && sh >= 0 && (sh & 4) && !(is_super && fwd_super_versioned(fx, def, dname)) &&
           !fwd_caller_channels(fx, dname, 2, 0) &&
           !(sp_streq(dname, "initialize") && fwd_caller_channels(fx, "new", 2, 0)) && fwd_any_def_yields(fx, cn) &&
           !fwd_yielder_count_varies(fx, cn)) {

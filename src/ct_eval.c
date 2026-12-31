@@ -1232,8 +1232,9 @@ static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken
   h->shared = any_shared && mv_holds_mutable(h->mv);   /* (as a literal Hash: ct_eval) */
   return 1;
 }
-/* The value of a parameter's default. A class by name (`type = String`) is one the run does not know: a hidden local's, as
-   an argument's (ct_arg_value), written where the call stands if the name reads the same class there. */
+/* The value of a parameter's default, or of a local's write. A class by name (`type = String`) is one the run does not
+   know: a hidden local's, as an argument's (ct_arg_value), written where the call stands if the name reads the same
+   class there. */
 static int ct_default_value(const NodeTable *nt, CtEnv *e, int node, CtVal *d) {
   if (!ct_eval(nt, e, node, d)) return 0;
   if (d->k == CT_VALUE) return 1;
@@ -2288,6 +2289,8 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
       ct_fx_snap(e, f);
       return ct_env_write(e, nm, v, n);
     }
+    if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && nt_kind(nt, nt_ref(nt, n, "value")) == NK_ConstantReadNode &&
+        ct_default_value(nt, e, nt_ref(nt, n, "value"), &v) && v.k == CT_CODE) return ct_env_write(e, nm, v, n);
     /* (a lambda or a proc written there: the object the local holds, which the kept code calls) */
     if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && ct_proc_literal(nt, e, nt_ref(nt, n, "value"))) {
       memset(&v, 0, sizeof v);

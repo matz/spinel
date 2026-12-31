@@ -3555,10 +3555,12 @@ static int ct_bind_self_reader(const CtBind *b, const char *nm) {
          !ct_object_answers(m->c, m->cls, nm, m->p, d);
 }
 
-/* Is call `id`, in a macro's residual, one of Kernel's functions that make a value of their arguments
-   (`table[name] = Array(to)`), which no method of the program answers? It runs in the class body as in the macro. */
+/* Is call `id`, in a macro's residual, one of Kernel's functions that read nothing of self or of the frame, one that
+   makes a value of its arguments (`table[name] = Array(to)`) or `@order = rand`, which no method of the program
+   answers? It runs in the class body as in the macro. */
 static int ct_bind_kernel_value(const CtBind *b, int id) {
-  static const char *const fns[] = { "Array", "Integer", "Float", "String", "Hash", "Rational", "Complex", "format", "sprintf", NULL };
+  static const char *const fns[] = { "Array", "Integer", "Float", "String", "Hash", "Rational", "Complex", "format", "sprintf",
+                                     "rand", "srand", "sleep", NULL };
   const char *nm = nt_str(b->nt, id, "name");
   if (!b->residual || b->e->self_macro != ct_macro_def || !nm || nt_ref(b->nt, id, "receiver") >= 0 || !str_in(nm, fns)) return 0;
   const CtMacroHost *m = b->e->host;

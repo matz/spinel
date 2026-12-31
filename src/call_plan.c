@@ -43881,13 +43881,13 @@ int cplan_builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm) {
 }
 
 /* See call_plan.h. */
-int cplan_builtin_guarded_include(Compiler *c, TyKind rt, const char *qm) {
+int cplan_builtin_presence_class(Compiler *c, TyKind rt, const char *qm) {
   if (!qm || ty_is_object(rt) || ty_is_untyped(rt) || rt == TY_CLASS || !builtin_class_of_type(rt)) return -1;
   int core = core_of_type(rt), bci = core >= 0 ? comp_core_class(c, core) : -1;
   if (bci < 0) return -1;
   for (int s = an_scopes_named_first(c, qm); s >= 0; s = an_scopes_named_next(c, qm, s)) {
     const Scope *m = &c->scopes[s];
-    if (m->class_id == bci && !m->is_cmethod && m->mixin_guarded) return bci;
+    if (m->class_id == bci && !m->is_cmethod && (m->mixin_guarded || m->entry != ENTRY_NONE)) return bci;
   }
   return -1;
 }
@@ -44222,8 +44222,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     } }
   /* a class's own class method whose answer the version cells hold */
   if (cplan_respond_to_has_cells(c, id, rt, qm, argc, argv)) return rto;
-  /* (a builtin's method a conditional include copies: the include's cell holds the answer) */
-  { int bgi = recv >= 0 ? cplan_builtin_guarded_include(c, rt, qm) : -1;
+  /* A conditional include or a replacement of a builtin may change the answer at run time. */
+  { int bgi = recv >= 0 ? cplan_builtin_presence_class(c, rt, qm) : -1;
     if (bgi >= 0) {
       CplanCells gcs;
       int all = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode;

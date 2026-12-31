@@ -6,3 +6,4 @@ class Array
   alias length second_size unless ARGV.empty?
 end
 p [].length
+p [].respond_to?(:length)

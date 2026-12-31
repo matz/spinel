@@ -12978,8 +12978,8 @@ int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *
     return 1;
   }
   cplan_presence_list_free(&l);
-  /* a builtin's value whose method a conditional include copies: the include's cell, after the receiver runs */
-  int bgi = ci < 0 && recv >= 0 ? cplan_builtin_guarded_include(c, rt, qm) : -1;
+  /* Read the builtin's presence cells after evaluating the receiver and arguments. */
+  int bgi = ci < 0 && recv >= 0 ? cplan_builtin_presence_class(c, rt, qm) : -1;
   if (bgi >= 0 && cplan_presence_cells(c, id, bgi, 0, qm, all ? 7 : 1, &cs) && cplan_cells_testable(c, &cs)) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
     buf_puts(b, boxed ? "sp_box_bool(({ (void)(" : "({ (void)(");

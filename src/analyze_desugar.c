@@ -73036,6 +73036,24 @@ static int mm_switch_rewrite(Compiler *c, NodeTable *nt, int id, const int *pare
   comp_stamp_scope_from(c, mark, id);
   return 1;
 }
+/* May the class object k have a public or private method nm of the program's as an Object, a Module or a Class: one that a
+   core class on its lookup path defines, or a module mixed into one or extending k? An instance method of k itself, or of
+   any other class, is none of its. */
+static int mm_class_object_may_answer(Compiler *c, int id, int k, const char *nm) {
+  if (!an_user_defines_method(c, nm)) return 0;
+  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 1;
+  int is_mod = comp_class_is_module(c, &c->classes[k]);
+  LoadPoint cp = elab_point_of(c, id), from = cp.region < 0 ? elab_point_from(c, id) : cp;
+  for (int m = 0; m < c->nclasses; m++) {
+    if (!elab_own_has(c, m, nm, 0)) continue;
+    int slot = c->classes[m].core_slot;
+    if (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT || slot == CORE_KERNEL || slot == CORE_MODULE || slot == CORE_CLASS ||
+        m == comp_core_class(c, CORE_CLASS_REOPEN)) return 1;
+    if (comp_class_is_module(c, &c->classes[m]) &&
+        (module_on_class_object_path(c, m, 0, is_mod) || mm_extend_on_class_path(c, k, m, is_mod, cp, from))) return 1;
+  }
+  return 0;
+}
 /* `A.zork(1)`, a miss that class k's own method_missing answers, where its def may run after the call: `<its version
    cell tells it has run> ? A.method_missing(:zork, 1) : raise(NoMethodError, ...)`; the call as written stays the
    other arm where a class has a method of the name, one the call may not make. 0 where the hook is there at each, or
@@ -73053,7 +73071,7 @@ static int mm_late_class_rewrite(Compiler *c, NodeTable *nt, int id, int k, cons
   nt_pass_flag_set(nt, mm, NT_PF_MM_SPLIT);
   int no = id, ncc = 0;
   comp_cmethod_candidates(c, nt_str(nt, id, "name"), &ncc);
-  if (!ncc && !an_user_defines_method(c, nt_str(nt, id, "name")))
+  if (!ncc && !mm_class_object_may_answer(c, id, k, nt_str(nt, id, "name")))
     no = mm_missing_raise(c, id, r, comp_class_is_module(c, &c->classes[k]) ? "module" : "class", class_ruby_name(c, k),
                           nt_str(nt, id, "name"), nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"));
   nt_replace_child(nt, p, id, mm_if_call(nt, id, q, mm, no, NULL));

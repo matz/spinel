@@ -17898,7 +17898,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "freeze",             P0_FREEZE,       0, 0, NULL,                         0 },
     { "__to_h_subject",     P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_subject",       0 },
     { "__to_h_key_subject", P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_key_subject",   0 },
-    { "__to_h_blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
+    { "__to_h#blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
   };
   const CallArmRow *arm = CALL_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {

@@ -34,4 +34,5 @@ calls them in `ERB.new`. Here the first call of `src` calls them.
 
 `require "erb/escape"`, `require "erb/util"` and `require "erb/version"`
 each load `erb.rb`, which defines `ERB::Escape`, `ERB::Util` and
-`ERB::VERSION`.
+`ERB::VERSION`. `require "erb/def_method"` loads `erb.rb` too. A compiled
+program has no `ERB::DefMethod`, which needs eval.

@@ -4,3 +4,4 @@ make_compiler "-"
 make_compiler nil
 "#coding:UTF-8\n_erbout = +''; _erbout.<< \"a\".freeze; _erbout"
 "#coding:UTF-8\n_erbout = +''; _erbout.<< \"a \".freeze; _erbout.<<(( name ).to_s); _erbout.<< \" b\".freeze; _erbout"
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"a\".freeze; _erbout.<<(( 1 ).to_s); _erbout"

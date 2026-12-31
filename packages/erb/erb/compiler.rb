@@ -501,10 +501,12 @@ class ERB
   end
 
   def src
-    @src ||= begin
-      compiler = make_compiler(@trim ? "-" : nil)
-      set_eoutvar(compiler, @eoutvar)
-      compiler.compile(@input)[0].freeze
-    end
+    return @src if @src
+    compiler = make_compiler(@trim ? "-" : nil)
+    set_eoutvar(compiler, @eoutvar)
+    code = compiler.compile(@input)[0].freeze
+    # (a frozen ERB compiles at each call)
+    @src = code unless frozen?
+    code
   end
 end

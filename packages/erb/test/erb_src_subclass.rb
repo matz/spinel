@@ -24,3 +24,5 @@ p IOTemplate.new("hello <%= 1 + 1 %>\n", eoutvar: "io").src
 p Seen.new("a\n<%- 1 -%>\nb", trim_mode: "-").src
 p Seen.new("a").src
 p ERB.new("a <%= name %> b").src
+# a frozen ERB answers the source too
+p ERB.new("a<%= 1 %>").freeze.src

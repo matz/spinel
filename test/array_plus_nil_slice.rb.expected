@@ -1,0 +1,21 @@
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+"no implicit conversion of nil into Array"
+[1, 2]
+[1, 2]
+[1.5, 2.5]
+["a", "b"]
+[1, "b", :c, :c]
+[1, 2]
+[1, 2]
+[1, 2, 2]
+[1.5, 2.5, 2.5]
+["a", "b", "b"]
+[1, "b", :c, "b", :c]
+[1, 2, 2]
+[1, 2, 2]
+[1, 2]
+false
+[1.5]

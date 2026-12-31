@@ -1,0 +1,3 @@
+[:cap_poly_ie, NameError, :no_such_m_1, true]
+[:cap_yield_a, NameError, :no_such_m_2]
+[:cap_yield_int, NameError, :no_such_m_2, true]

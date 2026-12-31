@@ -48,6 +48,8 @@ void sp_bigint_isqrt(void);
 void sp_bigint_isqrt(void) { sp_raise_cls("RangeError", "--no-bigint: sp_bigint_isqrt: no value of this program is a Bignum"); }
 void sp_bigint_lcm(void);
 void sp_bigint_lcm(void) { sp_raise_cls("RangeError", "--no-bigint: sp_bigint_lcm: no value of this program is a Bignum"); }
+void sp_bigint_low_u64(void);
+void sp_bigint_low_u64(void) { sp_raise_cls("RangeError", "--no-bigint: sp_bigint_low_u64: no value of this program is a Bignum"); }
 void sp_bigint_mag_u64(void);
 void sp_bigint_mag_u64(void) { sp_raise_cls("RangeError", "--no-bigint: sp_bigint_mag_u64: no value of this program is a Bignum"); }
 void sp_bigint_mod(void);

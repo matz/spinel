@@ -2778,10 +2778,10 @@ static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst
   if (!kknown && (sp_streq(ksym, "const_get") || sp_streq(ksym, "const_defined?"))) {
     int ks = c->nscope[id];
     int kd = 0;
-    if (ks >= 0 && ks < c->nscopes && c->scopes[ks].is_cmethod && c->scopes[ks].class_id >= 0 &&
-        call_target(c, id, c->scopes[ks].class_id, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 &&
-        (comp_descendants(c, c->scopes[ks].class_id, &kd), kd == 0))
-      kcls = c->scopes[ks].class_id;
+    /* (or in a class or module body) */
+    int kc = ks < 0 || ks >= c->nscopes ? -1 : c->scopes[ks].is_cmethod ? c->scopes[ks].class_id : self_class_body(c, id);
+    if (kc >= 0 && call_target(c, id, kc, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 && (comp_descendants(c, kc, &kd), kd == 0))
+      kcls = kc;
     if (kcls < 0) return 0;
   } else if (!kknown) {
     /* Object's own builtin method or a Module reader on implicit self: attach SelfNode so
@@ -3318,7 +3318,7 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     int arm = !p->imcap && nt_int(nt, id, "dyn_of", -1) >= 0;
     for (int s2 = 0; s2 < c->nscopes && (arm || !p->sites_kw); s2++) {
       const Scope *ks = &c->scopes[s2];
-      if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
+      if (!ks->name || (ks->is_cmethod && p->imcap) || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
       int fwd = 0;
       for (int k = 0; arm && k < ks->nparams; k++)
         if (ks->pnames[k] && !strncmp(ks->pnames[k], "__fwd", 5)) fwd = 1;

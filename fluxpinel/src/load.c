@@ -285,14 +285,23 @@ static void fx_side_broken(uint32_t id) {
   _exit(2);
 }
 
-/* Grows the side table to hold the node ids up to last. A new chunk is
-   all zero: no record keeps a field yet. */
+/* Grows the side table to hold the node ids up to last. */
 static void fx_side_grow(uint32_t last) {
   uint32_t need = (last >> FX_SIDE_BITS) + 1;
   if (need <= L.side_chunks) return;
-  L.side = realloc(L.side, sizeof *L.side * need);
-  for (uint32_t i = L.side_chunks; i < need; i++) L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
-  L.side_chunks = need;
+  uint32_t cap = L.side_chunks + L.side_chunks / 4;
+  if (cap < need) cap = need;
+  L.side = realloc(L.side, sizeof *L.side * cap);
+  if (!L.side) sp_oom_die();
+  memset(L.side + L.side_chunks, 0, sizeof *L.side * (cap - L.side_chunks));
+  L.side_chunks = cap;
+}
+
+/* Unused records start at zero. */
+static __attribute__((noinline)) FxSide *fx_side_chunk(uint32_t i) {
+  L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
+  if (!L.side[i]) sp_oom_die();
+  return L.side[i];
 }
 
 /* ---- the message of a SyntaxError, as prism's formatter writes it for CRuby
@@ -1830,6 +1839,37 @@ static int fx_gem_known(const char *name) {
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
   return 0;
 }
+/* Kernel#gem can name an installed gem before require adds its lib
+   directory. Check the name in the stub without running the gemspec. */
+static int fx_gem_installed(const char *name) {
+  size_t n = strlen(name);
+  for (const char *r = n ? fx_gem_roots_read(0) : ""; *r;) {
+    size_t rn = strcspn(r, FX_PATH_SEP_S);
+    char dir[PATH_MAX], file[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/specifications", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+      const char *base = e->d_name;
+      size_t len = strlen(base);
+      if (len < n + 10 || strncmp(base, name, n) || base[n] != '-' || !isdigit((unsigned char)base[n + 1]) ||
+          strcmp(base + len - 8, ".gemspec")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%s/%s", dir, base) >= sizeof file) continue;
+      FILE *f = fopen(file, "r");
+      if (!f) continue;
+      char *line = NULL;
+      size_t cap = 0;
+      if (getline(&line, &cap, f) > 0 && getline(&line, &cap, f) > (ssize_t)(8 + n))
+        found = !strncmp(line, "# stub: ", 8) && !strncmp(line + 8, name, n) && line[8 + n] == ' ';
+      free(line);
+      fclose(f);
+    }
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
+  return 0;
+}
+
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
 static int fx_gem_activate(const char *name) {
   if (!fx_gem_active_init) {
@@ -1925,6 +1965,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
     if (after && !strcmp(name, "pty")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pty.rb")), NULL);
+    /* erb: the methods that need eval, as result with a binding (lib/fluxpinel/erb.rb) */
+    if (after && nl == 3 && !strncmp(name, "erb", 3)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/erb.rb")), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
     if (after && !strcmp(name, "etc")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/etc.rb")), NULL);
     /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */

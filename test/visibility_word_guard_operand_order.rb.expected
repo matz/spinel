@@ -1,0 +1,8 @@
+[1, 2, 3]
+["a", "b", "c"]
+[1, "b", :c]
+[1, 2, 2]
+[1]
+{x: 1}
+:y
+private method 'a' called for an instance of SendUnder

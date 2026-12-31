@@ -18,3 +18,13 @@ Kernel.prepend(Loud)
 $stderr = $stdout
 warn "shout"
 $stderr = STDERR
+
+class A
+  def names = [__method__, __callee__]
+  alias copied names
+  alias_method :twice, :copied
+  alias nested in_block
+  alias dynamic defined
+end
+p a.names, a.copied, a.twice, a.nested, a.dynamic
+p a.method(:twice).call, a.send(:copied)

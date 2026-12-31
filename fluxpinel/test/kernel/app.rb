@@ -316,6 +316,9 @@ module FxKernel
   # the place and one local of it
   def self.scoped(scope, src, n) = Fluxpinel.eval_with(self, scope, src, ["n"], [n], "scoped", 1)
 
+  # the same, and the code has the block of the call for its yield
+  def self.yielded(src, &b) = Fluxpinel.eval_with_block(self, "Object", src, nil, nil, "yielded", 1, b)
+
   # A run of Fluxpinel for the kernel that a jump can end (a `return` of a
   # Proc of a script): the line after the call tells that the kernel went
   # on, and the ensure tells that its frame ended.
@@ -832,6 +835,8 @@ class FxKeywords
   def self.yielded(h) = yield(**h)
   def self.passed_block(h) = yielded(h) { |**k| k.size }
   def self.written(h) = [{ **h }.class, { **h }.size]
+  def self.taker = proc { |a = 0, **k| [a, k.class] }
+  def self.named_taker = proc { |a: 0, **k| [a, k.class] }
   def self.warm
     [{ a: 1, "b" => 2 }, { a: 1 }].map { |h|
       [passed(h), passed_read(h), passed_class(h), passed_named(h), passed_only({ a: 1 }), passed_last(h), passed_pos(h),

@@ -13,7 +13,7 @@ loads with `require "name"`. The rules tell what a change must keep.
   interpreter loads it immediately after the package `NAME`. It adds what
   the package does not give the interpreter.
 - **A file in place of a package** is a file of the `lib` directory of
-  Fluxpinel with the name of a file of a package (`lib/erb.rb`). The
+  Fluxpinel with the name of a file of a package (`lib/delegate.rb`). The
   interpreter finds it first, and the file of the package does not load.
 - **A feature of the runtime** is a library in C in the directory `src`
   of Fluxpinel, such as `socket` or `ostruct`. Its `require` loads no
@@ -88,11 +88,6 @@ cannot have stays, make the file an added file (rule 3).
 
 These files do not fit rule 4, 5 or 6:
 
-- `lib/erb.rb` and most files of `lib/erb/` are copies of erb 6.0.7 of
-  CRuby, and they load before the package `erb`. The package renders a
-  template whose only Ruby code is `<%= name %>`. The interpreter has
-  the other features through the copy at present. When the copy goes,
-  rule 2 applies to them.
 - `lib/delegate.rb` loads before the package `delegate`.
 - `lib/English.rb` loads before the package `English`.
 - `lib/io/nonblock.rb` loads before the file of the package `io`.

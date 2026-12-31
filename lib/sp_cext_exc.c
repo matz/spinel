@@ -236,12 +236,32 @@ void rb_loaderror(const char *fmt, ...) {
     rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
-void rb_warn(const char *fmt, ...) {
-    va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args, NULL); va_end(args);
+static void print_warning(const char *fmt, va_list args) {
+    const char *message = format(fmt, args, NULL);
     fprintf(stderr, "warning: %s\n", message);
 }
+void rb_warn(const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    print_warning(fmt, args); va_end(args);
+}
 void rb_warning(const char *fmt, ...) { (void)fmt; }
+sp_bool sp_warning_enabled(const char *);
+void rb_category_warn(rb_warning_category_t category, const char *fmt, ...) {
+    const char *name;
+    switch(category) {
+    case RB_WARN_CATEGORY_DEPRECATED: name="deprecated"; break;
+    case RB_WARN_CATEGORY_EXPERIMENTAL: name="experimental"; break;
+    case RB_WARN_CATEGORY_PERFORMANCE: name="performance"; break;
+    case RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK: name="strict_unused_block"; break;
+    default: name=NULL; break;
+    }
+    if(name && !sp_warning_enabled(name))return;
+    va_list args; va_start(args, fmt);
+    print_warning(fmt, args); va_end(args);
+}
+void rb_category_warning(rb_warning_category_t category, const char *fmt, ...) {
+    (void)category; (void)fmt;
+}
 void rb_error_arity(int argc, int min, int max) {
     if (min == max) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, min);
     if (max == UNLIMITED_ARGUMENTS) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d+)", argc, min);
@@ -261,7 +281,8 @@ void rb_set_errinfo(VALUE value) {
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
-    /* The body may store handles in the caller's struct for cleanup. */
+    /* The body may store handles in the caller's struct for cleanup. The
+       result can be an opaque C pointer, so it is not read as a VALUE. */
     sp_cext_arena_mark checkpoint = sp_cext_arena_snapshot();
     checkpoint.handles = SP_CEXT_KEEP_PINS;
     jmp_buf frame;
@@ -269,12 +290,11 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
         sp_exc_arm(frame);
         sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
         VALUE result = body(argument);
-        sp_RbVal returned = sp_cext_rbval(result);
         sp_exc_disarm();
         sp_cext_arena_restore(checkpoint);
         sp_gc_nroots = roots;
         if (state) *state = 0;
-        return sp_cext_value(returned);
+        return result;
     }
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
@@ -294,13 +314,13 @@ VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE e
     int state;
     VALUE result = rb_protect(body, arg, &state);
     VALUE raised = errinfo;
-    sp_RbVal saved = sp_cext_rbval(raised), returned = sp_cext_rbval(result);
-    SP_GC_ROOT_RBVAL(saved); SP_GC_ROOT_RBVAL(returned);
+    sp_RbVal saved = sp_cext_rbval(raised);
+    SP_GC_ROOT_RBVAL(saved);
     int handled = state ? sp_cext_handled_push(exception(raised)) : -1;
     ensure(ensure_arg); /* An exception here supersedes the body's exception. */
     if (handled >= 0) sp_cext_handled_restore(handled);
     if (state) rb_exc_raise(sp_cext_value(saved));
-    return sp_cext_value(returned);
+    return result;
 }
 static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE),
                     VALUE handler_arg, VALUE klass, va_list *classes) {

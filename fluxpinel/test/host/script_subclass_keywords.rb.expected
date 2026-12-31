@@ -116,6 +116,15 @@ proc| [nil, Sized]
 yield| Sized
 the call after it| [[Hash, 0, []], [[2], Hash]]
 a call in the callee| [Hash, 0, []]
+-- a Proc of compiled code
+rest| [0, Plain]
+rest after one| [1, Plain]
+named| [1, Plain]
+as a block| [0, Plain]
+rest| [0, Plain]
+rest after one| [1, Plain]
+named| [0, Plain]
+as a block| [0, Plain]
 -- the class has its own `method`
 Asked| NotImplementedError compiled code runs String#method on an object of Asked, not Asked#method of the script: give the method of the script another name
 NotAsked| 3

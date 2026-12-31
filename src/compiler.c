@@ -795,6 +795,7 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->cvars, ci->ncvars);
   free((TyKind *)ci->cvar_types);
   free(ci->cvar_nullable_int);
+  free(ci->cvar_nullable_int_elem);
   free_str_vec(ci->readers, ci->nreaders); free(ci->readers_ix.slot);
   free_str_vec(ci->own_readers, ci->nown_readers); free(ci->own_readers_ix.slot);
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
@@ -864,6 +865,8 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->n_cext_classes; i++) free(c->cext_classes[i].path);
   free(c->cext_classes);
   dsn_free(c);
+  for (int i = 0; i < c->enum_again.n; i++) free((char *)c->enum_again.key[i]);
+  anh_free(&c->enum_again);
   order_facts_free(c);
   arm_facts_free(c);
   free(c->ie_map.cls); free(c->ie_map.nonobj); free(c->ie_map.own); free(c->ie_map.pending);
@@ -1012,6 +1015,7 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) comp_class_free(&c->classes[i]);
   free(c->classes);
   free(c->capt_names);
+  free(c->capt_open);
   free(c->anon_struct_ids);
   free(c->class_head);
   free(c->class_next);
@@ -3078,12 +3082,14 @@ int comp_cvar_intern(ClassInfo *ci, const char *name) {
     ci->cvars = sp_xrealloc(ci->cvars, sizeof(char *) * (size_t)ci->ccvars);
     ci->cvar_types = sp_xrealloc((TyKind *)ci->cvar_types, sizeof(TyKind) * (size_t)ci->ccvars);
     ci->cvar_nullable_int = sp_xrealloc(ci->cvar_nullable_int, (size_t)ci->ccvars);
+    ci->cvar_nullable_int_elem = sp_xrealloc(ci->cvar_nullable_int_elem, (size_t)ci->ccvars);
   }
   comp_table_gen++;
   ci->cvars[ci->ncvars] = sp_xstrdup(name);
   ((TyKind *)ci->cvar_types)[ci->ncvars] = TY_UNKNOWN;
   comp_touch_class(ci->idx);    /* a new cvar is a change of the table */
   ci->cvar_nullable_int[ci->ncvars] = 0;
+  ci->cvar_nullable_int_elem[ci->ncvars] = 0;
   return ci->ncvars++;
 }
 
@@ -10376,8 +10382,12 @@ void comp_stamp_new_scope(Compiler *c, int base, int sc) {
 
 void comp_stamp_scope_from(Compiler *c, int base, int ref_id) {
   comp_grow_node_arrays(c);
-  int sc = c->nscope[ref_id];
-  for (int k = base; k < c->nt->count; k++) c->nscope[k] = sc;
+  int sc = c->nscope[ref_id], cbody = c->node_cbody ? c->node_cbody[ref_id] : -1;
+  for (int k = base; k < c->nt->count; k++) {
+    c->nscope[k] = sc;
+    /* (a statement of a class body: the self of a call copied or made there is the class) */
+    if (cbody >= 0 && c->node_cbody[k] < 0) c->node_cbody[k] = cbody;
+  }
 }
 
 void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody) {

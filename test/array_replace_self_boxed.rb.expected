@@ -1,0 +1,10 @@
+[9, 821, nil]
+true
+[821, nil]
+[1, nil, "b"]
+FrozenError
+[:a, :b]
+FrozenError
+FrozenError
+FrozenError
+FrozenError

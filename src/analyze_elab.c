@@ -8900,6 +8900,11 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
         o = lr_most(o, a);
       }
       else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier)) {
+        /* (nor does one a body makes, whose own body defines nothing: whether or not it is made yet, a call of it
+           defines no method, `def inspect = "x"` in a method the walk has not reached) */
+        if (p.region < 0 && nt_kind(c->nt, d[i].node) == NK_DefNode &&
+            !lr_body_defines_as(c, d[i].node, direct, depth + 1, r->watch ? r->watch_ahead_key[direct != 0] : lr_ask_key(r, direct ? 3 : 2)))
+          continue;
         if (r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
         return LR_OPAQUE_DEFINES;
       }

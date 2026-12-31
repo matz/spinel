@@ -1,0 +1,16 @@
+3
+[3, 4]
+[3, 4, 5]
+1
+[1, 2]
+[1, 2, 3]
+[:a, 1]
+[[:a, 1]]
+{a: 1}
+[:own, [], [:block, 1]]
+[:own, [2], [:block, 1]]
+[:compact, 12]
+[3, 4, 5]
+[:a, 1]
+[:flatten, [], 13]
+undefined method 'first' for an instance of Integer

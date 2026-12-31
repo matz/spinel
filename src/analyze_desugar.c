@@ -71411,9 +71411,11 @@ static int cvi_served(const NodeTable *nt, int id, const char *nm) {
   for (int i = 0; !argc && bare[i]; i++) if (sp_streq(nm, bare[i])) return 1;
   return 0;
 }
-static int cvi_classes(Compiler *c, int id, int r, const char *nm, int *own) {
+/* *all: every class value that answers the name is in own */
+static int cvi_classes(Compiler *c, int id, int r, const char *nm, int *own, int *all) {
   const ClsSet *rs = cls_fact_node(c, r);
   int n = 0, ncls = c->cls_fact_ncls, resp = -1;
+  *all = 1;
   comp_name_responders_nodep(c, nm, 1, &resp);
   if (resp == 0) return 0;
   for (int k = 0; k < c->nclasses; k++) {
@@ -71423,7 +71425,7 @@ static int cvi_classes(Compiler *c, int id, int r, const char *nm, int *own) {
     if (mi < 0 || !comp_class_may_be_value(c, k)) continue;
     /* (a method builtins/ gives a class, Gem::Specification's map, has no body for a call made this late) */
     int dk = c->scopes[mi].class_id, dn = dk >= 0 ? c->classes[dk].def_node : -1;
-    if (dn >= 0 && nt_int(c->nt, dn, "node_bi", 0)) continue;
+    if (dn >= 0 && nt_int(c->nt, dn, "node_bi", 0)) { *all = 0; continue; }
     if (rs && !rs->all && k < ncls && !cls_set_has(rs, k + ncls)) continue;
     if (n == CVI_CLASSES) return 0;
     own[n++] = k;
@@ -71441,7 +71443,7 @@ int desugar_class_value_iters(Compiler *c) {
     if (r < 0 || blk < 0 || !nm) continue;
     if (!builtin_name_below_object(nm) || cvi_served(nt, id, nm) || nt_safe_nav(nt, id) || nt_int(nt, id, "cvi_split", 0)) continue;
     if (infer_type(c, r) != TY_POLY || an_user_recv_defines_method(c, nm)) continue;
-    int n = cvi_classes(c, id, r, nm, own);
+    int all, n = cvi_classes(c, id, r, nm, own, &all);
     if (!n) continue;
     int mark = nt->count;
     const int *par = nt_parents_pin(nt);
@@ -71476,6 +71478,9 @@ int desugar_class_value_iters(Compiler *c) {
     }
     an_replace_child(c, p, id, top);
     nt_node_set_int(nt, id, "cvi_split", 1);
+    /* (what is left is a builtin's: `t.first { }` is `t.first`, a block that is never called) */
+    if (all && nt_kind(nt, blk) == NK_BlockNode && builtin_ignores_block_at(c, id, nm) && call_block_reaches_no_method_missing(c, id))
+      nt_node_set_ref(nt, id, "block", -1);
     comp_grow_node_arrays(c);
     comp_stamp_scope_from(c, mark, id);
     changed = 1;

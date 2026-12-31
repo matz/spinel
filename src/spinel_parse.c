@@ -5055,7 +5055,10 @@ static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const cha
     if (i < 64 && (w->seen_rows & (1ULL << i))) continue;
     if (drop < 0) drop = sp_pm_kwsplat_may_drop(c, w->defined);
     /* (by its shape alone: a file read later may require the library the row asks for, so sp_graph_boot decides) */
-    if (sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
+    /* (`t.index(*a, &b)` is split by the list's length, an empty one the block's form: enum_block_alone) */
+    int alone = r->family == LR_INDEX_BLOCK && c->block && c->arguments && c->arguments->arguments.size == 1 &&
+                PM_NODE_TYPE(c->arguments->arguments.nodes[0]) == PM_SPLAT_NODE;
+    if (alone || sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
       if (i < 64) w->seen_rows |= 1ULL << i;
       sp_names_add(w->s, sp_names_target_tag(r->target), r->target, strlen(r->target));
     }
@@ -5745,7 +5748,7 @@ static int sp_paths_max = SP_REQ_MAX, sp_paths_over;   /* over: some were left o
    is read: it escapes or is changed (sp_local_scan), or its write is not a
    plain statement of its scope */
 typedef struct { char *v[SP_REQ_WORDS]; int n, open, unsure, per_word, derived; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside); derived: the path reads a local made of the loop's word */
-typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; } SpReqCtx;
+typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; const SpPreFileCtx *pre; int in_bo; } SpReqCtx;
 
 static void sp_paths_free(SpPaths *k) {
   for (int i = 0; i < k->n; i++) free(k->v[i]);
@@ -5995,6 +5998,10 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
   ev.loc = loc_buf;
   ev.loc_cap = 64;
   ev.dir = x->dir;
+  /* A path can depend on the target, as in RUBY_PLATFORM.include?("darwin"). */
+  static const PevHooks constants = { sp_pre_pev_node, NULL };
+  SpPrePev st = { x->pp, x->pre, !x->in_bo, 0 };
+  if (x->pre && !x->pre->core_ops_reopened) { ev.hooks = &constants; ev.user = &st; }
   SpReads rs = { { NULL }, 0, 0 };
   pm_visit_node(arg, sp_reads_visit, &rs);
   const pm_node_list_t *words = NULL;
@@ -7235,7 +7242,7 @@ static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
     for (int i = 0; i <= pos; i++) skip |= PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
     if (skip) continue;
     if (!name) { name = cstr(n->name); dir = sp_req_dir(w->g, w->f); }
-    SpReqCtx x = { g_parser, w->stack, w->depth, dir };
+    SpReqCtx x = { g_parser, w->stack, w->depth, dir, w->pre, w->in_bo };
     SpPaths kv = { { NULL }, 0, 0 };
     SpReqArms open = { 0 };
     sp_req_all_values(&x, args->nodes[pos], &kv, &open, &g_rw.v[k].told);
@@ -7256,7 +7263,7 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
   char *dir = strdup(g->file[w->f]), *sl = dir ? strrchr(dir, '/') : NULL;
   if (!dir) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   if (sl) *sl = 0;
-  SpReqCtx x = { g_parser, w->stack, w->depth, dir };
+  SpReqCtx x = { g_parser, w->stack, w->depth, dir, w->pre, w->in_bo };
   int auto_load = sp_pm_name_is(g_parser, n->name, "autoload");
   const pm_node_t *arg = n->arguments->arguments.nodes[auto_load ? 1 : 0];
   SpPaths kv = { { NULL }, 0, 0 };

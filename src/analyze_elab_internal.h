@@ -365,7 +365,7 @@ struct LoadRecord {
   struct LrSlot *slot; int nslot, cslot, *slot_head, slot_builds;
   struct LrSlotPoint *slotp; int nslotp, cslotp; long slot_entries;
   /* lr_const_seen's and lr_const_final's facts of every written name (lr_final_index), and what they are of */
-  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed, priv; } *fin; int nfin, cfin, *fin_head;
+  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed, priv, hdr; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
   unsigned char fin_calls;   /* ...1 when a remove_const names no name the record reads: no name is final */
   unsigned char fin_priv;    /* ...1 when a private_constant/public_constant/deprecate_constant names no literal */

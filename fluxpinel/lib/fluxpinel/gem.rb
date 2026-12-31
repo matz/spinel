@@ -16,6 +16,18 @@ module Gem
     dirs.reject(&:empty?).uniq
   end
 
+  def self.dir
+    home = ENV["GEM_HOME"]
+    home.nil? || home.empty? ? default_dir : home
+  end
+
+  # Explicit gem paths and compiled programs skip the query to RubyGems.
+  def self.default_dir
+    dir = __fx_gem_roots__(true)
+    return dir unless dir.empty?
+    File.join(RbConfig::CONFIG["rubylibprefix"].to_s, "gems", RbConfig::CONFIG["ruby_version"].to_s)
+  end
+
   def self.find_files(glob, check_load_path = true)
     dirs = check_load_path ? $LOAD_PATH.dup : []
     dirs.concat(__fx_gem_lib_dirs)
@@ -27,6 +39,8 @@ module Gem
 
   # The lib directories of the gems by name, the newest version first.
   def self.__fx_gem_lib_dirs
+    locked = __fx_lock__
+    return locked.split("\n") if locked
     gems = path.flat_map do |root|
       Dir.glob("#{root}/specifications/{,default/}*.gemspec").filter_map do |spec|
         stub = __fx_gem_stub(spec)
@@ -49,6 +63,12 @@ module Gem
     raise unless File.basename(File.dirname(spec)) == "default"
   end
   private_class_method :__fx_gem_stub
+
+  # The require paths of the gem of a gemspec, for bundler/setup.
+  def self.__fx_require_paths(spec)
+    stub = File.file?(spec) && __fx_gem_stub(spec)
+    stub ? stub.split(" ", 4)[3].to_s.split("\0") : ["lib"]
+  end
 
   def self.rubygems_version = @rubygems_version ||= Version.new(VERSION)
 

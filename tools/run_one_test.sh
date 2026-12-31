@@ -41,6 +41,16 @@ okfile=$2
 # raise leaves the test to fall back to whatever it can open.
 ulimit -n 4096 2>/dev/null || true
 
+# Clang recurses into nested expressions, and a program nested a few hundred
+# deep (rescue_modifiers_nested_deep) needs more than macOS's 8 MB stack to
+# compile. The compiler alone gets it: the test runs on the usual one.
+cc_stack() {
+  case "$(ulimit -s)" in
+    unlimited) ;;
+    *) [ "$(ulimit -s)" -ge 16384 ] || ulimit -S -s 16384 2>/dev/null || true ;;
+  esac
+}
+
 TMPBASE="${TMPDIR:-/tmp}"
 TMPBASE="${TMPBASE%/}"
 tmpdir=$(mktemp -d "${TMPBASE}/spinel-test.XXXXXX") || exit 1
@@ -212,13 +222,13 @@ perl tools/test_c_metadata.pl < "$cfile" > "$tmpdir/cmeta" && \
     :
   elif [ -n "$TEST_SINGLE_INVOKE" ]; then
     # shellcheck disable=SC2086
-    $CC $CFLAGS $bigopt $SP_OV_DEFINE $mtdef -Werror $TEST_WARN_SUPPRESS $SEC_FLAGS $GEN_FLAGS $pchuse -Ilib $cextinc \
+    ( cc_stack; exec $CC $CFLAGS $bigopt $SP_OV_DEFINE $mtdef -Werror $TEST_WARN_SUPPRESS $SEC_FLAGS $GEN_FLAGS $pchuse -Ilib $cextinc \
       "$cfile" lib/sp_fiber_ext_begin.o $natobjs lib/sp_fiber_ext_end.o $rtlib lib/sp_fiber_text_end.o \
-      $TEST_LDFLAGS $PLATFORM_LIBS -lm $mtld $xlibs $GC_FLAGS -o "$bin" 2>>"$tmpdir/ccerr"
+      $TEST_LDFLAGS $PLATFORM_LIBS -lm $mtld $xlibs $GC_FLAGS -o "$bin" ) 2>>"$tmpdir/ccerr"
   else
     # shellcheck disable=SC2086
-    $CC $CFLAGS $bigopt $SP_OV_DEFINE $mtdef -Werror $TEST_WARN_SUPPRESS $SEC_FLAGS $GEN_FLAGS $pchuse -Ilib $cextinc \
-      -c "$cfile" -o "$cfile.o" 2>>"$tmpdir/ccerr" && \
+    ( cc_stack; exec $CC $CFLAGS $bigopt $SP_OV_DEFINE $mtdef -Werror $TEST_WARN_SUPPRESS $SEC_FLAGS $GEN_FLAGS $pchuse -Ilib $cextinc \
+      -c "$cfile" -o "$cfile.o" ) 2>>"$tmpdir/ccerr" && \
     $CC $CFLAGS "$cfile.o" lib/sp_fiber_ext_begin.o $natobjs lib/sp_fiber_ext_end.o $rtlib lib/sp_fiber_text_end.o \
       $TEST_LDFLAGS $PLATFORM_LIBS -lm $mtld $xlibs $GC_FLAGS -o "$bin" 2>>"$tmpdir/ccerr"
   fi

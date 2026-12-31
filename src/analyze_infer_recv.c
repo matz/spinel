@@ -2211,7 +2211,8 @@ static int infer_poly_merge_or_to_json(PolyCallCtx *p, TyKind *out) {
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&
         call_target(c, p->id, ty_object_class(rt), "to_json", CT_METHODS, NULL) < 0))) {
-    *out = (rt == TY_POLY && !an_builtin_only_p() && an_user_ret_disagrees(c, p->id, "to_json", TY_STRING))
+    *out = ((rt == TY_POLY || rt == TY_CLASS) && !an_builtin_only_p() &&
+            (an_user_ret_disagrees(c, p->id, "to_json", TY_STRING) || cplan_json_class_ret_disagrees(c, p->id)))
              ? TY_POLY : TY_STRING;
     return 1;
   }
@@ -2612,6 +2613,7 @@ static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
       { "pop",         0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "shift",       0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "insert",      1, APR_AC_ANY, APR_NO_BLOCK, TY_POLY       },
+      { "set_backtrace", 1, 1,        APR_NO_BLOCK, TY_POLY       },
       { "to_sym",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "intern",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "reduce",      0, 1,          APR_REQ_BLOCK, TY_POLY      },

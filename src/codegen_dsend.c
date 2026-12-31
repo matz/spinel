@@ -28,7 +28,6 @@
 #include "codegen_call_arms.h"
 #include "builtin_names.h"
 #include "analyze.h"
-#include "analyze_internal.h"   /* anh_*, core_method_name_any, builtin_name_arity_span */
 
 /* the row flags of lib/sp_dsend.h */
 enum { DT_F_UNDEF = 1, DT_F_GUARDED = 2, DT_F_NEEDS_SITE = 4, DT_F_ARITY = 8 };

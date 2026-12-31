@@ -1,0 +1,21 @@
+"hi from A"
+true
+false
+false
+B has no hi
+B gets Yo, has Hi: false
+"hi from B"
+:yo
+"hi from Sub"
+true
+"hi from Mod"
+false
+C
+"hi from C"
+before
+no D
+"hi from D"
+0
+1
+"hi from E"
+[]

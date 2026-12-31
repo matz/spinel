@@ -149,6 +149,9 @@ end
 # With a block, yields the io and returns the block's value; without, acts
 # as .new.
 class StringIO
+  # A call written `self.name` runs a subclass's own method, where CRuby's C
+  # calls the method; the others are the C's own work.
+
   # CRuby 4.0's stringio gem version
   VERSION = +"3.2.0" # not frozen, as in CRuby
 
@@ -159,7 +162,7 @@ class StringIO
   # (no keyword options: CRuby raises ArgumentError for them too). Here it
   # needs no require "io/console" to be present, where CRuby's needs one.
   def getch
-    getc
+    self.getc
   end
 
   # an empty one, open both ways, where CRuby's raises IOError
@@ -222,40 +225,20 @@ class StringIO
     raise NotImplementedError, "fcntl() function is unimplemented on this machine"
   end
 
-  # readpartial / sysread / read_nonblock: read(n), but EOFError at the end
-  # of the string, as CRuby's StringIO does. read_nonblock answers nil there
-  # instead when given exception: false. A given buffer is emptied at the end.
-  # Without a length (or a nil one) each reads the rest, "" at the end, as
-  # read does. Neither passes its buffer on to the other: that changed how
-  # the buffer parameter is passed, and the caller's buffer stopped seeing
-  # the replace. With a length, a given buffer keeps its own encoding, as
-  # CRuby's does, where replace alone gives it the read bytes' BINARY.
-  def readpartial(maxlen = nil, outbuf = nil)
-    if maxlen.nil?
-      s = read
-      return s unless outbuf
-      outbuf.replace(s)
-      return outbuf
-    end
-    sync   # (a frozen StringIO raises ahead of a bad length)
-    n = __read_len(maxlen)
-    raise IOError, "not opened for reading" if closed_read?
-    s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
-    if s.nil?
-      if outbuf
-        enc = outbuf.encoding
-        outbuf.replace("")
-        outbuf.force_encoding(enc)
-      end
-      raise EOFError, "end of file reached"
-    end
-    return s unless outbuf
-    enc = outbuf.encoding
-    outbuf.replace(s)
-    outbuf.force_encoding(enc)
+  # readpartial / sysread: read of the same arguments, but EOFError where it
+  # answers nil, the end of the String, as CRuby's StringIO does
+  def readpartial(*args)
+    s = self.read(*args)
+    raise EOFError, "end of file reached" if s.nil?
+    s
   end
   alias sysread readpartial
 
+  # read_nonblock: read(n), but EOFError at the end of the String, or nil
+  # there when given exception: false. A given buffer is emptied at the end.
+  # Without a length (or a nil one) it reads the rest, "" at the end, as read
+  # does. With a length, a given buffer keeps its own encoding, as CRuby's
+  # does, where replace alone gives it the read bytes' BINARY.
   def read_nonblock(maxlen, outbuf = nil, exception: true)
     if maxlen.nil?
       s = read
@@ -329,7 +312,7 @@ class StringIO
 
   # syswrite: write, of one argument (the bytes written)
   def syswrite(s)
-    write(s)
+    self.write(s)
   end
 
   # The iteration surface, plain Ruby over gets / getc / getbyte. Without a
@@ -426,13 +409,13 @@ class StringIO
   # printf: the formatted String, written; nil, as IO#printf answers
   def printf(*args)
     raise ArgumentError, "too few arguments" if args.empty?
-    write(format(*args))
+    self.write(format(*args))
     nil
   end
 
   # write_nonblock never blocks on a String: it is #write
   def write_nonblock(s, exception: true)
-    write(s)
+    self.write(s)
   end
 
   # A StringIO is always in sync

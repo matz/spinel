@@ -1,0 +1,13 @@
+[1]
+true
+{a: 1}
+true
+"abc"
+[2]
+[1]
+true
+{a: 1}
+true
+"abc"
+[2]
+undefined method 'default=' for an instance of Integer

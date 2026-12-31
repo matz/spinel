@@ -2058,6 +2058,20 @@ static int sp_rlimit_lookup(const char *name, int *id) {
   return 0;
 }
 
+/* Does `rlimit_<lower>`, an option key of spawn, name a resource of this machine (lower case only, as CRuby reads it)? */
+int sp_rlimit_option_known(const char *lower) {
+  char up[32];
+  size_t n = strlen(lower);
+  if (n == 0 || n >= sizeof up) return 0;
+  for (size_t i = 0; i < n; i++) {
+    if (lower[i] < 'a' || lower[i] > 'z') return 0;
+    up[i] = (char)(lower[i] - 'a' + 'A');
+  }
+  up[n] = 0;
+  int id;
+  return sp_rlimit_lookup(up, &id);
+}
+
 /* Process::RLIMIT_<name>, and defined?(Process::RLIMIT_<name>) */
 sp_int sp_process_rlimit_id(const char *name) {
   int id;
@@ -2895,7 +2909,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
   if (sp_file_directory(path)) {
     sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ rb_sysopen - %s", path));
   }
-  FILE *f = fopen(path, "wb");
+  FILE *f = sp_fopen_waits(path, "wb");   /* (a FIFO waits for its reader as in File.open) */
   if (!f) {
     sp_file_raise_errno("rb_sysopen", path);
     return 0;
@@ -4813,8 +4827,13 @@ sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_R
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   ssize_t w = pwrite(fd, data ? data : "", n, (off_t)off);
+  int err = errno;
   close(fd);
-  return w < 0 ? 0 : (sp_int)w;
+  if (w < 0) {
+    errno = err;
+    sp_file_raise_errno(off < 0 || err == ESPIPE ? "rb_io_seek" : "fptr_finalize_flush", path);
+  }
+  return (sp_int)w;
 }
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
   FILE *fp = sp_fopen_waits(path ? path : "", mode && mode[0] ? mode : "w");
@@ -5029,20 +5048,28 @@ static int sp_io_mode_ext_enc(const char *name);
 sp_File *sp_File_open_extra(const char *path, const char *mode, sp_oint perm, sp_int flags) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_file_path_nil(path);
   path = sp_str_keep(path);   /* (the File keeps its path: a copy of a live payload, sp_str_keep) */
   const char *m = mode && mode[0] ? mode : "r";
-  int fl = sp_io_mode_open_flags(m);   /* the grammar IO#reopen reads too (lib/sp_io.c) */
-  if (fl < 0) { sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m)); return NULL; }
-  fl |= (int)flags;
+  int base_fl = sp_io_mode_open_flags(m);   /* the grammar IO#reopen reads too (lib/sp_io.c) */
+  if (base_fl < 0) { sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m)); return NULL; }
+  int fl = base_fl | (int)flags;
   int fd = sp_open_fifo_aware(path ? path : "", fl | O_CLOEXEC, (int)(perm.nil ? 0666 : perm.v));
   if (fd < 0) sp_file_open_raise(path);
   /* fdopen reads its own mode grammar ("wx+" is write-only to it): hand it
      the access mode the flag word says, as the flags form does */
-  sp_File *f = sp_io_fdopen(fd, sp_io_fdopen_mode(fl));
+  const char *sm = sp_io_fdopen_mode(fl);
+  sp_File *f = sp_io_fdopen(fd, sm);
   f->path = sp_str_retained(path);
-  f->mode = m;
+  const char *ext = strchr(m, ':');
+  if ((fl & (O_ACCMODE | O_APPEND | O_TRUNC)) != (base_fl & (O_ACCMODE | O_APPEND | O_TRUNC))) {
+    SP_GC_ROOT(f);
+    int bin = memchr(m, 'b', ext ? (size_t)(ext - m) : strlen(m)) != NULL;
+    f->mode = sp_sprintf("%s%s%s", sm, bin ? "b" : "", ext ? ext : "");
+    sp_gc_wb((void *)f);
+  } else {
+    f->mode = m;
+  }
   f->is_file = 1;
   /* "r:utf-8": an external encoding in the mode is the handle's, whatever
      Encoding.default_external is */
-  const char *ext = strchr(m, ':');
   if (ext) {
     char eb[64];
     snprintf(eb, sizeof eb, "%.*s", (int)strcspn(ext + 1, ":"), ext + 1);
@@ -10759,7 +10786,9 @@ sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, con
   if (path) path = sp_str_keep(path);   /* (a copy of a live payload, as File.open's) */
   SP_GC_ROOT_STR(path);
   sp_File *f = sp_io_for_fd(fd, mode, autoclose);
-  if (f && path) { f->path = path; f->is_file = 1; }
+  if (!f) return f;
+  if (path) { sp_gc_wb(f); f->path = path; }
+  f->is_file = path && !path[0] ? 2 : 1;   /* 2 preserves an explicit empty path. */
   return f;
 }
 
@@ -11804,6 +11833,13 @@ const char *sp_re_sub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Pol
 /* msg: an explicit second argument overrides the SIG<name> message (only the
    Integer-signal form accepts one, matching CRuby); NULL keeps the default. */
 sp_Exception *sp_signal_exc_new_m(sp_RbVal sig, const char *msg) {SP_GC_ROOT_RBVAL(sig);SP_GC_ROOT_STR(msg);
+  /* (a number first, through to_int, a Float's too, where trap and Process.kill take none) */
+  if (sig.tag == SP_TAG_FLT) sig = sp_box_int((sp_int)sig.v.f);
+  else if (sig.tag == SP_TAG_OBJ && sig.cls_id >= 0 && sig.v.p && sp_obj_to_int_fn) {
+    int ok = 0;
+    sp_int n = sp_obj_to_int_fn((int)sig.cls_id, sig.v.p, &ok);
+    if (ok) sig = sp_box_int(n);
+  }
   if (msg && sig.tag != SP_TAG_INT)
     sp_raise_cls("ArgumentError", "wrong number of arguments");
   int no = sp_signal_resolve(sig);

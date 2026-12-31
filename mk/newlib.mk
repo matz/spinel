@@ -10,7 +10,7 @@ newlib-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	command -v $(firstword $(NEWLIB_CC)) >/dev/null 2>&1 || skip "no $(firstword $(NEWLIB_CC))"; \
 	case "$$($(NEWLIB_CC) -print-file-name=libc.a)" in /*) ;; *) skip "no newlib for $(NEWLIB_CC)";; esac; \
 	command -v $(firstword $(NEWLIB_RUN)) >/dev/null 2>&1 || skip "no $(firstword $(NEWLIB_RUN))"; \
-	tmp=$$(mktemp -d /tmp/spinel-newlib.XXXXXX); ok=1; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-newlib.XXXXXX"); ok=1; \
 	cc1() { $(NEWLIB_CC) -c $(NEWLIB_ARCH) $(COPT) -ffunction-sections -fdata-sections -Werror=implicit-function-declaration \
 	    -Ilib/regexp/shim $$1 -I"$$2" "$$3" -o "$$2/$$(echo $$3 | tr '/' '_').o" 2>"$$2/cc.err" && return; \
 	  echo "newlib-test: FAIL ($$3 did not compile)"; sed -n 1,4p "$$2/cc.err"; return 1; }; \

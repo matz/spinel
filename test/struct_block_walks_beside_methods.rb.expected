@@ -1,0 +1,140 @@
+0 sum: 9
+0 sum0: 9
+0 sum1: 10
+0 sum2: 10
+0 sum3: 18.5
+0 uniq: [[4], 2]
+0 uniq0: [4, 5]
+0 min: 5
+0 max: 4
+0 min1: [5]
+0 max0: 5
+0 each_entry: [true, [4, 5]]
+0 reverse_each: [true, [5, 4]]
+0 break: 4
+1 sum: 3
+1 sum0: 3
+1 sum1: 4
+1 sum2: 4
+1 sum3: 6.5
+1 uniq: [[3], 1]
+1 uniq0: [3]
+1 min: 3
+1 max: 3
+1 min1: [3]
+1 max0: 3
+1 each_entry: [true, [3]]
+1 reverse_each: [true, [3]]
+1 break: 3
+2 sum: 0
+2 sum0: "sum"
+2 sum1: 1
+2 sum2: "sum"
+2 sum3: 1.0
+2 uniq: [1, 1]
+2 uniq0: "uniq"
+2 min: 1
+2 max: 1
+2 min1: 0
+2 max0: "max"
+2 each_entry: [false, [1]]
+2 reverse_each: [false, [1]]
+2 break: 0
+3 sum: 14
+3 sum0: 14
+3 sum1: 15
+3 sum2: 15
+3 sum3: 28.5
+3 uniq: [[7], 2]
+3 uniq0: [7]
+3 min: 7
+3 max: 7
+3 min1: [7]
+3 max0: 7
+3 each_entry: [true, [7, 7]]
+3 reverse_each: [true, [7, 7]]
+3 break: 7
+4 sum: 1
+4 sum0: 1
+4 sum1: 2
+4 sum2: 2
+4 sum3: 2.5
+4 uniq: NoMethodError undefined method 'uniq' for an instance of Un
+4 uniq0: NoMethodError undefined method 'uniq' for an instance of Un
+4 min: 1
+4 max: 1
+4 min1: [1]
+4 max0: 1
+4 each_entry: [true, [1]]
+4 reverse_each: [true, [1]]
+4 break: 1
+5 sum: 9
+5 sum0: 9
+5 sum1: ArgumentError wrong number of arguments (given 1, expected 0)
+5 sum2: ArgumentError wrong number of arguments (given 1, expected 0)
+5 sum3: ArgumentError wrong number of arguments (given 1, expected 0)
+5 uniq: [[9], 1]
+5 uniq0: [9]
+5 min: 9
+5 max: 9
+5 min1: [9]
+5 max0: 9
+5 each_entry: [true, [9]]
+5 reverse_each: [true, [9]]
+5 break: 9
+6 sum: 1
+6 sum0: 1
+6 sum1: 2
+6 sum2: 2
+6 sum3: 2.5
+6 uniq: [[1], 0]
+6 uniq0: [1]
+6 min: 1
+6 max: 1
+6 min1: [1]
+6 max0: 1
+6 each_entry: [true, [1]]
+6 reverse_each: [true, [1]]
+6 break: 1
+7 sum: 1.0e+16
+7 sum0: 1.0e+16
+7 sum1: 1.0000000000000002e+16
+7 sum2: 1.0000000000000002e+16
+7 sum3: 2.0e+16
+7 uniq: [[0.1], 2]
+7 uniq0: [0.1, 1.0e+16]
+7 min: 1.0e+16
+7 max: 0.1
+7 min1: [1.0e+16]
+7 max0: 1.0e+16
+7 each_entry: [true, [0.1, 1.0e+16]]
+7 reverse_each: [true, [1.0e+16, 0.1]]
+7 break: 0.1
+8 sum: TypeError String can't be coerced into Integer
+8 sum0: TypeError String can't be coerced into Integer
+8 sum1: TypeError String can't be coerced into Integer
+8 sum2: TypeError String can't be coerced into Integer
+8 sum3: TypeError String can't be coerced into Float
+8 uniq: [["b"], 2]
+8 uniq0: ["b", "a"]
+8 min: "b"
+8 max: "a"
+8 min1: ["b"]
+8 max0: "b"
+8 each_entry: [true, ["b", "a"]]
+8 reverse_each: [true, ["a", "b"]]
+8 break: "b"
+9 sum: TypeError nil can't be coerced into Integer
+9 sum0: TypeError nil can't be coerced into Integer
+9 sum1: TypeError nil can't be coerced into Integer
+9 sum2: TypeError nil can't be coerced into Integer
+9 sum3: NoMethodError undefined method '*' for nil
+9 uniq: [[1], 2]
+9 uniq0: [1, nil]
+9 min: ArgumentError comparison of NilClass with 1 failed
+9 max: ArgumentError comparison of NilClass with 1 failed
+9 min1: ArgumentError comparison of NilClass with 1 failed
+9 max0: ArgumentError comparison of NilClass with 1 failed
+9 each_entry: [true, [1, nil]]
+9 reverse_each: [true, [nil, 1]]
+9 break: 1

@@ -92,9 +92,9 @@ module CextRecord
     raise Refusal, "scanner: unterminated API call"
   end
 
-  SCANNED = %w[rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+  SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
-               rb_path2class].freeze
+               rb_path2class rb_str_append rb_str_buf_append].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
@@ -117,33 +117,73 @@ module CextRecord
   # lists.
   HOST_CLOSED_API = %w[
     rb_absint_size rb_apply rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_ary_cat rb_hash_bulk_insert
+    rb_any_to_s
+    rb_absint_numwords
     rb_ary_new_from_values rb_ary_pop rb_ary_push rb_ary_store rb_ary_subseq rb_ascii8bit_encindex
+    rb_ary_dup rb_ary_freeze rb_assoc_new
+    rb_ary_resize rb_ary_delete_at
+    rb_ary_shift rb_ary_unshift rb_ary_clear
+    rb_ary_plus rb_ary_concat rb_ary_replace
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
+    rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
+    rb_check_arity rb_need_block
+    rb_class_superclass rb_mod_ancestors
     rb_check_typeddata rb_class2name rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_mod_name
+    rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
+    rb_class_name rb_class_path
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method
-    rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_codepoint_len rb_enc_find_index
+    rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
-    rb_exc_new rb_exc_new_cstr rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
+    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
+    rb_enc_mbminlen
+    rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
+    rb_enc_raise rb_enc_sprintf
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
-    rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
+    rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
-    rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_id2name rb_include_module rb_integer_pack
+    rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
+    rb_id2name rb_include_module rb_integer_pack
+    rb_hash_fetch rb_hash_delete
+    rb_hash_set_ifnone
+    rb_id2str rb_id2sym
     rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
     rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
+    rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
+    rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_freeze
+    rb_check_frozen rb_error_frozen_object rb_error_frozen
+    rb_obj_is_instance_of rb_obj_is_proc
     rb_obj_frozen_p rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
-    rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
+    rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
+    rb_str_strlen rb_str_length rb_str_offset
+    rb_proc_new
     rb_str_intern rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
+    rb_str_new_shared rb_str_new_static rb_str_subseq
+    rb_str_inspect rb_str_dump
+    rb_str_append rb_str_buf_append
+    rb_str_cmp rb_str_equal
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
+    rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
+    rb_str_times rb_str_split
+    rb_eof_error rb_loaderror
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_int2inum rb_uint2inum
+    rb_Rational rb_complex_new
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
+    rb_yield_splat rb_yield_block
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
+    ruby_scan_digits ruby_scan_hex ruby_scan_oct
+    ruby_strtod
+    ruby_malloc_size_overflow
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
-    sp_cext_int2fix sp_cext_integer_sign sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
+    sp_cext_int2fix sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
+    sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
     sp_cext_struct_get sp_cext_to_str sp_st_murmur_finish sp_st_murmur_step
   ].freeze
@@ -156,17 +196,17 @@ module CextRecord
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
     rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
-    rb_obj_class sp_cext_scanned_sym2id rb_errinfo
+    rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
   HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
-  DYNAMIC_IDS = %w[rb_to_id rb_check_id rb_sym2id].freeze
+  DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
-  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id].freeze
+  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
 
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
@@ -181,6 +221,13 @@ module CextRecord
       raise Refusal, "#{t}: taking an API function address is outside the literal scanner subset" unless tokens[i+1] == "("
       args, = arguments(tokens, i+2)
       case t
+      when "rb_exc_new_str"
+        # StringValue in the bridge can send both calls.
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1])
+      when "rb_str_append", "rb_str_buf_append"
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
         count = Integer(args[0].join, 10)
@@ -246,8 +293,8 @@ module CextRecord
       end
     end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
-    # include every @name; their receiver is intentionally boxed and polymorphic.
-    ivars.concat(names.select { |n| n.start_with?("@") })
+    # include @name but keep class variable IDs (@@name) out of the ivar list.
+    ivars.concat(names.select { |n| n.start_with?("@") && !n.start_with?("@@") })
     ivars.each do |name|
       raise Refusal, "invalid literal instance variable #{name.inspect}" unless name =~ /\A@[A-Za-z_][A-Za-z_0-9]*\z/
     end

@@ -122,18 +122,17 @@ static inline int sp_bytes_all_ascii7_small(const char *t, size_t tl){
    payload out (sp_fd_grow_inline, lib/sp_string.c), off the inlined path. */
 static inline int sp_fd_is_inline(sp_String *s){return sp_fd_base(s->data)==(char*)(s+1);}
 SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
-/* The room a growth gives: twice what it needs, so a String built by
-   appending is copied O(log n) times. An empty String's first growth by
-   SP_FD_EXACT_MIN bytes or more is a copy of a known size (`+"" << s`, a
-   buffer filled once), and gets what it needs and a little over: doubling
-   there gave a 9.1 KB copy an 18.2 KB block, where dup and
-   String.new(s) give it its size. A String that goes on growing doubles from
-   its second growth. A smaller first append keeps the doubling: it is how a
-   builder starts, and the extra growth cost a 100-piece builder 17% more
-   CPU for a few hundred bytes. */
+/* A large first append to an empty String usually copies a known size.
+   When one append more than doubles the old capacity, leave an eighth
+   spare for a suffix. Small or incremental appends keep doubling the
+   requested size so a builder takes O(log n) copies. */
 #define SP_FD_EXACT_MIN 1024
 static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
-  return (s->len == 0 && need >= SP_FD_EXACT_MIN) ? need + 16 : (need * 2) + 16;
+  if (need >= SP_FD_EXACT_MIN) {
+    if (s->len == 0) return need + 16;
+    if (need > s->cap * 2) return need + (need >> 3) + 16;
+  }
+  return (need * 2) + 16;
 }
 /* An outside payload a growth moved is not freed there: a view of its bytes
    may still be held (a root, a Hash key, a box), and the mark reads the
@@ -188,10 +187,9 @@ static inline void sp_String_init_embedded(sp_String*r){
    bytes are read into a stack copy first, for the reason sp_String_new_len
    copies before it allocates. */
 #define SP_FD_INLINE_MAX 192
-static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
-  int64_t cap=(len*2)+16;
+static inline sp_String*sp_String_new_inline_cap(const char*s,int64_t len,int64_t cap){
   size_t sz=sizeof(sp_String)+SP_FD_OVH+(size_t)cap;
-  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len(s,len);
+  if(sz>SP_FD_INLINE_MAX)return sp_String_new_len_cap(s,len,cap);
   char tmp[SP_FD_INLINE_MAX];
   memcpy(tmp,s,(size_t)len);
   sp_String*r=(sp_String*)sp_gc_alloc(sz,NULL,NULL);
@@ -201,6 +199,9 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   ((sp_str_hdr *)sp_fd_base(data))->len = (uint32_t)len;
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
+}
+static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
+  return sp_String_new_inline_cap(s,len,(len*2)+16);
 }
 /* A copy of a known size (String#b): the bytes and their NUL, rounded to a
    word, as sp_str_dup sizes dup's copy; a small one still goes inside its

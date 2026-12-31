@@ -1,0 +1,35 @@
+got
+1
+ArgumentError: bad signal type N
+TypeError: can't convert Bad to String (Bad#to_str gives Integer)
+got
+1
+got
+1
+got
+1
+got
+1
+ArgumentError: bad signal type NilClass
+ArgumentError: bad signal type Float
+ArgumentError: bad signal type N
+Proc
+got2
+1
+ArgumentError: bad signal type N
+"SIGUSR1"
+ArgumentError: bad signal type N
+"SIGTERM"
+"SIGTERM"
+"m"
+ArgumentError: bad signal type NilStr
+ArgumentError: bad signal type Int
+"DEFAULT"
+u2
+u2
+#<ArgumentError: bad signal type N>
+#<ArgumentError: bad signal type NilClass>
+#<ArgumentError: bad signal type Float>
+#<ArgumentError: bad signal type NilClass>
+#<ArgumentError: unsupported signal 'SIGFOO'>
+#<ArgumentError: bad signal type Array>

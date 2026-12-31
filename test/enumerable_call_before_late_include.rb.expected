@@ -1,0 +1,40 @@
+[1, 0, 2, 0]
+0
+[1, 0, 2, 0]
+[2, 3]
+[2]
+{true => [1], false => [2]}
+[[2], [1]]
+2
+2
+9
+false
+1
+[2, 1]
+{1 => 1, 2 => 1}
+1
+2
+Set[1, 2]
+[1]
+[2]
+self
+3
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[:late, false]
+[2]
+1

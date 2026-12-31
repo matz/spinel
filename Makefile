@@ -458,6 +458,7 @@ SPINEL_MEMBERS = \
 	analyze_elab_check \
 	analyze_elab_const \
 	analyze_elab_md \
+	analyze_empty \
 	analyze_ie \
 	analyze_infer \
 	analyze_infer_recv \
@@ -521,6 +522,7 @@ SPINEL_MEMBERS = \
 	ct_eval \
 	ct_value \
 	decide \
+	emit_types \
 	ffi_spec \
 	holder \
 	implicit_calls \
@@ -535,6 +537,7 @@ SPINEL_MEMBERS = \
 	repr \
 	sha256 \
 	sp_buf \
+	sp_diag \
 	sp_xalloc \
 	ty_traits_check \
 	types \
@@ -542,6 +545,8 @@ SPINEL_MEMBERS = \
 	value_origin \
 	value_pos
 SPINEL_OBJ = $(addprefix build/csrc/,$(addsuffix .o,$(SPINEL_MEMBERS)))
+CODEGEN_MEMBERS = $(filter codegen%,$(SPINEL_MEMBERS))
+$(foreach d,$(SPINEL_OBJ_DIRS),$(addprefix $(d)/,$(addsuffix .o,$(CODEGEN_MEMBERS)))): SPINEL_TU_FLAGS := -DSP_CODEGEN_TU
 
 build/csrc:
 	@mkdir -p build/csrc
@@ -562,7 +567,7 @@ SPINEL_DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 # them all. The rules below for spinel_parse.c, rbs_map.c and
 # re_lit_check.c carry it too.
 build/csrc/%.o: src/%.c | build/csrc
-	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) $(SPINEL_TU_FLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
 
 # Build revision, embedded in `spinel --version` (and spin's probe records).
 # cmp-guarded so only a HEAD move recompiles main.o, not every build.
@@ -787,7 +792,7 @@ define SPINEL_VARIANT_RULES
 SPINEL_VARIANT_OBJS += $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4)
 $(2)/%.o: src/%.c | build/csrc
 	@mkdir -p $(2)
-	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
+	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $$(SPINEL_TU_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
 $(2)/main.o: build/csrc/spinel_rev.h
 $(2)/codegen_util.o: build/csrc/sp_rt_names.h
 $(1): $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4) $(5) build/csrc/re_lit_check.o $$(RE_OBJ) $$(PRISM_LIB) $$(INLINE_RBS_LIBS) $$(PLATFORM_OBJ)
@@ -1392,7 +1397,7 @@ SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_
     timing-test shadow-check plan-check-test method-table-check repr-check-test arm-check-test \
     run-scale-test c-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
     process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
-    runtime-gvar-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
+    runtime-gvar-check frontend-link-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
     doctor-test bisect-test reduce-test diff-test run-test \
     $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
 ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)

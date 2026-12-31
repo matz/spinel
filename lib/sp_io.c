@@ -784,7 +784,9 @@ static int sp_io_read_locks(sp_File *f) {
   return holds;
 }
 
-static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+#define SP_IO_TIMED_OUT "Blocking operation timed out!"
+#define SP_SOCK_TIMED_OUT "Timed out waiting for IO to become readable!"
+static void sp_io_wait_deadline_as(sp_File *f, short events, double deadline, const char *timed_out) {
   SP_GC_ROOT(f);
   int fd = fileno(sp_io_use(f));
   sp_io_unuse(f);
@@ -798,14 +800,14 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
       sp_file_raise_errno("poll", "");
     double remaining = deadline < 0.0 ? -1.0 : deadline - sp_io_monotonic();
     if (deadline >= 0.0 && remaining <= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #ifdef SP_THREADS
     extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
     ready = sp_sched_wait_io_timeout_unless(fd, events, remaining, &f->closed);
     if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
       sp_raise_cls("IOError", "stream closed in another thread");
     if (!ready && deadline >= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #else
     extern void sp_Thread_pass(void);
     p.revents = 0;
@@ -813,6 +815,9 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
     sp_Thread_pass();
 #endif
   }
+}
+static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+  sp_io_wait_deadline_as(f, events, deadline, SP_IO_TIMED_OUT);
 }
 
 static void sp_io_write_wait(sp_File *f, double deadline) {
@@ -1085,6 +1090,12 @@ static void sp_io_rbuf_park(sp_File *f, int fd) {
   if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
 }
 
+static void sp_io_rbuf_fill_wait(sp_File *f, int fd, int timed) {
+  if (timed && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)))
+    sp_io_wait_deadline(f, POLLIN, sp_io_deadline(f));
+  else sp_io_rbuf_park(f, fd);
+}
+
 /* One read of a handle with own_buf, which answers EAGAIN rather than
    sleep. A socket's recv(2) says MSG_DONTWAIT itself rather than trust the
    descriptor's O_NONBLOCK, which a spawn on another thread can clear at any
@@ -1130,13 +1141,14 @@ SP_NORETURN static void sp_io_raise_read_errno(const char *sock_call) {
    buffer means more were waiting only when the read had the whole space. */
 static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {SP_GC_ROOT(f);
   int parked = 0;   /* this fill has parked */
+  int timed = !sock_call && !limit;   /* readpartial waits past IO#timeout. */
   for (;;) {
     FILE *fp = sp_io_use(f);
     int fd = fileno(fp);
     if (!parked && f->park_first && !sp_io_pending(f)) {
       if (++f->park_first_run < 16) {
         sp_io_unuse(f);
-        sp_io_rbuf_park(f, fd);
+        sp_io_rbuf_fill_wait(f, fd, timed);
         parked = 1;
         continue;
       }
@@ -1168,7 +1180,7 @@ static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    sp_io_rbuf_fill_wait(f, fd, timed);
     parked = 1;
   }
 }
@@ -1483,6 +1495,15 @@ char *sp_io_rbuf_fgets(sp_File *f, char *buf, int size) {
   return buf;
 }
 
+/* recv and recvfrom can wait for readability before the first attempt
+   or after a nonblocking read. Buffered data is consumed first. */
+static void sp_sock_recv_wait(sp_File *f, int fd) {
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)))
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), SP_SOCK_TIMED_OUT);
+  else if (fd < 0) sp_io_wait_readable(f);
+  else sp_io_rbuf_park(f, fd);
+}
+
 /* Bytes straight into buf, past rbuf, parking on EAGAIN: until n bytes
    (all) or the first that arrive, fewer only at the end of the stream. Each
    turn takes what rbuf holds first, under rlock with the read, so bytes
@@ -1517,7 +1538,8 @@ static size_t sp_io_rbuf_direct(sp_File *f, char *buf, size_t n, int all, const 
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    if (sock_call) sp_sock_recv_wait(f, fd);
+    else sp_io_rbuf_park(f, fd);
     parked = 1;
   }
   return got;
@@ -5740,7 +5762,10 @@ static const char *sp_io_rbuf_partial(sp_File *f, size_t n, int is_recv) {SP_GC_
   for (;;) {
     char *r;
     size_t got;
-    if (n > SP_IO_RBUF_MIN && !sp_io_pending(f)) {
+    /* A timed recv waits in the direct read, which knows the socket
+       timeout and takes at most n bytes. */
+    int timed = is_recv && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE));
+    if ((timed || n > SP_IO_RBUF_MIN) && !sp_io_pending(f)) {
       r = sp_str_alloc(n);
       SP_GC_ROOT_STR(r);
       got = sp_io_rbuf_direct(f, r, n, 0, is_recv ? "recvfrom(2)" : NULL);
@@ -5809,7 +5834,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
      then someone else's (#7555) */
   /* (a zero-length read still waits for the peer, as CRuby's does: a
      datagram it then takes is discarded, and a stream answers nil) */
-  sp_io_wait_readable(f);
+  sp_sock_recv_wait(f, -1);
   size_t cap = ilen > 0 ? (size_t)ilen : 1;
   char sbuf[1024];
   for (;;) {
@@ -5830,7 +5855,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
     if (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
       if (buf != sbuf) free(buf);
       sp_io_unuse(f);
-      if (e != EINTR) sp_io_rbuf_park(f, fd);
+      if (e != EINTR) sp_sock_recv_wait(f, fd);
       continue;
     }
     /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
@@ -5950,7 +5975,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     }
   }
   /* (a zero-length read waits and takes a datagram too, as sp_sock_recv) */
-  sp_io_wait_readable(f);   /* as sp_sock_recv (#7555) */
+  sp_sock_recv_wait(f, -1);
   /* the collector's memory: the park below can raise, or a Thread#raise
      can land in it, and neither comes back to free a malloc'd buffer */
   char *buf = sp_str_alloc(len > 0 ? (size_t)len : 1);
@@ -5965,7 +5990,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
      park raises IOError for a close from another thread, before fd could be
      anyone else's. */
   while (n < 0 && f->own_buf && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-    if (errno != EINTR) sp_io_rbuf_park(f, fd);
+    if (errno != EINTR) sp_sock_recv_wait(f, fd);
     fp = sp_io_try_use(f);
     if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     fd = fileno(fp);
@@ -7918,7 +7943,7 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
                  sp_sprintf("undefined method '%s' for an instance of %s", method, sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   SP_STACK_ASK(2048);
-  {
+  for (;;) {
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
     int e = errno;
@@ -7926,6 +7951,10 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
     if (fd >= 0) return fd;
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
+    if (SP_LIKELY(!SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) break;
+    /* Another acceptor can take the connection first. Retry the
+       nonblocking accept so the next wait also observes IO#timeout. */
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), SP_SOCK_TIMED_OUT);
   }
   sp_io_wait_readable_probe(f, 0);
   /* the one use that spans a park: another acceptor can take the pending

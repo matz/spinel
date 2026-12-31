@@ -50,6 +50,9 @@
  *                      parent's to close.
  *  [11] close_others - true marks unredirected descriptors past 2 close-on-exec.
  *  [12] umask        - Integer the child's umask is set to; nil keeps the parent's.
+ *  [13] the options Hash as the call gave it, when it gave one: its keys are
+ *                      checked after the redirections and the command
+ *                      (spawn_keys_check).
  *
  * An IO value in opts[0..2] is resolved to its fd by the codegen (which
  * has access to sp_File_fileno); a String value reaches the runtime
@@ -283,6 +286,11 @@ SP_TLS int sp_process_named[64], sp_process_nnamed;
    re-raises such an Errno even without exception: true and clears $?. */
 static SP_TLS int sp_spawn_redir_failed = 0;
 void sp_process_spawn_redir_clear(void) { sp_spawn_redir_failed = 0; }
+/* Set by IO.popen's own spawn (Process.__sp_popen_spawn), after its arguments ran and right before the call: that
+   spawn takes keys that are no spawn option, as CRuby's popen reads them as IO options or ignores them. The spawn
+   takes it and clears it. */
+static SP_TLS int sp_spawn_popen_marked = 0;
+void sp_process_popen_mark(void) { sp_spawn_popen_marked = 1; }
 sp_bool sp_process_system_redir_err(void) {
   if (!sp_spawn_redir_failed) return FALSE;
   sp_spawn_redir_failed = 0;
@@ -936,6 +944,20 @@ static void spawn_prepare_cmd_env(sp_RbVal cmd, sp_RbVal args_box,
   out->search_path = search_path;
 }
 
+/* CRuby's ArgumentError for the first key of spawn's options that names no option. CRuby checks each key in turn as
+   it reads the options; here it comes after the checks of the redirections, the other options' values and the
+   command, ahead of the fork. IO.popen's spawn (sp_spawn_popen_marked) takes any key. */
+const char *sp_process_option_keys_error(sp_RbVal opts);   /* lib/sp_poly_cold.c */
+static void spawn_keys_check(sp_RbVal opts_box, int owned[3], sp_spawn_cmd *c, int popen_marked) {
+  sp_PolyArray *opts = (sp_PolyArray *)opts_box.v.p;
+  if (popen_marked || opts->len < 14) return;
+  const char *msg = sp_process_option_keys_error(opts->data[13]);
+  if (!msg) return;
+  free(c->argv);
+  free(c->envp);
+  sp_process_spawn_fail(owned, "ArgumentError", msg);
+}
+
 sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
                         sp_RbVal opts_box) {
   SP_GC_ROOT_RBVAL(cmd);
@@ -943,6 +965,8 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   SP_GC_ROOT_RBVAL(opts_box);
 
   sp_spawn_redir_failed = 0;
+  int popen_marked = sp_spawn_popen_marked;
+  sp_spawn_popen_marked = 0;
   int owned[3] = { -1, -1, -1 };
   sp_spawn_opts o;
   spawn_opts_read(opts_box, &o, owned);
@@ -951,6 +975,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
 
   sp_spawn_cmd c;
   spawn_prepare_cmd_env(cmd, args_box, &o, owned, &c);
+  spawn_keys_check(opts_box, owned, &c, popen_marked);
 
 #if defined(_WIN32)
   /* posix_spawn, where there is no fork (lib/win32 answers it over
@@ -1181,6 +1206,8 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
   SP_GC_ROOT_RBVAL(args_box);
   SP_GC_ROOT_RBVAL(opts_box);
   sp_spawn_redir_failed = 0;
+  int popen_marked = sp_spawn_popen_marked;
+  sp_spawn_popen_marked = 0;
   int owned[3] = { -1, -1, -1 };
   sp_spawn_opts o;
   spawn_opts_read(opts_box, &o, owned);
@@ -1191,6 +1218,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
 #endif
   sp_spawn_cmd c;
   spawn_prepare_cmd_env(cmd, args_box, &o, owned, &c);
+  spawn_keys_check(opts_box, owned, &c, popen_marked);
   char **env_was = environ;   /* (a failure gives the environment back) */
   sp_process_give_blocking(o.in_fd, o.out_fd, o.err_fd);
   int which = 0;

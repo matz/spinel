@@ -571,10 +571,13 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     version that has the file. The lib directory joins `$LOAD_PATH`, so
     the other files of the gem load from it. For a file that no
     `lib` has, the search takes the require paths of each gem from the
-    `# stub:` line of its gemspec (`lib/concurrent-ruby`). The search reads
-    no Gemfile. A binary of `xpin compile` does not search: the
-    build finds the gems, and the binary has their files (section
-    3.3.21).
+    `# stub:` line of its gemspec (`lib/concurrent-ruby`). After a
+    `require "bundler/setup"` (`lib/bundler/setup.rb`), the search reads
+    the directories of the gems that `Gemfile.lock` names and no others.
+    It stays the last step of a require, so a library of spinel or of
+    Fluxpinel comes before a gem of the lock. A binary of `xpin compile`
+    does not search: the build finds the gems, and the binary has their
+    files (section 3.3.21).
   - Any other name is a LoadError. spinel refuses it at compile time under
     `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in
@@ -775,7 +778,8 @@ work that each call does again on each run:
   at the end of a chain pays for each comparison before it.
   `fx_fast_call` answers the commonest calls first, by the Symbol: the
   operators of two Integers or two Floats, `Integer#[]`, `==` and `===`
-  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length` and `Hash#[]`.
+  of two Symbols, `Array#[]`, `[]=`, `<<`, `size`, `length`, `Hash#[]`
+  and `String#<<` with a String argument.
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.
@@ -977,7 +981,7 @@ The archive has its spinel in `deps/spinel` and its libraries in
 
 rbenv installs Fluxpinel as a version of Ruby, as it does mruby and
 PicoRuby. RubyGems and Bundler are not a part of the install: a library
-comes as a package of spin.
+comes as a package of spin, and CRuby installs the gems of a Gemfile.
 
 - **The definition.** ruby-build reads a definition, a file of shell,
   for each version. rbenv adds the directory `share/ruby-build` of each
@@ -2907,15 +2911,21 @@ owns the socket, and gives each line to the session.
       them in C
     - a method that a builtin one is made of (an `each` of the class under a
       method of Enumerable is told: `x.each_slice(2)`)
-    - a call on the `**k` that a method takes from `**h`, which is of the
-      class of `h` in CRuby and a plain Hash here
   - Where no call names the method, the runtime checks at its own place: a
     pattern (`deconstruct`, `length` and `[]`, or `deconstruct_keys`, `key?`
     and `[]`: `sp_ext_sub_pattern`), `dig`, `inject(:+)`, `[*h]` (`to_a`) and
-    `f(&x)` (`to_proc`). `x.method(:size)` is checked as a call of `size`.
+    `f(&x)` (`to_proc`). `x.method(:size)` is checked as a call of `method`
+    and of `size`.
     A String that equals a key of a Hash or another element of an Array of
     Strings (`uniq`, `&`, `|`, `-`) is checked for `eql?`, and one in
     `["b", s].max` for `<=>`, where CRuby runs them.
+  - The keywords of `**h` alone are a copy of h, of the class of h, as in
+    CRuby (`sp_ext_sub_kwrest`), so that a call on `**k` is checked as any
+    other. An empty h is no argument, and `**k` is of its class all the same
+    (`L.kwnone`). `{ **h }` and `f(c: 1, **h)` are a plain Hash, in CRuby too. A
+    `**k` that only Symbol keys reach is a copy with no class, and the call
+    that passes `**h` is checked as in the next but one item: `**k` that is
+    kept (`@opts = k`) is an error there.
   - A String is checked where the call is, also in a parameter that only
     Strings reach: the bytes that a call reads lead back to the object
     (`sp_ext_sub_text`).

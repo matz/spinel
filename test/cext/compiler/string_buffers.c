@@ -48,7 +48,7 @@ static VALUE buffered(VALUE self) {
 static VALUE to_uint(VALUE self, VALUE n) { (void)self; return UINT2NUM(NUM2UINT(n)); }
 static VALUE to_ushort(VALUE self, VALUE n) { (void)self; return INT2NUM(NUM2USHORT(n)); }
 static VALUE to_short(VALUE self, VALUE n) { (void)self; return INT2NUM(NUM2SHORT(n)); }
-static VALUE chr(VALUE self, VALUE v) { (void)self; return INT2NUM((unsigned char)NUM2CHR(v)); }
+static VALUE chr(VALUE self, VALUE v) { (void)self; return CHR2FIX(RB_NUM2CHR(v)); }
 static VALUE quiet(VALUE self) { (void)self; rb_warning("verbose only %d", 1); return Qnil; }
 
 void Init_string_buffers(void) {

@@ -4155,8 +4155,8 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     int symarg = (sym_node >= 0) ? sym_node : argv[argc - 1];
     int rinit = (init >= 0) ? init : ((block < 0 && argc == 2) ? argv[0] : -1);
     int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp, tsy = ++g_tmp;
-    const char *boxfn = et == TY_INT ? "sp_box_int" : et == TY_FLOAT ? "sp_box_float"
-                      : et == TY_STRING ? "sp_box_str_new" : NULL;
+    const char *boxfn = et == TY_STRING ? "sp_box_str_new" : NULL;
+    int num = ty_is_int_or_float(et);
     buf_printf(b, "({ sp_%sArray *_t%d = ", k, ta); emit_expr(c, recv, b);
     /* The receiver temp has to be a GC root for the whole fold: the boxed seed
        allocates before the loop and every sp_poly_binop_sym allocates inside
@@ -4176,20 +4176,24 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     if (rinit < 0) {
       buf_printf(b, "if (_t%d > 0) _t%d = ", tn, tacc);
       char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, 0", ta);
-      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd);
+      if (num) buf_printf(b, "sp_%sArray_box_elem(_t%d, 0)", k, ta);
+      else if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd);
+      else buf_puts(b, rd);
       buf_puts(b, "; ");
     }
     buf_printf(b, "for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = sp_poly_binop_sym(_t%d, _t%d, ",
                ti, rinit < 0, ti, tn, ti, tacc, tacc, tsy);
     { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", ta, ti);
-      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd); }
+      if (num) buf_printf(b, "sp_%sArray_box_elem(_t%d, _t%d)", k, ta, ti);
+      else if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd);
+      else buf_puts(b, rd); }
     buf_printf(b, "); _t%d; })", tacc);
     return 1;
   }
   if (!op) return 0;
 
   const char *ifn = (et == TY_INT) ? int_arith_fn(op) : NULL;
-  /* bitwise ops on integers: &, |, ^, <<, >> -- use operator directly */
+  /* Shifts use the same count checks as the binary operators. */
   int int_bitop = (et == TY_INT) && !ifn &&
                   is_int_bit_op(op);
   int float_op = (et == TY_FLOAT) && is_basic_arith(op);
@@ -4219,14 +4223,25 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     { char first[96]; typed_elem_getf(first, sizeof first, rt, k, "_t%d, 0", ta); buf_printf(b, "_t%d > 0 ? %s : %s", tn, first, mt); }
     start = 1;
   }
-  buf_printf(b, "; for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = ", ti, start, ti, tn, ti, tacc);
-  if (ifn) {
-    if (is_add_sub_mul(op) &&
-        (init < 0 || int_value_plain(c, init)))
-      buf_printf(b, "(SP_MAY_NIL(_t%d) ? %s(_t%d, sp_%sArray_get(_t%d, _t%d)) : %s_nn(_t%d, sp_%sArray_get(_t%d, _t%d)))",
-                 ta, ifn, tacc, k, ta, ti, ifn, tacc, k, ta, ti);
-    else buf_printf(b, "%s(_t%d, sp_%sArray_get(_t%d, _t%d))", ifn, tacc, k, ta, ti);
+  int num = ty_is_int_or_float(et);
+  /* a first element that is nil is the accumulator: the answer when it is the
+     only one, else the operator's receiver (NilClass answers &, | and ^ with
+     true or false, which no Integer slot holds) */
+  if (start == 1 && num) {
+    buf_printf(b, "; if (_t%d > 0 && sp_%sArray_elem_nil(_t%d, 0)) { if (_t%d > 1) ", tn, k, ta, tn);
+    buf_printf(b, int_bitop && !is_shift_op(op) ? "sp_raise_nil_bitop(\"%s\")" : "sp_nil_recv(\"%s\")", op);
+    buf_printf(b, "; _t%d = 0; }", tn);
   }
+  buf_printf(b, "; for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = ", ti, start, ti, tn, ti, tacc);
+  /* the element as the operator's right operand: a nil one raises its
+     TypeError, looked for only where the Array has nil bits */
+  char opnd[192] = "";
+  if (num)
+    snprintf(opnd, sizeof opnd, "(SP_MAY_NIL(_t%d) ? %s(sp_%sArray_oget(_t%d, _t%d)) : sp_%sArray_get(_t%d, _t%d))", ta,
+             et == TY_FLOAT ? "sp_ofloat_opnd" : is_shift_op(op) ? "sp_oint_arg_of" : "sp_oint_opnd", k, ta, ti, k, ta, ti);
+  if (ifn) buf_printf(b, "%s%s(_t%d, %s)", ifn, is_add_sub_mul(op) && (init < 0 || int_value_plain(c, init)) ? "_nn" : "", tacc, opnd);
+  /* (a shift by the operator's own rules: past the word, a negative count) */
+  else if (int_bitop && is_shift_op(op)) buf_printf(b, "%s(_t%d, %s)", sp_streq(op, "<<") ? "sp_int_shl_ck" : "sp_int_shr_ck", tacc, opnd);
   /* String#+'s nil checks, inline: a nil accumulator raises NoMethodError
      and a nil element TypeError, as CRuby's do, where sp_str_concat reads a
      nil as "" */
@@ -4238,7 +4253,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
                   " sp_str_concat(_t%d, _t%d); })", te, rd, tacc, te, tacc, te);
   }
   else /* int_bitop or float direct-op */
-    buf_printf(b, "_t%d %s sp_%sArray_get(_t%d, _t%d)", tacc, op, k, ta, ti);
+    buf_printf(b, "_t%d %s %s", tacc, op, opnd);
   buf_puts(b, "; ");
   emit_seedless_fold_answer(c, id, start == 1 && oint_kind(et) ? et : TY_UNKNOWN, tn, tacc, b);
   buf_puts(b, "; })");

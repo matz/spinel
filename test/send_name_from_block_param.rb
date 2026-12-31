@@ -91,6 +91,11 @@ spelled = [:list]
 spelled &&= ["#{wid}th"]
 spelled.each { |name| Handed.new.send(name, 14) }
 
+sym = :"#{wid}th"
+[sym].each { |name| Handed.new.send(name, 15) }
+[0].map { word }.each { |name| Handed.new.send(name, 16) }
+[[0, 17]].to_h { |_, n| [word, n] }.each { |name, n| Handed.new.send(name, n) }
+
 # An iterator of the program's own may hand a value first.
 class Hash
   def each_swapped

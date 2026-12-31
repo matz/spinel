@@ -10751,11 +10751,26 @@ static int lhb_enter(NodeKind kind, int owner, const char *name, ListSide side) 
 }
 static int block_list_side_holds_built(Compiler *c, int call, int pos, int npos, int depth);
 static int list_holds_built(Compiler *c, int n, ListSide side, int depth);
-/* Is element n of a list a name no literal spells: built where it is written, or what a variable holds? */
-static int list_elem_built(Compiler *c, int n, int depth) {
-  if (subtree_builds_name_at(c->nt, n, 0, CONV_VALUE)) return 1;
+/* Does variable or constant n hold a name no literal spells? */
+static int list_var_built(Compiler *c, int n, int depth) {
   NodeKind k = n >= 0 ? nt_kind(c->nt, n) : NK_NONE;
   return (nt_is_lvar_or_ivar_read_kind(k) || nt_is_const_ref_kind(k)) && list_holds_built(c, n, LS_ALL, depth + 1);
+}
+/* Is element n of a list such a name: built where it is written, or what a variable holds? */
+static int list_elem_built(Compiler *c, int n, int depth) {
+  return subtree_builds_name_at(c->nt, n, 0, CONV_VALUE) || list_var_built(c, n, depth);
+}
+/* Does the block b of a map (to_h: of its pairs, a side of them) answer such a variable? */
+static int map_block_var_built(Compiler *c, int b, int to_h, ListSide side, int depth) {
+  const NodeTable *nt = c->nt;
+  int n = 0, body = nt_ref(nt, b, "body");
+  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  int t = st && n > 0 ? st[n - 1] : -1;
+  if (t < 0 || nt_kind(nt, t) != NK_ArrayNode) return list_var_built(c, t, depth);
+  const int *el = nt_arr(nt, t, "elements", &n);
+  for (int i = 0; i < n; i++)
+    if (!(to_h && side != LS_ALL && (i == 0) != (side == LS_KEYS)) && list_var_built(c, el[i], depth)) return 1;
+  return 0;
 }
 /* A node that reads or writes a local (1) or an instance variable (2) */
 static int list_var_kind(NodeKind k) {
@@ -10849,7 +10864,7 @@ static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
     int t = an_paren_tail(nt, n);
     return t >= 0 && t != n && list_holds_built(c, t, side, depth + 1);
   }
-  case NK_InterpolatedStringNode:   /* (the text a `split` cuts) */
+  case NK_InterpolatedStringNode: case NK_InterpolatedSymbolNode:   /* (the text a `split` cuts, the name a variable holds) */
     return 1;
   case NK_StatementsNode: {
     const int *b = nt_arr(nt, n, "body", &en);
@@ -10915,7 +10930,8 @@ static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
     int r = nt_ref(nt, n, "receiver"), b = nt_ref(nt, n, "block"), an = 0;
     if (r < 0 || !nm) return 0;
     if (node_builds_name_at(nt, n, CONV_VALUE)) return 1;   /* (the name a variable among a list's elements holds) */
-    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && str_in(nm, maps) && subtree_builds_name_at(nt, b, 0, CONV_CALL)) return 1;
+    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && str_in(nm, maps) &&
+        (subtree_builds_name_at(nt, b, 0, CONV_CALL) || map_block_var_built(c, b, sp_streq(nm, "to_h"), side, depth))) return 1;
     const int *av = nt_call_args(nt, n, &an);
     if (an == 1 && (sp_streq(nm, "+") || sp_streq(nm, "|")) && list_holds_built(c, av[0], side, depth + 1)) return 1;
     if (sp_streq(nm, "keys")) side = LS_KEYS;
@@ -15202,12 +15218,14 @@ int dedit_edit_call(Compiler *c, int id) {
      name is read where the code is written (dedit_sdef_unsupported); a
      visibility edit takes any name, as every site it may close reads the
      log by the name it calls (dedit_settle). A slice (`n[2..]`, `$1`) is
-     taken: the log reads its name as the edit runs. */
-  int computed = 0, held = c->send_slices_read;
-  c->send_slices_read = 1;
+     taken: the log reads its name as the edit runs. So is an element of a
+     list a block walks. */
+  int computed = 0, held = c->send_slices_read, held_lists = c->send_lists_read;
+  c->send_slices_read = c->send_lists_read = 1;
   for (int i = 0; i < an && !computed; i++)
     computed = !nt_is_str_or_sym_kind(nt_kind(nt, av[i])) && an_send_name_is_computed(c, av[i]);
   c->send_slices_read = held;
+  c->send_lists_read = held_lists;
   if (computed) return 0;
   return kind;
 }

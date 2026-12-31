@@ -2641,12 +2641,13 @@ const char *sp_str_delete(const char *s, const char *chars) {
 const char *sp_str_squeeze(const char *s) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("squeeze");
-  sp_str_sets_check(s, NULL, 0, 1);
+  int ascii = sp_str_ascii_name(s);
+  if (!ascii) sp_str_sets_check(s, NULL, 0, 1);
   size_t bl = sp_str_byte_len(s);
   int bin = sp_str_is_binary(s);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
   char *r;
-  if (bin || s_a7) {
+  if (bin || s_a7 || ascii) {
     size_t out_n;
     if (bl <= 1024) {
       char sb[1024];
@@ -2676,6 +2677,7 @@ const char *sp_str_squeeze(const char *s) {
       }
     }
     if (bin) sp_str_mark_binary(r);
+    else if (ascii) sp_str_apply_encoding(r, SP_STR_US_ASCII);
     if (s_a7 || out_n == 0) sp_str_mark_ascii7(r);
     return r;
   }
@@ -2719,14 +2721,29 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);
   if (SP_UNLIKELY(!s)) sp_nil_recv("squeeze");
   if (n <= 0) return sp_str_squeeze(s);
-  sp_str_sets_check(s, chars, n, 0);
+  int ascii = sp_str_ascii_name(s);
+  if (ascii) {
+    for (sp_int i = 0; i < n; i++) {
+      const char *set = chars[i];
+      if (!set || sp_str_ascii_only(set)) continue;
+      if (sp_str_ascii_name(set))
+        sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
+      if (!sp_str_ascii_only(s))
+        sp_raise_cls("Encoding::CompatibilityError", sp_str_is_binary(set)
+          ? "incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)"
+          : "incompatible character encodings: US-ASCII and UTF-8");
+      sp_str_check_valid(set);
+    }
+  } else {
+    sp_str_sets_check(s, chars, n, 0);
+  }
   int bin = sp_str_is_binary(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);
   size_t bl = sp_str_byte_len(s);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
   char *r;
-  if (bin || s_a7) {
+  if (bin || s_a7 || ascii) {
     sp_cset_multi_free(&cm);
     size_t out_n;
     if (bl <= 1024) {
@@ -2760,6 +2777,7 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
       }
     }
     if (bin) sp_str_mark_binary(r);
+    else if (ascii) sp_str_apply_encoding(r, SP_STR_US_ASCII);
     if (s_a7 || out_n == 0) sp_str_mark_ascii7(r);
     return r;
   }

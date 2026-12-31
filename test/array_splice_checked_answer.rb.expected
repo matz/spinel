@@ -1,0 +1,14 @@
+true
+[0, keep, 3]
+"can't convert Bad to Array (Bad#to_ary gives Integer)"
+[0, keep, 3]
+FrozenError
+[:keep, :bad]
+ArgumentError
+[0, parts, 3]
+[0, "a", "b", 3]
+true
+[nil, :end]
+"wrong number of arguments (given 0, expected 1)"
+"can't convert Versioned to Array (Versioned#to_ary gives Integer)"
+[nil, :end]

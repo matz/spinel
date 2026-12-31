@@ -10332,6 +10332,17 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid) {
   if (comp_ary_is_array_proper(c, cid)) return -1;
   return cplan_implied_target(c, id, op, cid, "to_ary", 0, NULL);
 }
+static int splice_site(Compiler *c, int id) {
+  return id >= 0 && is_index_assign(nt_str(c->nt, id, "name"));
+}
+/* A version entry or a conditional def can have no live arm. Like
+   a nil answer it keeps the original object, even when all actual
+   conversions return typed arrays. */
+int cplan_splice_boxed(Compiler *c, int id, int mi) {
+  if (mi < 0 || !splice_site(c, id)) return 0;
+  Scope *m = &c->scopes[mi];
+  return !ty_is_array(m->ret) || m->entry != ENTRY_NONE || cplan_conditional_entry_selector(c, mi);
+}
 /* See call_plan.h. */
 int cplan_made_to_ary(const Compiler *c, int mi) {
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
@@ -10417,7 +10428,9 @@ int cplan_to_ary_takes(Compiler *c, int k, TyKind t) {
    `instantiated`, ctor_reachable stands in), or the program's String. */
 static int cplan_to_ary_candidate(Compiler *c, int id, int op, const PolyCand *pc, int early) {
   int k = pc->cls, mi = comp_implicit_to_ary_mi(c, id, op, k);
-  if (pc->native || mi < 0 || mi != pc->mi || !cplan_conv_zero_enters(c, mi)) return -1;
+  /* A splice can reach an earlier version with different parameters.
+     ct_boxed_to_ary_classes checks the selected version's arity. */
+  if (pc->native || mi < 0 || mi != pc->mi || (!splice_site(c, id) && !cplan_conv_zero_enters(c, mi))) return -1;
   if (k == cplan_to_ary_string_class(c)) return mi;
   const ClassInfo *ci = &c->classes[k];
   return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
@@ -10484,7 +10497,14 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     if (vi < 0 && ml.kind == ML_NONE && scope_is_struct_synth(c, mi)) { vi = mi; ml.kind = ML_METHOD; }
     /* (a conditional def the record cannot place: the table's dispatch, run where its cell tells a version is defined) */
     int live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi);
-    if (vi < 0 || (ml.kind == ML_TABLE && !live) || !cplan_conv_zero_enters(c, vi)) continue;
+    /* An entry may default to the final definition before any def
+       ran. A splice in that window keeps its source. */
+    if (ml.kind == ML_ENTRY && splice_site(c, id)) live = 1;
+    if (vi < 0 || (ml.kind == ML_TABLE && !live)) continue;
+    int enters = cplan_conv_zero_enters(c, vi);
+    /* A splice raises for the selected method only when its class
+       and any live-version test actually match the value. */
+    if (!enters && (!splice_site(c, id) || c->scopes[vi].is_cmethod)) continue;
     /* (a String subclass that inherits the program's String's to_ary is that String's arm) */
     if (k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) && c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
     /* (a String subclass's to_ary has no version entry, so the plan answers its one method wherever it is asked: a value of unknown class gets the arm only where the record proves the method is there when the call runs, and a call it cannot place keeps the String, as the call did before) */
@@ -10495,7 +10515,7 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     }
     if (ans) {
       /* (an instance of a String subclass is a String box whose class the scan names: its own arm tests that, never a case of the class switches) */
-      CtaHow how = k == cplan_to_ary_string_class(c) ? CTA_KIND : comp_ary_is_str(c, k) || live ? CTA_VERSION
+      CtaHow how = !enters ? CTA_ARITY : k == cplan_to_ary_string_class(c) ? CTA_KIND : comp_ary_is_str(c, k) || live ? CTA_VERSION
                  : ml.kind == ML_ENTRY && cplan_to_ary_entry_of(c, k) == vi ? CTA_ENTRY : vi == mi ? CTA_TABLE : CTA_VERSION;
       ans[n] = (CplanToAry){ vi, how, live };
     }

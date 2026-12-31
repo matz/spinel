@@ -1917,7 +1917,9 @@ static TyKind splice_incoming_elem(Compiler *c, int id, int rhs) {
     int mi = cplan_to_ary_method(c, id, rhs, ty_object_class(t));
     if (mi >= 0 && !cplan_made_to_ary(c, mi)) {
       TyKind r = (TyKind)c->scopes[mi].ret;
-      if (r == TY_POLY_ARRAY) return TY_POLY_ARRAY;
+      /* A splice can keep the object itself, or receive elements of
+         different kinds from different versions of the conversion. */
+      if (r == TY_POLY_ARRAY || (r != TY_UNKNOWN && cplan_splice_boxed(c, id, mi))) return TY_POLY_ARRAY;
       if (ty_is_array(r)) return ty_array_elem(r);
       return TY_UNKNOWN;
     }

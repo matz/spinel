@@ -10770,25 +10770,40 @@ static void emit_splice_bounds(Compiler *c, TyKind rt, int ta, int tg,
                ta, tg, ta, tg, ta, ta);
   }
   else {
-    /* each converts after the frozen check, as CRuby's modify check runs first */
+    /* Check frozen once before the first index conversion. That
+       conversion may freeze the array, but the length and to_ary
+       still run before the splice's final modify check. */
     buf_printf(b, "sp_int _s%d = ", ta); emit_index_after_frozen(c, start_node, ta, rt, 0, b);
-    buf_printf(b, "; sp_int _l%d = ", ta); emit_index_after_frozen(c, len_node, ta, rt, 0, b);
+    buf_printf(b, "; sp_int _l%d = ", ta);
+    if (poly_index_converts(c, start_node) && poly_index_converts(c, len_node)) {
+      buf_puts(b, "sp_poly_arg_int_chk("); emit_boxed(c, len_node, b); buf_puts(b, ")");
+    }
+    else emit_index_after_frozen(c, len_node, ta, rt, 0, b);
     buf_puts(b, "; ");
   }
 }
 
-/* Scope index of an array-returning `to_ary` in rhs_ty's class chain, else -1.
+/* Scope index of a `to_ary` in rhs_ty's class chain, else -1.
    CRuby coerces a non-array splice source through to_ary (rb_ary_to_ary); the
    object itself remains the expression value. Value-type classes are excluded
    (their instances are not boxed). The plan answers it at the call op is an
    argument of. */
-int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty) {
+static int splice_converter_mi(Compiler *c, int id, int op, TyKind rhs_ty, int *checked) {
+  *checked = 0;
   if (!ty_is_object(rhs_ty)) return -1;
   int cid = ty_object_class(rhs_ty);
   if (c->classes[cid].is_value_type) return -1;
   int mi = cplan_to_ary_method(c, ic_operand_host(c, op), op, cid);
   if (mi < 0 || cplan_made_to_ary(c, mi)) return -1;
-  return ty_is_array((TyKind)c->scopes[mi].ret) ? mi : -1;
+  /* Only ordinary slice writes plan the checked call. A multiple
+     assignment binds its targets separately. */
+  *checked = cplan_splice_boxed(c, id, mi);
+  return *checked || ty_is_array(c->scopes[mi].ret) ? mi : -1;
+}
+
+int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty) {
+  int checked;
+  return splice_converter_mi(c, -1, op, rhs_ty, &checked);
 }
 
 /* The to_ary call text on a class cid object the caller holds (rooted) in
@@ -10878,7 +10893,7 @@ static void emit_boxed_to_ary_entry_test(Compiler *c, const int *ks, const Cplan
    sp_poly_ary_answer: nil keeps the object, any other non-Array is
    CRuby's TypeError. */
 void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, int n, const char *guard, const char *v, int rooted, Buf *b, int indent) {
-  int count[4] = { 0, 0, 0, 0 };
+  int count[CTA_ARITY + 1] = { 0 };
   for (int i = 0; i < n; i++) count[vs[i].how]++;
   /* (an unrooted v holds the answer through a rooted temp) */
   const char *open = rooted ? "" : "{ sp_RbVal _sp_ta = ", *close = rooted ? ";" : "; SP_GC_ROOT_RBVAL(_sp_ta); ";
@@ -10895,7 +10910,7 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
     else buf_printf(b, "%s = _sp_ta; }\n", v);
   }
   for (int i = 0; i < n; i++) {
-    if (vs[i].how != CTA_VERSION && vs[i].how != CTA_KIND) continue;
+    if (vs[i].how == CTA_TABLE || vs[i].how == CTA_ENTRY) continue;
     emit_indent(b, indent);
     /* (the program's String is no class id of the box: its kind's test, a subclass with a to_ary of its own left to its class) */
     if (vs[i].how == CTA_KIND) {
@@ -10910,10 +10925,18 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
       buf_printf(b, " && %s.v.p", v);
       /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
       if (vs[i].live) {
-        buf_puts(b, " && ");
+        buf_puts(b, " && (");
         if (!emit_implied_entry_test(c, vs[i].mi, 0, b)) buf_puts(b, "1");
+        buf_puts(b, ")");
       }
       buf_puts(b, ") ");
+    }
+    if (vs[i].how == CTA_ARITY) {
+      char msg[512];
+      call_static_arity_error(c, &c->scopes[vs[i].mi], 0, NULL, msg, sizeof msg);
+      emit_poly_arity_raise(b, msg);
+      buf_puts(b, "\n");
+      continue;
     }
     buf_printf(b, "%s%ssp_poly_ary_answer(%s, ", rooted ? v : open, rooted ? " = " : "", v);
     emit_obj_to_ary_call(c, vs[i].mi, c->scopes[vs[i].mi].class_id, v, b);
@@ -11013,14 +11036,15 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     }
   }
   int ta = ++g_tmp, ts = ++g_tmp, tg = ++g_tmp;  /* recv, src, range temps */
-  int tam = splice_to_ary_mi(c, rhs_node, rhs_ty);
+  int checked;
+  int tam = splice_converter_mi(c, id, rhs_node, rhs_ty, &checked);
   const int splice_ops[4] = { start_node, len_node, range_node, rhs_node };   /* (what can drop the receiver) */
 
   if (rt == TY_POLY_ARRAY) {
     buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, recv, b); buf_puts(b, "; ");
     emit_index_recv_root(c, rt, id, recv, splice_ops, 4, ta, 1, b);
     splice_hold_indices(c, start_node, len_node, range_node, b);
-    if (tam >= 0) {
+    if (tam >= 0 && !checked) {
       /* object RHS with to_ary: splice the coercion, yield the object */
       Buf call; memset(&call, 0, sizeof call);
       TyKind cty = emit_splice_to_ary_src(c, id, rhs_node, rhs_ty, tam, ta, b, &call);
@@ -11037,8 +11061,22 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     if (rhs_empty) buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())");
     else emit_boxed(c, rhs_node, b);
     buf_puts(b, "; ");
+    if (checked) {
+      emit_gc_root_tmp(c, TY_POLY, ts, b);
+      buf_printf(b, " if (!_t%d) sp_nil_recv(\"[]=\"); ", ta);
+    }
     emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
-    buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); _t%d; })", ta, ta, ta, ts, ts);
+    int src = ts;
+    if (checked) {
+      /* A range or a coerced index already checked frozen on entry.
+         An index conversion can itself freeze the receiver. */
+      if (range_node < 0 && !poly_index_converts(c, start_node) && !poly_index_converts(c, len_node))
+        buf_printf(b, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", ta, ta);
+      /* Keep the original as the assignment value. The boxed conversion
+         checks the selected answer and roots its own copy. */
+      src = emit_boxed_to_ary(c, id, rhs_node, ts, b, 0);
+    }
+    buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); _t%d; })", ta, ta, ta, src, ts);
     return;
   }
 
@@ -11109,7 +11147,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     else buf_printf(b, "_t%d->data", ts);
     buf_printf(b, "; _srcn%d = _t%d->len; ", ta, ts);
   }
-  else if (tam >= 0 && (TyKind)c->scopes[tam].ret != TY_POLY_ARRAY &&
+  else if (tam >= 0 && ty_is_array(c->scopes[tam].ret) && (TyKind)c->scopes[tam].ret != TY_POLY_ARRAY &&
              ty_array_elem((TyKind)c->scopes[tam].ret) == elem) {
     tam_src = 1;
     /* object RHS whose to_ary returns this element kind: splice the coerced

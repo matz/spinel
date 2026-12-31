@@ -2652,7 +2652,10 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   AnTableLv *tlv = &an_infer_caches(c)->tlv;
   int *at = table_walk_slot(tw, lv, 0);
   if (at && *at >= 0) { if (*at < tw->low) tw->low = *at; return 2; }
-  int kept = table_lv_get(tlv, lv, tw);
+  /* (a verdict kept over every table's check holds for a caller's local only: the rules that ask whether the
+     walk is in a caller, cdepth, judge a local of the setter itself, cdepth 0, otherwise; such a local is not
+     kept, and a group's first local, visited first, has the smallest cdepth of the group) */
+  int kept = tw->cdepth > 0 ? table_lv_get(tlv, lv, tw) : -1;
   if (kept >= 0) return kept;
   if (tw->depth == 64) { tw->low = -1; return 0; }
   int me = tw->nvis++, outer_low = tw->low, d0 = tw->ndeps, r0 = tw->nrefs, outer_floor = tw->dfloor;
@@ -2692,7 +2695,7 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (tw->low >= me) {
     const LocalVar *m;
     int nd = 0, nr = 0;
-    int ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tlv, tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
+    int ofs = tw->budget >= 0 && !an_pure_reads && tw->cdepth > 0 ? table_lv_deps(tlv, tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
     int rofs = ofs >= 0 ? table_lv_refs(tlv, tw->nrefs > r0 ? tw->refs + r0 : NULL, tw->nrefs - r0, &nr) : -1;
     int grp = ofs >= 0 ? table_lv_group(tlv) : -1;
     do {
@@ -2920,10 +2923,16 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
       sp_streq(mn, "initialize") || sp_streq(mn, "method_missing") || sp_streq(mn, "respond_to_missing?") ||
       sp_streq(mn, "dig") || sp_streq(mn, "eql?") || sp_streq(mn, "equal?") || sp_streq(mn, "coerce") ||
       sp_streq(mn, "initialize_copy") || sp_streq(mn, "initialize_dup") || sp_streq(mn, "initialize_clone") ||
-      sp_streq(mn, "respond_to?") || sp_streq(mn, "write") || sp_streq(mn, "call"))
+      sp_streq(mn, "respond_to?") || sp_streq(mn, "write") || sp_streq(mn, "call") ||
+      sp_streq(mn, "marshal_load") || sp_streq(mn, "_load") || sp_streq(mn, "deconstruct_keys") ||
+      sp_streq(mn, "exception") || sp_streq(mn, "const_missing") || sp_streq(mn, "inherited") ||
+      sp_streq(mn, "included") || sp_streq(mn, "extended") || sp_streq(mn, "prepended") ||
+      sp_streq(mn, "method_added") || sp_streq(mn, "singleton_method_added") || sp_streq(mn, "init_with") ||
+      sp_streq(mn, "yaml_initialize") || sp_streq(mn, "json_create"))
     /* (Ruby's own methods call these with values the program never names: Hash#dig and Array#dig a program's dig
        with what they hold, uniq, -, tally and a Hash lookup eql?, arithmetic coerce, dup and clone the copy hooks,
-       puts write, a block call) */
+       puts write, a block call, Marshal.load marshal_load and _load, pattern matching deconstruct_keys, raise
+       exception, and the class and module hooks) */
     return 0;
   int pi = -1;
   for (int i = 0; i < m->nparams; i++)

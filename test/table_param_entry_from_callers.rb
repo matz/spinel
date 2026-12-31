@@ -290,3 +290,38 @@ end
 $eql_rows.h1(0, [5, 6])
 ["xyz", EqlKey.new].uniq
 p $eql_rows.read(0), $eql_rows.read(1)
+
+# a block's local stored directly and also handed through relays: the
+# direct store's verdict is not reused for the relayed table
+class TwoTables
+  def initialize; @a = [nil] * 2; @b = [nil] * 2; end
+  def pk(i) = i + 1
+  def keep_two(i, row) = @b[i] = row
+  def h0(i, row) = keep_two(i, row)
+  def h1(i, row) = h0(i, row)
+  def fill
+    [[0, method(:pk)], [1, "xyz"]].each { |i, row| x = row; @a[i] = x; h1(i, x) }
+  end
+  def rb(i) = @b[i][i]
+end
+tt = TwoTables.new
+tt.fill
+p tt.rb(0), tt.rb(1)
+
+# a row that Marshal.load hands a program marshal_load
+class MarshalRows
+  def initialize = @t = [nil] * 2
+  def pk(i) = i + 1
+  def keep_m(i, row) = @t[i] = row
+  def m0(i, row) = keep_m(i, row)
+  def m1(i, row) = m0(i, row)
+  def read(i) = @t[i][i]
+end
+$marshal_rows = MarshalRows.new
+$marshal_rows.m1(0, $marshal_rows.method(:pk))
+class MarshalSource
+  def marshal_dump = "xyz"
+  def marshal_load(row) = $marshal_rows.m1(1, row)
+end
+Marshal.load(Marshal.dump(MarshalSource.new))
+p $marshal_rows.read(0), $marshal_rows.read(1)

@@ -19157,6 +19157,10 @@ static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const cha
   /* each_with_object delegates to each, which feeds each block result
      to a collector such as map! or gsub!. A snapshot loses that link. */
   if (blk >= 0 && is_with_object_alias(nm) && an_program_makes_collector_enum(c)) return 1;
+  /* (inject(*a) is told apart by its count first, desugar_reduce_splat_args: a block may break out of an endless one) */
+  int rac = 0;
+  const int *rav = rt == TY_ENUMERATOR && is_reduce_alias(nm) ? nt_call_args(nt, id, &rac) : NULL;
+  if (rav && nt_argv_has_splat(nt, rav, rac)) return 1;
   /* A materialized Enumerator delegates its block-driven Enumerable methods to
      its element array: `enum.map { }` -> `enum.to_a.map { }`. Index-producing
      and window-producing receivers have dedicated chain codegen -- leave them

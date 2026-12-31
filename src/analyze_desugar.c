@@ -46228,6 +46228,8 @@ int desugar_enum_walk_calls(Compiler *c) {
       continue;
     }
     if (rt != TY_ENUMERATOR && !zip0 && !range_leaving_walk(c, id)) continue;
+    /* (each count of inject(*a) has its own helper: desugar_reduce_splat_args tells them apart first) */
+    if (is_reduce_alias(nt_str(nt, id, "name")) && nt_argv_has_splat(nt, av, an)) continue;
     /* (not a Symbol's proc made a block, whose call takes a step's values
        its own way, nor a name the program gives Enumerator itself) */
     if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
@@ -52673,8 +52675,8 @@ static void copy_nscope_along(Compiler *c, int orig, int copy) {
       elsif a.length == 1 then r.inject(a[0]) { blk }
       else r.inject { blk } end)
    The block goes on the forms that take it (a seed and an operator leave it
-   unused). Over an Array, a Hash or a Range, whose inject is the builtin.
-   late: for a boxed receiver in a program with a method_missing, after the
+   unused). Over an Array, a Hash, a Range or an Enumerator, whose inject is
+   the builtin. late: for a boxed receiver in a program with a method_missing, after the
    passes that send the call as written to one (desugar_missing_splat_args). */
 static int reduce_splat_args(Compiler *c, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -52703,7 +52705,7 @@ static int reduce_splat_args(Compiler *c, int late) {
        native class's takes the name from the builtin: the poly fold emitters
        read the forms by arity as well) */
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE &&
-        (rt != TY_POLY || an_user_recv_defines_method(c, nm) || an_native_defines_method(c, nm)))
+        rt != TY_ENUMERATOR && (rt != TY_POLY || an_user_recv_defines_method(c, nm) || an_native_defines_method(c, nm)))
       continue;
     if (!late && rt == TY_POLY && iter_program_missing(c)) continue;
     int blk = nt_ref(nt, id, "block");
@@ -52759,8 +52761,15 @@ static int reduce_splat_args(Compiler *c, int late) {
     int if1 = bs_if(&b, eq1, &one, 1, &call, 1);
     int if2 = bs_if(&b, gt2, &rz, 1, &if1, 1);
     int if3 = bs_if(&b, eq2, &two, 1, &if2, 1);
-    int body[3] = { wr, wa, if3 };
-    int st = bs_stmts(&b, body, 3);
+    int body[3] = { wr, wa, if3 }, st;
+    if (nt_safe_nav(nt, call)) {
+      /* (`r&.inject(*a)`: nil answers itself, and the arguments are not run) */
+      int isnil = bs_bcall(&b, bs_read(&b, rn), "nil?", NULL, 0), nl = bs_new(&b, "NilNode");
+      if (isnil >= 0) nt_mark_builtin_call(nt, isnil);
+      int some[2] = { wr, bs_if(&b, isnil, &nl, 1, body + 1, 2) };
+      st = bs_stmts(&b, some, 2);
+    }
+    else st = bs_stmts(&b, body, 3);
     if (!b.ok || st < 0) continue;
     nt_node_set_ref(nt, id, "body", st);
     if (line > 0) {

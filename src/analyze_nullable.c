@@ -744,18 +744,24 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
     if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode || wk == NK_CallNode) &&
         index_gap_past_len(c, wv, k, depth + 1)) return 1;
   }
-  /* (a positional parameter: the arguments its calls pass, an initialize's
-     those of new) */
+  /* (a parameter: the arguments its calls pass, a keyword's by its name,
+     an initialize's those of new) */
   LocalVar *lv = scope_local(sc, nm);
   int pi = -1;
   if (lv && lv->is_param && sc->name && sc->def_node >= 0)
     for (int q = 0; q < sc->nparams; q++)
       if (sc->pnames[q] && sp_streq(sc->pnames[q], nm)) { pi = q; break; }
-  if (pi < 0 || (sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return 0;
+  int kw = pi >= 0 && callee_param_is_declared_kwarg(c, sc, nm);
+  if (pi < 0 || (!kw && ((sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)))) return 0;
   const char *cnames[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
   for (int ci = 0; ci < 2 && cnames[ci]; ci++)
     for (int id = an_calls_named_first(c, cnames[ci]); id >= 0; id = an_calls_named_next(id)) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (kw) {
+        int kwh = nt_argv_kwh(nt, av, an), a = kwh >= 0 ? ie_kwhash_value(c, kwh, nm) : -1;
+        if (index_gap_past_len(c, a, k, depth + 1)) return 1;
+        continue;
+      }
       if (pi < an && !nt_is_nonpos_arg_kind(nt_kind(nt, av[pi])) && index_gap_past_len(c, av[pi], k, depth + 1)) return 1;
     }
   return 0;
@@ -5457,6 +5463,31 @@ static int local_holds_nil_or_copies(Compiler *c, Scope *s, const char *name, in
   }
   return !seen ? 0 : nil ? 1 : 2;
 }
+
+static int mark_array_param(Compiler *c, LocalVar *p, int a) {
+  int changed = 0;
+  /* A boxed Array argument converts into the typed parameter
+     (sp_poly_as_int_array and its kin), a nil element carried as the
+     slot's nil, and nothing marks a box's elements. Only a late widening
+     makes the two differ: --int-overflow=promote boxes `[f(1), f(-1)]`
+     once f answers poly, after the copy min_by runs in took its
+     parameter's type from it, and the nil element read as an Integer. */
+  if (!(p->nullable_int_elem & NIE_MARKED) &&
+      (nullable_int_elem_expr(c, a) || infer_type(c, a) == TY_POLY_ARRAY || infer_type(c, a) == TY_POLY))
+    { p->nullable_int_elem |= NIE_MARKED; changed = 1; }
+  /* a nil some other name put into the argument's array is in the
+     parameter's: the proved loop read asks (NIE_REACH) */
+  if (!(p->nullable_int_elem & NIE_REACH) &&
+      elem_nil_reach_expr(c, a))
+    { p->nullable_int_elem |= NIE_REACH; changed = 1; }
+  /* ... and the other way: the parameter IS the caller's array, so a nil
+     the method stores into it (`def add(x, k) = x << h[k]`) is in the
+     argument's array too */
+  if (p->nullable_int_elem & NIE_STORED)
+    changed |= mark_elem_slot(c, a, nie_alias_bits(p->nullable_int_elem));
+  return changed;
+}
+
 int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -5476,25 +5507,7 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
     if (ty_is_object(p->type) && !p->obj_nilable && p->rbs_seeded && infer_type(c, a) == TY_POLY) {
       p->obj_nilable = 1; changed = 1;
     }
-    /* A boxed Array argument converts into the typed parameter
-       (sp_poly_as_int_array and its kin), a nil element carried as the
-       slot's nil, and nothing marks a box's elements. Only a late widening
-       makes the two differ: --int-overflow=promote boxes `[f(1), f(-1)]`
-       once f answers poly, after the copy min_by runs in took its
-       parameter's type from it, and the nil element read as an Integer. */
-    if ((ty_is_num_array(p->type)) && !(p->nullable_int_elem & NIE_MARKED) &&
-        (nullable_int_elem_expr(c, a) || infer_type(c, a) == TY_POLY_ARRAY || infer_type(c, a) == TY_POLY))
-      { p->nullable_int_elem |= NIE_MARKED; changed = 1; }
-    /* a nil some other name put into the argument's array is in the
-       parameter's: the proved loop read asks (NIE_REACH) */
-    if ((ty_is_num_array(p->type)) && !(p->nullable_int_elem & NIE_REACH) &&
-        elem_nil_reach_expr(c, a))
-      { p->nullable_int_elem |= NIE_REACH; changed = 1; }
-    /* ... and the other way: the parameter IS the caller's array, so a nil
-       the method stores into it (`def add(x, k) = x << h[k]`) is in the
-       argument's array too */
-    if ((ty_is_num_array(p->type)) && (p->nullable_int_elem & NIE_STORED))
-      changed |= mark_elem_slot(c, a, nie_alias_bits(p->nullable_int_elem));
+    if (ty_is_num_array(p->type)) changed |= mark_array_param(c, p, a);
     /* a mixed parameter boxes the argument's array (mark_boxed_arrays) */
     if (p->type == TY_POLY && nie_boxed_store) changed |= mark_boxed_value(c, a);
     if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
@@ -5518,6 +5531,16 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
     const char *pk = m->pnames[k];
     LocalVar *p = pk ? scope_local(m, pk) : NULL;
     if (!p || !callee_param_is_declared_kwarg(c, m, pk)) continue;
+    if (ty_is_num_array(p->type)) {
+      int a = ie_kwhash_value(c, kwh, lv_wname(nt, p));
+      if (a >= 0) changed |= mark_array_param(c, p, a);
+      continue;
+    }
+    if (p->type == TY_POLY) {
+      int a = ie_kwhash_value(c, kwh, lv_wname(nt, p));
+      if (a >= 0 && nie_boxed_store) changed |= mark_boxed_value(c, a);
+      continue;
+    }
     if (ty_is_object(p->type)) {
       if (!p->obj_nilable && obj_nil_arg(c, ie_kwhash_value(c, kwh, lv_wname(c->nt, p)))) { p->obj_nilable = 1; changed = 1; }
       continue;

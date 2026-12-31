@@ -1353,9 +1353,12 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
-  /* the feature path now names this file: an earlier file that the same
-     path named (a link pointed elsewhere then) is no longer held by it */
-  for (int i = 0; i < L.nsources; i++) {
+  /* A link can be retargeted or replaced by a regular file. Until a
+     feature has a path different from its real path, no earlier source
+     can have the same feature path and a different real path. */
+  static int linked;
+  if (s->path != s->real && strcmp(s->path, s->real)) linked = 1;
+  for (int i = 0; linked && i < L.nsources; i++) {
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }

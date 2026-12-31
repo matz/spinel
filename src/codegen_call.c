@@ -26800,7 +26800,10 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
          setter is the value's), its value otherwise */
       /* and the slot's assigned flag, where the program asks defined? */
       Buf setf; memset(&setf, 0, sizeof setf);
-      if (civ_defined_probed(c, ivn)) buf_printf(&setf, " civ_%s_%s__set = 1;", cn, iv_c(base));
+      char mk[256];
+      const char *mark = civ_set_mark(c, ci, ivn, mk, sizeof mk);
+      if (mark) buf_printf(&setf, " %s", mark);
+      if (mark != mk) free((char *)mark);
       const char *sf = setf.p ? setf.p : "";
       if (ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, ci, ivi)) {
         int tv = ++g_tmp;

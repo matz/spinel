@@ -2271,6 +2271,9 @@ the same state, and `remove_instance_variable` clears it.
 The reflection methods answer for main's instance variables as well, called
 with no receiver or on `self`, at the top level or in a `def` there:
 `instance_variables` lists them in the order they were assigned.
+A class or module lists its own the same way, named, on `self` or held in a
+variable beside other values. A builtin class's (`class String; @s = 1; end`)
+are not listed.
 
 Spinel's instance variables are C struct fields, pre-filled with their type's
 nil representation. A field `initialize` always assigns before anything can

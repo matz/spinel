@@ -4339,6 +4339,9 @@ static int conv_mm_wanted(Compiler *c) {
   for (int i = 0; kernel[i]; i++) if (an_calls_named_first(c, kernel[i]) >= 0) return 1;
   for (int i = 0; conv_mm_names[i]; i++)
     if (!sp_streq(conv_mm_names[i], "to_sym") && an_calls_named_first(c, conv_mm_names[i]) >= 0) return 1;
+  /* (an implicit conversion, by a name the program spells, as its method_missing compares it) */
+  static const char *const implicit[] = { "to_int", "to_str", NULL };
+  for (int i = 0; implicit[i]; i++) if (an_prog_symbol_name(implicit[i]) || an_prog_string_name(implicit[i])) return 1;
   if (warn_category_may_convert(c)) return 1;
   if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) {
     for (int i = 0; hash[i]; i++) if (an_calls_named_first(c, hash[i]) >= 0) return 1;

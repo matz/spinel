@@ -92,3 +92,31 @@ sleep(0.001) until CxlSample.waiting?
 thread.kill
 thread.join
 raise 'process unblock skipped ensure' unless ensured
+
+ready = Queue.new
+thread = Thread.new do
+  begin
+    CxlSample.check_interrupts { ready << true }
+  rescue RuntimeError => error
+    error.message == 'interrupt in C'
+  end
+end
+ready.pop
+CxlSample.schedule
+thread.raise(RuntimeError, 'interrupt in C')
+raise 'interrupt check did not raise' unless thread.value
+raise 'lost extension lock' unless CxlSample.serialized == 1
+
+log = []
+begin
+  Thread.handle_interrupt(RuntimeError => :on_blocking) do
+    target = Thread.current
+    Thread.new { target.raise(RuntimeError, 'deferred') }
+    Thread.pass until Thread.pending_interrupt?
+    CxlSample.schedule
+    log << 'returned'
+  end
+rescue RuntimeError => error
+  log << error.message
+end
+raise 'schedule delivered a deferred raise' unless log == ['returned', 'deferred']

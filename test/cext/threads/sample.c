@@ -58,6 +58,20 @@ static VALUE wait_process(VALUE self) {
     (void)self;rb_thread_call_without_gvl(io_wait_native,NULL,RUBY_UBF_PROCESS,NULL);
     return Qnil;
 }
+static VALUE schedule(VALUE self) {
+    (void)self;
+    rb_thread_schedule();
+    return Qtrue;
+}
+static VALUE check_interrupts(VALUE self) {
+    (void)self;
+    rb_yield(Qnil);
+    for (int i = 0; i < 2000; ++i) {
+        poll(NULL, 0, 1);
+        rb_thread_check_ints();
+    }
+    return Qfalse;
+}
 static VALUE wait_select(VALUE self) {
     (void)self;__atomic_store_n(&waiting,1,__ATOMIC_RELEASE);
     rb_thread_fd_select(0,NULL,NULL,NULL,NULL);
@@ -135,6 +149,8 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "gc_callbacks", gc_callbacks, 0);
     rb_define_singleton_method(module, "protected_callback", protected_callback, 0);
     rb_define_singleton_method(module, "wait_interrupt", wait_interrupt, 0);
+    rb_define_singleton_method(module, "schedule", schedule, 0);
+    rb_define_singleton_method(module, "check_interrupts", check_interrupts, 0);
     rb_define_singleton_method(module, "wait_select", wait_select, 0);
     rb_define_singleton_method(module, "wait_io", wait_io, 0);
     rb_define_singleton_method(module, "wait_process", wait_process, 0);

@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_sched.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -65,6 +66,8 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
                                  int argc, const sp_RbVal *args, sp_Proc *block,
                                  sp_int *raw) {
 #ifdef SP_THREADS
+    /* (a full handler stack raises here, while the lock is still held) */
+    sp_exc_check_room();
     unsigned depth = sp_cext_lock_suspend();
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -91,6 +94,44 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_exc_disarm(); sp_cext_lock_resume(depth);
 #endif
     return result;
+}
+
+extern volatile int sp_sig_pending_flag;
+extern void sp_sig_after_wait(void);
+static void thread_turn(int schedule) {
+    int waiting = sp_cext_lock_waiters();
+    if (!schedule && !waiting && !SP_SAFEPOINT_POLL() &&
+        !SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) return;
+
+    /* (a full handler stack raises here, while the lock is still held) */
+    sp_exc_check_room();
+    unsigned depth = sp_cext_lock_suspend();
+    const int roots = sp_gc_nroots;
+    jmp_buf frame;
+    if (setjmp(frame) != 0) {
+        CextExit left = cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots = roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    sp_sig_after_wait();
+    if (SP_SAFEPOINT_POLL()) sp_safepoint();
+    if (schedule) sp_Thread_pass();
+    /* Give a native waiter time to acquire the extension lock. */
+#ifdef SP_THREADS
+    for (int i = 0; i < 20 && waiting && sp_cext_lock_waiters() >= waiting; ++i)
+        nanosleep(&(struct timespec){.tv_nsec = 50000}, NULL);
+#endif
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+}
+void rb_thread_check_ints(void) {
+    thread_turn(0);
+    sp_fiber_fire_inject_if_pending();
+}
+void rb_thread_schedule(void) {
+    thread_turn(1);
+    sp_fiber_fire_inject_at_check();
 }
 
 static const char *class_name(VALUE v) {
@@ -878,6 +919,7 @@ VALUE rb_str_plus(VALUE a,VALUE b) { return sp_cext_value(sp_cext_str_plus(sp_ce
 int rb_str_cmp(VALUE a,VALUE b) { return sp_str_cmp_bytes(RSTRING_PTR(a),RSTRING_PTR(b)); }
 extern sp_bool sp_poly_str_eq_other(sp_RbVal,sp_RbVal);
 static sp_bool str_equal_other_unlocked(sp_RbVal a,sp_RbVal b) {
+    sp_exc_check_room();
     unsigned depth=sp_cext_lock_suspend();
     const int roots=sp_gc_nroots;
     jmp_buf frame;
@@ -2108,6 +2150,8 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
     const int entry_roots = sp_gc_nroots;
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
+    /* (a full handler stack raises before the lock is taken) */
+    sp_exc_check_room();
     sp_cext_lock();
     /* no exception is in flight where Ruby calls a C method: rb_errinfo()
        answers nil, as CRuby's does once a rescue is done, rather than the

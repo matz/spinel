@@ -481,6 +481,45 @@ static sp_RbVal fx_spawn_opts_keys(sp_RbVal opts) {
   return hv;
 }
 
+static int fx_redirect_to_io_candidate(sp_RbVal key, sp_RbVal value) {
+  if ((value.tag != SP_TAG_OBJ && value.tag != SP_TAG_CLASS) || fx_is_io(value) || fx_is_string(value) || sp_rbval_is_array(value)) return 0;
+  if (key.tag == SP_TAG_INT || fx_is_io(key) || sp_rbval_is_array(key)) return 1;
+  return key.tag == SP_TAG_SYM && (key.v.i == (sp_int)sp_sym_intern("in") ||
+                                  key.v.i == (sp_int)sp_sym_intern("out") ||
+                                  key.v.i == (sp_int)sp_sym_intern("err"));
+}
+
+/* Convert redirect targets before opening any descriptors. Keep a copy
+   of the options when calling to_io, which can run Ruby code. */
+static sp_RbVal fx_spawn_redirects_to_io(sp_RbVal opts) {
+  if (opts.tag == SP_TAG_NIL) return opts;
+  SP_GC_ROOT_RBVAL(opts);
+  sp_int n = sp_poly_length(opts), first = 0;
+  sp_RbVal key, value;
+  for (; first < n; first++) {
+    sp_poly_hash_pair(opts, first, &key, &value);
+    if (fx_redirect_to_io_candidate(key, value)) break;
+  }
+  if (first == n) return opts;
+
+  sp_PolyPolyHash *copy = sp_PolyPolyHash_new();
+  SP_GC_ROOT(copy);
+  sp_RbVal normalized = sp_box_obj(copy, SP_BUILTIN_POLY_POLY_HASH);
+  for (sp_int j = 0; j < n; j++) {
+    sp_poly_hash_pair(opts, j, &key, &value);
+    sp_PolyPolyHash_set(copy, key, value);
+  }
+  for (sp_int j = first; j < n; j++) {
+    sp_poly_hash_pair(normalized, j, &key, &value);
+    if (!fx_redirect_to_io_candidate(key, value)) continue;
+    sp_RbVal io = fx_try_convert_by(value, "to_io", "IO", fx_is_io);
+    SP_GC_ROOT_RBVAL(io);
+    if (io.tag == SP_TAG_NIL) sp_raise_cls("ArgumentError", "wrong exec redirect action");
+    sp_PolyPolyHash_set(copy, key, io);
+  }
+  return normalized;
+}
+
 static void fx_spawn_dup_floor_note(sp_int fd) {
   if (fd <= 2 || fd >= 0x7fffffff) return;
   if (fd >= sp_process_dup_floor) sp_process_dup_floor = (int)fd + 1;
@@ -587,6 +626,7 @@ static sp_int fx_spawn(int argc, sp_RbVal *argv) {
   if (fx_opts_hash(argc, argv)) opts = argv[--argc];
   if (argc >= 1 && fx_is_hash(argv[0])) { env = argv[0]; argv++; argc--; }
   if (argc < 1) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1+)");
+  opts = fx_spawn_redirects_to_io(opts);
   int fds = fx_spawn_has_fds(opts);
   if (fds) fx_exec_opts_check(opts, "spawn");
   else if (opts.tag != SP_TAG_NIL) fx_spawn_opts_check(opts);
@@ -634,6 +674,20 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     fx_spawn_opts_known(argv[argc - 1], 1);
     sp_RbVal e = fx_opt_get(argv[argc - 1], "exception");
     raise_on = e.tag != SP_TAG_NIL && !(e.tag == SP_TAG_BOOL && !e.v.i);
+  }
+  /* to_io runs before the try: its SystemCallError is not a failed launch.
+     The converted options go in a copy of the arguments. */
+  sp_PolyArray *args = NULL;
+  SP_GC_ROOT(args);
+  if (fx_opts_hash(argc, argv)) {
+    sp_RbVal opts = fx_spawn_redirects_to_io(argv[argc - 1]);
+    SP_GC_ROOT_RBVAL(opts);
+    if (opts.v.p != argv[argc - 1].v.p) {
+      args = sp_PolyArray_new();
+      for (int j = 0; j < argc - 1; j++) sp_PolyArray_push(args, argv[j]);
+      sp_PolyArray_push(args, opts);
+      argv = args->data;
+    }
   }
   sp_int pid = -1;
   sp_process_spawn_redir_clear();
@@ -1042,6 +1096,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     if (argc >= 1 && fx_is_hash(argv[0])) { env = argv[0]; argv++; argc--; }
     if (argc < 1) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1+)");
     fx_spawn_opts_known(opts, 0);
+    opts = fx_spawn_redirects_to_io(opts);
     if (opts.tag != SP_TAG_NIL) fx_exec_opts_check(opts, "exec");
     sp_PolyArray *args = sp_PolyArray_new();
     SP_GC_ROOT(args);

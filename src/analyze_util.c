@@ -5864,6 +5864,13 @@ static int yvt_kept_other(Compiler *c, int cid, int mi, int mi_init) {
   return au && !mi_init && cid < au->yci.cap && au->yci.stamp[cid] == au->yci.gen && infer_memo_usable() &&
          infer_memo_edits(c) == au->yci.edits && au->yci.ans[cid] != mi;
 }
+/* The class a bare `new` in a class method builds, or one below it: the method's own. -1 for any other call, one in a
+   block run on another self (instance_eval) included. */
+static int yvt_bare_new_class(Compiler *c, int cid) {
+  if (nt_ref(c->nt, cid, "receiver") >= 0 || ie_class_of(c, cid) >= 0 || ie_rebound_node(c, cid)) return -1;
+  Scope *cs = comp_scope_of(c, cid);
+  return cs && cs->is_cmethod ? cs->class_id : -1;
+}
 static int yvt_callee_index_scan(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
@@ -5893,6 +5900,11 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
        Missed here, T.twice's return was typed from no block at all, so
        `n = twice { 2 }` under `include T` typed nil */
     if (rmi < 0 && cn) rmi = call_target(c, cid, -1, cn, CT_INCLUDED, NULL);
+    /* a class method's bare `new { block }`, as `Klass.new { block }` below */
+    if (rmi < 0 && is_new_name(cn)) {
+      int k = yvt_bare_new_class(c, cid);
+      if (k >= 0) rmi = cplan_hook_target(c, cid, k, "initialize", NULL);
+    }
   }
   else {
     TyKind crt = infer_type(c, crecv);
@@ -5985,7 +5997,13 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
   int crecv = nt_ref(nt, cid, "receiver");
-  if (!cn || !sp_streq(cn, "new") || crecv < 0 || nt_ref(nt, cid, "block") < 0) return 0;
+  if (!cn || !sp_streq(cn, "new") || nt_ref(nt, cid, "block") < 0) return 0;
+  /* (a bare one in a class method that runs for a subclass runs the subclass's initialize) */
+  if (crecv < 0) {
+    int k = yvt_bare_new_class(c, cid);
+    return k >= 0 && c->scopes[mi].class_id != k && is_descendant(c, c->scopes[mi].class_id, k) &&
+           cplan_cmethod_may_run_on(c, comp_scope_of(c, cid), c->scopes[mi].class_id);
+  }
   NodeKind rk = nt_kind(nt, crecv);
   if (nt_is_const_ref_kind(rk)) return 0;
   TyKind rt = infer_type(c, crecv);

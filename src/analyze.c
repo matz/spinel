@@ -28117,8 +28117,13 @@ static int bo_convert(NodeTable *nt, int e) {
   return un;
 }
 
+/* Does a `defined?` ask about node id, in parentheses (`defined?((super(a, &f)))`) or as a receiver too? */
 static int bo_in_defined(const NodeTable *nt, int id) {
-  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) return 1;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d)
+    for (int v = nt_paren_single(nt, nt_ref(nt, d, "value")); v >= 0; v = nt_paren_single(nt, nt_ref(nt, v, "receiver"))) {
+      if (v == id) return 1;
+      if (nt_kind(nt, v) != NK_CallNode) break;
+    }
   return 0;
 }
 

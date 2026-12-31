@@ -12756,9 +12756,9 @@ sp_int sp_poly_to_i_meth(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) sp_raise_nomethod(sp_nomethod_msg("to_i", v));
   /* IO#to_i is its file descriptor, as the typed call answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_File_fileno((sp_File *)v.v.p);
-  /* true, false, a Symbol, an Array, a Hash and a Range have no #to_i: the
+  /* true, false, a Symbol, a Class or Module, an Array, a Hash and a Range have no #to_i: the
      conversion below answered 1, 0 or the Symbol's id where CRuby raises */
-  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM ||
+  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM || v.tag == SP_TAG_CLASS ||
       (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
                                v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
                                v.cls_id == SP_BUILTIN_STR_RANGE)))

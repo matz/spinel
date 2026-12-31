@@ -12,3 +12,7 @@ wrong number of arguments (given 2, expected 1)
 [2, 4]
 6
 [[2, 3, 4], [-1, -2, -3]]
+[12, 13]
+12
+nil
+[2, 4]

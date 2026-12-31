@@ -42,3 +42,13 @@ class Scale
   end
 end
 p Scale.new.go
+
+# a block argument of the source's is no stage's, and another name's nil is not this one's
+def items(&b) = [1, 2].map(&b)
+ten = proc { |x| x + 10 }
+u = items(&ten).lazy.map { |x| x + 1 }
+p u.to_a, u.first
+vsvjmzsjzyz = nil
+vawrvmzehpn = proc { |x| x * 2 }
+v = [1, 2].lazy.map(&vawrvmzehpn)
+p vsvjmzsjzyz, v.to_a

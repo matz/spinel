@@ -9873,7 +9873,7 @@ static int lazy_nil_leaf(const VpLeaf *leaf, void *ud) {
 static int lazy_name_wrote_nil(Compiler *c, Scope *s, const char *nm, int depth) {
   LazyNilLeaf a = { c, s, 0, depth };
   for (int w = nm ? comp_lvw_first(c, nm) : -1; w >= 0 && !a.hit; w = comp_lvw_next(c, w))
-    if (comp_scope_of(c, w) == s) for_each_value_position(c->nt, nt_ref(c->nt, w, "value"), VP_AND_LEFT | VP_WRITES | VPS_ALL, lazy_nil_leaf, &a);
+    if (comp_scope_of(c, w) == s && sp_streq(nt_str(c->nt, w, "name"), nm)) for_each_value_position(c->nt, nt_ref(c->nt, w, "value"), VP_AND_LEFT | VP_WRITES | VPS_ALL, lazy_nil_leaf, &a);
   return a.hit;
 }
 /* May local write w run again once stage id's chain is built: 1 in a loop, or a block that holds id too; 2 in a block
@@ -9917,7 +9917,8 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple) {
   const char *nm = k == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
   if (nm) {
     int writes = 0, one = -1;
-    for (int w = comp_lvw_first(c, nm); w >= 0; w = comp_lvw_next(c, w)) if (comp_scope_of(c, w) == s) { writes++; one = w; }
+    for (int w = comp_lvw_first(c, nm); w >= 0; w = comp_lvw_next(c, w))
+      if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), nm)) { writes++; one = w; }
     const LocalVar *lv = scope_local(s, nm);
     int again = writes == 1 && !(lv && lv->is_param) ? lazy_write_again(c, one, id) : 2;
     if (writes == 0 || !again) return ex;
@@ -10054,6 +10055,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
        one-parameter transforms, scan and match, and for a fold from an initial value on any but an Array,
        whose emitter takes it */
     if (!(ext == TY_PROC || (meth && ext == TY_METHOD) || (lazyp && ext == TY_POLY))) continue;
+    /* (a to_proc of the program's runs once, as the stage is called: the block below would run it for each item) */
+    if (lazyp && ext == TY_POLY && an_scopes_named_first(c, "to_proc") >= 0) continue;
     /* (a Method held under a name may be nil, where scan without a block answers its Array: left as it is) */
     if (iterp && ext == TY_METHOD && !(exk == NK_CallNode && exty && sp_streq(nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "", "method"))) continue;
     /* the method's own `&b` handed on is nil when its caller gave no block,

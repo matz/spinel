@@ -2395,6 +2395,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     /* (a stage's `&pr` that desugar_reduce_proc_arg left has no body to fuse: it would be passed over) */
     for (int s = v; s >= 0 && nt_kind(c->nt, s) == NK_CallNode; s = nt_ref(c->nt, s, "receiver")) {
       int sb = nt_ref(c->nt, s, "block");
+      if (sb < 0 && nt_name_is(c->nt, s, SYM_LAZY)) break;   /* (the source's calls are no stages) */
       if (sb >= 0 && nt_kind(c->nt, sb) == NK_BlockArgumentNode && nt_kind(c->nt, nt_ref(c->nt, sb, "expression")) != NK_SymbolNode)
         unsupported(c, s, "a lazy chain held in a local with a stage given this block argument (it may be nil, or "
                           "written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force "

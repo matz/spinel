@@ -1,0 +1,7 @@
+[1, 2]
+true
+[9, 2]
+[3, 10]
+true
+[3, 20]
+[:struct, NoMethodError]

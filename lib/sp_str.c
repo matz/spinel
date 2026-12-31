@@ -289,7 +289,13 @@ sp_int sp_str_field_count(const char*s,const char*sep){
    holder of the same pointer. */
 static inline char *sp_str_bin_from(char *r, const char *a) {
   if (a && sp_str_is_binary(a)) sp_str_mark_binary(r);
+  else if (sp_str_ascii_name(a)) sp_str_apply_encoding(r, SP_STR_US_ASCII);
   return r;
+}
+
+static const char *sp_str_empty_slice(const char *s) {
+  if (sp_str_is_binary(s)) return sp_str_empty_binary();
+  return sp_str_ascii_name(s) ? sp_str_substr(s, 0, 0) : sp_str_empty;
 }
 
 /* The error two Strings with high bytes in different encodings raise when
@@ -562,10 +568,18 @@ sp_bool sp_str_include(const char*s,const char*sub){if(!sub)sp_raise_cls("TypeEr
 sp_bool sp_str_start_with(const char*s,const char*p){if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("start_with?");size_t lp=sp_str_byte_len(p),ls=sp_str_byte_len(s);return lp<=ls&&sp_str_split_at_char(s,lp,ls)&&memcmp(s,p,lp)==0;}
 sp_bool sp_str_end_with(const char*s,const char*suf){if(!suf)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("end_with?");size_t ls=sp_str_byte_len(s),lsuf=sp_str_byte_len(suf);/* byte-exact: a NUL is a byte, not the end (#4527) */if(lsuf>ls)return FALSE;return sp_str_split_at_char(s,ls-lsuf,ls)&&memcmp(s+ls-lsuf,suf,lsuf)==0;}
 /* partition: [before, sep, after] at the first sep; no match -> [s, "", ""]. */
+static void sp_str_check_compatible_encoding(const char *s, const char *other) {
+  int binary = sp_str_is_binary(s);
+  if (binary != sp_str_is_binary(other) && !sp_str_ascii_only(other) && !sp_str_ascii_only(s))
+    sp_raise_cls("Encoding::CompatibilityError", binary
+      ? "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+      : "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
+}
 /* partition: [before, sep, after] at the first sep; no match -> [s, "", ""]. */
 sp_StrArray *sp_str_partition(const char *s, const char *sep) {
   if (!s) sp_nil_recv("partition");
   if (!sep) sp_raise_cls("TypeError", "wrong argument type nil (expected Regexp)");
+  sp_str_check_compatible_encoding(s, sep);
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(sep);
   sp_StrArray *r = sp_StrArray_new();
   SP_GC_ROOT(r);   /* keep r (and its pushed slices) live across the byteslice allocs */
@@ -573,7 +587,7 @@ sp_StrArray *sp_str_partition(const char *s, const char *sep) {
      subject, so partitioning on one found nothing and answered ["", "", s] */
   sp_int bl = (sp_int)sp_str_byte_len(s), sl = (sp_int)sp_str_byte_len(sep);
   const char *f = sl > 0 ? sp_bytestr(s, (size_t)bl, sep, (size_t)sl) : s;
-  if (!f) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); return r; }
+  if (!f) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); return r; }
   sp_int pre = (sp_int)(f - s);
   sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, 0, pre)));
   /* (one representation: the separator found is the argument itself, as
@@ -586,12 +600,13 @@ sp_StrArray *sp_str_partition(const char *s, const char *sep) {
 sp_StrArray *sp_str_rpartition(const char *s, const char *sep) {
   if (!s) sp_nil_recv("rpartition");
   if (!sep) sp_raise_cls("TypeError", "wrong argument type nil (expected Regexp)");
+  sp_str_check_compatible_encoding(s, sep);
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(sep);
   sp_StrArray *r = sp_StrArray_new();
   SP_GC_ROOT(r);   /* keep r (and its pushed slices) live across the byteslice allocs */
   sp_int bl = (sp_int)sp_str_byte_len(s), sl = (sp_int)sp_str_byte_len(sep);
   const char *last = sp_rbytestr(s, (size_t)bl, sep, (size_t)sl);
-  if (!last) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); return r; }
+  if (!last) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_empty_like(s))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); return r; }
   sp_int pre = (sp_int)(last - s);
   sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, 0, pre)));
   /* (one representation: the separator found is the argument itself, as
@@ -599,13 +614,6 @@ sp_StrArray *sp_str_rpartition(const char *s, const char *sep) {
   sp_StrArray_push_e(r, sp_String_new_shared(sep));
   sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, pre + sl, bl - pre - sl)));
   return r;
-}
-static void sp_str_check_compatible_encoding(const char *s, const char *other) {
-  int binary = sp_str_is_binary(s);
-  if (binary != sp_str_is_binary(other) && !sp_str_ascii_only(other) && !sp_str_ascii_only(s))
-    sp_raise_cls("Encoding::CompatibilityError", binary
-      ? "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
-      : "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
 }
 sp_String *sp_str_slice_key(const char *s, const char *key) {
   if (!s) sp_nil_recv("[]");
@@ -658,7 +666,7 @@ sp_StrArray*sp_str_lines(const char*s){SP_GC_ROOT_STR(s);sp_StrArray*a=sp_StrArr
 /* String#byteslice(start,len): byte-indexed (unlike the char-indexed
    sp_str_sub_range). Negative start counts back from the byte length.
    Out-of-range yields the empty string rather than CRuby nil. */
-const char*sp_str_byteslice(const char*s,sp_int start,sp_int len){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("byteslice");sp_int bl=(sp_int)sp_str_byte_len(s);if(start<0)start+=bl;if(start<0||start>bl||len<0){return NULL;/* out of range -> nil (#2333) */}if(len>bl-start)len=bl-start;if(len<=0){return sp_str_is_binary(s)?sp_str_empty_binary():&("\xff" "")[1];}char*r=sp_str_alloc_raw(len+1);memcpy(r,s+start,len);r[len]=0;sp_str_set_len(r,(size_t)len);if(sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_from(r,s);}
+const char*sp_str_byteslice(const char*s,sp_int start,sp_int len){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("byteslice");sp_int bl=(sp_int)sp_str_byte_len(s);if(start<0)start+=bl;if(start<0||start>bl||len<0){return NULL;/* out of range -> nil (#2333) */}if(len>bl-start)len=bl-start;if(len<=0){return sp_str_empty_slice(s);}char*r=sp_str_alloc_raw(len+1);memcpy(r,s+start,len);r[len]=0;sp_str_set_len(r,(size_t)len);if(sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_from(r,s);}
 /* Single-argument String#byteslice(i): the 1-byte substring at byte index i,
    or nil when i is outside [0, bytesize) (the boundary i == bytesize has no
    byte, unlike the two-argument form's empty slice) (#2333). */
@@ -786,7 +794,7 @@ char *sp_str_repeat_write(char *dest, const char *s, size_t unit, size_t total) 
 const char *sp_str_repeat(const char *s, sp_int n) {
   SP_GC_ROOT_STR(s);
   size_t unit, total = sp_str_repeat_size(s, n, &unit);
-  if (!total) return sp_str_is_binary(s) ? sp_str_empty_binary() : sp_str_empty;
+  if (!total) return sp_str_empty_slice(s);
   int a7 = sp_str_is_ascii7(s) || (unit <= 32 && sp_bytes_all_ascii(s, unit));
   char *r = sp_str_alloc_raw(total + 1);
   *sp_str_repeat_write(r, s, unit, total) = 0;
@@ -1103,10 +1111,8 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   if (!valid) return n;
   if (ascii) {
     sp_str_scan_commit_ascii7(s, &sn, bl);
-    /* Once SP_STR_SIZE_ASCII7 is stamped on the header, sp_str_fixed_width
-       answers in O(1) without needing a TLS lcache slot, keeping lcache
-       available for non-ASCII UTF-8 strings. */
-    if (sp_str_is_ascii7(s)) return n;
+    /* sp_fd_publish relies on ASCII bytes never entering the cache. */
+    return n;
   }
   if (!cacheable) return n;
 #ifdef SP_THREADS
@@ -1896,7 +1902,7 @@ static const char *sp_str_sub_range_impl(const char *s, sp_int cl, sp_int start,
   if (start < 0) start += cl;
   if (start < 0 || start > cl || len < 0) return NULL;
   if (start == cl || len == 0)
-    return sp_str_is_binary(s) ? sp_str_empty_binary() : &("\xff" "")[1];
+    return sp_str_empty_slice(s);
   if (len > cl - start) len = cl - start;
   size_t blen_total;
   uint32_t flags = sp_str_fixed_width_flags(s, &blen_total);
@@ -1939,6 +1945,7 @@ static const char *sp_str_sub_range_impl(const char *s, sp_int cl, sp_int start,
     }
   }
   size_t blen = bend - boff;
+  if (SP_UNLIKELY(sp_str_ascii_name(s))) return sp_str_substr(s, (sp_int)boff, (sp_int)blen);
   if (len == 1 && blen == 1) {
     const char *one = sp_char_one((unsigned char)s[boff], bin);
     if (one) return one;
@@ -1969,6 +1976,7 @@ const char *sp_str_char_at_or_nil(const char *s, sp_int index) {
     sp_int n = (sp_int)length;
     if (index < 0) index += n;
     if (index < 0 || index >= n) return NULL;
+    if (SP_UNLIKELY(sp_str_ascii_name(s))) return sp_str_substr(s, index, 1);
     const char *one = sp_char_one((unsigned char)s[index], (flags & SP_STR_SIZE_BINARY) != 0);
     if (one) return one;
   } else {

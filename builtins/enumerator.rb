@@ -86,6 +86,31 @@ def __enumw_zip1(recv, other)
   nil
 end
 
+# (Enumerable's zip of nothing gives its block each value itself, where an Array's gives it [x])
+def __enumw_zip0(recv)
+  recv.each_entry { |x| yield x }
+  nil
+end
+
+# (=== asks no is_a? of the receiver's; the Array's own zip, a call the walk's rewrite leaves, reads each element as it
+# comes to it and calls no each of a subclass's)
+def __enumw_zip0_any(recv)
+  if Array === recv
+    recv.zip { |x| yield x }
+  elsif Enumerable === recv
+    recv.each_entry { |x| yield x }
+  else
+    recv.zip
+  end
+  nil
+end
+
+# (recv&.zip { })
+def __enumw_zip0_safe(recv)
+  return nil if recv.nil?
+  __enumw_zip0_any(recv) { |x| yield x }
+end
+
 def __enumw_each_with_object(recv, memo)
   recv.each { |x| yield x, memo }
   memo

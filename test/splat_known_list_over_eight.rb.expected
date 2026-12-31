@@ -1,0 +1,32 @@
+ArgumentError: wrong number of arguments (given 9, expected 1..2)
+ArgumentError: wrong number of arguments (given 9, expected 1)
+ArgumentError: wrong number of arguments (given 9, expected 0..1)
+ArgumentError: wrong number of arguments (given 9, expected 0..1)
+ArgumentError: wrong number of arguments (given 24, expected 1)
+ArgumentError: wrong number of arguments (given 9, expected 0..1)
+ArgumentError: wrong number of arguments (given 9, expected 1..2)
+ArgumentError: wrong number of arguments (given 9, expected 2)
+ArgumentError: wrong number of arguments (given 9, expected 1)
+ArgumentError: wrong number of arguments (given 24, expected 1..2)
+ArgumentError: wrong number of arguments (given 9, expected 0..1)
+ArgumentError: wrong number of arguments (given 9, expected 1)
+ArgumentError: wrong number of arguments (given 24, expected 2)
+ArgumentError: wrong number of arguments (given 9, expected 1)
+ArgumentError: wrong number of arguments (given 9, expected 0..1)
+ArgumentError: wrong number of arguments (given 9, expected 0)
+ArgumentError: wrong number of arguments (given 9, expected 0)
+ArgumentError: wrong number of arguments (given 9, expected 1..2)
+ArgumentError: wrong number of arguments (given 10, expected 1..2)
+ArgumentError: wrong number of arguments (given 9, expected 1..2)
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+[3, 4, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+[3, 4, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+[4, nil, nil, nil, nil, nil, nil, nil, nil]
+[3, 2, 3, 4, 5, 6, 7, 8, 9, 4]
+24
+true
+"a/b/c/d/e/f/g/h/i/j"
+[1, 8]
+[1, 23]
+ArgumentError: wrong number of arguments (given 9, expected 1..2)

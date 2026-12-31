@@ -20,11 +20,17 @@ static VALUE value(VALUE self) {
     TypedData_Get_Struct(self, struct sealed, &sealed_type, data);
     return LONG2FIX(data->value);
 }
+static VALUE read_value(VALUE self, VALUE object) {
+    (void)self;
+    struct sealed *data = Check_TypedStruct(object, &sealed_type);
+    return LONG2FIX(data->value);
+}
 void Init_sealed(void) {
     Sealed = rb_define_class("CextSealed", rb_cObject);
     rb_undef_alloc_func(Sealed);
     rb_undef_method(Sealed, "initialize");
     rb_undef_method(Sealed, "initialize_copy");
     rb_define_singleton_method(Sealed, "make", make, 1);
+    rb_define_singleton_method(Sealed, "read_value", read_value, 1);
     rb_define_method(Sealed, "value", value, 0);
 }

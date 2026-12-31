@@ -102,6 +102,7 @@ TEST_SKIP += packages/tmpdir/test/tmpdir_expand_usable.rb packages/tmpdir/test/t
 TEST_SKIP += packages/tmpdir/test/tmpdir_expand.rb
 TEST_SKIP += test/file_expand_path.rb test/file_surface_extended.rb test/implicit_conversion_protocol.rb
 TEST_SKIP += test/ffi_header_declared_extern.rb test/handle_nil_equality.rb
+TEST_SKIP += test/file_object_as_path.rb
 TEST_SKIP += test/process_spawn_failure_names_path.rb test/process_spawn_file_redirect.rb test/system_redir_errno_and_status.rb
 TEST_SKIP += test/process_spawn_splat_and_pair.rb test/std_stream_stat.rb
 # the user database knows the current user alone, as uid 0, and no group

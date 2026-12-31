@@ -1,0 +1,53 @@
+"own"
+4
+"Ahey"
+"Ahey"
+8
+10
+String
+Method
+Method
+[:a, :hey]
+[:a, :hey]
+Array
+Method
+[:a, :hey]
+8
+"Mhey"
+[:a, :hey, []]
+[:b, [:a, :hey, []]]
+8
+"cihey"
+12
+104
+"Mhey"
+2
+3
+4
+1
+[:a, :hey, []]
+"Ahey"
+"Afoo"
+10
+12
+"Ahey"
+10
+"Ahey"
+nil
+10
+:none
+10
+"Ahe"
+"#<M"
+[:a, [:m, :hey]]
+[:b, [:m, :hey]]
+[:d, [:b, [:m, :hey]]]
+"Ahey"
+nil
+10
+7
+"Au"
+7
+:no
+"undefined method 'hey' for class '#<Class:A9>'"
+10

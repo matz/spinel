@@ -3,6 +3,8 @@
    that holds the arms it writes against the resolver's (cplan_poly,
    call_plan.c; #7100 Phase C). */
 
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "call_plan.h"
@@ -961,6 +963,9 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
     buf_puts(b, cb.p);
     /* A nil result replaces a builtin default (#8200). A setter keeps its argument. */
     if (!U->is_setter_val && U->ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", U->tr);
+    else if (!U->is_setter_val && plan_slot_oint(c, id, U->ret)) buf_printf(b, "; _t%d = %s", U->tr, oint_nil(U->ret));
+    else if (!U->is_setter_val && (ty_null_is_nil(U->ret) || (ty_is_object(U->ret) && !comp_ty_value_obj(c, U->ret))))
+      buf_printf(b, "; _t%d = NULL", U->tr);
   }
   else {
     buf_printf(b, "_t%d = ", U->tr);
@@ -2308,6 +2313,7 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
     buf_printf(b, " case SP_BUILTIN_POLY_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:"
                   " case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_STR_STR_HASH:"
                   " case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_INT_STR_HASH:"
+                  " case SP_BUILTIN_INT_INT_HASH:"
                   " _t%d = %s0%s; break;", tr, ebopen, ebclose);
   }
 }
@@ -3295,7 +3301,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
                                               stk >= 0 ? stk : atmp[splat_a], kwpos, blk_tmp2, tv, tr, ret, b);
   }
   else if (splat_a >= 0 && is_call_alias(name))
-    unsupported(c, id, "a splat before other arguments into a method called on a value of more than one type");
+    refuse_from_plan(c, id, CRF_POLY_SPLAT, "refuse-poly-splat");
   if (called && g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CALLABLE, -1, TY_UNKNOWN, PC_SAME);
 }
 
@@ -4139,7 +4145,7 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
     buf_puts(b, " case SP_BUILTIN_POLY_POLY_HASH:");
     emit_poly_hash_get_or_fetch(c, T, is_fetch, trt, getx, hasx, b);
   }
-  if (kt0 == TY_SYMBOL) {
+  else if (kt0 == TY_SYMBOL) {
     poly_obs_builtin(PB_AREF_SYM);
     char getx[200]; snprintf(getx, sizeof getx, "sp_SymPolyHash_get((sp_SymPolyHash *)_t%d.v.p, _t%d)", T->tv, T->atmp[0]);
     buf_printf(b, " case SP_BUILTIN_SYM_POLY_HASH: _t%d = ", T->tr);
@@ -4159,11 +4165,12 @@ static void emit_poly_cases_aref_fetch(Compiler *c, const PolyTemps *T, const ch
     buf_puts(b, " case SP_BUILTIN_POLY_POLY_HASH:");
     emit_poly_hash_get_or_fetch(c, T, is_fetch, trt, getx2, hasx2, b);
   }
-  if (k0.kind == RK_BOXED || kt0 == TY_UNKNOWN) {
+  else if (k0.kind == RK_BOXED || kt0 == TY_UNKNOWN) {
     poly_obs_builtin(PB_AREF_POLY);
     buf_puts(b, " case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH:"
                 " case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_STR_STR_HASH:"
-                " case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_INT_STR_HASH:");
+                " case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_INT_STR_HASH:"
+                " case SP_BUILTIN_INT_INT_HASH:");
     char gx[64], hx[64];
     snprintf(gx, sizeof gx, "sp_poly_index_poly(_t%d, _t%d)", T->tv, T->atmp[0]);
     snprintf(hx, sizeof hx, "sp_poly_has_key(_t%d, _t%d)", T->tv, T->atmp[0]);

@@ -93,6 +93,7 @@ static inline int is_object_root(const char *n) { return bn_has(n, BN_P_IS_OBJEC
 int is_send_family(const char *n);    /* send __send__ public_send */
 extern const char *const send_family_names[];   /* the names is_send_family answers, NULL-terminated */
 extern const char *const method_object_maker_names[];   /* the names is_method_object_maker answers, NULL-terminated */
+extern const char *const bound_method_maker_names[];    /* the names is_bound_method_maker answers, NULL-terminated */
 const char *method_defined_name_at(int i);   /* method_defined? and its public_/private_/protected_ forms, NULL past the last */
 const char *method_list_name_at(int i);   /* the lists a class answers of its instances' methods (the instance-method lists, then methods and its prefixed forms), NULL past the last */
 const char *singleton_list_name_at(int i);   /* the lists an object answers of its own methods (singleton_methods, methods and its prefixed forms), NULL past the last */
@@ -252,7 +253,7 @@ static inline int is_class_eval_family(const char *n) { return bn_has(n, BN_CLAS
 static inline int is_class_exec_name(const char *n) { return n && (sp_streq(n, "class_exec") || sp_streq(n, "module_exec")); }    /* class_exec module_exec */
 static inline int is_class_eval_text_name(const char *n) { return n && (sp_streq(n, "class_eval") || sp_streq(n, "module_eval")); }  /* class_eval module_eval: run a String as the body's code */
 int is_eval_frame_reader(const char *n);  /* eval and exec forms, binding, __dir__: read an eval's frame */
-static inline int is_eval_exec_family(const char *n) { return is_class_eval_family(n) || sp_streq(n, "instance_eval") || sp_streq(n, "instance_exec"); }   /* class/module/instance eval and exec */
+static inline int is_eval_exec_family(const char *n) { return n && (is_class_eval_family(n) || sp_streq(n, "instance_eval") || sp_streq(n, "instance_exec")); }   /* class/module/instance eval and exec */
 static inline int is_key_query(const char *n) { return bn_has(n, BN_KEY_QUERY); }      /* key? has_key? include? member?: Hash/ENV membership aliases */
 static inline int is_rebinding_reach_call(const char *n) { return bn_has(n, BN_REBINDING_REACH_CALL); } /* call () send instance_variable_set instance_eval yield...: code the walk cannot see */
 static inline int is_to_s_name(const char *n) { return n && sp_streq(n, "to_s"); }
@@ -972,8 +973,13 @@ static inline int is_method_presence_name_query(const char *n) { return is_respo
 static inline int is_method_presence_reader(const char *n) { return is_method_presence_name_query(n) || is_method_list(n); }   /* a presence query above or a method list: reads whether a method of a name is there, runs it not */
 static inline int is_undef_method_name(const char *n) { return n && sp_streq(n, "undef_method"); }  /* undef_method */
 static inline int is_remove_method_name(const char *n) { return n && sp_streq(n, "remove_method"); } /* remove_method */
+extern const char *const method_removal_names[]; /* remove_method undef_method, NULL-terminated */
+static inline int is_method_removal_name(const char *n) { return is_remove_method_name(n) || is_undef_method_name(n); } /* remove_method undef_method */
 static inline int is_check_funcall_name(const char *n) { return bn_has(n, BN_P_IS_CHECK_FUNCALL_NAME); }   /* respond_to? respond_to_missing? method_missing: what rb_check_funcall asks */
 static inline int is_implicitly_private_name(const char *n) { return n && (is_initialize_hook_name(n) || sp_streq(n, "respond_to_missing?")); } /* initialize initialize_copy/_clone/_dup respond_to_missing? */
+static inline int is_class_body_word_name(const char *n) {  /* the words of Module's, but attr_*, whose own def in a class a macro's run follows (ct_exec_super) */
+  return n && (sp_streq(n, "alias_method") || sp_streq(n, "private_constant") || sp_streq(n, "define_method") || is_method_removal_name(n));
+}
 static inline int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"); }  /* alias_method */
 int is_class_declaration_call(const char *n);  /* visibility, attr_*, include/extend/prepend, alias_method, undef/remove_method */
 /* The operations on a String Array (whose elements are handles) that answer
@@ -1155,6 +1161,7 @@ int builtin_boxed_by_tag(int slot);           /* BC_TAGGED of row slot (CORE_*):
    analyze_ct.c) */
 static inline int is_class_const_name(const char *n) { return n && sp_streq(n, "Class"); }    /* Class: the constant Class.new is called on */
 static inline int is_module_const_name(const char *n) { return n && sp_streq(n, "Module"); }   /* Module: the constant Module.new is called on */
+static inline int is_class_or_module_const(const char *n) { return is_class_const_name(n) || is_module_const_name(n); } /* Class Module */
 static inline int is_hash_const_name(const char *n) { return n && sp_streq(n, "Hash"); }     /* Hash: the class a program's `class Hash` reopens */
 static inline int is_erb_const_name(const char *n) { return n && sp_streq(n, "ERB"); }      /* ERB: a class of the program's own by that name */
 static inline int is_ffi_registry_name(const char *n) { return n && sp_streq(n, "FFI__Registry"); }   /* FFI__Registry: the module the bundled ffi package defines */
@@ -1186,6 +1193,7 @@ static inline int is_cvar_defined_name(const char *n) { return n && sp_streq(n, 
 static inline int is_cvar_remove_name(const char *n) { return n && sp_streq(n, "remove_class_variable"); }    /* remove_class_variable */
 int is_cvar_reflection_name(const char *n);   /* class_variable_get class_variable_set class_variable_defined? */
 static inline int is_hook_protocol_name(const char *n) { return bn_has(n, BN_P_IS_HOOK_PROTOCOL_NAME); }  /* append_features extend_object prepend_features: what include, extend and prepend send before their hooks */
+static inline int is_mixin_hook_name(const char *n) { return n && (is_hook_protocol_name(n) || sp_streq(n, "included") || sp_streq(n, "extended") || sp_streq(n, "prepended")); } /* included extended prepended append_features extend_object prepend_features */
 static inline int is_errinfo_gvar_name(const char *n) { return n && sp_streq(n, "$!"); } /* $!, the exception being handled */
 static inline int is_port_gvar_name(const char *n) { return bn_has(n, BN_P_IS_PORT_GVAR_NAME); }      /* $stdout $stderr $>: assigning an object makes it the port output goes to */
 int is_checked_gvar_name(const char *n);   /* a global whose write CRuby checks or refuses (with the $): $~ $/ $\ $, $; $. $-0 $-F $-i $stdout $stderr $> $0 $PROGRAM_NAME, $@ (an ArgumentError), and the read-only $$ $? $* $: $" $< $! $FILENAME $LOAD_PATH $LOADED_FEATURES $-I $-W $-a $-l $-p */

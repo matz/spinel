@@ -523,6 +523,38 @@ const char *const NT_HREF_KEYS[NT_HREF_COUNT] = {
 };
 const char *const NT_HARR_KEYS[4] = { NULL, "body", "arguments", "elements" };
 
+/* A ref view (nt_ref_view_push) into its node's slot, and out again */
+static void view_put(NodeTable *nt, NtRefView *v) {
+  if (v->id < 0 || v->id >= nt->count) return;
+  SpNode *nd = &nt->nodes[v->id];
+  unsigned char bit = (unsigned char)(1u << v->slot);
+  v->had = (nd->rmask & bit) != 0;
+  v->was = v->had ? nd->href[v->slot] : -1;
+  if (!v->had) {   /* (a field the node has not: read as its last) */
+    nd->hpos[v->slot] = (unsigned char)nt_node_ref_count(nd);
+    nd->rmask |= bit;
+  }
+  nd->href[v->slot] = v->val;
+}
+static void view_take(NodeTable *nt, NtRefView *v) {
+  if (v->id < 0 || v->id >= nt->count) return;
+  SpNode *nd = &nt->nodes[v->id];
+  if (v->had) nd->href[v->slot] = v->was;
+  else nd->rmask &= (unsigned char)~(1u << v->slot);
+}
+/* The stored tree without the views, for what writes, copies or maps it; nt_views_on(nt, its answer) puts them back
+   over what is stored by then */
+static int nt_views_off(NodeTable *nt) {
+  if (__builtin_expect(nt->ref_views_n == 0, 1) || nt->ref_views_off) return 0;
+  for (int i = nt->ref_views_n - 1; i >= 0; i--) view_take(nt, &nt->ref_views[i]);
+  return nt->ref_views_off = 1;
+}
+static void nt_views_on(NodeTable *nt, int off) {
+  if (!off) return;
+  nt->ref_views_off = 0;
+  for (int i = 0; i < nt->ref_views_n; i++) view_put(nt, &nt->ref_views[i]);
+}
+
 static void node_add_ref(NodeTable *nt, SpNode *nd, const char *key, size_t klen, int ref) {
   int hs = nt_hot_ref_slot(key);
   if (hs >= 0) {
@@ -691,7 +723,7 @@ static void par_node(NodeTable *nt, int id) {
   for (int j = 0; j < nd->na; j++) for (int e = 0; e < nd->a[j].n; e++) par_link(nt, id, nd->a[j].ids[e]);
 }
 
-static const int *nt_parents_build(NodeTable *nt) {
+static const int *parents_build_stored(NodeTable *nt) {
   if (nt->par) {
     par_cover(nt);
     if (nt->par) return nt->par;
@@ -706,6 +738,12 @@ static const int *nt_parents_build(NodeTable *nt) {
     par_node(nt, id);
   }
   return nt->par;
+}
+static const int *nt_parents_build(NodeTable *nt) {
+  int off = nt_views_off(nt);
+  const int *r = parents_build_stored(nt);
+  nt_views_on(nt, off);
+  return r;
 }
 
 const int *nt_parents(NodeTable *nt) {
@@ -1304,7 +1342,7 @@ void nt_put_int(NodeTable *nt, int id, const char *key, long long val) {
   if (key[0] == 'h' && sp_streq(key, "hook_cref")) nt->const_ver++;
   node_add_int(nt, nd, key, strlen(key), val);
 }
-void nt_put_ref(NodeTable *nt, int id, const char *key, int child) {
+static void put_ref_stored(NodeTable *nt, int id, const char *key, int child) {
   SpNode *nd = node_put(nt, id);
   if (!nd) return;
   nt_par_touch_edge(nt, id, child);
@@ -1314,6 +1352,11 @@ void nt_put_ref(NodeTable *nt, int id, const char *key, int child) {
   nt_place(nt, id, child, 'r', slot);
   if (nt->elab_mark > 0 && child >= 0) nt_elab_touch(nt, child);
   par_link(nt, id, child);
+}
+void nt_put_ref(NodeTable *nt, int id, const char *key, int child) {
+  int off = nt_views_off(nt);
+  put_ref_stored(nt, id, key, child);
+  nt_views_on(nt, off);
 }
 void nt_put_arr(NodeTable *nt, int id, const char *key, int *ids, int n) {
   SpNode *nd = node_put(nt, id);
@@ -1679,18 +1722,23 @@ int *nt_subtree_ids(NodeTable *nt, const int *roots, int n, int *out) {
    (rooted) in main. A NilNode is what those passes skip. A replaced subtree
    stays visible to such by-id walks; making its detachment real belongs to
    the load-phase elaborator's work (#9898). */
-void nt_subtree_blank(NodeTable *nt, int id) {
+static void subtree_blank_stored(NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return;
   SpNode *nd = &nt->nodes[id];
   if (nd->rmask)
     for (int k = 0; k < NT_HREF_COUNT; k++)
-      if ((nd->rmask >> k) & 1) nt_subtree_blank(nt, nd->href[k]);
-  for (int j = 0; j < nd->nr; j++) nt_subtree_blank(nt, nd->r[j].ref);
+      if ((nd->rmask >> k) & 1) subtree_blank_stored(nt, nd->href[k]);
+  for (int j = 0; j < nd->nr; j++) subtree_blank_stored(nt, nd->r[j].ref);
   if (NT_HARR_TAG(nd))
-    for (int k = 0; k < nd->harr_n; k++) nt_subtree_blank(nt, nd->harr[k]);
+    for (int k = 0; k < nd->harr_n; k++) subtree_blank_stored(nt, nd->harr[k]);
   for (int j = 0; j < nd->na; j++)
-    for (int k = 0; k < nd->a[j].n; k++) nt_subtree_blank(nt, nd->a[j].ids[k]);
+    for (int k = 0; k < nd->a[j].n; k++) subtree_blank_stored(nt, nd->a[j].ids[k]);
   nt_node_set_kind(nt, id, NK_NilNode);
+}
+void nt_subtree_blank(NodeTable *nt, int id) {
+  int off = nt_views_off(nt);
+  subtree_blank_stored(nt, id);
+  nt_views_on(nt, off);
 }
 
 /* Deep-clone the subtree rooted at `root`, appending fresh nodes to the
@@ -1698,7 +1746,7 @@ void nt_subtree_blank(NodeTable *nt, int id) {
    point outside the subtree are kept verbatim. Returns the new root id, or
    -1 for a root outside the table. Grows nt->count; callers must resize parallel per-node
    arrays (Compiler.ntype / .nscope) to match afterward. */
-static int nt_clone_nodes(NodeTable *nt, int root, int outer) {
+static int clone_nodes_stored(NodeTable *nt, int root, int outer) {
   if (root < 0 || root >= nt->count) return -1;
   int base = nt->count;
   nt_mark_begin(nt);
@@ -1814,6 +1862,12 @@ static int nt_clone_nodes(NodeTable *nt, int root, int outer) {
   for (int i = 0; i < sn; i++) par_node(nt, base + i);
   free(list);
   return base;   /* the root is the first node collected */
+}
+static int nt_clone_nodes(NodeTable *nt, int root, int outer) {
+  int off = nt_views_off(nt);
+  int r = clone_nodes_stored(nt, root, outer);
+  nt_views_on(nt, off);
+  return r;
 }
 
 int nt_clone_subtree(NodeTable *nt, int root) { return nt_clone_nodes(nt, root, 0); }
@@ -2021,7 +2075,7 @@ int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm) {
    pattern-match on the node type -- `p []` reads its argument's own kind to
    build the empty literal, and a wrapper hides it. The id is stable, so
    parents and the scope map keep pointing at the right place. */
-void nt_node_reset_kind(NodeTable *nt, int id, NodeKind now) {
+static void reset_kind_stored(NodeTable *nt, int id, NodeKind now) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
   if (now < 0 || now >= NK__COUNT) now = NK_NONE;
@@ -2075,6 +2129,11 @@ void nt_node_reset_kind(NodeTable *nt, int id, NodeKind now) {
   nd->kind = (unsigned char)now;
   pm_flags_on_retype(nt, id, was, now);
   nki_retyped(nt, id, was);
+}
+void nt_node_reset_kind(NodeTable *nt, int id, NodeKind now) {
+  int off = nt_views_off(nt);
+  reset_kind_stored(nt, id, now);
+  nt_views_on(nt, off);
 }
 
 void nt_node_reset(NodeTable *nt, int id, const char *type) {
@@ -2262,7 +2321,7 @@ static void node_set_int(NodeTable *nt, int id, const char *key, long long val) 
   node_add_int(nt, nd, key, klen, val);
 }
 
-void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
+static void set_ref_stored(NodeTable *nt, int id, const char *key, int child) {
   nt_sof_touch_ref(nt, id, child);
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
@@ -2312,6 +2371,37 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
   node_add_ref(nt, nd, key, klen, child);
   nt_place(nt, id, child, 'r', nt_node_ref_count(nd) - 1);
   par_link(nt, id, child);
+}
+void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
+  int off = nt_views_off(nt);
+  set_ref_stored(nt, id, key, child);
+  nt_views_on(nt, off);
+}
+
+int g_nt_ref_views = 0;
+
+int nt_ref_view_push(NodeTable *nt, int id, const char *key, int val) {
+  int slot = nt_hot_ref_slot(key);
+  if (slot < 0) {
+    fprintf(stderr, "spinel: internal error: view_push_ref requires a hot ref key (got %s)\n", key ? key : "(null)");
+    exit(1);
+  }
+  SP_VEC_ENSURE(nt->ref_views, nt->ref_views_cap, nt->ref_views_n + 1, 8);
+  int idx = nt->ref_views_n++;
+  nt->ref_views[idx] = (NtRefView){ id, slot, val, -1, 0 };
+  view_put(nt, &nt->ref_views[idx]);
+  g_nt_ref_views++;
+  return idx;
+}
+
+void nt_ref_view_pop(NodeTable *nt, int idx) {
+  if (idx < 0 || nt->ref_views_n != idx + 1) {
+    fprintf(stderr, "spinel: internal error: ref view popped out of order\n");
+    exit(1);
+  }
+  view_take(nt, &nt->ref_views[idx]);
+  nt->ref_views_n = idx;
+  g_nt_ref_views--;
 }
 
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n) {
@@ -2403,7 +2493,7 @@ int nt_paren_peel(NodeTable *nt, int n) {
 }
 
 /* See node_table.h. */
-void nt_replace_child(NodeTable *nt, int parent, int old, int with) {
+static void replace_child_stored(NodeTable *nt, int parent, int old, int with) {
   SpNode *nd = (SpNode *)node_at(nt, parent);
   if (!nd || old == with) return;
   if (nd->rmask)
@@ -2431,6 +2521,11 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with) {
     nt_node_set_arr(nt, parent, nd->a[j].key, ids, n);
     free(ids);
   }
+}
+void nt_replace_child(NodeTable *nt, int parent, int old, int with) {
+  int off = nt_views_off(nt);
+  replace_child_stored(nt, parent, old, with);
+  nt_views_on(nt, off);
 }
 
 void nt_add_load_cands(NodeTable *nt, int node, const int *files, int n) {
@@ -2488,6 +2583,8 @@ void nt_free(NodeTable *nt) {
   free(nt->pass_flags);
   free(nt->const_id);
   free(nt->dropped_targets);
+  g_nt_ref_views -= nt->ref_views_n;
+  free(nt->ref_views);
   nki_drop(nt);
   free(nt->kind_gen);
   free(nt->kind_join_ver);
@@ -3323,7 +3420,7 @@ void nt_copy_refs(NodeTable *nt, int dst_id, int src_id) {
     nt_node_set_ref(nt, dst_id, k, ref);
   }
 }
-void nt_replace_ref_in_place(NodeTable *nt, int parent, int old_child, int new_child) {
+static void replace_ref_stored(NodeTable *nt, int parent, int old_child, int new_child) {
   SpNode *nd = (SpNode *)node_at(nt, parent);
   if (!nd || old_child == new_child) return;
   int changed = 0;
@@ -3347,6 +3444,11 @@ void nt_replace_ref_in_place(NodeTable *nt, int parent, int old_child, int new_c
     if (nt_is_const_ref_or_hdr_kind((NodeKind)nd->kind)) nt->const_ver++;
     nt->edits++; nt_note_edited(nt, parent);
   }
+}
+void nt_replace_ref_in_place(NodeTable *nt, int parent, int old_child, int new_child) {
+  int off = nt_views_off(nt);
+  replace_ref_stored(nt, parent, old_child, new_child);
+  nt_views_on(nt, off);
 }
 void nt_set_arr_elem_at(NodeTable *nt, int id, int arr_i, int elem_j, int child) {
   SpNode *nd = (SpNode *)node_at(nt, id);

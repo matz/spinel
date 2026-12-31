@@ -1,0 +1,12 @@
+nil
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+can't convert BadName to String (BadName#to_str gives Integer)
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+no implicit conversion of Symbol into String
+no implicit conversion of Integer into String
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>

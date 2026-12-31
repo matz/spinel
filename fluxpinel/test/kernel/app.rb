@@ -316,6 +316,9 @@ module FxKernel
   # the place and one local of it
   def self.scoped(scope, src, n) = Fluxpinel.eval_with(self, scope, src, ["n"], [n], "scoped", 1)
 
+  # the same, and the code has the block of the call for its yield
+  def self.yielded(src, &b) = Fluxpinel.eval_with_block(self, "Object", src, nil, nil, "yielded", 1, b)
+
   # A run of Fluxpinel for the kernel that a jump can end (a `return` of a
   # Proc of a script): the line after the call tells that the kernel went
   # on, and the ensure tells that its frame ended.
@@ -767,5 +770,76 @@ class FxAsks
     [arr(a), responds(a), responds_top(a), comparable(a), chosen(a), chosen_by(a), kind(a, Array), kind(a, 1), kind_when(a, Array), kind_when(a, 1), kind_later(a, Array), sent(a), sent_to(a), exact(a), not_hash(a), responds_any(a, :size), responds_any(a, "size"), fields(a), field?(a), title_class(+"a"), title_class_held(+"a"), named(a), via(a), copied(a), field(a), total(a), text(+"a"),
      text_dup(+"a"), tags(a), text_tags(+"a"), mixed_tags([1, "a", nil]), isa(1, [String, 1][0]), mixed([1, "a", nil]), mixed_dup([1, "a", nil]), set(Object.new, 1)].size +
       [1, "a", :b, [1], { a: 1 }, Time.at(0), Object.new].sum { |x| any(x).size + isa(x, String).size + isa(x, Array).size + [any_dup(x)].size }
+  end
+end
+
+# Methods that run a builtin method of an argument by no call of its name
+class FxHidden
+  def self.first_of(x)
+    case x
+    in [a, *] then a
+    else nil
+    end
+  end
+  def self.a_of(x)
+    case x
+    in { a: } then a
+    else nil
+    end
+  end
+  def self.dug(x) = [x].dig(0, 0)
+  def self.folded(xs) = xs.inject(:+)
+  def self.pairs(h) = [*h]
+  def self.mapped(f) = [1, 2].map(&f)
+  def self.each_of(a) = a.each { |x| x }
+  def self.key(k, l) = { k => 1 }[l]
+  def self.uniq(k, l) = [k, l].uniq.size
+  def self.dup_size(s) = s.dup.size
+  def self.clone_size(s) = s.clone.size
+  def self.minus_size(s) = (-s).size
+  def self.size_method(s) = s.method(:size).call
+  def self.dup_list(a) = a.dup.concat([3])
+  def self.text_key(s) = { "abc" => 1 }.key?(s)
+  def self.text_uniq(s) = ["abc", s].uniq.size
+  def self.text_minus(s) = ([s] - ["abc"]).size
+  def self.text_max(s) = ["b", s].max.length
+  def self.text_minmax(s) = ["b", s].minmax.size
+  def self.warm
+    m = [1, "a", nil]
+    [first_of(m), first_of("a"), a_of({ a: 1 }), a_of(1), dug(m), dug({ 0 => "a", b: 1 }), folded([1, 2, 0.5]), folded([[1], ["a"], [nil]]), pairs({ a: 1, "b" => 2 }), pairs(1),
+     mapped(:to_s), mapped(proc { 1 }), each_of(m), key([1], m), key("a", 1), uniq([1], m), uniq("a", 1), dup_size(+"a"), clone_size(+"a"), minus_size(+"a"),
+     size_method(+"a"), dup_list(m), text_key(+"a"), text_uniq(+"a"), text_minus(+"a"), text_max(+"a"), text_minmax(+"a")].size
+  end
+end
+
+# Keywords that `**h` gives, of the class of h in CRuby
+class FxKeywords
+  def self.size_of(**k) = k.size
+  def self.read(**k) = k[:a]
+  def self.class_of(**k) = k.class
+  def self.named(a: 0, **k) = [a, k.class, k.size]
+  def self.only(a: 0, b: 0) = a + b
+  def self.last_of(*a) = a.last.size
+  def self.pos(o) = o.size
+  def self.passed(h) = size_of(**h)
+  def self.passed_read(h) = read(**h)
+  def self.passed_class(h) = class_of(**h)
+  def self.passed_named(h) = named(**h)
+  def self.passed_only(h) = only(**h)
+  def self.passed_last(h) = last_of(**h)
+  def self.passed_pos(h) = pos(**h)
+  def self.passed_more(h) = size_of(c: 1, **h)
+  def self.passed_sent(h) = send(:size_of, **h)
+  def self.anon(**) = size_of(**)
+  def self.passed_anon(h) = anon(**h)
+  def self.yielded(h) = yield(**h)
+  def self.passed_block(h) = yielded(h) { |**k| k.size }
+  def self.written(h) = [{ **h }.class, { **h }.size]
+  def self.taker = proc { |a = 0, **k| [a, k.class] }
+  def self.named_taker = proc { |a: 0, **k| [a, k.class] }
+  def self.warm
+    [{ a: 1, "b" => 2 }, { a: 1 }].map { |h|
+      [passed(h), passed_read(h), passed_class(h), passed_named(h), passed_only({ a: 1 }), passed_last(h), passed_pos(h),
+       passed_more(h), passed_sent(h), passed_anon(h), passed_block(h), written(h)].size }
   end
 end

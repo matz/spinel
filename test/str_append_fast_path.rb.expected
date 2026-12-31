@@ -1,0 +1,36 @@
+"abcdef"
+6
+#<Encoding:UTF-8>
+"abcdefabcdef"
+12
+13
+14
+false
+"abcdefabcdeféxyz"
+16
+17
+true
+"日本go日本go!"
+9
+"rawtxt"
+#<Encoding:BINARY (ASCII-8BIT)>
+6
+10
+#<Encoding:BINARY (ASCII-8BIT)>
+150
+"ab0ab1ab2ab3"
+"38ab39"
+true
+FrozenError
+["k"]
+"kmore"
+1
+"abc"
+true
+3
+"q7"
+false
+0
+"line\ntwo\u0000three\t"
+15
+3

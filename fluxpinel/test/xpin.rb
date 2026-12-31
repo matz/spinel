@@ -753,6 +753,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   expr = 'ENV["GEM_HOME"] = "/some/where"; Gem.dir'
   out, err, st = run(binary, "Ruby", expr, dir: away)
   checks << ["compile: Gem.dir reads GEM_HOME", st.success? && out == "hello, Ruby\n/some/where\n" && err.empty?, out + err]
+  expr = 'require "socket"; BasicSocket.do_not_reverse_lookup && Socket.ip_address_list.all?(Addrinfo)'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: socket addresses and the lookup default", st.success? && out == "hello, Ruby\ntrue\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)

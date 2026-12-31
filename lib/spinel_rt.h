@@ -568,6 +568,9 @@ static inline sp_float sp_math_gamma(sp_float x){if(x<0.0&&x==floor(x))sp_raise_
 sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);
 sp_RbVal sp_process_redirect_value(sp_RbVal opts, int slot, sp_bool *found, int *prior);   /* lib/sp_poly_cold.c: needs this header's Hash walk */
 sp_RbVal sp_process_redirect_past_std(sp_RbVal opts);   /* lib/sp_poly_cold.c: the descriptors past 2, slot 10 of the options array */
+int sp_process_option_key_kind(sp_RbVal key);   /* lib/sp_poly_cold.c: 0 a key spawn takes, 1-3 one it refuses */
+const char *sp_process_option_keys_error(sp_RbVal opts);   /* lib/sp_poly_cold.c: the ArgumentError message for spawn's first unknown option key, or NULL */
+int sp_rlimit_option_known(const char *lower);   /* lib/sp_cold.c: does rlimit_<lower> name a resource here? */
 int sp_process_open_redirect_array(sp_RbVal v, int slot, int *owned);   /* lib/sp_poly_cold.c: `out: [path, mode, perm]` */
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned);
 void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv is built */
@@ -577,6 +580,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_pr
 int sp_process_open_redirect(const char *path, int slot, int *owned);
 void sp_process_spawn_redir_clear(void);
 sp_bool sp_process_system_redir_err(void);
+void sp_process_popen_mark(void);   /* lib/sp_process.c: IO.popen's spawn, which comes next, takes any key */
 void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond);   /* lib/sp_poly_cold.c: as below, with the ArgumentError message of the position */
 void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned);   /* lib/sp_poly_cold.c: [:child, n] for a standard slot names a descriptor the options redirect */
 void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */
@@ -2902,6 +2906,8 @@ static inline sp_RbVal sp_ext_sub_copy(sp_RbVal v, const char *name) {
   sp_RbVal r = sp_ext_object_fn ? sp_ext_object_fn(v, name, 0, NULL, &ok) : v;
   return ok ? r : v;
 }
+/* The keywords `**h` alone gives, h's copy: of the class of h, as CRuby's is, where that is a host's */
+sp_PolyPolyHash *sp_ext_sub_kwrest(sp_PolyPolyHash *kw, sp_RbVal h);
 /* Is v an object of a class of the host whose ancestors have k? */
 sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);
 /* Is v an object of a class of the host, of any superclass? */
@@ -3506,19 +3512,25 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
-  const char *s = sp_re_escape_operand(v);
-  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
+  uint32_t flags = 0;
+  const char *s = v.tag == SP_TAG_SYM ? sp_re_escape_operand(v) : sp_re_union_operand_f(v, &flags);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
    operand. */
 mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
+/* ...and of the operands gathered into a: the call's arguments where args, one of which may be the Array of them */
+mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args);
 /* A boxed value entering a PATH slot (File, Dir and IO's path arguments).
    CRuby's rb_get_path asks #to_path before #to_str, which is how a Pathname,
    or any user class that names a file, is accepted wherever a String path is.
    Everything else is the strict String slot's protocol, unchanged. */
 const char *sp_Dir_path(sp_Dir *d);
 const char *sp_poly_arg_path_slow(sp_RbVal v);   /* lib/sp_poly_cold.c */
+/* File.realpath(path, base), and File.realdirpath where dir; IO.sysopen(path, mode, perm). lib/sp_poly_cold.c */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir);
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm);
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_path_slow(v);
@@ -7108,6 +7120,15 @@ static SP_O0_INLINE sp_RbVal sp_poly_bxor(sp_RbVal a, sp_RbVal b) {
    plain handle with the same contents */
 static inline sp_String *sp_String_uplus(sp_String *h) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("+@"); if (!sp_String_is_frozen(h)) return h;
+  if (h->len == 0) {
+    /* Keep short lines inside the handle. With headers this fills 160 bytes on arm64. */
+    const char *s = sp_String_cstr(h);
+    int binary = sp_str_is_binary(s), ascii_name = sp_str_ascii_name(s);
+    sp_String *r = sp_String_new_inline_cap("", 0, 54);
+    r->ascii_name = ascii_name;
+    if (binary) { r->binary = 1; sp_fd_publish(r); sp_fd_mark_ascii7(r); }
+    return r;
+  }
   return sp_String_new_shared(sp_str_dup(sp_String_cstr(h)));
 }
 /* +s: s itself unless it is frozen, else a plain copy (CRuby) */
@@ -8508,7 +8529,7 @@ sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v);
    params (codegen emits it). Called by _get on a miss. Issue #912. */
 typedef struct sp_StrPolyHash sp_StrPolyHash;
 typedef sp_RbVal (*sp_strpoly_dproc_t)(sp_StrPolyHash *, const char *, void *);
-struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;sp_HOrd ho;};
+struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;SP_HORD_FIELD};
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_STRPOLYHASH_SLOT (2*sizeof(const char*)+sizeof(sp_RbVal))
@@ -8598,7 +8619,7 @@ sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h);
 /* dproc holds a Hash.new{} default block (symbol-keyed), lowered to a C fn
    with a typed sp_sym key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_sympoly_dproc_t)(sp_SymPolyHash *, sp_sym, void *);
-typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;sp_HOrd ho;}sp_SymPolyHash;
+typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;SP_HORD_FIELD}sp_SymPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_SYMPOLYHASH_SLOT (2*sizeof(sp_sym)+sizeof(sp_RbVal))
@@ -8902,7 +8923,7 @@ sp_bool sp_rbval_eql_key(sp_RbVal a, sp_RbVal b);
 /* dproc holds a Hash.new{} default block (arbitrary keys), lowered to a C fn
    with a boxed sp_RbVal key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_polypoly_dproc_t)(sp_PolyPolyHash *, sp_RbVal, void *);
-typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;sp_HOrd ho;}sp_PolyPolyHash;
+typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;SP_HORD_FIELD}sp_PolyPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, hs, order, occ),
    counted to the header as the tables grow (sp_gc_payload_resize) */
 #define SP_POLYPOLYHASH_SLOT (2*sizeof(sp_RbVal)+2*sizeof(sp_int)+sizeof(sp_bool))
@@ -12806,6 +12827,9 @@ sp_int sp_file_lchmod(sp_int mode, const char *path);
 sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
+static SP_INLINE sp_int sp_file_write_from(const char *path, const char *data, sp_oint off) {
+  return off.nil ? sp_file_write(path, data) : sp_file_write_at(path, data, off.v);
+}
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);
 sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, sp_oint perm);
 /* File.open with integer open(2) flags: open the fd, then wrap it in the

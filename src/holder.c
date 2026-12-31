@@ -95,7 +95,8 @@ int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, Hol
 ClassIvarSlot holder_class_ivar(Compiler *c, int cid, const char *name, HolderRef *out) {
   if (cid < 0 || cid >= c->nclasses || !name || name[0] != '@') return CIV_NONE;
   ClassInfo *ci = &c->classes[cid];
-  if (is_builtin_reopen(ci->name)) return CIV_NONE;
+  /* (the reopened Class's and Module's are each builtin class's own, and the top level's are main's) */
+  if (cid == comp_core_class(c, CORE_CLASS_REOPEN) || cid == module_reopen_class(c) || cid == c->toplevel_class) return CIV_NONE;
   const char *base = name + 1;
   if ((comp_is_sg_reader(ci, base) || comp_is_sg_writer(ci, base)) && !comp_is_sg_civ(ci, base))
     return CIV_ACCESSOR;
@@ -436,6 +437,19 @@ int main_ivars_ordered(Compiler *c) {
       int r = nt_ref(c->nt, id, "receiver");
       ans = r >= 0 && comp_ntype(c, r) == TY_POLY;
     }
+  seen_nt = c->nt; seen_count = c->nt->count;
+  return ans;
+}
+
+int class_ivars_ordered(Compiler *c) {
+  static const NodeTable *seen_nt;
+  static int seen_count = -1, ans;
+  if (seen_nt == c->nt && seen_count == c->nt->count) return ans;
+  ans = 0;
+  for (int id = an_calls_named_first(c, "instance_variables"); id >= 0 && !ans; id = an_calls_named_next(id)) {
+    int r = nt_ref(c->nt, id, "receiver");
+    ans = r >= 0 && (comp_ntype(c, r) == TY_POLY || comp_ntype(c, r) == TY_CLASS);
+  }
   seen_nt = c->nt; seen_count = c->nt->count;
   return ans;
 }

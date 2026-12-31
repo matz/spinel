@@ -53,7 +53,7 @@ emscripten-test: $(SPINEL)
 	  if [ -n "$(EM_ENGINE_REQUIRED)" ]; then echo "emscripten-test: FAIL (no $(EMCC) or $(NODE), and EM_ENGINE_REQUIRED is set)"; exit 1; fi; \
 	  echo "emscripten-test: skipped (no $(EMCC) or $(NODE))"; exit 0; fi; \
 	$(MAKE) --no-print-directory emscripten-rt || exit 1; \
-	tmp=$$(mktemp -d /tmp/spinel-em.XXXXXX); ok=1; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-em.XXXXXX"); ok=1; \
 	for t in $(WASM_TESTS); do \
 	  bn=$$(basename $$t .rb); \
 	  ov=$$(sed -n "s/^# spinel: wasm-int-overflow: //p" $$t); \

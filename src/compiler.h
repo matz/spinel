@@ -2116,7 +2116,9 @@ typedef struct {
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
   const char **capt_names;
-  int ncapt, ccapt, capt_state;
+  unsigned char *capt_open;
+  int ncapt, ccapt, capt_state, capt_open_cap;
+  int class_copy_unsure_state; /* cplan_seal: 0 unsealed, 1 no TY_CLASS dup/clone, 2 has TY_CLASS dup/clone */
   /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
      #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
   int uses_time_conv;   /* a Time may be given an object's #to_r or #to_int (uses_rat_conv is set too) */
@@ -2846,6 +2848,16 @@ int comp_lvw_first(Compiler *c, const char *name);
 int comp_mixes_in(Compiler *c, int m, int k, int prepends);   /* is module k m, or does m include it (prepends: or prepend it), through m's own mixins? */
 int comp_class_singleton_has_module(Compiler *c, int ci, int mod);
 int comp_class_singleton_has_comparable(Compiler *c, int ci);
+/* May `case k when M` (want: M's class, or -1 for Comparable; label: the
+   `when` label's node) be answered by the class-match test of a Class
+   value? 1 only where some class has want on its singleton chain, and each
+   such class got it from an extend that has run, for certain, by the
+   label: a plain statement of the main file's top level, or of a named
+   class or module body that is one, before it. 0 in a program that may
+   change the test (an own extend, include, ===, method_missing, send,
+   class_eval, ..., any prepend or :=== symbol, or a constant written
+   twice or written and opened by a class or module header). */
+int comp_class_val_module_known(Compiler *c, int want, int label);
 int comp_class_extends_any(Compiler *c, int ci);
 int comp_lvw_next(const Compiler *c, int w);
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name);
@@ -4285,6 +4297,10 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
   return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
+}
+/* Whole-program settled type ignoring any active codegen view_push override. */
+static inline TyKind comp_ntype_unviewed(const Compiler *c, int id) {
+  return comp_node_in(c, id) ? c->ntype[id] : TY_UNKNOWN;
 }
 #endif
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);

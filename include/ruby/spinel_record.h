@@ -13,10 +13,32 @@
 #define RB_NO_KEYWORDS 0
 #define RB_PASS_KEYWORDS 1
 VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);
-extern VALUE rb_mKernel;
-extern VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
-extern VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
-extern VALUE rb_cSymbol, rb_cNumeric;
+#define SP_CEXT_BUILTINS(X) \
+    X(rb_mKernel, "Kernel", 1) \
+    X(rb_cBasicObject, "BasicObject", 0) \
+    X(rb_cObject, "Object", 0) \
+    X(rb_cClass, "Class", 0) \
+    X(rb_cModule, "Module", 0) \
+    X(rb_cString, "String", 0) \
+    X(rb_cArray, "Array", 0) \
+    X(rb_cHash, "Hash", 0) \
+    X(rb_cInteger, "Integer", 0) \
+    X(rb_cFloat, "Float", 0) \
+    X(rb_cIO, "IO", 0) \
+    X(rb_cSymbol, "Symbol", 0) \
+    X(rb_cNumeric, "Numeric", 0) \
+    X(rb_cTime, "Time", 0) \
+    X(rb_cFile, "File", 0) \
+    X(rb_cDir, "Dir", 0) \
+    X(rb_cRandom, "Random", 0) \
+    X(rb_cRegexp, "Regexp", 0) \
+    X(rb_cRange, "Range", 0) \
+    X(rb_cProc, "Proc", 0) \
+    X(rb_cStruct, "Struct", 0) \
+    X(rb_cThread, "Thread", 0)
+#define SP_CEXT_DECLARE(var, name, module) extern VALUE var;
+SP_CEXT_BUILTINS(SP_CEXT_DECLARE)
+#undef SP_CEXT_DECLARE
 VALUE rb_define_class(const char *, VALUE);
 VALUE rb_obj_alloc(VALUE);
 VALUE rb_define_class_under(VALUE, const char *, VALUE);
@@ -30,6 +52,7 @@ void rb_define_alloc_func(VALUE, VALUE (*)(VALUE));
 void rb_define_const(VALUE, const char *, VALUE);
 void rb_define_alias(VALUE, const char *, const char *);
 void rb_define_attr(VALUE, const char *, int, int);
+void rb_prepend_module(VALUE, VALUE);
 void rb_include_module(VALUE, VALUE);
 void rb_extend_object(VALUE, VALUE);
 void rb_undef_method(VALUE, const char *);
@@ -38,11 +61,20 @@ ID rb_intern(const char *);
 ID rb_intern2(const char *, long);
 #define rb_intern_const rb_intern
 const char *rb_id2name(ID);
+static inline VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE superclass) {
+    return rb_define_class_under(outer, rb_id2name(id), superclass);
+}
+static inline VALUE rb_define_module_id_under(VALUE outer, ID id) {
+    return rb_define_module_under(outer, rb_id2name(id));
+}
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);
 #define rb_str_new2 rb_str_new_cstr
 VALUE rb_str_freeze(VALUE);
 VALUE rb_str_intern(VALUE);
+VALUE rb_to_symbol(VALUE);
+#define rb_to_id(v) SYM2ID(rb_to_symbol(v))
+#define rb_intern_str(v) SYM2ID(rb_str_intern(v))
 VALUE rb_funcall(VALUE, ID, int, ...);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
@@ -66,16 +98,22 @@ VALUE sp_cext_to_str(VALUE, VALUE);
 typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
 typedef rb_block_call_func *rb_block_call_func_t;
 VALUE rb_proc_new(rb_block_call_func_t, VALUE);
+void rb_set_end_proc(void (*)(VALUE), VALUE);
 VALUE rb_block_call(VALUE, ID, int, const VALUE *, rb_block_call_func_t, VALUE);
 VALUE rb_iv_get(VALUE, const char *);
 VALUE rb_iv_set(VALUE, const char *, VALUE);
 VALUE rb_ivar_get(VALUE, ID);
+#define rb_attr_get rb_ivar_get
 VALUE rb_ivar_set(VALUE, ID, VALUE);
 VALUE rb_ivar_defined(VALUE, ID);
 VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);
 VALUE rb_eval_string(const char *);
+/* The recorder collects the literal global reads for the compiler. */
+#define rb_stdin rb_eval_string("$stdin")
+#define rb_stdout rb_eval_string("$stdout")
+#define rb_stderr rb_eval_string("$stderr")
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;
@@ -88,6 +126,7 @@ void rb_iter_break_value(VALUE) SP_CEXT_NORETURN;
   sp_eq_a_ == sp_eq_b_ || RTEST(rb_funcall(sp_eq_a_, rb_intern("=="), 1, sp_eq_b_)) ? Qtrue : Qfalse; })
 #define rb_eql(a, b) ({ VALUE sp_eql_a_ = (a), sp_eql_b_ = (b); \
   sp_eql_a_ == sp_eql_b_ || RTEST(rb_funcall(sp_eql_a_, rb_intern("eql?"), 1, sp_eql_b_)); })
+#define rb_obj_method(obj, name) rb_funcall((obj), rb_intern("method"), 1, (name))
 #define rb_respond_to(obj, id) RTEST(rb_funcall((obj), rb_intern("respond_to?"), 1, ID2SYM(id)))
 /* rb_check_convert_type: the value as it is when it is the type, else what the
  * named conversion answers, nil when it does not respond; the method is the

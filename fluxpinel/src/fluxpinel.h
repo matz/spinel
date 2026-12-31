@@ -185,6 +185,7 @@ typedef struct FxClass {
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
   int ncvars, cvars_cap;
+  sp_RbVal ivar_obj;               /* the object holding class instance variables */
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
@@ -418,27 +419,16 @@ typedef struct FxFrame {
                                  the method; NULL for a method of a call, whose
                                  entry is the first one of its owner that was
                                  there at the call (gen) */
-  unsigned gen;               /* fx_methods_gen at the call of the method */
-  int singleton_defs;         /* 1: inside class << self; 2: after module_function;
-                                 3: instance_eval of an object, whose singleton
-                                 methods Fluxpinel does not model; 4: instance_eval
-                                 of a class, where only a def is a class method */
-  int vis;                    /* the default visibility of a def here (FX_VIS_*): a
-                                 block frame uses that of its scope (fx_vis_frame) */
-  int vis_scope;              /* a block frame with a scope of its own: a class
-                                 body of Class.new, or a define_method body */
   struct FxFrame *parent;   /* a block frame: the frame of the enclosing scope */
   const FxBlock *block;     /* the block of the method, for yield; NULL for none */
   sp_RbVal *it;               /* the slot of `it` (a rooted slot after the locals) */
   sp_RbVal *anon;             /* [0]: anonymous *rest, [1]: anonymous **kwrest, also
                                  what `...` takes (rooted slots after `it`) */
   uint64_t serial;            /* unique to this frame, for FxBlock.serial */
-  int lambda;                 /* a lambda frame: return leaves it */
   int depth;                  /* the index of this frame in its frame stack */
+  unsigned gen;               /* fx_methods_gen at the call of the method */
   FxFrameStack *fs;         /* the frame stack of the fiber that runs it */
-  int heap;                   /* the frame of a FxEnv */
   uint64_t flips;             /* the flip-flops that are on, in the frame of a method or of an eval (fx_flip_flop) */
-  int eval_top;               /* the first frame of an eval, which has its own flip-flops */
   struct FxEnv *env;        /* a frame on the C stack: its heap copy, once a
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end
@@ -446,6 +436,18 @@ typedef struct FxFrame {
   /* the scope that the label of a block written here tells, also after this frame has ended */
   const FxMethod *bt_method;
   const char *bt_cls;
+  uint8_t singleton_defs;     /* 1: inside class << self; 2: after module_function;
+                                 3: instance_eval of an object, whose singleton
+                                 methods Fluxpinel does not model; 4: instance_eval
+                                 of a class, where only a def is a class method */
+  uint8_t vis;                /* the default visibility of a def here (FX_VIS_*): a
+                                 block frame uses that of its scope (fx_vis_frame) */
+  uint8_t vis_scope;          /* a block frame with a scope of its own: a class
+                                 body of Class.new, or a define_method body */
+  uint8_t lambda;             /* a lambda frame: return leaves it */
+  uint8_t heap;               /* the frame of a FxEnv */
+  uint8_t eval_top;           /* the first frame of an eval, which has its own flip-flops */
+  uint8_t extra_slots;        /* the heap copy needs it or the anonymous parameters */
   uint8_t bt_scope, bt_single, bt_levels;
 } FxFrame;
 
@@ -456,7 +458,7 @@ typedef struct FxEnv {
   FxFrame frame;            /* first: a pointer to the frame is one to the env */
   FxFrame *stack;           /* the frame on the C stack; valid while that is live */
   size_t nslots;
-  sp_RbVal slots[];           /* the locals, `it` and the two anonymous slots */
+  sp_RbVal slots[];           /* the locals, then optional slots for `it` and forwarding */
 } FxEnv;
 
 /* A pending jump out of the statement under evaluation. A break in a
@@ -526,6 +528,9 @@ typedef struct {
   union {
     FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
     FxCallCache call;   /* a call node */
+    struct { sp_sym id; uint8_t known; } symbol;   /* a literal Symbol */
+    uint32_t local;     /* local slot plus one, zero until first use */
+    uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
     uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
@@ -533,8 +538,9 @@ typedef struct {
 } FxSide;
 
 /* The side table is a list of chunks of FX_SIDE_CHUNK records, so that a
-   record never moves when the table grows. */
-#define FX_SIDE_BITS 16
+   record never moves when the table grows. The first access to a record
+   allocates the chunk containing it. */
+#define FX_SIDE_BITS 5
 #define FX_SIDE_CHUNK ((uint32_t)1 << FX_SIDE_BITS)
 
 typedef struct {
@@ -553,8 +559,8 @@ typedef struct {
   uint32_t node_ids;     /* the last node id of all parses: each parse
                             continues the count of the one before */
   FxSide **side;         /* the side table: chunk i holds the records of the
-                            node ids from i << FX_SIDE_BITS */
-  uint32_t side_chunks;
+                            node ids from i << FX_SIDE_BITS, or is NULL */
+  uint32_t side_chunks;  /* the length of side */
   FxClass **classes;   /* Fluxpinel classes; classes[i] has cls_id FX_CLS_BASE + i */
   int nclasses, classes_cap;
   FxClass **builtins;  /* builtin classes made so far */
@@ -569,6 +575,9 @@ typedef struct {
   uint64_t serial;       /* the last FxFrame.serial */
   const void *kwhash;    /* the Hash that a call passes as keywords (`m(a: 1)`), so
                             that a Hash literal in the last place stays positional */
+  const void *kwnone;    /* an empty Hash of a class of the script that the call gives as `**h` alone:
+                            it is no argument, and a `**k` of the callee is of its class. The caller
+                            keeps it after its last argument (FX_ARGS_DYN) */
   int vcall;             /* the next fx_call_self is a bare name (`foo`), whose
                             miss is a NameError */
   FxFrameStack *fs;    /* the frame stack of the running fiber. A frame pops
@@ -654,21 +663,26 @@ static const void *fx_flagged_kw;   /* walk.c */
 static void fx_park_save(FxPark *p) {
   p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
+  p->kwnone = L.kwnone;
   p->vcall = L.vcall;
 }
 static void fx_park_restore(const FxPark *p) {
   fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
+  L.kwnone = p->kwnone;
   L.vcall = p->vcall;
 }
 
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
+static FxSide *fx_side_chunk(uint32_t i);
 
 /* The record of the node n in the side table. */
 static inline FxSide *fx_side(const pm_node_t *n) {
   uint32_t id = n->node_id;
   if (__builtin_expect(id == 0 || id > L.node_ids, 0)) fx_side_broken(id);
-  return &L.side[id >> FX_SIDE_BITS][id & (FX_SIDE_CHUNK - 1)];
+  FxSide *chunk = L.side[id >> FX_SIDE_BITS];
+  if (__builtin_expect(!chunk, 0)) chunk = fx_side_chunk(id >> FX_SIDE_BITS);
+  return &chunk[id & (FX_SIDE_CHUNK - 1)];
 }
 
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
@@ -764,6 +778,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
    it unwinds. The two go in one scope. */
 #define FX_TRY_PUSH()                                                                \
   int _fx_lockmark = fx_lock_depth();                                                  \
+  const uint64_t _fx_callmark =   /* FxTrace.call of the frame that lands */         \
+    fx_fs()->depth ? fx_fs()->tr[fx_fs()->depth - 1].call : 0;                       \
   sp_exc_check_depth();                                                                \
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;                                          \
   sp_rescue_mark[sp_exc_top] = sp_rescue_sp;                                           \
@@ -791,8 +807,9 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
+  if ((d)) fx_fs()->tr[(d) - 1].call = _fx_callmark;                                 \
   fx_load_path_landed(__builtin_frame_address(0));                                   \
-  L.kwhash = NULL
+  L.kwhash = L.kwnone = NULL
 
 /* An entry into the walker from the runtime or the kernel: stmt runs
    under the walker lock, which a raise gives up on its way out. So does a
@@ -1180,6 +1197,7 @@ static const char *const fx_warn_names[] = { "deprecated", "experimental", "perf
 #define FX_WARN_N ((int)(sizeof fx_warn_names / sizeof fx_warn_names[0]))
 static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_gem_known(const char *name);
+static int fx_gem_installed(const char *name);
 static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
 static int fx_other_encodings;   /* a source is in another encoding than UTF-8 */

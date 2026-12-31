@@ -68,7 +68,7 @@ wasm-test: $(SPINEL) wasm-rt
 	@if ! command -v $(WASMTIME) >/dev/null 2>&1; then \
 	  if [ -n "$(WASM_ENGINE_REQUIRED)" ]; then echo "wasm-test: FAIL (no $(WASMTIME), and WASM_ENGINE_REQUIRED is set)"; exit 1; fi; \
 	  echo "wasm-test: skipped (no $(WASMTIME))"; exit 0; fi; \
-	tmp=$$(mktemp -d /tmp/spinel-wasm.XXXXXX); ok=1; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-wasm.XXXXXX"); ok=1; \
 	unset SPINEL_NO_CACHE; export SPINEL_SPLIT_STRICT=1 SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR=$$tmp/cache; \
 	for t in $(WASM_TESTS); do \
 	  bn=$$(basename $$t .rb); \

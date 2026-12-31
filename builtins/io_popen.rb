@@ -83,12 +83,14 @@ class IO
       child, io = writes ? [r, w] : [w, r]
     end
     pid = begin
+      # (Spinel's own spawn of IO.popen: it takes the keys that are no spawn
+      # option, as CRuby's popen, and a program's own Process.spawn never runs)
       if both
-        env ? Process.spawn(env, *args, in: child, out: child, **opts) : Process.spawn(*args, in: child, out: child, **opts)
+        env ? Process.__sp_popen_spawn(env, *args, in: child, out: child, **opts) : Process.__sp_popen_spawn(*args, in: child, out: child, **opts)
       elsif env
-        writes ? Process.spawn(env, *args, in: child, **opts) : Process.spawn(env, *args, out: child, **opts)
+        writes ? Process.__sp_popen_spawn(env, *args, in: child, **opts) : Process.__sp_popen_spawn(env, *args, out: child, **opts)
       else
-        writes ? Process.spawn(*args, in: child, **opts) : Process.spawn(*args, out: child, **opts)
+        writes ? Process.__sp_popen_spawn(*args, in: child, **opts) : Process.__sp_popen_spawn(*args, out: child, **opts)
       end
     rescue Exception
       # (any failure to start it: a redirect it refuses too)

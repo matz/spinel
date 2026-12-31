@@ -522,14 +522,27 @@ class Pathname
   end
 
   # With a block, answers nil (CRuby's Pathname#each_line is IO.foreach's);
-  # without one, an Enumerator over the lines. A separator, a limit and chomp:
-  # as IO.foreach takes them.
-  def each_line(*args, chomp: false)
-    return to_enum(:each_line, *args, chomp: chomp) unless block_given?
-    if args.empty?
+  # without one, an Enumerator over the lines. The encoding options follow readlines.
+  def each_line(*args, chomp: false, **opts)
+    unless block_given?
+      return to_enum(:each_line, *args, chomp: chomp) if opts.empty?
+      return Enumerator.new { |y| each_line(*args, chomp: chomp, **opts) { |line| y << line } }
+    end
+    if args.empty? && opts.empty?
       File.foreach(@path, chomp: chomp) { |line| yield line }
-    else
-      readlines(*args, chomp: chomp).each { |line| yield line }
+      return nil
+    end
+    kind = __spinel_read_kind(opts)
+    first = true
+    emit = proc do |line|
+      yield __spinel_read_as(line, kind, first)
+      first = false
+    end
+    case args.size
+    when 0 then File.foreach(@path, chomp: chomp) { |line| emit.call(line) }
+    when 1 then File.foreach(@path, args[0], chomp: chomp) { |line| emit.call(line) }
+    when 2 then File.foreach(@path, args[0], args[1], chomp: chomp) { |line| emit.call(line) }
+    else raise ArgumentError, "wrong number of arguments (given #{args.size + 1}, expected 1..3)"
     end
     nil
   end

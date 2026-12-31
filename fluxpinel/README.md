@@ -310,7 +310,8 @@ irb(main):001> Formula.value("6 * 7")
 - The option takes a program that spinel refuses. For a program that
   spinel compiles, the command fails: such a binary has no interpreter.
 
-Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
+Fluxpinel has no RubyGems and no Bundler of its own: CRuby installs the
+gems, and `bundler/setup` reads their lock. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the
 native code.
 
@@ -463,6 +464,8 @@ Fluxpinel cannot yet:
 - replace a method of a compiled class, or a builtin method (`String#upcase`,
   `Kernel#format`), in a program with compiled code: the definition raises
   `NotImplementedError`
+- trace compiled code: a `TracePoint` gets no event for a method or a
+  block of compiled code, or of a library of the build
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths
 
@@ -560,12 +563,59 @@ A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
 neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
 newest version that has the file, and adds its lib directory to
-`$LOAD_PATH`. It does not read the versions of a Gemfile. It does not
-load the C extension of a gem: the require of the extension is a
-LoadError, and the Ruby files of the gem load. `--disable=gems` turns the
-gems off.
+`$LOAD_PATH`. It does not load the C extension of a gem: the require of
+the extension is a LoadError, and the Ruby files of the gem load.
+`--disable=gems` turns the gems off.
 `Gem.find_files` lists the files of `$LOAD_PATH` and of each version of
 the gems in the same directories.
+
+After `require "bundler/setup"` (or `-rbundler/setup`), Fluxpinel takes
+the versions that `Gemfile.lock` names, and no gem that is not in the
+lock. `BUNDLE_GEMFILE` names the Gemfile. Without it, Fluxpinel takes the
+first `gems.rb` or `Gemfile` from the current directory upward.
+`BUNDLE_LOCKFILE` names another lock. A program that does not require
+`bundler/setup` gets the newest versions, also with a lock beside it.
+
+- CRuby's Bundler writes the lock and installs the gems. Fluxpinel looks
+  in `GEM_HOME` and `GEM_PATH`, and does not read `.bundle/config` or
+  `BUNDLE_PATH`. For gems in `vendor/bundle`, set `GEM_PATH` to
+  `$PWD/vendor/bundle/ruby/VERSION`, where VERSION is the
+  `RbConfig::CONFIG["ruby_version"]` of the CRuby that installed them
+  (`4.0.0` for CRuby 4.0.10).
+- The lock does not tell which gems the machine needs, so a gem that is
+  not installed is no error of `bundler/setup`. Fluxpinel takes no other
+  version of it, and the LoadError of a later `require` names it.
+- A library that Fluxpinel has itself (`json`, `date`, `bigdecimal`,
+  `prism`, ...) comes before the gem, so the version in the lock is not
+  the one that runs.
+- The lib directory of a gem joins `$LOAD_PATH` at the first `require` of
+  the gem. A file that two gems of the lock have comes from the first of
+  them in the lock, or from the one that is on `$LOAD_PATH` already.
+  Bundler orders the gems by their needs, and can take the other one.
+- A build for this platform comes before the plain gem. Of two installed
+  builds that run here, the first one of the lock is taken. With `ruby` as
+  the only platform of the lock, an installed build that the lock does not
+  name is not found.
+- Fluxpinel does not read the gemspec of a `path:` or `git:` gem. It finds
+  the gemspec by its file name, `NAME.gemspec`, and the gem loads from the
+  `lib` beside it alone. A gem whose gemspec has another file name is not
+  found.
+- A gem in a folder with a newline in its path is not found.
+- A gem that the program required before `bundler/setup` stays in use at
+  its version, where Bundler raises.
+- `gem "name"` raises for a gem of the lock that the program has not
+  required yet, as it does with no lock.
+- A `git:` source with `sparse_checkout:` and a gem with a content
+  address in the lock are not found, and
+  `BUNDLE_FORCE_RUBY_PLATFORM` is not read.
+- `Bundler.require` and the other methods of Bundler are not there: a call
+  raises a NoMethodError that says so. `require "bundler"` is a LoadError.
+- `bundler/setup` changes nothing when it finds no Gemfile, or when the
+  lock is not there: the one that `BUNDLE_LOCKFILE` names, or without
+  that variable the one beside the Gemfile.
+- `xpin compile` does not read the lock, and takes the newest versions. It
+  prints a line that says so for a program that requires `bundler/setup`
+  where there is a lock. In the binary, `bundler/setup` does nothing.
 
 The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
 pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version

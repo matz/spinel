@@ -168,6 +168,9 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
                           char *buf, size_t cap);
 const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap);
 int civ_defined_probed(Compiler *c, const char *nm);
+int civ_ordered(Compiler *c, int cid);
+int civ_mapped(Compiler *c, int cid);
+int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap);
 void emit_civ_slot_prelude(Buf *b);
@@ -1947,7 +1950,6 @@ int proc_slot_via_poly(Compiler *c, TyKind t);
 int cell_is_typed_ptr(Compiler *c, LocalVar *lv);
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int recv_may_be_sentinel(Compiler *c, int node);
-int nil_answers_name(const char *n);
 /* 1 iff node n is a Bignum pointer that can be NULL, a nil. */
 int bigint_node_may_nil(Compiler *c, int n);
 int emit_nil_object_own(Compiler *c, int id, Buf *b);
@@ -2164,6 +2166,9 @@ void ucall_arm_pop(void);
 void ucall_report(Compiler *c);
 /* --plan-check: codegen emitted the call node id (whatever it bound) */
 void ucall_emitted(int id);
+/* --plan-check: save/rollback non-probe ucall_emitted marks across EmitUnitState unwinds */
+int ucall_emitted_mark(void);
+void ucall_emitted_rollback(int mark);
 /* --plan-check: codegen emitted the visibility refusal for node id */
 void ucall_refused(int id);
 /* how deep emit_inline_call_x is in spliced bodies (codegen_iter.c) */
@@ -3331,6 +3336,7 @@ int view_push_proc_params(Compiler *c, int block, int pn);
 int view_proc_params(const Compiler *c, int block);
 int view_push_dedit_open(Compiler *c, int id);
 int view_push_sn_hide(Compiler *c, int id);
+int view_push_ref(Compiler *c, int id, const char *key, int child);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */
@@ -3384,7 +3390,7 @@ ViewMark view_mark(void);
    (emit_unrouted_gap) sets *gap_hit: the builtin declined it. A gap of
    another call in the arm's text (in a block the arm splices, an operand)
    is that call's own raise, which the arm runs. facts_call is 1 + the id of a call emitted whole
-   as the builtin's because the class facts leave it alone
+   as the builtin's, by its mark or because the class facts leave it alone
    (cplan_builtin_call): a call in its operands or its block is no part
    of that arm (emit_call_inner). arm_cls names the builtin
    class every value of a builtin arm is (String's pre-arm), NULL where the
@@ -3441,6 +3447,7 @@ int ext_sub_ahead(Compiler *c, int recv);
 int ext_sub_receiver_now(Compiler *c, int recv);
 int ext_sub_class_views(Compiler *c, int id, int recv, int *views);
 int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b);
+void emit_ext_kw_class(TyKind dt, int dst, TyKind st, const char *src, Buf *b);
 int emit_ext_sub_literal_max(Compiler *c, int id, Buf *b);
 static inline int ext_classes_on(void) { return g_ext_classes && *g_ext_classes; }
 int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b);

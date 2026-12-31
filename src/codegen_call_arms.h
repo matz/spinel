@@ -421,6 +421,8 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
 int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid, Buf *b);
 void emit_exc_msg_arg(Compiler *c, int arg, Buf *b);
 void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b);
+int cv_container_fits(Compiler *c, int ci);
+void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b);
 int emit_inherited_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b);
 /* A program's reopening of a builtin exception above SystemCallError (StandardError#initialize
    and up): CRuby's syserr_initialize builds the errno message and then calls super with it, so

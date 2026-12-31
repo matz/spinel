@@ -46,13 +46,17 @@ void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) {
   free(e.p);
 }
 
+/* Does the kind class ci's instances hold take a builtin's boxed result (class_value_fill_evidence made it one)? */
+int cv_container_fits(Compiler *c, int ci) {
+  TyKind kd = comp_ary_kind(c, ci);
+  return comp_ary_is_hash(c, ci) ? kd == TY_POLY_POLY_HASH : array_new_copies(kd);
+}
 /* Both [] and new fill a blank subclass from the builtin's boxed result. */
 void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b) {
   int hash = comp_ary_is_hash(c, ci);
   const char *ct = arysub_array_ctype(c, ci);
   TyKind kd = comp_ary_kind(c, ci);
-  /* (class_value_fill_evidence made the kind one the contents fit) */
-  if (hash ? kd != TY_POLY_POLY_HASH : !array_new_copies(kd))
+  if (!cv_container_fits(c, ci))
     unsupported(c, id, "a class value builds an Array or Hash subclass whose kind its arguments do not fit");
   buf_printf(b, "SP_GC_ROOT_RBVAL(_b); sp_%s *_s = sp_%s__alloc(); SP_GC_ROOT(_s); ", c->classes[ci].c_name, c->classes[ci].c_name);
   /* (the contents arrive as the boxed Array; a typed kind takes them by element) */
@@ -71,7 +75,7 @@ static void emit_builtin_aref_value(int hash, const char *argc_txt, const char *
   if (argc_txt) buf_printf(b, "sp_builtin_class_aref('%c', %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt);
   else buf_printf(b, "sp_builtin_class_aref_list('%c', %s); ", hash ? 'H' : 'A', argv_txt);
 }
-static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
+void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
   buf_printf(b, "case %d: { sp_RbVal _b = ", ci);
   emit_builtin_aref_value(comp_ary_is_hash(c, ci), argc_txt, argv_txt, b);
   emit_cv_container_result(c, id, ci, rt2, b);

@@ -6408,16 +6408,29 @@ static int ef_stable_arg(Compiler *c, int def, int arg) {
   return ef_named_param(nt, nt_ref(nt, def, "parameters"), nm) && !ef_name_written_later(c, body, nm);
 }
 
+/* The size block of enum_for call `node` that Enumerator.new can take: one with no parameter, which no return or break
+   leaves. -1 for none, -2 for any other block. */
+static int ef_size_block(const NodeTable *nt, int node) {
+  int blk = nt_ref(nt, node, "block"), ln = 0;
+  if (blk < 0) return -1;
+  if (nt_kind(nt, blk) != NK_BlockNode || own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) return -2;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return blk;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode || nt_ref(nt, bp, "parameters") >= 0) return -2;
+  nt_arr(nt, bp, "locals", &ln);
+  return ln > 0 ? -2 : blk;
+}
 /* Is `node` an enum_for / to_enum call on self naming the method being
-   defined (`dname`, literally or by `__method__`), with no block? */
+   defined (`dname`, literally, by `__method__`, or each by no name), with no block but a size's? */
 static int ef_names_own_method(const NodeTable *nt, int node, const char *dname) {
   if (nt_kind(nt, node) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");
   int ac; const int *av = nt_call_args(nt, node, &ac);
-  if (!nm || (!sp_streq(nm, "enum_for") && !sp_streq(nm, "to_enum")) || ac == 0) return 0;
+  if (!nm || (!sp_streq(nm, "enum_for") && !sp_streq(nm, "to_enum"))) return 0;
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
-  if (nt_ref(nt, node, "block") >= 0) return 0;
+  if (ef_size_block(nt, node) == -2) return 0;
+  if (ac == 0) return sp_streq(dname, "each");
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_SymbolNode) {
     const char *t = nt_str(nt, av[0], "value");
@@ -6470,8 +6483,9 @@ static void ef_collect(const NodeTable *nt, int node, const char *dname,
        m(a, *__ef_rest) { |*__ev| Fiber.yield(__ev.length <= 1 ? __ev[0] : __ev) }
      }
    which re-runs m on self with the arguments enum_for was given, as CRuby's
-   Enumerator does (the collapse is CRuby's ary2sv, as in the helper). The
-   return keeps anything after it from writing what the block reads. */
+   Enumerator does (the collapse is CRuby's ary2sv, as in the helper). A size
+   block goes to Enumerator.new as its size, a lambda. The return keeps
+   anything after it from writing what the block reads. */
 int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int def = id, changed = 0;
@@ -6484,6 +6498,12 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
   ef_collect(nt, nt_ref(nt, def, "body"), dn, stmts, sidx, &nfound, 8);
   if (nfound == 0) return 0;
   char *dname = sp_xstrdup(dn);   /* survives nt_new_node reallocs */
+  const int *par = lower_parents(c, lc);
+  int at = def;   /* (`private def m` stands where its call does) */
+  if (par[at] >= 0 && nt_kind(nt, par[at]) == NK_ArgumentsNode) at = par[par[at]];
+  int body = at >= 0 ? par[at] : -1, sg = body >= 0 ? par[body] : -1;
+  int in_sclass = !singleton && sg >= 0 && nt_kind(nt, sg) == NK_SingletonClassNode;
+  singleton |= in_sclass;
   for (int k = 0; k < nfound; k++) {
     int sn = 0; const int *sbody = nt_arr(nt, stmts[k], "body", &sn);
     int ret = sbody[sidx[k]];
@@ -6491,8 +6511,13 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
     int ef = rv[0];
     int args = nt_ref(nt, ef, "arguments");
     int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
+    /* the size: the block, or the lambda desugar_to_enum_size_blocks made it */
+    int size = te_size_block(nt, ef), blk = size < 0 ? ef_size_block(nt, ef) : -1;
+    if (size >= 0) ac--;
     /* an instance method's argumentless call is the helper's */
-    if (ac == 1 && !singleton) continue;
+    if (ac <= 1 && !singleton) continue;
+    /* (a to_enum of the program's own may answer it) */
+    if ((ac == 0 || in_sclass || size >= 0 || blk >= 0) && nt_int(nt, ef, "te_written", 0)) continue;
     int fwd[16], nfwd = 0, ok = ac - 1 <= 16, splat = -1;
     for (int j = 1; j < ac && ok; j++) {
       if (!ef_stable_arg(c, def, av[j])) ok = 0;
@@ -6502,6 +6527,7 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
       }
     }
     if (!ok) continue;
+    if (blk >= 0) size = ast_builtin_lambda(nt, blk);
     /* *rest -> *__ef_rest, a copy taken before the return */
     int snap = -1;
     if (splat >= 0) {
@@ -6536,7 +6562,8 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
     /* rewrite the enum_for itself into Enumerator.new { |__ey| ... } */
     nt_node_set_str(nt, ef, "name", "new");
     nt_node_set_ref(nt, ef, "receiver", te_const(nt, "Enumerator"));
-    nt_node_set_ref(nt, ef, "arguments", -1);
+    nt_node_set_ref(nt, ef, "arguments", size >= 0 ? te_args1(nt, size) : -1);
+    nt_node_set_int(nt, ef, "te_size", 0);
     nt_node_set_ref(nt, ef, "block", outer_blk);
     /* (it inspects as the call: `#<Enumerator: obj:m(1, 2)>`) */
     int kw = 0;

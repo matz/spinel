@@ -14470,6 +14470,11 @@ static int class_value_allocate_site(Compiler *c, int id) {
   }
   return 1;
 }
+/* See call_plan.h. */
+int cplan_builds_own_class(Compiler *c, int id) {
+  int oc = allocate_on_own_class(c, id);
+  return oc >= 0 && !class_is_exc_subclass(c, oc);
+}
 static int class_overrides_allocate(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 1;
@@ -14479,7 +14484,7 @@ int cplan_class_value_allocate(Compiler *c, int id) { return class_value_allocat
 /* See call_plan.h. */
 int cplan_class_value_allocate_own(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && class_value_allocate_site(c, id) && class_overrides_allocate(c);
+  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && !cplan_builds_own_class(c, id) && class_value_allocate_site(c, id) && class_overrides_allocate(c);
 }
 /* See call_plan.h. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags) {
@@ -32769,7 +32774,7 @@ int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
     const char *cn = view_swap_name(c, id);
     int blk = nt_ref(c->nt, id, "block");
     return recv >= 0 && cn && (blk < 0 || (is_tap_alias(cn) && nt_kind(c->nt, blk) == NK_BlockNode)) && !sp_streq(cn, "singleton_class") && !sp_streq(cn, "public_instance_method") &&
-           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && cplan_class_value_falls_back(c, id, cn);
+           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && !cplan_builds_own_class(c, id) && cplan_class_value_falls_back(c, id, cn);
   }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
   int cid = ty_object_class(rt), nd = 0;

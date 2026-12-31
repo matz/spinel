@@ -7656,24 +7656,46 @@ static int sg_module_name_redefined(Compiler *c, int mod, int root) {
   return 0;
 }
 
+/* Do the pending extends over class root leave a method's visibility to the run, with no singleton def over a
+   module method's name? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
+   1 no, 2 yes). */
+static int sg_root_takes_record(Compiler *c, int root, const int *roots, signed char *vis) {
+  int unsure = 0;
+  for (int j = 0; j < g_sg_ext.n && !unsure; j++) {
+    int mod = g_sg_ext.v[j].mod;
+    if (roots[j] != root) continue;
+    if (!vis[mod]) vis[mod] = sg_module_vis_unsure(c, mod) ? 2 : 1;
+    unsure = vis[mod] == 2;
+  }
+  if (!unsure) return 0;
+  for (int j = 0; j < g_sg_ext.n; j++)
+    if (roots[j] == root && sg_module_name_redefined(c, g_sg_ext.v[j].mod, root)) return 0;
+  return 1;
+}
+
 /* Hand the record the pending extends of each object whose modules leave a visibility to the run, so a call reads
    the cells their words write. An object with a singleton def over a module's name, or a program that removes or
-   undefines methods, keeps the static table's answer. */
+   undefines methods, keeps the static table's answer. Each class's objects are asked about once: asked per extend,
+   N of them cost N*N scans of the scopes. */
 static void sg_note_extends(Compiler *c) {
   const NodeTable *nt = c->nt;
   int gone = an_calls_named_first(c, "remove_method") >= 0 || an_calls_named_first(c, "undef_method") >= 0;
   NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; gone = 1; }
   int noted = 0;
-  for (int i = 0; i < g_sg_ext.n && !gone; i++) {
-    int root = sg_link_root(c, g_sg_ext.v[i].cls), unsure = 0, redefined = 0;
-    for (int j = 0; j < g_sg_ext.n; j++) {
-      if (sg_link_root(c, g_sg_ext.v[j].cls) != root) continue;
-      unsure |= sg_module_vis_unsure(c, g_sg_ext.v[j].mod);
-      redefined |= sg_module_name_redefined(c, g_sg_ext.v[j].mod, root);
+  if (g_sg_ext.n && !gone) {
+    int *roots = sp_xmalloc(sizeof *roots * (size_t)g_sg_ext.n);
+    signed char *vis = sp_xcalloc((size_t)c->nclasses, 1), *takes = sp_xcalloc((size_t)c->nclasses, 1);
+    for (int i = 0; i < g_sg_ext.n; i++) roots[i] = sg_link_root(c, g_sg_ext.v[i].cls);
+    for (int i = 0; i < g_sg_ext.n; i++) {
+      int root = roots[i];
+      if (!takes[root]) takes[root] = sg_root_takes_record(c, root, roots, vis) ? 2 : 1;
+      if (takes[root] != 2) continue;
+      elab_note_singleton_extend(c, g_sg_ext.v[i].cls, g_sg_ext.v[i].mod, g_sg_ext.v[i].node, g_sg_ext.v[i].arg);
+      noted = 1;
     }
-    if (!unsure || redefined) continue;
-    elab_note_singleton_extend(c, g_sg_ext.v[i].cls, g_sg_ext.v[i].mod, g_sg_ext.v[i].node, g_sg_ext.v[i].arg);
-    noted = 1;
+    free(roots);
+    free(vis);
+    free(takes);
   }
   free(g_sg_ext.v);
   g_sg_ext.v = NULL;

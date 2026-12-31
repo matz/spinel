@@ -1960,6 +1960,7 @@ int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an an
 int desugar_toplevel_cond_include(Compiler *c);
 int desugar_toplevel_cond_extend(Compiler *c);
 int desugar_kernel_name_ahead(Compiler *c);
+int desugar_kernel_kwsplat(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
 int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);

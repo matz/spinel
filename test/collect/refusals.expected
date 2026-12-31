@@ -2228,6 +2228,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [promote] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_constant_of_a_reassigned_module.rb [default] rc=1
+spinel: test/reject/class_macro_constant_of_a_reassigned_module.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_constant_of_a_reassigned_module.rb [promote] rc=1
+spinel: test/reject/class_macro_constant_of_a_reassigned_module.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_define_method_super_run_late.rb [default] rc=1
 spinel: test/reject/class_macro_define_method_super_run_late.rb:5: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_define_method_super_run_late.rb [promote] rc=1

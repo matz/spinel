@@ -3739,6 +3739,23 @@ static int ct_hides_constants(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_StringNode, n) if (sp_streq(nt_str(nt, n, "content"), "private_constant")) return 1;
   return 0;
 }
+/* Does path on (`Outer::Lib`), read from the top, name the same classes whenever the program reads it: is each name of
+   it, as def reads it at point p, a class or module header's, and written by nothing else (`Lib = Other`)? */
+static int ct_const_path_stays(Compiler *c, int def, const char *on, LoadPoint p) {
+  char *path = sp_xstrdup(on);
+  int ok = 1;
+  for (char *s = path, *e; ok && s; s = e) {
+    const LrDef *d = NULL;
+    if ((e = strstr(s, "::"))) *e = 0;
+    ok = elab_const_at(c, def, s, p, &d) == ELAB_YES && d && d->node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, d->node));
+    int k = ok ? elab_header_class(c, d->node, NULL, NULL) : -1;
+    const char *kn = k >= 0 ? class_ruby_name(c, k) : NULL;
+    ok = kn && !strncmp(kn, on, strlen(kn)) && strlen(kn) == (size_t)(s - path) + strlen(s) && elab_const_written_only_by(c, s, d);
+    if (e) e += 2;
+  }
+  free(path);
+  return ok;
+}
 /* The class whose constant the read id, in a residual or in a define_method's block, finds from the macro's def, where the class body, which may not
    find it, can name it by its path from the top (`::Lib::LOG`); -1 for none. As for a read both scopes find
    (ct_const_reads_alike), the program writes the constant only there. */
@@ -3753,7 +3770,8 @@ static int ct_const_path_owner(const CtBind *b, int id) {
       !d || d->owner < 0 || !elab_const_written_only_by(b->c, nm, d))
     return -1;
   const char *on = class_ruby_name(b->c, d->owner);
-  return on && incl_const_path_ok(on) && !ct_hides_constants(nt) ? d->owner : -1;
+  return on && incl_const_path_ok(on) && !ct_hides_constants(nt) &&
+         ct_const_path_stays(b->c, def, on, elab_point_of(b->c, b->call)) ? d->owner : -1;
 }
 /* Does constant read id, in a residual or a define_method's block of a macro whose def stands in
    another lexical scope than the class body (b->lexical 0), read the same
@@ -3944,14 +3962,14 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
       int own = b->residual || !b->fx ? ct_const_path_owner(b, id) : -1;
       if (own < 0) return 0;
       if (b->apply) {
-        char nm[256], on[512];
         const char *wn = nt_str(nt, id, "qc_orig_name");
-        snprintf(nm, sizeof nm, "%s", wn ? wn : nt_str(nt, id, "name"));
-        snprintf(on, sizeof on, "%s", class_ruby_name(b->c, own));
+        char *nm = sp_xstrdup(wn ? wn : nt_str(nt, id, "name")), *on = sp_xstrdup(class_ruby_name(b->c, own));
         int up = incl_const_path_node(nt, id, on);
         nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
         nt_node_set_str(nt, id, "name", nm);
         nt_node_set_ref(nt, id, "parent", up);
+        free(nm);
+        free(on);
       }
       return 1;
     }

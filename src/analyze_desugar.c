@@ -42931,7 +42931,8 @@ int desugar_conditional_defs(Compiler *c) {
        builtin's, on the class) */
     int bcm = g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && (builtin_cmethod_known(cn, base) || sp_streq(base, "new"));
     if (bclass || bcm || kfn) parent = 0;
-    int basic_mm = is_method_missing_method(base) && g[0].cls >= 0 && !bclass && !bcm;
+    /* (not a reopened BasicObject's own, above which there is nothing, nor a builtin module's, whose super is not compiled) */
+    int basic_mm = is_method_missing_method(base) && g[0].cls >= 0 && !bclass && !bcm && !(cn && (is_basic_object_name(cn) || is_builtin_module_name(cn)));
     if ((bclass || bcm) && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       /* (the class side's call names the class, as a call of the builtin written in the program does) */

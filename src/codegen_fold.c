@@ -2311,7 +2311,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   /* the tail after the last match by its byte count: a NUL in it ends a C
      string, and the tail was cut there */
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_n(_t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, tpos, tslen, tpos);
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_span(_t%d, _t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, ts, tpos, tslen, tpos);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_re_sub_matched = 1;\n");   /* the bang forms' nil contract */
   if (tsm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = 1;\n", tsm); }
   if (polypat) {
@@ -2400,7 +2400,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_n(_t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_span(_t%d, _t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, ts, tpos, tme, tslen, tpos, tme);
   }
   else {
     /* an empty match keeps the character after it and steps past the
@@ -2411,10 +2411,6 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tkm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_re_put_back_match(&_t%d);\n", tkm); }
-  /* the result of a binary subject is binary, as CRuby's gsub and the
-     non-block form's (sp_re_gsub) */
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { _t%d->binary = 1; sp_fd_publish(_t%d); }\n", ts, tout, tout, tout);
   buf_printf(b, "_t%d->data", tout);
   if (tsm) transform->matched = tsm;
   return 1;

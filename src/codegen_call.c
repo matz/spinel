@@ -10787,12 +10787,21 @@ int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty) {
   return ty_is_array((TyKind)c->scopes[mi].ret) ? mi : -1;
 }
 
-/* The to_ary call text on a class cid object the caller holds (rooted) in
-   selfptr, into out: the class's own conversion, as call id makes it */
-void emit_to_ary_dispatch(Compiler *c, int id, int op, int cid, const char *selfptr, Buf *out) {
-  CallPlan conversion = cplan_conversion(c, id, op, cid, "to_ary");
-  int cv = view_push_conversion(c, id, &conversion);
+/* Keep argument setup and the alias name at this operand's turn,
+   after its receiver is held. */
+void emit_to_ary_dispatch(Compiler *c, int id, int cid, const CallPlan *conversion,
+                          const char *selfptr, Buf *b, Buf *out) {
+  int cv = view_push_conversion(c, id, conversion);
+  Buf pre = {0};
+  CgPre save = cg_pre_enter(&pre, 0);
+  /* This implicit call has no source node. Read the innermost conversion
+     view without stamping the enclosing builtin or a nested call's parent. */
+  int nd_saved = g_nd.call_id; g_nd.call_id = -1;
   emit_dispatch(c, cid, "to_ary", selfptr, -1, -1, out);
+  g_nd.call_id = nd_saved;
+  cg_pre_leave(save);
+  if (pre.len) buf_puts(b, pre.p);
+  free(pre.p);
   view_pop(c, cv);
 }
 
@@ -10928,7 +10937,11 @@ TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty,
   buf_printf(b, "sp_%s *_tq%d = ", c->classes[cid].c_name, ta);
   emit_expr(c, rhs_node, b);
   buf_printf(b, "; SP_GC_ROOT(_tq%d); ", ta);
-  emit_to_ary_dispatch(c, id, rhs_node, cid, selfptr, out);
+  /* A nullable answer can retain the original object. Only take
+     a selected Array result directly when it is known non-nil. */
+  int direct = repr_of_ret(c, &c->scopes[mi]).may_nil ? -1 : mi;
+  CallPlan plan = cplan_to_ary_conversion(c, id, rhs_node, cid, direct);
+  emit_to_ary_dispatch(c, id, cid, &plan, selfptr, b, out);
   return (TyKind)c->scopes[mi].ret;
 }
 

@@ -1023,6 +1023,10 @@ part_2b() {
   grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Base"' "$tmp/ojub2.json" || { echo "infer-test: FAIL (a call only subclasses define, on an element read whose class no code builds, denied the join)"; ok=0; };
   "$SPINEL" test/obj_join_unrelated_subclass_call.rb --emit-types -o "$tmp/ojus.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_unrelated_subclass_call)"; ok=0; };
   grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Base"' "$tmp/ojus.json" || { echo "infer-test: FAIL (a subclass that never reaches the slot, without the call, denied the join of an element read)"; ok=0; };
+  "$SPINEL" test/array_concat_to_ary_override.rb --emit-types -o "$tmp/concat.json" >/dev/null 2>&1 &&
+  test "$(grep -c '"name":"concat","dispatch":"direct"}' "$tmp/concat.json")" = 2 || { echo "infer-test: FAIL (--emit-types: concat inherited its operand's to_ary dispatch)"; ok=0; };
+  "$SPINEL" test/concat_to_ary_version.rb --emit-types -o "$tmp/nested_concat.json" >/dev/null 2>&1 &&
+  test "$(grep -c '"line":28,.*"name":"concat","dispatch":"direct"}' "$tmp/nested_concat.json")" = 2 || { echo "infer-test: FAIL (--emit-types: nested concat inherited a conversion target)"; ok=0; };
   grep -q '"line":16,"col":4,.*"kind":"CallNode","name":"widen","dispatch":"direct","callee":"widen"' "$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a direct call names its callee)"; ok=0; };
   grep -q '"line":13,"col":19,.*"kind":"CallNode","name":"dist2","dispatch":"switch","candidates":\["Point#dist2"\]' "$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a switch lists its candidate defs)"; ok=0; };
   grep -q '"kind":"DefNode","name":"dist2",.*"owner":"Point","signature":"(untyped) -> Integer","widened":true' "$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a def carries its owner and signature)"; ok=0; };

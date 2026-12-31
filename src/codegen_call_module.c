@@ -11,7 +11,6 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
-#include "analyze_internal.h"   /* an_literal_name */
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>

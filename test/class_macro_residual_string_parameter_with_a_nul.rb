@@ -1,7 +1,5 @@
-# spinel: reject-define-method-name
 # The String parameter holds a NUL byte, which the compile-time run's text
-# ends at: the run does not follow it, and the macro's define_method is
-# refused rather than writing a shorter String.
+# ends at: a local holds the String the macro is given, whole.
 class Registry
   def self.cols = (@cols ||= [])
   def self.add(c) = cols << c

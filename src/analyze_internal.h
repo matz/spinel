@@ -595,6 +595,7 @@ int is_proc_create(Compiler *c, int id);
 int is_lambda_create(Compiler *c, int create);
 int local_proc_literal_param_of(Compiler *c, Scope *sc, const char *nm);
 int an_store_call_name(const char *nm);   /* a name a call stores into its receiver by */
+int an_bam_widen_literal(Compiler *c, int cap);   /* a copied capture's Hash literal follows its wrapper's receiver */
 int an_bam_repin_capture(Compiler *c, int cap);   /* a wrapper's receiver pin follows a receiver its stores widened */
 int proc_literal_calls_in_sight(Compiler *c, int lit);
 void desugar_dynamic_new_kwrest(Compiler *c);   /* analyze_pass.c */
@@ -1383,6 +1384,9 @@ void desugar_builtin_subclasses_include(Compiler *c);
 void desugar_missing_to_hash(Compiler *c);
 int desugar_dynamic_const_get_arms(Compiler *c);
 int desugar_value_const_missing(Compiler *c);
+int desugar_const_get_missing(Compiler *c);
+int fwd_body_def(const NodeTable *nt, int st);
+int an_plain_const_name(const char *s);   /* a constant name that starts with an ASCII capital, no path */
 int desugar_reopen_implicit_self(Compiler *c);
 int desugar_handle_ivars(Compiler *c);
 int desugar_fiber_prepended_init(Compiler *c);

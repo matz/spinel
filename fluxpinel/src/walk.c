@@ -2192,11 +2192,13 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   fx_flagged_kw = kw_flagged;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
   sp_RbVal v;
+  /* A splatted String#<< keeps its builtin frame in a backtrace. */
   /* require_relative and __dir__ answer from the file of the call, unless
      the program defines its own */
   if (L.nusing && cc->no_using != L.nusing &&
       fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
-  } else if (c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
+  } else if (c->receiver && !blk && !kw && !(cc->dyn && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_STRBUF) &&
+             fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (!blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
   } else if ((!c->receiver || fx_is_kernel(recv)) && !blk &&
              fx_load_call((const pm_node_t *)c, f->self, c->receiver != NULL, name, argc, argv, &v)) {

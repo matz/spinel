@@ -46,7 +46,7 @@ fi
 # none there (a standalone run), the system `timeout` limits the clock.
 TO="$(cd "$(dirname "$SPINEL")/.." && pwd)/build/spinel-timeout"
 [ -x "$TO" ] || TO=timeout
-TDIR=$(mktemp -d /tmp/rubyspec-run.XXXXXX)
+TDIR=$(mktemp -d "${TMPDIR:-/tmp}/rubyspec-run.XXXXXX")
 trap 'rm -rf "$TDIR"' EXIT
 
 # The result cache. An example's key is its generated C and source plus RC_FP:

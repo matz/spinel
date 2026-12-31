@@ -9563,6 +9563,21 @@ int an_bam_repin_capture(Compiler *c, int cap) {
   return moved;
 }
 
+/* ...and the Hash literals of a capture other than the one its wrapper records are built as the Hash the wrapper
+   takes: a forward copies the operand of `xs.each_with_index(&{ "k" => 1 }.method(:store))`, and the copy's literal
+   has no word of what the stores widened the first one to. 1 when one changed. */
+int an_bam_widen_literal(Compiler *c, int cap) {
+  int recv = cap >= 0 ? nt_ref(c->nt, cap, "receiver") : -1;
+  int mi = recv >= 0 ? method_obj_target_mi(c, cap) : -1;
+  if (mi < 0 || !bam_recv_wrapper(c, mi) || nt_int(c->nt, c->scopes[mi].def_node, "bam_site", 0) == cap + 1) return 0;
+  LocalVar *plv = scope_local(&c->scopes[mi], "__bam_r");
+  TyKind pt = plv && plv->rbs_seeded ? plv->type : TY_UNKNOWN, rt = infer_type(c, recv);
+  if (!ty_is_hash(pt) || !ty_is_hash(rt) || rt == pt) return 0;
+  if (pt != TY_POLY_POLY_HASH && !(ty_hash_key(pt) == ty_hash_key(rt) && ty_hash_val(pt) == TY_POLY)) return 0;
+  widen_value_hash_literals(c, recv, pt);
+  return infer_type(c, recv) != rt;
+}
+
 /* Push-or-index escape widening for an array-producing receiver expression. */
 static int iwcu_push_or_idx_widen(Compiler *c, int id, int recv, const IwcuStore *st) {
   return st->is_push ? push_escape_widen_each(c, id, recv, st->is_push, st->vt)

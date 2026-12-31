@@ -633,6 +633,7 @@ VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
 VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);
 VALUE rb_rescue2(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE, ...);
+VALUE rb_make_exception(int, const VALUE *);
 VALUE rb_exc_new(VALUE, const char *, long);
 VALUE rb_exc_new_cstr(VALUE, const char *);
 #define rb_exc_new2 rb_exc_new_cstr

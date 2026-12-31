@@ -172,6 +172,7 @@ module CextRecord
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_make_backtrace
+    rb_make_exception
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
@@ -638,6 +639,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["make_exception"] = true if undefined.include?("rb_make_exception")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -763,6 +765,12 @@ module CextRecord
     manifest.fetch("constructors", []).each do |arity|
       lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
       lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
+    end
+    if manifest["make_exception"]
+      stubs = ['__cext_stub(0, "respond_to?", 2)', '__cext_stub(0, "to_str", 0)',
+               '__cext_stub(0, "exception", 0)', '__cext_stub(0, "exception", 1)',
+               '__cext_stub(0, "set_backtrace", 1)']
+      lines.concat(stubs - lines)
     end
     if manifest["spread_sends"]
       manifest["literal_ids"].each do |name|

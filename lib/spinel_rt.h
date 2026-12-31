@@ -15077,6 +15077,7 @@ void sp_sig_run_pending(void);
 void sp_sig_after_wait(void);   /* after a child wait stored $? */
 void sp_sig_exit_dispatch(void);
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler);
+sp_RbVal sp_signal_trap_block(sp_RbVal sig, sp_Proc *blk);
 /* Process.kill: send `sig` to one pid; raises the errno family on failure and
    counts 1 on success (the emitter sums per-pid calls). Signal 0 probes. */
 sp_int sp_process_kill1(sp_RbVal sig, sp_int pid);

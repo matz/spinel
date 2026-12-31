@@ -1,0 +1,21 @@
+on USR1
+anon USR2
+each USR1
+each USR2
+sent
+2
+ivar
+hash
+true
+lambda Integer
+argument
+evaluated
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: unsupported signal 'SIGNOPE'
+ArgumentError: tried to create Proc object without a block
+TypeError: no implicit conversion of Integer into Proc
+"IGNORE"
+last line
+at the end

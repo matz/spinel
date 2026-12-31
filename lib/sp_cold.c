@@ -8414,6 +8414,14 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
   }
   return prev;
 }
+/* trap(sig) with its block: a signal of no such name raises before a missing block does. */
+sp_RbVal sp_signal_trap_block(sp_RbVal sig, sp_Proc *blk) {
+  if (!blk) {
+    (void)sp_signal_resolve(sig);
+    sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+  }
+  return sp_signal_trap(sig, sp_box_proc(blk));
+}
 sp_int sp_process_kill1(sp_RbVal sig, sp_int pid) {SP_GC_ROOT_RBVAL(sig);
   int no = sp_signal_resolve(sig);
   if (kill((pid_t)pid, no) != 0) {

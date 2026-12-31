@@ -943,6 +943,15 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Kernel#fork, #at_exit, #sleep, #exit, #exit! and #abort (BOPE_KERNEL_PROCESS) */
+/* The block call `id` is given, as an sp_Proc *: the Proc a `&expr` holds, the
+   block its caller handed a spliced method's `&b`, a literal block, or NULL. */
+static void emit_given_block_proc(Compiler *c, int id, Buf *b) {
+  int blk0 = nt_ref(c->nt, id, "block"), blk = resolve_forwarded_block(c, blk0);
+  const char *fwd = forwarded_real_proc(blk0, blk);
+  if (blk < 0) buf_puts(b, fwd ? fwd : "NULL");
+  else if (!emit_forwarded_proc_arg(c, blk, b)) emit_proc_literal(c, blk != blk0 ? blk : id, b);
+}
+
 int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
   enum {
     KPROC_NONE = 0, KPROC_FORK, KPROC_AT_EXIT, KPROC_SLEEP,
@@ -998,13 +1007,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
        the same END register it once */
     if (end_once) buf_printf(b, "({ static int _t%d; if (!SP_ATOMIC_EXCHANGE(&_t%d, 1, __ATOMIC_ACQ_REL)) { ", to, to);
     buf_puts(b, "sp_at_exit_push(");
-    /* (`at_exit(&pr)` registers the Proc the expression holds, not a block of its own;
-       a spliced method's `&b` is the block its caller handed it, or none) */
-    int ablk0 = nt_ref(nt, id, "block"), ablk = resolve_forwarded_block(c, ablk0);
-    const char *afwd = forwarded_real_proc(ablk0, ablk);
-    if (ablk < 0) buf_puts(b, afwd ? afwd : "NULL");
-    else if (ablk != ablk0) { if (!emit_forwarded_proc_arg(c, ablk, b)) emit_proc_literal(c, ablk, b); }
-    else if (!emit_forwarded_proc_arg(c, ablk0, b)) emit_proc_literal(c, id, b);
+    emit_given_block_proc(c, id, b);
     buf_puts(b, ")");
     if (end_once) buf_puts(b, "; } 0; })");
     return 1;
@@ -1986,14 +1989,18 @@ static int emit_kflow_trap(Compiler *c, int id, int recv, int argc, const int *a
   int ts = ++g_tmp;
   buf_puts(b, "({ ");
   emit_root_boxed_node(c, argv[0], ts, " ", b);
-  buf_printf(b, "sp_signal_trap(_t%d, ", ts);
-  if (nt_ref(nt, id, "block") >= 0) {
-    buf_puts(b, "sp_box_proc(");
-    emit_proc_literal(c, id, b);
-    buf_puts(b, ")");
+  /* (a handler argument is taken before a block, as in CRuby; a `&expr` runs) */
+  if (argc >= 2) {
+    int th = ++g_tmp;
+    emit_root_boxed_node(c, argv[1], th, " ", b);
+    if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode) {
+      buf_puts(b, "(void)("); emit_given_block_proc(c, id, b); buf_puts(b, "); ");
+    }
+    buf_printf(b, "sp_signal_trap(_t%d, _t%d); })", ts, th);
+    return 1;
   }
-  else if (argc >= 2) emit_boxed(c, argv[1], b);
-  else buf_puts(b, "sp_box_str_new((&(\"\\xff\" \"DEFAULT\")[1]))");
+  buf_printf(b, "sp_signal_trap_block(_t%d, ", ts);
+  emit_given_block_proc(c, id, b);
   buf_puts(b, "); })");
   return 1;
 }

@@ -2695,12 +2695,11 @@ static sp_RbVal fx_trap(int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
   sp_RbVal h = argc == 2 ? argv[1] : sp_box_nil();
   SP_GC_ROOT_RBVAL(h);
-  if (blk) {
+  if (argc == 1) {
+    if (!blk) return sp_signal_trap_block(argv[0], NULL);   /* raises */
     FxBlock l = *blk;
     l.site = NULL;
     h = fx_block_proc(&l);
-  } else if (argc == 1) {
-    sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
   }
   /* fx_trap_fn yields to the block of a Proc of the walker */
   h = fx_proc_in(h);

@@ -12524,6 +12524,23 @@ static int emit_native_pattern_poly(Compiler *c, int nm, int recv, int argc, con
   return 1;
 }
 
+/* Is argument node of a binding's :int or :string slot converted where the call is made (#to_int, #to_str, or the
+   TypeError of a value that has none)? */
+static int native_slot_converts(Compiler *c, const char *spec, int node) {
+  TyKind want = sp_streq(spec, "int") ? TY_INT : sp_streq(spec, "string") ? TY_STRING : TY_UNKNOWN;
+  Repr r = repr_of(c, node);
+  return want != TY_UNKNOWN && (r.kind == RK_BOXED || r.as_ty != want);
+}
+/* May another argument's conversion change what argument node of an :int, :string or :any slot gives? Not a literal,
+   nor a local that no block assigns. */
+static int native_slot_may_change(Compiler *c, const char *spec, int node) {
+  if (!sp_streq(spec, "int") && !sp_streq(spec, "string") && !sp_streq(spec, "any")) return 0;
+  NodeKind k = nt_kind(c->nt, node);
+  if (k != NK_LocalVariableReadNode) return !nt_is_simple_literal_kind(k) && k != NK_SelfNode;
+  Scope *s = comp_scope_of(c, node);
+  LocalVar *lv = s ? scope_local(s, nt_str(c->nt, node, "name")) : NULL;
+  return !lv || lv->is_cell;
+}
 /* The call of binding m on the receiver node recv, or on the C text
    self_text when given (a `super` reaching a native class's binding from
    a subclass of it, #9269), with its arguments converted to their specs
@@ -12548,13 +12565,48 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
   /* Sequence the call before the sp_ffi_bin_len read: C leaves
      argument evaluation order unspecified. */
   if (bin_ret) buf_printf(b, "({ const char *_t%d = ", bin_tmp);
+  /* (two conversions or more run in the arguments' order, which C's of a call's arguments is not: once the receiver and
+     each of those arguments are read, each into a temp ahead of the call, a String rooted while the others run; one
+     conversion does beside an argument it may change) */
+  int nconv = 0, nread = 0, tself = 0, *conv = sp_xcalloc((size_t)(m->nargs > 0 ? m->nargs : 1), sizeof *conv);
+  for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+    if (native_slot_converts(c, m->args[ai], argv[ai])) nconv++;
+    else nread += native_slot_may_change(c, m->args[ai], argv[ai]);
+  }
+  int staged = nconv > 1 || (nconv && nread);
+  if (staged) {
+    buf_puts(b, "({ ");
+    if (!self_text) {
+      Buf rb; memset(&rb, 0, sizeof rb);
+      emit_expr(c, recv, &rb);
+      const char *rx = rb.p ? rb.p : "";
+      tself = ++g_tmp;
+      buf_printf(b, "__typeof__(%s) _t%d = %s; ", rx, tself, rx);
+      emit_gc_root_tmp(c, repr_as_ty(c, recv), tself, b);
+      buf_puts(b, " ");
+      free(rb.p);
+    }
+    for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+      if (!native_slot_converts(c, m->args[ai], argv[ai]) && !native_slot_may_change(c, m->args[ai], argv[ai])) continue;
+      conv[ai] = ++g_tmp;
+      emit_root_boxed_node(c, argv[ai], conv[ai], " ", b);
+    }
+    for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+      if (!conv[ai] || sp_streq(m->args[ai], "any")) continue;
+      int held = conv[ai], t = conv[ai] = ++g_tmp;
+      if (sp_streq(m->args[ai], "int")) buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", t, held);
+      else emit_root_cstrf(b, t, " ", "sp_poly_arg_str_chk(_t%d)", held);
+    }
+  }
   buf_puts(b, m->csym); buf_puts(b, "(");
   if (self_text) buf_puts(b, self_text);
+  else if (tself) buf_printf(b, "_t%d", tself);
   else emit_expr(c, recv, b);
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     TyKind aw = ffi_spec_to_ty(m->args[ai]);
-    if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
+    if (conv[ai]) buf_printf(b, "_t%d", conv[ai]);
+    else if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (sp_streq(m->args[ai], "regexp") && re_lit_index(c, argv[ai]) >= 0)
       buf_printf(b, "%s", re_pat_name(re_lit_index(c, argv[ai])));
     else if (sp_streq(m->args[ai], "regexp")) emit_expr(c, argv[ai], b);
@@ -12567,8 +12619,10 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
     else if (aw == TY_INT) emit_int_expr(c, argv[ai], b);
     else emit_expr(c, argv[ai], b);
   }
+  free(conv);
   emit_native_rest_args(c, m, argc, argv, b);
   buf_puts(b, ")");
+  if (staged) buf_puts(b, "; })");
   if (cstr_ret) buf_puts(b, ")");
   if (bin_ret)
     buf_printf(b, "; sp_String_from_cbinstr(_t%d, sp_ffi_bin_len); })", bin_tmp);

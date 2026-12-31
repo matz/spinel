@@ -36286,6 +36286,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_toplevel_cond_include", desugar_toplevel_cond_include(c));   /* include M if c (top level) -> class ::Object; include M; end if c */
   AN_STEP_V("desugar_kernel_name_ahead", desugar_kernel_name_ahead(c));   /* def m = p(1); m; def p(x) -> def m = ($set ? p(1) : Kernel.p(1)) */
   AN_STEP_V("desugar_kernel_mixins", desugar_kernel_mixins(c));   /* module Kernel; prepend N; end -> + class ::Object; include N; end */
+  AN_STEP_V("desugar_object_hook_builtins", desugar_object_hook_builtins(c));   /* class Object; def method_missing -> + class Integer; end; class String; end ... */
   AN_STEP_V("desugar_object_kernel_def_supers", desugar_object_kernel_def_supers(c));   /* class Object; def puts(*a) = super(*a) -> Kernel.puts(*a) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
   AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
@@ -36295,6 +36296,7 @@ static void an_phase_desugar_register(Compiler *c) {
     lower_run(c, &lc, LW_SEQ_OPERAND);
   AN_STEP_V("desugar_cond_include_aliases", desugar_cond_include_aliases(c));   /* module M; def a; alias b a; end (M included under a condition) -> def b, a copy of a */
   AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */
+  AN_STEP_V("desugar_attr_word_loops", desugar_attr_word_loops(c));   /* for n in names do attr_reader n end -> names.each { |n| attr_reader n } */
   if (AN_STEP("desugar_vis_word_args", desugar_vis_word_args(c)))   /* class K; private (nil; :m) / n = :m; private n -> private :m */
     AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* (the words it writes under a case) */
   AN_STEP_V("desugar_module_method_vis_words", desugar_module_method_vis_words(c));   /* module H; def hide = private(:b) -> private("b".to_sym) */
@@ -36450,6 +36452,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* Class.new(B) do..end held by no constant -> an anonymous class, a body
      the host grafts (its class_eval "<text>") and lowers as a class body;
      a constant's builder keeps its block, the class's frame */
+  AN_STEP_V("desugar_class_new_self_super", desugar_class_new_self_super(c)); /* Class.new(self) in a class method -> a maker per subclass */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_class_new_blocks", desugar_class_new_blocks(c, &hs));
   host_end(c, &hs);
@@ -45956,9 +45959,11 @@ static void an_private_ivar_names(Compiler *c) {
       continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || strncmp(nm, "@__sp_", 6)) continue;
-    char buf[256];
-    snprintf(buf, sizeof buf, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
+    size_t cap = strlen(nm) + 2;
+    char *buf = sp_xmalloc(cap);
+    snprintf(buf, cap, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
     nt_node_set_str(nt, id, "name", buf);
+    free(buf);
   }
 }
 /* `define_method(name, body) { }`: the body argument is the method, a Method, an UnboundMethod or a Proc, and the

@@ -74056,9 +74056,27 @@ static int rbself_by_name_cmp(const void *a, const void *b) {
   return r ? r : (x->i > y->i) - (x->i < y->i);
 }
 static int rbself_same_path(const NodeTable *nt, int a, int b);
+/* Where a module written under a path is written: -1 at the top level (or
+   in Object's body, or rooted `::A::B`, which names from the top level
+   wherever it stands), else the class or module body around it, whose
+   `A::B` may be its own `Outer::A::B`. */
+static int rbself_path_scope(Compiler *c, int def) {
+  const NodeTable *nt = c->nt;
+  int cp = class_def_path(nt, def);
+  for (int q = cp; q >= 0 && nt_kind(nt, q) == NK_ConstantPathNode; q = nt_ref(nt, q, "parent"))
+    if (nt_ref(nt, q, "parent") < 0) return -1;
+  const int *par = comp_parent_map(c);
+  for (int a = par[def]; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (!nt_is_class_or_mod_kind(ak) && ak != NK_SingletonClassNode) continue;
+    const char *on = ak == NK_SingletonClassNode ? NULL : class_def_name(nt, a);
+    if (!on || !sp_streq(on, "Object")) return a;
+  }
+  return -1;
+}
 /* (mpath >= 0: only the bodies written under that path, `module Random::Formatter`, and not another
    module of the same last name) */
-static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByName *byn, int n, const char *cn,
+static int rbself_defs_by_name(Compiler *c, NodeTable *nt, const int *list, const RbselfByName *byn, int n, const char *cn,
                                int mpath, char **defs, int cap) {
   int lo = 0, hi = n;
   while (lo < hi) {   /* (the first entry not below cn) */
@@ -74070,7 +74088,7 @@ static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByNam
   for (int k = lo; k < n && byn[k].name && sp_streq(byn[k].name, cn); k++) {
     if (mpath >= 0) {
       int cp2 = class_def_path(nt, list[byn[k].i]);
-      if (cp2 < 0 || !rbself_same_path(nt, cp2, mpath)) continue;
+      if (cp2 < 0 || !rbself_same_path(nt, cp2, mpath) || rbself_path_scope(c, list[byn[k].i]) != -1) continue;
     }
     int b2 = class_def_body(nt, list[byn[k].i]);
     int bn2 = 0; const int *bs2 = b2 >= 0 ? nt_arr(nt, b2, "body", &bn2) : NULL;
@@ -75073,12 +75091,12 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
         int mpath = -1;
         if (!mn) {   /* `module Random::Formatter`: its path is what an include names */
           int cp = class_def_path(nt, m);
-          if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) { mpath = cp; mn = class_def_key(c, m); }
+          if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && rbself_path_scope(c, m) == -1) { mpath = cp; mn = class_def_key(c, m); }
         }
         const char *host = mn ? rbself_module_host_indexed(c, nt, mix, nmix, stmt_cls, n0, mn, mpath) : NULL;
         if (!host) continue;
         char *defs[512];
-        int nd = rbself_defs_by_name(nt, mods, byn, nmods, mn, mpath, defs, 512);
+        int nd = rbself_defs_by_name(c, nt, mods, byn, nmods, mn, mpath, defs, 512);
         int h = 0;
         while (h < nhc && !sp_streq(hc[h].host, host)) h++;
         if (h == nhc) {

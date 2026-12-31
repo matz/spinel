@@ -56,3 +56,20 @@ class Random
   include Random::Both
 end
 p Random.new.both
+
+# `Random::Nest` written inside another module is that module's own
+# (Outer::Random::Nest): its `bytes` is not the top-level module's method
+module Random::Nest
+  def nest = bytes(2)
+end
+module Outer
+  module Random
+  end
+  module Random::Nest
+    def bytes(n) = "nested"
+  end
+end
+class Random
+  include Random::Nest
+end
+p Random.new.nest.bytesize

@@ -140,7 +140,7 @@ static struct {
 } fx_name_cache[1024];
 
 static inline sp_sym fx_name_sym(const char *name) {
-  size_t h = ((uintptr_t)name >> 3) & 1023;
+  size_t h = ((uintptr_t)name ^ (uintptr_t)name >> 10) & 1023;
   if (fx_name_cache[h].p == name) return fx_name_cache[h].s;
   sp_sym s = sp_sym_intern(name);
   if (sp_sym_to_s(s) == name) {

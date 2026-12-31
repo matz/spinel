@@ -1102,9 +1102,12 @@ int desugar_copy_hook_supers(Compiler *c) {
   for (int mi = 1; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
     if (!s->name || s->def_node < 0 || s->class_id < 0 || s->is_cmethod || s->nparams < 1 || !s->pnames[0]) continue;
-    if (!sp_streq(s->name, "initialize_dup") && !sp_streq(s->name, "initialize_clone")) continue;
+    /* (a module's method behind the class's own has a hidden name) */
+    const char *un = comp_scope_user_name(s);
+    if (!un || (!sp_streq(un, "initialize_dup") && !sp_streq(un, "initialize_clone"))) continue;
     int k = s->class_id, p = c->classes[k].parent;
-    if (p >= 0 && call_target(c, -1, p, s->name, 0, NULL) >= 0) continue;
+    if (comp_class_is_module(c, &c->classes[k])) continue;   /* (the includer decides) */
+    if (comp_super_shadow(c, s) || (p >= 0 && call_target(c, -1, p, un, 0, NULL) >= 0)) continue;
     /* (self's own class picks it: a subclass's initialize_copy is reached from here too) */
     int copy = call_target(c, -1, k, "initialize_copy", 0, NULL) >= 0;
     for (int d = 0; d < c->nclasses && !copy; d++)
@@ -1114,20 +1117,19 @@ int desugar_copy_hook_supers(Compiler *c) {
     for (int id = lo + 1; id < hi; id++) {
       NodeKind nk = nt_kind(nt, id);
       if (!nt_is_super_kind(nk)) continue;
-      /* (one of this def's own: its enclosing def is this one, and no block or other scope lies between) */
-      int q = par[id], own = 0;
-      for (; q >= 0; q = par[q]) {
+      /* (one of this scope's own, with no block or other scope between; the includer's copy of a module's method has
+         a body of its own under the module's def) */
+      if (c->nscope[id] != mi) continue;
+      int q = par[id], own = 1;
+      for (; q >= 0 && q != s->def_node && own; q = par[q]) {
         NodeKind qk = nt_kind(nt, q);
-        if (q == s->def_node) { own = 1; break; }
-        if (nt_is_scope_owner_kind(qk) || nt_is_block_kind(qk)) break;
+        own = !nt_is_scope_owner_kind(qk) && !nt_is_block_kind(qk);
       }
       if (!own) continue;
-      /* (defined?(super) asks about the super and calls nothing: "super", Object's being there. In a
-         module's def the includer decides, so it keeps the rewrite.) */
+      /* (defined?(super) asks about the super and calls nothing: "super", Object's being there) */
       int up = par[id];
       while (up >= 0 && (nt_kind(nt, up) == NK_ParenthesesNode || nt_kind(nt, up) == NK_StatementsNode)) up = par[up];
-      if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode && !comp_class_is_module(c, &c->classes[k]))
-        continue;
+      if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode) continue;
       /* (a super of the original itself, which check_stringio_sub_copy takes) */
       int plain = super_passes_copy_original(c, id, s->pnames[0]);
       if (!copy) {

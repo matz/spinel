@@ -4861,9 +4861,16 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
       is_object_copy(uname) && cplan_super_argc(c, id, s) == 0 &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
-  /* ...and an Array or Hash subclass's, whose instance is the builtin's value */
-  if (!self && !st->is_prepend_copy && (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id)) &&
+  /* ...and an Array or Hash subclass's, whose instance is the builtin's value, or a Struct's */
+  if (!self && !st->is_prepend_copy &&
+      (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id) || c->classes[st->class_id].is_struct) &&
       is_object_copy(uname) && cplan_super_argc(c, id, s) == 0 &&
+      cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_OBJECT;
+  /* ...and its clone that hands on a keyword, freeze, as a Struct's and an exception's do */
+  if (!self && !st->is_prepend_copy && is_clone_name(uname) && (cplan_super_args_shape(c, id, s) & ~(unsigned)SAS_BARE) == SAS_KW &&
+      (comp_ary_is_array_proper(c, st->class_id) || comp_ary_is_hash(c, st->class_id) || c->classes[st->class_id].is_struct ||
+       class_is_exc_subclass(c, st->class_id)) &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* a builtin subclass's class: Kernel's answers the instance's own class,
@@ -29984,7 +29991,9 @@ static const char *cplan_body_definer_gap_at(Compiler *c, int id, char *buf, siz
   }
   if (!dm || host >= 0 || hs->def_node < 0 || nt_kind(nt, hs->def_node) != NK_DefNode) return NULL;
   /* (a body the method is handed, `&block` or a parameter, has its own refusal, which --defer-refusals defers:
-     define_method_param_body_refusal) */
+     define_method_param_body_refusal; the arm of a send by a run-time name, which few runs of the send mean, raises
+     where one gets there: emit_definer_unrun) */
+  if (!lit && run && nt_int(nt, id, "dyn_arm", 0) > 0) return NULL;
   if (!lit && run && !define_method_param_body_refusal(c, id))
     snprintf(buf, cap, "Module#define_method in a method body with a Proc or a Method for its body is not supported (see "
              "docs/limitations.md)");

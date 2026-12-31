@@ -3318,7 +3318,7 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     int arm = !p->imcap && nt_int(nt, id, "dyn_of", -1) >= 0;
     for (int s2 = 0; s2 < c->nscopes && (arm || !p->sites_kw); s2++) {
       const Scope *ks = &c->scopes[s2];
-      if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
+      if (!ks->name || (ks->is_cmethod && p->imcap) || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
       int fwd = 0;
       for (int k = 0; arm && k < ks->nparams; k++)
         if (ks->pnames[k] && !strncmp(ks->pnames[k], "__fwd", 5)) fwd = 1;

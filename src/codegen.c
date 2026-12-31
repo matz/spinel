@@ -13958,6 +13958,9 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     char ref[48];
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_bigint_or_nil(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    /* (the one made of an Integer is held by nothing else) */
+    rooted = 1;
+    emit_gc_root_lv_lines(c, pt, 0, p, "    ", pb);
   }
   else if (pt == TY_POLY_ARRAY) {
     /* A general Array parameter may be handed an Array of another kind (an
@@ -13966,6 +13969,9 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     char ref[48];
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_poly_array(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    /* (nor is one made of another kind of Array) */
+    rooted = 1;
+    emit_gc_root_lv_lines(c, pt, 0, p, "    ", pb);
   }
   else if (proc_slot_is_ptr(pt)) {
     buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);
@@ -32598,9 +32604,28 @@ static void bigl_intern_program(Compiler *c) {
   }
 }
 
+/* Instances of these bundled Ruby classes have type T_DATA in CRuby.
+   A class of the same name in the program keeps its own type. */
+static int cext_package_data(Compiler *c, int k) {
+  static const char *const names[] = { "BigDecimal", "Date", "StringIO", "StringScanner", NULL };
+  for (; k >= 0; k = c->classes[k].parent) {
+    int n = c->classes[k].def_node;
+    if (n >= 0 && str_in(class_ruby_name(c, k), names) &&
+        an_file_in_package(c->nt, (int)nt_int(c->nt, n, "node_file", -1))) return 1;
+  }
+  return 0;
+}
+
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
     buf_puts(b, "static const char *_sp_cext_mod_name(sp_Class c) { return sp_str_frozen_name(sp_class_name_or_nil(c)); }\n");
+    int package_data = 0;
+    for (int k = 0; k < c->nclasses; k++) if (cext_package_data(c, k)) {
+      if (!package_data) buf_puts(b, "static int _sp_cext_package_data(int cls) { switch (cls) {\n");
+      package_data = 1;
+      buf_printf(b, "case %d: return 1;\n", k);
+    }
+    if (package_data) buf_puts(b, "default: return 0; } }\n");
     buf_puts(b, "static sp_RbVal _sp_cext_class_lookup(const char *name) {\n");
     for (int q = 0; q < c->n_cext_classes; q++) {
       const char *alias = c->cext_classes[q].alias;
@@ -32685,6 +32710,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_superclass_fn = sp_class_superclass;\n"
                  "sp_cext_ancestors_fn = sp_class_ancestors;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
+    if (package_data) buf_puts(b, "sp_cext_package_data_fn = _sp_cext_package_data;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");
 }

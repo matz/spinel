@@ -528,6 +528,7 @@ typedef struct {
 
 typedef struct {
   union {
+    int gvar;           /* global slot plus one, zero unknown, negative for special names */
     FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
     FxCallCache call;   /* a call node */
     struct { sp_sym id; uint8_t known; } symbol;   /* a literal Symbol */
@@ -535,7 +536,7 @@ typedef struct {
     uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
-    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
+    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 until classified by re.c */
   };
 } FxSide;
 
@@ -885,6 +886,7 @@ static void fx_re_set_last(sp_RbVal v);
 static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
+static FxConst *fx_gvar_cached(const pm_node_t *n, sp_sym s);
 static FxConst *fx_gvar_slot(sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);

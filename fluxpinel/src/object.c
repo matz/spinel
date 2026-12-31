@@ -1364,18 +1364,29 @@ static int fx_hook_bsub_cls(sp_RbVal v);
    and fx_builtin answers its first class of a name. An instance of a
    subclass of Array, Hash or String (fx_bsub_tail) is not asked here. */
 static FxClass **fx_class_kept(sp_RbVal v) {
-  static FxClass *kept[7];
+  static FxClass *kept[15];
   switch (v.tag) {
-  case SP_TAG_INT: return &kept[0];
+  case SP_TAG_INT: case SP_TAG_BIGINT: return &kept[0];
   case SP_TAG_FLT: return &kept[1];
   case SP_TAG_SYM: return &kept[2];
   case SP_TAG_NIL: return &kept[3];
+  case SP_TAG_BOOL: return &kept[v.v.b ? 8 : 7];
   case SP_TAG_OBJ:
     if (sp_bsub_cls_fn != fx_hook_bsub_cls) return NULL;   /* a kernel's hook can name a subclass */
+    if (v.cls_id == SP_BUILTIN_MUTEX && v.v.p) {
+      static FxClass *locks[2];
+      return &locks[!strcmp(sp_Mutex_class_name((sp_mutex *)v.v.p), "Monitor")];
+    }
     switch (v.cls_id) {
     case SP_BUILTIN_POLY_ARRAY: return &kept[4];
     case SP_BUILTIN_POLY_POLY_HASH: return &kept[5];
     case SP_BUILTIN_STRBUF: return &kept[6];
+    case SP_BUILTIN_REGEX: return &kept[9];
+    case SP_BUILTIN_PROC: return &kept[10];
+    case SP_BUILTIN_TIME: return &kept[11];
+    case SP_BUILTIN_MATCHDATA: return &kept[12];
+    case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE: return &kept[13];
+    case SP_BUILTIN_FIBER: return &kept[14];
     }
   }
   return NULL;
@@ -1388,6 +1399,11 @@ static FxClass *fx_class_of(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(v);
     if (k && k->mod_class) return k->mod_class;
+    if (k) {
+      static FxClass *kept[2];
+      FxClass **of = &kept[k->is_module != 0];
+      return *of ? *of : (*of = fx_builtin(k->is_module ? "Module" : "Class"));
+    }
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
@@ -1585,13 +1601,25 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
   SP_GC_SAVE();
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  /* Keep the name and a short argument list in one root frame. A splat
+     can be arbitrarily long, so larger calls still use a heap Array. */
+  sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
   /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
   fx_fs()->mm_why = why;
-  *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
+  if (argc < 4) {
+    struct { sp_gc_frame_hdr h; sp_RbVal v[4]; } args;
+    args.h = (sp_gc_frame_hdr){argc + 1, 0};
+    args.v[0] = sym;
+    for (int i = 0; i < argc; i++) args.v[i + 1] = argv[i];
+    SP_GC_ROOT_FRAME(args);
+    *out = fx_invoke_b(m, r, argc + 1, args.v, blk);
+  } else {
+    sp_PolyArray *a = sp_PolyArray_new_cap(argc + 1);
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, sym);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
+  }
   return 1;
 }
 
@@ -1993,7 +2021,7 @@ static const FxEntry *fx_super_start(const FxClass *c, const FxMethod *m, const 
    two times, each time with the next entries after it. From a method of a
    refinement, super starts at the refined class itself. *found is the
    entry of the answer. */
-static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+static SP_NOINLINE FxMethod *fx_find_super_slow(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
   const FxEntry *e = fx_super_start(c, m, at, gen);
   /* under the name the method was written with: an alias and a copy of
@@ -2020,6 +2048,34 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
     if (c->attached && !fx_entry_meta(e) && fx_builtin_class_has(e->mod, name)) return NULL;
   }
   return NULL;
+}
+
+/* A module can occur twice in a chain. The starting entry and the
+   generation of the call distinguish the two searches. */
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                               const FxEntry **found) {
+  static struct {
+    const FxClass *c;
+    const FxMethod *m;
+    const FxEntry *at, *found;
+    FxMethod *answer;
+    unsigned call_gen, lookup_gen;
+  } cache[512];
+  size_t i = ((uintptr_t)c >> 4 ^ (uintptr_t)m >> 5 ^ (uintptr_t)at >> 4) & (sizeof cache / sizeof *cache - 1);
+  if (cache[i].lookup_gen != fx_methods_gen || cache[i].c != c || cache[i].m != m ||
+      cache[i].at != at || cache[i].call_gen != gen) {
+    const FxEntry *entry = NULL;
+    FxMethod *answer = fx_find_super_slow(c, m, at, gen, &entry);
+    cache[i].c = c;
+    cache[i].m = m;
+    cache[i].at = at;
+    cache[i].call_gen = gen;
+    cache[i].answer = answer;
+    cache[i].found = entry;
+    cache[i].lookup_gen = fx_methods_gen;
+  }
+  *found = cache[i].found;
+  return cache[i].answer;
 }
 
 static int fx_is_a(sp_RbVal v, const FxClass *k) {

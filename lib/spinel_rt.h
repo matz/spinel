@@ -2571,15 +2571,15 @@ static inline const char *sp_strbuf_read(sp_String *h) {
    its own copy, as it did when every read was one */
 static inline const char *sp_strbuf_read_own(sp_String *h) {
   if (h && SP_UNLIKELY(sp_String_is_frozen(h))) return sp_String_cstr(h);
-  return h ? sp_str_concat(sp_String_cstr(h), (&("\xff")[1])) : NULL;
+  return h ? sp_str_dup(sp_String_cstr(h)) : NULL;
 }
 /* each_codepoint / codepoints with a block: NULL when the String is
-   single-byte at the call (binary, or every byte 7-bit), which CRuby walks
+   single-byte at the call (binary, US-ASCII or 7-bit), which CRuby walks
    byte by byte over its current contents as each_byte does; otherwise the
    codepoints as they are now, which CRuby walks from a frozen copy */
 static inline sp_IntArray *sp_str_codepoints_walk(sp_String *h) {
   const char *s = sp_String_cstr(h);
-  return sp_str_is_binary(s) || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_to_broken(s);
+  return sp_str_encoding_mode_of(s) != SP_STR_UTF8 || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_to_broken(s);
 }
 static inline sp_int sp_codepoints_walk_at(sp_IntArray *a, sp_int i) {
   sp_int v = sp_IntArray_get(a, i);
@@ -5975,6 +5975,17 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* ...and of a Bignum, whose field may be wider than a word: the answer is a
+   Bignum (sp_box_bigint makes a small one an Integer again).
+   sp_bigint_bit_range is `n[start, len]` as CRuby reads it: n shifted down by
+   start (up, for a negative start), masked to len bits; a zero len answers
+   0 and a negative one masks nothing. */
+sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len);
+sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r);
+/* ...a field the program writes at most 31 bits wide, as an int: one shift, then a mask of the low word */
+sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len);
+sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r);
+uint64_t sp_bigint_low_u64(sp_Bigint *b);
 /* A stepped Range materialized into an Array ((..10).step(2).to_a): its
    walk starts from the begin, nil for a beginless one, CRuby's TypeError
    (a Float walk converts it first). The step has been read by then. */
@@ -8094,7 +8105,7 @@ static SP_O0_INLINE void sp_File_print_ors(sp_File *f) {
 static SP_O0_INLINE void sp_poly_print(sp_RbVal v) {
   if (sp_rbval_is_string(v)) { sp_print_str_bin(sp_rbval_string_bytes(v)); return; }
   const char *s = sp_poly_to_s(v);
-  if (s) sp_stdout_put(s, strlen(s), 0);
+  if (s) sp_print_str_bin(s);
 }
 void sp_puts_elems(sp_RbVal a);
 /* `puts *arr`: an empty array is a bare `puts` */

@@ -631,6 +631,14 @@ sp_Bigint *sp_bigint_new_u64(uint64_t v) {
 
 /* |b| into *out when it fits 64 bits; 0 (out untouched) when it doesn't.
    The sign is the caller's question (sp_bigint_sign). */
+/* The low 64 bits of b in two's complement, as a fixnum's word holds them */
+uint64_t sp_bigint_low_u64(sp_Bigint *b) {
+  if (b == NULL) return 0;
+  mpz_t *z = &b->mpz;
+  uint64_t v = 0;
+  for (size_t i = 0; i < z->sz && i * DIG_SIZE < 64; i++) v |= ((uint64_t)z->p[i]) << (i * DIG_SIZE);
+  return z->sn < 0 ? (uint64_t)0 - v : v;
+}
 int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out) {
   if (b == NULL) { *out = 0; return 1; }
   mpz_t *z = &b->mpz;

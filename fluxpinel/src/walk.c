@@ -1174,6 +1174,13 @@ static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
 
+/* Object#<=> returns 0 for the same object or an equal one, else nil. */
+static sp_RbVal fx_object_cmp(sp_RbVal self, int argc, sp_RbVal *argv) {
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  int same = self.tag == argv[0].tag && self.cls_id == argv[0].cls_id && self.v.i == argv[0].v.i;
+  return same || sp_poly_truthy(fx_send(self, "==", 1, argv)) ? sp_box_int(0) : sp_box_nil();
+}
+
 static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   return fx_invoke_at(m, NULL, self, argc, argv, blk);
 }
@@ -1234,6 +1241,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       fx_comparable_eq(self, argv[0], &out);
       return out;
     }
+    if (!strcmp(name, "<=>") && fx_is_fx_object(self)) return fx_object_cmp(self, argc, argv);
     /* an alias of an operator of Comparable, from the <=> of the program */
     if (!m->bound_mod && argc == 1 && fx_is_fx_object(self) &&
         (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
@@ -1361,7 +1369,10 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   if (!b->node) {
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
     if (argc == 1) L.kwhash = NULL;
-    return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, mblk, 2, NULL);
+    sp_RbVal result;
+    if (!mblk && !L.kwhash && fx_fast_call(argv[0], b->sym, argc - 1, argv + 1, &result)) return result;
+    /* A Symbol block calls a public method. The receiver supplies the builtin backtrace frame. */
+    return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, mblk, 2, argv);
   }
   /* a home on the heap outlives its scope; one on the C stack does not */
   FxFrame *h = b->home;
@@ -3258,6 +3269,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
   if (fx_is_fx_object(f->self)) {
+    /* Comparable must occur after the method that calls super. */
+    if (argc == 1 && (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") ||
+                      !strcmp(name, ">=") || !strcmp(name, "=="))) {
+      const FxClass *k = fx_lookup_class(f->self), *cmp = fx_builtin("Comparable");
+      for (const FxEntry *e = fx_super_start(k, m, f->entry, f->gen); e; e = fx_entry_up(e))
+        if (!e->bare && e->mod == cmp && fx_comparable(name, f->self, argv[0], &out)) return out;
+    }
     /* a Struct's or a Data's own method (each, to_a, select, ...) reads the members; the names of Enumerable alone
        go over the each of the object */
     /* (a Data that includes Enumerable answers to_h from Enumerable, which comes before Data's own) */
@@ -3271,6 +3289,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       if (argc) fx_arity_error(argc, 0, 0, 0);
       return sp_box_int(fx_identity_hash(f->self));
     }
+    if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
+        fx_super_has(f, name) && fx_singleton_core(f->self, name, argc, argv, blk, &out))
+      return out;
     /* a method of Enumerable, over the each of the object */
     if (fx_enum_core(f->self, name, argc, argv, blk, &out)) return out;
     /* (a record whose class has no each of the program: the members) */
@@ -3365,12 +3386,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
        !strcmp(name, "singleton_method_undefined")))
     return sp_box_nil();
-  /* Object#<=>: 0 for the same object or an equal one, else nil */
-  if (!strcmp(name, "<=>") && fx_super_has(f, name)) {
-    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
-    int same = sp_poly_truthy(fx_send(f->self, "equal?", 1, argv)) || sp_poly_truthy(fx_send(f->self, "==", 1, argv));
-    return same ? sp_box_int(0) : sp_box_nil();
-  }
+  if (!strcmp(name, "<=>") && fx_super_has(f, name)) return fx_object_cmp(f->self, argc, argv);
   if (fx_super_has(f, name)) {
     if (fx_singleton_query(f->self, name, argc, argv, &out)) return out;
     /* a builtin method that Fluxpinel lacks */
@@ -6058,7 +6074,13 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_GLOBAL_VARIABLE_READ_NODE: {
     /* $!: the exception that a rescue handles; $~: the last match; an
        alias of either reads the same */
-    const char *g = fx_gvar_canon(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)));
+    sp_sym s = fx_sym(((const pm_global_variable_read_node_t *)n)->name);
+    const FxConst *slot = fx_gvar_cached(n, s);
+    if (slot) {
+      if (SP_UNLIKELY(slot->value.v.p == fx_lp.key)) fx_load_path_touch();
+      return slot->value;
+    }
+    const char *g = fx_gvar_canon(sp_sym_to_s(s));
     if (!strcmp(g, "$~")) return fx_re_last();
     if (strcmp(g, "$!")) return fx_gvar_eval(f, n);
     /* nil while a kill unwinds the thread (sp_errinfo) */

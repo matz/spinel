@@ -729,7 +729,8 @@ static void emit_missing_cext_send(Compiler *c, Buf *b) {
   for (int i = 0; i < count; i++) { emit_str_literal(b, names[i]); buf_puts(b, ",\n"); free(names[i]); }
   free(names);
   buf_puts(b, "NULL}; for (int i = 0; known[i]; i++) if (!strcmp(key, known[i]))\n"
-              "rb_bug(\"C extension called known method %s with uncompiled arity %d\", key, argc); }\n");
+              "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"C extension called %s with %d argument%s, \"\n"
+              "\"a call missing from the compiled send table\", key, argc, argc == 1 ? \"\" : \"s\")); }\n");
 }
 /* Stubs have ordinary call plans and representations; this table only adapts
  * the boxed external ABI to their permanently boxed parameters. */

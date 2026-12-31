@@ -2566,7 +2566,11 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
       sp_PolyArray_push(w, v);
       *out = sp_box_poly_array(w);
     }
-    else *out = sp_box_poly_array(sp_kernel_array(v));
+    else {
+      /* (the runtime asks an object for its to_a, and wraps a class) */
+      sp_RbVal a = v.tag == SP_TAG_CLASS ? fx_hook_to_a_u(v) : sp_box_nil();
+      *out = sp_box_poly_array(sp_kernel_array(a.tag == SP_TAG_NIL ? v : a));
+    }
     return 1;
   }
   if (!strcmp(name, "Hash") && argc == 1) { *out = sp_kernel_hash(argv[0]); return 1; }

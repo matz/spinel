@@ -1685,6 +1685,16 @@ static int fx_enum_walk(sp_RbVal r, FxEnumWalk *w) {
   return fx_enum_walk_args(r, w, 0, NULL);
 }
 
+/* The first n values that the each of r yields: the each stops there. */
+static sp_PolyArray *fx_enum_first_n(sp_RbVal r, sp_int n) {
+  SP_GC_ROOT_RBVAL(r);
+  FxEnumWalk w = { .mode = FX_EN_COLLECT, .limit = n };
+  w.acc = sp_PolyArray_new();
+  SP_GC_ROOT(w.acc);
+  if (n > 0) fx_enum_walk(r, &w);
+  return w.acc;
+}
+
 /* include?(x) of an Enumerator: each of it, stopped at the hit, so that an
    endless one ends. Answers 0 when a jump of the program is pending. */
 static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out) {

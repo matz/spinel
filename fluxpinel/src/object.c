@@ -1126,17 +1126,23 @@ static int fx_env_responds(sp_RbVal v, const char *meth) {
   return fx_builtin_responds(snap, meth);
 }
 
+/* Whether the respond_to? of the program, if v has one, answers true for meth, private methods included. */
+static int fx_check_respond_to(sp_RbVal v, const char *meth) {
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (!rt) return 1;
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
+  return sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) && L.ctl == FX_CTL_NONE;
+}
+
 /* rb_check_funcall: the call of meth when v has it, by the respond_to? of the
    program, by the method, private too, or by its method_missing. Answers 0
    when v does not have it. A jump out of the methods is in L.ctl. */
 static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(v);
   FxMethod *rt = fx_find_hook(v, "respond_to?");
-  if (rt) {
-    SP_GC_SAVE();
-    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) || L.ctl != FX_CTL_NONE) return 0;
-  }
+  if (!fx_check_respond_to(v, meth)) return 0;
   if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
     *out = fx_send(v, meth, argc, argv);
     return 1;

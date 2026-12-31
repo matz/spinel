@@ -1115,6 +1115,8 @@ static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound);
 static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_PolyArray *fx_enum_first_n(sp_RbVal r, sp_int n);
+static sp_RbVal fx_hook_to_a_u(sp_RbVal v);
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;

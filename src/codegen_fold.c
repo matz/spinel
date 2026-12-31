@@ -14672,9 +14672,7 @@ int read_unbound_by_call(Compiler *c, int node, int call) {
 }
 
 static int reopen_takes_boxed_self(Compiler *c, int cid) {
-  const char *cn = cid >= 0 ? c->classes[cid].c_name : NULL;
-  return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Array") ||
-                sp_streq(cn, "Hash") || sp_streq(cn, "Numeric"));
+  return repr_self_kind_for(c, cid, -1) == SA_SELF_BOXED;
 }
 /* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->")? */
 int self_is_vptr(Compiler *c, int cid, const char *selfptr) {

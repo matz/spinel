@@ -10989,7 +10989,14 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
       buf_printf(b, " && %s.v.p", v);
     }
     /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
-    if (vs[i].live) {
+    if (vs[i].live == CTA_CONVERSION_LIVE) {
+      CplanCells cells;
+      if (cplan_conv_live_cells(c, ks[i], "to_ary", &cells)) {
+        buf_puts(b, " && ");
+        emit_cells_answer(c, &cells, b);
+      }
+    }
+    else if (vs[i].live == CTA_ENTRY_LIVE) {
       buf_puts(b, " && (");
       if (!emit_implied_entry_test(c, vs[i].mi, 0, b)) buf_puts(b, "1");
       buf_puts(b, ")");

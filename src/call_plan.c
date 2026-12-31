@@ -10578,11 +10578,13 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
        class) */
     if (vi < 0 && ml.kind == ML_NONE && scope_is_struct_synth(c, mi)) { vi = mi; ml.kind = ML_METHOD; }
     /* (a conditional def the record cannot place: the table's dispatch, run where its cell tells a version is defined) */
-    int live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi);
+    CtaLive live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi)
+                   ? CTA_ENTRY_LIVE : CTA_ALWAYS;
     /* An entry may default to the final definition before any def
        ran. A splice in that window keeps its source. */
-    if (ml.kind == ML_ENTRY && splice) live = 1;
-    if (vi < 0 || (ml.kind == ML_TABLE && !live)) continue;
+    if (ml.kind == ML_ENTRY && splice) live = CTA_ENTRY_LIVE;
+    int string_splice = splice && (k == cplan_to_ary_string_class(c) || comp_ary_is_str(c, k));
+    if (vi < 0 || (ml.kind == ML_TABLE && !live && !string_splice)) continue;
     int enters = cplan_conv_zero_enters(c, vi);
     /* A splice raises for the selected method only when its class
        and any live-version test actually match the value. */
@@ -10591,11 +10593,16 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
        even when they inherit String's version, as one may undef it. */
     if (!splice && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) &&
         c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
-    /* (a String subclass's to_ary has no version entry, so the plan answers its one method wherever it is asked: a value of unknown class gets the arm only where the record proves the method is there when the call runs, and a call it cannot place keeps the String, as the call did before) */
-    if (id >= 0 && !ty_is_object(ot) && k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k)) {
+    /* A String subclass need not have an entry. At a splice in a
+       method body its conversion can become live between two calls.
+       Use the conversion hook's version cells in that case. */
+    if (id >= 0 && !ty_is_object(ot) && (string_splice || (k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k)))) {
       int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, k, "to_ary", 0, 0);
       if (framed) elab_plan_leave(c);
-      if (at != ELAB_YES) continue;
+      if (at != ELAB_YES) {
+        if (!splice || at != ELAB_UNKNOWN) continue;
+        if (!live) live = CTA_CONVERSION_LIVE;
+      }
     }
     if (ans) {
       /* (an instance of a String subclass is a String box whose class the scan names: its own arm tests that, never a case of the class switches) */

@@ -1968,9 +1968,11 @@ int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
+int sg_self_family(Compiler *c, int ci);   /* do objects of a class of ci's hierarchy take accessors of their own (ClassInfo.sg_self)? */
 /* The condition that a statement giving the object `obj` (a C expression), of singleton class k, a method `name` of its
    own has run; 0, with nothing written, where the object's class id alone tells */
 int emit_sg_name_run(Compiler *c, int k, const char *name, const char *obj, Buf *b);
+int emit_sg_vcall_check(Compiler *c, int id, Buf *b);
 int sg_body_guards(Compiler *c, const Scope *s);
 void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
@@ -2202,6 +2204,7 @@ int mixin_reads_maybe_absent(Compiler *c, int id);
 /* a copy hook that takes `*` alone, and the Array it is handed the original in */
 int init_copy_takes_star(const Scope *m);
 void init_copy_star_arg(const char *boxed, char *out, size_t n);
+int data_with_by_class(Compiler *c, int k);
 int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, int freeze, Buf *b);
 int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);

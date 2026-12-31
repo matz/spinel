@@ -450,7 +450,7 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
   }
   if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
       !cplan_has_method(c, id, xc, name, 0) &&
-      !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) &&
+      !(mk != EXCM_EXCEPTION && is_eqeq_name(name) && class_is_comparable(c, xc) &&
         cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
     if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
     int t = ++g_tmp;
@@ -611,7 +611,7 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   buf_puts(b, "), SP_BUILTIN_EXCEPTION); ");
   emit_gc_root_tmp(c, TY_POLY, tv, b);
   buf_puts(b, " ");
-  if (argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id)) {
+  if (argc == 1 && is_case_eq(name) && !nt_safe_nav(c->nt, id)) {
     Buf eq = {0};
     buf_printf(&eq, "sp_poly_case_eq_val(_t%d, ", tv);
     emit_boxed(c, argv[0], &eq);
@@ -1004,8 +1004,10 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   }
   char frame[320];
   NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
-  if (ok == NK_DefNode) {
-    const char *mn = nt_str(nt, owner, "name");
+  if (ok == NK_DefNode && nt_str(nt, owner, "bt_frame")) { snprintf(frame, sizeof frame, "%s", nt_str(nt, owner, "bt_frame")); blocks += !blocks; }
+  else if (ok == NK_DefNode) {
+    const char *mn = nt_str(nt, owner, "bt_name");   /* (the method it is a copy of: desugar_block_to_class_eval) */
+    if (!mn) mn = nt_str(nt, owner, "name");
     if (!mn) mn = "";
     int copied = strncmp(mn, "__main ", 7) == 0;   /* (a copy of a top-level def, main's or a class's: tpo_copies) */
     if (copied) mn += 7;

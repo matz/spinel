@@ -344,7 +344,7 @@ void desugar_cext_decls(Compiler *c) {
         if (alloc != c->cext_extensions[ext].slots++) unsupported_feature(c, site, "invalid C extension allocator registration order");
         int found = 0;
         for (int q = 0; q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn)) {
-          c->cext_classes[q].allocator = alloc; found = 1;
+          c->cext_classes[q].allocator = alloc; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
         buf_puts(&b, "nil");
@@ -667,6 +667,8 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
+    /* The runtime supplies IO and File, and socket classes once socket is loaded. */
+    if (cid < 0 && cc->extension < 0 && io_family_name(cc->path)) continue;
     if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
     /* -2: the allocator is undefined, so instances come only from
      * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */

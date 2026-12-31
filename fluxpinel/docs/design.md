@@ -2147,7 +2147,9 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a Random and a Proc keep their ivars in the map of the runtime
   (`sp_bivar_set`), as in a program that spinel compiles. The map does
   not keep the value alive. `dup`, `clone` and `Hash#merge` copy the
-  ivars. A write to a frozen value (an Integer, a Symbol) raises
+  ivars, and so does `**h` alone into `**k`, an empty h too, except where
+  a method that CRuby writes in C is between (`Method#call`,
+  `public_send`, `instance_exec`): it drops an empty one. A write to a frozen value (an Integer, a Symbol) raises
   FrozenError.
 
 ### 3.4.1 Struct, Data and anonymous classes

@@ -5788,6 +5788,7 @@ extern const char *sp_trap_state[];
 extern struct sp_Proc *sp_trap_proc[];
 extern SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result);
 extern SP_TLS sp_RbVal _sp_proc_poly_ret;
+extern SP_TLS sp_RbVal _sp_proc_kwnone;
 extern SP_TLS sp_RbVal _sp_proc_poly_args[];
 extern sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);
 extern void sp_trap_call(sp_Proc *p, int no);
@@ -12513,6 +12514,7 @@ void sp_mark_rt_roots(void) {
   sp_mark_string(sp_argf_obj.fname);   /* the file ARGF took off ARGV */
   SP_RT_PHASE("globals:proc-channel");
   sp_mark_rbval_scratch(_sp_proc_poly_ret);
+  sp_mark_rbval_scratch(_sp_proc_kwnone);
   for (int i = 0; i < SP_PROC_ARG_SLOTS; i++) sp_mark_rbval_scratch(_sp_proc_poly_args[i]);
   if (_sp_proc_poly_wide) sp_gc_mark(_sp_proc_poly_wide);
 #undef SP_RT_PHASE

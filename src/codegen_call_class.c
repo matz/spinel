@@ -3499,8 +3499,7 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   int argc; const int *argv = call_args(nt, id, &argc);
   /* (a statement has no reader for the value: emit_stmt marks it) */
   if (g_cg.arm.setter_value_inner || id == g_cg.fn.setter_stmt_id || argc != 1 || !name || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id) ||
-      !(name[0] == '_' || (name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')))
+      nt_kind(nt, argv[0]) == NK_SplatNode || !call_is_setter_assign(nt, id))
     return 0;
   const CallPlan pl = cplan_user(c, id);
   if (pl.mi < 0 || pl.via != UC_CMETH || !c->scopes[pl.mi].is_cmethod) return 0;
@@ -4138,9 +4137,7 @@ static int emit_cmethod_attr_expr(Compiler *c, int id, const NodeTable *nt, cons
   }
   if (argc == 1 && cplan_has_method(c, id, arc, name, 0) &&
       nt_ref(nt, id, "block") < 0 && !g_cg.arm.setter_value_inner &&
-      call_is_setter_assign(nt, id) &&
-      (name[0] == '_' || (name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) &&
-      emit_setter_assign_value(c, id, argv, b))
+      call_is_setter_assign(nt, id) && emit_setter_assign_value(c, id, argv, b))
     return 1;
   return 0;
 }

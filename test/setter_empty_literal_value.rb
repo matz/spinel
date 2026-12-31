@@ -257,3 +257,16 @@ d.v = [2]
   x << 4
   p x, o.v, x.equal?(o.v)
 end
+
+# a class's own writer whose name is not ASCII
+class Accent
+  def self.é=(v)
+    @v = v
+    42
+  end
+
+  def self.go = self.é = {}
+end
+x = (Accent.é = [])
+x << 1
+p x, (Accent.é = [2]), Accent.go

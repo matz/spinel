@@ -18460,6 +18460,14 @@ static void emit_bivar_arm(Compiler *c, int tv, const char *stmt, Buf *b) {
   else if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
 }
 
+/* The label of class k's arm in a switch on a class value: a reopened builtin's has the builtin's id where the value
+   came from an object */
+static void emit_class_value_case(Compiler *c, int k, Buf *b) {
+  const char *nm = c->classes[k].name;
+  int bid = nm && is_builtin_reopen(nm) ? builtin_class_val_id(nm) : 0;
+  buf_printf(b, " case %d:", k);
+  if (bid < -1) buf_printf(b, " case %d:", bid);
+}
 /* Render the selected storage (its name into out, emptied first) only where an actual access is emitted. */
 static ClassIvarSlot class_ivar_slot(Compiler *c, int k, const char *sym, Buf *out, TyKind *t, int *t_h) {
   HolderRef h;
@@ -18571,7 +18579,8 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
       emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
     }
     any = 1;
-    buf_printf(b, " case %d: ", k);
+    emit_class_value_case(c, k, b);
+    buf_puts(b, " ");
     int has_set = kind == CIV_DECLARED && civ_slot_flagged(c, k, sym);
     if (has_set) buf_setf(&setf, "%s__set", slot.p);
     emit_class_ivar_slot_op(c, tv, sym, op, dflt, flags, slot.p, has_set ? setf.p : NULL, civ_ordered(c, k), t, t_h, b);
@@ -18747,7 +18756,8 @@ static void emit_class_ivar_list_arm(Compiler *c, int tv, Buf *b) {
       buf_printf(&rest, ") sp_PolyArray_push(%s, sp_box_sym(sp_sym_intern(\"%s\"))); ", out, c_lit_text(iv));
     }
     if (n || rest.len) {
-      buf_printf(b, " case %d: { ", k);
+      emit_class_value_case(c, k, b);
+      buf_puts(b, " { ");
       emit_ivars_by_count(at.p, nm.p, n, ++g_tmp, out, b);
       buf_printf(b, "%s} break;", rest.p ? rest.p : "");
     }

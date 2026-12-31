@@ -15,6 +15,9 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE 1
 #endif
+#ifdef RUBY_EXTCONF_H
+#include RUBY_EXTCONF_H
+#endif
 #include <stdint.h>
 #include <inttypes.h>
 #include <stddef.h>
@@ -211,7 +214,11 @@ char rb_num2chr(VALUE);
 VALUE rb_ull2inum(unsigned long long);
 VALUE rb_int2inum(intptr_t n);
 VALUE rb_uint2inum(uintptr_t n);
+#define rb_int_new rb_int2inum
+#define rb_uint_new rb_uint2inum
 VALUE rb_Rational(VALUE, VALUE);
+#define rb_rational_new rb_Rational
+#define rb_rational_new2(a, b) rb_rational_new((a), (b))
 VALUE rb_complex_new(VALUE, VALUE);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
@@ -328,6 +335,8 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 void *sp_cext_allocv(VALUE *, size_t, size_t);
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
 /* CRuby's value_type.h numbers */
+#define RUBY_T_MASK 0x1f
+#define T_MASK RUBY_T_MASK
 enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT = 0x04,
        T_STRING = 0x05, T_REGEXP = 0x06, T_ARRAY = 0x07, T_HASH = 0x08, T_STRUCT = 0x09,
        T_BIGNUM = 0x0a, T_FILE = 0x0b, T_DATA = 0x0c, T_MATCH = 0x0d, T_COMPLEX = 0x0e,

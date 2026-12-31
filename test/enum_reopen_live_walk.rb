@@ -11,3 +11,5 @@ p walk.map { break :unexpected }
 p walk.map { |v| v }
 p walk.inject(0) { |acc, x| acc + x }
 p walk.inject { |acc, x| acc + x }
+p walk.sum { |x| x }
+p walk.sum(1) { |x| x }

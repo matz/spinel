@@ -437,7 +437,20 @@ const char *sp_sym_inspect_key(const char *name) {SP_GC_ROOT_STR(name);
 /* byte_len, not strlen: an embedded NUL is a byte of the string, and mapping
    only up to it silently truncated the result (the opportunistic NUL policy --
    fix what is met). U+0000 maps to itself and encodes as the one byte. */
-static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l+1);for(size_t i=0;i<l;i++){unsigned char c=(unsigned char)s[i];int lo=c>=0x61&&c<=0x7A,up=c>=0x41&&c<=0x5A;int toup=mode==0||(mode==3&&i==0);int todn=mode==1||(mode==3&&i>0);if(mode==2)c=lo?c-32:up?c+32:c;else if(toup&&lo)c-=32;else if(todn&&up)c+=32;r[i]=(char)c;}r[l]=0;sp_str_set_len(r,l);sp_str_mark_binary(r);return r;}
+static const char *sp_str_case_bytes(const char *s, int mode) {
+  SP_GC_ROOT_STR(s);
+  size_t len = sp_str_byte_len(s);
+  char *r = sp_str_alloc(len);
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    int up = mode == 0 || mode == 2 || (mode == 3 && i == 0);
+    int down = mode == 1 || mode == 2 || (mode == 3 && i > 0);
+    if (up && c >= 'a' && c <= 'z') c -= 32;
+    else if (down && c >= 'A' && c <= 'Z') c += 32;
+    r[i] = (char)c;
+  }
+  return sp_str_apply_encoding(r, sp_str_encoding_mode_of(s));
+}
 /* The Unicode case mappings read characters: a UTF-8 String with bytes that
    are none is CRuby's ArgumentError (its :ascii option reads bytes) */
 static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}
@@ -515,7 +528,7 @@ static const char *sp_str_case_ascii_tr(const char *s, size_t l, int mode) {
 }
 static const char *sp_str_case_map(const char *s, uint32_t (*fn)(uint32_t), int up) {
   SP_GC_ROOT_STR(s);
-  if (sp_str_is_binary(s)) return sp_str_case_bin(s, up ? 0 : 1);
+  if (sp_str_is_binary(s) || sp_str_ascii_name(s)) return sp_str_case_bytes(s, up ? 0 : 1);
   size_t l = sp_str_byte_len(s);
   if ((fn == sp_uc_toupper || fn == sp_uc_tolower) && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
@@ -621,7 +634,7 @@ const char*sp_str_downcase(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("do
 static const char *sp_str_swapcase_f(const char *s, uint32_t (*fu)(uint32_t), uint32_t (*fl)(uint32_t)) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("swapcase");
-  if (sp_str_is_binary(s)) return sp_str_case_bin(s, 2);
+  if (sp_str_is_binary(s) || sp_str_ascii_name(s)) return sp_str_case_bytes(s, 2);
   size_t l = sp_str_byte_len(s);
   if (fu == sp_uc_toupper && fl == sp_uc_tolower && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
@@ -671,7 +684,7 @@ const char*sp_str_swapcase(const char*s){return sp_str_swapcase_f(s,sp_uc_touppe
 const char *sp_str_downcase_fold(const char *s) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("downcase");
-  if (sp_str_is_binary(s)) return sp_str_case_bin(s, 1);
+  if (sp_str_is_binary(s) || sp_str_ascii_name(s)) return sp_str_case_bytes(s, 1);
   size_t l = sp_str_byte_len(s);
   if (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l)) {
     char *r = sp_str_alloc(l);
@@ -907,7 +920,7 @@ static const char *sp_str_capitalize_f(const char *s, uint32_t (*fu)(uint32_t), 
   if (!s) sp_nil_recv("capitalize");
   size_t l = sp_str_byte_len(s);
   if (l == 0) return s;
-  if (sp_str_is_binary(s)) return sp_str_case_bin(s, 3);
+  if (sp_str_is_binary(s) || sp_str_ascii_name(s)) return sp_str_case_bytes(s, 3);
   if (fu == sp_uc_toupper && fl == sp_uc_tolower && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
     unsigned char c0 = (unsigned char)s[0];

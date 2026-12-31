@@ -96,7 +96,8 @@ int *an_parent_map(const NodeTable *nt);
 int sce_const_get_kept(const NodeTable *nt, const int *par, int id);
 /* Does the program define a const_get of its own? */
 int sce_const_get_defined(const NodeTable *nt);
-int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def whose $_ node reaches, -1 for the top level (analyze_desugar.c) */
+int ll_frame_def(Compiler *c, const NodeTable *nt, const int *parent, int node);   /* the def, class body or thread or fiber block whose $_ node reaches, -1 for the top level; with c NULL no block counts (analyze_desugar.c) */
+int ll_is_frame_local(const NodeTable *nt, int node);   /* is lvar node a frame's $_ (analyze_desugar.c): LL_DEF, LL_BLOCK or 0 */
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);
@@ -572,7 +573,6 @@ int an_block_captures(const NodeTable *nt, int node, int level);
 void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 int an_const_set_call(const NodeTable *nt, int w, const char **name);
 int an_const_set_any(const NodeTable *nt, const int *parent, int n);
-const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 int an_visibility_word(const NodeTable *nt, int id);   /* a bare `private`, `module_function`: its BVIS_*, else 0 */
 int an_reopens_builtin(const Compiler *c, int id);
 int an_subtree_param_named(const NodeTable *nt, int root, const char *name);

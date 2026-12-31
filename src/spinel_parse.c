@@ -1181,6 +1181,7 @@ struct SpPreFileCtx {
   SpPreFrame *frames;   /* the frames of the files scanned so far */
   int nframes, capframes;
   int match_aliased;    /* a global aliases a match global (English's `$MATCH`): every frame may read one */
+  unsigned char own_calls[MV_CALL_NAMES];   /* [mv_call_index] the program defines it in String */
 };
 
 static void sp_pre_ctx_free(SpPreFileCtx *c) {
@@ -1230,6 +1231,7 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
     dst->allow_rbconfig = src->allow_rbconfig;
     dst->has_remove_const = src->has_remove_const;
     dst->core_ops_reopened = src->core_ops_reopened;
+    memcpy(dst->own_calls, src->own_calls, sizeof dst->own_calls);
     dst->match_aliased = src->match_aliased;
     dst->frames = NULL; dst->nframes = dst->capframes = 0;
     for (int i = 0; i < src->nframes; i++) sp_pre_frame_add(dst, &src->frames[i]);
@@ -1251,6 +1253,8 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
   if (src->has_remove_const && !dst->has_remove_const) { dst->has_remove_const = 1; tightened = 1; }
   if (src->core_ops_reopened && !dst->core_ops_reopened) { dst->core_ops_reopened = 1; tightened = 1; }
   if (src->match_aliased && !dst->match_aliased) { dst->match_aliased = 1; tightened = 1; }
+  for (int i = 0; i < MV_CALL_NAMES; i++)
+    if (src->own_calls[i] && !dst->own_calls[i]) { dst->own_calls[i] = 1; tightened = 1; }
   for (int i = 0; i < src->nframes; i++) sp_pre_frame_add(dst, &src->frames[i]);
   for (int i = 0; i < dst->ndefs && i < src->ndefs; i++)
     if (src->def_shadowed && src->def_shadowed[i] && !dst->def_shadowed[i]) {
@@ -1374,12 +1378,43 @@ static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
   return true;
 }
 
+/* The methods String's body defines, aliases or undefines by a name mv_call runs, noted in ctx->own_calls. Its own
+   statements alone: one under a guard (`unless method_defined?(:upcase)`) may make none. */
+static void sp_pre_own_name(SpPreFileCtx *ctx, const char *nm, size_t len) {
+  int k = mv_call_index(nm, len);
+  if (k >= 0) ctx->own_calls[k] = 1;
+}
+static void sp_pre_own_sym(SpPreFileCtx *ctx, const pm_node_t *sym) {
+  if (!sym || PM_NODE_TYPE(sym) != PM_SYMBOL_NODE) return;
+  const pm_string_t *u = &((const pm_symbol_node_t *)sym)->unescaped;
+  sp_pre_own_name(ctx, (const char *)pm_string_source(u), pm_string_length(u));
+}
+static void sp_pre_own_defs(const pm_parser_t *p, const pm_node_t *body, SpPreFileCtx *ctx) {
+  if (!body || PM_NODE_TYPE(body) != PM_STATEMENTS_NODE) return;
+  const pm_node_list_t *st = &((const pm_statements_node_t *)body)->body;
+  for (size_t i = 0; i < st->size; i++) {
+    const pm_node_t *n = st->nodes[i];
+    if (PM_NODE_TYPE(n) == PM_DEF_NODE && !((const pm_def_node_t *)n)->receiver) {
+      const pm_constant_t *nm = sp_pm_constant(p, ((const pm_def_node_t *)n)->name);
+      sp_pre_own_name(ctx, (const char *)nm->start, nm->length);
+    }
+    else if (PM_NODE_TYPE(n) == PM_ALIAS_METHOD_NODE) sp_pre_own_sym(ctx, ((const pm_alias_method_node_t *)n)->new_name);
+    else if (PM_NODE_TYPE(n) == PM_UNDEF_NODE)
+      for (size_t k = 0; k < ((const pm_undef_node_t *)n)->names.size; k++) sp_pre_own_sym(ctx, ((const pm_undef_node_t *)n)->names.nodes[k]);
+  }
+}
+
 typedef struct {
   const pm_parser_t *p;
   const SpPreFileCtx *ctx;
   int allow_bare;
-  int used_const;
+  int used_const;   /* PRE_USES_* */
 } SpPrePev;
+enum { PRE_USES_ENGINE = 1, PRE_USES_PLATFORM = 2, PRE_USES_VERSION = 4, PRE_USES_OTHER = 8 };
+static int sp_pre_uses(const char *nm, size_t len) {
+  return len == 11 && memcmp(nm, "RUBY_ENGINE", 11) == 0 ? PRE_USES_ENGINE : len == 13 && memcmp(nm, "RUBY_PLATFORM", 13) == 0 ? PRE_USES_PLATFORM
+       : len == 12 && memcmp(nm, "RUBY_VERSION", 12) == 0 ? PRE_USES_VERSION : PRE_USES_OTHER;
+}
 
 static int sp_pre_pev_node(PevCtx *ev, pm_node_t *node, Mv *out) {
   SpPrePev *st = ev->user;
@@ -1389,7 +1424,7 @@ static int sp_pre_pev_node(PevCtx *ev, pm_node_t *node, Mv *out) {
     if (sp_pre_pm_const_name(st->p, node, &nm, &len, st->allow_bare) &&
         sp_pre_lookup_const(nm, len, st->ctx->allow_engine, st->ctx->allow_platform,
                             st->ctx->allow_version, st->ctx->def_shadowed, out)) {
-      st->used_const = 1;
+      st->used_const |= sp_pre_uses(nm, len);
       return 1;
     }
     return 0;
@@ -1398,7 +1433,7 @@ static int sp_pre_pev_node(PevCtx *ev, pm_node_t *node, Mv *out) {
     if (sp_pre_pm_const_name(st->p, ((const pm_defined_node_t *)node)->value, &nm, &len, st->allow_bare) &&
         (!st->ctx->cli_defined_only || sp_pre_define_index(nm, len) >= 0) &&
         sp_pre_defined_const_fixed(nm, len, st->ctx->has_remove_const) == 1) {
-      st->used_const = 1;
+      st->used_const |= PRE_USES_OTHER;
       *out = (Mv){ .k = MV_STR, .s = (char *)"constant", .slen = 8 };
       return 1;
     }
@@ -1914,6 +1949,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
         pm_visit_node(body, sp_pre_pm_op_visit, &os);
         if (os.hit) s->ctx->core_ops_reopened = 1;
       }
+      if (is_cls && opens_top && top_len == 6 && memcmp(top_nm, "String", 6) == 0) sp_pre_own_defs(s->p, body, s->ctx);
       if (cp) pm_visit_node(cp, sp_pre_scan_visit, s);
       if (sup) pm_visit_node(sup, sp_pre_scan_visit, s);
       int is_bo = sp_pm_enters_basic_object(s->p, node);
@@ -1987,6 +2023,9 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
           SpPreOpScan os = { s->p, &s->pure, 0, 0 };
           if (((const pm_block_node_t *)c->block)->body) pm_visit_node(((const pm_block_node_t *)c->block)->body, sp_pre_pm_op_visit, &os);
           if (os.hit) s->ctx->core_ops_reopened = 1;
+          const char *on = NULL; size_t ol = 0;
+          if (sp_pre_pm_const_name(s->p, c->receiver, &on, &ol, s->nest_depth == 0) && ol == 6 && memcmp(on, "String", 6) == 0)
+            sp_pre_own_defs(s->p, ((const pm_block_node_t *)c->block)->body, s->ctx);
         }
         else s->ctx->core_ops_reopened = 1;
       }
@@ -2010,6 +2049,7 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   out->has_remove_const = inherit && inherit->initialized ? inherit->has_remove_const : 0;
   out->core_ops_reopened = inherit && inherit->initialized ? inherit->core_ops_reopened : 0;
   out->match_aliased = inherit && inherit->initialized ? inherit->match_aliased : 0;
+  if (inherit && inherit->initialized) memcpy(out->own_calls, inherit->own_calls, sizeof out->own_calls);
   out->ndefs = nd;
   if (nd > 0) {
     out->def_shadowed = calloc((size_t)nd, 1);
@@ -4171,6 +4211,9 @@ typedef struct {
                              `each` or `each_with_index` block over a literal Array of
                              Strings the call stands in directly, every word naming one
                              (SpPaths.per_word) */
+  int uses;               /* the known path reads constants the target fixes (PRE_USES_*), ... */
+  int sure, redo;         /* ... those assigned for sure before the call runs, and 1 for a path to compute again with them */
+  int gen;                /* ... and pre_gen when it was computed (sp_graph_site_again) */
   int gem_glob;           /* the require of a plugin RubyGems finds (sp_gem_glob_pattern) */
   char *fileless;         /* the features without a file an open one may name (sp_req_file): a line each, 'n'ative or 'c'ore ahead */
 } SpLoadEdge;
@@ -4220,6 +4263,7 @@ struct SpLoadGraph {
   SpPreFileCtx pre_inherit;                 /* top-level shadowing propagated to subsequent files */
   int has_pre_inherit;
   int pre_tightened;                        /* set if a newly read file tightened pre_inherit */
+  int pre_gen;                              /* how many files did */
   int has_native_or_core;                   /* 1 if any require resolved to SP_LOAD_NATIVE or SP_LOAD_CORE */
 };
 
@@ -4261,6 +4305,13 @@ static unsigned char *sp_load_flags(SpLoadGraph *g, int id) {
     g->flagcap = cap;
   }
   return &g->flags[id];
+}
+static void sp_load_edge_free(SpLoadEdge *e) {
+  free(e->name);
+  for (int k = 0; k < e->nauto; k++) { free(e->autoload[k]); free(e->auto_path[k]); }
+  free(e->autoload); free(e->auto_path); free(e->auto_file);
+  free(e->cand); free(e->fileless);
+  free(e->pat_pre); free(e->pat_suf);
 }
 static int sp_load_tier(SpLoadGraph *g, int id) { return (*sp_load_flags(g, id) >> SP_FILE_TIER_SHIFT) & 7; }
 static void sp_load_set_tier(SpLoadGraph *g, int id, int tier) {
@@ -4487,11 +4538,7 @@ static void sp_load_graph_free(SpLoadGraph *g) {
   free(g->iroots);
   for (int i = 0; i < g->nfile; i++) { free(g->file[i]); free(g->found[i]); }
   for (int i = 0; i < g->nedge; i++) {
-    free(g->edge[i].name);
-    for (int k = 0; k < g->edge[i].nauto; k++) { free(g->edge[i].autoload[k]); free(g->edge[i].auto_path[k]); }
-    free(g->edge[i].autoload); free(g->edge[i].auto_path); free(g->edge[i].auto_file);
-    free(g->edge[i].cand); free(g->edge[i].fileless);
-    free(g->edge[i].pat_pre); free(g->edge[i].pat_suf);
+    sp_load_edge_free(&g->edge[i]);
   }
   free(g->file); free(g->found); free(g->flags); free(g->edge);
 }
@@ -5752,14 +5799,18 @@ static int sp_paths_max = SP_REQ_MAX, sp_paths_over;   /* over: some were left o
 /* unsure: a local the path reads may not hold its one value where the path
    is read: it escapes or is changed (sp_local_scan), or its write is not a
    plain statement of its scope */
-typedef struct { char *v[SP_REQ_WORDS]; int n, open, unsure, per_word, derived; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside); derived: the path reads a local made of the loop's word */
+typedef struct { char *v[SP_REQ_WORDS]; int n, open, unsure, per_word, derived, uses, nwas; char *was[SP_REQ_WORDS]; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside); derived: the path reads a local made of the loop's word; uses: the constants the target fixes that it reads (PRE_USES_*); was: the paths the builtin methods give, where the program's own take a constant */
 typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; const SpPreFileCtx *pre; int in_bo; } SpReqCtx;
 
 static void sp_paths_free(SpPaths *k) {
   for (int i = 0; i < k->n; i++) free(k->v[i]);
-  k->n = 0;
+  for (int i = 0; i < k->nwas; i++) free(k->was[i]);
+  k->n = k->nwas = 0;
 }
-static void sp_paths_open(SpPaths *k) { sp_paths_free(k); k->open = 1; k->per_word = 0; }
+static void sp_paths_open(SpPaths *k) {   /* (`was` stays) */
+  for (int i = 0; i < k->n; i++) free(k->v[i]);
+  k->n = 0; k->open = 1; k->per_word = 0;
+}
 static void sp_paths_add(SpPaths *k, const char *s, size_t len) {
   if (k->n == sp_paths_max) { sp_paths_over = 1; sp_paths_open(k); return; }
   if (!(k->v[k->n] = strndup(s, len))) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
@@ -6006,7 +6057,7 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
   /* A path can depend on the target, as in RUBY_PLATFORM.include?("darwin"). */
   static const PevHooks constants = { sp_pre_pev_node, NULL };
   SpPrePev st = { x->pp, x->pre, !x->in_bo, 0 };
-  if (x->pre && !x->pre->core_ops_reopened) { ev.hooks = &constants; ev.user = &st; }
+  if (x->pre && !x->pre->core_ops_reopened) { ev.hooks = &constants; ev.user = &st; ev.own_calls = x->pre->own_calls; }
   SpReads rs = { { NULL }, 0, 0 };
   pm_visit_node(arg, sp_reads_visit, &rs);
   const pm_node_list_t *words = NULL;
@@ -6044,9 +6095,15 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
       }
       if (!ok) break;
     }
-    if (pev_eval(&ev, (pm_node_t *)arg, &v) && v.k == MV_STR) sp_paths_add(out, v.s, strlen(v.s));
+    int str = pev_eval(&ev, (pm_node_t *)arg, &v) && v.k == MV_STR;
+    if (str && st.used_const && ev.own_call) {   /* (`class String; def upcase` takes the constant: its value is the run time's) */
+      if (out->nwas < SP_REQ_WORDS) out->was[out->nwas++] = sp_xstrdup(v.s);
+      ok = 0;
+    }
+    else if (str) sp_paths_add(out, v.s, strlen(v.s));
     else ok = 0;
   }
+  if (ok) out->uses |= st.used_const;
   if (!ok) sp_paths_open(out);
   else { out->per_word = words && inner && !nmade; out->derived = nmade > 0; }
   for (int m = 0; m < nmade; m++) free(made[m].name);
@@ -7288,6 +7345,9 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     }
   }
   sp_req_paths(&x, arg, &kv);
+  SpPaths was = { { NULL }, 0, 0 };
+  for (; was.n < kv.nwas; was.n++) was.v[was.n] = kv.was[was.n];
+  kv.nwas = 0;
   if (kv.open && plain) {
     sp_paths_free(&kv); kv.open = 0; beside = 1;
     sp_req_beside(&x, arg, &kv);
@@ -7366,15 +7426,105 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
       edge->auto_path[k] = strdup(path);
       if (!edge->auto_path[k]) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
     }
+    kv.uses |= names.uses;
     sp_paths_free(&names);
   }
   sp_paths_free(&kv);
+  for (int i = 0; i < was.n && g->edge[e].how == SP_LOAD_SET && g->edge[e].open; i++) sp_req_file(g, e, was.v[i]);
+  sp_paths_free(&was);
+  g->edge[e].uses = kv.uses;
+  g->edge[e].gen = g->pre_gen;
+  if (kv.uses) sp_graph_rec(g, w->f)->had_pre_fold = 1;
   return e;
 }
 
 static void sp_site_walk_push(SpSiteWalk *w, const pm_node_t *node) {
   SP_VEC_ENSURE(w->stack, w->cap, w->depth + 1, 32);
   w->stack[w->depth++] = node;
+}
+
+/* The path of the require `n`, edge `e`, computed again where it reads a constant the target fixes: a constant that is
+   assigned before the call runs (sp_graph_const_order) is the run time's, as is a method the path calls that a file
+   read since defines. The edge keeps its place, and an open one the file of the path it had. */
+static void sp_graph_site_again(SpSiteWalk *w, const pm_call_node_t *n, int e) {
+  SpLoadGraph *g = w->g;
+  if (!g->edge[e].uses || (g->edge[e].uses & PRE_USES_OTHER) || (!g->edge[e].redo && g->edge[e].gen == g->pre_gen)) return;
+  const SpPreFileCtx *pre = w->pre;
+  SpPreFileCtx now = *pre;
+  int sure = g->edge[e].sure;
+  now.allow_engine = !(sure & PRE_USES_ENGINE);
+  now.allow_platform = !(sure & PRE_USES_PLATFORM);
+  now.allow_version = !(sure & PRE_USES_VERSION);
+  now.core_ops_reopened = 0;
+  w->pre = &now;
+  char *method = cstr(n->name);
+  int at = sp_graph_computed(w, n, method, g->edge[e].line);
+  free(method);
+  w->pre = pre;
+  SpLoadEdge *q = &g->edge[at], old = g->edge[e];
+  q->stmt = old.stmt; q->top = old.top; q->begin_block = old.begin_block; q->sure = sure;
+  if (q->how == SP_LOAD_SET && q->open) {
+    if (old.how != SP_LOAD_SET) sp_req_file(g, at, old.name);
+    else if (!q->ncand) { q->ncand = old.ncand; q->cand = old.cand; old.cand = NULL; }
+  }
+  g->edge[e] = g->edge[at];
+  g->nedge--;
+  sp_load_edge_free(&old);
+  for (int i = 0; i < g_rw.n; i++) if (g_rw.v[i].edge == at) g_rw.v[i].edge = e;
+}
+
+/* The constants the target fixes that the top level of file `f` assigns in a statement of its own */
+static int sp_graph_assigns(SpLoadGraph *g, int f) {
+  const SpGraphFile *r = sp_graph_rec(g, f);
+  const pm_node_t *root = r->src.root;
+  const pm_statements_node_t *st = root && PM_NODE_TYPE(root) == PM_PROGRAM_NODE ? ((const pm_program_node_t *)root)->statements : NULL;
+  int m = 0;
+  for (size_t i = 0; st && i < st->body.size; i++) {
+    const pm_node_t *n = st->body.nodes[i];
+    const char *nm = NULL; size_t len = 0;
+    if (PM_NODE_TYPE(n) == PM_CONSTANT_WRITE_NODE) {
+      const pm_constant_t *cn = sp_pm_constant(&r->src.parser, ((const pm_constant_write_node_t *)n)->name);
+      nm = (const char *)cn->start; len = cn->length;
+    }
+    else if (PM_NODE_TYPE(n) != PM_CONSTANT_PATH_WRITE_NODE ||
+             !sp_pre_pm_const_name(&r->src.parser, (const pm_node_t *)((const pm_constant_path_write_node_t *)n)->target, &nm, &len, 1)) continue;
+    m |= sp_pre_uses(nm, len) & ~PRE_USES_OTHER;
+  }
+  return m;
+}
+/* The files in the order the program loads them, through the requires that are statements of a top level: `set` holds the
+   constants assigned so far, `seen` the files entered (1), and those another require may load ahead of its turn (2),
+   whose sites keep the path they have. */
+typedef struct { SpLoadGraph *g; unsigned char *seen; int set, all, any; } SpConstOrder;
+static void sp_const_order_file(SpConstOrder *o, int f, int early) {
+  SpLoadGraph *g = o->g;
+  early |= o->all || o->seen[f] == 2;
+  o->seen[f] = 1;
+  for (int i = 0; i < sp_graph_rec(g, f)->nsite; i++) {
+    const SpGraphSite *s = &sp_graph_rec(g, f)->site[i];
+    SpLoadEdge *e = &g->edge[s->edge];
+    int sure = early || e->begin_block ? 0 : e->uses & o->set & ~e->sure;
+    if (sure) { e->sure |= sure; e->redo = 1; o->any = 1; }
+    if (e->how == SP_LOAD_FILE && !o->seen[e->to] && e->top && !s->au && !e->begin_block) sp_const_order_file(o, e->to, early);
+    else if (e->how == SP_LOAD_FILE && !o->seen[e->to]) o->seen[e->to] = 2;
+    else if (e->how == SP_LOAD_FILE && o->seen[e->to] == 2 && e->top && !s->au) sp_const_order_file(o, e->to, 1);
+    else if (e->how == SP_LOAD_SET) {
+      o->all |= e->open;
+      for (int k = 0; k < e->ncand; k++) if (!o->seen[e->cand[k]]) o->seen[e->cand[k]] = 2;
+    }
+  }
+  o->set |= sp_graph_assigns(g, f);
+}
+/* Mark each require whose path reads a constant assigned before the call runs; 1 when there is a new one */
+static int sp_graph_const_order(SpLoadGraph *g) {
+  int uses = 0;
+  for (int e = 0; e < g->nedge; e++) uses |= g->edge[e].uses;
+  if (!((uses & PRE_USES_ENGINE && !g->pre_inherit.allow_engine) || (uses & PRE_USES_PLATFORM && !g->pre_inherit.allow_platform) ||
+        (uses & PRE_USES_VERSION && !g->pre_inherit.allow_version))) return 0;
+  SpConstOrder o = { g, sp_xcalloc((size_t)g->nfile + 1, 1), 0, 0, 0 };
+  sp_const_order_file(&o, 0, 0);
+  free(o.seen);
+  return o.any;
 }
 
 /* Does a file of the program, not builtins/, open a class or module Gem of its own? Its find_files
@@ -7428,7 +7578,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   if (PM_NODE_TYPE(node) == PM_CALL_NODE && sp_load_call((const pm_call_node_t *)node)) {
     SpGraphFile *rf = sp_graph_rec(w->g, w->f);
     for (int si = 0; si < rf->nsite; si++)
-      if (rf->site[si].call == node) goto visit_children;
+      if (rf->site[si].call == node) { sp_graph_site_again(w, (const pm_call_node_t *)node, rf->site[si].edge); goto visit_children; }
     const pm_call_node_t *n = (const pm_call_node_t *)node;
     int auto_load = sp_pm_name_is(g_parser, n->name, "autoload");
     const pm_node_t *arg = n->arguments->arguments.nodes[auto_load ? 1 : 0];
@@ -7905,7 +8055,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
   if (!(*sp_load_flags(g, f) & SP_FILE_BUILTIN)) {
     sp_pre_scan_file(&r->src.parser, r->src.root, g->has_pre_inherit ? &g->pre_inherit : NULL, &r->pre);
     r->has_pre = 1;
-    if (sp_pre_ctx_merge(&g->pre_inherit, &r->pre)) g->pre_tightened = 1;
+    if (sp_pre_ctx_merge(&g->pre_inherit, &r->pre)) { g->pre_tightened = 1; g->pre_gen++; }
     g->has_pre_inherit = 1;
   }
   sp_graph_scan_sites(g, f, path, facts, g->has_pre_inherit ? &g->pre_inherit : NULL);
@@ -10278,7 +10428,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
      asks of the trees is known before any file becomes nodes */
   for (int read_to = 0; ok; ) {
     while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
-    if (!ok || (!g.pre_tightened && !g_rw.fresh)) break;
+    if (!ok || (!g.pre_tightened && !g_rw.fresh && !sp_graph_const_order(&g))) break;
     int wrap = g_rw.fresh;   /* (a method that hands a path to a require: its callers' files) */
     g.pre_tightened = g_rw.fresh = 0;
     for (int f = 0; f < read_to; f++)

@@ -57,11 +57,11 @@ static sp_PolyArray *sp_str_each_items(const char *s, unsigned char kind) {
     return a;
   }
   if (!s) sp_nil_recv("codepoints");
-  int bin = sp_str_is_binary(s);
-  if (!bin && !sp_str_valid_encoding(s))
+  int single = sp_str_encoding_mode_of(s) != SP_STR_UTF8;
+  if (!single && !sp_str_valid_encoding(s))
     sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
   size_t bl = sp_str_byte_len(s);
-  if (bin || sp_str_is_ascii7(s)) {
+  if (single || sp_str_is_ascii7(s)) {
     sp_int n = (sp_int)bl;
     sp_PolyArray *a = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
     for (sp_int i = 0; i < n; i++) a->data[i] = sp_box_int((unsigned char)s[i]);
@@ -84,9 +84,7 @@ static sp_PolyArray *sp_str_each_items(const char *s, unsigned char kind) {
 }
 /* the handle's bytes as they are now, a String of its own */
 static const char *sp_str_each_snapshot(sp_String *h) {
-  char *s = (char *)sp_str_from_bytes(sp_String_cstr(h), (size_t)sp_String_length(h));
-  if (h->binary) sp_str_mark_binary(s);
-  return s;
+  return sp_str_dup(sp_String_cstr(h));
 }
 static void sp_EnumStr_scan(void *p) {
   sp_EnumStr *t = (sp_EnumStr *)p;
@@ -125,7 +123,8 @@ void sp_enum_str_refill(sp_Enumerator *e) {
   if (t->der_src) { sp_enum_der_refill(e); return; }
   sp_String *h = (sp_String *)t->str_h;
   const char *old = t->str_snap;
-  if (old && sp_str_byte_len(old) == sp_String_length(h) && !h->binary == !sp_str_is_binary(old) &&
+  if (old && sp_str_byte_len(old) == sp_String_length(h) &&
+      sp_str_encoding_mode_of(sp_String_cstr(h)) == sp_str_encoding_mode_of(old) &&
       memcmp(old, sp_String_cstr(h), (size_t)sp_String_length(h)) == 0)
     return;
   const char *s = sp_str_each_snapshot(h);
@@ -134,7 +133,7 @@ void sp_enum_str_refill(sp_Enumerator *e) {
   sp_gc_wb((void *)e);
   e->walk_buf = items;
   t->str_snap = s;
-  e->str_bytewise = t->str_kind == SP_ENUM_STR_BYTE || (t->str_kind == SP_ENUM_STR_CODEPOINT && sp_str_ascii_only(s));
+  e->str_bytewise = t->str_kind == SP_ENUM_STR_BYTE || (t->str_kind == SP_ENUM_STR_CODEPOINT && (sp_str_ascii_name(s) || sp_str_ascii_only(s)));
 }
 /* The Enumerator of a blockless each_codepoint over a String whose UTF-8 is
    broken where it is made: a walk yields the codepoints ahead of the broken
@@ -198,7 +197,7 @@ sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth) {
                      : strcmp(meth, "each_grapheme_cluster") == 0 ? SP_ENUM_STR_GRAPHEME : SP_ENUM_STR_CODEPOINT;
   const char *s = sp_str_each_snapshot(h);
   SP_GC_ROOT_STR(s);
-  if (kind == SP_ENUM_STR_CODEPOINT && !sp_str_is_binary(s) && !sp_str_valid_encoding(s)) {
+  if (kind == SP_ENUM_STR_CODEPOINT && sp_str_encoding_mode_of(s) == SP_STR_UTF8 && !sp_str_valid_encoding(s)) {
     sp_CodepointRun *saved = (sp_CodepointRun *)sp_gc_alloc(sizeof *saved, NULL, sp_codepoint_run_scan);
     SP_GC_ROOT(saved);
     *saved = (sp_CodepointRun){.direct = {.fresh = sp_codepoint_run_fresh, .pull = sp_codepoint_run_pull}, .h = h};
@@ -208,7 +207,7 @@ sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
   t->str_h = h; t->str_kind = kind; t->str_snap = s;
-  e->str_bytewise = kind == SP_ENUM_STR_BYTE || (kind == SP_ENUM_STR_CODEPOINT && sp_str_ascii_only(s));
+  e->str_bytewise = kind == SP_ENUM_STR_BYTE || (kind == SP_ENUM_STR_CODEPOINT && (sp_str_ascii_name(s) || sp_str_ascii_only(s)));
   return sp_enum_with_src(e, sp_box_obj(h, SP_BUILTIN_STRBUF), meth);
 }
 /* The items of an Enumerator built on one whose items are laid out at each
@@ -673,7 +672,7 @@ sp_RbVal sp_enum_live_size(sp_Enumerator *e) {
 sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
 sp_Enumerator *sp_enum_str_codepoints(const char *s, sp_RbVal src, const char *meth) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(src);
-  if (s && !sp_str_is_binary(s) && !sp_str_valid_encoding(s))
+  if (s && sp_str_encoding_mode_of(s) == SP_STR_UTF8 && !sp_str_valid_encoding(s))
     return sp_enum_str_each_h(sp_String_new_len(s, (int64_t)sp_str_byte_len(s)), meth);
   return sp_enum_with_src(sp_Enumerator_new_from(sp_box_int_array(sp_str_codepoints(s))), src, meth);
 }

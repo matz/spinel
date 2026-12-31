@@ -8273,7 +8273,7 @@ static int note_replace_boxed_param(Compiler *c, int id, int recv, int other, Ty
 static void wbas_touch(void);
 static void wbas_share_begin(int *changed, int *any);
 static void wbas_share_step(int *changed, int *any);
-static void wbas_share_end(void);
+static int wbas_share_end(void);
 /* A Hash subclass instance's merge, compact, dup ... answers a copy that
    is an instance of its class (BOPF_COPY_CLASS): the Hash the call builds
    goes into the class's Hash, so a Hash of another variant (a merge with a
@@ -10467,7 +10467,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     } else continue;
     changed |= iwcu_fold_slot(c, nt, &ivw_ix, id, recv, &st, slot, slot_lv, slot_reset, watch_nm, watch_cls);
   }
-  wbas_share_end();
+  changed |= wbas_share_end();
   if (!g_infer_optimistic) changed |= widen_general_ivar_params(c) | widen_general_pattern_subjects(c) | widen_general_slot_rows(c);
   return changed | any;
 }
@@ -20865,9 +20865,12 @@ static void wbas_share_begin(int *changed, int *any) {
   wbas_shared++; wbas_touch();
   wbas_share_changed = changed; wbas_share_any = any;
 }
-static void wbas_share_end(void) {
+static int upc_asks_run(Compiler *c);
+static int wbas_share_end(void) {
+  int ch = wbas_shared == 1 ? upc_asks_run(NULL) : 0;
   wbas_shared--; wbas_touch();
   if (!wbas_shared) wbas_share_changed = wbas_share_any = NULL;
+  return ch;
 }
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth);
 static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth) {
@@ -21078,6 +21081,19 @@ static int wbp_array(Compiler *c, int v, int how, void *ctx) {
   if (how == BV_WHOLE) return widen_boxed_array_sources(c, v, x->elem, x->depth + 1);
   return wbp_elem(c, v, how == BV_ELEM ? BV_WHOLE : BV_ELEM, ctx);
 }
+/* The Hashes that bind boxed block parameter nm, written as a Hash
+   (`proc { |t| t[:k] = 2 }`): each takes the key and the value, as a
+   method's boxed parameter's callers' do (widen_hash_arg_for_store). */
+typedef struct { TyKind hk, hv; int depth; } WbhCtx;
+static int wbp_hash(Compiler *c, int v, int how, void *ctx) {
+  const WbhCtx *x = ctx;
+  if (how == BV_WHOLE) return widen_hash_arg_for_store_at(c, v, x->hk, x->hv, x->depth + 1);
+  if (x->depth > 6) return 0;
+  WbhCtx sx = { x->hk, x->hv, x->depth + 1 };
+  int ch = wbp_elements(c, v, how, wbp_hash, &sx);
+  if (how == BV_ELEM) ch |= widen_hash_elems_of_stores(c, v, x->hk, x->hv, x->depth + 1);
+  return ch;
+}
 /* 1 when the calls that run holder's block or literal are not all in sight of block_param_values: a proc or
    lambda literal read where no call shows (proc_literal_calls_in_sight), or a call's block a method of the
    program takes as its `&block`, which it may keep and run anywhere */
@@ -21150,58 +21166,96 @@ static int upc_runs_proc(Compiler *c, int i) {
   if (gen == wbas_gen) { upc.gen[i] = gen; upc.runs[i] = (unsigned char)runs; }
   return runs;
 }
-/* #10058's rule where a block's or a literal's runs are out of sight (bp_holder_out_of_sight): the arrays a call
-   running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
-   parameter's place are the general Array where they are built, as the arrays any path inference does not
-   follow are. Which Proc a call runs is not followed: every such call hands it. */
-static int unseen_proc_call_values(Compiler *c, Scope *sc, const char *nm, int rest, BlockValueVisit visit, void *ctx) {
+/* One such ask: the Arrays (or with `hash` the Hashes) handed at position pos (UPC_REST: a rest's, at any) take k (and v) */
+enum { UPC_REST = -1 };
+typedef struct { int hash, pos; TyKind k, v; int depth, by_name; } UpcAsk;
+/* The asks of the open share (wbas_share_begin), made once where it ends: which parameter asked is nothing they read,
+   and made at each parameter a walk meets they went over every such call again after each change of a type. */
+static struct { int n, cap, running; UpcAsk *v; Compiler *c; } upc_asks;
+static int upc_ask_covers(const UpcAsk *a, const UpcAsk *b) {
+  if (a->hash != b->hash || (a->pos != b->pos && a->pos != UPC_REST) || a->depth > b->depth || a->by_name > b->by_name) return 0;
+  return a->hash ? wbhs_kind_subsumes(a->k, b->k) && wbhs_kind_subsumes(a->v, b->v) : a->k == b->k || a->k == TY_POLY;
+}
+static int upc_ask_make(Compiler *c, const UpcAsk *a) {
   const NodeTable *nt = c->nt;
-  int si = (int)(sc - c->scopes), pos[8], np = 0, ch = 0;
-  for (int e = bp_ix_first(c, nm, si); e >= 0 && np < 8; e = bp_ix.next[e]) {
-    if (bp_ix.scope[e] != si || (bp_ix.pos[e] == BLOCK_REST) != rest || !sp_streq(bp_ix.name[e], nm)) continue;
-    if (!bp_holder_out_of_sight(c, bp_ix.call[e])) continue;
-    int at = rest ? 0 : bp_ix.pos[e], seen = 0;
-    for (int i = 0; i < np; i++) seen |= pos[i] == at;
-    if (!seen) pos[np++] = at;
-  }
-  if (np) upc_index(c);
-  for (int e = 0; np && e < upc.n; e++) {
+  WbpCtx ax = { a->k, a->depth };
+  WbhCtx hx = { a->k, a->v, a->depth };
+  BlockValueVisit visit = a->hash ? wbp_hash : wbp_array;
+  void *ctx = a->hash ? (void *)&hx : (void *)&ax;
+  int ch = 0, rest = a->pos == UPC_REST;
+  upc_index(c);
+  for (int e = 0; e < upc.n; e++) {
     if (upc.gen[e] == wbas_gen && !upc.runs[e]) continue;   /* (asked in this generation: no Proc) */
     int ac = 0; const int *av = nt_call_args(nt, upc.id[e], &ac);
-    int may = rest;
-    for (int i = 0; i < np && !may; i++) may = pos[i] < ac && !upc_plain_literal(nt, av[pos[i]]);
-    if (!may || !upc_runs_proc(c, e)) continue;
+    if (!rest && (a->pos >= ac || upc_plain_literal(nt, av[a->pos]))) continue;
+    if (!upc_runs_proc(c, e)) continue;
     /* (a rest holds any of the arguments) */
     for (int i = 0; rest && i < ac; i++) {
       if (nt_kind(nt, av[i]) == NK_SplatNode) ch |= visit(c, nt_ref(nt, av[i], "expression"), BV_ELEM, ctx);
       else if (!upc_plain_literal(nt, av[i])) ch |= visit(c, av[i], BV_WHOLE, ctx);
     }
-    for (int i = 0; !rest && i < np; i++) {
-      int splat = 0;
-      for (int k = 0; k <= pos[i] && k < ac; k++) splat |= nt_kind(nt, av[k]) == NK_SplatNode;
-      if (!splat && pos[i] < ac) ch |= visit(c, av[pos[i]], BV_WHOLE, ctx);
-    }
+    int splat = 0;
+    for (int k = 0; !rest && k <= a->pos; k++) splat |= nt_kind(nt, av[k]) == NK_SplatNode;
+    if (!rest && !splat) ch |= visit(c, av[a->pos], BV_WHOLE, ctx);
   }
+  return ch;
+}
+/* Make the asks kept so far, with those they lead to, until none changes a type (c NULL: the asks' own) */
+static int upc_asks_run(Compiler *c) {
+  if (!upc_asks.n || upc_asks.running) return 0;
+  if (!c) c = upc_asks.c;
+  int any = 0, ch;
+  upc_asks.running = 1;
+  /* (within the pass's generation, which holds what its own walks found unchanged) */
+  if (wbas_share_changed) wbas_share_step(wbas_share_changed, wbas_share_any);
+  do {
+    ch = 0;
+    for (int i = 0; i < upc_asks.n; i++) {
+      UpcAsk a = upc_asks.v[i];
+      int covered = 0;
+      for (int q = 0; q < upc_asks.n && !covered; q++) covered = q != i && upc_ask_covers(&upc_asks.v[q], &a);
+      if (covered) continue;
+      wbhs_by_name = a.by_name;
+      if (upc_ask_make(c, &a)) { ch = 1; wbas_touch(); }
+      wbhs_by_name = 0;
+    }
+    any |= ch;
+  } while (ch);
+  upc_asks.n = upc_asks.running = 0;
+  return any;
+}
+static int upc_ask(Compiler *c, UpcAsk a) {
+  if (!wbas_shared) return upc_ask_make(c, &a);
+  /* (made later as it would be now: a walk by the name alone still stops at a parameter, and is not remembered) */
+  a.by_name = wbhs_by_name > 0;
+  wbhs_by_name_stops += a.by_name;
+  for (int i = 0; i < upc_asks.n; i++) if (upc_ask_covers(&upc_asks.v[i], &a)) return 0;
+  SP_VEC_ENSURE(upc_asks.v, upc_asks.cap, upc_asks.n + 1, 16);
+  upc_asks.c = c;
+  upc_asks.v[upc_asks.n++] = a;
+  return 0;
+}
+/* #10058's rule where a block's or a literal's runs are out of sight (bp_holder_out_of_sight): the arrays a call
+   running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
+   parameter's place are the general Array where they are built, as the arrays any path inference does not
+   follow are. Which Proc a call runs is not followed: every such call hands it. */
+static int unseen_proc_call_values(Compiler *c, Scope *sc, const char *nm, int rest, UpcAsk a) {
+  int si = (int)(sc - c->scopes), pos[8], np = 0, ch = 0;
+  for (int e = bp_ix_first(c, nm, si); e >= 0 && np < 8; e = bp_ix.next[e]) {
+    if (bp_ix.scope[e] != si || (bp_ix.pos[e] == BLOCK_REST) != rest || !sp_streq(bp_ix.name[e], nm)) continue;
+    if (!bp_holder_out_of_sight(c, bp_ix.call[e])) continue;
+    int at = rest ? UPC_REST : bp_ix.pos[e], seen = 0;
+    for (int i = 0; i < np; i++) seen |= pos[i] == at;
+    if (!seen) pos[np++] = at;
+  }
+  for (int i = 0; i < np; i++) { a.pos = pos[i]; ch |= upc_ask(c, a); }
   return ch;
 }
 static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth) {
   if (depth > 6) return 0;
   WbpCtx x = { elem, depth };
   return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_array, &x) |
-         unseen_proc_call_values(c, sc, nm, 0, wbp_array, &x);
-}
-/* The Hashes that bind boxed block parameter nm, written as a Hash
-   (`proc { |t| t[:k] = 2 }`): each takes the key and the value, as a
-   method's boxed parameter's callers' do (widen_hash_arg_for_store). */
-typedef struct { TyKind hk, hv; int depth; } WbhCtx;
-static int wbp_hash(Compiler *c, int v, int how, void *ctx) {
-  const WbhCtx *x = ctx;
-  if (how == BV_WHOLE) return widen_hash_arg_for_store_at(c, v, x->hk, x->hv, x->depth + 1);
-  if (x->depth > 6) return 0;
-  WbhCtx sx = { x->hk, x->hv, x->depth + 1 };
-  int ch = wbp_elements(c, v, how, wbp_hash, &sx);
-  if (how == BV_ELEM) ch |= widen_hash_elems_of_stores(c, v, x->hk, x->hv, x->depth + 1);
-  return ch;
+         unseen_proc_call_values(c, sc, nm, 0, (UpcAsk){ .k = elem, .depth = depth });
 }
 /* The Hashes an element iterator takes apart over block parameters binds to parameter nm of scope sc
    (`t.each { |h, w| h[k] = v }` over `[[{ "a" => "b" }, 1]]`): the hash among the k-th elements of the rows
@@ -21256,7 +21310,7 @@ static int widen_iter_param_hash_stores(Compiler *c, Scope *sc, const char *nm, 
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
   if (depth > 6) return 0;
   WbhCtx x = { hk, hv, depth };
-  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) | unseen_proc_call_values(c, sc, nm, 0, wbp_hash, &x) |
+  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) | unseen_proc_call_values(c, sc, nm, 0, (UpcAsk){ .hash = 1, .k = hk, .v = hv, .depth = depth }) |
          widen_iter_param_hash_stores(c, sc, nm, hk, hv, depth);
 }
 /* The read of boxed local `nm` of scope `sc` (widen_boxed_array_sources):
@@ -22227,8 +22281,7 @@ int widen_boxed_arrays_of(Compiler *c, int v) {
   int step = 0, any = 0;
   wbas_share_begin(&step, &any);
   int ch = widen_boxed_array_sources(c, v, TY_POLY, 0);
-  wbas_share_end();
-  return ch;
+  return ch | wbas_share_end();
 }
 
 /* The nodes whose values the call `r` to a method of the program answers, appended to out at n: each value the method
@@ -22392,7 +22445,7 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
   if (!lv || lv->rbs_seeded) return 0;
   if (lv->is_block_param) {
     WbpCtx x = { elem, depth };
-    return block_param_index_values(c, sc, nm, 1, ix, wbp_array, &x) | unseen_proc_call_values(c, sc, nm, 1, wbp_array, &x) |
+    return block_param_index_values(c, sc, nm, 1, ix, wbp_array, &x) | unseen_proc_call_values(c, sc, nm, 1, (UpcAsk){ .k = elem, .depth = depth }) |
            block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_elem, &x);
   }
   /* a method's `**opts` records it as its rest does, for any key */
@@ -30764,6 +30817,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   }
   bind_case_callable_subjects(c, 0, &changed);
   mtab_pop(c, mt_pass);
+  if (settle) changed |= upc_asks_run(c);
   if (!settle || !ipt_work_next(c, &w, &ids, &nids)) break;
   }
   fb_scalar_idx_free(&fb_idx);
@@ -30775,7 +30829,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     wbas_share_step(&changed, &any);
     changed |= widen_param_own_arrays(c, m);
   }
-  wbas_share_end();
+  changed |= wbas_share_end();
   return changed | any;
 }
 
@@ -44045,6 +44099,7 @@ void analyze_pass_caches_free(Compiler *c) {
 
   free(upc.id); free(upc.gen); free(upc.runs);
   memset(&upc, 0, sizeof upc);
+  free(upc_asks.v); memset(&upc_asks, 0, sizeof upc_asks);
 
   free(g_alias_idx.writes); free(g_alias_idx.mw);
   free(g_alias_idx.sc_w_off); free(g_alias_idx.sc_w_idx);

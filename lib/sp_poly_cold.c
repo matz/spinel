@@ -4511,6 +4511,43 @@ static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int 
   sp_PolyArray_push(a, sp_box_int(flags));
   sp_PolyArray_push(a, sp_box_int(perm));
 }
+/* The kind of a key of spawn's options, as CRuby's rb_execarg_addopt reads it: 0 a key it takes (an option Symbol, a
+   descriptor, an IO, an Array of them; a program's object, which may convert to an IO, too), 1 a Symbol that names no
+   option (`bogus:`, `rlimit_foo:`, `new_pgroup:`, which only Windows has), 2 `exception:`, which only system takes,
+   3 another value (true, false, nil, a Float, a String). */
+int sp_process_option_key_kind(sp_RbVal key) {
+  static const char *const names[] = { "in", "out", "err", "pgroup", "unsetenv_others", "chdir", "umask", "close_others",
+                                       "uid", "gid", NULL };
+  if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || key.tag == SP_TAG_BOOL || sp_rbval_is_string(key)) return 3;
+  if (key.tag != SP_TAG_SYM || !sp_sym_name_fn) return 0;
+  const char *name = sp_sym_name_fn((sp_sym)key.v.i);
+  /* (a name with a NUL byte in it is no option's, whatever its C string reads) */
+  sp_String *full = sp_sym_to_s_new((sp_sym)key.v.i);
+  if ((size_t)sp_str_bytesize_m(sp_strbuf_read(full)) != strlen(name)) return 1;
+#if defined(_WIN32)
+  if (strcmp(name, "new_pgroup") == 0) return 0;   /* (CRuby's option on Windows alone) */
+#endif
+  for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return 0;
+  if (strncmp(name, "rlimit_", 7) == 0 && sp_rlimit_option_known(name + 7)) return 0;
+  return strcmp(name, "exception") == 0 ? 2 : 1;
+}
+/* The message of CRuby's ArgumentError for the first key of spawn's options Hash that names no option, or NULL for
+   none. lib/sp_process.c raises it. */
+const char *sp_process_option_keys_error(sp_RbVal opts) {
+  if (sp_json_kind(opts) != 2) return NULL;
+  sp_int n = sp_poly_length(opts);
+  for (sp_int j = 0; j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(opts, j, &key, &value);
+    switch (sp_process_option_key_kind(key)) {
+    case 1: return sp_sprintf("wrong exec option symbol: %s", sp_sym_name_fn((sp_sym)key.v.i));
+    case 2: return "exception option is not allowed";
+    case 3: return "wrong exec option";
+    default: break;
+    }
+  }
+  return NULL;
+}
 /* Process.spawn's redirections of the descriptors past 2, as slot 10 of the
    options array of lib/sp_process.c reads them: six values for each
    (the kinds are its SP_SPAWN_X_*: 0 a dup of a descriptor of this

@@ -6851,7 +6851,10 @@ int an_lazy_user_live(Compiler *c) {
     if (!(ci->instantiated || ci->ctor_reachable || comp_class_is_module(c, ci) || is_builtin_reopen(ci->name) ||
           k == c->toplevel_class)) continue;
     MethodLookup ml = { .def_class = -1 };
-    if (call_target(c, -1, k, "lazy", CT_METHODS, NULL) >= 0 || call_attr_target(c, -1, k, "lazy", 0, &ml)) return 1;
+    /* (but Enumerator::Lazy's own, of builtins/enumerator_lazy.rb: of a boxed Lazy as of any other source, a chain walks it) */
+    int mi = call_target(c, -1, k, "lazy", CT_METHODS, NULL);
+    if (mi >= 0 && c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0)) continue;
+    if (mi >= 0 || call_attr_target(c, -1, k, "lazy", 0, &ml)) return 1;
   }
   return 0;
 }

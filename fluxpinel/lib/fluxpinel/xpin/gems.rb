@@ -9,7 +9,7 @@
 #     neither, the ruby of PATH tells its own.
 #   - The gem of a name is a directory ROOT/gems/GEM-VERSION that has
 #     lib/NAME.rb. With the file in two versions, the newer one is taken.
-#   - No gemspec and no Gemfile is read.
+#   - No gemspec, no Gemfile and no Gemfile.lock is read.
 #
 # spinel takes each directory with -I, and the graph then has the files of
 # the gem and the next names that are unresolved: the gems that the gem
@@ -71,6 +71,27 @@ module Fluxpinel
 
       def any? = !@dirs.empty?
 
+      # The lock that the interpreter takes the versions from for this
+      # program (lib/bundler/setup.rb), or nil: the program requires
+      # bundler/setup, and there is a lock. A binary does not read it.
+      def unread_lock
+        return nil unless @setup
+        gemfile = ENV["BUNDLE_GEMFILE"].to_s
+        if gemfile.empty?
+          dir = File.expand_path(@root)
+          loop do
+            gemfile = ["gems.rb", "Gemfile"].map { |name| File.join(dir, name) }.find { |file| File.file?(file) }
+            break if gemfile || dir == File.dirname(dir)
+            dir = File.dirname(dir)
+          end
+          return nil unless gemfile
+        end
+        gemfile = File.expand_path(gemfile, @root)
+        lock = ENV["BUNDLE_LOCKFILE"].to_s
+        lock = File.basename(gemfile) == "gems.rb" ? gemfile.sub(/rb\z/, "locked") : "#{gemfile}.lock" if lock.empty?
+        File.file?(File.expand_path(lock, @root)) ? lock : nil
+      end
+
       # the arguments of spinel for the directories
       def options
         @dirs.flat_map { |d| ["-I", d] }
@@ -126,9 +147,15 @@ module Fluxpinel
 
       private
 
+      # the require paths for Fluxpinel's bundler/setup
+      BUNDLER_SETUP = %w[bundler/setup bundler/setup.rb].freeze
+
       def search
         loop do
-          found = unresolved.filter_map { |name| lib_of(name) }.uniq - @dirs
+          names = unresolved
+          @setup ||= names.any? { |name| BUNDLER_SETUP.include?(name) }
+          # (bundler/setup is Fluxpinel's own, not the one of the gem bundler)
+          found = (names - BUNDLER_SETUP).filter_map { |name| lib_of(name) }.uniq - @dirs
           break if found.empty?
           @dirs.concat(found)
         end

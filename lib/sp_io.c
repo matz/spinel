@@ -1495,6 +1495,15 @@ char *sp_io_rbuf_fgets(sp_File *f, char *buf, int size) {
   return buf;
 }
 
+/* recv and recvfrom can wait for readability before the first attempt
+   or after a nonblocking read. Buffered data is consumed first. */
+static void sp_sock_recv_wait(sp_File *f, int fd) {
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)))
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), SP_SOCK_TIMED_OUT);
+  else if (fd < 0) sp_io_wait_readable(f);
+  else sp_io_rbuf_park(f, fd);
+}
+
 /* Bytes straight into buf, past rbuf, parking on EAGAIN: until n bytes
    (all) or the first that arrive, fewer only at the end of the stream. Each
    turn takes what rbuf holds first, under rlock with the read, so bytes
@@ -1529,7 +1538,8 @@ static size_t sp_io_rbuf_direct(sp_File *f, char *buf, size_t n, int all, const 
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    if (sock_call) sp_sock_recv_wait(f, fd);
+    else sp_io_rbuf_park(f, fd);
     parked = 1;
   }
   return got;
@@ -5752,7 +5762,10 @@ static const char *sp_io_rbuf_partial(sp_File *f, size_t n, int is_recv) {SP_GC_
   for (;;) {
     char *r;
     size_t got;
-    if (n > SP_IO_RBUF_MIN && !sp_io_pending(f)) {
+    /* A timed recv waits in the direct read, which knows the socket
+       timeout and takes at most n bytes. */
+    int timed = is_recv && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE));
+    if ((timed || n > SP_IO_RBUF_MIN) && !sp_io_pending(f)) {
       r = sp_str_alloc(n);
       SP_GC_ROOT_STR(r);
       got = sp_io_rbuf_direct(f, r, n, 0, is_recv ? "recvfrom(2)" : NULL);
@@ -5821,7 +5834,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
      then someone else's (#7555) */
   /* (a zero-length read still waits for the peer, as CRuby's does: a
      datagram it then takes is discarded, and a stream answers nil) */
-  sp_io_wait_readable(f);
+  sp_sock_recv_wait(f, -1);
   size_t cap = ilen > 0 ? (size_t)ilen : 1;
   char sbuf[1024];
   for (;;) {
@@ -5842,7 +5855,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
     if (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
       if (buf != sbuf) free(buf);
       sp_io_unuse(f);
-      if (e != EINTR) sp_io_rbuf_park(f, fd);
+      if (e != EINTR) sp_sock_recv_wait(f, fd);
       continue;
     }
     /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
@@ -5962,7 +5975,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     }
   }
   /* (a zero-length read waits and takes a datagram too, as sp_sock_recv) */
-  sp_io_wait_readable(f);   /* as sp_sock_recv (#7555) */
+  sp_sock_recv_wait(f, -1);
   /* the collector's memory: the park below can raise, or a Thread#raise
      can land in it, and neither comes back to free a malloc'd buffer */
   char *buf = sp_str_alloc(len > 0 ? (size_t)len : 1);
@@ -5977,7 +5990,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
      park raises IOError for a close from another thread, before fd could be
      anyone else's. */
   while (n < 0 && f->own_buf && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-    if (errno != EINTR) sp_io_rbuf_park(f, fd);
+    if (errno != EINTR) sp_sock_recv_wait(f, fd);
     fp = sp_io_try_use(f);
     if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     fd = fileno(fp);
@@ -9378,6 +9391,12 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* with no mode the handle keeps its own, as CRuby's does: a "w" handle
      reopens for writing (and truncates), an "rb" one stays binary. fopen
      takes the access part of it only: no encoding suffix, no "x" */
+  const char *encoding = NULL; SP_GC_ROOT_STR(encoding);
+  const char *sep = mode ? strchr(mode, ':') : NULL;
+  if (sep && sep != mode) {
+    encoding = sp_str_from_bytes(sep + 1, strlen(sep + 1));
+    mode = sp_str_from_bytes(mode, (size_t)(sep - mode));
+  }
   char km[8]; const char *om = mode && mode[0] ? mode : "r";
   if (!(mode && mode[0]) && f->mode && (f->mode[0] == 'r' || f->mode[0] == 'w' || f->mode[0] == 'a')) {
     int n = 0;
@@ -9484,6 +9503,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
+  if (encoding) sp_File_with_enc_val(f, sp_box_str_new(encoding));
   f->lineno = 0;
   return f;
 }

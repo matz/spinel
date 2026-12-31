@@ -476,7 +476,7 @@ const char *sp_bm_desc_tpl(void *bmp) {
   char *out = (char *)malloc(cap);
   if (!out) sp_oom_die();
   for (const char *p = d; *p;) {
-    char piece[160]; const char *add = NULL; size_t al = 0;
+    const char *add = NULL; size_t al = 0;
     if (*p == 2) {
       char *e; long id = strtol(p + 1, &e, 10);
       add = sp_class_display_fn ? sp_class_display_fn((sp_Class){(sp_int)id, NULL}) : "#<Class:0x0>";
@@ -485,8 +485,21 @@ const char *sp_bm_desc_tpl(void *bmp) {
     else if (*p == 3) {
       const char *e = strchr(p + 1, 4);
       size_t cl = e ? (size_t)(e - p - 1) : strlen(p + 1);
-      snprintf(piece, sizeof piece, "#<%.*s:0x%016llx>", (int)cl, p + 1, (unsigned long long)(uintptr_t)self);
-      add = piece; al = strlen(piece); p = e ? e + 1 : p + 1 + cl;
+      char tail[32];
+      size_t tl = (size_t)snprintf(tail, sizeof tail, ":0x%016llx>", (unsigned long long)(uintptr_t)self);
+      size_t need = 2 + cl + tl;
+      if (n + need + 1 > cap) {
+        cap = (n + need + 1) * 2;
+        char *nb = (char *)realloc(out, cap);
+        if (!nb) { free(out); sp_oom_die(); }
+        out = nb;
+      }
+      memcpy(out + n, "#<", 2);
+      memcpy(out + n + 2, p + 1, cl);
+      memcpy(out + n + 2 + cl, tail, tl);
+      n += need;
+      p = e ? e + 1 : p + 1 + cl;
+      continue;
     }
     else { add = p; al = 1; p++; }
     if (n + al + 1 > cap) {

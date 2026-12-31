@@ -70,6 +70,17 @@ int ext_sub_receiver_now(Compiler *c, int recv) {
   int kind = ext_sub_kind(c, recv);
   return kind == EXT_BOX ? repr_of(c, recv).kind == RK_BOXED : kind != EXT_NONE;
 }
+/* "method size": two names that one check asks (fx_hook_ext_sub_u) */
+static const char *ext_two_names(const char *first, const char *second) {
+  static SpOwnedStrList all;
+  Buf b = {0};
+  buf_printf(&b, "%s %s", first, second);
+  sp_owned_strlist_add_copy(&all, b.p, 8);
+  int i = 0;
+  while (!sp_streq(all.v[i], b.p)) i++;
+  free(b.p);
+  return all.v[i];
+}
 /* A class that a host of the program makes under Array, Hash, String or Time can have its own method of a builtin
    name, which no call here reaches: the boxed receiver of a call is asked first (sp_ext_sub_recv). The receiver to ask
    for node id, with the name in *name, or -1: a call emitted with the ones it is made on (`x.each_with_index.to_a`)
@@ -102,15 +113,21 @@ int ext_sub_receiver(Compiler *c, int id, const char **name) {
     if (!as) as = nt_str(nt, id, "written_name");
     *name = as ? as : nt_str(nt, id, "name");
     if (!*name || nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) return -1;
-    /* (a Method object of a name is one of that method) */
+    /* (a Method object of a name is one of that method, and `method` can be the class's too: both are asked) */
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
+    const char *both = NULL;
     if (str_in(*name, methods) && an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) {
       const char *of = nt_str(nt, av[0], "bam_sym");   /* (as written, where a wrapper's name stands for it) */
-      *name = of ? of : nt_str(nt, av[0], "value");
+      if (!of) of = nt_str(nt, av[0], "value");
+      if (of && (builtin_method_known_any(of) || builtin_object_method_known(of) || extend_enumerable_name_index(of) >= 0)) {
+        both = ext_two_names(*name, of);
+        *name = of;
+      }
     }
-    if (ext_sub_kind(c, recv) == EXT_BOX && str_in(*name, hooked)) return -1;
+    if (!both && ext_sub_kind(c, recv) == EXT_BOX && str_in(*name, hooked)) return -1;
     if (builtins && strcmp(*name, "each") != 0) return -1;
+    if (both) { *name = both; return recv; }
     return builtin_method_known_any(*name) || builtin_object_method_known(*name) ||
            extend_enumerable_name_index(*name) >= 0 || str_in(*name, compared) ? recv : -1;
   }
@@ -161,6 +178,13 @@ int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b) {
   else emit_unbox_text(c, r.as_ty, copy, b);
   buf_puts(b, " : ");
   return 1;
+}
+/* The Hash in temp dst has the keywords of `**h` alone, of h in temp or local src of type st: it takes the class of h
+   (sp_ext_sub_kwrest). One of Symbol keys alone has none: the method that takes it is asked (emit_ext_param_check). */
+void emit_ext_kw_class(TyKind dt, int dst, TyKind st, const char *src, Buf *b) {
+  if (!ext_classes_on() || dt != TY_POLY_POLY_HASH || (st != TY_POLY && st != TY_POLY_POLY_HASH)) return;
+  buf_printf(b, st == TY_POLY ? "_t%d = sp_ext_sub_kwrest(_t%d, %s);" : "_t%d = sp_ext_sub_kwrest(_t%d, sp_box_nullable_obj(%s, SP_BUILTIN_POLY_POLY_HASH));",
+             dst, dst, src);
 }
 /* `["b", s].max` of an Array literal of Strings: the elements are asked for the `<=>` that CRuby runs. Answers 0 for
    another call. */
@@ -291,6 +315,16 @@ static const char *ext_call_param(Compiler *c, int call, int args, int arg, int 
   if (i >= n || av[i] != arg || i >= m->nparams || (m->rest_idx >= 0 && i >= m->rest_idx) || ext_def_param(nt, m, "posts") ||
       nt_kind(nt, arg) == NK_KeywordHashNode) return NULL;
   return m->pnames[i];
+}
+/* Do the keywords in node kwh go to a program method that its call surely runs, *mi, and that takes keywords? */
+static int ext_call_keywords(Compiler *c, int kwh, int *mi) {
+  const NodeTable *nt = c->nt;
+  int args = ext_reads.par[kwh], call = args >= 0 && nt_kind(nt, args) == NK_ArgumentsNode ? ext_reads.par[args] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  CallPlan p = cplan_user(c, call);
+  if (p.dispatch != CP_DIRECT || p.mi < 0) return 0;
+  const Scope *m = &c->scopes[*mi = p.mi];
+  return m->kwrest_idx >= 0 ? m->pnames[m->kwrest_idx] != NULL : ext_def_param(nt, m, "keywords");
 }
 /* Can a program method that call id may run, one the walk does not follow, take an argument as a copy? */
 static int ext_call_copies(Compiler *c, int call) {
@@ -515,6 +549,16 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
       case NK_SplatNode:
         if (copied && ty_is_hash(repr_as_ty(c, id))) sp_namelist_add(&w->names, "to_a", 8);
         return;
+      case NK_AssocSplatNode: {   /* `{ **h }`, and `**h` with more keywords, are plain Hashes in CRuby too */
+        int hash = ext_reads.par[up], mi = -1;
+        if (hash < 0) break;
+        nt_arr(nt, hash, "elements", &n);
+        if (n > 1 || (nt_kind(nt, hash) == NK_HashNode && !nt_int(nt, hash, "kw_hash", 0))) return;
+        if (nt_kind(nt, hash) != NK_KeywordHashNode || !ext_call_keywords(c, hash, &mi)) break;
+        const Scope *m = &c->scopes[mi];
+        if (copied && m->kwrest_idx >= 0) ext_walk_local(w, mi, m->pnames[m->kwrest_idx], EXT_RECOPY);
+        return;
+      }
       case NK_DefNode:
         ext_walk_answer(w, id, id, holds);
         return;
@@ -638,13 +682,15 @@ static ExtWalk ext_walk_param(Compiler *c, int si, const char *name) {
 /* Asks the host of argument text ex of a thunk, which parameter `name` of method scope si of class ci takes, after its
    conversion to `slot`: an error where the method can call a method of the object's class on its copy, or keep the copy
    (sp_ext_sub_pass_fn). Answers whether the copy can be the method's result, which goes back as the object then
-   (emit_ext_param_back): _w<p> holds what it was. slot is NULL for a keyword's, which no result goes back from. */
+   (emit_ext_param_back): _w<p> holds what it was. slot is NULL for a keyword's, which no result goes back from, and p
+   is -1 where a call in the program passes ex, a `**h` into a rest of Symbol keys. */
 int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b) {
   ExtWalk w = ext_walk_param(c, si, name);
   const Scope *sc = &c->scopes[si];
   int back = slot && !w.kept && (w.answers & (1u << EXT_COPY));
   if (!slot && (w.answers & (1u << EXT_COPY))) w.kept |= 1;
   LocalVar *lv = scope_local(&c->scopes[si], name);
+  for (int i = 0; i < w.nasks && p < 0; i++) if (w.asks[i].kind == 'k') w.kept |= 2;   /* (no argv here) */
   if (w.names.n || w.nasks || w.kept || back) {
     if (back) buf_printf(b, "  sp_RbVal _w%d = sp_box_nil();\n  SP_GC_ROOT_RBVAL(_w%d);\n", p, p);
     buf_puts(b, "  if (SP_UNLIKELY(sp_ext_sub_live)) {\n    static const char *const _names[] = { ");
@@ -659,7 +705,7 @@ int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const ch
     }
     buf_puts(b, "NULL };\n    ");
     for (int i = 0; i < w.nasks; i++)
-      if (w.asks[i].kind == 'k') {
+      if (w.asks[i].kind == 'k' && p >= 0) {
         buf_printf(b, "sp_ext_sub_isa_fn(%s, argv[%d], \"%s%s", ex, w.asks[i].cid, class_ruby_name(c, ci), sc->is_cmethod ? "." : "#");
         emit_c_escaped(b, sc->name);
         buf_puts(b, "\");\n    ");
@@ -693,6 +739,8 @@ void emit_ext_keyword_checks(Compiler *c, int ci, int si, const char *kw, Buf *b
                ex, ex, kw, c_lit_text(name), ex);
     emit_ext_param_check(c, ci, si, name, ex, NULL, 0, b);
   }
+  LocalVar *rest = sc->kwrest_idx >= 0 && sc->pnames[sc->kwrest_idx] ? scope_local(&c->scopes[si], sc->pnames[sc->kwrest_idx]) : NULL;
+  if (rest && ext_is_copy(rest->type)) emit_ext_param_check(c, ci, si, sc->pnames[sc->kwrest_idx], kw, NULL, 0, b);
 }
 /* The end of a thunk that answers res, where the copies of the parameters in `back` (a bit each) can be the result */
 void emit_ext_param_back(unsigned long long back, const char *const *slots, const char *res, Buf *b) {

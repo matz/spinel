@@ -1,0 +1,20 @@
+"ASCII-8BIT"
+[195, 169, 44, 34, 120, 44, 121, 34, 10]
+true
+"UTF-8"
+[34, 195, 169, 34, 44, 34, 120, 44, 121, 34, 10]
+true
+"UTF-8"
+[255, 10]
+false
+"ASCII-8BIT"
+[10]
+true
+"UTF-8"
+[49, 50, 51, 13, 10]
+true
+"ASCII-8BIT"
+[195, 169, 44, 34, 120, 44, 121, 34, 10]
+true
+"UTF-8"
+"unknown encoding name - unknown-csv-encoding"

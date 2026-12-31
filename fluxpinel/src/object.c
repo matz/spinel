@@ -3857,6 +3857,18 @@ static void fx_ivar_learn(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
    program, which is no native object. */
 #define FX_IC_HIT(self, ic) ((self).tag == SP_TAG_OBJ && (self).cls_id == (ic)->cls_id && (self).cls_id >= FX_CLS_BASE && (self).v.p)
 
+static SP_NOINLINE sp_RbVal fx_ivar_get_missed(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
+  sp_RbVal v = fx_ivar_get(self, name);
+  fx_ivar_learn(self, name, ic);
+  return v;
+}
+
+static SP_NOINLINE void fx_ivar_set_missed(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
+  SP_GC_ROOT_RBVAL(self);
+  fx_ivar_set(self, name, v);
+  fx_ivar_learn(self, name, ic);
+}
+
 static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
   if (FX_IC_HIT(self, ic)) {
     const FxObject *o = (const FxObject *)self.v.p;
@@ -3864,9 +3876,7 @@ static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
     sp_RbVal v = o->iv->data[ic->slot];
     return fx_ivar_gone(v) ? sp_box_nil() : v;
   }
-  sp_RbVal v = fx_ivar_get(self, name);
-  fx_ivar_learn(self, name, ic);
-  return v;
+  return fx_ivar_get_missed(self, name, ic);
 }
 
 static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
@@ -3876,10 +3886,13 @@ static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *i
       sp_PolyArray_set(o->iv, ic->slot, v);
       return;
     }
+    /* A new variable in slot order needs no gaps or order entry. */
+    if (o->iv && ic->slot == o->iv->len && !o->iv_order && !sp_gc_is_frozen(o)) {
+      sp_PolyArray_push(o->iv, v);
+      return;
+    }
   }
-  SP_GC_ROOT_RBVAL(self);
-  fx_ivar_set(self, name, v);
-  fx_ivar_learn(self, name, ic);
+  fx_ivar_set_missed(self, name, v, ic);
 }
 
 /* ---- the runtime hooks ----

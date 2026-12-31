@@ -352,19 +352,21 @@ typedef struct FxBlock {
   struct FxFrame *home;         /* the frame where the block was written */
   uint64_t serial;                /* home->serial then */
   FxFrameStack *fs;             /* the frame stack of home */
-  int depth;                      /* home->depth; the home is live while
-                                     fs->serial[depth] == serial */
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
   uint64_t call;                  /* the serial of that call; the call runs while
                                      fs->tr[depth].call == call */
-  sp_sym sym;                     /* &:sym */
+  int depth;                      /* home->depth; the home is live while
+                                     fs->serial[depth] == serial */
   int lambda;
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
      that it was given to with fx_cblock_stop. */
   sp_RbVal (*cfn)(void *ctx, int argc, sp_RbVal *argv);
-  void *ctx;
+  union {
+    void *ctx;                    /* cfn is set */
+    sp_sym sym;                   /* &:sym, with no cfn or node */
+  };
 } FxBlock;
 
 /* A Proc value. It starts with a spinel sp_Proc, so that the runtime reads
@@ -526,6 +528,7 @@ typedef struct {
 
 typedef struct {
   union {
+    int gvar;           /* global slot plus one, zero unknown, negative for special names */
     FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
     FxCallCache call;   /* a call node */
     struct { sp_sym id; uint8_t known; } symbol;   /* a literal Symbol */
@@ -533,7 +536,7 @@ typedef struct {
     uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
-    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
+    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 until classified by re.c */
   };
 } FxSide;
 
@@ -778,6 +781,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
    it unwinds. The two go in one scope. */
 #define FX_TRY_PUSH()                                                                \
   int _fx_lockmark = fx_lock_depth();                                                  \
+  const uint64_t _fx_callmark =   /* FxTrace.call of the frame that lands */         \
+    fx_fs()->depth ? fx_fs()->tr[fx_fs()->depth - 1].call : 0;                       \
   sp_exc_check_depth();                                                                \
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;                                          \
   sp_rescue_mark[sp_exc_top] = sp_rescue_sp;                                           \
@@ -805,6 +810,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
+  if ((d)) fx_fs()->tr[(d) - 1].call = _fx_callmark;                                 \
   fx_load_path_landed(__builtin_frame_address(0));                                   \
   L.kwhash = L.kwnone = NULL
 
@@ -841,6 +847,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
 /* object.c: the operator that the script gives a class of the kernel */
 static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);
 /* iter.c: Method values */
+static int fx_builtin_arity(const char *cls, const char *name, int side, int *out);
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);
 static int fx_is_method_value(sp_RbVal v);
@@ -879,6 +886,7 @@ static void fx_re_set_last(sp_RbVal v);
 static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
+static FxConst *fx_gvar_cached(const pm_node_t *n, sp_sym s);
 static FxConst *fx_gvar_slot(sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);

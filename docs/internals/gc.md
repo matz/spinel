@@ -84,9 +84,10 @@ Beyond the root array the mark walk consults three hook groups, in this order:
 The root array holds `SP_GC_STACK_MAX` (65536) entries -- a 512 KB static
 buffer, and the dominant static allocation in a minimal binary. Embedded
 targets can shrink it with `-DSP_GC_STACK_MAX=<n>`, passing the same value when
-building `lib/sp_gc.c` and the generated TU. **Overflow is silent and drops the
-root**, which is a use-after-free; the bound is a real constraint, not a
-formality.
+building `lib/sp_gc.c` and the generated TU. A push past the array goes to a
+heap-allocated overflow segment that grows on demand (`sp_gc_root_push_slow`),
+so a deep recursion keeps every root; the constant bounds the fast path only.
+A root is dropped only when the segment itself cannot be allocated.
 
 ## Marker bytes
 
@@ -156,18 +157,34 @@ heap. `SPINEL_GC_MINOR=0` makes every mark full.
 Marks use a 27-bit generation stamp (`sp_gc_mark_gen`). On wrap,
 the collector clears the heap's stamps before it reuses them.
 
-Tracing uses an explicit mark stack of 65536 entries. When it is full,
-`sp_gc_mark` calls `scan` directly instead -- correct, but recursive, so a very
-deep object graph falls back to the C stack.
+Tracing uses an explicit mark stack. Its first allocation holds
+`SP_GC_MARK_STACK_MAX` (65536) entries and it grows on demand, so a deep
+object graph does not recurse on the C stack.
+
+Under `SP_THREADS` the collector walks the roots alone, and the drain of the
+mark stack runs on it and up to `SPINEL_GC_MARKERS` parked workers.
+`SPINEL_GC_PAR_MARK=0` keeps it on the collector.
 
 ## Sweeping
 
-Each worker owns a young list. Every collection sweeps young:
-dead objects are freed (through `recycle` if the type supplies one, else
-`finalize` + `free`), survivors are promoted onto the single shared old list.
-The old list is walked only on a **full** cycle, every 8th
-(`SP_GC_FULL_INTERVAL`). Between fulls an old object that dies is reclaimed
-late -- delayed reclamation, not a leak.
+Small objects live in the slab (`lib/sp_slab.c`), where young, old and mark
+state are bitmaps and a sweep works a word at a time. Larger ones are
+`malloc`ed and listed: each worker owns a young list, and there is one shared
+old list. Dead objects are freed (through `recycle` if the type supplies one,
+else `finalize` + `free`), and survivors of a young sweep become old.
+
+Every collection sweeps young. The old generation is swept only on a **full**
+cycle. A full cycle starts out as every 8th (`SP_GC_FULL_INTERVAL`), and the
+interval then follows what the full cycles find, between 1 and 128: it doubles
+while most of the old generation survives, and shrinks where the objects that
+minor cycles promote die soon. An old generation that has grown far past what
+the last full cycle found live forces one early, and so does `GC.start`.
+`SPINEL_GC_FULL_INTERVAL=N` pins the interval. Between fulls an old object that
+dies is reclaimed late -- delayed reclamation, not a leak.
+
+Under `SP_THREADS` the sweep runs beside the program, except where the process
+may use a single CPU; `SPINEL_GC_CONC=0` sweeps under the stop. See
+[Threads](../thread.md).
 
 ## Thresholds
 
@@ -189,7 +206,8 @@ Object handles and their String payloads contribute to the same count.
 Under `SP_THREADS` collection is **stop-the-world**. `sp_stw_collect`
 (`lib/sp_sched.c`) raises the safepoint flag, wakes idle workers so they park
 and publish their roots rather than sit through the collection, waits for every
-other worker, collects, and releases. A re-entrancy guard covers a finalizer
+other worker, marks, and releases; the sweep follows beside the program (see
+[Sweeping](#sweeping)). A re-entrancy guard covers a finalizer
 that allocates past the threshold during the sweep: the collector already holds
 exclusive access, so that allocation proceeds rather than parking the collector
 on itself.
@@ -238,7 +256,7 @@ Environment variables:
 | `SPINEL_GC_STRESS=2`  | collects at every allocation, poisons what dies and keeps it out of reuse; see "A lost object, made visible" |
 | `SPINEL_GC_VERIFY`    | registry check on every mark, plus a SIGSEGV/SIGBUS reporter naming the phase and object |
 | `SPINEL_GC_PHASES`    | adds two `[gcph]` lines: collector time split into mark / old sweep / slot sweep / remembered clear / trim, and the mark split again into roots / fibers / globals / scan. Named as the collector's own comments and `sp_gc_dbg_phase` name them; arms the reporter on its own |
-| `SPINEL_GC_MINOR`     | generational MARK: a non-full cycle walks the young objects and the remembered set instead of the whole live graph. Opt-in; see below |
+| `SPINEL_GC_MINOR=0`   | turns the generational mark off: every cycle then marks the whole live graph. On by default; see below |
 | `SPINEL_MAX_HEAP_MB`  | RSS ceiling, checked at GC trigger points against `/proc/self/statm`; Linux only, off by default |
 
 ## A lost object, made visible
@@ -317,68 +335,49 @@ malloc's, and neither poisoned nor kept; so is every block under
 object and a string on purpose must print the poison and stop in the root
 phase, and programs that root what they use must answer the same under it.
 
-## The generational mark, and why it is opt-in
+## The generational mark
 
-There **is** a write barrier now, and `SPINEL_GC_MINOR=1` turns on the mark
-that uses it: `sp_gc_wb` records an old object that takes a young reference,
-and a non-full cycle marks from the roots plus that remembered set rather than
-tracing the whole live graph. It is off by default, and the reason is a
-measured trade rather than doubt about the code:
+`sp_gc_wb` records an old object that takes a young reference, and a non-full
+cycle marks from the roots plus that remembered set rather than tracing the
+whole live graph. It has been the default since 2026-09-12.
+`SPINEL_GC_MINOR=0` turns it off, and the barrier is then one predictable
+branch at each store.
 
-- it wins where the retained heap is **large and stable** -- a 440 MB live
-  object set here is ~5% faster with 4% less RSS, and the Campfire port at
-  #4386 measured +4.0% on its room page;
-- it loses where the shape is **churn with a small live set** -- optcarrot is
-  ~2.7% slower, and a 50-program LangArena run in August was 13% slower overall
-  (BWTEncode 4.3x, AStar 2.3x) against 27% less peak RSS.
+It was opt-in before that, since an earlier version was slower where a program
+churns through objects and keeps few of them. What made it the default:
 
-Default-on was tried once and reverted (01bc08c8). The correctness side has
-moved since: `gc-minor-test` holds one leg per barrier gap that shipped, and
-`SPINEL_GC_VERIFY_GEN=1` names the holder of anything a barrier missed. The
-performance side has not moved, which is why the flag is still a choice an
-application makes rather than a default: an application that retains a lot can
-measure the win and take it.
+- every test program was clean under the generational verifier with a
+  collection at every allocation;
+- the LangArena suite ran at 0.94x the wall time and 0.7x the peak RSS of the
+  whole-heap mark.
+
+`gc-minor-test` holds one leg per barrier gap that shipped, and
+`SPINEL_GC_VERIFY_GEN=1` marks the whole heap again after every minor cycle
+and names the holder of anything a barrier missed.
 
 ## Limits, and where the next work is
 
-**The mark does not parallelize.** The young sweep is handed to the parked
-workers, one slot each; the mark runs on the collector thread alone. Its cost
-tracks the number of IN-FLIGHT fibers, not the worker count -- every live
-fiber's saved roots are walked serially by `sp_mark_suspended_fibers` -- so on
-a server it grows with concurrency: mark went 0.317 -> 0.812 ms/request from
-4 to 64 connections with the worker count held fixed, while slot sweep stayed
-flat (#4384). A terminated fiber already costs nothing there (its snapshot is
-dropped at termination, since it points into unwound frames).
+**The pause is the mark.** The roots are walked by the collector alone, and
+every fiber whose C stack is live adds its saved roots to that walk
+(`sp_gc_mark_suspended_fibers_hook`), so on a server it grows with the number
+of requests in flight rather than with the worker count. A terminated fiber
+costs nothing there: its snapshot is dropped at termination, since it points
+into unwound frames.
 
-Before slicing the fiber list to the parked workers, read the mark split that
-`SPINEL_GC_PHASES` prints, because "mark grew" has two causes and they want
-different answers. `fibers` is the serial walk of every live fiber's saved
-roots -- that is what slicing would parallelize. `scan` is the trace that
-drains what the roots found, and it grows for a different reason: those fibers
-hold live objects, so there is more graph. On a synthetic with the worker count
-held fixed and only the number of parked deep fibers varied, `fibers` went
-0.000s -> 0.006s from 1 to 128 while `scan` went 0.006s -> 0.006s at 32 and
-only then began to move -- so at low fiber counts the split is almost all
-trace, and slicing would buy nothing.
-
-What the slicing itself costs is smaller than it first looks. `h->marked` is
-written with the same value by any worker, and a racing check-then-set costs at
-most scanning one object twice, which is idempotent -- it is not a correctness
-barrier. The shared mutable state is the mark stack alone (`sp_gc_mark_stack`,
-`sp_gc_mark_top`, and its realloc growth), so per-worker stacks or an atomic
-top without realloc is the shape. Parallelizing the `scan` phase as well needs
-work stealing, which is a different size of change.
+Read the mark split that `SPINEL_GC_PHASES` prints before working on it,
+because "mark grew" has two causes and they want different answers. `fibers`
+is the serial walk of the fibers' saved roots. `scan` is the trace that drains
+what the roots found, which the parked workers already share: it grows because
+the fibers hold live objects, so there is more graph.
 
 Also absent:
 
 - **compaction** -- nothing moves, so fragmentation is the allocator's problem;
-- **incremental or concurrent marking** -- the pause is the whole mark;
+- **incremental or concurrent marking** -- the program stops for the whole mark;
 - **`ObjectSpace.define_finalizer`** -- `finalize` and `recycle` are internal
   hooks on `sp_gc_hdr`, with no Ruby-level surface.
 
-The write barrier that section used to call the next step now exists (see
-above). The warning it carried is worth keeping, because it turned out to be
-right: the barrier sits on every ivar and container store, which is the hottest
+A warning about measuring: the write barrier sits on every ivar and container store, which is the hottest
 code the compiler emits, and the frame-rate figure this project gates on is
 sensitive enough to code layout that a real cost and a layout accident are easy
 to mistake for each other. Settle how a change will be measured before writing

@@ -198,7 +198,11 @@ unsigned long rb_num2ulong(VALUE);
 #define NUM2ULONG(v) rb_num2ulong((VALUE)(v))
 unsigned long long rb_num2ull(VALUE);
 #define NUM2ULL(v) rb_num2ull((VALUE)(v))
-#define NUM2SIZET(v) ((size_t)rb_num2ulong((VALUE)(v)))
+#if SIZE_MAX == ULLONG_MAX
+#define NUM2SIZET(v) ((size_t)NUM2ULL(v))
+#else
+#define NUM2SIZET(v) ((size_t)NUM2ULONG(v))
+#endif
 /* the narrower conversions take CRuby's ranges: a negative number down to the
    signed type's minimum wraps, past either end raises its RangeError */
 unsigned int rb_num2uint(VALUE);
@@ -285,9 +289,11 @@ VALUE rb_complex_imag(VALUE);
 enum { INTEGER_PACK_MSWORD_FIRST = 0x01, INTEGER_PACK_LSWORD_FIRST = 0x02,
        INTEGER_PACK_MSBYTE_FIRST = 0x10, INTEGER_PACK_LSBYTE_FIRST = 0x20,
        INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80,
+       INTEGER_PACK_FORCE_BIGNUM = 0x100, INTEGER_PACK_NEGATIVE = 0x200,
        INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION = 0x400 };
 #define INTEGER_PACK_BIG_ENDIAN (INTEGER_PACK_MSWORD_FIRST | INTEGER_PACK_MSBYTE_FIRST)
 #define INTEGER_PACK_LITTLE_ENDIAN (INTEGER_PACK_LSWORD_FIRST | INTEGER_PACK_LSBYTE_FIRST)
+VALUE rb_integer_unpack(const void *, size_t, size_t, size_t, int);
 int rb_integer_pack(VALUE, void *, size_t, size_t, size_t, int);
 #define ID2SYM(id) (((VALUE)(id) << RUBY_SPECIAL_SHIFT) | RUBY_SYMBOL_FLAG)
 #ifdef SP_CEXT_RECORDER
@@ -374,6 +380,7 @@ static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYP
 #define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
 VALUE rb_obj_id(VALUE);
+VALUE rb_class_real(VALUE);
 const char *rb_class2name(VALUE);
 VALUE rb_mod_name(VALUE klass);
 VALUE rb_class_name(VALUE);
@@ -387,6 +394,9 @@ VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
 VALUE rb_obj_freeze(VALUE);
+VALUE rb_obj_init_copy(VALUE, VALUE);
+#define RB_OBJ_INIT_COPY(obj, orig) ((obj) != (orig) && (rb_obj_init_copy((obj), (orig)), 1))
+#define OBJ_INIT_COPY(obj, orig) RB_OBJ_INIT_COPY(obj, orig)
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
 #define RB_OBJ_FROZEN OBJ_FROZEN
@@ -444,6 +454,7 @@ typedef struct rb_data_type_struct {
 
 VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
 void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
+int rb_typeddata_is_kind_of(VALUE, const rb_data_type_t *);
 void *rb_check_typeddata(VALUE, const rb_data_type_t *);
 void *sp_cext_data_ptr(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);
@@ -470,12 +481,32 @@ VALUE rb_str_dup(VALUE);
 VALUE rb_str_new_shared(VALUE);
 VALUE rb_str_new_static(const char *, long);
 VALUE rb_str_subseq(VALUE, long, long);
+VALUE rb_str_export_locale(VALUE);
+VALUE rb_str_encode_ospath(VALUE);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 VALUE rb_str_inspect(VALUE str);
 VALUE rb_str_dump(VALUE str);
+VALUE rb_str_to_interned_str(VALUE);
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
 static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
+static inline int rb_isupper(int c) { return 'A' <= c && c <= 'Z'; }
+static inline int rb_islower(int c) { return 'a' <= c && c <= 'z'; }
+static inline int rb_isalpha(int c) { return rb_isupper(c) || rb_islower(c); }
+static inline int rb_isdigit(int c) { return '0' <= c && c <= '9'; }
+static inline int rb_isalnum(int c) { return rb_isalpha(c) || rb_isdigit(c); }
+static inline int rb_isxdigit(int c) { return rb_isdigit(c) || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'); }
+static inline int rb_tolower(int c) { return rb_isupper(c) ? c + ('a' - 'A') : c; }
+static inline int rb_toupper(int c) { return rb_islower(c) ? c - ('a' - 'A') : c; }
+#define ISSPACE rb_isspace
+#define ISUPPER rb_isupper
+#define ISLOWER rb_islower
+#define ISALPHA rb_isalpha
+#define ISDIGIT rb_isdigit
+#define ISALNUM rb_isalnum
+#define ISXDIGIT rb_isxdigit
+#define TOLOWER rb_tolower
+#define TOUPPER rb_toupper
 char *sp_cext_string_cstr(VALUE);
 #define StringValuePtr(v) sp_cext_string_ptr((v))
 #define StringValueCStr(v) sp_cext_string_cstr((v))
@@ -495,6 +526,7 @@ VALUE rb_str_unlocktmp(VALUE);
 void rb_str_modify(VALUE);
 void rb_str_modify_expand(VALUE, long);
 void rb_str_set_len(VALUE, long);
+VALUE rb_str_tmp_new(long);
 VALUE rb_str_buf_new(long);
 VALUE rb_str_append(VALUE, VALUE);
 VALUE rb_str_buf_append(VALUE, VALUE);
@@ -514,6 +546,7 @@ ID rb_sym2id(VALUE);
 VALUE rb_id2sym(ID);
 VALUE rb_id2str(ID);
 VALUE rb_sym2str(VALUE);
+VALUE rb_sym_to_s(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
 void rb_need_block(void);
@@ -605,6 +638,7 @@ VALUE rb_exc_new_cstr(VALUE, const char *);
 #define rb_exc_new2 rb_exc_new_cstr
 VALUE rb_exc_new_str(VALUE, VALUE);
 #define rb_exc_new3 rb_exc_new_str
+VALUE rb_make_backtrace(void);
 VALUE rb_errinfo(void);
 void rb_set_errinfo(VALUE);
 #if defined(__GNUC__) || defined(__clang__)
@@ -623,6 +657,11 @@ void rb_check_frozen(VALUE);
 void rb_error_frozen_object(VALUE) SP_CEXT_NORETURN;
 void rb_error_frozen(const char *) SP_CEXT_NORETURN;
 void rb_jump_tag(int);
+void rb_sys_fail_str(VALUE) SP_CEXT_NORETURN;
+void rb_timespec_now(struct timespec *);
+VALUE rb_time_new(time_t, long);
+VALUE rb_time_nano_new(time_t, long);
+VALUE rb_time_timespec_new(const struct timespec *, int);
 void rb_sys_fail(const char *) SP_CEXT_NORETURN;
 VALUE rb_syserr_new(int, const char *);
 VALUE rb_syserr_new_str(int, VALUE);

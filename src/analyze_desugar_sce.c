@@ -1921,7 +1921,7 @@ static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
 }
 /* the def, class, module or file whose locals node id names: one a def's receiver, a class's path or superclass, or
    a `class <<`'s object reads is the frame's around it */
-static int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
+int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
   int a = par[id];
   for (int from = id; a >= 0 && par[a] >= 0; from = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);

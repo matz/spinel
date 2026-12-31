@@ -1207,6 +1207,9 @@ def section_select(checks, root, _prefix, _sources)
                                 File.join(dir, "mixin"), chdir: dir)
   checks << ["select: the binary with the include gives that output with the stress of the collector",
              st.success? && out == want_mixin && err.empty?, out + err]
+  out, err, st = run(File.join(dir, "mixin"), "mixin_hide.rb", dir: dir)
+  checks << ["select: a prepend that hides a compiled method is an error",
+             !st.success? && out.empty? && err.include?("cannot redefine Page#title: Page is compiled"), out + err]
   # An include or a prepend that the rule leaves: the compiled part
   # would not see the module, so the interpreter runs all of the program.
   kit = "module Kit\n  def kit = 1\nend\n"
@@ -1600,7 +1603,7 @@ def section_redefine(checks, root, _prefix, _sources)
   _, err, st = run(XPIN, "compile", "--select", "bin/acc.rb", "-o", "acc", dir: dir)
   checks << ["redefine: compile --select makes the binary", st.success?, err]
   acc = File.join(dir, "acc")
-  ["lib/acc.rb", "plugins/fresh.rb", "plugins/sort.rb"].each do |file|
+  ["lib/acc.rb", "plugins/fresh.rb", "plugins/sort.rb", "plugins/helpers_fresh.rb", "plugins/set_fresh.rb"].each do |file|
     want, = Open3.capture2("ruby", "bin/acc.rb", file, chdir: dir)
     out, err, st = run(acc, file, dir: dir)
     checks << ["redefine: #{file} runs as under CRuby", st.success? && out == want && err.empty?, out + err]
@@ -1612,6 +1615,14 @@ def section_redefine(checks, root, _prefix, _sources)
                err.include?("cannot redefine Acc##{name}: Acc is compiled, and compiled code keeps the old method"), out + err]
   end
   { "top" => "Object#label: it", "top_object" => "Object#label: it", "top_class" => "Acc#label: Acc" }.each do |file, what|
+    out, err, st = run(acc, "plugins/#{file}.rb", dir: dir)
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine #{what} is compiled, and compiled code keeps the old method"), out + err]
+  end
+  # an include, a prepend or a define_method of the program, of a module
+  # or a name that the script gives
+  { "helpers" => "Low#twice: Low", "helpers_nested" => "Low#n: Low", "helpers_compiled" => "Low#twice: Low",
+    "front" => "Acc#twice: Acc", "set" => "Acc.kind: Acc", "field" => "Low#n: Low" }.each do |file, what|
     out, err, st = run(acc, "plugins/#{file}.rb", dir: dir)
     checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
                err.include?("cannot redefine #{what} is compiled, and compiled code keeps the old method"), out + err]

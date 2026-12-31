@@ -3766,9 +3766,24 @@ static int bam_share_parted(Compiler *c, int id, const char *sym) {
   return parted;
 }
 
+/* Does capture cap, `instance_method(sym)` in the body of a class or on a constant naming one, find Object's own
+   method: no method, accessor or module of the program's gives the class one there? ci is the class of the instance it
+   is bound to, that class or one below it. */
+static int bam_captures_root(Compiler *c, int cap, const char *sym, int ci) {
+  int r = nt_ref(c->nt, cap, "receiver");
+  int k = r < 0 || nt_kind(c->nt, r) == NK_SelfNode ? cplan_self_class(c, cap)
+        : nt_is_const_ref_kind(nt_kind(c->nt, r)) ? const_node_class_index(c, r) : -1;
+  if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name) || class_builtin_parent(c, k) != -116 ||
+      cplan_self_user(c, cap, r) >= 0 || (ci != k && !is_descendant(c, ci, k))) return 0;
+  /* (as the load record has it where the capture stands: a def the class makes after it is not the one it finds) */
+  LoadPoint p = elab_point_of(c, cap);
+  const LrDef *d = NULL;
+  return p.region >= 0 && !elab_in_kept_block(c, cap) && elab_method_at(c, k, sym, 0, p, &d) == ELAB_NO &&
+         !(d && d->kind == LR_UNDEF) && !bam_object_mixin(c, cap, k, sym);
+}
 /* `um.bind_call(self, x)` or `um.bind(self).call(x)`, um a method of Kernel, Object or BasicObject that the program
-   leaves as it is (`Kernel.instance_method(:inspect)`), self an instance of a class of the program's: the builtin's
-   own method of self, `self.inspect` marked so. The wrapper's receiver is boxed, and a boxed `inspect` or `==` runs
+   leaves as it is (`Kernel.instance_method(:inspect)`, or one a class of the program's still has), self
+   an instance of a class of the program's: the builtin's own method of self, `self.inspect` marked so. The wrapper's receiver is boxed, and a boxed `inspect` or `==` runs
    the class's own def of the name, the one that made this call. */
 static int bam_self_root_call(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -3783,7 +3798,11 @@ static int bam_self_root_call(Compiler *c, int id) {
     um = nt_ref(nt, um, "receiver");
   }
   if (self < 0 || nt_kind(nt, self) != NK_SelfNode) return 0;
-  for (int i = direct; i < an; i++)
+  /* (the method's own rest parameter alone, `um.bind_call(self, *args)`: laid out by Object's counts,
+     desugar_builtin_splat_forward) */
+  int sx = an == direct + 1 && nt_kind(nt, av[direct]) == NK_SplatNode ? nt_ref(nt, av[direct], "expression") : -1;
+  int rest = sx >= 0 && nt_kind(nt, sx) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, sx, "name"));
+  for (int i = direct; i < an && !rest; i++)
     if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
   /* (self takes the receiver's place: only one that is the capture, or reads a variable, runs nothing of its own) */
   um = nt_paren_single(nt, um);
@@ -3799,7 +3818,8 @@ static int bam_self_root_call(Compiler *c, int id) {
   if (!sym) sym = method_sym_arg(c, cap);
   TyKind st = infer_type(c, self);
   int ci = ty_is_object(st) ? ty_object_class(st) : -1;
-  if (!kn || !sym || !(is_object_base_name(kn) || sp_streq(kn, "Kernel")) || ci < 0 || is_builtin_reopen(c->classes[ci].name) ||
+  int named = kn && (is_object_base_name(kn) || sp_streq(kn, "Kernel"));
+  if (!sym || ci < 0 || is_builtin_reopen(c->classes[ci].name) || (!named && !bam_captures_root(c, cap, sym, ci)) ||
       class_builtin_parent(c, ci) != -116 || !builtin_object_method_known(sym) || cplan_root_method(c, id, "Object", sym, NULL) >= 0) return 0;
   int args = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, args, "arguments", av + direct, an - direct);
@@ -3808,6 +3828,7 @@ static int bam_self_root_call(Compiler *c, int id) {
   nt_node_set_ref(nt, id, "arguments", an - direct ? args : -1);
   nt_set_ignore_visibility(nt, id, 1);
   nt_mark_builtin_call(nt, id);
+  if (rest) nt_node_set_int(nt, id, "root_rest", 1);
   comp_grow_node_arrays(c);
   return 1;
 }
@@ -4336,6 +4357,9 @@ static int conv_mm_wanted(Compiler *c) {
   for (int i = 0; kernel[i]; i++) if (an_calls_named_first(c, kernel[i]) >= 0) return 1;
   for (int i = 0; conv_mm_names[i]; i++)
     if (!sp_streq(conv_mm_names[i], "to_sym") && an_calls_named_first(c, conv_mm_names[i]) >= 0) return 1;
+  /* (an implicit conversion, by a name the program spells, as its method_missing compares it) */
+  static const char *const implicit[] = { "to_int", "to_str", NULL };
+  for (int i = 0; implicit[i]; i++) if (an_prog_symbol_name(implicit[i]) || an_prog_string_name(implicit[i])) return 1;
   if (warn_category_may_convert(c)) return 1;
   if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) {
     for (int i = 0; hash[i]; i++) if (an_calls_named_first(c, hash[i]) >= 0) return 1;

@@ -140,7 +140,8 @@ module CextRecord
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
-    rb_check_typeddata rb_class2name rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_check_typeddata rb_class2name rb_class_real rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_const_set
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
@@ -162,32 +163,41 @@ module CextRecord
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
     rb_range_new rb_range_values
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
-    rb_id2name rb_include_module rb_prepend_module rb_integer_pack
+    rb_id2name rb_include_module rb_prepend_module rb_integer_pack rb_integer_unpack
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
-    rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_intern rb_intern2 rb_io_path rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_isalnum rb_isalpha rb_isdigit rb_islower rb_isupper rb_isxdigit
+    rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
+    rb_make_backtrace
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
     rb_check_frozen rb_error_frozen_object rb_error_frozen
     rb_obj_is_instance_of rb_obj_is_proc
-    rb_obj_frozen_p rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_obj_frozen_p rb_obj_init_copy rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
+    rb_str_tmp_new
+    rb_str_conv_enc
+    rb_str_encode_ospath rb_str_export_locale
     rb_str_strlen rb_str_length rb_str_offset
     rb_proc_new
-    rb_str_intern rb_str_locktmp rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
+    rb_str_intern rb_str_locktmp rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus rb_str_to_interned_str
     rb_str_new_shared rb_str_new_static rb_str_subseq
     rb_str_inspect rb_str_dump
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
-    rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
+    rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
+    rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror
     rb_to_symbol
-    rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_tolower rb_toupper
+    rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
     rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval

@@ -512,6 +512,11 @@ sp_int sp_poly_cmp_slow(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   }
   if (a.tag == SP_TAG_OBJ && (a.cls_id >= 0 || a.cls_id == SP_BUILTIN_MATCHDATA) && sp_obj_cmp_hook)
     return sp_obj_cmp_hook(a, b, comparable);
+  if (SP_UNLIKELY(sp_poly_complex_cmp_p(a, b))) {   /* (a max or a sort, whose order is that of <=>) */
+    sp_oint _cc = sp_poly_spaceship(a, b);
+    *comparable = !_cc.nil;
+    return _cc.nil ? 0 : _cc.v;
+  }
   if (SP_UNLIKELY(sp_poly_is_user_obj(b)) && sp_poly_tower_p(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX)) {
     sp_float _f;
     if (sp_poly_numeric_obj_f(b, &_f)) return sp_poly_cmp(a, sp_box_float(_f), comparable);
@@ -679,11 +684,23 @@ static sp_bool sp_poly_rel_slow(sp_RbVal a, sp_RbVal b, int rel, const char *op)
   SP_POLY_NIL_RECV(op);
   sp_poly_recv_ck(a, op);
   SP_POLY_COERCE_CMP(op);
-  if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE;
+  /* an Integer or a Float beside a Complex is coerced to one, which has no such operator but the program's */
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT || a.tag == SP_TAG_FLT)) {
+    if (a.tag == SP_TAG_BIGINT) sp_poly_recv_ck(b, op);   /* (a Complex holds no Bignum part) */
+    return sp_poly_rel_slow(sp_box_complex(sp_poly_as_complex(a)), b, rel, op);
+  }
+  /* (a Rational has the operators of Comparable, which raise where its <=> is nil) */
+  if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b) &&
+      !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) return FALSE;
   sp_bool comparable;
   sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (!comparable) cmp = sp_poly_cmp_other(a, b);
   return sp_poly_rel_match(cmp, rel);
+}
+
+sp_float sp_rational_cmp_flt_opnd(sp_float f) {
+  if (SP_UNLIKELY(f != f)) sp_raise_cls("ArgumentError", "comparison of Rational with NaN failed");
+  return f;
 }
 
 sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 0, "<"); }

@@ -591,6 +591,7 @@ int   sp_slab_sweep_idle(int wid, int full);   /* a sweep of this worker's chunk
 void  sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st);
 void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), void *arg);
 void  sp_slab_release(void);
+int   sp_slab_release_due(int wid);
 void  sp_slab_release_worker(int wid);   /* one worker's lists, by their owner, beside the program */
 void  sp_slab_release_from(int first);   /* the slots from `first` on, under the barrier */
 #if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)
@@ -948,6 +949,8 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
 extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
+/* the member table of an object of the program's own subclass of OpenStruct (builtins/ostruct.rb), nil for another */
+extern sp_RbVal (*sp_ostruct_sub_fn)(int cls_id, void *p);
 /* What #to_str gives by method_missing for an object whose #to_ary comes the same way, nil for none: Array#join
    asks it ahead of the #to_ary. */
 extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);

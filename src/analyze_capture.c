@@ -515,6 +515,33 @@ static int a_any_cmethod_takes_block(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* Does yielding method mi hand its caller's block, by a super with none of its own or by its `&blk`, to a method that
+   keeps it as a real &blk parameter? The super makes a proc of the literal block spliced into mi's body
+   (emit_super_block_arg). A parent that yields too is asked the same in its turn. */
+static int a_super_keeps_block(Compiler *c, int mi, int depth) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  static const NodeKind sk[] = { NK_ForwardingSuperNode, NK_SuperNode };
+  if (m->class_id < 0 || depth > 16) return 0;
+  for (int j = 0; j < 2; j++)
+    NT_FOREACH_KIND(nt, sk[j], id) {
+      if (c->nscope[id] != mi) continue;
+      int blk = nt_ref(nt, id, "block");
+      if (blk >= 0) {
+        int fwd = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+        const char *fn = nt_kind(nt, fwd) == NK_LocalVariableReadNode ? nt_str(nt, fwd, "name") : NULL;
+        if (nt_kind(nt, blk) != NK_BlockArgumentNode ||
+            (fwd >= 0 && (!fn || !m->blk_param || !sp_streq(fn, m->blk_param)))) continue;
+      }
+      int to[VER_MAX_ARMS], n = cplan_super_runs(c, &c->scopes[mi], to);
+      for (int k = 0; k < n; k++) {
+        const Scope *p = &c->scopes[to[k]];
+        if (p->yields ? to[k] != mi && a_super_keeps_block(c, to[k], depth + 1) : p->blk_param && p->blk_param[0]) return 1;
+      }
+    }
+  return 0;
+}
+
 /* The method of Object's (a reopening's, a top-level def's that reads self,
    or a module's it includes) that call id reaches where the class of its
    receiver has none, or -1. */
@@ -785,6 +812,7 @@ int a_call_lifts_block(Compiler *c, int id) {
      spliced there */
   if (m->yields && sp_streq(name, "new") && m->name && sp_streq(comp_scope_user_name(m), "initialize") &&
       ctor_site_on_cycle(c, id, mi)) return 1;
+  if (m->yields && a_super_keeps_block(c, mi, 0)) return 1;
   /* A lowered yielding method also receives its block as a real proc, so a
      block passed to it is lifted and captures enclosing locals like any other. */
   if (!m->blk_param || !m->blk_param[0]) return 0;
@@ -1310,7 +1338,7 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
     return 1;
   if (an_block_in_collector_arm(c, id)) return 1;
   /* (a boxed value's `to_h { }`, which the runtime walks with the block as a proc, sp_poly_to_h_blk) */
-  if (sp_streq(name, "__to_h_blk")) return 1;
+  if (sp_streq(name, "__to_h#blk")) return 1;
   int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
   /* a `new` on a boxed receiver, a Class value read out of a container: its dispatch hands the block to the
      class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */

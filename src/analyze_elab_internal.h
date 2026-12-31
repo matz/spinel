@@ -48,7 +48,7 @@ typedef struct { int node, file, region, top, rank, depth, frame, last, rep; uns
    it; its statement's point is what stands in for it where it has one.
    from: the first statement of region 0 it may start on (0: anywhere, LR_NEVER:
    never, LR_POST: only after the load phase: an exit handler's, an --ext-entry
-   method's); sure: the first statement after which it has certainly run at
+   or --ext-class method's); sure: the first statement after which it has certainly run at
    least once (LR_NEVER: none is certain); count: most runs from `from`
    (LR_CNT_*); kept: it runs at a time the syntax does not tell (a block whose
    call keeps it or the record does not know, a lambda or proc, a handler).
@@ -383,7 +383,7 @@ struct LoadRecord {
   signed char *walks; int walks_ncls; unsigned long walks_hgen;   /* ...by class + 1, whether #each has several versions on a chain it is on, [0] for a class with Enumerable (lr_walk_versions) */
   int *rentry;               /* ...and each region's load (all three statements of region 0) */
   int *rmade;                /* ...by class + 1, the region that makes the class, 0 for none (lr_region_classes; NULL with one region) */
-  unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere) or --ext-entry (lr_rta) */
+  unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere), --ext-entry or --ext-class (lr_rta) */
   unsigned char hesc;        /* ...whether an exit handler may also run during the load: an at_exit call whose answer, the handler's Proc, is used, so that the program may call it (lr_rta) */
   signed char exit_load;     /* ...whether an exit or abort may end the load early, running the handlers before its last statement (lr_exit_in_load, -1 not asked) */
   unsigned char defs_computed;          /* ...and whether the program makes or copies a method by a computed name */
@@ -552,7 +552,7 @@ typedef struct LrHeader { int node, cls, owner, verdict, found, want, next; char
    low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
    come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
    an answer taken back leaves */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef, parted; unsigned low_ask; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef, parted, hook_tell; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, has_extend;
@@ -664,7 +664,6 @@ int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth
 int lr_word_gated(Compiler *c, const LrDef *d);
 int lr_ready(Compiler *c, LoadPoint p);
 int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
-int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 void lr_run_points(Compiler *c);
 int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
 int lr_record_class(Compiler *c, int cls);

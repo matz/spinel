@@ -2267,7 +2267,9 @@ const char *const_node_errno_name(Compiler *c, int v) {
   if (strlen(pnm) + 2 + strlen(leaf) >= sizeof q) return NULL;
   snprintf(q, sizeof q, "%s::%s", pnm, leaf);
   int r = errno_row(q);
-  if (r < 0) return NULL;
+  /* A write to the leaf can replace the builtin exception with a value
+     whose class is unknown. The static errno table cannot resolve it. */
+  if (r < 0 || program_writes_const_in(c, pnm, leaf)) return NULL;
   const char *pkey = const_key_at(c, par);
   int pref = const_node_class_ref(c, par);
   int shadowed = (pref >= 0 && (comp_class_in_namespace(c, pref) || !sp_streq(c->classes[pref].name, pnm))) ||
@@ -3068,7 +3070,7 @@ int class_has_to_str_shape(Compiler *c, int site, int op, int k) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class) return 0;
   int mi = cplan_implied_target(c, site, op, k, "to_str", 0, NULL);
   /* (none on the chain: the roots', which the boxed object's bridge calls) */
-  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0;
+  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0 || cplan_conv_mm_helper(c, k, "to_str").mi >= 0;
   Scope *m = &c->scopes[mi];
   /* Reachability seeds implicit protocols by the method's own name. An
      alias to a differently named body does not establish that body here. */
@@ -5862,6 +5864,13 @@ static int yvt_kept_other(Compiler *c, int cid, int mi, int mi_init) {
   return au && !mi_init && cid < au->yci.cap && au->yci.stamp[cid] == au->yci.gen && infer_memo_usable() &&
          infer_memo_edits(c) == au->yci.edits && au->yci.ans[cid] != mi;
 }
+/* The class a bare `new` in a class method builds, or one below it: the method's own. -1 for any other call, one in a
+   block run on another self (instance_eval) included. */
+static int yvt_bare_new_class(Compiler *c, int cid) {
+  if (nt_ref(c->nt, cid, "receiver") >= 0 || ie_class_of(c, cid) >= 0 || ie_rebound_node(c, cid)) return -1;
+  Scope *cs = comp_scope_of(c, cid);
+  return cs && cs->is_cmethod ? cs->class_id : -1;
+}
 static int yvt_callee_index_scan(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
@@ -5891,6 +5900,11 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
        Missed here, T.twice's return was typed from no block at all, so
        `n = twice { 2 }` under `include T` typed nil */
     if (rmi < 0 && cn) rmi = call_target(c, cid, -1, cn, CT_INCLUDED, NULL);
+    /* a class method's bare `new { block }`, as `Klass.new { block }` below */
+    if (rmi < 0 && is_new_name(cn)) {
+      int k = yvt_bare_new_class(c, cid);
+      if (k >= 0) rmi = cplan_hook_target(c, cid, k, "initialize", NULL);
+    }
   }
   else {
     TyKind crt = infer_type(c, crecv);
@@ -5983,7 +5997,13 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
   int crecv = nt_ref(nt, cid, "receiver");
-  if (!cn || !sp_streq(cn, "new") || crecv < 0 || nt_ref(nt, cid, "block") < 0) return 0;
+  if (!cn || !sp_streq(cn, "new") || nt_ref(nt, cid, "block") < 0) return 0;
+  /* (a bare one in a class method that runs for a subclass runs the subclass's initialize) */
+  if (crecv < 0) {
+    int k = yvt_bare_new_class(c, cid);
+    return k >= 0 && c->scopes[mi].class_id != k && is_descendant(c, c->scopes[mi].class_id, k) &&
+           cplan_cmethod_may_run_on(c, comp_scope_of(c, cid), c->scopes[mi].class_id);
+  }
   NodeKind rk = nt_kind(nt, crecv);
   if (nt_is_const_ref_kind(rk)) return 0;
   TyKind rt = infer_type(c, crecv);
@@ -8602,6 +8622,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
       if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
   /* the second name of a class's own class_eval (desugar_own_class_eval) */
   if (strncmp(m, "__spinel_own_", 13) == 0) return 1;
+  /* the two methods a block of definitions given to a class method becomes (desugar_block_to_class_eval) */
+  if (strncmp(m, "__spinel_btb_", 13) == 0 || strncmp(m, "__spinel_btc_", 13) == 0) return 1;
   /* the method a hook block's def moves to (desugar_hook_defs), known by the
      mark on its DefNode */
   if (strncmp(m, "__spinel_hd_", 12) == 0)
@@ -10818,6 +10840,36 @@ static int rest_first_read(const NodeTable *nt, int arg) {
   }
   return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? r : -1;
 }
+int an_scope_is_mm(Compiler *c, const Scope *sc) {
+  if (!sc || !sc->name || strncmp(sc->name, "method_missing", 14)) return 0;
+  const char *copy = sc->name + 14;
+  if (!*copy) return 1;
+  /* (an arm's def has the name it was written with, "cond_base") */
+  const char *base = sc->def_node >= 0 ? nt_str(c->nt, sc->def_node, "cond_base") : NULL;
+  return sp_streq(copy, "#pf") || (*copy == '#' && base && sp_streq(base, "method_missing"));
+}
+/* Is node v the name method_missing, or a copy's, which an alias of a conditional one was given? */
+static int mm_name_node(const NodeTable *nt, int v) {
+  const char *n = an_literal_name(nt, v);
+  return n && !strncmp(n, "method_missing", 14) && (!n[14] || n[14] == '#');
+}
+/* Does an alias give a method_missing another name, which a call hands any name (`alias relay method_missing`)? */
+static int mm_aliased(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (c->mm_alias_made) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id)
+    if (mm_name_node(nt, nt_ref(nt, id, "old_name"))) return 1;
+  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    if (n == 2 && mm_name_node(nt, av[1])) return 1;
+  }
+  return 0;
+}
+int an_scope_dispatches_mm(Compiler *c, const Scope *sc) {
+  return an_scope_is_mm(c, sc) && sc->def_node >= 0 && nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_DISPATCH) &&
+         !mm_aliased(c);
+}
 /* See analyze.h */
 static int missing_name_param_of(Compiler *c, int arg, int pf) {
   const NodeTable *nt = c->nt;
@@ -10827,7 +10879,7 @@ static int missing_name_param_of(Compiler *c, int arg, int pf) {
   const char *vn = nt_str(nt, arg, "name");
   Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
   if (!sc || !sc->name || sc->def_node < 0 || sc->is_cmethod ||
-      !(sp_streq(sc->name, "method_missing") || (pf && !strncmp(sc->name, "method_missing#", 15))))
+      !(pf ? an_scope_is_mm(c, sc) : sp_streq(sc->name, "method_missing")))
     return 0;
   int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
@@ -10854,7 +10906,7 @@ static int missing_name_param_of(Compiler *c, int arg, int pf) {
     const char *n2 = nt_str(nt, id, "name");
     if (n2 && sp_streq(n2, vn) && comp_scope_of(c, id) == sc) return 0;
   }
-  return 1;
+  return !mm_aliased(c);
 }
 
 int an_missing_name_param(Compiler *c, int arg) { return missing_name_param_of(c, arg, 0); }

@@ -4357,6 +4357,12 @@ const char *sp_pm_len_msg(sp_RbVal arr, sp_int want, int at_least) {
 #undef SP_FMT_FN
 #undef SP_FMT_LINKAGE
 
+/* The String-array entry point uses the same conversions as String#%. */
+const char *sp_str_format_strarr(const char *fmt, sp_StrArray *a) {
+  SP_GC_ROOT_STR(fmt);
+  return sp_str_format_polyarr(fmt, sp_StrArray_to_poly_fmt(a));
+}
+
 /* A grouped redirection shares one open file description across its slots. */
 static int sp_process_redirect_slot(sp_RbVal key) {
   if (key.tag == SP_TAG_INT) return key.v.i >= 0 && key.v.i < 3 ? (int)key.v.i : -1;

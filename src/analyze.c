@@ -46339,6 +46339,70 @@ static void desugar_own_symbol_to_proc(Compiler *c) {
     }
   }
 }
+
+/* A self-alias immediately after its def needs no lookup across files.
+   Keep it when a hook or a replacement alias_method can observe it. */
+static int an_alias_observer(const char *name) {
+  return name && (sp_streq(name, "method_added") || sp_streq(name, "singleton_method_added") || is_alias_method_name(name));
+}
+
+static int an_alias_observed(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (an_alias_observer(nt_str(nt, d, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
+    if (an_alias_observer(an_literal_name(nt, nt_ref(nt, a, "new_name")))) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int arg;
+    if (thread_define_call(nt, id, &arg)) {
+      const char *name = an_literal_name(nt, arg);
+      if (!name || an_alias_observer(name)) return 1;
+    }
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    if (n > 1 && is_send_family(nt_str(nt, id, "name")) && is_alias_method_name(vis_arg_name(nt, av[0]))) {
+      const char *name = an_literal_name(nt, av[1]);
+      if (!name || an_alias_observer(name)) return 1;
+    }
+  }
+  return 0;
+}
+
+static void an_drop_self_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    int n = 0;
+    const int *v = nt_arr(nt, st, "body", &n);
+    for (int i = 1; i < n; i++) {
+      int def = v[i - 1], id = v[i];
+      if (nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) continue;
+      int called = nt_kind(nt, id) == NK_CallNode;
+      const char *to, *from;
+      if (nt_kind(nt, id) == NK_AliasMethodNode) {
+        to = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+        from = an_literal_name(nt, nt_ref(nt, id, "old_name"));
+      } else if (called && is_alias_method_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "block") < 0) {
+        int an = 0;
+        const int *av = nt_call_args(nt, id, &an);
+        if (an != 2) continue;
+        to = an_literal_name(nt, av[0]);
+        from = an_literal_name(nt, av[1]);
+      } else continue;
+      if (!to || !from || !sp_streq(to, from) || !sp_streq(to, nt_str(nt, def, "name"))) continue;
+      if (!par) {
+        if (an_alias_observed(nt)) return;
+        par = nt_parents_pin(nt);
+      }
+      int owner = par[st];
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, owner)) && nt_kind(nt, owner) != NK_SingletonClassNode) continue;
+      nt_node_reset_keep_loc(nt, id, called ? "SymbolNode" : "NilNode");
+      if (called) nt_node_set_str(nt, id, "value", nt_str(nt, def, "name"));
+      v = nt_arr(nt, st, "body", &n);
+    }
+  }
+  if (par) nt_parents_unpin(nt);
+}
+
 void analyze_program(Compiler *c) {
   g_an_npass = 0;
   g_renarrow_ms = 0;
@@ -46354,6 +46418,7 @@ void analyze_program(Compiler *c) {
   exc_order_note(c);   /* (the class bodies and the queries as written) */
   mark_self_accessors(c);   /* (before the ivars it writes are renamed) */
   an_private_ivar_names(c);
+  an_drop_self_aliases(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   (void)rt_declares_plainly(c);   /* (kept from here: the program as written) */

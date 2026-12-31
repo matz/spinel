@@ -22800,7 +22800,6 @@ static int tilde_reads_lastline(Compiler *c, int id) {
   nt_call_args(nt, id, &argc);
   return argc == 0 && infer_type(c, recv) == TY_REGEX;
 }
-int ll_is_frame_local(const NodeTable *nt, int node);
 int comp_frame_reads_lastline(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   Scope *frame = comp_scope_of(c, node);
@@ -24150,9 +24149,34 @@ static int ll_names_lastline(const NodeTable *nt, int g) {
   return gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"));
 }
 int ll_is_frame_local(const NodeTable *nt, int node) {
-  return nt_int(nt, node, "ll_local", 0) != 0;   /* (the pass's own, not a name a program may spell) */
+  return (int)nt_int(nt, node, "ll_local", 0);   /* (the pass's own, not a name a program may spell) */
 }
-static int ll_is_thread_or_fiber_call(const NodeTable *nt, int call) {
+/* Does the method's body run the block it is given itself (*runs), and hand it to no one: no `&blk`, no other read of
+   the parameter, no super? */
+static int ll_keeps_block(Compiler *c, int id, const char *blk, int *runs) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 1;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return 1;
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_ForwardingArgumentsNode) return 0;
+  if (k == NK_BlockArgumentNode && nt_ref(nt, id, "expression") < 0) return 0;
+  if (blk && blk[0] && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), blk) &&
+      (k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode)) return 0;
+  int own = is_yield_or_blk_param_call(c, id), recv = own ? nt_ref(nt, id, "receiver") : -1;
+  *runs |= own;
+  for (int i = 0, n = nt_num_refs(nt, id); i < n; i++) {
+    int ch = nt_ref_at(nt, id, i);
+    if (!(own && ch == recv) && !ll_keeps_block(c, ch, blk, runs)) return 0;
+  }
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (!ll_keeps_block(c, ids[j], blk, runs)) return 0;
+  }
+  return 1;
+}
+static int ll_is_thread_or_fiber_call(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
   if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, call, "name");
   int rv = nt_ref(nt, call, "receiver");
@@ -24161,15 +24185,25 @@ static int ll_is_thread_or_fiber_call(const NodeTable *nt, int call) {
                  : nt_kind(nt, rv) == NK_ConstantPathNode && nt_ref(nt, rv, "parent") < 0 ? nt_str(nt, rv, "name")
                  : NULL;
   if (!rn) return 0;
-  if (sp_streq(rn, "Thread") && (sp_streq(nm, "new") || sp_streq(nm, "start") || sp_streq(nm, "fork"))) return 1;
-  if (sp_streq(rn, "Fiber") && sp_streq(nm, "new")) return 1;
-  return 0;
+  if (!(sp_streq(rn, "Thread") && (sp_streq(nm, "new") || sp_streq(nm, "start") || sp_streq(nm, "fork"))) &&
+      !(sp_streq(rn, "Fiber") && sp_streq(nm, "new"))) return 0;
+  if (cplan_marked_builtin(c, call)) return 1;
+  /* (the program's own `def Thread.start = yield` runs the block in the caller's frame; one that hands the block on, or
+     is not there at each call, may leave it to the builtin) */
+  int k = comp_builtin_class_named(c, rn);
+  int mi = k < 0 ? -1 : call_target(c, call, k, nm, CT_CMETHOD, NULL), runs = 0;
+  int def = mi < 0 ? -1 : c->scopes[mi].def_node;
+  ElabWindow w;
+  const LrDef *v = NULL;
+  return def < 0 || elab_call_window(c, call, &w) != ELAB_YES || elab_method_span(c, k, nm, 1, &w, &v, 1) != 1 || !v || v->node != def ||
+         !ll_keeps_block(c, nt_ref(nt, def, "body"), c->scopes[mi].blk_param, &runs) || !runs;
 }
 /* The frame whose $_ node is: the def it is in, or the class, module or
    `class << x` body, or a Thread.new/start/fork or Fiber.new block (each its
    own frame, as a method is), *depth the blocks between, or -1 at the top
-   level. *in_params: the node is in the def's parameters (a default) */
-static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, int *depth, int *in_params) {
+   level. *in_params: the node is in the def's parameters (a default).
+   With c NULL no block is a frame, as for a local the program names. */
+static int ll_enclosing_def(Compiler *c, const NodeTable *nt, const int *parent, int node, int *depth, int *in_params) {
   *depth = 0; *in_params = 0;
   for (int prev = node, p = parent[node]; p >= 0; prev = p, p = parent[p]) {
     NodeKind k = nt_kind(nt, p);
@@ -24177,8 +24211,8 @@ static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, in
     if (k == NK_DefNode && nt_ref(nt, p, "receiver") == prev) continue;
     if (k == NK_DefNode) return p;
     if (k == NK_ParametersNode) *in_params = 1;
-    if (k == NK_BlockNode && parent[p] >= 0 && nt_ref(nt, parent[p], "block") == p &&
-        ll_is_thread_or_fiber_call(nt, parent[p])) {
+    if (c && k == NK_BlockNode && parent[p] >= 0 && nt_ref(nt, parent[p], "block") == p &&
+        ll_is_thread_or_fiber_call(c, parent[p])) {
       *in_params = 0;
       return p;
     }
@@ -24198,9 +24232,9 @@ static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, in
 }
 /* The frame whose $_ a node reads or writes: the def or class body it is
    in, or -1 at the top level (parent: an_parent_map) */
-int ll_frame_def(const NodeTable *nt, const int *parent, int node) {
+int ll_frame_def(Compiler *c, const NodeTable *nt, const int *parent, int node) {
   int depth, in_params;
-  return parent[node] >= 0 ? ll_enclosing_def(nt, parent, node, &depth, &in_params) : -1;
+  return parent[node] >= 0 ? ll_enclosing_def(c, nt, parent, node, &depth, &in_params) : -1;
 }
 static int rd_params(const NodeTable *nt, int def, int *out, int cap);
 static int pdl_move_defaults(NodeTable *nt, int def, const char *init_local);
@@ -24236,7 +24270,7 @@ int desugar_lastline_frame_local(Compiler *c) {
   if (nr) {
     const int *parent = nt_parents_pin(nt);
     for (int i = 0; i < nr; i++) {
-      int depth, inp, d = parent[reads[i]] >= 0 ? ll_enclosing_def(nt, parent, reads[i], &depth, &inp) : -1;
+      int depth, inp, d = parent[reads[i]] >= 0 ? ll_enclosing_def(c, nt, parent, reads[i], &depth, &inp) : -1;
       if (d >= 0 && inp) pdefs[ns++] = d;
     }
     nt_parents_unpin(nt);
@@ -24245,7 +24279,7 @@ int desugar_lastline_frame_local(Compiler *c) {
     int g = reads[i], depth = 0, inp = 0;
     const int *parent = nt_parents_pin(nt);
     int pg = parent[g];
-    int d = pg >= 0 ? ll_enclosing_def(nt, parent, g, &depth, &inp) : -1;
+    int d = pg >= 0 ? ll_enclosing_def(c, nt, parent, g, &depth, &inp) : -1;
     int pdn = (pg >= 0 && nt_kind(nt, g) == NK_GlobalVariableReadNode && nt_kind(nt, pg) == NK_DefinedNode) ? parent[pg] : -1;
     nt_parents_unpin(nt);
     if (pg < 0 || d < 0) continue;
@@ -24262,7 +24296,18 @@ int desugar_lastline_frame_local(Compiler *c) {
     if (!fr) continue;
     char loc[64]; snprintf(loc, sizeof loc, "__ll_%s", comp_node_tag(c, d));
     LocalVar *llv = scope_local_intern(fr, loc);
-    if (nt_kind(nt, d) != NK_BlockNode) llv->is_lastline = 1;
+    int block_frame = nt_kind(nt, d) == NK_BlockNode;
+    llv->is_lastline = block_frame ? LL_BLOCK : LL_DEF;
+    if (block_frame && !nt_scope_has_local(nt, d, loc)) {
+      /* (the block's own local: a proc in it captures a slot of this thread's or fiber's) */
+      int ln = 0;
+      const char *const *ls = nt_scope_locals(nt, d, &ln);
+      const char **names = sp_xmalloc(sizeof *names * (size_t)(ln + 1));
+      for (int k = 0; k < ln; k++) names[k] = ls[k];
+      names[ln] = loc;
+      nt_scope_locals_set(nt, d, names, ln + 1);
+      free(names);
+    }
     int mark = nt->count, with;
     if (nt_kind(nt, g) == NK_CallNode) {
       /* ~re -> re =~ __ll */
@@ -24276,7 +24321,7 @@ int desugar_lastline_frame_local(Compiler *c) {
       nt_node_set_ref(nt, with, "receiver", nt_ref(nt, g, "receiver"));
       nt_node_set_ref(nt, with, "arguments", args);
       nt_node_set_ref(nt, with, "block", -1);
-      nt_node_set_int(nt, lr, "ll_local", 1);
+      nt_node_set_int(nt, lr, "ll_local", block_frame ? LL_BLOCK : LL_DEF);
     } else if (nt_kind(nt, g) == NK_GlobalVariableReadNode && nt_kind(nt, pg) == NK_DefinedNode) {
       /* defined?($_) is the global's answer, whatever holds it */
       int sn = fwd_new_node_like(nt, g, "StringNode");
@@ -24305,7 +24350,7 @@ int desugar_lastline_frame_local(Compiler *c) {
         nt_node_set_ref(nt, with, "value", nt_ref(nt, g, "value"));
       if (nt_str(nt, g, "binary_operator")) nt_node_set_str(nt, with, "binary_operator", nt_str(nt, g, "binary_operator"));
       if (nt_str(nt, g, "operator")) nt_node_set_str(nt, with, "operator", nt_str(nt, g, "operator"));
-      nt_node_set_int(nt, with, "ll_local", 1);
+      nt_node_set_int(nt, with, "ll_local", block_frame ? LL_BLOCK : LL_DEF);
     }
     an_replace_child(c, pg, g, with);
     comp_stamp_scope_from(c, mark, g);
@@ -45210,11 +45255,11 @@ static int enum_walk_steps_code_poly(Compiler *c, int recv) {
    at a time) */
 static int enum_walk_poly_helper(const char *hn) {
   static const char *const hs[] = { "__enumw_inject1", "__enumw_sum0", "__enumw_sum1", "__enumw_each_slice",
-                                    "__enumw_each_cons", NULL };
+                                    "__enumw_each_cons", "__enumw_sort_by", "__enumw_zip1", "__enumw_uniq", NULL };
   for (int i = 0; hs[i]; i++) if (sp_streq(hn, hs[i])) return 1;
   return 0;
 }
-/* `recv.m(args) { }` on a boxed receiver that may hold such an Enumerator ->
+/* `recv.m(args) { }` on a boxed receiver that may hold such an Enumerator, or any for a block that leaves it ->
      (__ewrecv = recv; __ewrecv.is_a?(Enumerator) ? __enumw_m(__ewrecv, args) { } : __ewrecv.m(args') { }')
    the Enumerator walked one step at a time, as a typed one is, and any other value taking the call as written
    (marked enum_walk_kept, which this rewrite leaves alone), with a copy of the arguments and of the block. 0 where
@@ -45231,6 +45276,18 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn, int ary_arg
   int ifn = nt_new_node(nt, "IfNode"), ts = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
   int eln = nt_new_node(nt, "ElseNode"), body = nt_new_node(nt, "StatementsNode"), wargs = nt_new_node(nt, "ArgumentsNode");
   int pred = enum_is_a_named(c, rn, "Enumerator");
+  /* (a Lazy's own uniq answers a Lazy, with a block too) */
+  if (pred >= 0 && sp_streq(hn, "__enumw_uniq")) {
+    int lazy = nt_new_node(nt, "ConstantPathNode"), both = nt_new_node(nt, "AndNode");
+    if (lazy < 0 || both < 0) return 0;
+    nt_node_set_str(nt, lazy, "name", "Lazy");
+    nt_node_set_ref(nt, lazy, "parent", ast_const_read(nt, "Enumerator"));
+    int is_lazy = ast_call(nt, ast_lvar_read(nt, rn), "is_a?", ast_args(nt, &lazy, 1));
+    int not_lazy = ast_call(nt, is_lazy, "!", -1);
+    nt_mark_builtin_call(nt, is_lazy); nt_mark_builtin_call(nt, not_lazy);
+    nt_node_set_ref(nt, both, "left", pred); nt_node_set_ref(nt, both, "right", not_lazy);
+    pred = both;
+  }
   char gn[64]; snprintf(gn, sizeof gn, "__ewarg_%s", comp_node_tag(c, id));
   int aw = -1, ar = -1;
   if (ary_arg && an == 1) {
@@ -45243,13 +45300,30 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn, int ary_arg
     nt_node_set_ref(nt, both, "left", pred); nt_node_set_ref(nt, both, "right", is_ary);
     pred = both;
   }
+  /* a lone splat is held as an Array: the helper takes the one value it may have, and any other count is the call's */
+  int splat = an == 1 && nt_kind(nt, av[0]) == NK_SplatNode, sar = -1;
+  if (splat) {
+    int held = nt_new_node(nt, "ArrayNode"), both = nt_new_node(nt, "AndNode"), sp = av[0];
+    sar = nt_new_node(nt, "SplatNode"); aw = nt_new_node(nt, "LocalVariableWriteNode");
+    if (held < 0 || both < 0 || sar < 0 || aw < 0 || pred < 0) return 0;
+    nt_node_set_arr(nt, held, "elements", &sp, 1);
+    nt_node_set_str(nt, aw, "name", gn); nt_node_set_int(nt, aw, "depth", 0);
+    nt_node_set_ref(nt, aw, "value", held);
+    int one = ast_int(nt, 1), zero = ast_int(nt, 0);
+    int size = ast_call(nt, ast_lvar_read(nt, gn), "size", -1), is_one = ast_call(nt, size, "==", ast_args(nt, &one, 1));
+    ar = ast_call(nt, ast_lvar_read(nt, gn), "[]", ast_args(nt, &zero, 1));
+    nt_mark_builtin_call(nt, size); nt_mark_builtin_call(nt, is_one); nt_mark_builtin_call(nt, ar);
+    nt_node_set_ref(nt, sar, "expression", ast_lvar_read(nt, gn));
+    nt_node_set_ref(nt, both, "left", pred); nt_node_set_ref(nt, both, "right", is_one);
+    pred = both;
+  }
   if (w < 0 || r1 < 0 || r2 < 0 || walk < 0 || kept < 0 || ifn < 0 || ts < 0 || es < 0 || eln < 0 || body < 0 ||
       wargs < 0 || pred < 0) return 0;
   int *na = sp_xmalloc(sizeof(int) * (size_t)(an + 1)), *ka = sp_xmalloc(sizeof(int) * (size_t)(an ? an : 1));
   na[0] = r1;
   for (int j = 0; j < an; j++) {
     na[j + 1] = ar >= 0 ? ar : av[j];
-    ka[j] = nt_clone_subtree(nt, na[j + 1]);
+    ka[j] = splat ? sar : nt_clone_subtree(nt, na[j + 1]);
     if (ka[j] < 0) { free(na); free(ka); return 0; }
   }
   int kargs = -1;
@@ -45274,6 +45348,14 @@ static int enum_walk_poly_split(Compiler *c, int id, const char *hn, int ary_arg
   if (kargs >= 0) nt_node_set_ref(nt, kept, "arguments", kargs);
   if (kblk >= 0) nt_node_set_ref(nt, kept, "block", kblk);
   nt_node_set_int(nt, kept, "enum_walk_kept", 1);
+  /* (the local has no class facts of its own yet: the receiver's. The call keeps what the original one was marked with) */
+  int fl = (int)nt_int(nt, recv, "fact_like", 0);
+  nt_node_set_int(nt, r2, "fact_like", fl ? fl : recv + 1);
+  if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, kept, "enum_copy", nt_int(nt, id, "enum_copy", -1));
+  if (nt_int(nt, id, "enum_in_copy", -1) >= 0) nt_node_set_int(nt, kept, "enum_in_copy", nt_int(nt, id, "enum_in_copy", -1));
+  if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, kept, "orig_name", nt_str(nt, id, "orig_name"));
+  /* (nor does the split by the program's classes take it again: enum_stream_split) */
+  if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT)) nt_pass_flag_set(nt, kept, NT_PF_ENUM_STREAM_SPLIT);
   nt_node_set_arr(nt, ts, "body", &walk, 1);
   nt_node_set_arr(nt, es, "body", &kept, 1);
   nt_node_set_ref(nt, eln, "statements", es);
@@ -45410,10 +45492,11 @@ int desugar_enum_walk_calls(Compiler *c) {
       stepped = 0;
     }
     ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
-    /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators are all generators or
-       endless ones (with a breaking block too: any other keeps its path): a test of the value at the run */
+    /* a boxed receiver that may hold an Enumerator the walk takes: any for a block that leaves the walk, else one
+       whose Enumerators are all generators or endless ones: a test of the value at the run */
     /* (zip's helper reads the other side by index: an Array, which the run tells of a boxed one) */
     int ary_arg = 0;
+    if (rt == TY_POLY && sp_streq(hn, "__enumw_zip1") && nt_kind(nt, av[0]) == NK_SplatNode) continue;
     if (sp_streq(hn, "__enumw_zip1") && !ty_is_array(infer_type(c, av[0]))) {
       if (infer_type(c, av[0]) != TY_POLY || nt_int(nt, id, "enum_walk_kept", 0)) continue;
       ary_arg = 1;
@@ -45421,7 +45504,7 @@ int desugar_enum_walk_calls(Compiler *c) {
     if (!zip0 && rt == TY_POLY && enum_walk_poly_helper(hn) && !nt_int(nt, id, "enum_walk_kept", 0) && cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) &&
         !nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") &&
         comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) < 0 &&
-        enum_walk_steps_code_poly(c, recv) &&
+        (!stepped || enum_walk_steps_code_poly(c, recv)) &&
         call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) >= 0) {
       if (enum_walk_poly_split(c, id, hn, ary_arg)) changed = 1;
       continue;
@@ -79737,13 +79820,17 @@ static int undef_literal_names(const NodeTable *nt, int st) {
   for (int a = 0; a < an; a++) if (!sym_or_str_literal(nt, av[a])) return 0;
   return an;
 }
+/* See analyze_internal.h. */
+int undef_method_own(const NodeTable *nt, int st) {
+  return !nt_int(nt, st, "attr_module_own", 0) && cb_program_defines(nt, "undef_method", NULL);
+}
 int desugar_literal_undef_method_left(Compiler *c, LowerCtx *lc, int id) {
-  return undef_literal_names(c->nt, id) > 0;
+  return undef_literal_names(c->nt, id) > 0 && !undef_method_own(c->nt, id);
 }
 int desugar_literal_undef_method_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int st = id, an = undef_literal_names(nt, st);
-  if (!an) return 0;
+  if (!an || (lc && undef_method_own(nt, st))) return 0;
   const int *av = nt_call_args(nt, st, &an);
   int original = nt_ref(nt, st, "arguments");
   int names[64];

@@ -53,6 +53,10 @@
 # the compiler should have refused), a compiler that fails without naming a
 # construct (compiler-failure), a crash, a timeout, an interaction.
 #
+# --modes runs the same cases with collector checks or compiler settings
+# from MODES. Compare each mode to the plain build so existing differences
+# from CRuby remain separate. See tools/README.md.
+#
 # Output, under DIR (the tool writes only its own files there, will not take
 # a directory holding others, and runs one at a time in it): summary.txt
 # (coverage, findings by tier and label, the failure rate of every factor
@@ -69,13 +73,31 @@ require "rbconfig"
 require "tmpdir"
 
 module ProbeCommon
-  WRONG = %w[output-diff link-error compiler-failure crash timeout interaction].freeze
+  MODE_LABELS = %w[gc-root gc-barrier mode-diff].freeze
+  WRONG = (%w[output-diff link-error compiler-failure crash timeout interaction] + MODE_LABELS).freeze
   LABELS = (WRONG + %w[compile-error]).freeze
+  # The ways of running a program beside the plain one (--modes). `env`: the
+  # binary of the plain run again, in that environment, given `slower` times
+  # the plain run's time. `build`: built again with those compiler flags
+  # (:nodecide stands for --decisions=<an empty file>) and run as the plain
+  # run is.
+  MODES = {
+    "gcstress" => { env: { "SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1" }, slower: 10 },
+    "gcgen" => { env: { "SPINEL_GC_MINOR" => "1", "SPINEL_GC_VERIFY_GEN" => "1", "SPINEL_GC_STRESS" => "1" }, slower: 4 },
+    "nodecide" => { build: :nodecide },
+    "O0" => { build: %w[-O 0] },
+  }.freeze
+  # what a run that is not a mode's must not inherit
+  MODE_VARS = %w[SPINEL_GC_STRESS SPINEL_GC_VERIFY SPINEL_GC_MINOR SPINEL_GC_VERIFY_GEN SPINEL_GC_SLAB].freeze
+  GC_ROOT_REPORT = /SPINEL_GC_STRESS: the mark reached a freed slot|\*\*\* SPINEL_GC_VERIFY: [^\n]*/
+  GC_BARRIER_REPORT = /GC (?:generational|frozen generation) check: [^\n]*/
   # A compiler diagnostic's location, which moves as a case shrinks.
   LOCATION = /\A\S+\.(?:rb|c|h):\d+(?::\d+)?: /
 
-  # `at`: for a program that does not build, the cases its diagnostics name.
-  Outcome = Struct.new(:label, :detail, :lines, :status, :stderr, :at)
+  # `at`: for a program that does not build, the cases its diagnostics name;
+  # for one a mode answers otherwise, the cases whose lines differ. `shown`:
+  # that mode's lines, by case; `plain`: the plain run's.
+  Outcome = Struct.new(:label, :detail, :lines, :status, :stderr, :at, :shown, :plain)
   Finding = Struct.new(:c, :label, :detail, :want, :got, :kind, :program, :absorbed, :stopped, :name) do
     # the file a finding is written to: its case's, or an interaction's own
     def file = name || "case_#{c.id}"
@@ -344,12 +366,12 @@ module ProbeCommon
   # process group of its own, since spinel runs the C compiler through a
   # shell, and killing spinel alone left the compiler running. It reads
   # `input`, nothing unless a file is named.
-  def run_timed(argv, timeout, out_path, err_path, stop = nil, input: File::NULL)
+  def run_timed(argv, timeout, out_path, err_path, stop = nil, input: File::NULL, env: {})
     raise Stopped if stop&.call
     # one path for both streams is opened once: two opens keep two offsets,
     # and each stream writes over the other's lines
     redirect = out_path == err_path ? { [:out, :err] => out_path } : { out: out_path, err: err_path }
-    pid = Process.spawn(*argv, in: input, pgroup: true, **redirect)
+    pid = Process.spawn(env, *argv, in: input, pgroup: true, **redirect)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     loop do
       got, status = Process.waitpid2(pid, Process::WNOHANG)
@@ -368,12 +390,12 @@ module ProbeCommon
   # What `argv` prints on a terminal, run to its end or for `timeout`
   # seconds; a stopped run raises Stopped. It leads a session of its own, so
   # a run that does not end is killed with what it started.
-  def run_on_tty(argv, timeout, stop = nil)
+  def run_on_tty(argv, timeout, stop = nil, env: {})
     raise Stopped if stop&.call
     # not at the top: Windows' Ruby has no pty, and the build's generators load this file
     require "pty"
     out = +""
-    r, w, pid = PTY.spawn(*argv, in: File::NULL)
+    r, w, pid = PTY.spawn(env, *argv, in: File::NULL)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     begin
       until (left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) <= 0 || stop&.call
@@ -509,9 +531,13 @@ module ProbeCommon
     # do not define, which makes the program wrong, not spinel. `keep`: the
     # work dir is kept, binaries included. `confirm`: a difference in a
     # program that ran to its end is confirmed on its case alone; without it
-    # the difference is taken as the case's own (--no-confirm).
-    def initialize(gen, spinel, ruby, timeout, dir, documented, undefined, keep = false, confirm = true)
+    # the difference is taken as the case's own (--no-confirm). `modes`: the
+    # names of MODES every program is also run in.
+    def initialize(gen, spinel, ruby, timeout, dir, documented, undefined, keep = false, confirm = true, modes = [])
       @gen = gen
+      @modes = modes
+      # with modes, no run inherits the collector's variables
+      @plain_env = modes.empty? ? {} : MODE_VARS.to_h { |v| [v, nil] }
       @confirm = confirm
       @spinel = spinel
       @ruby = ruby
@@ -602,8 +628,8 @@ module ProbeCommon
     def spinel_run(cases, check_only, base)
       src = @gen.program(cases)
       File.write(base + ".rb", src)
-      argv = [@spinel, *@gen.flags(cases), *(check_only ? ["--cc=cc -fsyntax-only"] : []), base + ".rb", "-o",
-              base + ".bin"]
+      argv = [@spinel, *@gen.flags(cases), *(check_only ? ["--cc=cc -fsyntax-only"] : []), base + ".rb",
+              "-o", base + ".bin"]
       status, timed_out = ProbeCommon.run_timed(argv, 600, base + ".build", base + ".build", @halt)
       build = File.read(base + ".build")
       unless !timed_out && status.success?
@@ -639,17 +665,73 @@ module ProbeCommon
         return Outcome.new(label, first.strip.sub(LOCATION, ""), nil, nil, nil, at.uniq)
       end
       return Outcome.new("built", "") if check_only
-      status, timed_out = ProbeCommon.run_timed([base + ".bin"], @timeout, base + ".out", base + ".err", @halt)
+      status, timed_out = ProbeCommon.run_timed([base + ".bin"], @timeout, base + ".out", base + ".err", @halt,
+                                                env: @plain_env)
       if timed_out || status.signaled?
         # what the program printed to a file is lost with the buffer it was
         # in; on a terminal, which flushes each line, it shows the case the
         # program stopped in
-        lines = ProbeCommon.by_case(ProbeCommon.run_on_tty([base + ".bin"], @timeout, @halt)) if cases.size > 1
+        lines = ProbeCommon.by_case(ProbeCommon.run_on_tty([base + ".bin"], @timeout, @halt, env: @plain_env)) if cases.size > 1
         return Outcome.new("timeout", "no answer after #{@timeout}s", lines) if timed_out
         return Outcome.new("crash", "SIG#{Signal.signame(status.termsig)}", lines)
       end
-      Outcome.new("ran", "", ProbeCommon.by_case(File.read(base + ".out")), status.exitstatus,
-                  File.read(base + ".err"))
+      plain = Outcome.new("ran", "", ProbeCommon.by_case(File.read(base + ".out")), status.exitstatus,
+                          File.read(base + ".err"))
+      # the first mode that answers otherwise is the program's outcome: the
+      # split to a case, its confirmation alone and the reduction then ask
+      # for that mode's difference as they ask for any other failure
+      @modes.each do |name|
+        o = mode_run(cases, base, plain, name) or next
+        o.plain = plain.lines
+        return o
+      end
+      plain
+    end
+
+    # The program of `cases` (built as base.bin, whose plain run is `plain`)
+    # in mode `name`: nil when it answers as the plain run does, else the
+    # outcome under the mode's label.
+    def mode_run(cases, base, plain, name)
+      mode = MODES.fetch(name)
+      bin = base + ".bin"
+      if mode[:build]
+        bin = base + ".#{name}.bin"
+        flags = mode[:build] == :nodecide ? ["--decisions=#{no_decisions}"] : mode[:build]
+        argv = [@spinel, *@gen.flags(cases), *flags, base + ".rb", "-o", bin]
+        log = base + ".#{name}.build"
+        status, timed_out = ProbeCommon.run_timed(argv, 600, log, log, @halt)
+        unless !timed_out && status.success?
+          line = File.read(log).lines.find { |l| l.include?("error:") || l.start_with?("spinel: ") }
+          return Outcome.new("mode-diff", "#{name}: does not build: #{line.to_s.strip.sub(LOCATION, "")}", nil, nil, nil, [])
+        end
+      end
+      out = base + ".#{name}.out"
+      err = base + ".#{name}.err"
+      limit = @timeout * mode.fetch(:slower, 1)
+      status, timed_out = ProbeCommon.run_timed([bin], limit, out, err, @halt, env: @plain_env.merge(mode.fetch(:env, {})))
+      stderr = File.binread(err).force_encoding("UTF-8").scrub
+      lines = ProbeCommon.by_case(File.binread(out).force_encoding("UTF-8").scrub)
+      differ = cases.reject { |c| lines[c.id] == plain.lines[c.id] }
+      label, detail =
+        if (m = stderr[GC_ROOT_REPORT]) then ["gc-root", m.sub(/\A\*\*\* /, "").sub(/ \*\*\*\z/, "")]
+        elsif (m = stderr[GC_BARRIER_REPORT]) then ["gc-barrier", m.sub(/\d+ (young )?object\(s\)/, "\\1objects")]
+        elsif timed_out then ["mode-diff", "no answer after #{limit}s"]
+        elsif status.signaled? then ["mode-diff", "SIG#{Signal.signame(status.termsig)}"]
+        elsif differ.empty? && status.exitstatus == plain.status then return nil
+        else ["mode-diff", differ.empty? ? "exit #{status.exitstatus}, the plain run's #{plain.status}" : "other lines than the plain run's"]
+        end
+      # a run that stopped names the case it did not finish
+      differ = differ.first(1) if timed_out || status&.signaled? || label != "mode-diff"
+      Outcome.new(label, "#{name}: #{detail}", nil, nil, nil, differ, lines)
+    ensure
+      FileUtils.rm_f(bin) if mode && mode[:build] && !@keep
+    end
+
+    # The file the nodecide mode names: no decision is in it.
+    def no_decisions
+      @lock.synchronize do
+        @no_decisions ||= File.join(@dir, "no-decisions").tap { |f| File.write(f, "") }
+      end
     end
 
     # The case of `cases` that line `n` of their program `src` is in: the
@@ -689,7 +771,8 @@ module ProbeCommon
     # One case alone: [label, kind, CRuby's lines, spinel's lines, detail].
     # The label is "ran" when the two agree. A case is built alone once: a
     # failing program's split can come back to a case it named as the
-    # failure's, and a reduction ends on a case it judged on the way.
+    # failure's, and a reduction ends on a case it judged on the way. Under
+    # a mode's label a sixth element holds the plain run's lines.
     def judge(c)
       @lock.synchronize { return @judged[c] if @judged.key?(c) }
       verdict = judge_alone(c)
@@ -705,7 +788,15 @@ module ProbeCommon
         detail = o.status.zero? ? "" : "exit #{o.status}: #{o.stderr.lines.first.to_s.strip}"
         return ["output-diff", diff_kind(want, got, c), want, got, detail]
       end
-      [o.label, ProbeCommon.error_kind(o.detail), want, nil, o.detail]
+      [o.label, ProbeCommon.error_kind(o.detail), want, o.shown && o.shown[c.id], o.detail, o.plain && o.plain[c.id]]
+    end
+
+    # The finding of a case a mode answers otherwise whose plain run is wrong
+    # as well: that is a difference of its own, which the mode's would hide.
+    def plain_too(c)
+      l, _, want, _, _, plain = judge(c)
+      return [] if !MODE_LABELS.include?(l) || plain.nil? || ProbeCommon.same_answers?(want, plain)
+      [record(Finding.new(c, "output-diff", "", want, plain, diff_kind(want, plain, c), nil, []))]
     end
 
     def documented(f)
@@ -738,14 +829,17 @@ module ProbeCommon
       elsif cases.size == 1
         l, k, w, g, det = judge(cases[0])
         return [] if l == "ran" # the case alone agrees: nothing to report
-        [record(Finding.new(cases[0], l, det, w, g, k, nil, []))]
+        [record(Finding.new(cases[0], l, det, w, g, k, nil, []))] + plain_too(cases[0])
       else
         # the parts have to show the failure the whole program showed
         shows = lambda do |f|
           if stopped
             %w[no-answer missing-answer exit-status].include?(f.kind) || %w[crash timeout].include?(f.label)
           else
-            f.label == o.label && ProbeCommon.error_kind(f.detail) == ProbeCommon.error_kind(o.detail)
+            # (a part that showed a mode's report of its cases together has
+            # shown it: the whole is not filed once more around it)
+            (f.label == o.label && ProbeCommon.error_kind(f.detail) == ProbeCommon.error_kind(o.detail)) ||
+              (f.label == "interaction" && MODE_LABELS.include?(o.label) && f.detail == "#{o.label}: #{o.detail}")
           end
         end
         # The cases the failure names -- those its diagnostics' lines are in,
@@ -761,12 +855,17 @@ module ProbeCommon
           f = Finding.new(c, l, det, w, g, k, nil, [])
           f if shows.call(f) || (!o.lines && l == o.label)
         end
-        return carriers.map { |f| record(f) } + halves(cases - carriers.map(&:c), want) if carriers.any?(&shows)
+        if carriers.any?(&shows)
+          return carriers.flat_map { |f| [record(f)] + plain_too(f.c) } + halves(cases - carriers.map(&:c), want)
+        end
         found = halves(cases, want)
         # when neither half shows it, it needs cases from both
         return found if found.any?(&shows)
         detail = stopped ? "the program stopped part way" : "#{o.label}: #{o.detail}"
-        found + [record(interaction(cases, detail, nil, nil))]
+        # (what a mode shows of several cases together keeps the mode's label
+        # as its kind: a broken write barrier needs an object old enough,
+        # which no case alone makes)
+        found + [record(interaction(cases, detail, nil, nil, MODE_LABELS.include?(o.label) ? o.label : "interaction"))]
       end
     end
 
@@ -779,9 +878,9 @@ module ProbeCommon
 
     # A failure the cases of `cases` make only together, filed under its own
     # name: several can start at the same case.
-    def interaction(cases, detail, want, got)
+    def interaction(cases, detail, want, got, kind = "interaction")
       name = "interaction_#{@lock.synchronize { @seq += 1 }}_cases_#{cases.first.id}-#{cases.last.id}"
-      Finding.new(cases[0], "interaction", detail, want, got, "interaction", @gen.program(cases), [], nil, name)
+      Finding.new(cases[0], "interaction", detail, want, got, kind, @gen.program(cases), [], nil, name)
     end
 
     # The cases one step simpler than `c`: a factor at its simplest level, or
@@ -880,7 +979,7 @@ module ProbeCommon
       n << "# CRuby:"
       f.want.to_a.each { |l| n << "#   #{l}" }
       if f.got
-        n << "# spinel:"
+        n << (MODES.key?(f.detail.to_s[/\A(\w+): /, 1]) ? "# spinel, in that mode:" : "# spinel:")
         f.got.each { |l| n << "#   #{l}" }
       end
       n.join("\n") + "\n"
@@ -963,8 +1062,10 @@ module ProbeCommon
   # takes them. Answers the exit status.
   def main(gen, name, argv, out:, strength:, undefined:, documented: [], also: [])
     usage = "usage: ruby tools/#{name}.rb [--strength T | --random N] [--strength3 F,F,F..] [--seed S] " \
-            "[--only F=L,..] [--batch B] [--jobs J] [--out DIR] [--timeout SEC] [--keep] [--no-reduce] [--no-confirm]"
+            "[--only F=L,..] [--batch B] [--jobs J] [--out DIR] [--timeout SEC] [--keep] [--no-reduce] [--no-confirm] " \
+            "[--modes #{MODES.keys.join(",")}]"
     random = nil
+    modes = []
     seed = 1
     only = {}
     batch = 50
@@ -989,6 +1090,9 @@ module ProbeCommon
         when "--keep" then keep = true
         when "--no-reduce" then reduce = false
         when "--no-confirm" then confirm = false
+        when "--modes"
+          modes = args.shift.to_s.split(",", -1)
+          raise ArgumentError, "--modes takes #{MODES.keys.join(", ")}" if modes.empty? || !modes.all? { |m| MODES.key?(m) }
         else raise ArgumentError
         end
       end
@@ -1053,7 +1157,7 @@ module ProbeCommon
       File.write(File.join(out, "summary.txt"), "run in progress\n")
       work = keep ? File.join(out, "work") : Dir.mktmpdir(name.tr("_", "-"))
       FileUtils.mkdir_p(work)
-      probe = Probe.new(gen, spinel, RbConfig.ruby, timeout, work, documented, undefined, keep, confirm)
+      probe = Probe.new(gen, spinel, RbConfig.ruby, timeout, work, documented, undefined, keep, confirm, modes.uniq)
       # the C spinel keeps of a program that does not build, and the C
       # compiler's own temporary files, go to the work dir and with it
       ENV["TMPDIR"] = work
@@ -1081,6 +1185,7 @@ module ProbeCommon
       bad_ids = wrong.reject { |f| f.label == "interaction" }.to_h { |f| [f.c.id, true] }
       version = IO.popen([spinel, "--version"], err: File::NULL, &:read).strip
       report = "spinel: #{version}\nruby: #{RUBY_DESCRIPTION}\n#{coverage}\n" +
+               (modes.empty? ? "" : "modes: plain, #{modes.uniq.join(", ")}\n") +
                probe.summary(cases, bad_ids)
       if reduce && !probe.findings.empty?
         $stderr.puts "reducing #{probe.findings.size} findings"

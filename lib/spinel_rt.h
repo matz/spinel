@@ -2571,15 +2571,15 @@ static inline const char *sp_strbuf_read(sp_String *h) {
    its own copy, as it did when every read was one */
 static inline const char *sp_strbuf_read_own(sp_String *h) {
   if (h && SP_UNLIKELY(sp_String_is_frozen(h))) return sp_String_cstr(h);
-  return h ? sp_str_concat(sp_String_cstr(h), (&("\xff")[1])) : NULL;
+  return h ? sp_str_dup(sp_String_cstr(h)) : NULL;
 }
 /* each_codepoint / codepoints with a block: NULL when the String is
-   single-byte at the call (binary, or every byte 7-bit), which CRuby walks
+   single-byte at the call (binary, US-ASCII or 7-bit), which CRuby walks
    byte by byte over its current contents as each_byte does; otherwise the
    codepoints as they are now, which CRuby walks from a frozen copy */
 static inline sp_IntArray *sp_str_codepoints_walk(sp_String *h) {
   const char *s = sp_String_cstr(h);
-  return sp_str_is_binary(s) || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_to_broken(s);
+  return sp_str_encoding_mode_of(s) != SP_STR_UTF8 || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_to_broken(s);
 }
 static inline sp_int sp_codepoints_walk_at(sp_IntArray *a, sp_int i) {
   sp_int v = sp_IntArray_get(a, i);

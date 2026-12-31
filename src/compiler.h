@@ -1866,6 +1866,8 @@ typedef struct {
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
+  /* an alias of a method_missing defined under a condition was made a dispatcher of its own (cdef_alias_snapshot) */
+  int mm_alias_made;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever

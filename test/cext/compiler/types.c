@@ -1,5 +1,8 @@
 #include <ruby.h>
 
+_Static_assert(RUBY_T_MASK == 0x1f, "Ruby type mask");
+_Static_assert(T_MASK == RUBY_T_MASK, "type mask alias");
+
 static VALUE type_of(VALUE self, VALUE value) {
     (void)self;
     int type = TYPE(value);

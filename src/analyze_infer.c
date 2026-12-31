@@ -8558,7 +8558,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     /* Dynamic / argument-dependent core class methods checked ahead of static rows */
     if (time_strict_parser_call(c, id)) { *out = TY_TIME; return 1; }
     if (bcore == CORE_GC && sp_streq(name, "stat"))
-      { *out = argc == 1 && nt_kind(nt, argv[0]) != NK_KeywordHashNode ? TY_INT : TY_STR_INT_HASH; return 1; }
+      { *out = argc == 1 && nt_kind(nt, argv[0]) != NK_KeywordHashNode ? TY_INT : TY_SYM_POLY_HASH; return 1; }
     if (bcore == CORE_PROCESS && (sp_streq(name, "clock_gettime") || sp_streq(name, "clock_getres"))) {
       if (argc >= 2 && nt_kind(nt, argv[1]) == NK_SymbolNode) {
         const char *u = nt_str(nt, argv[1], "value");

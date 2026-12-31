@@ -39,12 +39,12 @@ def serve(routes, inflight, steps, n, pad)
   served
 end
 
-# GC.stat's "cycle", "full_runs" and "old_bytes" are Spinel's; under CRuby,
+# GC.stat's :cycle, :full_runs and :old_bytes are Spinel's; under CRuby,
 # which has neither this cadence nor these keys, the checks read as passing.
-SPINEL_GC = GC.stat.key?("full_runs")
+SPINEL_GC = GC.stat.key?(:full_runs)
 def gc_reading
   s = GC.stat
-  SPINEL_GC ? [s["cycle"], s["full_runs"], s["old_bytes"]] : [0, 0, 0]
+  SPINEL_GC ? [s[:cycle], s[:full_runs], s[:old_bytes]] : [0, 0, 0]
 end
 def verdict(ok)
   (!SPINEL_GC || ok) ? "yes" : "no"

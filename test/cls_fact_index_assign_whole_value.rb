@@ -80,12 +80,12 @@ st = Store.new
 st.add(5)
 puts st.count(1)
 
-# Spinel's GC.stat has "bytes", the live bytes its collector counts. CRuby
+# Spinel's GC.stat has :bytes, the live bytes its collector counts. CRuby
 # has no such counter; its Row lives in one heap slot, counted at 40.
 def live_bytes
   GC.start
   s = GC.stat
-  s.key?("bytes") ? s["bytes"] : GC.stat(:heap_live_slots) * 40
+  s.key?(:bytes) ? s[:bytes] : GC.stat(:heap_live_slots) * 40
 end
 
 # Measured beside a Struct of the same members that nothing but its

@@ -9,8 +9,8 @@ peak = 0
   GC.start if round == 70
   500.times { |i| slots[(round * 500 + i) % slots.size] = Array.new(1000, i.to_f) }
   stat = GC.stat
-  if round >= 70 && stat.key?("old_bytes")
-    old = stat["old_bytes"]
+  if round >= 70 && stat.key?(:old_bytes)
+    old = stat[:old_bytes]
     peak = old if old > peak
   end
 end

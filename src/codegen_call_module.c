@@ -1776,7 +1776,7 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
   static const ModArm k_gc_arms[] = {
     {"start",      MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
     {"compact",    MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
-    {"stat",       MOD_LIT0,      0, 0, "sp_gc_stat()",                          0},
+    {"stat",       MOD_LIT0,      0, 0, "sp_gc_stat_syms()",                     0},
     {"total_time", MOD_LIT0,      0, 0, "((sp_int)(sp_gc_stat_seconds * 1e9))",  0},
     {"count",      MOD_LIT0,      0, 0, "((sp_int)sp_gc_cycle)",                 0},
     {"start",      GCOP_START_KW, 1, 1, NULL,                                    0},

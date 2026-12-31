@@ -26969,6 +26969,15 @@ sp_int sp_gc_stat_key(sp_RbVal k) {
   if (!sp_StrIntHash_has_key(h, kn)) sp_raise_cls("ArgumentError", sp_sprintf("unknown key: %s", kn));
   return sp_StrIntHash_get(h, kn);
 }
+sp_SymPolyHash *sp_gc_stat_syms(void) {
+  sp_StrIntHash *s = sp_gc_stat();
+  SP_GC_ROOT(s);
+  sp_SymPolyHash *h = sp_SymPolyHash_new();
+  SP_GC_ROOT(h);
+  for (sp_int i = 0; i < SP_HLEN(s); i++)
+    sp_SymPolyHash_set(h, sp_sym_intern(s->order[i]), sp_box_int(sp_StrIntHash_get(s, s->order[i])));
+  return h;
+}
 sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h){SP_GC_ROOT(h);sp_StrPolyHash*r=sp_StrPolyHash_new();if(!h)return r;/* the int hash's nil default is nil in the boxed hash: read as a number, a missing key answered a number + 100 through `h[k] &&= h[k] + 100` */ r->default_v=h->default_nil?sp_box_nil():sp_box_int(h->default_v);for(sp_int i=0;i<SP_HLEN(h);i++){const char*k=h->order[i];sp_StrPolyHash_set(r,k,sp_box_oint(sp_StrIntHash_vget(h,k)));}if(sp_gc_is_frozen(h))sp_gc_freeze(r);return r;}
 void sp_SymPolyHash_init_cap(sp_SymPolyHash *h, sp_int cap) {
   sp_SymPolyHash_alloc_buf(h, cap, 1);

@@ -1,3 +1,4 @@
+# spinel: not-cruby -- GC.stat[:threshold] is Spinel's own counter; CRuby has no such key
 # Creating the first Thread sizes the object-heap collection budget for the
 # worker pool. It used to MULTIPLY the current threshold by the pool size --
 # and the pool is min(cores, SPINEL_WORKERS), not the thread count the program
@@ -10,8 +11,8 @@
 # the core count and the allocator's own tuning, and pinning it would make this
 # a test of the machine.
 
-def th = GC.stat["threshold"]
-def cyc = GC.stat["cycle"]
+def th = GC.stat[:threshold]
+def cyc = GC.stat[:cycle]
 
 # grow the heap first, so the adaptive threshold is well above its base
 keep = []
@@ -38,7 +39,7 @@ p cyc > c0
 
 # The live set is what it was, so the heap is bounded near it rather than
 # climbing to the ceiling.
-p GC.stat["bytes"] < before * 4
+p GC.stat[:bytes] < before * 4
 
 p keep.length
 p keep[0].length

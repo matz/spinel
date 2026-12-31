@@ -3,7 +3,7 @@
 # cycle survived every collection and the owner (and its 512 KB table) was
 # never reclaimed. Only the running fiber and the resumers waiting on it are
 # roots now; a suspended fiber lives by reference and marks its saved stack
-# when it is scanned. GC.stat["bytes"] is absent under CRuby, so the test
+# when it is scanned. GC.stat[:bytes] is absent under CRuby, so the test
 # prints true there too.
 class Node
   def initialize
@@ -16,7 +16,7 @@ end
 
 200.times { Node.new.go }
 GC.start
-p((GC.stat["bytes"] || 0) < 20_000_000)
+p((GC.stat[:bytes] || 0) < 20_000_000)
 
 # the variants that were flat already stay flat, and a fiber reached only
 # through its owner still runs when the owner lives

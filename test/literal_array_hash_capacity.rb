@@ -11,7 +11,7 @@
 # Array or Hash subclass, whose instance embeds its first buffer.
 #
 # The last part counts what a small literal keeps alive. Spinel's GC.stat
-# has "bytes", the live bytes its collector counts, which includes an Array's
+# has :bytes, the live bytes its collector counts, which includes an Array's
 # element buffer and a Hash's tables. A three-element Array took 224 bytes
 # and a four-pair Hash 504 to 648 on a 64-bit host, most of it the sixteen
 # slots it did not use. CRuby has no such counter; its small Array and Hash
@@ -193,7 +193,7 @@ N = 10_000
 def live_bytes
   GC.start
   s = GC.stat
-  s.key?("bytes") ? s["bytes"] : GC.stat(:heap_live_slots) * 40
+  s.key?(:bytes) ? s[:bytes] : GC.stat(:heap_live_slots) * 40
 end
 
 def report(name, bytes, limit)

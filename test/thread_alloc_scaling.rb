@@ -1,3 +1,4 @@
+# spinel: not-cruby -- GC.stat[:cycle] is Spinel's count of collections; CRuby has no :cycle key
 # Allocation-heavy work on several threads used to spend more CPU than it
 # saved: the per-worker string trigger fires on ONE worker's bytes against the
 # threshold, while sp_stw_collect's early-out wants the AGGREGATE over
@@ -32,7 +33,7 @@ p vals[n - 1]
 # The collector still runs. The fix delays a REFUSED ask by one threshold's
 # worth of allocation; it must not delay the collection itself, so a loop that
 # allocates far past the threshold has to advance the cycle counter.
-before = GC.stat["cycle"]
+before = GC.stat[:cycle]
 keep = ""
 m = 0
 while m < 400000
@@ -40,4 +41,4 @@ while m < 400000
   m += 1
 end
 p keep
-p GC.stat["cycle"] > before
+p GC.stat[:cycle] > before

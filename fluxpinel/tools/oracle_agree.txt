@@ -4400,10 +4400,8 @@ gc_alloc_front_threads
 gc_barrier_paren_store
 gc_bignum_loop_collects
 gc_conc_sweep_late_join
-gc_first_thread_threshold
 gc_fresh_receiver_eq_exc_rooted
 gc_fresh_receiver_render_rooted
-gc_full_cycle_space_bound
 gc_grandparent_ivar_scan
 gc_ivar_set_receiver_root
 gc_locality_build
@@ -4447,7 +4445,6 @@ gc_start_full_frees_promoted
 gc_start_keywords
 gc_stat_key
 gc_str_arg_rooted
-gc_threshold_no_runaway
 gc_threshold_per_heap
 gc_total_time
 gc_wb_nested_cell_store
@@ -4947,7 +4944,6 @@ i1011
 i1015
 i1017
 i1020
-i1021
 i1027
 i1031
 i1035
@@ -8936,7 +8932,6 @@ proc
 proc_anon_dot_call
 proc_anonymous_rest
 proc_aref_boxed_hash_positional
-proc_arg_channel_released
 proc_arg_container_widen
 proc_arg_into_spliced_yielder_cell
 proc_arg_object
@@ -11457,7 +11452,6 @@ string_split_block
 string_split_capture
 string_split_element_read_mutation
 string_split_empty_separator_limit
-string_split_inline_arg_gc_root
 string_split_local_each_in_loop
 string_split_local_each_in_retrying_rescue
 string_split_local_each_mutation
@@ -11922,7 +11916,6 @@ then_without_block
 thread_abort_on_exception
 thread_abort_on_exception_two_threads
 thread_alloc_heavy_workers
-thread_alloc_scaling
 thread_anon_class_display_text
 thread_basic
 thread_block_param_array_index

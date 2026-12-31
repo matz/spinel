@@ -25392,6 +25392,22 @@ static int ct_resolve(Compiler *c, int id, int *out) {
   return n;
 }
 
+/* See call_plan.h. */
+int cplan_cmp_answers_box(Compiler *c, int id, const char *name) {
+  /* (the classes whose chain answers the name, or every class while
+     the chain memo cannot be trusted) */
+  int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
+  for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+    if (rp) k = rp[2 * i];
+    if (c->classes[k].is_native_class) continue;
+    int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
+    if (mi < 0 || mi >= c->nscopes) continue;
+    TyKind ur = (TyKind)c->scopes[mi].ret;
+    if (ty_is_object(ur) || ur == TY_POLY) return 1;
+  }
+  return 0;
+}
+
 /* A poly protocol keeps each class's own operator arm ahead of the
    builtin delegation. Those arms may answer values other than Boolean. */
 TyKind cplan_poly_operator_ret(Compiler *c, int id) {
@@ -25413,6 +25429,8 @@ TyKind cplan_poly_operator_ret(Compiler *c, int id) {
   /* the builtin #=== beside them is a Proc's or a Method's call for those
      receivers, which answers any value (`->(x) { x * 128 } === 2` is 256) */
   if (found && sp_streq(name, "===")) return TY_POLY;
+  /* and the builtin comparison beside them may run another class's operator, through its coerce */
+  if (found && is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) return TY_POLY;
   return found ? TY_BOOL : TY_UNKNOWN;
 }
 

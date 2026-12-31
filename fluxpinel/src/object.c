@@ -1155,6 +1155,7 @@ static int fx_check_respond_to(sp_RbVal v, const char *meth) {
   return sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) && L.ctl == FX_CTL_NONE;
 }
 
+static int fx_is_numeric_obj(sp_RbVal r);
 /* rb_check_funcall: the call of meth when v has it, by the respond_to? of the
    program, by the method, private too, or by its method_missing. Answers 0
    when v does not have it. A jump out of the methods is in L.ctl. */
@@ -1162,7 +1163,8 @@ static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *ar
   SP_GC_ROOT_RBVAL(v);
   FxMethod *rt = fx_find_hook(v, "respond_to?");
   if (!fx_check_respond_to(v, meth)) return 0;
-  if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
+  if (fx_find_hook(v, meth) || fx_env_responds(v, meth) ||
+      (!strcmp(meth, "coerce") && fx_is_numeric_obj(v) && !fx_undef_hides(v, sp_sym_intern(meth)))) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
@@ -4896,7 +4898,7 @@ static const char *const fx_numeric_names[] = {
   "zero?", "nonzero?", "positive?", "negative?", "integer?", "real?", "real", "imaginary", "imag", "finite?", "infinite?",
   "-@", "+@", "abs", "magnitude", "abs2", "to_int", "conj", "conjugate", "rect", "rectangular", "polar", "arg", "angle",
   "phase", "div", "%", "modulo", "divmod", "remainder", "numerator", "denominator", "fdiv", "quo", "floor", "ceil",
-  "round", "truncate", "step", NULL };
+  "round", "truncate", "step", "coerce", "eql?", "dup", "clone", NULL };
 
 /* The Float or the Rational that r converts to, as rb_Float and
    rb_convert_type raise. */
@@ -4938,6 +4940,37 @@ static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
                : two ? fx_numeric_to(r, "to_r", "Rational") : fx_send(r, "to_r", 0, NULL);
     SP_GC_ROOT_RBVAL(x);
     *out = two ? fx_call1(x, "/", argv[0]) : fx_send(x, name, 0, NULL);
+    return 1;
+  }
+  /* a Numeric is a value: a copy is itself */
+  if (!strcmp(name, "dup") || !strcmp(name, "clone")) {
+    const int kw = argc == 1 && name[0] == 'c' && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
+    if (argc != kw) fx_arity_error(argc, 0, 0, 0);
+    sp_RbVal fz = kw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
+    if (fz.tag == SP_TAG_BOOL && !fz.v.i) sp_raise_cls("ArgumentError", sp_sprintf("can't unfreeze %s", fx_class_of(r)->name));
+    *out = r;
+    return 1;
+  }
+  if (!strcmp(name, "coerce") || !strcmp(name, "eql?")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    const int same = fx_class_of(argv[0]) == fx_class_of(r);
+    if (name[0] == 'e') {
+      *out = sp_box_bool(fx_is_fx_object(argv[0]) && sp_poly_truthy(fx_call1(r, "==", argv[0])));
+      return 1;
+    }
+    /* two values of one class as they are, and any others as two Floats */
+    sp_RbVal x = argv[0], y = r;
+    SP_GC_ROOT_RBVAL(x);
+    SP_GC_ROOT_RBVAL(y);
+    if (!same) {
+      y = fx_send(sp_box_nil(), "Float", 1, &y);
+      x = fx_send(sp_box_nil(), "Float", 1, &x);
+    }
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, x);
+    sp_PolyArray_push(a, y);
+    *out = sp_box_poly_array(a);
     return 1;
   }
   int want = !strcmp(name, "div") || !strcmp(name, "%") || !strcmp(name, "modulo") || !strcmp(name, "divmod") || !strcmp(name, "remainder");

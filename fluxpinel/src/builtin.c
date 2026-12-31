@@ -793,7 +793,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     if (!strcmp(name, "-")) { *out = sp_poly_sub(r, a); return 1; }
     if (!strcmp(name, "*")) { *out = sp_poly_mul(r, a); return 1; }
     if (!strcmp(name, "/")) { *out = sp_poly_div(r, a); return 1; }
-    if (!strcmp(name, "%")) { *out = sp_poly_mod(r, a); return 1; }
+    if (!strcmp(name, "%") && !fx_is_numeric_obj(r)) { *out = sp_poly_mod(r, a); return 1; }   /* (fx_numeric_core) */
     if (!strcmp(name, "**")) { *out = sp_poly_pow(r, a); return 1; }
     /* the bit operators of Integer, which answer a Bignum too */
     if (fx_is_integer(r)) {
@@ -877,7 +877,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     }
     /* String#eql? is true only for another String. sp_poly_eql would call
        the == of an operand that has a to_str. */
-    if (!strcmp(name, "eql?")) {
+    if (!strcmp(name, "eql?") && !fx_is_numeric_obj(r)) {
       *out = sp_box_bool((!fx_is_string(r) || fx_is_string(a)) && sp_poly_eql(r, a));
       return 1;
     }

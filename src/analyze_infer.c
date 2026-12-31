@@ -7849,19 +7849,7 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
   /* a user comparison operator answering something other than a bool
      (ruby-vips' Image#> builds an image) makes the boxed call's answer
      that value, not the builtin comparison's bool */
-  if (is_cmp_op(name)) {
-    /* (the classes whose chain answers the name, or every class while
-       the chain memo cannot be trusted) */
-    int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
-    for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
-      if (rp) k = rp[2 * i];
-      if (c->classes[k].is_native_class) continue;
-      int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
-      if (mi < 0 || mi >= c->nscopes) continue;
-      TyKind ur = (TyKind)c->scopes[mi].ret;
-      if (ty_is_object(ur) || ur == TY_POLY) { *out = TY_POLY; return 1; }
-    }
-  }
+  if (is_cmp_op(name) && cplan_cmp_answers_box(c, id, name)) { *out = TY_POLY; return 1; }
   /* a program's == answering anything but a bool (a Symbol, nil) answers
      it through the boxed call too, where the boxed-operator dispatch can
      call it (one positional, no rest): sp_poly_eq_value hands it back.

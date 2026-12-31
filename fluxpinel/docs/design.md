@@ -473,9 +473,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`sp_fiber_current`). A fiber that Fluxpinel did not start is a root fiber,
   and it shares the frame stack of the main program. The runtime swaps
   the GC roots and the rescue handlers itself.
-- **Stack size.** Fluxpinel asks the runtime for fiber stacks of 1 MB, the size
-  that codegen asks for an unoptimised build. The walker uses more C stack
-  for each Ruby call than AOT code does.
+- **Stack size.** Fluxpinel requests 8 MiB per fiber stack on 64-bit targets
+  and 1 MiB on 32-bit targets. Recursive calls through a block keep several
+  walker frames live per Ruby call. `SPINEL_FIBER_STACK` overrides the request.
 - **Runtime variant.** spinel links a program that uses threads with the
   threaded runtime (`libspinel_rt_mt.a`, `-DSP_THREADS`). Only that
   variant has the full scheduler: `sleep` and I/O park a green thread,
@@ -2155,7 +2155,9 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a Random and a Proc keep their ivars in the map of the runtime
   (`sp_bivar_set`), as in a program that spinel compiles. The map does
   not keep the value alive. `dup`, `clone` and `Hash#merge` copy the
-  ivars. A write to a frozen value (an Integer, a Symbol) raises
+  ivars, and so does `**h` alone into `**k`, an empty h too, except where
+  a method that CRuby writes in C is between (`Method#call`,
+  `public_send`, `instance_exec`): it drops an empty one. A write to a frozen value (an Integer, a Symbol) raises
   FrozenError.
 
 ### 3.4.1 Struct, Data and anonymous classes
@@ -2857,6 +2859,19 @@ owns the socket, and gives each line to the session.
     - `undef` and `remove_method`
     - `prepend`, `include` and `extend`: each method of the module counts,
       also a method that the script defines in the module later
+  - A method of the kernel can make the change for the script. Its text
+    goes to the interpreter with `xpin compile --select`. Such a change
+    asks too:
+    - `include` or `prepend` of a module that the script gives
+      (`def self.helpers(m) = include(m)`), a module of the script or of
+      the kernel
+    - `define_method` and the like with a name that the script gives (the
+      `set` of Sinatra)
+    - The change counts as one of the script when an argument of the call is
+      no literal and no constant, and a script called the method
+      (`fx_host_given`). The value can come from the kernel all the same
+      (`def self.quiet = set(:klass, 1)`, called by a script): that is an
+      error too.
   - A change is an error when it replaces or hides a method that the class
     has:
     - a method from the source of the kernel: from the class, a
@@ -2866,14 +2881,22 @@ owns the socket, and gives each line to the session.
     - a method from a builtin class (`==`, `to_s`)
   - A `def` of the top level is an error when the kernel has a top-level
     method of that name.
+  - A method that the run made is not compiled: a second `set` of a new name
+    is no error.
   - A new name is no error, and an `include` of a module whose methods are
     all behind the methods of the class is none. A class of the script
     under a class of the kernel can define each method. A hook that does
     nothing in CRuby (`inherited`, `method_added`) can be defined too.
   - The code of the kernel itself is no error (`fx_host_own_code`):
     - a file that spinel compiled, when a script loads it and its content
-      is the same (`sp_ext_compiled_source`)
-    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes
+      is the same (`sp_ext_compiled_source`, and `fx_host_kernel_file` for a
+      file of which `xpin compile --select` gave spinel a changed copy)
+    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes,
+      where no script gives the name or the module. This one gives a
+      different result with no message: when the kernel itself calls
+      `helpers` or `set` and hides a compiled method, compiled code keeps
+      the old method. A method that a script wrote in the module is an
+      error here too.
     - a package of spinel, `lib/` of Fluxpinel, and the libraries of
       `--irb`
   - **A builtin method.** The same changes are an error on a builtin class

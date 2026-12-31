@@ -61,6 +61,7 @@ typedef struct {
     VALUE *constants;
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
+    const char *const *function_names, *const *constant_names;   /* as recorded; NULL for an allocator, or for the whole list where none was recorded */
 } sp_cext_extension;
 void sp_cext_init(sp_cext_extension *);
 void sp_cext_lock(void);
@@ -88,6 +89,7 @@ extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+extern int (*sp_cext_package_data_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */
 extern sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);

@@ -1438,7 +1438,7 @@ const char *bca_nested(const char *path) {
 }
 
 /* the name a node binds as a constant, or NULL */
-static const char *bca_binds(const NodeTable *nt, int id) {
+const char *bca_binds(const NodeTable *nt, int id) {
   switch (nt_kind(nt, id)) {
   case NK_ClassNode: case NK_ModuleNode: {
     int p = nt_ref(nt, id, "constant_path");
@@ -1473,7 +1473,7 @@ static const char *bca_called(const NodeTable *nt, int id) {
 }
 
 /* Can the call bind or remove a constant the text does not show? */
-static int bca_hides_binding(const NodeTable *nt, int id) {
+int bca_hides_binding(const NodeTable *nt, int id) {
   static const char *const names[] = { "const_set", "remove_const", "autoload", NULL };
   static const char *const texts[] = { "eval", "class_eval", "module_eval", "instance_eval", NULL };
   const char *n = bca_called(nt, id);

@@ -1203,6 +1203,9 @@ unsigned long elab_mixin_gen(Compiler *c);
    first such question found them (analyze_elab.c): 1 when the frame is in,
    until elab_plan_leave; 0 for a node it cannot place */
 int elab_plan_enter(Compiler *c, int id);
+/* Does a call of `name` on an instance of a class with no builtin above it but Object tell whether the program's def of
+   it has run, whatever the core answers for the name before (the late histories, lr_late_asked)? */
+int elab_core_name_followed(Compiler *c, const char *name);
 int elab_accessor_first(Compiler *c, int node, const char *name, int cls);
 unsigned long elab_hgen(Compiler *c);   /* bumped by every change to the histories and the mixins */
 /* The state of the record an answer read through it is of, for a memo kept
@@ -1538,6 +1541,8 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* Does another version, an undef or a removal end the version of cls's method `name` that node makes? *end is its point. */
+int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass
    (`public :m`, `public_class_method :m`) that changed the one it inherits: the nearest class on cls's chain with an
    entry of the name holds words alone, which surely run, ahead of the call. That class then has an entry of its own,
@@ -2151,6 +2156,12 @@ int dedit_call_vis_exempt(const NodeTable *nt, int id);
 int an_missing_name_param(Compiler *c, int arg);
 /* ...or of a copy of one that takes its block as a Proc (`method_missing#pf`)? */
 int an_missing_name_param_any(Compiler *c, int arg);
+/* Is sc a method_missing, or a copy of one: its Proc form (`method_missing#pf`), an arm of a conditional one
+   (`method_missing#__cond1`)? A program's own `define_method(:"method_missing#x")` is none. */
+int an_scope_is_mm(Compiler *c, const Scope *sc);
+/* ...and the one that calls the arms, handing each what it was given (disp_def_build)? None where an alias of a
+   method_missing may be handed any name. */
+int an_scope_dispatches_mm(Compiler *c, const Scope *sc);
 /* Can the name `nm` be handed to a method_missing that forwards the names it
    is handed (compute_reachable)? The arm of a name that cannot is not emitted. */
 int an_fwd_name_arrives(const char *nm);
@@ -2675,6 +2686,9 @@ int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node b
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
 int method_receiver_lookup(Compiler *c, int recv);   /* the lookup whose receiver a Method holds */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */
+int bigint_aref_is_field(Compiler *c, int arg);   /* a Bignum's n[arg] reads a bit field (an Integer Range) */
+int bigint_aref_boxed_arg(Compiler *c, int arg);   /* ...an index known only at run time, read boxed */
+TyKind bigint_aref_field_type(Compiler *c, int argc, const int *argv);   /* ...its type: int for a literal width up to 31, else boxed */
 int method_recv_owner_unknown(Compiler *c, int recv);     /* may a Method expr hold a builtin's whose owner no fact names */
 int bam_owner(Compiler *c, int mi, const char **name);     /* the owner a builtin's or accessor's wrapper stands for */
 int bam_main_singleton(Compiler *c, int mi);   /* does the wrapper stand for a method of main's singleton? */
@@ -2852,5 +2866,6 @@ void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src'
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
+const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 
 #endif

@@ -19410,7 +19410,9 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
      `k.downcase` on a String bind to an unrelated `def self.downcase`
      and fail with that method's arity (#3520). */
   Buf other = {0};
-  if (g_cg.arm.cls_value_recv != recv) emit_cls_other_value(c, id, recv, tv, 1, &other);
+  /* (the copy of a splat call its test leaves to the class methods, splat_rest_owner_split, meets no other value: a
+     builtin's arm there would read the splat whole) */
+  if (g_cg.arm.cls_value_recv != recv && !(nt_int(nt, id, "splat_rest_cls", 0) && nt_int(nt, id, "splat_rest_kept", 0))) emit_cls_other_value(c, id, recv, tv, 1, &other);
   const char *fallback = other.len ? other.p : miss.p;
   const char *cls_raise = miss.p;
   char arity[256], am[96];
@@ -19738,6 +19740,8 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   const NodeTable *nt = c->nt;
   CplanTagFallback fallback = cplan_cls_tag_fallback(c, id);
   TyKind bt = fallback.result;
+  /* (none was recorded for a call whose arguments a splat's count gave it) */
+  if (fallback.kind == CP_TAG_BUILTIN && bt == TY_UNKNOWN && nt_int(nt, id, "splat_rest_cls", 0)) bt = an_read_builtin_arm(c, id, 0);
   /* what the builtin puts ahead of its answer (the receiver read as a String)
      belongs to this arm: in the statement's prelude it ran ahead of the tag
      test, for the Class value too */

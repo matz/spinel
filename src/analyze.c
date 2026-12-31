@@ -25872,7 +25872,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      on Kernel (a Method's wrapper calls Kernel.throw): its row is Kernel's in the class methods' table, which the
      instance tables below do not hold, so `throw(*a)` kept its splat and
      the C call took the Array for the tag */
-  if ((r < 0 || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL))) &&
+  if ((r < 0 || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL) && const_recv_builtin_name(c, r))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
     if (r < 0 && !kfn && comp_name_reader_any(c, name)) return 0;
     if (!sub && !an_kernel_fn_own_call(c, id, name) && splat_program_def_owns(c, id, name, l, h)) return 0;

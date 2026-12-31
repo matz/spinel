@@ -1017,6 +1017,8 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
           nt_is_const_ref_kind(nt_kind(nt, recv)) &&
           nt_name_is(nt, recv, SYM_KERNEL)))
       return 0;
+    /* (a class of the program's named Kernel, in another class, has its own) */
+    if (recv >= 0 && !const_recv_builtin_name(c, recv)) return 0;
     /* a bare sleep, and sleep(nil), sleep until Thread#wakeup */
     if (argc == 0) { buf_puts(b, "(sp_sleep_forever(), (sp_int)0)"); return 1; }
     Repr sr = repr_of(c, argv[0]);

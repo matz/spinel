@@ -14232,13 +14232,14 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
 }
 
 /* Kernel.sleep(seconds) / ::Kernel.sleep, typed (infer_call_inner's) */
-static int infer_kernel_sleep(const NodeTable *nt, const char *name, int recv, int argc, TyKind *out) {
+static int infer_kernel_sleep(Compiler *c, const NodeTable *nt, const char *name, int recv, int argc, TyKind *out) {
   /* Kernel.sleep(seconds) / ::Kernel.sleep -> Integer seconds slept */
   if (recv >= 0 && sp_streq(name, "sleep") && bop_kernel_fn(name, argc, 0, -1)) {
     NodeKind rk = nt_kind(nt, recv);
     if (nt_is_const_ref_kind(rk)) {
       const char *rname = nt_str(nt, recv, "name");
-      if (rname && sp_streq(rname, "Kernel")) { *out = bop_kernel_fn_named(name)->result; return 1; }
+      /* (not a class of the program's named Kernel, in another class) */
+      if (rname && sp_streq(rname, "Kernel") && const_recv_builtin_name(c, recv)) { *out = bop_kernel_fn_named(name)->result; return 1; }
     }
   }
   return 0;
@@ -15057,7 +15058,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     } }
   { TyKind rr; if (!ksend && infer_object_call(c, id, rt, &rr)) return rr; }
   { TyKind r; if (infer_receiverless_call(c, id, nt, name, recv, argc, argv, &r)) return r; }
-  { TyKind r; if (infer_kernel_sleep(nt, name, recv, argc, &r)) return r; }
+  { TyKind r; if (infer_kernel_sleep(c, nt, name, recv, argc, &r)) return r; }
   { TyKind r; if (infer_env_and_late_cmethod_call(c, nt, recv, rt, name, argc, argv, &r)) return r; }
   { TyKind r; if (infer_enum_chain_call(c, id, nt, name, recv, args, argc, argv, rt, &r)) return r; }
   { TyKind rr; if (infer_array_call(c, id, rt, &rr)) return rr; }

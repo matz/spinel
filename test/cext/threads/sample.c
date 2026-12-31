@@ -125,6 +125,7 @@ static VALUE hold_class(VALUE self, VALUE object) {
 static VALUE saved_class(VALUE self) { (void)self; return held_class; }
 static VALUE pass(VALUE self, VALUE object) { (void)self; return object; }
 
+static VALUE convert(VALUE self, VALUE object) { (void)self; return LONG2NUM(NUM2LONG(object)); }
 void Init_cxl_sample(void) {
     VALUE klass = rb_define_class("CxlData", rb_cObject);
     rb_define_alloc_func(klass, data_allocate);
@@ -145,6 +146,7 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "serialized", serialized, 0);
     rb_define_singleton_method(module, "unlocked", unlocked, 0);
     rb_define_singleton_method(module, "io_unlocked", io_unlocked, 0);
+    rb_define_singleton_method(module, "convert", convert, 1);
     rb_define_singleton_method(module, "callback", callback, 0);
     rb_define_singleton_method(module, "number", number, 1);
     rb_define_singleton_method(module, "lookup", lookup, 1);

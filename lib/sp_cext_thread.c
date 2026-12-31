@@ -142,12 +142,19 @@ void sp_cext_lock_resume(unsigned depth) {
     if (cxl_depth) abort();
     sp_cext_lock(); cxl_depth = depth;
 }
+/* The mutex names a thread of the parent as its owner, and the one thread of
+ * the child has another id: an unlock there fails. */
+void sp_cext_lock_forked(void) {
+    cxl_init();
+    if (cxl_depth && pthread_mutex_lock(&cxl)) abort();
+}
 #else
 void sp_cext_lock(void) {}
 void sp_cext_unlock(void) {}
 unsigned sp_cext_lock_depth(void) { return 0; }
 unsigned sp_cext_lock_suspend(void) { return 0; }
 void sp_cext_lock_resume(unsigned depth) { (void)depth; }
+void sp_cext_lock_forked(void) {}
 #endif
 
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,

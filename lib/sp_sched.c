@@ -7036,7 +7036,12 @@ static int sp_fork_plain(void) {
   extern void sp_io_child_fds_given(void);
   sp_io_child_fds_given();
   pid_t pid = fork();
-  if (pid == 0) sp_sig_fork_child();
+  if (pid == 0) {
+#ifdef SP_CEXT
+    sp_cext_lock_forked();   /* (held when C code called the Ruby method that forks) */
+#endif
+    sp_sig_fork_child();
+  }
   return (int)pid;
 }
 #endif
@@ -7068,6 +7073,9 @@ int sp_sched_fork(void) {
   int fork_errno = errno;
   if (pid == 0) {
     sp_thread *self = g_current;
+#ifdef SP_CEXT
+    sp_cext_lock_forked();
+#endif
     sp_sig_fork_child();
     sp_sched_fork_child();
     { extern void sp_sig_fork_child_threads(void); sp_sig_fork_child_threads(); }   /* lib/sp_cold.c */

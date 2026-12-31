@@ -120,11 +120,22 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
   buf_puts(b, "));");
   return 1;
 }
+/* Is argument arg keywords that may be none at all, `**h`, which then pass no argument? */
+int arg_may_be_no_keywords(Compiler *c, int arg) {
+  return nt_kind(c->nt, arg) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, arg) && !kwh_never_empty(c->nt, arg);
+}
 /* argv[first..] gathered into a new rooted PolyArray _t<t>, a splat spread */
 void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b) {
   emit_root_new(b, "sp_PolyArray", t, " ");
   for (int k = first; k < argc; k++) {
     if (emit_poly_concat_splat(c, t, argv[k], b)) { buf_puts(b, " "); continue; }
+    if (arg_may_be_no_keywords(c, argv[k])) {
+      int h = ++g_tmp;
+      buf_printf(b, "{ sp_RbVal _t%d = ", h);
+      emit_boxed(c, argv[k], b);
+      buf_printf(b, "; if (sp_poly_length(_t%d)) sp_PolyArray_push(_t%d, _t%d); } ", h, t, h);
+      continue;
+    }
     buf_printf(b, "sp_PolyArray_push(_t%d, ", t);
     emit_boxed(c, argv[k], b);
     buf_puts(b, "); ");

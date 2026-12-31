@@ -15798,6 +15798,25 @@ void sp_re_new_kw_check(sp_RbVal opts) {
     sp_raise_cls("ArgumentError", sp_sprintf("invalid timeout: %s", sp_poly_to_s(v)));
 }
 
+sp_RbVal sp_re_timeout(void) {
+  return sp_re_timeout_ns ? sp_box_float((double)sp_re_timeout_ns / 1e9) : sp_box_nil();
+}
+
+sp_RbVal sp_re_set_timeout(sp_RbVal a) {
+  if (a.tag == SP_TAG_NIL) {
+    sp_re_timeout_ns = 0;
+    return a;
+  }
+  if (a.tag != SP_TAG_INT && a.tag != SP_TAG_FLT && a.tag != SP_TAG_BIGINT && !sp_poly_is_rat_kind(a))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion to float from %s",
+                                         !strcmp(sp_poly_class_name(a), "String") ? "string" : sp_poly_class_name(a)));
+  double t = sp_poly_to_f_with_rational(a);
+  if (t <= 0.0) sp_raise_cls("ArgumentError", sp_sprintf("invalid timeout: %s", sp_poly_to_s(a)));
+  double ns = t * 1e9;
+  sp_re_timeout_ns = t != t ? 0 : ns >= 18446744073709551615.0 ? UINT64_MAX : (uint64_t)ns;
+  return a;
+}
+
 sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
   SP_GC_ROOT(blk);
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(av[argc - 1]);

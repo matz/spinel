@@ -2873,4 +2873,6 @@ void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
 const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 
+/* analyze.c: does the keyword hash `kwh` with a `**` operand always hold a key? */
+int kwh_never_empty(const NodeTable *nt, int kwh);
 #endif

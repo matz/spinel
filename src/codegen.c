@@ -29580,14 +29580,31 @@ static int ext_row_seen(Buf *keys, const char *name, int argc, int singleton, in
 /* The rows of sp_ext_names for the names r holds, of one side of class ci: those a def, an attr or a define_method of the
    program made, not a builtins/ file or a forwarder of a host's call, and not one it has undefined or removed by its end.
    The owner is the class the chain finds it in, or the module it was copied from. */
+/* The class or module whose attr_* call gives class ci the accessor nm, ci itself where none is found: a subclass's list
+   has its superclass's too. (A writer's own calls are not listed apart: its attribute's reader tells, else the highest
+   class with the writer.) */
+static int ext_accessor_owner(Compiler *c, int ci, const char *nm) {
+  size_t n = strlen(nm);
+  char base[256];
+  int wr = n > 1 && n < sizeof base && nm[n - 1] == '=', top = ci;
+  if (wr) { memcpy(base, nm, n - 1); base[n - 1] = 0; nm = base; }
+  for (int p = ci; p >= 0; p = c->classes[p].parent) {
+    ClassInfo *k = &c->classes[p];
+    if (wr && !comp_is_writer(k, nm)) continue;
+    if (comp_is_own_reader(k, nm)) return p;
+    for (int i = 0; i < k->nincluded_mods; i++)
+      if (comp_is_own_reader(&c->classes[k->included_mods[i]], nm)) return k->included_mods[i];
+    if (wr) top = p;
+  }
+  return top;
+}
 static void ext_emit_name_rows(Compiler *c, int ci, int side, const ReflNames *r, Buf *rows) {
   const LoadPoint end = { 0, INT_MAX, -1 };
   for (int i = 0; i < r->n; i++) {
     const char *nm = r->v[i];
     if (ext_fwd_orig(nm, NULL, NULL, NULL)) continue;
     int def = -1, si = side ? comp_cmethod_in_chain(c, ci, nm, &def) : comp_method_in_chain(c, ci, nm, &def);
-    if (si < 0 && !side) comp_reader_in_chain(c, ci, nm, &def);
-    int own = def < 0 ? ci : def;
+    int own = si < 0 && !side ? ext_accessor_owner(c, ci, nm) : def < 0 ? ci : def;
     if (!side && (elab_own_removed_at(c, own, nm, end) || elab_own_undef_at(c, own, nm, end))) continue;
     if (si >= 0) {
       const Scope *sc = &c->scopes[si];

@@ -41351,6 +41351,31 @@ int elab_word_vis_before(Compiler *c, int cls, const char *name, int id) {
   }
   return changes ? h->v[h->n - 1].vis : -1;   /* (a word that keeps the visibility makes no entry) */
 }
+/* See analyze.h. */
+int elab_root_private_word_before(Compiler *c, int id, const char *name, int may) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name) return 0;
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL };
+  for (int u = 0; u < 2; u++) {
+    int k = comp_core_class(c, roots[u]);
+    const LrHist *h = k >= 0 ? lr_hist(r, k, 0, name, 0) : NULL;
+    for (int j = 0; h && j < h->n; j++) {
+      const LrDef *v = &h->v[j];
+      if (v->kind != LR_VIS || v->vis != SP_VIS_PRIVATE || v->node == id ||
+          v->unplaced || v->body || v->absent || v->cut || v->gate)
+        continue;
+      if (!may && (v->may || elab_point_may(c, v->node) || elab_point_partial(c, v->node))) continue;
+      if (elab_order(c, v->node, id) == PROG_BEFORE) return 1;
+    }
+  }
+  return 0;
+}
+/* See analyze.h. */
+int elab_vis_absent_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || p.region < 0 || cls < 0 || !name || elab_method_vis_unplaced(c, name)) return 0;
+  const LrDef *d = NULL;
+  return lr_search(c, cls, 0, name, -1, p, 0, 1, &d, 0) == ELAB_NO;
+}
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
   LoadRecord *r = c->lrec;
   return r && r->recorded && name ? lr_forwarding_cell(r, lr_hist(r, cls, 1, name, 0), out) : -1;

@@ -694,6 +694,12 @@ typedef struct {
 } ElabForwarding;
 /* The visibility cls's words over name give, each placed unconditionally ahead of node id; -1 otherwise. */
 int elab_word_vis_before(Compiler *c, int cls, const char *name, int id);
+/* Does a `private :name` word in an Object or Kernel reopening stand ahead of call id in load order
+   (unconditionally unless `may` is non-zero)? */
+int elab_root_private_word_before(Compiler *c, int id, const char *name, int may);
+/* True when the load record proves class `cls` has no instance-side method or visibility entry for `name`
+   active at placed load point `p`. */
+int elab_vis_absent_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 /* ...the class side's (elab_next_forwarding hands both sides) */
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);

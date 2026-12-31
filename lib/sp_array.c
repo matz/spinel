@@ -369,7 +369,19 @@ void sp_PolyArray_splice(sp_PolyArray*a,sp_int start,sp_int len,sp_RbVal src){ s
   if(src.tag==SP_TAG_OBJ&&src.v.p){
     switch(src.cls_id){
       case SP_BUILTIN_POLY_ARRAY: src_kind=SP_BUILTIN_POLY_ARRAY; srcn=((sp_PolyArray*)src.v.p)->len; break;
-      case SP_BUILTIN_INT_ARRAY:  src_kind=SP_BUILTIN_INT_ARRAY;  srcn=((sp_IntArray*)src.v.p)->len;  break;
+      case SP_BUILTIN_INT_ARRAY: {
+        const sp_IntArray *x = (const sp_IntArray *)src.v.p;
+        src_kind=SP_BUILTIN_INT_ARRAY;
+        srcn=x->len;
+        if(len==srcn && len>0 && s<=alen-len && !x->nilbits){
+          /* An in-place overwrite with immediate Integers adds no GC edges. */
+          const sp_int *restrict data = x->data + x->start;
+          sp_RbVal *restrict dst = a->data + s;
+          for(sp_int i=0;i<len;i++) dst[i]=sp_box_int(data[i]);
+          return;
+        }
+        break;
+      }
       case SP_BUILTIN_SYM_ARRAY:  src_kind=SP_BUILTIN_SYM_ARRAY;  srcn=((sp_IntArray*)src.v.p)->len;  break;
       case SP_BUILTIN_FLT_ARRAY:  src_kind=SP_BUILTIN_FLT_ARRAY;  srcn=((sp_FloatArray*)src.v.p)->len; break;
       case SP_BUILTIN_STR_ARRAY:  src_kind=SP_BUILTIN_STR_ARRAY;  srcn=((sp_StrArray*)src.v.p)->len;  break;

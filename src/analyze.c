@@ -11114,7 +11114,7 @@ static int splat_kernel_fn_block(Compiler *c, int id, int blk) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (r >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_name_is(nt, r, SYM_KERNEL))) return 0;
-  return str_in(nt_str(nt, id, "name"), names) && !splat_blk_other_local(c, id, blk);
+  return str_in(nt_str(nt, id, "name"), names);
 }
 /* `File.open(*args, &b)`, b a local, and `File.open(*args) { |f| ... }`: the class method takes its counts with the
    block as without, and each count's call takes a read of b or a copy of the block */
@@ -27716,7 +27716,7 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
   NodeTable *nt = (NodeTable *)c->nt;
   int id = P->id;
   P->is_bcall = cplan_builtin_call(c, id);
-  P->ctor_convert = (P->ctor >= 0 || string_edit_ignores_block(nt, id, P->cnm)) &&
+  P->ctor_convert = (P->ctor >= 0 || string_edit_ignores_block(nt, id, P->cnm) || (P->spec && splat_class_block(c, id, P->blk))) &&
                     P->bxk != NK_SymbolNode && P->bxk != NK_NilNode && !an_call_blk_is_own_param(c, id);
   if (P->variadic == 2) {
     int args[32];

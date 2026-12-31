@@ -727,6 +727,7 @@ refused autoload "unresolved autoload registration"
 # marks the load record open; a block send stays readable
 for form in \
   'class Box; class_eval %q{send(:class_eval, "def self.autoload(*); nil; end") if false}; end' \
+  'class Box; class_eval %q{send(:send, :class_eval, "def self.autoload(*); nil; end") if false}; end' \
   'class Box; class_eval %q{public_send(:module_eval, "def self.autoload(*); nil; end") if false}; end' \
   'class Box; send(:class_eval, "def self.autoload(*); nil; end") if false; end'; do
   printf 'module Holder; end\n%s\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' "$form" > "$tmp/autoload/main.rb"
@@ -736,8 +737,6 @@ printf 'module Holder; end\nclass Box; class_eval %%q{__send__(:eval, "def self.
 refused autoload "eval of a runtime string"
 printf 'module Holder; end\nclass Box; class_eval %%q{send(:instance_eval, "def autoload(*); nil; end") if false}; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
 refused autoload "instance_eval of a String"
-printf 'module Holder; end\nclass Box; class_eval %%q{send(:send, :class_eval, "def self.autoload(*); nil; end") if false}; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
-refused autoload "unsupported call"
 printf 'module Holder; end\nclass Box; class_eval %%q{send(:class_eval) { def ok = 1 }}; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
 refused autoload "unresolved autoload registration"
 printf 'module Holder; end\n[Holder].first.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"

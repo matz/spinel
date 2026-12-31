@@ -482,6 +482,7 @@ VALUE rb_obj_id(VALUE v) { (void)v;DENIED("rb_obj_id"); }
 VALUE rb_obj_class(VALUE v) { (void)v;DENIED("rb_obj_class"); }
 VALUE rb_class_name(VALUE v) { (void)v;DENIED("rb_class_name"); }
 VALUE rb_class_path(VALUE v) { (void)v;DENIED("rb_class_path"); }
+VALUE rb_class_real(VALUE v) { (void)v;DENIED("rb_class_real"); }
 const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
 VALUE rb_mod_name(VALUE klass) { (void)klass; DENIED("rb_mod_name"); }
 void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }

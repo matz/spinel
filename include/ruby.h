@@ -374,6 +374,7 @@ static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYP
 #define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
 VALUE rb_obj_id(VALUE);
+VALUE rb_class_real(VALUE);
 const char *rb_class2name(VALUE);
 VALUE rb_mod_name(VALUE klass);
 VALUE rb_class_name(VALUE);

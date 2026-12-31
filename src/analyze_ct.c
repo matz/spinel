@@ -5837,7 +5837,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
-    if (ok && k == CT_FX_ATTR && is_remove_method_name(e.fx[f].name)) ok = ct_removes_own(c, &e, f, cls, p);
+    /* (the super of a remove_method of the class's own runs as Module's word whatever it names) */
+    if (ok && k == CT_FX_ATTR && is_remove_method_name(e.fx[f].name) && !nt_is_super_kind(nt_kind(nt, e.fx[f].site)))
+      ok = ct_removes_own(c, &e, f, cls, p);
     if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
   if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e) || ct_ran_own_attr(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&

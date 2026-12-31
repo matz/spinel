@@ -6308,7 +6308,10 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   int vm = is_instance_method_list(name) ? method_list_vis_mask(name) : 0;
   int im_pub = (vm >> SP_VIS_PUBLIC) & 1, im_prot = (vm >> SP_VIS_PROTECTED) & 1, im_priv = (vm >> SP_VIS_PRIVATE) & 1;
   if (vm && emit_core_class_method_list(c, id, b, nt, name, recv, argc, argv)) return 1;
-  if (!vm || argc != 1 || nt_kind(nt, argv[0]) != NK_FalseNode) return 0;
+  /* (nil reads as false on a class held in a value; on self or a constant the list's readers of the table take
+     `(false)` alone, list_cells_shape) */
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode, ak = argc == 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+  if (!vm || (ak != NK_FalseNode && (ak != NK_NilNode || rk == NK_SelfNode || nt_is_const_ref_kind(rk)))) return 0;
   /* (a constant's, a class body's self's or a class-tag arm's class, cplan_class_receiver) */
   int ci2 = cplan_class_receiver(c, recv, ELAB_GAIN_METHODS);
   /* (a receiverless one in a block of a class body that keeps self, an iterator's: the body's class, list_cells_shape) */
@@ -7673,9 +7676,10 @@ static int emit_cls_value_kind_query(Compiler *c, const NodeTable *nt, const cha
   else {
     int mcid = aci2, any = 0;
     buf_puts(b, "(");
-    if (bcn2 && sp_streq(bcn2, "Comparable") && !exact)
+    int is_cmp = bcn2 && sp_streq(bcn2, "Comparable");
+    if ((is_cmp || (bcn2 && sp_streq(bcn2, "Enumerable"))) && !exact)
       for (int k = 0; k < c->nclasses; k++)
-        if (comp_class_singleton_has_comparable(c, k)) {
+        if (is_cmp ? comp_class_singleton_has_comparable(c, k) : comp_class_singleton_has_enumerable(c, k)) {
           char cln[24], key[64]; snprintf(cln, sizeof cln, "_cl%d", clt);
           buf_printf(b, "%s(%s == %d)", any ? " || " : "", class_value_key(c, -1, cln, key, sizeof key), k);
           any = 1;

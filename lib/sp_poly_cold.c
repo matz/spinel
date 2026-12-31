@@ -25,6 +25,7 @@
 #define sp_sym_intern_n sp_poly_cold_sym_intern_n
 #include "spinel_rt.h"
 #include "sp_kernel_private.h"
+#include "sp_cruby_consts.h"
 
 /* Object conversion probing helpers (used exclusively within sp_poly_cold.c). */
 typedef struct { sp_RbVal obj; int which; int had; sp_RbVal ans; } sp_obj_conv_probe;
@@ -3295,7 +3296,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
   }
   if (sp_bsub_dup_hook && v.tag == SP_TAG_OBJ && v.v.p) {
     sp_bool handled = FALSE;
-    sp_RbVal r = sp_bsub_dup_hook(v, keep_frozen, &handled);
+    sp_RbVal r = sp_bsub_dup_hook(v, clone, &handled);
     if (handled) return r;
   }
   if (v.tag == SP_TAG_OBJ && v.v.p &&
@@ -6982,14 +6983,15 @@ static void sp_const_wrong_name(const char *name, sp_RbVal in, int kind) {
   const char *msg = sp_str_concat(SPL("wrong constant name "), name);
   if (sp_str_byte_len(name) != strlen(name)) msg = sp_exc_msg_counted(msg, sp_str_byte_len(msg));
   sp_exc_stage_recv(in);
-  if (kind == 1) sp_exc_stage_name(name);
+  if (kind == 1) sp_exc_stage_name_counted(name);
   else if (kind == 2) sp_exc_stage_name_bytes(name);
   sp_raise_cls("NameError", msg);
 }
 /* const_get's NameError for a name known only at run time that the class or module `in` does not have, as CRuby's:
    its #receiver is the class the lookup stopped in, which the message names unless it is Object. `kind` is what the
    name was given as, 1 a Symbol, 2 a String, 0 not known. A path (`A::B::NOPE`) goes down the classes class_of knows
-   by their names, the first from Object too; a segment it does not know leaves the path named as it was written.
+   by their names, the first from Object too; a segment no constant is named is the one reported, and another
+   that class_of does not find leaves the path named as it was written.
    With `def` (const_defined?) only a name no constant can have raises. */
 SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def, sp_RbVal (*class_of)(const char *)) {
   SP_GC_ROOT_STR(name);
@@ -7016,9 +7018,11 @@ SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def
       const char *sn = sp_class_val_display(scope);
       SP_GC_ROOT_STR(sn);
       sp_RbVal k = !strcmp(sn, "Object") ? sp_box_nil() : class_of(sp_sprintf("%s::%s", sn, seg));
-      if (k.tag == SP_TAG_NIL && (at == 0 || !strcmp(sn, "Object"))) k = class_of(seg);
-      if (k.tag == SP_TAG_NIL) {
+      if (k.tag != SP_TAG_CLASS && (at == 0 || !strcmp(sn, "Object"))) k = class_of(seg);
+      if (k.tag != SP_TAG_CLASS) {
         if (def) return;
+        /* (a name no constant has: the miss below. Encoding's and Errno's are not in the table) */
+        if (class_of(seg).tag == SP_TAG_NIL && !sp_cruby_const_p(seg) && strncmp(sn, "Encoding", 8) && strcmp(sn, "Errno")) break;
         const char *msg = sp_sprintf("uninitialized constant %s", name);
         sp_exc_stage_recv(in);
         sp_exc_stage_name(strrchr(name, ':') + 1);
@@ -10696,10 +10700,10 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) { v = sp_arr_res(v);
   /* a boxed class object is a Class, and a Class is a Module (Object /
      BasicObject / Kernel answered above); a boxed module is named "Class"
      here too, so it over-reports is_a?(Class) */
-  /* (a class with Comparable on its singleton chain, `extend Comparable`:
+  /* (a class with Comparable or Enumerable on its singleton chain, `extend Comparable`:
      the program's is_a? hook knows which) */
-  if (v.tag == SP_TAG_CLASS && strcmp(cn, "Comparable") == 0)
-    return sp_poly_is_a_hook && sp_poly_is_a_hook(v, (sp_Class){-114, NULL}) != 0;
+  if (v.tag == SP_TAG_CLASS && (strcmp(cn, "Comparable") == 0 || strcmp(cn, "Enumerable") == 0))
+    return sp_poly_is_a_hook && sp_poly_is_a_hook(v, (sp_Class){cn[0] == 'C' ? -114 : -115, NULL}) != 0;
   if (v.tag == SP_TAG_CLASS) return strcmp(cn, "Module") == 0 || strcmp(cn, "Class") == 0;
   /* a boxed IO handle walks its own kind chain (a socket read back out of a
      poly array must still answer BasicSocket / IO) */
@@ -25562,6 +25566,12 @@ void sp_hash_wb_want_string(sp_RbVal v, int nil_ok, const char *what, const char
   sp_raise_hash_writeback_kind(v, what, into);
 }
 sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys) {
+  /* (`h.transform_values!(&b)` with b nil: the copy's Enumerator, where the receiver's own is the answer. Any other
+     Enumerator is what a `break` in the block answered) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id) &&
+      ((sp_Enumerator *)v.v.p)->has_src && ((sp_Enumerator *)v.v.p)->source.tag == SP_TAG_OBJ && ((sp_Enumerator *)v.v.p)->source.v.p == recv.v.p &&
+      ((sp_Enumerator *)v.v.p)->meth && !strcmp(((sp_Enumerator *)v.v.p)->meth, keys ? "transform_keys" : "transform_values"))
+    return sp_box_obj(sp_enum_bang_new(recv, keys ? SPL("transform_keys!") : SPL("transform_values!")), SP_BUILTIN_ENUMERATOR);
   if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_hash_kind(v.cls_id)) return v;
   if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)) {
     /* The callback can freeze the receiver or delete an earlier entry.
@@ -27875,6 +27885,7 @@ static sp_RbVal sp_poly_enum_proc_total(sp_RbVal recv, int op, sp_Proc *blk, sp_
     return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
   }
   if (op == SP_PENUM_TO_H) {
+    if (!blk) return sp_poly_to_h_val(recv);   /* `&b` with b nil: the call without a block */
     if (recv.tag == SP_TAG_NIL) return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
     recv = sp_ostruct_walked(recv);
     /* Hash#to_h yields the key and the value as two values, where map

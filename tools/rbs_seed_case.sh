@@ -605,6 +605,13 @@ if "$SPINEL" test/rbs-seed/strict_rbs_const_object_index.rb --rbs test/rbs-seed/
   cmp -s "$tmp/sci.out" test/rbs-seed/strict_rbs_const_object_index.expected || { echo "rbs-seed-test: FAIL (strict_rbs_const_object_index output mismatch)"; ok=0; };
 else echo "rbs-seed-test: FAIL (strict_rbs_const_object_index: --strict-rbs took an object's [] for a Struct's)"; sed -n 1,5p "$tmp/sci.err"; ok=0; fi;
 ;;
+strict_rbs_guarded_to_i)
+if "$SPINEL" test/rbs-seed/strict_rbs_guarded_to_i.rb --rbs test/rbs-seed/sig --strict-rbs \
+     -o "$tmp/sgt" >"$tmp/sgt.err" 2>&1; then
+  "$tmp/sgt" > "$tmp/sgt.out" 2>/dev/null &&
+  cmp -s "$tmp/sgt.out" test/rbs-seed/strict_rbs_guarded_to_i.expected || { echo "rbs-seed-test: FAIL (strict_rbs_guarded_to_i output mismatch)"; ok=0; };
+else echo "rbs-seed-test: FAIL (strict_rbs_guarded_to_i: --strict-rbs refused to_i behind is_a?(Integer))"; sed -n 1,5p "$tmp/sgt.err"; ok=0; fi;
+;;
 strict_rbs_dynamic_new)
 if "$SPINEL" test/rbs-seed/strict_rbs_dynamic_new.rb --rbs test/rbs-seed/sig --strict-rbs \
      -o "$tmp/sdn" >"$tmp/sdn.err" 2>&1; then

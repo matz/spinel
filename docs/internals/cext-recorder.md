@@ -29,8 +29,9 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    sent as Ruby sends a computed name (`recv.__send__(name, ...)`, over the
    methods the program defines), after the literal names. So is `rb_intern` of a
    name that is no literal, and `rb_intern2` of such a name or length.
-   Beside one, `rb_ivar_get`/`rb_ivar_set` take a literal ID, or a variable
-   only literal IDs are assigned to: an ivar has a stub by its name alone.
+   Beside one, `rb_ivar_get`, `rb_ivar_set` and `rb_const_get` take a literal
+   ID, or a variable only literal IDs are assigned to: an ivar or a constant
+   has a stub by its name alone.
    `rb_to_id`, `rb_check_id` and taking these API function
    addresses refuse. This collects dispatch inputs; full ID-flow checking is
    part of the later send-table bridge.

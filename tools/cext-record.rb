@@ -338,14 +338,14 @@ module CextRecord
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
   end
 
-  # The IDs the ivar calls take, by variable: [[used, "" for any other expression], [assigned a literal name],
-  # [assigned or passed anything else]]. An ivar is reached through the stub of its literal name.
-  def ivar_ids(text)
+  # The IDs the ivar and constant calls take, by variable: [[used, "" for any other expression], [assigned a literal name],
+  # [assigned or passed anything else]]. An ivar or a constant is reached through the stub of its literal name.
+  def stub_ids(text)
     tokens = source_only(text).scan(TOKEN)
     used = []; literal = []; open = []
     identifier = /\A[A-Za-z_]/
     tokens.each_with_index do |t, i|
-      if (t == "rb_ivar_get" || t == "rb_ivar_set") && tokens[i+1] == "("
+      if %w[rb_ivar_get rb_ivar_set rb_const_get rb_const_get_at].include?(t) && tokens[i+1] == "("
         id = (arguments(tokens, i+2)[0][1] || []).reject { |a| a == "(" || a == ")" }
         next if id.length == 2 && id[0] == "rb_intern" && id[1].start_with?('"')
         used << (!id.empty? && id.all? { |a| a =~ identifier || %w[. - >].include?(a) } ? id[-1] : "")
@@ -530,7 +530,7 @@ module CextRecord
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
       objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; computed_interns = false; spread_sends = false; constructors = []; callable = []
-      paths = []; host_open = []; ivar_used = []; ivar_literal = []; ivar_open = []
+      paths = []; host_open = []; ids_used = []; ids_literal = []; ids_open = []
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -554,17 +554,17 @@ module CextRecord
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
         computed_interns ||= bridge["computed_interns"]
-        used, literal, open = ivar_ids(preprocessed)
-        ivar_used.concat(used); ivar_literal.concat(literal); ivar_open.concat(open)
+        used, literal, open = stub_ids(preprocessed)
+        ids_used.concat(used); ids_literal.concat(literal); ids_open.concat(open)
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
         command(*compiler, *flags, "-c", source, "-o", obj)
         objects << obj
       end
-      # An ivar has a stub by its literal name alone, so a name interned at run time must not get to one.
-      if computed_interns && !(ivar_used - (ivar_literal - ivar_open)).empty?
-        raise Refusal, "rb_ivar_get/rb_ivar_set: beside a computed rb_intern the ID must be a literal one, or a variable only literal ones are assigned to"
+      # An ivar or a constant has a stub by its literal name alone, so a name interned at run time must not get to one.
+      if computed_interns && !(ids_used - (ids_literal - ids_open)).empty?
+        raise Refusal, "rb_ivar_get/rb_ivar_set/rb_const_get: beside a computed rb_intern the ID must be a literal one, or a variable only literal ones are assigned to"
       end
       rec = File.join(dir, "recorder.o")
       command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)

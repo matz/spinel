@@ -34864,14 +34864,48 @@ static int arysub_brackets_value(Compiler *c, int id, int k, int args) {
   }
   return src;
 }
+/* Does the program undefine `[]` on a class's side: in a `class << self`, or by a call with a receiver
+   (`singleton_class.undef_method(:[])`)? Asked before the load record is there to tell which class */
+static int brackets_undef_on_class(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_UndefNode, NK_CallNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, kinds[q], id) {
+      int n = 0, names = 0;
+      if (q == 1 && !is_undef_method_name(nt_str(nt, id, "name"))) continue;
+      const int *v = q == 0 ? nt_arr(nt, id, "names", &n) : nt_call_args(nt, id, &n);
+      for (int i = 0; i < n && !names; i++) {
+        const char *nm = vis_arg_name(nt, v[i]);
+        names = nm && sp_streq(nm, "[]");
+      }
+      if (!names) continue;
+      if (q == 1 && nt_ref(nt, id, "receiver") >= 0) return 1;
+      const int *par = comp_parent_map(c);
+      int up = par[id];
+      while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode) up = par[up];
+      if (up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) return 1;
+    }
+  return 0;
+}
+/* Is blk, what a super hands on as its block, one that is never seen where the callee takes none: a literal block, or
+   `&b` of a variable or nothing, which runs nothing? */
+static int super_block_is_quiet(const NodeTable *nt, int blk) {
+  if (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) return 1;
+  int ex = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : blk;
+  return ex < 0 || nt_kind(nt, ex) == NK_LocalVariableReadNode || nt_kind(nt, ex) == NK_NilNode;
+}
 /* `super` in an Array or Hash subclass's own `def self.[]`, with no method of the program's behind it: Array[] or
-   Hash[], into an instance of the class the call is made on. */
+   Hash[], which take no block, into an instance of the class the call is made on. */
 static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (s->def_node < 0 || comp_super_shadow(c, s) || nt_ref(nt, id, "block") >= 0 || cplan_super_target(c, id, s, NULL) >= 0 ||
-      super_is_asked_defined(c, id)) return;
-  int args = nt_ref(nt, id, "arguments");
-  if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
+  if (s->def_node < 0 || comp_super_shadow(c, s) || !super_block_is_quiet(nt, nt_ref(nt, id, "block")) ||
+      cplan_super_target(c, id, s, NULL) >= 0 || super_is_asked_defined(c, id) || brackets_undef_on_class(c)) return;
+  int args = nt_ref(nt, id, "arguments"), na = 0, fwd = 0;
+  const int *av = nt_call_args(nt, id, &na);
+  for (int i = 0; i < na; i++) fwd |= nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode;
+  /* (a `super(...)` passes what a bare super does; one with more before the `...` stays) */
+  if (fwd && (na > 1 || !(cplan_super_args_shape(c, id, s) & SAS_BARE))) return;
+  if (fwd || nt_kind(nt, id) == NK_ForwardingSuperNode) {
     /* (the parents, by which a rest assigned before the super is read; a copy, as the nodes made here renew the map) */
     int *par = sp_xmalloc(sizeof(int) * (size_t)nt->count);
     memcpy(par, comp_parent_map(c), sizeof(int) * (size_t)nt->count);

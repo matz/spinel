@@ -54,6 +54,28 @@ class Texts < Array
 end
 p Texts[1, :b], Texts.of(2), Texts.of(2).class
 
+# `(...)`, and a block, which Array[] and Hash[] do not run
+class Handed < Array
+  def self.[](...) = super(...)
+end
+class HandedTable < Hash
+  def self.[](...) = super(...)
+end
+p Handed[1, 2], Handed[], Handed[*[3, 4, 5]], Handed[1, b: 2], Handed[3].class
+p HandedTable[1, 2], HandedTable[{ a: 1 }], HandedTable[3, 4].class
+class Blocked < Array
+  def self.[](*items, &block) = super(*items, &block)
+end
+class Quiet < Hash
+  def self.[](*args) = super(*args) { puts "not run" }
+end
+p Blocked[1, 2], Blocked.[](3) { 4 }, Quiet[5, 6]
+
+class Led < Array
+  def self.[](first, ...) = super(first.to_s, ...)
+end
+p Led[1, 2], Led[3]
+
 # the same module's super, in a Hash, an Array and a class with its own
 module More
   def [](*args) = super(*args, 7, 8)

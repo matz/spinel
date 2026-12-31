@@ -1549,6 +1549,12 @@ part_3b() {
 }
 
 part_3c() {
+  compile_c test/infer/own_method_of_builtin_name.rb omb.c || return 1
+  for m in 'sp_Forest_step(sp_Forest \*self, sp_int lv_x)' 'sp_Ones_pow(sp_Ones \*self, sp_int lv_x)' 'sp_Bag_include_p(sp_Bag \*self, sp_IntArray \* lv_x)' 'sp_Pea_pop(sp_Pea \*self, sp_String \* lv_s)'; do
+    grep -q "$m" "$tmp/omb.c" || { echo "infer-test: FAIL (a call every class of its receiver defines joined the answer of a builtin of the name, and stayed boxed: $m)"; ok=0; };
+  done;
+  compile_c test/infer/own_method_of_builtin_name_partial.rb omp.c || return 1
+  grep -q 'sp_Has_sample(sp_Has \*self, sp_RbVal lv_x)' "$tmp/omp.c" || { echo "infer-test: FAIL (a call one class of its receiver does not define left out the answer of the builtin of the name)"; ok=0; };
   compile_c test/infer/inline_force_fanout.rb iff.c || return 1
   grep -q 'SP_ALWAYS_INLINE [^(]* sp_f4(' "$tmp/iff.c" && { echo "infer-test: FAIL (forced inlining copied a small-method chain past the size budget)"; ok=0; };
   compile_c test/infer/inline_force_send_arms.rb ifa.c || return 1

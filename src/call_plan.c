@@ -1277,6 +1277,23 @@ int cplan_facts_builtin(const Compiler *c, int id) {
   return !cplan_marked_builtin(c, id) && facts_leave_builtin((Compiler *)c, id);
 }
 /* See call_plan.h. */
+int cplan_recv_all_own(Compiler *c, int id, const char *name) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || !name) return 0;
+  /* (an operator but `[]` runs the runtime's boxed one (sp_poly_add), which finds the method itself and answers a box) */
+  if (ispunct((unsigned char)name[0]) && name[0] != '_' && !sp_streq(name, "[]")) return 0;
+  /* (the facts track no nil: of a name nil answers too, its answer counts) */
+  if (core_method_vis("NilClass", name, 1, NULL) > 0) return 0;
+  if (cls_fact_may_hold_any_builtin(c, recv)) return 0;
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || s->n == 0 || cls_set_next(s, c->cls_fact_ncls - 1) >= 0) return 0;
+  for (int k = cls_set_next(s, -1); k >= 0; k = cls_set_next(s, k)) {
+    int mi = call_target(c, id, k, name, 0, NULL);
+    if (mi < 0 || c->scopes[mi].class_id < 0 || c->classes[c->scopes[mi].class_id].core_slot >= 0) return 0;
+  }
+  return 1;
+}
+/* See call_plan.h. */
 int cplan_builtin_call(const Compiler *c, int id) {
   return cplan_marked_builtin(c, id) || facts_leave_builtin((Compiler *)c, id);
 }
@@ -31310,9 +31327,9 @@ int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_
 static int cpoly_n_is_generic_default(const NodeTable *nt, int id, const char *name, int argc,
                                       const PolySpecialsN *ps, int splat_a,
                                       int *out_aref, int *out_aref2, int *out_fetch) {
-  int is_aref = sp_streq(name, "[]") && argc == 1 && splat_a < 0;
-  int is_aref2 = sp_streq(name, "[]") && argc == 2 && splat_a < 0;
-  int is_fetch = sp_streq(name, "fetch") && (argc == 1 || argc == 2) && splat_a < 0 &&
+  int is_aref = !ps->own && sp_streq(name, "[]") && argc == 1 && splat_a < 0;
+  int is_aref2 = !ps->own && sp_streq(name, "[]") && argc == 2 && splat_a < 0;
+  int is_fetch = !ps->own && sp_streq(name, "fetch") && (argc == 1 || argc == 2) && splat_a < 0 &&
                  nt_ref(nt, id, "block") < 0;
   if (out_aref) *out_aref = is_aref;
   if (out_aref2) *out_aref2 = is_aref2;
@@ -31324,6 +31341,7 @@ static int cpoly_n_is_generic_default(const NodeTable *nt, int id, const char *n
 
 static int cpoly_n_generic_special(Compiler *c, int id, const char *name, int argc,
                                    const PolySpecialsN *ps, int splat_a, TyKind ret) {
+  if (ps->own) return 0;   /* (no arm of a builtin: cplan_poly_own_only) */
   if (sp_streq(name, "replace") && argc == 1 && splat_a < 0 && ret == TY_POLY) return PB_ND_REPLACE;
   if (is_bounded_int_step(name) && argc == 1 && ps->pos_argc == 1 &&
       splat_a < 0 && nt_ref(c->nt, id, "block") < 0 && ret == TY_POLY)
@@ -31337,6 +31355,7 @@ static int cpoly_n_generic_special(Compiler *c, int id, const char *name, int ar
 
 static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind ret,
                           const TyKind *atmp_ty, const PolySpecialsN *ps, int splat_a, PolyPlan *p, int *cap) {
+  if (ps->own) { cpoly_family(p, cap, PB_ND_GENERIC); return; }
   int kwh = ps->kwh, plain = kwh < 0 && splat_a < 0;
   if (ps->index) cpoly_family(p, cap, PB_INDEX_CASES);
   if (sp_streq(name, "timeout=") && argc == 1 && plain) cpoly_family(p, cap, PB_IO_TIMEOUT);
@@ -31489,7 +31508,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
   }
   cpoly_cls_value_arms(c, id, name, pos_argc, pargs, ret, !is_setter_val, p, cap);
   if (full) {
-    int callable = is_call_or_yield(name);
+    int callable = is_call_or_yield(name) && !ps->own;
     /* (of any argument count: one past the channel's slots rides the call's
        wide store) */
     if (callable && ((!ps->has_splat_arg && (ps->kw_pos || kwh >= 0)) || splat_last))
@@ -31929,7 +31948,7 @@ int cplan_iter_arm_reopened(Compiler *c, int id, const char *name) {
 static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                                PolyPlan *p, int *cap) {
   int blk = nt_ref(c->nt, id, "block");
-  int live_blk = blk >= 0 && (resolve_forwarded_block(c, blk) >= 0 || g_cg.yield.proc_ref);
+  int live_blk = !ps->own && blk >= 0 && (resolve_forwarded_block(c, blk) >= 0 || g_cg.yield.proc_ref);
   if (live_blk && poly_enum_op_for(name)) cpoly_family(p, cap, PB_ENUM_PROC);
   if (live_blk && (sp_streq(name, "each_index") || sp_streq(name, "times") || is_str_each_iter(name)) &&
       !cplan_iter_arm_reopened(c, id, name))
@@ -31941,7 +31960,7 @@ static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const Poly
       cpoly_family(p, cap, PB_ENUM_PROC);
   }
   if (live_blk && sp_streq(name, "synchronize")) cpoly_family(p, cap, PB_SYNC);
-  if (is_call_or_yield(name)) cpoly_family(p, cap, PB_CALLABLE);
+  if (is_call_or_yield(name) && !ps->own) cpoly_family(p, cap, PB_CALLABLE);
   PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL, NULL };
   if (!cpoly_cls_value_arms(c, id, name, 0, &none, ret, 1, p, cap) && ps->cls_members)
     cpoly_family(p, cap, PB_CLS_MEMBERS);
@@ -32054,17 +32073,17 @@ static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int mode) {
       else cpoly_obj_default0(c, id, name, p->ret, p, &cap);
       return;
     }
-    cpoly_prearms0(c, id, name, &ps, p->ret, p, &cap);
+    if (!ps.own) cpoly_prearms0(c, id, name, &ps, p->ret, p, &cap);
     cpoly_prearms0_blk(c, id, name, &ps, p->ret, p, &cap);
-    cpoly_cases0(name, &ps, p, &cap);
-    if (cpoly_str_trial(c, id, name, 0, NULL, NULL, p->ret, p)) cpoly_trial(p, &cap, PT_STR);
-    if (p->ret == TY_POLY && nt_ref(c->nt, id, "block") < 0 && poly_container_read_p(name))
+    if (!ps.own) cpoly_cases0(name, &ps, p, &cap);
+    if (!ps.own && cpoly_str_trial(c, id, name, 0, NULL, NULL, p->ret, p)) cpoly_trial(p, &cap, PT_STR);
+    if (!ps.own && p->ret == TY_POLY && nt_ref(c->nt, id, "block") < 0 && poly_container_read_p(name))
       cpoly_trial(p, &cap, PT_CONTAINER);
     int n0 = p->n, split = cplan_root_split0(c, id, p->ret);
     if (split) { (void)cpoly_root_default_n(c, id, p->ret, 0, p, &cap); n0 = p->n; }
     else cpoly_obj_default0(c, id, name, p->ret, p, &cap);
     int n1 = p->n;
-    cpoly_defaults0(c, id, name, &ps, p->ret, p->n > n0, p, &cap);
+    if (!ps.own) cpoly_defaults0(c, id, name, &ps, p->ret, p->n > n0, p, &cap);
     /* a default written by now (the Object reopening's, a builtin one), or
        the builtin surface's, and the raise when it declines */
     int done = n1 > n0;
@@ -47238,6 +47257,13 @@ static void sp0_store(Compiler *c, const char *name, int blk, int ncand, int nca
   unsigned b = (sp_strhash(name) * 2u + (unsigned)blk) % 1024u;
   e->blk = blk; e->ncand = ncand; e->ncall_arm = ncall_arm; e->next = m->sp0.tab[b]; m->sp0.tab[b] = e;
 }
+/* See call_plan.h. */
+int cplan_poly_own_only(Compiler *c, int id, const char *name, int argc) {
+  TyKind ret = repr_as_ty(c, id);
+  if (!is_scalar_ret(ret) || ret == TY_POLY || call_is_setter_assign(c->nt, id)) return 0;
+  /* (an answer nothing recorded is one no arm may count on to fit) */
+  return cplan_builtin_default(c, id, name, argc, 0, 0) != ret && cplan_recv_all_own(c, id, name);
+}
 /* The pre-arms a zero-argument call on a boxed receiver takes ahead of its
    cls_id switch (PolySpecials0: a length, a class value's name or
    reflection, a predicate, an OpenStruct's member, a stream's rewind, a
@@ -47351,6 +47377,8 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
   s->io_rewind = is_io_rewind;
   s->poly_to_a = is_poly_to_a;
   s->poly_to_h = is_poly_to_h;
+  s->own = cplan_poly_own_only(c, id, name, 0);
+  if (s->own) { *s = (PolySpecials0){0}; s->own = 1; }
   s->ncand = ncand;
   s->ncall_arm = ncall_arm;
 }
@@ -47731,6 +47759,8 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
   s->cover = is_cover;
   s->gcdlcm = is_gcdlcm;
   s->ctryconv = is_ctryconv;
+  s->own = cplan_poly_own_only(c, id, name, argc);
+  if (s->own) { *s = (PolySpecialsN){0}; s->own = 1; s->str_arm = CP_STR_NONE; }
   s->has_splat_arg = has_splat_arg;
   s->kwh = kwh;
   s->pos_argc = pos_argc;

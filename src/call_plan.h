@@ -1193,6 +1193,15 @@ int cplan_builtin_call(const Compiler *c, int id);
 int cplan_marked_builtin(const Compiler *c, int id);
 /* ...or is one the class facts alone leave the builtin's? */
 int cplan_facts_builtin(const Compiler *c, int id);
+/* Does the program's own method answer `name` on every value call id's receiver can hold, but a nil that has no method
+   of the name? Then no builtin of the name has a say in the call's type, whatever it answers on its own class. No,
+   unless the class facts list every class the receiver may be, none of them a builtin, a class value or a class
+   without a def of the name; nor for a name nil answers (`to_r`, `class`), nor for an operator but `[]`. */
+int cplan_recv_all_own(Compiler *c, int id, const char *name);
+/* ...and is the call's type one the builtin of the name does not answer? Its boxed dispatch then has no arm of a
+   builtin: no value takes it, and its answer does not fit the slot. A box takes any answer, and a builtin that answers
+   the same type keeps its arm. */
+int cplan_poly_own_only(Compiler *c, int id, const char *name, int argc);
 /* Does a class of the program give `name` (at `argc`) an arm of a boxed
    receiver's dispatch, a def or a reader? Then a boxed call of it runs the
    dispatch, whose default arm keeps the builtin's answer for every other

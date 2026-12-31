@@ -2608,7 +2608,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     break;
   case OPK_EVEN_P:
   case OPK_ODD_P:
-    if (rt == TY_POLY && argc == 0 && repr_of(c, id).kind != RK_BOXED) {
+    if (rt == TY_POLY && argc == 0 && repr_of(c, id).kind != RK_BOXED && !cplan_recv_all_own(c, id, name)) {
       buf_puts(b, "sp_poly_parity_p("); emit_expr(c, recv, b);
       buf_printf(b, ", \"%s\", %d)", name, ok == OPK_ODD_P);
       return 1;

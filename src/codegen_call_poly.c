@@ -2885,6 +2885,8 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
                                      int argc, const int *argv, const int *atmp,
                                      const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
                                      int label, Buf *b) {
+  /* (a slot of the call's own type is checked below; a String's is boxed) */
+  if (ret == TY_POLY && cplan_poly_own_only(c, id, name, argc)) return 0;
   /* a bare puts or print of a splat (sbo_splat_output): each value through the object's write, as one without a splat */
   if (argc == 1 && atmp && ret == TY_POLY && tr >= 0 && nt_int(c->nt, id, "kernel_out", 0) &&
       nt_kind(c->nt, argv[0]) == NK_SplatNode) {
@@ -5769,7 +5771,7 @@ static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name
     size_t body = g_root_body;
     int sv_split = g_arm.root_split;
     g_arm.root_split = id + 1;
-    int done = emit_poly_defaults0(c, id, recv, name, ps, ret, tv, tr, 0, &rest);
+    int done = ps->own ? 0 : emit_poly_defaults0(c, id, recv, name, ps, ret, tv, tr, 0, &rest);
     emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, done, &rest);
     g_arm.root_split = sv_split;
     long at = switch_default_end(rest.p);
@@ -5854,22 +5856,22 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   buf_printf(b, "%s; ", tr_o ? oint_nil(ret) : is_scalar_ret(ret) ? default_value_from_compiler(c, ret) : "0");
   int pa_frame0 = g_plan_check ? pa_begin(id) : -1;
   int sv_csd0 = g_cg.fn.cls_tag_skip;
-  emit_poly_prearms0(c, id, name, &ps, ret, tv, tr, b);
+  if (!ps.own) emit_poly_prearms0(c, id, name, &ps, ret, tv, tr, b);
   emit_poly_prearms0_blk(c, id, name, &ps, ret, tv, tr, blk_tmp0, b);
-  emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
+  if (!ps.own) emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
   emit_poly_bigint_prearm(c, id, 0, &(PolyArgs){0}, blk_tmp0, ret, tv, tr, b);
   buf_puts(b, "switch ("); emit_poly_method_key(c, id, &pform, tv, name, b); buf_puts(b, ") {");
   if (g_plan_check) { pa_resume(pa_frame0); pa_flags(form); }
   emit_poly_user_arms0(c, id, name, argc, ret, tv, tr, blk_tmp0, &pform, b);
   emit_poly_enum_includer_arms0(c, id, name, ret, tv, tr, blk_tmp0, &pform, b);
   if (g_plan_check) pa_resume(pa_frame0);
-  emit_poly_cases0(c, id, recv, name, &ps, ret, tv, tr, b);
+  if (!ps.own) emit_poly_cases0(c, id, recv, name, &ps, ret, tv, tr, b);
   if (g_plan_check) pa_resume(pa_frame0);
   g_pd_extra = 0;
   if (!emit_poly_root_split0(c, id, recv, name, &ps, ret, tv, tr, blk_tmp0, b)) {
     int obj_default_done = emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &blk_tmp0, b);
     if (g_plan_check) pa_resume(pa_frame0);
-    obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
+    if (!ps.own) obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
     if (g_plan_check) pa_resume(pa_frame0);
     emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, obj_default_done, b);
   }
@@ -6249,7 +6251,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     buf_puts(b, "; ");
   }
   ptemps.kwh_tmp = emit_poly_callable_kwh_decl(c, name, &ps, &ptemps, &D.kw, b);
-  emit_poly_prearms_n(c, id, name, &ps, &ptemps, &D.kw, b);
+  if (!ps.own) emit_poly_prearms_n(c, id, name, &ps, &ptemps, &D.kw, b);
   int sv_csd2 = g_cg.fn.cls_tag_skip;
   emit_poly_prearms_n_blk(c, id, name, &ps, &ptemps, D.atmp, D.atmp_ty, &D.kw, D.htmp,
                           D.is_setter_val, D.splat_a, D.splat_last, D.stk, blk_tmp2, b);
@@ -6294,7 +6296,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   int is_fetch_arm = is_fetch_name(name) && (argc == 1 || argc == 2) && D.splat_a < 0 &&
                      nt_ref(nt, id, "block") < 0;
   if (g_plan_check) pa_resume(pa_frame);
-  emit_poly_cases_n(c, id, name, &ps, &ptemps, &D.kw, D.splat_a, is_aref, is_fetch_arm, b);
+  if (!ps.own) emit_poly_cases_n(c, id, name, &ps, &ptemps, &D.kw, D.splat_a, is_aref, is_fetch_arm, b);
   if (g_plan_check) pa_resume(pa_frame);
   emit_poly_defaults_n(c, id, recv, name, &ps, &ptemps, &D.kw, D.splat_a, is_aref, is_aref2, is_fetch_arm,
                        blk_tmp2, D.is_setter_val, b);

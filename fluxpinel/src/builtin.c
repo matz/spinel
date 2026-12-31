@@ -1097,6 +1097,11 @@ static inline int fx_fast_obj(sp_RbVal r, int bit) {
   return !(fx_fast_off & bit) && !(SP_UNLIKELY(fx_fast_singletons) && fx_singleton_of(r, 0));
 }
 
+static inline int fx_plain_array(sp_RbVal r) {
+  return r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_POLY_ARRAY && r.v.p && r.v.p != fx_lp.key &&
+         !fx_fast_dirty && fx_fast_obj(r, FX_FAST_ARY) && !fx_bsub_tail(r) && fx_kernel_bsub(r) < 0;
+}
+
 /* The commonest calls, answered before the name walks the chain of
    fx_builtin_call:
    - the operators of two Integers or two Floats, and Integer#[]

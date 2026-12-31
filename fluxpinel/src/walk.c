@@ -4699,6 +4699,8 @@ static sp_RbVal fx_call_op_write(FxFrame *f, const pm_call_operator_write_node_t
   return nv;
 }
 
+static inline int fx_plain_array(sp_RbVal r);   /* builtin.c */
+
 static sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node_t *n) {
   SP_GC_SAVE();
   if (n->block) fx_unsupported((const pm_node_t *)n, "block");
@@ -4714,12 +4716,23 @@ static sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node
     aset = sp_sym_intern("[]=");
   }
   sp_RbVal cur;
-  if (!fx_fast_call(recv, aref, argc, argv, &cur)) cur = fx_send(recv, "[]", argc, argv);
+  int plain = argc == 1 && argv[0].tag == SP_TAG_INT && fx_plain_array(recv);
+  if (plain) cur = sp_PolyArray_get(recv.v.p, argv[0].v.i);
+  else if (!fx_fast_call(recv, aref, argc, argv, &cur)) cur = fx_send(recv, "[]", argc, argv);
   SP_GC_ROOT_RBVAL(cur);
   sp_RbVal v = fx_eval(f, n->value);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   argv[argc] = fx_op(cur, n->binary_operator, v);
   _sp_gc_root_push((void **)((uintptr_t)&argv[argc] | (uintptr_t)1));
+  /* The right hand side or the operator can freeze the Array or change []=. */
+  if (plain && fx_plain_array(recv)) {
+    sp_PolyArray *a = recv.v.p;
+    sp_int i = argv[0].v.i;
+    if (i >= 0 && i < a->len && !a->frozen && !sp_gc_is_frozen(a)) {
+      sp_PolyArray_set(a, i, argv[1]);
+      return argv[1];
+    }
+  }
   sp_RbVal set;
   if (!fx_fast_call(recv, aset, argc + 1, argv, &set)) fx_send(recv, "[]=", argc + 1, argv);
   return argv[argc];

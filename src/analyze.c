@@ -20489,6 +20489,51 @@ static int desugar_string_upto(Compiler *c) {
   return changed;
 }
 
+/* A call that stops at the first item it finds, on a lazy chain over a value known only at run time: no arm takes an
+   Enumerator there, and the chain's to_a would run one that does not end. The stage and the `first` the pipeline fuses
+   stop at the same item:
+     lz.find { }  ->  lz.select { }.first
+     lz.none? { } ->  lz.select { }.first(1).empty?      lz.any? { } ->  !lz.select { }.first(1).empty?
+     lz.all? { }  ->  lz.reject { }.first(1).empty?      lz.one? { } ->  lz.select { }.first(2).size == 1 */
+static int desugar_boxed_lazy_search(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const NAMES[] = { "find", "detect", "any?", "all?", "none?", "one?", NULL };
+  if (an_calls_named_first(c, "lazy") < 0) return 0;
+  int changed = 0;
+  int *calls, ncalls = an_calls_named_any(c, NAMES, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || nt_ref(nt, id, "arguments") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), src = recv >= 0 ? lazy_resolve_chain(c, recv) : -1;
+    /* (a block that breaks leaves the call: a stage's cannot) */
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) >= 0) continue;
+    if (src < 0 || !chain_is_lazy_valued(c, src)) continue;
+    while (src >= 0 && !(nt_name_is(nt, src, SYM_LAZY) && nt_ref(nt, src, "block") < 0)) src = lazy_resolve_chain(c, nt_ref(nt, src, "receiver"));
+    if (src < 0) continue;
+    /* (an Enumerator's too: a method that answers one or something else is typed the one until its other value is) */
+    TyKind st = infer_type(c, nt_ref(nt, src, "receiver"));
+    if (st != TY_POLY && st != TY_ENUMERATOR) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int find = is_find_alias(nm), one = sp_streq(nm, "one?"), any = sp_streq(nm, "any?");
+    int stage = an_interpose_recv_call(c, id, sp_streq(nm, "all?") ? "reject" : "select", -1);
+    if (stage < 0) continue;
+    nt_node_set_ref(nt, stage, "block", blk);
+    nt_node_set_ref(nt, id, "block", -1);
+    if (find) nt_node_set_str(nt, id, "name", "first");
+    else {
+      int base = nt->count;
+      an_interpose_recv_call(c, id, "first", te_args1(nt, nt_new_int(nt, one ? 2 : 1)));
+      if (one || any) an_interpose_recv_call(c, id, one ? "size" : "empty?", -1);
+      if (one) nt_node_set_ref(nt, id, "arguments", te_args1(nt, nt_new_int(nt, 1)));
+      nt_node_set_str(nt, id, "name", one ? "==" : any ? "!" : "empty?");
+      comp_grow_node_arrays(c);
+      comp_stamp_scope_from(c, base, id);
+    }
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
 static int desugar_lazy_terminal(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const TERMS[] = {
@@ -38902,6 +38947,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_rangesub_splat, ANPF_NONE),  /* *r of a Range subclass instance -> *r.to_a */
   FP_MUT(desugar_for_enumerable, ANPF_NONE),  /* for x in obj -> for x in obj.__enum_to_a */
   FP_MUT(desugar_lazy_nilable_local, ANPF_NONE),  /* e = a.lazy.map{}; e = nil if c; e.first -> a flag for the nil */
+  FP_MUT(desugar_boxed_lazy_search, ANPF_NONE),  /* lz.find { } -> lz.select { }.first, over a boxed value */
   FP_TREE(desugar_lazy_terminal),  /* lz.sum -> lz.to_a.sum */
   FP_MUT(desugar_string_upto, ANPF_NONE),  /* "a".upto("c") -> ("a".."c").each */
   FP_TREE(desugar_file_stat_new),  /* File::Stat.new(p) -> File.stat(p) */

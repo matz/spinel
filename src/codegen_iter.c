@@ -8696,21 +8696,22 @@ static void emit_stream_block(Compiler *c, int id, int recv, int block, int ewi_
                               int te, int tv, int ti2, int tbv, Buf *b, int indent) {
   Scope *bsc = comp_scope_of(c, block);
   int body = nt_ref(c->nt, block, "body");
-  /* one parameter binds the element; two autosplat an array element,
-     or for each_with_index take the element and its index */
-  const char *qs[2] = { block_param_name(c, block, 0), block_param_name(c, block, 1) };
+  /* one parameter binds the element; two or more autosplat an array element,
+     or two take each_with_index's element and its index */
+  const char *q1 = block_param_name(c, block, 1);
   /* a lone `|x|` / `|*r|` over an Enumerator yielding two values
      (desugar's enum_hop_yield_view) */
   const char *view = ewi_walk ? NULL : nt_str(c->nt, recv, "enum_yield_view");
   int enum_item_step = 0, enum_empty_tmp = 0;
-  if (!ewi_walk && !qs[1] && !view && builtin_yield_self_pair(c, id, &enum_item_step) == TY_ENUMERATOR && enum_item_step) {
+  if (!ewi_walk && !q1 && !view && builtin_yield_self_pair(c, id, &enum_item_step) == TY_ENUMERATOR && enum_item_step) {
     enum_empty_tmp = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", enum_empty_tmp, tv);
   }
-  for (int k = 0; k < 2; k++) {
-    if (!qs[k]) continue;
-    LocalVar *lvq = bsc ? scope_local(bsc, qs[k]) : NULL;
+  for (int k = 0; k < 2 || !ewi_walk; k++) {
+    const char *q = block_param_name(c, block, k);
+    if (!q && k > 1) break;
+    LocalVar *lvq = bsc && q ? scope_local(bsc, q) : NULL;
     if (!lvq) continue;
     char vx[128];
     if (view && sp_streq(view, "first"))
@@ -8718,13 +8719,13 @@ static void emit_stream_block(Compiler *c, int id, int recv, int block, int ewi_
     else if (view)
       snprintf(vx, sizeof vx, "sp_box_poly_array(sp_yielded_args(_t%d->yields_pair, _t%d))", te, tv);
     else if (ewi_walk && k == 1) snprintf(vx, sizeof vx, "sp_box_int(_t%d - 1)", ti2);
-    else if (qs[1] && !ewi_walk) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, %d)", tv, k);
+    else if (q1 && !ewi_walk) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, %d)", tv, k);
     else if (enum_empty_tmp > 0 && k == 0)
       snprintf(vx, sizeof vx, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d->yields_pair, _t%d))",
                enum_empty_tmp, te, tv);
     else snprintf(vx, sizeof vx, "_t%d", tv);
     emit_indent(b, indent);
-    buf_printf(b, "lv_%s = ", iter_rename_block_local(c->nt, block, qs[k]));
+    buf_printf(b, "lv_%s = ", iter_rename_block_local(c->nt, block, q));
     if (ty_is_untyped(lvq->type)) buf_puts(b, vx);
     /* (a parameter the block may set to nil, `i = nil if c`, is held as the oint) */
     else if (slot_is_oint(lvq)) emit_unbox_nilable_repr(c, repr_of_slot(c, lvq), vx, b);

@@ -40605,6 +40605,11 @@ static int cdef_other_class_side_unreached(Compiler *c, const NodeTable *nt, con
   }
   return 1;
 }
+/* Is class statement cls one of a class of the program's, no core class it reopens? */
+static int cdef_own_class(const NodeTable *nt, int cls) {
+  const char *k = class_def_is_class(nt, cls) ? class_def_name(nt, cls) : NULL;
+  return k && !is_builtin_class_name(k);
+}
 /* Does a method other than the defs of group g (ng of them, g[0] its first) answer base where none of them ran?
    bad: the lowering makes no dispatcher of them, or the question is not a lone def's (the method_missing hook's rule) */
 static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g, int ng, const char *base, int bad) {
@@ -40624,7 +40629,7 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
      a module's keeps the dispatcher, which answers Kernel's false there) */
   if (g0->cm && g0->cls >= 0 && class_def_is_class(nt, g0->cls) && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
-         (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
+         (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || (bop_kernel_fn_passed_on(base) && cdef_own_class(nt, g0->cls)) || is_initialize_name(base) ||
                                       (!bad && cplan_mm_hook_def(base, g0->cm)) || cdef_builtin_reopen_answers(c, g0->cls, base)));
 }
 /* Forms the groups of v into c->cond_groups, which takes v, and decides which the lowering leaves to the load
@@ -69063,13 +69068,46 @@ static int btc_asks_self(const NodeTable *nt, int n) {
   for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) if (btc_asks_self(nt, ch)) return 1;
   return 0;
 }
-static int btc_core_asked(HdCtx *h, const int *b, int n, int runs, int body, int f, int list, int st, int self) {
+/* Has class full no builtin above it but Object: each class statement of it, and of the classes above, names a class of
+   the program or Object? */
+static int btc_plain_class(HdCtx *h, const char *full) {
+  const NodeTable *nt = h->nt;
+  for (int d = 0; full && d < 32; d++) {
+    const char *up = NULL;
+    int seen = 0;
+    for (int id = 0; id < h->n0; id++) {
+      if (!h->qn[id] || !sp_streq(h->qn[id], full)) continue;
+      if (nt_kind(nt, id) != NK_ClassNode) return 0;
+      seen = 1;
+      int s = nt_ref(nt, id, "superclass");
+      if (s < 0 || (nt_kind(nt, s) == NK_ConstantReadNode && is_object_base_name(nt_str(nt, s, "name")) && !is_basic_object_name(nt_str(nt, s, "name")))) continue;
+      if (!nt_is_const_ref_kind(nt_kind(nt, s)) || !(up = hd_class_named(h, s)) || is_builtin_class_name(up)) return 0;
+    }
+    if (!seen) return 0;
+    full = up;
+  }
+  return !full;
+}
+/* Does a def of core name nm on class full take effect from where it runs: the calls and the readers ask the version cells
+   (elab_core_name_followed)? Not a name of Enumerable or Comparable in a program that names the module as an argument. */
+static int btc_core_followed(HdCtx *h, const char *full, const char *nm) {
+  const NodeTable *nt = h->nt;
+  static const char *const mods[] = { "Enumerable", "Comparable" };
+  if (!elab_core_name_followed(h->c, nm) || !btc_plain_class(h, full)) return 0;
+  for (int m = 0; m < 2; m++)
+    if (core_method_vis(mods[m], nm, 0, NULL) > 0)
+      NT_FOREACH_KIND(nt, NK_ConstantReadNode, id)
+        if (hd_named(nt, id, mods[m]) && nt_kind(nt, h->parent[id]) == NK_ArgumentsNode) return 0;
+  return 1;
+}
+static int btc_core_asked(HdCtx *h, const char *full, const int *b, int n, int runs, int body, int f, int list, int st, int self) {
   const NodeTable *nt = h->nt;
   int core = 0, m = 0;
   for (int i = 0; i < n; i++) {
     int an = 0; const int *av = btc_vis_word(nt, b[i]) ? nt_call_args(nt, b[i], &an) : NULL;
     int d = an == 1 ? av[0] : b[i];
-    core |= nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && core_method_name_any(nt_str(nt, d, "name"));
+    core |= nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && core_method_name_any(nt_str(nt, d, "name")) &&
+            !btc_core_followed(h, full, nt_str(nt, d, "name"));
   }
   if (!core) return 0;
   if (runs > 1 || !self || nt_kind(nt, f) == NK_ProgramNode || program_defines_name(nt, h->n0, "inherited") || btc_asks_self(nt, body)) return 1;
@@ -69115,7 +69153,7 @@ static int btc_site(HdCtx *h, int id, int serial) {
   if (!n || n > BTC_STMTS || !btc_block_ok(nt, in, 0, &def) || !def) return 0;
   memcpy(bs, v, sizeof(int) * (size_t)n);
   int runs = btc_runs(nt, bs, n, run);
-  if (!runs || btc_core_asked(h, bs, n, runs, body, f, list, st, self)) return 0;
+  if (!runs || btc_core_asked(h, full, bs, n, runs, body, f, list, st, self)) return 0;
   char text[1400], b[64];
   snprintf(b, sizeof b, "__spinel_btb_%d", serial);
   snprintf(text, sizeof text, "def %s.%s = ::%s.%s", top ? full : "self", b, full, b);

@@ -8908,6 +8908,11 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
         o = lr_most(o, a);
       }
       else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier)) {
+        /* (nor does one a body makes, whose own body defines nothing: whether or not it is made yet, a call of it
+           defines no method, `def inspect = "x"` in a method the walk has not reached) */
+        if (p.region < 0 && nt_kind(c->nt, d[i].node) == NK_DefNode &&
+            !lr_body_defines_as(c, d[i].node, direct, depth + 1, r->watch ? r->watch_ahead_key[direct != 0] : lr_ask_key(r, direct ? 3 : 2)))
+          continue;
         if (r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
         return LR_OPAQUE_DEFINES;
       }
@@ -14641,7 +14646,7 @@ static int lr_class_plain_for(Compiler *c, int a, const char *name) {
   const ClassInfo *ci = &c->classes[a];
   return !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data && class_builtin_parent(c, a) == -116 &&
          !((core_method_vis("Comparable", name, 0, NULL) > 0 && (!is_eqeq_name(name) || class_is_comparable(c, a))) ||
-           core_method_vis("Enumerable", name, 0, NULL) > 0);
+           (core_method_vis("Enumerable", name, 0, NULL) > 0 && an_enum_reaches(c, a)));
 }
 /* Is every place module mod is mixed into a plain class (lr_class_plain_for), or a module mixed in only so in turn:
    an include or prepend the record holds, of mod's constant, in a program whose every include, prepend and extend
@@ -14729,6 +14734,26 @@ static int lr_code_ahead_of(Compiler *c, int cls, const LrDef *d) {
 static int lr_class_reader(const char *name, int mod) {
   return bop_class_answers(name, 0, 0) || bop_class_reader(name, 0) || bop_class_reader(name, 1) || (!mod && sp_streq(name, "superclass"));
 }
+/* Does the entry of a def of `name`, a method every object has, answer a call with the object's own where the def has
+   not run? Not to_s and inspect (VK_TEXT). Nor a writer of an ivar by its name, instance_variable_set and
+   remove_instance_variable: the entry's else arm writes the ivar with no presence flag, ivs_dyn_set_user. Nor
+   respond_to? where the program defines a respond_to_missing?, which the else arm does not ask */
+static int lr_object_name_followed(Compiler *c, const char *name) {
+  if (is_to_s_name(name) || is_inspect_name(name)) return 0;
+  if (is_ivar_reflection_name(name) && !sp_streq(name, "instance_variables") && !sp_streq(name, "instance_variable_get") &&
+      !sp_streq(name, "instance_variable_defined?")) return 0;
+  if (is_method_presence_query(name) && an_user_defines_method(c, RESPOND_TO_MISSING_NAME)) return 0;
+  return builtin_object_method_known(name) && object_public_method_name(name) && !object_self_call_unanswered(name) &&
+         !bop_kernel_answers(name, -1, 0) && !is_send_family(name) && !is_instance_eval_family(name) && !is_enumerator_maker(name) &&
+         !sp_streq(name, "singleton_class");
+}
+/* ...or of a private Kernel function's name, with the function (ver_kernel_fn_else)? */
+static int lr_kernel_name_followed(const char *name) { return kernel_private_method(name) && !is_method_missing_name(name) && !method_name_implicitly_invoked(name); }
+/* See analyze.h. */
+int elab_core_name_followed(Compiler *c, const char *name) {
+  return !is_object_method_name(name) || is_to_s_name(name) || is_inspect_name(name) || lr_object_name_followed(c, name) ||
+         (lr_kernel_name_followed(name) && (bop_kernel_fn_passed_on(name) || bop_kernel_answers(name, -1, 0) || sp_streq(name, "test")));
+}
 enum { LR_ASK_SUPER = 2 };   /* (*maker: asked of a super alone, no call or reader of the name) */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
@@ -14796,25 +14821,14 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
        the program's can show an instance, elab_accessor_first: its later versions keep the cells a call reads) */
     if ((is_to_s_name(x->name) || is_inspect_name(x->name) || ((is_exception_message(x->name) || exc_own_method_name(x->name, -1)) && class_is_exc_subclass(c, h->a))) &&
         !c->classes[h->a].is_builtin_const &&
-        (fv->may || !elab_accessor_first(c, fv->node, x->name, h->a)))
+        (fv->may || fv->body || fv->unplaced || !elab_accessor_first(c, fv->node, x->name, h->a)))
       return 1;
     int plain = lr_class_plain_for(c, h->a, x->name);
     if (plain) {
       if (!is_object_method_name(x->name)) return 1;
-      /* (not to_s and inspect, which the rule above decides. Nor a
-         writer of an ivar by its name, instance_variable_set and remove_instance_variable: the entry's else arm writes
-         the ivar with no presence flag, ivs_dyn_set_user. Nor respond_to? where the program defines a
-         respond_to_missing?, which the else arm does not ask) */
-      int ivar_writer = is_ivar_reflection_name(x->name) && !sp_streq(x->name, "instance_variables") &&
-                        !sp_streq(x->name, "instance_variable_get") && !sp_streq(x->name, "instance_variable_defined?");
-      int asks_missing = is_method_presence_query(x->name) && an_user_defines_method(c, RESPOND_TO_MISSING_NAME);
-      int implied_kept = method_name_implicitly_invoked(x->name) && (is_to_s_name(x->name) || is_inspect_name(x->name));
-      if (!implied_kept && !ivar_writer && !asks_missing &&
-          builtin_object_method_known(x->name) &&
-          object_public_method_name(x->name) && !object_self_call_unanswered(x->name) &&
-          !bop_kernel_answers(x->name, -1, 0) && !is_send_family(x->name) &&
-          !is_instance_eval_family(x->name) && !is_enumerator_maker(x->name) &&
-          !sp_streq(x->name, "singleton_class") && !class_is_blank_slate(c, h->a)) {
+      /* (not to_s and inspect, which the rule above decides) */
+      if (lr_object_name_followed(c, x->name) || lr_kernel_name_followed(x->name)) {
+        if (!kernel_private_method(x->name) && class_is_blank_slate(c, h->a)) return 0;
         for (int j = 0; j < h->n; j++)
           if (h->v[j].body || h->v[j].may || h->v[j].unplaced) return 1;
         /* (and a plain def a call may run ahead of: the builtin's answers there, ver_named_kind; not one made before any
@@ -14828,6 +14842,10 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
      them before the def, as on the class's own history, lr_mod_includers_plain) */
   if (h->a >= 0 && comp_class_is_module(c, &c->classes[h->a]) && !is_object_method_name(x->name) &&
       builtin_instance_name_known(x->name) && lr_mod_includers_plain(c, h->a, x->name, 0))
+    return 1;
+  /* (...and one of Object's or a private Kernel function's, of a def a method's body makes) */
+  if (h->a >= 0 && comp_class_is_module(c, &c->classes[h->a]) && fv->body && is_object_method_name(x->name) &&
+      !is_to_s_name(x->name) && !is_inspect_name(x->name) && elab_core_name_followed(c, x->name) && lr_mod_includers_plain(c, h->a, x->name, 0))
     return 1;
   return !(is_object_method_name(x->name) || builtin_instance_name_known(x->name));
 }

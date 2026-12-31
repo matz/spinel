@@ -1203,6 +1203,9 @@ unsigned long elab_mixin_gen(Compiler *c);
    first such question found them (analyze_elab.c): 1 when the frame is in,
    until elab_plan_leave; 0 for a node it cannot place */
 int elab_plan_enter(Compiler *c, int id);
+/* Does a call of `name` on an instance of a class with no builtin above it but Object tell whether the program's def of
+   it has run, whatever the core answers for the name before (the late histories, lr_late_asked)? */
+int elab_core_name_followed(Compiler *c, const char *name);
 int elab_accessor_first(Compiler *c, int node, const char *name, int cls);
 unsigned long elab_hgen(Compiler *c);   /* bumped by every change to the histories and the mixins */
 /* The state of the record an answer read through it is of, for a memo kept

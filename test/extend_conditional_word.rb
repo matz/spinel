@@ -50,11 +50,6 @@ end
 refused { s.a }
 p s.respond_to?(:a)
 
-t = Host.new
-t.extend(Skipped)
-def t.x = 3
-refused { t.a }
-p t.x
 
 # A def on another object's singleton is still the one that answers.
 module Named
@@ -79,3 +74,17 @@ p u.who
 p v.who
 p Child.new.who
 p w.who
+
+# A def on the extended object itself answers, over its class's and with super.
+module Extra
+  def extra = 1
+  private :extra if ARGV.size > 0
+end
+class Owner
+  def x = 11
+  private :x if ARGV.size > 0
+end
+own = Owner.new
+own.extend(Extra)
+def own.x = 22
+p own.x

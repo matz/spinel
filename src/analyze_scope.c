@@ -7621,6 +7621,20 @@ static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, i
    those links' includes once every singleton def is filed (sg_note_extends). */
 typedef struct { int cls, mod, node, arg; } SgExtend;
 static struct { SgExtend *v; int n, cap; } g_sg_ext;
+/* The singleton links a `def obj.m`, a define_singleton_method or a `class << obj` body puts anything of its own on,
+   past the modules it includes: the record is told of none of it. */
+static struct { int *v; int n, cap; } g_sg_own;
+
+static void sg_own_link(const NodeTable *nt, int id, int cls, int is_scls) {
+  int bn = 0, own = !is_scls;
+  int body = is_scls ? nt_ref(nt, id, "body") : -1;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int k = 0; k < bn && !own; k++) own = !nt_int(nt, bb[k], "sg_included", 0);
+  if (is_scls && body >= 0 && !bb) own = 1;
+  if (!own) return;
+  SP_VEC_ENSURE(g_sg_own.v, g_sg_own.cap, g_sg_own.n + 1, 8);
+  g_sg_own.v[g_sg_own.n++] = cls;
+}
 
 static void sg_extend_pending(int cls, int mod, int node, int arg) {
   SP_VEC_ENSURE(g_sg_ext.v, g_sg_ext.cap, g_sg_ext.n + 1, 8);
@@ -7643,45 +7657,23 @@ static int sg_link_root(const Compiler *c, int k) {
   return k;
 }
 
-/* Is a method of module mod also a def of a singleton link over class root? The record holds no singleton def, so
-   it would answer the module's version for it. */
-static int sg_module_name_redefined(Compiler *c, int mod, int root) {
-  for (int s = 1; s < c->nscopes; s++) {
-    const Scope *d = &c->scopes[s];
-    if (d->class_id < 0 || d->is_cmethod || !d->name || d->origin_module_ci || !c->classes[d->class_id].is_singleton_of ||
-        sg_link_root(c, d->class_id) != root) continue;
-    int in_mod = comp_method_in_class(c, mod, d->name);
-    if (in_mod >= 0) return 1;
-  }
-  return 0;
-}
-
-/* Does singleton class k have a def of its own, not a module's copy? */
-static int sg_link_has_def(const Compiler *c, int k) {
-  for (int s = 1; s < c->nscopes; s++)
-    if (c->scopes[s].class_id == k && !c->scopes[s].origin_module_ci) return 1;
-  return 0;
-}
-
-/* Do the pending extends over class root leave a method's visibility to the run, with no singleton def over a
-   module method's name? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
+/* Do the pending extends over class root leave a method's visibility to the run, with nothing of its own on any of
+   those objects' links? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
    1 no, 2 yes). */
 static int sg_root_takes_record(Compiler *c, int root, const int *roots, signed char *vis) {
-  int unsure = 0;
-  for (int j = 0; j < g_sg_ext.n && !unsure; j++) {
+  for (int j = 0; j < g_sg_own.n; j++)
+    if (sg_link_root(c, g_sg_own.v[j]) == root) return 0;
+  for (int j = 0; j < g_sg_ext.n; j++) {
     int mod = g_sg_ext.v[j].mod;
     if (roots[j] != root) continue;
     if (!vis[mod]) vis[mod] = sg_module_vis_unsure(c, mod) ? 2 : 1;
-    unsure = vis[mod] == 2;
+    if (vis[mod] == 2) return 1;
   }
-  if (!unsure) return 0;
-  for (int j = 0; j < g_sg_ext.n; j++)
-    if (roots[j] == root && sg_module_name_redefined(c, g_sg_ext.v[j].mod, root)) return 0;
-  return 1;
+  return 0;
 }
 
 /* Hand the record the pending extends of each object whose modules leave a visibility to the run, so a call reads
-   the cells their words write. An object with a singleton def over a module's name, or a program that removes or
+   the cells their words write. An object with anything of its own on a singleton link, or a program that removes or
    undefines methods, keeps the static table's answer. Each class's objects are asked about once: asked per extend,
    N of them cost N*N scans of the scopes. */
 static void sg_note_extends(Compiler *c) {
@@ -7700,10 +7692,10 @@ static void sg_note_extends(Compiler *c) {
       elab_note_singleton_extend(c, g_sg_ext.v[i].cls, g_sg_ext.v[i].mod, g_sg_ext.v[i].node, g_sg_ext.v[i].arg);
       noted = 1;
     }
-    /* (a link of those objects with no def of its own, a `class << o; include M` body's, is read through to reach the
-       noted ones; one with a def stays not held, as every other singleton class does) */
+    /* (a `class << o; include M` body's own link is read through to reach the noted ones; every other singleton
+       class stays not held) */
     for (int k = 0; noted && k < c->nclasses; k++)
-      if (c->classes[k].is_singleton_of > 0 && takes[sg_link_root(c, k)] == 2 && !sg_link_has_def(c, k))
+      if (c->classes[k].is_singleton_of > 0 && takes[sg_link_root(c, k)] == 2)
         elab_hold_singleton(c, k);
     free(roots);
     free(vis);
@@ -7712,6 +7704,9 @@ static void sg_note_extends(Compiler *c) {
   free(g_sg_ext.v);
   g_sg_ext.v = NULL;
   g_sg_ext.n = g_sg_ext.cap = 0;
+  free(g_sg_own.v);
+  g_sg_own.v = NULL;
+  g_sg_own.n = g_sg_own.cap = 0;
 }
 
 /* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */
@@ -8471,6 +8466,7 @@ void register_singleton_defs(Compiler *c) {
     else newci = curci >= 0 && sg_replaces(c, id, wnode, curci, is_dsm, is_scls)
                ? sg_chain_link(c, &m, wnode, parent_ci) : sg_get_or_make(c, &m, wnode, parent_ci);
     sg_mark_activation(nt, id, newci);
+    sg_own_link(nt, id, newci, is_scls);
     /* reattach every DefNode in a singleton-class body, or the scope of a def
        or a dsm. The generic walk already created each as a (receiverless)
        scope; only class_id/is_cmethod need flipping, exactly like def obj.m. */

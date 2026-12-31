@@ -727,6 +727,7 @@ VALUE rb_ary_each(VALUE ary) {
     return ary;
 }
 VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
+void rb_gc(void) { sp_gc_collect_request(); }
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;
 static size_t permanent_n,permanent_cap;

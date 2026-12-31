@@ -21,13 +21,13 @@ class Date
   # {Formats for Dates and Times}[rdoc-ref:language/strftime_formatting.rdoc].
   def strftime(format = DEFAULT_STRFTIME_FMT)
     if format.equal?(DEFAULT_STRFTIME_FMT)
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       result = fast_ymd.force_encoding(Encoding::US_ASCII)
       fmt = DEFAULT_STRFTIME_FMT
     else
       fmt = Date.__send__(:to_string_value, format)
       if fmt == YMD_FMT
-        internal_civil unless @year
+        internal_civil unless @__sp_year
         result = fast_ymd.force_encoding(Encoding::US_ASCII)
       else
         result = internal_strftime(fmt).force_encoding(fmt.encoding)
@@ -51,28 +51,28 @@ class Date
     # Fast path for common format strings (whole-string match)
     case fmt
     when '%Y-%m-%d', '%F'
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       return fast_ymd
     when '%H:%M:%S', '%T', '%X'
       # +: this becomes the result string, which #strftime force_encodes in
       # place, so it must be mutable (strftime_hms may be a frozen literal).
       return +strftime_hms
     when '%m/%d/%y', '%D', '%x'
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       pad2 = Date.__send__(:sp_pad2)
-      return "#{pad2[@month]}/#{pad2[@day]}/#{pad2[@year % 100]}"
+      return "#{pad2[@__sp_month]}/#{pad2[@__sp_day]}/#{pad2[@__sp_year % 100]}"
     when '%Y-%m-%dT%H:%M:%S%z'
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       return "#{fast_ymd}T#{strftime_hms}#{strftime_zoff}"
     when '%a %b %e %H:%M:%S %Y', '%c'
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       return fmt_asctime_str
     when '%A, %B %d, %Y'
-      internal_civil unless @year
-      w = (@jd + 1) % 7
-      y = @year
+      internal_civil unless @__sp_year
+      w = (@__sp_jd + 1) % 7
+      y = @__sp_year
       y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
-      return "#{DAYNAMES[w]}, #{MONTHNAMES[@month]} #{Date.__send__(:sp_pad2)[@day]}, #{y_s}"
+      return "#{DAYNAMES[w]}, #{MONTHNAMES[@__sp_month]} #{Date.__send__(:sp_pad2)[@__sp_day]}, #{y_s}"
     end
 
     result = +''.encode(fmt.encoding)
@@ -204,20 +204,20 @@ class Date
 
   # Format "%a %b %e %H:%M:%S %Y" directly (used by %c expansion and asctime)
   def fmt_asctime_str
-    w = (@jd + 1) % 7
-    d = @day
+    w = (@__sp_jd + 1) % 7
+    d = @__sp_day
     d_s = d < 10 ? " #{d}" : d.to_s
-    y = @year
+    y = @__sp_year
     y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
-    "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} #{strftime_hms} #{y_s}"
+    "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@__sp_month]} #{d_s} #{strftime_hms} #{y_s}"
   end
 
   # Inline fast path for common specs with default formatting (no flags/width)
   def fast_spec(spec)
     case spec
     when 89  # 'Y'
-      internal_civil unless @year
-      y = @year
+      internal_civil unless @__sp_year
+      y = @__sp_year
       if y >= 1000
         y.to_s
       elsif y >= 0
@@ -226,14 +226,14 @@ class Date
         format('-%04d', -y)
       end
     when 109 # 'm'
-      internal_civil unless @year
-      Date.__send__(:sp_pad2)[@month]
+      internal_civil unless @__sp_year
+      Date.__send__(:sp_pad2)[@__sp_month]
     when 100 # 'd'
-      internal_civil unless @year
-      Date.__send__(:sp_pad2)[@day]
+      internal_civil unless @__sp_year
+      Date.__send__(:sp_pad2)[@__sp_day]
     when 101 # 'e'
-      internal_civil unless @year
-      d = @day
+      internal_civil unless @__sp_year
+      d = @__sp_day
       d < 10 ? " #{d}" : d.to_s
     when 72  # 'H'
       Date.__send__(:sp_pad2)[internal_hour]
@@ -242,15 +242,15 @@ class Date
     when 83  # 'S'
       Date.__send__(:sp_pad2)[internal_sec]
     when 97  # 'a'
-      ABBR_DAYNAMES[(@jd + 1) % 7]
+      ABBR_DAYNAMES[(@__sp_jd + 1) % 7]
     when 65  # 'A'
-      DAYNAMES[(@jd + 1) % 7]
+      DAYNAMES[(@__sp_jd + 1) % 7]
     when 98, 104  # 'b', 'h'
-      internal_civil unless @year
-      ABBR_MONTHNAMES[@month]
+      internal_civil unless @__sp_year
+      ABBR_MONTHNAMES[@__sp_month]
     when 66  # 'B'
-      internal_civil unless @year
-      MONTHNAMES[@month]
+      internal_civil unless @__sp_year
+      MONTHNAMES[@__sp_month]
     when 112 # 'p'
       internal_hour < 12 ? 'AM' : 'PM'
     when 80  # 'P'
@@ -271,31 +271,31 @@ class Date
         yd.to_s
       end
     when 119 # 'w'
-      ((@jd + 1) % 7).to_s
+      ((@__sp_jd + 1) % 7).to_s
     when 117 # 'u'
       cwday.to_s
     when 121 # 'y'
-      internal_civil unless @year
-      Date.__send__(:sp_pad2)[@year % 100]
+      internal_civil unless @__sp_year
+      Date.__send__(:sp_pad2)[@__sp_year % 100]
     when 90  # 'Z'
       zone_str
     when 122 # 'z'
       strftime_zoff
     when 115 # 's'
-      ((@jd - 2440588) * 86400 - of_seconds + internal_hour * 3600 + internal_min * 60 + internal_sec).to_s
+      ((@__sp_jd - 2440588) * 86400 - of_seconds + internal_hour * 3600 + internal_min * 60 + internal_sec).to_s
     # Composite specs — inline expansion
     when 99  # 'c'
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       fmt_asctime_str
     when 70  # 'F'
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       fast_ymd
     when 84, 88  # 'T', 'X'
       strftime_hms
     when 68, 120  # 'D', 'x'
-      internal_civil unless @year
+      internal_civil unless @__sp_year
       pad2 = Date.__send__(:sp_pad2)
-      "#{pad2[@month]}/#{pad2[@day]}/#{pad2[@year % 100]}"
+      "#{pad2[@__sp_month]}/#{pad2[@__sp_day]}/#{pad2[@__sp_year % 100]}"
     when 82  # 'R'
       strftime_hm
     when 114  # 'r'
@@ -347,11 +347,11 @@ class Date
     when 78  # 'N'
       strftime_fraction(width || 9)
     when 115 # 's'
-      unix = (@jd - 2440588) * 86400 - of_seconds +
+      unix = (@__sp_jd - 2440588) * 86400 - of_seconds +
              internal_hour * 3600 + internal_min * 60 + internal_sec
       pad_num(unix, width || 1, flags, zero: true)
     when 81  # 'Q'
-      ms = ((@jd - 2440588) * 86400 - of_seconds +
+      ms = ((@__sp_jd - 2440588) * 86400 - of_seconds +
             internal_hour * 3600 + internal_min * 60 + internal_sec) * 1000 +
            (sec_frac * 1000).floor
       pad_num(ms, width || 1, flags, zero: true)
@@ -523,9 +523,9 @@ class Date
 
   # Fast path helper: format '%Y-%m-%d' without allocation overhead
   def fast_ymd
-    y = @year
-    m = @month
-    d = @day
+    y = @__sp_year
+    m = @__sp_month
+    d = @__sp_day
     if y >= 1000
       "#{y}-#{m < 10 ? '0' : ''}#{m}-#{d < 10 ? '0' : ''}#{d}"
     elsif y >= 0

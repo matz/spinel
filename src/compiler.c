@@ -864,6 +864,8 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->n_cext_classes; i++) free(c->cext_classes[i].path);
   free(c->cext_classes);
   dsn_free(c);
+  for (int i = 0; i < c->enum_again.n; i++) free((char *)c->enum_again.key[i]);
+  anh_free(&c->enum_again);
   order_facts_free(c);
   arm_facts_free(c);
   free(c->ie_map.cls); free(c->ie_map.nonobj); free(c->ie_map.own); free(c->ie_map.pending);

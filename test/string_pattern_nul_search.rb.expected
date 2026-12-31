@@ -1,0 +1,28 @@
+"b"
+[97, 0, 0, 98]
+"\u0000"
+[97, 98, 0, 98]
+"a\u0000b"
+[0, 98]
+nil
+[97, 0, 98, 0, 98]
+""
+[97, 0, 98, 0, 98]
+"b"
+[195, 169, 0]
+"a\u0000b"
+[]
+Encoding::CompatibilityError
+[195, 169]
+true
+Encoding::CompatibilityError
+[195, 169]
+true
+Encoding::CompatibilityError
+[195, 169]
+true
+Encoding::CompatibilityError
+[255]
+true
+"ASCII-8BIT"
+"UTF-8"

@@ -10189,13 +10189,13 @@ static int node_is_container_read(const NodeTable *nt, int n) {
 
 /* Does subtree n build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
-static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
+static int subtree_builds_name_at(const NodeTable *nt, int n, int depth, int conv) {
   if (n < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_InterpolatedSymbolNode || k == NK_InterpolatedStringNode) return 1;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
-    if (cn && (is_symbol_conversion(cn))) return 1;
+    if (conv && cn && (is_symbol_conversion(cn))) return 1;
     /* a String joined onto another value (`s + "="`, `s << "x"`): a name no literal spells. Two literals joined
        (`"ki" + "nd"`) are one, which the send's literals take (desugar_dynamic_send) */
     if (cn && (sp_streq(cn, "+") || sp_streq(cn, "<<") || sp_streq(cn, "concat"))) {
@@ -10207,9 +10207,10 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
       if ((rs || as) && !(rs && as && sp_streq(cn, "+"))) return 1;
     }
   }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name(nt, _ch, depth + 1)) return 1; }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name_at(nt, _ch, depth + 1, conv)) return 1; }
   return 0;
 }
+static int subtree_builds_name(const NodeTable *nt, int n, int depth) { return subtree_builds_name_at(nt, n, depth, 1); }
 /* Does node x name the same container as receiver r: a local of the same
    scope, an ivar of the same class, a constant of the same name? */
 static int container_same(Compiler *c, int r, int x) {
@@ -10707,8 +10708,9 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
   return r;
 }
 
-/* The call whose literal block has vn, the name of local read `node` in it, as a required parameter; -1 for none */
-static int block_param_call(Compiler *c, int node, const char *vn) {
+/* The call whose literal block has vn, the name of local read `node` in it, as a required parameter (the pos-th of
+   npos); -1 for none */
+static int block_param_call(Compiler *c, int node, const char *vn, int *pos, int *npos) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   for (int n = node, up; n >= 0 && (up = par[n]) >= 0; n = up) {
@@ -10718,39 +10720,167 @@ static int block_param_call(Compiler *c, int node, const char *vn) {
     if (ps >= 0 && nt_kind(nt, ps) == NK_BlockParametersNode) ps = nt_ref(nt, ps, "parameters");
     const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
     for (int i = 0; i < nr; i++)
-      if (sp_streq(nt_str(nt, req[i], "name"), vn)) return nt_kind(nt, up) == NK_CallNode ? up : -1;
+      if (sp_streq(nt_str(nt, req[i], "name"), vn)) {
+        *pos = i; *npos = nr;
+        return nt_kind(nt, up) == NK_CallNode ? up : -1;
+      }
   }
   return -1;
 }
-static int block_builds_list(const char *nm) {
-  static const char *const maps[] = { "map", "collect", "flat_map", "collect_concat", "filter_map", "to_h" };
-  for (size_t i = 0; nm && i < sizeof maps / sizeof maps[0]; i++) if (sp_streq(nm, maps[i])) return 1;
+/* What a block takes of a list: its elements (a Hash's pairs whole), or a Hash's keys or values alone */
+typedef enum { LS_ALL, LS_KEYS, LS_VALUES } ListSide;
+static ANameHash g_lhb_seen;   /* the variables a question has walked already */
+static int lhb_enter(NodeKind kind, int owner, const char *name, ListSide side) {
+  char *k = g_crh_key(kind, name, owner, side);
+  if (anh_has(&g_lhb_seen, k)) { free(k); return 0; }
+  anh_add(&g_lhb_seen, k);
+  return 1;
+}
+static int block_list_side_holds_built(Compiler *c, int call, int pos, int npos, int depth);
+static int list_holds_built(Compiler *c, int n, ListSide side, int depth);
+/* ...as the elements a program stores into the list variable r names (`r[k] = v`, `r << v`) */
+static int list_stores_built(Compiler *c, int r, ListSide side) {
+  static const char *const stores[] = { "[]=", "store", "<<", "push", "append", "unshift", "prepend" };
+  const NodeTable *nt = c->nt;
+  for (size_t i = 0; i < sizeof stores / sizeof stores[0]; i++)
+    for (int s = an_calls_named_first(c, stores[i]); s >= 0; s = an_calls_named_next(s)) {
+      if (nt_kind(nt, s) != NK_CallNode || !sp_streq(nt_str(nt, s, "name"), stores[i])) continue;
+      int wr = nt_ref(nt, s, "receiver"), an = 0;
+      if (wr < 0 || !container_same(c, r, wr)) continue;
+      const int *av = nt_call_args(nt, s, &an);
+      for (int a = 0; a < an; a++) {
+        if (i < 2 && an == 2 && side != LS_ALL && (a == 0) != (side == LS_KEYS)) continue;
+        if (subtree_builds_name_at(nt, av[a], 0, 0)) return 1;
+      }
+    }
   return 0;
 }
-/* Does what `call` hands its block come out of a container the program is seen to fill with names no literal spells
-   (`[:"on_#{ev}"].each { |n| ... }`, `evs.map { |e| "on_#{e}" }.each`, a Hash's keys or values)? One it only gets from
-   elsewhere is taken to hold literals, as the element of an unknown container is. */
-static int block_list_holds_computed(VoWalk *w, Compiler *c, int call, int depth) {
+/* ...as the lists the callers of its method hand parameter r */
+static int list_param_holds_built(Compiler *c, int r, ListSide side, int depth) {
   const NodeTable *nt = c->nt;
-  for (int guard = 0; call >= 0 && nt_kind(nt, call) == NK_CallNode && guard < 16; guard++) {
-    int r = nt_ref(nt, call, "receiver");
-    NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-    if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || nt_is_const_ref_kind(rk))
-      return container_read_holds_computed(c, call) || (rk == NK_LocalVariableReadNode && vo_walk_node(w, r, depth + 1));
-    if (rk != NK_CallNode) return r >= 0 && subtree_builds_name(nt, r, 0);
-    /* (a map's block builds what the next call of the chain hands on) */
-    int b = nt_ref(nt, r, "block");
-    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && block_builds_list(nt_str(nt, r, "name")) && subtree_builds_name(nt, b, 0)) return 1;
-    call = r;
+  const char *vn = nt_str(nt, r, "name");
+  Scope *sc = comp_scope_of(c, r);
+  LocalVar *lv = sc && sc->name && sc->def_node >= 0 ? scope_local(sc, vn) : NULL;
+  if (!lv || !lv->is_param) return 0;
+  int pi = -1;
+  for (int k = 0; k < sc->nparams && pi < 0; k++) if (sc->pnames[k] && sp_streq(sc->pnames[k], vn)) pi = k;
+  if (pi < 0 || (sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return 0;
+  const char *cn = sp_streq(sc->name, "initialize") ? "new" : sc->name;
+  for (int id = an_calls_named_first(c, cn); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), cn)) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (pi >= an || nt_argv_has_splat(nt, av, pi)) continue;
+    NodeKind ak = nt_kind(nt, av[pi]);
+    if (nt_is_nonpos_arg_kind(ak) && ak != NK_KeywordHashNode) continue;   /* (`go(a: 1)` hands a Hash) */
+    if (list_holds_built(c, av[pi], side, depth + 1)) return 1;
   }
   return 0;
+}
+/* Is list n (its side) seen to hold a name no literal spells: written in its literal, by the block of a map in its
+   chain, or by a store? A list that comes from where this does not look is taken to hold names the program spells, as
+   the element of an unknown container is: the call that made it (`[:a].freeze`, `Hooks.names`) tells nothing. */
+static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
+  static const char *const maps[] = { "map", "collect", "flat_map", "collect_concat", "filter_map", "to_h", NULL };
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 24) return 0;
+  NodeKind k = nt_kind(nt, n);
+  const char *nm = nt_str(nt, n, "name");
+  int en = 0;
+  switch (k) {
+  case NK_ParenthesesNode: {
+    int t = an_paren_tail(nt, n);
+    return t >= 0 && t != n && list_holds_built(c, t, side, depth + 1);
+  }
+  case NK_InterpolatedStringNode:   /* (the text a `split` cuts) */
+    return 1;
+  case NK_OrNode: case NK_AndNode:
+    return list_holds_built(c, nt_ref(nt, n, "left"), side, depth + 1) || list_holds_built(c, nt_ref(nt, n, "right"), side, depth + 1);
+  case NK_ArrayNode: {
+    const int *el = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++)
+      if (nt_kind(nt, el[i]) == NK_SplatNode ? list_holds_built(c, nt_ref(nt, el[i], "expression"), LS_ALL, depth + 1)
+                                             : subtree_builds_name_at(nt, el[i], 0, 0)) return 1;
+    return 0;
+  }
+  case NK_HashNode: case NK_KeywordHashNode: {
+    const int *el = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      if (nt_kind(nt, el[i]) != NK_AssocNode) {
+        if (list_holds_built(c, nt_ref(nt, el[i], "value"), side, depth + 1)) return 1;
+        continue;
+      }
+      if (side != LS_VALUES && subtree_builds_name_at(nt, nt_ref(nt, el[i], "key"), 0, 0)) return 1;
+      if (side != LS_KEYS && subtree_builds_name_at(nt, nt_ref(nt, el[i], "value"), 0, 0)) return 1;
+    }
+    return 0;
+  }
+  case NK_ConstantReadNode: case NK_ConstantPathNode: {
+    if (!nm || !lhb_enter(NK_ConstantReadNode, -1, nm, side)) return 0;
+    const ConstTableWrites *ctw = const_table_writes_of(c);
+    int ck = anh_find(&ctw->names, nm);
+    if (ck >= 0 && (ctw->sole_w[ck] >= 0 ? list_holds_built(c, nt_ref(nt, ctw->sole_w[ck], "value"), side, depth + 1)
+                                         : ctw->builds[ck])) return 1;
+    return list_stores_built(c, n, side);
+  }
+  case NK_InstanceVariableReadNode: {
+    if (!nm || !lhb_enter(k, comp_ivar_owner(c, n), nm, side)) return 0;
+    int nw = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    for (int i = 0; i < nw; i++)
+      if (container_same(c, n, ws[i]) && list_holds_built(c, nt_ref(nt, ws[i], "value"), side, depth + 1)) return 1;
+    return list_stores_built(c, n, side);
+  }
+  case NK_LocalVariableReadNode: {
+    Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+    if (!sc || !lhb_enter(k, (int)(sc - c->scopes), nm, side)) return 0;
+    int wrote = 0;
+    for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !container_same(c, n, w)) continue;
+      wrote = 1;
+      if (list_holds_built(c, nt_ref(nt, w, "value"), side, depth + 1)) return 1;
+    }
+    if (list_stores_built(c, n, side)) return 1;
+    int pos = 0, npos = 0, site = wrote ? -1 : block_param_call(c, n, nm, &pos, &npos);
+    if (site >= 0) return block_list_side_holds_built(c, site, pos, npos, depth + 1);   /* (a list of lists) */
+    return list_param_holds_built(c, n, side, depth);
+  }
+  case NK_CallNode: {
+    int r = nt_ref(nt, n, "receiver"), b = nt_ref(nt, n, "block"), an = 0;
+    if (r < 0 || !nm) return 0;
+    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && str_in(nm, maps) && subtree_builds_name_at(nt, b, 0, 0)) return 1;
+    const int *av = nt_call_args(nt, n, &an);
+    if (an == 1 && (sp_streq(nm, "+") || sp_streq(nm, "|")) && list_holds_built(c, av[0], side, depth + 1)) return 1;
+    if (sp_streq(nm, "keys")) side = LS_KEYS;
+    else if (sp_streq(nm, "values")) side = LS_VALUES;
+    else if (sp_streq(nm, "invert")) side = side == LS_KEYS ? LS_VALUES : side == LS_VALUES ? LS_KEYS : LS_ALL;
+    return list_holds_built(c, r, side, depth + 1);
+  }
+  default:
+    return 0;
+  }
+}
+/* Is the pos-th of the npos values call hands its block out of a list seen to hold built names? */
+static int block_list_side_holds_built(Compiler *c, int call, int pos, int npos, int depth) {
+  static const char *const whole[] = { "inject", "reduce", "each_slice", "each_cons", "each_with_object", "with_object", NULL };
+  const char *nm = nt_str(c->nt, call, "name");
+  if (!nm) return 0;
+  int indexed = sp_streq(nm, "each_with_index") || sp_streq(nm, "with_index");
+  if (indexed && pos > 0) return 0;
+  ListSide side = sp_streq(nm, "each_key") ? LS_KEYS : sp_streq(nm, "each_value") ? LS_VALUES
+                : npos < 2 || indexed || str_in(nm, whole) ? LS_ALL : pos == 0 ? LS_KEYS : LS_VALUES;
+  return list_holds_built(c, nt_ref(c->nt, call, "receiver"), side, depth);
+}
+static int block_list_holds_built(Compiler *c, int call, int pos, int npos) {
+  anh_free_owned(&g_lhb_seen);
+  int res = block_list_side_holds_built(c, call, pos, npos, 0);
+  anh_free_owned(&g_lhb_seen);
+  return res;
 }
 static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
-  /* (a container handed to a method whose block parameter is asked about: no name itself, it holds them) */
-  if (k == NK_ArrayNode || k == NK_HashNode) return subtree_builds_name(nt, node, 0) ? VO_STOP_1 : VO_STOP_0;
   /* an instance variable holds what its writes store (`@name = name` in
      initialize, then `send(@name)`, #12025): one that stores a computed
      name, or a variable handed one, holds a name no literal spells */
@@ -10789,8 +10919,8 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     }
     /* a parameter no statement of the method rebinds: the names its callers hand it */
     if (first_w < 0) {
-      int site = block_param_call(c, node, vn);
-      if (site >= 0) return block_list_holds_computed(w, c, site, depth) ? VO_STOP_1 : VO_STOP_0;
+      int pos = 0, npos = 0, site = block_param_call(c, node, vn, &pos, &npos);
+      if (site >= 0) return block_list_holds_built(c, site, pos, npos) ? VO_STOP_1 : VO_STOP_0;
       return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
     }
     VoFrame fr;

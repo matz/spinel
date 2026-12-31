@@ -35,6 +35,26 @@ end
 
 Shape.new.run([:"ar#{:ea}"])
 
+# The list a caller hands on: a constant, a Hash filled after it was made, one
+# written without braces, and one kept in an instance variable.
+HANDED = %w[diw ieh].map { |s| "#{s.reverse}th" }
+
+class Handed
+  def initialize(names = nil) = @names = names
+  def width(k) = p(["w", k])
+  def heith(k) = p(["h", k])
+  def list(names) = names.each { |name| send(name, 1) }
+  def pairs(h) = h.each_pair { |name, k| send(name, k) }
+  def held = @names.each { |name| send(name, 2) }
+end
+
+Handed.new.list(HANDED)
+filled = {}
+filled["#{wid}th".to_sym] = 4
+Handed.new.pairs(filled)
+Handed.new.pairs("#{wid}th": 5)
+Handed.new(["#{wid}th"]).held
+
 # A list of literals, as before.
 class Spelled
   def left(k) = p(["l", k])

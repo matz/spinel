@@ -36830,6 +36830,7 @@ static void an_phase_desugar_register(Compiler *c) {
   register_undefs(c);
   register_removes(c);
   if (elab_check_on(c)) elab_check_surface(c);
+  AN_STEP_V("desugar_json_generate_core", desugar_json_generate_core(c));   /* JSON.generate(x) -> JSON.__generate(x) */
   register_globals_consts(c);
   AN_STEP_V("desugar_dyn_parent_class_leaf", desugar_dyn_parent_class_leaf(c));
   AN_STEP_V("guard_autoload_load_errors", guard_autoload_load_errors(c));   /* a LoadError an autoload's load raises, at the constant's uses */

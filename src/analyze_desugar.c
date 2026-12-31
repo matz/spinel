@@ -1266,6 +1266,101 @@ int desugar_json_parse_core(Compiler *c) {
   return changed;
 }
 
+/* The node_file of the package's json.rb: the one that defines JSON.__parse_core (class id json). By its path, a file
+   of the program's own at packages/json/json.rb would be taken for it. -1 where there is none. */
+static int json_package_node_file(Compiler *c, int json) {
+  for (int i = 1; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->name && s->class_id == json && s->is_cmethod && s->def_node >= 0 && sp_streq(s->name, "__parse_core"))
+      return (int)nt_int(c->nt, s->def_node, "node_file", 0);
+  }
+  return -1;
+}
+/* Does a file of the program's (json/add's too, not json.rb, node_file pkg) give a class a
+   method `nm`, by any def, define_method, attribute or alias the scopes and
+   classes hold? With `json` a class id: one JSON.nm may run in place of the
+   package's, a singleton method of JSON's or an instance method of a module
+   (which its singleton class may prepend). */
+static int json_program_gives(Compiler *c, const char *nm, int json, int pkg) {
+  for (int i = 1; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (!s->name || !sp_streq(s->name, nm)) continue;
+    int k = s->class_id;
+    if (json >= 0 && !(k >= 0 && (s->is_cmethod ? k == json : comp_class_is_module(c, &c->classes[k])))) continue;
+    if (s->def_node < 0 || (int)nt_int(c->nt, s->def_node, "node_file", 0) != pkg) return 1;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (json >= 0 && k != json && !comp_class_is_module(c, ci)) continue;
+    for (int j = 0; j < ci->naliases; j++) if (ci->alias_new[j] && sp_streq(ci->alias_new[j], nm)) return 1;
+  }
+  return 0;
+}
+/* Does the program hide, undefine or remove JSON.nm (class id json) at some time, or perhaps? A call may raise
+   NoMethodError then. The load record tells, but for a word a method body runs (`def self.on; class << JSON; private
+   :generate; ...`): a Symbol or a String of the name anywhere outside json.rb counts, whatever it is for. */
+static int json_program_hides(Compiler *c, const char *nm, int json, int pkg) {
+  NT_FOREACH_KIND(c->nt, NK_SymbolNode, y) {
+    const char *v = nt_str(c->nt, y, "value");
+    if (v && sp_streq(v, nm) && (int)nt_int(c->nt, y, "node_file", 0) != pkg) return 1;
+  }
+  NT_FOREACH_KIND(c->nt, NK_StringNode, y) {
+    const char *v = vis_arg_name(c->nt, y);
+    if (v && sp_streq(v, nm) && (int)nt_int(c->nt, y, "node_file", 0) != pkg) return 1;
+  }
+  int n = 0, r = c->classes[json].has_cm_undef_remove;
+  ElabEntry *a = elab_entries(c, 1u << LR_VIS | 1u << LR_UNDEF | 1u << LR_REMOVE | ELAB_ENTRY_MAY, &n);
+  for (int i = 0; i < n && !r; i++) r = a[i].cls == json && a[i].sg && sp_streq(a[i].name, nm);
+  free(a);
+  return r;
+}
+/* `JSON.generate(x)`, one argument and no block: JSON.__generate(x), the C
+   walk JSON.generate itself runs with no options. JSON.generate also names
+   JSON::State, so each call of it kept the State walk (#configure, #__emit
+   and all they reach) in a program that never makes a State. A program with
+   a #to_json of its own keeps JSON.generate: the C walk's hook passes that
+   method a State, which the program has only where something makes one. So
+   does one that defines JSON.generate itself, or hides or removes it. Runs
+   once the methods, aliases, visibilities and removals are registered, so
+   that one a macro makes counts. */
+int desugar_json_generate_core(Compiler *c) {
+  if (!sp_feature_required("json")) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, json = -1;
+  static const char *const calls_of[] = { "generate", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || id >= c->node_cap) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "generate") || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    /* (`J.generate(x)`, J = JSON, keeps the call: a native_func is looked up by the name its receiver is written with) */
+    const char *cn = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? nt_str(nt, recv, "name") : NULL;
+    if (!cn || !sp_streq(cn, "JSON")) continue;
+    int an = 0, args = nt_ref(nt, id, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an != 1) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    /* (keywords, a splat or `...` may be no argument, or two) */
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ForwardingArgumentsNode) continue;
+    int k = const_node_class_index(c, recv);
+    const char *rn = k >= 0 ? class_ruby_name(c, k) : NULL;
+    if (!rn || !sp_streq(rn, "JSON")) continue;
+    if (json < 0) {
+      json = k;
+      int pkg = json_package_node_file(c, json);
+      if (pkg < 0 || json_program_gives(c, "to_json", -1, pkg) || json_program_gives(c, "generate", json, pkg) ||
+          json_program_hides(c, "generate", json, pkg)) break;
+    }
+    nt_node_set_str(nt, id, "name", "__generate");
+    cplan_ver_unpin(c, id);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* A bare `new(...)` in a class body (`MAP = { 0 => new(0) }`, `ONE = new(1)`)
    is a call on the class itself, which is the implicit self there. Nothing
    resolved it: the constant it initialised typed unknown and was dropped,

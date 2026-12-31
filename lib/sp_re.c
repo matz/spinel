@@ -2032,10 +2032,9 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
   size_t in_len = sp_str_byte_len(src);
   /* Regexp.escape and quote answer US-ASCII for seven-bit content,
      including an empty or binary source. Escaping only adds ASCII. */
-  int ascii = 1;
+  int ascii = sp_str_ascii_only(src);
   size_t extra = 0;
   for (size_t i = 0; i < in_len; i++) {
-    if ((unsigned char)src[i] >= 0x80) ascii = 0;
     extra += (SP_RE_META_ESC[(unsigned char)src[i]] != 0);
   }
   if (extra == 0) {

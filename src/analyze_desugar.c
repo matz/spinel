@@ -10470,6 +10470,21 @@ static int uniq_compares_by_program(Compiler *c) {
   }
   return 0;
 }
+/* Is call `id` a uniq { } or a zip(array) { } on an Integer Range that may turn out endless, whose block may leave the walk?
+   The Enumerator's helper of the name walks it (desugar_enum_walk_calls); a pass that lists the members leaves it alone. */
+static int range_leaving_walk(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), an = 0;
+  if (!nm || recv < 0 || !(sp_streq(nm, "uniq") || sp_streq(nm, "zip")) || nt_safe_nav(nt, id)) return 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (sp_streq(nm, "zip") ? an != 1 || !ty_is_array(infer_type(c, av[0])) : an != 0) return 0;
+  if (infer_type(c, recv) != TY_RANGE) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (nt_kind(nt, rn) == NK_RangeNode) return 0;   /* (its end shows; desugar_open_range_walk takes an open one) */
+  const LowerRow *r = lower_row_nt(nt, id, LR_ENUM_WALK);
+  return r && call_target(c, -1, -1, r->target, CT_TOP | CT_SHARED, NULL) >= 0 && range_walk_is_builtin(c, id);
+}
 /* A walk of a Range literal with an open side, by a method that listed the
    members first, which such a Range has not:
    - (1..).map { } -> (1..).each { }, and so for select, reject and sort_by.
@@ -32418,6 +32433,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        arm (sp_range_minmax_poly): the hop built the whole member array to
        read two numbers, and an end written as a Float was truncated */
     if (rt == TY_RANGE && sp_streq(nm, "minmax") && nt_ref(nt, id, "block") < 0) continue;
+    if (rt == TY_RANGE && range_leaving_walk(c, id)) continue;
     /* A one-sided Range cannot become an array at all, and find / detect
        have their own walk from the bounded end: routing them through to_a
        turned a working search into a RangeError (#3863). The other names
@@ -45617,7 +45633,7 @@ int desugar_enum_walk_calls(Compiler *c) {
       if (enum_walk_poly_split(c, id, hn, ary_arg)) changed = 1;
       continue;
     }
-    if (rt != TY_ENUMERATOR && !zip0) continue;
+    if (rt != TY_ENUMERATOR && !zip0 && !range_leaving_walk(c, id)) continue;
     /* (not a Symbol's proc made a block, whose call takes a step's values
        its own way, nor a name the program gives Enumerator itself) */
     if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||

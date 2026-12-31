@@ -275,24 +275,6 @@ class Array
     self
   end
 
-  def combination(k)
-    n = self.size
-    if k == 0
-      yield []
-    elsif k > 0 && k <= n
-      idx = (0...k).to_a
-      while true
-        yield idx.map { |i| self[i] }
-        j = k - 1
-        j -= 1 while j >= 0 && idx[j] == j + n - k
-        break if j < 0
-        idx[j] += 1
-        ((j + 1)...k).each { |m| idx[m] = idx[m - 1] + 1 }
-      end
-    end
-    self
-  end
-
   def bsearch_index
     lo = 0
     hi = self.size

@@ -17800,6 +17800,8 @@ static TyKind infer_self_node(Compiler *c, const NodeTable *nt, int id) {
   Scope *s = comp_scope_of(c, id);
   int self_cls = s->class_id;
   int iec = ie_class_of(c, id);
+  /* (a builtin's object, held boxed) */
+  if (iec == -1 && ie_nonobj_node(c, id)) return TY_POLY;
   /* inside a class method, bare `self` is the Class object (#2443) --
      unless an instance_eval/exec block there rebinds it to an object */
   if (self_cls >= 0 && s->is_cmethod) {
@@ -18776,7 +18778,7 @@ unsigned long infer_memo_edits(const Compiler *c) {
   return comp_ty_edits + c->nt->edits + c->nt->version;
 }
 int infer_memo_usable(void) {
-  return !face_active() && !an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  return !face_active() && !an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0 && !nt_ref_views_active();
 }
 /* The generation of the top-level inference tree now open (the memo above), 0 outside one or in a transient mode:
    within one tree the tables do not move, so a lookup may keep its answers for the tree (cplan_bare_lookup) */
@@ -18873,7 +18875,7 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
-  int bo_ok = an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  int bo_ok = an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0 && !nt_ref_views_active();
   if (bo_ok) {
     unsigned long e = infer_memo_edits(c);
     if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }

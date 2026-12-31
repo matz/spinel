@@ -95,7 +95,8 @@ int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, Hol
 ClassIvarSlot holder_class_ivar(Compiler *c, int cid, const char *name, HolderRef *out) {
   if (cid < 0 || cid >= c->nclasses || !name || name[0] != '@') return CIV_NONE;
   ClassInfo *ci = &c->classes[cid];
-  if (is_builtin_reopen(ci->name)) return CIV_NONE;
+  /* (the reopened Class's and Module's are each builtin class's own, and the top level's are main's) */
+  if (cid == comp_core_class(c, CORE_CLASS_REOPEN) || cid == module_reopen_class(c) || cid == c->toplevel_class) return CIV_NONE;
   const char *base = name + 1;
   if ((comp_is_sg_reader(ci, base) || comp_is_sg_writer(ci, base)) && !comp_is_sg_civ(ci, base))
     return CIV_ACCESSOR;

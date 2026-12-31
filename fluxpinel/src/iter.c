@@ -101,6 +101,17 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p) {
     const sp_StrRange *g = (const sp_StrRange *)r.v.p;
     if (!g->first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    /* For one-byte ASCII endpoints the count is known without stepping
+       the range. A small Array costs less than the generator Fiber. */
+    if (g->last) {
+      const char *a = sp_srange_first(*g), *b = sp_srange_last(*g);
+      if (sp_str_byte_len(a) == 1 && sp_str_byte_len(b) == 1 &&
+          (unsigned char)*a < 128 && (unsigned char)*b < 128 && *b - *a + !g->excl <= 64) {
+        SP_GC_ROOT_RBVAL(r);
+        s->src = sp_box_poly_array(sp_srange_items_poly(*g));
+        return 1;
+      }
+    }
     r = s->src = sp_box_obj(g->last ? sp_srange_each(r) : sp_srange_endless_enum(r, 1), SP_BUILTIN_ENUMERATOR);
   }
   /* an Enumerator: its items, or one item at a time from a generator, so
@@ -663,6 +674,44 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   return 1;
 }
 
+/* A single element follows the live Array. Larger combinations use the
+   original elements even when the block changes the receiver. */
+static int fx_array_combination(sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  sp_int k = sp_poly_arg_int_chk(argv[0]);
+  sp_int n = sp_poly_length(r);
+  *out = r;
+  if (k < 0 || k > n) return 1;
+  if (k == 1) {
+    for (sp_int i = 0; i < sp_poly_length(r); i++) {
+      sp_PolyArray *row = sp_PolyArray_new();
+      SP_GC_ROOT(row);
+      sp_PolyArray_push(row, sp_poly_arr_get(r, i));
+      fx_y1(blk, sp_box_poly_array(row));
+      FX_STOP();
+    }
+    return 1;
+  }
+  sp_PolyArray *items = k ? fx_seq_array(r) : NULL;
+  SP_GC_ROOT(items);
+  sp_IntArray *at = sp_IntArray_new();
+  SP_GC_ROOT(at);
+  for (sp_int i = 0; i < k; i++) sp_IntArray_push(at, i);
+  for (;;) {
+    sp_PolyArray *row = sp_PolyArray_new();
+    SP_GC_ROOT(row);
+    for (sp_int i = 0; i < k; i++) sp_PolyArray_push(row, items->data[sp_IntArray_get(at, i)]);
+    fx_y1(blk, sp_box_poly_array(row));
+    FX_STOP();
+    /* Advance the rightmost index with room and reset the suffix. */
+    sp_int j = k - 1;
+    while (j >= 0 && sp_IntArray_get(at, j) == n - k + j) j--;
+    if (j < 0) return 1;
+    sp_int next = sp_IntArray_get(at, j) + 1;
+    for (sp_int i = j; i < k; i++) sp_IntArray_set(at, i, next++);
+  }
+}
+
 /* The methods of an Array or a Range that take a block. */
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
@@ -685,6 +734,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = r;
     return 1;
   }
+  if (FX_IS("combination") && fx_is_array(r)) return fx_array_combination(r, argc, argv, blk, out);
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
@@ -738,7 +788,13 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (k = fx_collector_kind(name))) {
-    acc = sp_PolyArray_new();
+    /* The block may break early or change the length during map. */
+    sp_int n = 0;
+    if (k == 1) {
+      if (s.hash) n = s.hash->len;
+      else if (fx_is_array(s.src)) n = sp_poly_length(s.src);
+    }
+    acc = sp_PolyArray_new_cap(n <= (1 << 20) ? n : 0);
     while (fx_seq_next(&s, &v)) {
       y = fx_y1(blk, v);
       FX_STOP();

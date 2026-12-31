@@ -13632,14 +13632,10 @@ static void emit_proc_keywords(Compiler *c, Scope *bs, int create, const int *kw
       buf_printf(pb, "    _kwr_%s.v.p = sp_ext_sub_kwrest((sp_PolyPolyHash *)_kwr_%s.v.p, _sp_haskw ? _sp_kwh : _sp_kwnone);%c", krn, krn, 10);
     if (c->bivar_table) buf_printf(pb, "    sp_bivar_copy(_sp_haskw ? _sp_kwh : _sp_kwnone, _kwr_%s);%c", krn, 10);
   }
-  else if (kw_lone_on(c))   /* (what the call gives is a Hash of its own, an empty one too) */
-    buf_printf(pb, "    sp_RbVal _kwr_%s = _sp_haskw ? _sp_kwh : _sp_kwnone.tag != SP_TAG_NIL ? _sp_kwnone"
+  else   /* (what the call gives is a Hash of its own, an empty `**h` too) */
+    buf_printf(pb, "    sp_RbVal _kwr_%s = _sp_haskw ? _sp_kwh%s"
                    " : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);"
-                   " SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, krn, 10);
-  else
-    buf_printf(pb, "    sp_RbVal _kwr_%s = _sp_haskw ? _sp_kwh"
-                   " : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);"
-                   " SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, krn, 10);   /* the empty hash is held by nothing else */
+                   " SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, kw_lone_on(c) ? " : _sp_kwnone.tag != SP_TAG_NIL ? _sp_kwnone" : "", krn, 10);   /* the empty hash is held by nothing else */
   LocalVar *klv = scope_local(bs, krn);
   TyKind kty = klv ? klv->type : TY_POLY;
   if (kty == TY_POLY_POLY_HASH || kty == TY_SYM_POLY_HASH || kty == TY_STR_POLY_HASH) {

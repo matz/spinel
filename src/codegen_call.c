@@ -8732,8 +8732,10 @@ static void emit_float_rat_mixed_op(Compiler *c, int recv, TyKind crt, const cha
   const char *cop = (sp_streq(name, "quo") || is_fdiv_name(name)) ? "/" : name;
   buf_puts(b, "((");
   emit_float_or_rat_as_f(c, recv, lft_rat, b);
-  buf_printf(b, ") %s (", cop);
+  int ordered = lft_rat && is_cmp_op(name);   /* (Comparable's operator, which raises for a NaN) */
+  buf_printf(b, ") %s (%s", cop, ordered ? "sp_rational_cmp_flt_opnd(" : "");
   emit_float_or_rat_as_f(c, arg0, !lft_rat, b);
+  if (ordered) buf_puts(b, ")");
   if (lft_rat && is_fdiv_name(name)) buf_puts(b, " + SP_FLT(0.0)");
   buf_puts(b, "))");
 }

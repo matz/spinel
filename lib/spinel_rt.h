@@ -6414,6 +6414,8 @@ sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o);
 /* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: raises
    where the other side's own <=> gives none either (sp_poly_cold.c). */
 sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
+/* the Float beside a Rational in <, <=, > or >=, which raises for a NaN */
+sp_float sp_rational_cmp_flt_opnd(sp_float f);
 /* the same for a typed String receiver; tried: the operand's #to_str was asked */
 sp_int sp_str_cmp_other(const char *s, sp_RbVal o, int tried);
 /* nil has no `<`, `<=`, `>`, `>=`, `between?` or `clamp`. CRuby answers

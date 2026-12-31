@@ -1904,15 +1904,17 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
 
 static int ct_runs_on_main(Compiler *c, int id);
 static int ct_self_never_main(Compiler *c, int id);
+/* an instance method of a class every object answers: of no class, of an object root (Object, Kernel,
+   BasicObject) or of the top level */
+static int cplan_scope_is_object_method(const Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  if (sc->is_cmethod) return 0;
+  const char *cn = sc->class_id >= 0 && sc->class_id < c->nclasses ? c->classes[sc->class_id].name : NULL;
+  return !cn || is_object_root(cn) || sc->class_id == c->toplevel_class;
+}
 /* See call_plan.h. */
 int cplan_object_method_named(Compiler *c, const char *name) {
-  for (int si = 1; si < c->nscopes; si++) {
-    Scope *sc = &c->scopes[si];
-    if (sc->is_cmethod || !sc->name || !sp_streq(sc->name, name)) continue;
-    const char *cn = sc->class_id >= 0 && sc->class_id < c->nclasses ? c->classes[sc->class_id].name : NULL;
-    if (!cn || is_object_root(cn) || sc->class_id == c->toplevel_class) return 1;
-  }
-  return 0;
+  return comp_any_scope_named(c, name, cplan_scope_is_object_method);
 }
 /* ---- does a call's iterator throw its block's values away? ----
    A builtin iterator of the each family (is_block_value_dropped_iter) does,

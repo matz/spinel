@@ -4134,6 +4134,9 @@ int collect_mode(void);
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n);
 /* ...the same of the scopes whose own name (Scope.name) is name */
 int *comp_scopes_named(Compiler *c, const char *name, int *n);
+/* Does a scope (other than the program's scope 0) whose own name is name answer answers(c, s)? Read from the
+   scopes entered by name (smx), for an asker that walked every scope of the program on each call. */
+int comp_any_scope_named(Compiler *c, const char *name, int (*answers)(const Compiler *, int));
 /* Has scope mi's method another body a call bound to it can reach: a scope other than mi (and the program's
    scope 0) of its name and side on its class, or on a class that descends from it (is_descendant)? Read from
    the scopes filed by name (smx), and by name and class where no class inherits from mi's. */

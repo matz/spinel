@@ -1444,6 +1444,7 @@ VALUE rb_str_subseq(VALUE v,long beg,long len) {
     const char *bytes=RSTRING_PTR(v);
     return string_like(bytes+beg,len,bytes);
 }
+VALUE rb_sym_to_s(VALUE symbol) { return rb_str_dup(rb_sym2str(symbol)); }
 VALUE rb_str_replace(VALUE v,VALUE from) {
     sp_String *s=writable_string(v);
     const char *bytes=RSTRING_PTR(from);

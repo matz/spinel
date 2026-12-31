@@ -12546,8 +12546,7 @@ static int desugar_symbol_string_methods(Compiler *c) {
   int n0 = nt->count;
   static const char *const SYMSTR[] = {
     "match", "match?", "=~", "[]", "slice", "start_with?", "end_with?",
-    "between?", "<", "<=", ">", ">=", "<=>", "count", "index", "tr",
-    "sub", "gsub", NULL };
+    "between?", "<", "<=", ">", ">=", "<=>", NULL };
   int *calls, ncalls = an_calls_named_any(c, SYMSTR, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];

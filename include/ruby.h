@@ -38,6 +38,15 @@
 #include <process.h>
 #endif
 
+#define HAVE_RUBY_DEFINES_H 1
+#define HAVE_RUBY_ENCODING_H 1
+#define HAVE_RUBY_IO_H 1
+#define HAVE_RUBY_RE_H 1
+#define HAVE_RUBY_ST_H 1
+#define HAVE_RUBY_THREAD_H 1
+#define HAVE_RUBY_UTIL_H 1
+#define HAVE_RUBY_VERSION_H 1
+
 #ifdef __cplusplus
 extern "C" {
 #endif

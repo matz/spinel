@@ -4832,6 +4832,10 @@ static int niv_ivar_read(Compiler *c, const NodeTable *nt, int v) {
     LoadPoint p = elab_point_of(c, v);
     if (p.region < 0 || elab_written_before(c, ELAB_MAIN_IVAR, ivname, p) != ELAB_YES) return 1;
   }
+  /* ...and in a method of main's: nil where the method may run ahead of one */
+  if (iv >= 0 && cid == c->toplevel_class && s && !prog_is_top_scope(c, s) && ie_class_of(c, v) < 0 &&
+      ci->ivar_types[iv] == TY_INT && !nn_ivar_read_nonnil(c, v) && !main_ivar_seeded_before_methods(c, ivname))
+    return 1;
   return iv >= 0 && (ci->ivar_nullable_int[iv] || ci->ivar_types[iv] == TY_POLY) &&
          !nn_ivar_read_nonnil(c, v);
 }

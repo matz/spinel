@@ -2,7 +2,6 @@
  * and instantiation analysis extracted from analyze.c. */
 #include "analyze_reach.h"
 #include "call_plan.h"
-#include "codegen.h"
 #include "decide.h"
 #include "holder.h"
 #include "implicit_calls.h"

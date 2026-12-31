@@ -103,7 +103,7 @@ module CextRecord
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append
                rb_to_symbol
-               rb_range_values
+               rb_range_values spinel_record_method_arity
                rb_ary_each].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
@@ -292,6 +292,9 @@ module CextRecord
       when "rb_to_symbol"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 2])
+      when "spinel_record_method_arity"
+        # the definition in the header is no call
+        arities.concat([0, 1, 2]) unless args.first.first == "VALUE"
       when "rb_range_values"
         names.concat(%w[respond_to? begin end exclude_end?])
         arities.concat([0, 1])

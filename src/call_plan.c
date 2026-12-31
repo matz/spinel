@@ -22355,6 +22355,20 @@ static int builtin_ancestor_added_bits(Compiler *c, int id, const char *cls, con
   }
   return 0;
 }
+/* Does a module class ci includes have method nm? */
+static int md_module_brings(Compiler *c, int ci, const char *nm) {
+  char *base = pr_writer_base(nm);
+  int in = 0;
+  mtab_enter(c);
+  for (int m = 0; m < c->nclasses && !in; m++) {
+    ClassInfo *k = &c->classes[m];
+    in = m != ci && comp_class_is_module(c, k) && (comp_method_in_class(c, m, nm) >= 0 || (base ? comp_is_writer(k, base) : comp_is_reader(k, nm))) &&
+         comp_mixes_in(c, ci, m, 0);
+  }
+  mtab_leave(c);
+  free(base);
+  return in;
+}
 
 /* cplan_method_defined's answer for program class ci: 1 with out->ans set where the presence cells or the class's
    presence answer, else 0 with *bits the visibility bits (-1: no answer) */
@@ -22368,7 +22382,9 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
   CplanPresence pr;
   PresenceKind pk = presence_at(c, id, ci, side, qm, &pr);
   int found = pk != PR_ABSENT && pr.table;
-  if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm) ||
+  /* (asked where a module's method is there and the class's own comes in a later body) */
+  if (!inherit && found && md_module_brings(c, ci, qm) && elab_own_method_bits_at(c, ci, qm, ct_runs_at_point_only(c, id) ? elab_point_of(c, id) : (LoadPoint){ .region = -1 }) == 0) *bits = 0;
+  else if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm) ||
       (!inherit && scope_is_kernel_standin(c, call_target(c, id, ci, qm, CT_METHODS, NULL)))) *bits = 0;
   else if (is_initialize_hook_name(qm)) {
     /* A class inherits private initialization hooks, but need not define its own. (A module has none above it but

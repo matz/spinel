@@ -43,3 +43,18 @@ class M
   include Two
 end
 p M.instance_methods(false), Two.instance_methods(false), M.method_defined?(:t, false), M.new.r
+
+# asked before the class's own comes
+module Plain
+  def a = 1
+  attr_reader :b
+end
+class Later
+  include Plain
+end
+p Later.method_defined?(:a, false), Later.method_defined?(:b, false), Later.method_defined?(:a), Later.instance_methods(false)
+class Later
+  def a = 2
+  attr_reader :b
+end
+p Later.method_defined?(:a, false), Later.method_defined?(:b, false), Later.instance_methods(false).sort

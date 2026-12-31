@@ -20,3 +20,10 @@ Gen
 [:t]
 false
 nil
+false
+false
+true
+[]
+true
+true
+[:a, :b]

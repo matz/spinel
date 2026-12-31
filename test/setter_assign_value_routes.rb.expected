@@ -29,3 +29,13 @@ true
 true
 [2]
 [2]
+pick
+[5, "x"]
+[99]
+pick
+read
+3
+pick
+[5, "x"]
+6
+98

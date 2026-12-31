@@ -3389,6 +3389,30 @@ int setter_arg_rereads(Compiler *c, int arg) {
   return !lv || !lv->is_cell;
 }
 
+/* Evaluate a class receiver, or the object of `obj.class`, into a temp of the prelude that the call reads. Returns 0
+   where it is of another kind and nothing was emitted. */
+static int hold_class_receiver(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  recv = nt_paren_single(nt, recv);
+  if (!g_pre || recv < 0 || repr_as_ty(c, recv) != TY_CLASS) return 0;
+  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class")) {
+    recv = nt_paren_single(nt, nt_ref(nt, recv, "receiver"));
+    if (recv < 0 || !ty_is_object(repr_as_ty(c, recv)) || comp_ty_value_obj(c, repr_as_ty(c, recv))) return 0;
+  }
+  TyKind t = repr_as_ty(c, recv);
+  Buf rb = {0};
+  emit_expr(c, recv, &rb);
+  int tr = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  emit_ctype(c, t, g_pre);
+  buf_printf(g_pre, " _t%d = %s;", tr, rb.p ? rb.p : "");
+  if (t != TY_CLASS) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tr);
+  buf_puts(g_pre, "\n");
+  free(rb.p);
+  view_bind_temp(recv, tr);
+  return 1;
+}
+
 /* An explicit `def x=(v)` reached as `obj.x = v` in value position: the
    expression's value is the right-hand side, as for every assignment, not
    what the writer's body returns. The generic call answered the body (a
@@ -3406,11 +3430,14 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
                 ak == NK_TrueNode || ak == NK_FalseNode ||
                 ak == NK_NilNode || ak == NK_SymbolNode ||
                 ak == NK_StringNode || ak == NK_SelfNode);
-  /* (a variable the receiver assigns is read after it, so not ahead of the call) */
+  TyKind at = repr_as_ty(c, arg);
+  ViewMark recv_mark = view_mark();
+  /* (a variable the receiver assigns is read after it: the receiver is held first) */
   int recv = nt_ref(nt, id, "receiver");
   if (nt_is_lvar_or_ivar_read_kind(ak))
-    simple = setter_arg_rereads(c, arg) || (recv >= 0 && read_rebound_by(c, arg, recv));
-  TyKind at = repr_as_ty(c, arg);
+    simple = setter_arg_rereads(c, arg) ||
+             (recv >= 0 && read_rebound_by(c, arg, recv) &&
+              (ty_is_nil_void_or_unknown(at) || !hold_class_receiver(c, recv)));
   /* (an empty literal through a class the run picks: boxed, and the arm that runs builds it, emit_setter_empty_at) */
   if (at == TY_UNKNOWN && g_pre && an_bare_empty_container(c, arg) && repr_of(c, id).kind == RK_BOXED) {
     Buf lit = {0};
@@ -3512,6 +3539,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       buf_printf(b, "%s(_t%d)", oint_arg(at), tv);
     else buf_printf(b, "_t%d", tv);
     buf_puts(b, "; })");
+    view_unwind(recv_mark);
     return 1;
   }
   return 0;
@@ -5841,7 +5869,7 @@ static int emit_cvar_computed(Compiler *c, int id, Buf *b, int recv, int get, in
 }
 
 /* class-variable reflection (class_variable_get, _set, _defined?) with a
-   literal @@name on a constant class receiver: resolve to the cvar's C
+   literal static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {name on a constant class receiver: resolve to the cvar's C
    global (#2694). 1 when emitted. */
 static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name,
                                 int recv, int argc, const int *argv) {
@@ -5888,7 +5916,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(b, ")), %s)", raise_tail_value(rt));
     return 1;
   }
-  /* a name written out that is no class variable name (`:"@@x-y"`, `:x`):
+  /* a name written out that is no class variable name (`:"static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {x-y"`, `:x`):
      CRuby's NameError when the call runs, its receiver the class and its
      name the text, valued as the call's dead tail (the name's C identifier
      would not even compile), the value argument evaluated first */

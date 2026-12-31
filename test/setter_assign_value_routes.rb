@@ -244,3 +244,56 @@ module Held
   z = (Held.k.v_held = [2])
   p z, Held.k.v_held
 end
+
+# the receiver and the writer both change the variable
+module Both
+  class A
+    def self.w_both=(v)
+      @n = [99]
+      GC.start
+      v
+    end
+
+    def self.pick
+      puts "pick"
+      @n = [5, "x"]
+      ARGV.empty? ? self : B
+    end
+
+    def self.go
+      @n = [1]
+      z = (pick.w_both = @n)
+      p z, @n
+      puts "read" if (pick.w_both = @n)
+      [0, 1].each do |i|
+        q = (i > 0 ? (pick.w_both = @n) : 3)
+        p q
+      end
+    end
+  end
+  class B < A
+  end
+  A.go
+
+  class Item
+    def set(x) = @n = x
+
+    def me
+      @n = 6
+      self
+    end
+
+    def go
+      @n = 7
+      z = (me.class.w_item = @n)
+      p z, @n
+    end
+
+    def self.w_item=(v)
+      $item_both.set(98)
+      v
+    end
+  end
+  $item_both = Item.new
+  $item_both.go
+end

@@ -1,0 +1,8 @@
+"a"
+2
+{a: String, b: Integer}
+c Float
+d Hash
+e Integer
+4
+[[:c, Float, Symbol], [:d, Hash, Symbol], [:e, Integer, Symbol]]

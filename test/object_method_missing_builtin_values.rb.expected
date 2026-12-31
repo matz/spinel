@@ -1,0 +1,27 @@
+[:object, :zork, [1]]
+[:object, :zork, []]
+[:object, :zork, []]
+[:object, :zork, [2]]
+[:object, :zork, []]
+[:object, :zork, []]
+[:object, :zork, []]
+[:object, :zork, []]
+[:object, :zork, []]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:object, :zork, [1]]
+[:own, :zork, [1]]
+[:answers, 1]
+[:object, :zork, [1]]
+undefined method 'nope' for an instance of Integer
+undefined method 'nope' for an instance of String
+undefined method 'nope' for nil
+undefined method 'nope' for an instance of Plain
+4
+[:object, :zeta, [4]]

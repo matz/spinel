@@ -341,7 +341,6 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name);   /* call_plan.c *
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
 int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
 void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
-int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);   /* call_plan.c */
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);   /* call_plan.c */
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);
@@ -446,6 +445,7 @@ static inline int ctor_blk_tmp_of(int id) {
 int struct_nil_fills(const ClassInfo *k);
 /* The arm of a Class-value `new` for a keyword_init Struct given no argument or a sole one (codegen_call_ctor.c) */
 void emit_struct_kw_init_cv_arm(Compiler *c, int ci, int argc, const int *atmp, int rt2, Buf *b);
+int class_program_owns_constant(Compiler *c, int ci, const char *nm);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);

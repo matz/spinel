@@ -1485,6 +1485,7 @@ static int bam_own_name_arg(Compiler *c, int id) {
   comp_stamp_nodes_from(c, base, id);
   return a;
 }
+static void bam_retarget(Compiler *c, int id, const char *sym, const char *wname);
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -1597,11 +1598,7 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
      `throw(*__bam_r)` would keep the splat its count-sized arms take) */
   if (knf == BAM_VARIADIC) expand_static_splat_args(c, kcall, kcall + 1);
   if (knf == BAM_VARIADIC && kbcall >= 0) expand_static_splat_args(c, kbcall, kbcall + 1);
-  int ka = bam_own_name_arg(c, id);
-  if (ka >= 0) {
-    nt_node_set_str(nt, ka, "bam_sym", ksym);   /* the name the program captured */
-    nt_node_set_str(nt, ka, "value", kwname);
-  }
+  bam_retarget(c, id, ksym, kwname);
   return 1;
 }
 
@@ -2460,7 +2457,7 @@ static int bam_dyn_class_cmethod(Compiler *c, int id, int recv) {
   int ik = class_ivar_static_ci(c, recv);
   if (ik >= 0 && call_target(c, id, ik, sym, CT_CAPTURE | CT_CMETHOD, NULL) >= 0) return 0;
   if (is_new_name(sym)) return 1;
-  return cplan_any_cmethod_at(c, -1, sym);
+  return cplan_any_cmethod_at(c, -1, sym) || cls_value_sg_accessor_named(c, sym, name_is_plain_setter(sym));
 }
 
 /* Does native class k bind instance method sym, and with arity its Method#arity: the fixed count where every binding
@@ -2780,10 +2777,10 @@ static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst
   if (!kknown && (sp_streq(ksym, "const_get") || sp_streq(ksym, "const_defined?"))) {
     int ks = c->nscope[id];
     int kd = 0;
-    if (ks >= 0 && ks < c->nscopes && c->scopes[ks].is_cmethod && c->scopes[ks].class_id >= 0 &&
-        call_target(c, id, c->scopes[ks].class_id, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 &&
-        (comp_descendants(c, c->scopes[ks].class_id, &kd), kd == 0))
-      kcls = c->scopes[ks].class_id;
+    /* (or in a class or module body) */
+    int kc = ks < 0 || ks >= c->nscopes ? -1 : c->scopes[ks].is_cmethod ? c->scopes[ks].class_id : self_class_body(c, id);
+    if (kc >= 0 && call_target(c, id, kc, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 && (comp_descendants(c, kc, &kd), kd == 0))
+      kcls = kc;
     if (kcls < 0) return 0;
   } else if (!kknown) {
     /* Object's own builtin method or a Module reader on implicit self: attach SelfNode so
@@ -3320,7 +3317,7 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     int arm = !p->imcap && nt_int(nt, id, "dyn_of", -1) >= 0;
     for (int s2 = 0; s2 < c->nscopes && (arm || !p->sites_kw); s2++) {
       const Scope *ks = &c->scopes[s2];
-      if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
+      if (!ks->name || (ks->is_cmethod && p->imcap) || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
       int fwd = 0;
       for (int k = 0; arm && k < ks->nparams; k++)
         if (ks->pnames[k] && !strncmp(ks->pnames[k], "__fwd", 5)) fwd = 1;
@@ -3349,6 +3346,14 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
   }
   if (nfwd > 8 || p->sites_kw) nfwd = BAM_VARIADIC;
   if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
+  /* A singleton accessor has no method scope from which to infer the
+     arity. A splat cannot reach the class value's accessor arm. */
+  int writer = name_is_plain_setter(sym);
+  if (p->poly_self && comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_CLASS &&
+      cls_value_sg_accessor_named(c, sym, writer) && !cplan_any_cmethod_at(c, -1, sym)) {
+    p->have_arity = 1;
+    p->sym_arity = nfwd = writer;
+  }
   if (reader_id) nfwd = p->sites_kw = 0;
   p->nfwd = nfwd;
   return 1;
@@ -3645,6 +3650,29 @@ static int bam_widen_stored_array(Compiler *c, const char *sym, int r, TyKind rt
     if (sp_streq(sym, stores[k])) return rt == TY_POLY ? widen_boxed_arrays_of(c, r) : widen_arg_array(c, r);
   return 0;
 }
+/* Is push Method capture id, of an Integer or String Array of type rt, the block of a call that may hand it something
+   else (`["x", nil].each(&strs.method(:push))`)? The typed adapter raised for that, where a call of the Method in
+   sight widens the Array (iwcu_method_sites). A call that yields the elements of an Array of the same type one by
+   one hands it what it holds. */
+static int bam_push_given_other(Compiler *c, int id, TyKind rt) {
+  static const char *const each[] = { "each", "reverse_each", "each_entry", "map", "collect", "select", "filter", "reject", NULL };
+  const NodeTable *nt = c->nt;
+  if (g_infer_optimistic || (rt != TY_INT_ARRAY && rt != TY_STR_ARRAY)) return 0;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, b) {
+    int ex = nt_ref(nt, b, "expression"), *ms, hit = 0;
+    int n = ex >= 0 ? method_recv_nodes(c, ex, &ms) : 0;
+    for (int k = 0; k < n && !hit; k++) hit = ms[k] == id;
+    if (ex >= 0) free(ms);
+    int u = hit ? nt_parents((NodeTable *)nt)[b] : -1;
+    if (u < 0 || nt_kind(nt, u) != NK_CallNode) continue;
+    int r = nt_ref(nt, u, "receiver"), an = 0;
+    TyKind t = r >= 0 ? infer_type(c, r) : TY_POLY;
+    nt_call_args(nt, u, &an);
+    if (t != TY_UNKNOWN && !(an == 0 && str_in(nt_str(nt, u, "name"), each) && (t == rt || (rt == TY_INT_ARRAY && t == TY_RANGE))))
+      return 1;
+  }
+  return 0;
+}
 /* Is the Method of capture id, on a container of type rt, unbound and bound again to a value of another type
    (`[1].method(:first).unbind.bind(["a"])`)? A wrapper that takes its receiver as rt read such a value's storage as
    its own; it takes the receiver boxed instead. With `any`, bound again to a value of any type. */
@@ -3738,9 +3766,24 @@ static int bam_share_parted(Compiler *c, int id, const char *sym) {
   return parted;
 }
 
+/* Does capture cap, `instance_method(sym)` in the body of a class or on a constant naming one, find Object's own
+   method: no method, accessor or module of the program's gives the class one there? ci is the class of the instance it
+   is bound to, that class or one below it. */
+static int bam_captures_root(Compiler *c, int cap, const char *sym, int ci) {
+  int r = nt_ref(c->nt, cap, "receiver");
+  int k = r < 0 || nt_kind(c->nt, r) == NK_SelfNode ? cplan_self_class(c, cap)
+        : nt_is_const_ref_kind(nt_kind(c->nt, r)) ? const_node_class_index(c, r) : -1;
+  if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name) || class_builtin_parent(c, k) != -116 ||
+      cplan_self_user(c, cap, r) >= 0 || (ci != k && !is_descendant(c, ci, k))) return 0;
+  /* (as the load record has it where the capture stands: a def the class makes after it is not the one it finds) */
+  LoadPoint p = elab_point_of(c, cap);
+  const LrDef *d = NULL;
+  return p.region >= 0 && !elab_in_kept_block(c, cap) && elab_method_at(c, k, sym, 0, p, &d) == ELAB_NO &&
+         !(d && d->kind == LR_UNDEF) && !bam_object_mixin(c, cap, k, sym);
+}
 /* `um.bind_call(self, x)` or `um.bind(self).call(x)`, um a method of Kernel, Object or BasicObject that the program
-   leaves as it is (`Kernel.instance_method(:inspect)`), self an instance of a class of the program's: the builtin's
-   own method of self, `self.inspect` marked so. The wrapper's receiver is boxed, and a boxed `inspect` or `==` runs
+   leaves as it is (`Kernel.instance_method(:inspect)`, or one a class of the program's still has), self
+   an instance of a class of the program's: the builtin's own method of self, `self.inspect` marked so. The wrapper's receiver is boxed, and a boxed `inspect` or `==` runs
    the class's own def of the name, the one that made this call. */
 static int bam_self_root_call(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -3755,7 +3798,11 @@ static int bam_self_root_call(Compiler *c, int id) {
     um = nt_ref(nt, um, "receiver");
   }
   if (self < 0 || nt_kind(nt, self) != NK_SelfNode) return 0;
-  for (int i = direct; i < an; i++)
+  /* (the method's own rest parameter alone, `um.bind_call(self, *args)`: laid out by Object's counts,
+     desugar_builtin_splat_forward) */
+  int sx = an == direct + 1 && nt_kind(nt, av[direct]) == NK_SplatNode ? nt_ref(nt, av[direct], "expression") : -1;
+  int rest = sx >= 0 && nt_kind(nt, sx) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, sx, "name"));
+  for (int i = direct; i < an && !rest; i++)
     if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
   /* (self takes the receiver's place: only one that is the capture, or reads a variable, runs nothing of its own) */
   um = nt_paren_single(nt, um);
@@ -3771,7 +3818,8 @@ static int bam_self_root_call(Compiler *c, int id) {
   if (!sym) sym = method_sym_arg(c, cap);
   TyKind st = infer_type(c, self);
   int ci = ty_is_object(st) ? ty_object_class(st) : -1;
-  if (!kn || !sym || !(is_object_base_name(kn) || sp_streq(kn, "Kernel")) || ci < 0 || is_builtin_reopen(c->classes[ci].name) ||
+  int named = kn && (is_object_base_name(kn) || sp_streq(kn, "Kernel"));
+  if (!sym || ci < 0 || is_builtin_reopen(c->classes[ci].name) || (!named && !bam_captures_root(c, cap, sym, ci)) ||
       class_builtin_parent(c, ci) != -116 || !builtin_object_method_known(sym) || cplan_root_method(c, id, "Object", sym, NULL) >= 0) return 0;
   int args = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, args, "arguments", av + direct, an - direct);
@@ -3780,6 +3828,7 @@ static int bam_self_root_call(Compiler *c, int id) {
   nt_node_set_ref(nt, id, "arguments", an - direct ? args : -1);
   nt_set_ignore_visibility(nt, id, 1);
   nt_mark_builtin_call(nt, id);
+  if (rest) nt_node_set_int(nt, id, "root_rest", 1);
   comp_grow_node_arrays(c);
   return 1;
 }
@@ -3885,8 +3934,10 @@ int desugar_builtin_method_obj(Compiler *c) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     if (r >= 0) changed |= an_bam_widen_literal(c, id);
     rt_of[q] = bam_prescan_recv_type(c, id, r, &reader_of[q]);
-    if (r >= 0 && sp_streq(nt_str(nt, id, "name"), "method") &&
-        bam_widen_stored_array(c, method_sym_arg(c, id), r, rt_of[q])) { mcalls[q] = -1; changed = 1; }
+    const char *msym = r >= 0 && sp_streq(nt_str(nt, id, "name"), "method") ? method_sym_arg(c, id) : NULL;
+    if (msym && (bam_widen_stored_array(c, msym, r, rt_of[q]) ||
+                 (sp_streq(msym, "push") && bam_push_given_other(c, id, rt_of[q]) && widen_arg_array(c, r)))) {
+      mcalls[q] = -1; changed = 1; }
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];

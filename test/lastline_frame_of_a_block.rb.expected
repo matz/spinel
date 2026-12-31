@@ -1,0 +1,10 @@
+[[1, nil], "outer"]
+nil
+nil
+"top"
+[nil, nil]
+["a", "b", "c"]
+["int", nil]
+["other", nil]
+["int", nil]
+["other", nil]

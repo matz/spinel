@@ -95,6 +95,20 @@ part_1a() {
   assert_struct Holder dnu.c 'sp_Base * iv_model;' "a new on an unpinned receiver bound the initialize of a class it cannot reach"
   compile_c test/dynamic_new_unreached_initialize_any.rb dna.c
   assert_struct Holder dna.c 'sp_Base * iv_model;' "a new on a receiver the walk knows nothing of bound the initialize of a class it cannot reach"
+  compile_c test/dynamic_new_class_in_local.rb dcl.c
+  assert_struct Holder dcl.c 'sp_Base * iv_model;' "a class held in a local that is only inspected bound every initialize to a new on an unpinned receiver"
+  compile_c test/dynamic_new_class_compared.rb dcc.c
+  assert_struct Holder dcc.c 'sp_Base * iv_model;' "a class compared with another bound every initialize to a new on an unpinned receiver"
+  compile_c test/dynamic_new_const_get_in_local.rb dcg.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcg.c" || { echo "infer-test: FAIL (a computed const_get whose class is only inspected boxed an Integer of the program's)"; ok=0; };
+  compile_c test/dynamic_new_beside_json.rb dbj.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dbj.c" || { echo "infer-test: FAIL (require \"json\" alone boxed an Integer of the program's)"; ok=0; };
+  compile_c test/dynamic_new_class_methods.rb dcm.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcm.c" || { echo "infer-test: FAIL (a class method's def bound its class's initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_named_by_string.rb dcs.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcs.c" || { echo "infer-test: FAIL (a String spelling a class's name bound its initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_compared_redefined.rb dcr.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcr.c" || { echo "infer-test: FAIL (a class that defines its == again bound every initialize to a new on an unpinned receiver)"; ok=0; };
   compile_c test/never_returning_receiver_typed_store.rb nrts.c
   assert_struct Helper nrts.c 'sp_SymPolyHash * iv_options;' "a call no method answers boxed the ivar its method reads"
   [ "$(struct_body Helper nrts.c | grep -cE '^  (sp_StrArray \* iv_names|sp_String \* iv_label);')" = 2 ] || { echo "infer-test: FAIL (the value of a call no method answers boxed @names or @label, the slots it is stored into)"; ok=0; };
@@ -437,6 +451,9 @@ part_1b() {
   awk '/ sp_(rb_)?tern_loop\(sp_int lv_i.*\{ *$/,/^}/' "$tmp/fsp.c" > "$tmp/fsp_tl.c";
   grep -q 'SP_GC_ROOT(_t' "$tmp/fsp_tl.c" && ! grep -q 'SP_GC_SLOT_PTR(_t' "$tmp/fsp_tl.c" || { echo "infer-test: FAIL (a loop in a conditional expression's arm takes a frame slot the frame lacks: every call pays for the zeroing, only the calls taking the arm for the loop's passes)"; ok=0; };
   grep -A1 'sp_Maker \* _t[0-9]* = SP_FENCED(sp_Maker_new(lv_k));' "$tmp/fsp.c" | grep -q 'SP_GC_ROOT(_t' || { echo "infer-test: FAIL (a frame slot holds a temporary in a rescued body: a raise leaves it past the slot's clear, where the landing drops a root)"; ok=0; };
+  compile_c test/frame_slot_string_temp.rb fst.c
+  grep -qE 'const char \* ?_t[0-9]+ = [^;]*; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_STR\(_t[0-9]+\);' "$tmp/fst.c" &&
+  ! grep -qE 'const char \* ?_t[0-9]+ = [^;]*; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t' "$tmp/fst.c" || { echo "infer-test: FAIL (a String temporary's root is no frame slot marked as a String)"; ok=0; };
   compile_c test/infer/hash_one_class_each_value.rb hoc.c
   grep -q 'sp_Item \* lv_B[0-9]*_[A-Za-z0-9_]*_it' "$tmp/hoc.c" && grep -q 'sp_Item_describe((sp_Item \*)lv_B[0-9]*_[A-Za-z0-9_]*_it)' "$tmp/hoc.c" || { echo "infer-test: FAIL (#4846 a one-class hash's each_value is not typed)"; ok=0; };
   compile_c test/hc_store_targeted_refresh.rb hstr.c
@@ -745,7 +762,7 @@ part_2a() {
   compile_c test/allocate_ivar_set_run_unset_ivar.rb aisr.c
   struct_body Flag aisr.c | grep -Fq 'sp_bool iv_on;' && struct_body Leaf aisr.c | grep -Fq 'sp_sym iv_tag_class;' || { echo "infer-test: FAIL (a run of instance_variable_set right after allocate, with Symbol names, boxed the ivars it sets as if they were left unset)"; ok=0; };
   "$SPINEL" packages/date/test/datetime_and_time.rb -c --no-line-map -o "$tmp/dtt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (datetime_and_time: -c)"; ok=0; };
-  [ "$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv_(jd|start|of|hour|min|sec);/ { print $1 }' "$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; };
+  [ "$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv____sp_(jd|start|of|hour|min|sec);/ { print $1 }' "$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; };
   compile_c test/object_array_push_element_read.rb oap.c
   [ "$(awk '/^struct sp_(Node|Ring|Bin)_s \{/ { c = $2 } c && /iv_(links|members|items)/ { print c, $1; c = "" }' "$tmp/oap.c" | tr '\n' ' ')" = "sp_Node_s sp_PtrArray sp_Ring_s sp_PtrArray sp_Bin_s sp_PolyArray " ] || { echo "infer-test: FAIL (an element read of an Array of one class stored into another gave it no class, or one of a mixed Array narrowed it)"; ok=0; };
   "$SPINEL" test/ptr_array_push_poly_value.rb -c --no-line-map -o "$tmp/pap.c" >/dev/null 2>&1 && "$SPINEL" test/ptr_array_push_poly_foreign_value.rb -c --no-line-map -o "$tmp/paf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ptr_array_push_poly_value, ptr_array_push_poly_foreign_value: -c)"; ok=0; };

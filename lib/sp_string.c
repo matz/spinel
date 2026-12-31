@@ -208,14 +208,16 @@ const char*sp_sym_to_s_frozen(sp_sym id){
 }
 
 const char *sp_str_keep_copy(const char *s) { return sp_str_concat(s, sp_str_empty); }
-/* A Hash's String key made from `len` bytes at `data`: a frozen handle over
-   a copy, whose payload is the key (sp_hash_key_str, sp_hash_key_from_bytes) */
+/* A key freezes on insertion, so the copy needs no growth capacity. */
+static sp_String *sp_hash_key_new(const char *data, size_t len) {
+  return sp_String_new_inline_cap(data, (int64_t)len, (int64_t)len);
+}
 /* The raw-byte entry (package ABI): data may be any C buffer, with no
    Spinel header or marker byte before it, so nothing here reads data[-1]
    or roots data as a String. sp_hash_key_from_str is the marked-String
    entry, which roots its source and carries a verified cached hash. */
 const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin) {
-  sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
+  sp_String *h = sp_hash_key_new(data, len);
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   return h->data;
@@ -256,7 +258,7 @@ const char *sp_hash_key_from_str(const char *data) {
 #endif
     }
   }
-  sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
+  sp_String *h = sp_hash_key_new(data, len);
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&

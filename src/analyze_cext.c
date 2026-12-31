@@ -46,7 +46,7 @@ static void symbol(Buf *b, const char *s) {
   }
   buf_puts(b, "'");
 }
-static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
+static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity, const char *constant) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeTable *tmp = sp_parse_snippet(b->p ? b->p : "nil");
   if (!tmp) unsupported_feature(c, site, "invalid recorder declaration");
@@ -64,6 +64,7 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
       const char *name = nt_str(nt, i, "name");
       if (name && !strncmp(name, "__cext_", 7)) nt_node_set_int(nt, i, "cext_synthetic", 1);
     }
+    if (constant && nt_kind(nt, i) == NK_ConstantWriteNode) nt_node_set_str(nt, i, "name", constant);
     if (slot >= 0 && nt_kind(nt, i) == NK_ParametersNode) nt_node_set_int(nt, i, "cext_arity", arity);
     if (slot >= 0 && nt_kind(nt, i) == NK_ArrayNode) nt_node_set_int(nt, i, "cext_args", 1);
     if (slot >= 0 && nt_kind(nt, i) == NK_DefNode) {
@@ -248,6 +249,7 @@ void desugar_cext_decls(Compiler *c) {
     int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
     if (ac) memcpy(av, av0, sizeof(int) * (size_t)ac);
     Buf b = {0}; int slot = -1, arity = 0;
+    const char *constant = NULL;
     if (sp_streq(name, "__cext_extension")) {
       /* (and, from a recorder that knows them, the host's facts: closed, errinfo, the constant paths read by
          a literal name; cext-record.rb's host_facts. The class facts do not read them yet) */
@@ -486,12 +488,15 @@ void desugar_cext_decls(Compiler *c) {
         if (strstr(key, "::")) unsupported_feature(c, site, "C extension constant key must be a single name");
         int idx = c->cext_extensions[ext].constants++;
         if (!sp_streq(cn, "Object")) owner_open(c, site, &b, cn);
-        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", key, ext, idx);
+        /* BEGIN and END are keywords at the start of a statement. Give
+           the imported assignment its recorded name after parsing. */
+        if (sp_streq(key, "BEGIN") || sp_streq(key, "END")) constant = key;
+        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", constant ? "Cext_constant" : key, ext, idx);
         if (!sp_streq(cn, "Object")) buf_puts(&b, "end\n");
       } else unsupported_feature(c, site, "unknown C extension declaration");
     }
     int imported = nt->count;
-    graft(c, site, &b, ext, slot, arity);
+    graft(c, site, &b, ext, slot, arity, constant);
     if (sp_streq(name, "__cext_stub")) {
       nt_node_set_int(nt, site, "cext_extension", ext + 1);
       nt_node_set_int(nt, site, "cext_stub", c->n_cext_stubs);

@@ -571,10 +571,13 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     version that has the file. The lib directory joins `$LOAD_PATH`, so
     the other files of the gem load from it. For a file that no
     `lib` has, the search takes the require paths of each gem from the
-    `# stub:` line of its gemspec (`lib/concurrent-ruby`). The search reads
-    no Gemfile. A binary of `xpin compile` does not search: the
-    build finds the gems, and the binary has their files (section
-    3.3.21).
+    `# stub:` line of its gemspec (`lib/concurrent-ruby`). After a
+    `require "bundler/setup"` (`lib/bundler/setup.rb`), the search reads
+    the directories of the gems that `Gemfile.lock` names and no others.
+    It stays the last step of a require, so a library of spinel or of
+    Fluxpinel comes before a gem of the lock. A binary of `xpin compile`
+    does not search: the build finds the gems, and the binary has their
+    files (section 3.3.21).
   - Any other name is a LoadError. spinel refuses it at compile time under
     `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in
@@ -977,7 +980,7 @@ The archive has its spinel in `deps/spinel` and its libraries in
 
 rbenv installs Fluxpinel as a version of Ruby, as it does mruby and
 PicoRuby. RubyGems and Bundler are not a part of the install: a library
-comes as a package of spin.
+comes as a package of spin, and CRuby installs the gems of a Gemfile.
 
 - **The definition.** ruby-build reads a definition, a file of shell,
   for each version. rbenv adds the directory `share/ruby-build` of each

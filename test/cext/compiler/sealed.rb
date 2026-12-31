@@ -12,3 +12,9 @@ rescue TypeError => e
 end
 GC.start
 p sealed.value
+p CextSealed.read_value(sealed)
+begin
+  CextSealed.read_value("wrong")
+rescue TypeError => e
+  p e.class
+end

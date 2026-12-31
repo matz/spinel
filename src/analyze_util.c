@@ -6851,7 +6851,10 @@ int an_lazy_user_live(Compiler *c) {
     if (!(ci->instantiated || ci->ctor_reachable || comp_class_is_module(c, ci) || is_builtin_reopen(ci->name) ||
           k == c->toplevel_class)) continue;
     MethodLookup ml = { .def_class = -1 };
-    if (call_target(c, -1, k, "lazy", CT_METHODS, NULL) >= 0 || call_attr_target(c, -1, k, "lazy", 0, &ml)) return 1;
+    /* (but Enumerator::Lazy's own, of builtins/enumerator_lazy.rb: of a boxed Lazy as of any other source, a chain walks it) */
+    int mi = call_target(c, -1, k, "lazy", CT_METHODS, NULL);
+    if (mi >= 0 && c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0)) continue;
+    if (mi >= 0 || call_attr_target(c, -1, k, "lazy", 0, &ml)) return 1;
   }
   return 0;
 }
@@ -13305,6 +13308,8 @@ static int md_includers_may_reach(Compiler *c, const int *par, const char *mod, 
            md_has_pending_body_mutator has it for a mutator) */
         if (ac == 1 && nt_ref(nt, k, "block") < 0) continue;
         const char *sn = ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+        /* (a mixin sent so to a builtin class or a module it holds raises at the send) */
+        if (ac >= 1 && !sn && nt_kind(nt, av[0]) != NK_StringNode && target && is_builtin_class_name(target)) continue;
         if (ac < 1 || !sn || sp_streq(sn, "include") || sp_streq(sn, "prepend")) return 1;
         continue;
       }
@@ -13405,8 +13410,11 @@ static int md_event_hook_arg(const NodeTable *nt, const int *par, int y) {
   int a = par[y], k = a >= 0 ? par[a] : -1;
   return k >= 0 && nt_kind(nt, a) == NK_ArgumentsNode && nt_pass_flag(nt, k, NT_PF_EVENT_HOOK);
 }
-static int md_hook_called_explicitly(Compiler *c, const int *par, LoadPoint before_p) {
+static int md_hook_called_explicitly(Compiler *c, const int *par, const char *target, LoadPoint before_p) {
   const NodeTable *nt = c->nt;
+  /* (a hook's name in a table reaches a call only through a send of a name the run gives, and a hook called so raises
+     where it changes a builtin class it is given) */
+  const int builtin = target && is_builtin_class_name(target);
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     if (!md_hook_name(nt_str(nt, k, "name")) || nt_pass_flag(nt, k, NT_PF_EVENT_HOOK) || md_late(c, par, k, before_p))
       continue;
@@ -13415,7 +13423,8 @@ static int md_hook_called_explicitly(Compiler *c, const int *par, LoadPoint befo
     if (ac > 0 || (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_SymbolNode, y)
-    if (md_hook_name(nt_str(nt, y, "value")) && !md_event_hook_arg(nt, par, y) && !md_late(c, par, y, before_p)) return 1;
+    if (md_hook_name(nt_str(nt, y, "value")) && !md_event_hook_arg(nt, par, y) &&
+        !(builtin && par[y] >= 0 && nt_kind(nt, par[y]) == NK_ArrayNode) && !md_late(c, par, y, before_p)) return 1;
   NT_FOREACH_KIND(nt, NK_StringNode, y)
     if (md_hook_name(nt_str(nt, y, "content")) && !md_event_hook_arg(nt, par, y) && !md_late(c, par, y, before_p)) return 1;
   return 0;
@@ -13441,7 +13450,7 @@ static int md_call_may_reach(Compiler *c, const int *par, int call,
   if (!cn) {
     int own = md_hook_self_owner(nt, par, call);
     const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
-    if (!on || md_hook_called_explicitly(c, par, before_p)) return 1;
+    if (!on || md_hook_called_explicitly(c, par, target, before_p)) return 1;
     if (nt_kind(nt, own) == NK_ModuleNode) return md_includers_may_reach(c, par, on, target, before_p);
     return md_core_name(on) || md_class_may_be_super(nt, target, on);
   }
@@ -14415,9 +14424,12 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
     const char *nm = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
     if (!nm || sp_streq(nm, m) || (pred && sp_streq(nm, pred))) return 1;
   }
+  /* A send of a name the run gives never takes a builtin class's own method away: undef_method, remove_method, a
+     visibility word, a class_eval, a mixin and define_singleton_method sent so to one raise at the send. */
+  const int own = target && is_builtin_class_name(target) && core_method_vis(target, m, 1, NULL) > 0;
   /* (but in a def nothing can have called before the guard, md_def_not_called_before) */
 #define MD_PENDING(call) { if (!md_def_not_called_before(c, par, call, before_p)) { return 1; } continue; }
-#define MD_PENDING_SEND(call) { if (md_send_cannot_reach(c, par, call, target, before_p)) continue; MD_PENDING(call); }
+#define MD_PENDING_SEND(call) { if (own || md_send_cannot_reach(c, par, call, target, before_p)) continue; MD_PENDING(call); }
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
     if (!cn || !md_in_deferred_body_before(c, nt, par, call, before_p)) continue;

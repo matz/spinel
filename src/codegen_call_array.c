@@ -2057,10 +2057,8 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   int source = argc == 1 ? ary_operand_source(c, argv[0]) : -1;
   int wrapped = argc == 1 && source != argv[0];
   if (wrapped) argv = &source;
-  /* Hold a runtime conversion for the boxed check after the frozen
-     guard. A method_missing adapter still needs its direct result
-     check to distinguish a nil answer from an absent conversion. */
-  if (wrapped && !cplan_type_made_to_ary(c, repr_array_operand(c, source).as_ty)) {
+  /* Hold the operand for conversion after the frozen guard. */
+  if (wrapped && cplan_concat_boxed_conversion(c, repr_array_operand(c, source).as_ty)) {
     op[0].conv_mi = -1;
     op[0].boxed = 1;
     op[0].repr.as_ty = TY_POLY;
@@ -3924,4 +3922,3 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent) {
   arysub_view_close(c, &v);
   return 1;
 }
-

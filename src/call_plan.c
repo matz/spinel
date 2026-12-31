@@ -10341,6 +10341,15 @@ int cplan_made_to_ary(const Compiler *c, int mi) {
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   return d >= 0 && nt_int(c->nt, d, "missing_to_ary", 0);
 }
+int cplan_to_ary_hook_class(Compiler *c, int cid) {
+  const ClassInfo *ci = &c->classes[cid];
+  return !ci->is_native_class && ci->instantiated && !comp_class_is_module(c, ci);
+}
+int cplan_concat_boxed_conversion(Compiler *c, TyKind t) {
+  /* Native objects have no row. A method_missing adapter needs its
+     own result check to distinguish nil from an absent conversion. */
+  return !ty_is_object(t) || (cplan_to_ary_hook_class(c, ty_object_class(t)) && !cplan_type_made_to_ary(c, t));
+}
 int cplan_type_made_to_ary(Compiler *c, TyKind at) {
   return ty_is_object(at) && cplan_made_to_ary(c, call_target(c, -1, ty_object_class(at), "to_ary", 0, NULL));
 }

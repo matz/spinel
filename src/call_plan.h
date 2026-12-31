@@ -1388,6 +1388,10 @@ int ver_plain_arity(Compiler *c, int s, int blk_ok);
 int cplan_made_to_ary(const Compiler *c, int mi);
 /* Is a value of type `at` converted only by the synthesized `to_ary` of its class's method_missing? */
 int cplan_type_made_to_ary(Compiler *c, TyKind at);
+/* Which classes participate in the runtime conversion switch, and
+   whether a wrapped concat operand can depend on that switch. */
+int cplan_to_ary_hook_class(Compiler *c, int cid);
+int cplan_concat_boxed_conversion(Compiler *c, TyKind t);
 /* The #to_ary a call node id makes on its operand op, an instance of class
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */

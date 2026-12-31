@@ -17948,8 +17948,7 @@ int class_puts_to_ary(Compiler *c, int site, int op, int cls) {
 static int obj_to_ary_any(Compiler *c) {
   char msg[512];
   for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (!cplan_to_ary_hook_class(c, i)) continue;
     CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
     if (h.mi >= 0 || msg[0] || root_conv_arm_method(c, i, "to_ary") >= 0) return 1;
   }
@@ -18007,8 +18006,7 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (!cplan_to_ary_hook_class(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
     int mi = h.mi, defc = h.def_class;

@@ -12,6 +12,9 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Does method n run its block once for each element: each, map, select, reduce and the like? */
+int iter_elem_block_method(const char *n);
+
 /* Block forwarding and emission use the same constructor cycle marks. */
 int proc_form_source(Compiler *c, int s);
 int ctor_site_on_cycle(Compiler *c, int id, int initm);

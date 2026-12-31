@@ -22016,7 +22016,9 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
   int kwh = nt_argv_kwh(nt, argv, argc);
   int npos = kwh >= 0 ? argc - 1 : argc;
   int ta = ++g_tmp, tl = ++g_tmp, th = ++g_tmp, tk = ++g_tmp;
-  buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
+  buf_puts(b, "({ ");
+  emit_frozen_obj_guard(c, (int)(cls - c->classes), g_cg.self.self, b);
+  emit_root_new(b, "sp_PolyArray", ta, "");
   for (int a = 0; a < npos; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) {
       int op = nt_ref(nt, argv[a], "expression");
@@ -22350,6 +22352,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
      run after the preceding store and its barrier, even if the first
      member was a static literal. */
   buf_puts(b, "({ ");
+  emit_frozen_obj_guard(c, (int)(cls - c->classes), g_cg.self.self, b);
   if (kwh >= 0) emit_struct_super_keyword_check(c, cls, kwh, b);
   if (is_fwd && cls->is_data) emit_data_zsuper_keyword_check(c, cls, s, b);
   for (int a = 0; a < cls->nmembers; a++) {

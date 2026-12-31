@@ -1,0 +1,10 @@
+#<data P x=4, y=9>
+#<data P x=4, y=5>
+#<data D2 x=4, y=9>
+#<data D2 x=4, y=5>
+#<struct R a=2, b=7>
+4
+#<struct R a=10, b=7>
+#<struct Q a=8, b=7>
+#<struct Q a=10, b=7>
+#<struct T a=4, b=7>

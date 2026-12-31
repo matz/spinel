@@ -13116,6 +13116,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int is_toproc = nm && sp_streq(nm, "to_proc");
     int ex = -1, in_slot = 0;
     if (is_toproc) {
+      /* An implicit block conversion may still widen. Let
+         to_proc_settled_early check its receiver and return type. */
+      if (nt_pass_flag(nt, id, NT_PF_IMPLIED_CONV)) continue;
       if (nt_int(nt, id, "stp_detached", 0)) continue;   /* handed to its block argument, below */
       if (nt_int(nt, id, "stp_poly_else", 0)) continue;   /* the non-Symbol arm of sym_to_proc_poly_split */
       ex = nt_ref(nt, id, "receiver");
@@ -32712,6 +32715,7 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
   }
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
+    if (nt_pass_flag(nt, id, NT_PF_IMPLIED_CONV)) continue;
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "sp2p_done", 0) || nt_int(nt, id, "stp_detached", 0) ||
         nt_int(nt, id, "dyn_arm", 0)) continue;   /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
     const char *nm = nt_str(nt, id, "name");

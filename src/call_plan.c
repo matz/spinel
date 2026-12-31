@@ -23595,6 +23595,9 @@ static int bare_top_def_misses(Compiler *c, int id) {
    top-level method, any object) */
 static int bare_all_raise(Compiler *c, int id, int report) {
   if (bare_refusal_kept(c, id)) return 0;
+  /* (a walk's helper the compiler calls, desugar_enum_walk_calls, is there for a self under BasicObject too) */
+  const char *hn = nt_str(c->nt, id, "name");
+  if (hn && strncmp(hn, "__enumw_", 8) == 0) return 0;
   int sel[64], *root = NULL, rcap = 0, n = cplan_bare_selves(c, id, sel, 64);
   if (n < 0) n = bare_root_list(c, id, &root, &rcap, NULL);
   if (n < 0 && bare_top_def_misses(c, id)) return 1;
@@ -27082,7 +27085,9 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
    (emit_late_mixin_limit). Nor does a define_method of a computed name in a
    method only guesses reach (comp_scope_only_sent): the
    calls of a macro the program writes are expanded, so its own body runs
-   for no other. */
+   for no other; nor an alias_method by such a name there
+   (late_alias_by_value), nor a define_method whose block keeps the macro's
+   locals (cplan_body_definer_gap_at's late). */
 static int late_mixin_limit(Compiler *c, int id, const char *why) {
   /* (a define_singleton_method in an eval block of a value raises where it runs, as one on an object's self does) */
   if (nt_int(c->nt, id, "dsm_on_value", 0)) return 1;
@@ -27096,9 +27101,23 @@ static int late_mixin_limit(Compiler *c, int id, const char *why) {
   /* (a scope nothing calls holds a body the walk took out of the tree: it never runs) */
   return sc > 0 && (scope_is_detached(&c->scopes[sc]) || an_scope_send_only(c, sc));
 }
+static const char *cplan_body_definer_gap_at(Compiler *c, int id, char *buf, size_t cap, int *late);
+/* Is call id an alias_method on self by a name the run gives, in a class method only guesses reach? */
+static int late_alias_by_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver"), an = 0, si = id < c->node_cap ? c->nscope[id] : -1;
+  const int *av = nt_call_args(nt, id, &an);
+  if (!is_alias_method_name(nt_str(nt, id, "name")) || an != 2 || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) return 0;
+  return (!vis_arg_name(nt, av[0]) || !vis_arg_name(nt, av[1])) && si > 0 && c->scopes[si].is_cmethod &&
+         comp_scope_only_sent(c, si) && !an_user_method_reaches(c, "alias_method", 1);
+}
 const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap) {
   int lx, stop;
   if (id < 0 || nt_kind(c->nt, id) != NK_CallNode) return NULL;
+  int late = 0;
+  const char *dw = is_define_method_name(nt_str(c->nt, id, "name")) ? cplan_body_definer_gap_at(c, id, buf, cap, &late) : NULL;
+  if (dw && late) return dw;
+  if (late_alias_by_value(c, id)) return "alias_method of a name known only at run time is not supported";
   const char *why = feature_limit(c, id, &stop, &lx, buf, cap);
   return why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why) ? why : NULL;
 }
@@ -29726,7 +29745,19 @@ static int body_definer_class_has_other(Compiler *c, BodyDefModVis *mv, int cid,
   return 0;
 }
 
-static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
+/* Does class k's own body define its instance method nm: by a def, or by a define_method there (a macro's, expanded)? */
+static int class_body_defines(Compiler *c, int k, const char *nm) {
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id != k || sc->is_cmethod || sc->def_node < 0) continue;
+    if (nt_kind(c->nt, sc->def_node) == NK_DefNode || elab_body_def(c, sc->def_node) < 0) return 1;
+  }
+  return 0;
+}
+/* late: the gap is one that a run may raise for where it gets there, as only guesses reach the method
+   (comp_scope_only_sent) and until then the class answers the name by a method its own body makes. Where it has none,
+   the method registered for this call would answer before any run (respond_to?, method_defined?) */
+static const char *cplan_body_definer_gap_at(Compiler *c, int id, char *buf, size_t cap, int *late) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
   int kw_undef = nk == NK_UndefNode, kw_al = nk == NK_AliasMethodNode, kw = kw_undef || kw_al;
@@ -29828,6 +29859,7 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
     elab_def_scope_of(c, id) > 0 && !cplan_env_cells_ok(c, &c->scopes[elab_def_scope_of(c, id)]) ? "reads or writes a local of a type that a closure cell cannot hold" : NULL;
   if (run && (def || host >= 0) && envgap && (dm || dsm) && an_name_reached(c, mn, av[0])) {
     snprintf(buf, cap, "Module#%s in a method body with a block that %s is not supported (see docs/limitations.md)", nm, envgap);
+    *late = dm && hs->is_cmethod && comp_scope_only_sent(c, c->nscope[id]) && class_body_defines(c, hs->class_id, mn);
     return buf;
   }
   /* a definer in a method another definer's block made (a class_attribute writer that redefines its reader), which
@@ -29929,6 +29961,11 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   else
     return NULL;
   return buf;
+}
+static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
+  int late = 0;
+  const char *why = cplan_body_definer_gap_at(c, id, buf, cap, &late);
+  return late ? NULL : why;
 }
 
 /* Does call id, on a builtin's value (a Rational, a String, an Array; a boxed one that may be), name a method a
@@ -30649,7 +30686,7 @@ static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const
   if (ps->include) cpoly_family(p, cap, PB_INCLUDE_CASES);
   if (ps->arr_index && argc == 1) cpoly_family(p, cap, PB_ARR_INDEX);
   if (ps->intersect) cpoly_family(p, cap, PB_INTERSECT);
-  if (ps->strftime) cpoly_family(p, cap, PB_STRFTIME);
+  if (ps->strftime && (ps->ncand == 0 || ret == TY_STRING || ret == TY_POLY)) cpoly_family(p, cap, PB_STRFTIME);
   /* a Hash's `[]` or fetch, by the key's kind */
   int aref = (sp_streq(name, "[]") && argc == 1 && splat_a < 0) ||
              (sp_streq(name, "fetch") && (argc == 1 || argc == 2) && splat_a < 0 &&
@@ -31065,6 +31102,9 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
+    /* A non-gathering arm has no sound arg layout for a splat (inlined layout
+       leaves L.splat == -1 and pairs the splat node's TY_POLY_ARRAY against
+       parameter `splat_a`), so refuse before cplan_arm_args_fit can drop it. */
     if (splat_a >= 0 && !L.gather && !p->splat_refuse) p->splat_refuse = 1;
     PolyArgFit fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, &kw);
     arg_layout_free(&L);
@@ -31300,7 +31340,9 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
      the class, enum_split_build, where no builtin Array comes) */
   if (sp_streq(name, "__enum_to_a") && (ret == TY_POLY || ret == TY_POLY_ARRAY)) cpoly_family(p, cap, PB_N_ENUM_TO_A);
   if (sp_streq(name, "signal") || sp_streq(name, "broadcast")) cpoly_family(p, cap, PB_N_CONDVAR);
-  if (blockless && (sp_streq(name, "name") || sp_streq(name, "report_on_exception") || sp_streq(name, "abort_on_exception") || boxed_thread_method_fn(name, 0)))
+  if (blockless && (sp_streq(name, "name") || sp_streq(name, "report_on_exception") || sp_streq(name, "abort_on_exception") ||
+                    (boxed_thread_method_fn(name, 0) &&
+                     (ret == TY_POLY || (sp_streq(name, "priority") && ret == TY_INT) || (sp_streq(name, "stop?") && ret == TY_BOOL)))))
     cpoly_family(p, cap, PB_N_THREAD_READER);
 }
 

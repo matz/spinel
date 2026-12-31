@@ -110,6 +110,10 @@ VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);
 VALUE rb_eval_string(const char *);
+/* The recorder collects the literal global reads for the compiler. */
+#define rb_stdin rb_eval_string("$stdin")
+#define rb_stdout rb_eval_string("$stdout")
+#define rb_stderr rb_eval_string("$stderr")
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;
@@ -122,6 +126,7 @@ void rb_iter_break_value(VALUE) SP_CEXT_NORETURN;
   sp_eq_a_ == sp_eq_b_ || RTEST(rb_funcall(sp_eq_a_, rb_intern("=="), 1, sp_eq_b_)) ? Qtrue : Qfalse; })
 #define rb_eql(a, b) ({ VALUE sp_eql_a_ = (a), sp_eql_b_ = (b); \
   sp_eql_a_ == sp_eql_b_ || RTEST(rb_funcall(sp_eql_a_, rb_intern("eql?"), 1, sp_eql_b_)); })
+#define rb_obj_method(obj, name) rb_funcall((obj), rb_intern("method"), 1, (name))
 #define rb_respond_to(obj, id) RTEST(rb_funcall((obj), rb_intern("respond_to?"), 1, ID2SYM(id)))
 /* rb_check_convert_type: the value as it is when it is the type, else what the
  * named conversion answers, nil when it does not respond; the method is the

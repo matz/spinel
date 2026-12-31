@@ -137,6 +137,8 @@ module CextRecord
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path
+    rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
+    rb_each
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
@@ -180,6 +182,7 @@ module CextRecord
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
+    rb_time_interval rb_time_timespec rb_time_timespec_interval rb_time_timeval
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
     rb_category_warn rb_category_warning
@@ -592,6 +595,10 @@ module CextRecord
         raise Refusal, message
       end
       events = File.readlines(out_path).map { |line| JSON.parse(line) }
+      if undefined.include?("rb_each")
+        names << "each"
+        arities << 0
+      end
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,

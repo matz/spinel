@@ -555,7 +555,7 @@ int sp_cext_type(sp_RbVal v, int (*data_class)(int)) { v = sp_arr_res(v);
   case SP_TAG_FLT: return T_FLOAT;
   case SP_TAG_SYM: return T_SYMBOL;
   case SP_TAG_CLASS:
-    return sp_class_is_module_fn && sp_class_is_module_fn((sp_Class){v.cls_id, NULL}) ? T_MODULE : T_CLASS;
+    return sp_class_is_module_fn && sp_class_is_module_fn(sp_unbox_class(v)) ? T_MODULE : T_CLASS;
   case SP_TAG_OBJ:
     if (v.cls_id == SP_BUILTIN_STRBUF) return T_STRING;
     if (sp_poly_is_array_kind(v.cls_id)) return T_ARRAY;
@@ -637,15 +637,36 @@ static sp_RbVal sp_cext_array_recv(sp_RbVal v) {
 }
 sp_int sp_cext_ary_len(sp_RbVal ary) { return sp_poly_arr_len(sp_cext_array_recv(ary)); }
 sp_RbVal sp_cext_ary_get(sp_RbVal ary, sp_int i) { return sp_poly_arr_get(sp_cext_array_recv(ary), i); }
-/* rb_ary_delete: every element == item goes, and the answer is item, or nil
-   when none was there */
+/* A block can hand C a typed Array. Compact the same Array so Ruby
+   aliases see the deletion, and keep the last matching element (2 when
+   the search argument is 2.0). */
 sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
-  if (ary.tag != SP_TAG_OBJ || ary.cls_id != SP_BUILTIN_POLY_ARRAY)
-    sp_raise_cls("TypeError", "expected a widened Array");
-  return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
+  ary = sp_arr_res(ary);
+  if (ary.tag != SP_TAG_OBJ || !ary.v.p || !sp_poly_is_array_kind(ary.cls_id))
+    sp_raise_cls("TypeError", "expected an Array");
+  if (ary.cls_id == SP_BUILTIN_POLY_ARRAY)
+    return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
+  sp_RbVal removed = sp_box_nil(), e = sp_box_nil();
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item); SP_GC_ROOT_RBVAL(removed); SP_GC_ROOT_RBVAL(e);
+  sp_int kept = 0;
+  for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) {
+    e = sp_poly_arr_get(ary, i);
+    if (sp_poly_rb_equal(e, item)) { removed = e; continue; }
+    if (kept != i) sp_poly_arr_set(ary, kept, e);
+    kept++;
+  }
+  while (sp_poly_arr_len(ary) > kept) (void)sp_poly_pop(ary);
+  return removed;
 }
 sp_RbVal sp_cext_rational(sp_RbVal a, sp_RbVal b) {
   return sp_poly_kernel_rational_v_m(a, b, 2, 0, SP_OV_PROMOTE);
+}
+/* A trailing Hash from rb_yield_values2 is positional. As in
+   sp_curry_call_target, skip method procs that do not consume the flag. */
+void sp_cext_yield_last(sp_Proc *block, int cls) {
+  if (!sp_poly_is_hash_kind(cls)) return;
+  sp_BoundMethod *m = block->fn == (void *)sp_method_proc_entry ? (sp_BoundMethod *)block->cap : NULL;
+  if (!m || (m->thunk && !m->unbound)) _sp_proc_kwpos = 1;
 }
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */

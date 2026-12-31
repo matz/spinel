@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <time.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -84,6 +85,16 @@ typedef pid_t rb_pid_t;
 #define RUBY_SPECIAL_SHIFT 8
 #define RUBY_FIXNUM_MAX (INTPTR_MAX / 2)
 #define RUBY_FIXNUM_MIN (INTPTR_MIN / 2)
+
+#define FIXNUM_MIN RUBY_FIXNUM_MIN
+#define FIXNUM_MAX RUBY_FIXNUM_MAX
+/* The exclusive upper bound is exactly representable as a double. */
+#define RB_POSFIXABLE(n) ((n) < (RUBY_FIXNUM_MAX + 1))
+#define RB_NEGFIXABLE(n) ((n) >= RUBY_FIXNUM_MIN)
+#define RB_FIXABLE(n) (RB_POSFIXABLE(n) && RB_NEGFIXABLE(n))
+#define POSFIXABLE RB_POSFIXABLE
+#define NEGFIXABLE RB_NEGFIXABLE
+#define FIXABLE RB_FIXABLE
 
 #define NIL_P(v) ((VALUE)(v) == Qnil)
 #define RTEST(v) (((VALUE)(v) & ~(VALUE)Qnil) != Qfalse)
@@ -201,6 +212,11 @@ VALUE rb_uint2big(uintptr_t);
 VALUE rb_big_norm(VALUE);
 VALUE rb_dbl2big(double);
 VALUE rb_big2str(VALUE, int);
+struct timespec rb_time_timespec(VALUE);
+struct timespec rb_time_timespec_interval(VALUE);
+struct timeval rb_time_timeval(VALUE);
+struct timeval rb_time_interval(VALUE);
+
 double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);
@@ -449,6 +465,7 @@ VALUE sp_cext_struct_get(VALUE, int);
 #define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield_splat(VALUE);
 VALUE rb_yield_block(VALUE, VALUE, int, const VALUE *, VALUE);
+VALUE rb_each(VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);

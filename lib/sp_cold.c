@@ -5071,9 +5071,7 @@ sp_File *sp_File_open_extra(const char *path, const char *mode, sp_oint perm, sp
   /* "r:utf-8": an external encoding in the mode is the handle's, whatever
      Encoding.default_external is */
   if (ext) {
-    char eb[64];
-    snprintf(eb, sizeof eb, "%.*s", (int)strcspn(ext + 1, ":"), ext + 1);
-    int e = sp_io_mode_ext_enc(eb);
+    int e = sp_io_mode_ext_enc(ext + 1);
     if (e >= 0) f->ext_enc = (unsigned char)e;
   }
   return f;
@@ -9953,7 +9951,9 @@ static int sp_io_mode_enc(const char *name) {
 }
 /* ...as the handle's ext_enc value: 2 ASCII-8BIT, 3 US-ASCII, 1 another; -1
    for a name no encoding has */
-static int sp_io_mode_ext_enc(const char *name) {
+static int sp_io_mode_ext_enc(const char *s) {
+  char name[64];
+  snprintf(name, sizeof name, "%.*s", (int)strcspn(s, ":"), s);
   const char *n = sp_encoding_canon(name);
   if (!n) return -1;
   return !strcmp(n, "ASCII-8BIT") ? 2 : !strcmp(n, "US-ASCII") ? 3 : 1;
@@ -9963,9 +9963,7 @@ static int sp_io_mode_ext_enc(const char *name) {
 sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v) {
   const char *s = v.tag == SP_TAG_ENCODING ? v.v.s : sp_rbval_string_bytes(v);
   if (s) {
-    char eb[64];
-    snprintf(eb, sizeof eb, "%.*s", (int)strcspn(s, ":"), s);
-    int e = sp_io_mode_ext_enc(eb);
+    int e = sp_io_mode_ext_enc(s);
     if (e >= 0) f->ext_enc = (unsigned char)e;
   }
   return f;
@@ -10781,20 +10779,31 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
      as the handle lives, so a stack buffer here was a dangling pointer once
      this frame returned (seen as heap corruption under SPINEL_GC_MINOR=0). */
   if (!mode || !*mode) mode = sp_io_fd_mode((int)fd);
+  /* fdopen and binmode? read only the access part. A lowercase b in
+     "r:binary" belongs to the encoding name. */
+  int enc = -1;
+  const char *ext = strchr(mode, ':');
+  if (ext) {
+    if (ext == mode) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
+    enc = sp_io_mode_ext_enc(ext + 1);
+    mode = sp_str_from_bytes(mode, (size_t)(ext - mode));
+  }
   /* autoclose:false wraps a dup(2) of the fd: close/fin then flush and
      close only the dup, and the caller's descriptor stays open -- the
      no_autoclose flag alone was set and never read, so io.close closed the
      fd anyway (#4208). #fileno still answers the caller's own fd. The dup
      shares the file description, so offset and status flags stay one. */
+  int d = (int)fd;
   if (!autoclose) {
-    int d = dup((int)fd);
+    d = dup(d);
     if (d < 0) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
-    sp_File *f = sp_io_fdopen_ex(d, mode && *mode ? mode : SPL("r"), 1);  /* (the dup is ours: closed if fdopen fails) */
-    if (f) { f->no_autoclose = 1; f->fno_plus1 = (int)fd + 1; sp_io_take_own_buf(f); }
-    return f;
   }
-  sp_File *f = sp_io_fdopen_ex((int)fd, mode && *mode ? mode : SPL("r"), 0);
-  if (f) sp_io_take_own_buf(f);
+  sp_File *f = sp_io_fdopen_ex(d, *mode ? mode : SPL("r"), !autoclose);
+  if (f) {
+    if (!autoclose) { f->no_autoclose = 1; f->fno_plus1 = (int)fd + 1; }
+    if (enc >= 0) f->ext_enc = (unsigned char)enc;
+    sp_io_take_own_buf(f);
+  }
   return f;
 }
 

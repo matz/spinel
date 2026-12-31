@@ -530,6 +530,7 @@ int rb_block_given_p(void) { DENIED("rb_block_given_p"); }
 VALUE rb_block_proc(void) { DENIED("rb_block_proc"); }
 VALUE rb_yield_splat(VALUE v) { (void)v;DENIED("rb_yield_splat"); }
 VALUE rb_yield_block(VALUE v,VALUE d,int n,const VALUE *a,VALUE b) { (void)v;(void)d;(void)n;(void)a;(void)b;DENIED("rb_yield_block"); }
+VALUE rb_each(VALUE v) { (void)v;DENIED("rb_each"); }
 VALUE rb_yield(VALUE v) { (void)v;DENIED("rb_yield"); }
 VALUE rb_yield_values(int n,...) { (void)n;DENIED("rb_yield_values"); }
 VALUE rb_yield_values2(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_yield_values2"); }
@@ -589,6 +590,10 @@ VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
 VALUE rb_Rational(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_Rational"); }
 VALUE rb_complex_new(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_complex_new"); }
+struct timespec rb_time_timespec(VALUE v) { (void)v;DENIED("rb_time_timespec"); }
+struct timespec rb_time_timespec_interval(VALUE v) { (void)v;DENIED("rb_time_timespec_interval"); }
+struct timeval rb_time_timeval(VALUE v) { (void)v;DENIED("rb_time_timeval"); }
+struct timeval rb_time_interval(VALUE v) { (void)v;DENIED("rb_time_interval"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
 VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }
@@ -654,6 +659,11 @@ VALUE rb_enc_from_encoding(rb_encoding *e) { (void)e;DENIED("rb_enc_from_encodin
 VALUE rb_enc_associate_index(VALUE v,int i) { (void)v;(void)i;DENIED("rb_enc_associate_index"); }
 VALUE rb_str_export_to_enc(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_str_export_to_enc"); }
 VALUE rb_str_encode(VALUE v,VALUE to,int f,VALUE o) { (void)v;(void)to;(void)f;(void)o;DENIED("rb_str_encode"); }
+VALUE rb_enc_default_internal(void) { DENIED("rb_enc_default_internal"); }
+VALUE rb_enc_default_external(void) { DENIED("rb_enc_default_external"); }
+rb_encoding *rb_default_external_encoding(void) { DENIED("rb_default_external_encoding"); }
+rb_encoding *rb_locale_encoding(void) { DENIED("rb_locale_encoding"); }
+rb_encoding *rb_filesystem_encoding(void) { DENIED("rb_filesystem_encoding"); }
 rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_encoding"); }
 VALUE rb_enc_interned_str_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_interned_str_cstr"); }
 VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_interned_str"); }

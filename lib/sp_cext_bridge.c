@@ -901,7 +901,12 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     va_end(ap);
     return argc;
 }
-int rb_type(VALUE value) { return sp_cext_type(sp_cext_rbval(value),sp_cext_data_class_fn); }
+int rb_type(VALUE value) {
+    sp_RbVal v = sp_cext_rbval(value);
+    if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cext_package_data_fn && sp_cext_package_data_fn(v.cls_id))
+        return T_DATA;
+    return sp_cext_type(v, sp_cext_data_class_fn);
+}
 /* CRuby's builtin_types names for Check_Type's message */
 static const char *type_name(int type) {
     switch(type) {

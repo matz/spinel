@@ -977,6 +977,9 @@ extern const char *const method_removal_names[]; /* remove_method undef_method, 
 static inline int is_method_removal_name(const char *n) { return is_remove_method_name(n) || is_undef_method_name(n); } /* remove_method undef_method */
 static inline int is_check_funcall_name(const char *n) { return bn_has(n, BN_P_IS_CHECK_FUNCALL_NAME); }   /* respond_to? respond_to_missing? method_missing: what rb_check_funcall asks */
 static inline int is_implicitly_private_name(const char *n) { return n && (is_initialize_hook_name(n) || sp_streq(n, "respond_to_missing?")); } /* initialize initialize_copy/_clone/_dup respond_to_missing? */
+static inline int is_class_body_word_name(const char *n) {  /* the words of Module's, but attr_*, whose own def in a class a macro's run follows (ct_exec_super) */
+  return n && (sp_streq(n, "alias_method") || sp_streq(n, "private_constant") || sp_streq(n, "define_method"));
+}
 static inline int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"); }  /* alias_method */
 int is_class_declaration_call(const char *n);  /* visibility, attr_*, include/extend/prepend, alias_method, undef/remove_method */
 /* The operations on a String Array (whose elements are handles) that answer

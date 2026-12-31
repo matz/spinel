@@ -695,6 +695,10 @@ int sp_cext_integer_pack(sp_RbVal v, void *words, size_t total, int twos) {
   return over ? sign * 2 : sign;
 }
 #ifdef SP_CEXT
+const char *sp_cext_encoding_name(sp_RbVal value) {
+  int isstr;
+  return sp_enc_compat_name(value, &isstr);
+}
 /* rb_sym2str uses the generated unit's frozen Symbol-name handle. */
 sp_RbVal sp_cext_sym2str(sp_sym s) {
   return sp_box_obj(sp_cext_sym_name_handle(s), SP_BUILTIN_STRBUF);
@@ -711,6 +715,13 @@ sp_RbVal sp_cext_str_plus(sp_RbVal a, sp_RbVal b) {
   sp_String_append_n(r, y, (size_t)lb);
   if (sp_str_is_binary(x) || sp_str_is_binary(y)) sp_String_force_encoding(r, 1);
   return sp_box_obj(r, SP_BUILTIN_STRBUF);
+}
+int sp_cext_range_values(sp_RbVal r, VALUE *first, VALUE *last, int *excl) {
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id)) return 0;
+  *first = sp_cext_value(sp_poly_range_begin_v(r));
+  *last = sp_cext_value(sp_poly_range_end_v(r));
+  *excl = sp_poly_range_exclude_end_p(r);
+  return 1;
 }
 /* An Array a method yields to a C extension's block (rb_block_call) that
    the analysis did not widen, since the block reaches the method through
@@ -3012,7 +3023,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_merge(sp_PolyPolyHash *a, sp_PolyPolyHash *b)
   if (!b || b->len == 0) return sp_PolyPolyHash_dup(a);
   sp_int min_len = a->len >= b->len ? a->len : b->len;
   sp_int min_cap = sp_hash_cap_for(min_len);
-  sp_bool a_dense = (a->len > 0 && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap));
+  sp_bool a_dense = a->len * 4 >= a->cap;
   sp_PolyPolyHash *r;
   if (a_dense && min_cap <= a->cap) {
     r = sp_PolyPolyHash_dup(a);
@@ -3808,7 +3819,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_dup(sp_PolyPolyHash *h)
     r->ident = h->ident;
     return r;
   }
-  if (h->cap <= SP_HASH_INIT_CAP || h->len * 4 >= h->cap) {
+  if (h->len * 4 >= h->cap) {
     sp_PolyPolyHash *r = (sp_PolyPolyHash *)sp_gc_alloc(sizeof(sp_PolyPolyHash), sp_PolyPolyHash_fin, sp_PolyPolyHash_scan);
     SP_HDENSE(h);
     sp_int cap = h->cap;
@@ -20204,14 +20215,13 @@ void sp_PolyPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_PolyPolyHash*h=(sp_Po
 void sp_PolyPolyHash_scan(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->occ[i]){sp_mark_rbval(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
 static void sp_PolyPolyHash_set_hashed(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_int hs) {
-  sp_gc_wb(h);
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
-  if (h->len * 2 >= h->cap) sp_PolyPolyHash_grow(h);
   sp_int idx;
   for (;;) {
     idx = hs & h->mask;
     while (h->occ[idx]) {
       if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k)) {
+        sp_gc_wb(h);
         h->vals[idx] = v;
         return;
       }
@@ -20237,12 +20247,19 @@ static void sp_PolyPolyHash_set_hashed(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal 
     idx = hs & h->mask;
     while (h->occ[idx]) {
       if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k)) {
+        sp_gc_wb(h);
         h->vals[idx] = v;
         return;
       }
       idx = (idx + 1) & h->mask;
     }
     break;
+  }
+  if (h->len * 2 >= h->cap) {
+    /* Growth moves slots. The miss is known, so do not call eql? again. */
+    sp_PolyPolyHash_grow(h);
+    idx = hs & h->mask;
+    while (h->occ[idx]) idx = (idx + 1) & h->mask;
   }
   sp_gc_wb(h);
   h->keys[idx] = k;

@@ -198,7 +198,7 @@ static VALUE define(VALUE outer, const char *name, VALUE super, int module) {
 VALUE rb_define_class(const char *n, VALUE s) { return define(rb_cObject, n, s, 0); }
 VALUE rb_obj_alloc(VALUE klass) {
     if(klass!=rb_cObject)refuse("rb_obj_alloc","only plain Object allocation is supported during Init");
-    Node *n=new_node();n->opaque=1;return (VALUE)n;
+    Node *n=new_node();n->opaque=T_OBJECT;return (VALUE)n;
 }
 VALUE rb_define_class_under(VALUE o, const char *n, VALUE s) { return define(o, n, s, 0); }
 VALUE rb_define_module(const char *n) { return define(rb_cObject, n, Qnil, 1); }
@@ -223,6 +223,10 @@ void rb_define_alloc_func(VALUE o, VALUE (*f)(VALUE)) {
 void rb_define_alias(VALUE o, const char *n, const char *old) { plain(o,"rb_define_alias"); event("alias",o); field("name",n); field("original",old); end(); }
 void rb_define_attr(VALUE o, const char *n, int r, int w) { plain(o,"rb_define_attr"); 
     event("attribute",o); field("name",n); fprintf(events, ",\"read\":%s,\"write\":%s",r?"true":"false",w?"true":"false"); end();
+}
+void rb_prepend_module(VALUE o, VALUE m) {
+    plain(o,"rb_prepend_module");
+    event("prepend",o); field("module",owner(m,"rb_prepend_module")->name); end();
 }
 void rb_include_module(VALUE o, VALUE m) { plain(o,"rb_include_module"); event("include",o); field("module",owner(m,"rb_include_module")->name); end(); }
 void rb_extend_object(VALUE o, VALUE m) { plain(o,"rb_extend_object"); event("extend",o); field("module",owner(m,"rb_extend_object")->name); end(); }
@@ -260,8 +264,9 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
     else if (SYMBOL_P(v)) { quoted(events,"symbol"); field("value",rb_id2name(SYM2ID(v))); }
     else {
         Node *x=node(v,"rb_define_const"); x->exported=1;
-        if(x->opaque)refuse("rb_define_const","opaque Object constants are outside the recorder subset");
-        if (x->name) { quoted(events,"reference"); field("value",x->name); }
+        if (x->opaque==T_OBJECT) refuse("rb_define_const","opaque Object constants are outside the recorder subset");
+        if (x->opaque) quoted(events,"object");
+        else if (x->name) { quoted(events,"reference"); field("value",x->name); }
         else { quoted(events,"string"); fputs(",\"hex\":\"",events); for(size_t i=0;i<x->length;i++) fprintf(events,"%02x",(unsigned char)x->bytes[i]); fputc('"',events); fprintf(events, ",\"object\":%u,\"frozen\":%s", x->index, x->frozen ? "true" : "false"); }
     }
     fputc('}',events); end();
@@ -349,10 +354,25 @@ void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }
 void rb_set_errinfo(VALUE v) { (void)v;DENIED("rb_set_errinfo"); }
 
-VALUE rb_protect(VALUE (*f)(VALUE), VALUE a, int *s) { (void)f;(void)a;(void)s;DENIED("rb_protect"); }
-VALUE rb_ensure(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE),VALUE b) { (void)f;(void)a;(void)g;(void)b;DENIED("rb_ensure"); }
-VALUE rb_rescue(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b) { (void)f;(void)a;(void)g;(void)b;DENIED("rb_rescue"); }
-VALUE rb_rescue2(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b,...) { (void)f;(void)a;(void)g;(void)b;DENIED("rb_rescue2"); }
+/* A recorder refusal aborts Init. Only callbacks that return normally
+ * reach the cleanup or supply a result. */
+VALUE rb_protect(VALUE (*f)(VALUE), VALUE a, int *s) {
+    VALUE result=f(a);
+    if (s) *s=0;
+    return result;
+}
+VALUE rb_ensure(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE),VALUE b) {
+    VALUE result=f(a);
+    g(b);
+    return result;
+}
+VALUE rb_rescue(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b) {
+    (void)g;(void)b;
+    return f(a);
+}
+VALUE rb_rescue2(VALUE (*f)(VALUE),VALUE a,VALUE (*g)(VALUE,VALUE),VALUE b,...) {
+    return rb_rescue(f,a,g,b);
+}
 VALUE rb_exc_new(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_exc_new"); }
 VALUE rb_exc_new_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_exc_new_cstr"); }
 VALUE rb_exc_new_str(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_exc_new_str"); }
@@ -398,12 +418,16 @@ VALUE rb_str_concat(VALUE v,VALUE other) { (void)v;(void)other;DENIED("rb_str_co
 VALUE rb_str_resize(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_resize"); }
 VALUE rb_str_times(VALUE s,VALUE n) { (void)s;(void)n;DENIED("rb_str_times"); }
 VALUE rb_str_split(VALUE s,const char *sep) { (void)s;(void)sep;DENIED("rb_str_split"); }
+VALUE rb_str_locktmp(VALUE v) { (void)v;DENIED("rb_str_locktmp"); }
+VALUE rb_str_unlocktmp(VALUE v) { (void)v;DENIED("rb_str_unlocktmp"); }
 void rb_str_modify(VALUE v) { (void)v;DENIED("rb_str_modify"); }
 void rb_str_modify_expand(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_modify_expand"); }
 void rb_str_set_len(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_set_len"); }
 VALUE rb_str_append(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_str_append"); }
 VALUE rb_str_buf_append(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_str_buf_append"); }
 VALUE rb_str_buf_new(long n) { (void)n;DENIED("rb_str_buf_new"); }
+void rb_category_warn(rb_warning_category_t c,const char *s,...) { (void)c;(void)s;DENIED("rb_category_warn"); }
+void rb_category_warning(rb_warning_category_t c,const char *s,...) { (void)c;(void)s;DENIED("rb_category_warning"); }
 void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
@@ -429,6 +453,8 @@ VALUE rb_any_to_s(VALUE v) { (void)v;DENIED("rb_any_to_s"); }
 VALUE sp_cext_obj_as_string(VALUE v,VALUE c) { (void)v;(void)c;DENIED("rb_obj_as_string"); }
 void rb_error_arity(int a,int mn,int mx) { (void)a;(void)mn;(void)mx;DENIED("rb_error_arity"); }
 VALUE rb_ary_new(void) { DENIED("rb_ary_new"); }
+VALUE rb_range_new(VALUE a,VALUE b,int x) { (void)a;(void)b;(void)x;DENIED("rb_range_new"); }
+int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;(void)x;DENIED("rb_range_values"); }
 VALUE rb_hash_new(void) { DENIED("rb_hash_new"); }
 char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
@@ -448,6 +474,7 @@ VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k;(void)v;DENIED("rb
 void rb_hash_bulk_insert(long n,const VALUE *v,VALUE h) { (void)n;(void)v;(void)h;DENIED("rb_hash_bulk_insert"); }
 int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }
 long rb_num2long(VALUE v) { (void)v;DENIED("NUM2LONG"); }
+VALUE rb_obj_id(VALUE v) { (void)v;DENIED("rb_obj_id"); }
 VALUE rb_obj_class(VALUE v) { (void)v;DENIED("rb_obj_class"); }
 VALUE rb_class_name(VALUE v) { (void)v;DENIED("rb_class_name"); }
 VALUE rb_class_path(VALUE v) { (void)v;DENIED("rb_class_path"); }
@@ -457,7 +484,13 @@ void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
 int rb_type(VALUE v) { (void)v;DENIED("rb_type"); }
 VALUE rb_Integer(VALUE v) { (void)v;DENIED("rb_Integer"); }
 VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }
-VALUE rb_float_new(double n) { (void)n;DENIED("DBL2NUM"); }
+/* Init constructs the Float at runtime, including values JSON cannot represent. */
+VALUE rb_float_new(double n) {
+    (void)n;
+    Node *x=new_node();
+    x->opaque=T_FLOAT;
+    return (VALUE)x;
+}
 VALUE rb_ary_new_capa(long n) { (void)n;DENIED("rb_ary_new_capa"); }
 VALUE rb_ary_push(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_push"); }
 VALUE rb_ary_cat(VALUE a,const VALUE *v,long n) { (void)a;(void)v;(void)n;DENIED("rb_ary_cat"); }
@@ -523,12 +556,14 @@ VALUE rb_ivar_defined(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_defined
 
 VALUE rb_proc_new(rb_block_call_func_t f,VALUE d) { (void)f;(void)d;DENIED("rb_proc_new"); }
 VALUE rb_block_call(VALUE v, ID id, int n, const VALUE *a, rb_block_call_func_t f, VALUE d) { (void)v;(void)id;(void)n;(void)a;(void)f;(void)d;DENIED("rb_block_call"); }
+void rb_set_end_proc(void (*fn)(VALUE),VALUE data) { (void)fn;(void)data; }
 VALUE rb_catch(const char *t,rb_block_call_func_t f,VALUE d) { (void)t;(void)f;(void)d;DENIED("rb_catch"); }
 void rb_throw(const char *t,VALUE v) { (void)t;(void)v;DENIED("rb_throw"); }
 void rb_iter_break(void) { DENIED("rb_iter_break"); }
 void rb_iter_break_value(VALUE v) { (void)v;DENIED("rb_iter_break_value"); }
 
 ID sp_cext_scanned_sym2id(VALUE v) { return (ID)(v >> RUBY_SPECIAL_SHIFT); }
+VALUE rb_to_symbol(VALUE v) { (void)v;DENIED("rb_to_symbol"); }
 VALUE rb_str_intern(VALUE v) { (void)v;DENIED("rb_str_intern"); }
 long long rb_num2ll(VALUE v) { (void)v;DENIED("NUM2LL"); }
 unsigned long rb_num2ulong(VALUE v) { (void)v;DENIED("NUM2ULONG"); }
@@ -575,6 +610,8 @@ VALUE rb_path2class(const char *path) {
     owner(v,"rb_path2class");
     return v;
 }
+VALUE rb_ary_each(VALUE v) { (void)v;DENIED("rb_ary_each"); }
+VALUE rb_ary_includes(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_includes"); }
 VALUE rb_ary_delete(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_delete"); }
 VALUE sp_cext_obj_write(VALUE o,VALUE *s,VALUE v) { (void)o;(void)s;(void)v;DENIED("RB_OBJ_WRITE"); }
 void sp_cext_obj_written(VALUE o,VALUE v) { (void)o;(void)v;DENIED("RB_OBJ_WRITTEN"); }
@@ -610,6 +647,7 @@ rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
 rb_encoding *rb_enc_from_index(int i) { (void)i;DENIED("rb_enc_from_index"); }
 int rb_enc_to_index(rb_encoding *e) { (void)e;DENIED("rb_enc_to_index"); }
 rb_encoding *rb_enc_get(VALUE v) { (void)v;DENIED("rb_enc_get"); }
+VALUE rb_obj_encoding(VALUE v) { (void)v;DENIED("rb_obj_encoding"); }
 VALUE rb_enc_from_encoding(rb_encoding *e) { (void)e;DENIED("rb_enc_from_encoding"); }
 VALUE rb_enc_associate_index(VALUE v,int i) { (void)v;(void)i;DENIED("rb_enc_associate_index"); }
 VALUE rb_str_export_to_enc(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_str_export_to_enc"); }

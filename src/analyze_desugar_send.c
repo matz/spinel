@@ -3334,7 +3334,9 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
   }
   /* (a method_missing's forwarding send is lowered again at any size: a name a split hands it later has no arm else) */
   int mm_fwd = dsend_is_mm_name_param(c, dsend_name_local(c, argv[0]));
-  st->no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || (ndef >= 256 && !mm_fwd));
+  /* (an Enumerator's names are those of a boxed value: it is one until its walk is typed, and is sent the same) */
+  int any = ty_is_untyped(rt) || rt == TY_VOID || rt == TY_ENUMERATOR;
+  st->no_lit_relower = !any || (ndef >= 256 && !mm_fwd);
 
   if (ty_is_object(rt)) {
     st->obj_recv = ty_object_class(rt);
@@ -3352,7 +3354,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
       break;
     }
   }
-  else if (ty_is_untyped(rt) || rt == TY_VOID) {
+  else if (any) {
     int cap = 0; ANameHash seen = {0};
     int excl = 0;
     for (int k = 0; k < c->nclasses && !excl; k++)
@@ -3485,7 +3487,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
   {
     const char *sn0 = nt_str(nt, id, "name");
     int kern = st->obj_recv >= 0 ? (!class_is_blank_slate(c, st->obj_recv) || elab_class_includes_kernel(c, st->obj_recv))
-                                 : (ty_is_untyped(rt) || rt == TY_VOID || st->builtin_recv);
+                                 : (any || st->builtin_recv);
     int cap = st->nown;
     if (kern && st->obj_recv >= 0 && !st->nrest && st->splat_src < 0 &&
         dsend_copy_may_spell(c, source, "clone", open_io, nscopes) &&

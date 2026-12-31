@@ -88,8 +88,10 @@ module FluxpinelCRuby
 
   # Fluxpinel.eval_with: the code runs in a binding with recv as self, the
   # modules of the paths of scope as the lexical classes, and the locals.
-  def self.eval_with(recv, scope, src, names, values, path, line)
-    place = FluxpinelCRuby.place(scope.split).bind_call(recv)
+  # blk is the block of the binding (Fluxpinel.eval_with_block).
+  def self.eval_with(recv, scope, src, names, values, path, line, blk = nil)
+    paths = scope.split
+    place = blk ? FluxpinelCRuby.place_with_block(recv, paths, blk) : FluxpinelCRuby.place(paths).bind_call(recv)
     (names || []).zip(values || []) { |name, value| place.local_variable_set(name, value) }
     place.eval(src, path, line)
   end
@@ -102,6 +104,26 @@ module FluxpinelCRuby
     mod.instance_method(:fluxpinel_place)
   end
 
+  # The binding of a place that has a block. A block of define_method has
+  # no block for a yield, so the binding comes from a def: a singleton
+  # method of recv, which the innermost String defines and this method
+  # removes. Such a def keeps the lexical classes too. recv must take a
+  # singleton method: no Integer, no Symbol, no frozen object.
+  def self.place_with_block(recv, paths, blk)
+    Thread.current.thread_variable_set(:fluxpinel_recv, recv)
+    src = "def (::Thread.current.thread_variable_get(:fluxpinel_recv)).fluxpinel_place = binding"
+    paths.drop(1).reverse_each do |path|
+      src = "::Object.const_get(#{path.inspect}).module_eval(#{src.inspect})"
+    end
+    Thread.current.thread_variable_set(:fluxpinel_place, [Object.const_get(paths.first), src])
+    FluxpinelCRuby.place_eval
+    begin
+      recv.fluxpinel_place(&blk)
+    ensure
+      recv.singleton_class.send(:remove_method, :fluxpinel_place)
+    end
+  end
+
   FUNCS = {
     "fx_api_load" => ->(path) { FluxpinelCRuby.fresh.eval(File.read(path), path) },
     "fx_api_eval" => ->(src) { FluxpinelCRuby.fresh.eval(src) },
@@ -111,6 +133,7 @@ module FluxpinelCRuby
     # CRuby has the constant already
     "fx_api_constant" => ->(_mod, _name, value) { value },
     "fx_api_eval_with" => ->(*args) { FluxpinelCRuby.eval_with(*args) },
+    "fx_api_eval_with_block" => ->(*args) { FluxpinelCRuby.eval_with(*args) },
     "fx_api_session" => -> { Session.new },
     "fx_api_feed" => ->(session, line) { session.feed(line) }
   }.freeze

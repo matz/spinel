@@ -1,0 +1,6 @@
+[package]
+name = "pstore"
+
+# Pre-installed spin package: ships with the compiler, versioned with it.
+# `require "pstore"` -- ruby/pstore's PStore, a Hash kept in a file through
+# Marshal (README.md).

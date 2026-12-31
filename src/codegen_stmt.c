@@ -24686,6 +24686,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   case NK_NONE: unsupported(c, id, "statement (no type)"); return;
   case NK_CallNode: case NK_YieldNode: emit_invocation_stmt(c, id, b, indent, k); return;
   case NK_AliasMethodNode:
+    if (g_plan_check) ucall_emitted(id);
     if (!emit_alias_absent(c, id, b, indent)) emit_dedit_alias_copy(c, id, b, indent);
     return;
   case NK_ParenthesesNode:
@@ -24751,7 +24752,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     sg_refused_def(c, id);
     emit_sg_activate(c, id, nt_ref(nt, id, "receiver"), b, indent);
     return;
-  case NK_UndefNode: emit_body_remove_undef(c, id, b, indent, 0); return;
+  case NK_UndefNode:
+    if (g_plan_check) ucall_emitted(id);
+    emit_body_remove_undef(c, id, b, indent, 0);
+    return;
   case NK_AliasGlobalVariableNode: case NK_PreExecutionNode: case NK_PostExecutionNode: return;
   default:
     if (nt_is_write_kind(k)) { emit_field_write_stmt(c, id, b, indent, k); return; }

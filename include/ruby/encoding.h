@@ -35,6 +35,11 @@ VALUE rb_enc_interned_str_cstr(const char *, rb_encoding *);
 VALUE rb_str_encode(VALUE, VALUE, int, VALUE);
 VALUE rb_str_export_to_enc(VALUE, rb_encoding *);
 rb_encoding *rb_default_internal_encoding(void);
+rb_encoding *rb_default_external_encoding(void);
+rb_encoding *rb_locale_encoding(void);
+rb_encoding *rb_filesystem_encoding(void);
+VALUE rb_enc_default_internal(void);
+VALUE rb_enc_default_external(void);
 #define ENCODING_GET(v) rb_enc_get_index((VALUE)(v))
 #define ENCODING_GET_INLINED(v) ENCODING_GET(v)
 #define ENCODING_SET(v, index) ((void)rb_enc_associate_index((VALUE)(v), (index)))

@@ -1034,7 +1034,22 @@ rb_encoding *rb_usascii_encoding(void) { return &usascii; }
 int rb_ascii8bit_encindex(void) { return ascii8bit.index; }
 int rb_utf8_encindex(void) { return utf8.index; }
 int rb_usascii_encindex(void) { return usascii.index; }
-rb_encoding *rb_default_internal_encoding(void) { return NULL; }
+extern const char *sp_encoding_canon_name(const char *);
+static rb_encoding *default_encoding(const char *name) {
+    if (!name) return NULL;
+    rb_encoding *enc = rb_enc_from_index(rb_enc_find_index(name));
+    if (!enc) rb_raise(rb_eNotImpError, "unsupported C extension encoding: %s", name);
+    return enc;
+}
+rb_encoding *rb_default_internal_encoding(void) {
+    sp_RbVal v = sp_encoding_default_internal();
+    return v.tag == SP_TAG_NIL ? NULL : default_encoding(v.v.s);
+}
+rb_encoding *rb_default_external_encoding(void) { return default_encoding(sp_encoding_default_external().v.s); }
+rb_encoding *rb_locale_encoding(void) { return default_encoding(sp_encoding_canon_name("locale")); }
+rb_encoding *rb_filesystem_encoding(void) { return default_encoding(sp_encoding_canon_name("filesystem")); }
+VALUE rb_enc_default_internal(void) { return sp_cext_value(sp_encoding_default_internal()); }
+VALUE rb_enc_default_external(void) { return sp_cext_value(sp_encoding_default_external()); }
 int rb_enc_to_index(rb_encoding *encoding) { return encoding ? encoding->index : -1; }
 rb_encoding *rb_enc_from_index(int index) {
     for(int i=0;encodings[i];i++)if(encodings[i]->index==index)return encodings[i];

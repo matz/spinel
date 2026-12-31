@@ -656,6 +656,33 @@ static void an_const_removals(Compiler *c) {
   free(calls); free(names); free(supers);
 }
 
+/* Does a module that a class mixes in own a constant of leaf lf? Then which
+   holder answers depends on when the mixin runs (`include M if ...`), which
+   the reads choose at run time with flags of their own: such a name is left
+   as it was. So is every name in a program with a prepend, and where a
+   mixin's module is not a plain constant (`include mod_for(x)`), since the
+   module that owns lf is not known then. */
+static int cw_leaf_in_mixin(Compiler *c, const char *lf) {
+  for (int j = 0; j < c->nclasses; j++) {
+    const ClassInfo *ji = &c->classes[j];
+    if (ji->nprepended_mods) return 1;
+    for (int i = 0; i < ji->nincluded_mods; i++) {
+      int m = ji->included_mods[i];
+      if (m >= 0 && m < c->nclasses && const_owned_by_class(c, m, lf)) return 1;
+    }
+    for (int i = 0; i < ji->nextended_mods; i++) {
+      int m = ji->extended_mods[i];
+      if (m >= 0 && m < c->nclasses && const_owned_by_class(c, m, lf)) return 1;
+    }
+    /* (and every mixin the load record holds, a conditional one too) */
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, j, &n);
+    for (int i = 0; i < n; i++)
+      if (mx[i].mod >= 0 ? mx[i].mod < c->nclasses && const_owned_by_class(c, mx[i].mod, lf)
+                         : mx[i].ref < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, mx[i].ref))) return 1;
+  }
+  return 0;
+}
 void an_const_presence(Compiler *c) {
   const NodeTable *nt = c->nt;
   ConstWalk w = { .c = c, .nt = nt, .clean = 1, .par = comp_parent_map(c) };
@@ -732,6 +759,32 @@ void an_const_presence(Compiler *c) {
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;
     }
   }
+  /* `defined?(base::VERSION)`, base a value: it may ask before any VERSION
+     is set (a method defined ahead of the class), so each constant of that
+     leaf keeps its presence flag for the answer to read */
+  const char **lq = NULL; char *lqmix = NULL; int nlq = 0, lqcap = 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    if (v < 0 || nt_kind(nt, v) != NK_ConstantPathNode) continue;
+    int par = nt_ref(nt, v, "parent");
+    if (par < 0 || nt_is_const_ref_kind(nt_kind(nt, par))) continue;
+    const char *lf = nt_str(nt, v, "name");
+    if (!lf) continue;
+    /* (asked once per leaf) */
+    int seen = -1;
+    for (int q = 0; q < nlq; q++) if (sp_streq(lq[q], lf)) { seen = q; break; }
+    if (seen < 0) {
+      SP_VEC_ENSURE(lq, lqcap, nlq + 1, 8);
+      lqmix = sp_xrealloc(lqmix, sizeof *lqmix * (size_t)lqcap);
+      lq[nlq] = lf; lqmix[nlq] = (char)cw_leaf_in_mixin(c, lf); seen = nlq++;
+    }
+    if (lqmix[seen]) continue;
+    for (int i = 0; i < c->nconsts; i++) {
+      const char *kn = c->consts[i].name;
+      if (kn && sp_streq(const_key_leaf(kn), lf) && !an_const_read_finds(c, v, kn)) early_reads[i] |= 1;
+    }
+  }
+  free(lq); free(lqmix);
   for (int i = 0; i < c->nconsts; i++) {
     if (!early_reads[i]) continue;
     c->consts[i].const_early = 1;

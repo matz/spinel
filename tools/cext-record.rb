@@ -158,6 +158,7 @@ module CextRecord
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
+    rb_file_open rb_file_open_str
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
@@ -632,6 +633,10 @@ module CextRecord
       if undefined.include?("rb_each")
         names << "each"
         arities << 0
+      end
+      if undefined.include?("rb_file_open_str")
+        names.concat(%w[respond_to? to_path to_str])
+        arities.concat([0, 1, 2])
       end
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,

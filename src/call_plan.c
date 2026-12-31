@@ -10515,9 +10515,9 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     }
     if (ans) {
       /* (an instance of a String subclass is a String box whose class the scan names: its own arm tests that, never a case of the class switches) */
-      CtaHow how = !enters ? CTA_ARITY : k == cplan_to_ary_string_class(c) ? CTA_KIND : comp_ary_is_str(c, k) || live ? CTA_VERSION
+      CtaHow how = k == cplan_to_ary_string_class(c) ? CTA_KIND : !enters || comp_ary_is_str(c, k) || live ? CTA_VERSION
                  : ml.kind == ML_ENTRY && cplan_to_ary_entry_of(c, k) == vi ? CTA_ENTRY : vi == mi ? CTA_TABLE : CTA_VERSION;
-      ans[n] = (CplanToAry){ vi, how, live };
+      ans[n] = (CplanToAry){ vi, how, live, !enters };
     }
     out[n++] = k;
   }

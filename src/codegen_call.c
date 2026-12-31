@@ -10893,7 +10893,7 @@ static void emit_boxed_to_ary_entry_test(Compiler *c, const int *ks, const Cplan
    sp_poly_ary_answer: nil keeps the object, any other non-Array is
    CRuby's TypeError. */
 void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, int n, const char *guard, const char *v, int rooted, Buf *b, int indent) {
-  int count[CTA_ARITY + 1] = { 0 };
+  int count[CTA_KIND + 1] = { 0 };
   for (int i = 0; i < n; i++) count[vs[i].how]++;
   /* (an unrooted v holds the answer through a rooted temp) */
   const char *open = rooted ? "" : "{ sp_RbVal _sp_ta = ", *close = rooted ? ";" : "; SP_GC_ROOT_RBVAL(_sp_ta); ";
@@ -10913,25 +10913,22 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
     if (vs[i].how == CTA_TABLE || vs[i].how == CTA_ENTRY) continue;
     emit_indent(b, indent);
     /* (the program's String is no class id of the box: its kind's test, a subclass with a to_ary of its own left to its class) */
-    if (vs[i].how == CTA_KIND) {
-      buf_printf(b, "if (%s", guard);
-      emit_str_kind_test(c, "to_ary", STROWN_ANY, b, "%s", v);
-      buf_puts(b, ") ");
-    }
-    else if (comp_ary_is_str(c, ks[i])) buf_printf(b, "if (%ssp_rbval_is_string(%s) && sp_bsub_cls_of(%s) == %d) ", guard, v, v, ks[i]);
+    buf_printf(b, "if (%s", guard);
+    if (vs[i].how == CTA_KIND) emit_str_kind_test(c, "to_ary", STROWN_ANY, b, "%s", v);
+    else if (comp_ary_is_str(c, ks[i])) buf_printf(b, "sp_rbval_is_string(%s) && sp_bsub_cls_of(%s) == %d", v, v, ks[i]);
     else {
-      buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && ", guard, v);
+      buf_printf(b, "%s.tag == SP_TAG_OBJ && ", v);
       emit_to_ary_cls_test(c, v, ks[i], b);
       buf_printf(b, " && %s.v.p", v);
-      /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
-      if (vs[i].live) {
-        buf_puts(b, " && (");
-        if (!emit_implied_entry_test(c, vs[i].mi, 0, b)) buf_puts(b, "1");
-        buf_puts(b, ")");
-      }
-      buf_puts(b, ") ");
     }
-    if (vs[i].how == CTA_ARITY) {
+    /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
+    if (vs[i].live) {
+      buf_puts(b, " && (");
+      if (!emit_implied_entry_test(c, vs[i].mi, 0, b)) buf_puts(b, "1");
+      buf_puts(b, ")");
+    }
+    buf_puts(b, ") ");
+    if (vs[i].arity_error) {
       char msg[512];
       call_static_arity_error(c, &c->scopes[vs[i].mi], 0, NULL, msg, sizeof msg);
       emit_poly_arity_raise(b, msg);

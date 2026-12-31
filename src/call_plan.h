@@ -1565,11 +1565,13 @@ int cplan_masgn_takes_apart(Compiler *c, int mw, int value, TyKind t);
    another version its window proves; for the program's String, the
    scope the plan answers called directly behind the String kind's test
    (a box of a String carries no class id of the program's) */
-typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_KIND, CTA_ARITY } CtaHow;
+typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_KIND } CtaHow;
 /* live: mi is a conditional def's dispatch, and the arm runs it only
    where the run time's test finds a version defined (emit_implied_entry_test);
    elsewhere the value stays itself, as CRuby's has no to_ary to call */
-typedef struct CplanToAry { int mi; CtaHow how; int live; } CplanToAry;
+/* A wrong arity changes the action after the receiver and version
+   match. The same kind or class test still selects the arm. */
+typedef struct CplanToAry { int mi; CtaHow how; int live; int arity_error; } CplanToAry;
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */

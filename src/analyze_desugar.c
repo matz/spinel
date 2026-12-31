@@ -46582,9 +46582,52 @@ static int spl_over_cap_arity(Compiler *c, int id, TyKind t, int over) {
   nt_mark_builtin_call(nt, size);
   return nt_ref(nt, spl_arity_raise_of(nt, NULL, size, lo, NULL, hi_exp), "arguments");
 }
-int desugar_builtin_splat_forward(Compiler *c) {
+/* Does call id, on a receiver of type rt, take keywords as such: a method of the program's, or a value that calls one? */
+static int fw_target_takes_keywords(Compiler *c, int id, TyKind rt, const char *name) {
+  if (ty_is_untyped(rt) || rt == TY_CLASS || rt == TY_PROC || rt == TY_METHOD) return 1;
+  if (!ty_is_object(rt)) return recv_may_reach_program_method(c, id, rt, name);
+  int k = ty_object_class(rt);
+  if (call_target(c, id, k, name, 0, NULL) >= 0) return 1;
+  for (; k >= 0; k = c->classes[k].parent)
+    for (int i = 0; i < c->n_native_methods; i++)
+      if (c->native_methods[i].class_id == k && !c->native_methods[i].kind && sp_streq(c->native_methods[i].name, name)) return 0;
+  return 1;
+}
+/* The arm of a delegator's method where keywords came, `recv.m(*_fw_a, **_fw_k)` (fw_build_def), whose receiver turns
+   out a builtin: `_fw_a.push(_fw_k); recv.m(*_fw_a)`, the keywords one Hash behind the arguments. */
+static int fw_keywords_as_hash(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  if (g_infer_optimistic) return 0;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    int n = 0, an = 0;
+    const int *body = nt_arr(nt, st, "body", &n);
+    int id = n == 1 ? body[0] : -1;
+    if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_int(nt, id, "fw_keywords", 0)) continue;
+    const char *name = nt_str(nt, id, "name");
+    const int *av = nt_call_args(nt, id, &an);
+    int recv = nt_ref(nt, id, "receiver");
+    if (!name || recv < 0 || an != 2 || nt_kind(nt, av[1]) != NK_KeywordHashNode) continue;
+    if (fw_target_takes_keywords(c, id, infer_type(c, recv), name)) continue;
+    int base = nt->count, splat = av[0];
+    int rest = nt_new_node(nt, "LocalVariableReadNode"), hash = nt_new_node(nt, "LocalVariableReadNode");
+    nt_node_set_str(nt, rest, "name", "_fw_a");
+    nt_node_set_str(nt, hash, "name", "_fw_k");
+    int push = spl_call(nt, rest, "push", &hash, 1, -1);
+    nt_mark_builtin_call(nt, push);
+    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &splat, 1);
+    nt_node_set_int(nt, id, "fw_keywords", 0);
+    int two[2] = { push, id };
+    nt_node_set_arr(nt, st, "body", two, 2);
+    comp_grow_node_arrays(c);
+    comp_stamp_nodes_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
+int desugar_builtin_splat_forward(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = fw_keywords_as_hash(c);
   const char *held[16]; int nheld = -1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");

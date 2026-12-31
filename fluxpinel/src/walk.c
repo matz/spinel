@@ -1093,10 +1093,9 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
   int len = (int)length;
   sp_RbVal elts[len ? len : 1];
   if (spread) {
-    sp_RbVal a = argv[0];
-    SP_GC_ROOT_RBVAL(a);
+    one = argv[0];   /* (rooted above: a root of this scope would take one of elts with it) */
     for (int i = 0; i < len; i++) {
-      elts[i] = sp_poly_arr_get(a, i);
+      elts[i] = sp_poly_arr_get(one, i);
       _sp_gc_root_push((void **)((uintptr_t)&elts[i] | (uintptr_t)1));
     }
     argc = len;

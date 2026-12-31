@@ -7508,11 +7508,12 @@ static const char *fw_arg_name(const NodeTable *nt, int call, int k) {
   const int *a = nt_call_args(nt, call, &n);
   return k < n ? an_literal_name(nt, a[k]) : NULL;
 }
-/* Does call id pass a block, or keywords (`keywords`)? */
+/* Does call id pass a block, or keywords (`keywords`), or a `...` that may hold either? */
 static int fw_call_gives(const NodeTable *nt, int id, int keywords) {
-  if (!keywords) return nt_ref(nt, id, "block") >= 0;
   int n = 0;
   const int *a = nt_call_args(nt, id, &n);
+  if (n > 0 && nt_kind(nt, a[n - 1]) == NK_ForwardingArgumentsNode) return 1;
+  if (!keywords) return nt_ref(nt, id, "block") >= 0;
   return n > 0 && nt_kind(nt, a[n - 1]) == NK_KeywordHashNode;
 }
 /* May a block, or keywords (`keywords`), reach the method `name`: does the program give one to a call of the name, by a
@@ -7642,7 +7643,9 @@ static int fw_build_def(NodeTable *nt, int given, int keywords, const char *r, s
       nt_node_set_ref(nt, f, "subsequent", el);
       if (keywords) {
         int kf = fw_new_at(nt, "IfNode", at), ke = fw_new_at(nt, "ElseNode", at);
-        nt_node_set_ref(nt, kf, "predicate", fw_new_call(nt, fw_new_lvar(nt, "_fw_k", at), "empty?", -1, 0, at));
+        int none = fw_new_call(nt, fw_new_lvar(nt, "_fw_k", at), "empty?", -1, 0, at);
+        nt_mark_builtin_call(nt, none);
+        nt_node_set_ref(nt, kf, "predicate", none);
         nt_node_set_ref(nt, kf, "statements", fw_new_stmts(nt, f, at));
         nt_node_set_ref(nt, ke, "statements", fw_new_stmts(nt, c2, at));
         nt_node_set_ref(nt, kf, "subsequent", ke);

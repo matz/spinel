@@ -592,7 +592,10 @@ module CextRecord
       exe = File.join(dir, "record")
       archive = File.join(dir, "libspinel_cext_rec.a")
       command("ar", "rcs", archive, rec)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, *record_objects, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      # Match the program's archive link so an unrelated object defining main stays out.
+      recorded = File.join(dir, "recorded.a")
+      command("ar", "rcs", recorded, *record_objects)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -638,8 +641,11 @@ module CextRecord
       manifest["host"] = host_facts(undefined.uniq - own, paths, host_open, computed_ids, constructors)
       ruby = render(manifest)
       if object_archive
-        extension_archive = File.join(dir, "extension.a")
-        command("ar", "rcs", extension_archive, *objects)
+        extension_archive = recorded
+        unless record_objects.equal?(objects)
+          extension_archive = File.join(dir, "extension.a")
+          command("ar", "rcs", extension_archive, *objects)
+        end
         write_atomic(object_archive, File.binread(extension_archive))
       end
       write_atomic(declarations, ruby) if declarations

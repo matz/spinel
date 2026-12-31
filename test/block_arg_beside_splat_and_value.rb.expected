@@ -1,0 +1,26 @@
+[1, 2]
+[3, 1, 2]
+TypeError: no implicit conversion of Integer into Proc
+[3, 1, 2, 8, 9]
+[3, 1, 2, 8, 9]
+0
+TypeError: no implicit conversion of Integer into Proc
+ArgumentError: wrong number of arguments (given 4, expected 0..1)
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+10
+RuntimeError: x
+ArgumentError: wrong number of arguments (given 4, expected 0..1)
+TypeError: no implicit conversion of Integer into Proc
+ArgumentError: wrong number of arguments (given 4, expected 1)
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+0
+TypeError: no implicit conversion of Integer into Proc
+ArgumentError: x0
+TypeError: no implicit conversion of Integer into Proc
+arg 0
+TypeError: no implicit conversion of Integer into Proc
+arg 0
+0
+#<TypeError: no implicit conversion of Integer into Proc>

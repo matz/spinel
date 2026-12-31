@@ -2061,7 +2061,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
   /* An iterator reads the outer holder. A saved block captures the
      current receiver and can still be rebound when called. */
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
-                (direct || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
+                (direct || nested == IE_IN_ITERATOR || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
   if (mark && missing && nested == IE_IN_ITERATOR) nt_node_set_int((NodeTable *)nt, n, "ie_nested_missing", 1);
   /* A call of a protected method on another receiver is open where self is kind_of its owner: the test is of the
      rebound self, which the call reads at run time (protected_rself_cond) */
@@ -2092,6 +2092,15 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
      top-level def of the name takes on any self, as that `describe` is) */
   if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish && !nt_int(nt, n, "ie_runs_block", 0)) {
     if (mark) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  }
+  else if (direct && cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode &&
+           (is_method_missing_method(nt_str(nt, n, "name")) || nt_int(nt, n, "ie_kept_block", 0))) {
+    /* The forwarded block is marked separately by the literal walk.
+       Keep the outer self available when the inner call yields. */
+    int u = ie_rself_use(c, nt_ref(nt, cblk, "body"), IE_DIRECT, 0) |
+            ie_rself_use(c, nt_ref(nt, cblk, "parameters"), IE_DIRECT, 0);
+    if (mark) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+    if (u) r |= (u & 2) ? 2 : 1;
   }
   else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
     int scope = IE_IN_BLOCK;
@@ -2312,7 +2321,8 @@ static void ie_rself_nested_uses(Compiler *c, int n, int in_nested, const char *
       (nt_int(nt, n, "ie_nested_missing", 0) || nt_int(nt, n, "ie_nested_call", 0))) {
     if (nt_int(nt, n, "ie_nested_call", 0) == 2) { ie_rself_nested_ask(c, n, holder); return; }
     nt_set_self_receiver(nt, n, ie_rself_holder_read(c, n, holder));
-    if (nt_vcall(nt, n) || nt_int(nt, n, "ie_nested_missing", 0)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
+    if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
+    else if (nt_int(nt, n, "ie_nested_missing", 0)) nt_node_set_int(nt, n, "rself_missing", 1);
     nt_set_vcall(nt, n, 0);
     return;
   }
@@ -2726,7 +2736,11 @@ static void ie_rself_mark_literals(Compiler *c) {
     /* (a method of the name that may keep the block it is handed: one that only runs it leaves it on its maker's self) */
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
       take = c->scopes[s].blk_param && esc[s] && ie_scope_answers(c, s, sp_streq(nm, "new") ? "initialize" : nm);
-    if (take) sp_bits_set(&kept_blk, blk);
+    if (take) {
+      sp_bits_set(&kept_blk, blk);
+      if (r >= 0 && !is_new_name(nm) && !is_instance_eval_family(nm))
+        nt_node_set_int((NodeTable *)nt, id, "ie_kept_block", 1);
+    }
     else if (known < 0) nt_node_set_int((NodeTable *)nt, id, "ie_runs_block", 1);
   }
   NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (l < nlive && live[l]) ie_rself_literal(c, l);

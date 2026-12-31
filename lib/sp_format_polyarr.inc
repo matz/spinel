@@ -14,6 +14,23 @@ static const char *sp_fmt_digits(const char **pp, const char *pend, int prec, in
   *pp = p;
   return p >= pend ? "malformed format string - %*[0-9]" : NULL;
 }
+/* Encoding propagation for sprintf / String#%: the output begins with fmt's
+   encoding; an ASCII-only argument leaves it unchanged, a non-ASCII argument
+   in the other encoding adopts that encoding when the output so far is ASCII
+   only and raises Encoding::CompatibilityError otherwise. */
+static inline void sp_fmt_enc_step(int *enc, int *acc_non_ascii, const char *part, size_t len) {
+  if (!len || sp_str_is_ascii7(part) || sp_bytes_all_ascii(part, len)) return;
+  int mode = sp_str_encoding_mode_of(part);
+  if (mode != *enc) {
+    if (*acc_non_ascii) {
+      static const char *const names[] = { "UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII" };
+      sp_raise_cls("Encoding::CompatibilityError",
+                   sp_sprintf("incompatible character encodings: %s and %s", names[*enc], names[mode]));
+    }
+    *enc = mode;
+  }
+  *acc_non_ascii = 1;
+}
 SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
   /* a %p or %s formats by inspect / to_s, which allocate: a list the call
      made for this (an Array of Floats boxed for it) was freed partway */
@@ -42,7 +59,9 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       held = buf = _nb; cap = _nc; \
     } \
   } while (0)
-  int anybin = 0;   /* a BINARY %s argument makes the result BINARY, as CRuby's format does */
+  int enc = sp_str_encoding_mode_of(fmt);
+  int acc_non_ascii = 0;
+  int fmt_a7 = sp_str_is_ascii7(fmt);
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
      references in one format string (#3723): `used` is the last sequential
      argument taken, -1 after a numbered one and -2 after a named one, and
@@ -68,6 +87,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
     if (*p != '%') {
       const char *pct = (const char *)memchr(p, '%', (size_t)(pend - p));
       size_t run = pct ? (size_t)(pct - p) : (size_t)(pend - p);
+      if (!acc_non_ascii && !fmt_a7 && !sp_bytes_all_ascii(p, run)) acc_non_ascii = 1;
       SP_FMT_ENSURE(run);
       memcpy(buf + out, p, run);
       out += run; p += run; continue;
@@ -87,8 +107,8 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         sv = sp_poly_to_s(v);
         if (!sv) sv = "";
       }
-      if (sp_str_is_binary(sv)) anybin = 1;
       size_t svl = sp_str_byte_len(sv);
+      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl);
       SP_FMT_ENSURE(svl);
       if (svl) memcpy(buf + out, sv, svl);
       out += svl;
@@ -446,7 +466,6 @@ else if (conv == 's' || conv == 'p') {
          conversion over the inspect text (C's %p is a pointer). */
       const char *sv = (conv == 's') ? (text ? text : sp_poly_to_s(v)) : sp_poly_inspect(v);
       if (!sv) sv = "";
-      if (conv == 's' && sp_str_is_binary(sv)) anybin = 1;
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
          or a precision fell in the middle of a multibyte character (`%.1s` of
          "日本" cut it in half, `%-6s` padded it by its byte count), it stops at
@@ -456,6 +475,10 @@ else if (conv == 's' || conv == 'p') {
          is its own (an embedded NUL is a byte of the string, #4632). The '0',
          '+', ' ' and '#' flags mean nothing to a String. */
       size_t svl = sp_str_byte_len(sv);
+      /* Check the full argument before applying precision. A truncated
+         non-ASCII suffix cannot affect the next conversion. */
+      int had_non_ascii = acc_non_ascii;
+      sp_fmt_enc_step(&enc, &acc_non_ascii, sv, svl);
       if (sl == 2) {
         SP_FMT_ENSURE(svl);
         if (svl) memcpy(buf + out, sv, svl);
@@ -490,6 +513,8 @@ else if (conv == 's' || conv == 'p') {
         nch = sp_str_length(sv);
         if (prec >= 0 && prec < nch) { svl = sp_utf8_byte_offset(sv, prec); nch = prec; }
       }
+      if (prec >= 0 && !had_non_ascii && acc_non_ascii)
+        acc_non_ascii = !sp_bytes_all_ascii(sv, svl);
       size_t pad = (sp_int)width > nch ? (size_t)((sp_int)width - nch) : 0;
       SP_FMT_ENSURE(svl + pad);
       if (!left && pad) { memset(buf + out, ' ', pad); out += pad; }
@@ -502,9 +527,12 @@ else if (conv == 'c') {
          first whole character -- not a single truncated byte (#3083) */
       char cbuf[8]; int clen = 0;
       if (text) {
-        if (text[0]) {
-          clen = sp_utf8_advance(text);
-          if (clen > 8) clen = 8;
+        size_t len = sp_str_byte_len(text);
+        if (len) {
+          int non_ascii = acc_non_ascii;
+          sp_fmt_enc_step(&enc, &non_ascii, text, len);
+          clen = sp_str_encoding_mode_of(text) == SP_STR_UTF8 ? sp_utf8_advance(text) : 1;
+          if ((size_t)clen > len) clen = (int)len;
           memcpy(cbuf, text, (size_t)clen);
         }
       }
@@ -535,10 +563,17 @@ else if (conv == 'c') {
         if (cp < INT32_MIN || cp > INT32_MAX) {
           sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
         }
-        if (cp < 0 || cp > 0x10FFFF) { sp_raise_cls("ArgumentError", "invalid character"); }
-        clen = sp_utf8_encode((uint32_t)cp, cbuf);
+        if (cp < 0 || (enc == SP_STR_UTF8 && cp > 0x10FFFF)) { sp_raise_cls("ArgumentError", "invalid character"); }
+        if (enc != SP_STR_UTF8) {
+          if (cp > 255) sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", cp));
+          /* An integer above 127 in a US-ASCII format emits one binary byte. */
+          if (cp >= 128) enc = SP_STR_BINARY;
+          cbuf[0] = (char)cp;
+          clen = 1;
+        } else clen = sp_utf8_encode((uint32_t)cp, cbuf);
       }
-      /* the character occupies one column; honor a width and the '-' flag */
+      if (clen && (unsigned char)cbuf[0] >= 0x80) acc_non_ascii = 1;
+      /* An empty String occupies no column. A NUL character occupies one. */
       int left = 0, width = 0;
       for (size_t fi = 1; fi + 1 < sl && spec[fi] != '.'; fi++) {
         char fc = spec[fi];
@@ -548,7 +583,8 @@ else if (conv == 'c') {
           width = width * 10 + (fc - '0');
         }
       }
-      size_t pad = width > 1 ? (size_t)width - 1 : 0;
+      int columns = clen != 0;
+      size_t pad = width > columns ? (size_t)(width - columns) : 0;
       SP_FMT_ENSURE((size_t)clen + pad);
       if (!left && pad) { memset(buf + out, ' ', pad); out += pad; }
       memcpy(buf + out, cbuf, (size_t)clen); out += (size_t)clen;
@@ -572,8 +608,7 @@ else {
   char *r;
   if (held && cap - out <= out / 4) { r = (char *)held; sp_str_set_len(r, out); }   /* (held is buf here; gcc takes buf for sb) */
   else { r = sp_str_alloc(out); if (out) memcpy(r, buf, out); }
-  if (anybin) sp_str_mark_binary(r);
-  return r;
+  return sp_str_apply_encoding(r, enc);
 #undef SP_FMT_ENSURE
 #undef SP_FMT_FAIL
 #undef SP_FMT_NEXT_ARG

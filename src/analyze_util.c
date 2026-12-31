@@ -11,6 +11,7 @@
 #include "repr.h"
 #include "value_origin.h"
 #include "repr.h"
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <unistd.h>   /* getcwd: an_file_in_package */
@@ -2649,6 +2650,11 @@ int an_calls_named_first(Compiler *c, const char *name) {
 }
 int an_calls_named_next(int id) { return (id >= 0 && id < g_cn_cnt) ? g_cn_next[id] : -1; }
 /* A Symbol or String argument's text, or NULL. */
+int an_plain_const_name(const char *s) {
+  if (!s || s[0] < 'A' || s[0] > 'Z') return 0;
+  while (isalnum((unsigned char)*s) || *s == '_' || (unsigned char)*s >= 0x80) s++;   /* (any character past ASCII may be in a name) */
+  return !*s;
+}
 const char *an_literal_name(const NodeTable *nt, int node) {
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
   if (!nt_is_str_or_sym_kind(k)) return NULL;
@@ -5286,6 +5292,8 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
     return iv;  /* ivar order == member order */
   }
   if (kk == NK_IntegerNode) {
+    /* Named reads record the owner through comp_member_index. */
+    IMEMO_DEP_CLASS(sc->idx);
     long long idx = nt_int(nt, keynode, "value", INT_MIN);
     if (idx < 0) idx += sc->nmembers;   /* negative counts from the last member */
     if (idx >= 0 && idx < sc->nmembers) return idx;
@@ -9180,13 +9188,20 @@ int method_obj_target_mi(Compiler *c, int node) {
   return pf >= 0 ? pf : mi;
 }
 
+/* Is capture node the `super` of the program's own `method` (`def method(n) = super`), which binds the builtin's on
+   self: a method of any class below, as a capture on self does? */
+static int method_obj_own_super(Compiler *c, int node) {
+  int recv = nt_ref(c->nt, node, "receiver");
+  Scope *s = recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode ? comp_scope_of(c, node) : NULL;
+  return s && !s->is_cmethod && s->class_id >= 0 && s->name && sp_streq(comp_scope_user_name(s), "method");
+}
 /* See analyze.h. */
 int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   const NodeTable *nt = c->nt;
   *cls_out = NULL; *mi_out = NULL;
   if (node < 0 || nt_kind(nt, node) != NK_CallNode || !nt_name_is(nt, node, SYM_METHOD)) return 0;
   const char *sym = method_sym_arg(c, node);
-  if (!sym || cplan_builtin_call(c, node) || method_user_override_recv(c, node)) return 0;
+  if (!sym || (cplan_builtin_call(c, node) ? !method_obj_own_super(c, node) : method_user_override_recv(c, node))) return 0;
   /* (a public_method keeps its own path: its visibility check reads the capture's static target) */
   if (nt_pass_flag(nt, node, NT_PF_PUBLIC_CAPTURE)) return 0;
   int recv = nt_ref(nt, node, "receiver"), sk;
@@ -11404,11 +11419,11 @@ static int lower_local_other_source(const NodeTable *nt, int rd, const char *con
   const char *vn = nt_str(nt, rd, "name");
   if (!vn) return 0;
   const int *par = nt_parents_pin(nt);
-  int own = par && par[rd] >= 0, frame = own ? ll_frame_def(nt, par, rd) : -1, other = 0;
+  int own = par && par[rd] >= 0, frame = own ? ll_frame_def(NULL, nt, par, rd) : -1, other = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     if (other) break;
     if (!sp_streq(nt_str(nt, w, "name"), vn)) continue;
-    if (own && ll_frame_def(nt, par, w) != frame) continue;
+    if (own && ll_frame_def(NULL, nt, par, w) != frame) continue;
     int v = nt_ref(nt, w, "value");
     while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
       int b = nt_ref(nt, v, "body"), n = 0;
@@ -11462,13 +11477,18 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
 /* Is the class method the family's rows lower to defined: its library spliced
    by the parser, which matched a call of the row's shape? Only the library's
    def answers (node_bi: a node of a builtins/ file), not a program's of the
-   same name. */
+   same name. (The rows of a family can lower to methods of their own, and
+   the parser splices the ones the calls name: IO.pipe with a block and
+   IO.pipe with encodings.) */
 int lower_row_spliced(const NodeTable *nt, int family) {
-  const char *target = lower_row_of(family)->target;
-  NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name") &&
-        sp_streq(nt_str(nt, d, "name"), target))
-      return 1;
+  const LowerRow *r;
+  for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
+    if (r->family != family) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, d)
+      if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name") &&
+          sp_streq(nt_str(nt, d, "name"), r->target))
+        return 1;
+  }
   return 0;
 }
 
@@ -11993,6 +12013,14 @@ static int list_block_keeps_self(const NodeTable *nt, const int *par, int call, 
     if (av && ac >= 1 && (nt_kind(nt, av[0]) != NK_SymbolNode || sp_streq(nt_str(nt, av[0], "value"), bn))) return 0;
   }
   return 1;
+}
+/* See analyze_internal.h. A Proc maker's block is left out: the Proc can leave the method and be run with
+   another self by a way list_block_keeps_self does not follow (a send of instance_exec). */
+int an_iter_block_keeps_self(const NodeTable *nt, const int *par, int block) {
+  int call = block >= 0 ? par[block] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != block) return 0;
+  const char *bn = nt_str(nt, call, "name");
+  return bn && iter_row_named(bn) && list_block_keeps_self(nt, par, call, bn);
 }
 static int list_self_at(Compiler *c, int id, int *head) {
   int cm = 0;

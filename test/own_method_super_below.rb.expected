@@ -1,0 +1,19 @@
+[:cap, :hi, Sub]
+[:cap, :ho, Sub]
+[:cap, :ho, Sub]
+40
+5
+1
+[:cap, :hi, Sub]
+[:cap, :ho, Sub2]
+[:cap, :ho, Sub2]
+40
+23
+1
+[:cap, :ho, Sub]
+5
+[:cap, :hi, Route]
+2
+undefined method 'ho' for class 'Route'
+[:cap, :hi, Route]
+2

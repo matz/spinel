@@ -1,0 +1,36 @@
+#<data Tk1 type="word", value="A">
+[#<data Tk1 type="w", value=1>, #<data Tk1 type="w", value=2>]
+#<data Tk1 type="", value=nil>
+#<data Tok1 type="word", value="a">
+#<data Tk1 type="word", value=3>
+true
+false
+#<data U2 a=2, b=1>
+#<data U2 a=1, b=5>
+#<data V2 a=1, b=5>
+#<data T2 a=1, b=5>
+#<data U2 a=1, b=1>
+#<data U2 a=1, b=1>
+{a: 1, b: 1}
+true
+"#<data U2 a=1, b=1>"
+"#<data U2 a=1, b=1>"
+#<data U2 a=9, b=4>
+#<data U2 a=3, b=4>
+#<data U2 a=3, b=1>
+#<data U2 a=3, b=5>
+[:u, 1]
+[1, 1]
+true
+true
+U2
+false
+false
+false
+#<data U3 a=3, b=2>
+#<data U3 a=1, b=5>
+#<data T3 a=1, b=5>
+#<data K3 a=6>
+#<data K23 a=51>
+#<data I3 a=6>
+[ArgumentError, "unknown keyword: :z"]

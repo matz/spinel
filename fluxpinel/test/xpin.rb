@@ -791,6 +791,67 @@ def section_compile_gems(checks, root, _prefix, _sources)
   built = st.success? && err.start_with?(told) && err.lines.last.start_with?("xpin: built report with the interpreter in ")
   checks << ["gems: a gem that needs its files makes the binary with the interpreter", built, err]
   FileUtils.mv(File.join(dir, "report"), away) if File.file?(File.join(dir, "report"))
+  # bundler/setup in a binary reads no Gemfile, so a missing one is no error
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled.rb", "-o", "bundled", chdir: dir)
+  out, err, st = Open3.capture3(env.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"), "./bundled", chdir: dir) if st.success?
+  checks << ["gems: bundler/setup in a binary reads no Gemfile", st.success? && out == want, out.to_s + err]
+  # where there is a lock, one line tells that the binary does not read it
+  File.write(File.join(dir, "Gemfile"), "")
+  File.write(File.join(dir, "Gemfile.lock"), "")
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/bundled.rb", chdir: dir)
+  line = "xpin: the binary does not read #{File.join(File.realpath(dir), 'Gemfile.lock')}: it takes the newest versions of the gems\n"
+  other, = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/report.rb", chdir: dir)
+  checks << ["gems: compile of a program with bundler/setup beside a lock says that it does not read it",
+             st.success? && out.lines.count(line) == 1 && !other.include?("does not read"), out + err + other]
+  # bundler/setup in compiled code (no interpreter), with --select and a lock
+  plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/bundled_plain.rb", "-o", "bundled_plain_select", chdir: dir)
+  checks << ["gems: --select compiles a program with bundler/setup beside a lock with no interpreter",
+             st.success? && err.lines.count(line) == 1 && !err.include?("interpreter"), err]
+  FileUtils.mv(File.join(dir, "bundled_plain_select"), away) if File.file?(File.join(dir, "bundled_plain_select"))
+  FileUtils.rm_f([File.join(dir, "Gemfile"), File.join(dir, "Gemfile.lock")])
+  # bundler/setup in compiled code (no interpreter), with no lock
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled_plain.rb", "-o", "bundled_plain", chdir: dir)
+  checks << ["gems: spinel alone compiles a program with bundler/setup",
+             st.success? && !err.include?("interpreter") && !err.include?("cannot load"), err]
+  FileUtils.mv(File.join(dir, "bundled_plain"), away) if File.file?(File.join(dir, "bundled_plain"))
+  # bundler/setup in compiled code of a --select binary with the interpreter
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/bundled.rb", "-o", "bundled_select", chdir: dir)
+  out, err, st = Open3.capture3(env.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"), "./bundled_select", chdir: dir) if st.success?
+  checks << ["gems: bundler/setup in compiled code of a --select binary runs", st.success? && out == want && err.empty?, out.to_s + err]
+  # Bundler.require in compiled code raises NoMethodError
+  File.write(File.join(dir, "bin/bundled_err.rb"), "require \"bundler/setup\"\nBundler.require(:default)\n")
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled_err.rb", "-o", "bundled_err", chdir: dir)
+  out, err, st = Open3.capture3(env, "./bundled_err", chdir: dir) if st.success?
+  checks << ["gems: Bundler.require in compiled code raises NoMethodError for Bundler.require",
+             !st.success? && err.include?("undefined method 'require' for module Bundler: Fluxpinel does not have Bundler.require"),
+             out.to_s + err]
+  FileUtils.rm_f([File.join(dir, "bin/bundled_err.rb"), File.join(dir, "bundled_err")])
+  # bundler/setup.rb in compiled code (no interpreter) and in an interpreter binary
+  File.write(File.join(dir, "bin/bundled_rb.rb"), "p require(\"bundler/setup.rb\"), require(\"bundler/setup\")\n")
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled_rb.rb", "-o", "bundled_rb", chdir: dir)
+  out, err, st = Open3.capture3(env.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"), "./bundled_rb", chdir: dir) if st.success?
+  checks << ["gems: bundler/setup.rb in compiled code runs and deduplicates",
+             st.success? && out == "true\nfalse\n" && err.empty?, out.to_s + err]
+  File.write(File.join(dir, "bin/bundled_rb_interp.rb"),
+             "p require(\"bundler/setup.rb\"), require(\"bundler/setup\")\nrequire \"datagem\"\np Datagem.report\n")
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled_rb_interp.rb", "-o", "bundled_rb_interp", chdir: dir)
+  out, err, st = Open3.capture3(env.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"), "./bundled_rb_interp", chdir: dir) if st.success?
+  checks << ["gems: bundler/setup.rb in a binary with the interpreter runs and deduplicates",
+             st.success? && out == "true\nfalse\n#{want}" && err.empty?, out.to_s + err]
+  FileUtils.rm_f(%w[bin/bundled_rb.rb bundled_rb bin/bundled_rb_interp.rb bundled_rb_interp].map { |f| File.join(dir, f) })
+  # Fluxpinel's bundler/setup stub comes before an installed bundler gem
+  fake_bundler = File.join(home, "gems", "bundler-9.9.9", "lib", "bundler")
+  FileUtils.mkdir_p(fake_bundler)
+  File.write(File.join(fake_bundler, "setup.rb"), "raise \"shadowed\"\n")
+  File.write(File.join(fake_bundler, "extra.rb"), "BUNDLER_EXTRA = \"extra\"\n")
+  File.write(File.join(dir, "bin/bundled_shadow.rb"), "require \"bundler/setup\"\nrequire \"bundler/extra\"\nputs BUNDLER_EXTRA\n")
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled_shadow.rb", "-o", "bundled_shadow", chdir: dir)
+  out, err, st = Open3.capture3(env, "./bundled_shadow", chdir: dir) if st.success?
+  checks << ["gems: bundler/setup stub precedes an installed bundler gem in compiled code",
+             st.success? && out == "extra\n" && err.empty?, out.to_s + err]
+  FileUtils.rm_rf(File.join(home, "gems", "bundler-9.9.9"))
+  FileUtils.rm_f([File.join(dir, "bin/bundled_shadow.rb"), File.join(dir, "bundled_shadow")])
   # --select with such a gem: the interpreter runs the autoload and the
   # reads of its constants, and the compiled part reads its own place as
   # a path of this machine
@@ -897,7 +958,6 @@ def section_compile_gems(checks, root, _prefix, _sources)
   _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--ext-class", "tablegem", "bin/table.rb", chdir: dir)
   checks << ["gems: --ext-class takes the names of classes",
              !st.success? && err.start_with?("xpin: --ext-class needs the names of classes, as A,B::C "), err]
-  plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
   checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]
   FileUtils.mv(File.join(dir, "plain"), away) if File.file?(File.join(dir, "plain"))
@@ -935,6 +995,14 @@ def section_compile_gems(checks, root, _prefix, _sources)
   out, err, st = run(File.join(away, "plain"), "21", dir: away)
   checks << ["gems: the binary of spinel alone has the gem, with the output of CRuby",
              st.success? && out == plain && plain == "42\n" && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"),
+                                File.join(away, "bundled_plain"), "21", chdir: away)
+  checks << ["gems: the binary of spinel alone with bundler/setup runs with no interpreter",
+             st.success? && out == plain && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"),
+                                File.join(away, "bundled_plain_select"), "21", chdir: away)
+  checks << ["gems: the binary of --select with bundler/setup beside a lock runs with no interpreter",
+             st.success? && out == plain && err.empty?, out + err]
 end
 
 # xpin compile --select: the interpreter runs the places that spinel

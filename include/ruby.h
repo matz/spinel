@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <time.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -64,6 +65,27 @@ typedef pid_t rb_pid_t;
 #define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
 #define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
 #define PRIXPTRDIFF PRI_PTRDIFF_PREFIX "X"
+/* Widths for extension preprocessor tests, in bytes on the target. */
+#define SIZEOF_SHORT __SIZEOF_SHORT__
+#define SIZEOF_INT __SIZEOF_INT__
+#define SIZEOF_LONG __SIZEOF_LONG__
+#define SIZEOF_LONG_LONG __SIZEOF_LONG_LONG__
+#define SIZEOF_FLOAT __SIZEOF_FLOAT__
+#define SIZEOF_DOUBLE __SIZEOF_DOUBLE__
+#define SIZEOF_VOIDP __SIZEOF_POINTER__
+#define SIZEOF_VALUE __SIZEOF_POINTER__
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+#define SIZEOF_PTRDIFF_T __SIZEOF_PTRDIFF_T__
+#define SIZEOF_INTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_UINTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_INT8_T 1
+#define SIZEOF_INT16_T 2
+#define SIZEOF_INT32_T 4
+#define SIZEOF_INT64_T 8
+#define SIZEOF_UINT8_T 1
+#define SIZEOF_UINT16_T 2
+#define SIZEOF_UINT32_T 4
+#define SIZEOF_UINT64_T 8
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
@@ -85,6 +107,16 @@ typedef pid_t rb_pid_t;
 #define RUBY_FIXNUM_MAX (INTPTR_MAX / 2)
 #define RUBY_FIXNUM_MIN (INTPTR_MIN / 2)
 
+#define FIXNUM_MIN RUBY_FIXNUM_MIN
+#define FIXNUM_MAX RUBY_FIXNUM_MAX
+/* The exclusive upper bound is exactly representable as a double. */
+#define RB_POSFIXABLE(n) ((n) < (RUBY_FIXNUM_MAX + 1))
+#define RB_NEGFIXABLE(n) ((n) >= RUBY_FIXNUM_MIN)
+#define RB_FIXABLE(n) (RB_POSFIXABLE(n) && RB_NEGFIXABLE(n))
+#define POSFIXABLE RB_POSFIXABLE
+#define NEGFIXABLE RB_NEGFIXABLE
+#define FIXABLE RB_FIXABLE
+
 #define NIL_P(v) ((VALUE)(v) == Qnil)
 #define RTEST(v) (((VALUE)(v) & ~(VALUE)Qnil) != Qfalse)
 #define FIXNUM_P(v) (((VALUE)(v) & RUBY_FIXNUM_FLAG) != 0)
@@ -104,22 +136,22 @@ static inline int sp_cext_special_const_p(VALUE v) {
 
 /* Unsigned shifting avoids undefined behaviour for negative integers. Decode
  * without an implementation-defined unsigned-to-signed conversion or shift. */
-static inline VALUE sp_cext_int2fix(SIGNED_VALUE n) {
-    return ((VALUE)n << 1) | RUBY_FIXNUM_FLAG;
-}
+#define INT2FIX(n) (((VALUE)(SIGNED_VALUE)(n) << 1) | RUBY_FIXNUM_FLAG)
 static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
     VALUE magnitude = v >> 1;
     return (v & ((VALUE)1 << (sizeof(VALUE) * CHAR_BIT - 1)))
         ? -1 - (SIGNED_VALUE)(~magnitude & (VALUE)INTPTR_MAX)
         : (SIGNED_VALUE)magnitude;
 }
-#define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
 #define RB_INT2FIX INT2FIX
+#define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
+#define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
+VALUE rb_Integer(VALUE);
 VALUE rb_ll2inum(long long);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))
@@ -147,6 +179,7 @@ char rb_num2chr(VALUE);
 #define NUM2SHORT(v) rb_num2short((VALUE)(v))
 #define NUM2USHORT(v) rb_num2ushort((VALUE)(v))
 #define NUM2CHR(v) rb_num2chr((VALUE)(v))
+#define RB_NUM2CHR NUM2CHR
 VALUE rb_ull2inum(unsigned long long);
 VALUE rb_int2inum(intptr_t n);
 VALUE rb_uint2inum(uintptr_t n);
@@ -182,6 +215,11 @@ VALUE rb_complex_new(VALUE, VALUE);
 #define SSIZET2NUM(v) SP_CEXT_TO_NUM(ssize_t, v)
 #define NUM2DEVT(v) SP_CEXT_NUM_TO(dev_t, v)
 #define DEVT2NUM(v) SP_CEXT_TO_NUM(dev_t, v)
+#define RB_INT2NUM INT2NUM
+#define RB_UINT2NUM UINT2NUM
+#define RB_LONG2NUM LONG2NUM
+#define RB_NUM2LONG NUM2LONG
+#define RB_NUM2INT NUM2INT
 /* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
    RangeError when the value does not fit */
 int sp_cext_integer_sign(VALUE);
@@ -195,6 +233,11 @@ VALUE rb_uint2big(uintptr_t);
 VALUE rb_big_norm(VALUE);
 VALUE rb_dbl2big(double);
 VALUE rb_big2str(VALUE, int);
+struct timespec rb_time_timespec(VALUE);
+struct timespec rb_time_timespec_interval(VALUE);
+struct timeval rb_time_timeval(VALUE);
+struct timeval rb_time_interval(VALUE);
+
 double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);
@@ -286,11 +329,14 @@ enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT 
 #define RUBY_T_UNDEF T_UNDEF
 int rb_type(VALUE);
 #define TYPE(v) rb_type((VALUE)(v))
+#define RB_BUILTIN_TYPE(v) rb_type((VALUE)(v))
+#define BUILTIN_TYPE RB_BUILTIN_TYPE
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
 #define RB_FLOAT_TYPE_P(v) RB_TYPE_P((v), T_FLOAT)
 static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
 #define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
+VALUE rb_obj_id(VALUE);
 const char *rb_class2name(VALUE);
 VALUE rb_mod_name(VALUE klass);
 VALUE rb_class_name(VALUE);
@@ -302,9 +348,11 @@ VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
+#define RB_OBJ_FREEZE OBJ_FREEZE
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
+#define RB_OBJ_FROZEN OBJ_FROZEN
 #define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
 /* the class of the value; a singleton class is not told apart */
 #define rb_class_of(v) rb_obj_class((VALUE)(v))
@@ -363,7 +411,8 @@ void *sp_cext_data_ptr(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);
 #define TypedData_Wrap_Struct(k,t,p) rb_data_typed_object_wrap((k),(p),(t))
 #define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
-#define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)rb_check_typeddata((v),(t)))
+#define Check_TypedStruct(v,t) rb_check_typeddata((VALUE)(v),(t))
+#define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)Check_TypedStruct((v),(t)))
 #define DATA_PTR(v) sp_cext_data_ptr(v)
 #define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
 char *sp_cext_string_ptr(VALUE);
@@ -395,6 +444,7 @@ char *sp_cext_string_cstr(VALUE);
 VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
 VALUE rb_str_concat(VALUE, VALUE);
+#define rb_str_cat2 rb_str_cat_cstr
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
 /* a String filled in place through RSTRING_PTR: grown or cut to a length,
@@ -402,6 +452,8 @@ VALUE rb_str_concat(VALUE, VALUE);
 VALUE rb_str_resize(VALUE, long);
 VALUE rb_str_times(VALUE, VALUE);
 VALUE rb_str_split(VALUE, const char *);
+VALUE rb_str_locktmp(VALUE);
+VALUE rb_str_unlocktmp(VALUE);
 void rb_str_modify(VALUE);
 void rb_str_modify_expand(VALUE, long);
 void rb_str_set_len(VALUE, long);
@@ -409,6 +461,12 @@ VALUE rb_str_buf_new(long);
 VALUE rb_str_append(VALUE, VALUE);
 VALUE rb_str_buf_append(VALUE, VALUE);
 /* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
+typedef enum {
+    RB_WARN_CATEGORY_NONE, RB_WARN_CATEGORY_DEPRECATED, RB_WARN_CATEGORY_EXPERIMENTAL,
+    RB_WARN_CATEGORY_PERFORMANCE, RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK
+} rb_warning_category_t;
+void rb_category_warn(rb_warning_category_t, const char *, ...);
+void rb_category_warning(rb_warning_category_t, const char *, ...);
 void rb_warn(const char *, ...);
 void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);
@@ -426,17 +484,21 @@ VALUE rb_block_proc(void);
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
 VALUE rb_struct_new(VALUE, ...);
+#define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
 #define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
 #define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield_splat(VALUE);
 VALUE rb_yield_block(VALUE, VALUE, int, const VALUE *, VALUE);
+VALUE rb_each(VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);
+VALUE rb_range_new(VALUE, VALUE, int);
+int rb_range_values(VALUE, VALUE *, VALUE *, int *);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
@@ -471,6 +533,7 @@ size_t sp_cext_hash_size(VALUE);
 size_t rb_hash_size_num(VALUE);
 VALUE rb_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
+#define RHASH_EMPTY_P(hash) (RHASH_SIZE(hash) == 0)
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_cat(VALUE, const VALUE *, long);
 VALUE rb_ary_pop(VALUE);
@@ -480,11 +543,15 @@ VALUE rb_ary_clear(VALUE ary);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);
+VALUE rb_ary_aref(int, const VALUE *, VALUE);
 VALUE rb_ary_entry(VALUE, long);
+VALUE rb_ary_each(VALUE);
+VALUE rb_ary_includes(VALUE, VALUE);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)
 #define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
+#define RARRAY_ASET(v,i,x) rb_ary_store((v),(i),(x))
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;

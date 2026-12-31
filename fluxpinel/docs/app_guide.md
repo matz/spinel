@@ -321,11 +321,10 @@ end
 - **Reason.** The template gets copies of the locals of the place. It
   does not have the rest of the frame of the method:
   - A write of a local in the template does not go back to the method.
-  - `yield`, `return` and a class variable raise an error.
+  - `return` and a class variable raise an error.
   - A call of a private method raises `NoMethodError` in an app that
     has not run a `load` of a file.
   - A global variable of the app is `nil`, and so is `__method__`.
-    `block_given?` is false.
   - A write of an instance variable that the compiled class has raises
     `NotImplementedError` (section 3.14).
 - The build tells these limits on the line of each such place.

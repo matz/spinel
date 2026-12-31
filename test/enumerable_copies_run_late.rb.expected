@@ -1,0 +1,20 @@
+min_by: "fig"
+min_by: "fig"
+max_by: "banana"
+max_by: "banana"
+partition: [["pear", "fig", "banana", "kiwi"], []]
+partition: [["pear", "fig", "banana", "kiwi"], []]
+group_by: {4 => ["pear", "kiwi"], 3 => ["fig"], 6 => ["banana"]}
+group_by: {4 => ["pear", "kiwi"], 3 => ["fig"], 6 => ["banana"]}
+built: "banana"
+built n: ["banana", "kiwi"]
+built range: [[1, 0], [2, 1], [3, 2], [4, 3], [5, 4]]
+method: "banana"
+method n: ["fig", "kiwi"]
+unbound: {"pear" => 1, "fig" => 1, "banana" => 1, "kiwi" => 1}
+respond: [true, true, false]
+instance_methods: true
+owner: Enumerable
+boxed: "fig"
+boxed: "fig"
+boxed: NoMethodError

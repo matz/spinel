@@ -595,6 +595,7 @@ int is_proc_create(Compiler *c, int id);
 int is_lambda_create(Compiler *c, int create);
 int local_proc_literal_param_of(Compiler *c, Scope *sc, const char *nm);
 int an_store_call_name(const char *nm);   /* a name a call stores into its receiver by */
+int an_bam_widen_literal(Compiler *c, int cap);   /* a copied capture's Hash literal follows its wrapper's receiver */
 int an_bam_repin_capture(Compiler *c, int cap);   /* a wrapper's receiver pin follows a receiver its stores widened */
 int proc_literal_calls_in_sight(Compiler *c, int lit);
 void desugar_dynamic_new_kwrest(Compiler *c);   /* analyze_pass.c */
@@ -1383,6 +1384,9 @@ void desugar_builtin_subclasses_include(Compiler *c);
 void desugar_missing_to_hash(Compiler *c);
 int desugar_dynamic_const_get_arms(Compiler *c);
 int desugar_value_const_missing(Compiler *c);
+int desugar_const_get_missing(Compiler *c);
+int fwd_body_def(const NodeTable *nt, int st);
+int an_plain_const_name(const char *s);   /* a constant name that starts with an ASCII capital, no path */
 int desugar_reopen_implicit_self(Compiler *c);
 int desugar_handle_ivars(Compiler *c);
 int desugar_fiber_prepended_init(Compiler *c);
@@ -1729,6 +1733,12 @@ int desugar_reopened_visibility_words(Compiler *c);
 /* Write each attr word of a class body that makes a name of h as its defs, `def e = @e`: 1 where one is written so */
 int attr_cond_worded_defs(Compiler *c, int call, int **defs, int *nd);   /* the defs attr_* call `call` stands for, where a visibility word under a condition names one of them; 0 for none */
 int attr_words_to_defs(Compiler *c, const ANameHash *h);
+/* Write the accessors h names of the members of record call rec as defs, `def a = <the member>` and `def a=(val)`, which a later
+   def or visibility word of the program's has versions of: in its block where node at gives a constant the class (`S =
+   Struct.new(:a)`), in the class's body where at is a class over it (`class S < Struct.new(:a)`). 1 if any was. */
+int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap);   /* constant p's text, `A::B`: 0 where it is not all constants */
+int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf, size_t cap);   /* class or module node k's full name */
+int record_members_to_defs(Compiler *c, int at, int rec, const ANameHash *h);
 int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
@@ -1741,6 +1751,7 @@ int desugar_feat_name_checks(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 void desugar_singleton_method_copy(Compiler *c);
+int desugar_attr_word_loops(Compiler *c);
 int desugar_vis_word_args(Compiler *c);
 int desugar_module_method_vis_words(Compiler *c);
 int an_class_owns_send(Compiler *c, int id, int ci, const char *name);
@@ -1804,6 +1815,7 @@ int an_own_behind(Compiler *c, const Scope *s);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);
+int desugar_method_builtin_version(Compiler *c);
 int desugar_method_override_super(Compiler *c);
 int attr_as_def(NodeTable *nt, int call, const char *base, int writer);   /* `def x = @x` / `def x=(value) = (@x = value)` (analyze_desugar.c) */
 /* A dispatcher def over arms `<sel> == <val>` calling `callee` with the
@@ -1922,6 +1934,7 @@ int desugar_toplevel_cond_include(Compiler *c);
 int desugar_toplevel_cond_extend(Compiler *c);
 int desugar_kernel_name_ahead(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
+int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);
 int desugar_object_kernel_def_supers(Compiler *c);
 int desugar_cond_mixin_chain(Compiler *c);
@@ -1998,6 +2011,9 @@ void an_reach_live_update(Compiler *c);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
 int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi);
+void an_reach_wake(Compiler *c, int d);
+void an_reach_called(Compiler *c, const char *name);
+void an_reach_wake_called(Compiler *c);
 int sym_block_open(Compiler *c, int id);
 int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
 int desugar_open_sym_block(Compiler *c);
@@ -2054,6 +2070,7 @@ int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_record_to_h_super(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
+int desugar_class_new_self_super(Compiler *c);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
 int desugar_include_math_methods(Compiler *c, HostStep *h);
 int desugar_delegate_class_superclass(Compiler *c, HostStep *h);   /* class X < DelegateClass(C) -> a Delegator subclass of C's delegating methods ahead of it */

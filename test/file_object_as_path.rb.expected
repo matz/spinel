@@ -1,0 +1,47 @@
+"one\ntwo\n"
+["one\n", "two\n"]
+["one\n", "two\n"]
+"one\ntwo\n"
+"one\ntwo\n"
+"a.txt"
+".txt"
+true
+"a.txt"
+true
+true
+true
+true
+true
+false
+true
+8
+false
+8
+8
+"file"
+"directory"
+false
+true
+true
+true
+["a.txt"]
+false
+true
+false
+[".", "..", "a.txt"]
+"one\n"
+1
+"b"
+1
+1
+0
+0
+0
+"one"
+0
+false
+TypeError
+TypeError
+Errno::ENOENT
+"a.txt"
+[]

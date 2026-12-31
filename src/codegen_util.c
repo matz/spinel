@@ -79,8 +79,12 @@ static int g_ucobs_cap = 0;
 static unsigned char *g_ucemit = NULL;
 static int g_ucemit_cap = 0;
 /* ... and outside a probe: a call a probe tried and dropped was not
-   emitted, and its refusal was never reported (the refusal shadow) */
+   emitted, and its refusal was never reported (the refusal shadow).
+   Log each 0 -> 1 transition so EmitUnitState rollback clears nodes from
+   abandoned units/statements without touching earlier committed ones. */
 static unsigned char *g_ucemit_np = NULL;
+static int *g_ucemit_np_log = NULL;
+static int g_ucemit_np_n = 0, g_ucemit_np_cap = 0;
 
 void ucall_emitted(int id) {
   if (id < 0) return;
@@ -94,7 +98,15 @@ void ucall_emitted(int id) {
     g_ucemit_cap = ncap;
   }
   if (!g_ucemit[id]) g_ucemit[id] = 1;
-  if (!g_unsup.probe) g_ucemit_np[id] = 1;
+  if (!g_unsup.probe && !g_ucemit_np[id]) {
+    g_ucemit_np[id] = 1;
+    SP_VEC_ENSURE(g_ucemit_np_log, g_ucemit_np_cap, g_ucemit_np_n + 1, 64);
+    g_ucemit_np_log[g_ucemit_np_n++] = id;
+  }
+}
+int ucall_emitted_mark(void) { return g_ucemit_np_n; }
+void ucall_emitted_rollback(int mark) {
+  while (g_ucemit_np_n > mark) g_ucemit_np[g_ucemit_np_log[--g_ucemit_np_n]] = 0;
 }
 void ucall_refused(int id) {
   ucall_emitted(id);
@@ -335,7 +347,10 @@ static void refuse_report(Compiler *c) {
     else feat++;
   }
   for (int id = 0; id < n; id++) {
-    if (seen[id] || nt_kind(c->nt, id) != NK_CallNode) continue;
+    NodeKind nk = nt_kind(c->nt, id);
+    if (seen[id] || (nk != NK_CallNode && nk != NK_SuperNode && nk != NK_ForwardingSuperNode &&
+                     nk != NK_UndefNode && nk != NK_AliasMethodNode))
+      continue;
     const CallPlan p = cplan_refuse(c, id);
     if (p.dispatch != CP_REFUSE) continue;
     if (id < g_ucemit_cap && g_ucemit_np[id]) {
@@ -363,6 +378,7 @@ static void refuse_at(Compiler *c, int id) {
   g_rf_node = id;
 }
 static void refuse_observe(const char *msg) {
+  if (!msg) { g_rf_node = -1; return; }
   if (!g_rfc || g_rf_node < 0) return;
   SP_VEC_ENSURE(g_rfobs, g_rfobs_cap, g_nrfobs + 1, 16);
   g_rfobs[g_nrfobs].id = g_rf_node;
@@ -2734,9 +2750,18 @@ int civ_defined_probed(Compiler *c, const char *nm) {
   for (int i = 0; i < nnames; i++) if (sp_streq(names[i], nm)) return 1;
   return 0;
 }
+/* Do the assigned flags of class `cid`'s class-level slots hold the count each took when first assigned (sp_main_ivars_n),
+   which a listing reads them by? */
+int civ_ordered(Compiler *c, int cid) {
+  if (cid < 0) return 0;
+  return cid == c->toplevel_class ? main_ivars_ordered(c) : class_ivars_ordered(c) && !civ_slot_per_builtin(c, cid);
+}
+/* ...and does the first assignment put the name in the runtime's map too (civ_<C>_<x>__k: the class it is of)? The map
+   then holds every ivar of the class in order, the ones no code declares among them. */
+int civ_mapped(Compiler *c, int cid) { return c->bivar_table && cid != c->toplevel_class && civ_ordered(c, cid); }
 /* Does class `cid`'s class-level slot for `nm` carry the assigned flag? */
 int civ_slot_flagged(Compiler *c, int cid, const char *nm) {
-  return civ_defined_probed(c, nm) || (cid >= 0 && cid == c->toplevel_class && main_ivars_ordered(c));
+  return civ_defined_probed(c, nm) || civ_ordered(c, cid);
 }
 /* The C statement that marks class `cid`'s class-level ivar `nm` assigned
    (`civ_C_x__set = 1;`), for after a store into its civ_ slot; NULL when
@@ -2747,15 +2772,19 @@ const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t
   /* a long class name outgrows the caller's buffer: as ivar_set_mark, a
      mark that does not fit is made on the heap, whole */
   const char *cn = comp_class_sym(&c->classes[cid]), *iv = iv_c(nm + 1);
-  int ord = cid == c->toplevel_class && main_ivars_ordered(c);
-  int need = ord ? snprintf(NULL, 0, "civ_%s_%s__set = civ_%s_%s__set ? civ_%s_%s__set : ++sp_main_ivars_n;", cn, iv, cn, iv, cn, iv)
+  int ord = civ_ordered(c, cid);
+  static const char mapped[] = "if (!civ_%s_%s__set) { civ_%s_%s__set = ++sp_main_ivars_n; sp_bivar_set(sp_box_class(civ_%s_%s__k), sp_sym_intern(\"%s\"), sp_box_nil()); }";
+  int map = civ_mapped(c, cid);
+  int need = map ? snprintf(NULL, 0, mapped, cn, iv, cn, iv, cn, iv, c_lit_text(nm))
+           : ord ? snprintf(NULL, 0, "civ_%s_%s__set = civ_%s_%s__set ? civ_%s_%s__set : ++sp_main_ivars_n;", cn, iv, cn, iv, cn, iv)
                  : snprintf(NULL, 0, "civ_%s_%s__set = 1;", cn, iv);
   if (need < 0) return NULL;
   if ((size_t)need >= cap) {
     cap = (size_t)need + 1;
     buf = sp_xmalloc(cap);
   }
-  if (ord) snprintf(buf, cap, "civ_%s_%s__set = civ_%s_%s__set ? civ_%s_%s__set : ++sp_main_ivars_n;", cn, iv, cn, iv, cn, iv);
+  if (map) snprintf(buf, cap, mapped, cn, iv, cn, iv, cn, iv, c_lit_text(nm));
+  else if (ord) snprintf(buf, cap, "civ_%s_%s__set = civ_%s_%s__set ? civ_%s_%s__set : ++sp_main_ivars_n;", cn, iv, cn, iv, cn, iv);
   else snprintf(buf, cap, "civ_%s_%s__set = 1;", cn, iv);
   return buf;
 }
@@ -2805,6 +2834,8 @@ void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype,
   buf_printf(b, " civ_%s_%s = %s;\n", comp_class_sym(&c->classes[cid]), iv_c(nm + 1), init);
   if (civ_slot_flagged(c, cid, nm))
     buf_printf(b, "static int civ_%s_%s__set = 0;\n", comp_class_sym(&c->classes[cid]), iv_c(nm + 1));
+  if (civ_mapped(c, cid))
+    buf_printf(b, "#define civ_%s_%s__k ((sp_Class){%d, NULL})\n", comp_class_sym(&c->classes[cid]), iv_c(nm + 1), cid);
 }
 /* The statement that marks ivar write node `w`'s slot assigned after its
    store (holder_ivar_side): an object's field's flag (ivar_set_mark), or a

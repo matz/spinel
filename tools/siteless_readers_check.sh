@@ -96,6 +96,7 @@ src/analyze_method_obj.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
 src/analyze_desugar.c:desugar_enum_walk_calls
+src/analyze_desugar.c:desugar_enumerable_via_to_a
 src/analyze_desugar.c:enum_walk_mark_sum_steps
 src/analyze.c:srange_walk_leaves
 src/analyze.c:desugar_str_range_methods
@@ -161,6 +162,7 @@ src/analyze.c:an_phase_procs
 src/analyze_desugar.c:send_split_by_owner
 src/analyze_desugar.c:reduce_sym_split_by_owner
 src/analyze_pass.c:bare_call_on_class
+src/analyze_desugar.c:dsend_class_aliases
 src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/codegen.c:cycle_size_arm

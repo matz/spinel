@@ -168,6 +168,9 @@ Repr repr_of_holder(const Compiler *c, const HolderRef *h);
    `remove_instance_variable` on a receiver that can be main)? Each of main's
    class-level slots then carries the assigned flag counting assignments. */
 int main_ivars_ordered(Compiler *c);
+/* Does the program list the ivars of a class value (`k.instance_variables`)? The set flag of a class-level ivar then
+   holds the count its first assignment took, as main's do. */
+int class_ivars_ordered(Compiler *c);
 /* The ivar slot of an attribute assignment `obj.x = v` (repr.c). */
 int attr_assign_slot(Compiler *c, int id, HolderRef *out);
 /* May a read of class variable `nm` find it unset: no class body surely

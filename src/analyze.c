@@ -45941,9 +45941,11 @@ static void an_private_ivar_names(Compiler *c) {
       continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || strncmp(nm, "@__sp_", 6)) continue;
-    char buf[256];
-    snprintf(buf, sizeof buf, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
+    size_t cap = strlen(nm) + 2;
+    char *buf = sp_xmalloc(cap);
+    snprintf(buf, cap, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
     nt_node_set_str(nt, id, "name", buf);
+    free(buf);
   }
 }
 /* `define_method(name, body) { }`: the body argument is the method, a Method, an UnboundMethod or a Proc, and the

@@ -20541,6 +20541,7 @@ static int desugar_boxed_lazy_search(Compiler *c) {
     int stage = an_interpose_recv_call(c, id, find || !bare ? (all ? "reject" : "select") : all ? "map" : "filter_map", -1);
     if (stage < 0) continue;
     nt_node_set_ref(nt, stage, "block", blk);
+    if (bare && !find) nt_node_set_int(nt, blk, "lazy_quant", 1);   /* (binds a step's values, none too) */
     if (all && bare) {
       int base = nt->count, rj = an_interpose_recv_call(c, id, "reject", -1);
       char vn[32];

@@ -13,3 +13,12 @@ true
 true
 false
 false
+true
+true
+true
+true
+[[nil], [1]]
+nil
+false
+true
+false

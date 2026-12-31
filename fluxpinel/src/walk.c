@@ -1595,7 +1595,7 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     definee = k->attached;
     sdefs = 1;
   }
-  L.kwnone = NULL;   /* (CRuby's instance_exec drops an empty `**h`) */
+  L.kwnone = NULL;   /* (the block does not take the class of an empty `**h`) */
   *out = fx_yield_in(blk, exec ? argc : 1, exec ? argv : &self, 0, &self, definee, sdefs, NULL, NULL);
   return 1;
 }
@@ -2057,7 +2057,7 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
   /* a flagged Hash at the end of the splats that end the arguments (a
      trailing empty splat adds nothing) is the keywords of the call */
   if (fx_r2k_used && last_splat && out->len > 0 && fx_r2k_flagged(out->data[out->len - 1])) {
-    sp_RbVal kv = fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(out->data[out->len - 1])));
+    sp_RbVal kv = fx_keywords_copy(out->data[out->len - 1]);
     if (sp_poly_length(kv) == 0) {
       out->len--;
     } else {
@@ -3048,7 +3048,7 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
   if (!ps->keywords.size && !kr) {
     /* the flagged Hash of a ruby2_keywords method is the keywords again */
     if (!fx_r2k_used || !ps->rest || ps->posts.size || !out->len || !fx_r2k_flagged(out->data[out->len - 1])) return NULL;
-    sp_RbVal kv = fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(out->data[out->len - 1])));
+    sp_RbVal kv = fx_keywords_copy(out->data[out->len - 1]);
     if (sp_poly_length(kv) == 0) {
       out->len--;
       return NULL;

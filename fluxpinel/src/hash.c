@@ -64,11 +64,14 @@ static sp_RbVal fx_r2k_flag(sp_RbVal v) {
   return v;
 }
 
-/* A plain copy of h with the flag (the keywords of a call). */
+/* A copy of the keywords v of a call, of the class of v, without the flag. */
+static sp_RbVal fx_keywords_copy(sp_RbVal v) {
+  return fx_hashsub_of(v) ? fx_bsub_copy(v, 0) : fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(v)));
+}
+
+/* The same copy with the flag. */
 static sp_RbVal fx_r2k_flag_copy(sp_PolyPolyHash *h) {
-  sp_PolyPolyHash *o = fx_hash_dup(h);
-  SP_GC_ROOT(o);
-  return fx_r2k_flag(fx_hash_box(o));
+  return fx_r2k_flag(fx_keywords_copy(fx_hash_box(h)));
 }
 
 /* Hash.new, Hash.new(default) and Hash.new { |h, k| }. */

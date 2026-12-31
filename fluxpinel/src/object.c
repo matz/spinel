@@ -3454,7 +3454,8 @@ static void fx_arysub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *
   for (sp_int i = 0; i < n; i++) sp_PolyArray_push(&s->a, sp_poly_arr_get(plain, i));
 }
 
-/* The entries and the default of the Hash from into the instance to. */
+/* The entries and the default of the Hash from into the instance to; one with no entries yet takes them as stored,
+   with no hash of a key computed again. */
 static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   SP_GC_ROOT_RBVAL(to);
   SP_GC_ROOT_RBVAL(from);
@@ -3465,7 +3466,20 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   h->dproc = o->dproc;
   h->dproc_self = o->dproc_self;
   h->ident = o->ident;
-  for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+  if (h->len) {
+    for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+    return;
+  }
+  while (h->cap < sp_hash_cap_for(SP_HLEN(o))) sp_PolyPolyHash_grow(h);
+  for (sp_int i = 0; i < SP_HLEN(o); i++) {
+    sp_int from_i = o->order[i], at = (sp_int)(o->hs[from_i] & h->mask);
+    while (h->occ[at]) at = (at + 1) & h->mask;
+    h->keys[at] = o->keys[from_i];
+    h->vals[at] = o->vals[from_i];
+    h->hs[at] = o->hs[from_i];
+    h->occ[at] = TRUE;
+    SP_HORD_APPEND(h, at, at);
+  }
 }
 
 /* Hash#initialize on an instance: the default of Hash.new with the same

@@ -695,6 +695,8 @@ rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
 rb_encoding *rb_enc_from_index(int i) { (void)i;DENIED("rb_enc_from_index"); }
 int rb_enc_to_index(rb_encoding *e) { (void)e;DENIED("rb_enc_to_index"); }
+rb_encoding *rb_enc_compatible(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_enc_compatible"); }
+rb_encoding *rb_enc_check(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_enc_check"); }
 rb_encoding *rb_enc_get(VALUE v) { (void)v;DENIED("rb_enc_get"); }
 VALUE rb_obj_encoding(VALUE v) { (void)v;DENIED("rb_obj_encoding"); }
 VALUE rb_enc_from_encoding(rb_encoding *e) { (void)e;DENIED("rb_enc_from_encoding"); }

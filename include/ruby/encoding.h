@@ -14,6 +14,8 @@ int rb_ascii8bit_encindex(void);
 int rb_utf8_encindex(void);
 int rb_usascii_encindex(void);
 int rb_enc_get_index(VALUE);
+rb_encoding *rb_enc_compatible(VALUE, VALUE);
+rb_encoding *rb_enc_check(VALUE, VALUE);
 rb_encoding *rb_enc_get(VALUE);
 rb_encoding *rb_enc_find(const char *);
 int rb_enc_find_index(const char *);

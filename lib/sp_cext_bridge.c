@@ -1223,6 +1223,21 @@ static int string_binary(VALUE value) {
     if(sp_rbval_is_string(r))return sp_str_is_binary(sp_rbval_string_bytes(r));
     rb_raise(rb_eTypeError,"expected a String");
 }
+extern sp_RbVal sp_encoding_compatible(sp_RbVal,sp_RbVal);
+rb_encoding *rb_enc_compatible(VALUE a,VALUE b) {
+    sp_RbVal enc=sp_encoding_compatible(sp_cext_rbval(a),sp_cext_rbval(b));
+    if(enc.tag!=SP_TAG_ENCODING)return NULL;
+    return rb_enc_from_index(rb_enc_find_index(enc.v.s));
+}
+rb_encoding *rb_enc_check(VALUE a,VALUE b) {
+    rb_encoding *enc=rb_enc_compatible(a,b);
+    if(enc)return enc;
+    rb_encoding *left=rb_enc_compatible(a,a), *right=rb_enc_compatible(b,b);
+    if(!left || !right)rb_raise(rb_eTypeError,"expected an object with an encoding");
+    const char *first=left==&ascii8bit ? "BINARY (ASCII-8BIT)" : left->name;
+    const char *second=right==&ascii8bit ? "BINARY (ASCII-8BIT)" : right->name;
+    sp_raise_cls("Encoding::CompatibilityError",sp_sprintf("incompatible character encodings: %s and %s",first,second));
+}
 rb_encoding *rb_enc_get(VALUE value) { return string_binary(value) ? &ascii8bit : &utf8; }
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
 VALUE rb_obj_encoding(VALUE value) {

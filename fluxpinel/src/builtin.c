@@ -226,6 +226,35 @@ static int fx_is_string(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF;
 }
 
+/* An argument as a 64-bit integer, as CRuby's NUM2LONG reads it. */
+static int64_t fx_num_to_long(sp_RbVal x) {
+  SP_GC_ROOT_RBVAL(x);
+  if (x.tag == SP_TAG_INT) return x.v.i;
+  if (x.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  if (x.tag == SP_TAG_FLT) {
+    if (isnan(x.v.f)) sp_raise_cls("RangeError", "float NaN out of range of integer");
+    if (isinf(x.v.f))
+      sp_raise_cls("RangeError", x.v.f < 0 ? "float -Inf out of range of integer" : "float Inf out of range of integer");
+    if (x.v.f >= 9223372036854775808.0 || x.v.f < -9223372036854775808.0)
+      sp_raise_cls("RangeError", sp_sprintf("float %.10g out of range of integer", x.v.f));
+    return (int64_t)x.v.f;
+  }
+  if (sp_poly_is_rat_kind(x)) {
+    sp_RbVal i = fx_send(x, "to_i", 0, NULL);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    if (i.tag == SP_TAG_INT) return i.v.i;
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  }
+  if (x.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+  if (fx_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion of String into Integer");
+  sp_RbVal n = fx_try_convert_by(x, "to_int", "Integer", fx_is_integer);
+  if (L.ctl != FX_CTL_NONE) return 0;
+  if (n.tag == SP_TAG_NIL)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(x)));
+  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return n.v.i;
+}
+
 /* Methods that a runtime helper on boxed values answers as a whole. The
    helper checks the receiver kind and raises as the AOT code does. */
 static const struct {

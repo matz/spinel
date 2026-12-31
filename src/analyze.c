@@ -34864,9 +34864,23 @@ static int arysub_brackets_value(Compiler *c, int id, int k, int args) {
   }
   return src;
 }
-/* Does the program undefine `[]` on a class's side: in a `class << self`, or by a call with a receiver
-   (`singleton_class.undef_method(:[])`)? Asked before the load record is there to tell which class */
-static int brackets_undef_on_class(Compiler *c) {
+/* The class whose side singleton class node sc is, or -1 where that is not told: `class << self` in a class's body, or
+   `class << K` */
+static int sclass_node_class(Compiler *c, int sc) {
+  const NodeTable *nt = c->nt;
+  int ex = nt_ref(nt, sc, "expression");
+  if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) return const_node_class_index(c, ex);
+  if (ex < 0 || nt_kind(nt, ex) != NK_SelfNode) return -1;
+  const int *par = comp_parent_map(c);
+  int up = par[sc];
+  while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode &&
+         nt_kind(nt, up) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, up))) up = par[up];
+  return up >= 0 && nt_kind(nt, up) == NK_ClassNode ? const_node_class_index(c, nt_ref(nt, up, "constant_path")) : -1;
+}
+/* Does the program undefine `[]` on the side of a class above cls, where a super of cls's own meets it: in a `class <<
+   self`, or, on whichever class, by a call with a receiver (`singleton_class.undef_method(:[])`)? Read from the tree, as
+   the load record is not there yet; an undef whose class is not told, or a module's, counts */
+static int brackets_undef_above(Compiler *c, int cls) {
   const NodeTable *nt = c->nt;
   static const NodeKind kinds[] = { NK_UndefNode, NK_CallNode };
   for (int q = 0; q < 2; q++)
@@ -34883,23 +34897,40 @@ static int brackets_undef_on_class(Compiler *c) {
       const int *par = comp_parent_map(c);
       int up = par[id];
       while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode) up = par[up];
-      if (up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) return 1;
+      if (up < 0 || nt_kind(nt, up) != NK_SingletonClassNode) continue;
+      int k = sclass_node_class(c, up);
+      if (k < 0 || comp_class_is_module(c, &c->classes[k]) || (k != cls && is_descendant(c, cls, k))) return 1;
     }
   return 0;
 }
-/* Is blk, what a super hands on as its block, one that is never seen where the callee takes none: a literal block, or
-   `&b` of a variable or nothing, which runs nothing? */
-static int super_block_is_quiet(const NodeTable *nt, int blk) {
+/* Is local name assigned anywhere under n? */
+static int local_assigned_under(const NodeTable *nt, int n, const char *name) {
+  NodeKind k = nt_kind(nt, n);
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+       k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode) && nt_str_is(nt, n, "name", name))
+    return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (local_assigned_under(nt, ch, name)) return 1;
+  return 0;
+}
+/* Is blk, what a super in def hands on as its block, one that is never seen where the callee takes none: a literal
+   block, nothing, or the method's own `&b`, which holds a Proc or nil? Any other is converted by to_proc first */
+static int super_block_is_quiet(const NodeTable *nt, int def, int blk) {
   if (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) return 1;
   int ex = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : blk;
-  return ex < 0 || nt_kind(nt, ex) == NK_LocalVariableReadNode || nt_kind(nt, ex) == NK_NilNode;
+  if (ex < 0 || nt_kind(nt, ex) == NK_NilNode) return 1;
+  int pn = nt_ref(nt, def, "parameters"), bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+  const char *name = bp >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
+  return name && nt_str_is(nt, bp, "name", name) && !local_assigned_under(nt, def, name);
 }
 /* `super` in an Array or Hash subclass's own `def self.[]`, with no method of the program's behind it: Array[] or
    Hash[], which take no block, into an instance of the class the call is made on. */
 static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (s->def_node < 0 || comp_super_shadow(c, s) || !super_block_is_quiet(nt, nt_ref(nt, id, "block")) ||
-      cplan_super_target(c, id, s, NULL) >= 0 || super_is_asked_defined(c, id) || brackets_undef_on_class(c)) return;
+  if (s->def_node < 0 || comp_super_shadow(c, s) || !super_block_is_quiet(nt, s->def_node, nt_ref(nt, id, "block")) ||
+      cplan_super_target(c, id, s, NULL) >= 0 || super_is_asked_defined(c, id) ||
+      brackets_undef_above(c, s->class_id)) return;
   int args = nt_ref(nt, id, "arguments"), na = 0, fwd = 0;
   const int *av = nt_call_args(nt, id, &na);
   for (int i = 0; i < na; i++) fwd |= nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode;

@@ -27,8 +27,9 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    literal `rb_funcall` argument counts form the future send-table inputs.
    `SYM2ID` of a Symbol the program made is a computed ID: a call through it is
    sent as Ruby sends a computed name (`recv.__send__(name, ...)`, over the
-   methods the program defines), after the literal names.
-   Computed `rb_intern` arguments/argument counts and taking these API function
+   methods the program defines), after the literal names. So is `rb_intern` of a
+   name that is no literal, and `rb_intern2` of such a name or length.
+   `rb_to_id`, `rb_check_id` and taking these API function
    addresses refuse. This collects dispatch inputs; full ID-flow checking is
    part of the later send-table bridge.
 2. Compile every extension translation unit once. Check its external imports

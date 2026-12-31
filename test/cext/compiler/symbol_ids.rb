@@ -53,3 +53,13 @@ p CextSymbolIds.by_id(shape, :area)
     p e.message
   end
 end
+p CextSymbolIds.kinds
+p CextSymbolIds.by_kind(shape, 0)
+begin
+  CextSymbolIds.by_kind(shape, 2)
+rescue NoMethodError => e
+  p e.class
+end
+p CextSymbolIds.by_text(shape, "area")
+p CextSymbolIds.by_text([3, 1, 2], "sort")
+p CextSymbolIds.by_text("text", "up" + "case")

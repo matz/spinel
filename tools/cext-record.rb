@@ -252,6 +252,11 @@ module CextRecord
         constructors << count
       when "rb_intern", "rb_intern2"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_intern2" ? 2 : 1)
+        # An ID made of a name the C code has at run time is a computed one, as SYM2ID's is.
+        unless !args[0].empty? && args[0].all? { |a| a.start_with?('"') } && (t == "rb_intern" || args[1].length == 1 && args[1][0] =~ /\A[0-9]+\z/)
+          computed = true
+          next
+        end
         value = c_string(args[0], t)
         if t == "rb_intern2"
           size = args[1]

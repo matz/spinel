@@ -43,12 +43,15 @@ check(host.(%w[rb_funcall], computed: true) == {"closed" => false, "open" => ["a
       "a computed ID opens the host")
 check(CextRecord.scan("rb_funcall(obj, rb_sym2id(name), 0);")[2]["computed_ids"], "rb_sym2id marks computed IDs")
 check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["computed_ids"], "SYM2ID marks computed IDs")
+['rb_intern(name);', 'rb_intern(kind(op));', 'rb_intern2(name, 2);', 'rb_intern2("abc", size);'].each do |call|
+  ids, _, bridge = CextRecord.scan(call)
+  check(ids.empty? && bridge["computed_ids"], "#{call} is a computed ID")
+end
+check(!CextRecord.scan('rb_intern("a"); rb_intern2("abc", 2);')[2]["computed_ids"], "a literal ID is not a computed one")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")
 check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a literal rb_funcallv count is no spread send")
 {
-  'rb_intern2(name, 2)' => "rb_intern",
-  'rb_intern2("abc", size)' => "length",
   'rb_intern2("abc", 4)' => "exceeds",
   'rb_funcall(obj, id, argc)' => "arity",
   'rb_apply(obj, id)' => "argument count",
@@ -112,7 +115,6 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "environment" => ['getenv("HOME");', "getenv"],
     "clock" => ['time(0);', "time"],
     "file" => ['fopen("forbidden", "r");', "fopen"],
-    "dynamic ID" => ['const char *name = "strip"; rb_intern(name);', "rb_intern"],
     "computed string ID" => ['extern ID rb_check_id(VALUE *); rb_check_id(0);', "runtime-computed"],
     "dynamic eval" => ['const char *code = "1"; rb_eval_string(code);', "literal"],
     "dynamic ivar" => ['const char *name = "@x"; rb_iv_get(rb_cObject, name);', "literal"],

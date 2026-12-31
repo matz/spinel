@@ -20716,11 +20716,13 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
       }
       /* (a call the tables prove no method answers, arg_static_nomethod, or
          one on a constant defined nowhere, reads_missing_const: another of
-         no type is a gap) */
+         no type is a gap). It is emitted all the same: a `lazy` chain that no loop takes in is met there, which
+         compiles the program again with the class (lazy_retry_note), as for a single assignment. */
       Buf vb = {0};
-      if (arg_static_nomethod(c, uv) || reads_missing_const(c, uv))
-        emit_expr(c, uv, &vb);
-      if (!vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
+      int gap = !arg_static_nomethod(c, uv) && !reads_missing_const(c, uv), was = g_diag.n;
+      emit_expr(c, uv, &vb);
+      if (gap && g_diag.n > was) { free(vb.p); return 1; }
+      if (gap || !vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
       emit_indent(b, indent);
       buf_printf(b, "(void)(%s);\n", vb.p);
       free(vb.p);

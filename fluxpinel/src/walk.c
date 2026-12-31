@@ -3266,6 +3266,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
   if (fx_is_fx_object(f->self)) {
+    /* Comparable must occur after the method that calls super. */
+    if (argc == 1 && (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") ||
+                      !strcmp(name, ">=") || !strcmp(name, "=="))) {
+      const FxClass *k = fx_lookup_class(f->self), *cmp = fx_builtin("Comparable");
+      for (const FxEntry *e = fx_super_start(k, m, f->entry, f->gen); e; e = fx_entry_up(e))
+        if (!e->bare && e->mod == cmp && fx_comparable(name, f->self, argv[0], &out)) return out;
+    }
     /* a Struct's or a Data's own method (each, to_a, select, ...) reads the members; the names of Enumerable alone
        go over the each of the object */
     /* (a Data that includes Enumerable answers to_h from Enumerable, which comes before Data's own) */

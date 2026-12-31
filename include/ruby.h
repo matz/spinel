@@ -86,6 +86,16 @@ typedef pid_t rb_pid_t;
 #define RUBY_FIXNUM_MAX (INTPTR_MAX / 2)
 #define RUBY_FIXNUM_MIN (INTPTR_MIN / 2)
 
+#define FIXNUM_MIN RUBY_FIXNUM_MIN
+#define FIXNUM_MAX RUBY_FIXNUM_MAX
+/* The exclusive upper bound is exactly representable as a double. */
+#define RB_POSFIXABLE(n) ((n) < (RUBY_FIXNUM_MAX + 1))
+#define RB_NEGFIXABLE(n) ((n) >= RUBY_FIXNUM_MIN)
+#define RB_FIXABLE(n) (RB_POSFIXABLE(n) && RB_NEGFIXABLE(n))
+#define POSFIXABLE RB_POSFIXABLE
+#define NEGFIXABLE RB_NEGFIXABLE
+#define FIXABLE RB_FIXABLE
+
 #define NIL_P(v) ((VALUE)(v) == Qnil)
 #define RTEST(v) (((VALUE)(v) & ~(VALUE)Qnil) != Qfalse)
 #define FIXNUM_P(v) (((VALUE)(v) & RUBY_FIXNUM_FLAG) != 0)

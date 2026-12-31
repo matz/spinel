@@ -6314,9 +6314,13 @@ CallPlan cplan_send_arm(Compiler *c, int id) {
   return p;
 }
 
+static int splice_site(Compiler *c, int id);
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name) {
   CallPlan p;
-  int mi = cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
+  /* A slice write dispatches the same version whose result the splice
+     plan checked. The last definition may take different arguments. */
+  int mi = splice_site(c, id) && sp_streq(name, "to_ary") ? cplan_to_ary_method(c, id, op, ci)
+                                                          : cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
   cplan_set(&p, mi, ci, UC_INST, cplan_dispatch_form(c, -1, ci, name, mi >= 0));
   p.chain = 1;
   p.delegate = name;

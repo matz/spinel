@@ -1,0 +1,21 @@
+== {k: "a"}
+== {k: "a"}
+== {k: "a"}
+== {k: "a"}
+true
+0
+1
+Sym
+== {k: "ab"}
+== {"z" => 1, k: "b"}
+false
+true
+== 3.5
+refused
+true
+"a?"
+true
+false
+true
+false
+5

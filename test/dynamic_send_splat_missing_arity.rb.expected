@@ -1,0 +1,52 @@
+ArgumentError
+"wrong number of arguments (given 0, expected 1)"
+ArgumentError
+"wrong number of arguments (given 0, expected 1)"
+[:key, 5, 0]
+[:key, 5, 0]
+ArgumentError
+"wrong number of arguments (given 2, expected 1)"
+ArgumentError
+"wrong number of arguments (given 2, expected 1)"
+ArgumentError
+"wrong number of arguments (given 3, expected 1)"
+ArgumentError
+"wrong number of arguments (given 3, expected 1)"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+NoMethodError
+"undefined method 'key' for an instance of Many"
+[:key, [], nil]
+[:key, [], 3]
+[:key, [5], nil]
+[:key, [5], 3]
+[:key, [5, 6], nil]
+[:key, [5, 6], 3]
+[:key, [5, 6, 7], nil]
+[:key, [5, 6, 7], 3]
+ArgumentError
+"wrong number of arguments (given 0, expected 1)"
+ArgumentError
+"wrong number of arguments (given 0, expected 1)"
+:foo
+:foo
+ArgumentError
+"wrong number of arguments (given 2, expected 1)"
+ArgumentError
+"wrong number of arguments (given 2, expected 1)"
+ArgumentError
+"wrong number of arguments (given 3, expected 1)"
+ArgumentError
+"wrong number of arguments (given 3, expected 1)"

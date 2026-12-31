@@ -1,0 +1,8 @@
+class Object; def blorp = "obj"; end
+module Q; private def blorp = 1; end
+class K; def self.method_missing(n, *a) = "mm:#{n}"; end
+class Foo; define_method(:x) { 1 }; end
+def f = K.blorp
+p f
+class Object; extend Q; end
+p Foo.new.x

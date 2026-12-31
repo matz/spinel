@@ -1,0 +1,12 @@
+:k1
+:k2
+3
+2
+:k2
+[1]
+[1]
+"undefined method 'each' for class Q"
+"undefined method 'each' for class String"
+[2]
+[2]
+[5]

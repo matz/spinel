@@ -539,10 +539,12 @@ int is_array_new(const char *recv, const char *meth) {
 }
 
 int is_send_family(const char *n) {
-  return sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n);
+  return n && (sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n));
 }
 const char *const send_family_names[] = { "send", "__send__", "public_send", NULL };
 const char *const method_object_maker_names[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method", NULL };
+const char *const bound_method_maker_names[] = { "method", "public_method", NULL };
+const char *const method_removal_names[] = { "remove_method", "undef_method", NULL };
 
 /* The name a builtins/ file gives a helper of its own (the enumerator's
    `__enumw_map`, enumerable.rb's `__no_false`, ThreadGroup's `__remove`):
@@ -1146,6 +1148,14 @@ int builtin_enumerable_arity(const char *m, int *out) {
     if (sp_streq(sp_enumerable_arity_tbl[i].m, m)) { *out = sp_enumerable_arity_tbl[i].a; return 1; }
   return 0;
 }
+/* ...of any of them, for a call on an object: the ones a Method's wrapper does not serve too */
+int builtin_enumerable_call_arity(const char *m, int *out) {
+  static const struct { const char *m; int a; } rest[] = {
+    { "chunk", 0 }, { "collect_concat", 0 }, { "cycle", -1 }, { "drop_while", 0 }, { "lazy", 0 }, { "minmax_by", 0 },
+    { "take_while", 0 }, { NULL, 0 } };
+  for (int i = 0; m && rest[i].m; i++) if (sp_streq(rest[i].m, m)) { *out = rest[i].a; return 1; }
+  return builtin_enumerable_arity(m, out);
+}
 const char *builtin_enumerable_arity_name(int i) {
   int n = (int)(sizeof(sp_enumerable_arity_tbl) / sizeof(sp_enumerable_arity_tbl[0])) - 1;
   return (i >= 0 && i < n) ? sp_enumerable_arity_tbl[i].m : NULL;
@@ -1520,6 +1530,91 @@ int is_struct_core_name(const char *n, int kind) {
   const BnTraits *t = bn_lookup(n);
   return t && (BN_TEST(*t, BN_STRUCT_CORE_NAMES) || (kind == 1 && BN_TEST(*t, BN_STRUCT_NAMES)));
 }
+
+/* Enumerable's public instance methods, for respond_to? on a user class
+   that includes the module (served through the __enum_to_a redirect). */
+const char *const enumerable_names[] = {
+    "each", "map", "collect", "select", "filter", "reject", "find",
+    "detect", "find_all", "find_index", "reduce", "inject", "to_a",
+    "entries", "sort", "sort_by", "min", "max", "min_by", "max_by",
+    "minmax", "minmax_by", "sum", "count", "include?", "member?",
+    "first", "take", "drop", "take_while", "drop_while", "tally",
+    "each_with_index", "each_with_object", "each_slice", "each_cons",
+    "each_entry", "flat_map", "collect_concat", "group_by", "partition",
+    "zip", "any?", "all?", "none?", "one?", "chunk", "chunk_while",
+    "slice_when", "slice_before", "slice_after", "filter_map", "uniq",
+    "to_h", "lazy", "cycle", "reverse_each", "to_set", NULL };
+int name_is_enumerable_module_method(const char *m) {
+  return str_in(m, enumerable_names);
+}
+
+/* Comparable's instance methods, for respond_to? on a user class that mixes it
+   in (spinel keys the mixin off the presence of a user `<=>`). */
+const char *const comparable_names[] = {
+    "<", ">", "<=", ">=", "==", "between?", "clamp", NULL };
+
+static const char *const core_method_names[] = {
+#include "core_method_names.inc"
+  NULL };
+/* The names every object answers respond_to? true for: Object's public
+   instance methods, as CRuby lists them. */
+const char *const respond_universal[] = {
+#include "object_public_method_names.inc"
+  NULL };
+/* Object's instance methods, public and private (Kernel's puts, exit,
+   raise, ...). */
+const char *const respond_universal_all[] = {
+#include "object_method_names.inc"
+  NULL };
+
+int core_method_name(const char *n) {
+  /* the table is sorted */
+  int lo = 0, hi = (int)(sizeof core_method_names / sizeof core_method_names[0]) - 2;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    int r = strcmp(n, core_method_names[mid]);
+    if (r == 0) return 1;
+    if (r < 0) hi = mid - 1; else lo = mid + 1;
+  }
+  return 0;
+}
+
+/* Is `n` one of Object's public instance methods, the face every object
+   answers about itself (respond_universal)? */
+int object_public_method_name(const char *n) {
+  return str_in(n, respond_universal);
+}
+
+/* Is `n` one of Object's instance methods, public or private (Kernel's puts,
+   raise, format ...)? The names an object of a plain class answers
+   (respond_universal_all). */
+int object_instance_method_name(const char *n) {
+  return str_in(n, respond_universal_all);
+}
+
+/* Object's private instance methods (entries of respond_universal_all not
+   in respond_universal), NULL-terminated. */
+const char *const *object_private_method_names(void) {
+  static const char *priv[sizeof respond_universal_all / sizeof respond_universal_all[0]];
+  static int built = 0;
+  if (!built) {
+    int n = 0;
+    for (int u = 0; respond_universal_all[u]; u++) {
+      if (!object_public_method_name(respond_universal_all[u]))
+        priv[n++] = respond_universal_all[u];
+    }
+    priv[n] = NULL;
+    built = 1;
+  }
+  return priv;
+}
+
+/* Is `qm` one of Object's private instance methods? Every object but a
+   BasicObject one has them, so they answer respond_to?(qm, true). */
+int object_private_method_name(const char *qm) {
+  return str_in(qm, object_private_method_names());
+}
+
 /* The calls that may set an ivar by a name they are handed: the send
    family, which can call a writer, and instance_variable_set */
 const char *const dyn_ivar_set_names[] = { "send", "__send__", "public_send", "instance_variable_set", NULL };
@@ -2108,7 +2203,7 @@ int builtin_alias_answers_differ(const char *m, int lazy) {
   return 0;
 }
 /* See builtin_names.h. */
-int builtin_answering_classes_under(const char *m, const char *root, const char *base) {
+int builtin_answering_classes_under(const char *m, const char *root, const char *base, const char *base2) {
   if (!bmt_ht_built) bmt_tables_init();
   size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
   int any = 0;
@@ -2116,7 +2211,7 @@ int builtin_answering_classes_under(const char *m, const char *root, const char 
     const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
     if (t->module || !builtin_answers_ahead_of(t->name, m, root)) continue;
     int under = 0;
-    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base);
+    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base) || (base2 && !strcmp(t->ancestors[j], base2));
     if (!under) return 0;
     any = 1;
   }
@@ -2599,8 +2694,16 @@ static void bi_names_init(void) {
   bi_names_ready = 1;
 }
 
+int builtin_name_unloaded(const char *m) {
+  if (!m) return 0;
+  if (m[0] == 't' && m[1] == 'o' && m[2] == '_') {
+    if (sp_streq(m, "to_json")) return !sp_feature_required("json");
+    return sp_streq(m, "to_csv") && !sp_feature_required("csv");
+  }
+  return m[0] == 'p' && sp_streq(m, "parse_csv") && !sp_feature_required("csv");
+}
 int builtin_instance_method_known(const char *cls, const char *m) {
-  if (!cls || !m) return 0;
+  if (!cls || !m || builtin_name_unloaded(m)) return 0;
   if (!bi_names_ready) bi_names_init();
   unsigned h = bi_pair_hash(cls, m) & bi_names_mask;
   for (int i; (i = bi_names_ht[h]) >= 0; h = (h + 1) & bi_names_mask)
@@ -2609,14 +2712,14 @@ int builtin_instance_method_known(const char *cls, const char *m) {
 }
 /* Does any builtin class have an instance method of this name? */
 int builtin_instance_name_known(const char *m) {
-  if (!m) return 0;
+  if (!m || builtin_name_unloaded(m)) return 0;
   if (!bi_names_ready) bi_names_init();
   return sp_strset_has(&bi_mname_set, m);
 }
 /* does a builtin class below Object (Integer, String, Array, ...) answer m?
    A lookup reaches its method before a top-level def, which is Object's */
 int builtin_name_below_object(const char *m) {
-  if (!m) return 0;
+  if (!m || builtin_name_unloaded(m)) return 0;
   if (!bi_names_ready) bi_names_init();
   return sp_strset_has(&bi_below_set, m);
 }
@@ -3065,7 +3168,7 @@ static void bi_spec_init(void) {
 }
 
 static const SpAritySpec *bi_ispec_core(const char *cls, const char *m) {
-  if (!cls || !m) return NULL;
+  if (!cls || !m || builtin_name_unloaded(m)) return NULL;
   if (!bi_spec_ready) bi_spec_init();
   if (!bi_ispec_ht) return NULL;
   unsigned h = bi_pair_hash(cls, m) & bi_ispec_mask;
@@ -3212,7 +3315,7 @@ int builtin_io_method_known(const char *m) {
    row for it (skip_kernel: but Kernel's, whose functions no call with a
    receiver reaches). */
 static int builtin_arity_span_rows(const char *name, int with_block, int skip_kernel, int *lo, int *hi) {
-  if (!name) return 0;
+  if (!name || builtin_name_unloaded(name)) return 0;
   if (!bi_arity_ready) bi_arity_init();
   if (!bi_spec_ready) bi_spec_init();
   int found = 0, l = 0, h = 0;
@@ -3246,11 +3349,19 @@ int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi) 
 int builtin_recv_arity_span(const char *name, int *lo, int *hi) {
   return builtin_arity_span_rows(name, 0, 1, lo, hi);
 }
+/* A blockless span lo..hi widened to the counts `name` takes with a block (inject takes 1..2 without one and 0..2
+   with one). A span with a block past two counts, or none proved, leaves it. */
+void builtin_span_join_block(const char *name, int *lo, int *hi) {
+  int l, h;
+  if (!builtin_name_arity_span(name, 1, &l, &h) || h < 0 || h > 2 || l > h) return;
+  if (l < *lo) *lo = l;
+  if (h > *hi) *hi = h;
+}
 /* The classes with a row for `name` that a call with a receiver reaches
    (Kernel's aside), each once, into out (up to cap): how many, or -1 where
    Object or BasicObject has one, which every value answers. */
 int builtin_recv_owner_classes(const char *name, const char **out, int cap) {
-  if (!name) return 0;
+  if (!name || builtin_name_unloaded(name)) return 0;
   if (!bi_arity_ready) bi_arity_init();
   if (!bi_spec_ready) bi_spec_init();
   int n = 0;
@@ -3282,13 +3393,13 @@ int builtin_method_names(const char *cls, const char **out, int cap) {
   return n;
 }
 /* The counts a builtin class or module's own class method cls.name takes
-   (Math.sqrt, Integer.sqrt), blockless: 1 where the table proves a bounded
-   range */
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi) {
+   (Math.sqrt, Integer.sqrt), blockless or with a block (Dir.each_child's
+   are proved with one only): 1 where the table proves a bounded range */
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi) {
   const SpAritySpec *r = bi_cspec_core(cls, name);
   if (!r) return 0;
-  *lo = r->min; *hi = r->max;
-  return r->min >= 0 && r->max >= 0;
+  *lo = with_block ? r->blk_min : r->min; *hi = with_block ? r->blk_max : r->max;
+  return *lo >= 0 && *hi >= 0;
 }
 /* See builtin_names.h. (cls's own row where the probe called cls.name itself, else the row of the class on
    its singleton chain that has the method) */
@@ -3450,7 +3561,7 @@ int builtin_self_method_known(const char *name, int kind) {
   enum { N = sizeof self_fact_rows / sizeof self_fact_rows[0] };
   static const char *names[BSELF_N][N];
   static int n[BSELF_N] = { -1, -1, -1 };
-  if (!name || kind < 0 || kind >= BSELF_N) return 0;
+  if (!name || kind < 0 || kind >= BSELF_N || builtin_name_unloaded(name)) return 0;
   if (is_kernel_module_function(name) || builtin_object_method_known(name) ||
       (kind == BSELF_MAIN && main_self_method(name))) return 1;
   if (n[kind] < 0) {
@@ -4065,12 +4176,13 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   static const char *const enum_to_a[] = { "each", "to_a", "deconstruct" };
   /* a conversion method_missing answers (desugar_conv_method_missing): as live as the conversion */
   static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
-                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
+                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" }, *const mmc_to_proc[] = { "to_proc" },
                            *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
-                           *const mmc_to_sym[] = { "to_sym" };
+                           *const mmc_to_sym[] = { "to_sym" }, *const mmc_to_a[] = { "to_a" },
+                           *const mmc_to_ary[] = { "to_ary" }, *const mmc_deconstruct[] = { "deconstruct" };
   static const char *const missing_to_str[] = { "to_ary" };
   static const char *const to_enum_each[] = {
-    "first", "take", "include?", "member?", "lazy",
+    "first", "take", "find", "detect", "take_while", "include?", "member?", "lazy",
     "each_slice", "each_cons", "each_with_index", "find_index",
   };
   static const struct { const char *name; const char *const *protos; int n; } tbl[] = {
@@ -4084,8 +4196,13 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_f",      mmc_to_f,      1 },
     { "__mmc to_str",    mmc_to_str,    1 },
     { "__mmc to_hash",   mmc_to_hash,   1 },
+    { "__mmc to_proc",   mmc_to_proc,   1 },
+    { "__mmc to_hash?",  mmc_to_hash,   1 },
     { "__mmc to_r",      mmc_to_r,      1 },
     { "__mmc to_r?",     mmc_to_r,      1 },
+    { "__mmc to_a",      mmc_to_a,      1 },
+    { "__mmc to_ary",    mmc_to_ary,    1 },
+    { "__mmc deconstruct", mmc_deconstruct, 1 },
     { "__mmc to_c",      mmc_to_c,      1 },
     { "__mmc to_sym",    mmc_to_sym,    1 },
     { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
@@ -4376,8 +4493,19 @@ static int core_own_vis(const char *cls, size_t cl, const char *m, const char **
 
 /* CRuby's ancestors of core class or module `cls`, nearest first and
    separated by spaces, or NULL where the table does not hold it */
+/* Set when the program changes the methods of Enumerator, Enumerable or one of Enumerator's own subclasses
+   (cplan_enum_subs_edited): the table then does not hold those subclasses, as the compiler's other answers
+   about them stay as they were before the table had their rows. */
+static int core_enum_subs_hidden;
+void core_enum_subs_hide(int on) { core_enum_subs_hidden = on; }
+static int core_enum_sub_name(const char *cls) {
+  return sp_streq(cls, "Enumerator::ArithmeticSequence") || sp_streq(cls, "Enumerator::Chain") ||
+         sp_streq(cls, "Enumerator::Product");
+}
+
 const char *core_class_ancestors(const char *cls) {
   if (!cls) return NULL;
+  if (core_enum_subs_hidden && core_enum_sub_name(cls)) return NULL;
   if (!core_tables_ready) core_tables_init();
   unsigned h = sp_strhash(cls) & core_anc_mask;
   for (int i; (i = core_anc_ht[h]) >= 0; h = (h + 1) & core_anc_mask)
@@ -4468,7 +4596,8 @@ int core_bit_of_vis(int vis) {
 }
 
 int core_method_undefined(const char *cls, const char *m) {
-  return cls && m && core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
+  return cls && m && !(core_enum_subs_hidden && core_enum_sub_name(cls)) &&
+         core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
 }
 
 int is_pure_numeric_const(const char *mod, const char *name) {

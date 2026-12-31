@@ -1,0 +1,42 @@
+new: #<Enumerator::Chain: [[1], [3]]>
+new none: #<Enumerator::Chain: []>
+new range: #<Enumerator::Chain: [[1], 2..3]>
+new hash: #<Enumerator::Chain: [{a: 1}, ["x"]]>
+plus: #<Enumerator::Chain: [#<Enumerator: [1]:each>, [2, 3]]>
+plus twice: #<Enumerator::Chain: [#<Enumerator::Chain: [#<Enumerator: [1]:each>, [2]]>, [3]]>
+chain: #<Enumerator::Chain: [[1], [2]]>
+chain none: #<Enumerator::Chain: [[1]]>
+range chain: #<Enumerator::Chain: [1..2, [3]]>
+each chain: #<Enumerator::Chain: [#<Enumerator: [1]:each>, [2]]>
+to_s: "#<Enumerator::Chain:XX>"
+interp: "#<Enumerator::Chain:XX>"
+lazy: #<Enumerator::Lazy: #<Enumerator::Chain: [[1], [2]]>>
+class: [Enumerator::Chain, Enumerator::Chain, Enumerator::Chain]
+in array: [#<Enumerator::Chain: [[1], [2]]>, 1]
+size: [3, 5]
+dup: #<Enumerator::Chain: [[1], [2]]>
+equal: false
+nested: #<Enumerator::Chain: [[1], #<Enumerator::Chain: [[2], [3]]>]>
+changed: #<Enumerator::Chain: [[1, 5], [2]]>
+generator: "#<Enumerator::Chain: [#<Enumerator: #<Enumerator::Generator:XX>:each>, [2]]>"
+bag: [#<Enumerator::Chain: [bag, [1]]>, [7], [1, 3]]
+boxed: [#<Enumerator::Chain: [[1], [2]]>, [[:a, 1], 2]]
+boxed bad: NoMethodError: undefined method 'chain' for an instance of Integer
+items: [[2, 3], 3, [1, "a"], [1, 3], true]
+next: NoMethodError: undefined method 'next' for an instance of Enumerator::Chain
+rewind: NoMethodError: undefined method 'next' for an instance of Enumerator::Chain
+each block: [[1, 2], Enumerator::Chain]
+each_with_index: [[5, 0], [6, 1]]
+hash pairs: [[:a, 1], [:b, 2]]
+endless: [1, 2, 3]
+lazy operand: [1, 2]
+break: 20
+sort_by: [3, 2, 1]
+zip: [[3, 4], [1, 5], [2, nil]]
+each_slice block: [[1, 2], [3]]
+inject: 123
+each self: [true, true, #<Enumerator::Chain: [[1], [2]]>]
+live: [1, 5, 9]
+live hash: [[:a, 1], [:b, 3], 2]
+twice: [[1, 2, 3], [1, 2, 3], 1, [1, 2], 3, 1]
+nested walk: [1, 2, 3, 2, 4, 6, 3, 6, 9]

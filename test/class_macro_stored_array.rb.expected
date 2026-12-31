@@ -1,0 +1,3 @@
+[:to_go_b, :to_gone_b, :to_run_idle]
+{idle: [:run, :late], b: [:go, :gone, :late]}
+[[]]

@@ -93,6 +93,7 @@ static inline int is_object_root(const char *n) { return bn_has(n, BN_P_IS_OBJEC
 int is_send_family(const char *n);    /* send __send__ public_send */
 extern const char *const send_family_names[];   /* the names is_send_family answers, NULL-terminated */
 extern const char *const method_object_maker_names[];   /* the names is_method_object_maker answers, NULL-terminated */
+extern const char *const bound_method_maker_names[];    /* the names is_bound_method_maker answers, NULL-terminated */
 const char *method_defined_name_at(int i);   /* method_defined? and its public_/private_/protected_ forms, NULL past the last */
 const char *method_list_name_at(int i);   /* the lists a class answers of its instances' methods (the instance-method lists, then methods and its prefixed forms), NULL past the last */
 const char *singleton_list_name_at(int i);   /* the lists an object answers of its own methods (singleton_methods, methods and its prefixed forms), NULL past the last */
@@ -167,6 +168,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
 int builtin_splat_forward_bounded(const char *m, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
+void builtin_span_join_block(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int builtin_method_names(const char *cls, const char **out, int cap);
 int builtin_cmethod_known(const char *cls, const char *name);
@@ -176,7 +178,7 @@ int builtin_cmethod_name_any(const char *name);
 /* Does some builtin class or module answer this name, for its instances or itself (`Time.now`), whether or not
    the program requires its library? */
 int builtin_name_answered_any(const char *name);
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi);
 /* The class-side row (builtin_arity.inc) of builtin class cls's own class method `name`, found on its singleton
    chain as CRuby looks it up (File.foreach is IO's), of the core or a library the program has: NULL for none. */
 const SpAritySpec *builtin_cmethod_row(const char *cls, const char *name);
@@ -251,7 +253,7 @@ static inline int is_class_eval_family(const char *n) { return bn_has(n, BN_CLAS
 static inline int is_class_exec_name(const char *n) { return n && (sp_streq(n, "class_exec") || sp_streq(n, "module_exec")); }    /* class_exec module_exec */
 static inline int is_class_eval_text_name(const char *n) { return n && (sp_streq(n, "class_eval") || sp_streq(n, "module_eval")); }  /* class_eval module_eval: run a String as the body's code */
 int is_eval_frame_reader(const char *n);  /* eval and exec forms, binding, __dir__: read an eval's frame */
-static inline int is_eval_exec_family(const char *n) { return is_class_eval_family(n) || sp_streq(n, "instance_eval") || sp_streq(n, "instance_exec"); }   /* class/module/instance eval and exec */
+static inline int is_eval_exec_family(const char *n) { return n && (is_class_eval_family(n) || sp_streq(n, "instance_eval") || sp_streq(n, "instance_exec")); }   /* class/module/instance eval and exec */
 static inline int is_key_query(const char *n) { return bn_has(n, BN_KEY_QUERY); }      /* key? has_key? include? member?: Hash/ENV membership aliases */
 static inline int is_rebinding_reach_call(const char *n) { return bn_has(n, BN_REBINDING_REACH_CALL); } /* call () send instance_variable_set instance_eval yield...: code the walk cannot see */
 static inline int is_to_s_name(const char *n) { return n && sp_streq(n, "to_s"); }
@@ -314,6 +316,7 @@ static inline int is_slice_alias(const char *n) { return n && (sp_streq(n, "[]")
 static inline int is_seq_index_call(const char *n) { return is_slice_alias(n) || sp_streq(n, "[]=") || sp_streq(n, "slice!") || sp_streq(n, "byteslice"); } /* [] []= slice slice! byteslice: an Array or String index */
 static inline int is_shift_op(const char *n) { return n && (sp_streq(n, "<<") || sp_streq(n, ">>")); } /* << >> */
 static inline int is_hash_merge_bang(const char *n) { return n && (sp_streq(n, "merge!") || sp_streq(n, "update")); } /* merge! update */
+static inline int is_hash_merge(const char *n) { return n && (sp_streq(n, "merge") || is_hash_merge_bang(n)); } /* merge merge! update */
 static inline int is_membership_alias(const char *n) { return n && (sp_streq(n, "include?") || sp_streq(n, "member?")); } /* include? member? */
 static inline int is_each_gen_reader(const char *n) { return n && (is_each_window(n) || sp_streq(n, "each_with_index") || sp_streq(n, "find_index")); }  /* each_slice each_cons each_with_index find_index */
 static inline int is_eql_or_equal(const char *n) { return n && (sp_streq(n, "equal?") || sp_streq(n, "eql?")); } /* eql? equal? */
@@ -650,7 +653,7 @@ int str_mutator_str_args(const char *n, int argc, int *int_ok); /* the arguments
 int builtin_answers_ahead_of(const char *cls, const char *m, const char *root); /* an ancestor of cls ahead of root (NULL: any) owns instance method m, or undefines it (CRuby's tables) */
 int builtin_some_class_answers_ahead_of(const char *m, const char *root); /* builtin_answers_ahead_of for some class of CRuby's tables the program has */
 int builtin_alias_answers_differ(const char *m, int lazy);   /* does a class of CRuby's tables other than Array answer m by a method of its own, not Enumerable's or Object's? lazy: ask Enumerator::Lazy too */
-int builtin_answering_classes_under(const char *m, const char *root, const char *base); /* some class does, and every one that does is base or below it */
+int builtin_answering_classes_under(const char *m, const char *root, const char *base, const char *base2); /* some class does, and every one that does is base, base2 (or NULL) or below it */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root); /* ...and no superclass with a class row does: the topmost row of a subtree that does */
 const char *builtin_super_owner(const char *root, const char *m, int after_root);   /* the table name of the ancestor of root that a super's method m reaches, NULL for none */
 /* What an owner is, for the readers that ask: Kernel (the default inspect and to_s of a plain class), Struct or Data (the default
@@ -727,6 +730,7 @@ static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "
 int kernel_fn_takes_block(const char *name); /* a function of Kernel's that calls the block it is given */
 int builtin_enumerable_owns(const char *cls, const char *name); /* Enumerable's, on Array or Hash, not the class's own */
 int builtin_enumerable_arity(const char *name, int *out);
+int builtin_enumerable_call_arity(const char *name, int *out); /* ...with the names a Method's wrapper does not serve */
 const char *builtin_enumerable_arity_name(int i);
 int builtin_numeric_owns(const char *cls, const char *name); /* Numeric's, on Integer or Float */
 int builtin_numeric_arity(const char *name, int *out);
@@ -850,6 +854,16 @@ int is_respond_to_name(const char *n); /* respond_to?: does the receiver itself 
 extern const char *const struct_names[];   /* the names a Struct's instance answers from Struct (not a Data's), NULL-terminated */
 extern const char *const struct_core_names[];   /* the names a Struct and a Data answer from their core classes: members, to_h, deconstruct, deconstruct_keys, and Data's with */
 int is_struct_core_name(const char *n, int kind);   /* a name a Struct (kind 1) or a Data (kind 2) instance answers from its core class: members, to_h, deconstruct, deconstruct_keys, and Data#with or Struct's struct_names */
+extern const char *const enumerable_names[];   /* Enumerable's public instance methods, NULL-terminated */
+extern const char *const comparable_names[];   /* Comparable's instance methods, NULL-terminated */
+int name_is_enumerable_module_method(const char *m);
+extern const char *const respond_universal[];   /* Object's public instance methods, NULL-terminated */
+extern const char *const respond_universal_all[];   /* Object's instance methods, public and private, NULL-terminated */
+int core_method_name(const char *n);   /* a core class's public instance method */
+int object_public_method_name(const char *n);   /* one of Object's public instance methods */
+int object_instance_method_name(const char *n);   /* one of Object's instance methods, public or private */
+const char *const *object_private_method_names(void);   /* Object's private instance methods, NULL-terminated */
+int object_private_method_name(const char *qm);
 int is_method_presence_query(const char *n); /* 1: respond_to? *method_defined? (public_)instance_method (public_)method; 2: (public_)instance_methods (public_)methods, answered for the whole program; 3: private_/protected_instance_methods, private_/protected_methods, singleton_methods, answered by the receiver's chain */
 static inline int is_instance_method_list(const char *n) { return bn_has(n, BN_INSTANCE_METHOD_LIST); } /* (public_|private_|protected_)instance_methods */
 int method_list_vis_mask(const char *n); /* the visibilities a method list shows, 1 << SP_VIS_* each: public and protected for instance_methods, methods, singleton_methods; the prefixed forms one; 0 for no list */
@@ -889,6 +903,8 @@ int builtin_method_answers(const char *cls, const char *name, int certain);
    it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
    check) */
 int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+/* Does the builtin method need a library the program has not loaded? */
+int builtin_name_unloaded(const char *m);
 
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
@@ -958,6 +974,8 @@ static inline int is_method_presence_name_query(const char *n) { return is_respo
 static inline int is_method_presence_reader(const char *n) { return is_method_presence_name_query(n) || is_method_list(n); }   /* a presence query above or a method list: reads whether a method of a name is there, runs it not */
 static inline int is_undef_method_name(const char *n) { return n && sp_streq(n, "undef_method"); }  /* undef_method */
 static inline int is_remove_method_name(const char *n) { return n && sp_streq(n, "remove_method"); } /* remove_method */
+extern const char *const method_removal_names[]; /* remove_method undef_method, NULL-terminated */
+static inline int is_method_removal_name(const char *n) { return is_remove_method_name(n) || is_undef_method_name(n); } /* remove_method undef_method */
 static inline int is_check_funcall_name(const char *n) { return bn_has(n, BN_P_IS_CHECK_FUNCALL_NAME); }   /* respond_to? respond_to_missing? method_missing: what rb_check_funcall asks */
 static inline int is_implicitly_private_name(const char *n) { return n && (is_initialize_hook_name(n) || sp_streq(n, "respond_to_missing?")); } /* initialize initialize_copy/_clone/_dup respond_to_missing? */
 static inline int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"); }  /* alias_method */
@@ -1053,7 +1071,7 @@ enum {
   LR_BLOCK = 1,          /* a block, literal or `&arg` */
   LR_BLOCK_LITERAL = 2,  /* a literal block */
   LR_NO_BLOCK = 4,
-  LR_BREAKS = 8,         /* the literal block's body breaks out of it */
+  LR_BREAKS = 8,         /* the literal block's body breaks out of it, or returns from the method around it */
   LR_KWHASH = 16,        /* an argument is a keyword hash */
   LR_NO_SPLAT = 32,      /* no argument is a splat */
   LR_PLAIN_ARGS = 64,    /* no argument is a splat, a keyword hash or a block argument */
@@ -1141,6 +1159,7 @@ int builtin_boxed_by_tag(int slot);           /* BC_TAGGED of row slot (CORE_*):
    analyze_ct.c) */
 static inline int is_class_const_name(const char *n) { return n && sp_streq(n, "Class"); }    /* Class: the constant Class.new is called on */
 static inline int is_module_const_name(const char *n) { return n && sp_streq(n, "Module"); }   /* Module: the constant Module.new is called on */
+static inline int is_class_or_module_const(const char *n) { return is_class_const_name(n) || is_module_const_name(n); } /* Class Module */
 static inline int is_hash_const_name(const char *n) { return n && sp_streq(n, "Hash"); }     /* Hash: the class a program's `class Hash` reopens */
 static inline int is_erb_const_name(const char *n) { return n && sp_streq(n, "ERB"); }      /* ERB: a class of the program's own by that name */
 static inline int is_ffi_registry_name(const char *n) { return n && sp_streq(n, "FFI__Registry"); }   /* FFI__Registry: the module the bundled ffi package defines */
@@ -1172,6 +1191,7 @@ static inline int is_cvar_defined_name(const char *n) { return n && sp_streq(n, 
 static inline int is_cvar_remove_name(const char *n) { return n && sp_streq(n, "remove_class_variable"); }    /* remove_class_variable */
 int is_cvar_reflection_name(const char *n);   /* class_variable_get class_variable_set class_variable_defined? */
 static inline int is_hook_protocol_name(const char *n) { return bn_has(n, BN_P_IS_HOOK_PROTOCOL_NAME); }  /* append_features extend_object prepend_features: what include, extend and prepend send before their hooks */
+static inline int is_mixin_hook_name(const char *n) { return n && (is_hook_protocol_name(n) || sp_streq(n, "included") || sp_streq(n, "extended") || sp_streq(n, "prepended")); } /* included extended prepended append_features extend_object prepend_features */
 static inline int is_errinfo_gvar_name(const char *n) { return n && sp_streq(n, "$!"); } /* $!, the exception being handled */
 static inline int is_port_gvar_name(const char *n) { return bn_has(n, BN_P_IS_PORT_GVAR_NAME); }      /* $stdout $stderr $>: assigning an object makes it the port output goes to */
 int is_checked_gvar_name(const char *n);   /* a global whose write CRuby checks or refuses (with the $): $~ $/ $\ $, $; $. $-0 $-F $-i $stdout $stderr $> $0 $PROGRAM_NAME, $@ (an ArgumentError), and the read-only $$ $? $* $: $" $< $! $FILENAME $LOAD_PATH $LOADED_FEATURES $-I $-W $-a $-l $-p */

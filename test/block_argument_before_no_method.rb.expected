@@ -1,0 +1,6 @@
+NoMethodError
+NoMethodError
+NoMethodError
+[:to_hash, [], 7]
+[:to_ary, [], 7]
+[:to_hash, [], 7]

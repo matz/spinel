@@ -46,6 +46,8 @@ static inline int sp_word_char(char ch) {
 /* Shared qsort comparators (types.c). */
 int sp_int_cmp(const void *a, const void *b);
 int sp_str_ptr_cmp(const void *a, const void *b);
+/* 1 if string s equals any entry of NULL-terminated list set (types.c). */
+int str_in(const char *s, const char *const *set);
 
 /* ---- The boxed-receiver face table ----
 
@@ -234,7 +236,7 @@ static inline int ty_is_range(TyKind t) {
   return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
 }
 static inline int ty_is_int_or_float(TyKind t)       { return t == TY_INT || t == TY_FLOAT; }
-int ty_no_string_arg(TyKind t);        /* (codegen.c) a String pattern slot raises for every value */
+int ty_no_string_arg(TyKind t);        /* (analyze_util.c) a String pattern slot raises for every value */
 static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t == TY_UNKNOWN; }
 static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
 static inline int ty_is_unknown_or_void(TyKind t)    { return t == TY_UNKNOWN || t == TY_VOID; }
@@ -517,6 +519,25 @@ static inline int ty_boxable(TyKind t) {
   return ty_is_object(t) || ty_is_obj_array(t);
 }
 
+/* TyTraits / TyKind representation queries (types.c). */
+const char *ty_nullable_builtin_id(TyKind t);
+int ty_null_is_nil(TyKind t);
+const char *ty_box_fn(TyKind t);
+const char *ty_box_nil_fn(TyKind t);
+const char *poly_rhs_unbox_fn(TyKind slot);
+const char *poly_sink_unbox_fn(TyKind slot);
+const char *token_unbox_fmt(TyKind target);
+const char *c_type_name(TyKind t);
+const char *default_value(TyKind t);
+const char *raise_tail_value(TyKind t);
+const char *nil_value(TyKind t);
+int needs_root(TyKind t);
+const char *hash_box_cls(TyKind t);
+int oint_kind(TyKind t);
+int proc_slot_is_direct(TyKind t);
+int proc_slot_is_ptr(TyKind t);
+const char *cell_value_struct(TyKind t);
+
 /* A builtin kind held by a C pointer (a String handle, a Proc, a Regexp, an
    Array or Hash variant, an Exception, ...): its ctype ends in `*`. Against
    a different kind it is another C struct, a scalar, or an `sp_PtrArray *`
@@ -531,12 +552,8 @@ static inline int ty_is_builtin_ptr(TyKind t) {
 /* Kinds whose C representation is a struct passed by value (ty_traits_of). */
 int ty_is_struct_valued(TyKind t);
 
-/* Checked compiler allocators: exit(1) with an OOM message on allocation failure. */
-void *sp_xmalloc(size_t n);
-void *sp_xcalloc(size_t n, size_t sz);
-void *sp_xrealloc(void *ptr, size_t n);
-char *sp_xstrdup(const char *s);
-void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
+/* Checked compiler allocators (sp_xalloc.h). */
+#include "sp_xalloc.h"
 
 /* A name composed by a format (`"%s="`, `"@%s"`, `"%s::%s"`): in the
    struct's own bytes when it fits, else on the heap, so a long name (a

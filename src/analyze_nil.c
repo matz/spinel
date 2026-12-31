@@ -374,8 +374,7 @@ int new_sets_ivar(Compiler *c, int k, const char *ivn) {
   NF f;
   memset(&f, 0, sizeof f);
   f.c = c; f.nt = c->nt; f.rj = elab_return_jumps(c); f.leaf = k;
-  int mi = call_target(c, -1, k, "initialize", 0, NULL);
-  return mi >= 0 && c->scopes[mi].body >= 0 && nf_ivar_def_list(&f, c->scopes[mi].body, ivn, mi, 0);
+  return nf_init_sets(&f, k, ivn);
 }
 
 /* A write of ivar `ivn` into an instance of class k may store nil: a write
@@ -1092,7 +1091,7 @@ static int nf_unwrap_lowered_enum_call(const NodeTable *nt, int id, const char *
                                        int *recv_out, int *argc_out, char *name_buf, size_t buf_sz);
 
 /* an Array whose elements are pointers, NULL for nil (an Integer or Float
-   Array holds the sentinel instead: analyze.c's nullable_int_elem) */
+   Array holds the sentinel instead: analyze_nullable.c's nullable_int_elem) */
 static int nf_elem_tracked(TyKind t) {
   return (ty_is_array(t) || ty_is_obj_array(t)) && nil_fact_tracked(ty_array_elem(t));
 }
@@ -2470,7 +2469,7 @@ void an_nil_facts(Compiler *c) {
     m->ret_obj_may_nil = 0;
     int unseen = mi > 0 && m->def_node >= 0 && nf_unseen_callers(&f, m);
     /* a block from a caller not seen: a dynamic call, a proc-form clone's */
-    if (unseen || m->is_proc_form || m->is_lowered_yield) nf_set(&f, &f.yield_nil[mi], NFW_CALLER);
+    if (unseen || scope_yields_by_proc(m)) nf_set(&f, &f.yield_nil[mi], NFW_CALLER);
     for (int k = 0; k < m->nlocals; k++) m->locals[k].obj_may_nil = m->locals[k].obj_elem_may_nil = 0;
     for (int k = 0; k < m->nlocals; k++) {
       LocalVar *lv = &m->locals[k];
@@ -2559,6 +2558,7 @@ void an_nil_facts(Compiler *c) {
   free(c->nil_fact);
   c->nil_fact = f.memo;
   c->nil_fact_n = nt->count;
+  c->nil_fact_gen++;
   /* the ivars, by class */
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];

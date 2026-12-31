@@ -17,6 +17,7 @@ RBS_INC="${RBS_INC:-vendor/rbs/include}"
 RBS_EXTRACT_TARGET="${RBS_EXTRACT_TARGET:-}"
 SPINEL_INT_BITS="${SPINEL_INT_BITS:-64}"
 FFI_AVAILABLE="${FFI_AVAILABLE:-}"
+OPENSSL_AVAILABLE="${OPENSSL_AVAILABLE:-}"
 JOBS="${INFER_JOBS:-${NPROC:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}}"
 case "$JOBS" in
   ''|*[!0-9]*) JOBS=4 ;;
@@ -1230,11 +1231,16 @@ part_2c() {
   if grep -q ': warning: ' "$tmp/oadd.err" || ! grep -q 'sp_PtrArray \* iv_snap;' "$tmp/oadd.c" || ! grep -q 'sp_PtrArray \* iv_last;' "$tmp/oadd.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable that holds a dup of another is an array of pointers)"; cat "$tmp/oadd.err"; ok=0; fi;
   "$SPINEL" test/object_array_param_empty_literal.rb -c --no-line-map -o "$tmp/oape.c" >/dev/null 2> "$tmp/oape.err" || { echo "infer-test: FAIL (compile object_array_param_empty_literal)"; cat "$tmp/oape.err"; ok=0; };
   if grep -q 'did not converge' "$tmp/oape.err" || ! grep -q 'sp_PtrArray \* iv_nets;' "$tmp/oape.c"; then echo "infer-test: FAIL (an empty [] argument beside a changed dup leaves the parameter an array of pointers, and the inference settles)"; cat "$tmp/oape.err"; ok=0; fi;
-  for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives warn_widen_module_ivar_array warn_widen_empty_module_method; do
+  for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives warn_widen_module_ivar_array warn_widen_empty_module_method warn_widen_socket_module_listen; do
     "$SPINEL" test/$t.rb --warn-widen -c -o "$tmp/wwn.c" 2> "$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile $t)"; cat "$tmp/wwn.err"; ok=0; };
     if grep -q ': warning: ' "$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, a hidden method the program did not write, or a module method copied into its users; $t)"; cat "$tmp/wwn.err"; ok=0; fi;
     "$SPINEL" test/$t.rb --emit-types -o "$tmp/wwn.json" >/dev/null 2>&1 && ! grep -q 'widened to untyped' "$tmp/wwn.json" || { echo "infer-test: FAIL (--emit-types named a slot the C does not hold; $t)"; ok=0; };
   done;
+  if [ "$OPENSSL_AVAILABLE" = yes ]; then
+    "$SPINEL" packages/openssl/test/warn_widen_socket_openssl_listen.rb --warn-widen -c -o "$tmp/wwn.c" 2> "$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_socket_openssl_listen)"; cat "$tmp/wwn.err"; ok=0; };
+    if grep -q ': warning: ' "$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold; warn_widen_socket_openssl_listen)"; cat "$tmp/wwn.err"; ok=0; fi;
+    "$SPINEL" packages/openssl/test/warn_widen_socket_openssl_listen.rb --emit-types -o "$tmp/wwn.json" >/dev/null 2>&1 && ! grep -q 'widened to untyped' "$tmp/wwn.json" || { echo "infer-test: FAIL (--emit-types named a slot the C does not hold; warn_widen_socket_openssl_listen)"; ok=0; };
+  fi;
   "$SPINEL" test/warn_widen_module_method_once.rb --warn-widen -c -o "$tmp/wmo.c" 2> "$tmp/wmo.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_module_method_once)"; cat "$tmp/wmo.err"; ok=0; };
   test "$(grep -c ': warning: ' "$tmp/wmo.err")" = 2 || { echo "infer-test: FAIL (--warn-widen warned about a module method once for each including class: one warning per slot, at the def)"; cat "$tmp/wmo.err"; ok=0; };
   "$SPINEL" test/warn_widen_module_method_once.rb --emit-types -o "$tmp/wmo.json" >/dev/null 2>&1 && test "$(grep -o '"severity":"warning"' "$tmp/wmo.json" | wc -l | tr -d ' ')" = 2 || { echo "infer-test: FAIL (--emit-types listed a module method's slot once for each including class)"; ok=0; };
@@ -1761,7 +1767,8 @@ run_pool() {
       trap '[ -n "$child_pid" ] && { kill_tree "$child_pid"; wait "$child_pid" 2>/dev/null || :; }; exit 130' INT
       i=1
       while [ "$i" -le "$njobs" ]; do
-        if mkdir "$pool/claim_$i" 2>/dev/null; then
+        # (one worker creates the file: some mkdirs, uutils' for one, tell several callers at once that they made it)
+        if ( set -C; : > "$pool/claim_$i" ) 2>/dev/null; then
           if ! IFS= read -r _spec < "$pool/spec_$i"; then
             _spec=
           fi

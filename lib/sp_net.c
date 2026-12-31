@@ -917,7 +917,7 @@ int sp_net_accept_nb(int sfd) {
 
 /* An unbound UDP socket; #bind attaches it to a local address later. */
 int sp_net_udp_open(int family) {
-    return sp_net_socket_cloexec(family > 0 ? family : AF_INET, SOCK_DGRAM, 0);
+    return sp_net_socket_cloexec(family, SOCK_DGRAM, 0);
 }
 /* The family the fd was opened with. An address resolved for the other family
    cannot be bound or sent to, so every UDP call resolves within it. */

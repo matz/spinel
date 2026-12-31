@@ -298,6 +298,7 @@ sp_IntArray*sp_str_codepoints_to_broken(const char*s);
 sp_StrArray*sp_str_chars(const char*s);
 sp_StrArray*sp_str_gclusters(const char*s);
 size_t sp_str_gcluster_width(const char*s,size_t blen,size_t at);
+size_t sp_str_gcluster_end(const char*s,size_t blen);
 const char*sp_str_gcluster_step(const char*s,size_t blen,size_t*at);
 const char*sp_str_tr(const char*s,const char*from,const char*to);
 const char*sp_str_tr_s(const char*s,const char*from,const char*to);
@@ -315,6 +316,7 @@ const char *sp_str_scrub_utf8(const char *s, const char *repl);
 sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
+const char *sp_str_encode_dflt(const char *s);
 int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf);
 const char *sp_str_newline_apply(const char *s, int mode);
 const char *sp_str_encode_into(const char *s, const char *t);
@@ -378,8 +380,11 @@ static inline int sp_str_eq(const char *a, const char *b) {
   }
   return sp_str_eq_slow(a, b);
 }
+/* ...the rest of it for the same bytes: of two encodings, or where k is the bytes of a handle */
+int sp_str_key_eq_rare(const char *a, const char *k, size_t len);
 /* The key compare of a Hash's probe loop. Kept out-of-line so sp_str_probe_eq
-   keeps only the same-pointer check inline. */
+   keeps only the same-pointer check inline. An equal k that is a host's
+   object has an eql? of its own to ask (sp_ext_sub_live). */
 static SP_O0_INLINE SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) {
   if (!a || !k || *a != *k) return 0;
   if (sp_str_has_hdr(a) && sp_str_has_hdr(k)) {
@@ -388,8 +393,9 @@ static SP_O0_INLINE SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) 
     uint32_t la = ha->len, lk = hk->len;
     if (la != SP_STR_LEN_UNSET && lk != SP_STR_LEN_UNSET) {
       if (la != lk || memcmp(a, k, la) != 0) return 0;
-      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0) return 1;
-      return sp_bytes_all_ascii(a, la);
+      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0 &&
+          SP_LIKELY(((const unsigned char *)k)[-1] != SP_STR_MARKER_PAYLOAD)) return 1;
+      return sp_str_key_eq_rare(a, k, la);
     }
   }
   return sp_str_eq_slow(a, k);

@@ -16,6 +16,7 @@
 #ifdef RE_UNICODE_CTYPE
 #include "re_prop.h"
 #include "re_script.h"
+#include "re_block.h"
 #endif
 
 /* A class instruction (RE_CLASS, RE_NCLASS) names its class by id in
@@ -1647,9 +1648,13 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
    anywhere else they are refused, as every other property is. */
 
 /* Room for the longest name looked up, once normalized. */
+#ifdef RE_UNICODE_CTYPE
+#define RE_PROP_NAME_MAX RE_BLOCK_NAME_MAX
+#else
 #define RE_PROP_NAME_MAX 32
+#endif
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID, RE_PROP_BLOCK, RE_PROP_NONCHAR };
 
 /* The Unicode properties a POSIX name is another spelling of: CRuby reads
    \p{Alphabetic} and \p{Alpha} from one table. They are names of a property
@@ -1658,6 +1663,7 @@ static const struct { const char *name; uint8_t posix; } prop_posix_aliases[] = 
   { "alphabetic", RE_POSIX_ALPHA }, { "uppercase", RE_POSIX_UPPER },
   { "lowercase", RE_POSIX_LOWER }, { "whitespace", RE_POSIX_SPACE },
   { "wspace", RE_POSIX_SPACE },
+  { "asciihexdigit", RE_POSIX_XDIGIT }, { "ahex", RE_POSIX_XDIGIT },
 };
 
 #ifdef RE_UNICODE_CTYPE
@@ -1781,11 +1787,45 @@ static const struct {
 
 /* Default_Ignorable_Code_Point, of Unicode 17.0.0: the characters with no
    glyph of their own, unassigned ones held for such a use among them. */
-static const uint32_t prop_ignorable[][2] = {
+static const prop_span prop_ignorable[] = {
   {0x00AD, 0x00AD}, {0x034F, 0x034F}, {0x061C, 0x061C}, {0x115F, 0x1160}, {0x17B4, 0x17B5},
   {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E}, {0x2060, 0x206F}, {0x3164, 0x3164},
   {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFF8}, {0x1BCA0, 0x1BCA3},
   {0x1D173, 0x1D17A}, {0xE0000, 0xE0FFF},
+};
+static const prop_span prop_regional[] = { {0x1F1E6, 0x1F1FF} };
+
+/* Unicode 17.0.0 emoji-data.txt */
+static const prop_span emoji_modifier[] = {
+  {0x1F3FB, 0x1F3FF},
+};
+static const prop_span emoji_modifier_base[] = {
+  {0x261D, 0x261D}, {0x26F9, 0x26F9}, {0x270A, 0x270D}, {0x1F385, 0x1F385},
+  {0x1F3C2, 0x1F3C4}, {0x1F3C7, 0x1F3C7}, {0x1F3CA, 0x1F3CC}, {0x1F442, 0x1F443},
+  {0x1F446, 0x1F450}, {0x1F466, 0x1F478}, {0x1F47C, 0x1F47C}, {0x1F481, 0x1F483},
+  {0x1F485, 0x1F487}, {0x1F48F, 0x1F48F}, {0x1F491, 0x1F491}, {0x1F4AA, 0x1F4AA},
+  {0x1F574, 0x1F575}, {0x1F57A, 0x1F57A}, {0x1F590, 0x1F590}, {0x1F595, 0x1F596},
+  {0x1F645, 0x1F647}, {0x1F64B, 0x1F64F}, {0x1F6A3, 0x1F6A3}, {0x1F6B4, 0x1F6B6},
+  {0x1F6C0, 0x1F6C0}, {0x1F6CC, 0x1F6CC}, {0x1F90C, 0x1F90C}, {0x1F90F, 0x1F90F},
+  {0x1F918, 0x1F91F}, {0x1F926, 0x1F926}, {0x1F930, 0x1F939}, {0x1F93C, 0x1F93E},
+  {0x1F977, 0x1F977}, {0x1F9B5, 0x1F9B6}, {0x1F9B8, 0x1F9B9}, {0x1F9BB, 0x1F9BB},
+  {0x1F9CD, 0x1F9CF}, {0x1F9D1, 0x1F9DD}, {0x1FAC3, 0x1FAC5}, {0x1FAF0, 0x1FAF8},
+};
+static const prop_span emoji_component[] = {
+  {0x0023, 0x0023}, {0x002A, 0x002A}, {0x0030, 0x0039}, {0x200D, 0x200D},
+  {0x20E3, 0x20E3}, {0xFE0F, 0xFE0F}, {0x1F1E6, 0x1F1FF}, {0x1F3FB, 0x1F3FF},
+  {0x1F9B0, 0x1F9B3}, {0xE0020, 0xE007F},
+};
+static const struct {
+  const char *name, *alias_name;
+  const prop_span *spans;
+  size_t count;
+} prop_ranges[] = {
+  { "regionalindicator", "ri", PROP_SPANS(prop_regional) },
+  { "defaultignorablecodepoint", "di", PROP_SPANS(prop_ignorable) },
+  { "emojimodifier", "emod", PROP_SPANS(emoji_modifier) },
+  { "emojimodifierbase", "ebase", PROP_SPANS(emoji_modifier_base) },
+  { "emojicomponent", "ecomp", PROP_SPANS(emoji_component) },
 };
 #endif
 
@@ -1793,9 +1833,8 @@ static const uint32_t prop_ignorable[][2] = {
    '_', '-' and ' ', and so does this. For a category the members are `*want`
    as a mask of the categories it holds, a letter standing for every category
    it begins and a long name for the ones prop_gc_long_names lists; for an
-   emoji property they are its bit, for a RE_PROP_RANGE 0 is Regional_Indicator
-   and 1 Default_Ignorable_Code_Point, and for a script its number in re_script.h, by its long name or a 4-character
-   short one. */
+   emoji bit its mask, for a range property its index in prop_ranges,
+   and for a script its number in re_script.h. */
 static int
 prop_lookup(const char *name, size_t len, uint32_t *want)
 {
@@ -1832,23 +1871,32 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
   }
+  if (strcmp(norm, "nchar") == 0 || strcmp(norm, "noncharactercodepoint") == 0)
+    return RE_PROP_NONCHAR;
   idx = prop_find_name(prop_id_names, norm);
   if (idx >= 0) {
     *want = (uint32_t)(idx % PROP_ID_COUNT);
     return RE_PROP_ID;
   }
-  idx = prop_find_name(re_prop_emoji_names, norm);
+  const char *emoji = strcmp(norm, "epres") == 0 ? "emojipresentation" :
+                      strcmp(norm, "extpict") == 0 ? "extendedpictographic" : norm;
+  idx = prop_find_name(re_prop_emoji_names, emoji);
   if (idx >= 0) {
     *want = (uint32_t)1 << idx;
     return RE_PROP_EMOJI;
   }
-  if (strcmp(norm, "ri") == 0 || strcmp(norm, "regionalindicator") == 0) {
-    *want = 0;
-    return RE_PROP_RANGE;
+  for (size_t i = 0; i < sizeof(prop_ranges) / sizeof(prop_ranges[0]); i++) {
+    if (strcmp(norm, prop_ranges[i].name) == 0 || strcmp(norm, prop_ranges[i].alias_name) == 0) {
+      *want = (uint32_t)i;
+      return RE_PROP_RANGE;
+    }
   }
-  if (strcmp(norm, "di") == 0 || strcmp(norm, "defaultignorablecodepoint") == 0) {
-    *want = 1;
-    return RE_PROP_RANGE;
+  if (n > 2 && norm[0] == 'i' && norm[1] == 'n') {
+    idx = prop_find_name(re_block_names, norm + 2);
+    if (idx >= 0) {
+      *want = (uint32_t)idx;
+      return RE_PROP_BLOCK;
+    }
   }
   idx = prop_find_name(re_script_names, norm);
   if (idx >= 0) {
@@ -2008,6 +2056,11 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
                             RE_PROP_GC_BITS, want, RE_PROP_GC, NULL, 0);
     }
+    else if (kind == RE_PROP_NONCHAR) {
+      class_add_range(c, set, 0xFDD0, 0xFDEF);
+      for (uint32_t hi = 0xFFFF; hi <= 0x10FFFF; hi += 0x10000)
+        class_add_range(c, set, hi - 1, hi);
+    }
     else if (kind == RE_PROP_ID) {
       uint32_t mask = 0;
       for (const char *gc = prop_id[want].gc; *gc; gc += 2) {
@@ -2020,12 +2073,14 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
         class_add_span(c, set, prop_id[want].add[i].lo, prop_id[want].add[i].hi);
       }
     }
-    else if (kind == RE_PROP_RANGE && want == 0) {
-      class_add_range(c, set, 0x1F1E6, 0x1F1FF);
-    }
     else if (kind == RE_PROP_RANGE) {
-      for (size_t i = 0; i < sizeof(prop_ignorable) / sizeof(prop_ignorable[0]); i++)
-        class_add_range(c, set, prop_ignorable[i][0], prop_ignorable[i][1]);
+      const prop_span *spans = prop_ranges[want].spans;
+      for (size_t i = 0; i < prop_ranges[want].count; i++)
+        class_add_span(c, set, spans[i].lo, spans[i].hi);
+    }
+    else if (kind == RE_PROP_BLOCK) {
+      for (size_t i = re_block_first[want]; i < re_block_first[want + 1]; i++)
+        class_add_span(c, set, re_block_ranges[i][0], re_block_ranges[i][1]);
     }
     else if (kind == RE_PROP_SCRIPT) {
       class_add_packed_runs(c, set, re_script_runs, RE_SCRIPT_RUN_SIZE,

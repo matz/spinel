@@ -343,7 +343,7 @@ static int rf_check_user_target(RF *f, int from_scope, int id, int mi,
   const Scope *m = &c->scopes[mi];
   if (f->undef_rt && !m->is_cmethod && m->class_id >= 0) return 1;
   if (!m->name || m->def_node < 0 || m->body < 0 || m->entry != ENTRY_NONE ||
-      m->versioned || m->is_proc_form || m->is_lowered_yield ||
+      m->versioned || scope_yields_by_proc(m) ||
       m->is_ext_entry || m->is_ext_method || m->ret_rbs_cont ||
       rf_scope_has_complex_params(c, m))
     return 1;
@@ -1062,7 +1062,7 @@ void an_raise_facts(Compiler *c) {
   for (int s = 0; s < ns; s++) {
     Scope *sc = &c->scopes[s];
     if (f.uses_finalizers || !sc->name || sc->def_node < 0 || sc->body < 0 ||
-        sc->entry != ENTRY_NONE || sc->is_proc_form || sc->is_lowered_yield ||
+        sc->entry != ENTRY_NONE || scope_yields_by_proc(sc) ||
         sc->is_ext_entry || sc->is_ext_method || sc->ret_rbs_cont ||
         rf_scope_has_complex_params(c, sc)) {
       f.scope_mr[s] = 1;

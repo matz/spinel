@@ -1,0 +1,8 @@
+before: NoMethodError: undefined method 'hidden' for an instance of Kept
+before, from inside: NameError: undefined local variable or method 'hidden' for an instance of Kept
+after: NoMethodError: private method 'hidden' called for an instance of Kept
+after, from inside: hidden
+false
+true
+:rooted
+true

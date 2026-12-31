@@ -1,0 +1,7 @@
+"Expr::A:1"
+"Expr::B:1"
+true
+true
+true
+[:V1, :V7, :V8]
+uninitialized constant Syn::Nope

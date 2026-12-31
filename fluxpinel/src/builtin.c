@@ -499,6 +499,9 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   if (argc == 0) {
     if (FX_IS("numerator")) *out = r;
     else if (FX_IS("denominator")) *out = sp_box_int(1);
+    /* A step past an int64 endpoint can promote to a Bignum. */
+    else if (FX_IS("succ") || FX_IS("next")) *out = sp_poly_add(r, sp_box_int(1));
+    else if (FX_IS("pred")) *out = sp_poly_sub(r, sp_box_int(1));
     else if (!b) return 0;
     else if (FX_IS("abs") || FX_IS("magnitude")) *out = sp_poly_abs(r);
     else if (FX_IS("abs2")) *out = sp_poly_abs2(r);
@@ -506,8 +509,6 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     else if (FX_IS("infinite?")) *out = sp_poly_infinite(r);
     else if (FX_IS("bit_length")) *out = sp_box_int(sp_bigint_bit_length(b));
     else if (FX_IS("size")) *out = sp_box_int(sp_bigint_int_size(b));
-    else if (FX_IS("succ") || FX_IS("next")) *out = sp_poly_add(r, sp_box_int(1));
-    else if (FX_IS("pred")) *out = sp_poly_sub(r, sp_box_int(1));
     else if (FX_IS("to_f")) *out = sp_box_float(sp_bigint_to_double(b));
     else if (FX_IS("to_i") || FX_IS("to_int") || FX_IS("ord") || FX_IS("round") || FX_IS("floor") ||
              FX_IS("ceil") || FX_IS("truncate"))
@@ -1232,26 +1233,28 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return 1;
 }
 
-/* slice_before and slice_after, with a pattern or a block, and zip on a Hash, a Range with an end or an
-   Enumerator: the prelude's method of the Array of the elements takes them, and the Array itself takes zip. An
-   Enumerator that has no size (each_line) is read to its end, as the other methods of its kind here. */
-static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
-                              sp_RbVal *out) {
-  const int zip = !strcmp(name, "zip");
-  if (zip ? fx_is_array(recv) : strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
+/* slice_before, slice_after, slice_when and chunk_while on an Enumerable
+   receiver: check Enumerable membership before validating arguments so
+   non-Enumerable receivers raise NoMethodError. */
+static int fx_enum_slice(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out) {
+  if (strcmp(name, "slice_before") && strcmp(name, "slice_after") && strcmp(name, "slice_when") &&
+      strcmp(name, "chunk_while"))
+    return 0;
+  if (!fx_is_a(recv, fx_builtin("Enumerable"))) return 0;
+  return fx_slice_enum(recv, name, argc, argv, blk, out);
+}
+
+/* zip on a Hash, a Range with an end or an Enumerator: the Array of the
+   elements takes it. */
+static int fx_zip_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                            sp_RbVal *out) {
+  if (strcmp(name, "zip") || fx_is_array(recv)) return 0;
   SP_GC_ROOT_RBVAL(recv);
-  sp_RbVal a = recv;
-  /* (a call that its arguments make an error raises it before the receiver is read: the prelude's method of
-     an empty Array answers it) */
-  if (!zip && !fx_is_array(recv) && (blk ? argc != 0 : argc != 1)) {
-    a = sp_box_poly_array(sp_PolyArray_new());
-    SP_GC_ROOT_RBVAL(a);
-    return fx_prelude_call(a, name, argc, argv, blk, out);
-  }
-  if (fx_is_array(recv)) {
-  } else if (fx_is_range(recv) ||
-             (recv.tag == SP_TAG_OBJ && recv.v.p &&
-              (recv.cls_id == SP_BUILTIN_STR_RANGE || recv.cls_id == SP_BUILTIN_OBJ_RANGE))) {
+  sp_RbVal a;
+  if (fx_is_range(recv) ||
+      (recv.tag == SP_TAG_OBJ && recv.v.p &&
+       (recv.cls_id == SP_BUILTIN_STR_RANGE || recv.cls_id == SP_BUILTIN_OBJ_RANGE))) {
     if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
     a = fx_send(recv, "to_a", 0, NULL);
   } else if (fx_is_hash(recv) || (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)) {
@@ -1261,11 +1264,8 @@ static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   }
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
-  if (zip) {
-    *out = fx_send_b(a, name, argc, argv, blk);
-    return 1;
-  }
-  return fx_prelude_call(a, name, argc, argv, blk, out);
+  *out = fx_send_b(a, name, argc, argv, blk);
+  return 1;
 }
 
 /* A method of Enumerable with a block, on a receiver that no builtin of
@@ -1283,7 +1283,8 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   if (fx_is_array(recv)) return 0;
   /* (an Enumerator of these would be over the Array, not over recv) */
   if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
-  if (fx_is_range(recv)) {
+  SP_GC_ROOT_RBVAL(recv);
+  if (fx_is_range(recv) || (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_STR_RANGE && recv.v.p)) {
     if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
   } else if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p) {
     sp_RbVal size = fx_send(recv, "size", 0, NULL);
@@ -1597,7 +1598,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     }
     /* first(n) and take(n) end the walk after n elements, with no call of the block */
     if (!strcmp(name, "first") || !strcmp(name, "take")) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
-    if (fx_slice_via_array(recv, name, argc, argv, blk, out)) return 1;
+    if (fx_enum_slice(recv, name, argc, argv, blk, out)) return 1;
+    if (fx_zip_via_array(recv, name, argc, argv, blk, out)) return 1;
     if (fx_block_via_array(recv, name, argc, argv, blk, out)) return 1;
     /* a method that does not read its block: the call with no block */
     if (fx_block_unused(recv, name, argc)) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
@@ -1615,7 +1617,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_poly_helper(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
   fx_bop_fn fn = fx_bop_find(recv, name, argc, argv);
   if (fn) { *out = fn(recv, argv); fx_bop_mark(); return 1; }
-  if (fx_slice_via_array(recv, name, argc, argv, NULL, out)) return 1;
+  if (fx_enum_slice(recv, name, argc, argv, NULL, out)) return 1;
+  if (fx_zip_via_array(recv, name, argc, argv, NULL, out)) return 1;
   if (fx_enum_via_array(recv, name, argc, argv, out)) return 1;
   return fx_object_core(recv, name, argc, argv, out);
 }
@@ -2004,6 +2007,9 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
     fx_no_method_args(recv, name, argc, argv, FX_MISS_METHOD);
   }
+  /* A send can reach the private initializer, including one that takes a block. */
+  if (!check && !strcmp(name, "initialize") && fx_has_builtin_initialize(recv))
+    return fx_builtin_initialize(recv, argc, argv, blk);
   /* an instance of a subclass of BasicObject has no builtin method of
      Kernel or Object: method_missing, or a NoMethodError */
   if (fx_basic_only(recv, name)) {
@@ -2053,10 +2059,6 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   if (blk && priv && !strcmp(name, "open")) return fx_kernel_open(argc, argv, blk);
   /* loop, by a send or on self; with no block (`&nil`) its Enumerator */
   if (!check && priv && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
-  if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize")) {
-    fx_timesub_init(recv, argc, argv, blk);
-    return recv;
-  }
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize_copy")) {
     if (argc != 1) fx_arity_error(argc, 1, 1, 0);
     fx_timesub_copy_init(recv, argv[0]);
@@ -2289,54 +2291,52 @@ static int fx_kw_exception(sp_RbVal kw) {
   return v.v.b;
 }
 
-/* An argument of Rational(a, b), as codegen converts it (emit_rat_kernel_arg
-   of spinel): a String parses strictly, and any other value converts as
-   sp_poly_kernel_rational_arg converts it. */
-static sp_Rational fx_rational_arg(sp_RbVal v) {
-  if (fx_is_string(v)) return sp_str_to_r_strict(sp_poly_arg_str_chk(v));
-  return sp_poly_kernel_rational_arg(v);
-}
-
-/* The parts of a big Rational: an Integer past sp_int, or one that fits. */
-static sp_Bigint *fx_rational_big(sp_RbVal v) {
-  return v.tag == SP_TAG_BIGINT ? (sp_Bigint *)v.v.p : sp_bigint_new_int(v.v.i);
-}
-
-/* Kernel#Rational. With raise 0 (exception: false), nil, a String that
-   does not parse and a value with no conversion give nil. */
+/* Kernel#Rational. With raise 0 (exception: false), returns nil for nil,
+   an invalid String, a Complex with imaginary part, or an unconvertible
+   value, matching CRuby's Float/String check order before object conversion. */
 static sp_RbVal fx_kernel_rational(int argc, sp_RbVal *argv, int raise) {
   sp_RbVal a = argv[0], b = argc == 2 ? argv[1] : sp_box_int(1);
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
   if (!raise) {
-    if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL || sp_poly_no_rational(a) || sp_poly_no_rational(b))
-      return sp_box_nil();
-    sp_convert_soft = 1;
-    sp_convert_failed = 0;
-    sp_Rational x = fx_rational_arg(a), y = fx_rational_arg(b);
-    sp_convert_soft = 0;
-    return sp_convert_failed ? sp_box_nil() : sp_box_rational(argc == 2 ? sp_rational_div(x, y) : x);
-  }
-  /* an Integer past sp_int makes a big Rational, as a literal of one does */
-  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) {
-    if ((a.tag != SP_TAG_INT && a.tag != SP_TAG_BIGINT) || (b.tag != SP_TAG_INT && b.tag != SP_TAG_BIGINT))
-      fx_gap("Rational of a big Integer and a value that is not an Integer");
-    if (b.tag == SP_TAG_INT && b.v.i == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
-    sp_Bigint *n = fx_rational_big(a);
-    SP_GC_ROOT(n);
-    return sp_box_brat(n, fx_rational_big(b));
-  }
-  if (argc == 1) {
+    if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL) return sp_box_nil();
+    for (int i = 0; i < argc; i++) {
+      sp_RbVal *v = i ? &b : &a;
+      if (v->tag == SP_TAG_FLT && !isfinite(v->v.f))
+        sp_raise_cls("FloatDomainError", isnan(v->v.f) ? "NaN" : v->v.f > 0 ? "Infinity" : "-Infinity");
+      if (fx_is_string(*v)) {
+        sp_convert_soft = 1;
+        sp_convert_failed = 0;
 #ifdef SP_INT_OVERFLOW_MODE_PROMOTE
-    /* a part past sp_int makes a big Rational */
-    if (fx_is_string(a)) return sp_str_to_r_strict_v(sp_poly_arg_str_chk(a));
+        *v = sp_str_to_r_strict_v(sp_poly_arg_str_chk(*v));
 #else
-    if (fx_is_string(a)) return sp_box_rational(sp_str_to_r_strict(sp_poly_arg_str_chk(a)));
+        *v = sp_box_rational(sp_str_to_r_strict(sp_poly_arg_str_chk(*v)));
 #endif
-    /* a Rational is the answer itself */
-    if (sp_poly_is_rational(a)) return a;
-    return sp_box_rational(sp_poly_kernel_rational1(a));
+        sp_convert_soft = 0;
+        if (sp_convert_failed) return sp_box_nil();
+      } else if (argc == 2 && sp_poly_is_user_obj(*v) && v->v.p) {
+        *v = sp_kernel_rational_obj_step(*v, 0);
+      }
+    }
+    for (int i = 0; i < argc; i++) {
+      sp_RbVal *v = i ? &b : &a;
+      if (sp_poly_is_user_obj(*v) && v->v.p) {
+        if (argc == 2) {
+          *v = sp_kernel_rational_obj_step(*v, 2);
+          if (sp_poly_is_user_obj(*v)) return sp_box_nil();
+        } else {
+          *v = sp_kernel_rational1_obj_v_m(*v, 2, SP_OV_MODE);
+          if (v->tag == SP_TAG_NIL) return sp_box_nil();
+        }
+      } else if (sp_poly_no_rational(*v)) {
+        return sp_box_nil();
+      } else if (v->tag == SP_TAG_OBJ && v->cls_id == SP_BUILTIN_COMPLEX && v->v.p &&
+                 sp_complex_im_f(*(sp_Complex *)v->v.p) != 0.0) {
+        return sp_box_nil();
+      }
+    }
   }
-  sp_Rational x = fx_rational_arg(a);
-  return sp_box_rational(sp_rational_div(x, fx_rational_arg(b)));
+  return sp_poly_kernel_rational_v(a, b, argc, 1);
 }
 
 /* Kernel methods. Answers 1 and sets *out when it handles the call. */

@@ -1,0 +1,142 @@
+o_list| NotImplementedError FxCopies.o_list takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_hash| NotImplementedError FxCopies.o_hash takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_ivar| NotImplementedError FxCopies.o_ivar takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_cvar| NotImplementedError FxCopies.o_cvar takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_glob| NotImplementedError FxCopies.o_glob takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_yield| NotImplementedError FxCopies.o_yield takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_proc| NotImplementedError FxCopies.o_proc takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_lam| NotImplementedError FxCopies.o_lam takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_struct| NotImplementedError FxCopies.o_struct takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_obj| NotImplementedError FxCopies.o_obj takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_raise| NotImplementedError FxCopies.o_raise takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_thread| NotImplementedError FxCopies.o_thread takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_thread2| NotImplementedError FxCopies.o_thread2 takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_fiber| NotImplementedError FxCopies.o_fiber takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_push| NotImplementedError FxCopies.o_push takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_dup| NotImplementedError FxCopies.o_dup takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_enum| NotImplementedError FxCopies.o_enum takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_blk| NotImplementedError FxCopies.o_blk takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_via| NotImplementedError FxCopies.o_via takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_via2| NotImplementedError FxCopies.o_via2 takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_opt| NotImplementedError FxCopies.o_opt takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+o_kw| NotImplementedError FxCopies.o_kw takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+i_size| [Integer, 2]
+i_each| [Integer, 3]
+i_map| [Array, [2, 3]]
+i_local| [Integer, 1]
+i_via| [Integer, 5]
+i_plus| [Array, [1, 2, 3]]
+i_rplus| [Array, [3, 1, 2]]
+i_eq| [TrueClass, true]
+i_req| [TrueClass, true]
+i_str| [String, "[1, 2]!"]
+i_cond| [Integer, 1]
+i_if| [Integer, 1]
+i_blk| [Array, [2, 3]]
+i_blk2| [Integer, 2]
+i_splat| [Array, [1, 2, 9]]
+i_while| [Integer, 1]
+i_ewi| [Array, [0, 2]]
+i_slice| [Array, [[1], [2]]]
+i_to_a| [Array, [[1, 2], 1]]
+i_for| [Integer, 3]
+i_opt| [Integer, 2]
+o_rest| [Stack, [1, 2]]
+i_rest| 3
+i_kw| 2
+r_same| [[Stack, [1, 2]], true]
+r_push| [[Stack, [1, 2, 3]], true]
+r_changed| [[Stack, [1, 2, 3]], true]
+r_ret| [[Stack, [1, 2]], true]
+r_other| [[Array, [8]], false]
+r_via| [[Stack, [1, 2, 3]], true]
+r_via2| [[Integer, 1], false]
+r_rescue| [[Stack, [1, 2, 5]], true]
+r_bang| [[Stack, [2, 3]], true]
+r_uniq| [[NilClass, nil], false]
+r_opt| [[Stack, [1, 2]], true]
+r_to_a| [[Array, [1, 2]], false]
+back| [Stack, [1, 2, 3]]
+or| [[Stack, [1, 2]], [Array, [0]]]
+nil| [true, [1, 2, 4]]
+nil2| nil
+two| [true, [1, 2, 6, 7]]
+two2| [true, [1, 2, 6]]
+frozen| [Stack, [1, 2]]
+frozen2| [:frozen, 2]
+yield| [true, [1, 2, 1]]
+yield2| NotImplementedError an object of Stack changed while a compiled method changed its copy of it: give the method a plain Array (to_a)
+r_kw| NotImplementedError FxCopies.r_kw takes a copy of an object of Stack, and can keep it or hand it on as a plain Array, with no class Stack: give it a plain Array (to_a)
+h_same| [[Conf, {a: 1}], true]
+h_put| [[Conf, {a: 1, b: 2}], true, {a: 1, b: 2}]
+h_list| NotImplementedError FxCopies.h_list takes a copy of an object of Conf, and can keep it or hand it on as a plain Hash, with no class Conf: give it a plain Hash (to_h)
+h_len| 1
+h_to_h| [Hash, {a: 1}]
+h_adv| [Hash, {a: 1}]
+a_adv| [Array, [1, 2]]
+m_list| [Stack, [1, "a"]]
+plain| [[Array, [1, 2]], [Integer, 1], [1, 3], [1, 2]]
+plainh| [[{a: 1}], {a: 1, b: 2}]
+Sized i_size| 2
+Sized i_each| 3
+Sized i_map| [2, 3]
+Sized i_local| NotImplementedError FxCopies.i_local takes a copy of an object of Sized, and can run Array#first on it, not Sized#first of the script: give the method of the script another name
+Sized i_via| 5
+Sized i_plus| [1, 2, 3]
+Sized i_eq| true
+Sized i_blk| NotImplementedError FxCopies.i_blk takes a copy of an object of Sized, and can run Array#first on it, not Sized#first of the script: give the method of the script another name
+Sized i_splat| [1, 2, 9]
+Sized r_same| [1, 2]
+Sized r_push| [1, 2, 3]
+Keyed h_same| Keyed
+Keyed h_put| Keyed
+Keyed h_len| Integer
+Walked i_each| NotImplementedError FxCopies.i_each takes a copy of an object of Walked, and can run Array#each on it, not Walked#each of the script: give the method of the script another name
+Walked i_map| [2, 3]
+Walked i_slice| NotImplementedError FxCopies.i_slice takes a copy of an object of Walked, and can run Array#each on it, not Walked#each of the script: give the method of the script another name
+Walked i_ewi| NotImplementedError FxCopies.i_ewi takes a copy of an object of Walked, and can run Array#each on it, not Walked#each of the script: give the method of the script another name
+Walked i_for| NotImplementedError FxCopies.i_for takes a copy of an object of Walked, and can run Array#each on it, not Walked#each of the script: give the method of the script another name
+Walked i_size| 2
+Name answered| 2
+Long answered| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name changed| 3
+Long changed| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name chosen| 2
+Long chosen| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name direct| 2
+Long direct| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name either| 2
+Long either| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name element| 2
+Long element| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name field| 2
+Long field| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name held| 2
+Long held| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name interpolated| 2
+Long interpolated| 2
+Name joined| 3
+Long joined| 3
+Name kept| ["ab"]
+Long kept| ["ab"]
+Name largest| 2
+Long largest| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name member| 2
+Long member| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name passed| 2
+Long passed| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name replaced| 2
+Long replaced| 2
+Name rescued| 2
+Long rescued| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name same| "ab"
+Long same| "ab"
+Name text| 2
+Long text| 2
+Name threaded| 2
+Long threaded| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name upper| "AB"
+Long upper| "AB"
+Name yielded| 2
+Long yielded| NotImplementedError compiled code runs String#size on an object of Long, not Long#size of the script: give the method of the script another name
+Name kept| [Name, "a"]

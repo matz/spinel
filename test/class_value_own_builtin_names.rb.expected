@@ -1,0 +1,79 @@
+shelf
+String
+String
+:own_class
+:own_itself
+own display 
+:own_frozen
+:own_freeze
+:own_nil
+:own_ancestors
+:own_included
+[:OWN]
+[:@@own]
+[:own_method, false]
+[:own_is_a, Class]
+"own LIMIT"
+:own_eql
+crate
+Integer
+Integer
+Class
+Crate
+Crate
+false
+Crate
+false
+Crate
+Kernel
+[:LIMIT]
+[:@@made]
+[:tag]
+true
+3
+true
+rack
+Integer
+Integer
+Module
+Rack
+Rack
+false
+Rack
+false
+Rack
+nil
+[:LIMIT]
+[]
+[]
+false
+5
+false
+shelf
+String
+String
+:own_class
+:own_itself
+own display 
+:own_frozen
+:own_freeze
+:own_nil
+:own_ancestors
+:own_included
+[:OWN]
+[:@@own]
+[:own_method, false]
+[:own_is_a, Class]
+"own LIMIT"
+:own_eql
+[:own_itself, :own_frozen, :own_nil, :own_class, [:own_is_a, Integer]]
+[Crate, true, false, Class, false]
+[7, true, false, Integer, true]
+["s", false, false, String, false]
+[nil, true, true, NilClass, false]
+"own hash"
+[:own_itself, :own_frozen, :own_class, :own_nil]
+[:own_itself, :own_frozen, :own_class, :own_nil]
+private method 'display' called for class Chest
+Crate
+[:from_listed]

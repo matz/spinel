@@ -1,0 +1,1 @@
+RangeCmp.append_features is not run for a mixin in a block of Class.new or Struct.new; mix RangeCmp in a class body

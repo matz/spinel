@@ -1,0 +1,57 @@
+[:bag, [1]]
+[:bag, []]
+[:bag, [2]]
+[:bag, []]
+[:bag, []]
+[:bag, []]
+[:bag, []]
+[:bag, [3]]
+[:bag, [4]]
+[:bag, []]
+[:bag, []]
+[:bag, [1]]
+[:bag, []]
+[:bag, []]
+[:bag, [3]]
+[:bag, []]
+no block
+10
+3
+4
+[3, 3, 4]
+[3, 4]
+[3, 4]
+3
+{3 => 4}
+Enumerator
+Enumerator
+an argument, no block
+20
+[3]
+[4, 3]
+2
+1
+a block
+20
+4
+3
+[4, 3, 3]
+[4, 3]
+[3]
+2
+1
+{3 => 6, 4 => 8}
+{false => [3, 3], true => [4]}
+[[4], [3, 3]]
+an argument and a block
+30
+a named method
+10
+20
+[3, 4]
+[:bag, []]
+[:bag, [10]]
+[:bag, []]
+14
+24
+[3]

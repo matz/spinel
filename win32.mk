@@ -102,7 +102,7 @@ TEST_SKIP += packages/tmpdir/test/tmpdir_expand_usable.rb packages/tmpdir/test/t
 TEST_SKIP += packages/tmpdir/test/tmpdir_expand.rb
 TEST_SKIP += test/file_expand_path.rb test/file_surface_extended.rb test/implicit_conversion_protocol.rb
 TEST_SKIP += test/ffi_header_declared_extern.rb test/handle_nil_equality.rb
-TEST_SKIP += test/process_spawn_failure_names_path.rb test/process_spawn_file_redirect.rb
+TEST_SKIP += test/process_spawn_failure_names_path.rb test/process_spawn_file_redirect.rb test/system_redir_errno_and_status.rb
 TEST_SKIP += test/process_spawn_splat_and_pair.rb test/std_stream_stat.rb
 # the user database knows the current user alone, as uid 0, and no group
 TEST_SKIP += packages/etc/test/etc_each.rb packages/etc/test/etc_getgr.rb packages/etc/test/etc_getpw.rb
@@ -112,6 +112,9 @@ TEST_SKIP += packages/etc/test/etc_sysconf.rb
 TEST_SKIP += test/file_expand_path_user.rb
 # Process.daemon and a real fork are unavailable on native Windows.
 TEST_SKIP += test/process_daemon.rb test/fork_hook.rb test/module_fn_marshal_daemon_encoding.rb
+TEST_SKIP += test/io_fcntl_lock_wait_trap.rb
+# fcntl and ioctl are POSIX's
+TEST_SKIP += test/io_advise_fcntl_arguments.rb test/io_descriptor_splat.rb
 # no pty package (PLATFORM_NO_PKG_OBJS above)
 TEST_SKIP += $(wildcard packages/pty/test/*.rb)
 # no getifaddrs: Socket.ip_address_list raises ENOSYS; a struct linger is two

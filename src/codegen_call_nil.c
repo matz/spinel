@@ -4,6 +4,7 @@
    answer (CN_ANSWER: emit_nil_answer_call, emit_nil_program_call).
    Moved from codegen_call.c unchanged. */
 
+#define SP_CODEGEN_ALLOW_SETTLED
 #include "codegen_internal.h"
 #include "sp_strtab.h"
 #include "order_plan.h"
@@ -970,57 +971,6 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* NilClass and the receiver's class meet at the same result slot. A
-   String method can fill either a handle or a read of its bytes. */
-static int nil_method_result_fits(Scope *s, Repr want) {
-  if (method_is_void(s) || s->ret == TY_NIL)
-    return want.kind == RK_PTR || want.as_ty == TY_NIL;
-  return repr_method_ret_ty(s) == want.as_ty;
-}
-
-/* See call_plan.h. */
-int cplan_nil_object_answer_fits(Compiler *c, int id, int mi) {
-  Scope *s = &c->scopes[mi];
-  Repr want = repr_of(c, id);
-  if (want.kind == RK_BOXED) return !s->yields;
-  /* (an Integer or a Float is held one way where it may be nil and another where not) */
-  return !s->yields && nil_method_result_fits(s, want) &&
-         (!oint_kind(want.as_ty) || !method_ret_is_oint(s) == !repr_opt_producer(c, id));
-}
-
-/* Has the answer of nil's method for call id (cplan_nil_lookup)
-   the call's type: its own, or a boxed slot's, or nil where the call's
-   slot holds a nil (a pointer, or a nil)? An Object method's arm converts
-   its answer itself (emit_call_reopen_arms). */
-int cplan_nil_program_served(Compiler *c, int id) {
-  /* (a method closed to the call raises NoMethodError, with the call's
-     type's placeholder) */
-  if (cplan_nil_closed_method(c, id, cplan_call_name(c->nt, id), NULL) >= 0) {
-    /* (a pointer's NULL, a scalar's 0 or a box's nil: not a by-value struct
-       or an Integer that may be nil, whose placeholder is not written here) */
-    Repr w = repr_of(c, id);
-    if (w.kind == RK_BOXED || w.kind == RK_PTR || w.as_ty == TY_UNKNOWN ||
-        (w.kind == RK_SCALAR && !(oint_kind(w.as_ty) && repr_opt_producer(c, id))))
-      return 1;
-  }
-  CplanNilLookup nl = cplan_nil_lookup(c, id, cplan_call_name(c->nt, id));
-  if (nl.owner != CNL_NILCLASS && nl.owner != CNL_OBJECT) return 0;
-  int mi = nl.mi;
-  if (nl.owner != CNL_NILCLASS) return 1;
-  Repr want = repr_of(c, id);
-  if (want.kind == RK_BOXED) return 1;
-  /* a call whose other arm raises (the receiver's class has no method of
-     the name) has no type of its own, and is rendered boxed as the raise
-     is: nil's answer goes boxed beside it */
-  if (want.as_ty == TY_UNKNOWN) return 1;
-  /* (an Integer method of the program's is held boxed under
-     --int-overflow=promote, its Integer-or-Bignum: unboxed into the call's
-     Integer, as a Queue's size beside NilClass#size) */
-  if (g_promote_mode && want.kind == RK_SCALAR && want.as_ty == TY_INT &&
-      repr_method_ret_ty(&c->scopes[mi]) == TY_POLY) return 1;
-  return nil_method_result_fits(&c->scopes[mi], want);
-}
-
 /* A nil arm ending in a comma expression still needs the pointer type of
    the String arm. A void pointer would erase its handle before boxing. */
 static const char *nil_method_zero(Compiler *c, int id, Repr want) {
@@ -1039,7 +989,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   int r = nt_ref(nt, id, "receiver");
   int nilcls = 0;
   /* (the non-nil arm of a nil split: no choice on the receiver, whose two == may differ in type) */
-  if (nt_int(nt, id, "nil_split_kept", 0) && sp_streq(cplan_call_name(nt, id), "==")) return 0;
+  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) && sp_streq(cplan_call_name(nt, id), "==")) return 0;
   /* a private or protected method of nil's that is closed to the call (one
      at the top level, on Kernel or on BasicObject too) is no answer for a
      call with an explicit receiver (this one has a variable's): CRuby's
@@ -1196,7 +1146,7 @@ static int onum_nil_program_method(Compiler *c, int id, int *rn, const char **nm
   }
   if (r < 0 || !name || nt_kind(nt, r) != NK_LocalVariableReadNode) return -1;
   /* (the non-nil arm of a nil split, desugar_nilable_object_nil_methods: its receiver is not nil) */
-  if (nt_int(nt, id, "nil_split_kept", 0)) return -1;
+  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT)) return -1;
   TyKind rt = repr_as_ty(c, r);
   /* (a rewritten call's boxed receiver can have widened past the number
      the copy serves: the copy's container says which it is) */

@@ -1,0 +1,21 @@
+word a 2
+fail2 a 2
+raise TypeError
+fail TypeError
+three 1 2 3
+three 1 2 0
+{k: 1}
+{k: 1}
+{a: 1}
+TypeError
+word k 3
+rest k {arg: 3}
+wrong number of arguments (given 2, expected 1)
+only 4
+k
+{arg: 3}
+"k"
+{arg: 3}
+{arg: 3}
+{arg: 3}
+TypeError

@@ -1,0 +1,16 @@
+"super: no superclass method 'i' for an instance of K"
+"super: no superclass method 'c' for class K"
+"super: no superclass method 'i' for an instance of S"
+"super: no superclass method 'c' for class S"
+[:t, :i, [1]]
+[:tc, :c, [2]]
+"super: no superclass method 'i' for an instance of U"
+"super: no superclass method 'c' for class U"
+"super: no superclass method 'i' for an instance of K"
+"super: no superclass method 'c' for class K"
+[:late, :i, [1]]
+[:latec, S, :c, [2]]
+[:t, :i, [1]]
+[:tc, :c, [2]]
+[:late, :i, [1]]
+[:latec, U, :c, [2]]

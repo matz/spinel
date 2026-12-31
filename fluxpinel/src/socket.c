@@ -50,6 +50,35 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     a = sp_addrinfo_new(sp_poly_arg_str_chk(argv[0]), 0, 0, 0);
   } else if (FX_IS("unix") && argc == 1) {
     a = sp_addrinfo_new(sp_poly_arg_str_chk(argv[0]), 0, sp_sock_const("SOCK_STREAM"), 1);
+  } else if (FX_IS("getaddrinfo") && argc >= 2) {
+    /* The runtime resolver has no deadline. */
+    if (fx_is_kwargs(argv[argc - 1])) {
+      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[--argc]);
+      for (sp_int i = 0; i < SP_HLEN(h); i++) {
+        sp_RbVal key = h->keys[h->order[i]];
+        if (key.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)key.v.i), "timeout"))
+          sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(key)));
+        if (h->vals[h->order[i]].tag != SP_TAG_NIL) fx_gap("Addrinfo.getaddrinfo with a timeout");
+      }
+    }
+    if (argc < 2 || argc > 6) fx_arity_error(argc, 2, 4, 0);
+    const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(host);
+    sp_RbVal hint[4];
+    for (int i = 0; i < 4; i++) hint[i] = i + 2 < argc ? argv[i + 2] : sp_box_nil();
+    /* a service name is looked up for the socket type asked for; the lookup can wait */
+    sp_int st = hint[1].tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(hint[1], 0);
+    sp_int port = 0;
+    if (argv[1].tag != SP_TAG_NIL) FX_UNLOCKED(port = sp_sock_port_arg_st(argv[1], st));
+    sp_PolyArray *list;
+    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
+    *out = sp_box_poly_array(list);
+    return 1;
+  } else if (FX_IS("new") && argc >= 1 && argc <= 4) {
+    /* Addrinfo.new(sockaddr[, family[, socktype[, protocol]]]): a packed sockaddr or an address array */
+    sp_RbVal v[4];
+    for (int i = 0; i < 4; i++) v[i] = i < argc ? argv[i] : sp_box_nil();
+    FX_UNLOCKED_ROOT(a = sp_addrinfo_from(v[0], v[1], v[2], v[3]), SP_GC_ROOT(a));
   } else {
     return 0;
   }
@@ -177,11 +206,13 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && !strcmp(cn, "TCPSocket") &&
              (argc == 2 || (argc == 3 && fx_is_kwhash(argv[2])))) {
     const char *host = sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(host);
     sp_int port = sp_poly_arg_int_chk(argv[1]);
     if (argc == 3) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[2]);
       sp_RbVal tv = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("connect_timeout")));
-      sp_float secs = tv.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(tv);
+      sp_float secs = tv.tag == SP_TAG_NIL ? -SP_FLT(1.0) : fx_time_interval(tv, 0);
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_timeout(host, port, secs), SP_GC_ROOT(f));
     } else {
       FX_UNLOCKED_ROOT(f = sp_sock_tcp_client(host, port), SP_GC_ROOT(f));
@@ -191,7 +222,7 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && !strcmp(cn, "UNIXSocket") && argc == 1) {
     FX_UNLOCKED_ROOT(f = sp_sock_unix_connect(sp_poly_arg_str_chk(argv[0])), SP_GC_ROOT(f));
   } else if (is_new && !strcmp(cn, "UDPSocket") && argc <= 1) {
-    f = sp_sock_udp_new(argc == 1 ? sp_sock_family_arg(argv[0], 1) : 0);
+    f = sp_sock_udp_new(argc == 1 ? sp_sock_family_arg(argv[0], 1) : sp_sock_const("AF_INET"));
   } else if (is_new && !strcmp(cn, "Socket") && argc >= 2 && argc <= 3) {
     f = sp_sock_new(sp_sock_family_arg(argv[0], 1), sp_sock_family_arg(argv[1], 0),
                     argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0);
@@ -304,11 +335,17 @@ static int fx_sock_core(sp_File *f, const char *name, int argc, sp_RbVal *argv, 
     *out = sp_box_int(sp_sock_shutdown(f, argc == 1 ? sp_poly_arg_int_chk(argv[0]) : 2));
     return 1;
   }
-  if (FX_IS("recv") && argc == 1) {
-    const char *s;
-    sp_int len = sp_poly_arg_int_chk(argv[0]);
-    FX_UNLOCKED_ROOT(s = sp_sock_recv(f, len), SP_GC_ROOT_STR(s));
-    *out = sp_box_str_new(s);
+  if ((FX_IS("recv") || FX_IS("recvfrom")) && (argc == 1 || argc == 2)) {
+    sp_int len = sp_poly_arg_int_chk(argv[0]), flags = argc == 2 ? sp_poly_arg_int_chk(argv[1]) : 0;
+    if (FX_IS("recvfrom")) {
+      sp_PolyArray *pair;
+      FX_UNLOCKED_ROOT(pair = sp_sock_recvfrom_flags(f, len, flags), SP_GC_ROOT(pair));
+      *out = sp_box_poly_array(pair);
+    } else {
+      const char *s;
+      FX_UNLOCKED_ROOT(s = sp_sock_recv_flags(f, len, flags), SP_GC_ROOT_STR(s));
+      *out = sp_box_str_new(s);
+    }
     return 1;
   }
   /* send(msg, flags) and send(msg, flags, host, port): the bytes sent;

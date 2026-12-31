@@ -223,6 +223,7 @@ static double sp_io_deadline(sp_File *f) {
 static void sp_File_fin(void *p) {
   sp_File *f = (sp_File *)p;
   free(f->rbuf); f->rbuf = NULL;   /* still there only on a handle never closed (sp_io_rbuf_release) */
+  free(f->wbuf); f->wbuf = NULL; f->wlen = 0;
   if (!f->fp || f->closed) return;   /* closed: the FILE is the shared sentinel */
   if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
@@ -345,9 +346,10 @@ static void sp_sock_raise_if_unresolved(const char *what) {
    socket takes it when it is made, and keeps its own copy after that */
 sp_bool sp_sock_dnrl_default = 1;
 
-/* Counts child-spawn handoffs (sp_process_give_blocking) that may have
-   given a newly created IO.pipe write end to a child blocking. */
-static unsigned int sp_io_child_fds_gen;
+/* Counts external descriptor handoffs (spawn, fork, SCM_RIGHTS) that may
+   have shared a descriptor's open file description with another process.
+   Starts at 1 so 0 marks handles whose open file may already be shared. */
+static unsigned int sp_io_child_fds_gen = 1u;
 /* Counts every event (child spawn, fcntl F_SETFL clear, ioctl FIONBIO,
    fluxpinel exec) that may have cleared O_NONBLOCK on a descriptor. A handle
    that cached its O_NONBLOCK flag under an older count asks again. */
@@ -442,11 +444,24 @@ static inline int sp_io_wnb_is_nb(const sp_File *f) {
   return SP_WNB_STATE(SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE)) == 1u;
 }
 
+/* True while this process created the handle's open file description and
+   no spawn, fork, or SCM_RIGHTS send has occurred since. When false,
+   another process may clear O_NONBLOCK asynchronously without bumping
+   sp_io_nb_clear_gen, so the wnb_gen cache must not be trusted. */
+static inline int sp_io_fd_exclusive(const sp_File *f) {
+  unsigned int wg = f->wown_gen;
+  return wg != 0u && wg == SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+}
+
 /* A handle with own_buf: whether its descriptor is O_NONBLOCK. Caller holds a
    reader stripe (sp_io_nb_rdlock), so neither a concurrent writer (sp_process_give_blocking,
    fcntl F_SETFL, ioctl FIONBIO) nor a transient sp_io_nb_begin/end toggle can
    change O_NONBLOCK or sp_io_nb_clear_gen during the probe. */
 static int sp_io_own_nb_locked(sp_File *f, int fd) {
+  if (!sp_io_fd_exclusive(f)) {
+    int fl = fcntl(fd, F_GETFL);
+    return fl >= 0 && (fl & O_NONBLOCK) != 0;
+  }
   unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
   unsigned int v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
   unsigned int st = SP_WNB_STATE(v);
@@ -463,11 +478,13 @@ static int sp_io_own_nb_locked(sp_File *f, int fd) {
    read the packed atomic cache without locking, and misses take a stripe so
    probing and publishing are synchronized with flag writers. */
 static int sp_io_own_nb(sp_File *f, int fd) {
-  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
-  unsigned int v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
-  unsigned int st = SP_WNB_STATE(v);
-  if (st == 1u && SP_WNB_GEN(v) == gen) return 1;
-  if (st == 2u) return 0;
+  if (sp_io_fd_exclusive(f)) {
+    unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
+    unsigned int v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
+    unsigned int st = SP_WNB_STATE(v);
+    if (st == 1u && SP_WNB_GEN(v) == gen) return 1;
+    if (st == 2u) return 0;
+  }
 #ifdef SP_THREADS
   int stripe = sp_io_nb_rdlock();
 #endif
@@ -544,10 +561,12 @@ sp_File *sp_io_pipe_writer(int fd) {
 sp_File *sp_io_pipe_reader(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("r"));
   if (!f || sp_io_stdio_forced()) return f;
+  unsigned int cgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
   unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
   int fl = fcntl(fd, F_GETFL);
   if (fl < 0 || (!(fl & O_NONBLOCK) && fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0)) return f;
   f->own_buf = SP_OWN_PIPE;
+  f->wown_gen = cgen;
   SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, 1), __ATOMIC_RELEASE);
   return f;
 }
@@ -573,6 +592,7 @@ static sp_File *sp_io_fdopen_sock_try(int fd, const char *kind, int owns_fd) {SP
     if (owns_fd) close(fd);
     return NULL;
   }
+  unsigned int cgen = owns_fd ? SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE) : 0u;
   unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
   int nb_ok = 0;
   {
@@ -588,6 +608,7 @@ static sp_File *sp_io_fdopen_sock_try(int fd, const char *kind, int owns_fd) {SP
   f->is_sock = 1; f->rev_lookup = !sp_sock_dnrl_default;
   if (own) {
     f->own_buf = SP_OWN_SOCK; f->wstream = 1;
+    f->wown_gen = cgen;
     SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, nb_ok ? 1 : 2), __ATOMIC_RELEASE);
   }
   return f;
@@ -670,11 +691,13 @@ static FILE *sp_io_use(sp_File *f) {
   return fp;
 }
 static void sp_io_rbuf_release(sp_File *f);
+static void sp_io_wbuf_release(sp_File *f);
 /* Release the FILE of a closed handle: from here on the handle carries the
    /dev/null sentinel (see sp_File.closed). */
 static int sp_io_retire(sp_File *f) {
   FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
   sp_io_rbuf_release(f);
+  sp_io_wbuf_release(f);
   /* a handle whose stream a failed freopen took already carries the
      sentinel (sp_File_reopen), released last by an accept parked on it:
      there is nothing left to release */
@@ -761,7 +784,9 @@ static int sp_io_read_locks(sp_File *f) {
   return holds;
 }
 
-static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+#define SP_IO_TIMED_OUT "Blocking operation timed out!"
+#define SP_SOCK_TIMED_OUT "Timed out waiting for IO to become readable!"
+static void sp_io_wait_deadline_as(sp_File *f, short events, double deadline, const char *timed_out) {
   SP_GC_ROOT(f);
   int fd = fileno(sp_io_use(f));
   sp_io_unuse(f);
@@ -775,14 +800,14 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
       sp_file_raise_errno("poll", "");
     double remaining = deadline < 0.0 ? -1.0 : deadline - sp_io_monotonic();
     if (deadline >= 0.0 && remaining <= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #ifdef SP_THREADS
     extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
     ready = sp_sched_wait_io_timeout_unless(fd, events, remaining, &f->closed);
     if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
       sp_raise_cls("IOError", "stream closed in another thread");
     if (!ready && deadline >= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #else
     extern void sp_Thread_pass(void);
     p.revents = 0;
@@ -790,6 +815,9 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
     sp_Thread_pass();
 #endif
   }
+}
+static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+  sp_io_wait_deadline_as(f, events, deadline, SP_IO_TIMED_OUT);
 }
 
 static void sp_io_write_wait(sp_File *f, double deadline) {
@@ -972,10 +1000,58 @@ static inline void sp_io_rlock(sp_File *f) {
   while (!SP_ATOMIC_CAS(&f->rlock, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { z = 0; SP_CPU_RELAX(); }
 }
 static inline void sp_io_runlock(sp_File *f) { SP_ATOMIC_STORE(&f->rlock, 0, __ATOMIC_RELEASE); }
+static inline void sp_io_wlock(sp_File *f) {
+  unsigned char z = 0;
+  while (!SP_ATOMIC_CAS(&f->wlock, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { z = 0; SP_CPU_RELAX(); }
+}
+static inline void sp_io_wunlock(sp_File *f) { SP_ATOMIC_STORE(&f->wlock, 0, __ATOMIC_RELEASE); }
 #else
 static inline void sp_io_rlock(sp_File *f) { (void)f; }
 static inline void sp_io_runlock(sp_File *f) { (void)f; }
+static inline void sp_io_wlock(sp_File *f) { (void)f; }
+static inline void sp_io_wunlock(sp_File *f) { (void)f; }
 #endif
+
+static void sp_io_wbuf_release(sp_File *f) {
+  sp_io_wlock(f);
+  char *wb = f->wbuf;
+  f->wbuf = NULL;
+  SP_ATOMIC_STORE(&f->wlen, 0, __ATOMIC_RELEASE);
+  sp_io_wunlock(f);
+  free(wb);
+}
+static char *sp_io_wbuf_take(sp_File *f, size_t *len_out) {
+  sp_io_wlock(f);
+  char *wb = f->wbuf;
+  size_t len = f->wlen;
+  f->wbuf = NULL;
+  SP_ATOMIC_STORE(&f->wlen, 0, __ATOMIC_RELEASE);
+  sp_io_wunlock(f);
+  *len_out = len;
+  return wb;
+}
+static void sp_io_wbuf_prepend(sp_File *f, const char *s, size_t n) {
+  if (!n) return;
+  sp_io_wlock(f);
+  size_t old = f->wlen;
+  if (n > SIZE_MAX - old) {
+    sp_io_wunlock(f);
+    sp_oom_die();
+  }
+  char *nb = (char *)malloc(n + old);
+  if (!nb) {
+    sp_io_wunlock(f);
+    sp_oom_die();
+  }
+  memcpy(nb, s, n);
+  if (old) {
+    memcpy(nb + n, f->wbuf, old);
+    free(f->wbuf);
+  }
+  f->wbuf = nb;
+  SP_ATOMIC_STORE(&f->wlen, n + old, __ATOMIC_RELEASE);
+  sp_io_wunlock(f);
+}
 
 /* Free rbuf with the handle's stream: the collector does not count it, so
    left to the finalizer the buffers of closed handles pile up between
@@ -1012,6 +1088,12 @@ static void sp_io_rbuf_park(sp_File *f, int fd) {
 #endif
   /* woken by a close from another thread: as sp_io_wait_readable */
   if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
+}
+
+static void sp_io_rbuf_fill_wait(sp_File *f, int fd, int timed) {
+  if (timed && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)))
+    sp_io_wait_deadline(f, POLLIN, sp_io_deadline(f));
+  else sp_io_rbuf_park(f, fd);
 }
 
 /* One read of a handle with own_buf, which answers EAGAIN rather than
@@ -1059,13 +1141,14 @@ SP_NORETURN static void sp_io_raise_read_errno(const char *sock_call) {
    buffer means more were waiting only when the read had the whole space. */
 static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {SP_GC_ROOT(f);
   int parked = 0;   /* this fill has parked */
+  int timed = !sock_call && !limit;   /* readpartial waits past IO#timeout. */
   for (;;) {
     FILE *fp = sp_io_use(f);
     int fd = fileno(fp);
     if (!parked && f->park_first && !sp_io_pending(f)) {
       if (++f->park_first_run < 16) {
         sp_io_unuse(f);
-        sp_io_rbuf_park(f, fd);
+        sp_io_rbuf_fill_wait(f, fd, timed);
         parked = 1;
         continue;
       }
@@ -1097,7 +1180,7 @@ static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    sp_io_rbuf_fill_wait(f, fd, timed);
     parked = 1;
   }
 }
@@ -1575,7 +1658,8 @@ void sp_io_nb_flags_cleared(void) {
 }
 
 void sp_io_child_fds_given(void) {
-  SP_ATOMIC_FETCH_ADD(&sp_io_child_fds_gen, 1u, __ATOMIC_RELEASE);
+  unsigned int prev = SP_ATOMIC_FETCH_ADD(&sp_io_child_fds_gen, 1u, __ATOMIC_RELEASE);
+  if (prev + 1u == 0u) SP_ATOMIC_FETCH_ADD(&sp_io_child_fds_gen, 1u, __ATOMIC_RELEASE);
   SP_ATOMIC_FETCH_ADD(&sp_io_nb_clear_gen, 1u, __ATOMIC_RELEASE);
 }
 
@@ -1586,6 +1670,7 @@ void sp_io_child_fds_given(void) {
    flags, and its writes poll for room and take at most PIPE_BUF at a time.
    Asked again after each park: a #reopen meanwhile clears the state. */
 static int sp_io_pipe_write_nb(sp_File *f, int fd) {
+  if (!sp_io_fd_exclusive(f)) return sp_io_own_nb(f, fd);
   unsigned int clear_gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
   unsigned int v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
   unsigned int st = SP_WNB_STATE(v);
@@ -1594,7 +1679,7 @@ static int sp_io_pipe_write_nb(sp_File *f, int fd) {
   if (!st) {
     /* (not once a child may have been given it since it was made: the
        child takes it blocking, and the flag would be set under it) */
-    int own = f->wown && f->wown_gen == SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+    int own = f->wown && sp_io_fd_exclusive(f);
     if (own) sp_io_nb_lock();
 #ifdef SP_THREADS
     int stripe = own ? -1 : sp_io_nb_rdlock();
@@ -1603,10 +1688,11 @@ static int sp_io_pipe_write_nb(sp_File *f, int fd) {
     v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
     st = SP_WNB_STATE(v);
     if (!st) {
-      int ok_own = own && f->wown_gen == SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+      int ok_own = own && sp_io_fd_exclusive(f);
       int fl = fcntl(fd, F_GETFL);
       unsigned int nst = (fl >= 0 && (fl & O_NONBLOCK ? 1 : ok_own && fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0)) ? 1u : 2u;
-      SP_ATOMIC_CAS(&f->wnb_gen, &v, SP_WNB_PACK(clear_gen, nst), 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+      if (ok_own || nst == 2u)
+        SP_ATOMIC_CAS(&f->wnb_gen, &v, SP_WNB_PACK(clear_gen, nst), 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
       st = nst;
     }
     if (own) sp_io_nb_unlock();
@@ -1768,7 +1854,7 @@ sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length) 
 }
 #endif
 
-static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *op) {
+static sp_int sp_sock_write_tracked(sp_File *f, const char *s, size_t n, const char *op, size_t *sent_out) {
   double deadline = n ? sp_io_deadline(f) : -1.0;
   /* the descriptor under a use (sp_io_use), let go only across the parks */
   int fd = fileno(sp_io_use(f));
@@ -1859,11 +1945,13 @@ static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *
       sp_file_raise_errno(op, name);
     }
     off += (size_t)put;
+    if (sent_out) *sent_out = off;
     if (put > 0 && off < n) deadline = sp_io_deadline(f);
   }
   sp_io_unuse(f);
   return (sp_int)n;
 }
+static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *op) { return sp_sock_write_tracked(f, s, n, op, NULL); }
 static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) { return sp_sock_write_op(f, s, n, "write"); }
 
 /* Direct write to a regular file's descriptor, bypassing the stdio
@@ -2051,6 +2139,7 @@ void sp_io_check_writable(sp_File *f) {
    use and keeps the call's errno. */
 int sp_io_fd_use(sp_File *f) {
   SP_IO_OPEN(f);
+  sp_stack_ask(0);
   return fileno(sp_io_use(f));
 }
 void sp_io_fd_unuse(sp_File *f) {
@@ -2092,9 +2181,24 @@ void sp_io_check_readable(sp_File *f) {
    `sync = false` leaves set: stdio would drop bytes on EAGAIN. IO#write,
    IO#puts, IO#print, IO#putc and Kernel#warn all write through
    sp_File_write_len, which asks this. */
+static inline int sp_io_nb_now_fd(const sp_File *f, int fd) {
+  if (sp_io_fd_exclusive(f)) return sp_io_wnb_is_nb(f);
+  int fl = fd >= 0 ? fcntl(fd, F_GETFL) : -1;
+  return fl >= 0 && (fl & O_NONBLOCK) != 0;
+}
+
+static int sp_io_nb_now(sp_File *f) {
+  if (sp_io_fd_exclusive(f)) return sp_io_wnb_is_nb(f);
+  FILE *fp = sp_io_try_use(f);
+  if (!fp) return 0;
+  int nb = sp_io_nb_now_fd(f, fileno(fp));
+  sp_io_unuse(f);
+  return nb;
+}
+
 static int sp_io_write_parks(sp_File *f) {
   if (f->is_sock || f->own_buf == SP_OWN_SOCK) return 1;
-  return (f->sync_on || f->fp == stderr || f->wown || sp_io_wnb_is_nb(f)) && sp_io_parkable(f);
+  return sp_io_parkable(f) && (f->sync_on || f->fp == stderr || f->wown || sp_io_nb_now(f));
 }
 /* A stdio write or flush of handle f that stopped: for a reason other than
    a full O_NONBLOCK pipe (EPIPE, the reader of the pipe is gone; ENOSPC) it
@@ -2111,8 +2215,17 @@ static void sp_io_write_stopped(sp_File *f) {SP_GC_ROOT(f);
 }
 static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   /* the raw loop is what fwrite would do on an unbuffered stream, and it can
-     park between attempts. Every other handle keeps stdio. */
-  if (sp_io_write_parks(f)) return sp_sock_write(f, s, n);
+     park between attempts. Flush stdio output buffered before the handle
+     switched to the parking path (for example when O_NONBLOCK is set on a
+     shared descriptor after an earlier buffered write). Other handles use
+     stdio. */
+  if (sp_io_write_parks(f)) {
+    if (!f->own_buf || SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0))
+      sp_io_flush_pending(f);
+    return sp_sock_write(f, s, n);
+  }
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0))
+    sp_io_flush_pending(f);
   size_t put = fwrite(s, 1, n, sp_io_enter(f));
   sp_io_leave(f);
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
@@ -2172,6 +2285,8 @@ sp_int sp_File_syswrite(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_G
   if (!s) return 0;
   /* (its error is syswrite's, as CRuby names it: an EPIPE of STDOUT here is
      reported, not the silent SIGPIPE exit of IO#write's) */
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0))
+    sp_io_flush_pending(f);
   if (sp_io_write_parks(f)) return sp_sock_write_op(f, s, n, "rb_io_syswrite");
   return sp_io_write_raw(f, s, n);
 }
@@ -2614,7 +2729,10 @@ sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
   return f;
 }
 
+static void sp_io_flush_pending_run(void *p) { sp_io_flush_pending((sp_File *)p); }
+
 sp_int sp_File_close(sp_File *f) {
+  SP_GC_ROOT(f);
   /* The shared stdin/stdout/stderr handles (sp_io_stdout and the others)
      close as CRuby's do: the handle reads as closed and every operation on
      it raises IOError (a shell's `echo x >&-` relies on the write failing),
@@ -2637,6 +2755,28 @@ sp_int sp_File_close(sp_File *f) {
      NULL. One inside a descriptor read holds a use, so the FILE and the
      number stay its own until it leaves (#4546). */
   FILE *fp = f ? SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED) : NULL;
+  if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) &&
+      SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+    sp_exc_guard_state flush_st;
+    int flush_raised = sp_exc_call_guarded(sp_io_flush_pending_run, f, &flush_st);
+    const char *fmsg = flush_raised ? flush_st.msg : NULL;
+    void *fobj = flush_raised ? flush_st.obj : NULL;
+    void *fcause = flush_raised ? flush_st.cause : NULL;
+    sp_RbVal fuw = flush_raised ? flush_st.uw_value : sp_box_nil();
+    SP_GC_ROOT_STR(fmsg); SP_GC_ROOT(fobj); SP_GC_ROOT(fcause); SP_GC_ROOT_RBVAL(fuw);
+    int r = 0;
+    fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+    if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
+      r = sp_io_close_handle(f);
+    else if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
+      fflush(fp);
+      sp_io_wbuf_release(f);
+      SP_STACK_TOUCH();
+      sp_sched_finish(sp_io_close_std_finish, f);
+    }
+    if (flush_raised) sp_exc_replay(&flush_st);
+    return r;
+  }
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
     return sp_io_close_handle(f);
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
@@ -4264,10 +4404,11 @@ sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit) {
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the
    same handle every other stream uses; the kind label is what tells them
    apart. A UDP handle keeps its own datagram path, so it is not fdopen'd. */
+static int sp_sock_int_arg(sp_int v);
 sp_File *sp_sock_udp_new(sp_int family) {
   extern int sp_net_udp_open(int family);
-  int fd = sp_net_udp_open((int)family);
-  if (fd < 0) sp_raise_cls("SocketError", "cannot create UDP socket");
+  int fd = sp_net_udp_open(sp_sock_int_arg(family));
+  if (fd < 0) sp_sock_raise_errno("socket(2) - udp");
   sp_File *f = (sp_File *)sp_gc_alloc(sizeof(sp_File), sp_File_fin, sp_File_scan);
   f->fp = fdopen(fd, "r+");
   if (!f->fp) { close(fd); sp_raise_cls("IOError", "fdopen failed"); return NULL; }
@@ -4346,6 +4487,10 @@ sp_File *sp_sock_unix_server(const char *path) {SP_GC_ROOT_STR(path);
   int fd = sp_net_unix_listen(path, 0);   /* 0: SOMAXCONN, as CRuby */
   if (fd < 0) sp_sock_raise_errno_path("connect(2)", path);
   sp_File *f = sp_io_fdopen_sock(fd, SPL("unixserver"));
+  /* a server keeps the path it was given, also once it is closed */
+  SP_GC_ROOT(f);
+  const char *kept = sp_str_retained(sp_sprintf("%s", path ? path : ""));
+  sp_gc_wb((void *)f); f->path = kept;
   return f;
 }
 sp_File *sp_sock_unix_connect(const char *path) {SP_GC_ROOT_STR(path);
@@ -4912,7 +5057,7 @@ static sp_int sp_addrinfo_arg_int(sp_RbVal v, sp_int dflt) {
 }
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
   SP_GC_ROOT_RBVAL(sa);
@@ -4937,21 +5082,21 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
     a->pfamily = pf < 0 ? AF_UNSPEC : pf;
   } else {
     sp_int len = sp_poly_length_m(sa);
-    sp_RbVal af = len > 0 ? sp_poly_index_poly(sa, sp_box_int(0)) : sp_box_nil();
+    sp_RbVal af = len > 0 ? sp_poly_index_poly_cold(sa, sp_box_int(0)) : sp_box_nil();
     if (!sp_rbval_is_string(af) && af.tag != SP_TAG_SYM && af.tag != SP_TAG_INT)
       sp_raise_cls("TypeError", "expected array of a sockaddr");
     sp_int afam = sp_sock_addrinfo_hint(af, 1);
     if (afam == AF_UNIX) {
-      sp_RbVal p = len > 1 ? sp_poly_index_poly(sa, sp_box_int(1)) : sp_box_nil();
+      sp_RbVal p = len > 1 ? sp_poly_index_poly_cold(sa, sp_box_int(1)) : sp_box_nil();
       if (!sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
       const struct sp_String_s *ps = p.v.p;
       /* an array names a stream socket unless told otherwise, as CRuby's */
       a = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, stype.tag == SP_TAG_NIL ? SOCK_STREAM : st);
     } else {
       if (len != 4) sp_raise_cls("ArgumentError", sp_sprintf("invalid address representation: %lld elements", (long long)len));
-      sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
-      sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(2));
-      sp_RbVal iv = sp_poly_index_poly(sa, sp_box_int(3));
+      sp_RbVal pv = sp_poly_index_poly_cold(sa, sp_box_int(1));
+      sp_RbVal hv = sp_poly_index_poly_cold(sa, sp_box_int(2));
+      sp_RbVal iv = sp_poly_index_poly_cold(sa, sp_box_int(3));
       if (!sp_rbval_is_string(iv)) sp_raise_cls("TypeError", "no implicit conversion into String");
       sp_int port = sp_addrinfo_arg_int(pv, 0);
       const char *ipraw = sp_rbval_string_bytes(iv);
@@ -5043,11 +5188,11 @@ static void sp_mload_array(sp_RbVal v) {
 sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   SP_GC_ROOT_RBVAL(d);
   sp_mload_array(d);
   sp_RbVal e[7];
-  for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly(d, sp_box_int(i));
+  for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly_cold(d, sp_box_int(i));
   /* (d need not go on holding them: a field's own to_str can empty it) */
   SP_GC_ROOT_RBVAL(e[0]); SP_GC_ROOT_RBVAL(e[1]); SP_GC_ROOT_RBVAL(e[2]); SP_GC_ROOT_RBVAL(e[3]);
   SP_GC_ROOT_RBVAL(e[4]); SP_GC_ROOT_RBVAL(e[5]); SP_GC_ROOT_RBVAL(e[6]);
@@ -5069,7 +5214,7 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   }
   else {
     sp_mload_array(e[1]);
-    sp_RbVal h = sp_poly_index_poly(e[1], sp_box_int(0)), p = sp_poly_index_poly(e[1], sp_box_int(1));
+    sp_RbVal h = sp_poly_index_poly_cold(e[1], sp_box_int(0)), p = sp_poly_index_poly_cold(e[1], sp_box_int(1));
     SP_GC_ROOT_RBVAL(h); SP_GC_ROOT_RBVAL(p);
     const char *host = sp_poly_arg_str_chk_slow(h);
     SP_GC_ROOT_STR(host);
@@ -5319,6 +5464,7 @@ const char *sp_sock_unix_path_of(sp_File *f) {SP_GC_ROOT(f);
   const char *k = sp_io_kind_name(f);
   if (strcmp(k, "UNIXSocket") != 0 && strcmp(k, "UNIXServer") != 0) return sp_str_empty;
   SP_IO_OPEN(f);
+  if (f->path) return f->path;   /* a server's, as it was given */
   char buf[256];
   buf[0] = '\0';
   int fd = sp_io_fd_use(f);
@@ -5345,6 +5491,12 @@ sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   const char *k = sp_io_kind_name(f);
   int conn = peer == 2;
   if (conn) peer = 0;
+  if (peer) {   /* (no peer: ENOTCONN) */
+    struct sockaddr_storage to;
+    int n = sp_net_sock_name(sp_io_fd_use(f), 1, &to, (int)sizeof to), e = errno;
+    sp_io_fd_unuse(f);
+    if (n < 0) { errno = e; sp_sock_raise_errno("getpeername(2)"); }
+  }
   /* The address goes to sp_addrinfo_new as a String: it roots its argument
      across its allocation, and a root on this stack buffer had the
      collector read the byte before the array for a tag. */
@@ -5727,7 +5879,9 @@ static sp_RbVal sp_sock_sender_addrinfo(int fam, const char *addr, int alen, int
    what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
    ["AF_UNIX", path] (an unbound or unreported sender's path is empty), and
    an IP socket's stream, which reports none, answers nil. `sock_fam` is the
-   receiving socket's own family, for when no sender is reported. A
+   receiving socket's own family, for when no sender is reported. The host is
+   the name the address reverse-resolves to where the socket's
+   do_not_reverse_lookup is false, and else the address, as #addr has it. A
    Socket answers an Addrinfo of the receiving socket's type instead (an
    empty-sockaddr one for no sender), as CRuby's Socket#recvfrom does. */
 static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen, int port,
@@ -5749,7 +5903,10 @@ static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen
   sp_PolyArray_push(from, sp_box_int(port));
   sp_RbVal address = sp_box_obj(sp_String_from_cstr(addr), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(address);
-  sp_PolyArray_push(from, address);
+  char name[NI_MAXHOST];
+  if (f->rev_lookup && sp_sock_ip_name(addr, fam, name, (int)sizeof name) == 0)
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(name), SP_BUILTIN_STRBUF));
+  else sp_PolyArray_push(from, address);
   sp_PolyArray_push(from, address);
   return sp_box_poly_array(from);
 }
@@ -6332,14 +6489,14 @@ static unsigned sp_sock_uint_arg(sp_int v) {
 }
 /* Socket.__sp_cmsg([operation, argument...]) */
 sp_RbVal sp_sock_cmsg(sp_RbVal q) {
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
   extern sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);
   SP_GC_ROOT_RBVAL(q);
-  const char *op = sp_rbval_string_bytes(sp_poly_index_poly(q, sp_box_int(0)));
+  const char *op = sp_rbval_string_bytes(sp_poly_index_poly_cold(q, sp_box_int(0)));
   sp_RbVal v[4] = { sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil() };   /* (q holds them) */
-  for (sp_int i = 1, n = sp_poly_length_m(q); i < n && i <= 4; i++) v[i - 1] = sp_poly_index_poly(q, sp_box_int(i));
+  for (sp_int i = 1, n = sp_poly_length_m(q); i < n && i <= 4; i++) v[i - 1] = sp_poly_index_poly_cold(q, sp_box_int(i));
   int make = strcmp(op, "new") == 0;
   if (strcmp(op, "hook") == 0) { sp_sock_cmsg_set_hook(v[0]); return sp_box_nil(); }
   if (make || strcmp(op, "ids") == 0) {
@@ -6459,7 +6616,7 @@ sp_RbVal sp_sock_cmsg(sp_RbVal q) {
    sock_s_getnameinfo reads them */
 sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
   extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
   SP_GC_ROOT_RBVAL(sa);
@@ -6484,11 +6641,11 @@ sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
     sp_int len = sp_poly_length_m(sa);
     if (len != 3 && len != 4)
       sp_raise_cls("ArgumentError", sp_sprintf("array size should be 3 or 4, %lld given", (long long)len));
-    sp_RbVal af = sp_poly_index_poly(sa, sp_box_int(0));
+    sp_RbVal af = sp_poly_index_poly_cold(sa, sp_box_int(0));
     SP_GC_ROOT_RBVAL(af);
-    sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+    sp_RbVal pv = sp_poly_index_poly_cold(sa, sp_box_int(1));
     SP_GC_ROOT_RBVAL(pv);
-    sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(len - 1));
+    sp_RbVal hv = sp_poly_index_poly_cold(sa, sp_box_int(len - 1));
     SP_GC_ROOT_RBVAL(hv);
     sp_int fam = af.tag == SP_TAG_INT ? af.v.i
                : sp_rbval_is_string(af) ? sp_sock_named_const(sp_rbval_string_bytes(af), 1)
@@ -6809,26 +6966,34 @@ static const char *sp_sock_accepted_kind(sp_File *f) {
 /* The peer of a connection a Socket accepted, as the Addrinfo CRuby's
    Socket#accept pairs it with: an IP address and port, or a UNIX path
    (empty for an unbound client), of the connection's socket type. */
-static sp_RbVal sp_sock_peer_addrinfo(int fd) {
+/* Read peer sockaddr and socket type from fd into caller storage. */
+static int sp_sock_peer_sa(int fd, struct sockaddr_storage *ss, int *st) {
   extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
+  socklen_t sl = sizeof *st;
+  int n = sp_net_sock_name(fd, 1, ss, (int)sizeof *ss);
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, st, &sl) != 0) *st = SOCK_STREAM;
+  return n;
+}
+static sp_RbVal sp_sock_sa_addrinfo(const struct sockaddr_storage *ss, int n, int st) {
   extern int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
-  struct sockaddr_storage ss;
   char buf[256];
-  int st = 0;
-  socklen_t sl = sizeof st;
-  int n = sp_net_sock_name(fd, 1, &ss, (int)sizeof ss);
-  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) != 0) st = SOCK_STREAM;
   if (n <= 0) return sp_box_addrinfo(sp_addrinfo_empty(st));
-  int port = sp_net_unpack_sockaddr_in(&ss, n, buf, (int)sizeof buf);
+  int port = sp_net_unpack_sockaddr_in(ss, n, buf, (int)sizeof buf);
   if (port >= 0)
     return sp_box_addrinfo(sp_addrinfo_new(sp_str_dup_external(buf), (sp_int)port, st, 0));
-  int plen = sp_net_unpack_sockaddr_un(&ss, n, buf, (int)sizeof buf);
+  int plen = sp_net_unpack_sockaddr_un(ss, n, buf, (int)sizeof buf);
   if (plen >= 0)
     return sp_box_addrinfo(sp_addrinfo_new(sp_str_from_bytes(buf, (size_t)plen), 0, st, 1));
   return sp_box_addrinfo(sp_addrinfo_empty(st));
+}
+static sp_RbVal sp_sock_peer_addrinfo(int fd) {
+  struct sockaddr_storage ss;
+  int st = 0;
+  int n = sp_sock_peer_sa(fd, &ss, &st);
+  return sp_sock_sa_addrinfo(&ss, n, st);
 }
 /* What accept and accept_nonblock answer for the connection conn that
    server srv took, in a program where a Socket server can meet a TCPServer
@@ -6838,8 +7003,11 @@ sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP
   sp_RbVal io = sp_box_nullable_obj(conn, SP_BUILTIN_IO);
   if (!conn || !srv || strcmp(sp_io_kind_name(srv), "Socket") != 0) return io;
   SP_GC_ROOT_RBVAL(io);
-  sp_RbVal ai = sp_sock_peer_addrinfo(sp_io_fd_use(conn));
+  struct sockaddr_storage ss;
+  int st = 0;
+  int n = sp_sock_peer_sa(sp_io_fd_use(conn), &ss, &st);
   sp_io_fd_unuse(conn);
+  sp_RbVal ai = sp_sock_sa_addrinfo(&ss, n, st);
   SP_GC_ROOT_RBVAL(ai);
   sp_PolyArray *pair = sp_PolyArray_new();
   SP_GC_ROOT(pair);
@@ -7387,6 +7555,7 @@ static sp_PolyArray *sp_sock_rights_ios(void *ctl, size_t ctllen, int peek) {
       sp_File *io = S_ISSOCK(st.st_mode) ? sp_io_fdopen_sock_try(fd, SPL("socket"), 1)
                                          : sp_io_fdopen_try(fd, sp_io_fd_mode(fd), 1);
       if (!io) { bad = 1; continue; }   /* (each closes the descriptor it cannot wrap) */
+      io->wown_gen = 0;   /* received from another process: open file may be shared */
       SP_GC_ROOT(io);
       sp_PolyArray_push(out, sp_box_obj(io, SP_BUILTIN_IO));
     }
@@ -7551,16 +7720,24 @@ sp_int sp_sock_sendmsg(sp_File *f, const char *data, sp_int flags, const char *s
     if (one >= most - clen) sp_raise_cls("ArgumentError", "control data too big");
     clen += one;
   }
+  int sent_rights = 0;
   if (clen) {
     room = sp_str_alloc(clen + 16);
     ctl = (void *)(((uintptr_t)room + 15) & ~(uintptr_t)15);   /* aligned for a cmsghdr */
     char *w = ctl;
     for (sp_int i = 0; i + 2 < ctls->len; i += 3) {
+      int level = (int)ctls->data[i].v.i, type = (int)ctls->data[i + 1].v.i;
+      if (sp_cmsg_is_rights(level, type)) sent_rights = 1;
       const char *d = sp_rbval_string_bytes(ctls->data[i + 2]);
-      w += sp_net_cmsg_put(w, (int)ctls->data[i].v.i, (int)ctls->data[i + 1].v.i, d, (size_t)sp_str_byte_len(d));
+      w += sp_net_cmsg_put(w, level, type, d, (size_t)sp_str_byte_len(d));
     }
   }
   else if (ctls && ctls->len) sp_raise_cls("NotImplementedError", "control message for sendmsg is unimplemented");
+  if (sent_rights) {
+    sp_io_nb_lock();
+    sp_io_child_fds_given();
+    sp_io_nb_unlock();
+  }
   double deadline = nonblock ? -1.0 : sp_io_deadline(f);
   for (;;) {
     FILE *fp = sp_io_try_use(f);
@@ -7753,7 +7930,7 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
                  sp_sprintf("undefined method '%s' for an instance of %s", method, sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   SP_STACK_ASK(2048);
-  {
+  for (;;) {
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
     int e = errno;
@@ -7761,6 +7938,10 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
     if (fd >= 0) return fd;
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
+    if (SP_LIKELY(!SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) break;
+    /* Another acceptor can take the connection first. Retry the
+       nonblocking accept so the next wait also observes IO#timeout. */
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), SP_SOCK_TIMED_OUT);
   }
   sp_io_wait_readable_probe(f, 0);
   /* the one use that spans a park: another acceptor can take the pending
@@ -7808,9 +7989,18 @@ sp_RbVal sp_sock_sysaccept_answer(sp_File *f) {SP_GC_ROOT(f);
   return sp_box_poly_array(r.pair);
 }
 
+/* A TCP or UDP socket's #inspect with its own end's address, as CRuby's
+   IPSocket#inspect: "#<TCPSocket:fd 5, AF_INET, 127.0.0.1, 80>" */
+static const char *sp_sock_ip_inspect(const char *cls, int fd) {
+  extern int sp_net_sock_ip(int fd, int peer, char *ipbuf, int cap);
+  char ip[128];
+  int port = sp_net_sock_ip(fd, 0, ip, (int)sizeof ip);
+  if (port < 0) return sp_sprintf("#<%s:fd %d>", cls, fd);
+  return sp_sprintf("#<%s:fd %d, %s, %s, %d>", cls, fd, strchr(ip, ':') ? "AF_INET6" : "AF_INET", ip, port);
+}
 /* `#<File:/etc/passwd>` for a path-backed handle, `#<IO:<STDOUT>>` for a
    standard stream. The path is what tells the two apart, the same way #class
-   renders them (a stream's path is bracketed). */
+   renders them (a stream's path is bracketed). A socket has its own class. */
 const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
   /* A NULL handle IS nil -- the readiness family answers one on timeout -- so
      it inspects as nil, the way sp_io_kind_name already names it NilClass. It
@@ -7821,7 +8011,7 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
   const char *stat = sp_stat_inspect(f);
   if (stat) return stat;
   const char *p = f->path ? f->path : "";
-  const char *cls = f->is_file || (p[0] && p[0] != '<') ? "File" : "IO";
+  const char *cls = sp_io_kind_name(f);
   const int named = p[0] || f->is_file == 2;
   if (!f->fp || f->closed) return named ? sp_sprintf("#<%s:%s (closed)>", cls, p)
                           : sp_sprintf("#<%s:(closed)>", cls);
@@ -7831,8 +8021,10 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
     FILE *fp = sp_io_try_use(f);
     if (!fp) return sp_sprintf("#<%s:(closed)>", cls);
     int fd = fileno(fp);
+    const char *s = f->is_sock && (strncmp(cls, "TCP", 3) == 0 || strncmp(cls, "UDP", 3) == 0)
+                  ? sp_sock_ip_inspect(cls, fd) : sp_sprintf("#<%s:fd %d>", cls, fd);
     sp_io_unuse(f);
-    return sp_sprintf("#<%s:fd %d>", cls, fd);
+    return s;
   }
   return sp_sprintf("#<%s:%s>", cls, p);
 }
@@ -7896,6 +8088,11 @@ void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
 
 sp_int sp_File_flush(sp_File *f) {
   SP_IO_OPEN(f);
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0) ||
+      (!f->own_buf && sp_io_write_parks(f))) {
+    sp_io_flush_pending(f);
+    return 0;
+  }
   /* a flush that fails raises as the write would (EPIPE: the pipe's reader
      is gone), as CRuby's IO#flush does; a handle open for reading alone
      has nothing to flush and answers EBADF on some libcs */
@@ -8055,8 +8252,10 @@ static ssize_t sp_io_fifo_write(int fd, const char *s, size_t n) {
   return put;
 }
 
-static void sp_io_fifo_send(sp_File *f, const char *s, size_t n) {
-  SP_GC_ROOT(f); SP_GC_ROOT_STR(s);
+static void sp_io_fifo_send(sp_File *f, const char *s, size_t n, size_t *sent_out) {
+  /* s may be a raw malloc'd wbuf (no sp_str_hdr at s[-1]); GC-heap callers
+     (sp_io_copy_write, sp_io_flush_pending) root their own strings. */
+  SP_GC_ROOT(f);
   double deadline = sp_io_deadline(f);
   int tries = 0;
   for (size_t off = 0; off < n;) {
@@ -8066,6 +8265,7 @@ static void sp_io_fifo_send(sp_File *f, const char *s, size_t n) {
     sp_io_unuse(f);
     if (put > 0) {
       off += (size_t)put;
+      if (sent_out) *sent_out = off;
       tries = 0;
       deadline = sp_io_deadline(f);
       continue;
@@ -8094,23 +8294,93 @@ static void sp_io_fifo_send(sp_File *f, const char *s, size_t n) {
 
 /* All n bytes of IO.copy_stream with a length to a pipe, a socket or a
    device, waiting for room off the worker */
-static void sp_io_copy_send(sp_File *f, const char *s, size_t n) {
+static void sp_io_copy_send_tracked(sp_File *f, const char *s, size_t n, size_t *sent_out) {
 #ifdef __APPLE__
   FILE *fp = sp_io_use(f);
   int fifo = sp_io_named_fifo(fileno(fp));
   sp_io_unuse(f);
-  if (fifo) { sp_io_fifo_send(f, s, n); return; }
+  if (fifo) { sp_io_fifo_send(f, s, n, sent_out); return; }
 #endif
-  sp_sock_write(f, s, n);
+  sp_sock_write_tracked(f, s, n, "write", sent_out);
+}
+static void sp_io_copy_send(sp_File *f, const char *s, size_t n) {
+  sp_io_copy_send_tracked(f, s, n, NULL);
+}
+
+typedef struct {
+  sp_File *f;
+  const char *s;
+  size_t n;
+  size_t sent;
+} sp_io_flush_send_ctx;
+
+static void sp_io_flush_send_run(void *p) {
+  sp_io_flush_send_ctx *c = (sp_io_flush_send_ctx *)p;
+  sp_io_copy_send_tracked(c->f, c->s, c->n, &c->sent);
+}
+
+/* Opaque-FILE fallback (e.g. musl where sp_io_output returns len > 0 with
+   base == NULL): retry fflush across writable parks while honoring f's
+   timeout so a full pipe or socket does not fail with EAGAIN or stall the
+   worker. */
+static void sp_io_flush_opaque(sp_File *f) {
+  SP_GC_ROOT(f);
+  double deadline = sp_io_deadline(f);
+  for (;;) {
+    FILE *fp = sp_io_use(f);
+    flockfile(fp);
+    const char *base;
+    size_t now = sp_io_output(fp, &base);
+    int nb = now ? sp_io_nb_now_fd(f, fileno(fp)) : 1;
+    funlockfile(fp);
+    sp_io_unuse(f);
+    if (!now) return;
+    if (!nb) sp_io_write_wait(f, deadline);
+    fp = sp_io_use(f);
+    flockfile(fp);
+    now = sp_io_output(fp, &base);
+    int r = now ? fflush(fp) : 0;
+    int err = r != 0 ? errno : 0;
+    if (r != 0) clearerr(fp);
+    size_t after = r != 0 ? sp_io_output(fp, &base) : 0;
+    funlockfile(fp);
+    sp_io_unuse(f);
+    if (!now || r == 0 || err == EBADF) return;
+    if (err == EINTR) continue;
+    if (err == EAGAIN || err == EWOULDBLOCK) {
+      if (after < now) deadline = sp_io_deadline(f);
+      sp_io_write_wait(f, deadline);
+      continue;
+    }
+    sp_io_raise_write(f, err);
+  }
 }
 
 /* A read or write of the descriptor misses what stdio has not written out
    yet. Only pending output is touched: an fflush of a reading stream can drop
    what was read ahead or pushed back. On a pipe, a socket or a device the
    bytes are written here, since an fflush that fails with EAGAIN or EINTR
-   drops them; a regular file's write meets neither, and its stream knows
-   where the bytes go. */
+   drops them; if sending stops early (for example on IO::TimeoutError), the
+   unsent tail is preserved in f->wbuf for the next write, flush or close. A
+   regular file's write meets neither, and its stream knows where the bytes
+   go. */
 void sp_io_flush_pending(sp_File *f) {
+  SP_GC_ROOT(f);
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+    size_t wlen = 0;
+    char *wb = sp_io_wbuf_take(f, &wlen);
+    if (wb) {
+      sp_io_flush_send_ctx ctx = { f, wb, wlen, 0 };
+      sp_exc_guard_state st;
+      if (sp_exc_call_guarded(sp_io_flush_send_run, &ctx, &st)) {
+        if (ctx.sent < ctx.n && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
+          sp_io_wbuf_prepend(f, wb + ctx.sent, ctx.n - ctx.sent);
+        free(wb);
+        sp_exc_replay(&st);
+      }
+      free(wb);
+    }
+  }
   if (f->own_buf) return;
   int regular = !sp_io_parkable(f);
   const char *base;
@@ -8118,15 +8388,26 @@ void sp_io_flush_pending(sp_File *f) {
      free it then, and it is dropped before a raise */
   FILE *fp = sp_io_use(f);
   size_t len = sp_io_output(fp, &base);
-  int e = 0, here = len && base && !regular;
-  if (len && !here && fflush(fp) != 0) {
-    e = errno;
-    clearerr(fp);
+  if (!len) {
+    sp_io_unuse(f);
+    return;
+  }
+  if (regular) {
+    int e = 0;
+    if (fflush(fp) != 0) {
+      e = errno;
+      clearerr(fp);
+    }
+    sp_io_unuse(f);
+    if (e && e != EBADF) sp_io_raise_write(f, e);
+    return;
+  }
+  if (!base) {
+    sp_io_unuse(f);
+    sp_io_flush_opaque(f);
+    return;
   }
   sp_io_unuse(f);
-  if (e && e != EBADF) sp_io_raise_write(f, e);
-  if (!here) return;
-  SP_GC_ROOT(f);
   char *copy = NULL; SP_GC_ROOT_STR(copy);
   for (int taken = 0; !taken;) {
     copy = sp_str_alloc(len);
@@ -8146,7 +8427,14 @@ void sp_io_flush_pending(sp_File *f) {
     sp_io_unuse(f);
     len = now;
   }
-  sp_io_copy_send(f, copy, len);
+  if (!len) return;
+  sp_io_flush_send_ctx ctx = { f, copy, len, 0 };
+  sp_exc_guard_state st;
+  if (sp_exc_call_guarded(sp_io_flush_send_run, &ctx, &st)) {
+    if (ctx.sent < ctx.n && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
+      sp_io_wbuf_prepend(f, copy + ctx.sent, ctx.n - ctx.sent);
+    sp_exc_replay(&st);
+  }
 }
 
 /* A regular file's stream set where its next byte goes or comes from, which
@@ -8489,7 +8777,8 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
        back, so a seekable stream holding such bytes is put back at its
        logical offset */
     off_t pos = !f->own_buf && sp_io_pending(f) > 0 ? ftello(fp) : -1;
-    setvbuf(fp, NULL, (on || f->wown || sp_io_wnb_is_nb(f) || isatty(fileno(fp))) ? _IONBF : _IOFBF, 0);
+    int fd = fileno(fp);
+    setvbuf(fp, NULL, (on || f->wown || sp_io_nb_now_fd(f, fd) || isatty(fd)) ? _IONBF : _IOFBF, 0);
     if (pos >= 0) fseeko(fp, pos, SEEK_SET);
   }
   sp_io_leave(f);
@@ -8505,6 +8794,7 @@ void sp_File_set_autoclose(sp_File *f, sp_bool on) { SP_IO_OPEN(f); f->no_autocl
    set non-blocking for a parked write, were the old one's; the new one is
    asked again on its first write */
 static void sp_io_write_state_reopened(sp_File *f) {
+  sp_io_wbuf_release(f);
   SP_ATOMIC_STORE(&f->park, 0, __ATOMIC_RELAXED);
   SP_ATOMIC_STORE(&f->wnb_gen, 0, __ATOMIC_RELEASE);
   f->wown = 0;   /* a descriptor the reopen took over: its flags are left alone */
@@ -8543,7 +8833,7 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* a closed handle on either side is CRuby's IOError, not a quiet no-op */
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
-  SP_STACK_ASK(2048);
+  sp_stack_ask(2048);
   fflush(sp_io_enter(f));
   sp_io_leave(f);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));
@@ -8595,6 +8885,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
      writers between a poll and a write cannot sleep in the kernel either */
   if (other->wown) {
     f->wown = 1;
+    f->wown_gen = other->wown_gen;
+  } else if (other->own_buf) {
     f->wown_gen = other->wown_gen;
   }
   /* the descriptor shares the other's open file, and O_NONBLOCK with it: a
@@ -8776,7 +9068,7 @@ static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_
   if (cmd == F_SETFL) sp_io_nb_unlock();
   sp_io_fd_unuse(f);
   errno = fe;
-  if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
+  if (r < 0) sp_file_raise_errno("finish_narg", f->path ? f->path : "");
 #if defined(__APPLE__)
   if (so && set) sp_io_stdout_drain(sp_io_stdout());
 #endif
@@ -8858,6 +9150,28 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
      closes it without a shutdown. A failed shutdown (the peer is gone, or
      the side is already down) is not an error here. */
   if (f && f->is_sock && f->fp) {
+    if (!reading && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+      sp_exc_guard_state flush_st;
+      int flush_raised = sp_exc_call_guarded(sp_io_flush_pending_run, f, &flush_st);
+      const char *fmsg = flush_raised ? flush_st.msg : NULL;
+      void *fobj = flush_raised ? flush_st.obj : NULL;
+      void *fcause = flush_raised ? flush_st.cause : NULL;
+      sp_RbVal fuw = flush_raised ? flush_st.uw_value : sp_box_nil();
+      SP_GC_ROOT_STR(fmsg); SP_GC_ROOT(fobj); SP_GC_ROOT(fcause); SP_GC_ROOT_RBVAL(fuw);
+      if (!(f->shut & 1)) {
+        extern int sp_net_shutdown(int fd, int how);
+        FILE *fp = sp_io_try_use(f);
+        if (fp) {
+          (void)sp_net_shutdown(fileno(fp), 1);   /* SHUT_WR */
+          sp_io_unuse(f);
+        }
+      }
+      f->shut |= 2;
+      if (f->shut == 3) sp_io_close_handle(f);
+      else if (flush_raised) sp_io_wbuf_release(f);
+      if (flush_raised) sp_exc_replay(&flush_st);
+      return;
+    }
     if (reading || !(f->shut & 1)) {
       extern int sp_net_shutdown(int fd, int how);
       int fd = fileno(sp_io_use(f));
@@ -8877,7 +9191,21 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
   if (reading ? writable : readable)
     sp_raise_cls("IOError", reading ? "closing non-duplex IO for reading"
                                     : "closing non-duplex IO for writing");
-  if (f && f->fp && !f->closed) sp_io_close_handle(f);
+  if (f && f->fp && !f->closed) {
+    if (!reading && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+      sp_exc_guard_state flush_st;
+      int flush_raised = sp_exc_call_guarded(sp_io_flush_pending_run, f, &flush_st);
+      const char *fmsg = flush_raised ? flush_st.msg : NULL;
+      void *fobj = flush_raised ? flush_st.obj : NULL;
+      void *fcause = flush_raised ? flush_st.cause : NULL;
+      sp_RbVal fuw = flush_raised ? flush_st.uw_value : sp_box_nil();
+      SP_GC_ROOT_STR(fmsg); SP_GC_ROOT(fobj); SP_GC_ROOT(fcause); SP_GC_ROOT_RBVAL(fuw);
+      if (!SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_io_close_handle(f);
+      if (flush_raised) sp_exc_replay(&flush_st);
+      return;
+    }
+    sp_io_close_handle(f);
+  }
 }
 /* IO#reopen(path, mode): rebind the handle to another file. */
 /* The open(2) flags of a mode string, as File.open and IO#reopen read it:

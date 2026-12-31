@@ -47,7 +47,6 @@
 #include <limits.h>
 #include "builtin_names.h"
 #include "call_plan.h"
-#include "codegen_call_arms.h"
 #include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
@@ -2749,7 +2748,7 @@ static void cf_bind_block(CF *f, int mi, int blk) {
     }
   }
   if (!plain || (m->blk_param && m->blk_param[0] && !(f->blk_local && f->blk_local[mi])) || f->has_super[mi] ||
-      m->is_proc_form || m->is_lowered_yield) {
+      scope_yields_by_proc(m)) {
     cf_all_block_params(f, blk);
     cf_yields_handed_on(f, mi);
     return;
@@ -3598,6 +3597,20 @@ static int cf_identity_any(CF *f, int x) {
   int s = x >= 0 ? cf_set_of(f, x) : CF_EMPTY;
   return s == CF_EMPTY || s == CF_ALL || cf_set_covers_every(f, s);
 }
+/* enum.to_set is Set.new(enum.to_a) once the program has the set package's
+   Set (analyze.c, LR_TO_SET, which runs after these facts): its answer is
+   one of Set's instances, so a poly call on it keeps Set's arms. Read as
+   only a builtin value, `[[1, 1]].map { |a| a.to_set }[0].size` left Set
+   out of the receiver's classes (cls_fact_excludes) and answered NoMethodError
+   (Kilau K-044). So is a call a to_set of the program's answers, which may be
+   made after the call has run. A superset is safe: it only adds a class a poly
+   receiver may hold, and where the rewrite declines the call stays the
+   builtin's. */
+static void cf_to_set_value(CF *f, int v, const char *nm, int argc) {
+  if (v < 0 || !nm || argc || !sp_streq(nm, "to_set")) return;
+  int sk = comp_builtin_class_named(f->c, "Set");
+  if (sk >= 0 && sk < f->c->nclasses) cf_add_set(f, v, f->desc[sk]);
+}
 static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc, int blk, const char *nm) {
   const NodeTable *nt = f->nt;
   unsigned char nf = nm ? cf_byname_slot(f, nm)->nflags : 0;
@@ -3638,17 +3651,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       cf_store(f, v, el);
     }
   }
-  /* enum.to_set is Set.new(enum.to_a) once the program has the set package's
-     Set (analyze.c, LR_TO_SET, which runs after these facts): its answer is
-     one of Set's instances, so a poly call on it keeps Set's arms. Read as
-     only a builtin value, `[[1, 1]].map { |a| a.to_set }[0].size` left Set
-     out of the receiver's classes (cls_fact_excludes) and answered NoMethodError
-     (Kilau K-044). A superset is safe: it only adds a class a poly receiver may
-     hold, and where the rewrite declines the call stays the builtin's. */
-  if (nm && sp_streq(nm, "to_set") && argc == 0) {
-    int sk = comp_builtin_class_named(f->c, "Set");
-    if (sk >= 0 && sk < f->c->nclasses) cf_add_set(f, v, f->desc[sk]);
-  }
+  cf_to_set_value(f, v, nm, argc);
   /* (directed) Thread#value is what the thread's block answered, which was
      handed to the runtime (cf_poison_class_call) */
   if (nm && sp_streq(nm, "value") && argc == 0 && CF_CLOSED(f) && f->rtc >= 0) cf_edge(f, f->rtc, v);
@@ -4221,7 +4224,17 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);
 }
 
+/* May `x.new` run class x's own method_missing: a class of its chain hides `new`, or an undef of the name is about? */
+static int cf_new_missing(Compiler *c, int x) {
+  if (x < 0 || x >= c->nclasses || comp_cmethod_in_chain(c, x, "method_missing", NULL) < 0) return 0;
+  if (elab_name_has_undef(c, "new")) return 1;
+  for (int k = x, d = 0; k >= 0 && k < c->nclasses && d <= c->nclasses; k = c->classes[k].parent, d++)
+    if (elab_history_vis_word(c, k, 1, "new")) return 1;
+  return 0;
+}
 static void cf_construct(CF *f, int v, int x, const int *argv, int argc, int blk, const char *nm) {
+  /* (the call is rewritten to the hook's once these facts are solved, and keeps the fact: its value is what that gives) */
+  if (v >= 0 && is_new_name(nm) && cf_new_missing(f->c, x)) cf_all(f, v);
   cf_construct_ut(f, v, x, argv, argc, blk, nm, NULL, NULL, NULL, NULL, NULL);
 }
 
@@ -5291,6 +5304,19 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   CFByName *b = cf_byname(f, nm);
   for (int i = 0; i < b->n; i++) { cf_bind_args(f, b->mi[i], argv, argc); cf_bind_block(f, b->mi[i], blk); }
   for (int i = 0; i < b->ncm; i++) { cf_bind_args(f, b->cmi[i], argv, argc); cf_bind_block(f, b->cmi[i], blk); }
+  /* (the lists hold the last version of a method: one with several is called
+     through its entry, whose body hands each version the arguments. A
+     class that holds one version alone answers with it, or as an ancestor
+     that is asked here: ver_holders) */
+  if (b->versioned) {
+    int ut_mi[CF_UT_CAP], ut_r[CF_UT_CAP], nut = 0, nh;
+    const int *hold = ver_holders(c, nm, &nh);
+    for (int i = 0; i < nh; i++) {
+      int mi = call_target(c, v, hold[2 * i], nm, hold[2 * i + 1] ? CT_CMETHOD : 0, NULL);
+      hold = ver_holders(c, nm, &nh);   /* (the lookup may have moved the pool) */
+      (void)cf_user_target_once(f, v, mi, argv, argc, blk, ut_mi, ut_r, &nut);
+    }
+  }
   if (b->nwr) {
     const char *ivn = ivar_name_of(name_keep(nm, strlen(nm) - 1));
     for (int i = 0; i < b->nwr; i++)
@@ -6013,6 +6039,11 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
   if (sp_streq(nm, "const_get")) {
     cf_add_set(f, v, every);
     for (int i = 0; i < f->ent_cap; i++) if (f->ent[i].name && f->ent[i].cls == CF_K_CONST) cf_flow(f, f->ent[i].el, v);
+    /* (and a value a const_set of a computed name keeps) */
+    for (int s = an_calls_named_first(f->c, "const_set"); s >= 0; s = an_calls_named_next(s)) {
+      int an = 0; const int *av = rtconst_call(f->c, s) ? nt_call_args(nt, s, &an) : NULL;
+      if (av) cf_flow(f, av[1], v);
+    }
     return;
   }
   if (sp_streq(nm, "instance_variable_get")) {
@@ -6472,6 +6503,20 @@ static int cf_call_other_const(CF *f, const NodeTable *nt, int v, int r, const c
   return 1;
 }
 
+/* `class_variable_set(:@@v, x)` stores x as `@@v = x` does, and `class_variable_get(:@@v)` at v reads as `@@v` does: any
+   object where the name is not written out. (A set of such a name is refused.) */
+static void cf_cvar_reflect(CF *f, int v, const char *nm, const int *argv, int argc) {
+  int set = is_cvar_set_name(nm);
+  if (set ? argc != 2 : !is_cvar_get_name(nm) || argc != 1) return;
+  const NodeTable *nt = f->nt;
+  NodeKind k = nt_kind(nt, argv[0]);
+  const char *cv = k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  if (!cv) { if (!set) cf_all(f, v); return; }
+  if (cv[0] != '@' || cv[1] != '@' || !cv[2]) return;
+  int el = cf_entry(f, CF_K_CVAR, cv);
+  if (set) cf_flow(f, argv[1], el); else cf_flow(f, el, v);
+}
+
 /* Returns 1 if call node v may produce new edges on a later round (and must
    remain in cf_solve's dynamic worklist), or 0 once all of its edges are
    permanently wired. */
@@ -6507,7 +6552,7 @@ static int cf_call(CF *f, int v) {
   int args_dyn = cf_call_args_dynamic(nt, argv, argc, blk);
   if (f->round == 0 && ((nf & CF_NF_SETTER) || is_index_assign(nm))) cf_add_set(f, v, cf_bk_any(f));
   if (f->round == 0 || args_dyn) cf_scal_bind(f, v, nm, r, argv, argc, blk);
-  if (f->round == 0) cf_anon_struct_value(f, v);
+  if (f->round == 0) cf_anon_struct_value(f, v), cf_to_set_value(f, v, nm, argc);
   { int site; if (cplan_class_new(c, v, &site) != CNEW_NONE) { cf_add_set(f, v, cf_classval(f, site)); return args_dyn; } }
   if (f->round == 0 || args_dyn) cf_modfn_bind(f, v, nm, argv, argc, blk);
   if (cf_blk_call(f, v, r, nm, argv, argc)) return args_dyn;
@@ -6517,6 +6562,7 @@ static int cf_call(CF *f, int v) {
   if (f->round == 0 && f->directed && f->dynarg >= 0) cf_call_dynarg_flow(f, nt, nm, r, argv, argc);
   if (f->round == 0 && (is_reduce_alias(nm) || sp_streq(nm, "each_with_object"))) cf_symbol_fills(f, v, r, is_reduce_alias(nm), argv, argc, blk);
   if (nf & CF_NF_OPAQUE) return cf_call_opaque(f, nt, v, r, nm, argv, argc, blk, args_dyn);
+  if (f->round == 0) cf_cvar_reflect(f, v, nm, argv, argc);
   if (cplan_marked_builtin(c, v)) return cf_call_builtin(f, nt, v, r, nm, argv, argc, blk, args_dyn);
   if (r < 0) return cf_call_bare(f, nt, v, nm, argv, argc, blk, bn_slot, nf, args_dyn);
 
@@ -7646,6 +7692,11 @@ static int cf_exec_call(CF *f, const char *nm) {
   if (cf_exec_name(nm)) return 1;
   if (!nm) return 0;
   CFByName *b = cf_byname(f, nm);
+  /* A missing call such as builder.top { mid.low } can hand its block
+     to method_missing and on to instance_eval. Keep known names like
+     each on their own path. */
+  if (!b->n && !b->ncm && !bop_any_answers(nm) && !builtin_method_known_any(nm) && !builtin_cmethod_name_any(nm))
+    b = cf_byname(f, METHOD_MISSING_NAME);
   for (int i = 0; i < b->n; i++) if (f->exec_esc[b->mi[i]]) return 1;
   for (int i = 0; i < b->ncm; i++) if (f->exec_esc[b->cmi[i]]) return 1;
   /* `new` hands its block to initialize */
@@ -8637,7 +8688,7 @@ static void cf_seed_scope_params(CF *f) {
     int sd_modfn = !CF_CLOSED(f) && s->is_module_function;
     int is_cext_stub = c->n_cext_extensions && s->def_node >= 0 && nt_int(c->nt, s->def_node, "cext_stub", 0);
     if (sd_proto || cf_opaque_name(s->name) || cf_is_dyn(f, s->name) ||
-        s->is_proc_form || s->is_lowered_yield ||
+        scope_yields_by_proc(s) ||
         s->cs_synth || sd_modfn || sd_prelude || s->is_ext_entry || s->is_ext_method || is_cext_stub) {
       f->protocol[mi] = 1;
       /* a C extension's method answers whatever VALUE its C returns (a
@@ -8684,7 +8735,7 @@ static void cf_seed_scope_params(CF *f) {
       int sd_host = s->is_ext_entry || s->is_ext_method || is_cext_stub;
       int why = sd_proto ? 90001 : sd_prelude ? 90002 : sd_modfn ? 90003 : sd_host ? 90006 :
                 (cf_opaque_name(s->name) || cf_is_dyn(f, s->name)) ? 90004 :
-                (s->is_proc_form || s->is_lowered_yield || s->cs_synth) ? 90005 : 90006;
+                (scope_yields_by_proc(s) || s->cs_synth) ? 90005 : 90006;
       if (why == 90001 && f->rvis >= 0) {
         /* the runtime calls a protocol method back with what it has seen,
            once it has seen an object the method answers for (cf_proto_wake).

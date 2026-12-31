@@ -765,3 +765,14 @@ defines, and a `set` that stores `argv[0]` in it (NULL for a `Data`).
 `with(self, 1, &hash)` answers a copy of a `Data` with the members of the
 Hash in place of its own. It is NULL for a `Struct`, and for a `Data` whose
 `initialize` or `with` the program defines (`test/ext/methods_rec_host.c`).
+
+A host that runs Ruby of its own (an interpreter) asks two more functions
+before it changes a class of the program. Compiled code calls the program's
+methods directly, whatever the host defines of the name.
+`sp_ext_names(cls_id)` lists every method the program itself wrote that the
+class or module has: a private one, `initialize` and a module's instance
+method too, listed or not in the flag. A row is a name, the class or module
+that has it, and whether it is a singleton method; the id -1 is the top
+level, and NULL is a class with none. `sp_ext_compiled_source(src, n)`
+answers whether the bytes are those of a file the program was compiled from
+(`test/ext/names_host.c`).

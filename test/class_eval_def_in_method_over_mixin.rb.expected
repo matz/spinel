@@ -1,0 +1,42 @@
+[[[1], [2]], 1, 2]
+[[[3], [4]], 3, 2]
+[[[5], [6]], 5, 2]
+[[[7], [8]], 7, 2]
+[[[9], [10]], 9, 2]
+[1]
+2
+3
+:quick
+[[[1], [2]], 1, 2]
+[[:late, [0]], :late_first, 2]
+[[:late, [0]], :late_first, 2]
+[[[7], [8]], 7, 2]
+[[[9], [10]], 9, 2]
+[:late, 0]
+:late_first
+3
+:quick
+[[[1], [2]], 1, :late_count]
+[[:late, [0]], :late_first, :late_count]
+[[:late, [0]], :late_first, :late_count]
+[[[7], [8]], 7, :late_count]
+[[[9], [10]], 9, 2]
+[:late, 0]
+:late_first
+3
+:quick
+[[[1], [2]], 1, :late_count]
+[[:late, [0]], :late_first, :late_count]
+[[:late, [0]], :late_first, :late_count]
+[[[7], [8]], 7, :late_count]
+[[[9], [10]], 9, 2]
+[:late, 0]
+:late_first
+3
+:quick
+true
+false
+true
+:less
+:less
+true

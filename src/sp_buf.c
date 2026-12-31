@@ -2,7 +2,7 @@
    analysis and Layer 1 modules can format strings without depending on
    codegen_internal.h or codegen_util.o). */
 #include "sp_buf.h"
-#include "types.h"
+#include "sp_xalloc.h"
 
 #include <stdio.h>
 #include <string.h>

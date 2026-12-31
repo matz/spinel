@@ -1,0 +1,48 @@
+t fcntl(): ArgumentError: wrong number of arguments (given 0, expected 1..2)
+t fcntl(3): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+t sysseek(): ArgumentError: wrong number of arguments (given 0, expected 1..2)
+t sysseek(3): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+t ioctl(): ArgumentError: wrong number of arguments (given 0, expected 1..2)
+t ioctl(3): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+t flock(): ArgumentError: wrong number of arguments (given 0, expected 1)
+t flock(2): ArgumentError: wrong number of arguments (given 2, expected 1)
+t advise(): ArgumentError: wrong number of arguments (given 0, expected 1..3)
+t advise(4): ArgumentError: wrong number of arguments (given 4, expected 1..3)
+t fcntl *3: 1
+t sysseek *3: 0
+t flock *2: 0
+t flock un: 0
+t advise *4: nil
+st fcntl(): NoMethodError: undefined method 'fcntl' for an instance of File::Stat
+st sysseek(): NoMethodError: undefined method 'sysseek' for an instance of File::Stat
+st ioctl(): NoMethodError: undefined method 'ioctl' for an instance of File::Stat
+st flock(): NoMethodError: undefined method 'flock' for an instance of File::Stat
+st flock(2): NoMethodError: undefined method 'flock' for an instance of File::Stat
+st advise(): NoMethodError: undefined method 'advise' for an instance of File::Stat
+st advise(4): NoMethodError: undefined method 'advise' for an instance of File::Stat
+st fcntl *1: NoMethodError: undefined method 'fcntl' for an instance of File::Stat
+p flock(): NoMethodError: undefined method 'flock' for an instance of IO
+p flock(2): NoMethodError: undefined method 'flock' for an instance of IO
+nil fcntl(): NoMethodError: undefined method 'fcntl' for nil
+nil fcntl *1: NoMethodError: undefined method 'fcntl' for nil
+nil ioctl(): NoMethodError: undefined method 'ioctl' for nil
+b fcntl(): ArgumentError: wrong number of arguments (given 0, expected 1..2)
+b fcntl(3): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+b sysseek(): ArgumentError: wrong number of arguments (given 0, expected 1..2)
+b sysseek(3): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+b ioctl(): ArgumentError: wrong number of arguments (given 0, expected 1..2)
+b ioctl(3): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+b flock(): ArgumentError: wrong number of arguments (given 0, expected 1)
+b flock(2): ArgumentError: wrong number of arguments (given 2, expected 1)
+b advise(): ArgumentError: wrong number of arguments (given 0, expected 1..3)
+b advise(4): ArgumentError: wrong number of arguments (given 4, expected 1..3)
+b fcntl *3: 1
+b sysseek *3: 0
+b flock *2: 0
+b flock un: 0
+b advise *4: nil
+bs fcntl(): NoMethodError: undefined method 'fcntl' for an instance of File::Stat
+bs ioctl(): NoMethodError: undefined method 'ioctl' for an instance of File::Stat
+bp flock *2: NoMethodError: undefined method 'flock' for an instance of IO
+bn fcntl *3: NoMethodError: undefined method 'fcntl' for an instance of Integer
+bn fcntl(): NoMethodError: undefined method 'fcntl' for an instance of Integer

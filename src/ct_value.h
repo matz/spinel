@@ -14,14 +14,18 @@
 
 #include <stddef.h>
 
-typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, MV_ARR, MV_HASH, MV_REF } MvKind;
+typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, MV_ARR, MV_HASH, MV_REF, MV_FLT } MvKind;
 
 /* MV_REF: an object whose value is not known, only where it is: node i,
    a read the code that made it marks `ct_ref` because it answers that one
    object wherever the class body's code reads it (the place of a constant
    table an unrolled loop hands on, `T[1][2][:default]`). A value may hold
    it, and a node written for the value reads it again there; an operation
-   that would look at it answers 0 (mv_call), and so does a test of it. */
+   that would look at it answers 0 (mv_call), and so does a test of it.
+   i below 0: the object hidden local -i holds (CtVal.tmp). */
+
+/* MV_FLT: a Float, as its literal's text (s): handed on and stored, tested for truth and against nil. No arithmetic,
+   no comparison and no text is made of one: an operation that would look at it answers 0. */
 
 /* A String is an object with an identity. frozen: the object is frozen (an
    Array's or Hash's too, after `freeze`: spelled so when written anew).
@@ -58,6 +62,8 @@ int mv_holds_container(Mv v);
 /* does Array or Hash v hold an object the program can change: an Array, a
    Hash, a String not frozen, or an MV_REF (0 for a scalar) */
 int mv_holds_mutable(Mv v);
+/* is v a Float, or an Array or Hash that holds one */
+int mv_holds_float(Mv v);
 /* is v an MV_REF, or an Array or Hash that holds one */
 int mv_holds_ref(Mv v);
 
@@ -91,7 +97,10 @@ int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out);
 /* r.name with no argument (argc 0) or with a0 (argc 1): nil?, !, to_s,
    to_sym, inspect, downcase / upcase / capitalize, compact, reverse,
    size / length, first / last, join, the Integer and String comparisons,
-   Integer arithmetic, == / !=, String and Array +, Array#[]. On an Array
+   Integer arithmetic, == / !=, String and Array +, Array#[], Array's
+   flatten, uniq, sort, zip, take / drop and set operations, Hash's merge,
+   except and slice of one key, start_with? and its kin, String's delete,
+   chomp, strip and split, dup, index. On an Array
    or Hash that holds an MV_REF only the readers that answer it, or answer
    without looking at it ([], fetch, a Hash's key?, size, empty?, keys,
    values, first, last), and with one as the argument none */

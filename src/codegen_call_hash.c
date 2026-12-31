@@ -1506,7 +1506,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      block form's test (__ostruct_deletable, desugar_ostruct_delete_field_block)
      raises as delete_field does. A class of the program's own that answers
      the name keeps the poly dispatch. */
-  int odk = recv >= 0 ? ostruct_boxed_delete_call(c, id) : 0;
+  int odk = recv >= 0 ? ostruct_boxed_delete_call(c, id, comp_recv_type(c, recv)) : 0;
   if (odk && repr_of(c, recv).kind == RK_BOXED) {
     int dl = odk == 1;
     int tv = ++g_tmp, tk = ++g_tmp;
@@ -1529,7 +1529,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   }
   /* a member writer `o.k = v` on such a value (ostruct_boxed_member_write):
      the value, as an assignment answers it */
-  if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && ostruct_boxed_member_write(c, id)) {
+  if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && ostruct_boxed_member_write(c, id, TY_POLY)) {
     const char *mem = NULL;
     if ((mem = setter_base(name)) != NULL) {
       int tv = ++g_tmp, tk = ++g_tmp;
@@ -1554,6 +1554,10 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      it answers with its own, Object's or Kernel's method
      (ostruct_keeps_method) fall through to their generic handlers. */
   if (recv >= 0 && repr_of(c, recv).as_ty == TY_OPENSTRUCT) {
+    if (argc >= 1 && sp_streq(name, "dig")) {
+      BopCtx x = { .id = id, .recv = recv, .name = name };
+      return emit_op_hash_dig(c, &x, b);
+    }
     const OpenStructArm *arm = find_ostruct_arm(name, argc);
     if (arm) {
       switch (arm->op) {

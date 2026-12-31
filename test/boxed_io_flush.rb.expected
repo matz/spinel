@@ -1,0 +1,10 @@
+true
+chained
+true
+IO
+1
+safe
+wrong number of arguments (given 1, expected 0)
+undefined method 'flush' for an instance of Integer
+true
+"text"

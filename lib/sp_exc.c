@@ -561,7 +561,7 @@ static sp_Exception *sp_exc_alloc_named(size_t sz, const char *cls_name) {
 }
 /* A method name can already be interned and contain embedded NULs.
    Its numeric id needs no additional GC root. */
-enum { SP_PENDING_SYMBOL_ID = 32 };
+enum { SP_PENDING_SYMBOL_ID = 32, SP_PENDING_NAME_BYTES = 64 };
 sp_RbVal (*sp_missing_name_fn)(sp_int) = NULL;
 static SP_TLS sp_int sp_pending_exc_name_id;
 void sp_exc_stage_name_id(sp_int id) {
@@ -578,6 +578,7 @@ SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pe
 /* ...and a NameError#name given as a String (`const_set("zz", 1)`), which
    #name answers as that String */
 SP_COLD void sp_exc_stage_name_str(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 16; }
+SP_COLD void sp_exc_stage_name_bytes(const char *nm) { sp_exc_stage_name_str(nm); sp_pending_exc_flags |= SP_PENDING_NAME_BYTES; }
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -886,7 +887,8 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {
   }
   else if (sp_pending_exc_flags & 16) {
     SP_GC_ROOT(e);
-    sp_String *name = sp_String_new(sp_pending_exc_name);
+    const char *nm = sp_pending_exc_name;
+    sp_String *name = (sp_pending_exc_flags & SP_PENDING_NAME_BYTES) ? sp_String_new_len(nm, sp_str_byte_len(nm)) : sp_String_new(nm);
     SP_GC_ROOT(name);
     e->xname = sp_box_nullable_obj(sp_String_freeze(name), SP_BUILTIN_STRBUF);
     sp_gc_wb(e);
@@ -1987,6 +1989,7 @@ SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
+SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX];
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
 #endif
@@ -1999,6 +2002,13 @@ SP_TLS void **sp_brk_re_top;
 SP_TLS volatile int sp_brk_top = 0;
 SP_TLS sp_proc_home *sp_proc_ret_head = NULL;
 #endif
+/* Shared counters (not SP_TLS) and singleton catch-tag sentinels so serials,
+   home ids, autotags, and nil/true/false catch tags stay globally unique and
+   identical across translation units (--incremental / --jobs=N) and workers. */
+sp_int sp_catch_seq = 0;
+const char sp_catch_nil_tag = 0, sp_catch_true_tag = 0, sp_catch_false_tag = 0;
+sp_int sp_brk_seq = 1;
+sp_int sp_proc_home_seq = 0;
 
 /* Grow a per-fiber snapshot buffer to hold at least `need` elements.
    The first allocation sizes to `need` (a fiber typically holds a single
@@ -2052,6 +2062,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     f->tag = sp_catch_tag[i]; f->tag_kind = sp_catch_tag_kind[i];
     f->val = sp_catch_val[i]; f->exc_top = sp_catch_exc_top[i];
     f->recur_mark = sp_catch_recur_mark[i]; f->root_mark = sp_catch_rootmark[i];
+    f->brk_top = sp_catch_brk_top[i];
   }
   x->cn = m;
   int bn = sp_brk_top;
@@ -2085,6 +2096,15 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   for (int i = 0; i < rrn; i++)
     if (x->rrf[i].kind == SP_POLY_RECUR_HASH_ITER) { hash_context_add(x); break; }
 }
+/* The final transfer skips the usual context save. Keep the arena
+   with the finished fiber so context disposal can release its storage. */
+void sp_exc_ctx_keep_cext(void *p) {
+#ifdef SP_CEXT
+  sp_cext_arena_context_save(&((sp_exc_ctx_t *)p)->cext_arena);
+#else
+  (void)p;
+#endif
+}
 void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
   hash_context_remove(x);
@@ -2112,6 +2132,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     sp_catch_tag[i] = f->tag; sp_catch_tag_kind[i] = f->tag_kind;
     sp_catch_val[i] = f->val; sp_catch_exc_top[i] = f->exc_top;
     sp_catch_recur_mark[i] = f->recur_mark; sp_catch_rootmark[i] = f->root_mark;
+    sp_catch_brk_top[i] = f->brk_top;
   }
   sp_catch_top = x->cn;
   for (int i = 0; i < x->bn; i++) {
@@ -2310,38 +2331,52 @@ void sp_mark_brk_vals(void) {
 void sp_mark_proc_homes(void) {
   for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
 }
-/* The rest of the roots the generated unit's sp_re_mark_globals hands the
-   collector, in its order: the three groups above, the main fiber's storage,
-   the global Strings (`$-i` and `$/`, whose slots are the archive's and the
-   program's one definition, plus the unit's own `$0` and `$\`, static in each
-   unit so passed in), and the registered at_exit hooks. Here, the hook no
-   longer compiles sp_mark_string and a verify-phase test per group into every
-   program. Each group is named as the hook names its own under verify (#3404);
-   the hook names the first, "globals:exceptions", before the call. */
+/* The roots the generated unit's sp_re_mark_globals hands the collector.
+   The unit passes what is its own: its frozen-string table, its Symbol names,
+   `$0` and `$\`. The rest are the archive's, or one definition the archive and
+   the program share (`$-i`, `$/`). Compiled here, no program compiles the walk
+   or a verify-phase test per group.
+
+   The sub-markers inline away, so a fault in one of them reports as this frame
+   with nothing to distinguish them. Under verify, name the group being walked:
+   `phase=globals` alone cannot say whether the bad pointer came from the regex
+   registers, the exception stack, a proc-return home, a break value or fiber
+   storage (#3404). Costs a store per group and only when verify is on. */
+void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
 void sp_mark_fiber_root_storage(void);   /* lib/sp_fiber.c */
 extern const char *sp_argf_inplace;      /* lib/sp_cold.c */
-void sp_mark_rt_late_roots(const char *program_name, const char *ors) {
-#define SP_LATE_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
+void sp_mark_rt_globals(sp_fstr_table *fstr, sp_sym_name_cache *syms,
+                        const char *program_name, const char *ors) {
+#define SP_GLB_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
+  /* the regex registers, ARGV and ARGF, the top-level self and the proc
+     calling convention's side channel */
+  sp_mark_rt_roots();
+  SP_GLB_PHASE("globals:fstrings");
+  sp_fstr_mark(fstr);
+  SP_GLB_PHASE("globals:symbol-names");
+  sp_sym_name_cache_mark(syms);
+  SP_GLB_PHASE("globals:exceptions");
   sp_mark_in_flight_exceptions();
-  SP_LATE_PHASE("globals:proc-homes");
+  SP_GLB_PHASE("globals:proc-homes");
   sp_mark_proc_homes();
-  SP_LATE_PHASE("globals:break-values");
+  SP_GLB_PHASE("globals:break-values");
   sp_mark_brk_vals();
-  SP_LATE_PHASE("globals:fiber-storage");
+  SP_GLB_PHASE("globals:fiber-storage");
   sp_mark_fiber_root_storage();
   /* $0 is a heap string held by the unit's static and by nothing the program
      can name (a full string sweep freed it once, and later reads came from
      whatever the slot held next); sp_str_empty and the literal it starts as
      are not heap strings, and sp_mark_string skips those. */
-  SP_LATE_PHASE("globals:program-name");
+  SP_GLB_PHASE("globals:program-name");
   sp_mark_string(program_name);
   sp_mark_string(sp_rs);
   sp_mark_string(sp_argf_inplace);
   sp_mark_string(ors);
-  SP_LATE_PHASE("globals:at-exit");
+  SP_GLB_PHASE("globals:at-exit");
   for (size_t i = 0; i < sp_at_exit_count; i++)
     if (sp_at_exit_hooks[i]) sp_gc_mark(sp_at_exit_hooks[i]);
-#undef SP_LATE_PHASE
+  SP_GLB_PHASE("globals");
+#undef SP_GLB_PHASE
 }
 /* A raise nothing takes as a rescue arm would have it: the object it carries,
    or one made for it, with the cause it was raised with. */
@@ -2961,6 +2996,108 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
   sp_raise_cls("StopIteration", msg);
 }
 
+/* Cold raise, exit, abort, cause-staging, and backtrace helpers moved out of
+   lib/spinel_rt.h so every generated unit does not compile its own copies. */
+SP_COLD void sp_raise_frozen_hash(void) {
+  sp_raise_cls("FrozenError", &("\xff" "can't modify frozen Hash")[1]);
+}
+SP_NORETURN SP_COLD void sp_ffi_nil_int_raise(void) {
+  sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+}
+SP_NORETURN SP_COLD void sp_ffi_nil_dbl_raise(void) {
+  sp_raise_cls("TypeError", "no implicit conversion to float from nil");
+}
+SP_NORETURN SP_COLD void sp_ffi_nil_bool_raise(void) {
+  sp_raise_cls("TypeError", "wrong argument type nil (expected a boolean parameter)");
+}
+SP_NORETURN SP_COLD void sp_range_nil_begin_raise(void) {
+  sp_raise_cls("TypeError", "can't iterate from NilClass");
+}
+SP_NORETURN SP_COLD void sp_range_fend_int_raise(const char *m) {
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("Range#%s: this Range's end is a Float, which spinel reads here as an Integer", m));
+}
+SP_NORETURN SP_COLD void sp_poly_nil_nomethod(const char *op) {
+  sp_raise_cls("NoMethodError", sp_sprintf("undefined method '%s' for nil", op));
+}
+SP_COLD void *sp_exc_caught_obj_make(void) {
+  sp_Exception *e = sp_exc_new_for_catch(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]);
+  sp_gc_wb((void *)e);
+  e->cause = (sp_Exception *)sp_pending_cause;
+  sp_exc_obj[sp_exc_top] = e;
+  return e;
+}
+sp_StrArray *sp_caller_now(void) {
+#if SP_BT_AVAILABLE
+  if (!sp_bt_enabled) return sp_StrArray_new();
+  void *buf[256];
+  int n = sp_bt_capture(buf, 256);
+  return sp_bt_format(buf, n);
+#else
+  return sp_StrArray_new();
+#endif
+}
+sp_StrArray *sp_caller(sp_int start, sp_bool have_len, sp_int len) {
+  sp_StrArray *full = sp_caller_now();
+  SP_GC_ROOT(full);
+  sp_StrArray *r = sp_StrArray_new();
+  SP_GC_ROOT(r);
+  sp_int from = start < 0 ? 0 : start;
+  sp_int to = have_len ? from + (len < 0 ? 0 : len) : full->len;
+  for (sp_int i = from; i < to && i < full->len; i++) sp_StrArray_push_e(r, full->data[i]);
+  return r;
+}
+static SP_INLINE SP_NORETURN void sp_exit_raise_impl(int status, const char *msg) {
+  if (sp_exc_top > 0 || sp_at_exit_is_armed()) {
+    sp_Exception *e = sp_exc_new("SystemExit", msg);
+    SP_GC_ROOT(e);
+    e->result = sp_box_int((sp_int)status);
+    sp_raise_exc((volatile sp_Exception *)e);
+  }
+  exit(sp_exc_at_exit(status));
+}
+SP_NORETURN SP_COLD void sp_exit_raise(int status) {
+  sp_exit_raise_impl(status, "exit");
+}
+SP_NORETURN SP_COLD void sp_abort_raise_written(const char *msg) {
+  sp_exit_raise_impl(1, msg ? msg : "exit");
+}
+SP_NORETURN SP_COLD void sp_abort_raise(const char *msg) {
+  if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
+  sp_abort_raise_written(msg);
+}
+SP_NORETURN SP_COLD void sp_raise_bare(void) {
+  sp_Exception *e = sp_cur_handled();
+  if (!e) sp_raise_cls("RuntimeError", sp_exc_no_msg);
+  sp_raise_exc(e);
+}
+SP_NORETURN SP_COLD void sp_raise_cls_cz(void *cz, const char *cls, const char *msg) {
+  sp_explicit_cause = cz; sp_explicit_cause_set = 1;
+  sp_raise_cls(cls, msg);
+}
+SP_NORETURN SP_COLD void sp_raise_cz(void *cz, const char *msg) {
+  sp_raise_cls_cz(cz, "RuntimeError", msg);
+}
+SP_NORETURN SP_COLD void sp_raise_cls_u(const char *cls, const char *msg) {
+  sp_exc_user_raise = 1;
+  sp_raise_cls(cls, msg);
+}
+SP_NORETURN SP_COLD void sp_raise_cls_u_cz(void *cz, const char *cls, const char *msg) {
+  sp_explicit_cause = cz; sp_explicit_cause_set = 1;
+  sp_exc_user_raise = 1;
+  sp_raise_cls(cls, msg);
+}
+SP_NORETURN SP_COLD void sp_raise_u(const char *msg) {
+  sp_raise_cls_u("RuntimeError", msg);
+}
+SP_NORETURN SP_COLD void sp_raise_u_cz(void *cz, const char *msg) {
+  sp_raise_cls_u_cz(cz, "RuntimeError", msg);
+}
+SP_NORETURN SP_COLD void sp_raise_exc_cz(void *cz, volatile sp_Exception *e) {
+  sp_explicit_cause = cz; sp_explicit_cause_set = 1;
+  sp_raise_exc(e);
+}
+
 /* ---- Arming, protecting and resuming: the rest of the handler-stack
    operations a program used to compile (the fiber trampoline's base frame,
    rb_protect, a fiber's re-raise into its resumer, the unwind through
@@ -3017,9 +3154,126 @@ void sp_unwind_resume(void) {
     longjmp(sp_brk_stack[sp_unwind_target], 1);
   }
   sp_catch_top = sp_unwind_target + 1;
+  sp_brk_top = sp_catch_brk_top[sp_unwind_target];
   sp_poly_recur_pop(sp_catch_recur_mark[sp_unwind_target]);
   if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
   longjmp(sp_catch_stack[sp_unwind_target], 1);
+}
+
+const char *sp_sym_inspect_name(const char *name);   /* lib/sp_str_cold.c */
+static inline sp_sym sp_exc_sym_intern(const char *s) {
+  return sp_json_sym_intern_fn ? sp_json_sym_intern_fn(s) : (sp_sym)0;
+}
+
+const char *sp_catch_tag_of(sp_RbVal v, unsigned char *kind) {
+  if (v.tag == SP_TAG_SYM) { *kind = 0; return sp_sym_name_fn ? sp_sym_name_fn((sp_sym)v.v.i) : ""; }
+  /* A String matches by identity, as equal? does: a plain one by its
+     pointer (kind 2), a shared one by its handle (kind 3). By content an
+     equal copy met the original, where CRuby raises UncaughtThrowError. */
+  if (sp_rbval_is_string(v)) { *kind = 3; return (const char *)v.v.p; }
+  if (v.tag == SP_TAG_INT) { *kind = 1; return (const char *)(intptr_t)v.v.i; }
+  if (v.tag == SP_TAG_NIL) { *kind = 1; return (const char *)&sp_catch_nil_tag; }
+  if (v.tag == SP_TAG_BOOL) { *kind = 1; return (const char *)(v.v.b ? &sp_catch_true_tag : &sp_catch_false_tag); }
+  *kind = 1;
+  return (const char *)v.v.p;
+}
+
+SP_NORETURN void sp_throw_boxed(sp_RbVal tagv, sp_RbVal val) {
+  unsigned char kind; const char *tag = sp_catch_tag_of(tagv, &kind);
+  sp_throw(tag, kind, val);
+}
+
+SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
+  if (kind == 3 && tag && sp_String_of_literal(((sp_String *)tag)->data)) {
+    tag = ((sp_String *)tag)->data;
+    kind = 2;
+  }
+  int i = sp_catch_top - 1;
+  while (i >= 0) {
+    if (sp_catch_tag_kind[i] == 3 && sp_catch_tag[i] &&
+        sp_String_of_literal(((sp_String *)sp_catch_tag[i])->data)) {
+      sp_catch_tag[i] = ((sp_String *)sp_catch_tag[i])->data;
+      sp_catch_tag_kind[i] = 2;
+    }
+    if (sp_catch_tag_kind[i] == kind &&
+        (kind ? sp_catch_tag[i] == tag : strcmp(sp_catch_tag[i], tag) == 0)) {
+      sp_catch_val[i] = val;
+      if (sp_exc_top > sp_catch_exc_top[i]) {       /* run intervening ensures first */
+        sp_unwind_kind = SP_UNWIND_THROW; sp_unwind_target = i; sp_unwind_exc_top = sp_catch_exc_top[i];
+        sp_unwind_resume();
+      }
+      sp_catch_top = i + 1;
+      sp_brk_top = sp_catch_brk_top[i];
+      sp_poly_recur_pop(sp_catch_recur_mark[i]);
+      if (sp_re_frame_top) sp_re_unwind_hook(1, i);
+      longjmp(sp_catch_stack[i], 1);
+    }
+    i--;
+  }
+  /* a String tag (kind 2, 3) is UncaughtThrowError#tag as a String, and
+     the message inspects it as CRuby's does */
+  if (kind == 2 || kind == 3) {
+    sp_String *ts = kind == 3 ? (sp_String *)(void *)tag : sp_String_new_shared(tag);
+    SP_GC_ROOT(ts);
+    sp_exc_stage_val(val);
+    sp_exc_stage_key(sp_box_obj((void *)ts, SP_BUILTIN_STRBUF));
+    sp_raise_cls("UncaughtThrowError", sp_sprintf("uncaught throw %s", sp_str_inspect(sp_String_cstr(ts))));
+  }
+  sp_exc_stage_val(val);
+  if (kind) sp_raise_cls("UncaughtThrowError", "uncaught throw");
+  sp_exc_stage_key(sp_box_sym(sp_exc_sym_intern(tag)));
+  sp_raise_cls("UncaughtThrowError", sp_sprintf("uncaught throw %s", sp_sym_inspect_name(tag)));
+}
+
+SP_NOINLINE SP_COLD void sp_brk_stack_init(size_t cap) {
+  sp_brk_stack = (jmp_buf *)malloc(sizeof(jmp_buf) * cap);
+  sp_brk_val = (sp_RbVal *)malloc(sizeof(sp_RbVal) * cap);
+  sp_brk_serial = (sp_int *)malloc(sizeof(sp_int) * cap);
+  sp_brk_exc_top = (int *)malloc(sizeof(int) * cap);
+  sp_brk_recur_mark = (int *)malloc(sizeof(int) * cap);
+  sp_brk_re_top = (void **)malloc(sizeof(void *) * cap);
+  if (!sp_brk_stack || !sp_brk_val || !sp_brk_serial || !sp_brk_exc_top ||
+      !sp_brk_recur_mark || !sp_brk_re_top)
+    sp_oom_die();
+}
+
+SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
+  for (int i = sp_brk_top - 1; i >= 0; i--) {
+    if (sp_brk_serial[i] != serial) continue;
+    sp_brk_val[i] = v;
+    if (sp_exc_top > sp_brk_exc_top[i]) {  /* run intervening ensures first */
+      sp_unwind_kind = SP_UNWIND_BREAK; sp_unwind_target = i;
+      sp_unwind_exc_top = sp_brk_exc_top[i];
+      sp_unwind_resume();
+    }
+    sp_brk_top = i + 1;
+    sp_poly_recur_pop(sp_brk_recur_mark[i]);
+    sp_re_unwind_to(sp_brk_re_top[i]);
+    longjmp(sp_brk_stack[i], 1);
+  }
+  /* no live scope carries the serial: an escaped/foreign proc's break. An
+     inlined block's serial is always live, so this is unreachable for those. */
+  sp_exc_stage_key(sp_box_sym(sp_exc_sym_intern("break")));
+  sp_exc_stage_val(v);   /* LocalJumpError#exit_value = the valued break (#3024) */
+  sp_raise_cls("LocalJumpError", "break from proc-closure");
+}
+
+SP_NORETURN void sp_proc_return(sp_int id, sp_RbVal v) {
+  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) {
+    if (h->id == id) {
+      h->val = v;
+      if (sp_exc_top > h->exc_top) {   /* run intervening ensures first */
+        sp_unwind_kind = SP_UNWIND_PROCRET; sp_unwind_home = h; sp_unwind_exc_top = h->exc_top;
+        sp_unwind_resume();
+      }
+      sp_poly_recur_pop(h->recur_mark);
+      sp_re_unwind_to(h->re_top);
+      longjmp(h->jb, 1);
+    }
+  }
+  sp_exc_stage_key(sp_box_sym(sp_exc_sym_intern("return")));
+  sp_exc_stage_val(v);   /* LocalJumpError#exit_value carries the returned value (#3024) */
+  sp_raise_cls("LocalJumpError", "unexpected return");
 }
 /* Push a handled exception. sp_rescue_sp grows with recursion *through* rescue
    bodies (the handler stays pushed across the recursive call it makes, unlike a

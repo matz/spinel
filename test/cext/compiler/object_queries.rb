@@ -29,3 +29,11 @@ p q.constants
 rescue StandardError => e
   p [e.class, e.message]
 end
+p q.instance(Derived.new, Derived), q.instance(Derived.new, Base), q.instance(Mixed.new, Named)
+p q.instance(5, Integer), q.instance(5, Numeric), q.instance(nil, NilClass)
+begin
+  q.instance(5, 6)
+rescue TypeError => e
+  p e.message
+end
+p q.is_proc(proc { 1 }), q.is_proc(-> { 1 }), q.is_proc(5), q.is_proc(5.method(:+))

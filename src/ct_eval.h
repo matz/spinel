@@ -48,7 +48,8 @@ typedef enum {
   CT_CLASS,      /* the class `cls` the evaluation made (CtEnv.cls) */
   CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE) */
   CT_PLACE,      /* `caller_locations(1, 1).first` in the frame call `node` runs, read only for a text's file and line */
-  CT_METHOD,     /* `instance_method(name)` of self, name one the run knows: the write that keeps it names it (CtFx.foldv) */
+  CT_METHOD,     /* an object the write that keeps it makes: `instance_method(name)` of self, name one the run knows, which the
+                    write names (CtFx.foldv), or a lambda or a proc written there */
   CT_BLOCK       /* a macro's `&block` parameter: the block literal `node` the
                     class body's call passes (stale: no evaluation reads it;
                     a `&` argument of a statement left as written passes it) */
@@ -122,6 +123,7 @@ typedef struct { const char *cls; const char *meth; } CtRan;
 /* a name the evaluator took a call on self to reach what the record says,
    with how many effects had run before it did */
 typedef struct { char *name; int after; } CtRelied;
+enum { CT_SUPER_CORE = -2 };   /* (CtEnv.self_super) */
 /* a macro frame: the def whose body ran for call `call` of frame parent's
    (-1: the first), its locals as the body left them */
 typedef struct { int def, call, parent; CtLocal *loc; int nloc; int blk; } CtFrame;   /* blk: the block literal the call passes, or -1 */
@@ -141,9 +143,14 @@ typedef struct {
   int (*self_core)(void *host, const char *meth);
   /* does self answer respond_to?(meth) before the call: 1, 0, or -1 where that is not known */
   int (*self_responds)(void *host, const char *meth);
+  /* ...and method_defined?(meth), of its instances, in the same way */
+  int (*self_method_defined)(void *host, const char *meth);
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);
+  /* what a super in macro `def`, a method of self's, reaches: a def of the program's, Module's own method of the
+     name (CT_SUPER_CORE), or -1 where that is not known */
+  int (*self_super)(void *host, int def);
   /* macro mode: the value of constant read `node` (a read in the macro's
      def, or in a constant's value this resolves in turn), when the host
      knows it as one object nothing changes before the call: its one final
@@ -237,7 +244,7 @@ const CtLocal *ct_frame_local(const CtEnv *e, int frame, const char *name);
 /* macro mode: run class-body call `call` of a macro on self in a frame of
    its own, the def self_macro names with its parameters bound to the call's
    values; 1 when every statement was followed or left as written */
-int ct_macro_call(const NodeTable *nt, CtEnv *e, int call);
+int ct_macro_call(const NodeTable *nt, CtEnv *e, int call, CtVal *value);
 /* macro mode: self's instance variable `name` holds v before the call
    (an MV_UNDEF value: not known) */
 void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v);

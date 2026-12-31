@@ -1,0 +1,14 @@
+[:tand, 1]
+false
+2
+false
+[2]
+true
+true
+[:ior, 1]
+true
+[1, 2, 3]
+false
+true
+5
+[:nxor, 1]

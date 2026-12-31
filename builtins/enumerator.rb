@@ -40,27 +40,29 @@ def __enumw_filter_map(recv)
   acc
 end
 
+# (Floats are added with the compensation sum's emitter adds them with)
 def __enumw_sum0(recv)
-  acc = 0
-  recv.each { |x| acc += yield(x); nil }
-  acc
+  acc = __enum_sum_start(0)
+  recv.each { |x| __enum_sum_step(acc, yield(x)); nil }
+  __enum_sum_result(acc)
 end
 
 def __enumw_sum1(recv, init)
-  acc = init
-  recv.each { |x| acc += yield(x); nil }
-  acc
+  acc = __enum_sum_start(init)
+  recv.each { |x| __enum_sum_step(acc, yield(x)); nil }
+  __enum_sum_result(acc)
 end
 
-# (uniq's and sort_by's block take each value as it is made, ahead of the next)
+# (uniq's and sort_by's block take each value as it is made, ahead of the next;
+# uniq's takes the values of a step as map's does, and the step is kept whole)
 def __enumw_uniq(recv)
   seen = {}
   acc = []
-  recv.each do |x|
-    k = yield(x)
+  recv.each do |*x|
+    k = yield(*x)
     unless seen.key?(k)
       seen[k] = true
-      acc << x
+      acc << (x.size > 1 ? x : x[0])
     end
     nil
   end
@@ -159,7 +161,7 @@ end
 
 def __enumw_str_codepoints_with_index(str, off = 0)
   i = off
-  str.codepoints.each do |x|
+  str.each_codepoint do |x|
     yield x, i
     i += 1
   end
@@ -167,6 +169,8 @@ def __enumw_str_codepoints_with_index(str, off = 0)
 end
 
 def __enumw_each_slice(recv, n)
+  n = __enum_count_int(n)
+  raise ArgumentError, "invalid slice size" if n <= 0
   buf = []
   recv.each do |x|
     buf << x
@@ -182,6 +186,8 @@ def __enumw_each_slice(recv, n)
 end
 
 def __enumw_each_cons(recv, n)
+  n = __enum_count_int(n)
+  raise ArgumentError, "invalid size" if n <= 0
   buf = []
   recv.each do |x|
     buf << x

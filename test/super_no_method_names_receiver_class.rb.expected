@@ -1,0 +1,10 @@
+super: no superclass method 'i' for an instance of S
+:i
+[1]
+true
+undefined method 'j' for an instance of S
+super: no superclass method 'i' for an instance of T
+:i
+[1]
+true
+undefined method 'j' for an instance of T

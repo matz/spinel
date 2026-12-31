@@ -528,6 +528,16 @@ static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }
 
+/* The answer of an implicit conversion (to_int, to_str ...) that a class has by
+   method_missing: its respond_to_missing? says yes to the name, as a delegator
+   does (ActiveSupport::Duration). 0 for a class with none. */
+static int fx_hook_missing(sp_RbVal v, const char *name, sp_RbVal *out) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p || !fx_hook_method(v, "respond_to_missing?") ||
+      !fx_hook_method(v, "method_missing"))
+    return 0;
+  return fx_check_funcall(v, name, 0, NULL, out);
+}
+
 /* a <=> b, for sort, min, max and their kin with no block. With no <=> in
    the program, the default of Object: 0 for the same object, else nil. */
 static sp_int fx_hook_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
@@ -574,7 +584,8 @@ static sp_int fx_hook_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
    the question with no object, to_ary answers true for a class with it. */
 static sp_RbVal fx_hook_to_ary_u(sp_RbVal v) {
   FxMethod *m = fx_hook_method(v, "to_ary");
-  if (!m) return sp_box_nil();
+  sp_RbVal r;
+  if (!m) return fx_hook_missing(v, "to_ary", &r) ? r : sp_box_nil();
   if (!v.v.p) return sp_box_bool(1);
   SP_GC_ROOT_RBVAL(v);
   return fx_invoke(m, v, 0, NULL);
@@ -621,9 +632,10 @@ static sp_int fx_hook_to_int_u(int cls_id, void *p, int *ok) {
   sp_RbVal v = sp_box_obj(p, cls_id);
   FxMethod *m = fx_hook_method(v, "to_int");
   *ok = 0;
-  if (!m) return 0;
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal i = fx_invoke(m, v, 0, NULL);
+  sp_RbVal i;
+  if (m) i = fx_invoke(m, v, 0, NULL);
+  else if (!fx_hook_missing(v, "to_int", &i)) return 0;
   if (i.tag != SP_TAG_INT && L.ctl == FX_CTL_NONE) {
     SP_GC_ROOT_RBVAL(i);
     if (fx_is_integer(i)) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
@@ -648,10 +660,11 @@ static sp_RbVal fx_hook_to_str_u(int cls_id, void *p, int *found) {
   sp_RbVal v = sp_box_obj(p, cls_id);
   FxMethod *m = p ? fx_find_method(fx_lookup_class(v), sp_sym_intern("to_str")) : fx_hook_method(v, "to_str");
   *found = m != NULL;
-  if (!m) return sp_box_nil();
-  if (!p) return sp_box_bool(1);
+  if (m && !p) return sp_box_bool(1);
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal s = fx_invoke(m, v, 0, NULL);
+  sp_RbVal s;
+  if (m) s = fx_invoke(m, v, 0, NULL);
+  else if (!(*found = fx_hook_missing(v, "to_str", &s))) return sp_box_nil();
   SP_GC_ROOT_RBVAL(s);
   return sp_str_cmp_conv(s, v) ? s : sp_box_nil();
 }
@@ -787,9 +800,10 @@ static const char *fx_conv_name(sp_RbVal v);   /* iter.c */
 static const char *fx_hook_to_path_u(int cls_id, void *p) {
   sp_RbVal v = sp_box_obj(p, cls_id);
   FxMethod *m = fx_hook_method(v, "to_path");
-  if (!m) return NULL;
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal s = fx_invoke(m, v, 0, NULL);
+  sp_RbVal s;
+  if (m) s = fx_invoke(m, v, 0, NULL);
+  else if (!fx_hook_missing(v, "to_path", &s)) return NULL;
   if (!fx_is_string(s)) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", fx_conv_name(s)));
   return sp_poly_recv_s(s, "to_path");
 }
@@ -803,28 +817,43 @@ static const char *fx_hook_to_path(int cls_id, void *p) {
 
 /* The conversions of a program object that the runtime asks for by number
    (sp_obj_conv): 0 to_int, 1 to_i, 2 to_f, 3 to_str, 4 to_f of a Numeric
-   of the program (TypeError when it has none), 5 to_hash. Answers 0 when
-   the class has no such method; with out, the answer of the call. 10 asks
-   whether the object answers a public to_hash (Hash#==), and 13 asks
-   whether it answers a public to_str (String#==; 2 yes, -1 no), calling
-   neither. */
+   of the program (TypeError when it has none), 5 to_hash, 8 to_r. Returns 0
+   when the class defines none; with out, the result of the call. For 8 with
+   NULL out, returns 1 for a public to_r with default respond_to? and 2 when
+   visibility, respond_to? or method_missing needs row 11. 10 and 11 check a
+   public to_hash or to_r, and 13 checks a public to_str (String#==; 2 yes,
+   -1 no), calling none of the converters. */
 static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
   static const char *const names[] = { "to_int", "to_i", "to_f", "to_str", "to_f", "to_hash" };
   sp_RbVal v = (which == 13 && cls_id == -1) ? *(const sp_RbVal *)p : sp_box_obj(p, cls_id);
   SP_GC_ROOT_RBVAL(v);
   if (which == 10) return fx_responds_to_conv(v, "to_hash");
+  if (which == 11) return fx_responds_to_conv(v, "to_r");
   if (which == 13) return fx_responds_to_conv(v, "to_str") ? 2 : -1;
+  if (which == 8) {
+    FxMethod *m = fx_hook_method(v, "to_r");
+    if (!m && !fx_hook_method(v, "method_missing")) return 0;
+    if (!out) return (m && m->vis == FX_VIS_PUBLIC && !fx_hook_method(v, "respond_to?")) ? 1 : 2;
+    return fx_check_funcall(v, "to_r", 0, NULL, out);
+  }
   if (which == 4 && !fx_is_a(v, fx_builtin("Numeric"))) return 0;
   FxMethod *m = fx_hook_method(v, names[which]);
   if (!m && which == 4)
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_poly_class_name(v)));
-  if (!m) return 0;
+  if (!m) {
+    /* the implicit ones by method_missing too */
+    sp_RbVal r;
+    if ((which != 0 && which != 3 && which != 5) || !fx_hook_missing(v, names[which], &r)) return 0;
+    if (out) *out = r;
+    return 1;
+  }
   if (out) *out = fx_invoke(m, v, 0, NULL);
   return 1;
 }
 
 static int fx_hook_conv(int cls_id, void *p, int which, sp_RbVal *out) {
-  if (which < 0 || (which > 5 && which != 10 && which != 13) || (cls_id >= 0 && fx_kernel_cls(cls_id))) return 0;
+  if (which < 0 || (which > 5 && which != 8 && which != 10 && which != 11 && which != 13) ||
+      (cls_id >= 0 && fx_kernel_cls(cls_id))) return 0;
   int r;
   FX_HOOKED(r = fx_hook_conv_u(cls_id, p, which, out));
   return r;

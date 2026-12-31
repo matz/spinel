@@ -257,6 +257,13 @@ static void fx_proctitle_set(const char *title) {
 static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   /* Process.exit, exit! and abort are Kernel's (fx_exit_kernel) */
   if (FX_IS("exit") || FX_IS("exit!") || FX_IS("abort")) return fx_exit_kernel(name, argc, argv);
+  /* Request a collection when the program has finished booting. */
+  if (FX_IS("warmup")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    sp_gc_collect_request();
+    *out = sp_box_bool(1);
+    return 1;
+  }
   if (argc == 0) {
     if (FX_IS("pid")) { *out = sp_box_int((sp_int)getpid()); return 1; }
     if (FX_IS("ppid")) { *out = sp_box_int(sp_process_ppid()); return 1; }
@@ -629,6 +636,7 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     raise_on = e.tag != SP_TAG_NIL && !(e.tag == SP_TAG_BOOL && !e.v.i);
   }
   sp_int pid = -1;
+  sp_process_spawn_redir_clear();
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -640,7 +648,7 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     FxCaught c = fx_caught();
     sp_RbVal e = fx_exc_box(fx_caught_obj(&c)), k = fx_class_box(fx_builtin("SystemCallError"));
     SP_GC_ROOT_RBVAL(e);
-    if (raise_on || !fx_send(e, "is_a?", 1, &k).v.i) fx_reraise(c);
+    if (raise_on || !fx_send(e, "is_a?", 1, &k).v.i || sp_process_system_redir_err()) fx_reraise(c);
     return sp_box_nil();
   }
   FX_UNLOCKED(sp_process_waitpid(pid));
@@ -1163,9 +1171,28 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
     *out = sp_box_nil();
     return 1;
   }
-  if (FX_IS("stat") && argc == 0) { *out = fx_box_poly_hash(sp_box_obj(sp_gc_stat(), SP_BUILTIN_STR_INT_HASH)); return 1; }
+  /* GC.stat, GC.stat(nil) and GC.stat(hash): a Hash of the statistics with
+     Spinel's String keys, written into hash when one is given. GC.stat(foo: 1)
+     writes them into a new Hash of the keywords. */
+  if (FX_IS("stat") && argc > 1) fx_arity_error(argc, 0, 1, 0);
+  if (FX_IS("stat") && (argc == 0 || argv[0].tag == SP_TAG_NIL || fx_is_hash(argv[0]))) {
+    int kw = argc == 1 && argv[0].tag != SP_TAG_NIL && argv[0].v.p == L.kwhash;
+    sp_PolyPolyHash *h = argc == 0 || argv[0].tag == SP_TAG_NIL ? sp_PolyPolyHash_new()
+                         : kw ? fx_hash_dup(sp_poly_as_poly_poly_hash(argv[0])) : fx_hash_mut(argv[0], "stat");
+    SP_GC_ROOT(h);
+    sp_StrIntHash *s = sp_gc_stat();
+    SP_GC_ROOT(s);
+    sp_RbVal k = sp_box_nil();
+    SP_GC_ROOT_RBVAL(k);
+    for (sp_int i = 0; i < SP_HLEN(s); i++) {
+      k = sp_box_str_new(s->order[i]);
+      sp_PolyPolyHash_set(h, k, sp_box_int(sp_StrIntHash_get(s, s->order[i])));
+    }
+    *out = argc == 1 && !kw && argv[0].tag != SP_TAG_NIL ? argv[0] : fx_hash_box(h);
+    return 1;
+  }
   /* GC.stat(key): the one statistic, ArgumentError for a key not kept */
-  if (FX_IS("stat") && argc == 1 && !(fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
+  if (FX_IS("stat") && argc == 1) {
     *out = sp_box_int(sp_gc_stat_key(argv[0]));
     return 1;
   }
@@ -1198,7 +1225,7 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
                                          "exit", "exit!", "abort",
                                          "getsid", "setsid", "getpgid", "setpgid", "clock_gettime", "clock_getres", "getpriority", "kill", "spawn",
                                          "exec", "fork", "_fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
-                                         "setproctitle", "argv0", NULL };
+                                         "setproctitle", "argv0", "warmup", NULL };
   static const char *const gc[] = { "start", "compact", "stat", "total_time", "enable", "disable", NULL };
   if (FX_IS("pid") && fx_is_waiter_thread(r)) return 1;
   FxClass *k = fx_class_value(r);

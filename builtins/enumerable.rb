@@ -153,7 +153,7 @@ module Enumerable
         best
       end
     else
-      n.nil? ? __enum_named(each) : each
+      n.nil? ? __enum_named(each) : __min_by_enum(n)
     end
   end
 
@@ -190,7 +190,7 @@ module Enumerable
         best
       end
     else
-      n.nil? ? __enum_named(each) : each
+      n.nil? ? __enum_named(each) : __max_by_enum(n)
     end
   end
 
@@ -790,6 +790,36 @@ module Enumerable
       sorted = keys.size <= 16 ? __nmin_sort(keys, elems) : elems.sort_by { j += 1; keys.fetch(j) }
       rev ? sorted.reverse! : sorted
     end
+  end
+
+  # The blockless min_by(n) / max_by(n) answer an Enumerator that runs the
+  # counted walk with its consumer's block; the count is checked as it runs.
+  def __min_by_enum(n)
+    recv = self
+    size = lambda do
+      recv.size
+    rescue NoMethodError => e
+      raise unless e.receiver.equal?(recv)
+      nil
+    end
+    __enum_as_call(Enumerator.new(size) do |y|
+      __no_false(n, "Integer")
+      recv.__nmin_by(__enum_count_int(n), false) { |x| y.yield(x) }
+    end, recv, :min_by, n)
+  end
+
+  def __max_by_enum(n)
+    recv = self
+    size = lambda do
+      recv.size
+    rescue NoMethodError => e
+      raise unless e.receiver.equal?(recv)
+      nil
+    end
+    __enum_as_call(Enumerator.new(size) do |y|
+      __no_false(n, "Integer")
+      recv.__nmin_by(__enum_count_int(n), true) { |x| y.yield(x) }
+    end, recv, :max_by, n)
   end
 
   # min_by(n) / max_by(n)'s cut, CRuby's nmin_filter: a quickselect over the

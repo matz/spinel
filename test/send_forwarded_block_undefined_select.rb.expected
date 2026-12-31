@@ -1,0 +1,8 @@
+[4]
+undefined method 'select' for an instance of Gone
+[4]
+private method 'select' called for an instance of Plain
+private method 'select' called for an instance of Integer
+[4]
+undefined method 'select' for an instance of Gone
+[4]

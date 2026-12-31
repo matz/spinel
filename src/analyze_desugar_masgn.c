@@ -173,7 +173,7 @@ static int masgn_to_ary_call(NodeTable *nt, int v) {
   nt_node_set_str(nt, tp, "name", "to_ary");
   /* (the row's implied call: with no to_ary yet, none made, ct_call_face; a nil answer keeps the value, which the
      destructure reads, NTM_KEEP) */
-  nt_node_set_int(nt, tp, "implied_conv", 1);
+  nt_pass_flag_set(nt, tp, NT_PF_IMPLIED_CONV);
   nt_set_ignore_visibility(nt, tp, 1);
   nt_set_safe_nav(nt, tp, 1);
   nt_node_set_ref(nt, tp, "arguments", -1);
@@ -588,8 +588,9 @@ int desugar_masgn_class_setters(Compiler *c) {
         int slot = a == 0 && i == n ? -2 : i;
         int tg = slot == -2 ? (rest >= 0 && nt_kind(nt, rest) == NK_SplatNode ? nt_ref(nt, rest, "expression") : -1) : t[i];
         if (tg < 0) continue;
-        if (!seen && (slot != -2 || (full && !masgn_class_setter_target(nt, tg))) && masgn_moved_target(c, tg)) seen = 1;
-        if (!seen || (!full && (slot == -2 || !masgn_moved_target(c, tg)))) continue;
+        int move_tg = slot == -2 ? (!masgn_class_setter_target(nt, tg) && masgn_moved_target(c, tg)) : masgn_moved_target(c, tg);
+        if (!seen && move_tg) seen = 1;
+        if (!seen || (!full && !move_tg)) continue;
         char tname[128];
         snprintf(tname, sizeof tname, "__mwc_%s_%d_%d", comp_node_tag(c, id), a, slot == -2 ? n : i);
         int lt = nt_new_node(nt, "LocalVariableTargetNode"), rd = nt_new_node(nt, "LocalVariableReadNode");
@@ -607,7 +608,7 @@ int desugar_masgn_class_setters(Compiler *c) {
       nt_node_set_arr(nt, mw, arrs[a], t, n);
       free(t);
     }
-    if (!ok) { free(sets); free(pre); continue; }
+    if (!ok || !nset) { free(sets); free(pre); continue; }
     nt_node_set_ref(nt, mw, "rest", rest);
     nt_node_set_ref(nt, mw, "value", nt_ref(nt, id, "value"));
     nt_node_set_int(nt, mw, "node_line", nt_int(nt, id, "node_line", 0));

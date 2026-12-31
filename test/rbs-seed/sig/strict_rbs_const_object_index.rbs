@@ -1,0 +1,5 @@
+class IndexTotal
+  attr_reader sum: Integer
+  def initialize: (Integer sum) -> void
+  def add: (Integer count) -> IndexTotal
+end

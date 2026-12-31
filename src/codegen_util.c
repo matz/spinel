@@ -1,3 +1,5 @@
+#define SP_CODEGEN_ALLOW_SETTLED
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "call_plan.h"
 #include "repr.h"
@@ -19,59 +21,6 @@ Buf expr_buf(Compiler *c, int node) {
 
 Buf *g_pre = NULL;
 
-/* SP_COLLECT_ERRORS recovery: in collect mode a codegen gap longjmps back to a
-   per-unit recovery point armed by the output driver (codegen.c), so one run
-   surfaces every unsupported construct instead of aborting on the first. */
-CgUnsupState g_unsup = { .armed = 0 };
-/* collect_mode is defined in compiler.c. */
-/* --defer-refusals: a refused statement compiles to a raise of
-   NotImplementedError (naming the refusal) where it stands, and a method
-   refused outside its statements to one that raises when it is called; the
-   build goes on. */
-int defer_refusals(void) {
-  static int v = -1;
-  if (v < 0) v = g_opt_defer_refusals;
-  return v;
-}
-/* ...and for one node: under the switch, or in a file whose
-   `# spinel: defer-refusals` magic comment defers its own refusals
-   (spinel_parse.c, sp_src_file_note_defers): a vendored library's line
-   Spinel does not compile raises where it runs, and the program that never
-   runs it builds. g_deferred_diags counts the refusals a deferral took
-   (one per deferred statement, method or check); the rest stop the build
-   (codegen_program). */
-/* A define_method by a computed name in a method_added or singleton_method_added hook: marked by the scope walk, or in
-   a copy of a module's method, which is a hook in the class that extends it */
-static int hook_define_method(const Compiler *c, int node) {
-  if (!c || !c->nt || node < 0 || node >= c->node_cap || nt_int(c->nt, node, "define_method_name", 0) != 1) return 0;
-  if (nt_int(c->nt, node, "dm_hook", 0)) return 1;
-  int sc = c->nscope[node];
-  const char *nm = sc > 0 ? c->scopes[sc].name : NULL;
-  return nm && c->scopes[sc].is_cmethod && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added"));
-}
-int defer_refusals_at(const Compiler *c, int node) {
-  /* (an argument the compiler refuses defers the statement whole, as the call by itself does) */
-  if (defer_refusals() || hook_define_method(c, node)) return 1;
-  return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
-}
-int collect_emit_anyway(void) {
-  static int v = -1;
-  if (v < 0) v = getenv("SP_COLLECT_ERRORS") ? 1 : 0;
-  return v;
-}
-/* 1 under --emit-types (g_opt_emit_types: the JSON's path). */
-int emit_types_on(void) {
-  static int v = -1;
-  if (v < 0) v = g_opt_emit_types != NULL;
-  return v;
-}
-/* 1 when a check that can go on past a refusal (the seal's) goes on to
-   the next one instead of leaving: under SP_COLLECT_ERRORS, and under
-   --emit-types, whose JSON carries every refusal of the run and is
-   written at the end of the compile (emit-types.md). The seal runs
-   before the output driver arms its per-unit recovery, so a refusal that
-   left there left the process, and the JSON was never written. */
-int refusals_go_on(void) { return collect_emit_anyway() || emit_types_on(); }
 /* What codegen decided at a node, for --emit-types (#4522): how a call was
    dispatched, whether a block was inlined. Kept only under --emit-types;
    a stamp anywhere else is a no-op, so the emitters say what they did
@@ -169,8 +118,8 @@ void ucall_arm_pop(void) { if (g_ucall_arm_depth > 0) g_ucall_arm_depth--; }
 
 void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   /* (the call emit_dedit_site makes a public one's runs the method itself, past the entry the plan binds: its
-     other emission is the plan's, g_dedit_open) */
-  if (id >= 0 && id == g_dedit_open) return;
+     other emission is the plan's, dedit_open_node) */
+  if (id >= 0 && id == c->dedit_open_node) return;
   if (g_ucall_arm_depth > 0) add = 1;
   const CallPlan *conversion = view_conversion(c, &id);
   if (conversion) {
@@ -428,6 +377,10 @@ void refuse_served_in_place(Compiler *c, int id, const char *msg) {
   refuse_observe(msg);
 }
 
+void codegen_util_init_refuse_hooks(void) {
+  sp_diag_set_refuse_hooks(refuse_at, refuse_observe);
+}
+
 void ucall_report(Compiler *c) {
   refuse_report(c);
   ucall_resolver_report(c);
@@ -507,101 +460,6 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
   free(cur);
   g_nd.target[id] = sp_xstrdup(ent);
 }
-/* Every refusal of this run, for --emit-types and the count at the end. */
-CgDiagList g_diag;
-static int unsup_muted(const char *file, int line, const char *msg) {
-  for (int i = g_unsup.mute_lo; i < g_unsup.mute_hi && i < g_diag.n; i++) {
-    const SpDiag *d = &g_diag.items[i];
-    if (d->line == line && !strcmp(d->msg, msg) && (!d->file == !file) && (!file || !strcmp(d->file, file))) return 1;
-  }
-  return 0;
-}
-static void diag_record(const char *file, int line, const char *msg) {
-  SP_VEC_ENSURE(g_diag.items, g_diag.cap, g_diag.n + 1, 16);
-  g_diag.items[g_diag.n].file = file ? sp_xstrdup(file) : NULL;
-  g_diag.items[g_diag.n].line = line;
-  g_diag.items[g_diag.n].msg = sp_xstrdup(msg);
-  g_diag.n++;
-}
-/* A deferred method or statement reports the most recent refusal of its
-   own attempt. A failed retry can also leave no new diagnostic. */
-void format_refusal_since(int first, char *msg, size_t cap) {
-  if (g_diag.n <= first) { snprintf(msg, cap, "refused at compile time"); return; }
-  const SpDiag *d = &g_diag.items[g_diag.n - 1];
-  if (d->line > 0) snprintf(msg, cap, "%s:%d: %s", d->file ? d->file : "?", d->line, d->msg);
-  else snprintf(msg, cap, "%s", d->msg);
-}
-
-/* Drop [first, end), keeping any diagnostics of a successful finer retry. */
-void discard_refusals(int first, int end) {
-  if (first == end) return;
-  for (int i = first; i < end; i++) {
-    free((char *)g_diag.items[i].file);
-    free((char *)g_diag.items[i].msg);
-  }
-  if (end < g_diag.n)
-    memmove(g_diag.items + first, g_diag.items + end, sizeof *g_diag.items * (size_t)(g_diag.n - end));
-  g_diag.n -= end - first;
-}
-/* Report one refusal and leave: back to the driver's recovery point when one
-   is armed (the unit is abandoned), else out of the process. */
-static __attribute__((noreturn)) void unsup_leave(const char *file, int line, const char *msg) {
-  diag_record(file, line, msg);
-  if (g_unsup.quiet && collect_mode() && g_unsup.armed) longjmp(g_unsup.recover, 1);
-  if (!unsup_muted(file, line, msg)) {
-    refuse_observe(msg);
-    if (line > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, line, msg);
-    else fprintf(stderr, "spinel: %s\n", msg);
-  }
-  if (collect_mode() && g_unsup.armed) longjmp(g_unsup.recover, 1);
-  exit(1);
-}
-/* The .rb position the parser stamped on `id`, or line 0. */
-const char *unsup_pos(Compiler *c, int id, int *line) {
-  *line = (int)nt_int(c->nt, id, "node_line", 0);
-  int fid = (int)nt_int(c->nt, id, "node_file", 0);
-  const char *file = nt_file_path(c->nt, fid);
-  if (!file || !*file) file = c->nt->source_file;
-  if (!file || !*file) file = "source.rb";
-  return file;
-}
-
-/* The compile-time warning of a call CRuby answers that no route of the
-   compiler took (cplan_unrouted): `what` names the CRuby method. Once per
-   node, and never while a silent probe tries an emission -- the probe's text
-   is dropped, and the emission that is kept warns. A node the compiler made
-   with no position of its own (a hidden method's call behind a mixin's
-   copies) warns at the def its method was made from, the user's site that
-   caused it, and where that has none either, with the bare text, so every
-   such call warns; a site's warning (the bare text's, by what) is printed
-   once, however many copies of its call warn. */
-void warn_unrouted_call(Compiler *c, int id, const char *what) {
-  if (g_unsup.probe || id < 0) return;
-  if (id >= c->unrouted_warned_n) {
-    int n = c->nt->count > id ? c->nt->count : id + 1;
-    unsigned char *g = sp_xrealloc(c->unrouted_warned, (size_t)n);
-    memset(g + c->unrouted_warned_n, 0, (size_t)(n - c->unrouted_warned_n));
-    c->unrouted_warned = g;
-    c->unrouted_warned_n = n;
-  }
-  if (c->unrouted_warned[id]) return;
-  c->unrouted_warned[id] = 1;
-  int ln; const char *file = unsup_pos(c, id, &ln);
-  const Scope *sc = ln > 0 ? NULL : comp_scope_of(c, id);
-  if (sc && sc->def_node >= 0) file = unsup_pos(c, sc->def_node, &ln);
-  int len = ln > 0 ? snprintf(NULL, 0, "%s:%d: %s", file, ln, what) : (int)strlen(what);
-  char *site = sp_xmalloc((size_t)len + 1);
-  if (ln > 0) snprintf(site, (size_t)len + 1, "%s:%d: %s", file, ln, what);
-  else memcpy(site, what, (size_t)len + 1);
-  for (int i = 0; i < c->unrouted_nsites; i++)
-    if (!strcmp(c->unrouted_sites[i], site)) { free(site); return; }
-  char **g = sp_xrealloc(c->unrouted_sites, sizeof *g * (size_t)(c->unrouted_nsites + 1));
-  c->unrouted_sites = g;
-  c->unrouted_sites[c->unrouted_nsites++] = site;
-  if (ln > 0) fprintf(stderr, "spinel: %s:%d: warning: %s is not supported (raises NotImplementedError when reached)\n", file, ln, what);
-  else fprintf(stderr, "spinel: warning: %s is not supported (raises NotImplementedError when reached)\n", what);
-}
-
 /* An override can be an expression or an unrooted temporary. Reuse an
    owner only for an unchanged read of its live slot. A conversion can
    allocate a new object even if the original receiver is held. */
@@ -825,41 +683,6 @@ void unit_begin_in(Buf *dst, const char *tag, const char *group) {
 }
 void unit_pragma_reset(Buf *dst) {
   if (g_incremental) buf_puts(dst, "#pragma spinel unit prog prog\n");
-}
-/* --file-prefix-map OLD=NEW (any number of times, as the C compiler's
-   -ffile-prefix-map): every source path the C holds -- a raise frame, a
-   Proc's or a Method's location, __FILE__, __dir__, a #line, the backtrace's
-   file table -- goes through codegen_out_path, which replaces a leading OLD
-   with NEW; the last OLD given that matches is the one taken. With none
-   given the path is written as it is. */
-typedef struct { char *old_p; char *new_p; } FilePrefixMap;
-static FilePrefixMap *g_fpm = NULL;
-static int g_fpm_n = 0;
-int codegen_file_prefix_map(const char *spec) {
-  const char *eq = spec ? strchr(spec, '=') : NULL;
-  if (!eq || eq == spec) return 0;
-  g_fpm = sp_xrealloc(g_fpm, sizeof(*g_fpm) * (size_t)(g_fpm_n + 1));
-  g_fpm[g_fpm_n].old_p = sp_xstrdup(spec);
-  g_fpm[g_fpm_n].old_p[eq - spec] = '\0';
-  g_fpm[g_fpm_n].new_p = sp_xstrdup(eq + 1);
-  g_fpm_n++;
-  return 1;
-}
-int codegen_file_prefix_map_at(int i, const char **old_p, const char **new_p) {
-  if (i < 0 || i >= g_fpm_n) return 0;
-  *old_p = g_fpm[i].old_p;
-  *new_p = g_fpm[i].new_p;
-  return 1;
-}
-const char *codegen_out_path(const char *path, char *buf, size_t sz) {
-  if (!path || !g_fpm_n) return path;
-  for (int i = g_fpm_n - 1; i >= 0; i--) {
-    size_t ol = strlen(g_fpm[i].old_p);
-    if (strncmp(path, g_fpm[i].old_p, ol) != 0) continue;
-    snprintf(buf, sz, "%s%s", g_fpm[i].new_p, path + ol);
-    return buf;
-  }
-  return path;
 }
 
 /* A required file is spelled as the main file's directory joined with the
@@ -2235,16 +2058,8 @@ void emit_tail_lead(Buf *b) {
   if (g_cg.fn.res.var) buf_printf(b, "%s = ", g_cg.fn.res.var);
   else buf_puts(b, "return ");
 }
-/* The C representation of Ruby `nil` for a concretely-typed slot (vs
-   default_value's zero-value): a fresh block-local starts nil, and several
-   types have a nil of their own (NULL string, the oint's flag for a number,
-   (sp_sym)-1). Types with none fall back to the zero value. */
-const char *nil_value(TyKind t) {
-  /* a builtin kind's nil is its ty_traits row's (types.c): a String, an
-     Integer, a Float and a boxed value have one; any other kind, none */
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->nil : NULL;
-}
+
+/* nil_value is defined in types.c. */
 
 /* Conditional and operator writes read the slot. A previous assignment
    may not have run or its frozen check may have raised. */
@@ -2258,58 +2073,6 @@ static int cvar_has_read_modify_write(Compiler *c, const char *nm) {
   NT_FOREACH_KIND(nt, NK_ClassVariableOrWriteNode, id)
     if (sp_streq(nt_str(nt, id, "name"), nm)) return 1;
   return 0;
-}
-
-/* Is the write or assignment target `id` a statement of a class or module
-   body that runs when the program loads, under no condition? */
-static int cvar_write_in_body(Compiler *c, const int *par, int id) {
-  const NodeTable *nt = c->nt;
-  int in_class = 0;
-  while (par[id] >= 0 && (nt_kind(nt, par[id]) == NK_MultiWriteNode || nt_kind(nt, par[id]) == NK_MultiTargetNode ||
-                          nt_kind(nt, par[id]) == NK_SplatNode))
-    id = par[id];
-  for (int p = par[id]; p >= 0; p = par[p]) {
-    NodeKind k = nt_kind(nt, p);
-    if (k == NK_ProgramNode) return in_class;
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) in_class = 1;
-    else if (k != NK_StatementsNode) return 0;
-  }
-  return 0;
-}
-
-/* Is each class variable `nm` of the program set by such a statement? A
-   read of one that is takes no check. The names that are not are listed
-   once, at the first question (all asked while emitting C). */
-static int cvar_surely_set(Compiler *c, const char *nm) {
-  if (!c->cvar_unset.built) {
-    const NodeTable *nt = c->nt;
-    const int *par = comp_parent_map(c);
-    unsigned char **set = sp_xcalloc((size_t)c->nclasses + 1, sizeof *set);
-    for (int i = 0; i < c->nclasses; i++) set[i] = sp_xcalloc((size_t)c->classes[i].ncvars + 1, 1);
-    for (int pass = 0; pass < 2; pass++) {
-      NodeKind wk = pass ? NK_ClassVariableTargetNode : NK_ClassVariableWriteNode;
-      NT_FOREACH_KIND(nt, wk, id) {
-        HolderRef h;
-        if (!cvar_write_in_body(c, par, id) || !holder_of_node(c, id, &h) || h.cid < 0) continue;
-        if (h.idx >= 0) set[h.cid][h.idx] = 1;
-      }
-    }
-    int cap = 0;
-    for (int i = 0; i < c->nclasses; i++) {
-      for (int j = 0; j < c->classes[i].ncvars; j++) {
-        const char *cv = c->classes[i].cvars[j];
-        if (set[i][j] || comp_cvar_owner(c, i, cv) != i) continue;
-        SP_VEC_ENSURE(c->cvar_unset.names, cap, c->cvar_unset.n + 1, 8);
-        c->cvar_unset.names[c->cvar_unset.n++] = cv;
-      }
-      free(set[i]);
-    }
-    free(set);
-    if (c->cvar_unset.n) qsort(c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
-    c->cvar_unset.built = 1;
-  }
-  return !c->cvar_unset.n ||
-         !bsearch(&nm, c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
 }
 
 /* Does the program ask whether class variable `nm` ("@@x") is set yet --
@@ -2348,7 +2111,7 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   if (cvar_may_be_missing(c, nm)) return 1;   /* (one updated in place is among the names asked about) */
   /* (class_variables lists the ones set) */
   if (an_calls_named_first(c, "class_variables") >= 0) return 1;
-  if (k_nt != nt || k_count != nt->count || k_edits != nt->edits || !nt_stamp_holds(nt, k_st, 0)) {
+  if (k_nt != nt || k_count != nt->count || k_edits != nt->edits || !nt_stamp_holds(nt, k_st)) {
     n = any = 0;
     for (int k = 0; k < nt->count; k++) {
       const char *s = cvar_probed_at(nt, k);
@@ -2364,23 +2127,6 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
     k_nt = nt; k_count = nt->count; k_edits = nt->edits; k_st = nt_stamp(nt);
   }
   return any || (n > 0 && bsearch(&nm, names, (size_t)n, sizeof *names, sp_str_ptr_cmp) != NULL);
-}
-
-/* May a read of `nm` find it unset: no class body surely assigns it, or a
-   call may remove it? */
-int cvar_may_be_missing(Compiler *c, const char *nm) {
-  const NodeTable *nt = c->nt;
-  if (!nm) return 0;
-  if (!cvar_surely_set(c, nm)) return 1;
-  for (int k = an_calls_named_first(c, "remove_class_variable"); k >= 0; k = an_calls_named_next(k)) {
-    int an = 0; int aa = nt_ref(nt, k, "arguments");
-    const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
-    if (an != 1) continue;
-    NodeKind ak = nt_kind(nt, av[0]);
-    const char *s = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (s && sp_streq(s, nm)) return 1;
-  }
-  return 0;
 }
 
 /* An unassigned or removed variable raises NameError on read. */
@@ -3215,18 +2961,7 @@ void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b) {
   buf_puts(b, ")");
 }
 
-/* emit_poly_rhs_coerced's conversion of a boxed value into a scalar or a
-   String slot (a String slot takes sp_poly_arg_str instead where the
-   program defines a #to_str); NULL for any other slot */
-const char *poly_rhs_unbox_fn(TyKind slot) {
-  const TyTraits *tr = ty_traits_of(slot);   /* the unbox_rhs column (types.c) */
-  return tr ? tr->unbox_rhs : NULL;
-}
-/* emit_typed_sink_text's conversion of a boxed value into a typed element */
-const char *poly_sink_unbox_fn(TyKind slot) {
-  const TyTraits *tr = ty_traits_of(slot);   /* the unbox_sink column (types.c) */
-  return tr ? tr->unbox_sink : NULL;
-}
+/* poly_rhs_unbox_fn and poly_sink_unbox_fn are defined in types.c. */
 
 int emit_poly_rhs_coerced(Compiler *c, TyKind slot, int v, Buf *b) {
   /* yield_site_type, not comp_ntype: a `yield` carries the union over every
@@ -3560,47 +3295,6 @@ const char *rename_local(const char *nm) {
     if (sp_streq(g_ren.from[i].p, nm)) return g_ren.to[i].p;
   return nm;
 }
-/* Report a feature spinel deliberately does not support (docs/limitations.md).
-   Unlike `unsupported`, which describes a codegen gap and dumps the node so the
-   compiler can be debugged, this names the feature and stops: the internals are
-   noise when the answer is "this is a documented limit". #2652 / #2667 / #2668 */
-__attribute__((noreturn)) void unsupported_feature(Compiler *c, int id, const char *msg) {
-  if (g_unsup.probe) longjmp(g_unsup.recover, 1);
-  /* (the refusal is of node id, as the plan has it; the line printed is the one it is about) */
-  refuse_at(c, id);
-  int ln; const char *file = unsup_pos(c, cplan_refused_at(c, id), &ln);
-  unsup_leave(file, ln, msg);
-}
-/* unsupported_feature for a check that can go on past a refusal (the
-   seal's): under SP_COLLECT_ERRORS and under --emit-types (refusals_go_on)
-   the refusal is reported and counted and the caller goes on to the next
-   one, so a run lists every refusal of the check, not only the first, and
-   the run fails at its end (codegen_program) with the JSON written;
-   otherwise it leaves as unsupported_feature does. */
-void unsupported_feature_collect(Compiler *c, int id, const char *msg) {
-  if (!refusals_go_on() || g_unsup.probe) unsupported_feature(c, id, msg);
-  refuse_at(c, id);
-  int ln; const char *file = unsup_pos(c, id, &ln);
-  diag_record(file, ln, msg);
-  refuse_observe(msg);
-  if (ln > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, ln, msg);
-  else fprintf(stderr, "spinel: %s\n", msg);
-}
-
-/* A refusal under --defer-refusals whose emitter raises it in place itself (emit_super_unsupported, which runs
-   the call's operands first): reported and counted as unsupported_feature's, without leaving the statement */
-void unsupported_feature_in_place(Compiler *c, int id, const char *msg) {
-  refuse_at(c, id);
-  int ln; const char *file = unsup_pos(c, id, &ln);
-  diag_record(file, ln, msg);
-  /* (a deferral, as defer_rollback counts one: the unit is kept, its statement raising in place) */
-  g_unsup.stmt_deferrals++;
-  g_unsup.deferred_diags++;
-  refuse_observe(msg);
-  if (ln > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, ln, msg);
-  else fprintf(stderr, "spinel: %s\n", msg);
-}
-
 /* A NoMethodError text that names a Class.new class `ci`: "<head><class>" as a C
    expression, appended to b. The class prints at run time (its constant may be
    assigned only after the program starts), so the text is built where it is
@@ -3647,6 +3341,8 @@ char *nomethod_instance_head(int vis, const char *name) {
 static int builtin_value_lacks_method(TyKind t, const char *m) {
   if (builtin_method_answers("Comparable", m, 0) || builtin_method_answers("Enumerable", m, 0)) return 0;
   switch (t) {
+  case TY_NIL:
+    return !builtin_method_answers("NilClass", m, 0);
   case TY_BOOL:
     return !builtin_method_answers("TrueClass", m, 0) && !builtin_method_answers("FalseClass", m, 0);
   case TY_ENUMERATOR:
@@ -3712,6 +3408,7 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
         }
         if (!bcn && builtin_value_lacks_method(rvt, mname) && !an_user_defines_method(c, mname)) {
           if (rvt == TY_BOOL) snprintf(msg, cap, "undefined method '%s' for true or false (NoMethodError)", mname);
+          else if (rvt == TY_NIL) snprintf(msg, cap, "undefined method '%s' for nil (NoMethodError)", mname);
           else snprintf(msg, cap, "undefined method '%s' for an instance of %s (NoMethodError)", mname, bop_spec_class(rvt));
           return CR_NOMETHOD;
         }
@@ -3850,7 +3547,7 @@ void refuse_prepass_at_emit(Compiler *c, int id) {
   /* an attr call whose splat the desugar could not spell out
      (desugar_attr_const_splat): refused where it is emitted, so a deferred
      refusal stands at its own statement */
-  if (nt_int(c->nt, id, "attr_splat", 0) || nt_int(c->nt, id, "attr_name", 0)) diagnose_unsupported_call(c, id);
+  if (nt_pass_flag(c->nt, id, NT_PF_ATTR_SPLAT) || nt_pass_flag(c->nt, id, NT_PF_ATTR_NAME)) diagnose_unsupported_call(c, id);
   if (!defer_refusals_at(c, id)) return;
   refuse_from_plan(c, id, CRF_SEND, "refuse-send");
   refuse_from_plan(c, id, CRF_CONST_GET, "refuse-const-get");
@@ -3877,13 +3574,7 @@ __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what
   unsup_leave(file, ln, msg);
 }
 
-const char *c_type_name(TyKind t) {
-  /* a builtin kind's C type is its ty_traits row's (types.c); an object
-     array is the pointer array, a user object has none here */
-  if (ty_is_obj_array(t)) return "sp_PtrArray *";
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->ctype : NULL;
-}
+/* c_type_name is defined in types.c. */
 void emit_const_flag_set(const LocalVar *lv, const char *key, Buf *b, int indent) {
   if (!const_has_flag(lv)) return;
   emit_indent(b, indent);
@@ -4558,7 +4249,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   /* (the builtin of the name where the write has not run, cmx_bi with no module: the slot boxed or a Class) */
-  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
     buf_printf(b, "(cst_%s__set ? (", lv->name);
     emit_const_slot_value(c, id, lv, key, slot, own, b);
     buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
@@ -4569,7 +4260,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
     /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */
-    if (!alt && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+    if (!alt && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
       const char *bnm = nt_str(nt, id, "name");
       buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
       emit_const_slot_value(c, id, lv, key, slot, own, b);
@@ -5224,16 +4915,8 @@ int local_nil_test(Compiler *c, LocalVar *lv, const char *ref, Buf *out) {
   if (is_scalar_ret(t)) { buf_printf(out, "!%s", ref); return 1; }
   return 0;
 }
-/* The dead value closing a `({ ...; sp_raise_cls(...); V; })` arm. The raise
-   never returns, so V only has to type-check in the slot: an UNKNOWN result
-   flows as poly (default_value's "0" would not assign to sp_RbVal), and a
-   Range wants its brace form. */
-const char *raise_tail_value(TyKind t) {
-  /* a builtin kind's ty_traits row's zero_tail (types.c): its zero, and a
-     boxed nil for an untyped value; a user object's zero otherwise */
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->zero_tail : default_value(t);
-}
+
+/* raise_tail_value is defined in types.c. */
 
 /* Write a ty_traits rendering (types.h) with `expr` for $e and, for $t, the
    one fresh temp the form takes, numbered on its first use. */
@@ -5298,13 +4981,7 @@ const char *default_value_from_compiler(Compiler *c, TyKind t) {
   return default_value(t);
 }
 
-const char *default_value(TyKind t) {
-  /* a builtin kind's zero is its ty_traits row's (types.c); a Hash, a user
-     object and an object array are pointers, NULL */
-  const TyTraits *tr = ty_traits_of(t);
-  if (tr) return tr->zero;
-  return (ty_is_hash(t) || ty_is_object(t) || ty_is_obj_array(t)) ? "NULL" : "0";
-}
+/* default_value is defined in types.c. */
 /* An Integer node that can never hold nil, by its shape alone: no
    analysis is trusted (the nil analysis misses some sources, and the nil
    tests the emitters used to make unconditionally were what hid
@@ -5543,10 +5220,6 @@ const char *nomethod_head(const char *name) {
   return kernel_private_method(name) || kernel_fn_alias_name(name) ? "private method '%s' called for"
                                                                    : "undefined method '%s' for";
 }
-int enum_builtin_node(Compiler *c, int node) {
-  Scope *s = node >= 0 ? comp_scope_of(c, node) : NULL;
-  return s && s->name && !strncmp(s->name, "__enum_", 7);
-}
 /* The walk of a builtin Enumerable definition's receiver (call `id` in a
    per-site copy, reporting `name`'s walk name), held in _t<t>: a String,
    Symbol, Integer or Float whose class defines that method at another
@@ -5677,7 +5350,7 @@ int call_unanswered_boxed(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || repr_as_ty(c, id) != TY_UNKNOWN) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_safe_nav(nt, id)) return 0;
+  if (recv < 0 || comp_safe_nav(c, id)) return 0;
   Repr rr = repr_of(c, recv);
   return rr.kind == RK_BOXED || rr.as_ty == TY_NIL || call_unanswered_boxed(c, recv);
 }
@@ -5785,7 +5458,7 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
      with no value: `def run = area.tap { }` where only subclasses define
      area) */
   int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
-  if (!nm || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+  if (!nm || comp_safe_nav(c, id) || nt_ref(nt, id, "block") >= 0 ||
       (!self_recv && repr_of(c, recv).kind != RK_BOXED)) return 0;
   int any = 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -5829,6 +5502,8 @@ void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
   for (size_t i = 0; i < len; i++) {
     unsigned char ch = (unsigned char)s[i];
     if (ch == '\\' || ch == '"') buf_printf(b, "\\%c", ch);
+    /* (`??-` is a trigraph, another character, in strict ISO C) */
+    else if (ch == '?' && b->len && b->p[b->len - 1] == '?') buf_puts(b, "\\?");
     else if (ch == '\n') buf_puts(b, "\\n");
     else if (ch == '\t') buf_puts(b, "\\t");
     else if (ch == '\r') buf_puts(b, "\\r");
@@ -5850,7 +5525,7 @@ static const char *buf_keep(Buf *b) {
 const char *c_lit_text(const char *s) {
   if (!s) return s;
   const unsigned char *p = (const unsigned char *)s;
-  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f) p++;
+  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f && !(*p == '?' && p[1] == '?')) p++;
   if (!*p) return s;
   Buf b = {0};
   emit_c_escaped(&b, s);
@@ -6443,8 +6118,8 @@ int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et) {
 /* A variable name an ENV snapshot read takes (desugar_env_enum marks it,
    or its splat) raises CRuby's ArgumentError for an embedded NUL, as ENV[]
    does: the check's text around the name. */
-const char *env_key_open(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? "sp_env_chk(" : ""; }
-const char *env_key_close(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? ", 0)" : ""; }
+const char *env_key_open(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? "sp_env_chk(" : ""; }
+const char *env_key_close(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? ", 0)" : ""; }
 static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b);
 void emit_hash_key(Compiler *c, int key, TyKind kt, Buf *b) {
   if (kt != TY_STRING) { emit_hash_key_value(c, key, kt, b); return; }
@@ -6551,13 +6226,7 @@ int range_float_begin(Compiler *c, int recv) {
   return lo >= 0 && repr_as_ty(c, lo) == TY_FLOAT;
 }
 const char *int_arith_fn(const char *op) {
-  if (sp_streq(op, "+"))  return "sp_int_add";
-  if (sp_streq(op, "-"))  return "sp_int_sub";
-  if (sp_streq(op, "*"))  return "sp_int_mul";
-  if (sp_streq(op, "/"))  return "sp_idiv";
-  if (sp_streq(op, "%"))  return "sp_imod";
-  if (sp_streq(op, "**")) return "sp_int_pow";
-  return NULL;
+  return bop_arith_c_fn(bop_arith_lookup(TY_INT, TY_INT, op));
 }
 const char *bigint_arith_fn(const char *op) {
   if (sp_streq(op, "+"))  return "sp_bigint_add";
@@ -6581,7 +6250,7 @@ const char *bigint_arith_fn(const char *op) {
 const char *array_index_bad_class(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int ir = nt_ref(nt, id, "receiver");
-  const char *inm = nt_str(nt, id, "name");
+  const char *inm = view_swap_name(c, id);
   int ic; const int *iv = nt_call_args(nt, id, &ic);
   TyKind irt = ir >= 0 ? repr_as_ty(c, ir) : TY_UNKNOWN;
   if (ir < 0 || !inm || ic < 1 || !iv || iv[0] < 0) return NULL;
@@ -7505,6 +7174,18 @@ int module_has_guarded_mixin(Compiler *c, int mod) {
   }
   return 0;
 }
+/* Does the top level extend module `mod`, or one that brings it (`extend M`: main alone gets it, no class)? mod -1: any
+   module. Whether it has yet is the run's to tell (sp_main_ext_ran). */
+int main_extends_module(Compiler *c, int mod) {
+  if (mod >= c->nclasses || (mod >= 0 && !comp_class_is_module(c, &c->classes[mod]))) return 0;
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, -1, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    int em = mx[i].kind == LR_EXTEND && mx[i].node >= 0 ? elab_mixin_module(c, &mx[i]) : -1;
+    if (em >= 0 && (mod < 0 || cplan_mod_reaches(c, em, mod))) return 1;
+  }
+  return 0;
+}
 /* ...by one of the load's ("mixin_anc_load")? */
 static int module_has_load_mixin(Compiler *c, int mod) {
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -7535,20 +7216,28 @@ int class_module_guarded(Compiler *c, int k, int mod) {
 }
 /* class_is_builtin_module_reopen, class_is_builtin_class_reopen, and ty_matches_class are defined in analyze_util.c. */
 
+/* See codegen_internal.h. */
+int class_ivar_needs_frozen_check(Compiler *c, int cid, int *has_descendants) {
+  if (has_descendants) *has_descendants = 0;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  if (c->classes[cid].is_value_type) return 0;
+  /* a method a subclass inherits writes the subclass's instance too: one only
+     the subclass freezes is frozen there (Base#memo on a frozen Child) */
+  int below = 0, observed = c->classes[cid].freeze_observed;
+  for (int j = 0; j < c->nclasses; j++)
+    if (j != cid && is_descendant(c, j, cid)) { below = 1; observed |= c->classes[j].freeze_observed; }
+  if (has_descendants) *has_descendants = below;
+  return observed != 0;
+}
+
 /* `if (frozen) raise FrozenError` guard preceding an ivar store on a
    freeze-observed class ("can't modify frozen <Name>: <inspect>"); emits
    nothing when instances of the class are never frozen. `selfexpr` is a C
    expression for the instance pointer, evaluated twice (bind a temp first
    when it has effects). */
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b) {
-  if (cid < 0 || cid >= c->nclasses) return;
-  if (c->classes[cid].is_value_type) return;
-  /* a method a subclass inherits writes the subclass's instance too: one only
-     the subclass freezes is frozen there (Base#memo on a frozen Child) */
-  int below = 0, observed = c->classes[cid].freeze_observed;
-  for (int j = 0; j < c->nclasses; j++)
-    if (j != cid && is_descendant(c, j, cid)) { below = 1; observed |= c->classes[j].freeze_observed; }
-  if (!observed) return;
+  int below = 0;
+  if (!class_ivar_needs_frozen_check(c, cid, &below)) return;
   const char *rn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   /* an exception subclass's struct has no cls_id: its name is the cls_name the raise machinery reads,
      and the receiver is boxed as the sp_Exception it is, whose class that name gives
@@ -8074,93 +7763,7 @@ void emit_arity_check(Buf *b, const char *given, int min, int max, const char *k
 }
 /* scope_refuses_keywords is defined in compiler.c. */
 
-/* ---- The keyword ArgumentErrors, one builder beside the arity one ----
-   CRuby names the keywords a call gets wrong in one message each way
-   (argument_kw_error, vm_args.c): "missing keyword: :a" / "missing
-   keywords: :a, :b" for the required ones the call leaves out, and then
-   "unknown keyword(s): ..." for the keys naming no parameter, every one as
-   its #inspect writes it. `names` is that list, joined by ", ". The run
-   time spells the same through sp_raise_kw_error. */
-void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names) {
-  snprintf(out, n, "%s keyword%s: %s", kind, count > 1 ? "s" : "", names);
-}
-/* kw_key_again is defined in node_table.c. */
-/* Appends one name, already inspected, to such a list. */
-void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
-  size_t l = strlen(list);
-  if (l < n) snprintf(list + l, n - l, "%s%s", *count ? ", " : "", inspected);
-  (*count)++;
-}
-/* An identifier as a Symbol names one: a letter, `_` or a byte of a
-   non-ASCII character first, then those or digits, and with `suffix` one
-   trailing `?`, `!` or `=`. */
-int sym_ident(const char *s, int suffix) {
-  unsigned char ch = (unsigned char)*s;
-  if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80)) return 0;
-  for (s++; (ch = (unsigned char)*s) != 0; s++)
-    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-          ch == '_' || ch >= 0x80)) break;
-  if (suffix && (*s == '?' || *s == '!' || *s == '=')) s++;
-  return *s == 0;
-}
-
-/* Does Symbol#inspect show `name` bare, as `:name`? The run time's rule
-   (sp_sym_simple_p), which kw_key_inspect's messages have to match: an
-   identifier with an optional trailing `?`, `!` or `=`, a `$`, `@` or `@@`
-   name, or an operator method's name; anything else #inspect quotes. An
-   operator was quoted, so `f(a: 1, "+": 2)` raised `unknown keyword: :"+"`
-   where CRuby says `:+`. */
-int sym_name_plain(const char *s) {
-  if (!s || !*s) return 0;
-  if (*s == '$') return sym_ident(s + 1, 0);
-  if (*s == '@') return sym_ident(s + (s[1] == '@' ? 2 : 1), 0);
-  if (sym_ident(s, 1)) return 1;
-  static const char *const ops[] = {
-    "+", "-", "*", "/", "%", "**", "==", "===", "!=", "=~", "!~",
-    "<", "<=", ">", ">=", "<=>", "<<", ">>", "&", "|", "^", "~",
-    "!", "+@", "-@", "[]", "[]=", "`", NULL };
-  for (int i = 0; ops[i]; i++) if (!strcmp(s, ops[i])) return 1;
-  return 0;
-}
-/* A literal key as #inspect writes it: a Symbol `:name`, quoted where the
-   name is no identifier (`:"a b"`), a String quoted, with the escapes
-   String#inspect makes. */
-void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
-  kw_key_inspect_n(kn, strlen(kn), is_sym, out, n);
-}
-/* ...of `len` bytes: a key with a NUL byte (`:"half\x00x"`) */
-void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
-  size_t o = 0;
-  int quote = !is_sym || strlen(kn) != len || !sym_name_plain(kn);
-  o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
-  const unsigned char *end = (const unsigned char *)kn + len;
-  int unicode = !is_sym;
-  for (size_t i = 0; i < len && !unicode; i++) unicode = (unsigned char)kn[i] >= 0x80;
-  for (const unsigned char *p = (const unsigned char *)kn; p < end && o < n; p++) {
-    const char *esc = NULL; char hx[8];
-    switch (*p) {
-      case '"': esc = quote ? "\\\"" : NULL; break;
-      case '\\': esc = "\\\\"; break;
-      case '\n': esc = "\\n"; break;
-      case '\t': esc = "\\t"; break;
-      case '\r': esc = "\\r"; break;
-      case '\f': esc = "\\f"; break;
-      case '\v': esc = "\\v"; break;
-      case '\b': esc = "\\b"; break;
-      case '\a': esc = "\\a"; break;
-      case 0x1b: esc = "\\e"; break;
-      case '#': esc = (p[1] == '{' || p[1] == '$' || p[1] == '@') ? "\\#" : NULL; break;
-      default:   /* (an all-ASCII Symbol is US-ASCII, a String or any other Symbol Unicode) */
-        if (*p < 0x20 || *p == 0x7f) { snprintf(hx, sizeof hx, unicode ? "\\u%04X" : "\\x%02X", *p); esc = hx; }
-    }
-    if (esc) o += (size_t)snprintf(out + o, n - o, "%s", esc);
-    else out[o++] = (char)*p;
-  }
-  if (o < n) snprintf(out + o, n - o, "%s", quote ? "\"" : "");
-  else out[n - 1] = 0;
-}
-
-/* ...appended to b, whatever its length */
+/* kw_key_inspect_n appended to b, whatever its length */
 void buf_kw_key(Buf *b, const char *kn, size_t len, int is_sym) {
   size_t n = len * 6 + 4;   /* (every byte escaped, `:`, the quotes, the NUL) */
   char *t = sp_xmalloc(n);
@@ -8211,7 +7814,7 @@ void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int nod
 
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_internal.h) ---- */
 
-int oint_kind(TyKind t) { return ty_is_int_or_float(t); }
+/* oint_kind is defined in types.c. */
 const char *oint_ctype(TyKind t) { return t == TY_FLOAT ? "sp_ofloat" : "sp_oint"; }
 const char *oint_nil(TyKind t)   { return t == TY_FLOAT ? "sp_ofloat_nil()" : "sp_oint_nil()"; }
 const char *oint_of(TyKind t)    { return t == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of"; }
@@ -8443,28 +8046,6 @@ void ivar_nilbit_assign(Compiler *c, int cid, int iv, const char *obj, const cha
   snprintf(out, cap, "%siv__nilb[%d] = %s", obj, k, nil);
 }
 
-/* The ivar an InstanceVariableReadNode / write names, by holder_ivar_side:
-   the object's field of class `*cid` (kind 1), or the class-level /
-   top-level static civ_C_x (kind 2); 0 when the class has no such slot. */
-int ivar_node_slot(Compiler *c, int node, int *cid, int *iv) {
-  *cid = *iv = -1;
-  const char *nm = nt_str(c->nt, node, "name");
-  int k, side = nm ? holder_ivar_side(c, node, &k) : 0;
-  if (!side) return 0;
-  /* an object's field: its class's own, or, for an instance_eval
-     receiver, the nearest class above it that lays the name out */
-  if (side == IVS_INST) {
-    for (; k >= 0; k = c->classes[k].parent) {
-      HolderRef h;
-      if (holder_ivar_slot(c, k, nm, IVS_INST, &h)) { *cid = k; *iv = h.idx; return 1; }
-    }
-    return 0;
-  }
-  HolderRef h;
-  if (!holder_ivar_slot(c, k, nm, IVS_CLASS, &h)) return 0;
-  *cid = k; *iv = h.idx;
-  return 2;
-}
 /* The head of a Range walk, `for (VAR = first; ...; VAR += step)`, whose
    bounds may sit at the ends of sp_int: `i >= last` with last at INTPTR_MIN
    never ended, and `i += 1` past INTPTR_MAX overflowed. The test runs ahead
@@ -8535,25 +8116,7 @@ int ivar_read_slot_is_oint(Compiler *c, int node) {
   return 0;
 }
 
-/* A global starts nil and keeps it until its first write: its static is an
-   sp_oint when a read can see that nil (not seeded before every read) or a
-   write leaves nil in it. A class-level or top-level ivar static starts
-   nil too, and nothing seeds it: always an oint. A class variable read
-   before its write is a NameError in Ruby, so only a nil write makes one. */
-int gvar_is_oint(Compiler *c, const LocalVar *g) {
-  if (!g || !oint_kind(g->type)) return 0;
-  if (g->nullable_int) return 1;
-  return !gvar_seeded_before_read(c, g->name);
-}
-int civ_is_oint(Compiler *c, int cid, int iv) {
-  if (cid < 0 || cid >= c->nclasses || iv < 0 || iv >= c->classes[cid].nivars) return 0;
-  return oint_kind(c->classes[cid].ivar_types[iv]);
-}
-int cvar_is_oint(Compiler *c, int cid, int idx) {
-  if (cid < 0 || cid >= c->nclasses || idx < 0 || idx >= c->classes[cid].ncvars) return 0;
-  ClassInfo *ci = &c->classes[cid];
-  return oint_kind(ci->cvar_types[idx]) && ci->cvar_nullable_int && ci->cvar_nullable_int[idx];
-}
+/* gvar_is_oint is defined in analyze_scope.c; civ_is_oint and cvar_is_oint in compiler.c. */
 
 /* The type the analysis would give node `id` with no view open: what an
    emitter asks while a view, or a hoisted argument's temp, overrides the
@@ -8577,20 +8140,6 @@ TyKind cg_arm_type(Compiler *c, int id) {
   c->an.infer_ignore_brk = sv;
   return t;
 }
-/* Whether class `cid` or a class below it answers nil from its class method
-   `nm`, the name of call `call`: one with no value, or an Integer one that
-   can be nil. */
-int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k != cid && !is_descendant(c, k, cid)) continue;
-    int smi = cplan_method_target(c, call, k, nm, CT_CMETHOD, NULL);
-    if (smi < 0) continue;
-    Scope *ss = &c->scopes[smi];
-    if (method_is_void(ss) || ss->ret == TY_NIL || method_ret_is_oint(ss)) return 1;
-  }
-  return 0;
-}
-
 
 /* Value v stored into a field of type t takes its nil along (an oint form,
    a boxed value, a nil); otherwise it is a plain value that clears the bit */
@@ -8876,6 +8425,12 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_printf(b, "), %s)", oint_nil(t));
     return;
   }
+  /* an operator over a call no method answers (`1 + a.nosuch`) is written as the number's own C, no box: it runs, and
+     raises before the nil after it */
+  if (operand_always_raises(c, node)) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_printf(b, "), %s)", oint_nil(t));
+    return;
+  }
   /* a boxed value, or an untyped one (the gate's raising token): unboxed
      with its nil */
   if (r.kind == RK_BOXED || vt == TY_UNKNOWN) {
@@ -8960,10 +8515,11 @@ static int cond_nil_bitop(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc;
   call_args(nt, id, &argc);
-  if (!nm || nm[1] || (nm[0] != '&' && nm[0] != '|' && nm[0] != '^') || recv < 0 || argc != 1 ||
-      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return -1;
+  CplanScalarOp sop = cplan_scalar_op_kind(nm, argc);
+  if ((sop != CSOP_BAND && sop != CSOP_BOR && sop != CSOP_BXOR) || recv < 0 ||
+      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || !an_name_binder_free(c, nm)) return -1;
   if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || repr_as_ty(c, recv) != TY_INT ||
-      repr_opt_kind(c, recv) != TY_INT || !an_name_binder_free(c, nm)) return -1;
+      repr_opt_kind(c, recv) != TY_INT) return -1;
   return id;
 }
 

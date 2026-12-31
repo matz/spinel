@@ -1,0 +1,91 @@
+first: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+count: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+reduce: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+map: ArgumentError: wrong number of arguments (given 1, expected 0)
+map with a block: ArgumentError: wrong number of arguments (given 2, expected 0)
+fetch: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+slice: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+to_s: ArgumentError: wrong number of arguments (given 3, expected 0)
+first: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+count: [:own, "a", "b"]
+reduce: ArgumentError: wrong number of arguments (given 0, expected 2)
+map with a block: NoMethodError: undefined method 'map' for an instance of String
+fetch: NoMethodError: undefined method 'fetch' for an instance of String
+slice: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+to_s: ArgumentError: wrong number of arguments (given 3, expected 0)
+first: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+count: ArgumentError: wrong number of arguments (given 2, expected 1)
+reduce: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+map: ArgumentError: wrong number of arguments (given 1, expected 0)
+map with a block: ArgumentError: wrong number of arguments (given 2, expected 0)
+fetch: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+slice: {}
+to_s: ArgumentError: wrong number of arguments (given 3, expected 0)
+first: ArgumentError: wrong number of arguments (given 2, expected 1)
+count: ArgumentError: wrong number of arguments (given 2, expected 1)
+reduce: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+map: ArgumentError: wrong number of arguments (given 1, expected 0)
+map with a block: ArgumentError: wrong number of arguments (given 2, expected 0)
+fetch: NoMethodError: undefined method 'fetch' for an instance of Range
+slice: NoMethodError: undefined method 'slice' for an instance of Range
+to_s: ArgumentError: wrong number of arguments (given 3, expected 0)
+first: NoMethodError: undefined method 'first' for an instance of Integer
+count: NoMethodError: undefined method 'count' for an instance of Integer
+reduce: NoMethodError: undefined method 'reduce' for an instance of Integer
+map: NoMethodError: undefined method 'map' for an instance of Integer
+map with a block: NoMethodError: undefined method 'map' for an instance of Integer
+fetch: NoMethodError: undefined method 'fetch' for an instance of Integer
+slice: NoMethodError: undefined method 'slice' for an instance of Integer
+to_s: ArgumentError: wrong number of arguments (given 3, expected 0..1)
+first: NoMethodError: undefined method 'first' for nil
+count: NoMethodError: undefined method 'count' for nil
+reduce: NoMethodError: undefined method 'reduce' for nil
+map: NoMethodError: undefined method 'map' for nil
+map with a block: NoMethodError: undefined method 'map' for nil
+fetch: NoMethodError: undefined method 'fetch' for nil
+slice: NoMethodError: undefined method 'slice' for nil
+to_s: ArgumentError: wrong number of arguments (given 3, expected 0)
+map: [:own, 1]
+to_s: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
+first with &t: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
+first with &t: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
+first with &t: ArgumentError: wrong number of arguments (given 2, expected 1)
+map with &t: NoMethodError: undefined method 'map' for an instance of Integer
+first with &t: NoMethodError: undefined method 'first' for an instance of Integer
+fill with &t (blk): ArgumentError: wrong number of arguments (given 4, expected 0..2)
+fill with &t (blk): [:own, 1, 2, 3, 4]
+reduce with &t (blk): ArgumentError: wrong number of arguments (given 3, expected 0..2)
+reduce with &t (blk): ArgumentError: wrong number of arguments (given 3, expected 2)
+map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
+first with &t: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
+first with &t: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
+first with &t: ArgumentError: wrong number of arguments (given 2, expected 1)
+map with &t: NoMethodError: undefined method 'map' for an instance of Integer
+first with &t: NoMethodError: undefined method 'first' for an instance of Integer
+fill with &t (nil): ArgumentError: wrong number of arguments (given 4, expected 1..3)
+fill with &t (nil): [:own, 1, 2, 3, 4]
+reduce with &t (nil): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+reduce with &t (nil): ArgumentError: wrong number of arguments (given 3, expected 2)
+fill with static nil &t: ArgumentError: wrong number of arguments (given 4, expected 1..3)
+fill with static nil &t: [:own, 1, 2, 3, 4]
+fwd fill3: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+fwd fill3: [:own, 1, 2, 3, 0]
+first: [3]
+to_s: ArgumentError: wrong number of arguments (given 1, expected 0)
+slice: [3]
+first: [[:a, 1]]
+to_s: ArgumentError: wrong number of arguments (given 1, expected 0)
+slice: {}
+first: [1]
+to_s: ArgumentError: wrong number of arguments (given 1, expected 0)
+slice: NoMethodError: undefined method 'slice' for an instance of Range
+first: NoMethodError: undefined method 'first' for an instance of Integer
+to_s: "11111111"
+slice: NoMethodError: undefined method 'slice' for an instance of Integer
+order: ArgumentError: wrong number of arguments (given 1, expected 0)
+11

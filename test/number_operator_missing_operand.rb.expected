@@ -1,0 +1,30 @@
+array: NoMethodError: undefined method 'nosuch' for an instance of Array
+array last: NoMethodError: undefined method 'nosuch' for an instance of String
+array nested: NoMethodError: undefined method 'nosuch' for an instance of Array
+array twice: NoMethodError: undefined method 'nosuch' for an instance of Array
+array paren: NoMethodError: undefined method 'nosuch' for an instance of Array
+array floats: NoMethodError: undefined method 'nosuch' for an instance of Array
+array dot call: NoMethodError: undefined method 'nosuch' for an instance of Array
+array nil: NoMethodError: undefined method 'nosuch' for nil
+array nil floats: NoMethodError: undefined method 'nosuch' for nil
+first
+array order: NoMethodError: undefined method 'nosuch' for an instance of Array
+push: NoMethodError: undefined method 'nosuch' for an instance of Array
+push two: NoMethodError: undefined method 'nosuch' for an instance of Array
+global: NoMethodError: undefined method 'nosuch' for an instance of Array
+ivar: NoMethodError: undefined method 'nosuch' for an instance of Array
+first: NoMethodError: undefined method 'nosuch' for an instance of Array
+puts: NoMethodError: undefined method 'nosuch' for an instance of Array
+puts float: NoMethodError: undefined method 'nosuch' for an instance of Array
+puts sign: NoMethodError: undefined method 'nosuch' for an instance of Array
+puts twice: NoMethodError: undefined method 'nosuch' for an instance of Array
+puts nil: NoMethodError: undefined method 'nosuch' for nil
+puts nil operand: NoMethodError: undefined method 'nosuch' for nil
+print: NoMethodError: undefined method 'nosuch' for an instance of Array
+print nil: NoMethodError: undefined method 'nosuch' for nil
+
+safe: [nil, 1]
+safe operand: TypeError: nil can't be coerced into Integer
+rescued: [7, 3]
+not run: [1, 2]
+answered: [1, 2.5, [], false, "nil"]

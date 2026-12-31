@@ -696,6 +696,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     if (!single && fx_singleton_frozen(rv)) fx_raise_frozen(rv);
     if (!k) k = fx_singleton_of(rv, 1);
     if (!k) sp_raise_cls("TypeError", "can't define singleton");
+    fx_redefines_compiled(k, single, name, &def->base, FX_OVER_ALL);
     FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, k);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
@@ -708,6 +709,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     int own_class = f->self.tag == SP_TAG_NIL || f->self.tag == SP_TAG_BOOL;
     FxClass *sk = own_class ? fx_class_of(f->self) : fx_singleton_of(f->self, 1);
     if (!sk) sp_raise_cls("TypeError", "can't define singleton");
+    fx_redefines_compiled(sk, 0, name, &def->base, FX_OVER_ALL);
     FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, sk);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
@@ -718,6 +720,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   /* in class << obj of a frozen object */
   sp_RbVal of;
   if (k->singleton && !k->attached && fx_singleton_owner(k, &of) && fx_singleton_frozen(of)) fx_raise_frozen(of);
+  fx_redefines_compiled(k, f->singleton_defs == 1 || f->singleton_defs == 4, name, &def->base, FX_OVER_ALL);
   FxMethod *m = fx_method_new(FX_M_DEF, name, def, 0, k);
   m->lexical = f->cref;
   m->nest = fx_frame_nest(f);
@@ -1066,7 +1069,9 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       return sp_box_nil();
     }
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
-    if (!strcmp(name, "extend") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
+    if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
+        fx_singleton_core(self, name, argc, argv, blk, &out))
+      return out;
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
     if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
       fx_comparable_eq(self, argv[0], &out);
@@ -1127,7 +1132,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
   fx_bind_params(&f, def->parameters, argc, argv, m->r2k && *m->r2k);
-  sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
+  sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, def->body, FX_TP_CALL, FX_TP_RETURN)
+                                     : def->body ? fx_eval(&f, def->body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
   return v;
@@ -1223,7 +1229,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
-      v = body ? fx_eval(&bf, body) : sp_box_nil();
+      if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
+      else v = body ? fx_eval(&bf, body) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
     }
@@ -1479,10 +1486,11 @@ static void fx_proc_scan(void *p) {
   /* (and the $~ box of the frame it was written in, which outlives it) */
   if (b->re_home) sp_gc_mark(b->re_home);
   /* the Proc of a Method keeps the Method, the Proc of a block of native
-     code keeps the Proc of the runtime, and the Proc of the block of
-     with_index keeps its context */
+     code keeps the Proc of the runtime, and the Proc of a with_index or
+     slice callback keeps its context */
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
-      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step)
+      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step ||
+      b->cfn == fx_slice_step || b->cfn == fx_slice_collect_step)
     sp_gc_mark(b->ctx);
   /* a dup keeps its origin, by which the runtime compares two Procs */
   if (((FxProc *)p)->p.origin) sp_gc_mark(((FxProc *)p)->p.origin);
@@ -2628,6 +2636,12 @@ static int fx_main_own(sp_RbVal self, const char *name) {
   return 0;
 }
 
+static int fx_has_builtin_initialize(sp_RbVal v) {
+  return fx_is_fx_object(v) || fx_is_exc(v) || fx_bsub_tail(v);
+}
+
+static sp_RbVal fx_builtin_initialize(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
@@ -2669,6 +2683,9 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* (block_given? of Kernel under define_method reads the frame of the call) */
   if (m && fx_is_block_given(m, argc)) return sp_box_bool(f->block != NULL);
   if (m) return fx_invoke_b(m, self, argc, argv, blk);
+  /* a class with no initialize of its own has the builtin one, by its name on self too */
+  if (!strcmp(name, "initialize") && fx_has_builtin_initialize(self) && !fx_undef_hides(self, s))
+    return fx_builtin_initialize(self, argc, argv, blk);
   /* define_method, private, public and autoload of main act on Object, as
      a top-level def does; define_method there is public */
   if (fx_main_like(self)) {
@@ -2707,6 +2724,11 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     if ((!strcmp(name, "lazy") || !strcmp(name, "chain")) && fx_is_a(self, fx_builtin("Enumerable")))
       return fx_send_b(self, name, argc, argv, blk);
   }
+  /* define_singleton_method of self with a Proc or a Method as the body
+     (with a block it is among the methods that take the block, below) */
+  if (argc == 2 && !blk && !strcmp(name, "define_singleton_method") && !fx_undef_hides(self, s) &&
+      fx_singleton_core(self, name, argc, argv, blk, &out))
+    return out;
   /* singleton_class of self in a method of an object */
   if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
@@ -2736,6 +2758,10 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     return fx_send(self, name, argc, argv);
   /* a method that a class has as an object (eql?, singleton_method): the call with self as the receiver */
   if (self.tag == SP_TAG_CLASS && fx_rs_responds(self, name) && !fx_undef_hides(self, s)) return fx_send(self, name, argc, argv);
+  /* Public Object methods such as hash and singleton_methods use the
+     same lookup as an explicit call on self. */
+  if (fx_is_fx_object(self) && fx_object_method_name(name) && !fx_kernel_private(name) && !fx_undef_hides(self, s))
+    return fx_send(self, name, argc, argv);
   if (fx_method_missing(self, name, argc, argv, NULL, why, &out)) return out;
   fx_trace_missing("Kernel#", name, argc);
   /* a bare name that could be a local variable is a NameError, which
@@ -2854,6 +2880,27 @@ static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node
   return fx_catch_break(f, outer, &lit, v);
 }
 
+/* The builtin initialize of an object of the program: an exception takes its message, a Struct or a Data its
+   members */
+static sp_RbVal fx_builtin_initialize(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  if (fx_is_exc(self)) { fx_exc_init(self, argc, argv); return self; }
+  else if (fx_arysub_of(self)) { fx_arysub_init(self, argc, argv, blk); return self; }
+  else if (fx_hashsub_of(self)) { fx_hashsub_init(self, argc, argv, blk); return self; }
+  else if (fx_strsub_of(self)) { fx_strsub_init(self, argc, argv, blk); return self; }
+  else if (fx_timesub_of(self)) { fx_timesub_init(self, argc, argv, blk); return self; }
+  else if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self))) fx_record_init(self, argc, argv);
+  else if (fx_is_fx_object(self) && fx_queue_kind(fx_class_of(self)) != 1) fx_queue_init(self, argc, argv, blk);
+  else if (self.tag == SP_TAG_CLASS && fx_class_value(self)->mod_class) {
+    if (argc > 0) fx_arity_error(argc, 0, 0, 0);
+    if (blk) {
+      sp_RbVal cv = self;
+      SP_GC_ROOT_RBVAL(cv);
+      fx_yield_under(blk, cv, fx_class_value(cv), 1, &cv);
+    }
+  } else if (argc > 0) fx_arity_error(argc, 0, 0, 0);
+  return sp_box_nil();
+}
+
 /* The plain Times that dup and clone made and whose copy hook has not read
    its source yet: super from that hook is Time's initialize_copy, which
    fills a copy once. A ring, since a hook need not call super. */
@@ -2931,26 +2978,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (!strcmp(name, "respond_to_missing?")) return sp_box_bool(0);
   /* the builtin instance_variables_to_inspect: nil, each variable */
   if (!strcmp(name, "instance_variables_to_inspect") && argc == 0) return sp_box_nil();
-  /* the builtin initialize: an exception takes its message, a Struct or a
-     Data its members */
-  if (!strcmp(name, "initialize")) {
-    if (fx_is_exc(f->self)) fx_exc_init(f->self, argc, argv);
-    else if (fx_arysub_of(f->self)) fx_arysub_init(f->self, argc, argv, blk);
-    else if (fx_hashsub_of(f->self)) fx_hashsub_init(f->self, argc, argv, blk);
-    else if (fx_strsub_of(f->self)) fx_strsub_init(f->self, argc, argv, blk);
-    else if (fx_timesub_of(f->self)) { fx_timesub_init(f->self, argc, argv, blk); return f->self; }
-    else if (fx_is_fx_object(f->self) && fx_record_of(fx_class_of(f->self))) fx_record_init(f->self, argc, argv);
-    else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv, blk);
-    else if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self)->mod_class && !strcmp(name, "initialize")) {
-      if (argc > 0) fx_arity_error(argc, 0, 0, 0);
-      if (blk) {
-        sp_RbVal cv = f->self;
-        SP_GC_ROOT_RBVAL(cv);
-        fx_yield_under(blk, cv, fx_class_value(cv), 1, &cv);
-      }
-    }
-    return sp_box_nil();
-  }
+  if (!strcmp(name, "initialize")) return fx_builtin_initialize(f->self, argc, argv, blk);
   if (fx_math_self(f->self, m, name, argc, argv, blk, &out)) return out;
   /* the builtin const_added does nothing, with a block or with none */
   if (f->self.tag == SP_TAG_CLASS && !strcmp(name, "const_added")) {
@@ -3007,10 +3035,12 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       if (fx_iter(f->self, name, argc, argv, blk, &out) || fx_eval_block(f->self, name, argc, argv, blk, &out) ||
           fx_kernel_block(f, name, argc, argv, blk, &out) || fx_singleton_core(f->self, name, argc, argv, blk, &out))
         return out;
-      fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+      if (!fx_object_no_block(name)) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+      blk = NULL;
     }
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
-  } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
+  } else if (fx_bsub_tail(f->self) && (argc == 1 ? !strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?")
+                                                 : argc == 0 && !strcmp(name, "hash"))) {
     /* the builtin operator reads the values: on the instance it would run
        the operator of the program again */
     FxFrameStack *fs = fx_fs();
@@ -3019,9 +3049,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     FX_TRY_PUSH();
     if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
       fs->plain[0] = f->self.v.p;
-      fs->plain[1] = fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
+      fs->plain[1] = argc && fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
       fx_plain_live++;
-      int done = fx_builtin_call(f->self, name, 1, argv, NULL, &out);
+      int done = fx_builtin_call(f->self, name, argc, argv, NULL, &out);
       sp_exc_top--;
       fx_plain_live--;
       fs->plain[0] = saved[0];
@@ -3527,7 +3557,7 @@ static int fx_pattern(FxFrame *f, FxPat *p, const pm_node_t *n, sp_RbVal v);
 /* The Array that v.deconstruct gives, or nil when v has no deconstruct.
    An Array is its own. */
 static sp_RbVal fx_pat_deconstruct(FxPat *p, sp_RbVal v) {
-  if (fx_is_array_value(v)) return v;
+  if (fx_is_array_value(v) && !fx_bsub_has(v, "deconstruct")) return v;
   SP_GC_ROOT_RBVAL(v);
   if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("deconstruct")), sp_box_bool(0)))) {
     fx_pat_fail_on(p, v, " does not respond to #deconstruct");
@@ -3624,7 +3654,7 @@ static int fx_pat_hash(FxFrame *f, FxPat *p, const pm_hash_pattern_node_t *n, sp
   int named_rest = rest && PM_NODE_TYPE_P(rest, PM_ASSOC_SPLAT_NODE) && ((const pm_assoc_splat_node_t *)rest)->value;
   sp_RbVal d = v;
   SP_GC_ROOT_RBVAL(d);
-  if (!fx_is_hash(v)) {
+  if (!fx_is_hash(v) || fx_bsub_has(v, "deconstruct_keys")) {
     if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("deconstruct_keys")), sp_box_bool(0))))
       return fx_pat_fail_on(p, v, " does not respond to #deconstruct_keys");
     /* the keys of the pattern, or nil for `**rest` and for no keys, as in

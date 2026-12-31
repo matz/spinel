@@ -1,0 +1,18 @@
+Rest
+[[true, "a", "\n"], [true, "1", "\n"], [true, "2", "\n"], [true, "\n"], [true, "b"], [true, 3], [true, ":c", "\n"], [true, "A"], [true, "d"]]
+One
+["a", "\n", "1", "\n", "2", "\n", "\n", "b", 3, ":c", "\n", "A", "d"]
+Asks
+[[false, "a"], [false, "\n"], [false, "1"], [false, "\n"], [false, "2"], [false, "\n"], [false, "\n"], [false, "b"], [false, 3], [false, ":c"], [false, "\n"], [false, "A"], [false, "d"]]
+Opt
+[["a", "\n", nil], ["1", "\n", nil], ["2", "\n", nil], ["\n", :none, nil], ["b", :none, nil], [3, :none, nil], [":c", "\n", nil], ["A", :none, nil], ["d", :none, nil]]
+Sub
+["a", "\n", "1", "\n", "2", "\n", "\n", "b", 3, ":c", "\n", "A", "d"]
+Mixed
+[[:mod, true, "a", "\n"], [:mod, true, "1", "\n"], [:mod, true, "2", "\n"], [:mod, true, "\n"], [:mod, true, "b"], [:mod, true, 3], [:mod, true, ":c", "\n"], [:mod, true, "A"], [:mod, true, "d"]]
+"y"
+["xx"]
+[[true, "y"]]
+[[true, "w"], [true, "careful\n"]]
+[[1, true, "a"], [1, true, "\n"], [2, true, "b", "\n"]]
+["X", "\n", "Y", "\n", "Z", ""]

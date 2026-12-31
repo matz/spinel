@@ -7715,6 +7715,8 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
   buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); %s _t%d = ", th, c_bytes_type_name(kt), tk);
   emit_hash_key(c, argv[0], kt, b);
+  /* (a fresh key is held while the default and the proc are made) */
+  if (kt == TY_STRING || kt == TY_POLY) { buf_puts(b, "; "); emit_gc_root_tmp_refs(c, kt, tk, b); }
   /* the default, an argument, evaluates before the lookup; a nil
      block (`fetch(k, d, &nil)` is the two-argument fetch) answers it
      where the key misses, as CRuby does, rather than KeyError */
@@ -7738,7 +7740,10 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
     buf_printf(b, " else _t%d = _t%d; _t%d; })", tb, td, tb);
     return 1;
   }
-  buf_printf(b, " else { _t%d = sp_box_nil(); sp_raise_key_not_found(", tb);
+  buf_printf(b, " else { _t%d = sp_box_nil(); sp_exc_stage_recv(", tb);
+  if (g_face_live.box && g_face_live.recv == recv) buf_printf(b, "_t%d", g_face_live.box);
+  else emit_boxed_text(c, rt, hexpr, b);
+  buf_puts(b, "); sp_raise_key_not_found(");
   emit_boxed_text(c, kt, keyexpr, b);
   buf_printf(b, "); } _t%d; })", tb);
   return 1;
@@ -7840,7 +7845,8 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   if (fetch) {
     buf_printf(b, "sp_bool _found; sp_RbVal _t%d = sp_poly_hash_probe(_t%d, _t%d, &_found);"
                   " if (!_found) _t%d = ", val, th, key, val);
-    emit_hash_fetch_values_miss(c, x->id, blk, tp, th, key, b);
+    int asked = g_face_live.box && g_face_live.recv == x->recv ? g_face_live.box : th;
+    emit_hash_fetch_values_miss(c, x->id, blk, tp, asked, key, b);
     buf_puts(b, "; ");
   }
   else buf_printf(b, "sp_RbVal _t%d = sp_poly_index_poly(_t%d, _t%d); ", val, th, key);
@@ -16400,6 +16406,18 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
       self_val = 1;
     }
   }
+  /* A KeyError names the original hash, which the typed call may copy. */
+  int asked = 0;
+  if (kind == PF_HASH && (flags & PF_HASH_RECV)) {
+    asked = box;
+    if (!asked) {
+      asked = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, asked, rs, "\n");
+      snprintf(bx, sizeof bx, "_t%d", asked);
+      rs = bx;
+    }
+  }
   if (kind == PF_ARRAY && emit_face_array_pre_fast(c, id, name, recv, box, t, rs, val)) {
     free(rb.p);
     return repr_rendered(c, TY_POLY, 0);
@@ -16548,7 +16566,8 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      also has nothing to write back from a copy (emit_array_filter_loop). */
   CgFaceLive sv_fl = g_face_live;
   int live_ok = live_read || (kind == PF_ARRAY && (flags & PF_MUT) && box && has_blk);
-  g_face_live = (CgFaceLive){ live_ok ? recv : -1, live_ok ? box : 0, 0 };
+  int live_box = live_ok ? box : asked;
+  g_face_live = (CgFaceLive){ live_box ? recv : -1, live_box, 0 };
   /* Only the pinned receiver identifies the producer. A plain lifted
      call reads a native String as bytes before the arm gets its value. */
   int handle = nat == TY_STRING && native_handle_wanted(c, id) && repr_native_call_handle(c, id);

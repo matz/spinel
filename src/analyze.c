@@ -19200,6 +19200,9 @@ int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
     return 1;
   }
   int row = nt_kind(nt, id) == NK_CallNode ? kwb_row(nt_str(nt, id, "name")) : -1;
+  /* (`clone(freeze: true)` of self, which the emitters read off a receiver) */
+  if (row >= 0 && nt_name_is(nt, id, SYM_CLONE) && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") >= 0)
+    nt_node_set_ref(nt, id, "receiver", nt_new_node(nt, "SelfNode"));
   if (row >= 0 && kwb_defined(nt, lc, kwb_rows[row][0])) row = -1;
   int an = row >= 0 ? nt_ref(nt, id, "arguments") : -1, n = 0, en = 0, args[16];
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -27092,6 +27095,31 @@ static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
   nt_pass_flag_set(nt, n, NT_PF_ENUM_SUPER);
 }
 
+/* Has class ci, or one below it, a method m of the program's (its own, or one it inherits)? An alias's Enumerator
+   calls the name the alias took, which without one is Enumerable's. */
+static int class_or_below_defines(Compiler *c, int ci, const char *m) {
+  int nd = 0, has = call_target(c, -1, ci, m, CT_METHODS | CT_SHARED, NULL) >= 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd && !has; i++) has = call_target(c, -1, ds[i], m, CT_METHODS | CT_SHARED, NULL) >= 0;
+  return has;
+}
+/* May the Enumerator of a blockless super in s call the method again (enum_super_calls_again)? Not in what stands behind
+   another method until that one's include or extend has run, which is Enumerable's own; nor in an object's own method,
+   which must stay one that is spliced in: its function hands a call ahead of its def or extend on only to a method
+   behind it of the same parameters, and has no other answer than NoMethodError. */
+static int super_may_call_again(Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && !s->super_behind && !c->classes[s->class_id].is_singleton_of &&
+         !(s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0)) && comp_enum_reaches(c, s->class_id);
+}
+/* Is blk, the block of a super in s, the method's own (`&`, or `&b` for its `&b`, never assigned)? */
+static int super_hands_own_block(Compiler *c, const Scope *s, int blk) {
+  const NodeTable *nt = c->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int x = nt_ref(nt, blk, "expression");
+  if (x < 0) return 1;
+  return nt_kind(nt, x) == NK_LocalVariableReadNode && s->blk_param && sp_streq(nt_str(nt, x, "name"), s->blk_param) &&
+         s->def_node >= 0 && !subtree_writes_var(c, nt_ref(nt, s->def_node, "body"), s->blk_param, VW_LOCAL);
+}
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self
    (CallPlan.bpath), is the builtin's own call on self: its name, with
@@ -27202,6 +27230,13 @@ static int super_one_keyword(Compiler *c, int id, const Scope *s, const char *mn
   comp_stamp_scope_from(c, base, id);
   return arysub_args(c, id, keep, n);
 }
+/* A super lowered to `self.clone(freeze: v)`, a v that is no literal: the sequence desugar_builtin_kwsplat, which ran
+   ahead of the lowering, checks a written call's keyword with */
+static void super_clone_keyword(Compiler *c, int id) {
+  int n0 = c->nt->count, orphan = kwb_clone_split(c, id, comp_scope_of(c, id));
+  comp_stamp_scope_from(c, n0, id);
+  if (orphan >= 0) nt_subtree_blank((NodeTable *)c->nt, orphan);
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -27253,6 +27288,11 @@ static void lower_builtin_supers(Compiler *c) {
     if (enum_super && defined_super_answered(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
+    /* (the method's own block, which it may have been given none of: the call with none is an Enumerator's) */
+    int calls_again = enum_super && !reopen_enum && !prog_enum && super_may_call_again(c, st) &&
+                      (enum_blockless_enumerates(mname, 0) || enum_blockless_enumerates(mname, 1)) &&
+                      (sp_streq(mname, comp_scope_user_name(st)) || class_or_below_defines(c, st->class_id, mname));
+    if (calls_again && super_hands_own_block(c, s, blk)) blk = -1;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave
        the `...`, the keywords among them, and the block, lower_super_call's) */
     unsigned sh = cplan_super_args_shape(c, id, s);
@@ -27288,8 +27328,9 @@ static void lower_builtin_supers(Compiler *c) {
     const char *rname = st->class_id >= 0 ? c->classes[st->class_id].name : NULL;
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
-    /* (String's line methods take their chomp written out, not from a `**k`) */
-    if (path == BSP_ARRAY && (sh & SAS_KW) && is_str_line_method(mname) && sp.bowner && sp_streq(sp.bowner, "String"))
+    /* (String's line methods take their chomp written out, not from a `**k`, and Object's clone its freeze) */
+    if ((path == BSP_ARRAY && (sh & SAS_KW) && is_str_line_method(mname) && sp.bowner && sp_streq(sp.bowner, "String")) ||
+        (path == BSP_OBJECT && (sh & SAS_KW) && is_clone_name(mname)))
       args = super_one_keyword(c, id, s, mname, args);
     if (!prep_init && !kfn && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
       assert(path != BSP_OBJECT);
@@ -27383,6 +27424,15 @@ static void lower_builtin_supers(Compiler *c) {
       }
       else if (path != BSP_PREPENDED) expand_static_splat_args(c, id, id + 1);
       arysub_keep_builtin_only(c, m0, mn);
+      if (path == BSP_OBJECT && is_clone_name(mn)) super_clone_keyword(c, id);
+    }
+    if (calls_again) {
+      int m1 = nt->count;
+      for (int n = id; n < m1; n = n == id ? pre : n + 1)
+        /* (not one a spread made the `itself` of its switch, which keeps the marks) */
+        if (nt_kind(nt, n) == NK_CallNode && lbs_named(nt, n, mn) && !sp_streq(nt_str(nt, n, "name"), "itself") &&
+            nt_pass_flag(nt, n, NT_PF_ENUM_SUPER) && cplan_builtin_call(c, n))
+          enum_super_calls_again(c, id, n, mn);
     }
     free(mn);
   }
@@ -28481,6 +28531,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("rf_raise_conditional", rf_raise_conditional(c));   /* a refine in a branch: NotImplementedError where it runs */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
   AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* define_method(:m) { it } -> { |_1| _1 } */
+  AN_STEP_V("desugar_errpos_gvar", desugar_errpos_gvar(c));   /* $@ -> $!&.backtrace */
   AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
@@ -28523,6 +28574,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_local_class_eval_recv", desugar_local_class_eval_recv(c));   /* t = [1, self][1]; t.module_eval { alias a b } -> self.module_eval { alias a b } */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
   AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* attr_reader :e; private :e if c -> def e = @e; private :e if c */
+  AN_STEP_V("desugar_object_named_attrs", desugar_object_named_attrs(c));   /* attr_reader :then -> def then = @then */
   AN_STEP_V("desugar_reopened_visibility_words", desugar_reopened_visibility_words(c));   /* class T; private :m; end, m inherited -> def m(a) = super; private :m */
   AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
   AN_STEP_V("desugar_toplevel_cond_extend", desugar_toplevel_cond_extend(c));   /* C.extend(M) if c (top level) -> class C; extend M; end if c */

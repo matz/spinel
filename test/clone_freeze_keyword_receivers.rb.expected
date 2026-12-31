@@ -1,0 +1,62 @@
+true
+A
+false
+Array
+true
+String
+[:hook, true]
+true
+C
+[:exhook, true]
+true
+Er
+false
+A
+false
+Array
+false
+String
+[:hook, false]
+false
+C
+[:exhook, false]
+false
+Er
+false
+A
+false
+Array
+true
+String
+[:hook, nil]
+false
+C
+[:exhook, nil]
+false
+Er
+false
+A
+false
+Array
+true
+String
+[:hook, nil]
+false
+C
+[:exhook, nil]
+false
+Er
+[true, :cloned, false, :cloned, nil, :cloned, nil]
+[:hook, nil]
+false
+false
+[:exhook, true]
+true
+true
+"m"
+"m"
+false
+true
+false
+true
+false

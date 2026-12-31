@@ -38,6 +38,8 @@ int desugar_to_enum(Compiler *c);
 int desugar_to_enum_run_time_names(Compiler *c);
 int desugar_to_enum_size_blocks(Compiler *c);
 int desugar_yielder_block_arg(Compiler *c);
+int enum_blockless_enumerates(const char *mn, int argc);
+void enum_super_calls_again(Compiler *c, int id, int n, const char *mn);
 int enum_each_args_name(const char *nm);
 int is_array_enum_method(const char *nm);
 int store_block_unused(Compiler *c, int id);

@@ -122,18 +122,17 @@ static inline int sp_bytes_all_ascii7_small(const char *t, size_t tl){
    payload out (sp_fd_grow_inline, lib/sp_string.c), off the inlined path. */
 static inline int sp_fd_is_inline(sp_String *s){return sp_fd_base(s->data)==(char*)(s+1);}
 SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
-/* The room a growth gives: twice what it needs, so a String built by
-   appending is copied O(log n) times. An empty String's first growth by
-   SP_FD_EXACT_MIN bytes or more is a copy of a known size (`+"" << s`, a
-   buffer filled once), and gets what it needs and a little over: doubling
-   there gave a 9.1 KB copy an 18.2 KB block, where dup and
-   String.new(s) give it its size. A String that goes on growing doubles from
-   its second growth. A smaller first append keeps the doubling: it is how a
-   builder starts, and the extra growth cost a 100-piece builder 17% more
-   CPU for a few hundred bytes. */
+/* A large first append to an empty String usually copies a known size.
+   When one append more than doubles the old capacity, leave an eighth
+   spare for a suffix. Small or incremental appends keep doubling the
+   requested size so a builder takes O(log n) copies. */
 #define SP_FD_EXACT_MIN 1024
 static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
-  return (s->len == 0 && need >= SP_FD_EXACT_MIN) ? need + 16 : (need * 2) + 16;
+  if (need >= SP_FD_EXACT_MIN) {
+    if (s->len == 0) return need + 16;
+    if (need > s->cap * 2) return need + (need >> 3) + 16;
+  }
+  return (need * 2) + 16;
 }
 /* An outside payload a growth moved is not freed there: a view of its bytes
    may still be held (a root, a Hash key, a box), and the mark reads the

@@ -479,6 +479,8 @@ VALUE rb_str_dup(VALUE);
 VALUE rb_str_new_shared(VALUE);
 VALUE rb_str_new_static(const char *, long);
 VALUE rb_str_subseq(VALUE, long, long);
+VALUE rb_str_export_locale(VALUE);
+VALUE rb_str_encode_ospath(VALUE);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 VALUE rb_str_inspect(VALUE str);

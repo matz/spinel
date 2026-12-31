@@ -449,6 +449,8 @@ long rb_str_strlen(VALUE v) { (void)v;DENIED("rb_str_strlen"); }
 VALUE rb_str_length(VALUE v) { (void)v;DENIED("rb_str_length"); }
 long rb_str_offset(VALUE v,long pos) { (void)v;(void)pos;DENIED("rb_str_offset"); }
 VALUE rb_str_replace(VALUE v,VALUE f) { (void)v;(void)f;DENIED("rb_str_replace"); }
+VALUE rb_str_export_locale(VALUE v) { (void)v;DENIED("rb_str_export_locale"); }
+VALUE rb_str_encode_ospath(VALUE v) { (void)v;DENIED("rb_str_encode_ospath"); }
 VALUE rb_str_dup(VALUE v) { (void)v;DENIED("rb_str_dup"); }
 VALUE rb_str_new_shared(VALUE v) { (void)v;DENIED("rb_str_new_shared"); }
 VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }

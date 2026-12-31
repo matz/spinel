@@ -1462,6 +1462,15 @@ VALUE rb_str_substr(VALUE v,long beg,long len) {
 long rb_str_strlen(VALUE v) { return (long)sp_str_length(RSTRING_PTR(v)); }
 VALUE rb_str_length(VALUE v) { return LONG2NUM(rb_str_strlen(v)); }
 long rb_str_offset(VALUE v,long pos) { return (long)sp_utf8_byte_offset(RSTRING_PTR(v),pos); }
+/* Spinel's locale is UTF-8. Binary bytes outside ASCII cannot convert,
+ * so export returns the input unchanged as CRuby does. */
+VALUE rb_str_export_locale(VALUE v) {
+    if(rb_enc_get(v)==&utf8)return v;
+    const char *bytes=RSTRING_PTR(v);long len=RSTRING_LEN(v);
+    for(long i=0;i<len;i++)if((unsigned char)bytes[i]>=0x80)return v;
+    return cext_str_new(bytes,len,0);
+}
+VALUE rb_str_encode_ospath(VALUE path) { return path; }
 VALUE rb_str_dup(VALUE v) {
     const char *bytes=RSTRING_PTR(v);
     return string_like(bytes,RSTRING_LEN(v),bytes);

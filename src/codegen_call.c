@@ -14131,11 +14131,9 @@ int emit_poly_native_splat_arm(Compiler *c, int k, int nk, const char *name, int
                                int voidret, const char *kws, Buf *b) {
   NativeSplat ns;
   Buf sw; memset(&sw, 0, sizeof sw);
-  int tmp0 = g_tmp;
   int ok = cplan_native_splat_bindings(c, nk, 0, name, &ns) &&
            emit_native_splat_switch(c, &ns, nk, k, 0, name, tv, ta, tr, ret, so, voidret, ret == TY_POLY, kws, &sw);
-  if (ok && b) buf_puts(b, sw.p);
-  if (!b) g_tmp = tmp0;   /* (the plan asks without taking a temp) */
+  if (ok) buf_puts(b, sw.p);
   free(sw.p);
   return ok;
 }

@@ -104,16 +104,13 @@ static inline int sp_cext_special_const_p(VALUE v) {
 
 /* Unsigned shifting avoids undefined behaviour for negative integers. Decode
  * without an implementation-defined unsigned-to-signed conversion or shift. */
-static inline VALUE sp_cext_int2fix(SIGNED_VALUE n) {
-    return ((VALUE)n << 1) | RUBY_FIXNUM_FLAG;
-}
+#define INT2FIX(n) (((VALUE)(SIGNED_VALUE)(n) << 1) | RUBY_FIXNUM_FLAG)
 static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
     VALUE magnitude = v >> 1;
     return (v & ((VALUE)1 << (sizeof(VALUE) * CHAR_BIT - 1)))
         ? -1 - (SIGNED_VALUE)(~magnitude & (VALUE)INTPTR_MAX)
         : (SIGNED_VALUE)magnitude;
 }
-#define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))

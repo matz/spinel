@@ -55,35 +55,10 @@ static const int k_core_nil_chain[]   = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNE
 static const int k_core_nil_own[]     = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, -1 };
 static const int k_core_class_chain[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
 
-typedef enum {
-  CMRO_NONE = 0,
-  CMRO_METHOD,   /* program method (mi >= 0, table entry, attr, or top-level def) */
-  CMRO_UNDEF,    /* stopped by an undef on slot/cls */
-  CMRO_BUILTIN   /* stopped by a builtin's own method ahead of CORE_OBJECT */
-} CplanMroKind;
-
-typedef struct {
-  CplanMroKind kind;
-  int cls;       /* ClassInfo index (-1 for top-level def or unmaterialized builtin) */
-  int vis;       /* SP_VIS_* when resolved, else -1 */
-} CplanMroHit;
-
-enum {
-  CMRO_REACH        = 1 << 0, /* check reachability at site (presence_at / CT_REACH) */
-  CMRO_STOP_UNDEF   = 1 << 1, /* stop and return CMRO_UNDEF on undef */
-  CMRO_TARGET       = 1 << 2, /* resolve via call_target(CT_REACH) + cplan_method_vis instead of presence_at */
-  CMRO_CHECK_GUARD  = 1 << 3, /* CMRO_TARGET: skip CORE_OBJECT entry when !root_guard_admits(c, k, name, bcls) */
-  CMRO_INCLUDE_TOP  = 1 << 4, /* CMRO_TARGET: consult top-level def (CT_TOP) at CORE_OBJECT */
-  CMRO_CHECK_ATTR   = 1 << 5, /* CMRO_TARGET: check attr reader/writer (cplan_attr_names) when no method table entry */
-  CMRO_BUILTIN_STOP = 1 << 6, /* return CMRO_BUILTIN if builtin_answers_ahead_of(bcls, name, "Object") before CORE_OBJECT */
-  CMRO_SKIP_BLANK   = 1 << 7, /* blank slate: skip CORE_OBJECT and CORE_KERNEL (keep CORE_BASIC_OBJECT) */
-  CMRO_SKIP_MOD_CLS = 1 << 8, /* skip CORE_CLASS and CORE_CLASS_REOPEN (class-only slots absent on Module) */
-};
+enum { CMRO_SKIP_MOD_CLS = 1 };  /* a Module value skips Class and Class__reopen */
 
 static int cplan_core_chain_find(Compiler *c, int id, const int *slots, const char *name,
                                  unsigned ct_flags, int check_attr, unsigned mro_flags);
-static CplanMroHit cplan_resolve_core_mro(Compiler *c, int id, const int *slots, const char *name,
-                                          const char *bcls, int skip_cls, unsigned flags);
 
 /* The plans kept per node where the node is read as itself
    (Compiler.cplan_memo), and the storage the plans handed out point into.
@@ -13420,16 +13395,6 @@ int cplan_root_guard_admits_class(Compiler *c, int cid, const char *name) {
   const char *bcls = cplan_class_builtin_name(c, cid);
   return bcls != NULL && root_guard_admits(c, oc, name, bcls);
 }
-/* Does class k have an attr reader of name, or a writer of name's base (`aw=`)? */
-static int cplan_attr_names(Compiler *c, int k, const char *name) {
-  if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
-  size_t n = strlen(name);
-  if (n < 2 || name[n - 1] != '=' || n > 255) return 0;
-  char base[256];
-  memcpy(base, name, n - 1); base[n - 1] = 0;
-  return call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL) != 0;
-}
-
 static int cplan_core_chain_find(Compiler *c, int id, const int *slots, const char *name,
                                  unsigned ct_flags, int check_attr, unsigned mro_flags) {
   if (!name) return -1;
@@ -13445,68 +13410,35 @@ static int cplan_core_chain_find(Compiler *c, int id, const int *slots, const ch
   return -1;
 }
 
-static CplanMroHit cplan_resolve_core_mro(Compiler *c, int id, const int *slots, const char *name,
-                                          const char *bcls, int skip_cls, unsigned flags) {
-  CplanMroHit hit = { CMRO_NONE, -1, -1 };
-  if (!name) return hit;
-  for (int i = 0; slots[i] >= 0; i++) {
-    int slot = slots[i];
-    if ((flags & CMRO_SKIP_BLANK) && (slot == CORE_OBJECT || slot == CORE_KERNEL)) continue;
-    if ((flags & CMRO_BUILTIN_STOP) && slot == CORE_OBJECT && bcls &&
-        builtin_answers_ahead_of(bcls, name, "Object")) {
-      hit.kind = CMRO_BUILTIN;
-      if (hit.vis < 0) hit.vis = SP_VIS_PUBLIC;
-      return hit;
-    }
+typedef enum { CMRO_NONE, CMRO_METHOD, CMRO_UNDEF } CplanMroKind;
+typedef struct { CplanMroKind kind; int cls, vis; } CplanMroHit;
+typedef enum { CMRO_TABLE, CMRO_REACH, CMRO_VISIBILITY } CplanRootQuery;
+
+/* The table and reachability questions concern names the tables hold.
+   Visibility also needs an undef at the call site, even when a later
+   definition has removed the undef from the final table. */
+static CplanMroHit cplan_resolve_core_mro(Compiler *c, int id, int cid, const char *name, CplanRootQuery query) {
+  int blank = cid >= 0 && class_is_blank_slate(c, cid);
+  for (int i = 0; k_core_roots[i] >= 0; i++) {
+    int slot = k_core_roots[i];
+    if (blank && slot != CORE_BASIC_OBJECT) continue;
     int k = comp_core_class(c, slot);
-    if (k >= 0 && k == skip_cls) continue;
-    if (flags & CMRO_TARGET) {
-      int mi = k >= 0 ? call_target(c, id, k, name, CT_REACH, NULL) : -1;
-      if (mi >= 0 || (k >= 0 && (flags & CMRO_CHECK_ATTR) && cplan_attr_names(c, k, name))) {
-        if ((flags & CMRO_CHECK_GUARD) && slot == CORE_OBJECT && !root_guard_admits(c, k, name, bcls)) continue;
-        hit.kind = CMRO_METHOD;
-        hit.cls = k;
-        if (hit.vis < 0) hit.vis = cplan_method_vis(c, id, k, name, 0, NULL);
-        return hit;
-      }
-      /* A nearer visibility word applies to the inherited method, including
-         a builtin or a private top-level definition on Object. */
-      if (k >= 0 && hit.vis < 0) {
-        int at = -1, vis = cplan_method_vis(c, id, k, name, 0, &at);
-        if (at >= 0) hit.vis = vis;
-      }
-      if ((flags & CMRO_INCLUDE_TOP) && slot == CORE_OBJECT &&
-          call_target(c, -1, -1, name, CT_TOP, NULL) >= 0) {
-        hit.kind = CMRO_METHOD;
-        if (hit.vis < 0) hit.vis = cplan_top_def_vis(c, id, name);
-        return hit;
-      }
-      continue;
-    }
-    if (k < 0) continue;
+    if (k < 0 || k == cid) continue;
     CplanPresence pr;
-    cplan_table_presence(c, k, CT_REACH, name, &pr);
-    if (!pr.table && !pr.undef) continue;
-    PresenceKind pk = (flags & CMRO_REACH) ? presence_at(c, id, k, CT_REACH, name, &pr) : PR_TABLE;
-    if ((flags & CMRO_STOP_UNDEF) && pr.undef) {
-      hit.kind = CMRO_UNDEF;
-      hit.cls = k;
-      return hit;
+    if (query != CMRO_VISIBILITY) {
+      cplan_table_presence(c, k, CT_REACH, name, &pr);
+      if (!pr.table && !pr.undef) continue;
     }
-    if ((!(flags & CMRO_REACH) || pk != PR_ABSENT) && pr.table) {
-      hit.kind = CMRO_METHOD;
-      hit.cls = k;
-      hit.vis = pr.vis;
-      return hit;
-    }
+    PresenceKind pk = query == CMRO_TABLE ? PR_TABLE : presence_at(c, id, k, CT_REACH, name, &pr);
+    if (pr.undef || (query == CMRO_VISIBILITY && id >= 0 && cplan_undef_at(c, id, k, name) == 1))
+      return (CplanMroHit){ CMRO_UNDEF, k, -1 };
+    if (pk != PR_ABSENT && pr.table) return (CplanMroHit){ CMRO_METHOD, k, pr.vis };
   }
-  return hit;
+  return (CplanMroHit){ CMRO_NONE, -1, -1 };
 }
 
 int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const char *bcls) {
-  int blank = cid >= 0 && class_is_blank_slate(c, cid);
-  CplanMroHit h = cplan_resolve_core_mro(c, id, k_core_roots, qm, NULL, cid,
-                                         CMRO_REACH | CMRO_STOP_UNDEF | (blank ? CMRO_SKIP_BLANK : 0));
+  CplanMroHit h = cplan_resolve_core_mro(c, id, cid, qm, CMRO_VISIBILITY);
   if (h.kind != CMRO_METHOD) return -1;
   if (cid >= 0) bcls = refl_builtin_root(c, cid);
   if (!root_guard_admits(c, h.cls, qm, bcls)) return -1;
@@ -13719,12 +13651,12 @@ int cplan_slot_may_hold(Compiler *c, int k, int cid) {
    to the class chain, as it was read before Object's private methods were
    answered. A def the record proves has not run there is none yet. */
 int root_reopen_holds(Compiler *c, const char *qm) {
-  return cplan_resolve_core_mro(c, -1, k_core_roots, qm, NULL, -1, CMRO_STOP_UNDEF).kind != CMRO_NONE;
+  return cplan_resolve_core_mro(c, -1, -1, qm, CMRO_TABLE).kind != CMRO_NONE;
 }
 int root_reopen_defines(Compiler *c, int id, const char *qm) {
   /* (the tables hold none: the record is asked only for a name they hold) */
   if (!root_reopen_holds(c, qm)) return 0;
-  return cplan_resolve_core_mro(c, id, k_core_roots, qm, NULL, -1, CMRO_REACH | CMRO_STOP_UNDEF).kind != CMRO_NONE;
+  return cplan_resolve_core_mro(c, id, -1, qm, CMRO_REACH).kind != CMRO_NONE;
 }
 
 /* Versions on cls's chain for a runtime hook, falling back to cls's own
@@ -33878,6 +33810,93 @@ int cplan_onum_nil_program_target(Compiler *c, int id, TyKind rt, const char *na
   return nmi;
 }
 
+/* Does class k have an attr reader of name, or a writer of name's base (`aw=`)? */
+static int cplan_attr_names(Compiler *c, int k, const char *name) {
+  if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
+  size_t n = strlen(name);
+  if (n < 2 || name[n - 1] != '=' || n > 255) return 0;
+  char base[256];
+  memcpy(base, name, n - 1); base[n - 1] = 0;
+  return call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL) != 0;
+}
+/* Does a true top-level def (cls == LR_MAIN, not a hoisted module Kernel def)
+   stand after Object's undef_method for `name`, restoring the method on Object?
+   register_undefs keeps `name` in Object.undefs because a top-level def has
+   cls == LR_MAIN != CORE_OBJECT. */
+static int nil_top_def_beats_obj_undef(Compiler *c, int call, int oc, const char *name) {
+  if (call >= 0 && elab_point_of(c, call).region >= 0)
+    return elab_main_def_live_at(c, call, name) == 1;
+  ElabVersion mvs[VER_MAX_ARMS], ovs[VER_MAX_ARMS];
+  int mn = elab_history_versions(c, -1 /* main */, 0, name, mvs, VER_MAX_ARMS);
+  if (mn <= 0) return 0;
+  LoadPoint mdef = { -1, -1, -1 };
+  for (int i = 0; i < mn; i++) {
+    const LrDef *v = mvs[i].v;
+    if (v->kind != LR_DEF && v->kind != LR_ALIAS) continue;
+    if (v->unplaced || v->body || v->may) continue;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region >= 0 && (mdef.region < 0 || elab_cmp(mdef, p) == PROG_BEFORE)) mdef = p;
+  }
+  if (mdef.region < 0) return 0;
+  int on = elab_history_versions(c, oc, 0, name, ovs, VER_MAX_ARMS);
+  if (on < 0) return 0;
+  for (int i = 0; i < on; i++) {
+    const LrDef *v = ovs[i].v;
+    if (v->kind != LR_UNDEF) continue;
+    if (v->unplaced || v->body) return 0;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region < 0 || elab_cmp(p, mdef) != PROG_BEFORE) return 0;
+  }
+  return 1;
+}
+/* Has NilClass's own builtin method `name` been proved removed at `call`
+   without restoration (so lookup falls through past NilClass to Object)? */
+static int nil_own_builtin_removed(Compiler *c, int call, int nk, const char *name) {
+  if (nk < 0) return 0;
+  if (!name_list_has(c->classes[nk].removes, c->classes[nk].nremoves, name) &&
+      !elab_own_has_undef(c, nk, name))
+    return 0;
+  if (call < 0)
+    return name_list_has(c->classes[nk].removes, c->classes[nk].nremoves, name) != 0;
+  int framed = elab_plan_enter(c, call), removed = 0;
+  LoadPoint p = elab_point_of(c, call);
+  int made = p.region < 0 && !elab_in_method_body(c, call);
+  if (made) p = elab_point_from(c, call);
+  LrDef rm = { .kind = LR_REMOVE };
+  if (p.region >= 0) {
+    if (!made && cplan_runs_once(c, call)) {
+      LoadPoint pd = elab_point_done(c, call);
+      removed = elab_own_removed_at(c, nk, name, p) &&
+                (pd.region < 0 || elab_own_removed_at(c, nk, name, pd));
+    }
+    else {
+      removed = elab_own_removed_at(c, nk, name, p) &&
+                !elab_method_recorded_after(c, nk, name, p) &&
+                !elab_mixin_brings_after(c, nk, name, &rm, p);
+    }
+  }
+  else if (elab_in_method_body(c, call)) {
+    int def = cplan_enclosing_def(c, call);
+    LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+    if (dp.region >= 0 && elab_own_removed_at(c, nk, name, dp) &&
+        !elab_method_recorded_after(c, nk, name, dp))
+      removed = !elab_mixin_brings_after(c, nk, name, &rm, dp);
+  }
+  if (framed) elab_plan_leave(c);
+  return removed;
+}
+/* Answer for a live top-level def of `name` on Object at `call` (1 public,
+   ia non-public), or -1 if no live top-level def answers here. */
+static int nil_top_def_responds(Compiler *c, int call, int oc, const char *name, int ia, int after_undef, int vis_override) {
+  if (call_target(c, -1, -1, name, CT_TOP, NULL) < 0 || cplan_top_def_absent(c, call, name))
+    return -1;
+  if (after_undef && !nil_top_def_beats_obj_undef(c, call, oc, name))
+    return -1;
+  int tv = vis_override >= 0 ? vis_override : cplan_top_def_vis(c, call, name);
+  if (tv < 0 && oc >= 0 && after_undef)
+    tv = cplan_method_vis(c, call, oc, name, 0, NULL);
+  return tv == SP_VIS_PUBLIC ? 1 : ia;
+}
 /* nil's answer to respond_to?(name) by a method or visibility reopening of the
    program's: the first of NilClass, Object (a top-level def is a private
    Object method until a word at the call makes it public), Kernel and
@@ -33886,22 +33905,65 @@ int cplan_onum_nil_program_target(Compiler *c, int id, TyKind rt, const char *na
    `true` 2nd argument); -1 when none of them defines, undefines, or re-marks
    it. */
 int cplan_nil_program_responds(Compiler *c, int call, const char *name, int include_all) {
-  /* an undef on NilClass or Object (above the first definer) hides the
-     lower owners' method */
-  int nk = comp_core_class(c, CORE_NILCLASS);
-  CplanPresence npr = { 0 };
-  if (nk >= 0) cplan_presence(c, call, nk, 0, name, &npr);
-  if (npr.undef) return 0;
+  const int *owners = k_core_nil_chain;
   int ia = include_all < 0 ? 2 : include_all;
+  int nk = comp_core_class(c, CORE_NILCLASS);
+  int nil_removed = 0, vis_override = -1;
   /* NilClass's own public methods (CRuby's NilClass.public_instance_methods
      false): one sits below every program method of Object, Kernel and
-     BasicObject, unless a visibility word on NilClass closes it. */
-  CplanMroHit h = cplan_resolve_core_mro(c, call, k_core_nil_chain, name, "NilClass", -1,
-                                         CMRO_TARGET | CMRO_CHECK_GUARD | CMRO_INCLUDE_TOP |
-                                         CMRO_CHECK_ATTR | CMRO_BUILTIN_STOP);
-  if (h.kind == CMRO_BUILTIN || h.kind == CMRO_METHOD ||
-      (h.vis >= 0 && (is_nil_method(name) || builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), name, NULL))))
-    return h.vis == SP_VIS_PUBLIC ? 1 : ia;
+     BasicObject, so a top-level `def to_a` leaves nil's answer true, unless
+     NilClass changed its visibility or removed the builtin before `call`. */
+  for (int i = 0; owners[i] >= 0; i++) {
+    if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) {
+      if (!nil_own_builtin_removed(c, call, nk, name))
+        return vis_override < 0 || vis_override == SP_VIS_PUBLIC ? 1 : ia;
+      nil_removed = 1;
+    }
+    int k = comp_core_class(c, owners[i]);
+    /* an undef on NilClass, Object, Kernel or BasicObject (above the first
+       definer) hides any method from lower owners; on Object, a live
+       top-level def placed after Object's undef still answers */
+    if (k >= 0) {
+      int und = 0;
+      if (owners[i] == CORE_NILCLASS) {
+        /* NilClass's parent is Object, so only check NilClass's own undefs here;
+           Object's undefs are checked on the next iteration, after NilClass's
+           own builtin methods (like #to_s). */
+        if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, name))
+          und = call < 0 || cplan_undef_at(c, call, k, name) != 0;
+      }
+      else {
+        CplanPresence pr = { 0 };
+        cplan_presence(c, call, k, 0, name, &pr);
+        und = pr.undef || (call >= 0 && cplan_undef_at(c, call, k, name) == 1);
+      }
+      if (und) {
+        if (owners[i] == CORE_OBJECT) {
+          int tr = nil_top_def_responds(c, call, k, name, ia, 1, vis_override);
+          if (tr >= 0) return tr;
+        }
+        return 0;
+      }
+      /* An attr reader or writer can have an attr row without a method entry. */
+      if (call_target(c, call, k, name, CT_REACH, NULL) >= 0 || cplan_attr_names(c, k, name)) {
+        if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
+        int v = vis_override >= 0 ? vis_override : cplan_method_vis(c, call, k, name, 0, NULL);
+        return v == SP_VIS_PUBLIC ? 1 : ia;
+      }
+      if (vis_override < 0) {
+        int at = -1;
+        int kv = cplan_method_vis(c, call, k, name, 0, &at);
+        if (at >= 0) vis_override = kv;
+      }
+    }
+    if (owners[i] == CORE_OBJECT) {
+      int tr = nil_top_def_responds(c, call, k, name, ia, 0, vis_override);
+      if (tr >= 0) return tr;
+    }
+  }
+  if (nil_removed && !builtin_answers_ahead_of("Object", name, NULL)) return 0;
+  if (vis_override >= 0 && (is_nil_method(name) || builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), name, NULL)))
+    return vis_override == SP_VIS_PUBLIC ? 1 : ia;
   return -1;
 }
 
@@ -43819,17 +43881,24 @@ static int rto_check_builtin(Compiler *c, int id, int recv, TyKind rt, const cha
   };
   if (recv < 0 || ty_is_object(rt) || rt == TY_CLASS || ty_is_untyped(rt)) return 0;
   if (rt == TY_IO) {
-    for (int u = 0; k_core_roots[u] >= 0; u++) {
-      int k = comp_core_class(c, k_core_roots[u]);
-      if (k < 0 || call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
-      CplanPresence rpr;
-      cplan_table_presence(c, k, 0, qm, &rpr);
-      if (rpr.vis == SP_VIS_PUBLIC) { *yes_out = 1; return 1; }
-      if (!foldable) return -1;
-      *yes_out = include_all;
-      return 1;
-    }
-    return -1;
+    /* The shared IO handle may reach a class-specific method or undef.
+       Where it does, leave the answer to the runtime dispatch. */
+    CplanIOArms io = cplan_io_arms(c, id, qm, IO_RESPONDS);
+    int own = io.n > 0 || io.has_undef;
+    free(io.arm);
+    if (own) return -1;
+    int rv = root_reopen_method_vis(c, id, -1, qm, "IO");
+    if (rv < 0) return -1;
+    if (rv == SP_VIS_PUBLIC || (foldable && include_all)) { *yes_out = 1; return 1; }
+    if (!foldable) return -1;
+    /* A non-public root method can still be hidden by a public builtin. */
+    static const char *const io_builtin_cls[] = {
+      "File", "File::Stat", "TCPServer", "UDPSocket", "UNIXServer", "Socket", NULL
+    };
+    for (int i = 0; io_builtin_cls[i]; i++)
+      if (builtin_answers_ahead_of(io_builtin_cls[i], qm, "Object")) return -1;
+    *yes_out = 0;
+    return 1;
   }
   {
     int bv = rt == TY_BOOL, rv = -1;
@@ -44145,6 +44214,11 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
         resolved = 1;
       }
     }
+  }
+  if (resolved && recv >= 0 && rt == TY_NIL) {
+    int nr = cplan_nil_program_responds(c, id, qm, foldable ? include_all : -1);
+    if (nr == 0 || nr == 1) yes = nr;
+    else if (nr == 2) return rto;
   }
   /* (a nullable pointer receiver — object, Exception, Time subclass, or nil-fact-tracked
      pointer — may hold nil, whatever branch resolved the non-nil answer) */

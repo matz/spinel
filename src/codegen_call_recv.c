@@ -9587,7 +9587,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       (sp_streq(name, "split") && argc == 1 && pat_cls && ty_is_object(repr_as_ty(c, argv[0])))) {
     /* a pattern that may be nil is named by what it holds at run time */
     int pat_run = pat_cls && (node_may_be_nil(c, argv[0]) || ty_is_object(repr_as_ty(c, argv[0])));
-    TyKind prty = repr_as_ty(c, id);
+    /* (partition is a name of the Enumerables too: a call with a block, or of a receiver known at run time only, may
+       have another type than the Array of Strings this arm answers) */
+    TyKind prty = is_partition_family(name) ? TY_STR_ARRAY : repr_as_ty(c, id);
     int prb = ++g_tmp;
     buf_printf(b, "({ (void)(%s); ", r);
     /* every argument evaluates in order before the raise, as a real

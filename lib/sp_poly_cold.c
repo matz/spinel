@@ -789,6 +789,7 @@ const char *(*sp_class_name_fn)(sp_Class);
 const char *(*sp_class_display_fn)(sp_Class);
 sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+sp_RbVal (*sp_class_user_to_path_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_name_fn)(sp_Class, int *);
@@ -5312,6 +5313,13 @@ sp_IntArray *sp_poly_winsize_arg(sp_RbVal v) {
   return a;
 }
 
+static sp_int sp_missing_to_int(sp_RbVal v) {
+  sp_raise_cls("TypeError",
+               sp_sprintf("no implicit conversion of %s into Integer",
+                          sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)v.cls_id) : "Object"));
+  return 0;
+}
+
 sp_int sp_poly_arg_int_obj(sp_RbVal v) {
   if (v.v.p && sp_obj_to_int_fn) {
     int ok = 0;
@@ -5319,10 +5327,7 @@ sp_int sp_poly_arg_int_obj(sp_RbVal v) {
     sp_int r = sp_obj_to_int_fn((int)v.cls_id, v.v.p, &ok);
     if (ok) return r;
   }
-  sp_raise_cls("TypeError",
-               sp_sprintf("no implicit conversion of %s into Integer",
-                          sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)v.cls_id) : "Object"));
-  return 0;
+  return sp_missing_to_int(v);
 }
 
 sp_String *sp_poly_arg_str_obj(sp_RbVal v) {
@@ -16885,9 +16890,9 @@ sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b) {
    rb_invcmp); an object without one answers nil, and so does one that asks
    that String back. a and b are rooted by the caller. */
 static sp_oint sp_poly_invcmp(sp_RbVal a, sp_RbVal b) {
-  const char *s = sp_rbval_string_bytes(a);   /* (its bytes: a String typed char * gets a new box each time) */
-  if (sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, s, NULL)) return sp_oint_nil();
-  int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, s, NULL);
+  const void *key = a.v.p;   /* (the sp_String handle does not move when its payload grows) */
+  if (sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, key, NULL)) return sp_oint_nil();
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, key, NULL);
   sp_RbVal u;
   int has = sp_poly_user_cmp("<=>", b, a, &u);
   sp_poly_recur_pop(mark);
@@ -16945,10 +16950,10 @@ sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o) {
   SP_GC_ROOT_RBVAL(a);
   sp_oint r = sp_poly_spaceship(a, o);
   if (!r.nil) return r;
-  if (o.tag == SP_TAG_OBJ && o.cls_id >= 0 && sp_obj_cmp_hook &&
-      !sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, sp_rbval_string_bytes(a), NULL)) {
+  if (!sp_user_binop_hook && o.tag == SP_TAG_OBJ && o.cls_id >= 0 && sp_obj_cmp_hook &&
+      !sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, a.v.p, NULL)) {
     sp_bool ok = FALSE;
-    int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, sp_rbval_string_bytes(a), NULL);
+    int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, a.v.p, NULL);
     sp_int ir = sp_obj_cmp_hook(o, a, &ok);
     sp_poly_recur_pop(mark);
     if (ok) return sp_oint_of((ir < 0) - (ir > 0));
@@ -28934,15 +28939,30 @@ sp_PolyPolyHash *sp_IntStrHash_invert(sp_IntStrHash *h) {
   return r;
 }
 
+/* Keep #to_int boxed until NUM2RLIM can apply the platform's range.
+   In particular, RLIM_INFINITY may fit an unsigned rlim_t but not sp_int. */
+static unsigned long long sp_process_limit_arg(sp_RbVal v) {
+  v = sp_process_rlimit_str(v);
+  SP_GC_ROOT_RBVAL(v);
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_conv_fn) {
+    sp_RbVal i = sp_box_nil();
+    /* A declined method_missing probe is final. Retrying via the word
+       hook would ask respond_to_missing? a second time. */
+    if (!sp_obj_conv_fn((int)v.cls_id, v.v.p, SP_CONV_TO_INT, &i)) sp_missing_to_int(v);
+    SP_GC_ROOT_RBVAL(i);
+    if (!sp_obj_conv_is_integer(i)) sp_obj_to_int_answer((int)v.cls_id, i);
+    v = i;
+  }
+  return sp_process_rlimit_value(v, sp_process_rlimit_name(v));
+}
+
 void sp_process_setrlimit(sp_RbVal res, sp_RbVal cur, sp_RbVal max) {
   SP_GC_ROOT_RBVAL(res);
   SP_GC_ROOT_RBVAL(cur);
   SP_GC_ROOT_RBVAL(max);
   if (max.tag == SP_TAG_NIL) max = cur;
-  cur = sp_process_rlimit_str(cur);
-  unsigned long long c = sp_process_rlimit_value(cur, sp_process_rlimit_name(cur));
-  max = sp_process_rlimit_str(max);
-  unsigned long long m = sp_process_rlimit_value(max, sp_process_rlimit_name(max));
+  unsigned long long c = sp_process_limit_arg(cur);
+  unsigned long long m = sp_process_limit_arg(max);
   res = sp_process_rlimit_str(res);
   sp_process_setrlimit_ids(sp_process_rlimit_resource(res, sp_process_rlimit_name(res)), c, m);
 }
@@ -30580,6 +30600,12 @@ SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
     SP_GC_ROOT_RBVAL(v);
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
     if (r) return r;
+  }
+  if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_path_fn) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal r = sp_class_user_to_path_fn((sp_Class){v.v.i, NULL}, &found);
+    if (found) return sp_poly_arg_str_chk(r);
   }
   sp_RbVal pr;
   if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS && sp_root_conv(v, 2, &pr))

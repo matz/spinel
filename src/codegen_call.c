@@ -13800,7 +13800,7 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
                                 int with_block, int *argc, int kwh, char *exp, size_t n) {
   const char *owner = is_new_name(name) ? NULL : bop_class_owner(cls, name);
   const char *a = cls;
-  for (int i = 0; a; a = builtin_ancestor_at(cls, ++i)) {
+  for (int i = 0; a; a = builtin_ancestor_above_at(cls, i++)) {
     if (i > 0 && is_builtin_module_name(a)) continue;
     int ci = i > 0 ? comp_builtin_class_named(c, a) : -1;
     if (ci >= 0 && cplan_cmethod_target(c, id, ci, name, 0) >= 0) return 0;
@@ -16855,11 +16855,15 @@ static int emit_vis_operands(Compiler *c, int id, int vrecv, Buf *args, Buf *b) 
   return tv;
 }
 
+/* The name an error of call id gives: a class's own class_eval is called by its second name (desugar_own_class_eval). */
+static const char *own_eval_shown_name(const NodeTable *nt, int id, const char *name) {
+  return name && nt_int(nt, id, "oce_own", 0) ? name + strlen("__spinel_own_") : name;
+}
 /* The class-method side of emit_vis_refusal: emit the NoMethodError for the
    class-method refusal decided by call_plan (CVR_CMETHOD). */
 static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, Buf *b) {
   int cid = vr->vcid, vis = vr->vis;
-  const char *vnm = vr->vnm;
+  const char *vnm = own_eval_shown_name(c->nt, id, vr->vnm);
   const char *vrn = vr->cname ? vr->cname : class_ruby_name(c, cid);
   if (!vrn) vrn = c->classes[cid].name;
   int is_mod = vr->cname ? is_builtin_module_name(vr->cname) : comp_class_is_module(c, &c->classes[cid]);
@@ -18560,7 +18564,7 @@ static int dsend_method_call_arm(Compiler *c, int m) {
 static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise *vr, const char *self, int self_cls,
                                int anon, const OrderRun *run, int holder, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, m, "name");
+  const char *name = own_eval_shown_name(nt, m, nt_str(nt, m, "name"));
   int recv = nt_ref(nt, m, "receiver");
   int argc = 0; const int *argv = call_args(nt, m, &argc);
   if (kind == CM_NOMETHOD && recv >= 0 && dsend_method_call_arm(c, m)) {

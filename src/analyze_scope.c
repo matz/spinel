@@ -12033,6 +12033,7 @@ static TyKind gvar_join(TyKind cur, TyKind vt) {
    makes it. Region -1 when nothing could; a point in a file no load places
    as soon as something there could, since no write is known to run
    first. */
+static void first_method_run(Compiler *c, LoadPoint *best);
 static LoadPoint gvar_first_read(Compiler *c, const char *gname) {
   static const NodeKind rk[] = { NK_GlobalVariableReadNode, NK_GlobalVariableOperatorWriteNode,
                                  NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode };
@@ -12046,22 +12047,27 @@ static LoadPoint gvar_first_read(Compiler *c, const char *gname) {
       if (p.region > 0) return p;
       if (p.region == 0 && (best.region < 0 || p.seq < best.seq)) best = p;
     }
+  first_method_run(c, &best);
+  return best;
+}
+/* *best, or the first call before it that may reach a method of the program (gvar_first_read) */
+static void first_method_run(Compiler *c, LoadPoint *best) {
+  const NodeTable *nt = c->nt;
   int init_named = -1;   /* elab_names_method of `initialize`, asked once */
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     const char *nm = nt_str(nt, n, "name");
     if (!nm || elab_in_method_body(c, n)) continue;
     LoadPoint p = elab_point_from(c, n);
-    if (p.region < 0 || (p.region == 0 && best.region == 0 && p.seq >= best.seq)) continue;
+    if (p.region < 0 || (p.region == 0 && best->region == 0 && p.seq >= best->seq)) continue;
     if (is_new_name(nm)) {   /* `new` runs `initialize` */
       if (init_named < 0) init_named = elab_names_method(c, "initialize");
       if (!init_named) continue;
     } else if (is_method_naming_call(nm) || visibility_of_name(nm) || is_mixin_call(nm) ? elab_form_runs(c, n) == ELAB_NO
                                                                                        : !elab_names_method(c, nm))
       continue;
-    if (p.region > 0) { best = p; break; }
-    best = p;
+    if (p.region > 0) { *best = p; break; }
+    *best = p;
   }
-  return best;
 }
 
 /* Is global `gname` written a non-nil value before anything could read it,
@@ -12087,6 +12093,22 @@ int gvar_seeded_before_read(Compiler *c, const char *gname) {
   }
   if (g) g->gvar_seeded = yes ? 2 : 1;
   return yes;
+}
+
+/* Is main's ivar `name` written a non-nil value before any method of the program could run, on every path of the load
+   phase? A method that reads it reads nil otherwise, as one reading a global does (gvar_seeded_before_read). The
+   point is one for the program: kept while its tree stands. */
+int main_ivar_seeded_before_methods(Compiler *c, const char *name) {
+  static LoadPoint at;
+  static const NodeTable *of;
+  static int count;
+  if (of != c->nt || count != c->nt->count) {
+    at = (LoadPoint){ -1, -1, -1 };
+    first_method_run(c, &at);
+    of = c->nt;
+    count = c->nt->count;
+  }
+  return elab_written_before(c, ELAB_MAIN_IVAR, name, at) == ELAB_YES;
 }
 
 /* A global starts nil and keeps it until its first write: its static is an
@@ -22535,6 +22557,13 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
     int b = ie_rself_set_reaches(c, sr, k);
     if (b >= 0) return b;
   }
+  /* (self in a block instance_eval runs on a value that may be a class, desugar_class_value_eval_blocks: the classes
+     of that value) */
+  if (sr >= 0 && k >= 0 && k < c->nclasses && nt_kind(c->nt, sr) == NK_SelfNode && nt_pass_flag(c->nt, sr, NT_PF_IE_SELF)) {
+    int ev = -2 - ie_class_of(c, sr), r = ev >= 0 && ev < c->nt->count ? nt_ref(c->nt, ev, "receiver") : -1;
+    const ClsSet *cs = r >= 0 ? cls_fact_node(c, r) : NULL;
+    if (cs && !cs->all) return !cls_fact_excludes(c, r, k);
+  }
   const char *set = pivs_call_set(c, call, NULL, NULL, 0);
   if (k < 0 || k >= c->nclasses) return 0;
   if (set) return set[k];
@@ -24314,7 +24343,7 @@ static int bc_sg_chain(Bc *b, const char *k, const char *n, BcSet *seen, char **
     if (is_builtin_module_const_name(k)) return r;
     if (!m && !builtin_ancestor_at(k, 0)) r = bc_merge(r, BC_UNSURE);   /* not a class the model knows */
     const char *a;
-    for (int i = 1; (a = builtin_ancestor_at(k, i)) != NULL; i++)
+    for (int i = 0; (a = builtin_ancestor_above_at(k, i)) != NULL; i++)
       if (!is_builtin_module_const_name(a) && !sp_streq(a, "Object") && !sp_streq(a, "BasicObject"))
         r = bc_merge(r, bc_sg_own(b, a, n, seen, hit, many));
     break;

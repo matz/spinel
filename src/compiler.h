@@ -1147,6 +1147,7 @@ typedef struct {
   unsigned char *cvar_nullable_int; /* the Integer or Float class variable can
                                        hold nil (an oint), as
                                        ivar_nullable_int for an ivar */
+  unsigned char *cvar_nullable_int_elem; /* NIE_ bits for numeric arrays */
   int ncvars, ccvars;
   char **readers;      /* attr reader method names (no '@') */
   int nreaders, creaders;
@@ -1865,6 +1866,10 @@ typedef struct {
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
+  /* an alias of a method_missing defined under a condition was made a dispatcher of its own (cdef_alias_snapshot) */
+  int mm_alias_made;
+  /* a call on a class value had its unused `&b` taken off (desugar_class_value_unused_block) */
+  int cls_drops;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever
@@ -2084,7 +2089,6 @@ typedef struct {
   CextExtension *cext_extensions;
   int n_cext_extensions;
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
-  int kernel_ahead_calls;   /* desugar_kernel_name_ahead split a call: its arms are nodes made after the parse */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;
   int n_cext_classes;

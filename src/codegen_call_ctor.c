@@ -6765,15 +6765,18 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
                module ? "module" : "class", cn, ndflt);
     view_unbind(vmark);
   }
-  else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0)) {
+  else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0) ||
+           (nt_kind(nt, recv) == NK_ConstantReadNode && const_read_raises(c, recv))) {
     /* As for a missing rescue operand, name the first unresolved part,
-       even when the leaf is also a top-level class (#10577). */
+       even when the leaf is also a top-level class (#10577). A name alone
+       is looked up where it is written: `Holder::Nope` inside Holder. */
     buf_puts(b, "((void)(");
     emit_const_lookup_failure(c, recv, b);
     buf_printf(b, "), %s)", ndflt);
   }
-  /* (NameError#receiver: Object, the scope a top-level name is looked up in) */
-  else buf_printf(b, "(sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
+  /* (NameError#receiver: Object, the scope a top-level name is looked up in. The raise leads the text: a typed slot
+     the value goes into knows it by that, emit_unresolved_text_into) */
+  else buf_printf(b, "(sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), \"uninitialized constant %s\")), %s)",
                   builtin_class_id("Object"), cn, ndflt);
 }
 

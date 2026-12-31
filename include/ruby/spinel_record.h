@@ -43,6 +43,9 @@ VALUE rb_str_new_cstr(const char *);
 #define rb_str_new2 rb_str_new_cstr
 VALUE rb_str_freeze(VALUE);
 VALUE rb_str_intern(VALUE);
+VALUE rb_to_symbol(VALUE);
+#define rb_to_id(v) SYM2ID(rb_to_symbol(v))
+#define rb_intern_str(v) SYM2ID(rb_str_intern(v))
 VALUE rb_funcall(VALUE, ID, int, ...);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv

@@ -529,6 +529,7 @@ void rb_iter_break(void) { DENIED("rb_iter_break"); }
 void rb_iter_break_value(VALUE v) { (void)v;DENIED("rb_iter_break_value"); }
 
 ID sp_cext_scanned_sym2id(VALUE v) { return (ID)(v >> RUBY_SPECIAL_SHIFT); }
+VALUE rb_to_symbol(VALUE v) { (void)v;DENIED("rb_to_symbol"); }
 VALUE rb_str_intern(VALUE v) { (void)v;DENIED("rb_str_intern"); }
 long long rb_num2ll(VALUE v) { (void)v;DENIED("NUM2LL"); }
 unsigned long rb_num2ulong(VALUE v) { (void)v;DENIED("NUM2ULONG"); }

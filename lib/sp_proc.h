@@ -23,7 +23,26 @@
 #include "sp_alloc.h"   /* sp_PolyArray, sp_box_sym, sp_box_poly_array, sp_raise_cls */
 #include "sp_string.h"  /* sp_box_str_new */
 
-typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int arity; sp_bool lambda_p; sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */ sp_bool self_set; /* 0: no block of the program made it */ sp_bool rehome_set; /* rehome is recorded */ /* (the flags sit together: one word, not one each) */ sp_int param_count; const sp_sym *param_kinds; const sp_sym *param_names; void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */ sp_int ie_cls; const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */ sp_int src_line; sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */ void *rehome; /* the $~ frame its block was made in (sp_re_home_box; NULL: the top level) */ struct sp_Proc *shape_of; /* the proc whose shape this one took (sp_proc_take_shape): #parameters read through it, so a Method's proc answers the Method's, which its capture holds; NULL: its own */ } sp_Proc;
+typedef struct sp_Proc {
+  void *fn;
+  void *cap;
+  void (*cap_scan)(void *);
+  sp_int arity;
+  int ie_cls;
+  sp_bool lambda_p;
+  sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */
+  sp_bool self_set; /* 0: no block of the program made it */
+  sp_bool rehome_set; /* rehome is recorded */
+  sp_int param_count;
+  const sp_sym *param_kinds;
+  const sp_sym *param_names;
+  void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */
+  const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */
+  sp_int src_line;
+  sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */
+  void *rehome; /* the $~ frame its block was made in (sp_re_home_box; NULL: the top level) */
+  struct sp_Proc *shape_of; /* the proc whose shape this one took (sp_proc_take_shape): #parameters read through it, so a Method's proc answers the Method's, which its capture holds; NULL: its own */
+} sp_Proc;
 /* arity: the count this accumulator realizes at -- Proc#curry(n)'s n, else
    the target's required-parameter count (CRuby's min arity, so a variadic
    base realizes on its first call). Carried here so a curry that travels
@@ -34,6 +53,12 @@ typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int a
 typedef struct { sp_Proc *target; sp_int arity; sp_int nargs; sp_RbVal args[]; } sp_Curry;
 
 sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);   /* lib/sp_proc.c */
+/* The argument slots of a call with none: a callee reads a parameter it was
+   not given as 0 there, and none writes into its arguments. One read-only
+   copy, so a call site holds no 16-slot array of its own in its frame (nor
+   in a parked coroutine's copy of it). */
+extern const sp_int sp_proc_noargs[16];
+#define SP_PROC_NOARGS ((sp_int *)sp_proc_noargs)
 /* The proc calling convention's boxed side channel: how many arguments it
    carries. Every publisher, the GC scan that keeps them alive, and the gates
    that decline a longer call read this one name -- a second copy of the

@@ -17,6 +17,8 @@ begin
 rescue FrozenError => e
   p e.class
 end
+text = +"start"
+p [Buffers.append(text).equal?(text), text]
 p Buffers.buffered
 p Buffers.reserved
 p Buffers.uint(4_294_967_295)

@@ -1,0 +1,63 @@
+3
+3
+1
+1
+3
+[5, 6]
+true
+true
+6
+6
+[1, 2, 3]
+[1, 2, 3]
+[3, 1, 2]
+17
+3
+ArgumentError
+"AB"
+[3, 1]
+[3, 1]
+[1, 2]
+[1, 2]
+[3, 2]
+[[5, 6]]
+true
+true
+8
+8
+[2, 3, 1]
+[1, 2, 3]
+ArgumentError
+17
+2.55
+289
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+"  ab  "
+[1, 2]
+[:first, []]
+[:first, [2]]
+[:max, []]
+[:rotate, [2]]
+3
+[3, 1]
+3
+[2, 3, 1]
+[:any, [1, 2, 3]]
+[:round, [2]]

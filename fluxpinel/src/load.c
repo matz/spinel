@@ -285,14 +285,23 @@ static void fx_side_broken(uint32_t id) {
   _exit(2);
 }
 
-/* Grows the side table to hold the node ids up to last. A new chunk is
-   all zero: no record keeps a field yet. */
+/* Grows the side table to hold the node ids up to last. */
 static void fx_side_grow(uint32_t last) {
   uint32_t need = (last >> FX_SIDE_BITS) + 1;
   if (need <= L.side_chunks) return;
-  L.side = realloc(L.side, sizeof *L.side * need);
-  for (uint32_t i = L.side_chunks; i < need; i++) L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
-  L.side_chunks = need;
+  uint32_t cap = L.side_chunks + L.side_chunks / 4;
+  if (cap < need) cap = need;
+  L.side = realloc(L.side, sizeof *L.side * cap);
+  if (!L.side) sp_oom_die();
+  memset(L.side + L.side_chunks, 0, sizeof *L.side * (cap - L.side_chunks));
+  L.side_chunks = cap;
+}
+
+/* Unused records start at zero. */
+static __attribute__((noinline)) FxSide *fx_side_chunk(uint32_t i) {
+  L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
+  if (!L.side[i]) sp_oom_die();
+  return L.side[i];
 }
 
 /* ---- the message of a SyntaxError, as prism's formatter writes it for CRuby
@@ -363,8 +372,7 @@ static void fx_msg_source_line(FxMsgBuf *b, const FxSource *s, int li) {
    where more are left out, the lines with an error marked ">", and under
    each a caret at the error's column with a tilde for each further column
    of its span and the error's words. */
-static const char *fx_syntax_error_message(const FxSource *s, const char *path) {
-  const pm_parser_t *pr = &s->parser;
+static const char *fx_syntax_error_message(const FxSource *s, const pm_parser_t *pr, const char *path) {
   int n = (int)pr->error_list.size, m = 0;
   FxRichErr *e = malloc(sizeof *e * (size_t)(n > 0 ? n : 1));
   for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)pr->error_list.head; d && m < n;
@@ -440,9 +448,6 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
   return r;
 }
 
-/* Parses the bytes of a file into a new source, which starts at the line
-   line, inside the scopes scopes (a piece of the console). Answers the
-   message of the first syntax error, or NULL. */
 /* The warnings of the parser for a source with no error, as CRuby gives
    them: each one goes to Warning.warn as "path:line: warning: message\n",
    so a program that defines Warning.warn gets them, and the Warning of
@@ -451,29 +456,42 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
    $VERBOSE nil leaves all of them out. A source of Fluxpinel itself (the
    prelude) gives none. A Warning.warn that raises ends the load of the
    file, as in CRuby. */
-static void fx_parse_warnings(const FxSource *s, const char *path) {
-  if (!s->parser.warning_list.size || !L.object || path[0] == '<') return;
+static sp_PolyArray *fx_parse_warnings(const pm_parser_t *p, const char *path) {
+  if (!p->warning_list.size || !L.object || path[0] == '<') return NULL;
   sp_RbVal verbose = fx_gvar_get("$VERBOSE");
-  if (verbose.tag == SP_TAG_NIL) return;
+  if (verbose.tag == SP_TAG_NIL) return NULL;
   int all = sp_poly_truthy(verbose);
   SP_GC_SAVE();
-  sp_RbVal warning = sp_box_nil(), msg = sp_box_nil();
-  const char *text = NULL;
-  SP_GC_ROOT_RBVAL(warning);
-  SP_GC_ROOT_RBVAL(msg);
-  SP_GC_ROOT_STR(text);
-  for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)s->parser.warning_list.head; d;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)p->warning_list.head; d;
        d = (const pm_diagnostic_t *)d->node.next) {
     if (d->level == PM_WARNING_LEVEL_VERBOSE && !all) continue;
-    if (warning.tag == SP_TAG_NIL && !fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return;
-    int line = (int)pm_newline_list_line_column(&s->parser.newline_list, d->location.start, s->parser.start_line).line;
-    text = sp_sprintf("%s:%d: warning: %s\n", path, line, d->message);
-    msg = fx_new_string((const uint8_t *)text, strlen(text));
+    int line = (int)pm_newline_list_line_column(&p->newline_list, d->location.start, p->start_line).line;
+    const char *text = sp_sprintf("%s:%d: warning: %s\n", path, line, d->message);
+    SP_GC_ROOT_STR(text);
+    sp_PolyArray_push(a, fx_new_string((const uint8_t *)text, strlen(text)));
+  }
+  return a;
+}
+
+/* A Warning.warn that raises ends the load of the file, as in CRuby. */
+static void fx_parse_warn(sp_PolyArray *texts) {
+  SP_GC_SAVE();
+  SP_GC_ROOT(texts);
+  sp_RbVal warning = sp_box_nil();
+  SP_GC_ROOT_RBVAL(warning);
+  if (!texts->len || !fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return;
+  for (sp_int i = 0; i < texts->len; i++) {
+    sp_RbVal msg = texts->data[i];
     fx_send_v(warning, "warn", 1, &msg, NULL, 0, NULL);
     if (L.ctl != FX_CTL_NONE) return;
   }
 }
 
+/* Parses the bytes of a file into a new source, which starts at the line
+   line, inside the scopes scopes (a piece of the console). Answers the
+   message of the first syntax error, or NULL. */
 static const char *fx_parse_in(const char *path, const char *real, char *buf, size_t len, int line,
                                const pm_constant_id_list_t *const *scopes, int nscopes, FxSource **out) {
   FxSource *s = calloc(1, sizeof *s);
@@ -481,32 +499,39 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   s->real = real;
   s->start = (const uint8_t *)buf;
   s->end = (const uint8_t *)buf + len;
-  pm_options_filepath_set(&s->options, path);
-  pm_options_line_set(&s->options, line);
+  pm_options_t options = {0};
+  pm_parser_t parser;
+  pm_options_filepath_set(&options, path);
+  pm_options_line_set(&options, line);
   /* The default, and --enable=frozen-string-literal: prism marks each
      plain literal frozen, as the magic comment does, in every file and
      eval */
-  if (fx_frozen_literals) pm_options_frozen_string_literal_set(&s->options, true);
-  fx_options_scopes(&s->options, scopes, nscopes);
-  pm_parser_init(&s->parser, (const uint8_t *)buf, len, &s->options);
+  if (fx_frozen_literals) pm_options_frozen_string_literal_set(&options, true);
+  fx_options_scopes(&options, scopes, nscopes);
+  pm_parser_init(&parser, (const uint8_t *)buf, len, &options);
   /* the parser takes the shared pool, and gives it back grown */
   if (L.nsources > 0) {
-    pm_constant_pool_free(&s->parser.constant_pool);
-    s->parser.constant_pool = L.pool;
-    fx_scopes_rebind(&s->parser, scopes, nscopes);
+    pm_constant_pool_free(&parser.constant_pool);
+    parser.constant_pool = L.pool;
+    fx_scopes_rebind(&parser, scopes, nscopes);
   }
   /* the nodes continue the count of the parses before, so that a node id
      selects one record of the side table. pm_parser_init sets the count
      to 0, so the start goes in after it */
-  s->parser.node_id = L.node_ids;
-  s->root = pm_parse(&s->parser);
-  if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
+  parser.node_id = L.node_ids;
+  s->root = pm_parse(&parser);
+  if (parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
   /* the start depends on a field of the parser of prism: stop if a new
      prism counts in another way */
-  if (s->root->node_id <= L.node_ids || s->root->node_id > s->parser.node_id) fx_side_broken(s->root->node_id);
-  L.node_ids = s->parser.node_id;
+  if (s->root->node_id <= L.node_ids || s->root->node_id > parser.node_id) fx_side_broken(s->root->node_id);
+  L.node_ids = parser.node_id;
   fx_side_grow(L.node_ids);
-  L.pool = s->parser.constant_pool;
+  L.pool = parser.constant_pool;
+  parser.constant_pool = (pm_constant_pool_t){0};
+  s->encoding = parser.encoding;
+  s->start_line = parser.start_line;
+  s->warned = parser.warning_list.size != 0;
+  s->newline_list = parser.newline_list;
   if (L.nsources == L.sources_cap) {
     L.sources_cap = L.sources_cap ? L.sources_cap * 2 : 8;
     L.sources = realloc(L.sources, sizeof *L.sources * (size_t)L.sources_cap);
@@ -514,9 +539,14 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   L.sources[L.nsources++] = s;
   fx_source_index(s);
   *out = s;
-  if (s->parser.error_list.size) return fx_syntax_error_message(s, path);
-  fx_parse_warnings(s, path);
-  return NULL;
+  /* Copy diagnostics before Warning.warn can run code or raise. */
+  const char *err = parser.error_list.size ? fx_syntax_error_message(s, &parser, path) : NULL;
+  sp_PolyArray *warnings = err ? NULL : fx_parse_warnings(&parser, path);
+  parser.newline_list = (pm_newline_list_t){0};
+  pm_parser_free(&parser);
+  pm_options_free(&options);
+  if (warnings) fx_parse_warn(warnings);
+  return err;
 }
 
 static const char *fx_parse(const char *path, const char *real, char *buf, size_t len, FxSource **out) {
@@ -813,7 +843,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
         fx_exc_kernel("raise", 3, av, &out);
       }
     }
-    int no = s->parser.warning_list.size != 0;
+    int no = s->warned;
     if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
     if (no) free(key);
     else fx_eval_keep(s, key, klen, hash);
@@ -1165,11 +1195,44 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
+/* A real path can have several sources after a deletion from
+   $LOADED_FEATURES. Keep the sources in chains by path, newest first.
+   Indices start at one so a zero bucket ends the chain. */
+static struct {
+  struct { FxSource *s; size_t next; } *entries;
+  size_t *heads;
+  size_t n, cap;
+} fx_required;
+
+static size_t fx_required_bucket(const char *real) {
+  return fx_eval_hash(real, strlen(real)) & (fx_required.cap - 1);
+}
+
+static void fx_required_link(size_t i) {
+  size_t b = fx_required_bucket(fx_required.entries[i].s->real);
+  fx_required.entries[i].next = fx_required.heads[b];
+  fx_required.heads[b] = i;
+}
+
+static void fx_required_add(FxSource *s) {
+  if (fx_required.n >= fx_required.cap / 2) {
+    fx_required.cap = fx_required.cap ? fx_required.cap * 2 : 256;
+    free(fx_required.heads);
+    fx_required.heads = calloc(fx_required.cap, sizeof *fx_required.heads);
+    fx_required.entries = realloc(fx_required.entries, (fx_required.cap / 2 + 1) * sizeof *fx_required.entries);
+    if (!fx_required.heads || !fx_required.entries) sp_oom_die();
+    for (size_t i = 1; i <= fx_required.n; i++) fx_required_link(i);
+  }
+  fx_required.entries[++fx_required.n].s = s;
+  fx_required_link(fx_required.n);
+}
+
 static const FxSource *fx_source_held(const char *real) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
+  if (!fx_required.n) return NULL;
+  for (size_t i = fx_required.heads[fx_required_bucket(real)]; i; i = fx_required.entries[i].next) {
+    const FxSource *s = fx_required.entries[i].s;
     if (!s->loaded || strcmp(s->real, real)) continue;
     if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return s;
   }
@@ -1206,6 +1269,11 @@ static int fx_source_wait(char *real, char *feature) {
 
 /* Gives up the lock of a source that has run, or raised */
 static void fx_source_unlock(FxSource *s) {
+  /* Two threads can finish their files in the order they started. */
+  FxSource **at = &L.running;
+  while (*at != s) at = &(*at)->running_next;
+  *at = s->running_next;
+  s->running_next = NULL;
   sp_mutex *m = s->lock;
   s->lock = NULL;
   sp_Mutex_unlock(m);
@@ -1215,9 +1283,12 @@ static void fx_source_unlock(FxSource *s) {
    not have were loading: a require or a read runs them again, as in CRuby */
 static void fx_load_forked(void) {
   const sp_thread *self = sp_Thread_current();
-  for (int i = 0; i < L.nsources; i++) {
-    FxSource *s = L.sources[i];
-    if (s->lock && s->lock->owner != self) { s->lock = NULL; s->loaded = 0; }
+  for (FxSource **at = &L.running, *s; (s = *at);) {
+    if (s->lock->owner == self) { at = &s->running_next; continue; }
+    *at = s->running_next;
+    s->running_next = NULL;
+    s->lock = NULL;
+    s->loaded = 0;
   }
   for (FxLoading **at = &fx_loadings, *p; (p = *at);) {
     if (p->lock->owner == self) { at = &p->next; continue; }
@@ -1317,8 +1388,11 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));
   }
   s->file = 1;
+  fx_required_add(s);
   s->loaded = 1;
   s->lock = sp_Mutex_new();
+  s->running_next = L.running;
+  L.running = s;
   s->fiber = sp_fiber_current_uid();
   (void)sp_Mutex_try_lock(s->lock);   /* (a new mutex: taken at once) */
   const int depth = fx_fs()->depth;
@@ -1353,9 +1427,12 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
-  /* the feature path now names this file: an earlier file that the same
-     path named (a link pointed elsewhere then) is no longer held by it */
-  for (int i = 0; i < L.nsources; i++) {
+  /* A link can be retargeted or replaced by a regular file. Until a
+     feature has a path different from its real path, no earlier source
+     can have the same feature path and a different real path. */
+  static int linked;
+  if (s->path != s->real && strcmp(s->path, s->real)) linked = 1;
+  for (int i = 0; linked && i < L.nsources; i++) {
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }
@@ -1793,6 +1870,37 @@ static int fx_gem_known(const char *name) {
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
   return 0;
 }
+/* Kernel#gem can name an installed gem before require adds its lib
+   directory. Check the name in the stub without running the gemspec. */
+static int fx_gem_installed(const char *name) {
+  size_t n = strlen(name);
+  for (const char *r = n ? fx_gem_roots_read(0) : ""; *r;) {
+    size_t rn = strcspn(r, FX_PATH_SEP_S);
+    char dir[PATH_MAX], file[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/specifications", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+      const char *base = e->d_name;
+      size_t len = strlen(base);
+      if (len < n + 10 || strncmp(base, name, n) || base[n] != '-' || !isdigit((unsigned char)base[n + 1]) ||
+          strcmp(base + len - 8, ".gemspec")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%s/%s", dir, base) >= sizeof file) continue;
+      FILE *f = fopen(file, "r");
+      if (!f) continue;
+      char *line = NULL;
+      size_t cap = 0;
+      if (getline(&line, &cap, f) > 0 && getline(&line, &cap, f) > (ssize_t)(8 + n))
+        found = !strncmp(line, "# stub: ", 8) && !strncmp(line + 8, name, n) && line[8 + n] == ' ';
+      free(line);
+      fclose(f);
+    }
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
+  return 0;
+}
+
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
 static int fx_gem_activate(const char *name) {
   if (!fx_gem_active_init) {
@@ -1888,6 +1996,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
     if (after && !strcmp(name, "pty")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pty.rb")), NULL);
+    /* erb: the methods that need eval, as result with a binding (lib/fluxpinel/erb.rb) */
+    if (after && nl == 3 && !strncmp(name, "erb", 3)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/erb.rb")), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
     if (after && !strcmp(name, "etc")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/etc.rb")), NULL);
     /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */
@@ -1979,9 +2089,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
 
 /* Whether a require of the running fiber runs the file of the feature now. */
 static int fx_feature_running(const char *feat) {
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
-    if (s->loaded == 1 && s->lock && fx_load_mine(s->fiber) && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
+  for (const FxSource *s = L.running; s; s = s->running_next) {
+    if (fx_load_mine(s->fiber) && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
   }
   return 0;
 }
@@ -2103,8 +2212,8 @@ static int fx_autoload_same(const FxLoading *p, const char *path) {
     if (!real) real = fx_autoload_bundled(path, *ext ? n : n - 3);
   }
   int same = real && p->real && !strcmp(real, p->real);
-  for (int i = 0; real && !p->real && !same && i < L.nsources; i++)
-    same = L.sources[i]->lock && L.sources[i]->fiber == p->fiber && !strcmp(L.sources[i]->real, real);
+  for (const FxSource *s = L.running; real && !p->real && !same && s; s = s->running_next)
+    same = s->fiber == p->fiber && !strcmp(s->real, real);
   free(real);
   return same;
 }
@@ -2114,9 +2223,8 @@ static int fx_autoload_same(const FxLoading *p, const char *path) {
    before that a file that path names under $LOAD_PATH */
 static int fx_autoload_running_here(const FxLoading *p, const char *path) {
   if (!p->real) return fx_autoload_provided_in(path, 1, 1);
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
-    if (s->lock && fx_load_mine(s->fiber) && !strcmp(s->real, p->real)) return 1;
+  for (const FxSource *s = L.running; s; s = s->running_next) {
+    if (fx_load_mine(s->fiber) && !strcmp(s->real, p->real)) return 1;
   }
   return 0;
 }

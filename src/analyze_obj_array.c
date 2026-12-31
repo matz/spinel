@@ -608,7 +608,6 @@ typedef struct {
   struct OaSpelled *named;   /* the round's names (oa_call_value_dropped), from step 4 on */
 } OaCtx;
 static int oa_ignores_block_value(Compiler *c, int call);
-static int oa_value_dropped(Compiler *c, int id);
 static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc);
 static inline void oa_set_read_slot(OaCtx *ctx, int nid, int si) {
   if (si < 0 || nid < 0 || nid >= ctx->nc) return;
@@ -1217,7 +1216,11 @@ static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, in
      (`Array.new(n) { Array.new(m, 0) }`) would store it into a widened
      copy. On a local the row was written to, the local widened to a copy
      and the store was lost. */
-  if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local) return 1;
+  if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local) {
+    /* (a pushed nil widens the local instead, to a copy the push went into) */
+    for (int k = 0; is_push_alias(cn) && k < an; k++) if (nt_kind(nt, av[k]) == NK_NilNode) return 0;
+    return 1;
+  }
   if (is_push_alias(cn) || sp_streq(cn, "unshift") || sp_streq(cn, "prepend")) first = 0;
   else if (sp_streq(cn, "insert")) first = 1;
   else if (sp_streq(cn, "[]=")) first = an - 1;
@@ -1237,9 +1240,10 @@ static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, in
     if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
     if (!walk_row_store_fits(c, av[k], et)) return 0;
   }
-  /* a block's value is stored: map!, collect!, fill with a block */
+  /* a block's value is stored: map!, collect!, fill with a block. A local that is a general Array by now
+     (`x = row || []`) stays one through such a call, and would take the typed row as a copy. */
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && first == an &&
-      !walk_row_value_fits(infer_map_block_elem_ty(c, blk), et)) return 0;
+      (infer_type(c, r) == TY_POLY_ARRAY || !walk_row_value_fits(infer_map_block_elem_ty(c, blk), et))) return 0;
   return 1;
 }
 /* narrow_object_arrays' arm for a walk on slot S that yields the row: each,
@@ -4809,7 +4813,7 @@ static int oa_yield_write_value_dropped(Compiler *c, int w) {
   }
   return seen > 0;
 }
-static int oa_value_dropped(Compiler *c, int id) {
+int oa_value_dropped(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   VpUp up;
@@ -8353,7 +8357,8 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
   if (ecopy >= 0 && nt_kind(nt, ecopy) == NK_DefNode) {
     int ms = -1;
     for (int i = 0; i < c->nscopes && ms < 0; i++) if (c->scopes[i].def_node == ecopy) ms = i;
-    return ms >= 0 && oa_def_yields_dropped(c, par, named, ms, depth);
+    /* (a copy no call runs, left out of the analysis: its yields are not read) */
+    return ms >= 0 && !an_reach_skips(c, ms) && oa_def_yields_dropped(c, par, named, ms, depth);
   }
   int recv = nt_ref(nt, call, "receiver"), cls = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {

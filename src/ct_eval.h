@@ -105,7 +105,7 @@ typedef struct {
   int vcode;   /* a macro's const_set whose value the run does not know: the value's node + 1 (0: val holds it) */
   /* ...and in that code, the name argument of each send on self the run
      knows (fold[i], a node of the macro's body), spelled foldv[i]; or the
-     name instance_method takes in a local's write (val CT_METHOD) */
+     name instance_method takes in a local's write (val CT_METHOD, or a CT_FX_CODE in a loop's block) */
   int *fold; char **foldv; int nfold;
   char **attrs; int nattrs;
   CtVal recv, key, val;
@@ -116,6 +116,7 @@ typedef struct {
   CtRound *round; int nround, loops;
   int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
   int in_def;           /* CT_FX_CODE: a parameter's default, code of the frame's def */
+  int passed;           /* a define_method whose block is the caller's, handed on by a super: it reads no local of the frame */
   int under;            /* CT_FX_ATTR: the condition's node + 1 it is made under, negated for an unless; 0 for none */
 } CtFx;
 
@@ -160,6 +161,9 @@ typedef struct {
      method's answer on such a constant (`RESERVED_PARAMETERS_COMPAT.keys`,
      `%w[a b].freeze`). 0 leaves the read a name (CT_CONST). */
   int (*self_const)(void *host, int node, Mv *out);
+  /* macro mode: is constant read `node` the core class or module of its name (`Symbol`), and no constant of the
+     program's? eqq: and has it the core Module#===, no singleton method of its own? */
+  int (*self_core_class)(void *host, int node, int eqq);
   /* macro mode: may statement or code `stmt`, run as written, reach a send
      of a computed name, which may run any method of the program's: one that
      changes any object the run holds (ct_residual_opaque) */
@@ -238,6 +242,8 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out);
 /* run statements node `stmts` (a StatementsNode, or -1 for none), 1 when
    every statement was followed */
 int ct_exec(const NodeTable *nt, CtEnv *e, int stmts);
+/* May effect f of a run, a statement left as written, define a method? */
+int ct_fx_may_define(const NodeTable *nt, CtEnv *e, const CtFx *f);
 /* bind local `name` (the block's parameters); 0 when the table is full */
 int ct_env_set(CtEnv *e, const char *name, CtVal v);
 /* local `name` of macro frame `frame`, as its body left it; NULL when it
@@ -268,6 +274,7 @@ int ct_env_drop_past_raise(CtEnv *e);
 
 /* is nm a method that reads its receiver and changes nothing of it */
 int ct_readonly_call(const char *nm);
+int ct_run_value(const NodeTable *nt, int node);   /* an expression only the run time answers, of nothing of the frame's or self's */
 int ct_scalar_call(const char *nm);
 
 #endif

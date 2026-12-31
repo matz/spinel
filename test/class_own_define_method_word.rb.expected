@@ -1,0 +1,25 @@
+[:one, "two"]
+[1, 2, 5, "loc"]
+A
+[:four, :three]
+3
+false
+[:q]
+false
+false
+[:X, :Y]
+3
+private constant C::X referenced
+:r
+8
+define a
+define b
+define c
+"aa"
+"bb"
+3
+[:r]
+[:s]
+8
+9
+8

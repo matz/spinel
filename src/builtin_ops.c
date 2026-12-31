@@ -1909,7 +1909,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENUMERATOR, "map",             0,   0, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },
   { TY_ENUMERATOR, "collect",         0,   0, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },
   { TY_ENUMERATOR, "sort_by",         0,   0, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },
-  { TY_ENUMERATOR, "sum",             0,   0, BF_REQUIRED, TY_POLY,        BOPE_NONE },
+  { TY_ENUMERATOR, "sum",             0,   1, BF_REQUIRED, TY_POLY,        BOPE_NONE },
   { TY_ENUMERATOR, "to_a",            0,   0, BF_ANY,      TY_POLY_ARRAY,  BOPE_NONE },
   { TY_ENUMERATOR, "entries",         0,   0, BF_ANY,      TY_POLY_ARRAY,  BOPE_NONE },
   { TY_ENUMERATOR, "dup",             0,   0, BF_ANY,      BOPR_SELF,      BOPE_TEMPLATE, "sp_Enumerator_dup_unfrozen($r)", 0 },
@@ -4108,6 +4108,16 @@ const BuiltinOp *bop_kernel_fn_named(const char *name) {
   for (int i = bop_kfn_chain(name); i >= 0; i = bop_kfn_next[i])
     if (bop_kernel_fn_rows[i].name[0] == name[0] && sp_streq(bop_kernel_fn_rows[i].name, name)) return &bop_kernel_fn_rows[i];
   return NULL;
+}
+/* See builtin_ops.h. */
+int bop_kernel_fn_passed_on(const char *name) {
+  const BuiltinOp *r = bop_kernel_fn_named(name);
+  if (!r) return name && sp_streq(name, "open");
+  switch (r->emit) {
+  case BOPE_KERNEL_FORMAT: case BOPE_KERNEL_RAND: case BOPE_KERNEL_INPUT: case BOPE_KERNEL_OUTPUT: return 1;
+  case BOPE_KERNEL_PROCESS: return !sp_streq(name, "fork") && !sp_streq(name, "at_exit");
+  default: return sp_streq(name, "system");
+  }
 }
 const BuiltinOp *bop_kernel_fn_row(int i) { return i >= 0 && i < BOP_NKFN ? &bop_kernel_fn_rows[i] : NULL; }
 

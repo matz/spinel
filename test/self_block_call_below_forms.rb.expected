@@ -1,0 +1,37 @@
+:mm
+:own
+[4, 3]
+1
+20
+"3"
+4
+[1, 1]
+[1, 2]
+[1, 3]
+[2, 1]
+[2, 2]
+[2, 3]
+[3, 1]
+[3, 2]
+[3, 3]
+[5, 5]
+5
+50
+"5"
+[5, 1]
+undefined method 'walk' for an instance of P
+:walk
+P
+undefined method 'walk' for an instance of P
+private method 'walk' called for an instance of Q
+5
+[5]
+{}
+[6, {}]
+"boo"
+undefined method 'parts' for an instance of Er
+5
+3
+undefined method 'parts' for an instance of D
+1
+undefined method 'map' for an instance of Q5

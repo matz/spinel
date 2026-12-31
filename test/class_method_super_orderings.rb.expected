@@ -1,0 +1,42 @@
+true
+true
+true
+false
+nil
+[:le, true]
+[:gt, true]
+[:ge, true]
+[:cmp, 1]
+[:cmp, -1]
+[:cmp, nil]
+true
+-1
+true
+true
+true
+compared with non class/module
+compared with non class/module
+[:cmp, nil]
+[:m, false]
+1
+:none
+[:k, true]
+[:l, [:k, true]]
+[:l, [:k, true]]
+[:k, true]
+nil
+[:k, true]
+true
+[:l, [:k, true]]
+[-1, nil]
+[:k, true]
+true
+true
+1
+Integer
+[:@iv, :@more]
+[:@more]
+<I>
+<J>
+[:@iv, :@more]
+[:own, nil]

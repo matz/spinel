@@ -568,6 +568,9 @@ static inline sp_float sp_math_gamma(sp_float x){if(x<0.0&&x==floor(x))sp_raise_
 sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);
 sp_RbVal sp_process_redirect_value(sp_RbVal opts, int slot, sp_bool *found, int *prior);   /* lib/sp_poly_cold.c: needs this header's Hash walk */
 sp_RbVal sp_process_redirect_past_std(sp_RbVal opts);   /* lib/sp_poly_cold.c: the descriptors past 2, slot 10 of the options array */
+int sp_process_option_key_kind(sp_RbVal key);   /* lib/sp_poly_cold.c: 0 a key spawn takes, 1-3 one it refuses */
+const char *sp_process_option_keys_error(sp_RbVal opts);   /* lib/sp_poly_cold.c: the ArgumentError message for spawn's first unknown option key, or NULL */
+int sp_rlimit_option_known(const char *lower);   /* lib/sp_cold.c: does rlimit_<lower> name a resource here? */
 int sp_process_open_redirect_array(sp_RbVal v, int slot, int *owned);   /* lib/sp_poly_cold.c: `out: [path, mode, perm]` */
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned);
 void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv is built */
@@ -577,6 +580,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_pr
 int sp_process_open_redirect(const char *path, int slot, int *owned);
 void sp_process_spawn_redir_clear(void);
 sp_bool sp_process_system_redir_err(void);
+void sp_process_popen_mark(void);   /* lib/sp_process.c: IO.popen's spawn, which comes next, takes any key */
 void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond);   /* lib/sp_poly_cold.c: as below, with the ArgumentError message of the position */
 void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned);   /* lib/sp_poly_cold.c: [:child, n] for a standard slot names a descriptor the options redirect */
 void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */
@@ -2890,6 +2894,28 @@ static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *
   if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name, 0);
   return v;
 }
+/* ...of an Array that an array pattern takes apart (keys: a Hash and a hash pattern), which CRuby does by the methods */
+void sp_ext_sub_pattern(sp_RbVal v, int keys);
+/* Is v such an object? It is no instance of the builtin class itself. */
+static inline sp_bool sp_ext_sub_p(sp_RbVal v) {
+  return SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn(v) >= 0;
+}
+/* What `dup`, `clone` or `-@` makes of such an object */
+static inline sp_RbVal sp_ext_sub_copy(sp_RbVal v, const char *name) {
+  sp_bool ok = FALSE;
+  sp_RbVal r = sp_ext_object_fn ? sp_ext_object_fn(v, name, 0, NULL, &ok) : v;
+  return ok ? r : v;
+}
+/* The keywords `**h` alone gives, h's copy: of the class of h, as CRuby's is, where that is a host's */
+sp_PolyPolyHash *sp_ext_sub_kwrest(sp_PolyPolyHash *kw, sp_RbVal h);
+/* Is v an object of a class of the host whose ancestors have k? */
+sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);
+/* Is v an object of a class of the host, of any superclass? */
+static inline sp_bool sp_ext_object_p(sp_RbVal v) {
+  sp_bool ok = FALSE;
+  if (sp_ext_object_fn && v.tag == SP_TAG_OBJ && v.v.p) sp_ext_object_fn(v, NULL, 0, NULL, &ok);
+  return ok;
+}
 /* ...of a String's bytes: those of a handle lead back to it */
 static inline SP_ALWAYS_INLINE const char *sp_ext_sub_text(const char *s, const char *name) {
   if (SP_UNLIKELY(sp_ext_sub_live)) {
@@ -5000,7 +5026,7 @@ static SP_O0_INLINE const char *sp_enc_compat_name(sp_RbVal v, int *isstr) {
   *isstr = 0;
   if (v.tag == SP_TAG_ENCODING) return v.v.s;
   if (v.tag == SP_TAG_SYM) return sp_sym_name_encoding((sp_sym)v.v.i);
-  if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_is_binary(s ? s : sp_str_empty) ? sp_encoding_binary().name : sp_encoding_utf8().name; }
+  if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_encoding_box(s ? s : sp_str_empty).v.s; }
   if (v.tag == SP_TAG_SYM || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)) {
     sp_RbVal e = sp_poly_encoding(v);
     return e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
@@ -9976,6 +10002,11 @@ int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 static SP_O0_INLINE int sp_bivar_keyed(sp_RbVal o) { return sp_bivar_key(o) != NULL; }
 static SP_O0_INLINE sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_get", 1, &a, &ok);
+    if (ok) return x;
+  }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -9985,6 +10016,11 @@ static SP_O0_INLINE sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
   return r;
 }
 static SP_O0_INLINE sp_bool sp_bivar_defined(sp_RbVal o, sp_sym k) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_defined?", 1, &a, &ok);
+    if (ok) return sp_poly_truthy(x);
+  }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -9993,6 +10029,11 @@ static SP_O0_INLINE sp_bool sp_bivar_defined(sp_RbVal o, sp_sym k) {
   return r;
 }
 static SP_O0_INLINE sp_PolyArray *sp_bivar_list(sp_RbVal o) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal x = sp_ext_object_fn(o, "instance_variables", 0, NULL, &ok);
+    if (ok) return sp_poly_as_poly_array(x);
+  }
   const void *key = sp_bivar_key(o);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_ivtbl_tables_lock();
@@ -10057,6 +10098,12 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
   if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a[2] = { sp_box_sym(k), v };
+    sp_ext_object_fn(o, "instance_variable_set", 2, a, &ok);
+    if (ok) return v;
+  }
   sp_bivar_frozen_check(o);
   const void *key = sp_bivar_key(o);
   if (!key)
@@ -10113,6 +10160,11 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_copy_obj(const void *from, const voi
 SP_UNUSED static SP_O0_INLINE sp_String *sp_String_dup_h(sp_String *src, int clone) {
   if (!src) return NULL;
   SP_GC_ROOT(src);
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL)) {   /* an object of a host's class is copied as one */
+    sp_bool ok = FALSE;
+    sp_RbVal r = sp_ext_object_fn(sp_box_obj(src, SP_BUILTIN_STRBUF), clone ? "clone" : "dup", 0, NULL, &ok);
+    if (ok) return sp_poly_as_strbuf(r);
+  }
   const char *bytes = sp_str_dup(sp_String_cstr(src));
   SP_GC_ROOT_STR(bytes);
   if (clone && sp_String_is_frozen(src)) bytes = sp_str_freeze_val(bytes);
@@ -12760,6 +12812,9 @@ sp_int sp_file_lchmod(sp_int mode, const char *path);
 sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
+static SP_INLINE sp_int sp_file_write_from(const char *path, const char *data, sp_oint off) {
+  return off.nil ? sp_file_write(path, data) : sp_file_write_at(path, data, off.v);
+}
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);
 sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, sp_oint perm);
 /* File.open with integer open(2) flags: open the fd, then wrap it in the
@@ -12783,6 +12838,19 @@ static SP_O0_INLINE sp_File *sp_File_open_val_flags(const char *path, sp_RbVal m
 }
 static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
   return sp_File_open_val_flags(path, mode, perm, sp_oint_nil());
+}
+/* File.open and File.new with a descriptor or a path in the same slot.
+   With no mode, a descriptor retains its own access mode. */
+static SP_O0_INLINE sp_File *sp_File_open_arg(sp_RbVal arg, sp_RbVal mode, sp_bool autoclose, const char *path) {
+  SP_GC_ROOT_RBVAL(arg); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_STR(path);
+  if (arg.tag != SP_TAG_INT) return sp_File_open_val(sp_poly_arg_path(arg), mode, sp_oint_nil());
+  const char *m = NULL;
+  if (mode.tag == SP_TAG_INT) {
+    const char *flags = sp_io_fdopen_mode((int)mode.v.i);
+    m = sp_str_from_bytes(flags, strlen(flags));
+  }
+  else if (mode.tag != SP_TAG_NIL) m = sp_poly_arg_str_chk(mode);
+  return sp_File_for_fd_path(arg.v.i, m, autoclose, path);
 }
 /* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
    (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
@@ -15161,6 +15229,20 @@ static SP_INLINE sp_BoundMethod *sp_method_proc_thunk_of(sp_Proc *p) {
    the typed `curry[x]` path does. */
 /* kwpos: what the call site's trailing argument is, for a Proc's keyword
    parameters (_sp_proc_kwpos); 0 when the caller does not say */
+/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
+   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
+   block. Only the Method's thunk reads them, and it takes both off their
+   channels first thing (emit_method_tramp_fn); the stamped lanes never
+   look. So they are set only when sp_method_proc_tramp is about to take
+   the thunk, and cleared otherwise: a flag or block set for a lane that
+   does not consume it stayed behind -- through a raise, too -- for the next
+   body entered without one of its own. */
+static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
+  int thunk = m && m->fn && m->thunk && !m->unbound;
+  _sp_proc_kwpos = thunk ? kwpos : 0;
+  _sp_proc_blk = thunk ? blk : NULL;
+  sp_method_proc_tramp((void *)m, n, slots);
+}
 static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *args, int kwpos) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CURRY)
     return sp_curry_call_channel((sp_Curry *)v.v.p, n, NULL);
@@ -15176,8 +15258,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_METHOD) {
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
-    _sp_proc_blk = NULL;
-    sp_method_proc_tramp((void *)v.v.p, n, slots);
+    sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, NULL);
     return _sp_proc_poly_ret;
   }
   /* anything else that is not a Proc is CRuby's NoMethodError -- the raw
@@ -15211,20 +15292,6 @@ static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e) {
   return sp_poly_callable_call(pat, 1, a);
 }
 
-/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
-   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
-   block. Only the Method's thunk reads them, and it takes both off their
-   channels first thing (emit_method_tramp_fn); the stamped lanes never
-   look. So they are set only when sp_method_proc_tramp is about to take
-   the thunk, and cleared otherwise: a flag or block set for a lane that
-   does not consume it stayed behind -- through a raise, too -- for the next
-   body entered without one of its own. */
-static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
-  int thunk = m && m->fn && m->thunk && !m->unbound;
-  _sp_proc_kwpos = thunk ? kwpos : 0;
-  _sp_proc_blk = thunk ? blk : NULL;
-  sp_method_proc_tramp((void *)m, n, slots);
-}
 /* A boxed callable called with a block (`slot.call(x) { }`): a bound
    Method enters its thunk with the block, a Proc takes it on the block
    channel as sp_proc_call_blk hands it, and a curried Proc takes it only

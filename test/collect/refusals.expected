@@ -2601,9 +2601,9 @@ spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a cl
 == test/reject/class_method_missing_object_extend_word_var_class.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
 == test/reject/class_method_missing_object_extend_word_var_cond.rb [default] rc=1
-spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
 == test/reject/class_method_missing_object_extend_word_var_cond.rb [promote] rc=1
-spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
@@ -3076,6 +3076,18 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/cond_include_module_brings_math.rb [promote] rc=1
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_extend_brings_extend.rb [default] rc=1
+spinel: test/reject/conditional_extend_brings_extend.rb:5: unsupported call: node N (CallNode `extend`) recv=ConstantReadNode/ty48 argc=2 arg0ty48
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_brings_extend.rb [promote] rc=1
+spinel: test/reject/conditional_extend_brings_extend.rb:5: unsupported call: node N (CallNode `extend`) recv=ConstantReadNode/ty48 argc=2 arg0ty48
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_nested_name.rb [default] rc=1
+spinel: test/reject/conditional_extend_nested_name.rb:5: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/conditional_extend_nested_name.rb [promote] rc=1
+spinel: test/reject/conditional_extend_nested_name.rb:5: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/conditional_nested_capture_include.rb [default] rc=1
 spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/conditional_nested_capture_include.rb [promote] rc=1
@@ -5442,6 +5454,12 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/singleton_class_self_in_instance_method.rb:19: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/singleton_class_self_in_instance_method.rb [promote] rc=1
 spinel: test/reject/singleton_class_self_in_instance_method.rb:19: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
+== test/reject/singleton_def_on_computed_path_new.rb [default] rc=1
+spinel: test/reject/singleton_def_on_computed_path_new.rb:11: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
+spinel: 1 refusal, nothing written
+== test/reject/singleton_def_on_computed_path_new.rb [promote] rc=1
+spinel: test/reject/singleton_def_on_computed_path_new.rb:11: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
+spinel: 1 refusal, nothing written
 == test/reject/singleton_def_self_in_instance_method.rb [default] rc=1
 spinel: test/reject/singleton_def_self_in_instance_method.rb:18: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/singleton_def_self_in_instance_method.rb [promote] rc=1

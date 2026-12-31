@@ -14,6 +14,9 @@
 #include <dirent.h>
 #include <limits.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/utsname.h>
+#endif
 
 /* the bundled packages of spinel (set, json, ...), from the Makefile */
 #ifndef FX_PACKAGES_DIR
@@ -1610,6 +1613,7 @@ static void fx_gem_path_find(const char *name, const char *ext, char *best, size
    and GEM_PATH name them. With neither, the ruby of PATH tells its own,
    once: a program that runs under that ruby then finds the same gems
    here. With no such ruby the list is empty. */
+static const char *fx_gem_default;
 static const char *fx_gem_roots(void) {
   static char *roots;
   if (roots) return roots;
@@ -1622,32 +1626,74 @@ static const char *fx_gem_roots(void) {
   }
   char buf[4096];
   size_t n = 0;
-  FILE *p = popen("ruby -e \"print Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");
+  FILE *p = popen("ruby -e \"print Gem.default_dir, 0.chr, Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");
   if (p) {
     n = fread(buf, 1, sizeof buf - 1, p);
     if (pclose(p)) n = 0;
   }
   buf[n] = 0;
-  roots = strdup(buf);
+  /* Read the installation directory with the search path. The last
+     search directory need not be the installation directory. */
+  char *sep = memchr(buf, 0, n);
+  if (sep) fx_gem_default = strdup(buf);
+  roots = strdup(sep ? sep + 1 : "");
   return roots;
 }
 
 /* Gem.__fx_gem_roots__ of lib/fluxpinel/gem.rb: the gem directories that a
    require reads. A binary of `xpin compile` reads none, and
    --disable=gems turns the gems off. */
-static const char *fx_gem_roots_read(void) {
+static const char *fx_gem_roots_read(int default_dir) {
 #ifdef FX_PROGRAM_NAME
   return "";
 #else
-  return fx_gems ? fx_gem_roots() : "";
+  if (!fx_gems) return "";
+  const char *roots = fx_gem_roots();
+  if (default_dir) return fx_gem_default ? fx_gem_default : "";
+  return roots;
+#endif
+}
+
+/* The gems of Gemfile.lock after a require of bundler/setup: the lib
+   directories of the installed ones, a line for each, and the names of
+   the others ("a-1.0, b-2.1"). NULL with no lock, with --disable=gems and
+   in a binary of `xpin compile`. */
+static char *fx_lock_dirs, *fx_lock_missing;
+static void fx_gem_lock(const char *dirs, const char *missing) {
+#ifndef FX_PROGRAM_NAME
+  if (!fx_gems) return;
+  free(fx_lock_dirs);
+  free(fx_lock_missing);
+  fx_lock_dirs = strdup(dirs);
+  fx_lock_missing = strdup(missing);
+#else
+  (void)dirs;
+  (void)missing;
+#endif
+}
+
+/* The platform of this machine as RubyGems writes it: RUBY_PLATFORM of
+   spinel has aarch64 for the arm64 of an Apple computer, no version of
+   macOS, and no musl. */
+static const char *fx_gem_platform(void) {
+#if defined(__APPLE__)
+  static char buf[64];
+  struct utsname u;
+  snprintf(buf, sizeof buf, "%s-darwin%d", strcmp(SP_RUBY_ARCH, "aarch64") ? SP_RUBY_ARCH : "arm64",
+           uname(&u) ? 0 : atoi(u.release));
+  return buf;
+#elif defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)
+  return SP_RUBY_ARCH "-" SP_RUBY_OS "-musl";
+#else
+  return SP_RUBY_ARCH "-" SP_RUBY_OS;
 #endif
 }
 
 /* The lib directory of the gem of RubyGems that has the file of require
    "name", as a String of the runtime; NULL for none. With the file in two
-   versions of a gem, the directory is that of the newer one. The versions
-   that a Gemfile asks for are not read. A binary of `xpin compile` reads
-   no file of the machine, and --disable=gems turns the gems off. */
+   versions of a gem, the directory is that of the newer one. After
+   bundler/setup the gems are those of the lock. A binary of `xpin compile`
+   reads no file of the machine, and --disable=gems turns the gems off. */
 static const char *fx_gem_lib_find(const char *name) {
 #ifdef FX_PROGRAM_NAME
   (void)name;
@@ -1657,6 +1703,17 @@ static const char *fx_gem_lib_find(const char *name) {
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   char best[PATH_MAX] = "", base[NAME_MAX + 1] = "", file[PATH_MAX];
+  if (fx_lock_dirs) {
+    for (const char *d = fx_lock_dirs; *d;) {
+      int n = (int)strcspn(d, "\n");
+      struct stat st;
+      if ((size_t)snprintf(file, sizeof file, "%.*s/%s%s", n, d, name, rb ? "" : ".rb") < sizeof file &&
+          !stat(file, &st) && S_ISREG(st.st_mode))
+        return sp_str_dup(sp_sprintf("%.*s", n, d));
+      d += n + (d[n] ? 1 : 0);
+    }
+    return NULL;
+  }
   for (const char *r = fx_gem_roots(); *r;) {
     size_t n = strcspn(r, FX_PATH_SEP_S);
     char gems[PATH_MAX];
@@ -1775,10 +1832,24 @@ static sp_RbVal fx_require_lib(const char *name) {
   return r;
 }
 
+/* The features of the runtime */
+static const char *const fx_runtime_libs[] = { "io/console", "monitor", "time", "socket", "ostruct",
+                                               "thread", "enumerator", "fiber", "ffi", "rational", "complex",
+                                               "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
+
+/* Whether a require of the name finds a library with no gem: a file of
+   $LOAD_PATH, of Fluxpinel or of a package, or a feature of the runtime
+   (fx_require_lib_run). A gem of the lock with such a name is not missing. */
+static int fx_library_known(const char *name) {
+  char *file = fx_load_path_find(name);
+  if (!file) file = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
+  if (!file) file = fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)strcspn(name, "/"), name, name));
+  const int found = file != NULL;
+  free(file);
+  return found || fx_lib_in(name, fx_runtime_libs);
+}
+
 static sp_RbVal fx_require_lib_run(const char *name) {
-  static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
-                                         "thread", "enumerator", "fiber", "ffi", "rational", "complex",
-                                         "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
   if (fx_autoload_provided(name)) return sp_box_bool(0);
   char *feature = NULL;
@@ -1787,9 +1858,12 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (!fx_load_once_as(found, feature, NULL, name)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
+  size_t nl = strlen(name), first = strcspn(name, "/");
+  if (nl > 3 && !strcmp(name + nl - 3, ".rb")) nl -= 3;
+  if (first > nl) first = nl;
   /* lib/<name>.rb of Fluxpinel: a feature that spinel writes at compile
      time, whose package is a stub (forwardable) */
-  char *own = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
+  char *own = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)nl, name));
   if (own) {
     if (!fx_load_once(own, NULL)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1797,9 +1871,6 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   const char *path = NULL, *extra = NULL;
   SP_GC_ROOT_STR(path);
   SP_GC_ROOT_STR(extra);
-  size_t nl = strlen(name), first = strcspn(name, "/");
-  if (nl > 3 && !strcmp(name + nl - 3, ".rb")) nl -= 3;
-  if (first > nl) first = nl;
   /* the ffi package and fiddle over it need libffi, as in spinel */
   int pkg = FX_FFI || !((first == 3 && !strncmp(name, "ffi", 3)) || (first == 6 && !strncmp(name, "fiddle", 6)));
   path = sp_sprintf("%s/%.*s/%.*s", FX_PACKAGES_DIR, (int)first, name, (int)nl, name);
@@ -1850,7 +1921,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
-  if (fx_lib_in(name, builtin)) {
+  if (fx_lib_in(name, fx_runtime_libs)) {
     fx_feature_loaded = 1;
     fx_feature_add(name);
     fx_methods_gen++;
@@ -1897,6 +1968,12 @@ static sp_RbVal fx_require_lib_run(const char *name) {
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     }
   }
+  if (fx_lock_missing && *fx_lock_missing) {
+    SP_GC_ROOT_STR(name);
+    sp_exc_stage_key(sp_box_str_new(sp_sprintf("%s", name)));
+    sp_raise_cls("LoadError", sp_sprintf("cannot load such file -- %s\nGems of the lockfile that are not installed: %s",
+                                         name, fx_lock_missing));
+  }
   sp_raise_load_error(name);
 }
 
@@ -1929,6 +2006,37 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
   return kept[i].real = fx_real_path(dir);
 }
 
+/* After $LOAD_PATH, require checks Fluxpinel's libraries and spinel's
+   packages. A file there can open a module while its autoload is pending. */
+static char *fx_autoload_bundled(const char *path, size_t n) {
+  char *real = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)n, path));
+  if (real) return real;
+  size_t first = strcspn(path, "/");
+  if (first > n) first = n;
+  return fx_real_path(sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)first, path, (int)n, path));
+}
+
+static int fx_bundled_part_provided(sp_StrArray *feats, const char *part) {
+  if ((feats && fx_feature_listed(feats, part)) || fx_feature_running(part)) return 1;
+  char *real = fx_real_path(part);
+  if (!real) return 1;
+  const int ok = (feats && fx_feature_listed(feats, real)) || fx_feature_running(real);
+  free(real);
+  return ok;
+}
+
+/* Companion files that fx_require_lib_run loads after a bundled package
+   (and retries if an earlier require raised in them). */
+static int fx_bundled_addons_provided(sp_StrArray *feats, const char *path, size_t n) {
+  if (n == 4 && !strncmp(path, "json", 4))
+    return fx_bundled_part_provided(feats, fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb"));
+  if (n == 5 && !strncmp(path, "psych", 5))
+    return fx_bundled_part_provided(feats, fx_dir_path(FX_LIB_DIR, "/fluxpinel/psych.rb")) &&
+           fx_bundled_part_provided(feats, fx_dir_path(FX_PACKAGES_DIR, "/psych/psych_nodes.rb")) &&
+           fx_bundled_part_provided(feats, fx_dir_path(FX_PACKAGES_DIR, "/psych/psych_scalar_scanner.rb"));
+  return 1;
+}
+
 /* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. running: only a
@@ -1959,7 +2067,16 @@ static int fx_autoload_provided_in(const char *path, int quiet, int running) {
     SP_GC_ROOT_STR(feat);
     if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
   }
-  return 0;
+  /* A library that ran still provides the feature after a directory
+     containing another copy is added to $LOAD_PATH. */
+  const size_t bn = rb ? nl - 3 : nl;
+  char *real = fx_autoload_bundled(path, bn);
+  if (!real) return 0;
+  const int provided = fx_feature_running(real) ||
+                       (feats && fx_feature_listed(feats, real) &&
+                        fx_bundled_addons_provided(feats, path, bn));
+  free(real);
+  return provided;
 }
 static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0, 0); }
 /* ...as the autoload is defined: CRuby calls no to_path of $LOAD_PATH there, and a bad entry does not raise */
@@ -1983,6 +2100,7 @@ static int fx_autoload_same(const FxLoading *p, const char *path) {
       const char *rd = sp_StrArray_get(lp, i) ? fx_load_path_real(lp, i) : NULL;
       if (rd) real = fx_real_path(sp_sprintf("%s/%s%s", rd, path, ext));
     }
+    if (!real) real = fx_autoload_bundled(path, *ext ? n : n - 3);
   }
   int same = real && p->real && !strcmp(real, p->real);
   for (int i = 0; real && !p->real && !same && i < L.nsources; i++)

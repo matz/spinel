@@ -846,9 +846,11 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
   if (missing->len)
     sp_raise_cls("ArgumentError", sp_sprintf("missing keyword%s: %s", missing->len > 1 ? "s" : "",
                                              fx_key_list(missing)));
-  sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
+  const int own = kw.tag != SP_TAG_NIL && fx_hashsub_of(kw) != NULL;   /* (`**h` of a class of the script: so is the rest) */
+  sp_PolyPolyHash *rest = own ? sp_poly_as_poly_poly_hash(fx_bsub_copy(kw, 0)) : sp_PolyPolyHash_new();
   SP_GC_ROOT(rest);
-  for (sp_int i = 0; h && i < SP_HLEN(h); i++) {
+  for (sp_int i = 0; own && i < used->len; i++) sp_PolyPolyHash_delete(rest, used->data[i]);
+  for (sp_int i = 0; !own && h && i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];
     if (!sp_PolyArray_include(used, k)) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
   }
@@ -885,7 +887,8 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
                          const FxBlock *call_blk) {
   const void *kwp = L.kwhash;
   const int kept = kwp && fx_flagged_kw == kwp;
-  L.kwhash = NULL;
+  const void *none = L.kwnone;
+  L.kwhash = L.kwnone = NULL;
   fx_flagged_kw = NULL;   /* (a later Hash can have the address) */
   if (!ps) {
     if (argc != 0 && !loose) fx_arity_error(argc, 0, 0, 0);
@@ -902,6 +905,7 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   sp_RbVal kw = sp_box_nil();
   SP_GC_ROOT_RBVAL(kw);
   if (haskw && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == kwp) kw = argv[--argc];
+  else if (haskw && none) kw = sp_box_obj((void *)none, SP_BUILTIN_POLY_POLY_HASH);
   int npre = (int)ps->requireds.size, npost = (int)ps->posts.size, nopt = (int)ps->optionals.size;
   int rest = ps->rest != NULL || fwd;
   if (!loose && (argc < npre + npost || (!rest && argc > npre + npost + nopt)))
@@ -1132,7 +1136,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
   fx_bind_params(&f, def->parameters, argc, argv, m->r2k && *m->r2k);
-  sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
+  sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, def->body, FX_TP_CALL, FX_TP_RETURN)
+                                     : def->body ? fx_eval(&f, def->body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
   return v;
@@ -1228,7 +1233,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
-      v = body ? fx_eval(&bf, body) : sp_box_nil();
+      if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
+      else v = body ? fx_eval(&bf, body) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
     }
@@ -1824,6 +1830,8 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   int last_splat = 0;   /* the last element of out came from a splat */
+  sp_RbVal none = sp_box_nil();   /* the empty `**h` */
+  SP_GC_ROOT_RBVAL(none);
   for (size_t i = 0; i < args->arguments.size; i++) {
     const pm_node_t *a = args->arguments.nodes[i];
     *kw = NULL;
@@ -1842,11 +1850,16 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
       if (v.tag != SP_TAG_NIL && sp_poly_length(v) > 0) {
         sp_PolyArray_push(out, v);
         *kw = v.v.p;
+      } else {
+        none = v;
       }
     } else {
       v = fx_eval(f, a);
       if (L.ctl != FX_CTL_NONE) return 0;
-      if (fx_kwsplat_only(a) && sp_poly_length(v) == 0) continue;
+      if (fx_kwsplat_only(a) && sp_poly_length(v) == 0) {
+        none = v;
+        continue;
+      }
       sp_PolyArray_push(out, v);
       if (PM_NODE_TYPE_P(a, PM_KEYWORD_HASH_NODE)) *kw = v.v.p;
     }
@@ -1865,6 +1878,11 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
       fx_flagged_kw = kv.v.p;
     }
   }
+  L.kwnone = NULL;
+  if (none.tag != SP_TAG_NIL && fx_hashsub_of(none)) {
+    sp_PolyArray_push(out, none);
+    L.kwnone = none.v.p;
+  }
   return 1;
 }
 
@@ -1879,7 +1897,7 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
   sp_RbVal *argv = argc##_vla;                                                             \
   sp_PolyArray *argc##_spread = NULL;                                                      \
   SP_GC_ROOT(argc##_spread);                                                               \
-  const void *kw = NULL;                                                                   \
+  const void *kw = NULL, *kw##_none = NULL;                                                \
   int ok;                                                                                  \
   if (argc >= 0) {                                                                         \
     ok = fx_args(f, args, argc, argv);                                                   \
@@ -1888,7 +1906,9 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
   } else {                                                                                 \
     argc##_spread = sp_PolyArray_new();                                                    \
     ok = fx_args_spread(f, args, argc##_spread, &kw);                                    \
-    argc = (int)argc##_spread->len;                                                        \
+    if (ok) kw##_none = L.kwnone;                                                          \
+    L.kwnone = NULL;                                                                       \
+    argc = (int)argc##_spread->len - (kw##_none != NULL);                                  \
     argv = argc##_spread->data;                                                            \
   }                                                                                        \
   const void *const kw##_flagged __attribute__((unused)) = argc##_spread && kw && fx_flagged_kw == kw ? kw : NULL;
@@ -2168,6 +2188,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   /* the callee's binder takes the keyword Hash; a builtin leaves it, so
      it is cleared after the call, before its address can be reused */
   L.kwhash = kw;
+  L.kwnone = kw_none;
   fx_flagged_kw = kw_flagged;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
   sp_RbVal v;
@@ -2191,7 +2212,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     if (!c->receiver || fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
-  L.kwhash = NULL;
+  L.kwhash = L.kwnone = NULL;
   v = fx_catch_break(f, outer, &lit, v);
   if (!c->receiver) return v;
   /* `obj.x = v` answers v, whatever x= returns */
@@ -2821,7 +2842,12 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
     pm_constant_id_t rn = ((const pm_keyword_rest_parameter_node_t *)kr)->name;
     kwrest = rn ? *fx_local(f, n, rn, 0) : f->anon[1];
   }
-  sp_PolyPolyHash *r = kwrest.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kwrest);
+  const int own = kwrest.tag != SP_TAG_NIL && fx_hashsub_of(kwrest) != NULL;   /* (`**k` of a class of the script stays of it) */
+  if (own) {
+    kwrest = ps->keywords.size ? fx_send(kwrest, "dup", 0, NULL) : fx_bsub_copy(kwrest, 0);
+    h = sp_poly_as_poly_poly_hash(kwrest);
+  }
+  sp_PolyPolyHash *r = own || kwrest.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kwrest);
   for (sp_int i = 0; r && i < SP_HLEN(r); i++) sp_PolyPolyHash_set(h, r->keys[r->order[i]], r->vals[r->order[i]]);
   for (size_t i = 0; i < ps->keywords.size; i++) {
     const pm_node_t *p = ps->keywords.nodes[i];
@@ -2830,9 +2856,15 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
                               : ((const pm_optional_keyword_parameter_node_t *)p)->name;
     sp_PolyPolyHash_set(h, sp_box_sym(fx_sym(name)), *fx_local(f, n, name, 0));
   }
-  if (h->len == 0) return NULL;
-  sp_PolyArray_push(out, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
-  return h;
+  if (h->len == 0) {
+    if (own) {
+      sp_PolyArray_push(out, kwrest);
+      L.kwnone = kwrest.v.p;
+    }
+    return NULL;
+  }
+  sp_PolyArray_push(out, own ? kwrest : sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
+  return own ? kwrest.v.p : (void *)h;
 }
 
 static int fx_builtin_above(const char *cls, const char *name);
@@ -2940,7 +2972,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     fx_flagged_kw = NULL;
     kw = fx_zsuper_args(f, n, argc_spread);
     flagged = fx_flagged_kw;
-    argc = (int)argc_spread->len;
+    kw_none = L.kwnone;
+    L.kwnone = NULL;
+    argc = (int)argc_spread->len - (kw_none != NULL);
     argv = argc_spread->data;
   }
   /* the block after the arguments, as a call does: `super((s = :b; a), &s)`
@@ -2948,6 +2982,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   const FxBlock *blk = bnode ? fx_make_block(f, bnode, lit, holder) : f->block;
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   L.kwhash = kw;
+  L.kwnone = kw_none;
   fx_flagged_kw = flagged;
   const FxMethod *m = f->method;
   /* a class value: the entries of its singleton class, which go on with
@@ -3037,7 +3072,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       blk = NULL;
     }
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
-  } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
+  } else if (fx_bsub_tail(f->self) && (argc == 1 ? !strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?")
+                                                 : argc == 0 && !strcmp(name, "hash"))) {
     /* the builtin operator reads the values: on the instance it would run
        the operator of the program again */
     FxFrameStack *fs = fx_fs();
@@ -3046,9 +3082,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     FX_TRY_PUSH();
     if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
       fs->plain[0] = f->self.v.p;
-      fs->plain[1] = fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
+      fs->plain[1] = argc && fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
       fx_plain_live++;
-      int done = fx_builtin_call(f->self, name, 1, argv, NULL, &out);
+      int done = fx_builtin_call(f->self, name, argc, argv, NULL, &out);
       sp_exc_top--;
       fx_plain_live--;
       fs->plain[0] = saved[0];
@@ -3554,7 +3590,7 @@ static int fx_pattern(FxFrame *f, FxPat *p, const pm_node_t *n, sp_RbVal v);
 /* The Array that v.deconstruct gives, or nil when v has no deconstruct.
    An Array is its own. */
 static sp_RbVal fx_pat_deconstruct(FxPat *p, sp_RbVal v) {
-  if (fx_is_array_value(v)) return v;
+  if (fx_is_array_value(v) && !fx_bsub_has(v, "deconstruct")) return v;
   SP_GC_ROOT_RBVAL(v);
   if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("deconstruct")), sp_box_bool(0)))) {
     fx_pat_fail_on(p, v, " does not respond to #deconstruct");
@@ -3651,7 +3687,7 @@ static int fx_pat_hash(FxFrame *f, FxPat *p, const pm_hash_pattern_node_t *n, sp
   int named_rest = rest && PM_NODE_TYPE_P(rest, PM_ASSOC_SPLAT_NODE) && ((const pm_assoc_splat_node_t *)rest)->value;
   sp_RbVal d = v;
   SP_GC_ROOT_RBVAL(d);
-  if (!fx_is_hash(v)) {
+  if (!fx_is_hash(v) || fx_bsub_has(v, "deconstruct_keys")) {
     if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("deconstruct_keys")), sp_box_bool(0))))
       return fx_pat_fail_on(p, v, " does not respond to #deconstruct_keys");
     /* the keys of the pattern, or nil for `**rest` and for no keys, as in
@@ -4057,8 +4093,9 @@ static sp_RbVal fx_array(FxFrame *f, const pm_array_node_t *n) {
 /* A Hash literal, or the keyword arguments of a call (`m(a: 1)`), as a
    poly Hash. `**h` copies the entries of h. The table has the size of the
    entries in the source, as the table of compiled code has. An empty literal
-   keeps the default size: a program fills it later. */
-static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
+   keeps the default size: a program fills it later. The keywords of `**h`
+   alone (kw) are a copy of h, of its class, as in CRuby. */
+static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts, int kw) {
   sp_PolyPolyHash *h = elts->size ? sp_PolyPolyHash_new_cap((sp_int)elts->size) : sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil();
@@ -4072,6 +4109,7 @@ static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
       if (v.tag == SP_TAG_NIL) continue;
       if (fx_is_fx_object(v)) v = fx_send(v, "to_hash", 0, NULL);
+      if (kw && elts->size == 1 && fx_hashsub_of(v)) return fx_bsub_copy(v, 0);
       sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
       if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
       for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
@@ -5620,9 +5658,10 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     FX_ARGS(f, args, argc, argv, kw, ok);
     if (!ok) return sp_box_nil();
     L.kwhash = kw;
+    L.kwnone = kw_none;
     fx_flagged_kw = kw_flagged;
     sp_RbVal v = fx_yield(f->block, argc, argv);
-    L.kwhash = NULL;
+    L.kwhash = L.kwnone = NULL;
     return v;
   }
   case PM_LAMBDA_NODE: {
@@ -5634,9 +5673,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_RANGE_NODE:
     return fx_range(f, (const pm_range_node_t *)n);
   case PM_HASH_NODE:
-    return fx_hash_lit(f, &((const pm_hash_node_t *)n)->elements);
+    return fx_hash_lit(f, &((const pm_hash_node_t *)n)->elements, 0);
   case PM_KEYWORD_HASH_NODE:
-    return fx_hash_lit(f, &((const pm_keyword_hash_node_t *)n)->elements);
+    return fx_hash_lit(f, &((const pm_keyword_hash_node_t *)n)->elements, 1);
   case PM_INDEX_OR_WRITE_NODE:
   case PM_INDEX_AND_WRITE_NODE:
     return fx_index_logic_write(f, n);

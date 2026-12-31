@@ -1,3 +1,4 @@
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include <ctype.h>
 
@@ -5766,6 +5767,10 @@ else {
           Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, src, &sb);
           emit_indent(g_pre, g_indent);
           buf_printf(g_pre, "sp_%sHash_update(_t%d, %s);\n", hn, t, sb.p ? sb.p : "");
+          if (n == 1 && poly_poly && ext_classes_on() && (nt_kind(nt, id) == NK_KeywordHashNode || nt_int(nt, id, "kw_hash", 0)) && ext_sub_ahead(c, src)) {
+            emit_ext_kw_class(TY_POLY_POLY_HASH, t, TY_POLY_POLY_HASH, sb.p ? sb.p : "NULL", g_pre);
+            buf_puts(g_pre, "\n");
+          }
           free(sb.p);
         }
         else if ((shr.kind == RK_BOXED || ty_is_unknown_or_void(sh) || shn) && poly_poly) {
@@ -5779,6 +5784,12 @@ else {
           st = hold_operand_pre(c, src, TY_POLY, 1, st, 1);
           emit_indent(g_pre, g_indent);
           buf_printf(g_pre, "sp_kw_merge_any(_t%d, _t%d);\n", t, st);
+          if (n == 1 && ext_classes_on() && (nt_kind(nt, id) == NK_KeywordHashNode || nt_int(nt, id, "kw_hash", 0))) {
+            char tn[24];
+            snprintf(tn, sizeof tn, "_t%d", st);
+            emit_ext_kw_class(TY_POLY_POLY_HASH, t, TY_POLY, tn, g_pre);
+            buf_puts(g_pre, "\n");
+          }
         }
         else {
           unsupported(c, id, "hash double-splat of an unmergeable source"); return 1;

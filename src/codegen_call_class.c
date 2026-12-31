@@ -3,6 +3,8 @@
    a run of its arms, in their order, and answers 1 when one emitted the call
    (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"
@@ -2194,7 +2196,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   /* an exception whose class may be one that defines the name */
   if (rto.exc) {
     if (boxed) buf_puts(b, "sp_box_bool(");
-    emit_respond_to_exc_cls(c, recv, qm, argc, argv, b);
+    emit_respond_to_exc_cls(c, id, recv, qm, argc, argv, b);
     if (boxed) buf_puts(b, ")");
     return 1;
   }
@@ -2318,6 +2320,16 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
       if (qm && emit_literal_method_defined(c, id, b, recv, qm, inherit_lit, argc, argv, md_mask)) return 1;
     }
     if (nt_kind(nt, argv[0]) != NK_SplatNode) md_inherit = inherit_lit;
+  }
+  /* (with no argument at all, a class's ArgumentError for the count) */
+  if (md_family && argc == 0 && recv >= 0) {
+    int r = ++g_tmp;
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, recv, r, " ", b);
+    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); sp_arity_check(0, 1, 2, NULL); %s; })",
+               r, c_lit_text(name), r, boxed ? "sp_box_nil()" : "0");
+    return 1;
   }
   if (md_family && argc >= 1) {
     Scope *encl = comp_scope_of(c, id);
@@ -7216,7 +7228,7 @@ static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *nam
   buf_puts(b, ")); break;");
 }
 
-static int class_cmp_op_code(const char *op) {
+int class_cmp_op_code(const char *op) {
   if (!op) return -1;
   if (op[0] == '<') return !op[1] ? 0 : op[1] == '=' ? (!op[2] ? 1 : op[2] == '>' && !op[3] ? 4 : -1) : -1;
   if (op[0] == '>') return !op[1] ? 2 : op[1] == '=' && !op[2] ? 3 : -1;
@@ -7686,6 +7698,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
                                          int recv, int argc, const int *argv, int *ncand_out, Buf *b) {
   /* `new` on a boxed or anon-Struct class value goes to the constructor dispatches below. */
   if (is_new_name(name) && (repr_of(c, id).kind == RK_BOXED || anon_struct_recv_ci(c, recv) >= 0)) return 0;
+  /* (the builtin's own arm: the program's class methods have theirs) */
+  if (g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name)) return 0;
   TyKind uret9 = TY_UNKNOWN, wret9 = TY_UNKNOWN;
   int ncand9 = 0, uret_set9 = 0, nwrong9 = 0, splat9 = nt_argv_splat_count(nt, argv, argc);
   for (int k = 0; k < c->nclasses; k++) {
@@ -7993,6 +8007,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       for (int k = 0; oci < 0 && !own_op && k < c->nclasses; k++)
         own_op = cplan_cmethod_target(c, id, k, name, 0) >= 0;
     }
+    /* (a boxed receiver may hold a class with the method: emit_poly_relop_arms has an arm for each) */
+    else if (cmp_op < 4) own_op = !g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name);
     if (!own_op && ((rty == TY_CLASS && cat != TY_CLASS) || (rr.kind == RK_BOXED && cat == TY_CLASS))) {
       buf_puts(b, "sp_class_op_rv("); emit_boxed(c, recv, b);
       buf_puts(b, ", "); emit_boxed(c, argv[0], b);
@@ -8052,7 +8068,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     emit_builtin_class_value(c, "Class", b); buf_puts(b, "; })");
     return 1;
   }
-  int own_rel = argc == 0 && class_relatives_own(c, id, recv, name);
+  int own_rel = argc == 0 && !(g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name)) && class_relatives_own(c, id, recv, name);
   if (argc == 0 && !own_rel && !sp_streq(name, "subclasses")) {
     char cv[24];
     snprintf(cv, sizeof cv, "_cl%d", _clt);

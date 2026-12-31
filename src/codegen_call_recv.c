@@ -2,6 +2,8 @@
    scalar/object/value/range/poly), split out of codegen_call.c. Pure code
    movement, no logic change. */
 
+#define SP_CODEGEN_ALLOW_NODE_MUT
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "order_plan.h"
 #include "implicit_calls.h"
@@ -756,7 +758,7 @@ const char *conv_builtin_class_name(TyKind t) {
   if (t == TY_REGEX) return "Regexp";
   return "Object";
 }
-/* conv_to_ary_impossible, obj_no_to_str, and conv_to_ary_misfit are defined in call_plan.c. */
+/* obj_no_to_str and conv_to_ary_misfit are defined in call_plan.c. */
 
 /* find_index { |x| cond } / index { |x| cond } / rindex { |x| cond } on an
    array of kind `k` ("Int", ..., "Poly") - the index or nil (rindex scans
@@ -2839,10 +2841,15 @@ static int emit_kind_array_count_block(Compiler *c, Buf *b, const NodeTable *nt,
   if (bp && sp_streq(k, "Str")) {
     Scope *bsc = comp_scope_of(c, blk);
     LocalVar *blv = bsc ? scope_local(bsc, bp0) : NULL;
-    emit_indent(g_pre, g_indent + 1);
-    int blh = repr_of_slot(c, blv).handle;
-    buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
-               str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
+    if (blv && blv->type == TY_POLY) {   /* (the parameter of a call split by its receiver's class) */
+      char src[80]; snprintf(src, sizeof src, "sp_strbuf_read(sp_StrArray_get_e(_t%d, _t%d))", trecv, ti);
+      emit_iter_param_assign(c, blk, bp0, bp, TY_STRING, src, g_pre, g_indent + 1);
+    } else {
+      emit_indent(g_pre, g_indent + 1);
+      int blh = repr_of_slot(c, blv).handle;
+      buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
+                 str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
+    }
   } else if (bp && (sp_streq(k, "Int") || sp_streq(k, "Float"))) {
     char src[64]; snprintf(src, sizeof src, "sp_%sArray_get(_t%d, _t%d)", k, trecv, ti);
     emit_iter_param_assign(c, blk, bp0, bp, ty_array_elem(rt), src, g_pre, g_indent + 1);
@@ -8316,8 +8323,6 @@ int recv_may_be_sentinel(Compiler *c, int node) {
   return 0;
 }
 
-/* nil_answers_name is defined in call_plan.c. */
-
 /* nullable_scalar_nil_only_call's names: a slot whose nil flag is set is
    nil, so it answers nil's value, and any other value raises the receiver
    class's NoMethodError the gate below would have. */
@@ -8650,7 +8655,13 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->rtext) return 0;
   int tv = ++g_tmp;
   const char *fn = sp_streq(x->name, "start_with?") ? "sp_str_start_with" : "sp_str_end_with";
-  buf_printf(b, "({ const char *_t%d = %s; (", tv, x->rtext);
+  buf_puts(b, "({ ");
+  emit_root_cstr(b, tv, x->rtext, " ");
+  /* every candidate runs, in order, before the first is compared */
+  int sv_ov = g_argov.n;
+  emit_args_before_match_regs(c, argv, argc, b);
+  emit_args_before_raising(c, argv, argc, NULL, 0, b);
+  buf_puts(b, "(");
   for (int j = 0; j < argc; j++) {
     if (j) buf_puts(b, " || ");
     char sv[24]; snprintf(sv, sizeof sv, "_t%d", tv);
@@ -8659,6 +8670,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b) {
     emit_str_expr(c, argv[j], b);
     buf_puts(b, ")");
   }
+  view_unbind(sv_ov);
   buf_puts(b, "); })");
   return 1;
 }
@@ -10510,7 +10522,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   int g_noguard = 0, g_hdl = 0;
   for (int ai = 0; rt == TY_STRING && ai < argc; ai++) g_hdl |= order_runs_code(c, argv[ai]);
   int enc_holds = rt == TY_STRING && name && (sp_streq(name, "encode") || sp_streq(name, "encode!")) && argc <= 3;
-  int need_nil_guard = (rt == TY_INT || rt == TY_STRING) && name && !nil_answers_name(name) &&
+  int need_nil_guard = (rt == TY_INT || rt == TY_STRING) && name && !is_nil_method(name) &&
                        recv_may_be_sentinel(c, recv);
   if (rt == TY_STRING && name && subtree_may_allocate(c, recv) && !arg_ran_first(recv, 0) &&
       !enc_holds && !need_nil_guard && !nt_safe_nav(nt, id)) {
@@ -13351,6 +13363,7 @@ static int emit_object_native_call(Compiler *c, int id, Buf *b, const NodeTable 
                                    int argc, const int *argv) {
   int ncid = comp_native_answer_class(c, cid, name);
   if (ncid < 0) return 0;
+  if (ncid == cid && emit_subclass_dispatch(c, id, recv, rt, name, b)) return 1;
   if (is_object_copy(name)) check_stringio_sub_copy(c, id, cid, name, argc);
   CgNsubCast sv_nc = g_nsub_cast;
   if (ncid != cid) { g_nsub_cast.node = recv; g_nsub_cast.type = c->classes[ncid].c_struct; }
@@ -18450,7 +18463,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
    (a negative cls_id) takes `stmt`, which asks the runtime's map. Nothing
    without the flag. */
 static void emit_bivar_arm(Compiler *c, int tv, const char *stmt, Buf *b) {
-  if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
+  /* (an object of a host's class: the map asks the host, sp_ext_object_fn) */
+  if (ext_classes_on()) {
+    buf_puts(b, " default: if (");
+    if (c->bivar_table) buf_printf(b, "_t%d.cls_id < 0 || ", tv);
+    buf_printf(b, "sp_ext_object_p(_t%d)) %s; break;", tv, stmt);
+  }
+  else if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
 }
 
 /* Render the selected storage only where an actual access is emitted. */
@@ -20583,6 +20602,12 @@ static SliceOperand hold_slice_operand(Compiler *c, int node, Buf *b) {
   return (SliceOperand){ t, handle, rooted };
 }
 
+/* Does a class of the program's have its own `def self.constants` or `self.class_variables`, for a boxed value's call
+   that is not the builtin's arm of their dispatch? */
+static int boxed_list_has_own(Compiler *c, int id, const char *name) {
+  return g_cg.fn.cls_tag_skip != id && !g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name);
+}
+
 /* Pre-face boxed receiver arms: reflection, Hash/String/Array slice, Integer
    Bignum surface, Range#overlap?, boxed to_a/to_ary/deconstruct, casecmp,
    upto, and 0-arg start_with?/end_with?. */
@@ -20658,7 +20683,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          NoMethodError CRuby raises */
       if (nt_ref(nt, id, "block") < 0 &&
           (argc == 0 || (argc == 1 && (nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode))) &&
-          !user_defines_or_reads(c, "constants")) {
+          !user_defines_or_reads(c, "constants") && !boxed_list_has_own(c, id, name)) {
         int tv = ++g_tmp, ta = ++g_tmp;
         TyKind ct = repr_of(c, id).as_ty;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
@@ -20676,7 +20701,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
       /* Module#class_variables on a boxed value that is a class: the switch a
          typed class value takes (emit_class_value_cvars); anything else is the
          NoMethodError CRuby raises */
-      if (nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "class_variables")) {
+      if (nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "class_variables") && !boxed_list_has_own(c, id, name)) {
         int tv = ++g_tmp;
         TyKind ct = repr_of(c, id).as_ty;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);

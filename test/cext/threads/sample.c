@@ -18,6 +18,7 @@ static VALUE serialized(VALUE self) {
 static VALUE unlocked(VALUE self) {
     (void)self;
     rb_thread_call_without_gvl(pause_native, NULL, NULL, NULL);
+    rb_gc_start();
     return INT2FIX(2);
 }
 static VALUE io_unlocked(VALUE self) {

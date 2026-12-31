@@ -77,6 +77,34 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
   free(b->p);
   memset(b, 0, sizeof(*b));
 }
+/* Does module or class header `id` of the program open the constant path `want`? */
+static int header_opens(Compiler *c, int id, const char *want) {
+  const NodeTable *nt = c->nt;
+  const int *parent = comp_parent_map(c);
+  size_t end = strlen(want);   /* what is not matched yet, read from the leaf outwards */
+  for (int q = id; q >= 0; q = parent[q]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, q))) continue;
+    if (!end) return 0;
+    for (int cp = nt_ref(nt, q, "constant_path"); cp >= 0; cp = nt_ref(nt, cp, "parent")) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, cp))) return 0;
+      const char *leaf = nt_str(nt, cp, "name");
+      size_t n = leaf ? strlen(leaf) : 0;
+      if (!n || n > end || memcmp(want + end - n, leaf, n)) return 0;
+      end -= n;
+      if (end) {
+        if (end < 3 || memcmp(want + end - 2, "::", 2)) return 0;
+        end -= 2;
+      }
+      if (nt_kind(nt, cp) == NK_ConstantReadNode) break;
+      if (nt_ref(nt, cp, "parent") < 0) return end == 0;
+    }
+  }
+  return end == 0;
+}
+static int program_module(Compiler *c, const char *name) {
+  NT_FOREACH_KIND(c->nt, NK_ModuleNode, id) if (header_opens(c, id, name)) return 1;
+  return 0;
+}
 static int owner_module(const Compiler *c, const char *name) {
   for (int i = c->n_cext_classes - 1; i >= 0; i--)
     if (sp_streq(c->cext_classes[i].path, name)) return c->cext_classes[i].module;
@@ -254,7 +282,7 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn=text(c,site,av[0]);path(c,site,cn);
         int q=c->n_cext_classes++;
         c->cext_classes=sp_xrealloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
-        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),0,-1,-1,site};
+        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),program_module(c,cn),-1,-1,site};
         buf_printf(&b,"%s\n",cn);
       } else if (sp_streq(name, "__cext_class") || sp_streq(name, "__cext_module")) {
         int mod = sp_streq(name, "__cext_module"); need(c, site, ac, mod ? 1 : 2);
@@ -328,11 +356,7 @@ void desugar_cext_decls(Compiler *c) {
           c->cext_classes[q].allocator = -2; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
-        owner_open(c, site, &b, cn);
-        buf_printf(&b, "def self.allocate\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_undef_method")) {
         /* Only initialize / initialize_copy of a class without an allocator:
          * new, allocate, dup and clone raise before either could run, so

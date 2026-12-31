@@ -21170,7 +21170,7 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
    ends the generation at the next store or walk. */
 typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } WbasRec;
 /* the walks for a container's stores, each at 4 levels (widen_container_call_stores) */
-enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_WRITES, SW_INNER, SW_HANDED, SW_COUNT, STORE_LEVELS = 4 };
+enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_WRITES, SW_INNER, SW_HANDED, SW_COPIES, SW_COUNT, STORE_LEVELS = 4 };
 #define STORE_WALK(walk, level) ((walk) * STORE_LEVELS + (level))
 /* WBAS_METHOD: by scope, the values a method answers whatever its call hands it (widen_method_value_sources_k) */
 enum { WBAS_WALKS = 5, WBAS_METHOD = WBAS_WALKS + SW_COUNT * STORE_LEVELS, WBAS_KINDS };
@@ -21795,7 +21795,9 @@ static int wbls_take(Compiler *c, Scope *sc, const char *nm, int val, TyKind ele
 static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind elem, int depth, int named) {
   const NodeTable *nt = c->nt;
   int mi = nt_kind(nt, rhs) == NK_CallNode && nt_ref(nt, rhs, "block") < 0 ? backprop_call_target(c, rhs) : -1;
-  if (mi < 0) return named ? widen_boxed_elem_sources_at(c, rhs, at, elem, depth + 1) : widen_handed_on_elem_sources(c, rhs, elem, depth + 1);
+  if (mi < 0 && named) return widen_boxed_elem_sources_at(c, rhs, at, elem, depth + 1);
+  /* (`m, = a` over a rest: the element its callers lay there) */
+  if (mi < 0) return widen_handed_on_elem_sources(c, rhs, elem, depth + 1) | widen_param_elem_sources(c, rhs, at, elem, depth + 1);
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || method_has_other_body(c, mi)) return 0;
   int lv[16], ch = 0;
@@ -22888,6 +22890,20 @@ static int wbp_elem(Compiler *c, int v, int how, void *ctx) {
   return x->depth > 6 ? 0 : wbp_elements(c, v, how, wbp_elem, &sx) |
                             widen_handed_on_level(c, v, x->elem, x->depth + 1, how == BV_ELEM ? 2 : 3);
 }
+static int widen_once_per_variable(Compiler *c, int r, TyKind elem, int depth, int level, int walk_id,
+                                   int (*walk)(Compiler *, int, TyKind, int, int));
+/* widen_param_elem_sources for the variables the local `r` reads is written as they are */
+static int widen_copied_param_elems(Compiler *c, int r, TyKind elem, int depth, int level) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, r, "name");
+  int ch = 0, si = (int)(comp_scope_of(c, r) - c->scopes);
+  (void)level;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_paren_single(nt, nt_ref(nt, w, "value")) : -1;
+    if (v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode) ch |= widen_param_elem_sources(c, v, ELEM_ANY, elem, depth + 1);
+  }
+  return ch;
+}
 /* The arrays that are elements of what a parameter `r` reads, followed
    back through its binding: for a block's or a proc literal's parameter,
    what its sites pass (block_param_values) -- a rest's elements are the
@@ -22913,6 +22929,8 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
   /* a method's `**opts` records it as its rest does, for any key */
   if (lv->is_param && sc->kwrest_idx >= 0 && sc->pnames[sc->kwrest_idx] && sp_streq(sc->pnames[sc->kwrest_idx], nm))
     return fold_store_kind(&lv->rest_elem_store, elem);
+  /* a local a parameter is copied to as it came (`t = a`) holds the same elements */
+  if (!lv->is_param) return widen_once_per_variable(c, r, elem, depth, 0, SW_COPIES, widen_copied_param_elems);
   if (!lv->is_param || sc->rest_idx < 0 || !sc->pnames[sc->rest_idx] || !sp_streq(sc->pnames[sc->rest_idx], nm)) return 0;
   /* a literal index names the value laid there while the body leaves the
      rest as laid; otherwise it may be any of them */
@@ -26176,6 +26194,26 @@ static int note_rest_splat_stores(Compiler *c, int call_id, Scope *m, const int 
   }
   return ch;
 }
+/* ...and the Arrays a splat hands a boxed parameter (`g(*a)` over `def g(m) = m << "x"`): each that cannot hold a
+   store of a known kind widens where it is built, or is recorded on the caller's rest (widen_param_elem_sources). */
+static int widen_splat_elem_arrays(Compiler *c, Scope *m, const int *argv, const ArgLayout *L) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  if (g_infer_optimistic) return 0;
+  for (int i = 0; i < m->nparams && i < L->n; i++) {
+    if ((L->from[i] != ARG_ELEM && L->from[i] != ARG_GATHERED) || i == m->rest_idx || !m->pnames[i]) continue;
+    LocalVar *p = scope_local(m, m->pnames[i]);
+    if (!p || p->rbs_seeded || p->type != TY_POLY || p->boxed_known_elem == TY_UNKNOWN) continue;
+    for (int s = 0; s < L->pos_argc; s++) {
+      if (nt_kind(nt, argv[s]) == NK_BlockArgumentNode) continue;
+      if (!L->gather ? s != L->splat : !gather_reaches(c, m, argv, L->pos_argc, L->gather_kwh, s, i)) continue;
+      if (nt_kind(nt, argv[s]) == NK_SplatNode)
+        ch |= widen_boxed_elem_sources(c, nt_ref(nt, argv[s], "expression"), p->boxed_known_elem, 0);
+      else ch |= widen_boxed_array_sources(c, argv[s], p->boxed_known_elem, 0);
+    }
+  }
+  return ch;
+}
 /* The Hashes the rest of method m gathers from a call, where stores through
    the rest's elements are recorded on it (note_rest_splat_stores): each that
    cannot hold them widens as it does where a boxed parameter takes it, and a
@@ -26769,6 +26807,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   call_layout(c, m, argv, argc, &L);
   changed |= note_rest_splat_stores(c, call_id, m, argv, pos_argc, &L);
   changed |= widen_rest_gathered_stores(c, call_id, m, argv, pos_argc, &L);
+  changed |= widen_splat_elem_arrays(c, m, argv, &L);
   bind_positional_params(c, call_id, mi, m, argv, argc, pos_argc, kwh, &L, &changed, &any_changed);
   arg_layout_free(&L);
   if (kwh >= 0) bind_keyword_params(c, m, kwh, &changed, &any_changed);

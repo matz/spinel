@@ -17,3 +17,4 @@ class Hidden
   alias current last if ARGV.empty?
 end
 p Hidden.new.send(:saved), Hidden.new.send(:current)
+p Hidden.private_method_defined?(:current)

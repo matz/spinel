@@ -40804,9 +40804,9 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n, int 
     if (!r->left && r->ng == 1 && !g0->cm && sp_streq(r->base, "to_ary") && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
     if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base, r->bad)) r->left = 2;
     /* A single dispatcher visibility cannot describe an outside call
-       when the alias was skipped. It may see a public inherited method
-       or no method at all. Let version lookup check the active arm. */
-    if (!r->left && !g0->cm && !cdef_def_in_builtin_class(c, g0)) {
+       when the alias was skipped. It may see a public inherited method,
+       a builtin or no method at all. Let version lookup check the active arm. */
+    if (!r->left && !g0->cm) {
       for (int k = 0; k < r->ng; k++) {
         const CondDef *arm = &cg->g[r->off + k];
         if (arm->def >= first_copy && *arm->vis) { r->left = 4; break; }
@@ -41024,6 +41024,19 @@ static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDe
       return cdef_alias_vis_names(nt, av, an, name, v);
     }
     if (cdef_alias_rebind(c, node, name)) return -1;
+    /* A helper on the class can change visibility, including one
+       inherited or supplied by extend. Its arguments alone cannot
+       establish the visibility after the call. */
+    int recv = nt_paren_single(nt, nt_ref(nt, node, "receiver"));
+    const char *called = call_sent_name(nt, node, NULL);
+    if (called && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+        !an_prog_never_gives(called, 0) && prog_defines_method_named(nt, called)) return -1;
+  }
+  /* A nested reopening runs now. Its edits invalidate an earlier
+     word in the outer body, but do not belong to its statement list. */
+  if (nt_is_class_or_mod_kind(nt_kind(nt, node))) {
+    const char *owner = class_def_name(nt, src->cls), *nested = class_def_name(nt, node);
+    if ((!owner || !nested || sp_streq(owner, nested)) && cdef_alias_edit(c, class_def_body(nt, node), name, src)) return -1;
   }
   if (nt_kind(nt, node) == NK_DefNode || nt_is_module_body_kind(nt_kind(nt, node))) return 0;
   /* A preceding if/unless always evaluates its predicate. Keep an

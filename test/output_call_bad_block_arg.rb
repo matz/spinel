@@ -57,3 +57,41 @@ end
 puts("end#{n}", &none)
 x = p(n, &none)
 p x + 1
+
+# an argument that raises, or a splat's to_a, runs ahead of the check
+def divided(b, d)
+  puts(1 / d, &b)
+rescue ZeroDivisionError, TypeError => e
+  puts e.class
+end
+divided(5, 0)
+divided(nil, 0)
+begin
+  print("a", 1 % [0].first, &[5].first)
+rescue ZeroDivisionError, TypeError => e
+  puts e.class
+end
+class Listed
+  def initialize(v) = @v = v
+  def to_a = (puts "to_a"; @v)
+end
+bad = 5
+[Listed.new([1, 2])].each do |l|
+  puts(*l, &bad)
+rescue TypeError => e
+  puts e.message
+end
+[Listed.new([1]), nil, [3]].each do |l|
+  p(*l, &bad)
+rescue TypeError => e
+  puts e.message
+end
+
+# an argument run ahead of the check is not run again
+def counted(i)
+  puts "counted"
+  i
+end
+def letter(b) = print(counted(65).chr, &b)
+letter(nil)
+puts

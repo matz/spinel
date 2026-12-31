@@ -10781,8 +10781,10 @@ int an_output_block_ok(Compiler *c, int id) {
     if (lit >= 0 && nt_kind(nt, lit) == NK_BlockNode && argc == 0 && recv < 0)
       return sp_streq(m, "lambda") || sp_streq(m, "proc");
   }
-  /* (a local of any type: what is no Proc is checked once the arguments have run, emit_call_non_proc_block) */
+  /* (a local of any type: what is no Proc is checked once the arguments have run, emit_call_non_proc_block. Not where
+     the program's respond_to? may answer for its to_proc, which leaves it unchecked, cplan_block_conv_user_reaches) */
   if (k == NK_LocalVariableReadNode && !sp_streq(name, "warn") &&
+      an_name_binder_free(c, "respond_to?") && an_name_binder_free(c, RESPOND_TO_MISSING_NAME) &&
       !nt_argv_has(nt, argv0, argc0, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 1;
   if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_GlobalVariableReadNode) return 0;
   /* (a slot typed nil so far may widen to a Hash or another value with a to_proc of its own) */

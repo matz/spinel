@@ -1607,11 +1607,22 @@ int emit_output_block_arg(Compiler *c, int id, Buf *b, int indent) {
   if (cb != CB_RAISE && (!np_operand_pure(c, fe) || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS))) return 0;
   CgPre sv = cg_pre_enter(b, indent);
   Buf ck = {0};
-  if (cb == CB_RAISE) emit_non_proc_block_raise(c, id, -1, av, an, fe, cn, &ck);
-  else {
-    emit_args_off_self(c, av, an, g_pre);
-    emit_block_arg_check(c, fe, cn, &ck);
+  /* (an argument that raises does so ahead of the check) */
+  if (cb != CB_RAISE) emit_args_off_self_raising(c, av, an, g_pre);
+  /* (...and a splat of what is no Array runs its to_a) */
+  for (int i = 0; cb == CB_RAISE && i < an; i++) {
+    emit_args_off_self_raising(c, av + i, 1, g_pre);
+    int x = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+    TyKind xt = x >= 0 ? repr_as_ty(c, x) : TY_UNKNOWN;
+    if (!ty_is_object(xt) && xt != TY_POLY) continue;
+    Buf sb = {0};
+    emit_splat_operand_array(c, x, &sb);
+    emit_indent(g_pre, indent);
+    buf_printf(g_pre, "(void)%s;\n", sb.p ? sb.p : "0");
+    free(sb.p);
   }
+  if (cb == CB_RAISE) emit_non_proc_block_raise(c, id, -1, av, an, fe, cn, &ck);
+  else emit_block_arg_check(c, fe, cn, &ck);
   emit_indent(b, indent);
   buf_printf(b, "(void)%s;\n", ck.p ? ck.p : "0");
   free(ck.p);

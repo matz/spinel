@@ -411,7 +411,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
   {
     const NodeTable *nt = c->nt;
     NodeKind ak = nt_kind(nt, arg);
-    if (ak == NK_CallNode &&
+    if (ak == NK_CallNode && !arg_ran_first(arg, 0) &&
         nt_str(nt, arg, "name") && sp_streq(nt_str(nt, arg, "name"), "chr")) {
       int crecv = nt_ref(nt, arg, "receiver");
       int cargs = nt_ref(nt, arg, "arguments");

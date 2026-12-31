@@ -10777,17 +10777,21 @@ void emit_args_in_source_order(Compiler *c, const int *argv, int argc, Buf *b) {
 }
 
 /* See codegen_internal.h. */
-void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b) {
+static void emit_args_off_self_ex(Compiler *c, const int *argv, int argc, int raising, Buf *b) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   Buf *sv_pre = g_pre; g_pre = b;
   for (int i = 0; i < nv; i++) {
     int x = nt_kind(c->nt, vals[i]) == NK_SplatNode ? nt_ref(c->nt, vals[i], "expression") : vals[i];
-    emit_arg_first(c, vals[i], value_rebound(c, vals, ds, nv, i, NULL, 0) || fiber_body_uses_self(c, x), b);
+    int rb = raising && arg_may_raise(c, x) ? 2 : value_rebound(c, vals, ds, nv, i, NULL, 0) || fiber_body_uses_self(c, x);
+    emit_arg_first(c, vals[i], rb, b);
   }
   g_pre = sv_pre;
   free(vals); free(ds);
 }
+void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b) { emit_args_off_self_ex(c, argv, argc, 0, b); }
+/* See codegen_internal.h. */
+void emit_args_off_self_raising(Compiler *c, const int *argv, int argc, Buf *b) { emit_args_off_self_ex(c, argv, argc, 1, b); }
 
 /* Box the merged keyword arguments into a rooted temporary. */
 int emit_merged_keyword_hash(Compiler *c, int kwh) {

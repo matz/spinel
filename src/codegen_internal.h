@@ -2894,6 +2894,8 @@ void emit_args_in_source_order(Compiler *c, const int *argv, int argc, Buf *b);
    receiverless call), which CRuby reads as the caller's, and each read a
    later argument rebinds (`instance_exec(x, (x = 2))` binds the 1). */
 void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b);
+/* ...and an argument that may raise is run too, for a check that raises once the arguments have. */
+void emit_args_off_self_raising(Compiler *c, const int *argv, int argc, Buf *b);
 /* emit_args_in_source_order, where the nodes `after` also run ahead of the
    binding reading the values -- a block's defaults -- and so can change what
    a read among them reads. */

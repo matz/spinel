@@ -37,3 +37,14 @@ no implicit conversion of Integer into Proc
 end3
 3
 4
+ZeroDivisionError
+ZeroDivisionError
+ZeroDivisionError
+to_a
+no implicit conversion of Integer into Proc
+to_a
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+counted
+A

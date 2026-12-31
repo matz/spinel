@@ -183,6 +183,7 @@ module CextRecord
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
+    rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror

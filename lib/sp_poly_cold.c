@@ -14922,12 +14922,42 @@ static void sp_chain_cap_scan(void *p) {
   sp_gc_mark(((sp_chain_cap *)p)->srcs);
   if (((sp_chain_cap *)p)->self) sp_gc_mark(((sp_chain_cap *)p)->self);
 }
+/* A chain, re-enumeration or product may be stopped while its inner
+   yield is suspended. Close that private run before leaving the walk. */
+typedef struct {
+  sp_Enumerator *run;
+  sp_Fiber *fiber;
+  void (*step)(void *, sp_RbVal);
+  void *ctx;
+  sp_EnumRunStep status;
+  sp_RbVal out;
+} sp_enum_nested_walk;
+static void sp_enum_nested_pull(void *ctx) {
+  sp_enum_nested_walk *w = ctx;
+  sp_int cursor = 0;
+  sp_RbVal feed = sp_box_nil(); SP_GC_ROOT_RBVAL(feed);
+  while ((w->status = sp_enum_run_pull(w->run, &w->fiber, &cursor, feed, &w->out)) == SP_ENUM_RUN_YIELD) {
+    if (w->step) w->step(w->ctx, w->out);
+    else feed = sp_Fiber_yield(w->out);
+  }
+}
+static sp_EnumRunStep sp_enum_walk_nested(sp_Enumerator *src, void (*step)(void *, sp_RbVal), void *ctx, sp_RbVal *out) {
+  SP_GC_ROOT(src);
+  sp_enum_nested_walk w = { .run = sp_enum_fresh_run(src), .step = step, .ctx = ctx, .out = sp_box_nil() };
+  SP_GC_ROOT(w.run); SP_GC_ROOT(w.fiber); SP_GC_ROOT_RBVAL(w.out);
+  sp_exc_guard_state st;
+  if (sp_exc_call_guarded(sp_enum_nested_pull, &w, &st)) {
+    SP_GC_ROOT(st.obj); SP_GC_ROOT(st.cause); SP_GC_ROOT_STR(st.msg);
+    SP_GC_ROOT_RBVAL(st.uw_value);
+    sp_enum_run_close(w.run, w.fiber);
+    sp_exc_replay(&st);
+  }
+  if (out) *out = w.out;
+  return w.status;
+}
 static void sp_chain_gen(sp_Fiber *f) {
   sp_chain_cap *cap = (sp_chain_cap *)f->user_data;
-  sp_RbVal src = sp_box_nil(), out = sp_box_nil(), feed = sp_box_nil();
-  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(out); SP_GC_ROOT_RBVAL(feed);
-  sp_Enumerator *run = NULL; SP_GC_ROOT(run);
-  sp_Fiber *fib = NULL; SP_GC_ROOT(fib);
+  sp_RbVal src = sp_box_nil(); SP_GC_ROOT_RBVAL(src);
   sp_PolyArray *part = NULL; SP_GC_ROOT(part);
   for (sp_int i = 0; i < cap->srcs->len; i++) {
     src = cap->srcs->data[i];
@@ -14947,10 +14977,7 @@ static void sp_chain_gen(sp_Fiber *f) {
     /* an Enumerator, or a program's Enumerable, is pulled only as far as the chain is read */
     sp_RbVal g = src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ENUMERATOR ? src : sp_poly_user_gen(src);
     if (g.tag == SP_TAG_OBJ) {
-      run = sp_enum_fresh_run((sp_Enumerator *)g.v.p);
-      fib = NULL; feed = sp_box_nil();
-      sp_int cursor = 0;
-      while (sp_enum_run_pull(run, &fib, &cursor, feed, &out) == SP_ENUM_RUN_YIELD) feed = sp_Fiber_yield(out);
+      sp_enum_walk_nested((sp_Enumerator *)g.v.p, NULL, NULL, NULL);
       continue;
     }
     /* ARGF's lines are read one by one, each as the chain calls for it */
@@ -21077,7 +21104,7 @@ static int sp_enum_method_op(const char *m) {
 int sp_enum_is_named(const sp_Enumerator *e);   /* sp_cold.c */
 int sp_enum_collector_op(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return -1;
-  const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
+  sp_Enumerator *e = (sp_Enumerator *)v.v.p;
   const char *m = e->meth;
   if (e->has_ifnone) return SP_ENUM_FIND_IFNONE_OP;
   /* a generator (`Enumerator.new { |y| y.yield(v) }`, a blockless
@@ -21092,6 +21119,8 @@ int sp_enum_collector_op(sp_RbVal v) {
   /* (a blockless map, group_by... over an Enumerator makes its answer as it is walked) */
   if (gen && sp_enum_is_named(e)) return SP_ENUM_GEN_OP;
   int op = sp_enum_method_op(m);
+  /* A Hash mapping run collects replies itself while reading live pairs. */
+  if (op == SP_PENUM_MAP && sp_enum_hash_each(e)) return SP_ENUM_GEN_OP;
   return op < 0 && gen ? SP_ENUM_GEN_OP : op;
 }
 
@@ -25750,21 +25779,12 @@ static void sp_reenum_cap_scan(void *p) {
 }
 static void sp_reenum_gen(sp_Fiber *f) {
   sp_reenum_cap *cap = (sp_reenum_cap *)f->user_data;
-  sp_Enumerator *run = sp_enum_fresh_run(cap->src);
-  SP_GC_ROOT(run);
-  sp_Fiber *fib = NULL;
-  SP_GC_ROOT(fib);
-  sp_int cursor = 0;
-  sp_RbVal feed = sp_box_nil(), out = sp_box_nil();
-  SP_GC_ROOT_RBVAL(feed); SP_GC_ROOT_RBVAL(out);
-  for (;;) {
-    sp_EnumRunStep step = sp_enum_run_pull(run, &fib, &cursor, feed, &out);
-    if (step == SP_ENUM_RUN_YIELD) { feed = sp_Fiber_yield(out); continue; }
-    /* the receiver's each's answer (its source for a materialized one) */
-    if (step == SP_ENUM_RUN_RETURN) f->yielded_value = out;
-    else f->yielded_value = cap->src->has_src || cap->src->source.tag != SP_TAG_NIL ? cap->src->source : sp_box_obj(cap->src, SP_BUILTIN_ENUMERATOR);
-    return;
-  }
+  sp_RbVal out;
+  sp_EnumRunStep step = sp_enum_walk_nested(cap->src, NULL, NULL, &out);
+  /* the receiver's each's answer (its source for a materialized one) */
+  sp_gc_wb(f);
+  if (step == SP_ENUM_RUN_RETURN) f->yielded_value = out;
+  else f->yielded_value = cap->src->has_src || cap->src->source.tag != SP_TAG_NIL ? cap->src->source : sp_box_obj(cap->src, SP_BUILTIN_ENUMERATOR);
 }
 /* the Enumerator that to_enum, enum_for, each or a blockless map or the like made e over, at any level: e itself for
    another */
@@ -25799,8 +25819,13 @@ static sp_bool sp_enum_size_raises(const sp_Enumerator *e) {
   const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
   return strcmp(cap->cls, "NoMethodError") != 0 && strncmp(cap->msg, "wrong number", 12) != 0;
 }
-void sp_enum_raise_size_ck(const sp_Enumerator *e) {
-  if (!sp_enum_size_raises(e)) return;
+sp_bool sp_enum_raise_size(const sp_Enumerator *e, sp_int *n) {
+  /* A deferred Array arity error affects the walk, not its size. */
+  if (e->gen == sp_enum_raise_gen && e->has_src && sp_enum_ary_recv(e->source)) {
+    *n = sp_poly_length(e->source);
+    return TRUE;
+  }
+  if (!sp_enum_size_raises(e)) return FALSE;
   if (e->gen == sp_enum_cmp_raise_gen) {
     const sp_enum_cmp_raise_cap *cap = (const sp_enum_cmp_raise_cap *)e->gen_cap;
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(cap->lim)));
@@ -26410,6 +26435,11 @@ static void sp_product_step(sp_PolyArray *fs, sp_int k, sp_PolyArray *prefix, sp
   sp_product_walk(fs, k + 1, prefix);
   prefix->len = k;
 }
+typedef struct { sp_PolyArray *fs, *prefix; sp_int k; } sp_product_factor;
+static void sp_product_yield(void *ctx, sp_RbVal v) {
+  sp_product_factor *factor = ctx;
+  sp_product_step(factor->fs, factor->k, factor->prefix, v);
+}
 static void sp_product_walk(sp_PolyArray *fs, sp_int k, sp_PolyArray *prefix) {
   if (k == fs->len) { sp_Fiber_yield(sp_box_poly_array(sp_enum_items_from(sp_box_poly_array(prefix)))); return; }
   sp_RbVal f = sp_arr_res(fs->data[k]); SP_GC_ROOT_RBVAL(f);
@@ -26430,11 +26460,8 @@ static void sp_product_walk(sp_PolyArray *fs, sp_int k, sp_PolyArray *prefix) {
         ? sp_box_obj(sp_srange_endless_enum(f, 1), SP_BUILTIN_ENUMERATOR)
       : f.tag == SP_TAG_OBJ && f.cls_id == SP_BUILTIN_ENUMERATOR ? f : sp_poly_user_gen(f);
   if (g.tag == SP_TAG_OBJ) {
-    sp_Enumerator *run = sp_enum_fresh_run((sp_Enumerator *)g.v.p); SP_GC_ROOT(run);
-    sp_Fiber *fib = NULL; SP_GC_ROOT(fib);
-    sp_RbVal out = sp_box_nil(); SP_GC_ROOT_RBVAL(out);
-    sp_int cursor = 0;
-    while (sp_enum_run_pull(run, &fib, &cursor, sp_box_nil(), &out) == SP_ENUM_RUN_YIELD) sp_product_step(fs, k, prefix, out);
+    sp_product_factor factor = { fs, prefix, k };
+    sp_enum_walk_nested((sp_Enumerator *)g.v.p, sp_product_yield, &factor, NULL);
     return;
   }
   sp_PolyArray *part = sp_enum_items_from(f); SP_GC_ROOT(part);

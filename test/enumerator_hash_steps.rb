@@ -121,3 +121,23 @@ p mapped.with_index { |pair, i| h[:b] = 6 if i == 0; pair }
 h.each_value.with_index { |v, i| h[:b] = 3 if i == 0; p v }
 p h.each.with_index { |pair, i| h[:b] = 4 if i == 0; p pair }
 p h.map.with_index.map { |pair, i| h[:b] = 5 if i == 0; pair }
+
+def empty_feed(e)
+  e.feed(:first)
+  begin
+    e.next
+  rescue StopIteration
+    p e.feed(:second)
+  end
+rescue TypeError
+  p :stale
+end
+empty_feed({}.each)
+empty_feed({}.each_key)
+empty_feed({}.each_value)
+
+h = {a: 1, b: 2}
+h.each.with_index { |pair| h[:b] = 9; p pair }
+h.each_pair.with_index { |*args| h[:b] = 8; p args }
+h.map.with_index { |pair| h[:b] = 7; p pair }
+h.collect.with_index { |*args| h[:b] = 6; p args }

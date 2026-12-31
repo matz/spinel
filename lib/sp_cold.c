@@ -7673,8 +7673,11 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   return e;
 }
-sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);SP_GC_ROOT(e); sp_gc_wb((void*)e);
+sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
+  if (sp_enum_hash_each(e)) e = sp_enum_hash_cursor(e);
+  sp_gc_wb(e);
   if (e->has_feed) sp_raise_cls("TypeError", (&("\xff" "feed value already set")[1]));
   e->feed = v; e->has_feed = TRUE;
   return sp_box_nil();
@@ -8467,7 +8470,7 @@ static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
   }
   return FALSE;
 }
-void sp_enum_raise_size_ck(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+sp_bool sp_enum_raise_size(const sp_Enumerator *e, sp_int *n);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
@@ -8484,7 +8487,8 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
     extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     sp_aseq_size_nobeg_chk(e);
   }
-  sp_enum_raise_size_ck(e);
+  sp_int length;
+  if (sp_enum_raise_size(e, &length)) return sp_box_int(length);
   if (e->is_chain && e->gen) {
     extern sp_RbVal sp_chain_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     return sp_chain_size_of(e);

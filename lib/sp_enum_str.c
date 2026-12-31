@@ -401,6 +401,18 @@ sp_bool sp_enum_hash_each(sp_Enumerator *e) {
          (!strcmp(e->meth, "each") || !strcmp(e->meth, "each_pair") || !strcmp(e->meth, "each_entry") ||
           !strcmp(e->meth, "map") || !strcmp(e->meth, "collect"));
 }
+/* External pulls and feed share a cursor, even before the first yield.
+   Internal walks still get a fresh run. */
+sp_Enumerator *sp_enum_hash_cursor(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_EnumStr *t = sp_enum_str(e);
+  if (!t->ext) {
+    sp_Enumerator *run = sp_enum_hash_each_run(e);
+    sp_gc_wb(e);
+    t->ext = run;
+  }
+  return t->ext;
+}
 sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e) {
   if (sp_enum_hash_each(e)) return sp_enum_hash_each_run(e);
   return sp_enum_ary_walk(e);
@@ -462,21 +474,7 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
   if (!t->has_ary) return FALSE;
   if (sp_enum_ary_hashed(t)) {
     if (sp_enum_hash_each(e)) {
-      if (!t->ext) {
-        sp_Enumerator *run = sp_enum_hash_each_run(e);
-        sp_gc_wb(e);
-        t->ext = run;
-      }
-      sp_Enumerator *run = t->ext;
-      /* Forward the block result only when resuming a yield. A peeked
-         pair has already been yielded and may still be consumed. */
-      if (e->has_feed && !run->peeked && run->fib && sp_Fiber_alive(run->fib)) {
-        sp_gc_wb(run);
-        run->feed = e->feed;
-        run->has_feed = TRUE;
-        e->has_feed = FALSE;
-        e->feed = sp_box_nil();
-      }
+      sp_Enumerator *run = sp_enum_hash_cursor(e);
       *out = peek ? sp_enum_peek_item(run) : sp_enum_next_item(run);
       return TRUE;
     }

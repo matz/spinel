@@ -13,3 +13,6 @@ nil
 nil
 nil
 :pending
+2
+3
+"wrong number of arguments (given 1, expected 0)"

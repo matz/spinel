@@ -20015,9 +20015,14 @@ static int emit_unresolved_arity(Compiler *c, int id, int recv, const char *cls,
   if (deferred) {
     Buf call = {0};
     buf_puts(&call, "({ ");
-    emit_unresolved_effects(c, recv, argc, argv, 0, &call);
-    buf_printf(&call, "sp_enum_raise_lazy(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); })",
+    int sized = sp_streq(cls, "Array") && sp_streq(name, "each_with_index");
+    int src = sized ? hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &call) : -1;
+    emit_unresolved_effects(c, sized ? -1 : recv, argc, argv, 0, &call);
+    if (sized) buf_puts(&call, "sp_enum_with_src(");
+    buf_printf(&call, "sp_enum_raise_lazy(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\")",
                argc, expected);
+    if (sized) buf_printf(&call, ", _t%d, SPL(\"each_with_index\"))", src);
+    buf_puts(&call, "; })");
     if (rr.kind == RK_BOXED) emit_boxed_text(c, TY_ENUMERATOR, call.p, b);
     else buf_puts(b, call.p);
     free(call.p);

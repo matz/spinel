@@ -200,6 +200,7 @@ sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
 sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e);
 sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e);
 sp_bool sp_enum_hash_each(sp_Enumerator *e);
+sp_Enumerator *sp_enum_hash_cursor(sp_Enumerator *e);
 sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e);
 int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out);
 static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {

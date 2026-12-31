@@ -55,3 +55,15 @@ begin
 rescue TypeError
   p :pending
 end
+
+# Wrong arity is reported on the first pull. Size still follows the Array.
+a = [1, 2]
+e = a.each_with_index(1)
+p e.size
+a << 3
+p e.size
+begin
+  e.next
+rescue ArgumentError => error
+  p error.message
+end

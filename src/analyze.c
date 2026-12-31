@@ -3516,6 +3516,9 @@ void compute_instantiated(Compiler *c, int early) {
       c->classes[p].instantiated = 1;
     c->classes[c->classes[k].is_singleton_of - 1].instantiated = 1;
   }
+  /* (one a `class << self` in a method gives its object: wherever such an object is, register_self_accessors) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].sg_self == 2) c->classes[k].instantiated = c->classes[c->classes[k].is_singleton_of - 1].instantiated;
   for (int k = 0; k < c->nclasses; k++) c->classes[k].inst_below = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated) continue;
@@ -36569,6 +36572,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_attr_const_splat", desugar_attr_const_splat(c));           /* attr_accessor(*FLAGS), FLAGS = %i[a b] -> attr_accessor(:a, :b) */
   AN_STEP_V("desugar_alias_runtime_names", desugar_alias_runtime_names(c));     /* alias_method(name, :o): the methods the name redefines raise */
   AN_STEP_V("desugar_sclass_readers_through_class", desugar_sclass_readers_through_class(c)); /* class << self; attr_reader :x read as obj.class.x -> def x = @x */
+  AN_STEP_V("desugar_self_accessors", desugar_self_accessors(c));   /* def m; class << self; attr_accessor :x; end; end -> def x = @x; def x=(v) there */
   AN_STEP_V("desugar_protocol_readers", desugar_protocol_readers(c));       /* attr_reader :to_h -> def to_h = @to_h */
   AN_STEP_V("desugar_fiber_prepended_init", desugar_fiber_prepended_init(c));       /* a prepended Fiber#initialize -> __spinel_init run on the new fiber */
   AN_STEP_V("desugar_handle_ivars", desugar_handle_ivars(c));               /* @x in a Fiber / Thread reopening or its mixin -> the same store */

@@ -7210,6 +7210,10 @@ static int method_noinline_sjlj(Compiler *c, Scope *s) {
    subclass's own methods check it in their prologue. */
 static int ctor_cls_id(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return cid;
+  /* (one whose method may give the object accessors of its own is of that singleton class from the start, and the
+     statement sets its bit: a boxed value holds its object's class id as it was boxed) */
+  for (int k = 0; c->n_self_attrs && k < c->nclasses; k++)
+    if (c->classes[k].sg_self == 2 && (k == cid || c->classes[k].is_singleton_of == cid + 1)) return k;
   return c->classes[cid].is_singleton_of ? c->classes[cid].is_singleton_of - 1 : cid;
 }
 
@@ -7296,15 +7300,19 @@ static int sg_parent_answers_as_object(Compiler *c, int par, const char *n) {
    object's creation). */
 static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
   const char *n = s->name;
+  /* (boxed as the parent's own, not as what the object may become: sp_sg_box_obj) */
+  const char *bx = c->classes[s->class_id].sg_self == 2 ? "(sp_box_obj)" : "sp_box_obj";
   int poly = s->ret == TY_POLY, none = s->nparams == 0, rec = c->classes[par].is_struct || c->classes[par].is_data;
   const char *bo = poly ? "sp_box_bool(" : "", *bc = poly ? ")" : "";
   if (none && (poly || s->ret == TY_STRING) && (sp_streq(n, "inspect") || sp_streq(n, "to_s"))) {
     /* the boxed dispatch on the parent's id renders it as the parent does */
-    buf_printf(out, "%ssp_poly_%s_box(sp_box_obj((void *)self, %d))%s", poly ? "" : "sp_poly_as_strbuf(", n, par, poly ? "" : ")");
+    buf_printf(out, "%ssp_poly_%s_box(%s((void *)self, %d))%s", poly ? "" : "sp_poly_as_strbuf(", n, bx, par, poly ? "" : ")");
     return 1;
   }
-  if (none && (poly || (s->ret == TY_INT && !method_ret_is_oint(s))) && sp_streq(n, "hash")) {
-    buf_printf(out, "%ssp_rbval_hash_key(sp_box_obj((void *)self, %d))%s", poly ? "sp_box_int(" : "", par, bc);
+  /* (an accessor's own `hash` may be nil, which another singleton def's int cannot) */
+  int oh = c->classes[s->class_id].sg_self == 2 && s->ret == TY_INT && method_ret_is_oint(s);
+  if (none && (poly || oh || (s->ret == TY_INT && !method_ret_is_oint(s))) && sp_streq(n, "hash")) {
+    buf_printf(out, "%ssp_rbval_hash_key(%s((void *)self, %d))%s", poly ? "sp_box_int(" : oh ? "sp_oint_of(" : "", bx, par, oh ? ")" : bc);
     return 1;
   }
   if (!poly && s->ret != TY_BOOL) return 0;
@@ -7358,6 +7366,11 @@ static void emit_cls_visible_fn(Compiler *c, Buf *b) {
     if (v != k) buf_printf(b, "  case %d: return %d;\n", k, v);
   }
   buf_puts(b, "  default: return k;\n  }\n}\n");
+  if (!c->n_self_attrs) return;
+  /* (every such struct begins with the class id and the bits: emit_class_struct) */
+  buf_puts(b, "static uint32_t *sp_sg_bits(void *o, int k){\n  struct { sp_int cls_id; uint32_t sgdefs; } *h = o;\n  switch(k){\n ");
+  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].sg_self == 2) buf_printf(b, " case %d:", k);
+  buf_puts(b, " return &h->sgdefs;\n  default: return NULL;\n  }\n}\n");
 }
 /* Does an object of the program have singleton methods (a synthesized singleton class)? */
 static int program_has_singleton_class(Compiler *c) {
@@ -15718,6 +15731,7 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
   if (ci->nsub_root > 0) buf_printf(b, "  union { %s nbase; sp_int cls_id; };\n", c->classes[ci->nsub_root - 1].c_struct);
   else buf_puts(b, "  sp_int cls_id;\n");
   if (ci->cext_layout) buf_puts(b, "  void *cext_data;\n  const rb_data_type_t *cext_type;\n");  /* runtime class tag for virtual dispatch */
+  if (sg_self_family(c, cid)) buf_puts(b, "  uint32_t _sp_sgdefs;   /* which statements gave the object accessors of its own */\n");
   /* the nil bytes of the Integer / Float ivars that can hold nil (byte i:
      ivar i is nil); sized for the whole hierarchy so the fields after it
      sit at one offset in every struct of it (class_nilbyte_count) */
@@ -15874,7 +15888,7 @@ static void emit_ivar_nil_inits_from(Compiler *c, Buf *b, ClassInfo *ci, int fro
       if (k >= 0 && ivar_has_nilbit(c, cid, i)) buf_printf(b, "%s%siv__nilb[%d] = 1%s", lead, lv, k, term);
     }
   }
-  if (sg_def_bits(c, cid)) buf_printf(b, "%s%s_sp_sgdefs = 0%s", lead, lv, term);
+  if (sg_def_bits(c, cid) || sg_self_family(c, cid)) buf_printf(b, "%s%s_sp_sgdefs = 0%s", lead, lv, term);
   for (int i = from; i < ci->nivars; i++) {
     if (!comp_ivar_on(ci, i, IVS_INST)) continue;
     const char *name = iv_c(ci->ivars[i] + 1);  /* skip leading '@', mangle to a C field */
@@ -20383,6 +20397,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {\n"
     "  if (sp_mar_user_dump(b, cls_id, p)) return 1;\n"
     "%s"
+    "%s"
     "  const sp_mar_cls *d = cls_id >= 0 && cls_id < %d ? sp_mar_tab[cls_id] : NULL;\n"
     "  if (!d) return 0;\n"
     "  char *o = (char *)p;\n"
@@ -20442,6 +20457,11 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "  return 1;\n"
     "}\n",
     c->n_cext_extensions ? "  _sp_cext_marshal_check(cls_id, p);\n" : "",
+    /* an object whose class may be given accessors by its own method: one that has some is refused, any other is
+       written as its class's */
+    c->n_self_attrs ? "  { const uint32_t *on = sp_sg_bits(p, cls_id);\n"
+                      "    if (on && *on) sp_raise_cls(\"TypeError\", \"singleton can't be dumped\");\n"
+                      "    if (on) cls_id = sp_cls_visible(cls_id); }\n" : "",
     c->nclasses > 0 ? c->nclasses : 1, anon_load,
     any_anon ? (c->has_anonymous_classes
                 ? "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_display((sp_Class){cls_id})));\n"
@@ -27050,6 +27070,7 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
   if (cplan_enum_subs_edited(c)) buf_puts(b, "  sp_enum_sub_edited = 1;\n");
   if (f->reopens_cv_builtin)      buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
   if (f->masquerade)              buf_puts(b, "  sp_cls_visible_fn = sp_cls_visible;\n");
+  if (c->n_self_attrs)            buf_puts(b, "  sp_sg_bits_fn = sp_sg_bits;\n");
   if (cplan_rt_site(c, -1))       buf_puts(b, "  sp_obj_rtclass_fn = sp_obj_rtclass;\n");
   if (g_cgp.uses_marshal) {
     buf_puts(b,
@@ -31712,6 +31733,15 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
       buf_printf(b, "SPL(\"%s\")", qname ? qname : c->classes[i].name);
     }
     buf_puts(b, "};\n");
+    /* a boxed value carries its object's class id: where the emitters name the class of the object's type, one whose
+       objects are made of the singleton class (ctor_cls_id) is boxed as of that */
+    if (c->n_self_attrs) {
+      buf_puts(b, "static inline sp_RbVal sp_sg_box_obj(void *p, int k){switch(k){");
+      for (int i = 0; i < c->nclasses; i++)
+        if (c->classes[i].sg_self == 2) buf_printf(b, "case %d:k=%d;break;", c->classes[i].is_singleton_of - 1, i);
+      buf_puts(b, "default:break;}return sp_box_obj(p,k);}\n#define sp_box_obj(p,k) sp_sg_box_obj((void *)(p),(k))\n"
+                  "#define sp_box_nullable_obj(p,k) ({void *_sgp=(void *)(p);_sgp?sp_sg_box_obj(_sgp,(k)):sp_box_nil();})\n");
+    }
     buf_printf(b, "%s", g_ext_init_name ? "" : "static ");
     buf_puts(b, "const char *sp_class_to_s(sp_Class c){");
     if (c->nclasses > 0)

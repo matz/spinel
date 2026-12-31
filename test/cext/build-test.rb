@@ -2,6 +2,44 @@ require 'tmpdir'
 require 'fileutils'
 require_relative '../../tools/cext-build'
 require 'rbconfig'
+Dir.mktmpdir('spinel-cext-mixed-') do |root|
+  File.write(File.join(root, 'spin.toml'), <<~TOML)
+    [cext.mixed]
+    init = "Init_mixed"
+    sources = ["mixed.c", "helper.cpp"]
+    cflags = ["-std=c11"]
+    require = "mixed"
+  TOML
+  File.write(File.join(root, 'mixed.c'), <<~C)
+    #include <ruby.h>
+    extern int answer(void);
+    void Init_mixed(void) {
+      rb_define_const(rb_define_module("Mixed"), "ANSWER", INT2FIX(answer()));
+    }
+  C
+  File.write(File.join(root, 'helper.cpp'), <<~CPP)
+    #include "answer.hpp"
+    template<class T> T twice(T n) { return n + n; }
+    extern "C" int answer(void) { return twice(NUMBER); }
+  CPP
+  header = File.join(root, 'answer.hpp')
+  File.write(header, "#define NUMBER 21\n")
+  recipe = CextBuild.recipes(root).fetch(0)
+  built = CextBuild.build(recipe, cache: File.join(root, 'cache'))
+  declarations = File.read(File.join(built.fetch('directory'), 'declarations.rb'))
+  raise 'C++ helper was not linked' unless declarations.include?('__cext_constant("Mixed", "ANSWER", "integer", 42,')
+  cc = ENV.fetch('CC', 'cc')
+  key = CextBuild.fingerprint(recipe, cc)
+  previous = ENV['CXX']
+  begin
+    ENV['CXX'] = CextRecord.cxx_compiler(Shellwords.split(cc)).shelljoin + ' -DMIXED=1'
+    raise 'CXX flags were not fingerprinted' if CextBuild.fingerprint(recipe, cc) == key
+  ensure
+    ENV['CXX'] = previous
+  end
+  File.write(header, "#define NUMBER 22\n")
+  raise 'C++ header was not fingerprinted' if CextBuild.fingerprint(recipe, cc) == key
+end
 # A compiler on Windows ends its -M continuations in backslash-CRLF: the
 # fingerprint still reads every header the source includes (not a file "\r").
 Dir.mktmpdir('spinel-cext-crlf-') do |root|
@@ -45,6 +83,13 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   recipe = CextBuild.recipes(root).fetch(0)
   cache = File.join(root, 'cache')
   first = CextBuild.build(recipe, cache: cache)
+  # A source glob can include a standalone build tool (rdiscount's mktags.c).
+  tool = File.join(root, 'tool.c')
+  File.write(tool, 'int main(void) { return 1; }')
+  combined = recipe.merge('sources' => [tool, source])
+  built = CextBuild.build(combined, cache: cache)
+  declarations = File.read(File.join(built.fetch('directory'), 'declarations.rb'))
+  raise 'standalone tool displaced Init_sample' unless declarations.include?('BuildSample')
   timestamp = File.mtime(first.fetch('archive'))
   second = CextBuild.build(recipe, cache: cache)
   raise 'cache hit rebuilt the extension' unless first == second && File.mtime(second.fetch('archive')) == timestamp
@@ -53,6 +98,11 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   File.write(header, "#define ANSWER 9\n")
   changed = CextBuild.build(recipe, cache: cache)
   raise 'included header did not invalidate cache' if changed == first
+  bundled = File.join(root, 'bundled')
+  libs = ['-lz', File.join(root, 'vendor.a'), '-Wl,-U,_optional_hook', '-Wl,-other']
+  CextBuild.bundle(bundled, File.join(bundled, 'out'), [changed.merge('libs' => libs, 'recipe' => recipe)])
+  line = File.read(File.join(bundled, 'sample.rb')).lines.last
+  raise "wrong bundle link inputs: #{line}" unless line.chomp == '__cext_link("out/sample.a", "z;-Wl,-U,_optional_hook")'
   mt = File.join(changed.fetch('directory'), 'extension_mt.a')
   File.delete(mt)
   CextBuild.build(recipe, cache: cache)

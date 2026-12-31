@@ -25,7 +25,7 @@ static int ub_builtin_answers(const char *nm) {
   return builtin_name_answered_any(nm) || core_method_name_any(nm) || sp_streq(nm, "define");
 }
 /* The names the BlockUse rows do not settle and that leave a block unused: the probe's pool holds no module, no
-   instance variable's name and no private method, and a String it scrubs is valid. */
+   instance variable's name and no private method. */
 static int ub_unproved_ignores(const char *nm) {
   static const char *const names[] = {
     "include", "extend", "private", "public", "protected", "module_function", "initialize_copy",
@@ -40,9 +40,9 @@ static int ub_unproved_ignores(const char *nm) {
 }
 /* Does every builtin instance method of the name leave a block unused? */
 static int ub_builtin_ignores(const char *nm) {
-  /* (a Proc's [] and === hand it to the Proc; scrub runs it on an invalid String; an exception class's exception
+  /* (a Proc's [] and === hand it to the Proc; scrub! runs it on an invalid String; an exception class's exception
      is its new) */
-  static const char *const uses[] = { "[]", "===", "scrub", "scrub!", "exception", NULL };
+  static const char *const uses[] = { "[]", "===", "scrub!", "exception", NULL };
   for (int i = 0; uses[i]; i++) if (sp_streq(nm, uses[i])) return 0;
   return ub_unproved_ignores(nm) || builtin_name_ignores_block(nm);
 }

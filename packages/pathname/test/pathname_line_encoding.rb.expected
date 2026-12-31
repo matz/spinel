@@ -1,0 +1,19 @@
+"ab"
+"ASCII-8BIT"
+"cd"
+"ASCII-8BIT"
+nil
+"ab"
+"ASCII-8BIT"
+"\n"
+"ASCII-8BIT"
+"cd"
+"ASCII-8BIT"
+"\n"
+"ASCII-8BIT"
+"ab\n"
+"ab"
+"other"
+"ASCII-8BIT"
+[97, 98, 99, 10]
+[120, 121, 122, 10]

@@ -9,7 +9,6 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "method_table_check.h"
-#include "codegen_internal.h"
 #include "value_origin.h"
 #include "value_pos.h"
 

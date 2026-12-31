@@ -1,0 +1,17 @@
+#<data D a=5>
+#<struct S a=5>
+ArgumentError: struct size differs
+#<struct S2 a=5, b={b: 1}>
+#<struct S2 a=5, b=nil>
+3
+5
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 0)
+[nil, nil]
+"a"
+#<data DD a=5>
+#<data DD a=5>
+NameError: uninitialized constant KS
+#<struct SS a=5, b=nil>
+#<struct SS a=5, b={b: 2}>
+#<struct SS a=5, b=nil>

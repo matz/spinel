@@ -34,3 +34,21 @@ p CextSymbolNames.name_of(:hello).equal?(-"hello")
 p CextSymbolNames.name_of(:"a\0b").equal?(-"a\0b")
 p CextSymbolNames.name_of(:hello).equal?(:hello.name)
 p CextSymbolNames.name_of(:"café").equal?(:"café".name)
+
+class Symbolic
+  def to_str = "alpha"
+end
+p CextSymbolNames.as_symbol(:a), CextSymbolNames.as_symbol("b")
+p CextSymbolNames.by_id(Symbolic.new), CextSymbolNames.by_id(:d)
+p CextSymbolNames.intern_string("x\0y") == :"x\0y"
+[5, nil].each do |value|
+  begin
+    CextSymbolNames.as_symbol(value)
+  rescue TypeError => e
+    p e.message
+  end
+end
+class Target
+  def answer = 42
+end
+p CextSymbolNames.call_by_name(Target.new, "answer")

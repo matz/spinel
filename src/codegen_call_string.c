@@ -1217,15 +1217,15 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     int nops = ru.nops;
     switch (ru.kind) {
     case RGU_ARRAY_EXPR: {
-      Repr uar = repr_of(c, ru.ua);
-      buf_puts(b, "sp_re_union_array(");
-      if (uar.elem == TY_STRING) { buf_puts(b, "sp_StrArray_to_poly_fmt("); emit_expr(c, ru.ua, b); buf_puts(b, ")"); }
-      else if (uar.elem == TY_POLY) emit_expr(c, ru.ua, b);
-      /* any other splatted value -- boxed, a scalar, nil, a typed array --
-         is the Array its splat makes, and each element is checked at run
-         time (a non-String, non-Regexp one raises TypeError) */
-      else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, ru.ua, b); buf_puts(b, "))"); }
-      buf_puts(b, ")");
+      if (repr_of(c, ru.ua).elem != TY_STRING) { buf_puts(b, "sp_re_union_boxed("); emit_boxed(c, ru.ua, b); buf_puts(b, ")"); return 1; }
+      buf_puts(b, "sp_re_union_array(sp_StrArray_to_poly_fmt("); emit_expr(c, ru.ua, b); buf_puts(b, "))");
+      return 1;
+    }
+    case RGU_GATHER: {
+      int ta = ++g_tmp;
+      buf_puts(b, "({");
+      emit_gather_call_args(c, ops, nops, ta, b);
+      buf_printf(b, " sp_re_union_gathered(_t%d, %d); })", ta, ru.splat);
       return 1;
     }
     case RGU_BOXED_ARG:
@@ -1576,7 +1576,15 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
-  emit_indent(g_pre, g_indent); emit_root_cstrf(g_pre, ts, "\n", "sp_strface_bc_bytes(%s)", x->rtext);
+  Buf rb = {0};
+  if (x->rt == TY_POLY) {
+    buf_puts(&rb, "sp_poly_recv_s(");
+    emit_expr(c, x->recv, &rb);
+    buf_puts(&rb, ", \"scrub\")");
+  }
+  emit_indent(g_pre, g_indent);
+  emit_root_cstrf(g_pre, ts, "\n", "sp_strface_bc_bytes(%s)", rb.p ? rb.p : x->rtext);
+  free(rb.p);
   if (argc == 1 && nt_kind(nt, argv[0]) != NK_NilNode) {
     Buf ab; memset(&ab, 0, sizeof ab); emit_boxed(c, argv[0], &ab);
     emit_indent(g_pre, g_indent);

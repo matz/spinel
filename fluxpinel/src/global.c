@@ -492,6 +492,24 @@ static int fx_gvar_stdout(sp_RbVal *out) {
   return 1;
 }
 
+/* An alias removes a slot and moves the last one. Check the name at the
+   cached index before using it. L.globals can move when it grows. */
+static FxConst *fx_gvar_cached(const pm_node_t *n, sp_sym s) {
+  int *slot = &fx_side(n)->gvar;
+  if (*slot < 0) return NULL;
+  if (*slot && *slot <= L.nglobals && L.globals[*slot - 1].name == s) return &L.globals[*slot - 1];
+  const char *name = sp_sym_to_s(s);
+  if (!((name[1] >= 'a' && name[1] <= 'z') || (name[1] >= 'A' && name[1] <= 'Z') || name[1] == '_') ||
+      FX_IS("$stdout") || FX_IS("$stderr") || FX_IS("$VERBOSE") || FX_IS("$LOAD_PATH") ||
+      FX_IS("$LOADED_FEATURES") || strcmp(fx_gvar_canon(name), name)) {
+    *slot = -1;
+    return NULL;
+  }
+  FxConst *g = fx_gvar_slot(s);
+  *slot = g ? (int)(g - L.globals) + 1 : 0;
+  return g;
+}
+
 /* The global variable nodes. */
 static sp_RbVal fx_gvar_eval(FxFrame *f, const pm_node_t *n) {
   switch (PM_NODE_TYPE(n)) {
@@ -502,7 +520,10 @@ static sp_RbVal fx_gvar_eval(FxFrame *f, const pm_node_t *n) {
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
-    fx_gvar_set(sp_sym_to_s(fx_sym(w->name)), v);
+    sp_sym s = fx_sym(w->name);
+    FxConst *g = fx_gvar_cached(n, s);
+    if (g) g->value = v;
+    else fx_gvar_set(sp_sym_to_s(s), v);
     return v;
   }
   case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {
@@ -747,6 +768,8 @@ static void fx_global_init(void) {
   /* Enumerator::Chain: lib/fluxpinel/chain.rb of Fluxpinel. The chain of
      the runtime reads its sources to the end when it is made. */
   fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Chain"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/chain.rb"));
+  fx_autoload_builtin(L.object, sp_sym_intern("TracePoint"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/trace_point.rb"));
+  fx_autoload_builtin(L.object, sp_sym_intern("ErrorHighlight"), fx_dir_path(FX_LIB_DIR, "/error_highlight.rb"));
   /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
   fx_autoload_builtin(L.object, sp_sym_intern("Warning"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/warning.rb"));
   /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */

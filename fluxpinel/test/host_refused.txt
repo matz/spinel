@@ -1,8 +1,12 @@
 # The tests of test/m2 and test/m3 that redefine a method of a builtin class
 # or value, or a function of Kernel. The host build has compiled code, so
 # the definition is an error there (test/run.rb --refused).
+addrinfo_getaddrinfo_new
 alias_kernel_function
 array_brackets
+array_cycle_count
+array_each_index_size
+array_uniq_keys
 autoload_kernel_require
 autoload_prepend_require
 autoload_provided_no_hook
@@ -11,6 +15,7 @@ blockless_each_with_object
 builtin_dup_initialize_copy
 builtin_extend_override
 builtin_ignores_block
+builtin_inequality
 builtin_method_super
 builtin_subclass_inspect
 class_clone
@@ -21,14 +26,17 @@ class_sort_undef_class
 comparable_clamp_order
 const_missing
 defined_super_private
+each_byte_mutation
 enum_stream_aliased_helpers
 enum_stream_own_array_methods
 extend_no_receiver_undefined
+fast_array_ends
 fast_calls
 fast_calls_reopen
 gem_deprecate
 hash_subclass_each
 ignored_block_dup_super
+index_op_single
 instance_eval_undef_alias
 integer_successor
 kernel_drops_block
@@ -54,9 +62,12 @@ singleton_object
 slice_enumerator
 stdout_writer
 stdout_writer_fixes
+string_append_backtrace
 string_byteindex_regexp
+string_order_override
 string_strip_bang_block
 super_object_hash
+symbol_block_dispatch
 time_compare_object
 time_copy_fresh
 time_copy_hooks

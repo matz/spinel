@@ -5055,7 +5055,10 @@ static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const cha
     if (i < 64 && (w->seen_rows & (1ULL << i))) continue;
     if (drop < 0) drop = sp_pm_kwsplat_may_drop(c, w->defined);
     /* (by its shape alone: a file read later may require the library the row asks for, so sp_graph_boot decides) */
-    if (sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
+    /* (`t.index(*a, &b)` is split by the list's length, an empty one the block's form: enum_block_alone) */
+    int alone = r->family == LR_INDEX_BLOCK && c->block && c->arguments && c->arguments->arguments.size == 1 &&
+                PM_NODE_TYPE(c->arguments->arguments.nodes[0]) == PM_SPLAT_NODE;
+    if (alone || sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
       if (i < 64) w->seen_rows |= 1ULL << i;
       sp_names_add(w->s, sp_names_target_tag(r->target), r->target, strlen(r->target));
     }

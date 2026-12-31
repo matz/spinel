@@ -1,0 +1,10 @@
+true
+:c
+true
+[:new, 2]
+true
+[:new, 1]
+P
+-1
+:c
+NoMethodError

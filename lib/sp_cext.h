@@ -6,16 +6,21 @@
 #include "sp_proc.h"
 sp_RbVal sp_cext_object_class(sp_RbVal);
 int sp_cext_frozen(sp_RbVal);
+int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
 void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
 int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
+sp_RbVal sp_cext_hash_fetch(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_hash_delete(sp_RbVal, sp_RbVal);
 void sp_cext_hash_empty(sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
+void sp_cext_hash_set_default(sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
+sp_RbVal sp_cext_double_to_integer(double);
 /* How NUM2LONG and its kin convert a Rational and a Complex: by the builtin's to_int, by the program's own, sent through
    its stub, not at all where the program undefines it (a TypeError), or, where the compiler cannot send the program's, with
    a NotImplementedError. The generated setup sets it. */
@@ -27,9 +32,20 @@ int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
 void sp_cext_hidden_set(sp_RbVal, sp_sym, sp_RbVal);
 sp_RbVal sp_cext_freeze(sp_RbVal);
+sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
+void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
+sp_int sp_cext_ary_len(sp_RbVal);
+sp_RbVal sp_cext_ary_get(sp_RbVal, sp_int);
 sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
+sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
+sp_RbVal sp_cext_rational(sp_RbVal, sp_RbVal);
 double sp_cext_num2dbl(sp_RbVal);
-int sp_cext_integer_pack(sp_RbVal, void *, size_t, size_t);
+sp_RbVal sp_cext_rational_num(sp_RbVal);
+sp_RbVal sp_cext_rational_den(sp_RbVal);
+sp_RbVal sp_cext_complex_real(sp_RbVal);
+sp_RbVal sp_cext_complex_imag(sp_RbVal);
+int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
+const char *sp_cext_encoding_name(sp_RbVal);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);
@@ -56,6 +72,7 @@ int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
 extern SP_TLS void *sp_cext_current_block;
+void sp_cext_yield_last(sp_Proc *, int);
 extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
@@ -63,8 +80,12 @@ extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const s
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
+extern sp_Class (*sp_cext_superclass_fn)(sp_Class);
+extern sp_PolyArray *(*sp_cext_ancestors_fn)(sp_Class);
 extern void *(*sp_cext_class_alloc_fn)(int);
+const char *sp_cext_builtin_name(const char *);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
+extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
@@ -75,6 +96,8 @@ extern void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
 VALUE sp_cext_value(sp_RbVal value);
 sp_RbVal sp_cext_rbval(VALUE value);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
+/* Restore depth but leave handles pinned for the enclosing C call. */
+#define SP_CEXT_KEEP_PINS ((size_t)-1)
 typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; } sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
 void sp_cext_arena_context_load(const sp_cext_arena_context *);

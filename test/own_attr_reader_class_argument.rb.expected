@@ -1,0 +1,5 @@
+"a"
+2
+{a: String, b: Integer}
+4
+[Float]

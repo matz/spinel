@@ -137,18 +137,19 @@ mz = MySizedQueue.new(1); mz << 1
   [:div_bigf, DivOnly.new([1.2345678901234567e19, 0])],
   [:div_big, DivOnly.new([2**100, 0])],
 ].each do |name, d|
-  check("sleep #{name}") { sleep(d) }
+  # (sleep answers the seconds of the clock it crossed, so 0.001 may answer 1)
+  check("sleep #{name}") { sleep(d) <= 1 }
   check("select #{name}") { IO.select([r], nil, nil, d) }
   check("wait_r #{name}") { r.wait_readable(d) }
   check("wait_w #{name}") { w.wait_writable(d) ? 1 : 0 }
   check("wait #{name}") { r.wait(d) }
   check("sock #{name}") { srv.wait_readable(d) }
-  check("msleep #{name}") { m.synchronize { m.sleep(d) } }
+  check("msleep #{name}") { m.synchronize { m.sleep(d) } <= 1 }
   check("cv #{name}") { m.synchronize { cv.wait(m, d) } ? 1 : 0 }
 end
 
 # Subclass mutex + MonitorMixin::ConditionVariable + TCPSocket connect_timeout
-check("my_msleep") { mm.synchronize { mm.sleep(DivMiss.new(0.001)) } }
+check("my_msleep") { mm.synchronize { mm.sleep(DivMiss.new(0.001)) } <= 1 }
 check("my_cv") { mm.synchronize { cv.wait(mm, DivMiss.new(0.001)) } }
 mon = Monitor.new
 mcv = mon.new_cond

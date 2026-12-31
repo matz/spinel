@@ -5,10 +5,10 @@ static VALUE limits(VALUE self) {
                                 rb_uint2inum((uintptr_t)INTPTR_MAX + 1), rb_uint2inum(UINTPTR_MAX));
 }
 static VALUE number(VALUE self, VALUE n) {
-    return rb_int2inum((intptr_t)NUM2LL(n));
+    return rb_int_new((intptr_t)NUM2LL(n));
 }
 static VALUE positive(VALUE self, VALUE n) {
-    return rb_uint2inum((uintptr_t)NUM2ULL(n));
+    return rb_uint_new((uintptr_t)NUM2ULL(n));
 }
 void Init_ptrnum(void) {
     VALUE m = rb_define_module("PtrNum");

@@ -1641,6 +1641,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   /* to_a on a runtime builtin hash/array: pair-array via the boxed
      converter (#3278) */
   if (is_poly_to_a) {
+    const char *view = nt_str(nt, id, "enum_yield_view");
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
                   " || sp_poly_is_array_kind(_t%d.cls_id)",
@@ -1657,6 +1658,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       if (program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(_t%d) < 0", tv);
       buf_printf(b, " ? _t%d : sp_box_poly_array(sp_enum_items_from(_t%d))", tv, tv);
     }
+    /* (the hop of a map and its kin reads each step as its block binds it, as the call without a dispatch does,
+       emit_poly0_to_a) */
+    else if (view) buf_printf(b, "sp_poly_to_a_yielded(_t%d, %d)", tv, !sp_streq(view, "first"));
     else buf_printf(b, "sp_poly_to_a_arr(_t%d)", tv);
     buf_puts(b, "; }\nelse ");
     /* an Enumerator materializes through its own reader (#3624) */
@@ -1664,6 +1668,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
                tv, tv, tr);
     if (ret == TY_POLY)
       buf_printf(b, "sp_box_poly_array(sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p))", tv);
+    else if (view)
+      buf_printf(b, "sp_Enumerator_to_a_yielded((sp_Enumerator *)_t%d.v.p, %d)", tv, !sp_streq(view, "first"));
     else buf_printf(b, "sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p)", tv);
     buf_puts(b, "; }\nelse ");
   }
@@ -2498,7 +2504,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     case D0_DISPLAY:
       if (nt_ref(nt, id, "block") < 0) {
         if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_D_DISPLAY, -1, TY_UNKNOWN, PC_SAME);
-        buf_printf(b, " default: fputs(sp_poly_to_s(_t%d), stdout);", tv);
+        buf_printf(b, " default: sp_print_str_bin(sp_poly_to_s(_t%d));", tv);
         if (ret == TY_POLY) buf_printf(b, " _t%d = sp_box_nil();", tr);
         buf_puts(b, " break;");
         obj_default_done = 1;

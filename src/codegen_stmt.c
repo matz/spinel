@@ -16765,6 +16765,9 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
        transfer bypasses the restore and replaces the pending unwind. */
     emit_indent(b, indent);
     buf_printf(b, "sp_unwind_state _uw%d = sp_unwind_pause(); SP_GC_ROOT_RBVAL(_uw%d.value);\n", eid, eid);
+    /* A handler in the ensure can reuse the slot holding the raise's message. */
+    emit_indent(b, indent);
+    emit_root_cstrf(b, ++g_tmp, "\n", "_excmsg%d", eid);
     /* an exception raised from inside this ensure takes the one unwinding
        through it as its cause (#3745) */
     emit_indent(b, indent);
@@ -23522,6 +23525,16 @@ static int emit_special_gvar_write_stmt(Compiler *c, int id, Buf *b, int indent,
   }
   const char *gn = nt_str(nt, id, "name");
   if (!gn) return 0;
+  /* `$. = n` sets the number the next read of $. answers (until a reader
+     takes another line), and ARGF's count, which Kernel#gets goes on from,
+     as CRuby's does */
+  if (nt_name_is(nt, id, SYM_GVAR_LINENO)) {
+    emit_indent(b, indent);
+    buf_puts(b, "sp_set_last_lineno(");
+    if (v >= 0) emit_int_expr(c, v, b); else buf_puts(b, "0");
+    buf_puts(b, ");\n");
+    return 1;
+  }
   if (sp_streq(gn, "$-i")) {
     TyKind vt = v >= 0 ? repr_of(c, v).as_ty : TY_UNKNOWN;
     emit_indent(b, indent);

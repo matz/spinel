@@ -131,9 +131,7 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (argc == 1) h->default_v = argv[0];
   if (blk) {
     if (argc) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
-    FxBlock b = *blk;
-    b.site = NULL;
-    sp_RbVal p = fx_block_proc(&b);
+    sp_RbVal p = fx_block_proc(blk);
     /* h can be old after the allocation of p */
     sp_gc_wb(h);
     h->dproc = fx_hash_dproc;

@@ -1388,7 +1388,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
     if (b->lambda) { L.ctl = FX_CTL_NONE; return L.ctl_val; }
     /* the call that a break leaves is in the home scope, and it runs:
        a block that a Proc keeps can run after its call has returned */
-    if (!b->site || !live || b->fs->tr[b->depth].call != b->call) {
+    if (!b->site || !live || b->fs != fx_fs() || b->fs->tr[b->depth].call != b->call) {
       L.ctl = FX_CTL_NONE;
       sp_raise_cls("LocalJumpError", "break from proc-closure");
     }
@@ -2688,6 +2688,16 @@ static sp_RbVal fx_frame_locals(FxFrame *f) {
   return sp_box_poly_array(a);
 }
 
+/* A literal at this call belongs to the caller, below the builtin frames.
+   A block passed on by & or ... belongs to an earlier call. */
+static int fx_block_written(const FxBlock *blk) {
+  if (!blk->node || blk->proc) return 0;
+  const FxFrameStack *s = fx_fs();
+  int d = s->depth - 1;
+  while (d >= 0 && s->tr[d].kind == FX_TR_BUILTIN) d--;
+  return d >= 0 && blk->fs == s && s->serial[d] == blk->serial;
+}
+
 /* The Kernel methods that take the block of the call. Answers 1 and sets
    *out when it handles the call. */
 static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -2750,16 +2760,16 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
   if (!blk && argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda")))
     sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
   if (!blk) return 0;
-  if (argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda"))) {
-    /* a break in the Proc of a literal has no call to end */
-    if (blk->node && !blk->proc) {
-      FxBlock l = *blk;
-      l.lambda = name[0] == 'l';
-      l.site = NULL;
-      *out = fx_block_proc(&l);
-    } else {
-      *out = fx_block_proc(blk);
-    }
+  if (argc == 0 && !strcmp(name, "proc")) {
+    *out = fx_block_proc(blk);
+    return 1;
+  }
+  if (argc == 0 && !strcmp(name, "lambda")) {
+    if (!blk->lambda && !fx_block_written(blk))
+      sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+    FxBlock l = *blk;
+    l.lambda = 1;
+    *out = fx_block_proc(&l);
     return 1;
   }
   if (argc == 0 && !strcmp(name, "loop")) {
@@ -3234,9 +3244,6 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
        loop and catch, define_singleton_method, and send and its kin */
     if (blk && fx_kernel_drops_block(name)) blk = NULL;
     if (blk && fx_super_has(f, name)) {
-      /* lambda takes a block written at the call alone: a block handed on, by &blk or a bare super, is none */
-      if (!strcmp(name, "lambda") && !(bnode && PM_NODE_TYPE(bnode) == PM_BLOCK_NODE))
-        sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
       if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send")))
         return fx_send_v(f->self, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
       if (fx_iter(f->self, name, argc, argv, blk, &out) || fx_eval_block(f->self, name, argc, argv, blk, &out) ||

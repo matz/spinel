@@ -36960,6 +36960,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_math_runtime_vis", desugar_math_runtime_vis(c));
   AN_STEP_V("desugar_class_eval_undefined_guards", desugar_class_eval_undefined_guards(c));
   AN_STEP_V("desugar_inherited_new_words", desugar_inherited_new_words(c));  /* class Hash; public_class_method :new if c -> a flag each Hash.new asks */
+  AN_STEP_V("desugar_clone_rest", desugar_clone_rest(c));   /* def clone(*a, **kw) = super(*a, **kw) -> def clone(**kw) = super(**kw) */
   AN_STEP_V("desugar_outside_removals", desugar_outside_removals(c));   /* K.undef_method :m, K.class_eval { undef_method :m } -> class K; undef_method :m; end */
   AN_STEP_V("desugar_removals_over_enumerable", desugar_removals_over_enumerable(c));   /* remove_method :sum, Enumerable's behind it -> remove_method :sum; def sum(*a, &b) = super */
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));

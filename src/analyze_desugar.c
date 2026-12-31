@@ -94420,6 +94420,96 @@ static void feat_ck_name_forward(Compiler *c, int d) {
   comp_stamp_scope_from(c, base, nt_ref(nt, d, "body"));
   for (int i = base; i < nt->count; i++) nt_copy_loc(nt, i, d);
 }
+/* Under node: is every use of the rest parameter `rest` (NULL: an anonymous one), or of `...`, an argument of a super? */
+static int clone_rest_for_super(const NodeTable *nt, int node, const char *rest, int in_super) {
+  if (node < 0) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_class_mod_def_kind(k)) return 1;
+  if (k == NK_ForwardingArgumentsNode || (k == NK_SplatNode && nt_ref(nt, node, "expression") < 0)) return in_super;
+  if (k == NK_SplatNode && in_super && nt_kind(nt, nt_ref(nt, node, "expression")) == NK_LocalVariableReadNode) return 1;
+  if (rest && (k == NK_LocalVariableReadNode || nt_is_lvar_write_kind(k)) && sp_streq(nt_str(nt, node, "name"), rest)) return 0;
+  int ch, args = k == NK_SuperNode ? nt_ref(nt, node, "arguments") : -1;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!clone_rest_for_super(nt, ch, rest, (ch >= 0 && ch == args) || (in_super && k == NK_ArgumentsNode && (nt_kind(nt, ch) == NK_SplatNode || nt_kind(nt, ch) == NK_ForwardingArgumentsNode))))
+      return 0;
+  return 1;
+}
+/* ...the splats of it taken out of each super's arguments */
+static void clone_rest_drop(NodeTable *nt, int node, const char *rest) {
+  if (node < 0 || nt_is_class_mod_def_kind(nt_kind(nt, node))) return;
+  int an = 0, args = nt_kind(nt, node) == NK_SuperNode ? nt_ref(nt, node, "arguments") : -1;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  for (int i = an - 1; i >= 0; i--) {
+    int x = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+    if (nt_kind(nt, av[i]) != NK_SplatNode || (x >= 0 && (!rest || !sp_streq(nt_str(nt, x, "name"), rest)))) continue;
+    nt_arr_splice(nt, args, "arguments", i, 1, NULL, 0);
+    av = nt_arr(nt, args, "arguments", &an);
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) clone_rest_drop(nt, ch, rest);
+}
+/* The `...` of def clone, d, and of each super under it, as a `**` parameter: the super's block is dropped, which
+   Object#clone does not call. 0 where the body has the parameter's name. */
+static void clone_forward_supers(Compiler *c, int node, const char *text) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (node < 0 || nt_is_class_mod_def_kind(nt_kind(nt, node))) return;
+  int an = 0, args = nt_kind(nt, node) == NK_SuperNode ? nt_ref(nt, node, "arguments") : -1, tn = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (an && nt_kind(nt, av[an - 1]) == NK_ForwardingArgumentsNode) {
+    NodeTable *tmp = sp_parse_snippet(text);
+    int def = comp_import_subtree(c, tmp, nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &tn)[0]);
+    nt_free(tmp);
+    int sup = nt_arr(nt, nt_ref(nt, def, "body"), "body", &tn)[0], n = 0;
+    const int *v = nt_arr(nt, nt_ref(nt, sup, "arguments"), "arguments", &n);
+    nt_arr_splice(nt, args, "arguments", an - 1, 1, v, n);
+    nt_node_set_ref(nt, node, "block", -1);
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) clone_forward_supers(c, ch, text);
+}
+static int clone_name_forward(Compiler *c, int d) {
+  static const char text[] = "def m(**clone_keywords)\nsuper(**clone_keywords)\nend\n";
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, tn = 0, body = nt_ref(nt, d, "body");
+  if (!clone_rest_for_super(nt, body, "clone_keywords", 0)) return 0;
+  NodeTable *tmp = sp_parse_snippet(text);
+  int def = comp_import_subtree(c, tmp, nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &tn)[0]);
+  nt_free(tmp);
+  nt_node_set_ref(nt, nt_ref(nt, d, "parameters"), "keyword_rest", nt_ref(nt, nt_ref(nt, def, "parameters"), "keyword_rest"));
+  clone_forward_supers(c, body, text);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, body >= 0 ? body : d);
+  for (int i = base; i < nt->count; i++) nt_copy_loc(nt, i, d);
+  return 1;
+}
+/* `def clone(*a, **kw) = super(*a, **kw)`, or with `(...)`: Object#clone takes no positional argument, so the method
+   that only hands them on takes none itself, and a call that passes one raises the ArgumentError the super would. Where
+   every clone of the program's takes none of its own, and nothing reads a method's parameters. */
+int desugar_clone_rest(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int some = 0, changed = 0, n0 = nt->count;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!is_clone_name(nt_str(nt, d, "name"))) continue;
+    int pn = nt_ref(nt, d, "parameters"), n = 0;
+    static const char *const own[] = { "requireds", "optionals", "posts" };
+    for (int i = 0; pn >= 0 && i < 3; i++) { nt_arr(nt, pn, own[i], &n); if (n) return 0; }
+    some |= nt_ref(nt, d, "receiver") < 0 && pn >= 0 && nt_ref(nt, pn, "keyword_rest") >= 0;
+  }
+  if (!some) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (sp_streq(nt_str(nt, id, "name"), "parameters")) return 0;
+  for (int d = 0; d < n0; d++) {
+    if (nt_kind(nt, d) != NK_DefNode || !is_clone_name(nt_str(nt, d, "name")) || nt_ref(nt, d, "receiver") >= 0) continue;
+    int pn = nt_ref(nt, d, "parameters"), kr = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1, rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
+    int fwd = kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode;
+    if (!fwd && (kr < 0 || nt_kind(nt, kr) != NK_KeywordRestParameterNode || rest < 0 || nt_kind(nt, rest) != NK_RestParameterNode)) continue;
+    if (!clone_rest_for_super(nt, nt_ref(nt, d, "body"), rest >= 0 ? nt_str(nt, rest, "name") : NULL, 0)) continue;
+    if (fwd && !clone_name_forward(c, d)) continue;
+    clone_rest_drop(nt, nt_ref(nt, d, "body"), rest >= 0 ? nt_str(nt, rest, "name") : NULL);
+    nt_node_set_ref(nt, pn, "rest", -1);
+    changed = 1;
+  }
+  return changed;
+}
 /* Is node r `K.new`, an object that is no class or module? It needs no check, and stays the receiver the
    call is typed by */
 static int feat_ck_instance(const NodeTable *nt, int r) {

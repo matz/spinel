@@ -34,7 +34,7 @@ static sp_RbVal fx_re_box(mrb_regexp_pattern *p) {
 /* A runtime string as a new String value, or nil for NULL. */
 static sp_RbVal fx_re_str(const char *s) {
   SP_GC_ROOT_STR(s);
-  return s ? fx_new_string((const uint8_t *)s, sp_str_byte_len(s)) : sp_box_nil();
+  return s ? fx_new_string_like(s, (const uint8_t *)s, sp_str_byte_len(s)) : sp_box_nil();
 }
 
 static sp_RbVal fx_re_md(sp_MatchData *m) {
@@ -1018,8 +1018,8 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       SP_GC_ROOT(m);
       if (!m) {
         sp_PolyArray_push(a, fx_re_str(s));
-        sp_PolyArray_push(a, fx_re_str(""));
-        sp_PolyArray_push(a, fx_re_str(""));
+        sp_PolyArray_push(a, fx_new_string_like(s, (const uint8_t *)s, 0));
+        sp_PolyArray_push(a, fx_new_string_like(s, (const uint8_t *)s, 0));
       } else {
         sp_PolyArray_push(a, fx_re_str(sp_MatchData_pre_match(m)));
         sp_PolyArray_push(a, fx_re_str(sp_MatchData_aref(m, 0)));

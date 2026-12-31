@@ -1129,10 +1129,9 @@ static int sd_cls_round(Compiler *c) {
         if (sp_streq(nm, "instance_variable_set") && argc >= 2) {
           if (!g_sd.cls_iv_any) { g_sd.cls_iv_any = 1; changed = 1; }
         }
-        else if (l > 1 && nm[l - 1] == '=' && argc >= 1 && l < 250) {
-          char iv[256];
-          snprintf(iv, sizeof iv, "@%.*s", (int)(l - 1), nm);
-          if (sd_cls_ivar(iv)) break;
+        else if (l > 1 && nm[l - 1] == '=' && argc >= 1) {
+          const char *iv = ivar_name_of(name_keep(nm, l - 1));
+          if (!iv || sd_cls_ivar(iv)) break;
           int def = sd_def_of(c, x);
           for (int a = 0; a < argc; a++)
             if (sd_cls_val(c, argv[a], def)) { sd_or(&g_sd.cls_iv, iv, 1); changed = 1; break; }

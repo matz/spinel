@@ -12021,6 +12021,8 @@ int brk_wrapper_light(Compiler *c, int id) {
        and lowered forms call it as a proc, whose break is a throw */
     Scope *m = &c->scopes[call_user_yield_mi(c, id)];
     if (scope_yields_by_proc(m) || !m->yields) return 0;
+    /* (nor one whose super hands the block on to a method that keeps it: the proc made of it throws) */
+    if (a_block_is_lifted(c, id)) return 0;
     return m->body >= 0 && brk_block_direct_only(c, nt, m->body, 0);
   }
   /* any other method of the program's (the entry a reopened builtin's versions share) takes the block as a proc */

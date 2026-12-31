@@ -39656,6 +39656,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
          concretely, so this second stage widens only what really is open. */
       if (g_infer_optimistic) {
         g_infer_optimistic = 0; comp_touch_global();   /* (a mode inference reads) */
+        cmr_opt_turn(c, fp_opt);
         /* settled, and on the last round the cap allows: the second stage
            still has its round to run */
         if (iter + 1 == rc.cap) rc.cap++;

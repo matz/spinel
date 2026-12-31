@@ -2752,6 +2752,7 @@ void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept throug
 int psb_no_hold(Compiler *c);    /* and whether each still holds */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
+void cmr_opt_turn(Compiler *c, int opt);
 void cmr_opt_drop_typed(Compiler *c);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);

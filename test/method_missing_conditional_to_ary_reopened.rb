@@ -27,7 +27,20 @@ class Under
   end
 end
 
-[Direct, Under].each do |k|
+class Named
+  def method_missing(name, *args) = name == :to_ary ? [6, 7] : super
+  def respond_to_missing?(name, priv = false) = name == :to_ary || super
+end
+
+Also = Named
+class Also
+  if ARGV.size > 0
+    def method_missing(name, *args) = super
+    def respond_to_missing?(name, priv = false) = super
+  end
+end
+
+[Direct, Under, Named].each do |k|
   a, b = k.new
   p a, b
   p [k.new, 5].flatten

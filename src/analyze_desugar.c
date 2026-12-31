@@ -58986,12 +58986,16 @@ static int mta_body_hook(const NodeTable *nt, int m) {
   }
   return 0;
 }
-/* May an object of class id's have a method_missing from elsewhere: a superclass's, a module's, or that of another
-   `class` of its name (whatever that one is nested in)? */
+/* May an object of class id's have a method_missing from elsewhere: a superclass's, a module's, that of another
+   `class` of its name (whatever that one is nested in), or of a class a constant write or const_set gives the name? */
 static int mta_hook_elsewhere(const NodeTable *nt, int id) {
   int cp = nt_ref(nt, id, "constant_path");
   const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
   if (!nm || class_def_super(nt, id) >= 0) return 1;
+  for (int w = 0, v; w < nt->count; w++) {
+    const char *wn = mta_alias_of(nt, w, &v);
+    if (wn && sp_streq(wn, nm)) return 1;
+  }
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) if (mta_body_hook(nt, m)) return 1;
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
     int kp = k == id ? -1 : nt_ref(nt, k, "constant_path");

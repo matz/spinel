@@ -10404,12 +10404,17 @@ int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root) {
 }
 
 /* See codegen_internal.h. */
-int hold_and_bind_pre(Compiler *c, int node, int root) {
-  Repr r = repr_of(c, node);
+HeldOperand hold_for_binding_pre(Compiler *c, int node, Repr r, int root) {
   int t = hold_operand_pre_repr(c, node, r, ++g_tmp, root);
-  TyKind ty = r.as_ty;
-  ran_first_bind_o(node, t, repr_storage_is_handle(ty) ? t : -1, r.kind == RK_OPT && oint_kind(ty));
-  return t;
+  return (HeldOperand){ t, repr_storage_is_handle(r.as_ty) ? t : -1, r.kind == RK_OPT && oint_kind(r.as_ty) };
+}
+int bind_held_operand(int node, HeldOperand held) {
+  return ran_first_bind_o(node, held.temp, held.handle, held.optional);
+}
+int hold_and_bind_pre(Compiler *c, int node, int root) {
+  HeldOperand held = hold_for_binding_pre(c, node, repr_of(c, node), root);
+  bind_held_operand(node, held);
+  return held.temp;
 }
 
 /* The walk of read_rebound_by and read_code_rebound_by. `bound`: a node

@@ -1764,7 +1764,12 @@ int hold_string_handle(Compiler *c, int node, Buf *b);
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
 /* hold_operand_pre using the node's Repr directly (preserving RK_OPT / RK_BOXED). */
 int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
-/* hold_operand_pre_repr and bind the temp to `node` (optional for RK_OPT). */
+/* Hold in evaluation order. The binding can wait until all sibling
+   operands have run, without losing the handle or optional representation. */
+typedef struct { int temp, handle, optional; } HeldOperand;
+HeldOperand hold_for_binding_pre(Compiler *c, int node, Repr r, int root);
+int bind_held_operand(int node, HeldOperand held);
+/* Hold the operand and immediately bind it to its node. */
 int hold_and_bind_pre(Compiler *c, int node, int root);
 /* Parameter dependencies or observable effects require ordered bindings. */
 int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L);

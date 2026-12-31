@@ -17624,20 +17624,44 @@ static int vis_stage_operands(Compiler *c, int id, Buf *out, int share_args) {
   int sv_argov = g_argov.n;
   Buf pre = {0};
   CgPre sv_p = cg_pre_enter(&pre, g_indent);
-  for (int i = 0; i < n; i++)
-    if (view_slot_for(ops[i]) >= 0) continue;
-    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) {
-      hold_and_bind_pre(c, ops[i], 1);
-      if (spread[i]) emit_splat_copy(c, ops[i], sv_argov);
+  /* Hold values in Ruby order, but publish the bindings only for the
+     dispatch arms. Otherwise a nested argument inherits the bindings of
+     every enclosing call and can exhaust an unrelated emitter's budget. */
+  /* No binding for a zero temp, a nil read for an effect-only operand. */
+  HeldOperand held[MAX_ARG_OVERRIDE] = {0};
+  for (int i = 0; i < n; i++) {
+    int node = ops[i];
+    if (view_slot_for(node) >= 0) continue;
+    int seen = 0;
+    for (int j = 0; j < i; j++) if (ops[j] == node) { seen = 1; break; }
+    if (seen) continue;
+    Repr r = repr_of(c, node);
+    if (!ty_is_nil_void_or_unknown(r.as_ty)) {
+      held[i] = hold_for_binding_pre(c, node, r, 1);
+      if (spread[i]) {
+        /* Snapshot the splat before a later operand can mutate it. */
+        int slot = bind_held_operand(node, held[i]);
+        emit_splat_copy(c, node, slot);
+        spread[i] = view_copied(node);
+        view_unbind(slot);
+      }
     }
-    else if (vis_operand_may_run(c, ops[i])) {   /* (no value to hold: run it, and read nil after) */
+    else if (vis_operand_may_run(c, node)) {
       Buf e = {0};
-      emit_expr(c, ops[i], &e);
+      emit_expr(c, node, &e);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "(void)(%s);\n", e.p ? e.p : "0");
       free(e.p);
-      view_bind(ops[i], "0");
+      held[i].temp = -1;
     }
+  }
+  for (int i = 0; i < n; i++) {
+    if (held[i].temp < 0) view_bind(ops[i], "0");
+    else if (held[i].temp > 0) {
+      bind_held_operand(ops[i], held[i]);
+      if (spread[i]) view_mark_copied(ops[i], sv_argov);
+    }
+  }
   cg_pre_leave(sv_p);
   buf_drain_to(&pre, out);
   return sv_argov;

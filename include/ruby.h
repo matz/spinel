@@ -128,6 +128,7 @@ typedef pid_t rb_pid_t;
 #define RUBY_Qtrue Qtrue
 #define RUBY_Qundef Qundef
 #define USE_FLONUM 0
+#define RUBY_INTEGER_UNIFICATION 1
 #define RUBY_FIXNUM_FLAG ((VALUE)1)
 #define RUBY_SYMBOL_FLAG ((VALUE)0x0c)
 #define RUBY_SPECIAL_SHIFT 8

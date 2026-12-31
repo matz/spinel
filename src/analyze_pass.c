@@ -1899,6 +1899,8 @@ static int held_index_key(Compiler *c, int x) {
   return v;
 }
 
+static int mixed_array_results(Compiler *c, int mi);
+
 /* The element type a splice RHS (`a[s,l] = rhs` / `a[range] = rhs`) would
    contribute to the receiver: a typed array source contributes its element
    type; a poly array -- or nil, which only a poly array can hold --
@@ -1919,6 +1921,11 @@ static TyKind splice_incoming_elem(Compiler *c, int id, int rhs) {
       TyKind r = (TyKind)c->scopes[mi].ret;
       if (r == TY_POLY_ARRAY) return TY_POLY_ARRAY;
       if (ty_is_array(r)) return ty_array_elem(r);
+      /* A literal can choose mixed storage at construction. A parameter
+         or alias must keep the caller's representation. */
+      if (r == TY_POLY && is_concat_name(nt_str(c->nt, id, "name")) &&
+          nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_ArrayNode && mixed_array_results(c, mi))
+        return TY_POLY_ARRAY;
       return TY_UNKNOWN;
     }
     return t;
@@ -17756,6 +17763,21 @@ static const struct MethodLeavesEntry *comp_method_leaves_entry(Compiler *c, int
   }
   e->gen = c->method_leaves.gen;
   return e;
+}
+
+/* A boxed to_ary can select arrays of different element kinds.
+   Non-array answers raise in concat and supply no element evidence. */
+static int mixed_array_results(Compiler *c, int mi) {
+  const struct MethodLeavesEntry *v = comp_method_leaves_entry(c, mi);
+  if (!v || v->failed) return 0;
+  TyKind first = TY_UNKNOWN;
+  for (int i = 0; i < v->n; i++) {
+    TyKind a = comp_ntype(c, v->leaves[i]);
+    if (!ty_is_array(a)) continue;
+    if (a == TY_POLY_ARRAY || (first != TY_UNKNOWN && first != a)) return 1;
+    first = a;
+  }
+  return 0;
 }
 
 int method_returns_node(Compiler *c, int mi, int id) {

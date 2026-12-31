@@ -18624,6 +18624,10 @@ static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
   if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) return 1;
   /* (the walk of builtins/enumerable.rb takes self for its receiver) */
   if (enum_stream_builtin_walk(c, id, ocid)) return demr_attach_self_recv(c, nt, id);
+  /* (a walk that answers its receiver takes self for it, and the redirect below keeps it for the call's value) */
+  if (!esup && nt_ref(nt, id, "block") >= 0 &&
+      (is_each_window(nm) || str_in(qn, (const char *const[]){ "each_with_index", "each_entry", "reverse_each", NULL })))
+    return demr_attach_self_recv(c, nt, id);
   int selfn = nt_new_node(nt, "SelfNode");
   int wrap = nt_new_node(nt, "CallNode");
   if (selfn < 0 || wrap < 0) return 0;
@@ -39140,6 +39144,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
   FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
   FP_MUT(undo_enum_direct_calls, ANPF_NONE),  /* __enum_m(x, a) { } -> x.m(a) { }, x boxed since */
+  FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self, ahead of the pass that gives an Enumerable call its self */
   FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
   FP_TREE(give_native_self_calls_a_receiver),  /* native class: implicit self -> self.m */
   FP_TREE(give_exception_self_calls_a_receiver),  /* exception class: message on implicit self -> self.message */
@@ -39196,7 +39201,6 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_open_block_ensure, ANPF_NONE),  /* File.open { } / Dir.open { } close on every exit */
   FP_MUT(desugar_dir_surface, ANPF_NONE),  /* Dir.foreach{} -> entries.each{}, chdir{} splice, ... */           /* C.class_eval { v } -> (->(){v}).call */
   FP_MUT(desugar_enumerable_chain, ANPF_NONE),  /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
-  FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self */
   FP_MUT(desugar_public_send_recv, ANPF_NONE),  /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
   FP_MUT(desugar_record_value_aliases, ANPF_NONE),
   FP_MUT(desugar_core_initialize_calls, ANPF_NONE),  /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */

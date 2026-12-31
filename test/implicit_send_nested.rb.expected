@@ -1,0 +1,12 @@
+a: private method 'sec' called for an instance of Box
+[:b, :sec]
+[:c, :sec]
+[:d, :pub]
+[:e, 3]
+f: private method 'sec' called for an instance of Box
+x
+[:g, nil]
+[:h, 4]
+4
+[:own, [:send, :x]]
+[:own, [:x]]

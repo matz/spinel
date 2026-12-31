@@ -17800,6 +17800,8 @@ static TyKind infer_self_node(Compiler *c, const NodeTable *nt, int id) {
   Scope *s = comp_scope_of(c, id);
   int self_cls = s->class_id;
   int iec = ie_class_of(c, id);
+  /* (a builtin's object, held boxed) */
+  if (iec == -1 && ie_nonobj_node(c, id)) return TY_POLY;
   /* inside a class method, bare `self` is the Class object (#2443) --
      unless an instance_eval/exec block there rebinds it to an object */
   if (self_cls >= 0 && s->is_cmethod) {

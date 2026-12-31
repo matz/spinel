@@ -2724,6 +2724,20 @@ static unsigned char *ie_blk_escape_table(Compiler *c) {
   return esc;
 }
 
+/* Is call id in a block that class_eval, class_exec or instance_eval runs on a class or module named there? */
+static int ie_in_named_class_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int count;
+  const int *par = elab_node_parents(c, &count);
+  for (int n = id; n >= 0 && n < count; n = par[n]) {
+    if (nt_is_class_mod_def_kind(nt_kind(nt, n)) || nt_kind(nt, n) == NK_LambdaNode) return 0;
+    int call = nt_kind(nt, n) == NK_BlockNode ? par[n] : -1;
+    int r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
+    if (r >= 0 && is_eval_exec_family(nt_str(nt, call, "name")) && class_recv_static_ci(c, r) >= 0) return 1;
+  }
+  return 0;
+}
+
 static void ie_rself_mark_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (c->an.ie_rself_done++) return;
@@ -2734,6 +2748,9 @@ static void ie_rself_mark_literals(Compiler *c) {
   unsigned char *live = ie_live_nodes(nt);
   int nlive = nt->count;   /* (a rewrite below adds nodes, which live does not cover) */
   SpBitset kept_blk = {0};
+  int missing = 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (esc[s] && is_method_missing_method(c->scopes[s].name)) { missing = 1; break; }
   /* Classify the inner calls before rewriting an enclosing literal. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (!live[id]) continue;
@@ -2751,6 +2768,12 @@ static void ie_rself_mark_literals(Compiler *c) {
     /* (a method of the name that may keep the block it is handed: one that only runs it leaves it on its maker's self) */
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
       take = c->scopes[s].blk_param && esc[s] && ie_scope_answers(c, s, sp_streq(nm, "new") ? "initialize" : nm);
+    /* A call on a held receiver may still have its original name here.
+       Mark a block that only method_missing can take before the outer
+       proc turns its ivars into reads on the proc's own receiver. */
+    if (missing && !take && known < 0 && r >= 0 && !builtin_some_class_answers_ahead_of(nm, NULL) &&
+        ie_rself_name_missing(c, nm) && !ie_in_named_class_block(c, id))
+      take = 1;
     if (take) {
       sp_bits_set(&kept_blk, blk);
       if (r >= 0 && !is_new_name(nm) && !is_instance_eval_family(nm))

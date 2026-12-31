@@ -3070,7 +3070,7 @@ int class_has_to_str_shape(Compiler *c, int site, int op, int k) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class) return 0;
   int mi = cplan_implied_target(c, site, op, k, "to_str", 0, NULL);
   /* (none on the chain: the roots', which the boxed object's bridge calls) */
-  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0;
+  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0 || cplan_conv_mm_helper(c, k, "to_str").mi >= 0;
   Scope *m = &c->scopes[mi];
   /* Reachability seeds implicit protocols by the method's own name. An
      alias to a differently named body does not establish that body here. */

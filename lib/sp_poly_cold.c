@@ -479,6 +479,9 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
 
 
 #ifdef SP_CEXT
+sp_RbVal sp_cext_backtrace(void) {
+  return sp_box_poly_array(sp_poly_to_poly_array(sp_box_str_array(sp_caller_now())));
+}
 sp_RbVal sp_cext_object_class(sp_RbVal object) {
   return sp_box_class(sp_poly_class_val(object));
 }
@@ -536,6 +539,16 @@ sp_RbVal sp_cext_integer_part(sp_RbVal v) {
   return v;
 }
 sp_RbVal sp_cext_double_to_integer(double d) { return sp_box_f_to_int(d); }
+/* RSTRUCT_GET sees a Range as its two bounds and exclude_end?. */
+VALUE sp_cext_range_field(sp_RbVal r, int index) {
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id)) return Qundef;
+  if (index < -3 || index > 2)
+    sp_raise_cls("IndexError", sp_sprintf("offset %d too %s for struct(size:3)", index, index < 0 ? "small" : "large"));
+  if (index < 0) index += 3;
+  if (index == 0) return sp_cext_value(sp_poly_range_begin_v(r));
+  if (index == 1) return sp_cext_value(sp_poly_range_end_v(r));
+  return sp_poly_range_exclude_end_p(r) ? Qtrue : Qfalse;
+}
 /* CRuby's T_* number for a value: an extension data class instance is
    T_DATA, an instance of a program class that inherits from a builtin answers
    as that builtin, a Struct's or a Data's T_STRUCT. */
@@ -3296,7 +3309,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
   }
   if (sp_bsub_dup_hook && v.tag == SP_TAG_OBJ && v.v.p) {
     sp_bool handled = FALSE;
-    sp_RbVal r = sp_bsub_dup_hook(v, keep_frozen, &handled);
+    sp_RbVal r = sp_bsub_dup_hook(v, clone, &handled);
     if (handled) return r;
   }
   if (v.tag == SP_TAG_OBJ && v.v.p &&
@@ -10700,10 +10713,10 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) { v = sp_arr_res(v);
   /* a boxed class object is a Class, and a Class is a Module (Object /
      BasicObject / Kernel answered above); a boxed module is named "Class"
      here too, so it over-reports is_a?(Class) */
-  /* (a class with Comparable on its singleton chain, `extend Comparable`:
+  /* (a class with Comparable or Enumerable on its singleton chain, `extend Comparable`:
      the program's is_a? hook knows which) */
-  if (v.tag == SP_TAG_CLASS && strcmp(cn, "Comparable") == 0)
-    return sp_poly_is_a_hook && sp_poly_is_a_hook(v, (sp_Class){-114, NULL}) != 0;
+  if (v.tag == SP_TAG_CLASS && (strcmp(cn, "Comparable") == 0 || strcmp(cn, "Enumerable") == 0))
+    return sp_poly_is_a_hook && sp_poly_is_a_hook(v, (sp_Class){cn[0] == 'C' ? -114 : -115, NULL}) != 0;
   if (v.tag == SP_TAG_CLASS) return strcmp(cn, "Module") == 0 || strcmp(cn, "Class") == 0;
   /* a boxed IO handle walks its own kind chain (a socket read back out of a
      poly array must still answer BasicSocket / IO) */

@@ -4,7 +4,9 @@
 #include "sp_gc.h"
 #include "sp_alloc.h"
 #include "sp_proc.h"
+sp_RbVal sp_cext_backtrace(void);
 sp_RbVal sp_cext_object_class(sp_RbVal);
+VALUE sp_cext_range_field(sp_RbVal, int);
 int sp_cext_frozen(sp_RbVal);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
@@ -48,6 +50,7 @@ int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
 const char *sp_cext_encoding_name(sp_RbVal);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
+sp_RbVal sp_cext_intern_string(const char *);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_widen_array(sp_RbVal);
 

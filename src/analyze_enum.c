@@ -2279,8 +2279,7 @@ void synth_to_enum_generators(Compiler *c) {
    one of these on a user `#each` class (that does not define it) is redirected
    through the materialized array. Kept to methods the array path supports. */
 int is_array_enum_method(const char *nm) {
-  static const char *const extras[] = { "each", "index", "join", "reverse", NULL };
-  return nm && (core_method_vis("Enumerable", nm, 0, NULL) == 1 || str_in(nm, extras));
+  return nm && (is_each_name(nm) || core_method_vis("Enumerable", nm, 0, NULL) == 1);
 }
 /* `x.to_h { |..| pair }` on a value only known at run time is
    `x.map { |..| pair }.to_h`: Array#to_h, Hash#to_h and Enumerable#to_h

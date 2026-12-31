@@ -1108,17 +1108,23 @@ static int fx_env_responds(sp_RbVal v, const char *meth) {
   return fx_builtin_responds(snap, meth);
 }
 
+/* Whether the respond_to? of the program, if v has one, answers true for meth, private methods included. */
+static int fx_check_respond_to(sp_RbVal v, const char *meth) {
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (!rt) return 1;
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
+  return sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) && L.ctl == FX_CTL_NONE;
+}
+
 /* rb_check_funcall: the call of meth when v has it, by the respond_to? of the
    program, by the method, private too, or by its method_missing. Answers 0
    when v does not have it. A jump out of the methods is in L.ctl. */
 static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(v);
   FxMethod *rt = fx_find_hook(v, "respond_to?");
-  if (rt) {
-    SP_GC_SAVE();
-    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) || L.ctl != FX_CTL_NONE) return 0;
-  }
+  if (!fx_check_respond_to(v, meth)) return 0;
   if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
@@ -3560,10 +3566,6 @@ static int fx_ivar_slot(FxClass *c, sp_sym name, int create) {
   return slot;
 }
 
-static sp_PolyArray *fx_exc_ivars;   /* [exception, object, ...]; marked by the hook */
-
-/* An exception keeps its ivars in a hidden object too. The table holds
-   the exception, so an exception with an ivar lives until the end. */
 static sp_RbVal fx_ivar_holder(sp_RbVal self) {
   if (fx_is_fx_object(self)) return self;
   /* an instance of a subclass of Array or Hash keeps its ivars after it */
@@ -3578,33 +3580,11 @@ static sp_RbVal fx_ivar_holder(sp_RbVal self) {
     }
     return sub->ivars;
   }
-  if (self.tag == SP_TAG_CLASS) {
-    FxClass *c = fx_class_value(self);
-    if (!c) return sp_box_nil();
-    if (c->ivar_obj.tag == SP_TAG_NIL) c->ivar_obj = fx_new_object(fx_builtin("Object"));
-    return c->ivar_obj;
-  }
-  if (self.tag != SP_TAG_OBJ || self.cls_id != SP_BUILTIN_EXCEPTION || !self.v.p) return sp_box_nil();
-  if (!fx_exc_ivars) fx_exc_ivars = sp_PolyArray_new();
-  for (sp_int i = 0; i + 1 < fx_exc_ivars->len; i += 2) {
-    sp_RbVal k = fx_exc_ivars->data[i];
-    if (k.v.p == self.v.p) return fx_exc_ivars->data[i + 1];
-  }
-  sp_RbVal holder = fx_new_object(fx_builtin("Object"));
-  SP_GC_ROOT_RBVAL(holder);
-  sp_PolyArray_push(fx_exc_ivars, self);
-  sp_PolyArray_push(fx_exc_ivars, holder);
-  return holder;
-}
-
-/* Whether the exception e has a hidden object. A read makes none, so an
-   exception that the walker never gave an ivar is not kept by the table. */
-static int fx_exc_has_holder(const void *e) {
-  for (sp_int i = 0; fx_exc_ivars && i + 1 < fx_exc_ivars->len; i += 2) {
-    sp_RbVal k = fx_exc_ivars->data[i];
-    if (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_EXCEPTION && k.v.p == e) return 1;
-  }
-  return 0;
+  if (self.tag != SP_TAG_CLASS) return sp_box_nil();
+  FxClass *c = fx_class_value(self);
+  if (!c) return sp_box_nil();
+  if (c->ivar_obj.tag == SP_TAG_NIL) c->ivar_obj = fx_new_object(fx_builtin("Object"));
+  return c->ivar_obj;
 }
 
 /* ---- the ivars of an object of the kernel ----
@@ -3685,13 +3665,13 @@ static sp_RbVal fx_kernel_ivars(const sp_insp_cls *d, sp_RbVal self) {
 #endif
 
 /* Whether the ivars of self live in the map of the runtime (sp_bivar):
-   an Array, a Hash, a String with a handle, a Random or a Proc, as in a
+   an Array, a Hash, a String with a handle, a Random, a Proc or an exception, as in a
    program that spinel compiles. The map does not keep the value alive.
-   A class value and an exception keep theirs in a hidden object
+   A class value keeps its ivars in a hidden object
    (fx_ivar_holder), and an object of the program in its slots. */
 static int fx_ivar_in_map(sp_RbVal self, sp_RbVal holder) {
   if (fx_is_fx_object(holder) && !fx_is_native_obj(holder)) return 0;
-  return self.tag == SP_TAG_OBJ && self.v.p && self.cls_id != SP_BUILTIN_EXCEPTION && sp_bivar_keyed(self);
+  return self.tag == SP_TAG_OBJ && self.v.p && sp_bivar_keyed(self);
 }
 
 static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name) {
@@ -4690,8 +4670,7 @@ static void fx_hook_mark(void) {
     if (p->lock) sp_gc_mark(p->lock);
     sp_mark_rbval(p->c.value);
   }
-  for (int i = 0; i < L.nsources; i++)
-    if (L.sources[i]->lock) sp_gc_mark(L.sources[i]->lock);
+  for (FxSource *s = L.running; s; s = s->running_next) sp_gc_mark(s->lock);
   for (int i = 0; i < L.nclasses; i++) {
     FxClass *c = L.classes[i];
     sp_mark_rbval(c->ivar_obj);
@@ -4704,7 +4683,6 @@ static void fx_hook_mark(void) {
     for (int j = 0; j < c->nconsts; j++) sp_mark_rbval(c->consts[j].value);
     for (int j = 0; j < c->ncvars; j++) sp_mark_rbval(c->cvars[j].value);
   }
-  if (fx_exc_ivars) sp_gc_mark(fx_exc_ivars);
   if (fx_singletons) sp_gc_mark(fx_singletons);
   for (int i = 0; i < L.nglobals; i++) sp_mark_rbval(L.globals[i].value);
   if (fx_lp.own) sp_gc_mark(fx_lp.own);   /* (an alias can take the slot of the variable) */

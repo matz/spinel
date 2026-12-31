@@ -90,7 +90,15 @@ VALUE rb_exc_new_str(VALUE klass, VALUE message) {
     StringValue(message);
     const char *text = sp_exc_msg_given(RSTRING_PTR(message));
     SP_GC_ROOT_STR(text);
-    return new_exception(class_name(klass), text);
+    /* "" and a String with a NUL travel as other bytes: the exception is
+     * handed the String itself, a frozen literal too */
+    sp_RbVal value = sp_cext_rbval(message);
+    sp_String *owner = value.tag == SP_TAG_OBJ && value.cls_id == SP_BUILTIN_STRBUF ?
+        value.v.p : NULL;
+    SP_GC_ROOT(owner);
+    VALUE error = new_exception(class_name(klass), text);
+    sp_exc_attach_msg(sp_cext_rbval(error).v.p, owner);
+    return error;
 }
 const char *sp_poly_to_s(sp_RbVal);
 const char *sp_poly_inspect(sp_RbVal);
@@ -273,6 +281,7 @@ void rb_exc_raise(VALUE value) {
     sp_fiber_reraise(e->cls_name, sp_exc_raise_msg(e), e);
     abort();
 }
+VALUE rb_make_backtrace(void) { return sp_cext_value(sp_cext_backtrace()); }
 VALUE rb_errinfo(void) { return errinfo; }
 void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);
@@ -356,6 +365,12 @@ VALUE rb_rescue2(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE)
     return rescue(body, arg, handler, handler_arg, Qnil, &classes);
 }
 
+sp_Exception *sp_syserr_new_v(sp_int, const sp_RbVal *);
+void rb_sys_fail_str(VALUE message) {
+    int error = errno;
+    sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
+    rb_exc_raise(box_exception(sp_syserr_new_v(2, args)));
+}
 void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);

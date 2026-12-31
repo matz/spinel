@@ -18700,9 +18700,11 @@ static int dsend_self_answers(Compiler *c, int id, int cls, const char *name, un
   /* (a reader too, attr_reader's or a Struct or Data member's, which no scope holds; one the send may run ahead of
      leaves it Kernel's function) */
   if (flags & CT_CMETHOD) return dsend_sg_accessor(c, cls, name) && cplan_reader_live(c, id, cls, name, 1);
-  if (flags & CT_OWN) {   /* (one self's class has is not a subclass's own) */
+  if (flags & CT_OWN) {   /* (one self's class has is not a subclass's own, but a subclass's may stand before it) */
     Scope *sc = comp_scope_of(c, id);
-    if (sc && sc->class_id >= 0 && sc->class_id != cls && call_attr_target(c, id, sc->class_id, name, CT_ATTR, NULL)) return 0;
+    MethodLookup up = { .def_class = -1 }, own = { .def_class = -1 };
+    if (sc && sc->class_id >= 0 && sc->class_id != cls && call_attr_target(c, id, sc->class_id, name, CT_ATTR, &up) &&
+        (!call_attr_target(c, id, cls, name, CT_ATTR, &own) || own.def_class == up.def_class)) return 0;
   }
   memset(&ml, 0, sizeof ml);
   if (!call_attr_target(c, id, cls, name, CT_ATTR, &ml)) return ml.unsure;

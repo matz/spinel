@@ -1118,6 +1118,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_body_macro_uplus_shared_cvar.rb [promote] rc=1
 spinel: test/reject/class_body_macro_uplus_shared_cvar.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_block_captures_local.rb [default] rc=1
+spinel: test/reject/class_eval_block_captures_local.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_block_captures_local.rb [promote] rc=1
+spinel: test/reject/class_eval_block_captures_local.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_block_forwarded_shared_ivar.rb [default] rc=1
 spinel: test/reject/class_eval_block_forwarded_shared_ivar.rb:13: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
 == test/reject/class_eval_block_forwarded_shared_ivar.rb [promote] rc=1

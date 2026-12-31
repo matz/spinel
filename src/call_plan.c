@@ -11237,8 +11237,11 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
      fact is the side's: a class method's respond_to? that reads the
      entry's cells (cplan_cmethod_presence) asks only where it does not
      hold, and an instance-side reader leaves a class-side capture on the
-     entry. */
-  if ((flags & CT_CAPTURE) && p.region < 0 && elab_method_reflected(c, name, sg) && !(sg && conditional_guard_method_side(c, rcls, 1, name) >= 0)) {
+     entry. (A name each state of the call's window holds a version of, a parent's until the class writes its own,
+     is there whenever the reader is asked: the capture takes the version in force.) */
+  const LrDef *held[VER_MAX_ARMS];
+  if ((flags & CT_CAPTURE) && p.region < 0 && elab_method_reflected(c, name, sg) &&
+      !(rcls >= 0 && ct_every_span(c, id, rcls, name, sg, held, VER_MAX_ARMS, NULL) > 1) && !(sg && conditional_guard_method_side(c, rcls, 1, name) >= 0)) {
     ml->kind = ML_TABLE;
     ml->why = MLW_UNPLACED;
     ml->n = 0;

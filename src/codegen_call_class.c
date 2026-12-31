@@ -9330,6 +9330,16 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                             !((rt == TY_PROC || rt == TY_CURRY) && comp_proc_method_redefined(c, name) &&
                               !comp_proc_call_runs_itself(c, id, name));
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
+        if (!planned && oc_mi3 >= 0 && root_guard_marked(c, name)) {
+          if (g_arm.root_split == id + 1) oc_mi3 = -1;
+          else if (ty_is_object(rt)) {
+            if (!cplan_root_guard_admits_class(c, ty_object_class(rt), name)) oc_mi3 = -1;
+          }
+          else if (rt != TY_POLY && rt != TY_UNKNOWN) {
+            const char *gcls = bcn ? bcn : root_receiver_class(rt);
+            if (!gcls || !root_guard_admits(c, oc_ci3, name, gcls)) oc_mi3 = -1;
+          }
+        }
         if (g_plan_check && planned) cplan_served("object-fallback");
         if (oc_mi3 >= 0) return emit_root_reopen_call(c, id, b, nt, recv, oc_ci3, oc_mi3);
       }
@@ -9404,7 +9414,8 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          does not reach Object, a blank slate's: cplan_self_reaches_object.) */
       if (mi < 0 && !self->is_cmethod && nt_ref(nt, id, "block") < 0 && g_cg.self.self && cplan_self_reaches_object(c, dispatch_cid)) {
         int oc = comp_core_class(c, CORE_OBJECT);
-        int omi = oc >= 0 && oc != dispatch_cid ? cplan_core_method(c, id, CORE_OBJECT, name) : -1;
+        int omi = oc >= 0 && oc != dispatch_cid && cplan_root_guard_admits_class(c, dispatch_cid, name)
+                  ? cplan_core_method(c, id, CORE_OBJECT, name) : -1;
         if (omi >= 0) {
           const char *scn = c->classes[dispatch_cid].name;
           TyKind st = TY_UNKNOWN;

@@ -3384,15 +3384,16 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
    kinds that surely go there and of those only the run-time class tells (a boxed IO may be a File). The instances of
    program classes that differ from the rest of them are listed in `odd`, a C condition's text. */
 struct RootKinds {
-  char *name, *odd;
-  int mi, nahead, nclasses, ntab, odd_root;
-  unsigned cis, shape, tags, may_tags;
+  char *name, *sig, *odd;
+  int mi, nclasses, ntab, odd_root;
+  unsigned shape, tags, may_tags;
   unsigned long long kinds, may_kinds;
   unsigned long long need;   /* the classes a value of the unsure kinds may be of: a bit for each guard class, then each one ahead */
 };
 static size_t g_root_body = 0;   /* the length of the last root method's call emit_poly_root_default wrote */
 static const char *rk_leaf(const char *n) { return strncmp(n, "Thread::", 8) ? n : n + 8; }
 static int rk_is_a(const char *n, const char *anc) {
+  if (sp_streq(anc, "BasicObject")) return 1;
   if (sp_streq(anc, "Object") ? !sp_streq(n, "BasicObject") : sp_streq(rk_leaf(n), rk_leaf(anc))) return 1;
   const char *a;
   for (int i = 0; (a = builtin_ancestor_at(n, i)); i++) if (sp_streq(rk_leaf(a), rk_leaf(anc))) return 1;
@@ -3449,22 +3450,33 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
     { 0, "Integer", NULL }, { 9, "Integer", NULL }, { 2, "Float", NULL }, { 3, "TrueClass", "FalseClass" },
     { 4, "NilClass", NULL }, { 6, "Symbol", NULL }, { 7, "Class", "Module" }, { 8, "Encoding", NULL },
   };
-  unsigned cis = (unsigned)ng;
-  for (int i = 0; i < nahead; i++) cis = cis * 31u + (unsigned)ahead_ci[i];
+  Buf sig = {0};
+  buf_printf(&sig, "%d|", ng);
+  for (int i = 0; i < ng; i++) buf_printf(&sig, "%s,", guard[i] ? guard[i] : "");
+  buf_printf(&sig, "|%d|", nahead);
+  for (int i = 0; i < nahead; i++)
+    buf_printf(&sig, "%d:%s,", ahead_ci[i], ahead[i] ? ahead[i] : "");
   unsigned shape = comp_class_shape_gen();
   struct RootKinds *e = NULL;
-  for (int i = 0; i < c->nroot_kinds && !e; i++) if (sp_streq(c->root_kinds[i].name, name)) e = &c->root_kinds[i];
-  if (e && e->mi == mi && e->nahead == nahead && e->cis == cis && e->nclasses == c->nclasses && e->shape == shape &&
-      e->ntab == (int)comp_table_gen) return e;
+  for (int i = 0; i < c->nroot_kinds && !e; i++)
+    if (sp_streq(c->root_kinds[i].name, name) && sp_streq(c->root_kinds[i].sig, sig.p))
+      e = &c->root_kinds[i];
+  if (e && e->mi == mi && e->nclasses == c->nclasses && e->shape == shape &&
+      e->ntab == (int)comp_table_gen) {
+    free(sig.p);
+    return e;
+  }
   if (!e) {
     SP_VEC_ENSURE(c->root_kinds, c->croot_kinds, c->nroot_kinds + 1, 16);
     e = &c->root_kinds[c->nroot_kinds++];
     memset(e, 0, sizeof *e);
     e->name = sp_xstrdup(name);
+    e->sig = sig.p;
   }
+  else free(sig.p);
   free(e->odd);
   e->odd = NULL;
-  e->mi = mi; e->nahead = nahead; e->cis = cis; e->nclasses = c->nclasses; e->shape = shape; e->ntab = (int)comp_table_gen;
+  e->mi = mi; e->nclasses = c->nclasses; e->shape = shape; e->ntab = (int)comp_table_gen;
   e->tags = e->may_tags = e->need = 0;
   e->kinds = 0;
   e->may_kinds = 0;
@@ -3520,7 +3532,11 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
   return e;
 }
 void root_kinds_free(Compiler *c) {
-  for (int i = 0; i < c->nroot_kinds; i++) { free(c->root_kinds[i].name); free(c->root_kinds[i].odd); }
+  for (int i = 0; i < c->nroot_kinds; i++) {
+    free(c->root_kinds[i].name);
+    free(c->root_kinds[i].sig);
+    free(c->root_kinds[i].odd);
+  }
   free(c->root_kinds); c->root_kinds = NULL; c->nroot_kinds = c->croot_kinds = 0;
 }
 /* The test of a split default, `if (` and all but its last `)`: by kind, then for the kinds only the run-time class

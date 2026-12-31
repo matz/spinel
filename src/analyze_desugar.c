@@ -37402,6 +37402,19 @@ void desugar_singleton_method_copy(Compiler *c) {
   sx_close(&x);
   comp_grow_node_arrays(c);
 }
+/* Does a define_method or define_singleton_method in method body db take an anonymous `&`? */
+static int dmp_hands_anon_block(NodeTable *nt, int db) {
+  int nn = 0, found = 0;
+  int *all = nt_subtree_ids(nt, &db, 1, &nn);
+  for (int i = 0; i < nn && !found; i++) {
+    const char *nm = nt_kind(nt, all[i]) == NK_CallNode ? nt_str(nt, all[i], "name") : NULL;
+    if (!nm || (!is_define_method_name(nm) && !is_define_singleton_method_name(nm))) continue;
+    int ba = nt_ref(nt, all[i], "block");
+    found = nt_kind(nt, ba) == NK_BlockArgumentNode && nt_ref(nt, ba, "expression") < 0;
+  }
+  free(all);
+  return found;
+}
 /* Is def d a class method as it is written: `def self.m`, or a def of a `class << self`? */
 static int dmp_def_of_class(Compiler *c, const NodeTable *nt, int d) {
   int r = nt_ref(nt, d, "receiver");
@@ -37483,6 +37496,8 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   if (nt_kind(nt, stmt) == NK_DefNode && lc->owner != stmt) {
     int db = nt_ref(nt, stmt, "body");
     if (db < 0 || nt_kind(nt, db) != NK_StatementsNode) return 0;
+    /* (an anonymous `&` it hands on is named now, as desugar_anon_block_param would later) */
+    if (dmp_hands_anon_block(nt, db)) desugar_anon_block_param_at(c, lc, stmt);
     LowerCtx in = *lc;
     in.owner = stmt; in.body = db;
     int any = 0, n = 0;

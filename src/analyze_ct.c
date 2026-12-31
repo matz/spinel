@@ -3732,7 +3732,30 @@ static int ct_residual_node(const NodeTable *nt, int id, NodeKind k) {
   }
 }
 
-/* Does constant read id, in a residual of a macro whose def stands in
+/* Does the program make a constant private, or name the word as a send may take it? */
+static int ct_hides_constants(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, n) if (sp_streq(nt_str(nt, n, "name"), "private_constant")) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, n) if (sp_streq(nt_str(nt, n, "value"), "private_constant")) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, n) if (sp_streq(nt_str(nt, n, "content"), "private_constant")) return 1;
+  return 0;
+}
+/* The class whose constant the read id, in a residual or in a define_method's block, finds from the macro's def, where the class body, which may not
+   find it, can name it by its path from the top (`::Lib::LOG`); -1 for none. As for a read both scopes find
+   (ct_const_reads_alike), the program writes the constant only there. */
+static int ct_const_path_owner(const CtBind *b, int id) {
+  const NodeTable *nt = b->nt;
+  if (!b->c || b->call < 0 || b->frame < 0) return -1;
+  int def = b->e->frames[b->frame].def;
+  const char *nm = nt_str(nt, id, "qc_orig_name");
+  if (!nm) nm = nt_str(nt, id, "name");
+  const LrDef *d = NULL;
+  if (!nm || elab_scopes_hold_builtin_consts(b->c, def) || elab_const_at(b->c, def, nm, elab_point_of(b->c, b->call), &d) != ELAB_YES ||
+      !d || d->owner < 0 || !elab_const_written_only_by(b->c, nm, d))
+    return -1;
+  const char *on = class_ruby_name(b->c, d->owner);
+  return on && incl_const_path_ok(on) && !ct_hides_constants(nt) ? d->owner : -1;
+}
+/* Does constant read id, in a residual or a define_method's block of a macro whose def stands in
    another lexical scope than the class body (b->lexical 0), read the same
    constant written into the class body as in the def's scopes, where Ruby
    reads it? Where both scopes find the same write or class definition at
@@ -3916,8 +3939,22 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   case NK_ConstantReadNode:
     /* (a builtin class the program writes no constant of the name of is that class from any scope, whenever the
        code runs: a define_method's block that calls Hash.new) */
-    if (!b->lexical && !(b->residual && ct_const_reads_alike(b, id)) &&
-        !(!b->fx && b->c && elab_builtin_class_stays(b->c, nt_str(nt, id, "name")))) return 0;
+    if (!b->lexical && !((b->residual || !b->fx) && ct_const_reads_alike(b, id)) &&
+        !(!b->fx && b->c && elab_builtin_class_stays(b->c, nt_str(nt, id, "name")))) {
+      int own = b->residual || !b->fx ? ct_const_path_owner(b, id) : -1;
+      if (own < 0) return 0;
+      if (b->apply) {
+        char nm[256], on[512];
+        const char *wn = nt_str(nt, id, "qc_orig_name");
+        snprintf(nm, sizeof nm, "%s", wn ? wn : nt_str(nt, id, "name"));
+        snprintf(on, sizeof on, "%s", class_ruby_name(b->c, own));
+        int up = incl_const_path_node(nt, id, on);
+        nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
+        nt_node_set_str(nt, id, "name", nm);
+        nt_node_set_ref(nt, id, "parent", up);
+      }
+      return 1;
+    }
     break;
   case NK_ConstantWriteNode: case NK_ConstantOperatorWriteNode: case NK_ConstantOrWriteNode:
   case NK_ConstantAndWriteNode: case NK_ConstantTargetNode:

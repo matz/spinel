@@ -8325,7 +8325,7 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       return 1;
     }
     if (sp_streq(name, "__rself_bound") && argc == 0) {
-      buf_puts(b, g_cg.self.ie_rself_on ? "_sp_rself_bound" : g_cg.self.ie_nil_ivars ? "1" : "0");
+      buf_puts(b, g_cg.self.ie_rself_on ? "_sp_rself_bound" : g_cg.self.ie_nil_ivars || ie_frame_holds(c, id) ? "1" : "0");
       return 1;
     }
     if (argc == 1 && (sp_streq(name, "__enum_chain") || sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs"))) {

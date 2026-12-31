@@ -59,6 +59,11 @@ static const ObjArm *obj_arm_find(const ObjArm *tbl, size_t n, const char *s, in
 static struct { CgSelfState outer; int blk, own, sc, flip_cm, flip_cls, cls; } ie_frames[32];
 static int ie_nframes;
 int ie_frame_depth(void) { return ie_nframes; }
+/* Is node in a literal block an instance_eval being emitted runs in place, on the self it binds? */
+int ie_frame_holds(Compiler *c, int node) {
+  for (int i = ie_nframes - 1; i >= 0; i--) if (nt_subtree_contains(c->nt, ie_frames[i].blk, node)) return 1;
+  return 0;
+}
 void ie_frame_depth_reset(int d) { ie_nframes = d; }
 /* the frame of the outermost block node is outside of, plus one, or 0; a
    frame of another scope than node's (a method inlined into the block, or

@@ -1337,6 +1337,7 @@ int desugar_path_exception_reopens(Compiler *c);
 void desugar_hook_param_defs(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
+int desugar_own_allocate_super(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);

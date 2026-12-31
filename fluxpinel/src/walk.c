@@ -988,6 +988,19 @@ static sp_RbVal *fx_numbered(FxFrame *f, const pm_node_t *n, int i) {
   return fx_local(f, n, id, 0);
 }
 
+/* A plain block can take its arguments in order when the parameter names
+   match the first local slots. Destructuring and repeated names need binding. */
+static int fx_block_slots(const FxFrame *f, const pm_parameters_node_t *ps, int argc) {
+  if (ps->requireds.size != (size_t)argc || ps->optionals.size || ps->rest || ps->posts.size ||
+      ps->keywords.size || ps->keyword_rest || ps->block || (size_t)argc > f->names->size) return 0;
+  for (int i = 0; i < argc; i++) {
+    const pm_node_t *p = ps->requireds.nodes[i];
+    if (!PM_NODE_TYPE_P(p, PM_REQUIRED_PARAMETER_NODE) || PM_NODE_FLAG_P(p, PM_PARAMETER_FLAGS_REPEATED_PARAMETER) ||
+        f->names->ids[i] != ((const pm_required_parameter_node_t *)p)->name) return 0;
+  }
+  return 1;
+}
+
 /* Binds the arguments of a block call. A block spreads one Array argument
    over two or more parameters. A lambda does so only when a method yields
    to it (`h.map(&l)`), not when Proc#call calls it (strict). */
@@ -1011,6 +1024,11 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     ps = ((const pm_block_parameters_node_t *)params)->parameters;
     if (!ps) {
       if (lambda && argc != 0) fx_arity_error(argc, 0, 0, 0);
+      return;
+    }
+    if (!lambda && !r2k && !L.kwhash && fx_block_slots(f, ps, argc)) {
+      fx_flagged_kw = NULL;
+      for (int i = 0; i < argc; i++) f->locals[i] = argv[i];
       return;
     }
     int n = (int)(ps->requireds.size + ps->optionals.size + ps->posts.size);

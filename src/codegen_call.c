@@ -14693,21 +14693,24 @@ static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
   if (n == 0) return 0;
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  int anode = nt_ref(nt, id, "arguments");
-  int argc = 0;
-  if (anode >= 0) nt_arr(nt, anode, "arguments", &argc);
-  int tv = hoist_boxed_rooted(c, recv);
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  int tv = hoist_boxed_rooted(c, recv), err = ++g_tmp;
   emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "const char *_t%d = NULL;\n", err);
   for (int q = 0; q < n; q++) {
+    emit_indent(g_pre, g_indent);
     buf_puts(g_pre, q ? "else if (" : "if (");
     buf_printf(g_pre, tests[q], tv, tv, tv);
-    /* the arguments are not evaluated first, as CRuby does: rendered here,
-       their own hoisted statements would run on the dispatch path too */
-    buf_puts(g_pre, ") { ");
     char msg[96]; arity_exp_message(msg, sizeof msg, argc, exps[q]);
-    buf_printf(g_pre, "sp_raise_cls(\"ArgumentError\", \"%s\"); }\n", msg);
-    if (q + 1 < n) emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, ") _t%d = \"%s\";\n", err, msg);
   }
+  /* Keep the arguments and their hoisted statements in the failing arm.
+     A class accepting this count evaluates them in the normal dispatch. */
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (_t%d) { ", err);
+  emit_operands_for_effect_isolated(c, -1, argc, argv, g_pre);
+  buf_printf(g_pre, "sp_raise_cls(\"ArgumentError\", _t%d); }\n", err);
   view_bind_temp(recv, tv);
   int sv = g_poly_arity_node; g_poly_arity_node = id;
   emit_call(c, id, b);

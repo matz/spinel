@@ -9629,9 +9629,9 @@ sp_bool sp_srange_include(sp_StrRange r, const char *x) {
      alone, where the walk built every string up to it
      (('1'..'200000').include?('199999') built 199,999 of them). */
   size_t sl = sp_str_byte_len(first), el = sp_str_byte_len(last), xl = sp_str_byte_len(x);
-  /* For single ASCII bytes CRuby tests the inclusive upper endpoint
+  /* For one-byte ASCII Strings CRuby tests the inclusive upper endpoint
      independently of the lower bound, even on a descending range. */
-  if (sl == 1 && el == 1 && xl == 1 && (unsigned char)*first < 128 &&
+  if (!r.sym && sl == 1 && el == 1 && xl == 1 && (unsigned char)*first < 128 &&
       (unsigned char)*last < 128 && (unsigned char)*x < 128)
     return (*first <= *x && *x < *last) || (!r.excl && *x == *last);
   int digits = sl > 0 && el > 0 && sl <= 18 && el <= 18;

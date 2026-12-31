@@ -19,3 +19,8 @@ p descending.cover?("x"), descending.to_a
 p ("z"..."x").include?("x"), ("5".."2").member?("2")
 p ("zz".."xx").include?("xx"), ("é".."ç").include?("ç")
 p [descending, 1][ARGV.size].include?("x")
+
+# A Symbol range still follows succession, even for one-byte names.
+symbols = :z..:x
+p symbols.include?(:x), symbols.member?(:x)
+p [symbols, 1][ARGV.size].include?(:x), (:x..:z).member?(:z)

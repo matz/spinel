@@ -1815,6 +1815,7 @@ typedef struct {
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
                    ANameHash lits; } dsn;
+  ANameHash enum_again;   /* the names of methods whose super with no block is an Enumerator that calls them again (lower_builtin_supers) */
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
      set, or a computed name's list after its prefix and suffix filter),

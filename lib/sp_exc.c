@@ -840,6 +840,13 @@ sp_Exception *sp_exc_clone(sp_Exception *e) {
     ((sp_gc_hdr *)((char *)n - sizeof(sp_gc_hdr)))->frozen = 1;
   return n;
 }
+/* Exception#clone(freeze: true) or (freeze: false): a dup, frozen or not whatever the receiver is (freeze -1: nil) */
+sp_Exception *sp_exc_clone_freeze(sp_Exception *e, int freeze) {
+  if (freeze < 0) return sp_exc_clone(e);
+  sp_Exception *n = sp_exc_dup(e);
+  if (n && freeze) ((sp_gc_hdr *)((char *)n - sizeof(sp_gc_hdr)))->frozen = 1;
+  return n;
+}
 static SP_NORETURN void sp_raise_method_name_error(sp_RbVal recv, const char *name, int string_name, const char *msg) {
   sp_exc_stage_recv(recv);
   sp_pending_exc_name = name;

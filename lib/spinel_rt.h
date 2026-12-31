@@ -5975,6 +5975,17 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* ...and of a Bignum, whose field may be wider than a word: the answer is a
+   Bignum (sp_box_bigint makes a small one an Integer again).
+   sp_bigint_bit_range is `n[start, len]` as CRuby reads it: n shifted down by
+   start (up, for a negative start), masked to len bits; a zero len answers
+   0 and a negative one masks nothing. */
+sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len);
+sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r);
+/* ...a field the program writes at most 31 bits wide, as an int: one shift, then a mask of the low word */
+sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len);
+sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r);
+uint64_t sp_bigint_low_u64(sp_Bigint *b);
 /* A stepped Range materialized into an Array ((..10).step(2).to_a): its
    walk starts from the begin, nil for a beginless one, CRuby's TypeError
    (a Float walk converts it first). The step has been read by then. */
@@ -8094,7 +8105,7 @@ static SP_O0_INLINE void sp_File_print_ors(sp_File *f) {
 static SP_O0_INLINE void sp_poly_print(sp_RbVal v) {
   if (sp_rbval_is_string(v)) { sp_print_str_bin(sp_rbval_string_bytes(v)); return; }
   const char *s = sp_poly_to_s(v);
-  if (s) sp_stdout_put(s, strlen(s), 0);
+  if (s) sp_print_str_bin(s);
 }
 void sp_puts_elems(sp_RbVal a);
 /* `puts *arr`: an empty array is a bare `puts` */
@@ -15607,7 +15618,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, cons
    handle can change under the hold (`s.concat(s, s)` reads s after the first
    append grew it) */
 static inline const char *sp_strface_bc_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_dup(s);
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }

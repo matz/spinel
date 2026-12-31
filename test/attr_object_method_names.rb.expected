@@ -1,0 +1,65 @@
+1
+[1, 2]
+2
+1
+6
+[1, 14]
+4
+"none"
+#<struct N1 then=4, display="none">
+{then: 4, display: "none"}
+4
+true
+9
+"x"
+[:then, :display]
+"b/2"
+3
+4
+1
+"ex"
+5
+#<data D1 then=1, extend="ex">
+1
+2
+3
+4
+5
+6
+7
+8
+9
+4
+7
+9
+2
+3
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+[:q]
+{a: 1}
+[:q]
+"tt"
+"ii"
+ii
+tt
+tt
+tt
+3
+4
+1

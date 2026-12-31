@@ -483,7 +483,7 @@ part_1b() {
   { [ -n "$d" ] && cat "$d"/sp_sys_h*.h | grep -q '^# [0-9][0-9]* ".*" 3' && grep -q '^# [0-9][0-9]* "test/dispatch_override_param_list.rb"$' "$d"/sp_part*.c; } || { echo "infer-test: FAIL (#8579 a split build's parts lost the line markers: system headers and the .rb are unmarked)"; ok=0; };
   ! grep -q 'Wnullability-completeness' "$tmp/splitm.err" || { echo "infer-test: FAIL (#8579 a split build's system headers share a file with the program, and Apple clang warns -Wnullability-completeness on its pointers)"; ok=0; };
   { [ -n "$d" ] && grep -q 'SP_CSPLIT_HIDDEN' "$d/sp_split.h"; } || { echo "infer-test: FAIL (split header does not mark promoted static symbols hidden)"; ok=0; };
-  case "$d" in /tmp/spinel_split_*) rm -rf "$d";; esac;
+  case "$d" in "${TMPDIR:-/tmp}"/spinel_split_*) rm -rf "$d";; esac;
   SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR="$tmp/inc_vis" "$SPINEL" --incremental test/dispatch_override_param_list.rb -o "$tmp/splitinc" >/dev/null 2>&1 && "$tmp/splitinc" | cmp -s - test/dispatch_override_param_list.rb.expected || { echo "infer-test: FAIL (--incremental build of split visibility test)"; ok=0; };
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) ;;

@@ -1254,8 +1254,15 @@ static void fx_singleton_index(void) {
   for (sp_int i = from; i + 1 < fx_singletons->len; i += 2) *fx_singleton_slot(fx_singletons->data[i].v.p) = i + 1;
 }
 
+/* A clear bit rules out a singleton class. Class ids that share a bit
+   still go through the address table. */
+static uint64_t fx_singleton_ids[64];
+static uint64_t *fx_singleton_word(sp_int id) { return &fx_singleton_ids[(unsigned)id >> 6 & 63]; }
+static uint64_t fx_singleton_bit(sp_int id) { return (uint64_t)1 << ((unsigned)id & 63); }
+
 static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (!create && !(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) return NULL;
   if (fx_singleton_cap) {
     const sp_int i = *fx_singleton_slot(v.v.p);
     if (i) return fx_class_value(fx_singletons->data[i]);
@@ -1277,6 +1284,10 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   sp_PolyArray_push(fx_singletons, v);
   sp_PolyArray_push(fx_singletons, fx_class_box(k));
   fx_singleton_index();
+  /* A builtin subclass can reach a hook under the builtin or subclass id. */
+  *fx_singleton_word(v.cls_id) |= fx_singleton_bit(v.cls_id);
+  *fx_singleton_word(base->cls_id) |= fx_singleton_bit(base->cls_id);
+  *fx_singleton_word(base->inst_id) |= fx_singleton_bit(base->inst_id);
   return k;
 }
 

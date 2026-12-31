@@ -829,6 +829,7 @@ extern int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id);
 extern void (*sp_gc_mark_globals_hook)(void);
 extern void (*sp_gc_mark_static_streams_hook)(void);
 #ifdef SP_CEXT
+extern size_t sp_gc_cext_bytes;
 extern void (*sp_gc_mark_cext_hook)(void);
 extern void (*sp_gc_sweep_cext_hook)(int full);
 #endif

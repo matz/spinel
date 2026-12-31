@@ -101,6 +101,17 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p) {
     const sp_StrRange *g = (const sp_StrRange *)r.v.p;
     if (!g->first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    /* For one-byte ASCII endpoints the count is known without stepping
+       the range. A small Array costs less than the generator Fiber. */
+    if (g->last) {
+      const char *a = sp_srange_first(*g), *b = sp_srange_last(*g);
+      if (sp_str_byte_len(a) == 1 && sp_str_byte_len(b) == 1 &&
+          (unsigned char)*a < 128 && (unsigned char)*b < 128 && *b - *a + !g->excl <= 64) {
+        SP_GC_ROOT_RBVAL(r);
+        s->src = sp_box_poly_array(sp_srange_items_poly(*g));
+        return 1;
+      }
+    }
     r = s->src = sp_box_obj(g->last ? sp_srange_each(r) : sp_srange_endless_enum(r, 1), SP_BUILTIN_ENUMERATOR);
   }
   /* an Enumerator: its items, or one item at a time from a generator, so

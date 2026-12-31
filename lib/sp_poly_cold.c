@@ -12245,6 +12245,7 @@ sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {
   sp_Proc *blk = _sp_proc_blk;
   _sp_proc_blk = NULL;
   SP_GC_ROOT(blk);
+  if (_sp_proc_kwpos == 4) _sp_proc_kwpos = 3;   /* (CRuby's composed proc drops an empty `**h`) */
   /* The composed proc is usually anonymous at its call site -- `(f >> g).call`
      holds it in no variable -- so nothing keeps the capture alive while this
      body runs, and a collection triggered by the inner proc's own allocations
@@ -20732,6 +20733,7 @@ sp_SymPolyHash *sp_SymPolyHash_from_poly(sp_RbVal src) {
     sp_SymPolyHash_set(h, (sp_sym)k.v.i, v);
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_SymPolyHash_conv_dproc);
+  if (src.tag == SP_TAG_OBJ) sp_bivar_copy_obj(src.v.p, h);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }
@@ -20745,6 +20747,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
   }
   SP_HASH_CONV_KEEP_DEFAULT(h, src, sp_PolyPolyHash_conv_dproc);
   h = sp_ext_sub_kwrest(h, src);
+  if (src.tag == SP_TAG_OBJ) sp_bivar_copy_obj(src.v.p, h);
   if (sp_gc_is_frozen(src.v.p)) sp_gc_freeze(h);   /* a widened copy of a frozen Hash is frozen */
   return h;
 }

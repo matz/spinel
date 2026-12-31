@@ -579,8 +579,10 @@ build/csrc/%.o: src/%.c | build/csrc
 # tag: "2026.09.08" when HEAD is the release, "2026.09.08+12" when it is twelve
 # commits past it, "unreleased" before the first tag. The --match patterns ARE
 # the format rule -- a tag shaped any other way is not a release, and is
-# ignored here rather than breaking anyone's build. The revision is git's own
-# short form (unique in the repository, seven digits at least): it is what
+# ignored here rather than breaking anyone's build. The revision is git's
+# short form at a fixed 12 digits (git's own choice grows with the number of
+# objects in the clone, and a fetch that changed it in the middle of a run
+# linked the compiler again under the tests that ran it): it is what
 # identifies a build (two builds of one release share a name and differ
 # here), and tools/spin.rb reads it from the parentheses of `spinel --version`
 # for the toolchain key its probe records are stored under.
@@ -591,7 +593,7 @@ build/csrc/%.o: src/%.c | build/csrc
 # repository's revision.
 build/csrc/spinel_rev.h: FORCE | build/csrc
 	@if [ -f .spinel-dist ]; then r=$$(sed -n 1p .spinel-dist); d=$$(sed -n 2p .spinel-dist); \
-	else r=$$(git rev-parse --short HEAD 2>/dev/null); \
+	else r=$$(git rev-parse --short=12 HEAD 2>/dev/null); \
 	  d=$$(git describe --tags --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]' \
 	         --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]*' 2>/dev/null); fi; \
 	[ -n "$$r" ] || r=unknown; \

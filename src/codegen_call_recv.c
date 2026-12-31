@@ -5694,6 +5694,9 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
          they stopped at the 16th and dropped the rest without a word */
       if (splZ || (sp_streq(nmZ, "zip") && acZ > 16)) {
         int tops = ++g_tmp;
+        /* (typed boxed beside a method of the name of the program's, one `extend Enumerable` makes included) */
+        int boxedZ = repr_as_ty(c, id) == TY_POLY;
+        if (boxedZ) buf_puts(b, "sp_box_poly_array(");
         buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tops, "");
         for (int ai = 0; ai < acZ; ai++) {
           if (nt_kind(ntZ, avZ[ai]) == NK_SplatNode) {
@@ -5714,7 +5717,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
         }
         buf_printf(b, " sp_poly_%s_n(", sp_streq(nmZ, "zip") ? "zip" : "product");
         emit_boxed(c, recvZ, b);
-        buf_printf(b, ", _t%d); })", tops);
+        buf_printf(b, ", _t%d); })%s", tops, boxedZ ? ")" : "");
         return 1;
       }
     }
@@ -5753,9 +5756,9 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
       int blk0 = nt_ref(nt0, id, "block"), drop0 = blk0 >= 0 && call_unused_block(c, id) >= 0;
       if (recv0 >= 0 && an0 == 1 && ty_is_array(repr_as_ty(c, recv0)) && (blk0 < 0 || drop0)) {
         int tgt0 = view_push_target(c, id, "[]", TARGET_SWAP);
-        if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", -1);
+        int btok0 = drop0 ? view_push_ref(c, id, "block", -1) : -1;
         int h = emit_array_call(c, id, b);
-        if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", blk0);
+        if (btok0 >= 0) view_pop(c, btok0);
         view_pop(c, tgt0);
         if (h) return 1;
       }
@@ -6617,7 +6620,12 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"zip\")", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
-    return emit_redispatch_poly_array(c, id, recv, ta, b);
+    /* (typed boxed beside a zip of the program's, one `extend Enumerable` makes included) */
+    int boxed = repr_as_ty(c, id) == TY_POLY;
+    if (boxed) buf_puts(b, "sp_box_poly_array(");
+    emit_redispatch_poly_array(c, id, recv, ta, b);
+    if (boxed) buf_puts(b, ")");
+    return 1;
   }
   if (sp_streq(name, "each_index") && blk >= 0 && argc == 0)
     return emit_poly_array_each_index(c, recv, blk, b, nt);
@@ -6705,19 +6713,34 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && ty_is_ptr_array(rt))
     return emit_ptr_array_call(c, id, b, nt, name, recv, argc, argv, rt);
   { int r; if (emit_str_mutator_call(c, id, b, nt, name, recv, argc, argv, rt, &r)) return r; }
-  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` on an
+  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` / `enum.sum(init) { }` on an
      Enumerator: materialize to a poly array and re-dispatch (#2878, #2943). */
   if (recv >= 0 && rt == TY_ENUMERATOR && g_argov.n < MAX_ARG_OVERRIDE &&
       ((sp_streq(name, "drop") && argc == 1 && nt_ref(nt, id, "block") < 0) ||
        ((sp_streq(name, "reject") || sp_streq(name, "select") || sp_streq(name, "filter") ||
          sp_streq(name, "sort_by") || is_map_alias(name) || is_sum_name(name)) &&
-        argc == 0 && nt_ref(nt, id, "block") >= 0))) {
+        (argc == 0 || (argc == 1 && is_sum_name(name) && !nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])))) &&
+        nt_ref(nt, id, "block") >= 0))) {
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
-    emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    ViewMark seed = view_mark();
+    /* (sum's start value is read once the Enumerator is made and before it is walked) */
+    if (argc == 1 && is_sum_name(name)) {
+      int te = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "%s", rb.p ? rb.p : "");
+      hold_and_bind_pre(c, argv[0], 1);
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(_t%d)", te);
+    }
+    else {
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    }
     free(rb.p);
-    return emit_redispatch_poly_array(c, id, recv, ta, b);
+    emit_redispatch_poly_array(c, id, recv, ta, b);
+    view_unwind(seed);
+    return 1;
   }
   if (recv >= 0 && rt == TY_POLY && emit_poly_array_call_arms(c, id, b, nt, name, recv, argc, argv))
     return 1;
@@ -12524,6 +12547,23 @@ static int emit_native_pattern_poly(Compiler *c, int nm, int recv, int argc, con
   return 1;
 }
 
+/* Is argument node of a binding's :int or :string slot converted where the call is made (#to_int, #to_str, or the
+   TypeError of a value that has none)? */
+static int native_slot_converts(Compiler *c, const char *spec, int node) {
+  TyKind want = sp_streq(spec, "int") ? TY_INT : sp_streq(spec, "string") ? TY_STRING : TY_UNKNOWN;
+  Repr r = repr_of(c, node);
+  return want != TY_UNKNOWN && (r.kind == RK_BOXED || r.as_ty != want);
+}
+/* May another argument's conversion change what argument node of an :int, :string or :any slot gives? Not a literal,
+   nor a local that no block assigns. */
+static int native_slot_may_change(Compiler *c, const char *spec, int node) {
+  if (!sp_streq(spec, "int") && !sp_streq(spec, "string") && !sp_streq(spec, "any")) return 0;
+  NodeKind k = nt_kind(c->nt, node);
+  if (k != NK_LocalVariableReadNode) return !nt_is_simple_literal_kind(k) && k != NK_SelfNode;
+  Scope *s = comp_scope_of(c, node);
+  LocalVar *lv = s ? scope_local(s, nt_str(c->nt, node, "name")) : NULL;
+  return !lv || lv->is_cell;
+}
 /* The call of binding m on the receiver node recv, or on the C text
    self_text when given (a `super` reaching a native class's binding from
    a subclass of it, #9269), with its arguments converted to their specs
@@ -12548,13 +12588,48 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
   /* Sequence the call before the sp_ffi_bin_len read: C leaves
      argument evaluation order unspecified. */
   if (bin_ret) buf_printf(b, "({ const char *_t%d = ", bin_tmp);
+  /* (two conversions or more run in the arguments' order, which C's of a call's arguments is not: once the receiver and
+     each of those arguments are read, each into a temp ahead of the call, a String rooted while the others run; one
+     conversion does beside an argument it may change) */
+  int nconv = 0, nread = 0, tself = 0, *conv = sp_xcalloc((size_t)(m->nargs > 0 ? m->nargs : 1), sizeof *conv);
+  for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+    if (native_slot_converts(c, m->args[ai], argv[ai])) nconv++;
+    else nread += native_slot_may_change(c, m->args[ai], argv[ai]);
+  }
+  int staged = nconv > 1 || (nconv && nread);
+  if (staged) {
+    buf_puts(b, "({ ");
+    if (!self_text) {
+      Buf rb; memset(&rb, 0, sizeof rb);
+      emit_expr(c, recv, &rb);
+      const char *rx = rb.p ? rb.p : "";
+      tself = ++g_tmp;
+      buf_printf(b, "__typeof__(%s) _t%d = %s; ", rx, tself, rx);
+      emit_gc_root_tmp(c, repr_as_ty(c, recv), tself, b);
+      buf_puts(b, " ");
+      free(rb.p);
+    }
+    for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+      if (!native_slot_converts(c, m->args[ai], argv[ai]) && !native_slot_may_change(c, m->args[ai], argv[ai])) continue;
+      conv[ai] = ++g_tmp;
+      emit_root_boxed_node(c, argv[ai], conv[ai], " ", b);
+    }
+    for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+      if (!conv[ai] || sp_streq(m->args[ai], "any")) continue;
+      int held = conv[ai], t = conv[ai] = ++g_tmp;
+      if (sp_streq(m->args[ai], "int")) buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", t, held);
+      else emit_root_cstrf(b, t, " ", "sp_poly_arg_str_chk(_t%d)", held);
+    }
+  }
   buf_puts(b, m->csym); buf_puts(b, "(");
   if (self_text) buf_puts(b, self_text);
+  else if (tself) buf_printf(b, "_t%d", tself);
   else emit_expr(c, recv, b);
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     TyKind aw = ffi_spec_to_ty(m->args[ai]);
-    if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
+    if (conv[ai]) buf_printf(b, "_t%d", conv[ai]);
+    else if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (sp_streq(m->args[ai], "regexp") && re_lit_index(c, argv[ai]) >= 0)
       buf_printf(b, "%s", re_pat_name(re_lit_index(c, argv[ai])));
     else if (sp_streq(m->args[ai], "regexp")) emit_expr(c, argv[ai], b);
@@ -12567,8 +12642,10 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
     else if (aw == TY_INT) emit_int_expr(c, argv[ai], b);
     else emit_expr(c, argv[ai], b);
   }
+  free(conv);
   emit_native_rest_args(c, m, argc, argv, b);
   buf_puts(b, ")");
+  if (staged) buf_puts(b, "; })");
   if (cstr_ret) buf_puts(b, ")");
   if (bin_ret)
     buf_printf(b, "; sp_String_from_cbinstr(_t%d, sp_ffi_bin_len); })", bin_tmp);
@@ -18472,6 +18549,14 @@ static void emit_bivar_arm(Compiler *c, int tv, const char *stmt, Buf *b) {
   else if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s; break;", tv, stmt);
 }
 
+/* The label of class k's arm in a switch on a class value: a reopened builtin's has the builtin's id where the value
+   came from an object */
+static void emit_class_value_case(Compiler *c, int k, Buf *b) {
+  const char *nm = c->classes[k].name;
+  int bid = nm && is_builtin_reopen(nm) ? builtin_class_val_id(nm) : 0;
+  buf_printf(b, " case %d:", k);
+  if (bid < -1) buf_printf(b, " case %d:", bid);
+}
 /* Render the selected storage (its name into out, emptied first) only where an actual access is emitted. */
 static ClassIvarSlot class_ivar_slot(Compiler *c, int k, const char *sym, Buf *out, TyKind *t, int *t_h) {
   HolderRef h;
@@ -18583,7 +18668,8 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
       emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
     }
     any = 1;
-    buf_printf(b, " case %d: ", k);
+    emit_class_value_case(c, k, b);
+    buf_puts(b, " ");
     int has_set = kind == CIV_DECLARED && civ_slot_flagged(c, k, sym);
     if (has_set) buf_setf(&setf, "%s__set", slot.p);
     emit_class_ivar_slot_op(c, tv, sym, op, dflt, flags, slot.p, has_set ? setf.p : NULL, civ_ordered(c, k), t, t_h, b);
@@ -18759,7 +18845,8 @@ static void emit_class_ivar_list_arm(Compiler *c, int tv, Buf *b) {
       buf_printf(&rest, ") sp_PolyArray_push(%s, sp_box_sym(sp_sym_intern(\"%s\"))); ", out, c_lit_text(iv));
     }
     if (n || rest.len) {
-      buf_printf(b, " case %d: { ", k);
+      emit_class_value_case(c, k, b);
+      buf_puts(b, " { ");
       emit_ivars_by_count(at.p, nm.p, n, ++g_tmp, out, b);
       buf_printf(b, "%s} break;", rest.p ? rest.p : "");
     }
@@ -19932,7 +20019,8 @@ static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
     buf_puts(b, " break;");
   }
   buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-  if (c->toplevel_class >= 0) {
+  /* (main's are kept in order where a boxed receiver may be main: a class method's own self is not) */
+  if (c->toplevel_class >= 0 && main_ivars_ordered(c)) {
     char ob[24], an[24];
     snprintf(ob, sizeof ob, "_t%d", tv); snprintf(an, sizeof an, "_ivl%d", tv);
     buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);
@@ -22298,9 +22386,9 @@ int emit_boxed_recv_call(Compiler *c, int id, Buf *b) {
   int sblk = recv >= 0 && name && sp_streq(name, "slice") && comp_recv_type(c, recv) == TY_POLY &&
              !user_defines_or_reads(c, "slice") ? call_unused_block(c, id) : -1;
   if (sblk < 0) return emit_poly_call(c, id, b);
-  nt_node_set_ref((NodeTable *)nt, id, "block", -1);
+  int btok = view_push_ref(c, id, "block", -1);
   int h = emit_poly_call(c, id, b);
-  nt_node_set_ref((NodeTable *)nt, id, "block", sblk);
+  view_pop(c, btok);
   return h;
 }
 

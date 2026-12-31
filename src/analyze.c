@@ -1063,14 +1063,14 @@ static void cr_live_add(CrLive *lv, int s, int kind, const char *nm, const char 
   lv->reads[s][lv->nreads[s]++] = (CrRead){ nm, call, cls, kind, persist };
 }
 
-/* A send's Symbol names the method it calls, and `method(:m)`'s the one it
+/* A send's Symbol or String names the method it calls, and `method(:m)`'s the one it
    takes */
 static const char *cr_live_call_name(const NodeTable *nt, int id) {
   const char *call = nt_str(nt, id, "name");
   if (call && (is_send_family(call) ||
                sp_streq(call, "method") || sp_streq(call, "public_method") || sp_streq(call, "singleton_method"))) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
-    return an >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+    return an >= 1 ? vis_arg_name(nt, av[0]) : NULL;
   }
   return call;
 }
@@ -12703,7 +12703,7 @@ static int desugar_kernel_method_block_arg(Compiler *c) {
     int known = 0;
     for (int k = 0; KFN[k]; k++) if (sp_streq(sym, KFN[k])) { known = 1; break; }
     if (!known) continue;
-    if (comp_method_index(c, sym) >= 0) continue;       /* a user def wins */
+    if (call_target(c, ex, -1, sym, CT_TOP, NULL) >= 0) continue; /* a user def wins */
     wrap_one_param_block(c, id, "__bmk", -1, sym);
     changed = 1;
   }
@@ -17537,11 +17537,16 @@ static int demr_hold_slice_arg(Compiler *c, int id) {
   return 1;
 }
 
+static int sd_safe_nav(NodeTable *nt, int recv, const int *body, int n);
 /* Materialization can run arbitrary Ruby. Stage the receiver first, then
    the operands, including conversions for splats and a block pass. */
 static int enum_hold_range_operands(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, SD_HOLD_TAIL);
+  /* (the caller's block passed on from a method that yields to it is no value to hold) */
+  Scope *sc = comp_scope_of(c, id);
+  int passed_on = sc && sc->yields && nt_ref(nt, id, "block") >= 0 && block_pass_is_callers(c, sc, nt_ref(nt, id, "block"));
+  int base = nt->count, *pre = NULL;
+  int np = sd_hold_call_operands(c, id, &pre, SD_HOLD_TAIL | (passed_on ? SD_HOLD_LEAF_BLOCK : 0));
   int recv = nt_ref(nt, id, "receiver");
   /* A block can reassign the receiver even when every argument is
      inert. The normal result must read the pre-walk receiver. */
@@ -17551,6 +17556,13 @@ static int enum_hold_range_operands(Compiler *c, int id) {
   memmove(pre + 1, pre, sizeof(int) * (size_t)np);
   int one = 0;
   pre[np+1] = sd_hold(c, nt, comp_scope_of(c, id), id, "erng", -1, recv, pre, &one);
+  /* (`recv&.m(x)` reads x only where recv is not nil) */
+  if (np && nt_safe_nav(nt, id)) {
+    int rd = pre[np+1];
+    pre[1] = sd_safe_nav(nt, rd, pre + 1, np);
+    pre[2] = rd;
+    np = 1;
+  }
   if (returns_self) nt_node_set_int(nt, id, "enum_self_result", pre[np+1]);
   nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, pre, np + 2)));
   free(pre);
@@ -17827,6 +17839,17 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     if (!hname && an == 1 && sp_streq(nm, "first") && blk < 0 && arms[a] == comp_core_class(c, CORE_RANGE) &&
         enum_stream_serves(c, id, arms[a], enum_stream_helper_names[ES_RANGE_FIRST]))
       ahn = enum_stream_helper_names[ES_RANGE_FIRST];
+    /* (the block form of each_with_index(n), each_entry(n) and to_h(n) runs the block as #each yields, as on an object
+       of one class) */
+    char fwd[64];
+    int sk = to_each && !written && !members && blk >= 0 ? enum_each_args_stream_kind(nm) : -1;
+    if (sk >= 0) {
+      snprintf(fwd, sizeof fwd, "%s_args", enum_stream_helper_names[sk]);
+      /* (an #each that takes no such argument raises before it yields: no copy of the block for it) */
+      int em = call_target(c, id, arms[a], "each", CT_METHODS, NULL);
+      if (call_target(c, id, arms[a], fwd, CT_METHODS, NULL) >= 0 &&
+          (em < 0 || c->scopes[em].def_node < 0 || def_takes_argc(nt, c->scopes[em].def_node, an))) ahn = fwd;
+    }
     if (members) {
       on = te_call(nt, on, "to_a", -1, -1);
       nt_mark_builtin_call(nt, on);
@@ -17836,7 +17859,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
       on = te_call(nt, on, to_each ? "__enum_to_a_args" : enum_source_helper(c, id, arms[a], nm), to_each ? aargs : -1, -1);
       nt_set_ignore_visibility(nt, on, 1);
     }
-    int hc = te_call(nt, on, ahn ? ahn : nm, to_each ? -1 : aargs, blk < 0 || last ? blk : nt_clone_subtree(nt, blk));
+    int hc = te_call(nt, on, ahn ? ahn : nm, to_each && !ahn && !written ? -1 : aargs, blk < 0 || last ? blk : nt_clone_subtree(nt, blk));
     if (ahn) {
       nt_set_ignore_visibility(nt, hc, 1);
       /* (the name the arm takes back where the bound receiver turns out no
@@ -17860,7 +17883,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
       nt_mark_builtin_call(nt, t2);
       test = ast_bin_logic(nt, "OrNode", test, t2);
     }
-    if (self_result) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
+    if (self_result && !written) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
     /* (a Range's, where the call may run before the program's Range#each is defined: the builtin's walk until then,
        as on a typed Range, an_guard_range_each) */
     int arm = hc;
@@ -18094,8 +18117,8 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   /* (and a Hash or an Array whose #each the program reopened) */
   int hash = to_each ? -1 : enum_container_walks(c, id, nm, qn, CORE_HASH, ctx);
   int ary = to_each ? -1 : enum_container_walks(c, id, nm, qn, CORE_ARRAY, ctx);
-  if (!range && !subs && !late && hash < 0 && ary < 0) return 0;
-  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + 3)), narms = 0;
+  if (!range && !subs && !late && !to_each && hash < 0 && ary < 0) return 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + (to_each ? c->nclasses : 0) + c->nclasses + 3)), narms = 0;
   /* (a class of the program with a version of the name that may run after its objects are made) */
   for (int k = 0; late && k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
@@ -18104,11 +18127,6 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
-  /* (and their objects with a method of the name of their own) */
-  for (int k = 0, n = narms; n && k < c->nclasses; k++)
-    for (int a = 0; a < n; a++)
-      if (c->classes[k].is_singleton_of == arms[a] + 1 && enum_split_own_arm(c, id, k, qn)) { arms[narms++] = k; break; }
-  enum_split_order(c, arms, narms);
   for (int i = 0; subs && i < ctx->root_n; i++) {
     int k = ctx->root_cids[i];
     /* (a Range subclass's first with no count is its begin, and an Enumerator one makes is sized and shown by the
@@ -18119,6 +18137,24 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
         !enum_split_answers(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
+  /* (an argument Enumerable's method hands to #each: every other class whose objects answer the name with it) */
+  for (int k = 0, n = narms; to_each && k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    int seen = 0;
+    for (int a = 0; a < n; a++) seen |= arms[a] == k;
+    if (seen || ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) || !(ci->instantiated || ci->ctor_reachable) ||
+        !comp_enum_reaches(c, k) || !comp_enum_answers_first(c, id, k, qn) || cplan_undefined(c, k, 0, qn) ||
+        call_target(c, id, k, "__enum_to_a_args", CT_METHODS, NULL) < 0 || !poly_recv_may_be(c, id, k)) continue;
+    arms[narms++] = k;
+  }
+  /* (and the objects of all of these with a method of the name of their own) */
+  for (int k = 0, n = narms; n && k < c->nclasses; k++) {
+    int seen = 0;
+    for (int a = 0; a < n; a++) seen |= arms[a] == k;
+    for (int a = 0; a < n && !seen; a++)
+      if (c->classes[k].is_singleton_of == arms[a] + 1 && enum_split_own_arm(c, id, k, qn)) { arms[narms++] = k; break; }
+  }
+  enum_split_order(c, arms, narms);
   if (hash >= 0 && poly_recv_may_be(c, id, hash)) arms[narms++] = hash;
   if (ary >= 0 && poly_recv_may_be(c, id, ary)) arms[narms++] = ary;
   if (range) arms[narms++] = rcid;
@@ -18723,6 +18759,13 @@ static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const cha
       !enum_lazy_driven && (is_run_grouping(nm) || sp_streq(nm, "chunk")) &&
       nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv) &&
       !(sp_streq(nt_str(nt, recv, "name"), "each_index") && demr_runs_to_a_args(c, id))) {
+    if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
+  }
+  /* (sum's `&callable` over the pairs takes the Array's forward, which hands it each pair. The walk is program code:
+     the receiver, the start value and the callable are held ahead of it, in that order) */
+  if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+      is_sum_name(nm) && !enum_lazy_driven &&
+      !an_enum_reopen_serves(c, id, rt, nm) && enum_hold_range_operands(c, id)) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
   if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&
@@ -20822,7 +20865,10 @@ static int desugar_ewi_pack_values(Compiler *c) {
     if (!sc || !sc->name || strncmp(sc->name, "__enum_each_with_index__", 24) != 0) continue;
     int site = enum_copy_site(c, sc);
     if (site < 0 || site >= n0 || nt_kind(nt, site) != NK_CallNode) continue;
-    int srecv = nt_ref(nt, site, "receiver");
+    int srecv = nt_ref(nt, site, "receiver"), san = 0;
+    /* (the copy's body is left out until a call runs it: the call is on the copy by then, its receiver first) */
+    const int *sav = srecv < 0 ? nt_call_args(nt, site, &san) : NULL;
+    if (san > 0 && nt_str(nt, site, "name") && sp_streq(nt_str(nt, site, "name"), sc->name)) srecv = sav[0];
     TyKind rt = srecv >= 0 ? infer_type(c, srecv) : TY_UNKNOWN;
     if (!ty_is_object(rt)) continue;
     int cid = ty_object_class(rt);
@@ -36286,6 +36332,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_toplevel_cond_include", desugar_toplevel_cond_include(c));   /* include M if c (top level) -> class ::Object; include M; end if c */
   AN_STEP_V("desugar_kernel_name_ahead", desugar_kernel_name_ahead(c));   /* def m = p(1); m; def p(x) -> def m = ($set ? p(1) : Kernel.p(1)) */
   AN_STEP_V("desugar_kernel_mixins", desugar_kernel_mixins(c));   /* module Kernel; prepend N; end -> + class ::Object; include N; end */
+  AN_STEP_V("desugar_object_hook_builtins", desugar_object_hook_builtins(c));   /* class Object; def method_missing -> + class Integer; end; class String; end ... */
   AN_STEP_V("desugar_object_kernel_def_supers", desugar_object_kernel_def_supers(c));   /* class Object; def puts(*a) = super(*a) -> Kernel.puts(*a) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
   AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
@@ -36295,6 +36342,7 @@ static void an_phase_desugar_register(Compiler *c) {
     lower_run(c, &lc, LW_SEQ_OPERAND);
   AN_STEP_V("desugar_cond_include_aliases", desugar_cond_include_aliases(c));   /* module M; def a; alias b a; end (M included under a condition) -> def b, a copy of a */
   AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */
+  AN_STEP_V("desugar_attr_word_loops", desugar_attr_word_loops(c));   /* for n in names do attr_reader n end -> names.each { |n| attr_reader n } */
   if (AN_STEP("desugar_vis_word_args", desugar_vis_word_args(c)))   /* class K; private (nil; :m) / n = :m; private n -> private :m */
     AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* (the words it writes under a case) */
   AN_STEP_V("desugar_module_method_vis_words", desugar_module_method_vis_words(c));   /* module H; def hide = private(:b) -> private("b".to_sym) */
@@ -36414,6 +36462,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
   AN_STEP_V("desugar_feature_hook_removes", desugar_feature_hook_removes(c));   /* a mark after a removal of a feature hook */
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));
+  AN_STEP_V("desugar_method_builtin_version", desugar_method_builtin_version(c));   /* class A; end ... class A; def method(n) -> class A; def method(n) = super; end ... */
   AN_STEP_V("desugar_method_override_super", desugar_method_override_super(c));   /* super in a program's own def method -> self.method, builtin_only */
   lower_run(c, &lc, LW_MARK_MATCH_RANGES);   /* when 0..0.05 matches as 0.0..0.05 */
   lower_run(c, &lc, LW_MARK_RANGE_LOCALS);
@@ -36450,6 +36499,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* Class.new(B) do..end held by no constant -> an anonymous class, a body
      the host grafts (its class_eval "<text>") and lowers as a class body;
      a constant's builder keeps its block, the class's frame */
+  AN_STEP_V("desugar_class_new_self_super", desugar_class_new_self_super(c)); /* Class.new(self) in a class method -> a maker per subclass */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_class_new_blocks", desugar_class_new_blocks(c, &hs));
   host_end(c, &hs);
@@ -38278,6 +38328,7 @@ typedef struct { int *id; unsigned char *k, *f; int n, cap; } AnParked;
 static AnParked *g_park;
 static unsigned char *g_reach_live;
 static int g_park_n, g_park_left;   /* (g_park_left: the bodies parked now) */
+static struct { int *v, n, cap; } g_reach_made;   /* the parked scopes calls made since run (an_reach_called) */
 static const Compiler *g_reach_c;
 int an_reach_skip_on(void) {
   if (g_reach_skip < 0) { const char *e = getenv("SPINEL_REACH_SKIP"); g_reach_skip = !(e && e[0] == '0'); }
@@ -38294,13 +38345,17 @@ void an_reach_skip_stop(const Compiler *c, int s) {
 int an_reach_skips(const Compiler *c, int s) {
   return g_reach_skip == 1 && g_reach_c == c && s >= 0 && s < g_park_n && g_park[s].n > 0;
 }
-static void an_park_tree(NodeTable *nt, AnParked *p, int id) {
+/* (names: keep the Symbols and Strings that spell a Kernel function, `Integer`, which a send of a run-time name
+   reaches where the program spells it: a program that such a send answered keeps its answer) */
+static void an_park_tree(NodeTable *nt, AnParked *p, int id, int names) {
   if (id < 0 || id >= nt->count || nt_kind(nt, id) == NK_NilNode) return;
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) an_park_tree(nt, p, nt_ref_at(nt, id, i));
+  if (names && ((nt_kind(nt, id) == NK_SymbolNode && is_kernel_module_function(nt_str(nt, id, "value"))) ||
+                (nt_kind(nt, id) == NK_StringNode && is_kernel_module_function(nt_str(nt, id, "content"))))) return;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) an_park_tree(nt, p, nt_ref_at(nt, id, i), names);
   for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
     int m = 0;
     const int *v = nt_arr_at(nt, id, i, &m);
-    for (int j = 0; j < m; j++) an_park_tree(nt, p, v[j]);
+    for (int j = 0; j < m; j++) an_park_tree(nt, p, v[j], names);
   }
   SP_VEC_ENSURE(p->id, p->cap, p->n + 1, 64);
   p->k = sp_xrealloc(p->k, (size_t)p->cap); p->f = sp_xrealloc(p->f, (size_t)p->cap);
@@ -38322,6 +38377,16 @@ static void an_unpark(Compiler *c, int s) {
 static int an_reach_package_def(const NodeTable *nt, int d) {
   return !nt_int(nt, d, "node_bi", 0) && an_file_in_package(nt, (int)nt_int(nt, d, "node_file", -1));
 }
+/* Is scope s a copy desugar_builtins made of a builtins/enumerable.rb method (`__enum_min_by__send`, a send's of a
+   name the run time gives, or `__enum_minmax__0`, a call site's)? The one call that runs it is made in the rounds and
+   names it, so no other name reaches it: most programs with such a send call few of them. Not of a definition of the
+   program's own (a reopened Enumerable's), whose body tells how its calls are lowered (enum_yields_two). */
+static int an_reach_enum_copy(const Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  return sc->class_id < 0 && sc->def_node >= 0 && sc->name && !strncmp(sc->name, "__enum_", 7) &&
+         nt_int(c->nt, sc->def_node, "enum_bi", -1) >= 0 && !nt_pass_flag(c->nt, sc->def_node, NT_PF_ENUM_OWN_DEF) &&
+         !nt_pass_flag(c->nt, sc->def_node, NT_PF_ENUM_PROG_DEF);
+}
 /* Park the body of each method compute_reachable has not reached: ahead of the rounds */
 void an_reach_park(Compiler *c) {
   if (!an_reach_skip_on()) return;
@@ -38330,19 +38395,20 @@ void an_reach_park(Compiler *c) {
   g_reach_c = c; g_park_n = c->nscopes;
   g_park = sp_xcalloc((size_t)(g_park_n + 1), sizeof *g_park);
   g_reach_live = sp_xcalloc((size_t)(g_park_n + 1), 1);
-  g_park_left = 0;
+  g_park_left = 0; g_reach_made.n = 0;
   for (int s = 0; s < g_park_n; s++) {
     const Scope *sc = &c->scopes[s];
     /* (`__`: a helper the analysis makes, whose calls the census does not see; and a name builtin code may call:
        to_s, <=>, each, ...) */
-    g_reach_live[s] = sc->reachable || !sc->name || sc->def_node < 0 || !strncmp(sc->name, "__", 2) ||
+    int copy = an_reach_enum_copy(c, s);
+    g_reach_live[s] = sc->reachable || !sc->name || sc->def_node < 0 || (!strncmp(sc->name, "__", 2) && !copy) ||
                       pum_name_is_implicit_callback(sc->name);
-    if (g_reach_live[s] || nt_kind(c->nt, sc->def_node) != NK_DefNode || sc->body < 0 || 
-        !an_reach_package_def(c->nt, sc->def_node)) {
+    if (g_reach_live[s] || nt_kind(c->nt, sc->def_node) != NK_DefNode || sc->body < 0 ||
+        (!copy && !an_reach_package_def(c->nt, sc->def_node))) {
       g_reach_live[s] = 1;
       continue;
     }
-    an_park_tree((NodeTable *)c->nt, &g_park[s], sc->body);
+    an_park_tree((NodeTable *)c->nt, &g_park[s], sc->body, copy);
     g_park_left += g_park[s].n > 0;
   }
 }
@@ -38355,6 +38421,12 @@ void an_reach_settle(Compiler *c) {
     if (g_park[s].n && c->scopes[s].reachable) {
       an_reach_skip_stop(c, s);
     }
+}
+/* Def d's body is about to be changed for the call that will run it: it is no longer left out */
+void an_reach_wake(Compiler *c, int d) {
+  if (!an_reach_skip_on() || g_reach_c != c || !g_park || !g_park_left || d < 0) return;
+  for (int s = 0; s < g_park_n; s++)
+    if (g_park[s].n && c->scopes[s].def_node == d) { g_reach_live[s] = 1; an_unpark(c, s); }
 }
 /* May a method_missing of the program be handed a name that is of no call written out: by the census, or by a
    method_missing call or super the census did not walk? A send of the name parameter then reaches any method; else
@@ -38380,37 +38452,38 @@ static int an_reach_any_name_missing(Compiler *c) {
 /* The names a reached method reaches beyond compute_reachable's census: its literal sends' and Method makers' (all
    its calls' for one only these reached, `follow_all`). *computed: a name only the run knows may be sent; any_name:
    one may be handed to a method_missing (an_reach_any_name_missing) */
+static void an_reach_names_at(Compiler *c, int id, int follow_all, ANameHash *names, int any_name, int *computed) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) {   /* (what the syntax calls: `h ^= x`, a `for`'s each, an interpolation's to_s) */
+    NtImplied rows[8];
+    int nr = nt_implied_calls(nt, id, rows, 8);
+    for (int i = 0; i < nr && i < 8; i++) if (rows[i].name && !anh_has(names, rows[i].name)) anh_add(names, rows[i].name);
+    return;
+  }
+  const char *nm = nt_str(nt, id, "name"), *to = NULL;
+  if (!nm) return;
+  /* (respond_to? runs no method of the name, only respond_to_missing?, which its name reaches; a call of
+     these names with no argument is a method of the name, as `req.method` is) */
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (is_respond_to_name(nm) && !anh_has(names, "respond_to_missing?")) anh_add(names, "respond_to_missing?");
+  int sends = ac > 0 && is_send_family(nm), makes = ac > 0 && is_method_object_maker(nm);
+  if (sends) to = call_sent_name(nt, id, NULL);
+  else if (makes) to = method_sym_arg(c, id);
+  if ((sends || makes) && !to) {   /* (a name the run time gives: any method may be the one) */
+    if (any_name || !sends || !an_missing_name_param_any(c, av[0])) *computed = 1;
+  }
+  /* (a builtin given a method's name calls it: inject(:m), to_enum(:m)) */
+  for (int k = 0; follow_all && k < ac && !is_class_declaration_call(nm); k++) {
+    const char *sy = nt_kind(nt, av[k]) == NK_SymbolNode ? nt_str(nt, av[k], "value") : NULL;
+    if (sy && !anh_has(names, sy)) anh_add(names, sy);
+  }
+  if (to && !anh_has(names, to)) anh_add(names, to);
+  if (follow_all && !anh_has(names, nm)) anh_add(names, nm);
+}
 static void an_reach_names(Compiler *c, const int *head, const int *next, int s, int follow_all, ANameHash *names,
                            int any_name, int *computed) {
-  const NodeTable *nt = c->nt;
-  for (int id = head[s]; id >= 0; id = next[id]) {
-    if (nt_kind(nt, id) != NK_CallNode) {   /* (what the syntax calls: `h ^= x`, a `for`'s each, an interpolation's to_s) */
-      NtImplied rows[8];
-      int nr = nt_implied_calls(nt, id, rows, 8);
-      for (int i = 0; i < nr && i < 8; i++) if (rows[i].name && !anh_has(names, rows[i].name)) anh_add(names, rows[i].name);
-      continue;
-    }
-    const char *nm = nt_str(nt, id, "name"), *to = NULL;
-    if (!nm) continue;
-    /* (respond_to? runs no method of the name, only respond_to_missing?, which its name reaches; a call of
-       these names with no argument is a method of the name, as `req.method` is) */
-    int ac = 0;
-    const int *av = nt_call_args(nt, id, &ac);
-    if (is_respond_to_name(nm) && !anh_has(names, "respond_to_missing?")) anh_add(names, "respond_to_missing?");
-    int sends = ac > 0 && is_send_family(nm), makes = ac > 0 && is_method_object_maker(nm);
-    if (sends) to = call_sent_name(nt, id, NULL);
-    else if (makes) to = method_sym_arg(c, id);
-    if ((sends || makes) && !to) {   /* (a name the run time gives: any method may be the one) */
-      if (any_name || !sends || !an_missing_name_param_any(c, av[0])) *computed = 1;
-    }
-    /* (a builtin given a method's name calls it: inject(:m), to_enum(:m)) */
-    for (int k = 0; follow_all && k < ac && !is_class_declaration_call(nm); k++) {
-      const char *sy = nt_kind(nt, av[k]) == NK_SymbolNode ? nt_str(nt, av[k], "value") : NULL;
-      if (sy && !anh_has(names, sy)) anh_add(names, sy);
-    }
-    if (to && !anh_has(names, to)) anh_add(names, to);
-    if (follow_all && !anh_has(names, nm)) anh_add(names, nm);
-  }
+  for (int id = head[s]; id >= 0; id = next[id]) an_reach_names_at(c, id, follow_all, names, any_name, computed);
 }
 /* (the calls under node id into scope s's list: a body just taken back. next is -2 at one in no list yet: a tree may
    hold a node twice) */
@@ -38460,20 +38533,62 @@ void an_reach_live_update(Compiler *c) {
     if (s >= g_park_n || g_reach_live[s] || c->scopes[s].reachable) { seen[s] = 1; queue[qt++] = s; }
   ANameHash names = {0};
   int computed = 0, any_name = an_reach_any_name_missing(c);
-  while (qh < qt && !computed) {
+  while (qh < qt) {
     while (qh < qt) { int s = queue[qh++]; an_reach_names(c, head, next, s, 1, &names, any_name, &computed); }
     for (int grew = 1; grew; ) { grew = 0; an_reach_aliases(c, &names, &grew); }
     for (int t = 0; t < g_park_n; t++)
-      if (!seen[t] && c->scopes[t].name && anh_has(&names, c->scopes[t].name)) {
+      if (!seen[t] && c->scopes[t].name &&
+          (anh_has(&names, c->scopes[t].name) || (computed && !an_reach_enum_copy(c, t)))) {
         seen[t] = 1; queue[qt++] = t;
         g_reach_live[t] = 1;
         if (g_park[t].n) { an_unpark(c, t); an_calls_of(nt, c->scopes[t].body, t, head, next); }
       }
   }
   for (int s = 0; s < g_park_n; s++)
-    if ((seen[s] || computed) && g_park[s].n) { g_reach_live[s] = 1; an_unpark(c, s); }
+    if (seen[s] && g_park[s].n) { g_reach_live[s] = 1; an_unpark(c, s); }
   anh_free(&names);
   free(queue); free(seen); free(head); free(next);
+}
+
+/* A pass has made a call of name, which may be a copy left out: an_reach_wake_called takes it back in */
+void an_reach_called(Compiler *c, const char *name) {
+  if (!an_reach_skip_on() || g_reach_c != c || !g_park || !g_park_left || !name) return;
+  for (int s = an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
+    if (s >= g_park_n || !g_park[s].n) continue;
+    SP_VEC_ENSURE(g_reach_made.v, g_reach_made.cap, g_reach_made.n + 1, 16);
+    g_reach_made.v[g_reach_made.n++] = s;
+  }
+}
+/* (the names the calls under node id reach) */
+static void an_reach_names_under(Compiler *c, int id, ANameHash *names, int *computed) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count) return;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) an_reach_names_under(c, nt_ref_at(nt, id, i), names, computed);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int m = 0;
+    const int *v = nt_arr_at(nt, id, i, &m);
+    for (int j = 0; j < m; j++) an_reach_names_under(c, v[j], names, computed);
+  }
+  if (nt_kind(nt, id) == NK_CallNode || nt_implied_possible(nt, id)) an_reach_names_at(c, id, 1, names, 0, computed);
+}
+/* Take the bodies an_reach_called noted back in, and those of the names they call in turn, for the passes of this
+   round to type with the calls that run them. What an alias or a run-time name reaches waits for the next round's
+   an_reach_live_update, which asks every reached method again. */
+void an_reach_wake_called(Compiler *c) {
+  ANameHash names = {0};
+  int computed = 0;
+  for (int i = 0, k = 0; i < g_reach_made.n; ) {
+    for (; i < g_reach_made.n; i++) {
+      int s = g_reach_made.v[i];
+      if (!g_park[s].n) continue;
+      g_reach_live[s] = 1;
+      an_unpark(c, s);
+      an_reach_names_under(c, c->scopes[s].body, &names, &computed);
+    }
+    for (; k < names.n; k++) an_reach_called(c, names.key[k]);
+  }
+  anh_free(&names);
+  g_reach_made.n = 0;
 }
 
 static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran, int r) {
@@ -40977,17 +41092,42 @@ static int an_lower_yielders(Compiler *c) {
   return lowered_recursive_yield;
 }
 
+/* Would the splices of method m copy too many arms of its sends of a run-time name (narms, per scope)? A method_missing
+   that hands its name and block on (Delegator's) is called from each arm of a send that reaches it, and each splice
+   would hold the arms of its own. */
+enum { SPLICED_ARMS_MAX = 64 };
+static long *send_arms_by_scope(Compiler *c) {
+  long *narms = NULL;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    int n = 0;
+    (void)nt_arr(c->nt, id, "dyn_send_arms", &n);
+    const Scope *m = n > 0 ? comp_scope_of(c, id) : NULL;
+    if (!m || !m->yields || !m->name || !m->blk_param || !m->blk_param[0]) continue;
+    if (!narms) narms = sp_xcalloc((size_t)c->nscopes, sizeof *narms);
+    narms[m->idx] += n;
+  }
+  return narms;
+}
+static int splices_too_many_arms(Compiler *c, const Scope *m, const long *narms) {
+  long sites = 0;
+  if (!narms || !narms[m->idx]) return 0;
+  for (int x = an_calls_named_first(c, m->name); x >= 0; x = an_calls_named_next(x)) sites++;
+  return narms[m->idx] * sites > SPLICED_ARMS_MAX;
+}
+
 /* A method spliced at its callers whose named block parameter a lifted
    block captures (its cell) is written as a function, which has the Proc
-   to capture. 1 when a method changed. */
+   to capture; so is one whose arms the splices would copy too many times.
+   1 when a method changed. */
 static int an_unsplice_captured_block_params(Compiler *c) {
   int any = 0;
+  long *narms = send_arms_by_scope(c);
   for (int again = 1; again; ) {
     again = 0;
     for (int mi = 1; mi < c->nscopes; mi++) {
       Scope *m = &c->scopes[mi];
       LocalVar *bl = m->yields && m->blk_param && m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
-      if (!bl || !bl->is_cell || scope_has_yield_node(c, m)) continue;
+      if (!bl || (!bl->is_cell && !splices_too_many_arms(c, m, narms)) || scope_has_yield_node(c, m)) continue;
       m->yields = 0;
       spliced_rest_poison(c, m);
       scope_set_ret(m, pinned_guard_unpin_ret(c, mi));
@@ -40997,6 +41137,7 @@ static int an_unsplice_captured_block_params(Compiler *c) {
     }
     if (again) mark_proc_captures(c);
   }
+  free(narms);
   return any;
 }
 
@@ -45939,9 +46080,11 @@ static void an_private_ivar_names(Compiler *c) {
       continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || strncmp(nm, "@__sp_", 6)) continue;
-    char buf[256];
-    snprintf(buf, sizeof buf, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
+    size_t cap = strlen(nm) + 2;
+    char *buf = sp_xmalloc(cap);
+    snprintf(buf, cap, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
     nt_node_set_str(nt, id, "name", buf);
+    free(buf);
   }
 }
 /* `define_method(name, body) { }`: the body argument is the method, a Method, an UnboundMethod or a Proc, and the

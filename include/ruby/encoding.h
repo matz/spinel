@@ -19,6 +19,7 @@ rb_encoding *rb_enc_find(const char *);
 int rb_enc_find_index(const char *);
 rb_encoding *rb_enc_from_index(int);
 int rb_enc_to_index(rb_encoding *);
+VALUE rb_obj_encoding(VALUE);
 VALUE rb_enc_from_encoding(rb_encoding *);
 VALUE rb_enc_associate(VALUE, rb_encoding *);
 VALUE rb_enc_associate_index(VALUE, int);

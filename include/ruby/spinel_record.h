@@ -30,6 +30,7 @@ void rb_define_alloc_func(VALUE, VALUE (*)(VALUE));
 void rb_define_const(VALUE, const char *, VALUE);
 void rb_define_alias(VALUE, const char *, const char *);
 void rb_define_attr(VALUE, const char *, int, int);
+void rb_prepend_module(VALUE, VALUE);
 void rb_include_module(VALUE, VALUE);
 void rb_extend_object(VALUE, VALUE);
 void rb_undef_method(VALUE, const char *);
@@ -38,11 +39,20 @@ ID rb_intern(const char *);
 ID rb_intern2(const char *, long);
 #define rb_intern_const rb_intern
 const char *rb_id2name(ID);
+static inline VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE superclass) {
+    return rb_define_class_under(outer, rb_id2name(id), superclass);
+}
+static inline VALUE rb_define_module_id_under(VALUE outer, ID id) {
+    return rb_define_module_under(outer, rb_id2name(id));
+}
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);
 #define rb_str_new2 rb_str_new_cstr
 VALUE rb_str_freeze(VALUE);
 VALUE rb_str_intern(VALUE);
+VALUE rb_to_symbol(VALUE);
+#define rb_to_id(v) SYM2ID(rb_to_symbol(v))
+#define rb_intern_str(v) SYM2ID(rb_str_intern(v))
 VALUE rb_funcall(VALUE, ID, int, ...);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
@@ -66,6 +76,7 @@ VALUE sp_cext_to_str(VALUE, VALUE);
 typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
 typedef rb_block_call_func *rb_block_call_func_t;
 VALUE rb_proc_new(rb_block_call_func_t, VALUE);
+void rb_set_end_proc(void (*)(VALUE), VALUE);
 VALUE rb_block_call(VALUE, ID, int, const VALUE *, rb_block_call_func_t, VALUE);
 VALUE rb_iv_get(VALUE, const char *);
 VALUE rb_iv_set(VALUE, const char *, VALUE);

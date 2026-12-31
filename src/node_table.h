@@ -128,6 +128,7 @@ _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 1
    Stored off-node instead of dynamic `"cand_%d"` int fields (and off
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
+typedef struct { int id; int slot; int val; } NtRefView;
 
 /* Opaque destructor-bearing side-cache slots attached to a NodeTable so
    analysis helpers that take only `const NodeTable *` can keep per-table
@@ -360,6 +361,11 @@ typedef struct {
   /* the table the last import took names from (its sym_table_id), and how many it had */
   uint64_t bound_src;
   size_t bound_src_n;
+  /* Transient hot-ref overrides installed by codegen views (view_push_ref),
+     lazily allocated and freed in nt_free. Checked in nt_ref / nt_ref_at
+     behind a single predicted-not-taken branch when ref_views_n == 0. */
+  NtRefView *ref_views;
+  int ref_views_n, ref_views_cap;
 } NodeTable;
 _Static_assert(sizeof(NodeTable) <= 1024, "NodeTable stays compact; scratch buffers are lazily allocated");
 
@@ -1436,6 +1442,21 @@ NT_INLINE int nt_hot_ref_slot(const char *key) {
   if (nt_key_eq(key, "value"))      return 5;
   return -1;
 }
+extern int g_nt_ref_views;
+NT_INLINE int nt_ref_views_active(void) { return __builtin_expect(g_nt_ref_views > 0, 0); }
+NT_COLD int nt_ref_view_get(const NodeTable *nt, int id, int slot, int *out) {
+  for (int i = nt->ref_views_n - 1; i >= 0; i--) {
+    if (nt->ref_views[i].id == id && nt->ref_views[i].slot == slot) {
+      *out = nt->ref_views[i].val;
+      return 1;
+    }
+  }
+  return 0;
+}
+#ifdef SP_NODE_FACT_OWNER
+int  nt_ref_view_push(NodeTable *nt, int id, const char *key, int val);
+void nt_ref_view_pop(NodeTable *nt, int idx);
+#endif
 NT_COLD int nt_ref_cold(const SpNode *nd, const char *key, unsigned d) {
   for (int j = 0; j < nd->nr; j++)
     if (nd->r[j].disc == d && sp_streq(nd->r[j].key, key)) return nd->r[j].ref;
@@ -1447,6 +1468,10 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
   const SpNode *nd = &nt->nodes[id];
   int hs = nt_hot_ref_slot(key);
   if (hs >= 0) {
+    if (__builtin_expect(nt->ref_views_n > 0, 0)) {
+      int ov;
+      if (nt_ref_view_get(nt, id, hs, &ov)) return ov;
+    }
     if ((nd->rmask >> hs) & 1) return nd->href[hs];
     if (nd->nr < 249) return -1;
   }
@@ -1876,7 +1901,14 @@ static inline int nt_ref_at(const NodeTable *nt, int id, int i) {
   const SpNode *nd = &nt->nodes[id];
   if (i >= nt_node_ref_count(nd)) return -1;
   int loc = nt_node_ref_locate(nd, i);
-  return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+  if (loc >= 0) {
+    if (__builtin_expect(nt->ref_views_n > 0, 0)) {
+      int ov;
+      if (nt_ref_view_get(nt, id, loc, &ov)) return ov;
+    }
+    return nd->href[loc];
+  }
+  return nd->r[-loc - 1].ref;
 }
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
 #ifndef SP_CODEGEN_TU
@@ -1925,10 +1957,11 @@ void       nt_replace_arr_in_place(NodeTable *nt, int parent, int old_child, int
 typedef struct {
   int id, phase, i, j, nr, na, n;
   const int *arr;
+  uint8_t extra_mask;
 } NtChildIter;
 
 static inline NtChildIter nt_children(const NodeTable *nt, int id) {
-  NtChildIter it = { id, 0, 0, 0, nt_num_refs(nt, id), nt_num_arrs(nt, id), 0, NULL };
+  NtChildIter it = { id, 0, 0, 0, nt_num_refs(nt, id), nt_num_arrs(nt, id), 0, NULL, 0 };
   return it;
 }
 
@@ -1938,7 +1971,24 @@ static inline int nt_child_next(const NodeTable *nt, NtChildIter *it, int *out) 
       int ch = nt_ref_at(nt, it->id, it->i++);
       if (ch >= 0) { *out = ch; return 1; }
     }
-    it->phase = 1;
+    if (nt->ref_views_n > 0 && it->id >= 0 && it->id < nt->count) {
+      it->phase = 1;
+      it->i = nt->ref_views_n - 1;
+      it->extra_mask = nt->nodes[it->id].rmask;
+    } else {
+      it->phase = 2;
+      it->i = 0;
+    }
+  }
+  if (it->phase == 1) {
+    while (it->i >= 0) {
+      const NtRefView *rv = &nt->ref_views[it->i--];
+      if (rv->id != it->id) continue;
+      if ((it->extra_mask >> rv->slot) & 1u) continue;
+      it->extra_mask |= (uint8_t)(1u << rv->slot);
+      if (rv->val >= 0) { *out = rv->val; return 1; }
+    }
+    it->phase = 2;
     it->i = 0;
   }
   for (;;) {

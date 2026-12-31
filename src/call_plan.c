@@ -17849,7 +17849,7 @@ int cplan_as_new(Compiler *c, int id, int k) {
   const char *nm = nt_str(c->nt, id, "name");
   if (is_new_name(nm)) return 1;
   if (!is_aref_name(nm) || (k < 0 ? !c->has_record : k >= c->nclasses || !c->classes[k].is_struct)) return 0;
-  if (nt_args_has_keywords(c->nt, nt_ref(c->nt, id, "arguments"))) return 0;
+  if (nt_args_has_keywords(c->nt, nt_ref(c->nt, id, "arguments")) || nt_int(c->nt, id, "cv_list", 0)) return 0;
   return cplan_cv_ctor(c, id) == CVC_AREF;
 }
 

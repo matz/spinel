@@ -66,9 +66,14 @@ void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b) {
   arysub_box_id(c, ty_object(ci), b);
   buf_puts(b, "); } break; ");
 }
+/* Array's or Hash's own `[]` of argc_txt values at argv_txt, or of the elements of the boxed Array argv_txt (argc_txt NULL) */
+static void emit_builtin_aref_value(int hash, const char *argc_txt, const char *argv_txt, Buf *b) {
+  if (argc_txt) buf_printf(b, "sp_builtin_class_aref('%c', %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt);
+  else buf_printf(b, "sp_builtin_class_aref_list('%c', %s); ", hash ? 'H' : 'A', argv_txt);
+}
 static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
-  buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', %s, %s); ", ci,
-             comp_ary_is_hash(c, ci) ? 'H' : 'A', argc_txt, argv_txt);
+  buf_printf(b, "case %d: { sp_RbVal _b = ", ci);
+  emit_builtin_aref_value(comp_ary_is_hash(c, ci), argc_txt, argv_txt, b);
   emit_cv_container_result(c, id, ci, rt2, b);
 }
 
@@ -100,15 +105,17 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
   CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
   Buf av; memset(&av, 0, sizeof av);
-  buf_puts(&av, argc ? "(sp_RbVal[]){" : "NULL");
+  int list = nt_int(c->nt, id, "cv_list", 0);   /* (the one argument is the Array of them) */
+  if (!list) buf_puts(&av, argc ? "(sp_RbVal[]){" : "NULL");
   int *atmp = sp_xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
   for (int a = 0; a < argc; a++) {
     atmp[a] = ++g_tmp;
     emit_root_boxed_node(c, argv[a], atmp[a], " ", b);
     buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
   }
-  if (argc) buf_puts(&av, "}");
-  char an[24]; snprintf(an, sizeof an, "%d", argc);
+  if (argc && !list) buf_puts(&av, "}");
+  char ans[24]; snprintf(ans, sizeof ans, "%d", argc);
+  const char *an = list ? NULL : ans;
   emit_class_value_new_switch(c, id, recv, rt2, kt, 0, NULL, b);
   CtorArityArms aerr = {0};
   for (int ci = 0; ci < c->nclasses; ci++)
@@ -120,7 +127,9 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   for (int hash = 0; hash < 2; hash++) {
     int core = hash ? CORE_HASH : CORE_ARRAY, ri = comp_core_class(c, core);
     buf_printf(b, "case %d: ", ri >= 0 ? ri : builtin_class_id(core_class_name(core)));
-    buf_printf(b, "{ _t%d = sp_builtin_class_aref('%c', %s, %s); } break; ", rt2, hash ? 'H' : 'A', an, av.p);
+    buf_printf(b, "{ _t%d = ", rt2);
+    emit_builtin_aref_value(hash, an, av.p, b);
+    buf_puts(b, "} break; ");
   }
   buf_printf(b, "default: sp_raise_nomethod(sp_sprintf(\"undefined method '[]' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); break; } _t%d; })",
              kt, rt2);

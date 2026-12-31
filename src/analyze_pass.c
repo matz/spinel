@@ -11539,7 +11539,7 @@ static int class_value_fill_evidence(Compiler *c) {
       if (c->classes[root].ary_hash) now = TY_POLY_POLY_HASH;
       /* A spread can supply the fill value or the array to copy. Its
          argument nodes alone cannot establish a typed element layout. */
-      else if (f == CVC_NEW_VECTOR) now = TY_POLY_ARRAY;
+      else if (f == CVC_NEW_VECTOR || nt_int(nt, id, "cv_list", 0)) now = TY_POLY_ARRAY;
       else {
         /* `[]` holds its arguments; `new(n, v)` n copies of v, `new(a)` a's
            elements, and any other form (a size, a block) nils or block values */

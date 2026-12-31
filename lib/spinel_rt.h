@@ -15027,6 +15027,7 @@ sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc
    stores compare keys through the program's hooks, writable statics the
    generated unit owns, poly-cold-test.) */
 sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av);
+sp_RbVal sp_builtin_class_aref_list(int kind, sp_RbVal list);
 /* The class `exception` is sent to as a value: a class of Exception, and
    NoMethodError for any other. A class of the program can come by its name
    alone, from a boxed exception's #class, and takes its id here: the id is

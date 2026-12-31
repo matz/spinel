@@ -36376,14 +36376,41 @@ static void rewrite_time_maker_class_local(Compiler *c, int id) {
   }
 }
 
-/* The `self.class[*a]` expand_static_splat_args left for rewrite_array_subclass_new that it did not take */
+/* `self.class[*a]` in an Array or Hash subclass with subclasses, whose class the run tells: its arguments become the
+   one Array `[*a]` (cv_list), which the dispatch on the Class value reads them from. 1 if it did. */
+static int self_class_aref_list(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *s = comp_scope_of(c, id);
+  int k = s && !s->is_cmethod ? s->class_id : -1, nd = 0, ncc = 0, an = 0;
+  if (k < 0 || comp_ary_root(c, k) < 0 || comp_ary_is_str(c, k) || comp_ary_is_range(c, k) || comp_ary_is_time(c, k) ||
+      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || self_rebound_at(c, id)) return 0;
+  comp_descendants(c, k, &nd);
+  comp_cmethod_candidates(c, "[]", &ncc);
+  if (!nd || ncc) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_name_is(nt, d, SYM_CLASS)) return 0;
+  const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+  int list = arysub_node(c, "ArrayNode", id);
+  if (list < 0) return 0;
+  av = nt_call_args(nt, id, &an);
+  nt_node_set_arr(nt, list, "elements", av, an);
+  nt_node_set_ref(nt, id, "arguments", arysub_args(c, id, &list, 1));
+  nt_node_set_int(nt, id, "cv_list", 1);
+  return 1;
+}
+/* The `self.class[*a]` rewrite_array_subclass_new did not take: read from a list, or spread where
+   expand_static_splat_args left it */
 static void spread_self_class_splats(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || !nt_int(nt, id, "spl_self_class", 0)) continue;
-    nt_node_set_int(nt, id, "spl_self_class", 0);
-    if (nt_name_is(nt, id, SYM_AREF)) expand_static_splat_args(c, id, id + 1);
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int left = nt_int(nt, id, "spl_self_class", 0), an = 0;
+    if (left) nt_node_set_int(nt, id, "spl_self_class", 0);
+    if (!nt_name_is(nt, id, SYM_AREF) || !nt_recv_self_class(nt, nt_ref(nt, id, "receiver"))) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    /* (one of several splats was never that pass's to spread) */
+    if (nt_argv_has_splat(nt, av, an) && !self_class_aref_list(c, id) && left) expand_static_splat_args(c, id, id + 1);
   }
 }
 

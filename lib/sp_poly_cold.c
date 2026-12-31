@@ -15515,6 +15515,16 @@ sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av)
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+/* ...with its arguments the elements of an Array (`k[*list]`) */
+sp_RbVal sp_builtin_class_aref_list(int kind, sp_RbVal list)
+{
+  SP_GC_ROOT_RBVAL(list);
+  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
+  sp_int n = sp_poly_length(list);
+  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(a, sp_poly_arr_get(list, i));
+  return sp_builtin_class_aref(kind, n, a->data + a->head);
+}
+
 /* An Integer argument of a builtin's `new` (a Float truncated, as its
    to_int answers) */
 static sp_int sp_class_value_new_int_arg(sp_RbVal v) {

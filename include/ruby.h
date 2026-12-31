@@ -387,6 +387,9 @@ VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
 VALUE rb_obj_freeze(VALUE);
+VALUE rb_obj_init_copy(VALUE, VALUE);
+#define RB_OBJ_INIT_COPY(obj, orig) ((obj) != (orig) && (rb_obj_init_copy((obj), (orig)), 1))
+#define OBJ_INIT_COPY(obj, orig) RB_OBJ_INIT_COPY(obj, orig)
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
 #define RB_OBJ_FROZEN OBJ_FROZEN

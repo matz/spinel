@@ -687,6 +687,15 @@ void rb_error_frozen(const char *what) { rb_raise(rb_eFrozenError,"can't modify 
 void rb_check_frozen(VALUE v) { if(OBJ_FROZEN(v))rb_error_frozen_object(v); }
 sp_int sp_poly_object_id(sp_RbVal);
 VALUE rb_obj_id(VALUE value) { return LL2NUM(sp_poly_object_id(sp_cext_rbval(value))); }
+extern void sp_raise_frozen_obj(sp_RbVal, const char *) SP_CEXT_NORETURN;
+VALUE rb_obj_init_copy(VALUE obj, VALUE orig) {
+    if (obj == orig) return obj;
+    if (OBJ_FROZEN(obj))
+        sp_raise_frozen_obj(sp_cext_rbval(obj), sp_sprintf("can't modify frozen %s", rb_obj_classname(obj)));
+    if (rb_obj_class(obj) != rb_obj_class(orig))
+        rb_raise(rb_eTypeError, "initialize_copy should take same class object");
+    return obj;
+}
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_instance_of(VALUE value,VALUE klass) {

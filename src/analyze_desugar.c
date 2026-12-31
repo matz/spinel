@@ -81986,13 +81986,29 @@ static void biv_def(Compiler *c, NodeTable *nt, int d, int mode) {
   biv_rewrite(c, nt, body, mode);
 }
 
+static NtWalkAction biv_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+/* Does attr_* call `call` run a def of its class's, or of Object's, that never reaches Module's word? What it does then
+   stands in its place (ct_macro_form), and it declares nothing. */
+static int biv_attr_own(NodeTable *nt, int call) {
+  int own[8], n = 0, d = -1;
+  NT_FOREACH_KIND(nt, NK_DefNode, m)
+    if (n < 8 && nt_kind(nt, nt_ref(nt, m, "receiver")) == NK_SelfNode && sp_streq(nt_str(nt, m, "name"), nt_str(nt, call, "name")) &&
+        !nt_walk_preorder(nt, nt_ref(nt, m, "body"), biv_super_cb, NULL)) own[n++] = m;
+  if (!n) return 0;
+  const int *par = nt_parents(nt);
+  for (d = par[call]; d >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, d)); d = par[d]) {}
+  return d >= 0 && attr_word_may_be_own(nt, call, d, own, n);
+}
 /* `attr_accessor :a` -> `def a = @a` and `def a=(val) = (@a = val)`, ahead
    of the rewrite; 0 when the call is no plain attr declaration */
 static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd) {
   const char *nm = nt_str(nt, call, "name");
   if (!nm || nt_ref(nt, call, "receiver") >= 0 || nt_ref(nt, call, "block") >= 0) return 0;
   int reader = is_attr_reader_family(nm), writer = is_attr_writer_family(nm);
-  if (!reader && !writer) return 0;
+  if ((!reader && !writer) || biv_attr_own(nt, call)) return 0;
   int ac; const int *av = nt_call_args(nt, call, &ac);
   if (ac < 1) return 0;
   for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) != NK_SymbolNode || !nt_str(nt, av[i], "value")) return 0;

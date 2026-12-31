@@ -9009,6 +9009,10 @@ static int lr_const_stays_builtin(Compiler *c, const char *name, int opened, uns
   *memo = (unsigned char)(ok ? 1 : 2);
   return ok;
 }
+int elab_const_stays_builtin(Compiler *c, const char *name) {
+  unsigned char memo = 0;
+  return lr_const_stays_builtin(c, name, 1, &memo);
+}
 
 /* Is call n `Marshal.load(s)` (`::Marshal`; `Marshal.restore` is one by
    then), the builtin module's, which loads no file? Its `load` is

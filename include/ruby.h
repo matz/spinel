@@ -308,6 +308,8 @@ enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT 
 #define RUBY_T_UNDEF T_UNDEF
 int rb_type(VALUE);
 #define TYPE(v) rb_type((VALUE)(v))
+#define RB_BUILTIN_TYPE(v) rb_type((VALUE)(v))
+#define BUILTIN_TYPE RB_BUILTIN_TYPE
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
 #define RB_FLOAT_TYPE_P(v) RB_TYPE_P((v), T_FLOAT)
 static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }

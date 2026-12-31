@@ -85068,8 +85068,9 @@ static const char *sat_name(const NodeTable *nt, int a) {
 static int sat_object_default(const char *nm) {
   return sp_streq(nm, "hash") || sp_streq(nm, "to_s") || sp_streq(nm, "inspect");
 }
-/* The accessors attr_* call st makes, with visibility vis, into v[0..*n) of cap 64; 0 where it is no such call */
-static int sat_attr_call(const NodeTable *nt, int st, int vis, SelfAttr *v, int *n) {
+/* The accessors attr_* call st makes, with visibility vis, into v[0..*n) of cap 64; 0 where it is no such call, or
+   (unless all) one names a method of Object's */
+static int sat_attr_call(const NodeTable *nt, int st, int vis, SelfAttr *v, int *n, int all) {
   const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
   int rd = nm && (sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr"));
   int wr = nm && (sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_writer"));
@@ -85078,7 +85079,7 @@ static int sat_attr_call(const NodeTable *nt, int st, int vis, SelfAttr *v, int 
   if (!an) return 0;
   for (int a = 0; a < an; a++) {
     const char *t = sat_name(nt, av[a]);
-    if (!t || !sca_attr_name(t) || strlen(t) > 200 || (is_object_method_name(t) && !sat_object_default(t))) return 0;
+    if (!t || !sca_attr_name(t) || strlen(t) > 200 || (!all && is_object_method_name(t) && !sat_object_default(t))) return 0;
     for (int w = !rd; w <= wr; w++) {
       int at = 0;
       while (at < *n && !(v[at].writer == w && sp_streq(v[at].name, t))) at++;
@@ -85090,17 +85091,17 @@ static int sat_attr_call(const NodeTable *nt, int st, int vis, SelfAttr *v, int 
   return 1;
 }
 /* The accessors the body of `class << self` node id makes; 0 where it holds something else */
-static int sat_body(const NodeTable *nt, int id, SelfAttr *v) {
+static int sat_body(const NodeTable *nt, int id, SelfAttr *v, int all) {
   int body = nt_ref(nt, id, "body"), bn = 0, n = 0, mode = BVIS_PUBLIC;
   const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
   for (int i = 0; i < bn; i++) {
-    if (sat_attr_call(nt, bb[i], mode, v, &n)) continue;
+    if (sat_attr_call(nt, bb[i], mode, v, &n, all)) continue;
     const char *nm = nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 && nt_ref(nt, bb[i], "block") < 0 ? nt_str(nt, bb[i], "name") : NULL;
     int vis = nm ? visibility_of_name(nm) : 0, an = 0;
     if (vis <= BVIS_MODULE_FUNCTION) return 0;
     const int *av = nt_call_args(nt, bb[i], &an);
     if (!an) { mode = vis; continue; }
-    if (an == 1 && sat_attr_call(nt, av[0], vis, v, &n)) continue;
+    if (an == 1 && sat_attr_call(nt, av[0], vis, v, &n, all)) continue;
     for (int a = 0; a < an; a++) {
       const char *t = sat_name(nt, av[a]);
       size_t tl = t ? strlen(t) : 0;
@@ -85112,8 +85113,8 @@ static int sat_body(const NodeTable *nt, int id, SelfAttr *v) {
   }
   return n;
 }
-/* Does node id stand in the body of a `def m` of a class, on that method's own self? */
-static int sat_in_method(Compiler *c, int id) {
+/* Does node id stand in the body of a `def m` of a class, on that method's own self? (mod: or, set to 1, of a module) */
+static int sat_in_method(Compiler *c, int id, int *mod) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   int p = par ? par[id] : -1, h = 0;
@@ -85127,6 +85128,7 @@ static int sat_in_method(Compiler *c, int id) {
   for (p = par[p]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_ClassNode) return 1;
+    if (mod && k == NK_ModuleNode) return *mod = 1;
     if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || nt_is_module_body_kind(k)) return 0;
   }
   return 0;
@@ -85134,7 +85136,7 @@ static int sat_in_method(Compiler *c, int id) {
 /* Is node id a `class << self` in a method whose accessors desugar_self_accessors gives the object? */
 static int sat_body_of_self(Compiler *c, int id) {
   SelfAttr v[64];
-  return nt_kind(c->nt, nt_ref(c->nt, id, "expression")) == NK_SelfNode && sat_body(c->nt, id, v) && sat_in_method(c, id);
+  return nt_kind(c->nt, nt_ref(c->nt, id, "expression")) == NK_SelfNode && sat_body(c->nt, id, v, 0) && sat_in_method(c, id, NULL);
 }
 /* May an object the statement (node id) has not run on answer method wn, of attribute nm, otherwise: by a def, an
    attr_* or a method_missing of the program? */
@@ -85166,8 +85168,8 @@ int desugar_self_accessors(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, id, "expression")) != NK_SelfNode) continue;
     SelfAttr v[64];
-    int n = sat_body(nt, id, v);
-    if (!n || c->n_self_attrs == 32 || !sat_in_method(c, id) || an_user_defines_method(c, "attr_accessor") ||
+    int n = sat_body(nt, id, v, 0);
+    if (!n || c->n_self_attrs == 32 || !sat_in_method(c, id, NULL) || an_user_defines_method(c, "attr_accessor") ||
         an_user_defines_method(c, "attr_reader") || an_user_defines_method(c, "attr_writer")) continue;
     int st[64];
     for (int i = 0; i < n; i++) {
@@ -85196,6 +85198,239 @@ int desugar_self_accessors(Compiler *c) {
   }
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+
+/* ---- the same statement where the object can take no class of its own ----
+   A class under a builtin, a Struct or an exception, a module's method, a name of Object's, a program's 33rd statement:
+   there desugar_self_accessors gives the object nothing, and a name the object answers already would go on answering
+   that. So the object is marked where the statement runs (`@__sp_sg_x = self`), and what answers the name (a def of
+   the program's, its method_missing, or a def written here over a builtin's method, which calls super) gives a marked
+   object the accessor's answer first. A name nothing answers stays a NoMethodError. Run on the program as written. */
+#define SAM_CHAIN 32
+static int sam_def_is(const NodeTable *nt, int d, const char *nm) {
+  const char *n = nt_str(nt, d, "name");
+  return n && sp_streq(n, nm);
+}
+/* The name of the class the ClassNode k opens where it is a plain constant, or NULL */
+static const char *sam_class_name(const NodeTable *nt, int k) {
+  int cp = k >= 0 && nt_kind(nt, k) == NK_ClassNode ? nt_ref(nt, k, "constant_path") : -1;
+  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+}
+/* The names of class nm and of the program's classes above it into ch; *root: the core class above them ("Object" for a
+   plain one), or NULL where it is not known; *mem: the arguments of the `Struct.new(...)` above them, or -1 */
+static int sam_chain(const NodeTable *nt, const char *nm, const char **ch, const char **root, int *mem) {
+  int n = 0;
+  *root = NULL; *mem = -1;
+  while (nm && n < SAM_CHAIN) {
+    int sup = -1, seen = 0;
+    if (core_class_ancestors(nm)) { *root = nm; return n; }
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      const char *cn = sam_class_name(nt, k);
+      if (!cn || !sp_streq(cn, nm)) continue;
+      seen = 1;
+      if (sup < 0) sup = nt_ref(nt, k, "superclass");
+    }
+    if (!seen) return n;
+    ch[n++] = nm;
+    if (sup < 0) { *root = "Object"; return n; }
+    int rc = nt_kind(nt, sup) == NK_CallNode ? nt_ref(nt, sup, "receiver") : -1;
+    if (rc >= 0 && nt_name_is(nt, sup, SYM_NEW) && nt_kind(nt, rc) == NK_ConstantReadNode && sp_streq(nt_str(nt, rc, "name"), "Struct") &&
+        nt_ref(nt, sup, "block") < 0) { *root = "Struct"; *mem = sup; return n; }
+    nm = nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
+  }
+  return n;
+}
+static int sam_in(const char *const *ch, int n, const char *nm) {
+  for (int i = 0; nm && i < n; i++) if (sp_streq(ch[i], nm)) return 1;
+  return 0;
+}
+/* Is wn a method of the core class root that a def calling super stands over with the builtin's own answer for every
+   other object? Of an Array, a Hash, a String and an exception, and of Object's own those listed. */
+static int sam_core_answers(const char *root, const char *wn) {
+  static const char *const object[] = { "class", "clone", "dup", "freeze", "object_id", "tap", "then", NULL };
+  static const char *const not_over[] = { "hash", "to_h", "to_i", "grapheme_clusters", "each_grapheme_cluster",
+    "backtrace_locations", "exception", "full_message", NULL };
+  const char *in = NULL;
+  if (!root || core_method_vis(root, wn, 1, &in) != 1 || !in) return 0;
+  if (sp_streq(root, "Object")) return str_in(wn, object);
+  if (str_in(wn, not_over) || sp_streq(in, "Object") || sp_streq(in, "Kernel") || sp_streq(in, "BasicObject")) return 0;
+  return sp_streq(root, "Array") || sp_streq(root, "Hash") || sp_streq(root, "String") || sp_streq(in, "Exception");
+}
+/* Is nm a member the Struct.new call mem (or -1) names? */
+static int sam_member(const NodeTable *nt, int mem, const char *nm) {
+  int an = 0;
+  const int *av = mem >= 0 ? nt_call_args(nt, mem, &an) : NULL;
+  for (int a = 0; a < an; a++) {
+    const char *t = nt_kind(nt, av[a]) == NK_SymbolNode ? nt_str(nt, av[a], "value") : NULL;
+    if (t && sp_streq(t, nm)) return 1;
+  }
+  return 0;
+}
+/* The statements of the program text, a def, put at the head of def d's body */
+static int sam_head(Compiler *c, int d, const char *text) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int body = nt_ref(nt, d, "body");
+  if (body >= 0 && nt_kind(nt, body) == NK_BeginNode) body = nt_ref(nt, body, "statements");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  NodeTable *tmp = sp_parse_snippet(text);
+  if (!tmp) return 0;
+  int n = 0, st = nt_ref(tmp, tmp->root_id, "statements");
+  const int *b = nt_arr(tmp, st, "body", &n);
+  b = n ? nt_arr(tmp, nt_ref(tmp, b[0], "body"), "body", &n) : NULL;
+  int x = n ? comp_import_subtree(c, tmp, b[0]) : -1;
+  nt_free(tmp);
+  if (x < 0) return 0;
+  nt_arr_splice(nt, body, "body", 0, 0, &x, 1);
+  return 1;
+}
+/* What the program says of name wn, read once per name */
+typedef struct { int kept, listed, named, in_module, args; } SamName;   /* (args: called with arguments or a block) */
+static SamName sam_name(Compiler *c, const char *nm, const char *wn) {
+  static const char *const lists[] = { "instance_methods", "public_instance_methods", "instance_method", "public_instance_method",
+    "method_defined?", "public_method_defined?", "method", "public_method", "methods", "public_methods", "owner", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  SamName r = {0};
+  int mod = 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int o = nt_ref(nt, a, "old_name"), w = nt_ref(nt, a, "new_name");
+    const char *on = o >= 0 ? sat_name(nt, o) : NULL, *wm = w >= 0 ? sat_name(nt, w) : NULL;
+    r.kept |= !on || sp_streq(on, wn);
+    r.named |= !wm || sp_streq(wm, wn);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (!cn) continue;
+    r.listed |= str_in(cn, lists);
+    if (sp_streq(cn, wn)) r.args |= nt_ref(nt, k, "arguments") >= 0 || nt_ref(nt, k, "block") >= 0;
+    r.kept |= sp_streq(cn, "instance_method") || sp_streq(cn, "public_instance_method");
+    int al = sp_streq(cn, "alias_method"), an = 0;
+    if (!al && strncmp(cn, "attr", 4) && !sp_streq(cn, "define_method") && !sp_streq(cn, "undef_method") && !sp_streq(cn, "remove_method")) continue;
+    int p = k;
+    /* (not a statement of this kind, whose accessors no other object has) */
+    while (p >= 0 && !(nt_kind(nt, p) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, p, "expression")) == NK_SelfNode)) p = par[p];
+    if (p >= 0 && sat_in_method(c, p, &mod)) continue;
+    const int *av = nt_call_args(nt, k, &an);
+    for (int a = 0; a < an; a++) {
+      const char *t = sat_name(nt, av[a]);
+      int hit = !t || sp_streq(t, nm) || sp_streq(t, wn);
+      r.named |= hit;
+      r.kept |= al && a == 1 && hit;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sam_def_is(nt, d, wn)) continue;
+    for (int p = par[d]; p >= 0; p = par[p]) r.in_module |= nt_kind(nt, p) == NK_ModuleNode;
+  }
+  return r;
+}
+/* The program's method_missing d given the answer of accessor nm */
+static void sam_missing(Compiler *c, int d, const char *nm, int writer) {
+  const NodeTable *nt = c->nt;
+  int ps = nt_ref(nt, d, "parameters"), rn = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  int rest = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
+  const char *p = rn == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
+  const char *a = rest >= 0 ? nt_str(nt, rest, "name") : NULL;
+  if (!p || (writer && !a)) return;
+  Buf t = {0};
+  if (writer) buf_printf(&t, "def method_missing(%s, *%s)\nreturn (@%s = %s[0]) if %s == :%s= && @__sp_sg_%s.equal?(self)\nend\n", p, a, nm, a, p, nm, nm);
+  else buf_printf(&t, "def method_missing(%s)\nreturn @%s if %s == :%s && @__sp_sg_%s.equal?(self)\nend\n", p, nm, p, nm, nm);
+  sam_head(c, d, t.p);
+  free(t.p);
+}
+/* One accessor of a statement in class cn (its node cls) or (cn NULL) in a module: 1 where an answer of its name was changed */
+static int sam_accessor(Compiler *c, int cls, const char *cn, const SelfAttr *v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *ch[SAM_CHAIN], *root = NULL, *dch[SAM_CHAIN], *dr;
+  char wn[256];
+  int mem = -1, dm, hit = 0, own = 0, n0 = nt->count, nch = cn ? sam_chain(nt, cn, ch, &root, &mem) : 0;
+  snprintf(wn, sizeof wn, v->writer ? "%s=" : "%s", v->name);
+  SamName s = sam_name(c, v->name, wn);
+  if (s.kept) return 0;
+  int member = sam_member(nt, mem, v->name), core = member || sam_core_answers(root, wn);
+  Buf t = {0};
+  if (v->writer) buf_printf(&t, "def %s(val)\nreturn (@%s = val) if @__sp_sg_%s.equal?(self)\nsuper\nend\n", wn, v->name, v->name);
+  else buf_printf(&t, "def %s%s\nreturn @%s if %s@__sp_sg_%s.equal?(self)\nsuper\nend\n", wn, member ? "" : "(*a, &b)", v->name, member ? "" : "a.empty? && ", v->name);
+  Buf g = {0};
+  if (v->writer) buf_printf(&g, "def %s(val)\nreturn (@%s = val) if @__sp_sg_%s.equal?(self)\nend\n", wn, v->name, v->name);
+  else buf_printf(&g, "def %s\nreturn @%s if @__sp_sg_%s.equal?(self)\nend\n", wn, v->name, v->name);
+  for (int d = 0; d < n0; d++) {
+    if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) continue;
+    int mm = sam_def_is(nt, d, "method_missing");
+    if (!mm && !sam_def_is(nt, d, wn)) continue;
+    const int *par = comp_parent_map(c);
+    int p = par[d];
+    while (p >= 0 && !nt_is_module_body_kind(nt_kind(nt, p))) p = par[p];
+    if (p < 0 || nt_kind(nt, p) == NK_SingletonClassNode) continue;
+    const char *dn = sam_class_name(nt, p);
+    if (nt_kind(nt, p) == NK_ClassNode) {
+      int dnc = dn ? sam_chain(nt, dn, dch, &dr, &dm) : 0;
+      if (!dn || core_class_ancestors(dn) || (cn && !sam_in(ch, nch, dn) && !sam_in(dch, dnc, cn))) continue;
+      own |= !mm && cn && sam_in(ch, nch, dn);
+    }
+    if (mm) { sam_missing(c, d, v->name, v->writer); hit = 1; continue; }
+    int ps = nt_ref(nt, d, "parameters"), rn = 0, x = -1;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+    if (v->writer) {   /* (the value under the name the def gives it) */
+      x = rn == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? rq[0] : -1;
+      if (x < 0) continue;
+      Buf w = {0};
+      const char *pn = nt_str(nt, x, "name");
+      buf_printf(&w, "def %s(%s)\nreturn (@%s = %s) if @__sp_sg_%s.equal?(self)\nend\n", wn, pn, v->name, pn, v->name);
+      hit |= sam_head(c, d, w.p);
+      free(w.p);
+    }
+    else if (!rn) hit |= sam_head(c, d, g.p);
+  }
+  /* a builtin's answer: a def of the class's own over it, unless a query of the program's would show the def */
+  if (cn && nch && root && !own && !s.listed && !s.named && !s.in_module && (v->writer || member || !s.args) && core) {
+    NodeTable *tmp = sp_parse_snippet(t.p);
+    int n = 0, body = nt_ref(nt, cls, "body");
+    const int *b = tmp ? nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &n) : NULL;
+    int x = n && body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? comp_import_subtree(c, tmp, b[0]) : -1;
+    if (tmp) nt_free(tmp);
+    if (x >= 0) { nt_arr_splice(nt, body, "body", 0, 0, &x, 1); hit = 1; }
+  }
+  free(t.p);
+  free(g.p);
+  return hit;
+}
+void mark_self_accessors(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, taken = 0, changed = 0, own_attr = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    own_attr |= sam_def_is(nt, d, "attr_accessor") || sam_def_is(nt, d, "attr_reader") || sam_def_is(nt, d, "attr_writer");
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, id, "expression")) != NK_SelfNode) continue;
+    SelfAttr v[64];
+    int n = sat_body(nt, id, v, 1), mod = 0;
+    if (!n || own_attr || !sat_in_method(c, id, &mod)) continue;
+    const int *par = comp_parent_map(c);
+    int st = par[id], cls = st, at = 0, sn = 0, any = 0;
+    while (cls >= 0 && nt_kind(nt, cls) != NK_ClassNode && nt_kind(nt, cls) != NK_ModuleNode) cls = par[cls];
+    const char *cn = sam_class_name(nt, cls), *ch[SAM_CHAIN], *root = NULL;
+    int mem = -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || (!mod && (!cn || core_class_ancestors(cn)))) continue;
+    if (!mod) sam_chain(nt, cn, ch, &root, &mem);
+    if (!mod && root && sp_streq(root, "Object") && sat_body(nt, id, v, 0) && taken++ < 32) continue;
+    n = sat_body(nt, id, v, 1);
+    for (int i = 0; i < n; i++) {
+      if (v[i].vis != BVIS_PUBLIC || !sam_accessor(c, cls, mod ? NULL : cn, &v[i])) continue;
+      any = 1;
+      int x = nt_new_node(nt, "InstanceVariableWriteNode"), self = nt_new_node(nt, "SelfNode");
+      char iv[256];
+      snprintf(iv, sizeof iv, "@__sp_sg_%s", v[i].name);
+      nt_node_set_str(nt, x, "name", iv);
+      nt_node_set_ref(nt, x, "value", self);
+      nt_node_set_int(nt, x, "node_line", v[i].line);
+      const int *b = nt_arr(nt, st, "body", &sn);
+      for (at = 0; at < sn && b[at] != id; at++) {}
+      nt_arr_splice(nt, st, "body", at, 0, &x, 1);
+    }
+    changed |= any;
+  }
+  if (changed) comp_grow_node_arrays(c);
 }
 
 /* ---- `attr_reader :to_h` -> `def to_h = @to_h` ----

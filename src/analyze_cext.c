@@ -356,11 +356,7 @@ void desugar_cext_decls(Compiler *c) {
           c->cext_classes[q].allocator = -2; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
-        owner_open(c, site, &b, cn);
-        buf_printf(&b, "def self.allocate\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_undef_method")) {
         /* Only initialize / initialize_copy of a class without an allocator:
          * new, allocate, dup and clone raise before either could run, so

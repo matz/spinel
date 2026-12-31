@@ -87,7 +87,31 @@ static int splat_lit_len(Compiler *c, int ex) {
   }
   return n;
 }
-/* A local qualifies when its scope assigns it an array literal exactly once
+/* Does w, the one write of local nm, surely run ahead of the read x, its value going nowhere else? It is a
+   statement whose name du_read_maybe_unset finds set at x, or the condition of an `if` or `unless` around x
+   (`if (a = [1, 2])`), which runs ahead of either branch. The value of `b = (a = [1, 2])` is b's too, and a
+   push through b changes the length. */
+static int splat_write_sure(Compiler *c, int w, int x, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int top = w, p = par[w];
+  /* (the last statement of a parenthesis or a `begin` is its value: `b = begin a = [1, 2] end`) */
+  for (; p >= 0; top = p, p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BeginNode && nt_ref(nt, p, "rescue_clause") >= 0) return 0;   /* (may have left ahead of it) */
+    if (pk == NK_ParenthesesNode || pk == NK_BeginNode) continue;
+    if (pk != NK_StatementsNode) break;
+    int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
+    if (bn > 0 && bs[bn - 1] != top) return !du_read_maybe_unset(c, x, nm);
+  }
+  if (p < 0) return 0;
+  if ((nt_kind(nt, p) != NK_IfNode && nt_kind(nt, p) != NK_UnlessNode) || nt_ref(nt, p, "predicate") != top) return 0;
+  int at = x;
+  while (at >= 0 && par[at] != p) at = par[at];
+  return (at >= 0 && at != top) || !du_read_maybe_unset(c, x, nm);
+}
+/* A local qualifies when its scope assigns it an array literal exactly once,
+   ahead of the read on every path (splat_write_sure),
    and never touches it again: no second write, no operator write, no use as a
    receiver (any call on it could be a push, which changes the length). Every
    read is an index (`a[i]`) or a splat: a read handed on (`b = a`, `f(a)`,
@@ -111,7 +135,7 @@ static int splat_local_len(Compiler *c, int ex, int callid) {
     sole = w;
   }
   int sv = sole >= 0 ? nt_ref(nt, sole, "value") : -1;
-  if (sv < 0 || splat_lit_len(c, sv) < 0) return -1;
+  if (sv < 0 || splat_lit_len(c, sv) < 0 || !splat_write_sure(c, sole, ex, nm)) return -1;
   /* (the scope first: the scan is of every node of the program, once per
      splat of a local, and reading each node's type was most of it) */
   for (int id = 0; id < nt->count && id < c->node_cap; id++) {
@@ -220,9 +244,8 @@ int local_sole_write(Compiler *c, int x) {
    it (`a[i]`) or spreads it again. Anything else -- another write, a call
    on it, handing it to a method or to another local, which could all push
    onto it -- and the length is the run time's. -1 then. Stricter than
-   splat_local_len, which does not ask that the write run first or that no
-   alias reaches the array; the binders read the elements without a length
-   test on the strength of this. */
+   splat_local_len, which takes a write in a nested statement list; the binders
+   read the elements without a length test on the strength of this. */
 int splat_local_sure_lit(Compiler *c, int x) {
   const NodeTable *nt = c->nt;
   if (x < 0 || x >= c->node_cap || nt_kind(nt, x) != NK_LocalVariableReadNode) return -1;
@@ -1926,6 +1949,14 @@ static int splat_local_written_param(Compiler *c, int x) {
   }
   return writes && (from_param || splat_param_around(c, x, nm));
 }
+/* Can local read x run before any write of it (nil then)? A name the scope never writes is a parameter's. */
+static int splat_local_maybe_unset(Compiler *c, int x) {
+  const char *nm = nt_str(c->nt, x, "name");
+  if (!nm || x >= c->node_cap || splat_param_around(c, x, nm)) return 0;
+  for (int w = comp_lvw_first_sc(c, c->nscope[x], nm); w >= 0; w = comp_lvw_next_sc(c, w))
+    if (nt_str_is(c->nt, w, "name", nm)) return du_read_maybe_unset(c, x, nm);
+  return 0;
+}
 
 /* `recv.m(pre, *a, post)` where a's length is only known at run time and m
    is a builtin taking lo..hi arguments. Expanding to the required count
@@ -2087,6 +2118,8 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   int own_rest = P->spec && an_reads_own_rest(c, comp_scope_of(c, id), ex);
   P->ex_local = (!P->spec || own_rest) && nt_kind(nt, ex) == NK_LocalVariableReadNode;
   if (P->ex_local && !own_rest && splat_local_written_param(c, ex)) P->ex_local = 0;
+  /* (one whose write may not have run is nil then, which spreads nothing: held as `[*x]`) */
+  if (P->ex_local && !own_rest && splat_local_maybe_unset(c, ex)) P->ex_local = 0;
   P->anm = P->ex_local ? nt_str(nt, ex, "name") : NULL;
   P->aview = P->ex_local;
   if (P->ex_local && !P->anm) return 0;
@@ -3116,6 +3149,7 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
   comp_stamp_nodes_from(c, base, id);
 }
 
+#define SPLAT_SPREAD_MAX 24   /* the longest list of a length known here that is spread, one argument per element */
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   SplatClassVals vals = { .n = -1 };
@@ -3253,11 +3287,11 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     }
     /* (a literal holding a splat, `[*e, 1]`, is of the run time's length too) */
     int is_lit = exk == NK_ArrayNode && splat_lit_len(c, ex) >= 0;
-    int lit_n = 0, lit_el[24];
+    int lit_n = 0, lit_el[SPLAT_SPREAD_MAX];
     int n;
     if (is_lit) {
       n = splat_lit_len(c, ex);
-      if (n < 0 || n > 24) continue;
+      if (n < 0 || n > SPLAT_SPREAD_MAX) continue;
       const int *el0 = nt_arr(nt, ex, "elements", &lit_n);
       if ((n > 0 && !el0) || lit_n != n) continue;
       for (int i = 0; i < n; i++) lit_el[i] = el0[i];
@@ -3338,7 +3372,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
                                    "into a fixed-arity builtin");
       }
     }
-    if (n > 8) continue;                 /* keep the synthesized list small */
+    /* (left whole, the array would be the builtin's one argument, whose C type it is not) */
+    if (n > SPLAT_SPREAD_MAX) continue;
     /* A user method of the same name can own the call, and these names are
        ordinary ones to define (`index`, `count`, `include?`). Expanding is
        still right when that method takes exactly this many positional
@@ -3351,7 +3386,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (!n_static && splat_user_method_rejects(c, cnm, n) && !splat_recv_is_builtin_literal(nt, id)) continue;
     const char *lnm = is_lit ? NULL : nt_str(nt, ex, "name");
     if (!is_lit && !lnm) continue;
-    int nargs[32];
+    int nargs[24 + SPLAT_SPREAD_MAX];   /* (the call's other arguments are under 24) */
     int m = 0;
     for (int k = 0; k < sp_at; k++) nargs[m++] = argv[k];
     for (int i = 0; i < n; i++) {
@@ -3855,6 +3890,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
     /* `{**e1, **e2}` converts as the call would (nil, to_hash, TypeError) */
     int hash = nt_new_node(nt, "HashNode");
     nt_node_set_arr(nt, hash, "elements", dyn, ndyn);
+    nt_node_set_int(nt, hash, "kw_hash", 1);
     int kread = sd_hold(c, nt, hsc, id, "kwk", -1, hash, pre, &npre);
     if (!simple && bexp >= 0 && !splat_leaf_node(nt, bexp))
       nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, hsc, id, "kwb", -1, bexp, pre, &npre));

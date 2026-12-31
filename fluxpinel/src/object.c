@@ -818,6 +818,10 @@ static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects
 static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v);
 static const char *fx_name_arg(sp_RbVal v);
 static const char *fx_gem_roots_read(int default_dir);   /* load.c */
+static char *fx_lock_dirs;   /* load.c */
+static void fx_gem_lock(const char *dirs, const char *missing);
+static const char *fx_gem_platform(void);
+static int fx_library_known(const char *name);
 
 /* Whether name is a module that spinel's codegen answers by name (process.c,
    marshal.c), or Errno, whose classes (Errno::ENOENT) the runtime names: the
@@ -3014,9 +3018,12 @@ static void fx_hook_ext_sub_u(sp_RbVal v, const char *name, int typed, const cha
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("compiled code asks an object of %s for its class where it has it as %s: put it in a local variable first",
                             k->name, fx_builtin_base(k)->name));
-  if (!strcmp(name, "[] []=")) {   /* `r[i] op= v` */
-    fx_hook_ext_sub_u(v, "[]", typed, at);
-    fx_hook_ext_sub_u(v, "[]=", typed, at);
+  const char *second = strchr(name, ' ');
+  if (second) {   /* two names: "[] []=" of `r[i] op= v`, "method size" of `x.method(:size)` */
+    char first[32];
+    snprintf(first, sizeof first, "%.*s", (int)(second - name), name);
+    fx_hook_ext_sub_u(v, first, typed, at);
+    fx_hook_ext_sub_u(v, second + 1, typed, at);
     return;
   }
   const int text = v.cls_id == SP_BUILTIN_STRBUF, time_value = v.cls_id == SP_BUILTIN_TIME;
@@ -3886,7 +3893,8 @@ static sp_RbVal fx_hook_ext_object(sp_RbVal v, const char *name, int argc, sp_Rb
   *ok = v.cls_id >= FX_CLS_BASE || (v.cls_id < 0 && fx_bsub_tail(v));
   /* (the walker asks the runtime for the copy that it makes the object from, and for the ivars that the map keeps) */
   if (*ok && name && fx_lock_depth()) { *ok = FALSE; return r; }
-  if (*ok && name) FX_HOOKED(r = fx_send(v, name, argc, argv));
+  if (*ok && name && !strcmp(name, "**")) FX_HOOKED(r = fx_bsub_copy(v, 0));   /* the keywords of `**v` */
+  else if (*ok && name) FX_HOOKED(r = fx_send(v, name, argc, argv));
   return r;
 }
 static const char *fx_hook_ext_cls_name(sp_int cls_id) {
@@ -6850,6 +6858,28 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* the gem directories, for Gem.find_files (lib/fluxpinel/gem.rb) */
   if (argc <= 1 && !strcmp(name, "__fx_gem_roots__") && !strcmp(k->name, "Gem")) {
     *out = sp_box_str_new(sp_str_dup_external(fx_gem_roots_read(argc && sp_poly_truthy(argv[0]))));
+    return 1;
+  }
+  /* the gems of Gemfile.lock (lib/bundler/setup.rb) */
+  if (!strcmp(name, "__fx_lock__") && !strcmp(k->name, "Gem") && (argc == 0 || argc == 2)) {
+    if (argc) fx_gem_lock(sp_poly_recv_s(argv[0], name), sp_poly_recv_s(argv[1], name));
+    *out = fx_lock_dirs ? sp_box_str_new(sp_str_dup_external(fx_lock_dirs)) : sp_box_nil();
+    return 1;
+  }
+  if (argc == 0 && !strcmp(name, "__fx_compiled?") && !strcmp(k->name, "Gem")) {
+#ifdef FX_PROGRAM_NAME
+    *out = sp_box_bool(1);   /* (a binary of `xpin compile` reads no Gemfile) */
+#else
+    *out = sp_box_bool(0);
+#endif
+    return 1;
+  }
+  if (argc == 0 && !strcmp(name, "__fx_platform__") && !strcmp(k->name, "Gem")) {
+    *out = sp_box_str_new(sp_str_dup_external(fx_gem_platform()));
+    return 1;
+  }
+  if (argc == 1 && !strcmp(name, "__fx_library?") && !strcmp(k->name, "Gem")) {
+    *out = sp_box_bool(fx_library_known(sp_poly_recv_s(argv[0], name)));
     return 1;
   }
   /* the builtin const_added, where the program has none to run */

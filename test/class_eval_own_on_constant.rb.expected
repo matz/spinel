@@ -1,0 +1,17 @@
+[[:a, "aa"], [:none, 4]]
+[:class_exec, 0, 1]
+[:l, 3, 4]
+[:class_exec, 5, 6]
+[:ie, 7]
+[:ie, 8]
+[:class_exec, :instance_eval]
+[:hook, []]
+false
+:own
+false
+4
+4
+6
+6
+9
+:late

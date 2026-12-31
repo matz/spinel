@@ -14,7 +14,7 @@ rescue KeyError => e
 end
 
 # each evaluation makes a new one
-2.times { p ["k"].each_with_index.map(&{}.method(:store)) }
+2.times { |i| p ["k#{i}"].each_with_index.map(&{}.method(:store)), [{ i => 0 }].map(&{}.method(:update)) }
 m = {}.method(:store)
 ["y", :z].each_with_index(&m)
 p m.receiver

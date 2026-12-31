@@ -491,6 +491,7 @@ size_t sp_cext_hash_size(VALUE);
 size_t rb_hash_size_num(VALUE);
 VALUE rb_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
+#define RHASH_EMPTY_P(hash) (RHASH_SIZE(hash) == 0)
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_cat(VALUE, const VALUE *, long);
 VALUE rb_ary_pop(VALUE);
@@ -508,6 +509,7 @@ VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)
 #define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
+#define RARRAY_ASET(v,i,x) rb_ary_store((v),(i),(x))
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;

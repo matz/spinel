@@ -647,6 +647,13 @@ sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
 sp_RbVal sp_cext_rational(sp_RbVal a, sp_RbVal b) {
   return sp_poly_kernel_rational_v_m(a, b, 2, 0, SP_OV_PROMOTE);
 }
+/* A trailing Hash from rb_yield_values2 is positional. As in
+   sp_curry_call_target, skip method procs that do not consume the flag. */
+void sp_cext_yield_last(sp_Proc *block, int cls) {
+  if (!sp_poly_is_hash_kind(cls)) return;
+  sp_BoundMethod *m = block->fn == (void *)sp_method_proc_entry ? (sp_BoundMethod *)block->cap : NULL;
+  if (!m || (m->thunk && !m->unbound)) _sp_proc_kwpos = 1;
+}
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */
 double sp_cext_num2dbl(sp_RbVal v) {

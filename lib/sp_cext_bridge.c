@@ -75,6 +75,8 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_RbVal result;
     if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
+        if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ)
+            sp_cext_yield_last(block,_sp_proc_poly_args[argc-1].cls_id);
         sp_proc_call(block, argc, raw);
         result = _sp_proc_poly_ret;
     } else {
@@ -1782,8 +1784,10 @@ static void callback_scan(void *p) {
     sp_mark_rbval(cap->data);
     sp_gc_mark(cap->outer);
 }
+extern SP_TLS int _sp_proc_kwpos;
 static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     (void)raw;
+    _sp_proc_kwpos = 0;   /* C receives keywords as a Hash. */
     const int entry_roots = sp_gc_nroots;
     CextCallback *cap = p;
     SP_GC_ROOT(cap);

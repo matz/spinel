@@ -11492,6 +11492,7 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
     CallPlan p = cplan_method_call(c, id);
     int mi = p.dispatch == CP_SWITCH ? -1 : p.mi;
     if (mi >= 0) {
+      IMEMO_DEP_SCOPE(mi);   /* (a proc form or an including class's copy, which the lookup by name did not meet) */
       if (g_plan_check) an_user_call_record(c, id, mi, p.via, p.owner_ci);
       /* (a target whose answer has not settled answers nothing yet: an
          Integer guessed here stayed in a global the write typed from it,

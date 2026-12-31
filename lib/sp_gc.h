@@ -1059,7 +1059,7 @@ extern int (*sp_cls_visible_fn)(int cls_id);
 /* which statements have given program object o accessors of its own (`class << self; attr_reader :x; end` in a method),
    one bit each: Ruby sees no singleton class while none has. NULL for an object of any other class (generated
    sp_sg_bits; no function in a program with no such statement) */
-extern uint32_t *(*sp_sg_bits_fn)(void *o, int cls_id);
+extern uint32_t *(*sp_obj_sg_bits_fn)(void *o, int cls_id);
 /* the class index of the program's reopening of builtin class id bid, -1
    when it has none: such a class value is named by the index, as the
    constant is (generated sp_cls_reopen) */

@@ -1738,7 +1738,7 @@ const char *sp_nomethod_instance_desc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cls_visible_fn) {
     int visible = sp_cls_visible_fn(v.cls_id);
     if (visible >= 0 && visible != v.cls_id) {
-      const uint32_t *on = sp_sg_bits_fn && v.v.p ? sp_sg_bits_fn(v.v.p, v.cls_id) : NULL;
+      const uint32_t *on = sp_obj_sg_bits_fn && v.v.p ? sp_obj_sg_bits_fn(v.v.p, v.cls_id) : NULL;
       if (!on || *on) return sp_obj_to_s_fallback(v);
       v.cls_id = visible;
     }
@@ -3431,7 +3431,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     void *n = sp_gc_alloc(payload, h->finalize, h->scan);
     memcpy(n, src, payload);
     /* (a dup has none of the original's own accessors) */
-    uint32_t *on = !clone && sp_sg_bits_fn ? sp_sg_bits_fn(n, v.cls_id) : NULL;
+    uint32_t *on = !clone && sp_obj_sg_bits_fn ? sp_obj_sg_bits_fn(n, v.cls_id) : NULL;
     if (on) *on = 0;
     /* a bare Object's ivars are its own table: the copy takes a copy */
     if (v.cls_id == SP_BUILTIN_OBJECT && ((sp_Object *)n)->ivars) {

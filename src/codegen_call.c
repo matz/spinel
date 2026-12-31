@@ -6889,9 +6889,13 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   else if (top) {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b);
-    buf_printf(b, "; const char *_s%d = sp_poly_to_s(_t%d); _t%d.tag == SP_TAG_SYM ? _s%d : sp_const_path_top(_s%d); })", tn, tn, tn, tn, tn);
+    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? sp_poly_to_s(_t%d) : sp_const_path_top(sp_poly_arg_str_chk(_t%d)); })", tn, tn, tn);
   }
-  else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, sym, b); buf_puts(b, ")"); }
+  else {
+    int tn = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? sp_poly_to_s(_t%d) : sp_poly_arg_str_chk(_t%d); })", tn, tn, tn);
+  }
   /* the arms are a flat run of `if (...) { ...; break; }` in one switch,
      not an else-if chain: thousands of candidates nest that chain as deep,
      past what the C compiler's parser takes. The switch, from the result's

@@ -18233,9 +18233,12 @@ static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_c
     int mci = call_target(c, id, ci, nm, CT_CMETHOD, NULL);
     int mdef = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml);
     if (mci >= 0 && mci != mdef) return 1;            /* ci overrides nm directly */
-    /* (a name neither has goes to method_missing, where the program has one: ci's own is an override too) */
+    /* (a name neither has, nor Class itself (`name`, `superclass`), goes to method_missing, where the program has one:
+       ci's own is an override too. Class's class_variable_get and its kin are still counted: they are read for the
+       class whose copy they are in, desugar_cmethod_cvar_reflection) */
+    const char *own = NULL;
     if (mci < 0 && mdef < 0 && !ml.unsure && !is_method_missing_method(nm) && !builtin_object_method_known(nm) &&
-        !is_kernel_module_function(nm)) {
+        !is_kernel_module_function(nm) && (is_cvar_reflection_name(nm) || !core_method_vis("Class", nm, 1, &own))) {
       int hci = call_target(c, id, ci, "method_missing", CT_CMETHOD, NULL);
       if (hci >= 0 && hci != call_target(c, id, def_cls, "method_missing", CT_CMETHOD, NULL)) return 1;
     }

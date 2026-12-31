@@ -588,7 +588,7 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     sp_RbVal a = argv[0];
     if (a.tag == SP_TAG_SYM) a = fx_re_str(sp_sym_to_s((sp_sym)a.v.i));
     SP_GC_ROOT_RBVAL(a);
-    *out = fx_re_str(sp_re_escape(sp_poly_arg_str_chk(a)));
+    *out = sp_box_str_new(sp_re_escape(sp_poly_arg_str_chk(a)));
     return 1;
   }
   if (FX_IS("union")) {

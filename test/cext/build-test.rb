@@ -168,6 +168,58 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('native_setup') && error.message.include?('not allowed during Init')
   end
+  # Data a linked archive defines is read there, during Init and in a method
+  File.write(library_source,<<~C)
+    typedef struct { int size; const char *name; } options_T;
+    const options_T native_options={5,"plain"};
+    int native_counter=3;
+    int native_table[4];
+    int native_runtime(void){return native_counter;}
+  C
+  CextRecord.command('cc','-c',library_source,'-o',library_object)
+  CextRecord.command('ar','rcs',library_archive,library_object)
+  File.write(source, <<~C)
+    #include <ruby.h>
+    typedef struct { int size; const char *name; } options_T;
+    extern const options_T native_options;
+    extern int native_counter, native_table[4];
+    extern int native_runtime(void);
+    static VALUE runtime(VALUE self) {
+      (void)self; native_counter++; native_table[1]=native_options.size;
+      return INT2FIX(native_runtime()*10+native_table[1]);
+    }
+    void Init_sample(void) {
+      VALUE m=rb_define_module("BuildSample");
+      rb_define_const(m,"SIZE",INT2FIX(native_options.size));
+      rb_define_const(m,"NAME",rb_str_new_cstr(native_options.name));
+      rb_define_singleton_method(m,"runtime",runtime,0);
+    }
+  C
+  data_recipe=recipe.merge('libs'=>[library_archive])
+  data=CextBuild.build(data_recipe,cache:cache)
+  manifest=JSON.parse(File.read(File.join(data.fetch('directory'),'manifest.json')))
+  size=manifest.fetch('definitions').find { |definition| definition['name']=='SIZE' }
+  raise 'imported data was not read' unless size.fetch('value').fetch('value')==5
+  # ...and refuses without the library, and for a function the sources only name
+  begin
+    CextBuild.build(recipe,cache:cache)
+    raise 'imported data accepted without its library'
+  rescue CextBuild::Refusal => error
+    raise unless error.message.include?('native_options')
+  end
+  File.write(source, <<~C)
+    #include <ruby.h>
+    typedef int native_fn(void);
+    extern native_fn native_runtime;
+    void *native_kept;
+    void Init_sample(void) { rb_define_module("BuildSample"); native_kept=(void *)native_runtime; }
+  C
+  begin
+    CextBuild.build(data_recipe,cache:cache)
+    raise 'a function was taken for imported data'
+  rescue CextBuild::Refusal => error
+    raise unless error.message.include?('native_runtime') && error.message.include?('imported native data')
+  end
   File.write(source, <<~C)
     #include <ruby.h>
     void Init_sample(void) {

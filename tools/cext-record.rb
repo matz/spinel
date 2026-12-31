@@ -30,6 +30,8 @@ module CextRecord
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
             __chkstk_darwin in6addr_any in6addr_loopback].freeze
+  # nm's letters for a defined object: .data, .rodata, .bss, their small sections, common, a weak object
+  DATA_TYPES = %w[D R B G S C V].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # Optimizers substitute these for operations such as memcmp and memset.
   # Leave platform-specific names available to extension libraries elsewhere.
@@ -565,19 +567,26 @@ module CextRecord
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - LIBC_HELPERS - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
-      imports=[]; links=[]; record_objects=objects
+      imports=[]; links=[]; data=[]; record_objects=objects
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
-        invalid=unknown-callable
-        raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
         probe=File.join(dir,'import-probe.c')
         probe_declarations=unknown.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
         File.write(probe,probe_declarations+"\nvoid (*volatile imports[])(void)={"+unknown.join(',')+"};\nint main(void){return imports[0]==0;}\n")
         command(*compiler,probe,*links,'-o',File.join(dir,'import-probe'))
+        # Data is no call the recorder could stand in for: Init reads it where the linked archive defines it. A name the
+        # sources never call may also be a function, and one of a shared library is not told apart: both refuse.
+        data=unknown-callable
+        unless data.empty?
+          placed=command('nm','-P',File.join(dir,'import-probe')).lines.map(&:split)
+          placed=placed.select { |_,type| DATA_TYPES.include?(type) }.map { |sym,| darwin ? sym.delete_prefix('_') : sym }
+          invalid=data-placed
+          raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset, unless a linked archive defines it" unless invalid.empty?
+        end
         stub=File.join(dir,'imports.c')
         replacements={}
-        (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
+        (unknown-init_imports-data).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
         record_objects=objects.each_with_index.map do |object,index|
           copy=File.join(dir,"record-extension#{index}.o")
           redirect_imports(object,copy,replacements);copy
@@ -595,7 +604,7 @@ module CextRecord
       # Match the program's archive link so an unrelated object defining main stays out.
       recorded = File.join(dir, "recorded.a")
       command("ar", "rcs", recorded, *record_objects)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? && data.empty? ? [] : links), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")

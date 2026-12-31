@@ -992,7 +992,27 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   }
 }
 
+static int fx_method_slots(const pm_constant_id_list_t *names, const pm_parameters_node_t *ps) {
+  if (ps->optionals.size || ps->rest || ps->posts.size || ps->keywords.size || ps->keyword_rest || ps->block ||
+      ps->requireds.size > names->size) return 0;
+  for (size_t i = 0; i < ps->requireds.size; i++) {
+    const pm_node_t *p = ps->requireds.nodes[i];
+    if (!PM_NODE_TYPE_P(p, PM_REQUIRED_PARAMETER_NODE) || PM_NODE_FLAG_P(p, PM_PARAMETER_FLAGS_REPEATED_PARAMETER) ||
+        names->ids[i] != ((const pm_required_parameter_node_t *)p)->name) return 0;
+  }
+  return 1;
+}
+
 static void fx_bind_params(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int r2k) {
+  if (ps && !r2k && !L.kwhash && ps->requireds.size == (size_t)argc) {
+    uint8_t *slots = &fx_side((const pm_node_t *)ps)->param_slots;
+    if (!*slots) *slots = fx_method_slots(f->names, ps) ? 1 : 2;
+    if (*slots == 1) {
+      fx_flagged_kw = NULL;
+      for (int i = 0; i < argc; i++) f->locals[i] = argv[i];
+      return;
+    }
+  }
   fx_bind_list(f, ps, argc, argv, 0, r2k, f->block);
 }
 

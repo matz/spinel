@@ -529,6 +529,7 @@ typedef struct {
     FxCallCache call;   /* a call node */
     struct { sp_sym id; uint8_t known; } symbol;   /* a literal Symbol */
     uint32_t local;     /* local slot plus one, zero until first use */
+    uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
     uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */

@@ -548,9 +548,12 @@ These libraries give different results in the interpreter and in
 compiled code. The interpreter has features that the package lacks.
 Compiled code raises `NotImplementedError` for such a feature.
 
-- `erb`: the interpreter has all of ERB. The only Ruby code that
-  compiled code runs in a tag is a name (`<%= name %>`), with
-  `result_with_hash`.
+- `erb`: the interpreter runs any Ruby code in a tag, and has
+  `def_method`, `def_module`, `def_class` and `ERB::DefMethod`. The only
+  Ruby code that compiled code runs in a tag is a name (`<%= name %>`),
+  with `result_with_hash`. Compiled code raises `NoMethodError` for
+  `def_method`, `def_module`, `def_class` and `def_erb_method`. The two
+  have the `trim_mode` values nil and `"-"` only.
 - `yaml` (`psych`): the interpreter loads and dumps values that need a
   tag, such as an object of the program, a Regexp or a Range. Compiled
   code does not. It loads a Time and a Date, and does not dump them.

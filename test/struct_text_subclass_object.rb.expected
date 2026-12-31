@@ -1,0 +1,27 @@
+"#<struct U1 a=1>"
+"#<struct U1 a=1>"
+"#<struct U1 a=1>"
+"#<struct U1 a=1>"
+"#<struct U1 a=1>"
+"<#<struct U1 a=1>>"
+"#<struct U1 a=1> #<struct U1 a=1>"
+#<struct U1 a=1>
+#<struct U1 a=1>
+#<struct U1 a=1>
+#<struct U1 a=1>
+#<struct U1 a=1>
+#<struct U1 a=1>
+#<struct U1 a=1>
+[#<struct U1 a=1>]
+x#<struct U1 a=1>
+[#<struct U1 a=1>, 1]
+{#<struct U1 a=1> => #<struct U1 a=1>}
+"vee"
+"<vee>"
+"#<struct V1 a=2>"
+"vee #<struct V1 a=2>"
+"#<data E1 a=1>"
+"#<data E1 a=1>"
+"#<data E1 a=2>"
+"#<data E1 a=1>"
+"#<data D1 a=1>"

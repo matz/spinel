@@ -1683,6 +1683,10 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
        array to the element's type would make every call pass an Array to a
        slot of another C type. */
     if (slot == s->rest_idx || slot == s->kwrest_idx) continue;
+    /* A default the body runs itself leaves a private Symbol as the omitted
+       argument (desugar_param_default_assigns_local_at), which the declared
+       type does not hold: pinned, the default never ran. */
+    if (s->pdefault && pdl_is_absent_marker(c->nt, s->pdefault[slot])) continue;
     int param_nilable = 0;
     TyKind pt0 = parse_seed_type(c, field, &param_nilable, NULL);
     TyKind pt = seed_slot_type(c, pt0, s, slot, NULL);

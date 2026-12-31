@@ -795,6 +795,7 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->cvars, ci->ncvars);
   free((TyKind *)ci->cvar_types);
   free(ci->cvar_nullable_int);
+  free(ci->cvar_nullable_int_elem);
   free_str_vec(ci->readers, ci->nreaders); free(ci->readers_ix.slot);
   free_str_vec(ci->own_readers, ci->nown_readers); free(ci->own_readers_ix.slot);
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
@@ -864,6 +865,8 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->n_cext_classes; i++) free(c->cext_classes[i].path);
   free(c->cext_classes);
   dsn_free(c);
+  for (int i = 0; i < c->enum_again.n; i++) free((char *)c->enum_again.key[i]);
+  anh_free(&c->enum_again);
   order_facts_free(c);
   arm_facts_free(c);
   free(c->ie_map.cls); free(c->ie_map.nonobj); free(c->ie_map.own); free(c->ie_map.pending);
@@ -3079,12 +3082,14 @@ int comp_cvar_intern(ClassInfo *ci, const char *name) {
     ci->cvars = sp_xrealloc(ci->cvars, sizeof(char *) * (size_t)ci->ccvars);
     ci->cvar_types = sp_xrealloc((TyKind *)ci->cvar_types, sizeof(TyKind) * (size_t)ci->ccvars);
     ci->cvar_nullable_int = sp_xrealloc(ci->cvar_nullable_int, (size_t)ci->ccvars);
+    ci->cvar_nullable_int_elem = sp_xrealloc(ci->cvar_nullable_int_elem, (size_t)ci->ccvars);
   }
   comp_table_gen++;
   ci->cvars[ci->ncvars] = sp_xstrdup(name);
   ((TyKind *)ci->cvar_types)[ci->ncvars] = TY_UNKNOWN;
   comp_touch_class(ci->idx);    /* a new cvar is a change of the table */
   ci->cvar_nullable_int[ci->ncvars] = 0;
+  ci->cvar_nullable_int_elem[ci->ncvars] = 0;
   return ci->ncvars++;
 }
 
@@ -7430,6 +7435,13 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
+/* Does an instance of class cid, or of one below it, answer the call `self.class`
+   at recv with a method `class` of the program's, or a reader? */
+static int own_class_method_below(Compiler *c, int recv, int cid) {
+  for (int k = 0; k < c->nclasses; k++)
+    if ((k == cid || is_descendant(c, k, cid)) && call_answers(c, recv, k, "class", 0, NULL)) return 1;
+  return 0;
+}
 /* See compiler.h */
 int comp_self_class_root(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
@@ -7444,7 +7456,7 @@ int comp_self_class_root(Compiler *c, int recv) {
   const ClassInfo *ci = &c->classes[k];
   if (!ci->name || ci->is_singleton_of || ci->def_node < 0 || nt_kind(nt, ci->def_node) != NK_ClassNode ||
       is_builtin_class_name(ci->name) || is_builtin_exception_name(ci->name)) return -1;
-  return k;
+  return own_class_method_below(c, recv, k) ? -1 : k;
 }
 
 /* The class-method candidates of `name` among class `root` and those below
@@ -9887,7 +9899,7 @@ int self_class_static_ci(Compiler *c, int recv) {
   Scope *s = comp_scope_of(c, recv);
   int cid = ie >= 0 ? ie : s ? s->class_id : -1;
   if (cid < 0 || comp_class_is_module(c, &c->classes[cid])) return -1;
-  return comp_class_is_leaf(c, cid) ? cid : -1;
+  return comp_class_is_leaf(c, cid) && !own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
 /* A `super` in a class's own `def self.allocate` that no class method
@@ -9954,7 +9966,12 @@ int allocate_on_own_class(Compiler *c, int id) {
      cplan_class_value_allocate) */
   if (is_builtin_reopen(c->classes[cid].name)) return -1;
   if (s->is_cmethod) return (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? cid : -1;
-  return self_class_base_ci(c, recv);
+  int oc = self_class_base_ci(c, recv);
+  /* (a subclass the method can run for has an `allocate` of its own: the
+     class value's, which picks by the class) */
+  for (int k = 0; oc >= 0 && k < c->nclasses; k++)
+    if (k != oc && is_descendant(c, k, oc) && cplan_own_allocate(c, id, k)) return -1;
+  return oc;
 }
 
 /* The class `self.class` at `recv` is based on: the instance method's own
@@ -9968,7 +9985,7 @@ int self_class_base_ci(Compiler *c, int recv) {
   if (cid < 0 || cid >= c->nclasses || s->is_cmethod || comp_class_is_module(c, &c->classes[cid])) return -1;
   const char *rn = nt_str(nt, recv, "name");
   int rr = nt_ref(nt, recv, "receiver");
-  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode ? cid : -1;
+  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
 /* A Class-valued receiver that carries its class only at run time: a variable,

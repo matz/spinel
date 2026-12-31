@@ -72,6 +72,9 @@ void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str);
    subclass, which takes it after its own `u` record, ahead of a `U`'s data. */
 void sp_mar_w_link(sp_mar_buf *b, void *p);
 
+/* What obj_load's *ok says going in: iv has the instance variables that a
+   Struct keeps beside its members */
+enum { SP_MAR_BESIDE = 2 };
 /* Runtime vtable filled by the generated TU (sp_tu_init). The read side uses
    the sp_json_* hooks in sp_gc.h instead. */
 typedef struct {
@@ -84,7 +87,8 @@ typedef struct {
   sp_RbVal (*box_rational)(sp_int num, sp_int den);
   int      (*obj_dump)(sp_mar_buf *b, int cls_id, void *p);   /* generated; writes `o` */
   /* into nil: a new object of the class; into an object: its ivars set
-     from iv (a boxed PolyArray of name, value pairs) */
+     from iv (a boxed PolyArray of name, value pairs). *ok says whether the
+     class is known (and see SP_MAR_BESIDE) */
   sp_RbVal (*obj_load)(const char *clsname, sp_RbVal into, sp_RbVal iv, int *ok);
   /* custom marshal_load (U): into nil allocates an instance and verifies
      marshal_load exists; into an instance invokes its marshal_load(data) */

@@ -1976,7 +1976,7 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
    body or a class method, one of Class's or Module's own? */
 static int defined_bare_builtin(Compiler *c, int id, const char *cn) {
   Scope *s = comp_scope_of(c, id);
-  if (basicobject_own_method(cn) && !sp_streq(cn, "initialize") && !sp_streq(cn, "method_missing"))
+  if (basicobject_own_method(cn) && !is_initialize_name(cn) && !is_method_missing_method(cn))
     return 1;
   if (builtin_object_method_known(cn))
     return !(s && !s->is_cmethod && s->class_id >= 0 && class_is_blank_slate(c, s->class_id));
@@ -2472,6 +2472,14 @@ void emit_local_orw(Compiler *c, int id, int value_form, int indent, Buf *b) {
 static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_LocalVariableReadNode) {
     const char *lrn = nt_str(nt, id, "name");
+    /* (the `&blk` of a method spliced into its call names no C local: the call's block as a proc, the proc handed in,
+       or nil; the test of it is emit_cond's) */
+    { Scope *bs = lrn && repr_of(c, id).kind != RK_BOXED ? comp_scope_of(c, id) : NULL;
+      if (bs && bs->yields && bs->blk_param && sp_streq(bs->blk_param, lrn) && sp_streq(rename_local(lrn), lrn)) {
+        if (g_cg.yield.block_id >= 0) emit_proc_literal(c, g_cg.yield.block_id, b);
+        else buf_puts(b, g_cg.yield.proc_ref ? g_cg.yield.proc_ref : "((sp_Proc *)NULL)");
+        return 1;
+      } }
     /* a splat operand the length dispatch reads (splat_operand_read): a boxed
        one is the Array the splat makes of it, a scalar wrapped in one */
     static int in_splat_view;
@@ -2510,6 +2518,15 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         if (nlv && nlv->type == nn && nlv->type != TY_POLY) {
           free(rb2.p);
           emit_local_read_face(c, id, lrn, nlv, b);
+          return 1;
+        }
+      }
+      /* A narrowed read that the call around it views as a box (emit_call, ext_sub_class_views): the slot's own. */
+      {
+        LocalVar *blv = lrn ? scope_local(comp_scope_of(c, id), lrn) : NULL;
+        if (blv && blv->type == TY_POLY && repr_of(c, id).kind == RK_BOXED) {
+          buf_puts(b, rb2.p ? rb2.p : "");
+          free(rb2.p);
           return 1;
         }
       }
@@ -3193,6 +3210,14 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
         return 1;
       }
     }
+    /* `$. = n` as a value: n, after the write sets $. and ARGF's count */
+    if (nt_name_is(nt, id, SYM_GVAR_LINENO)) {
+      int lv = nt_ref(nt, id, "value");
+      buf_puts(b, "sp_set_last_lineno(");
+      if (lv >= 0) emit_int_expr(c, lv, b); else buf_puts(b, "0");
+      buf_puts(b, ")");
+      return 1;
+    }
     /* `$0 = v` as a value: the program name after the write */
     if (nm && is_program_name_global(nm)) {
       /* a String value is the expression's value; $0 holds a frozen copy */
@@ -3274,7 +3299,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        stream has to consult that global, or `$stderr = $stdout` writes to the
        real stderr anyway and `$stderr == $stdout` answers false (#3406).
        A program that never assigns has no such global and emits as before. */
-    if (nm && (is_std_stream_global(nm))) {
+    if (nm && is_std_stream_global(nm)) {
       const char *base = sp_streq(nm, "$stdin") ? "sp_io_stdin()" : sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
       HolderRef sh;
       LocalVar *sv = holder_of_node_slot(c, id, &sh) ? sh.lv : NULL;
@@ -3298,9 +3323,11 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       {"$$",     "((sp_int)getpid())",       SC_RAW},
       {"$;",     "0",                        SC_RAW},
       {"$,",     "0",                        SC_RAW},
+      {"$.",     "sp_last_lineno",           SC_RAW},   /* the line number of the last line a reader took */
+      {"$<",     "(&sp_argf_obj)",           SC_RAW},   /* ARGF's object, whatever a program's ARGF constant holds */
     };
     if (EMIT_SCOPED_CONST(gvar_rows, nm, b)) return 1;
-    if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }
+    if (nm && is_program_name_global(nm)) { buf_puts(b, "sp_program_name"); return 1; }
     if (is_loaded_features_global(nm)) { buf_puts(b, "sp_get_loaded_features()"); return 1; }
     if (is_load_path_global(nm)) { buf_puts(b, "sp_get_load_path()"); return 1; }
     if (is_errinfo_gvar_name(nm)) { buf_puts(b, "((sp_Exception *)sp_errinfo())"); return 1; }
@@ -7958,7 +7985,13 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   for (int i = 0; i < en && nback; i++)
     if (back[i] && g_argov.n < MAX_ARG_OVERRIDE)
       view_bind_typed_temp(c, els[i], back[i], TY_POLY);
-  emit_expr(c, value, b);
+  /* A call whose C function answers no value (it only raises, or returns
+     nil) has already run in the statement; its value is nil. */
+  { int vv = nt_paren_single(c->nt, value);
+    if (vv >= 0 && nt_kind(c->nt, vv) == NK_CallNode && repr_of(c, vv).as_ty == TY_UNKNOWN &&
+        call_answers_no_value(c, vv))
+      buf_puts(b, "sp_box_nil()");
+    else emit_expr(c, value, b); }
   view_unwind(mark);
 }
 

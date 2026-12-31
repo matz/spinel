@@ -1,0 +1,11 @@
+us
+"ab"
+NoMethodError
+[:u, "first"]
+[:u, :last]
+1
+2
+us
+3
+us
+"A"

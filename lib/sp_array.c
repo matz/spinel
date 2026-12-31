@@ -96,7 +96,7 @@ sp_IntArray*sp_IntArray_slice_range(sp_IntArray*a,sp_int start,sp_int end_,sp_in
    And a FROZEN receiver raises before the truncation, not after: every other
    mutator here checks, but replace did not, so `[1, 2].freeze.replace([3, 4])`
    quietly rewrote it. */
-void sp_IntArray_replace(sp_IntArray*dst,sp_IntArray*src){if(dst==src)return;if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_INT_ARRAY);return;}dst->len=0;dst->start=0;sp_IntArray_drop_nilbits(dst);if(src->len>dst->cap)sp_IntArray_set_cap(dst,src->len);memcpy(dst->data,src->data+src->start,sizeof(sp_int)*src->len);dst->len=src->len;ia_bits_copy(dst,0,src,0,src->len);}
+void sp_IntArray_replace(sp_IntArray*dst,sp_IntArray*src){if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_INT_ARRAY);return;}if(dst==src)return;dst->len=0;dst->start=0;sp_IntArray_drop_nilbits(dst);if(src->len>dst->cap)sp_IntArray_set_cap(dst,src->len);memcpy(dst->data,src->data+src->start,sizeof(sp_int)*src->len);dst->len=src->len;ia_bits_copy(dst,0,src,0,src->len);}
 /* The cold start-past-the-end splice: nil up to `s`, then the source. Kept
    apart so the splice's in-range path below is unchanged. */
 #define SP_DEFINE_SPLICE_GAP(T, E, PUSH_NIL, PUSH_ELEM) \
@@ -890,13 +890,21 @@ void sp_IntArray_unshift(sp_IntArray*a,sp_int v){
   a->len++;
 }
 void sp_IntArray_unshift_nil(sp_IntArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("unshift");sp_IntArray_unshift(a,0);if(a->frozen)return;if(!a->nilbits)SP_NILBITS_NEW_A(a);SP_NILBIT_SET_A(a, a->start);}
+/* Integers, Floats and nil contribute only ASCII bytes. A separator
+   determines the result encoding only if it contributes a high byte. */
+static const char *sp_numeric_join_result(const char *r, sp_int n, const char *sep) {
+  if (n > 1 && sep && !sp_str_is_ascii7(sep) && !sp_bytes_all_ascii(sep, sp_str_byte_len(sep)))
+    return sp_str_apply_encoding(r, sp_str_encoding_mode_of(sep));
+  sp_str_mark_ascii7(r);
+  return sp_str_apply_encoding(r, SP_STR_US_ASCII);
+}
 /* A nil element joins as nil.to_s, the empty string, the way the Array's
    inspect renders it as nil. Two-pass exact-size write into sp_str_alloc. */
 const char*sp_IntArray_join(sp_IntArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (SP_UNLIKELY(!a)) sp_nil_recv("join");
   sp_int n = a->len;
-  if (n == 0) return sp_str_alloc(0);
+  if (n == 0) return sp_numeric_join_result(sp_str_alloc(0), n, sep);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   size_t total = 0;
   if (sl > 0 && n > 1) {
@@ -936,7 +944,7 @@ const char*sp_IntArray_join(sp_IntArray*a,const char*sep){
       p = sp_w_int(p, d[i]);
     }
   }
-  return r;
+  return sp_numeric_join_result(r, n, sep);
 }
 sp_bool sp_IntArray_eq(sp_IntArray*a,sp_IntArray*b){
   if(a==b)return TRUE;
@@ -1055,7 +1063,7 @@ sp_ofloat sp_FloatArray_max_o(sp_FloatArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv(
    CRuby's NaN/Infinity arms, is sp_float_sum_step in sp_array.h -- shared with
    the boxed fold so the two cannot drift. */
 sp_float sp_FloatArray_sum(sp_FloatArray*a,sp_float init){sp_float s=init,c=0.0;for(sp_int i=0;i<a->len;i++)sp_float_sum_step(&s,&c,a->data[i]);return a->len?s+c:init;}
-void sp_FloatArray_replace(sp_FloatArray*dst,sp_FloatArray*src){if(dst==src)return;if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_FLT_ARRAY);return;}dst->len=0;sp_FloatArray_drop_nilbits(dst);if(dst->head>0)SP_ARR_REBASE(dst);if(src->len>dst->cap)sp_FloatArray_set_cap(dst,src->len);memcpy(dst->data,src->data,sizeof(sp_float)*src->len);dst->len=src->len;fa_bits_copy(dst,0,src,0,src->len);}
+void sp_FloatArray_replace(sp_FloatArray*dst,sp_FloatArray*src){if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_FLT_ARRAY);return;}if(dst==src)return;dst->len=0;sp_FloatArray_drop_nilbits(dst);if(dst->head>0)SP_ARR_REBASE(dst);if(src->len>dst->cap)sp_FloatArray_set_cap(dst,src->len);memcpy(dst->data,src->data,sizeof(sp_float)*src->len);dst->len=src->len;fa_bits_copy(dst,0,src,0,src->len);}
 /* a[start, len] / a[start..end] for FloatArray. Same negative-start and
    length-clamping semantics as sp_IntArray_slice. */
 sp_FloatArray*sp_FloatArray_slice(sp_FloatArray*a,sp_int start,sp_int len){SP_GC_ROOT(a);if(start<0)start+=a->len;if(start<0)start=0;if(start>=a->len||len<=0)return sp_FloatArray_new();if(len>a->len-start)len=a->len-start;sp_FloatArray*b=sp_FloatArray_new_cap(len);memcpy(b->data,a->data+start,sizeof(sp_float)*(size_t)len);b->len=len;fa_bits_copy(b,0,a,start,len);return b;}
@@ -1417,7 +1425,7 @@ sp_PtrArray*sp_PtrArray_shuffle(sp_PtrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)
 void *sp_PtrArray_sample(sp_PtrArray*a){SP_GC_ROOT(a);if(a->len<=0)return NULL;return a->data[sp_krand_below(a->len)];}
 
 /* ============================= sp_StrArray ============================ */
-void sp_StrArray_replace(sp_StrArray*dst,sp_StrArray*src){if(dst==src)return;if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_STR_ARRAY);return;} sp_gc_wb((void*)dst);dst->len=0;SP_ARR_REBASE(dst);if(src->len>dst->cap){sp_gc_hdr*h=(sp_gc_hdr*)((char*)dst-sizeof(sp_gc_hdr));void*nd;if(dst->data==dst->inline_data){nd=sp_pl_alloc(sizeof(sp_strelem)*src->len);if(!nd){perror("malloc");exit(1);}}
+void sp_StrArray_replace(sp_StrArray*dst,sp_StrArray*src){if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_STR_ARRAY);return;}if(dst==src)return; sp_gc_wb((void*)dst);dst->len=0;SP_ARR_REBASE(dst);if(src->len>dst->cap){sp_gc_hdr*h=(sp_gc_hdr*)((char*)dst-sizeof(sp_gc_hdr));void*nd;if(dst->data==dst->inline_data){nd=sp_pl_alloc(sizeof(sp_strelem)*src->len);if(!nd){perror("malloc");exit(1);}}
 else{sp_gc_bytes_sub(sizeof(sp_strelem)*dst->cap);h->size-=sizeof(sp_strelem)*dst->cap;nd=sp_pl_realloc(dst->data,sizeof(sp_strelem)*src->len);if(!nd){perror("realloc");exit(1);}}dst->data=(sp_strelem*)nd;dst->cap=src->len;h->size+=sizeof(sp_strelem)*dst->cap;sp_gc_bytes_add(sizeof(sp_strelem)*dst->cap);}memcpy(dst->data,src->data,sizeof(sp_strelem)*src->len);dst->len=src->len;}
 sp_strelem sp_StrArray_pop_e(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("pop"); if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return NULL;}if (a->len<=0)return NULL;return a->data[--a->len];}
 sp_strelem sp_StrArray_shift_e(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("shift"); if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return NULL;}if (a->len<=0)return NULL;sp_strelem v=a->data[0];if(SP_LIKELY(a->head<INT32_MAX)){a->data++;a->cap--;a->head++;a->len--;}else memmove(a->data,a->data+1,(size_t)(--a->len)*sizeof(sp_strelem));return v;}
@@ -1829,19 +1837,9 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (SP_UNLIKELY(!a)) sp_nil_recv("join");
   sp_int n = a->len;
-  if (n == 0) {
-    char *r = sp_str_alloc(0);
-    (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
-    return r;
-  }
-  if (n == 1) {
-    if (SP_UNLIKELY(a->nilbits && sp_nilbit_get(a->nilbits, 0))) {
-      char *r = sp_str_alloc(0);
-      (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
-      return r;
-    }
-    return sp_float_to_s(a->data[0]);
-  }
+  if (!n || (n == 1 && a->nilbits && sp_nilbit_get(a->nilbits, 0)))
+    return sp_numeric_join_result(sp_str_alloc(0), n, sep);
+  if (n == 1) return sp_numeric_join_result(sp_float_to_s(a->data[0]), n, sep);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   int has_nil = a->nilbits != NULL;
   sp_int non_nil = has_nil ? n - sp_FloatArray_nil_count(a) : n;
@@ -1851,8 +1849,6 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   if (cap <= SIZE_MAX - 64) cap += 64;
   if (cap < 256) cap = 256;
   if (cap == SIZE_MAX) sp_oom_die();
-  int sep_ascii7 = (sl == 0) || sp_str_is_ascii7(sep) || sp_bytes_all_ascii(sep, sl);
-  int sep_bin = (!sep_ascii7 && sep) ? sp_str_is_binary(sep) : 0;
   char *buf = (char *)sp_pl_alloc(cap);
   if (!buf) sp_oom_die();
   size_t len = 0;
@@ -1882,9 +1878,7 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   char *r = sp_str_alloc(len);
   memcpy(r, buf, len);
   sp_pl_free(buf);
-  if (sep_ascii7) (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
-  else if (sep_bin) sp_str_mark_binary(r);
-  return r;
+  return sp_numeric_join_result(r, n, sep);
 }
 /* Two nils are ==; a nil beside a number is not. */
 sp_bool sp_FloatArray_eq(sp_FloatArray*a,sp_FloatArray*b){
@@ -1978,7 +1972,8 @@ const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) {
 sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_IntArray *r = n > 0 ? sp_IntArray_new_cap(n) : sp_IntArray_new();
@@ -1990,7 +1985,8 @@ sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
 sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_StrArray *r = sp_StrArray_new();
@@ -2005,7 +2001,8 @@ sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
 sp_FloatArray *sp_FloatArray_concat(sp_FloatArray *a, sp_FloatArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_FloatArray *r = n > 0 ? sp_FloatArray_new_cap(n) : sp_FloatArray_new();

@@ -12951,20 +12951,23 @@ static int pres_module_cells(Compiler *c, int id, int e, const MethodLookup *ml,
     runs = vs[i].v->kind == LR_DEF && (elab_version_vis(c, &vs[i]) < 0 || elab_physical_version_vis(c, &vs[i]) < 0);
   return runs;
 }
-/* (a builtin's singleton method is listed before a def of it too, as a list lists it: cls's own, or a superclass's
-   too; not Class's or Module's instance methods, which are no singleton methods) */
-static int list_builtin_els(Compiler *c, int cls, const char *name, int own) {
-  return cls >= 0 && c->classes[cls].is_builtin_const &&
-         builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | (own ? BSG_OWN : 0)).owner != NULL;
+/* The builtin singleton chain behind the program's versions. A user
+   class can inherit a builtin singleton method but never owns one.
+   Class and Module instance methods are not singleton methods. */
+static int cside_builtin_singleton(Compiler *c, int cls, const char *name, int own) {
+  if (cls < 0) return 0;
+  const char *bn = c->classes[cls].is_builtin_const ? c->classes[cls].name
+                 : own ? NULL : cplan_class_builtin_above(c, cls);
+  return bn && builtin_singleton(bn, name, BSG_CHAIN | (own ? BSG_OWN : 0)).owner != NULL;
 }
-/* The cells a presence reader of builtin cls's class method `name` reads (ver_cside_reads), for the visibilities mask
+/* The cells a presence reader of cls's class method `name` reads (ver_cside_reads), for the visibilities mask
    counts, cls's own versions or the chain's, each of its def's visibility or its word's cell (vis_kept 2, as a
    module's own reader reads them): past the versions, what the builtin finds at any count (ver_cside_finds),
-   or for a method list (list) whether it lists the builtin's own (list_builtin_els). Where they fix the reader's
+   or for a method list (list) whether it lists the singleton (cside_builtin_singleton). Where they fix the reader's
    answer (cplan_cells_fixed) it folds: no cell is read, and none registered (ver_class_request) */
 static int cside_cells(Compiler *c, int cls, const char *name, int mask, int own, int list, CplanCells *out) {
   if (!presence_cells_of(c, cls, 1, name, mask, own, ver_cside_finds(c, cls, name), 2, out)) return 0;
-  if (list) out->els = list_builtin_els(c, cls, name, own);
+  if (list) out->els = cside_builtin_singleton(c, cls, name, own);
   return 1;
 }
 /* ...as the reader reads them: a folded answer, or cells their guard writes */
@@ -13187,7 +13190,7 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
   if (!ok || out->n <= 0) return 0;
   /* An inherited def already live when the class was made belongs to
      its chain list even before the class defines its own method. */
-  if (list && cm) out->els = list_builtin_els(c, cls, name, own);
+  if (list && cm) out->els = cside_builtin_singleton(c, cls, name, own);
   else if (list && out->els && (own || ver_plain_fallback(c, cls, side, name) != VER_FINDS_PUBLIC)) out->els = 0;
   return 1;
 }
@@ -37794,12 +37797,12 @@ static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *n
   nt_copy_loc((NodeTable *)c->nt, e, like);
   return e;
 }
-/* What class cls's class side finds of `name` past the program's versions, at any count (VER_FINDS_*): a builtin's own
+/* What class cls's class side finds of `name` past the program's versions, at any count (VER_FINDS_*): a builtin
    singleton method, public (Kernel's module function, whose instance method Module has private); else Class's or
    Module's instance method, of its visibility; VER_FINDS_NONE for none. The count a call passes is no part of it:
    whether the builtin takes it is the call's lowering (ver_builtin_cside) */
 static int ver_cside_finds(Compiler *c, int cls, const char *name) {
-  if (c->classes[cls].is_builtin_const && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner) return VER_FINDS_PUBLIC;
+  if (cside_builtin_singleton(c, cls, name, 0)) return VER_FINDS_PUBLIC;
   int bv = core_method_vis(comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class", name, 1, NULL);
   int cv = bv > 0 ? core_vis_of_bit(bv) : -1;
   return cv == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : cv == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : cv == SP_VIS_PRIVATE ? VER_FINDS_PRIVATE
@@ -39156,7 +39159,7 @@ static void ver_class_request(Compiler *c, int id, const char *name, int cls, vo
     if (cside_many_defs(c, cls, name, &ml)) ver_need_history_guard(c, cls, 1, name);
     if (mask != 7 && scope_written(c, comp_scope_of(c, id))) d->marked |= ver_entry_vis_mark(c, e);
     if (!presence_target_cells(c, id, e, &ml, cls, 1, name, mask ? mask : 1, own, &cs)) return;
-    if (list) cs.els = list_builtin_els(c, cls, name, own);
+    if (list) cs.els = cside_builtin_singleton(c, cls, name, own);
   }
   ver_read_cells(c, id, &cs, mask ? presence_tests(&cs) : cs.n);
 }

@@ -27,3 +27,21 @@ class Maker
   end
 end
 p query(items)
+
+# The inherited builtin answers until the override runs. An undef
+# blocks both versions for a class receiver and for a boxed receiver.
+class Text < String; end
+def direct(k) = k.respond_to?(:try_convert)
+def boxed(xs) = xs.map { |k| k.respond_to?(:try_convert) }
+xs = [Text, 1, nil]
+p [direct(Text), boxed(xs)]
+class Text
+  def self.try_convert(x) = :own
+end
+p [direct(Text), boxed(xs)]
+class Text
+  class << self
+    undef_method :try_convert
+  end
+end
+p [direct(Text), boxed(xs)]

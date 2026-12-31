@@ -186,6 +186,16 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(b, '#include "ruby.h"' + "\nvoid helper(void) { rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "cross-TU definition")
 
+  File.write(a, <<~C)
+    #include <ruby.h>
+    #include <netinet/in.h>
+    void Init_sample(void) {
+        if (in6addr_any.s6_addr[15] == 0 && in6addr_loopback.s6_addr[15] == 1)
+            rb_define_module("IPv6");
+    }
+  C
+  check(CextRecord.record(**options.merge(sources: [a]))["definitions"].first["path"] == "IPv6", "IPv6 address constants")
+
   # A frame larger than a page: Apple's clang probes it with __chkstk_darwin, which the compiler inserts as it does __stack_chk_fail (blurhash, bcrypt_pbkdf).
   File.write(a, '#include "ruby.h"' + "\nextern void helper(char *); void Init_sample(void) { char big[65536]; helper(big); }\n")
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")

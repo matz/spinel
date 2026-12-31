@@ -1311,7 +1311,7 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
     return 1;
   if (an_block_in_collector_arm(c, id)) return 1;
   /* (a boxed value's `to_h { }`, which the runtime walks with the block as a proc, sp_poly_to_h_blk) */
-  if (sp_streq(name, "__to_h_blk")) return 1;
+  if (sp_streq(name, "__to_h#blk")) return 1;
   int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
   /* a `new` on a boxed receiver, a Class value read out of a container: its dispatch hands the block to the
      class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */

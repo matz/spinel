@@ -1247,6 +1247,10 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
         (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
         fx_find_method(fx_lookup_class(self), sp_sym_intern("<=>")) && fx_comparable(name, self, argv[0], &out))
       return out;
+    if (!strcmp(name, "hash") && fx_is_fx_object(self) && !fx_record_of(fx_class_of(self))) {
+      if (argc) fx_arity_error(argc, 0, 0, 0);
+      return sp_box_int(fx_identity_hash(self));
+    }
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
     if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||
@@ -2012,10 +2016,13 @@ static void fx_spread(sp_PolyArray *out, sp_RbVal v) {
   for (sp_int i = 0; i < sp_poly_length(v); i++) sp_PolyArray_push(out, sp_poly_arr_get(v, i));
 }
 
-/* Evaluates arguments whose count is known at run time only into *out.
-   Sets *kw to the keyword Hash when it is the last argument. Answers 0
-   when a jump is pending. */
-static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyArray *out, const void **kw) {
+/* A sole short Array splat fits in the caller's argument slots. Copy the
+   elements before evaluating &block, which can change the Array. */
+#define FX_SPLAT_MAX 8
+static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyArray **heap,
+                          sp_RbVal *slots, int *argc, const void **kw) {
+  int single = args->arguments.size == 1 && PM_NODE_TYPE_P(args->arguments.nodes[0], PM_SPLAT_NODE);
+  sp_PolyArray *out = single ? NULL : (*heap = sp_PolyArray_new());
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   int last_splat = 0;   /* the last element of out came from a splat */
@@ -2029,6 +2036,18 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
       const pm_node_t *e = ((const pm_splat_node_t *)a)->expression;
       v = e ? fx_eval(f, e) : fx_method_frame(f)->anon[0];
       if (L.ctl != FX_CTL_NONE) return 0;
+      if (!out) {
+        if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p) {
+          const sp_PolyArray *array = (const sp_PolyArray *)v.v.p;
+          if (array->len <= FX_SPLAT_MAX && !(fx_r2k_used && array->len && fx_r2k_flagged(array->data[array->len - 1]))) {
+            for (sp_int j = 0; j < array->len; j++) slots[j] = array->data[j];
+            *argc = (int)array->len;
+            fx_flagged_kw = L.kwnone = NULL;
+            return 1;
+          }
+        }
+        out = *heap = sp_PolyArray_new();
+      }
       sp_int before = out->len;
       fx_spread(out, v);
       if (out->len > before) last_splat = 1;
@@ -2076,13 +2095,13 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
 }
 
 /* Declares argc and argv for a call site and evaluates the arguments: into
-   a C array when the count is fixed, else into a rooted Array. kw is the
+   a C array for fixed counts and short splats, else a rooted Array. kw is the
    keyword Hash of the call, or NULL. dyn is fx_args_dynamic(args), which a
    call node keeps in its record. */
 #define FX_ARGS(f, args, argc, argv, kw, ok) FX_ARGS_DYN(f, args, fx_args_dynamic(args), argc, argv, kw, ok)
 #define FX_ARGS_DYN(f, args, dyn, argc, argv, kw, ok)                                    \
   int argc = (dyn) ? -1 : (args) ? (int)(args)->arguments.size : 0;                        \
-  sp_RbVal argc##_vla[argc > 0 ? argc : 1];                                                \
+  sp_RbVal argc##_vla[argc < 0 ? FX_SPLAT_MAX : argc > 0 ? argc : 1];                      \
   sp_RbVal *argv = argc##_vla;                                                             \
   sp_PolyArray *argc##_spread = NULL;                                                      \
   SP_GC_ROOT(argc##_spread);                                                               \
@@ -2093,12 +2112,16 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
     if (ok && argc > 0 && PM_NODE_TYPE_P((args)->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE)) \
       kw = argv[argc - 1].v.p;                                                             \
   } else {                                                                                 \
-    argc##_spread = sp_PolyArray_new();                                                    \
-    ok = fx_args_spread(f, args, argc##_spread, &kw);                                    \
+    ok = fx_args_spread(f, args, &argc##_spread, argv, &argc, &kw);                         \
     if (ok) kw##_none = L.kwnone;                                                          \
     L.kwnone = NULL;                                                                       \
-    argc = (int)argc##_spread->len - (kw##_none != NULL);                                  \
-    argv = argc##_spread->data;                                                            \
+    if (argc##_spread) {                                                                   \
+      argc = (int)argc##_spread->len - (kw##_none != NULL);                                \
+      argv = argc##_spread->data;                                                          \
+    } else if (ok) {                                                                       \
+      for (int i = 0; i < argc; i++)                                                       \
+        _sp_gc_root_push((void **)((uintptr_t)&argv[i] | (uintptr_t)1));                     \
+    }                                                                                      \
   }                                                                                        \
   const void *const kw##_flagged __attribute__((unused)) = argc##_spread && kw && fx_flagged_kw == kw ? kw : NULL;
 
@@ -3017,12 +3040,11 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   fx_no_method_args(self, name, argc, argv, why);
 }
 
-/* The arguments that a bare super passes, into out: the current values of
+/* The arguments that a bare super passes, into slots or out: the current values of
    the parameters, in order, with *rest spread, then a keyword Hash of the
    keywords and **rest. Answers that Hash, or NULL for none. */
-static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *out) {
-  f = fx_method_frame(f);   /* a super in a block reads the method's parameters */
-  const pm_parameters_node_t *ps = f->method->def ? f->method->def->parameters : NULL;
+static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, const pm_parameters_node_t *ps,
+                                  sp_PolyArray *out, sp_RbVal *slots) {
   if (!ps) return NULL;
   const pm_node_list_t *lists[3] = { &ps->requireds, &ps->optionals, NULL };
   for (int l = 0; lists[l]; l++)
@@ -3033,8 +3055,11 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
                                 : ((const pm_required_parameter_node_t *)p)->name;
       if (!PM_NODE_TYPE_P(p, PM_OPTIONAL_PARAMETER_NODE) && !PM_NODE_TYPE_P(p, PM_REQUIRED_PARAMETER_NODE))
         fx_unsupported(n, "bare super with a parameter pattern");
-      sp_PolyArray_push(out, *fx_local(f, n, name, 0));
+      sp_RbVal v = *fx_local(f, n, name, 0);
+      if (out) sp_PolyArray_push(out, v);
+      else *slots++ = v;
     }
+  if (!out) return NULL;
   const pm_node_t *kr = ps->keyword_rest;
   int fwd = kr && PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE);
   if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
@@ -3196,15 +3221,23 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (forward && f->method->kind == FX_M_PROC)
     sp_raise_cls("RuntimeError", "implicit argument passing of super from method defined by define_method() is "
                                  "not supported. Specify all arguments explicitly.");
+  /* A super in a block reads the method's parameters. */
+  FxFrame *mf = forward ? fx_method_frame(f) : NULL;
+  const pm_parameters_node_t *ps = mf && mf->method->def ? mf->method->def->parameters : NULL;
+  int fixed = forward && (!ps || (!ps->rest && !ps->posts.size && !ps->keywords.size && !ps->keyword_rest));
+  int count = fixed && ps ? (int)(ps->requireds.size + ps->optionals.size) : 0;
+  sp_RbVal slots[count ? count : 1];
   if (forward) {
-    argc_spread = sp_PolyArray_new();
+    if (!fixed) argc_spread = sp_PolyArray_new();
     fx_flagged_kw = NULL;
-    kw = fx_zsuper_args(f, n, argc_spread);
+    kw = fx_zsuper_args(mf, n, ps, argc_spread, slots);
     flagged = fx_flagged_kw;
     kw_none = L.kwnone;
     L.kwnone = NULL;
-    argc = (int)argc_spread->len - (kw_none != NULL);
-    argv = argc_spread->data;
+    argc = fixed ? count : (int)argc_spread->len - (kw_none != NULL);
+    argv = fixed ? slots : argc_spread->data;
+    if (fixed)
+      for (int i = 0; i < argc; i++) _sp_gc_root_push(SP_GC_ENTRY_RBVAL(slots[i]));
   }
   /* the block after the arguments, as a call does: `super((s = :b; a), &s)`
      reads the s that the argument wrote */

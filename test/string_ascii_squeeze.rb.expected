@@ -1,0 +1,17 @@
+[[97, 0, 98], "US-ASCII"]
+[[97, 0, 0, 98, 98], "US-ASCII"]
+[[97, 97, 0, 98], "US-ASCII"]
+[[195, 169, 195, 169, 97], "US-ASCII"]
+[[195, 169, 195, 169, 97], "US-ASCII"]
+[[195, 169, 195, 169, 97, 97], "US-ASCII"]
+[[255], "US-ASCII"]
+[[255, 255], "US-ASCII"]
+[[255], "US-ASCII"]
+[[195, 169, 195, 169, 97], "ASCII-8BIT"]
+[[195, 169, 195, 169, 97], "ASCII-8BIT"]
+[[195, 169, 195, 169, 97, 97], "ASCII-8BIT"]
+[[195, 169, 97], "UTF-8"]
+[[195, 169, 195, 169, 97], "UTF-8"]
+[[195, 169, 97, 97], "UTF-8"]
+incompatible character encodings: US-ASCII and UTF-8
+invalid byte sequence in US-ASCII

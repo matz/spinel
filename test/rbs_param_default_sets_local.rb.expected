@@ -1,0 +1,12 @@
+true nil
+nil "a"
+nil nil
+true nil
+nil "a"
+nil nil
+true X
+nil A
+2
+5
+n d nil true
+n e "f" nil

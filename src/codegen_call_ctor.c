@@ -5210,9 +5210,8 @@ static int emit_array_new_from_value(Compiler *c, int id, int arg, int nb_id, Bu
     int th = nb_id >= 0 ? hold_operand_pre(c, arg, at, 0, ++g_tmp, 1) : -1;
     if (nb_id >= 0) emit_array_new_blk_effect(c, nb_id);
     buf_printf(b, "sp_%sArray_dup(", ar.elem == TY_POLY ? "Poly" : array_kind(at));
-    if (an_ary_viewed(c, arg)) {
-      /* an Array subclass instance viewed as its Array is a pointer that
-         holds nil as NULL (`t = c ? T.new : nil`), which is no size */
+    if (ar.may_nil || an_ary_viewed(c, arg)) {
+      /* A missing slice or a nil Array subclass value reaches Array.new as NULL. */
       int t = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", c_type_name(at), t);
       if (th >= 0) buf_printf(b, "_t%d", th);
@@ -6765,15 +6764,18 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
                module ? "module" : "class", cn, ndflt);
     view_unbind(vmark);
   }
-  else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0)) {
+  else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0) ||
+           (nt_kind(nt, recv) == NK_ConstantReadNode && const_read_raises(c, recv))) {
     /* As for a missing rescue operand, name the first unresolved part,
-       even when the leaf is also a top-level class (#10577). */
+       even when the leaf is also a top-level class (#10577). A name alone
+       is looked up where it is written: `Holder::Nope` inside Holder. */
     buf_puts(b, "((void)(");
     emit_const_lookup_failure(c, recv, b);
     buf_printf(b, "), %s)", ndflt);
   }
-  /* (NameError#receiver: Object, the scope a top-level name is looked up in) */
-  else buf_printf(b, "(sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
+  /* (NameError#receiver: Object, the scope a top-level name is looked up in. The raise leads the text: a typed slot
+     the value goes into knows it by that, emit_unresolved_text_into) */
+  else buf_printf(b, "(sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), \"uninitialized constant %s\")), %s)",
                   builtin_class_id("Object"), cn, ndflt);
 }
 
@@ -6914,7 +6916,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   /* Hash[] with no arguments constructs an empty hash. */
-  if (recv >= 0 && sp_streq(name, "[]") && argc == 0 &&
+  if (recv >= 0 && is_aref_name(name) && argc == 0 &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_name_is(nt, recv, SYM_HASH_CLS)) {
     buf_puts(b, "sp_StrPolyHash_new()");

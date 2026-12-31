@@ -15,10 +15,11 @@ ids, arities, bridge = CextRecord.scan(<<~C)
   rb_block_call(obj, id, 1, argv, callback, data);
   rb_iv_get(obj, "@flags"); rb_iv_set(obj, "@paths", value);
   rb_ivar_get(obj, rb_intern("@other"));
+  rb_intern("@@count");
   rb_const_get(klass, rb_intern("Error"));
   rb_eval_string("ENV['FLAG']");
 C
-check(ids == %w[@other Error split strip], "bridge literal IDs")
+check(ids == %w[@@count @other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
@@ -98,6 +99,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "reallocation overflow during Init" => ["ruby_xrealloc2(NULL, SIZE_MAX, 2);", "allocation: integer overflow"],
     "object class during Init" => ['rb_obj_class(rb_cObject);', "rb_obj_class"],
     "class name during Init" => ['rb_class2name(rb_cObject);', "rb_class2name"],
+    "float conversion during Init" => ['NUM2DBL(DBL2NUM(0.5));', "NUM2DBL"],
     "number conversion during Init" => ['NUM2LONG(INT2FIX(1));', "NUM2LONG"],
     "value type during Init" => ['TYPE(rb_cObject);', "rb_type"],
     "hash read during Init" => ['rb_hash_aref(rb_cObject, Qnil);', "rb_hash_aref"],
@@ -114,9 +116,12 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "computed string ID" => ['extern ID rb_check_id(VALUE *); rb_check_id(0);', "runtime-computed"],
     "dynamic eval" => ['const char *code = "1"; rb_eval_string(code);', "literal"],
     "dynamic ivar" => ['const char *name = "@x"; rb_iv_get(rb_cObject, name);', "literal"],
+    "ivar read after write" => ['VALUE m=rb_define_module("M"); rb_iv_set(m, "@x", Qtrue); rb_iv_get(m, "@x");', "rb_iv_get"],
+    "ivar on unresolved constant" => ['rb_iv_set(rb_const_get(rb_cObject, rb_intern("External")), "@x", Qnil);', "rb_iv_set"],
     "hidden ivar during Init" => ['rb_iv_set(rb_cObject, "-state", Qnil);', "rb_iv_set"],
     "Ruby ivar defined?" => ['rb_ivar_defined(rb_cObject, rb_intern("@x"));', "hidden instance variable"],
     "bad hidden ivar" => ['rb_iv_get(rb_cObject, "-");', "invalid literal instance variable"],
+    "protected class query" => ['int state; rb_protect(rb_obj_class, rb_cObject, &state);', "rb_obj_class"],
     "catch during Init" => ['rb_catch("tag", 0, Qnil);', "rb_catch"],
     "vector call during Init" => ['rb_funcallv(rb_cObject, rb_intern("name"), 0, 0);', "rb_funcallv"],
     "API address" => ['ID (*intern)(const char *) = rb_intern; intern("strip");', "rb_intern"],
@@ -142,6 +147,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "rb_define_alloc_func" => 'rb_define_alloc_func(s,(VALUE (*)(VALUE))Init_sample);',
     "rb_define_alias" => 'rb_define_alias(s,"x","to_s");',
     "rb_define_attr" => 'rb_define_attr(s,"x",1,0);',
+    "rb_prepend_module" => 'rb_prepend_module(s,m);',
     "rb_include_module" => 'rb_include_module(s,m);',
     "rb_extend_object" => 'rb_extend_object(s,m);',
     "rb_undef_method" => 'rb_undef_method(s,"a");',
@@ -180,10 +186,38 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(b, '#include "ruby.h"' + "\nvoid helper(void) { rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "cross-TU definition")
 
+  File.write(a, <<~C)
+    #include <ruby.h>
+    #include <netinet/in.h>
+    void Init_sample(void) {
+        if (in6addr_any.s6_addr[15] == 0 && in6addr_loopback.s6_addr[15] == 1)
+            rb_define_module("IPv6");
+    }
+  C
+  check(CextRecord.record(**options.merge(sources: [a]))["definitions"].first["path"] == "IPv6", "IPv6 address constants")
+
   # A frame larger than a page: Apple's clang probes it with __chkstk_darwin, which the compiler inserts as it does __stack_chk_fail (blurhash, bcrypt_pbkdf).
   File.write(a, '#include "ruby.h"' + "\nextern void helper(char *); void Init_sample(void) { char big[65536]; helper(big); }\n")
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
+
+  File.write(a, <<~C)
+    #include <ruby.h>
+    #include <string.h>
+    extern int (bcmp)(const void *, const void *, size_t);
+    extern void (bzero)(void *, size_t);
+    extern char *(stpcpy)(char *, const char *);
+    void Init_sample(void) {
+        char buf[16];
+        bzero(buf, sizeof(buf));
+        char *end = stpcpy(buf, "copy");
+        if (end == buf + 4 && !bcmp(buf, "copy", 5)) rb_define_module("Copied");
+    }
+  C
+  [[], ["-O2"]].each do |flags|
+    recorded = CextRecord.record(**options.merge(sources: [a], cflags: flags))
+    check(recorded["definitions"].first["path"] == "Copied", "libc memory helpers #{flags.inspect}")
+  end
 
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")

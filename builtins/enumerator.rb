@@ -43,13 +43,21 @@ end
 # (Floats are added with the compensation sum's emitter adds them with)
 def __enumw_sum0(recv)
   acc = __enum_sum_start(0)
-  recv.each { |x| __enum_sum_step(acc, yield(x)); nil }
+  recv.each do |*values|
+    x = values.length > 1 ? values : values[0]
+    __enum_sum_step(acc, yield(x))
+    nil
+  end
   __enum_sum_result(acc)
 end
 
 def __enumw_sum1(recv, init)
   acc = __enum_sum_start(init)
-  recv.each { |x| __enum_sum_step(acc, yield(x)); nil }
+  recv.each do |*values|
+    x = values.length > 1 ? values : values[0]
+    __enum_sum_step(acc, yield(x))
+    nil
+  end
   __enum_sum_result(acc)
 end
 
@@ -71,19 +79,49 @@ end
 
 def __enumw_sort_by(recv)
   pairs = []
-  recv.each { |x| pairs << [yield(x), x]; nil }
+  recv.each do |*values|
+    x = values.length > 1 ? values : values[0]
+    pairs << [yield(x), x]
+    nil
+  end
   pairs.sort_by { |pr| pr[0] }.map { |pr| pr[1] }
 end
 
 # (zip's block takes each tuple as the receiver makes its value; the other side is read by index)
 def __enumw_zip1(recv, other)
   i = 0
-  recv.each do |x|
+  recv.each do |*values|
+    x = values.length > 1 ? values : values[0]
     yield([x, other[i]])
     i += 1
     nil
   end
   nil
+end
+
+# (Enumerable's zip of nothing gives its block each value itself, where an Array's gives it [x])
+def __enumw_zip0(recv)
+  recv.each_entry { |x| yield x }
+  nil
+end
+
+# (=== asks no is_a? of the receiver's; the Array's own zip, a call the walk's rewrite leaves, reads each element as it
+# comes to it and calls no each of a subclass's)
+def __enumw_zip0_any(recv)
+  if Array === recv
+    recv.zip { |x| yield x }
+  elsif Enumerable === recv
+    recv.each_entry { |x| yield x }
+  else
+    recv.zip
+  end
+  nil
+end
+
+# (recv&.zip { })
+def __enumw_zip0_safe(recv)
+  return nil if recv.nil?
+  __enumw_zip0_any(recv) { |x| yield x }
 end
 
 def __enumw_each_with_object(recv, memo)
@@ -172,8 +210,8 @@ def __enumw_each_slice(recv, n)
   n = __enum_count_int(n)
   raise ArgumentError, "invalid slice size" if n <= 0
   buf = []
-  recv.each do |x|
-    buf << x
+  recv.each do |*values|
+    buf << (values.length > 1 ? values : values[0])
     r = nil
     if buf.size == n
       r = yield buf
@@ -189,8 +227,8 @@ def __enumw_each_cons(recv, n)
   n = __enum_count_int(n)
   raise ArgumentError, "invalid size" if n <= 0
   buf = []
-  recv.each do |x|
-    buf << x
+  recv.each do |*values|
+    buf << (values.length > 1 ? values : values[0])
     buf.shift if buf.size > n
     r = nil
     r = yield buf.dup if buf.size == n

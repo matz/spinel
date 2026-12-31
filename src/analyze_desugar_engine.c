@@ -1493,7 +1493,9 @@ typedef struct {
   unsigned char *def_shadowed;
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
+  int allow_words;   /* Array#include? on literal strings */
   int core_mixed;   /* an included module is behind String's own methods */
+  int eq_of_string; /* `==` may be written on String, and nothing else that a fold reads: core_ops_reopened is set for it */
   int affix_written;  /* the program may replace start_with? or end_with? */
   int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
   signed char *class_name_kept;   /* 0 unasked, 1 `class` and `name` are Ruby's own for a literal, -1 not; NULL: not asked here */
@@ -1514,9 +1516,15 @@ static int pre_nt_is_method_mutator(const char *nm) {
                 sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method"));
 }
 
+static int pre_nt_is_record_ctor(const NodeTable *nt, int call, int allow_path);
 static int pre_nt_body_redefines_op(NodeTable *nt, int id, int depth) {
   if (id < 0 || id >= nt->count || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
+  /* (a class in the body, or of a Struct.new or the like, is another class, unless it is a core one by its
+     name; a module may be mixed in) */
+  if (k == NK_ClassNode && !pre_nt_is_core_op_owner(class_def_name(nt, id))) return 0;
+  if (k == NK_CallNode && pre_nt_is_record_ctor(nt, id, 0) &&
+      !sp_streq(nt_str(nt, nt_ref(nt, id, "receiver"), "name"), "Module")) return 0;
   if (k == NK_DefNode) return sp_pre_is_folded_op(nt_str(nt, id, "name"));
   if (k == NK_AliasMethodNode) {
     int nn = nt_ref(nt, id, "new_name");
@@ -1701,6 +1709,21 @@ static int pre_nt_eval_call(NodeTable *nt, int id, const PreNtCtx *ctx, int allo
   if (ctx->core_mixed && op && !sp_streq(op, "==") &&
       (ctx->affix_written || !(sp_streq(op, "start_with?") || sp_streq(op, "end_with?")))) return 0;
   if (!op || recv < 0) return 0;
+  if (ctx->allow_words && !snav && ac == 1 && sp_streq(op, "include?") && nt_kind(nt, recv) == NK_ArrayNode &&
+      nt_is_const_ref_kind(nt_kind(nt, av[0]))) {
+    Mv value;
+    if (!pre_nt_eval(nt, av[0], ctx, allow_bare, &value, used_const, depth + 1) || value.k != MV_STR) return 0;
+    int n = 0, hit = 0;
+    const int *el = nt_arr(nt, recv, "elements", &n);
+    /* The array evaluates each element before the lookup, including those after a match. */
+    for (int i = 0; i < n; i++) {
+      Mv word;
+      if (!engine_eval_scalar_lit(nt, el[i], 0, 1, &word) || word.k != MV_STR) return 0;
+      hit |= value.slen == word.slen && memcmp(value.s, word.s, word.slen) == 0;
+    }
+    *out = (Mv){ .k = hit ? MV_TRUE : MV_FALSE };
+    return 1;
+  }
   /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
   if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
       pre_nt_is_rbconfig_config(nt, recv, allow_bare)) {
@@ -2213,15 +2236,16 @@ static int pre_nt_join_path(const char *scope, const char *rel, int rooted, char
   return 1;
 }
 
-/* Does any `::`-separated segment of `path` name a core op owner or a constant
-   in `set` (the constants that may alias a core op owner)? */
+/* Does `path` end in the name of a core op owner, or does any of its
+   `::`-separated segments name a constant in `set` (the constants that may
+   alias a core op owner)? (`Regexp::MatchLength` is a class that Regexp holds.) */
 static int pre_nt_path_has_bad_seg(const char *path, const char **set, int nset) {
   if (!path || !*path) return 1;
   for (const char *p = path; *p; ) {
     const char *sep = strstr(p, "::");
     size_t len = sep ? (size_t)(sep - p) : strlen(p);
     if (len == 0 || len >= 128) return 1;
-    if (sp_pre_is_core_op_owner(p, len)) return 1;
+    if (!sep && sp_pre_is_core_op_owner(p, len)) return 1;
     char seg[128];
     memcpy(seg, p, len);
     seg[len] = '\0';
@@ -2511,6 +2535,9 @@ static void pre_nt_scan_call(NodeTable *nt, int id, PreNtCtx *ctx, int ndefs, co
   const int *av = call_args(nt, id, &ac);
   const char *nm = call_sent_name(nt, id, &via);
   int recv = nt_ref(nt, id, "receiver");
+  if (ctx->allow_words && (!nm || is_prepend_name(nm) || is_eval_exec_family(nm) || sp_streq(nm, "refine") ||
+      pre_nt_is_method_mutator(nm) || (pre_nt_is_visibility_name(nm) && pre_nt_args_name_folded(nt, av, ac, via))))
+    ctx->allow_words = 0;
   if (nm && is_remove_const_name(nm)) ctx->has_remove_const = 1;
   if (nm && sp_pre_is_hash_mutator(nm, strlen(nm)) && pre_nt_is_rbconfig_config(nt, recv, 1))
     ctx->allow_rbconfig = 0;
@@ -2540,8 +2567,8 @@ static void pre_nt_scan_call(NodeTable *nt, int id, PreNtCtx *ctx, int ndefs, co
     else if (is_prepend_name(nm) && rk == 1 && !owner && pre_nt_const_assigned(assigned, nassigned, leaf) &&
              pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
     else if (owner && is_mixin_call(nm)) ctx->core_mixed = 1;
-    else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
-    else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
+    else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->eq_of_string = 1;
+    else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->eq_of_string = 1;
     /* a constant such as `Target` (`Target = String`) may be String */
     else if (rk == 1 && ((mutator && pre_nt_args_name_eq(nt, av, ac, via)) ||
                          (evals && pre_nt_subtree_writes_eq(nt, id, 0)))) ctx->eq_in_block = 1;
@@ -2601,6 +2628,7 @@ static void pre_nt_scan_call(NodeTable *nt, int id, PreNtCtx *ctx, int ndefs, co
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
   *ctx = (PreNtCtx){
+    .allow_words = !nt->has_cext_decls,
     .allow_engine = 1,
     .allow_platform = sp_pre_target_platform_known(),
     .allow_version = 1,
@@ -2629,6 +2657,10 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
     if (k == NK_CallNode) {
       pre_nt_scan_call(nt, id, ctx, ndefs, assigned, nassigned);
       continue;
+    }
+    if (ctx->allow_words && nt_is_class_or_mod_kind(k)) {
+      const char *cn = class_def_name(nt, id);
+      if (cn && (sp_streq(cn, "Array") || sp_streq(cn, "Enumerable"))) ctx->allow_words = 0;
     }
     if (nt_is_class_or_mod_kind(k) && pre_nt_is_core_op_owner(class_def_name(nt, id)) &&
         mo_def_is_toplevel(nt, id)) {
@@ -2660,6 +2692,8 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   /* a hook of the module mixed in may run the block on String, and the
      constant may be String */
   if (ctx->core_mixed && ctx->eq_in_block) ctx->core_ops_reopened = 1;
+  if (ctx->core_ops_reopened) ctx->eq_of_string = 0;
+  else ctx->core_ops_reopened = ctx->eq_of_string;
   free((void *)assigned);
 }
 
@@ -3310,10 +3344,78 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
   return changed;
 }
 
+/* May the program write a method `name` in some class: a def, an alias, or a call that names it to define it?
+   (The defs of builtins/ are Ruby's own.) */
+static int engine_method_written(const NodeTable *nt, const char *name) {
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nw;
+    if (k == NK_DefNode) nw = nt_str(nt, id, "name");
+    else if (k == NK_AliasMethodNode) nw = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+    else if (k == NK_CallNode && is_method_naming_call(nt_str(nt, id, "name"))) {
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      nw = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+    }
+    else continue;
+    if (nw && sp_streq(nw, name) && nt_int(nt, id, "node_bi", 0) <= 0 &&
+        nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_BUILTIN) return 1;
+  }
+  return 0;
+}
+/* May the program replace a comparison of Float? (Integer is a core op owner: pre_nt_scan_ctx reads it.) */
+static int engine_float_ops_written(NodeTable *nt) {
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (nt_is_class_or_mod_kind(k)) {
+      const char *cn = class_def_name(nt, id);
+      if (cn && sp_streq(cn, "Float") && pre_nt_body_redefines_op(nt, class_def_body(nt, id), 0)) return 1;
+    }
+    /* `Float.class_eval { ... }`, `Float.prepend M`, `F = Float` */
+    else if (k == NK_ConstantReadNode && par && par[id] >= 0 && engine_const(nt, id, "Float")) {
+      NodeKind pk = nt_kind(nt, par[id]);
+      const char *cn = pk == NK_CallNode && nt_ref(nt, par[id], "receiver") == id ? nt_str(nt, par[id], "name") : NULL;
+      if (pk == NK_ConstantWriteNode || (cn && (is_eval_exec_family(cn) || is_prepend_name(cn) || is_send_family(cn) ||
+                                                pre_nt_is_method_mutator(cn)))) return 1;
+    }
+    else if (k == NK_CallNode && par && nt_ref(nt, id, "receiver") < 0 && is_prepend_name(nt_str(nt, id, "name"))) {
+      int p = par[id];
+      while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
+      const char *cn = p >= 0 ? class_def_name(nt, p) : NULL;
+      if (cn && sp_streq(cn, "Float")) return 1;
+    }
+  }
+  return 0;
+}
+/* `RUBY_VERSION.to_f` (or to_i) as a number: 1 into *v, or 0. A number literal answers 1 with *lit set. */
+static int engine_version_number(const NodeTable *nt, int id, double *v, int *lit) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_FloatNode || k == NK_IntegerNode) {
+    const char *t = nt_content(nt, id);
+    *lit = 1;
+    *v = k == NK_IntegerNode ? (double)nt_int(nt, id, "value", 0) : t ? strtod(t, NULL) : 0;
+    return k == NK_IntegerNode ? !nt_str(nt, id, "bigval") : t != NULL;
+  }
+  const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!nm || !(sp_streq(nm, "to_f") || sp_streq(nm, "to_i")) || nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0 ||
+      !engine_const(nt, nt_ref(nt, id, "receiver"), "RUBY_VERSION") || engine_method_written(nt, nm)) return 0;
+  *lit = 0;
+  *v = sp_streq(nm, "to_f") ? strtod(SP_RUBY_VERSION, NULL) : (double)strtol(SP_RUBY_VERSION, NULL, 10);
+  return 1;
+}
+
+/* The comparison `id` is answered here: `truth` stands in its place. */
+static void engine_settle(NodeTable *nt, int id, int truth) {
+  engine_blank(nt, nt_ref(nt, id, "receiver"));
+  engine_blank(nt, nt_ref(nt, id, "arguments"));
+  nt_node_reset(nt, id, truth ? "TrueNode" : "FalseNode");
+  nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
+}
 /* Fold RUBY_ENGINE / RUBY_VERSION / Gem::Version comparisons (including
-   value-position expressions outside if/unless). */
+   value-position expressions outside if/unless), and those of the version
+   as a number with a literal (`RUBY_VERSION.to_f < 2.7`). */
 static int engine_fold_version_calls(NodeTable *nt, int n0, const unsigned char *in_bo, const PreNtCtx *pctx) {
-  if (pctx->core_ops_reopened) return 0;
+  if (pctx->core_ops_reopened && !pctx->eq_of_string) return 0;
   int eng = pctx->allow_engine, ver = pctx->allow_version, changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= n0) break;
@@ -3323,6 +3425,16 @@ static int engine_fold_version_calls(NodeTable *nt, int n0, const unsigned char 
     int args = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
     if (!op || recv < 0 || ac != 1 || !av) continue;
+    double ln, rn;
+    int llit, rlit;
+    if (ver && !pctx->core_mixed && engine_eval_cmp_op(op, 0, 1) >= 0 && engine_version_number(nt, recv, &ln, &llit) &&
+        engine_version_number(nt, av[0], &rn, &rlit) && llit != rlit &&
+        !(pctx->eq_of_string && (sp_streq(op, "==") || sp_streq(op, "!="))) && !engine_float_ops_written(nt)) {
+      engine_settle(nt, id, engine_eval_cmp_op(op, ln < rn ? -1 : ln > rn, 1));
+      changed = 1;
+      continue;
+    }
+    if (pctx->core_ops_reopened) continue;
     int lc = 0, rc = 0, lg = 0, rg = 0;
     const char *l = engine_operand(nt, recv, eng, ver, &lc, &lg);
     const char *r = engine_operand(nt, av[0], eng, ver, &rc, &rg);
@@ -3333,10 +3445,7 @@ static int engine_fold_version_calls(NodeTable *nt, int n0, const unsigned char 
     if (truth < 0 && !lg && sp_streq(op, "start_with?"))
       truth = strncmp(l, r, strlen(r)) == 0;
     if (truth < 0) continue;
-    engine_blank(nt, recv);
-    engine_blank(nt, args);
-    nt_node_reset(nt, id, truth ? "TrueNode" : "FalseNode");
-    nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
+    engine_settle(nt, id, truth);
     changed = 1;
   }
   return changed;

@@ -311,6 +311,10 @@ const char*sp_str_strip_n(const char*s,const char**chars,sp_int n);
 const char*sp_str_lstrip_n(const char*s,const char**chars,sp_int n);
 const char*sp_str_rstrip_n(const char*s,const char**chars,sp_int n);
 const char*sp_str_squeeze_n(const char*s,const char**chars,sp_int n);
+/* Neither a binary String nor known US-ASCII can yield invalid bytes. */
+static inline int sp_str_scrub_copy_only(const char *s) {
+  return sp_str_is_binary(s) || (sp_str_is_ascii7(s) && sp_str_ascii_name(s));
+}
 const char *sp_str_scrub(const char *s, const char *repl);
 const char *sp_str_scrub_utf8(const char *s, const char *repl);
 sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);

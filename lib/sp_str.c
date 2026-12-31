@@ -1113,8 +1113,8 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   int ascii, valid;
   sp_int n = sp_str_count_units(s, bl, valid_out != NULL, &ascii, &valid);
   if (valid_out) *valid_out = valid;
-  if (!valid) return n;
   sp_str_coderange_checked(s);
+  if (!valid) return n;
   if (ascii) {
     sp_str_scan_commit_ascii7(s, &sn, bl);
     /* sp_fd_publish relies on ASCII bytes never entering the cache. */
@@ -3066,10 +3066,9 @@ static const char *sp_str_scrub_bytes(const char *s, const char *repl, int check
 /* An unknown coderange makes CRuby check the replacement before the
    scan, even for BINARY, where every sequence is valid. */
 const char *sp_str_scrub(const char *s, const char *repl) {
-  int binary = sp_str_is_binary(s);
   int checked = repl && sp_str_coderange_unknown(s);
-  if (checked) sp_str_scrub_check(repl, binary);
-  if (binary) {
+  if (checked) sp_str_scrub_check(repl, sp_str_is_binary(s));
+  if (sp_str_scrub_copy_only(s)) {
     sp_str_coderange_checked(s);
     return sp_str_dup(s);
   }

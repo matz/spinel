@@ -1064,23 +1064,6 @@ static SP_NORETURN void pk_nil_elem(int flt, char *buf) {
   sp_raise_cls("TypeError", flt ? "can't convert nil into Float" : "no implicit conversion of nil into Integer");
 }
 
-/* CRuby's pack result encoding: a template of U directives (m, M and u
-   alongside them too) answers UTF-8 text, and any other directive makes the
-   bytes ASCII-8BIT -- so [233].pack("U") is "\u00e9", one character, where it
-   was marked binary and read as two bytes. */
-static int pk_fmt_utf8(const char *fmt) {
-  int u = 0;
-  for (const char *q = fmt; q && *q; q++) {
-    char d = *q;
-    if (d == '#') { while (q[1] && q[1] != '\n') q++; continue; }   /* (a comment's letters are no directive) */
-    if (d == ' ' || d == '\t' || d == '\n' || d == '*' || d == '_' || d == '!' ||
-        d == '<' || d == '>' || (d >= '0' && d <= '9')) continue;
-    if (d == 'U') u = 1;
-    else if (d != 'm' && d != 'M' && d != 'u') return 0;
-  }
-  return u;
-}
-
 /* p: a count of elements, each a String's address (nil's NULL), a
    pointer-sized J as CRuby packs it; P: one, its count the length of what
    it points to (#9349). A boxed element wrote nothing. */
@@ -1161,6 +1144,7 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
   if (!buf) sp_oom_die();
   size_t len = 0;
   if (initial) pk_append(&buf, &len, &cap, initial, sp_str_byte_len(initial));
+  int encoding = SP_STR_US_ASCII;
   sp_int idx = 0;
   const char *p = fmt;
   const char *pend = fmt + sp_str_byte_len(fmt);   /* a NUL in the format is a directive, not its end */
@@ -1172,6 +1156,11 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
     pk_check_directive(spec, fmt, (size_t)(pend - fmt), buf);
+    /* m, M and u produce ASCII. U selects UTF-8 unless another
+       directive can write arbitrary bytes. */
+    if (spec == 'U') {
+      if (encoding != SP_STR_BINARY) encoding = SP_STR_UTF8;
+    } else if (spec != 'm' && spec != 'M' && spec != 'u') encoding = SP_STR_BINARY;
     if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
     /* a/A/Z, m/M, H/h, B/b, u: consume one element, converted as CRuby
        converts it (pk_str_elem_bytes) */
@@ -1779,11 +1768,14 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
     }
   }
   /* Hand back via GC-tracked sp_str_alloc so the main file's GC can free it.
-     A supplied buffer keeps its encoding unless the template selects UTF-8. */
+     A supplied buffer keeps its encoding for raw byte directives. */
   char *r = sp_str_alloc(len);
   memcpy(r, buf, len);
   sp_str_set_len(r, len);
-  if (!pk_fmt_utf8(fmt) && (!initial || sp_str_is_binary(initial))) {
+  if (encoding == SP_STR_US_ASCII) {
+    if (!initial || sp_str_is_ascii7(initial)) sp_str_mark_ascii7(r);
+    sp_str_apply_encoding(r, SP_STR_US_ASCII);
+  } else if (encoding == SP_STR_BINARY && (!initial || sp_str_is_binary(initial))) {
     sp_str_mark_binary(r);
     sp_str_born_owner(r)->coderange_unknown = len != 0;
   }

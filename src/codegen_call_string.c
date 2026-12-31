@@ -1579,7 +1579,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
   /* Evaluate the receiver, argument and & expression before dispatch.
      The receiver check still precedes the argument/block conflict. */
-  int tr = 0, ta = 0, proc = 0;
+  int tr = 0, ta = 0, proc = 0, owner = 0;
   if (x->rt == TY_POLY) {
     Buf rb = {0}; emit_expr(c, x->recv, &rb);
     tr = ++g_tmp;
@@ -1587,6 +1587,13 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
     free(rb.p);
   } else {
     emit_indent(g_pre, g_indent); emit_root_cstrf(g_pre, ts, "\n", "%s", x->rtext);
+  }
+  /* An argument or & expression may grow the original receiver or
+     rebind its variable. Keep the handle, then read its current bytes. */
+  if (!tr && (argc || pass)) {
+    owner = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    emit_root_ptrf(g_pre, "sp_String", owner, "\n", "sp_str_fd_owner(_t%d)", ts);
   }
   if (argc == 1 && nt_kind(nt, argv[0]) != NK_NilNode) {
     Buf ab = {0}; emit_boxed(c, argv[0], &ab);
@@ -1599,6 +1606,10 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent);
     emit_root_cstrf(g_pre, ts, "\n", "sp_poly_recv_s(_t%d, \"scrub\")", tr);
   }
+  if (owner) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d) _t%d = sp_strbuf_read(_t%d);\n", owner, ts, owner);
+  }
   if (ta) {
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "if (");
@@ -1608,7 +1619,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent);
   if (proc) buf_printf(g_pre, "if (_t%d) ", proc);
   buf_printf(g_pre, "{ sp_str_coderange_checked(_t%d); _t%d = sp_strface_bc_bytes(_t%d); }\n", ts, ts, ts);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_is_binary(_t%d)", tbin, ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_scrub_copy_only(_t%d)", tbin, ts);
   if (proc) buf_printf(g_pre, " || !_t%d", proc);
   buf_puts(g_pre, ";\n");
   emit_indent(g_pre, g_indent);

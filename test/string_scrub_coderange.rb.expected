@@ -1,0 +1,11 @@
+[89, 81, 61, 61, 10]
+[97, 61, 10]
+[33, 56, 48, 96, 96, 10]
+"ArgumentError"
+false
+[255]
+1
+[255]
+"Encoding::CompatibilityError"
+"Encoding::CompatibilityError"
+["US-ASCII", "US-ASCII", "US-ASCII"]

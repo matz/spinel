@@ -1,7 +1,7 @@
 # A `new` that may run before the class body has reached its initialize goes through a version entry, which hands its
 # arguments on. The parameter behind it is declared Array[Integer], but the widening for a C extension took the entry's
 # own one for undeclared, made it the general Array, and refused the caller's Array[Integer] as a copy.
-# spinel: rbs-seed-check
+# spinel: rbs-seed-check-sqlite3
 require "sqlite3"
 class SeedEntryLay
   def initialize = @free = (0...20).to_a

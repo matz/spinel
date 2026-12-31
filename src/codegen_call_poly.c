@@ -3195,7 +3195,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
          /* A zero-argument spread arm can use the boxed Enumerable driver
             with the forwarded block, just like a direct call. */
          (g_spread_blk_arm && (poly_recv_iter_name(name) || poly_enum_op_for(name)))) &&
-        (ret == TY_POLY || comp_value_dropped(c, id))) &&
+        (ret == TY_POLY || (ret == TY_BOOL && is_quantifier(name)) || comp_value_dropped(c, id))) &&
       /* (and a Hash's transforms, whose new Hash goes into a box) */
       !(g_spread_blk_arm && (sp_streq(name, "transform_values") || sp_streq(name, "transform_keys")) && ret == TY_POLY) &&
       /* (an in-place mutator the analysis typed as the boxed Array it

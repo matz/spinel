@@ -46622,8 +46622,10 @@ int desugar_builtin_splat_forward(Compiler *c) {
        its first decisive item, with the block or without, where the arms
        would hand the block to the predicate's Enumerable copy, which keeps
        it as a Proc, and a method forwarding its block there could no longer
-       be spliced at its callers) */
-    if (boxed && lo == 0 && (sp_streq(nm, "any?") || sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "one?"))) {
+       be spliced at its callers. A block written there is no forward: the
+       call as it was has no code for it) */
+    int fwd = nt_kind(nt, blk) == NK_BlockArgumentNode || nt_pass_flag(nt, blk, NT_PF_FWD_YIELD);
+    if (boxed && fwd && lo == 0 && (sp_streq(nm, "any?") || sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "one?"))) {
       int an3 = 0; const int *av3 = nt_call_args(nt, id, &an3);
       int keep_args[1] = { nt_clone_subtree(nt, av3[0]) };
       int kept = spl_arm(nt, id, recv, keep_args, 1, nt_clone_subtree(nt, blk));

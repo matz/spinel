@@ -2600,7 +2600,8 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
       (sp_streq(P->cnm, "transform_keys") || sp_streq(P->cnm, "transform_keys!")) &&
       lower_transform_keys_mapping(c, cl, 2) && sp_streq(P->cnm, "transform_keys!"))
     transform_bang_splice(c, cl, 1);
-  if ((P->vob || P->beside) && m == 0 && nt_int(nt, id, "enum_copy", -1) >= 0) {
+  /* (and so does the one arm of a name of one count, minmax's) */
+  if ((((P->vob || P->beside) && m == 0) || (P->spec && P->lo == P->hi)) && nt_int(nt, id, "enum_copy", -1) >= 0) {
     int cp = (int)nt_int(nt, id, "enum_copy", -1);
     nt_node_set_int(nt, cl, "enum_copy", cp);
     if (nt_int(nt, cp, "enum_site", -1) == id) nt_node_set_int(nt, cp, "enum_site", cl);
@@ -3890,7 +3891,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
     /* `{**e1, **e2}` converts as the call would (nil, to_hash, TypeError) */
     int hash = nt_new_node(nt, "HashNode");
     nt_node_set_arr(nt, hash, "elements", dyn, ndyn);
-    nt_node_set_int(nt, hash, "kw_hash", 1);
+    if (ndyn == ne) nt_node_set_int(nt, hash, "kw_hash", 1);   /* (`**nil, **h` is a plain Hash in CRuby too) */
     int kread = sd_hold(c, nt, hsc, id, "kwk", -1, hash, pre, &npre);
     if (!simple && bexp >= 0 && !splat_leaf_node(nt, bexp))
       nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, hsc, id, "kwb", -1, bexp, pre, &npre));
@@ -3914,6 +3915,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
     int bare = nt_clone_subtree(nt, call);
     if (taken) nt_node_set_int(nt, kh, "kwsplit_taken", 0);
     else kwsplat_drop_rows(nt, bare);
+    if (!taken && ne == 1) nt_node_set_str(nt, bare, "kw_empty", nt_str(nt, kread, "name"));   /* (a `**k` it reaches is a copy all the same) */
     /* each branch runs where the call stood, in its frame, once, and so does
        every node of its copy: node_in_place says so to the load record
        (lr_unplaced), which places them there */

@@ -545,6 +545,10 @@ def section_compile(checks, root, _prefix, _sources)
              st.success? && out.lines.include?("#{expr} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))
   checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  expr = 'class Labels < Hash; def default(key) = key.to_s; end; Labels.new[:missing] == "missing"'
+  out, err, st = run(calc, "Ruby", expr, dir: File.dirname(calc))
+  checks << ["compile: a Hash subclass answers default for a missing key",
+             st.success? && out.lines.include?("#{expr} = true\n") && err.empty?, out + err]
   writer = "require 'ostruct'; OpenStruct.new(a: 1).respond_to?(:a=)"
   out, err, st = run(calc, "Ruby", writer, dir: File.dirname(calc))
   checks << ["compile: OpenStruct reports the writer of a member",
@@ -639,6 +643,15 @@ def section_compile_reads(checks, root, _prefix, _sources)
   CODE
   out, err, st = run(where, "plug/address.rb", dir: File.dirname(where))
   checks << ["compile: resolve and unpack an address", st.success? && out.lines.last == "80\n" && err.empty?, out + err]
+  File.write(File.join(plug, "tcp.rb"), <<~CODE)
+    require "socket"
+    server = TCPServer.new("127.0.0.1", 0)
+    client = Socket.tcp("127.0.0.1", server.addr[1], connect_timeout: 2) { |socket| socket }
+    p client.closed?
+    server.close
+  CODE
+  out, err, st = run(where, "plug/tcp.rb", dir: File.dirname(where))
+  checks << ["compile: Socket.tcp closes after the block", st.success? && out.lines.last == "true\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
@@ -747,6 +760,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   checks << ["compile: --with-irb makes the binary with the interpreter and IRB",
              st.success? && err.lines.last.start_with?("xpin: built shell with the interpreter and IRB in "), err]
   FileUtils.rm_rf(dir)
+  expr = 'IO.popen("cat", "r+") { |io| io.write("hello"); io.close_write; io.read }'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: read and write a child pipe", st.success? && out == "hello, Ruby\nhello\n" && err.empty?, out + err]
   reversed = "class ::Time; def <=>(other) = other.to_i <=> to_i; end; [Time.at(1), Time.at(2)].min.to_i"
   out, err, st = run(binary, "Ruby", reversed, dir: away)
   checks << ["compile: min calls a reopened Time comparison", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
@@ -1223,7 +1239,7 @@ def section_select(checks, root, _prefix, _sources)
   want_erb, = Open3.capture2("ruby", "bin/erb.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "erbed", "bin/erb.rb", "-o", "erb", dir: dir)
   note = "the interpreter runs the template of the ERB (the template has copies of the locals, and does not see " \
-         "the block, the name of the method, the global variables and the class variables of the program, and " \
+         "the name of the method, the global variables and the class variables of the program, and " \
          "before the first load of a file not its private methods; it does not write an instance variable)\n"
   places = [16, 21, 24, 29, 33, 47].map { |n| "xpin: bin/erb.rb:#{n}: #{note}" }.join +
            "xpin: built erb with the interpreter for those 6 places in "
@@ -1238,12 +1254,14 @@ def section_select(checks, root, _prefix, _sources)
   # the compiled part makes the source, and a local that the place
   # writes after the call is nil; each line keeps its number
   erbed = File.read(File.join(dir, "erbed/bin/erb.rb"))
-  given = ['    out = (require "erb/compiler"; ::Fluxpinel.eval_with(self, "Page", ' \
+  # the block of the def, as a Proc that yields
+  blk = "(block_given? ? proc { |*__fx_a, **__fx_k| yield(*__fx_a, **__fx_k) } : nil)"
+  given = ['    out = (require "erb/compiler"; ::Fluxpinel.eval_with_block(self, "Page", ' \
            '"::Kernel.eval(__fx_src, binding, \"(erb)\", 0)", ["__fx_src", "tpl", "rows", "x", "out", "later"], ' \
-           '[ERB.new(tpl, trim_mode: "-").src, tpl, rows, x, out, nil], __FILE__, 16))',
-           '  def show(tpl) = (::Kernel.print((require "erb/compiler"; ::Fluxpinel.eval_with(self, "Page", ' \
+           "[ERB.new(tpl, trim_mode: \"-\").src, tpl, rows, x, out, nil], __FILE__, 16, #{blk}))",
+           '  def show(tpl) = (::Kernel.print((require "erb/compiler"; ::Fluxpinel.eval_with_block(self, "Page", ' \
            '"::Kernel.eval(__fx_src, binding, \"(erb)\", 0)", ["__fx_src", "tpl"], [ERB.new(tpl).src, tpl], ' \
-           '__FILE__, 21))); nil)']
+           "__FILE__, 21, #{blk}))); nil)"]
   checks << ["select: the call of the interpreter has the source of the ERB and each local of the place",
              (given - erbed.lines(chomp: true)).empty? && erbed.lines.size == File.read(File.join(dir, "bin/erb.rb")).lines.size,
              erbed]
@@ -1256,7 +1274,7 @@ def section_select(checks, root, _prefix, _sources)
   want_frame, = Open3.capture2("ruby", "bin/erb_frame.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "bin/erb_frame.rb", "-o", "erb_frame", dir: dir)
   checks << ["select: a program whose class has methods with the names of the locals of an ERB",
-             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 11 places in "), err]
+             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 15 places in "), err]
   # The template does not have the frame of the method: with an
   # argument, the program expects the differences that the build tells.
   out, err, st = run(File.join(dir, "erb_frame"), "differences", dir: dir)

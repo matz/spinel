@@ -35,3 +35,14 @@ false
 [true, true]
 [true, false]
 [true, false]
+[true, [97, 97, 0, 195, 169], "ASCII-8BIT"]
+[true, [97, 97, 0, 195, 169], "UTF-8"]
+[true, [115, 97, 0, 195, 169], "ASCII-8BIT"]
+[true, [115, 97, 0, 195, 169], "UTF-8"]
+[Encoding::CompatibilityError, [230, 151, 165]]
+[true, [230, 151, 165, 97, 0, 195, 169], "UTF-8"]
+[true, [255, 97, 0, 195, 169], "ASCII-8BIT"]
+[Encoding::CompatibilityError, [255]]
+"abcabc"
+"abc"
+FrozenError

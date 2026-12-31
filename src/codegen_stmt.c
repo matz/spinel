@@ -23943,6 +23943,9 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
         }
       }
       if (is_dm) {
+        /* (one only guesses reach, whose block's locals no run may keep: cplan_late_mixin_why) */
+        Buf lb = {0};
+        if (emit_buf_stmt(b, indent, "(void)", &lb, emit_late_mixin_limit(c, id, &lb))) return;
         if (!emit_definer_unrun(c, id, b, indent)) emit_env_store(c, id, b, indent);
         return;
       }

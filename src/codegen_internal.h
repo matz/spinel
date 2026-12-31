@@ -531,12 +531,19 @@ typedef struct {
   CgCtorBlock   ctor_block;
 } CgFnState;
 
+/* The empty `**h` of the call being emitted (kw_lone_on), of which a `**k` it binds is a copy still */
+typedef struct {
+  const char *left;  /* the local that holds the one the call left out (split_kwsplat_calls), or NULL */
+  int call;          /* that call */
+  int drops;         /* a method CRuby writes in C is between (Method#call, public_send, instance_exec): it drops an empty one */
+} CgKwCall;
 typedef struct {
   int ie_poly_node;
   int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
+  CgKwCall kwc;
   int one_elem_raw;
   int poly_new_skip;
   int sock_name;         /* boxed temp of the name of the lookup on Socket whose table has been asked, or 0 (emit_sock_const_lookup) */
@@ -1811,6 +1818,8 @@ int kwrest_any_key(Compiler *c, const Scope *m);
    temp of the hash `m`'s `**kwrest` is (sp_SymPolyHash, or sp_PolyPolyHash
    when kwrest_any_key); returns the temp id. */
 int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp, TyKind ds_hash_type, int argsNode);
+char *emit_kw_left_text(Compiler *c);
+void emit_kw_left_out(Compiler *c, Scope *m, int any, int dst, Buf *b);
 /* The `unknown keyword` raise for a call's keyword hash, the last of its
    arguments `argv`, into `m`, once those have run (emit_call_arity_check). */
 int emit_unknown_kwarg_raise(Compiler *c, Scope *m, const int *argv, int argc);
@@ -2020,7 +2029,7 @@ void emit_proc_arg_boxed(Compiler *c, TyKind at, const char *tn, int hold, Buf *
 int call_args_need_spread(const NodeTable *nt, const int *argv, int argc);
 int emit_spread_args(Compiler *c, const int *argv, int argc);
 int emit_spread_args_kw(Compiler *c, const int *argv, int argc, char *kwpos, size_t kwsz);
-int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag);
+int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag, int none);
 void emit_lowered_yield(Compiler *c, int id, Buf *b);
 void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, Buf *b);
 /* Unbox the boxed proc result (_sp_proc_poly_ret) to a call's inferred type. */
@@ -3447,7 +3456,9 @@ int ext_sub_ahead(Compiler *c, int recv);
 int ext_sub_receiver_now(Compiler *c, int recv);
 int ext_sub_class_views(Compiler *c, int id, int recv, int *views);
 int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b);
-void emit_ext_kw_class(TyKind dt, int dst, TyKind st, const char *src, Buf *b);
+int kw_lone_on(const Compiler *c);
+void emit_kw_lone_copy(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b);
+void emit_kw_lone_merge(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b);
 int emit_ext_sub_literal_max(Compiler *c, int id, Buf *b);
 static inline int ext_classes_on(void) { return g_ext_classes && *g_ext_classes; }
 int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b);

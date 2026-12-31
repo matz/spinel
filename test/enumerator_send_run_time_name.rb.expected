@@ -1,0 +1,10 @@
+2
+3
+1
+[["a", 0], ["b", 1]]
+2
+["a", 0]
+[6, 2, 4]
+[1, 1]
+undefined method 'no_such' for an instance of Enumerator
+[[3, 1], [1, 2], [2, 3]]

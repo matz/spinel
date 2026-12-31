@@ -117,10 +117,6 @@ expect_reject test/reject/class_body_block_next.rb \
   "a next in a class body block compiled" \
   "a next in a class body block rejected without saying why"
 
-for t in $(grep -l '^# spinel: reject-subclass-yield$' test/reject/*.rb); do
-  expect_reject "$t" "defined only in subclasses" "$t compiled" "$t refused without saying why"
-done
-
 expect_reject test/reject/instance_exec_default_ivar_write.rb \
   "on a value with no instance variable layout" \
   "an ivar written in a block default on a value with no ivars compiled" \

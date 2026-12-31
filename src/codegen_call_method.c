@@ -4309,7 +4309,7 @@ static void emit_proc_call_arm(Compiler *c, int id, Buf *b, const NodeTable *nt,
                         : nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name")
                         : "call";
   int spread_recv = -1, spread_args = -1;
-  char kwp[24];
+  char kwp[56];
   if (call_args_need_spread(nt, argv, argc)) {
     Buf pr = expr_buf(c, recv);
     spread_recv = ++g_tmp;
@@ -6625,7 +6625,7 @@ static int emit_poly_callable_invoke(Compiler *c, int id, const char *name, Call
      spread dispatches on the value's class (sp_poly_callable_spread): reading
      it as an sp_Proc made a Method call segfault (#3178, #4395). */
   if (call_args_need_spread(nt, argv, argc)) {
-    char kwp[24];
+    char kwp[56];
     int ta = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
     int tblk = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
     /* (a yielder's step of the spread values, as the hoisted arguments' below (yb): the spread holds the

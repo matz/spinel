@@ -859,6 +859,14 @@ static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
 }
 
 static int fx_hook_conv(int cls_id, void *p, int which, sp_RbVal *out) {
+  /* A direct boxed integer request can also reach the compiled host's
+     implicit conversion. A presence-only probe must never invoke it. */
+  if (which == SP_CONV_TO_INT && out && fx_kernel_cls(cls_id) && fx_kernel_hooks.to_int) {
+    int ok = 0;
+    sp_int n = fx_kernel_hooks.to_int(cls_id, p, &ok);
+    if (ok) *out = sp_box_int(n);
+    return ok;
+  }
   if (which < 0 || (which > 5 && which != 8 && which != 10 && which != 11 && which != 13) ||
       (cls_id >= 0 && fx_kernel_cls(cls_id))) return 0;
   int r;

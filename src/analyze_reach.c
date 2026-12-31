@@ -2380,7 +2380,8 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
       const char *dn = dr >= 0 ? key_name(c, dr) : NULL;
       if (dn && sp_streq(dn, "Data")) has_dkey = 1;
     }
-    if (sp_streq(nm, "Integer")) has_kint = 1;
+    /* setrlimit needs the boxed #to_int row too: rlim_t may be unsigned. */
+    if (sp_streq(nm, "Integer") || (prog_int_conv && sp_streq(nm, "setrlimit"))) has_kint = 1;
     else if (sp_streq(nm, "Rational") && nt_ref(nt, id, "receiver") < 0) has_krat = 1;
     else if (sp_streq(nm, "Float")) has_kflt = 1;
     else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || (!has_hmerge && sub_with_replacement(nt, id, nm)) || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||

@@ -1300,6 +1300,7 @@ int super_passes_copy_original(Compiler *c, int id, const char *param);
 int desugar_kw_init_zsuper(Compiler *c);
 int desugar_kw_init_hash_new(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
+int desugar_json_generate_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
 int desugar_bare_sg_reader_calls(Compiler *c);
 int desugar_ie_bare_object_calls(Compiler *c);
@@ -1337,6 +1338,7 @@ void desugar_hook_param_defs(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
+int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
@@ -2002,6 +2004,7 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
 int desugar_define_method_block_given(Compiler *c);
 int desugar_held_const_get(Compiler *c);
 int desugar_unused_block_arg(Compiler *c);
+int desugar_class_value_unused_block(Compiler *c);
 int desugar_unpack_block(Compiler *c);
 int desugar_interp_reopened_to_s(Compiler *c);
 int desugar_interp_elided_to_s(Compiler *c);

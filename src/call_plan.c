@@ -12802,9 +12802,12 @@ static int ver_first_stmt(const NodeTable *nt, int stmts);
 
 /* The selector made by conditional def lowering uses positive arm
    numbers. Before any definition runs the slot has no arm selected. */
-/* (the selector global the first arm of dispatcher def `def` tests) */
+/* (the selector global the first arm of dispatcher def `def` tests: a method_missing's arms may stand after the
+   __mm_why_enter its body was given) */
 static const char *disp_arms_selector(const NodeTable *nt, int def) {
-  int first = ver_first_stmt(nt, nt_ref(nt, def, "body"));
+  int body = nt_ref(nt, def, "body"), first = ver_first_stmt(nt, body), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n > 1 && nt_kind(nt, first) == NK_CallNode && sp_streq(nt_str(nt, first, "name"), "__mm_why_enter")) first = st[1];
   int predicate = nt_ref(nt, first, "predicate");
   int selector = nt_ref(nt, predicate, "receiver");
   return nt_kind(nt, selector) == NK_GlobalVariableReadNode ? nt_str(nt, selector, "name") : NULL;
@@ -14470,6 +14473,11 @@ static int class_value_allocate_site(Compiler *c, int id) {
   }
   return 1;
 }
+/* See call_plan.h. */
+int cplan_builds_own_class(Compiler *c, int id) {
+  int oc = allocate_on_own_class(c, id);
+  return oc >= 0 && !class_is_exc_subclass(c, oc);
+}
 static int class_overrides_allocate(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 1;
@@ -14479,7 +14487,7 @@ int cplan_class_value_allocate(Compiler *c, int id) { return class_value_allocat
 /* See call_plan.h. */
 int cplan_class_value_allocate_own(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && class_value_allocate_site(c, id) && class_overrides_allocate(c);
+  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && !cplan_builds_own_class(c, id) && class_value_allocate_site(c, id) && class_overrides_allocate(c);
 }
 /* See call_plan.h. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags) {
@@ -32769,7 +32777,7 @@ int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
     const char *cn = view_swap_name(c, id);
     int blk = nt_ref(c->nt, id, "block");
     return recv >= 0 && cn && (blk < 0 || (is_tap_alias(cn) && nt_kind(c->nt, blk) == NK_BlockNode)) && !sp_streq(cn, "singleton_class") && !sp_streq(cn, "public_instance_method") &&
-           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && cplan_class_value_falls_back(c, id, cn);
+           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && !cplan_builds_own_class(c, id) && cplan_class_value_falls_back(c, id, cn);
   }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
   int cid = ty_object_class(rt), nd = 0;

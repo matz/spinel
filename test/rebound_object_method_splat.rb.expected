@@ -1,0 +1,13 @@
+<#<Hand>
+#<Hand
+[:==, true]
+[:==, false]
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 1)
+to_s: base
+inspect: #<Loop
+3
+true
+false
+7
+[:instance_variable_get, :is_a?, :is_a?, :hash, :hash]

@@ -10481,6 +10481,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
+  /* (ahead of the union of the program's own `allocate`s, as the emit asks) */
+  if (cplan_builds_own_class(c, id)) { *out = ty_object(allocate_on_own_class(c, id)); return 1; }
   if (rt == TY_CLASS && is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) {
     *out = TY_POLY; return 1;
   }
@@ -10593,10 +10595,6 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
   }
 
-  {
-    int oc = allocate_on_own_class(c, id);
-    if (oc >= 0 && !class_is_exc_subclass(c, oc)) { *out = ty_object(oc); return 1; }
-  }
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cplan_class_value_allocate(c, id)) {
     *out = TY_POLY; return 1;
   }

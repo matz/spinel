@@ -1,0 +1,39 @@
+1
+5
+"private method 'a' called for an instance of Sub"
+"private method 'b=' called for an instance of Sub"
+3
+5
+[:again, 3]
+5
+#<struct S a=3, b=4>
+[3, 4]
+true
+4
+5
+1
+2
+40
+41
+1
+2
+40
+41
+"private method 'a' called for an instance of Over"
+2
+4
+8
+4
+8
+9
+18
+"private method 'a' called for an instance of DSub"
+18
+{a: 1}
+"<1>"
+1
+"private method 'show' called for an instance of In::P"
+1
+5
+"private method 'a' called for an instance of Attr"
+"private method 'b=' called for an instance of Attr"

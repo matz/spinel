@@ -948,6 +948,8 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
 extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
+/* the member table of an object of the program's own subclass of OpenStruct (builtins/ostruct.rb), nil for another */
+extern sp_RbVal (*sp_ostruct_sub_fn)(int cls_id, void *p);
 /* What #to_str gives by method_missing for an object whose #to_ary comes the same way, nil for none: Array#join
    asks it ahead of the #to_ary. */
 extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);

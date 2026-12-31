@@ -4241,6 +4241,7 @@ int exc_own_acc(Compiler *c, const char *name);
 int exc_has_user_msg_override(Compiler *c);
 int exc_has_user_inspect(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
+int exc_has_nonstring_inspect_override(Compiler *c);
 /* 1 when class `cid` or an ancestor unconditionally includes/prepends `mod`. */
 int class_includes_module(Compiler *c, int cid, int mod);
 /* Reopened builtin-primitive class predicate and cached class-id lists. */

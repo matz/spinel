@@ -2594,7 +2594,7 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {recv = sp_arr_res(recv); 
   if (recv.cls_id == SP_BUILTIN_STRBUF) {
     sp_String *m = (sp_String *)recv.v.p;
     const char *s2 = sp_rbval_string_bytes(src);
-    if (s2) sp_String_set_bin_enc(m, s2);
+    if (s2) sp_String_replace_enc(m, s2);
     return recv;
   }
   if (src.tag != SP_TAG_OBJ) return recv;

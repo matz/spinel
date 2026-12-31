@@ -84,7 +84,10 @@ code of the compiled part would do this:
 
 In CRuby, each call uses the new definition. This difference does not fit
 rule 3, so the definition is an error. The same is true of a method of a
-builtin class (section 5.1 of `design.md`).
+builtin class (section 5.1 of `design.md`). It is also true when a method
+of the compiled part makes the definition for the interpreted part, with a
+name or a module that the interpreted part gives (`set :name, value`,
+`helpers Format`).
 
 ## What a change must not do
 

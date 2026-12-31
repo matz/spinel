@@ -44526,6 +44526,17 @@ CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *na
          call_target(c, id, k, "eql?", 0, NULL) < 0 ? CVE_STRICT : CVE_NONE;
 }
 
+/* See call_plan.h. */
+int cplan_struct_family_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op) {
+  if (!ty_is_object(rt) || !ty_is_object(at)) return 0;
+  int k = singleton_visible_ci(c, ty_object_class(rt)), a = singleton_visible_ci(c, ty_object_class(at));
+  if (k < 0 || a < 0 || !c->classes[k].is_struct || !c->classes[a].is_struct) return 0;
+  int top = is_descendant(c, a, k) ? k : is_descendant(c, k, a) ? a : -1;
+  if (top < 0 || (op != CVE_STRICT && call_target(c, id, top, "==", 0, NULL) >= 0)) return 0;
+  for (int d = 0; d < c->nclasses; d++)
+    if (d != top && !c->classes[d].is_singleton_of && c->classes[d].instantiated && !c->classes[d].is_value_type && is_descendant(c, d, top)) return !c->classes[top].is_value_type;
+  return 0;
+}
 int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op) {
   if (!ty_is_object(rt) || !ty_is_object(at)) return -1;
   int k = ty_object_class(rt);

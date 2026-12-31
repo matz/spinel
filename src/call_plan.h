@@ -4524,6 +4524,9 @@ typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
 CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
 CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
 int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
+/* Do rt and at name classes of one Struct family, one above the other or the same, with a class below the upper that
+   the program makes? The members alone do not tell their equality then: the objects' classes are compared too. */
+int cplan_struct_family_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
 int cplan_core_eq_overridden(Compiler *c, int id, int core);
 typedef enum { CNE_BUILTIN, CNE_OBJECT, CNE_NUMERIC } CplanNilEq;
 CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq);

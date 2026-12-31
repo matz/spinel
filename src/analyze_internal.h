@@ -1352,6 +1352,7 @@ int desugar_own_class_eval(Compiler *c);
 int desugar_own_allocate_super(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
 int desugar_outside_removals(Compiler *c);
+int desugar_removals_over_enumerable(Compiler *c);
 int desugar_own_vis_word_defs(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);

@@ -71458,6 +71458,7 @@ int desugar_class_value_iters(Compiler *c) {
       r = rd;
     }
     int top = id;
+    mm_copy_start(c, mark);
     for (int i = n - 1; i >= 0; i--) {
       int kp = mm_path_node(nt, id, c->classes[own[i]].name), kr = mm_path_node(nt, id, c->classes[own[i]].name);
       int rr = i == 0 && first >= 0 ? first : nt_clone_subtree(nt, r);
@@ -71469,6 +71470,8 @@ int desugar_class_value_iters(Compiler *c) {
       nt_node_set_ref(nt, call, "receiver", kr);
       if (args >= 0) nt_node_set_ref(nt, call, "arguments", mm_copy(c, nt, args));
       nt_node_set_ref(nt, call, "block", mm_copy(c, nt, blk));
+      /* (before the next receiver's copy takes its facts: they are held in the order of the nodes) */
+      mm_copy_facts(c, nt->count);
       top = mm_if_call(nt, id, q, call, top, NULL);
     }
     an_replace_child(c, p, id, top);

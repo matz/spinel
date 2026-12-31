@@ -394,6 +394,9 @@ int struct_aset_may_reach(Compiler *c, int id);
 /* Whether an index argument is a Range: a slice, not one element. */
 int an_range_index(Compiler *c, int n);
 int an_in_def_self(Compiler *c, int n);
+/* Is node `block` the block of a builtin iterator's call that runs it with the self around the call, so no
+   instance_eval, define_method or method of the program's can give it another (analyze_util.c)? par: the parent map. */
+int an_iter_block_keeps_self(const NodeTable *nt, const int *par, int block);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
 int yield_in_result_position(Compiler *c, int id);

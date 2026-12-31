@@ -570,9 +570,10 @@ static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_Rb
      argument. */
   sp_RbVal kw = sp_box_nil();
 #ifdef FX_EXT_KW
-  const void *kwp = L.kwhash;
-  L.kwhash = NULL;
+  const void *kwp = L.kwhash, *none = L.kwnone;
+  L.kwhash = L.kwnone = NULL;
   if (kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == kwp) kw = argv[--argc];
+  else if (none) kw = sp_box_obj((void *)none, SP_BUILTIN_POLY_POLY_HASH);
 #endif
   return fx_extm_invoke_landed(self, name, argc, argv, kw, blk);
 }

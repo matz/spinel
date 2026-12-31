@@ -14,6 +14,9 @@
 #include <dirent.h>
 #include <limits.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/utsname.h>
+#endif
 
 /* the bundled packages of spinel (set, json, ...), from the Makefile */
 #ifndef FX_PACKAGES_DIR
@@ -1651,11 +1654,46 @@ static const char *fx_gem_roots_read(int default_dir) {
 #endif
 }
 
+/* The gems of Gemfile.lock after a require of bundler/setup: the lib
+   directories of the installed ones, a line for each, and the names of
+   the others ("a-1.0, b-2.1"). NULL with no lock, with --disable=gems and
+   in a binary of `xpin compile`. */
+static char *fx_lock_dirs, *fx_lock_missing;
+static void fx_gem_lock(const char *dirs, const char *missing) {
+#ifndef FX_PROGRAM_NAME
+  if (!fx_gems) return;
+  free(fx_lock_dirs);
+  free(fx_lock_missing);
+  fx_lock_dirs = strdup(dirs);
+  fx_lock_missing = strdup(missing);
+#else
+  (void)dirs;
+  (void)missing;
+#endif
+}
+
+/* The platform of this machine as RubyGems writes it: RUBY_PLATFORM of
+   spinel has aarch64 for the arm64 of an Apple computer, no version of
+   macOS, and no musl. */
+static const char *fx_gem_platform(void) {
+#if defined(__APPLE__)
+  static char buf[64];
+  struct utsname u;
+  snprintf(buf, sizeof buf, "%s-darwin%d", strcmp(SP_RUBY_ARCH, "aarch64") ? SP_RUBY_ARCH : "arm64",
+           uname(&u) ? 0 : atoi(u.release));
+  return buf;
+#elif defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)
+  return SP_RUBY_ARCH "-" SP_RUBY_OS "-musl";
+#else
+  return SP_RUBY_ARCH "-" SP_RUBY_OS;
+#endif
+}
+
 /* The lib directory of the gem of RubyGems that has the file of require
    "name", as a String of the runtime; NULL for none. With the file in two
-   versions of a gem, the directory is that of the newer one. The versions
-   that a Gemfile asks for are not read. A binary of `xpin compile` reads
-   no file of the machine, and --disable=gems turns the gems off. */
+   versions of a gem, the directory is that of the newer one. After
+   bundler/setup the gems are those of the lock. A binary of `xpin compile`
+   reads no file of the machine, and --disable=gems turns the gems off. */
 static const char *fx_gem_lib_find(const char *name) {
 #ifdef FX_PROGRAM_NAME
   (void)name;
@@ -1665,6 +1703,17 @@ static const char *fx_gem_lib_find(const char *name) {
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   char best[PATH_MAX] = "", base[NAME_MAX + 1] = "", file[PATH_MAX];
+  if (fx_lock_dirs) {
+    for (const char *d = fx_lock_dirs; *d;) {
+      int n = (int)strcspn(d, "\n");
+      struct stat st;
+      if ((size_t)snprintf(file, sizeof file, "%.*s/%s%s", n, d, name, rb ? "" : ".rb") < sizeof file &&
+          !stat(file, &st) && S_ISREG(st.st_mode))
+        return sp_str_dup(sp_sprintf("%.*s", n, d));
+      d += n + (d[n] ? 1 : 0);
+    }
+    return NULL;
+  }
   for (const char *r = fx_gem_roots(); *r;) {
     size_t n = strcspn(r, FX_PATH_SEP_S);
     char gems[PATH_MAX];
@@ -1783,10 +1832,24 @@ static sp_RbVal fx_require_lib(const char *name) {
   return r;
 }
 
+/* The features of the runtime */
+static const char *const fx_runtime_libs[] = { "io/console", "monitor", "time", "socket", "ostruct",
+                                               "thread", "enumerator", "fiber", "ffi", "rational", "complex",
+                                               "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
+
+/* Whether a require of the name finds a library with no gem: a file of
+   $LOAD_PATH, of Fluxpinel or of a package, or a feature of the runtime
+   (fx_require_lib_run). A gem of the lock with such a name is not missing. */
+static int fx_library_known(const char *name) {
+  char *file = fx_load_path_find(name);
+  if (!file) file = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
+  if (!file) file = fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)strcspn(name, "/"), name, name));
+  const int found = file != NULL;
+  free(file);
+  return found || fx_lib_in(name, fx_runtime_libs);
+}
+
 static sp_RbVal fx_require_lib_run(const char *name) {
-  static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
-                                         "thread", "enumerator", "fiber", "ffi", "rational", "complex",
-                                         "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
   if (fx_autoload_provided(name)) return sp_box_bool(0);
   char *feature = NULL;
@@ -1795,9 +1858,12 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (!fx_load_once_as(found, feature, NULL, name)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
+  size_t nl = strlen(name), first = strcspn(name, "/");
+  if (nl > 3 && !strcmp(name + nl - 3, ".rb")) nl -= 3;
+  if (first > nl) first = nl;
   /* lib/<name>.rb of Fluxpinel: a feature that spinel writes at compile
      time, whose package is a stub (forwardable) */
-  char *own = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
+  char *own = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)nl, name));
   if (own) {
     if (!fx_load_once(own, NULL)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1805,9 +1871,6 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   const char *path = NULL, *extra = NULL;
   SP_GC_ROOT_STR(path);
   SP_GC_ROOT_STR(extra);
-  size_t nl = strlen(name), first = strcspn(name, "/");
-  if (nl > 3 && !strcmp(name + nl - 3, ".rb")) nl -= 3;
-  if (first > nl) first = nl;
   /* the ffi package and fiddle over it need libffi, as in spinel */
   int pkg = FX_FFI || !((first == 3 && !strncmp(name, "ffi", 3)) || (first == 6 && !strncmp(name, "fiddle", 6)));
   path = sp_sprintf("%s/%.*s/%.*s", FX_PACKAGES_DIR, (int)first, name, (int)nl, name);
@@ -1858,7 +1921,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
-  if (fx_lib_in(name, builtin)) {
+  if (fx_lib_in(name, fx_runtime_libs)) {
     fx_feature_loaded = 1;
     fx_feature_add(name);
     fx_methods_gen++;
@@ -1904,6 +1967,12 @@ static sp_RbVal fx_require_lib_run(const char *name) {
       if (!fx_load_once_as(found, NULL, NULL, name)) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     }
+  }
+  if (fx_lock_missing && *fx_lock_missing) {
+    SP_GC_ROOT_STR(name);
+    sp_exc_stage_key(sp_box_str_new(sp_sprintf("%s", name)));
+    sp_raise_cls("LoadError", sp_sprintf("cannot load such file -- %s\nGems of the lockfile that are not installed: %s",
+                                         name, fx_lock_missing));
   }
   sp_raise_load_error(name);
 }

@@ -26503,6 +26503,15 @@ int desugar_splat_to_a(Compiler *c) {
       if (!splat_has_to_a(c, id, val, cid)) {
         int conv = splat_conv_via_missing(c, id, val, cid, val);
         if (conv < 0 && comp_mixin_name_missing(c, id, cid, "to_a")) conv = splat_conv_itself(c, id, val, cid);
+        /* a hook that a run may or may not define: the run time asks the class's helper for it, as Array(x) does
+           (desugar_conv_method_missing) */
+        if (conv < 0 && cplan_conv_mm_made(c, cid, "to_a") &&
+            (cplan_hook_at(c, id, cid, METHOD_MISSING_NAME) == CPH_UNKNOWN || cplan_hook_at(c, id, cid, RESPOND_TO_NAME) == CPH_UNKNOWN ||
+             cplan_hook_at(c, id, cid, RESPOND_TO_MISSING_NAME) == CPH_UNKNOWN)) {
+          int base = nt->count;
+          conv = fwd_new_call(nt, -1, "__splat_items", val);
+          if (conv >= 0) { nt_mark_builtin_call(nt, conv); comp_stamp_scope_from(c, base, id); }
+        }
         if (conv >= 0) {
           nt_node_set_ref(nt, id, "expression", conv);
           changed = 1;

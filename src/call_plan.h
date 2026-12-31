@@ -4561,6 +4561,8 @@ int conv_hook_is_mm(Compiler *c, int mi);
 /* That method of class cls for conversion `name`, or mi -1. With a `?` at its end, the one that answers
    respond_to?(`name`) for the class where it has no such method (conv_mm_question) */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name);
+/* Has a pass made that method, reached or not? */
+int cplan_conv_mm_made(Compiler *c, int cls, const char *name);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);

@@ -18032,7 +18032,7 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
     return;
   }
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
-  buf_printf(b, ")->cls_id = %d", ci);
+  buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);

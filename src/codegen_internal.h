@@ -1966,6 +1966,7 @@ int emit_nil_object_match(Compiler *c, int id, Buf *b);
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent);
 int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
+int sg_self_variant(Compiler *c, int k);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
 int sg_self_family(Compiler *c, int ci);   /* do objects of a class of ci's hierarchy take accessors of their own (ClassInfo.sg_self)? */

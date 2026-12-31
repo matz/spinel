@@ -47,3 +47,25 @@ p [marked, marked.encoding.to_s]
 p Copies.ascii_only(+"plain")
 p Copies.ascii_only(+"pl\u00e9")
 p Copies.moved
+
+["", "a\0b", "caf\u00e9", "a\0\u00e9", "abc".b, "\xff".b, +"\xff"].each do |text|
+  p Copies.ascii_flags(text)
+end
+
+[+"a", "s".b, +"日", "\xff".b].each do |start|
+  [true, false].each do |binary|
+    to = start.dup
+    result = Copies.enc_cat(to, "a\x00é", binary)
+    p [to.equal?(result), to.bytes, to.encoding.name]
+  rescue Encoding::CompatibilityError => e
+    p [e.class, to.bytes]
+  end
+end
+to = +"abc"
+p Copies.enc_cat(to, to, false)
+p Copies.enc_cat(+"abc", "", false)
+begin
+  Copies.enc_cat("abc".freeze, "d", false)
+rescue FrozenError => e
+  p e.class
+end

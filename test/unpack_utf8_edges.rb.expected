@@ -1,0 +1,138 @@
+"\xE3" U*: malformed UTF-8 character (expected 3 bytes, given 1 bytes)
+"\xE3" U: malformed UTF-8 character (expected 3 bytes, given 1 bytes)
+"\xE3" U1: malformed UTF-8 character (expected 3 bytes, given 1 bytes)
+[227]
+"\xE3\x81" U*: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+"\xE3\x81" U: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+"\xE3\x81" U1: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+"\xE3\x81" CU*: malformed UTF-8 character
+"\xC3" U*: malformed UTF-8 character (expected 2 bytes, given 1 bytes)
+"\xC3" U: malformed UTF-8 character (expected 2 bytes, given 1 bytes)
+"\xC3" U1: malformed UTF-8 character (expected 2 bytes, given 1 bytes)
+[195]
+"\xF0\x9F" U*: malformed UTF-8 character (expected 4 bytes, given 2 bytes)
+"\xF0\x9F" U: malformed UTF-8 character (expected 4 bytes, given 2 bytes)
+"\xF0\x9F" U1: malformed UTF-8 character (expected 4 bytes, given 2 bytes)
+"\xF0\x9F" CU*: malformed UTF-8 character
+"a\xF0\x9F\x98" U*: malformed UTF-8 character (expected 4 bytes, given 3 bytes)
+[97]
+97
+"a\xF0\x9F\x98" CU*: malformed UTF-8 character (expected 4 bytes, given 3 bytes)
+"\xF8\x88\x80" U*: malformed UTF-8 character (expected 5 bytes, given 3 bytes)
+"\xF8\x88\x80" U: malformed UTF-8 character (expected 5 bytes, given 3 bytes)
+"\xF8\x88\x80" U1: malformed UTF-8 character (expected 5 bytes, given 3 bytes)
+"\xF8\x88\x80" CU*: malformed UTF-8 character
+"\xFC\x80" U*: malformed UTF-8 character (expected 6 bytes, given 2 bytes)
+"\xFC\x80" U: malformed UTF-8 character (expected 6 bytes, given 2 bytes)
+"\xFC\x80" U1: malformed UTF-8 character (expected 6 bytes, given 2 bytes)
+"\xFC\x80" CU*: malformed UTF-8 character
+"\xE3a" U*: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+"\xE3a" U: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+"\xE3a" U1: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+[227, 97]
+"\xE3\x81a" U*: malformed UTF-8 character
+"\xE3\x81a" U: malformed UTF-8 character
+"\xE3\x81a" U1: malformed UTF-8 character
+"\xE3\x81a" CU*: malformed UTF-8 character
+"\xF0\x9Fab" U*: malformed UTF-8 character
+"\xF0\x9Fab" U: malformed UTF-8 character
+"\xF0\x9Fab" U1: malformed UTF-8 character
+"\xF0\x9Fab" CU*: malformed UTF-8 character
+"\xFF" U*: malformed UTF-8 character
+"\xFF" U: malformed UTF-8 character
+"\xFF" U1: malformed UTF-8 character
+[255]
+"\xFE" U*: malformed UTF-8 character
+"\xFE" U: malformed UTF-8 character
+"\xFE" U1: malformed UTF-8 character
+[254]
+"\x80" U*: malformed UTF-8 character
+"\x80" U: malformed UTF-8 character
+"\x80" U1: malformed UTF-8 character
+[128]
+"ab\x80" U*: malformed UTF-8 character
+[97]
+97
+"ab\x80" CU*: malformed UTF-8 character
+"\xC0\x80" U*: redundant UTF-8 sequence
+"\xC0\x80" U: redundant UTF-8 sequence
+"\xC0\x80" U1: redundant UTF-8 sequence
+"\xC0\x80" CU*: malformed UTF-8 character
+"\xC1\xBF" U*: redundant UTF-8 sequence
+"\xC1\xBF" U: redundant UTF-8 sequence
+"\xC1\xBF" U1: redundant UTF-8 sequence
+"\xC1\xBF" CU*: malformed UTF-8 character
+"\xE0\x80\x80" U*: redundant UTF-8 sequence
+"\xE0\x80\x80" U: redundant UTF-8 sequence
+"\xE0\x80\x80" U1: redundant UTF-8 sequence
+"\xE0\x80\x80" CU*: malformed UTF-8 character
+"\xE0\x9F\xBF" U*: redundant UTF-8 sequence
+"\xE0\x9F\xBF" U: redundant UTF-8 sequence
+"\xE0\x9F\xBF" U1: redundant UTF-8 sequence
+"\xE0\x9F\xBF" CU*: malformed UTF-8 character
+[2048]
+[2048]
+2048
+"\xE0\xA0\x80" CU*: malformed UTF-8 character
+"\xF0\x80\x80\x80" U*: redundant UTF-8 sequence
+"\xF0\x80\x80\x80" U: redundant UTF-8 sequence
+"\xF0\x80\x80\x80" U1: redundant UTF-8 sequence
+"\xF0\x80\x80\x80" CU*: malformed UTF-8 character
+"\xF0\x8F\xBF\xBF" U*: redundant UTF-8 sequence
+"\xF0\x8F\xBF\xBF" U: redundant UTF-8 sequence
+"\xF0\x8F\xBF\xBF" U1: redundant UTF-8 sequence
+"\xF0\x8F\xBF\xBF" CU*: malformed UTF-8 character
+[65536]
+[65536]
+65536
+"\xF0\x90\x80\x80" CU*: malformed UTF-8 character
+[1114112]
+[1114112]
+1114112
+"\xF4\x90\x80\x80" CU*: malformed UTF-8 character
+[2097151]
+[2097151]
+2097151
+"\xF7\xBF\xBF\xBF" CU*: malformed UTF-8 character
+"\xF8\x80\x80\x80\x80" U*: redundant UTF-8 sequence
+"\xF8\x80\x80\x80\x80" U: redundant UTF-8 sequence
+"\xF8\x80\x80\x80\x80" U1: redundant UTF-8 sequence
+"\xF8\x80\x80\x80\x80" CU*: malformed UTF-8 character
+[2097152]
+[2097152]
+2097152
+"\xF8\x88\x80\x80\x80" CU*: malformed UTF-8 character
+"\xFC\x80\x80\x80\x80\x80" U*: redundant UTF-8 sequence
+"\xFC\x80\x80\x80\x80\x80" U: redundant UTF-8 sequence
+"\xFC\x80\x80\x80\x80\x80" U1: redundant UTF-8 sequence
+"\xFC\x80\x80\x80\x80\x80" CU*: malformed UTF-8 character
+[67108864]
+[67108864]
+67108864
+"\xFC\x84\x80\x80\x80\x80" CU*: malformed UTF-8 character
+[2147483647]
+[2147483647]
+2147483647
+"\xFD\xBF\xBF\xBF\xBF\xBF" CU*: malformed UTF-8 character
+[55296]
+[55296]
+55296
+"\xED\xA0\x80" CU*: malformed UTF-8 character
+[55296, 122]
+[55296]
+55296
+"\xED\xA0\x80z" CU*: malformed UTF-8 character
+[122, 2048, 2097152, 122]
+[122]
+122
+[122, 2048, 2097152, 122]
+offset: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+offset 1: malformed UTF-8 character (expected 3 bytes, given 2 bytes)
+two: redundant UTF-8 sequence
+42358800
+1200
+true
+long: malformed UTF-8 character (expected 3 bytes, given 1 bytes)
+234
+1114112
+12355

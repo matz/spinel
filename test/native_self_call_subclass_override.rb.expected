@@ -1,0 +1,60 @@
+[3, 3]
+"<k><k>"
+"AB\n"
+[3, 3]
+"<k><k>"
+"AB\n"
+[1, 1]
+"kk"
+"ab\n"
+[1, 1]
+"kk"
+"ab\n"
+nil
+3
+3
+"<3-a><y><n>"
+[3, nil]
+"<k><k>"
+"<m><n><o>"
+"mno"
+"mno"
+nil
+2
+3
+"1zzyyy"
+"A"
+"B\n"
+"cd"
+"AB\nCD\nEFGH"
+"ab\n"
+"cd\n"
+"efgh"
+"ab\ncd\nefgh"
+true
+[97, 98]
+"AB"
+"ab"
+[2]
+"ab"
+[2, "zz"]
+"cd"
+[0]
+""
+[-1]
+ArgumentError: negative length -1 given
+["x"]
+TypeError: no implicit conversion of String into Integer
+[nil, "cd"]
+"efgh"
+[]
+""
+[1, "efgh"]
+EOFError: end of file reached
+""
+"AB"
+true
+EOFError: end of file reached
+EOFError: end of file reached
+EOFError: end of file reached
+"AB"

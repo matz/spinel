@@ -1,0 +1,21 @@
+"nil is not a symbol nor a string"
+"3 is not a symbol nor a string"
+"nil is not a symbol nor a string"
+"nil is not a symbol nor a string"
+[:x]
+"4 is not a symbol nor a string"
+[:x, :y]
+[]
+[:y, :z]
+NoMethodError
+1
+[:x, :y]
+[:x, :y, :z]
+"nil is not a symbol nor a string"
+NoMethodError
+2
+3
+"nil is not a symbol nor a string"
+[:a]
+2
+[:a, :b]

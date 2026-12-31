@@ -147,7 +147,7 @@ static void sp_StrArray_ensure_cap(sp_StrArray *a, sp_int need) {
   h->size += sizeof(sp_strelem) * (size_t)nc;
   sp_gc_bytes_add(sizeof(sp_strelem) * (size_t)nc);
 }
-void sp_IntArray_splice(sp_IntArray*a,sp_int start,sp_int len,const sp_int*src,sp_int srcn){
+SP_NOINLINE void sp_IntArray_splice_slow(sp_IntArray*a,sp_int start,sp_int len,const sp_int*src,sp_int srcn){
   if (SP_UNLIKELY(!a)) sp_nil_recv("[]=");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);return;}
   /* The equal-length overwrite and in-place memmove paths below never collect
@@ -369,7 +369,19 @@ void sp_PolyArray_splice(sp_PolyArray*a,sp_int start,sp_int len,sp_RbVal src){ s
   if(src.tag==SP_TAG_OBJ&&src.v.p){
     switch(src.cls_id){
       case SP_BUILTIN_POLY_ARRAY: src_kind=SP_BUILTIN_POLY_ARRAY; srcn=((sp_PolyArray*)src.v.p)->len; break;
-      case SP_BUILTIN_INT_ARRAY:  src_kind=SP_BUILTIN_INT_ARRAY;  srcn=((sp_IntArray*)src.v.p)->len;  break;
+      case SP_BUILTIN_INT_ARRAY: {
+        const sp_IntArray *x = (const sp_IntArray *)src.v.p;
+        src_kind=SP_BUILTIN_INT_ARRAY;
+        srcn=x->len;
+        if(len==srcn && len>0 && s<=alen-len && !x->nilbits){
+          /* An in-place overwrite with immediate Integers adds no GC edges. */
+          const sp_int *restrict data = x->data + x->start;
+          sp_RbVal *restrict dst = a->data + s;
+          for(sp_int i=0;i<len;i++) dst[i]=sp_box_int(data[i]);
+          return;
+        }
+        break;
+      }
       case SP_BUILTIN_SYM_ARRAY:  src_kind=SP_BUILTIN_SYM_ARRAY;  srcn=((sp_IntArray*)src.v.p)->len;  break;
       case SP_BUILTIN_FLT_ARRAY:  src_kind=SP_BUILTIN_FLT_ARRAY;  srcn=((sp_FloatArray*)src.v.p)->len; break;
       case SP_BUILTIN_STR_ARRAY:  src_kind=SP_BUILTIN_STR_ARRAY;  srcn=((sp_StrArray*)src.v.p)->len;  break;
@@ -410,7 +422,7 @@ void sp_IntArray_reverse_bang(sp_IntArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) 
    than the triple-reverse's ~1.5n element swaps. The saved side is at most
    half the array, so a small stack buffer covers the sizes that matter (a
    16-element PPU pixel row is rotated once per tile fetch). */
-void sp_IntArray_rotate_bang(sp_IntArray*a,sp_int n){SP_GC_ROOT(a);
+SP_NOINLINE void sp_IntArray_rotate_bang_slow(sp_IntArray*a,sp_int n){SP_GC_ROOT(a);
   if (SP_UNLIKELY(!a)) sp_nil_recv("rotate!");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);return;}
   if(a->len<=0)return;
@@ -1493,7 +1505,24 @@ static void sp_sset_free(sp_sset *t) { free(t->k); free(t->used); }
 static void sp_sset_add_all(sp_sset *t, sp_StrArray *a) {
   for (sp_int i = 0; i < a->len; i++) sp_sset_add(t, SP_SEB(a->data[i]));
 }
+/* `eql?` of the elements that are a host's objects (sp_ext_sub_elem), where one of a equals one of b, or an earlier one of a */
+static SP_NOINLINE void str_array_eql_ask(sp_StrArray *a, sp_StrArray *b) {
+  if (!a) return;
+  for (sp_int i = 0; i < a->len; i++) {
+    const char *v = SP_SEB(a->data[i]);
+    if (!v || !sp_str_fd_owner(v)) continue;
+    const sp_StrArray *in = b ? b : a;
+    for (sp_int j = 0; j < (b ? b->len : i); j++) {
+      const char *w = SP_SEB(in->data[j]);
+      if (w && w != v && !sp_str_cmp_bytes(w, v)) { sp_ext_sub_elem(v, "eql?"); break; }
+    }
+  }
+}
+static inline void str_array_eql_ck(sp_StrArray *a, sp_StrArray *b) {
+  if (SP_UNLIKELY(sp_ext_sub_live)) str_array_eql_ask(a, b);
+}
 void sp_StrArray_uniq_bang(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("uniq!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return;}
+  str_array_eql_ck(a, NULL);
   sp_strelem*d = a->data;
   sp_int w = 0;
   if (a->len <= SP_SETOP_LINEAR) {
@@ -1511,6 +1540,7 @@ void sp_StrArray_uniq_bang(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_
   a->len = w;
 }
 sp_StrArray*sp_StrArray_uniq(sp_StrArray*a){SP_GC_ROOT(a);sp_StrArray*b=sp_StrArray_new();if (SP_UNLIKELY(!a)) sp_nil_recv("uniq");
+  str_array_eql_ck(a, NULL);
   if (a->len > SP_SETOP_LINEAR) {
     sp_sset t; sp_sset_init(&t, a->len, 0);
     for (sp_int i = 0; i < a->len; i++) if (sp_sset_add(&t, SP_SEB(a->data[i]))) sp_StrArray_push_e(b, a->data[i]);
@@ -1570,6 +1600,7 @@ sp_bool sp_StrArray_include_e(sp_StrArray*a,sp_strelem v){SP_GC_ROOT(a);SP_GC_RO
 /* the same asked with bytes, which is not an element */
 sp_bool sp_StrArray_include(sp_StrArray*a,const char*v){SP_GC_ROOT(a);SP_GC_ROOT_STR(v);if (SP_UNLIKELY(!a)) sp_nil_recv("include?");for(sp_int i=0;i<a->len;i++)if(sp_str_eq(SP_SEB(a->data[i]),v))return TRUE;return FALSE;}
 sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+  str_array_eql_ck(a, b);
   if (sp_setop_hashes(b->len, a->len)) {
     sp_sset in_b; sp_sset_init(&in_b, b->len, 1);
     sp_sset_add_all(&in_b, b);
@@ -1579,6 +1610,7 @@ sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_
   }
   for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(sp_StrArray_include_e(b,v)&&!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}return r;}
 sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+  str_array_eql_ck(a, b);
   if (a->data[0] == b->data[0] || sp_str_eq(SP_SEB(a->data[0]), SP_SEB(b->data[0]))) return 1;
   sp_StrArray *small = a->len <= b->len ? a : b;
   sp_StrArray *large = a->len <= b->len ? b : a;
@@ -1591,6 +1623,7 @@ sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC
   }
   for(sp_int i=0;i<a->len;i++)if(sp_StrArray_include_e(b,a->data[i]))return 1;return 0;}
 sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();
+  if (SP_UNLIKELY(sp_ext_sub_live)) { str_array_eql_ask(a, NULL); if (a) str_array_eql_ask(b, a); str_array_eql_ask(b, NULL); }
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {
     sp_sset seen; sp_sset_init(&seen, n, 1);
@@ -1601,6 +1634,7 @@ sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_R
   }
   if(a)for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}if(b){for(sp_int i=0;i<b->len;i++){sp_strelem v=b->data[i];if(!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}}return r;}
 sp_StrArray*sp_StrArray_difference(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("-");if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");sp_StrArray*r=sp_StrArray_new();
+  str_array_eql_ck(a, b);
   if (sp_setop_hashes(b->len, a->len)) {
     sp_sset in_b; sp_sset_init(&in_b, b->len, 1); sp_sset_add_all(&in_b, b);
     for (sp_int i = 0; i < a->len; i++) if (!sp_sset_has(&in_b, SP_SEB(a->data[i]))) sp_StrArray_push_e(r, a->data[i]);
@@ -1622,6 +1656,12 @@ static void str_array_nil_cmp_ck(sp_StrArray *a) {
   if (ni > 0) sp_raise_cls("ArgumentError", "comparison of String with nil failed");
   for (sp_int i = 1; i < n; i++)
     if (a->data[i]) sp_raise_cls("ArgumentError", "comparison of NilClass with String failed");
+}
+/* `[a, b].max`, a literal's, where each element but the first is the receiver of a `<=>` (CRuby compares the bytes for a
+   call on any other Array of Strings) */
+void sp_ext_sub_cmps(sp_StrArray *a) {
+  if (SP_UNLIKELY(sp_ext_sub_live))
+    for (sp_int i = 1; i < a->len; i++) sp_ext_sub_elem(SP_SEB(a->data[i]), "<=>");
 }
 /* min/max by String#<=> (byte comparison via strcmp); NULL (nil) when empty
    or all nil. */

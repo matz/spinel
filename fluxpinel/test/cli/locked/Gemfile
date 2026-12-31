@@ -1,0 +1,7 @@
+source "https://rubygems.org"
+
+gem "tablegem"
+gem "lostgem"
+gem "platgem"
+gem "json"
+gem "prism"

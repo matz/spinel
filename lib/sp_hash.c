@@ -58,9 +58,10 @@ void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *
   }
   sp_hord_free(owner, t, cap);
 }
-/* Place pos of an order of olen places (an order allocated for cap) becomes
-   a tombstone; the head moves past it and the tombstones after it. */
+/* The caller decrements len, so the last place drops out of the order.
+   An active iterator counts places and still needs the tombstone. */
 void sp_hord_kill(void *owner, sp_HOrd *t, sp_int pos, sp_int olen, sp_int cap) {
+  if (pos == olen - 1 && !sp_hash_iter_active(owner)) return;
   if (!t->odead) t->odead = sp_nilbits_new(owner, cap);
   sp_nilbit_set(t->odead, pos);
   t->ndead++;

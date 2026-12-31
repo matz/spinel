@@ -1,0 +1,17 @@
+[:attr, 1]
+[:attr, :sym]
+[:reader, [:a, :b]]
+[:accessor, 2, 3]
+[:mf, 4]
+[:attr, 5]
+[:attr, 5]
+[:attr, 6]
+[:attr, 7]
+[:reader, [8]]
+[:attr, 9]
+[:attr, 10]
+11
+13
+[:attr, 12]
+nil
+nil

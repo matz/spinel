@@ -1,0 +1,14 @@
+value object, value object
+value object, new object
+Range, new object
+new object, value object
+Rational, Integer of an allocating call
+boxed object, value object
+boxed Rational, Rational
+boxed Complex, Complex
+boxed String, String Range
+boxed String, held String Range
+boxed String, capture
+boxed String, program name
+boxed String, Process::Tms
+new exception, Rational

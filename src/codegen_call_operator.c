@@ -3,6 +3,7 @@
    a run of its arms, in their order, and answers 1 when one emitted the call
    (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
@@ -1344,19 +1345,10 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     return 1;
   }
   /* String#<=> inverse rule (rb_invcmp) for an operand without usable #to_str;
-     skip if recv is a Symbol wearing TY_STRING (literal, typed, or `:s.to_s`). */
+     skip a Symbol receiver, literal or typed. */
   if (lrt == TY_STRING && !str_cmp_conv_shape(c, argv[0]) &&
       (ty_is_object(lat) || ty_is_untyped(lat))) {
-    NodeKind rvt_s_k = nt_kind(nt, recv);
-    int recv_is_sym = (rvty == TY_SYMBOL) || (rvt_s_k == NK_SymbolNode);
-    if (!recv_is_sym && rvt_s_k == NK_CallNode) {
-      const char *rcn = nt_str(nt, recv, "name");
-      int rr = nt_ref(nt, recv, "receiver");
-      NodeKind rrk = nt_kind(nt, rr);
-      if (rcn && is_to_s_name(rcn) &&
-          ((rrk == NK_SymbolNode) || (rr >= 0 && repr_as_ty(c, rr) == TY_SYMBOL)))
-        recv_is_sym = 1;
-    }
+    int recv_is_sym = (rvty == TY_SYMBOL) || (nt_kind(nt, recv) == NK_SymbolNode);
     if (!recv_is_sym) {
       emit_boxed_str_obj_spaceship(c, id, recv, argv[0], b);
       return 1;
@@ -1820,7 +1812,8 @@ static int emit_kind_query_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* (the class the constant names: an alias's is the class it holds) */
     if (!kcn) kcn = nt_str(nt, argv[0], "name");
     int inst_of = is_instance_of_query(name);
-    int yes = ty_matches_class(c, eff_rt, kcn, kcls, inst_of);
+    /* (an object of a host's class is a box here: ext_sub_class_views) */
+    int yes = ty_matches_class_plain(c, eff_rt, kcn, kcls, inst_of);
     /* an Integer or a Float reads its nil flag at run time, as nil?
        does: the nullable-value analysis does not see every way nil reaches
        one. A nullable String slot holds nil as NULL and answers the same way. */

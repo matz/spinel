@@ -397,15 +397,42 @@ static void emit_poly_is_exc_test(int t, Buf *b) {
                 " || sp_is_exc_subclass_cls(_t%d.cls_id)))", t, t, t, t);
 }
 
+/* recv.clone(freeze: fval) of an exception, a value only the run gives */
+static void emit_exc_clone_freeze_kw(Compiler *c, int recv, int fval, Buf *b) {
+  int t = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  buf_puts(b, "({ ");
+  emit_root_ptrf(b, "sp_Exception", t, " ", "(sp_Exception *)(%s)", rb.p ? rb.p : "NULL");
+  free(rb.p);
+  buf_printf(b, "sp_exc_clone_freeze(_t%d, sp_clone_freeze_kw(", t);
+  emit_boxed(c, fval, b);
+  buf_puts(b, ")); })");
+}
 static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
                                   ExcMethod mk, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   int xc = ty_object_class(rt);
-  if (is_object_copy(name) && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
-    if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), b)) return 1;
+  int freeze = -1;
+  if (is_object_copy(name) && (argc == 0 || (is_clone_name(name) && clone_freeze_literal(nt, id, &freeze))) &&
+      (cplan_builtin_call(c, id) || !cplan_has_method(c, id, xc, name, 0))) {
+    if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), freeze, b)) return 1;
+    if (freeze >= 0) {
+      buf_printf(b, "((sp_%s *)sp_exc_clone_freeze((sp_Exception *)(", c->classes[xc].c_name);
+      emit_expr(c, recv, b);
+      buf_printf(b, "), %d))", freeze);
+      return 1;
+    }
     buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc].c_name,
                is_clone_name(name) ? "clone" : "dup");
     emit_expr(c, recv, b);
     buf_puts(b, ")))");
+    return 1;
+  }
+  int fval = argc == 1 && is_clone_name(name) && nt_kind(nt, argv[0]) == NK_KeywordHashNode ? kwh_lookup(nt, argv[0], "freeze") : -1;
+  int hc;
+  if (fval >= 0 && !cplan_has_method(c, id, xc, name, 0) && cplan_copy_hook_fn(c, id, xc, "initialize_clone", &hc) < 0) {
+    buf_printf(b, "((sp_%s *)", c->classes[xc].c_name);
+    emit_exc_clone_freeze_kw(c, recv, fval, b);
+    buf_puts(b, ")");
     return 1;
   }
   if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_SUB, xc, b)) return 1;
@@ -416,7 +443,7 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
   }
   if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
       !cplan_has_method(c, id, xc, name, 0) &&
-      !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) &&
+      !(mk != EXCM_EXCEPTION && is_eqeq_name(name) && class_is_comparable(c, xc) &&
         cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
     if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
     int t = ++g_tmp;
@@ -577,7 +604,7 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   buf_puts(b, "), SP_BUILTIN_EXCEPTION); ");
   emit_gc_root_tmp(c, TY_POLY, tv, b);
   buf_puts(b, " ");
-  if (argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id)) {
+  if (argc == 1 && is_case_eq(name) && !nt_safe_nav(c->nt, id)) {
     Buf eq = {0};
     buf_printf(&eq, "sp_poly_case_eq_val(_t%d, ", tv);
     emit_boxed(c, argv[0], &eq);
@@ -734,6 +761,11 @@ static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod m
   if (emit_exception_object_accessor(c, id, recv, name, argc, b)) return 1;
   if (argc == 1 && is_eq_or_eqq_name(name) && emit_native_object_protocol(c, id, b)) return 1;
   if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_BASE, -1, b)) return 1;
+  int fval = argc == 1 && is_clone_name(name) && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode ? kwh_lookup(c->nt, argv[0], "freeze") : -1;
+  if (fval >= 0) {
+    emit_exc_clone_freeze_kw(c, recv, fval, b);
+    return 1;
+  }
   if (argc == 0) {
     const char *accfn = exc_gated_acc_fn(name);
     if (accfn) { emit_exc_gated_acc(c, recv, name, accfn, b); return 1; }

@@ -37,3 +37,12 @@ rescue TypeError => e
   p e.message
 end
 p q.is_proc(proc { 1 }), q.is_proc(-> { 1 }), q.is_proc(5), q.is_proc(5.method(:+))
+
+[nil, false, true, 17, -5, :sym, 1.5, Derived.new, [1], {}, +"str", Base].each do |value|
+  p q.identity(value) == value.object_id
+end
+class IdentityOverride
+  def object_id = -1
+end
+value = IdentityOverride.new
+p q.identity(value) == value.__id__

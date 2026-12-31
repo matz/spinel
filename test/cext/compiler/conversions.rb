@@ -31,6 +31,9 @@ end
 s = +"mutable"
 p CextConv.freeze_it(s).frozen?
 p CextConv.freeze_it([1, 2]).frozen?
+word = +"word"
+p CextConv.freeze_macro(word), word.frozen?, CextConv.freeze_macro(word)
+p CextConv.freeze_macro([1, 2]), CextConv.freeze_macro(nil)
 p CextConv.class_by_path("Outer::Inner")
 p CextConv.class_by_path("String")
 a = [1, "two", 3, "two"]

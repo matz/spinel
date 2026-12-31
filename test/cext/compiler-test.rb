@@ -130,6 +130,7 @@ def cruby_oracle(name, assembly: [], cc: nil, program: name, libs: nil)
   end
 end
 cruby_oracle('display')
+cruby_oracle('gctoggle')
 cruby_oracle('proccall')
 cruby_oracle('cstreams')
 cruby_oracle('dispatch')

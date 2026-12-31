@@ -141,6 +141,7 @@ module CextRecord
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
     rb_check_typeddata rb_class2name rb_class_real rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_const_set
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum
     rb_class_name rb_class_path

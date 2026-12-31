@@ -279,6 +279,7 @@ cruby_oracle('integer_conversions', program: 'numeric_undef_to_int')
 cruby_oracle('string_constants')
 cruby_oracle('strappend')
 cruby_oracle('rangec')
+cruby_oracle('constid')
 cruby_oracle('opened_consts')
 cruby_oracle('cprepend')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

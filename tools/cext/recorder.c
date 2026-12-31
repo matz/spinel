@@ -255,6 +255,9 @@ VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 VALUE rb_utf8_str_new(const char *s, long len) { return rb_str_new(s,len); }
 VALUE rb_utf8_str_new_cstr(const char *s) { return rb_str_new_cstr(s); }
 VALUE rb_str_freeze(VALUE v) { Node *n = node(v,"rb_str_freeze"); if (n->name || n->opaque) refuse("rb_str_freeze","expected string"); if (n->exported && !n->frozen) refuse("rb_str_freeze","freeze string constants before defining them"); n->frozen=1; return v; }
+void rb_const_set(VALUE owner,ID id,VALUE value) {
+    rb_define_const(owner,rb_id2name(id),value);
+}
 void rb_define_const(VALUE o, const char *n, VALUE v) {
     plain(o,"rb_define_const");
     constant_name(n);

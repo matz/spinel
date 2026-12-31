@@ -170,6 +170,22 @@ static sp_RbVal *fx_local(FxFrame *f, const pm_node_t *n, pm_constant_id_t name,
   fx_unsupported(n, "local variable with no slot");
 }
 
+/* A capture can move the locals, and eval can supply a different binding.
+   Check the slot name and take the address from the current frame. */
+static inline sp_RbVal *fx_local_cached(FxFrame *f, const pm_node_t *n, pm_constant_id_t name, uint32_t depth, int write) {
+  for (uint32_t d = 0; d < depth; d++)
+    if (!(f = f->parent)) fx_unsupported(n, "local variable of an outer scope");
+  uint32_t *slot = &fx_side(n)->local;
+  size_t i = (size_t)*slot - 1;
+  if (SP_UNLIKELY(i >= f->names->size || f->names->ids[i] != name)) {
+    sp_RbVal *p = fx_local(f, n, name, 0);
+    *slot = (uint32_t)(p - f->locals) + 1;
+    return p;
+  }
+  if (write) fx_frame_wb(f);
+  return &f->locals[i];
+}
+
 /* Declares the slots of a frame on the C stack, and sets the self and the
    lexical class of the scope. Three slots follow the locals: `it`, the
    anonymous *rest and the anonymous **kwrest. The slots are one root
@@ -5593,25 +5609,25 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_array(f, (const pm_array_node_t *)n);
   case PM_LOCAL_VARIABLE_READ_NODE: {
     const pm_local_variable_read_node_t *r = (const pm_local_variable_read_node_t *)n;
-    return *fx_local(f, n, r->name, r->depth);
+    return *fx_local_cached(f, n, r->name, r->depth, 0);
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE: {
     const pm_local_variable_write_node_t *w = (const pm_local_variable_write_node_t *)n;
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    *fx_local(f, n, w->name, w->depth) = v;
+    *fx_local_cached(f, n, w->name, w->depth, 1) = v;
     return v;
   }
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: {
     const pm_local_variable_operator_write_node_t *w = (const pm_local_variable_operator_write_node_t *)n;
     /* x OP= v reads x before v runs, as CRuby does. The operand can make
        a Proc, which moves the slots: the write looks the slot up again. */
-    sp_RbVal cur = *fx_local(f, n, w->name, w->depth);
+    sp_RbVal cur = *fx_local_cached(f, n, w->name, w->depth, 0);
     SP_GC_ROOT_RBVAL(cur);
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     sp_RbVal r = fx_op(cur, w->binary_operator, v);
-    return *fx_local(f, n, w->name, w->depth) = r;
+    return *fx_local_cached(f, n, w->name, w->depth, 1) = r;
   }
   case PM_AND_NODE: {
     const pm_and_node_t *a = (const pm_and_node_t *)n;
@@ -5870,20 +5886,20 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   }
   case PM_LOCAL_VARIABLE_OR_WRITE_NODE: {
     const pm_local_variable_or_write_node_t *w = (const pm_local_variable_or_write_node_t *)n;
-    sp_RbVal cur = *fx_local(f, n, w->name, w->depth);
+    sp_RbVal cur = *fx_local_cached(f, n, w->name, w->depth, 0);
     if (sp_poly_truthy(cur)) return cur;
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    *fx_local(f, n, w->name, w->depth) = v;   /* after: the slots can move */
+    *fx_local_cached(f, n, w->name, w->depth, 1) = v;   /* after: the slots can move */
     return v;
   }
   case PM_LOCAL_VARIABLE_AND_WRITE_NODE: {
     const pm_local_variable_and_write_node_t *w = (const pm_local_variable_and_write_node_t *)n;
-    sp_RbVal cur = *fx_local(f, n, w->name, w->depth);
+    sp_RbVal cur = *fx_local_cached(f, n, w->name, w->depth, 0);
     if (!sp_poly_truthy(cur)) return cur;
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    *fx_local(f, n, w->name, w->depth) = v;   /* after: the slots can move */
+    *fx_local_cached(f, n, w->name, w->depth, 1) = v;   /* after: the slots can move */
     return v;
   }
   case PM_BEGIN_NODE:

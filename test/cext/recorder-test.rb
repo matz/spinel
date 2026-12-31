@@ -49,7 +49,7 @@ check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["c
 end
 check(CextRecord.stub_ids('static ID a, b = 0; void f(VALUE o, const ID c) { a = rb_intern("@a"); b = rb_intern(n); if (a == b) g(&d); ' \
                           'rb_ivar_get(o, a); rb_ivar_set(o, b, c); rb_ivar_get(o, rb_intern("@z")); rb_const_get(o, e[0]); }') ==
-      [["a", "b", ""], ["a"], ["c", "b", "d"]], "stub IDs are followed by variable")
+      [["a", "b", ""], ["a"], ["o", "c", "b", "d"]], "stub IDs are followed by variable")
 {
   'rb_ivar_get(o, rb_intern2("@x", 2));' => [[], [], []],
   'rb_ivar_get(o, rb_intern("@" "x")); rb_ivar_get(o, (rb_intern("@y")));' => [[], [], []],
@@ -61,7 +61,8 @@ check(CextRecord.stub_ids('static ID a, b = 0; void f(VALUE o, const ID c) { a =
   's.id = rb_intern("@x"); change(&s.id, p); rb_ivar_get(o, s.id); rb_ivar_get(o, q->id);' => [[""], %w[id], %w[s]],
   'id = rb_intern("@x"); change(&(id), p); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[id]],
   's.id = rb_intern("@x"); s = make(p); rb_ivar_get(o, s.id);' => [[""], %w[id], %w[s]],
-  'void change(ID &out) { } id = rb_intern("@x"); change(id); rb_ivar_get(o, id);' => [["", "id"], %w[id], %w[out]],
+  'VALUE f(VALUE o, ID const id) { return rb_ivar_get(o, id); } ID a, b; ID id = rb_intern("@x");' => [%w[id], %w[id], %w[o id]],
+  'VALUE f(VALUE o, const volatile st_data_t id, long n) { return rb_ivar_get(o, id); } id = rb_intern("@x");' => [%w[id], %w[id], %w[o id n]],
   'a = b = rb_intern("@x"); c = n ? rb_intern("@x") : d;' => [[], %w[b], %w[a c]],
 }.each { |c, ids| check(CextRecord.stub_ids(c) == ids, "stub IDs of #{c}: #{CextRecord.stub_ids(c)}") }
 check(!CextRecord.scan('rb_intern("a"); rb_intern2("abc", 2);')[2]["computed_ids"], "a literal ID is not a computed one")
@@ -160,6 +161,27 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "hung Init" => ['for (;;) {}', "exceeded 10 seconds"],
     "unknown API" => ['extern void unavailable(void); unavailable();', "unavailable"]
   }
+  # in C++ a reference may change any ID variable; an extension that makes no ivar or constant call from one records
+  {
+    'return ID2SYM(id);' => nil,
+    'return rb_ivar_get(self, rb_intern("@x"));' => nil,
+    'return rb_ivar_get(self, id);' => "beside a computed rb_intern",
+  }.each do |body, refusal|
+    cxx = File.join(dir, "ids.cpp")
+    File.write(cxx, <<~CXX)
+      #include <ruby.h>
+      static void intern_id(ID &out, const char *name) { out = rb_intern(name); }
+      static VALUE look(VALUE self, VALUE name) { ID id = rb_intern("@x"); intern_id(id, StringValueCStr(name)); #{body} }
+      extern "C" void Init_ids(void) { rb_define_method(rb_define_class("Ids", rb_cObject), "look", RUBY_METHOD_FUNC(look), 1); }
+    CXX
+    said = begin
+      CextRecord.record(name: "ids", init: "Init_ids", sources: [cxx], output: File.join(dir, "ids.json"))
+      nil
+    rescue CextRecord::Refusal => e
+      e.message
+    end
+    check(refusal ? said&.include?(refusal) : said.nil?, "C++ #{body}: #{said.inspect}")
+  end
   # what Init defines on a class from rb_struct_define would be lost: each way is refused by its function's name
   struct = 'VALUE s=rb_struct_define(NULL,"a",NULL); VALUE m=rb_define_module("M"); VALUE (*f)(ANYARGS)=(VALUE (*)(ANYARGS))Init_sample; '
   {

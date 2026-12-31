@@ -379,10 +379,12 @@ module CextRecord
         id = arguments(tokens, i+2)[0][1] || []
         next if literal_id?(id)
         used << (id.length == 1 && id[0] =~ identifier ? id[0] : "")
-      elsif t == "ID" && tokens[i+1] =~ identifier && ["(", ","].include?(tokens[tokens[i-1] == "const" ? i-2 : i-1])
-        open << tokens[i+1]
-      elsif t == "ID" && tokens[i+1] == "&"
-        used << ""   # a C++ reference: a call may assign the variable it is given
+      elsif t =~ identifier && i > 0 && tokens[i-1] =~ identifier && [",", ")"].include?(tokens[i+1]) &&
+            !%w[return sizeof case else goto].include?(tokens[i-1])
+        # a declaration: a parameter's, `VALUE o, ID const id)`, holds what a caller gives
+        j = i - 1
+        j -= 1 while j >= 0 && (tokens[j] =~ identifier || tokens[j] == "*")
+        open << t if j >= 0 && ["(", ","].include?(tokens[j])
       elsif t == "&"
         i += 1 while tokens[i+1] == "("
         open << tokens[i+1] if tokens[i+1] =~ identifier
@@ -575,7 +577,7 @@ module CextRecord
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
       objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; computed_interns = false; spread_sends = false; constructors = []; callable = []
-      paths = []; host_open = []; ids_used = []; ids_literal = []; ids_open = []
+      paths = []; host_open = []; ids_used = []; ids_literal = []; ids_open = []; cxx_ids = false
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -601,6 +603,8 @@ module CextRecord
         computed_ids ||= bridge["computed_ids"]
         computed_interns ||= bridge["computed_interns"]
         used, literal, open = stub_ids(preprocessed)
+        # (in C++ a call, or a reference to it, may assign any variable unseen)
+        cxx_ids ||= cxx?(source)
         ids_used.concat(used); ids_literal.concat(literal); ids_open.concat(open)
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
@@ -609,8 +613,8 @@ module CextRecord
         objects << obj
       end
       # An ivar or a constant has a stub by its literal name alone, so a name interned at run time must not get to one.
-      if computed_interns && !(ids_used - (ids_literal - ids_open)).empty?
-        raise Refusal, "rb_ivar_get/rb_ivar_set/rb_const_get: beside a computed rb_intern the ID must be a literal one, or a variable only literal ones are assigned to"
+      if computed_interns && !(ids_used - (cxx_ids ? [] : ids_literal - ids_open)).empty?
+        raise Refusal, "rb_ivar_get/rb_ivar_set/rb_const_get: beside a computed rb_intern the ID must be a literal one, or in C a variable only literal ones are assigned to"
       end
       rec = File.join(dir, "recorder.o")
       command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)

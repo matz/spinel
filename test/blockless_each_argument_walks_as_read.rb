@@ -87,3 +87,18 @@ class Sized
 end
 p Sized.new.each_entry(2).size, Sized.new.each_with_index(2).size, Tens.new.each_entry(2).size
 [Sized.new, Tens.new].each { |t| p t.each_entry(2).size, t.each_with_index(2).size }
+
+# a size an attr_reader gives is the Enumerator's too
+class ReaderSized
+  include Enumerable
+  attr_reader :size
+  def initialize = @size = 2
+  def each(n = 3)
+    n.times { |i| yield i }
+    self
+  end
+end
+p ReaderSized.new.each_entry(2).size
+p ReaderSized.new.each_with_index(2).size
+p ReaderSized.new.each_slice(2).size
+p ReaderSized.new.each_entry(2).to_a

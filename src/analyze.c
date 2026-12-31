@@ -8709,13 +8709,15 @@ static void synth_to_enum_generators(Compiler *c) {
     if (win) {
       if (!windows || ci < 0 || !sp_streq(m, "each") || struct_walks_members(c, ci)) continue;
       int sz = call_target(c, -1, ci, "size", CT_METHODS, NULL);
-      if (sz < 0 ? !c->classes[ci].is_struct : c->scopes[sz].nrequired > 0) continue;   /* (a Struct has one) */
+      if (sz < 0 ? !c->classes[ci].is_struct && !comp_reader_in_chain(c, ci, "size", NULL) : c->scopes[sz].nrequired > 0) continue;   /* (a Struct has one) */
     }
     /* the fourth, `__to_args_enum#each(__ea)`, hands #each the argument of each_with_index(n) and each_entry(n) */
     if (hand && (!handed || ci < 0 || !sp_streq(m, "each"))) continue;
     int own_size = -1;   /* (its Enumerator has the object's size, as those two answer) */
     if (hand && !struct_walks_members(c, ci)) own_size = call_target(c, -1, ci, "size", CT_METHODS, NULL);
     if (own_size >= 0 && c->scopes[own_size].nrequired > 0) own_size = -1;
+    /* (an attr_reader :size gives it as a method does) */
+    int size_reader = hand && own_size < 0 && !struct_walks_members(c, ci) && comp_reader_in_chain(c, ci, "size", NULL);
     char hname[160]; snprintf(hname, sizeof hname, range_walk ? "__to_range_walk#%s" : hand ? "__to_args_enum#%s" :
                               sized ? "__to_sized_enum#%s" : win ? "__to_win_enum#%s" : "__to_enum#%s", m);
     if ((sized || win || hand || range_walk) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
@@ -8771,7 +8773,7 @@ static void synth_to_enum_generators(Compiler *c) {
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
     int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
-    if (range_walk || win || own_size >= 0) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
+    if (range_walk || win || own_size >= 0 || size_reader) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
     int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
     /* (it inspects as the call: `#<Enumerator: obj:m(1, 2)>`) */
     if (hand) {

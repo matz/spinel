@@ -27,7 +27,7 @@ end
 t = Tree.new(4, Tree.new(2, Tree.new(1), Tree.new(3)), Tree.new(6))
 t.each { |x| p x }
 p t.to_a, t.sum, t.minmax, t.sort_by { -_1 }.first
-p t.each_slice(2).to_a, t.chunk_while { |a, b| b == a + 1 }.to_a
+p t.partition(&:even?), t.each_slice(2).to_a, t.chunk_while { |a, b| b == a + 1 }.to_a
 p t.lazy.map { _1 * 2 }.first(2), t.each_with_index.to_a.last, t.each_entry.next
 
 # the block's value, of a kind of its own at each call
@@ -57,3 +57,32 @@ end
 n = [5, 2, 8, 1].each_with_object(Node.new(4)) { |v, acc| acc.insert(v) }
 n.walk { |x| print x, " " }
 puts
+p n.walk { }
+
+# each with a yield: what it answers is nil, or what a return or a subclass's method gives
+class Heap
+  include Enumerable
+  attr_reader :v, :l, :r
+  def initialize(v, l = nil, r = nil) = (@v, @l, @r = v, l, r)
+
+  def each(&b)
+    l&.each(&b)
+    yield v
+    r&.each(&b)
+  end
+
+  def until_big(&b)
+    return :big if v > 2
+    b.(v)
+    r&.until_big(&b)
+  end
+end
+
+class Leaf < Heap
+  def each = (yield v; :leaf)
+end
+
+h = Heap.new(2, Heap.new(1), Heap.new(3))
+p h.partition(&:even?), h.minmax, h.each { }
+p Heap.new(2, nil, Leaf.new(5)).each { |x| p x }
+p h.until_big { |x| p x }, h.l.until_big { |x| p x }

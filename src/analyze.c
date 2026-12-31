@@ -41250,6 +41250,26 @@ static int an_checked_singleton_yielder(Compiler *c, const Scope *s) {
          !c->classes[s->class_id].is_value_type &&
          ((s->def_node >= 0 && nt_int(c->nt, s->def_node, "sg_guarded", 0)) || sg_override_parent(c, s) || an_enum_stream_behind(c, s) >= 0);
 }
+/* Is node n, a value method mi answers, its own call on self or an object of its class (`right&.each(&b)`), or nil? */
+static int an_answers_own_call(Compiler *c, int mi, int n) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  int cnt = 0;
+  if (k == NK_NilNode) return 1;
+  if (k == NK_ParenthesesNode) return an_answers_own_call(c, mi, nt_ref(nt, n, "body"));
+  if (k == NK_StatementsNode) {
+    const int *b = nt_arr(nt, n, "body", &cnt);
+    return cnt == 0 || an_answers_own_call(c, mi, b[cnt - 1]);
+  }
+  if (k == NK_ElseNode) return an_answers_own_call(c, mi, nt_ref(nt, n, "statements"));
+  if (k == NK_IfNode || k == NK_UnlessNode)
+    return an_answers_own_call(c, mi, nt_ref(nt, n, "statements")) &&
+           an_answers_own_call(c, mi, nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause"));
+  if (k != NK_CallNode || !sp_streq(nt_str(nt, n, "name"), m->name) || m->class_id < 0 || m->is_cmethod) return 0;
+  int recv = nt_ref(nt, n, "receiver");
+  return recv < 0 || nt_kind(nt, recv) == NK_SelfNode || infer_type(c, recv) == ty_object(m->class_id);
+}
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads
    have settled (an_phase_method_backstops can still widen a receiver to
@@ -41400,6 +41420,12 @@ static int an_lower_yielders(Compiler *c) {
       /* the TY_INT of a return nothing typed yet is a slot to declare, not
          a value: the body's, once typed, replaces it (analyze_pass) */
       if (placeholder) m->lowered_ret_open = 2;
+      /* (and one whose value is its own call's, `right&.each(&b)` at the end of each, answers nil: read back from the
+         slot, the call typed the method Integer) */
+      if (placeholder && !scope_has_return(c, mi) && an_answers_own_call(c, mi, m->body)) {
+        scope_set_ret(m, TY_NIL);
+        m->lowered_ret_open = 1;
+      }
     }
     /* A return not typed yet when the method was lowered follows the body
        after (analyze_pass): a value typed only in the backstop rounds (an

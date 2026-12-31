@@ -183,6 +183,11 @@ VALUE rb_complex_new(VALUE, VALUE);
 #define SSIZET2NUM(v) SP_CEXT_TO_NUM(ssize_t, v)
 #define NUM2DEVT(v) SP_CEXT_NUM_TO(dev_t, v)
 #define DEVT2NUM(v) SP_CEXT_TO_NUM(dev_t, v)
+#define RB_INT2NUM INT2NUM
+#define RB_UINT2NUM UINT2NUM
+#define RB_LONG2NUM LONG2NUM
+#define RB_NUM2LONG NUM2LONG
+#define RB_NUM2INT NUM2INT
 /* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
    RangeError when the value does not fit */
 int sp_cext_integer_sign(VALUE);

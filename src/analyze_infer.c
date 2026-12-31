@@ -3061,6 +3061,10 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
      narrowed read unboxed as 0 */
   if (vt == TY_POLY) {
     if (--tw->budget < 0) return 0;
+    /* (...but in a caller the walk reached, a block's boxed parameter,
+       copied or in an arm, `{ |i, row| x = row; t.relay(i, x) }`, is not
+       proven by what the block is given) */
+    if (is_local && tw->depth > 0 && table_arg_block_param_unproven(c, node)) return 0;
     if (is_local) return 1;
     TableArms a = { c, node, 2, tw };
     for_each_value_position(nt, node, VP_WRITES | VPS_ALL, table_arm_int_returning, &a);

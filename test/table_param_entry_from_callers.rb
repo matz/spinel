@@ -188,6 +188,12 @@ put_on = ->(i, row) { bl.hop(i, row) }
 put_on.call(0, bl.method(:pk))
 put_on.(1, "xyz")
 p bl.read(0), bl.read(1)
+bc = BlockRows.new
+[[0, bc.method(:pk)], [1, "xyz"]].each { |i, row| x = row; bc.relay(i, x) }
+p bc.read(0), bc.read(1)
+ba = BlockRows.new
+[[0, ba.method(:pk)], [1, "xyz"]].each { |i, row| ba.relay(i, i > 5 ? nil : row) }
+p ba.read(0), ba.read(1)
 
 # a program's dig, which Hash#dig calls with what it holds
 class DigRows

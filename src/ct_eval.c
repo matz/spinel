@@ -1484,7 +1484,7 @@ static int ct_frame_answer(const NodeTable *nt, CtEnv *e, int st, CtVal *value) 
     if (n) return ct_frame_answer(nt, e, b[n - 1], value);
   }
   const CtFx *f = e->nfx ? &e->fx[e->nfx - 1] : NULL;
-  if (f && f->site == st && (ct_names_answer(nt, f) ||
+  if (f && f->site == st && (ct_names_answer(nt, f) || f->k == CT_FX_DEFINE_METHOD ||
                              (f->k == CT_FX_RESIDUAL && nt_kind(nt, st) == NK_CallNode && !strcmp(nt_str(nt, st, "name"), "puts") &&
                               ct_self_core(nt, e, st, "puts")))) {
     memset(value, 0, sizeof *value);

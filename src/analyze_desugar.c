@@ -69437,9 +69437,19 @@ int desugar_own_class_eval(Compiler *c) {
  *
  *   class Module; def hi(a) = p([self, a]); end          (or class Object; def self.hi(a) = ...)
  *   class Integer; hi 1; end                             -> class Integer; Integer.hi 1; end
+ *   class Integer; def self.t = hi(1); end               -> class Integer; def self.t = Integer.hi(1); end
  *
  * The plan looks a name up from a class of the program's to Object and Module, but a builtin class it reopens has no
  * parent there: the call was no statement that runs. One the class can answer itself keeps its form. */
+/* May visibility word call `id` take method nm: a bare one, or one with nm, its def or no plain name among its arguments? */
+static int cbc_vis_takes(const NodeTable *nt, int id, const char *nm) {
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    const char *a = nt_kind(nt, av[i]) == NK_DefNode ? nt_str(nt, av[i], "name") : vis_arg_name(nt, av[i]);
+    if (!a || sp_streq(a, nm)) return 1;
+  }
+  return !an;
+}
 /* The def by which class or module body `body` defines nm for its instances (side 0) or itself (side 1), where nothing
    there may hide it; 0 for none */
 static int cbc_defines(const NodeTable *nt, int body, const char *nm, int side) {
@@ -69455,7 +69465,7 @@ static int cbc_defines(const NodeTable *nt, int body, const char *nm, int side) 
       int d = cbc_defines(nt, nt_ref(nt, b[i], "body"), nm, 0);
       if (d) hit = d;
     }
-    else if (k == NK_CallNode && cn && (visibility_of_name(cn) || class_method_vis_of_name(cn))) return 0;
+    else if (k == NK_CallNode && cn && (visibility_of_name(cn) || class_method_vis_of_name(cn)) && cbc_vis_takes(nt, b[i], nm)) return 0;
   }
   return hit;
 }
@@ -69470,13 +69480,30 @@ static int cbc_named(const NodeTable *nt, int n, const char *nm) {
   const char *cn = class_def_opens_frame(nt, n) ? class_def_name(nt, n) : NULL;
   return cn && sp_streq(cn, nm);
 }
-/* The calls under n that run on the body's self and whose name only a class of every class answers, given receiver cn */
+/* May self in a class method of builtin class cn be another class: one the program makes of it? */
+static int cbc_inherited(const NodeTable *nt, const char *cn) {
+  NT_FOREACH_KIND(nt, NK_ClassNode, h) {
+    int s = nt_ref(nt, h, "superclass");
+    if (s >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, s)) || sp_streq(nt_str(nt, s, "name"), cn))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver"), an = 0;
+    if (nt_name_is(nt, id, SYM_NEW) && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Class") &&
+        nt_call_args(nt, id, &an) && an) return 1;
+  }
+  return 0;
+}
+/* The calls under n that run on the body's self and whose name only a class of every class answers, given receiver cn;
+   in a class method of the body's too (`def self.t = hi(1)`), where self is cn alone */
 static int cbc_walk(Compiler *c, NodeTable *nt, int n, const char *cn, int module) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode && nt_kind(nt, nt_ref(nt, n, "receiver")) == NK_SelfNode && !cbc_inherited(nt, cn))
+    return cbc_walk(c, nt, nt_ref(nt, n, "body"), cn, module);
   if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
   int changed = 0, ch;
-  const char *nm = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  int rv = k == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
+  const char *nm = k == NK_CallNode && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) ? nt_str(nt, n, "name") : NULL;
   int undef = nm && is_undef_method_name(nm);
   if (nm && *nm && (undef || !(builtin_method_known("Module", nm) || builtin_method_known("Class", nm) || builtin_method_known("Kernel", nm)))) {
     int own = 0, every = 0, d = 0;

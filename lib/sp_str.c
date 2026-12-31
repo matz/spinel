@@ -1103,10 +1103,8 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   if (!valid) return n;
   if (ascii) {
     sp_str_scan_commit_ascii7(s, &sn, bl);
-    /* Once SP_STR_SIZE_ASCII7 is stamped on the header, sp_str_fixed_width
-       answers in O(1) without needing a TLS lcache slot, keeping lcache
-       available for non-ASCII UTF-8 strings. */
-    if (sp_str_is_ascii7(s)) return n;
+    /* sp_fd_publish relies on ASCII bytes never entering the cache. */
+    return n;
   }
   if (!cacheable) return n;
 #ifdef SP_THREADS

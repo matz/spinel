@@ -2991,7 +2991,7 @@ int    comp_cbody_call_mi(Compiler *c, int call_node, const char *name);
    recv's type. */
 int    send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name);
 int    send_block_top_def(Compiler *c, int id);   /* the top-level def a send with a block reaches, or -1 (analyze_desugar.c) */
-int    body_reads_own_self(const NodeTable *nt, int n);   /* (codegen_call.c) */
+int    body_reads_own_self(const NodeTable *nt, int n);   /* (analyze_desugar.c) */
 /* What a dispatch of `name` over cid's subtree answers: r (the base method
    base_mi's answer) unified with the return of every other implementation a
    class in the subtree runs -- its chain's, so a module a subclass includes

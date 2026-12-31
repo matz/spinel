@@ -773,6 +773,33 @@ class FxAsks
   end
 end
 
+# Methods that ask a boxed argument for its class where a test has told it
+class FxHeld
+  def initialize(v) = @v = v
+end
+class FxHeldError < StandardError; end
+class FxNarrowed
+  def self.held(x)
+    if x.is_a?(FxHeld)
+      [x.instance_variable_get(:@v), x.class.to_s, x.is_a?(FxHeld), x.is_a?(Comparable), x.instance_of?(FxHeld), x.instance_variables, x.respond_to?(:top)]
+    else
+      []
+    end
+  end
+  def self.told(x)
+    case x
+    when FxHeldError then [x.is_a?(FxHeldError), x.is_a?(Class), x.class.to_s, x.instance_variable_defined?(:@v)]
+    when FxHeld then [x.is_a?(Class), x.instance_variable_get(:@v), x.dup.class.to_s]
+    when Array then [x.is_a?(Enumerable), x.class.to_s, x.instance_variable_get(:@v), x.size]
+    when Hash then [x.is_a?(Enumerable), x.class.to_s, x.instance_variable_get(:@v), x.size]
+    when String then [x.is_a?(Comparable), x.class.to_s, x.instance_variable_get(:@v), x.size]
+    when Integer then [x.is_a?(Comparable), x.class.to_s]
+    else []
+    end
+  end
+  def self.warm = [FxHeld.new(1), FxHeldError.new("a"), [1], { a: 1 }, +"a", 1, nil].sum { |x| held(x).size + told(x).size }
+end
+
 # Methods that run a builtin method of an argument by no call of its name
 class FxHidden
   def self.first_of(x)

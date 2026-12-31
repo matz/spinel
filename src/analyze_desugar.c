@@ -15954,7 +15954,7 @@ int desugar_public_send_recv(Compiler *c) {
 
 /* Does subtree n of a def's body read its self itself: self, an instance
    variable or a super, outside a nested def or class body? */
-int body_reads_own_self(const NodeTable *nt, int n) {
+static int body_reads_own_self(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   switch (k) {
@@ -15969,6 +15969,10 @@ int body_reads_own_self(const NodeTable *nt, int n) {
   for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
     if (body_reads_own_self(nt, ch)) return 1;
   return 0;
+}
+/* ...or does the def itself, in its body or a parameter's default? */
+int def_reads_own_self(const NodeTable *nt, int def) {
+  return def >= 0 && (body_reads_own_self(nt, nt_ref(nt, def, "body")) || body_reads_own_self(nt, nt_ref(nt, def, "parameters")));
 }
 
 /* The top-level def that call id, a send with a block (`o.send(:each_twice, 3) { }`), reaches on a receiver of any
@@ -15991,6 +15995,22 @@ int send_block_top_def(Compiler *c, int id) {
                nt_ref(nt, recv, "receiver") >= 0 && nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, recv, "receiver"))));
   return send_blind_recv_owns(c, id, recv, rt, nm) || (!fixed && send_blind_recv_owns(c, id, recv, TY_POLY, nm)) ? -1 : mi;
 }
+/* Does a call of nm with no receiver, where call id is, run the top-level def mi: is self main, with no singleton method
+   of the name, or has no class a method of it? */
+static int bare_call_runs_top_def(Compiler *c, int id, int mi, const char *nm) {
+  const Scope *in = comp_scope_of(c, id);
+  int pk[1];
+  int main_self = in && in->class_id < 0 && c->node_cbody[id] < 0 && ie_class_of(c, id) < 0 && ie_poly_classes_at(c, id, pk, 1) == 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (s != mi && sc->name && sp_streq(sc->name, nm) && (sc->is_cmethod || sc->class_id >= 0) && !(main_self && sc->class_id >= 0)) return 0;
+  }
+  if (main_self) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (sp_streq(c->classes[k].alias_new[a], nm)) return 0;
+  return !comp_name_reader_any(c, nm);
+}
 static void fwd_move_call(Compiler *c, int id, int call, const char *kind);
 /* Such a send is the bare call after its receiver, `(o; each_twice(3) { })`, whose yields run the block. A def that reads
    its self is left: its body has main's self alone, and emit_send_blind refuses the call as it does one with no block. */
@@ -16001,7 +16021,7 @@ int desugar_send_block_top_def(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int mi = send_block_top_def(c, id);
-    if (mi < 0 || body_reads_own_self(nt, nt_ref(nt, c->scopes[mi].def_node, "body"))) continue;
+    if (mi < 0 || def_reads_own_self(nt, c->scopes[mi].def_node) || !bare_call_runs_top_def(c, id, mi, nt_str(nt, id, "name"))) continue;
     int base = nt->count, recv = nt_ref(nt, id, "receiver"), call = nt_new_node(nt, "CallNode");
     fwd_move_call(c, id, call, "ParenthesesNode");
     nt_node_set_ref(nt, call, "receiver", -1);

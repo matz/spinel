@@ -44,8 +44,13 @@ scope exit -- a third of clang's unoptimised IR and most of its peak memory on
 a large generated TU. The frame is zeroed once at entry, popped by
 `SP_GC_SAVE`'s cleanup, and a slot keeps its last value until the function
 returns: an over-approximation of liveness, never an under-approximation.
-Roots the pass leaves in place (a root nested inside a loop body, a temporary
-whose address is taken, the runtime's own C) keep the per-root macro; the two
+A pointer or String temporary rooted below function scope may take a slot too,
+which holds a copy of it until its scope closes (`SP_GC_SLOT_PTR`,
+`SP_GC_SLOT_STR`: the second is marked through `sp_mark_string`, by a tag no
+boxed value has).
+Roots the pass leaves in place (a nested root that would grow the frame every
+call zeroes for a path few calls take, a temporary whose address is taken, a
+body a `setjmp` guards, the runtime's own C) keep the per-root macro; the two
 forms coexist. `--no-root-frame` keeps every root in the per-root form, for
 bisecting.
 

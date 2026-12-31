@@ -128,6 +128,7 @@ _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 1
    Stored off-node instead of dynamic `"cand_%d"` int fields (and off
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
+typedef struct { int id, slot, val, was, had; } NtRefView;   /* was, had: what the slot held, while the view is on */
 
 /* Opaque destructor-bearing side-cache slots attached to a NodeTable so
    analysis helpers that take only `const NodeTable *` can keep per-table
@@ -360,6 +361,12 @@ typedef struct {
   /* the table the last import took names from (its sym_table_id), and how many it had */
   uint64_t bound_src;
   size_t bound_src_n;
+  /* Transient hot-ref overrides installed by codegen views (view_push_ref),
+     lazily allocated and freed in nt_free. A view stands in the node's own
+     slot, so that a read asks nothing; the functions that write or copy the
+     stored tree take the views out for as long (nt_views_off). */
+  NtRefView *ref_views;
+  int ref_views_n, ref_views_cap, ref_views_off;
 } NodeTable;
 _Static_assert(sizeof(NodeTable) <= 1024, "NodeTable stays compact; scratch buffers are lazily allocated");
 
@@ -619,6 +626,24 @@ static inline int nt_is_simple_literal_kind(NodeKind k) {
 }
 static inline int nt_is_read_or_lit_kind(NodeKind k) {
   return (nt_kind_traits(k) & (NTK_READ | NTK_SIMPLE_LIT)) != 0 || k == NK_SelfNode;
+}
+/* Expression node kinds that syntactically always evaluate to a non-nil
+   value (or raise before producing one): non-nil literals, container/range/
+   lambda/def constructors, and interpolated string/symbol/regexp literals.
+   Excludes NK_SelfNode (nil inside NilClass) and NK_XStringNode /
+   NK_InterpolatedXStringNode (which dispatch Kernel#`). */
+static inline int nt_is_never_nil_expr_kind(NodeKind k) {
+  if (k == NK_NilNode) return 0;
+  if (nt_kind_traits(k) & NTK_LITERAL) return 1;
+  switch (k) {
+  case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+  case NK_InterpolatedStringNode: case NK_InterpolatedSymbolNode:
+  case NK_InterpolatedRegularExpressionNode:
+  case NK_LambdaNode: case NK_DefNode:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
 /* Node ids of a given kind, in ascending id order (the table's kind index).
@@ -1436,6 +1461,12 @@ NT_INLINE int nt_hot_ref_slot(const char *key) {
   if (nt_key_eq(key, "value"))      return 5;
   return -1;
 }
+extern int g_nt_ref_views;
+NT_INLINE int nt_ref_views_active(void) { return __builtin_expect(g_nt_ref_views > 0, 0); }
+#ifdef SP_NODE_FACT_OWNER
+int  nt_ref_view_push(NodeTable *nt, int id, const char *key, int val);
+void nt_ref_view_pop(NodeTable *nt, int idx);
+#endif
 NT_COLD int nt_ref_cold(const SpNode *nd, const char *key, unsigned d) {
   for (int j = 0; j < nd->nr; j++)
     if (nd->r[j].disc == d && sp_streq(nd->r[j].key, key)) return nd->r[j].ref;

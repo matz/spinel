@@ -1118,6 +1118,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_body_macro_uplus_shared_cvar.rb [promote] rc=1
 spinel: test/reject/class_body_macro_uplus_shared_cvar.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_block_captures_local.rb [default] rc=1
+spinel: test/reject/class_eval_block_captures_local.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_block_captures_local.rb [promote] rc=1
+spinel: test/reject/class_eval_block_captures_local.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_block_forwarded_shared_ivar.rb [default] rc=1
 spinel: test/reject/class_eval_block_forwarded_shared_ivar.rb:13: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
 == test/reject/class_eval_block_forwarded_shared_ivar.rb [promote] rc=1
@@ -4628,12 +4632,6 @@ spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that ass
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
 == test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb [promote] rc=1
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
-== test/reject/mixin_ivar_instance_method_bind_call.rb [default] rc=1
-spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
-spinel: 1 refusal, nothing written
-== test/reject/mixin_ivar_instance_method_bind_call.rb [promote] rc=1
-spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
-spinel: 1 refusal, nothing written
 == test/reject/module_clone_copy_local.rb [default] rc=1
 spinel: test/reject/module_clone_copy_local.rb:5: dup or clone of a Class or Module (a new anonymous copy of it)
 spinel: 1 refusal, nothing written
@@ -5874,12 +5872,6 @@ spinel: test/reject/super_initialize_rescue_mod_return_parens.rb:17: unsupported
 spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
 == test/reject/super_initialize_rescue_mod_ternary.rb [promote] rc=1
 spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
-== test/reject/super_into_method_missing_value.rb [default] rc=1
-spinel: test/reject/super_into_method_missing_value.rb:10: a super into a method whose own super reaches method_missing is not supported (method_missing is not dispatched); see docs/limitations.md
-spinel: 1 refusal, nothing written
-== test/reject/super_into_method_missing_value.rb [promote] rc=1
-spinel: test/reject/super_into_method_missing_value.rb:10: a super into a method whose own super reaches method_missing is not supported (method_missing is not dispatched); see docs/limitations.md
-spinel: 1 refusal, nothing written
 == test/reject/super_itself_reopened_string.rb [default] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
@@ -6509,22 +6501,4 @@ spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class m
 spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [promote] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class method 'title' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass.rb:11: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass.rb:11: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_statement.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass_statement.rb:6: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_statement.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass_statement.rb:6: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_when.rb [default] rc=1
-spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
-spinel: 1 refusal, nothing written
-== test/reject/yield_method_only_in_subclass_when.rb [promote] rc=1
-spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
 spinel: 1 refusal, nothing written

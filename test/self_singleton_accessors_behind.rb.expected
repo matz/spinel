@@ -1,0 +1,19 @@
+[:mm, :x, []]
+3
+[:mm, :x=, [4]]
+true
+false
+nil
+3
+3
+nil
+true
+[:own, nil, 7]
+[7, 7, nil]
+[[:low, :own], nil, 7]
+[7, 7, nil]
+[:low, :own]
+"undefined method 'x' for an instance of Cp"
+"undefined method 'x' for an instance of Cp"
+7
+7

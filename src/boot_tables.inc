@@ -29,19 +29,20 @@ static const char *const sp_gen_boot_builtins_enumerator[] = {
   "l:__enumw_map", "l:__enumw_reject", "l:__enumw_select", "l:__enumw_sort_by",
   "l:__enumw_str_bytes_with_index", "l:__enumw_str_chars_with_index",
   "l:__enumw_str_codepoints_with_index", "l:__enumw_str_lines_with_index", "l:__enumw_sum0",
-  "l:__enumw_sum1", "l:__enumw_uniq", "l:__enumw_with_index", "l:__enumw_zip1", "l:__quantc_all",
-  "l:__quantc_any", "l:__quantc_none", "l:__quantc_one", "l:__strw_chain_all",
-  "l:__strw_chain_all_p", "l:__strw_chain_any", "l:__strw_chain_any_p", "l:__strw_chain_find",
-  "l:__strw_chain_find_index", "l:__strw_chain_find_index_of", "l:__strw_chain_first",
-  "l:__strw_chain_first_n", "l:__strw_chain_include", "l:__strw_chain_none",
-  "l:__strw_chain_none_p", "l:__strw_chain_one", "l:__strw_chain_one_p",
-  "l:__strw_chain_take_while", "l:__strw_chain_walk", "l:__strw_chars_all", "l:__strw_chars_all_p",
-  "l:__strw_chars_any", "l:__strw_chars_any_p", "l:__strw_chars_find", "l:__strw_chars_find_index",
-  "l:__strw_chars_find_index_of", "l:__strw_chars_first", "l:__strw_chars_first_n",
-  "l:__strw_chars_include", "l:__strw_chars_none", "l:__strw_chars_none_p", "l:__strw_chars_one",
-  "l:__strw_chars_one_p", "l:__strw_chars_take_while", "l:__strw_chars_wi_all",
-  "l:__strw_chars_wi_any", "l:__strw_chars_wi_find", "l:__strw_chars_wi_find_index",
-  "l:__strw_chars_wi_none", "l:__strw_chars_wi_one", "l:__strw_chars_wi_take_while"
+  "l:__enumw_sum1", "l:__enumw_uniq", "l:__enumw_with_index", "l:__enumw_zip0",
+  "l:__enumw_zip0_any", "l:__enumw_zip0_safe", "l:__enumw_zip1", "l:__quantc_all", "l:__quantc_any",
+  "l:__quantc_none", "l:__quantc_one", "l:__strw_chain_all", "l:__strw_chain_all_p",
+  "l:__strw_chain_any", "l:__strw_chain_any_p", "l:__strw_chain_find", "l:__strw_chain_find_index",
+  "l:__strw_chain_find_index_of", "l:__strw_chain_first", "l:__strw_chain_first_n",
+  "l:__strw_chain_include", "l:__strw_chain_none", "l:__strw_chain_none_p", "l:__strw_chain_one",
+  "l:__strw_chain_one_p", "l:__strw_chain_take_while", "l:__strw_chain_walk", "l:__strw_chars_all",
+  "l:__strw_chars_all_p", "l:__strw_chars_any", "l:__strw_chars_any_p", "l:__strw_chars_find",
+  "l:__strw_chars_find_index", "l:__strw_chars_find_index_of", "l:__strw_chars_first",
+  "l:__strw_chars_first_n", "l:__strw_chars_include", "l:__strw_chars_none",
+  "l:__strw_chars_none_p", "l:__strw_chars_one", "l:__strw_chars_one_p",
+  "l:__strw_chars_take_while", "l:__strw_chars_wi_all", "l:__strw_chars_wi_any",
+  "l:__strw_chars_wi_find", "l:__strw_chars_wi_find_index", "l:__strw_chars_wi_none",
+  "l:__strw_chars_wi_one", "l:__strw_chars_wi_take_while"
 };
 static const char *const sp_gen_boot_builtins_enumerator_lazy[] = {
   "l:__sp_absent", "l:__sp_ary", "l:__sp_count", "l:__sp_init", "l:__sp_int_range?",
@@ -68,7 +69,7 @@ static const char *const sp_gen_boot_builtins_integer[] = {
   "m:bit_length", "m:ceildiv", "m:digits", "m:fdiv", "m:gcd", "m:gcdlcm", "m:lcm", "m:remainder"
 };
 static const char *const sp_gen_boot_builtins_io_pipe[] = {
-  "l:__sp_pipe"
+  "l:__sp_pipe", "l:__sp_pipe_encoded"
 };
 static const char *const sp_gen_boot_builtins_io_popen[] = {
   "l:__sp_fd_number", "l:__sp_popen", "l:__sp_popen_io"
@@ -154,13 +155,13 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/did_you_mean", sp_gen_boot_builtins_did_you_mean, 1 },
   { "builtins/encoding_converter", sp_gen_boot_builtins_encoding_converter, 2 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 35 },
-  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 62 },
+  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 65 },
   { "builtins/enumerator_lazy", sp_gen_boot_builtins_enumerator_lazy, 61 },
   { "builtins/enumerator_produce_size", sp_gen_boot_builtins_enumerator_produce_size, 1 },
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },
   { "builtins/integer", sp_gen_boot_builtins_integer, 8 },
-  { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 1 },
+  { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 2 },
   { "builtins/io_popen", sp_gen_boot_builtins_io_popen, 3 },
   { "builtins/kernel_gem", sp_gen_boot_builtins_kernel_gem, 3 },
   { "builtins/monitor", sp_gen_boot_builtins_monitor, 1 },

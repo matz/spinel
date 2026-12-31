@@ -5,6 +5,7 @@
 ["idmmn", true]
 "hello"
 FrozenError
+[true, "startabc"]
 ["buffered", 8]
 ["ASCII-8BIT", 0]
 4294967295

@@ -522,6 +522,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     free(rn.p);
   }
   view_unbind(argov_saved);
+  g_cg.arm.kwc = (CgKwCall){0};   /* (the body comes next, and its calls are its own) */
 }
 
 /* The method a call with a block is spliced from, and the self it binds: the
@@ -1240,7 +1241,7 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     if (ref && ys && ys->is_proc_form && ys->blk_param && !strncmp(ref, "lv_", 3) && sp_streq(ref + 3, ys->blk_param))
       pf_src = (int)(ys - c->scopes) + 1; }
   if (call_args_need_spread(c->nt, yargv, yargc)) {
-    char kwp[24];
+    char kwp[56];
     int ta = emit_spread_args_kw(c, yargv, yargc, kwp, sizeof kwp);
     buf_printf(b, "sp_proc_yield_spread(%s, sp_box_poly_array(_t%d), %s)", ref, ta, kwp);
     return;
@@ -1369,7 +1370,7 @@ void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_
   buf_puts(&cb, "((void)");
   if (blk >= 0) {
     Buf ab; memset(&ab, 0, sizeof ab);
-    char kwp[24];
+    char kwp[56];
     int spread = call_args_need_spread(nt, yargv, yargc);
     int ta = spread ? emit_spread_args_kw(c, yargv, yargc, kwp, sizeof kwp) : -1;
     if (!spread) emit_proc_call_args(c, site, yargc, yargv, &ab, 1);
@@ -2071,6 +2072,7 @@ static void emit_block_binds_close(Compiler *c, int blk, int ykw, Scope *bsc, in
   }
   else emit_block_kw_binds(c, blk, ykw, bsc, b, indent, as_expr, bi);
   if (ykw >= 0) emit_bound_rest(c, blk, bsc, rest_tmp, rest_lv, b, indent, as_expr);
+  if (!bi) g_cg.arm.kwc = (CgKwCall){0};   /* (instance_exec's: its body comes next, and its calls are its own) */
 }
 
 /* Read the stored element at a run-time index. A String Array already

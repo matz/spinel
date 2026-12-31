@@ -755,6 +755,7 @@ int prog_class_answers(Compiler *c, int id, int ci, const char *name) {
    own, a top-level def, or one of a reopened Class or Module? */
 int prog_declaration_overridden(Compiler *c, int id, int ci) {
   const char *n = nt_str(c->nt, id, "name");
+  if (nt_int(c->nt, id, "attr_module_own", 0)) return 0;
   if (call_target(c, id, -1, n, CT_TOP, NULL) >= 0 || prog_class_answers(c, id, ci, n)) return 1;
   for (int u = comp_class_is_module(c, &c->classes[ci]); u < 2; u++) {
     int k = comp_builtin_class_named(c, u ? "Module" : "Class");
@@ -765,6 +766,8 @@ int prog_declaration_overridden(Compiler *c, int id, int ci) {
 /* Does a bare call that is a statement of class ci's body run where it
    stands, not as a declaration? */
 int prog_stmt_call_executable(Compiler *c, int id, int ci) {
+  /* (a word a super of the class's own method of its name reached, which the macro left: Module's, a declaration) */
+  if (nt_int(c->nt, id, "attr_module_own", 0) && !is_define_method_name(nt_str(c->nt, id, "name"))) return 0;
   /* Calls pinned to a builtin by lowering are executable even when no
      Ruby method by that name exists in the program. */
   if (cplan_builtin_call(c, id)) return 1;

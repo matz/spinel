@@ -1,0 +1,15 @@
+"/a/b"
+"/"
+"a/b"
+"a/b/c"
+"a"
+"."
+"a//"
+"/x"
+negative level: -1
+"."
+"/a/b"
+"/"
+path name contains null byte
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>

@@ -2519,12 +2519,12 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
   } else if (emit_builtin_op_text(c, id, recv, TY_IO, name, r, b)) {
     ok = 1;
   } else if (argc == 1 && is_kind_query(name)) {
-    const char *fn = sp_streq(name, "instance_of?") ? "sp_io_instance_of" : "sp_io_is_a";
+    const char *fn = is_instance_of_query(name) ? "sp_io_instance_of" : "sp_io_is_a";
     char icq[192];
     const char *icn = isa_match_name(nt, argv[0], icq, sizeof icq);
     int mod = -1;
     char mq[192];
-    if (icn && !sp_streq(name, "instance_of?") && isa_match_class(c, argv[0], mq, sizeof mq, &mod) && mod >= 0 &&
+    if (icn && !is_instance_of_query(name) && isa_match_class(c, argv[0], mq, sizeof mq, &mod) && mod >= 0 &&
         builtin_reopen_includes_module(c, mod)) {
       /* (a module the program mixes into IO or File is on no list of the handle's) */
       g_cgp.needs_class_machinery = 1;
@@ -2657,7 +2657,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
    chomp: (emit_io_line_args_spread), as IO's read them; Kernel#readlines
    is ARGF's */
 int emit_argf_line_args(Compiler *c, const char *name, int argc, const int *argv, Buf *b) {
-  int many = sp_streq(name, "readlines") || sp_streq(name, "to_a");
+  int many = sp_streq(name, "readlines") || is_to_a_name(name);
   if (argc == 0 || (!many && !is_line_read(name))) return 0;
   int ls = ++g_tmp, ll = ++g_tmp, lc = ++g_tmp, tl = ++g_tmp;
   buf_puts(b, "({ ");
@@ -2962,15 +2962,26 @@ int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b) {
   emit_path_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
 }
 
-/* IO.sysopen(path [, mode [, perm]]): the descriptor */
+/* IO.sysopen(path [, mode [, perm]]): the descriptor. An Integer goes as it is; another mode or perm is read at
+   run time. */
 int emit_op_io_sysopen(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  int ints = 1;
+  for (int i = 1; i < argc && i < 3; i++) if (repr_as_ty(c, argv[i]) != TY_INT || repr_of(c, argv[i]).may_nil) ints = 0;
+  if (!ints) {
+    buf_puts(b, "({ ");
+    int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
+    buf_printf(b, "sp_io_sysopen_boxed(_t%d, _t%d, ", first, first + 1);
+    if (argc >= 3) buf_printf(b, "_t%d", first + 2); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, "); })");
+    return 1;
+  }
   buf_puts(b, "sp_io_sysopen("); emit_path_expr(c, argv[0], b);
   buf_puts(b, ", ");
   if (argc >= 2) emit_int_expr(c, argv[1], b); else buf_puts(b, "0");
   buf_puts(b, ", ");
-  if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0");
+  if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0666");
   buf_puts(b, ")"); return 1;
 }
 

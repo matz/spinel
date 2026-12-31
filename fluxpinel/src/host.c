@@ -842,10 +842,15 @@ static const FxNest *fx_api_scope(const char *scope) {
    from each of them, the last one first. The code reads the locals of the
    place: names has their names, and values their values at the call. A
    write of one of them in the code stays in the code. path and line name
-   the place in a backtrace. */
+   the place in a backtrace. blk is the block of the method of the place,
+   a Proc or nil: a yield of the code calls it. */
 static sp_RbVal fx_api_eval_with_run(sp_RbVal recv, const char *scope, const char *src, sp_RbVal names,
-                                     sp_RbVal values, const char *path, sp_RbVal line) {
+                                     sp_RbVal values, const char *path, sp_RbVal line, sp_RbVal blk) {
   SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(blk);
+  if (blk.tag != SP_TAG_NIL && !fx_is_rt_proc(blk))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Proc", sp_poly_class_name(blk)));
+  blk = fx_proc_in(blk);
   const FxNest *nest = fx_api_scope(scope);
   FxClass *k = nest ? nest->klass : L.object;
   if (names.tag != SP_TAG_NIL && !fx_is_array(names))
@@ -865,6 +870,7 @@ static sp_RbVal fx_api_eval_with_run(sp_RbVal recv, const char *scope, const cha
   ctx.definee = k;
   ctx.vis = FX_VIS_PUBLIC;
   ctx.vis_scope = 1;
+  ctx.block = blk.tag == SP_TAG_NIL ? NULL : &((FxProc *)blk.v.p)->b;
   FX_FRAME(vars, list, recv, k);
   fx_frame_context(&vars, &ctx);
   for (int i = 0; i < n; i++) vars.locals[i] = sp_poly_arr_get(values, i);
@@ -872,11 +878,13 @@ static sp_RbVal fx_api_eval_with_run(sp_RbVal recv, const char *scope, const cha
   return fx_eval_in(&vars, &ctx, src, path, at, NULL);
 }
 
-sp_RbVal fx_api_eval_with(sp_RbVal recv, const char *scope, const char *src, sp_RbVal names, sp_RbVal values,
-                          const char *path, sp_RbVal line) {
+/* Fluxpinel.eval_with_block: eval_with, and the code has the block blk */
+sp_RbVal fx_api_eval_with_block(sp_RbVal recv, const char *scope, const char *src, sp_RbVal names, sp_RbVal values,
+                                const char *path, sp_RbVal line, sp_RbVal blk) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(names);
   SP_GC_ROOT_RBVAL(values);
+  SP_GC_ROOT_RBVAL(blk);
   SP_GC_ROOT_STR(scope);
   SP_GC_ROOT_STR(src);
   SP_GC_ROOT_STR(path);
@@ -884,9 +892,14 @@ sp_RbVal fx_api_eval_with(sp_RbVal recv, const char *scope, const char *src, sp_
   sp_RbVal r;
   FxApiJump j = { FX_CTL_NONE, NULL, sp_box_nil(), 0 };
   SP_GC_ROOT_RBVAL(j.val);
-  FX_LOCKED(r = fx_api_end(fx_api_eval_with_run(recv, scope, src, names, values, path, line), &j));
+  FX_LOCKED(r = fx_api_end(fx_api_eval_with_run(recv, scope, src, names, values, path, line, blk), &j));
   fx_api_jump(&j);
   return r;
+}
+
+sp_RbVal fx_api_eval_with(sp_RbVal recv, const char *scope, const char *src, sp_RbVal names, sp_RbVal values,
+                          const char *path, sp_RbVal line) {
+  return fx_api_eval_with_block(recv, scope, src, names, values, path, line, sp_box_nil());
 }
 
 #else

@@ -2116,7 +2116,7 @@ sp_int sp_str_count(const char *s, const char *chars) {
   return sp_str_count_n(s, &chars, 1);
 }
 /* The codepoints walked to the recorded byte length, as sp_str_chars walks:
-   a BINARY String's are its bytes, and a NUL is a character like any other.
+   BINARY and US-ASCII use byte values, and a NUL is a character like any other.
    String#codepoints with a block yields these. A UTF-8 String's broken
    byte sequence is CRuby's ArgumentError, "invalid byte sequence in UTF-8",
    where the walk reaches it. */
@@ -2124,8 +2124,7 @@ sp_IntArray *sp_str_codepoints_all(const char *s) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("codepoints");
   size_t bl = sp_str_byte_len(s);
-  int bin = sp_str_is_binary(s);
-  if (bin || sp_str_check_ascii(s, bl)) {
+  if (sp_str_encoding_mode_of(s) != SP_STR_UTF8 || sp_str_check_ascii(s, bl)) {
     if (bl > SIZE_MAX / sizeof(sp_int)) sp_oom_die();
     sp_IntArray *a = sp_IntArray_new_fresh((sp_int)bl);
     sp_int *d = a->data;
@@ -2164,7 +2163,7 @@ sp_IntArray*sp_str_codepoints(const char*s){return sp_str_codepoints_all(s);}
    sp_codepoints_walk_at raises for. */
 sp_IntArray *sp_str_codepoints_to_broken(const char *s) {
   SP_GC_ROOT_STR(s);
-  if (sp_str_valid_encoding(s)) return sp_str_codepoints_all(s);
+  if (sp_str_ascii_name(s) || sp_str_valid_encoding(s)) return sp_str_codepoints_all(s);
   sp_IntArray *a = sp_IntArray_new(); SP_GC_ROOT(a);
   const char *p = s, *end = s + sp_str_byte_len(s);
   while (p < end) {

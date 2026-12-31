@@ -8400,6 +8400,17 @@ static int mark_nullable_returns_and_writes(Compiler *c, NnMarkSig *sig) {
   return changed;
 }
 
+static int mutator_method_ref(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || !(is_method_ref_name(nm) || sp_streq(nm, PUBLIC_METHOD_NAME))) return 0;
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (an != 1) return 0;
+  /* (a builtin's Method has a wrapper by now, whose name the Symbol holds) */
+  const char *mn = bam_wrapper_symbol(nt, av[0]) ? nt_str(nt, av[0], "bam_sym") : an_literal_name(nt, av[0]);
+  return !mn || self_mutator_call(mn) || is_index_assign(mn) || is_map_bang_alias(mn);
+}
+
 static int mark_nullable_array_elems(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -8449,7 +8460,11 @@ static int mark_nullable_array_elems(Compiler *c) {
      ivar or the ivar an object call hands out (`k.arr << v`, `k.arr[i] = v`). */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
-    if (recv >= 0 && nullable_elem_mutation(c, id))
+    if (recv < 0) continue;
+    /* A captured writer can store nil after the Method escapes. */
+    if (mutator_method_ref(c, id) && ty_is_num_array(infer_type(c, recv)))
+      changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | NIE_GAP);
+    else if (nullable_elem_mutation(c, id))
       changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | (nullable_elem_gap_shown(c, id) ? NIE_GAP : 0));
   }
   /* Both conditional writes can store nil. Only ||= can extend the array. */

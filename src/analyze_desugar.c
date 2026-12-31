@@ -67813,22 +67813,46 @@ static int sclass_self_root(const char *n);
 /* statement s's def of nm that takes no receiver but self (self: `def self.nm`), or -1 */
 static int oce_def(const NodeTable *nt, int s, const char *nm, int self) {
   int d = fwd_body_def(nt, s);
+  if (d < 0 && nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && class_method_vis_of_name(nt_str(nt, s, "name"))) {
+    int an = 0; const int *av = nt_call_args(nt, s, &an);
+    if (an == 1 && nt_kind(nt, av[0]) == NK_DefNode) d = av[0];
+  }
   if (d < 0 || !hd_named(nt, d, nm)) return -1;
   int r = nt_ref(nt, d, "receiver");
   return self ? (r >= 0 && nt_kind(nt, r) == NK_SelfNode ? d : -1) : r < 0 ? d : -1;
 }
+/* Visibility call w, which may name nm: 1 where an argument the source does not spell stands in it. With `own` given, a
+   call that names nm after the def names own beside it. */
+static int oce_word(HdCtx *h, int w, const char *nm, const char *own, int def) {
+  NodeTable *nt = h->nt;
+  int an = 0, list = nt_ref(nt, w, "arguments"), names = 0; const int *av = nt_call_args(nt, w, &an);
+  const char *key = "arguments";
+  if (an == 1 && nt_kind(nt, av[0]) == NK_ArrayNode) { list = av[0]; key = "elements"; av = nt_arr(nt, list, key, &an); }
+  for (int a = 0; a < an; a++) {
+    if (nt_kind(nt, av[a]) == NK_DefNode) continue;
+    const char *v = sym_or_str_literal(nt, av[a]);
+    if (!v) return 1;
+    if (own && sp_streq(v, own)) return 0;
+    names |= sp_streq(v, nm);
+  }
+  if (!own || !names || qc_written_before(nt, w, def)) return 0;
+  char text[96];
+  snprintf(text, sizeof text, ":%s", own);
+  int x = hd_import(h, text, w);
+  if (x >= 0) nt_arr_insert(nt, list, key, an, x);
+  return 0;
+}
 /* The defs of a name one class or module has, statements of its bodies: the first, whether one calls super or a visibility
-   word stands beside one (off), and with `own` given an alias of that name put after each. sg: on the singleton side of
-   a class body, else among a module's instance methods. */
+   word beside one is not read (off), and with `own` given an alias of that name put after each, which has the def's
+   visibility there. sg: on the singleton side of a class body, else among a module's instance methods. */
 typedef struct { int def, off; const char *own; } OceDefs;
 static void oce_body_defs(HdCtx *h, int body, const char *nm, int sg, OceDefs *o) {
   NodeTable *nt = h->nt;
-  int n = 0, any = 0, word = 0; const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  int n = 0; const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   for (int i = 0; i < n; i++) {
     b = nt_arr(nt, body, "body", &n);   /* (an import or an insertion moves the array) */
     int s = b[i], d = oce_def(nt, s, nm, sg);
     if (d >= 0) {
-      any = 1;
       if (o->def < 0) o->def = d;
       o->off |= nt_subtree_has_kind(nt, d, NK_ForwardingSuperNode) || nt_subtree_has_kind(nt, d, NK_SuperNode);
       char text[160];
@@ -67837,11 +67861,10 @@ static void oce_body_defs(HdCtx *h, int body, const char *nm, int sg, OceDefs *o
       if (al >= 0) { nt_arr_insert(nt, body, "body", ++i, al); n++; }
     }
     const char *w = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 ? nt_str(nt, s, "name") : NULL;
-    word |= w && (visibility_of_name(w) || class_method_vis_of_name(w));
+    if (w && !sg && visibility_of_name(w)) o->off |= oce_word(h, s, nm, o->own, o->def);
     if (sg && nt_kind(nt, s) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, s, "expression")) == NK_SelfNode)
       oce_body_defs(h, nt_ref(nt, s, "body"), nm, 0, o);
   }
-  o->off |= any && word;
 }
 static void oce_class_defs(HdCtx *h, const char *full, const char *nm, int sg, OceDefs *o) {
   for (int id = 0; id < h->n0; id++)
@@ -67884,6 +67907,28 @@ static int oce_find(HdCtx *h, const char *full, const char *nm, OceDefs *o, cons
   }
   return full ? -1 : 0;
 }
+/* oce_word of each private_class_method and its kin on class `full` or one above it, up to `who` */
+static int oce_chain_words(HdCtx *h, const char *full, const char *who, const char *nm, const char *own, int def) {
+  const NodeTable *nt = h->nt;
+  int off = 0;
+  for (int hop = 0; full && hop < OCE_HOPS; hop++) {
+    const char *sup = NULL;
+    for (int id = 0; id < h->n0; id++) if (h->qn[id] && sp_streq(h->qn[id], full) && h->qs[id]) sup = h->qs[id];
+    for (int id = 0; id < h->n0; id++) {
+      if (nt_kind(nt, id) != NK_CallNode || !class_method_vis_of_name(nt_str(nt, id, "name"))) continue;
+      int r = nt_ref(nt, id, "receiver"), in = h->parent[id];
+      const char *cn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? hd_class_named(h, r) : NULL;
+      if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+        while (in >= 0 && !h->qn[in] && nt_kind(nt, in) != NK_DefNode) in = h->parent[in];
+        cn = in >= 0 ? h->qn[in] : NULL;
+      }
+      if (cn && sp_streq(cn, full)) off |= oce_word(h, id, nm, own, def);
+    }
+    if (sp_streq(full, who)) break;
+    full = sup;
+  }
+  return off;
+}
 /* Does a def of nm stand where the walk of a class does not see it: on an object, a root class, in a method or a branch? */
 static int oce_def_elsewhere(HdCtx *h, const char *nm) {
   const NodeTable *nt = h->nt;
@@ -67922,8 +67967,8 @@ int desugar_own_class_eval(Compiler *c) {
     const char *who = NULL;
     int sg = 0, f = full ? oce_find(&h, full, nm, &o, &who, &sg) : -1;
     if (!f && !oce_def_elsewhere(&h, nm)) nt_node_set_int(nt, id, "oce_builtin", 1);
-    /* (a def whose super is Module's method keeps its name, and a hidden one its message) */
-    if (f <= 0 || o.off) continue;
+    /* (a def whose super is Module's method keeps its name) */
+    if (f <= 0 || o.off || oce_chain_words(&h, full, who, nm, NULL, o.def)) continue;
     /* (ahead of the def it is Module's still, unless a method holds the call) */
     int in = h.parent[id];
     while (in >= 0 && nt_kind(nt, in) != NK_DefNode) in = h.parent[in];
@@ -67935,7 +67980,9 @@ int desugar_own_class_eval(Compiler *c) {
       o.own = own;
       oce_class_defs(&h, who, nm, sg, &o);
     }
+    oce_chain_words(&h, full, who, nm, own, o.def);
     nt_node_set_str(nt, id, "name", own);
+    nt_node_set_int(nt, id, "oce_own", 1);
     changed = 1;
   }
   if (h.qn) { for (int i = 0; i < n0; i++) { free(h.qn[i]); free(h.qs[i]); } free(h.qn); free(h.qs); }

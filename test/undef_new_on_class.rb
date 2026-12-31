@@ -96,3 +96,49 @@ class Again
   def self.name = "again"
 end
 p Again.label
+
+# the error's receiver and text are the class that runs the method
+class Base
+  class << self
+    undef_method :name
+  end
+  def self.label = name
+  def self.label_on_self = self.name
+end
+class Sub < Base; end
+[Base, Sub].each do |k|
+  begin
+    k.label
+  rescue NameError => e
+    p e.class, e.message, e.receiver
+  end
+  begin
+    k.label_on_self
+  rescue NameError => e
+    p e.class, e.message, e.receiver
+  end
+end
+
+# self.class in a class method is Class, which has the name
+class Leaf
+  class << self
+    undef_method :name
+  end
+  def self.kind = self.class.name
+  def kind = self.class.name
+end
+p Leaf.kind
+report { Leaf.new.kind }
+
+# a name given back by a later extend is still undefined on the class
+module Named
+  def name = "Named!"
+end
+class Extended
+  class << self
+    undef_method :name
+  end
+  def self.label = name
+  extend Named
+end
+report { Extended.label }

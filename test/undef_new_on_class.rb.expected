@@ -17,3 +17,18 @@ undefined local variable or method 'name' for class Nameless
 undefined method 'name' for class Nameless
 undefined local variable or method 'allocate' for class Nameless
 "again"
+NameError
+"undefined local variable or method 'name' for class Base"
+Base
+NoMethodError
+"undefined method 'name' for class Base"
+Base
+NameError
+"undefined local variable or method 'name' for class Sub"
+Sub
+NoMethodError
+"undefined method 'name' for class Sub"
+Sub
+"Class"
+undefined method 'name' for class Leaf
+undefined local variable or method 'name' for class Extended

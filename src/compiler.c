@@ -10342,6 +10342,8 @@ static int cls_display_mi_ok(Compiler *c, int mi, const char *nm) {
 }
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
   if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) return -1;
+  /* (no site to ask from: not a method an undef has taken away by the end of the program) */
+  if (site < 0 && cplan_sg_cm_absent_at(c, -1, k, nm, 0) == 2) return -1;
   return cls_display_mi_ok(c, cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL), nm);
 }
 /* ...the method a builtin class or module value displays by (sp_class_user_to_s and the like): the reopened Class's

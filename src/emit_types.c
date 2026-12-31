@@ -1536,8 +1536,9 @@ static void why_chain(WhyOut *o, const SlotWhy *w, const char *first) {
 }
 
 /* Why slot `w` widened, for both readers. A slot whose signature (--rbs or
-   inline) says `untyped` did not widen: the program declared it. */
-#define WHY_DECLARED_NOTE "declared: the signature says untyped"
+   inline) asks for a boxed value (`untyped`, `bool?`, a union) did not widen:
+   the program declared it. */
+#define WHY_DECLARED_NOTE "declared: the type in the signature is boxed"
 static void why_widened_slot(WhyOut *o, const WidenedSlot *w) {
   if (!w->param) {
     if (w->s->ret_rbs_seeded && w->s->ret_rbs_parsed_type == TY_POLY &&

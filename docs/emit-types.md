@@ -192,8 +192,8 @@ A chain ends one of these ways, said in the last hop's `note`:
 - **a transient** -- the value is not untyped in the end, but was on the
   round the slot took it; the fixpoint kept the slot there. A compiler
   imprecision, and a report worth filing with the program.
-- **declared** -- the signature (`--rbs` or inline) says `untyped` for the
-  slot, so nothing widened it.
+- **declared** -- the slot's own type in the signature (`--rbs` or inline) is
+  a boxed one (`untyped`, `bool?`, `Integer | String`), so nothing widened it.
 - **a rule's own words** -- a rule rather than a value widened the slot,
   and the hop is the rule's subject with `role` `by` (the default's
   expression) or, with no subject, a hop of `role` `rule` with only a

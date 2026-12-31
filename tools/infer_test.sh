@@ -1184,7 +1184,7 @@ part_2b() {
 part_2c() {
   if [ -x "${SPINEL_DIR%/}/spinel_rbs_extract" ]; then
     "$SPINEL" test/infer/emit_types_declared.rb --rbs test/infer/emit_types_declared_sig --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on emit_types_declared)"; ok=0; }
-    grep -q '"param":"value".*"note":"declared: the signature says untyped"' "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: a slot its signature says untyped is declared, not untraced)"; ok=0; }
+    for p in value flag; do grep -q "\"param\":\"$p\".*\"note\":\"declared: the type in the signature is boxed\"" "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: $p, boxed by its signature, is declared, not untraced)"; ok=0; }; done
   fi
   "$SPINEL" test/infer/emit_types_declared.rb --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (emit_types_declared without signatures)"; ok=0; }
   grep -q '"name":"unused".*"compiled":false' "$tmp/etd.json" && ! grep -q '"name":"initialize".*"compiled":false' "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: only the method no call reaches says it is not compiled)"; ok=0; }

@@ -144,6 +144,10 @@ VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
     rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
 #define rb_check_array_type(v) rb_check_convert_type((v), T_ARRAY, "Array", "to_ary")
 #define rb_check_hash_type(v) rb_check_convert_type((v), T_HASH, "Hash", "to_hash")
+VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
+#define rb_convert_type(v, t, tname, method) ({ VALUE sp_cm_v_ = (v); int sp_cm_t_ = (t); \
+  rb_type(sp_cm_v_) == sp_cm_t_ && sp_cm_t_ != T_DATA ? sp_cm_v_ : sp_cext_convert_must(sp_cm_v_, sp_cm_t_, (tname), (method), \
+    rb_obj_respond_to(sp_cm_v_, rb_intern(method), 1) ? rb_funcall(sp_cm_v_, rb_intern(method), 0) : Qundef); })
 #define rb_check_string_type(v) rb_check_convert_type((v), T_STRING, "String", "to_str")
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))

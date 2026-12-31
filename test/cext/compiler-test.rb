@@ -142,6 +142,8 @@ cruby_oracle('cbuiltins')
 cruby_oracle('numbers')
 cruby_oracle('decimal')
 cruby_oracle('initfloat')
+cruby_oracle('integer_receivers')
+cruby_oracle('longlong')
 cruby_oracle('types')
 cruby_oracle('datatypes')
 cruby_oracle('modinit')
@@ -202,6 +204,7 @@ cruby_oracle('categories') do |tmp, _|
   expected = "warning: new 1\nwarning: old 2\nwarning: slow 2\n"
   raise "unexpected category warnings: #{warnings}" unless status.success? && warnings == expected
 end
+cruby_oracle('widths')
 cruby_oracle('hidden_ivars')
 cruby_oracle('errraise')
 cruby_oracle('attrget')
@@ -253,6 +256,7 @@ end
 cruby_oracle('text_scan')
 cruby_oracle('strdump')
 cruby_oracle('objenc')
+cruby_oracle('musttype')
 cruby_oracle('private_sends')
 cruby_oracle('given_allocator')
 cruby_oracle('st_hashes')
@@ -296,4 +300,5 @@ cruby_oracle('constid')
 cruby_oracle('globaldef')
 cruby_oracle('opened_consts')
 cruby_oracle('cprepend')
+cruby_oracle('kernelsends')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

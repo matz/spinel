@@ -9485,7 +9485,7 @@ static int desugar_str_range_methods(Compiler *c) {
     /* a program's Enumerable method that Range does not define itself runs
        with the RANGE as self, as it does for an Integer Range. For a String
        Range, Range#to_set, #count and #reverse_each call Enumerable's too. */
-    if (an_enum_prog_method(c, nm) && !srange_own_method(nm)) {
+    if (an_enum_prog_call(c, id, nm) && !srange_own_method(nm)) {
       int g = sp_streq(nm, "to_set") ? srange_endless_guard(c, id, recv) : 0;
       if (g > 0) changed = 1;
       if (g >= 0) continue;

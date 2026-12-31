@@ -40985,25 +40985,33 @@ static int cdef_alias_rebind(Compiler *c, int node, const char *name) {
   }
   return cdef_alias_vis_names(nt, av, an, name, -1) != 0;
 }
-static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDef *src);
+typedef struct { Compiler *c; ScgQual owners; int nodes, taken; } CdefAliasVis;
+static int cdef_alias_edit(CdefAliasVis *vis, int node, const char *name, const CondDef *src);
 /* Another namespace can contain a reopening of the source class.
    Look through it for such bodies, ignoring its own visibility words. */
-static int cdef_alias_reopened(Compiler *c, int node, const char *name, const CondDef *src) {
-  const NodeTable *nt = c->nt;
+static int cdef_alias_reopened(CdefAliasVis *vis, int node, const char *name, const CondDef *src) {
+  NodeTable *nt = (NodeTable *)vis->c->nt;
   if (nt_kind(nt, node) == NK_DefNode) return 0;
   if (nt_is_class_or_mod_kind(nt_kind(nt, node))) {
-    const char *owner = class_def_name(nt, src->cls), *nested = class_def_name(nt, node);
-    if (!owner || !nested || sp_streq(owner, nested))
-      return cdef_alias_edit(c, class_def_body(nt, node), name, src) != 0;
+    /* The headers still have their written names. Resolve their owners
+       once across the pass, so C::Other::C and ::C stay distinct. */
+    if (!vis->owners.qn) {
+      vis->nodes = nt->count;
+      scg_qual_build(nt, nt_parents(nt), vis->nodes, &vis->owners);
+    }
+    const int *grp = vis->owners.grp;
+    if (node >= vis->nodes || grp[src->cls] < 0 || grp[node] < 0 || grp[src->cls] == grp[node])
+      return cdef_alias_edit(vis, class_def_body(nt, node), name, src) != 0;
   }
   int child;
   for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
-    if (cdef_alias_reopened(c, child, name, src)) return 1;
+    if (cdef_alias_reopened(vis, child, name, src)) return 1;
   return 0;
 }
 /* A visibility edit under another condition need not run, even if a
    later alias does. Only honor literal edits on the path to the alias. */
-static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDef *src) {
+static int cdef_alias_edit(CdefAliasVis *vis, int node, const char *name, const CondDef *src) {
+  Compiler *c = vis->c;
   const NodeTable *nt = c->nt;
   int parens = nt_kind(nt, node) == NK_ParenthesesNode;
   if (parens || cdef_plain_begin(nt, node)) {
@@ -41011,7 +41019,7 @@ static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDe
     int st = parens ? nt_ref(nt, node, "body") : nt_ref(nt, node, "statements");
     const int *b = nt_arr(nt, st, "body", &n);
     while (n) {
-      int edit = cdef_alias_edit(c, b[--n], name, src);
+      int edit = cdef_alias_edit(vis, b[--n], name, src);
       if (edit) return edit;
     }
     return 0;
@@ -41050,22 +41058,22 @@ static int cdef_alias_edit(Compiler *c, int node, const char *name, const CondDe
   }
   /* A nested reopening runs now. Its edits invalidate an earlier
      word in the outer body, but do not belong to its statement list. */
-  if (nt_is_module_body_kind(nt_kind(nt, node))) return cdef_alias_reopened(c, node, name, src) ? -1 : 0;
+  if (nt_is_module_body_kind(nt_kind(nt, node))) return cdef_alias_reopened(vis, node, name, src) ? -1 : 0;
   if (nt_kind(nt, node) == NK_DefNode) return 0;
   /* A preceding if/unless always evaluates its predicate. Keep an
      edit there only when neither branch can change it again. */
   int pred = nt_is_cond_kind(nt_kind(nt, node)) ? nt_ref(nt, node, "predicate") : -1;
   int child;
   for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
-    if (child != pred && cdef_alias_edit(c, child, name, src)) return -1;
-  return pred >= 0 ? cdef_alias_edit(c, pred, name, src) : 0;
+    if (child != pred && cdef_alias_edit(vis, child, name, src)) return -1;
+  return pred >= 0 ? cdef_alias_edit(vis, pred, name, src) : 0;
 }
 static int vwa_taken(const NodeTable *nt, const char *w, int *taken);
 /* Search backwards, stopping at the actual source definition. An
    intervening conditional edit keeps the original visibility wrapper. */
-static const char *cdef_alias_copy_vis(Compiler *c, const CondDef *src, const CondDef *v, int n, int i,
-                                       const char *name, const char *dest, int *taken) {
-  NodeTable *nt = (NodeTable *)c->nt;
+static const char *cdef_alias_copy_vis(CdefAliasVis *vis, const CondDef *src, const CondDef *v, int n, int i,
+                                       const char *name, const char *dest) {
+  NodeTable *nt = (NodeTable *)vis->c->nt;
   const CondDef *a = &v[i];
   if (a->cls < 0 || a->cls != src->cls || a->cm) return src->vis;
   const int *parents = nt_parents(nt);
@@ -41100,12 +41108,12 @@ static const char *cdef_alias_copy_vis(Compiler *c, const CondDef *src, const Co
     /* The guard runs after the preceding statements. A conditional
        edit inside it, such as a short-circuited one, stops the scan. */
     if (nt_is_cond_kind(nt_kind(nt, st))) {
-      edit = cdef_alias_edit(c, nt_ref(nt, st, "predicate"), name, src);
+      edit = cdef_alias_edit(vis, nt_ref(nt, st, "predicate"), name, src);
     } else if (nt_kind(nt, st) == NK_StatementsNode) {
       int count = 0;
       const int *b = nt_arr(nt, st, "body", &count);
       while (count && b[count - 1] != child) count--;
-      for (int k = count - 2; k >= 0 && !edit; k--) edit = cdef_alias_edit(c, b[k], name, src);
+      for (int k = count - 2; k >= 0 && !edit; k--) edit = cdef_alias_edit(vis, b[k], name, src);
     }
     if (st == outer) break;
   }
@@ -41113,10 +41121,10 @@ static const char *cdef_alias_copy_vis(Compiler *c, const CondDef *src, const Co
   const char *word = edit == BVIS_PRIVATE ? "private" : edit == BVIS_PROTECTED ? "protected" : "public";
   /* As in visibility argument lowering, require the builtin word.
      A wrapper for a user-defined word could call it a second time. */
-  return vwa_taken(nt, word, taken) ? src->vis : word;
+  return vwa_taken(nt, word, &vis->taken) ? src->vis : word;
 }
 static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
-  int taken = -1;
+  CdefAliasVis scan = { .c = c, .taken = -1 };
   int made = 0, own_am = -1;
   for (int i = 0; i < n; i++) {
     int a = v[i].al;
@@ -41160,7 +41168,7 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, const CondDef *v, 
     int at = -1;
     for (int k = 0; k < bn && at < 0; k++) if (b[k] == a) at = k;
     if (at < 0) continue;
-    const char *vis = cdef_alias_copy_vis(c, &v[dj], v, n, i, on, nn, &taken);
+    const char *vis = cdef_alias_copy_vis(&scan, &v[dj], v, n, i, on, nn);
     int cp = nt_clone_subtree(nt, d);
     if (cp < 0) continue;
     nt_node_set_str(nt, cp, "name", nn);
@@ -41174,6 +41182,7 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, const CondDef *v, 
     nt_node_set_type(nt, a, "NilNode");
     made = 1;
   }
+  if (scan.owners.qn) scg_qual_free(&scan.owners, scan.nodes);
   return made;
 }
 /* An alias of a name that an attr_* call or a def under a case, a loop, a rescue, an `&&` or a ternary's parentheses

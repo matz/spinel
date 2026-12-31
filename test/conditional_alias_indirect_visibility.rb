@@ -41,3 +41,15 @@ class Nested
   alias pinned read if ARGV.empty?
 end
 p Nested.private_method_defined?(:pinned)
+
+class Outer
+  def read = 6
+  private :read
+  module Other
+    class Outer
+      def read = 7
+    end
+  end
+  alias kept read if ARGV.empty?
+end
+p Outer.private_method_defined?(:kept)

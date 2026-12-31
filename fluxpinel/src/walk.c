@@ -253,7 +253,7 @@ static void fx_fs_init(void) {
 static int fx_frame_enter(uint64_t serial) {
   FxFrameStack *s = fx_fs();
   if (s->depth == s->cap) {
-    s->cap = s->cap ? s->cap * 2 : 256;
+    s->cap = s->cap ? s->cap * 2 : (s == L.main_fs ? 256 : 32);
     s->serial = realloc(s->serial, sizeof *s->serial * (size_t)s->cap);
     s->tr = realloc(s->tr, sizeof *s->tr * (size_t)s->cap);
   }

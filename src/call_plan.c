@@ -13996,6 +13996,12 @@ static CplanClassHook ct_made_helper(Compiler *c, int cls, const char *name) {
   return mi < 0 || ml.def_class < 0 ? (CplanClassHook){ -1, -1 } : (CplanClassHook){ mi, ml.def_class };
 }
 /* See call_plan.h. */
+int cplan_conv_mm_made(Compiler *c, int cls, const char *name) {
+  char hn[64];
+  snprintf(hn, sizeof hn, "__mmc %s", name);
+  return ct_made_helper(c, cls, hn).mi >= 0;
+}
+/* See call_plan.h. */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name) {
   CplanClassHook none = { -1, -1 };
   if (!c->has_conv_mm) return none;

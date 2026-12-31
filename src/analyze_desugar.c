@@ -79529,9 +79529,8 @@ static int undef_literal_names(const NodeTable *nt, int st) {
   for (int a = 0; a < an; a++) if (!sym_or_str_literal(nt, av[a])) return 0;
   return an;
 }
-/* ...and one no class of the program answers with a method of its own, which the class-body macro's run and the load
-   walk follow as a call */
-static int undef_method_own(const NodeTable *nt, int st) {
+/* See analyze_internal.h. */
+int undef_method_own(const NodeTable *nt, int st) {
   return !nt_int(nt, st, "attr_module_own", 0) && cb_program_defines(nt, "undef_method", NULL);
 }
 int desugar_literal_undef_method_left(Compiler *c, LowerCtx *lc, int id) {

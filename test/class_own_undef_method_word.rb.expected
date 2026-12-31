@@ -30,3 +30,6 @@ k c
 t
 "undefined method 'a' for an instance of K6"
 1
+"undefined method 'a' for an instance of K8"
+um
+2

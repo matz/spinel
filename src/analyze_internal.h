@@ -1603,6 +1603,9 @@ LowerFn desugar_stored_enum_each_at;                                         /* 
 int program_makes_method(const NodeTable *nt, int n0, const char *name);   /* analyze_desugar.c */
 int own_enum_block_exits(const NodeTable *nt, int id);   /* a return or a break under id; analyze_desugar.c */
 LowerFn desugar_literal_undef_method_at, desugar_literal_undef_method_left;
+/* May undef_method call st be answered by a method of the program's own, which the class-body macro's run and the load walk
+   follow as a call? */
+int undef_method_own(const NodeTable *nt, int st);
 LowerFn desugar_alias_method_values_at, desugar_alias_method_values_left;
 LowerFn desugar_class_body_values_at, desugar_class_body_values_left;
 LowerFn desugar_singleton_class_define_method_at, desugar_singleton_class_define_method_left;

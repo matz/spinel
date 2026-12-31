@@ -110,3 +110,7 @@ class N7
   remove_method :a
 end
 p N7.new.a
+class K8; def a = 1; def b = 2; undef_method :a if K8; end
+p((K8.new.a rescue $!.message))
+class K8; def self.undef_method(*) = puts("um"); undef_method :b; end
+p K8.new.b

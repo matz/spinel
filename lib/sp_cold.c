@@ -2594,7 +2594,7 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {recv = sp_arr_res(recv); 
   if (recv.cls_id == SP_BUILTIN_STRBUF) {
     sp_String *m = (sp_String *)recv.v.p;
     const char *s2 = sp_rbval_string_bytes(src);
-    if (s2) sp_String_set_bin_enc(m, s2);
+    if (s2) sp_String_replace_enc(m, s2);
     return recv;
   }
   if (src.tag != SP_TAG_OBJ) return recv;
@@ -8870,10 +8870,7 @@ void *sp_rangesub_set(void *p, sp_RbVal rng) {
 }
 /* dup / clone: the ends are shared, as a Range's copy shares them; the copy
    is frozen as its mode says (1: as the receiver is, 3: frozen, else not) */
-void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
-  *d = *o;
-  if (d->kind == SP_BUILTIN_OBJ_RANGE) { d->u.o.wbuf = NULL; d->u.o.wcur = sp_box_nil(); d->u.o.wnext = 0; d->u.o.wdone = 0; }
-  int fz = mode == 1 ? sp_gc_is_frozen((void *)o) : mode == 3;
+void sp_rangesub_set_frozen(sp_RangeSub *d, int fz) {
   switch (d->kind) {
     case SP_BUILTIN_RANGE: d->u.i.unfrozen = !fz; break;
     case SP_BUILTIN_FLOAT_RANGE: d->u.f.unfrozen = !fz; break;
@@ -8883,6 +8880,11 @@ void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
     default: break;
   }
   if (fz) ((sp_gc_hdr *)((char *)d - sizeof(sp_gc_hdr)))->frozen = 1;
+}
+void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
+  *d = *o;
+  if (d->kind == SP_BUILTIN_OBJ_RANGE) { d->u.o.wbuf = NULL; d->u.o.wcur = sp_box_nil(); d->u.o.wnext = 0; d->u.o.wdone = 0; }
+  sp_rangesub_set_frozen(d, mode == 1 ? sp_gc_is_frozen((void *)o) : mode == 3);
 }
 
 /* `Range#include?`/`#cover?` on the boxed (SP_TAG_OBJ cls_id

@@ -1473,6 +1473,7 @@ int class_has_subclass(Compiler *c, int ocid);
 int exc_has_user_msg_override(Compiler *c);   /* call_plan.c */
 int exc_has_user_inspect(Compiler *c);        /* call_plan.c */
 int exc_has_nonstring_msg_override(Compiler *c);   /* call_plan.c */
+int exc_has_nonstring_inspect_override(Compiler *c); /* call_plan.c */
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 /* codegen_call.c: is arg of call id an object whose class has no #coerce? */
@@ -2205,6 +2206,7 @@ int mixin_reads_maybe_absent(Compiler *c, int id);
 int init_copy_takes_star(const Scope *m);
 void init_copy_star_arg(const char *boxed, char *out, size_t n);
 int data_with_by_class(Compiler *c, int k);
+void emit_arysub_copy_freeze(Compiler *c, int cid, const char *cond, const char *o, const char *d, Buf *b);
 int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, int freeze, Buf *b);
 int clone_freeze_literal(const NodeTable *nt, int id, int *freeze);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);

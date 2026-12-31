@@ -8,6 +8,7 @@
 #include "sp_io.h"
 #include <ruby/io.h>
 #include <ruby/encoding.h>
+#include <ruby/io.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -734,6 +735,13 @@ VALUE rb_obj_init_copy(VALUE obj, VALUE orig) {
     if (rb_obj_class(obj) != rb_obj_class(orig))
         rb_raise(rb_eTypeError, "initialize_copy should take same class object");
     return obj;
+}
+void rb_io_check_initialized(rb_io_t *io) {
+    if(!io)sp_raise_cls("IOError","uninitialized stream");
+}
+void rb_io_check_closed(rb_io_t *io) {
+    rb_io_check_initialized(io);
+    if(io->fd<0)sp_raise_cls("IOError","closed stream");
 }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 VALUE rb_io_path(VALUE io) {

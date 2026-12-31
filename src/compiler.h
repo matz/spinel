@@ -2401,7 +2401,7 @@ typedef struct {
      Zero for none. Face: VF_NONE, or the visibility the arms of the versions
      that are closed to it raise for (call_plan.h); vis, 1 where a class method's respond_to? reads the
      entry's cells (cplan_cmethod_presence), so its versions' visibility cells are written whatever the face
-     (ver_presence_mark), or 2 where an instance guard reflects a hidden
+     (ver_entry_vis_mark), or 2 where an instance guard reflects a hidden
      String history; anyform, 1 where its else arm runs a method or
      the core's no-op, raising nothing of its own, so a variable-like call
      takes it as a call with a receiver does (ver_late_make). Each name
@@ -2421,6 +2421,10 @@ typedef struct {
      leaves out (call_plan.c, ver_cells_settle) */
   unsigned char *ver_cell_dropped;
   int nver_cell_dropped;
+  /* Reflection reads from the latest demand round. Global slots stay
+     stable when inference adds more globals. A list can read many. */
+  struct PresenceRead { int call, slot; } *presence_reads;
+  int npresence_reads, presence_reads_cap;
   /* the visibility cells a visibility word inside an expression writes as
      its own call runs (`c && public(:m, :n)`), one per cell, with the
      value (call_plan.c, ver_cells_put; cplan_vis_cell_after) */

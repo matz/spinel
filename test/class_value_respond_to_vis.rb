@@ -19,6 +19,7 @@ class K
     protected :q
   end
 end
+p rd(ys) # The same reader runs while m is private.
 p ys.map { |x| x.respond_to?(:m) }
 p ys.map { |x| x.respond_to?(:m, true) }
 p ys.map { |x| x.respond_to?(:q) }, ys.map { |x| x.respond_to?(:q, true) }

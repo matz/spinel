@@ -1361,6 +1361,27 @@ int desugar_json_generate_core(Compiler *c) {
   return changed;
 }
 
+
+/* May node id stand in a block run with another object as self, inside the class body or def around it: one given to
+   `String.class_eval`, or to a method the program defines, which may hand it to such a call? */
+static int block_self_is_another(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+    if (k != NK_BlockNode || par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode) continue;
+    int rv = nt_ref(nt, par[p], "receiver");
+    const char *cn = nt_str(nt, par[p], "name");
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && is_self_rebinding_call(cn)) return 1;
+    /* (`Struct.new(:a) do ... end`, a body of the class it makes, whatever class has a `new` of its own) */
+    const char *rn = rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? nt_str(nt, rv, "name") : NULL;
+    if (cn && sp_streq(cn, "new") && rn && is_builtin_class_name(rn)) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) if (cn && sp_streq(nt_str(nt, d, "name"), cn)) return 1;
+  }
+  return 0;
+}
+
 /* A bare `new(...)` in a class body (`MAP = { 0 => new(0) }`, `ONE = new(1)`)
    is a call on the class itself, which is the implicit self there. Nothing
    resolved it: the constant it initialised typed unknown and was dropped,
@@ -1380,7 +1401,10 @@ int desugar_class_body_bare_new(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int is_alloc = nm && sp_streq(nm, "allocate");
     if (!nm || (!sp_streq(nm, "new") && !is_alloc)) continue;
-    if (nt_ref(nt, id, "receiver") >= 0) continue;
+    /* (`self.new`, as a class method's own `new` is written by the time a macro's run moves it to the body:
+       `const_set(:RED, new(name))`) */
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && (nt_kind(nt, rv) != NK_SelfNode || block_self_is_another(c, id))) continue;
     if (id >= c->node_cap) continue;
     int cid = self_class_body(c, id);
     Scope *sc = comp_scope_of(c, id);

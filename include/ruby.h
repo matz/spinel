@@ -295,6 +295,7 @@ int rb_type(VALUE);
 static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
 #define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
+VALUE rb_obj_id(VALUE);
 const char *rb_class2name(VALUE);
 VALUE rb_mod_name(VALUE klass);
 VALUE rb_class_name(VALUE);

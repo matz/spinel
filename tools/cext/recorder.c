@@ -452,6 +452,7 @@ VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k;(void)v;DENIED("rb
 void rb_hash_bulk_insert(long n,const VALUE *v,VALUE h) { (void)n;(void)v;(void)h;DENIED("rb_hash_bulk_insert"); }
 int rb_num2int(VALUE v) { (void)v;DENIED("NUM2INT"); }
 long rb_num2long(VALUE v) { (void)v;DENIED("NUM2LONG"); }
+VALUE rb_obj_id(VALUE v) { (void)v;DENIED("rb_obj_id"); }
 VALUE rb_obj_class(VALUE v) { (void)v;DENIED("rb_obj_class"); }
 VALUE rb_class_name(VALUE v) { (void)v;DENIED("rb_class_name"); }
 VALUE rb_class_path(VALUE v) { (void)v;DENIED("rb_class_path"); }

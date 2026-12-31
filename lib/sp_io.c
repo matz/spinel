@@ -4849,6 +4849,8 @@ static const char *sp_sock_service_arg(sp_RbVal v) {
   const char *s = sp_sock_str_arg(v);
   SP_GC_ROOT_STR(s);
   if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (strlen(s) >= 32)   /* (NI_MAXSERV, the buffer CRuby copies it to) */
+    sp_raise_cls("ArgumentError", sp_sprintf("service name too long (%zu)", strlen(s)));
   return *s ? s : NULL;
 }
 sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }

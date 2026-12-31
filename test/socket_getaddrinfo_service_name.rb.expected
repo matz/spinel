@@ -8,6 +8,9 @@ Socket, an Integer host: Socket::ResolutionError
 no such service: Socket::ResolutionError
 digits: [80]
 a raw socket: [80]
+leading zeros: [80, 80]
+past a port: Socket::ResolutionError
+a long name: ArgumentError
 an empty String: [0]
 nil: [0]
 a NUL: ArgumentError

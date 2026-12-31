@@ -1437,8 +1437,10 @@ int sp_net_getaddrinfo_service(const char *host, const char *service, int family
     if (slen >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
     if (service) memcpy(svc, service, slen + 1);
     else memcpy(svc, "0", 2);
-    /* (a number, or -1 for a name) */
-    int port = slen <= 5 && strspn(svc, "0123456789") == strlen(svc) ? atoi(svc) : -1;
+    /* (a number, leading zeros and all, 65536 for any past a port, or -1 for a name) */
+    int port = 0;
+    for (const char *p = svc; *p && port >= 0; p++)
+        port = *p < '0' || *p > '9' ? -1 : port > 65535 ? 65536 : port * 10 + (*p - '0');
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = family > 0 ? family : AF_UNSPEC;
@@ -1574,9 +1576,12 @@ int sp_net_take_local_failed(void) {
 /* Bind a socket about to connect to `to` to the address of its family among
    `local`, as CRuby's TCPSocket.new does with a local host or port. With
    none, the first there is, so bind(2) tells what is wrong. */
+static const struct addrinfo *sp_net_local_of(const struct addrinfo *local, int family) {
+    while (local && local->ai_family != family) local = local->ai_next;
+    return local;
+}
 static int sp_net_bind_local(int fd, const struct addrinfo *local, const struct addrinfo *to) {
-    const struct addrinfo *l = local;
-    while (l && l->ai_family != to->ai_family) l = l->ai_next;
+    const struct addrinfo *l = sp_net_local_of(local, to->ai_family);
     if (!l) l = local;
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -1617,6 +1622,8 @@ static int sp_net_connect_impl(const char *host, int port, const char *local_hos
     for (struct addrinfo *ai = at_local ? NULL : res; ai != NULL; ai = ai->ai_next) {
         if (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) break;
         if (has_timeout && sp_net_now() >= deadline) { sp_net_connect_gave_up(ai); break; }
+        /* (an address no local one can reach is tried only for want of another, as in CRuby) */
+        if (local && !sp_net_local_of(local, ai->ai_family) && (ai->ai_next || err)) continue;
         fd = sp_net_socket_cloexec(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) { err = errno; sp_net_connect_failed_len = 0; continue; }
         at_local = local && sp_net_bind_local(fd, local, ai) != 0;

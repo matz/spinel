@@ -3,7 +3,7 @@
 # the socket types it is listed for. The host converts ahead of the port.
 require "socket"
 
-rows = File.exist?("/etc/services") ? File.readlines("/etc/services").map { |l| l.sub(/#.*/, "").split } : []
+rows = File.exist?("/etc/services") ? File.binread("/etc/services").lines.map { |l| l.sub(/#.*/, "").split } : []
 def only(rows, proto, other)
   others = rows.select { |r| r[1].to_s.end_with?(other) }.flat_map { |r| [r[0]] + r.drop(2) }
   rows.select { |r| r[1].to_s.end_with?(proto) && !others.include?(r[0]) }.map { |r| r[0] }[0]
@@ -33,6 +33,9 @@ try("Socket, an Integer host") { Socket.getaddrinfo(2130706433, udp || "no-such-
 try("no such service") { types("no-such-service") }
 try("digits") { Addrinfo.getaddrinfo("127.0.0.1", "80", nil, :STREAM).map(&:ip_port) }
 try("a raw socket") { Addrinfo.getaddrinfo("127.0.0.1", 80, nil, :RAW).map(&:ip_port) }
+try("leading zeros") { %i[RAW STREAM].map { |ty| Addrinfo.getaddrinfo("127.0.0.1", "000080", nil, ty)[0].ip_port } }
+try("past a port") { Addrinfo.getaddrinfo("127.0.0.1", "70000", nil, :RAW) }
+try("a long name") { types("0" * 32) }
 try("an empty String") { Addrinfo.getaddrinfo("127.0.0.1", "", nil, :STREAM).map(&:ip_port) }
 try("nil") { Addrinfo.getaddrinfo("127.0.0.1", nil, nil, :STREAM).map(&:ip_port) }
 try("a NUL") { types("8\0") }

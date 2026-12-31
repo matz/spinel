@@ -13,7 +13,7 @@ end
 server = TCPServer.new("127.0.0.1", 0)
 port = server.addr[1]
 
-rows = File.exist?("/etc/services") ? File.readlines("/etc/services").map { |l| l.sub(/#.*/, "").split } : []
+rows = File.exist?("/etc/services") ? File.binread("/etc/services").lines.map { |l| l.sub(/#.*/, "").split } : []
 # (a row is a name, port/protocol, then the name's aliases)
 tcp = rows.select { |r| r[1].to_s.end_with?("/tcp") }.flat_map { |r| [r[0]] + r.drop(2) }
 name = rows.select { |r| r[1].to_s.end_with?("/udp") && !tcp.include?(r[0]) }.map { |r| r[0] }[0] || "no-such-service"

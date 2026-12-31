@@ -23,6 +23,7 @@ rb_encoding *rb_enc_from_index(int);
 int rb_enc_to_index(rb_encoding *);
 VALUE rb_obj_encoding(VALUE);
 VALUE rb_enc_from_encoding(rb_encoding *);
+void rb_enc_copy(VALUE, VALUE);
 VALUE rb_enc_associate(VALUE, rb_encoding *);
 VALUE rb_enc_associate_index(VALUE, int);
 int rb_enc_str_coderange(VALUE);

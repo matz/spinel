@@ -1338,6 +1338,11 @@ VALUE rb_big2str(VALUE v,int base) {
     sp_String_force_encoding(string(str),SP_STR_US_ASCII);
     return str;
 }
+void rb_enc_copy(VALUE dst,VALUE src) {
+    sp_RbVal source=sp_cext_rbval(src);
+    if(!sp_rbval_is_string(source))sp_raise_cls("EncodingError","encoding index out of bound: -1");
+    sp_String_force_encoding(string(dst),sp_str_encoding_mode_of(sp_rbval_string_bytes(source)));
+}
 VALUE rb_enc_associate(VALUE value,rb_encoding *encoding) {
     if(encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)rb_raise(rb_eArgError,"unsupported C extension encoding");
     sp_String_force_encoding(string(value),encoding==&ascii8bit);

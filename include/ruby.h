@@ -566,6 +566,14 @@ VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc(void);
+VALUE rb_mutex_new(void);
+VALUE rb_mutex_locked_p(VALUE);
+VALUE rb_mutex_trylock(VALUE);
+VALUE rb_mutex_lock(VALUE);
+VALUE rb_mutex_unlock(VALUE);
+VALUE rb_mutex_sleep(VALUE, VALUE);
+VALUE rb_mutex_synchronize(VALUE, VALUE (*)(VALUE), VALUE);
+
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);

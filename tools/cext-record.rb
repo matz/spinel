@@ -172,6 +172,7 @@ module CextRecord
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_make_backtrace
+    rb_mutex_lock rb_mutex_locked_p rb_mutex_new rb_mutex_sleep rb_mutex_synchronize rb_mutex_trylock rb_mutex_unlock
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
@@ -633,6 +634,7 @@ module CextRecord
         names << "each"
         arities << 0
       end
+      evals << "Thread::Mutex.new" if undefined.include?("rb_mutex_new")
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,

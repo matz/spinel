@@ -4415,7 +4415,7 @@ static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const Po
   if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
     if (is_each_name(name) && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;
-    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(cls_side_plain(name)), tv);
+    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(wn), tv);
     return;
   }
   buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(wn), tv, argc - from);

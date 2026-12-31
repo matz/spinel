@@ -450,7 +450,7 @@ static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, cons
   }
   if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
       !cplan_has_method(c, id, xc, name, 0) &&
-      !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) &&
+      !(mk != EXCM_EXCEPTION && is_eqeq_name(name) && class_is_comparable(c, xc) &&
         cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
     if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
     int t = ++g_tmp;
@@ -611,7 +611,7 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   buf_puts(b, "), SP_BUILTIN_EXCEPTION); ");
   emit_gc_root_tmp(c, TY_POLY, tv, b);
   buf_puts(b, " ");
-  if (argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id)) {
+  if (argc == 1 && is_case_eq(name) && !nt_safe_nav(c->nt, id)) {
     Buf eq = {0};
     buf_printf(&eq, "sp_poly_case_eq_val(_t%d, ", tv);
     emit_boxed(c, argv[0], &eq);

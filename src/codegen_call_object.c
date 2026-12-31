@@ -1492,7 +1492,7 @@ static int stringio_copy_def(Compiler *c, int s, int k, const char *const hooks[
 static const char *stringio_sub_copy_refusal(Compiler *c, int id, int cid, const char *name, int argc) {
   int root = c->classes[cid].nsub_root - 1;
   if (root < 0 || root == cid || !sp_streq(c->classes[root].name, "StringIO")) return NULL;
-  const char *hooks[2] = { sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", "initialize_copy" };
+  const char *hooks[2] = { is_clone_name(name) ? "initialize_clone" : "initialize_dup", "initialize_copy" };
   int own[2], odef[2];
   for (int h = 0; h < 2; h++) own[h] = stringio_copy_hook_fn(c, id, cid, hooks[h], &odef[h]);
   for (int d = 0; d < c->nclasses; d++) {
@@ -1552,7 +1552,7 @@ void check_stringio_sub_copy(Compiler *c, int id, int cid, const char *name, int
    does nothing. */
 void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, int ts, int td, int tz, Buf *b) {
   int defcls = -1, pi;
-  int ic = cplan_copy_hook_fn(c, id, cid, sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", &defcls);
+  int ic = cplan_copy_hook_fn(c, id, cid, is_clone_name(name) ? "initialize_clone" : "initialize_dup", &defcls);
   if (ic < 0) return;
   Scope *m = &c->scopes[ic];
   LocalVar *original = arm_arg_local(c, m, &pi);

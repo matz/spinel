@@ -257,17 +257,17 @@ static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s
    alias and container holding it observes the new value; #3227). A US-ASCII
    name's copy that takes bytes above ASCII is a UTF-8 String. */
 static inline int sp_str_ascii_name(const char *s);
-static inline int sp_str_utf8_unchecked(const char *s);
+static inline int sp_str_coderange_unknown(const char *s);
 static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(!s||!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   int a7=(tl==0)||sp_str_is_ascii7(t);
   if(SP_UNLIKELY(s->ascii_name)&&!a7&&!sp_str_ascii_name(t)&&!sp_str_ascii_only(t))s->ascii_name=0;
-  int unchecked = sp_str_utf8_unchecked(t);
+  int unchecked = sp_str_coderange_unknown(t);
   s->len=0;
   sp_fd_append_len(s,t,(int64_t)tl);
-  SP_ATOMIC_STORE(&s->utf8_unchecked, unchecked, __ATOMIC_RELAXED);
+  SP_ATOMIC_STORE(&s->coderange_unknown, unchecked, __ATOMIC_RELAXED);
   if(a7)sp_fd_mark_ascii7(s);
 }
 /* The bytes a read put into its (len, outbuf) buffer: binary-safe, and the
@@ -472,14 +472,14 @@ static inline int sp_str_ascii_name(const char *s) {
 /* A change of encoding can leave the coderange unknown. This affects
    scrub even if the bytes happen to be valid. Unlike the length cache,
    the distinction must survive eviction and follow a copy. */
-static inline int sp_str_utf8_unchecked(const char *s) {
+static inline int sp_str_coderange_unknown(const char *s) {
   sp_String *owner = sp_str_encoding_owner(s);
-  return owner && SP_ATOMIC_LOAD(&owner->utf8_unchecked, __ATOMIC_RELAXED);
+  return owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED);
 }
-static inline void sp_str_utf8_checked(const char *s) {
+static inline void sp_str_coderange_checked(const char *s) {
   sp_String *owner = sp_str_encoding_owner(s);
-  if (owner && SP_ATOMIC_LOAD(&owner->utf8_unchecked, __ATOMIC_RELAXED))
-    SP_ATOMIC_STORE(&owner->utf8_unchecked, 0, __ATOMIC_RELAXED);
+  if (owner && SP_ATOMIC_LOAD(&owner->coderange_unknown, __ATOMIC_RELAXED))
+    SP_ATOMIC_STORE(&owner->coderange_unknown, 0, __ATOMIC_RELAXED);
 }
 /* A slot takes such a String: its handle becomes the String, over the bytes
    where they are (the length and the binary tag from the header, a frozen
@@ -588,7 +588,7 @@ static inline int sp_str_encoding_mode_of(const char *s) {
 }
 static inline void sp_str_retag(sp_String *s, int mode, int previous, int ascii) {
   if (previous != mode)
-    SP_ATOMIC_STORE(&s->utf8_unchecked, mode == SP_STR_UTF8 && !ascii, __ATOMIC_RELAXED);
+    SP_ATOMIC_STORE(&s->coderange_unknown, mode != SP_STR_US_ASCII && !ascii, __ATOMIC_RELAXED);
   s->ascii_name = mode == SP_STR_US_ASCII;
 }
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){

@@ -685,7 +685,7 @@ struct sp_String_s {
   unsigned temporarily_locked : 1;
   unsigned copy_on_intern : 1; /* the frozen Symbol conversion keeps its own identity */
   unsigned ascii_name : 1; /* US-ASCII name in the frozen String table */
-  unsigned char utf8_unchecked; /* retagged bytes, not yet scanned as UTF-8 */
+  unsigned char coderange_unknown; /* packed or retagged bytes not yet scanned */
 };
 /* A frozen literal is one static String object: a GC header and the handle,
    beside its static bytes ([sp_str_hdr][0xf1][bytes][NUL]), whose header

@@ -37,3 +37,11 @@ true
 [195, 169]
 [97, 98, 99]
 []
+"ArgumentError"
+"Encoding::CompatibilityError"
+[128]
+[128]
+"ArgumentError"
+true
+[128]
+[128]

@@ -1783,7 +1783,10 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
   char *r = sp_str_alloc(len);
   memcpy(r, buf, len);
   sp_str_set_len(r, len);
-  if (!pk_fmt_utf8(fmt) && (!initial || sp_str_is_binary(initial))) sp_str_mark_binary(r);   /* pack answers ASCII-8BIT bytes: inspect them \xNN */
+  if (!pk_fmt_utf8(fmt) && (!initial || sp_str_is_binary(initial))) {
+    sp_str_mark_binary(r);
+    sp_str_born_owner(r)->coderange_unknown = len != 0;
+  }
   free(buf);
   return r;
 }

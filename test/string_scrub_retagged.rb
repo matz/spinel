@@ -30,3 +30,16 @@ try_scrub(v, "\x80")
 w = ["c3a9"].pack("H*").force_encoding("UTF-8")
 w.clear
 try_scrub(w, "\x80")
+
+# A packed buffer has not been checked, even after a round trip to BINARY.
+b = ["80"].pack("H*").force_encoding("UTF-8")
+b.force_encoding("ASCII-8BIT")
+try_scrub(b, "\x80")
+try_scrub(b, "é")
+try_scrub(b, "\xff".b)
+try_scrub(b, "\x80")
+packed = ["80"].pack("H*")
+try_scrub(packed, "\x80")
+p packed.valid_encoding?
+try_scrub(packed, "\x80")
+try_scrub("\x80".b, "\x80")

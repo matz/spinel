@@ -1607,7 +1607,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   }
   emit_indent(g_pre, g_indent);
   if (proc) buf_printf(g_pre, "if (_t%d) ", proc);
-  buf_printf(g_pre, "{ sp_str_utf8_checked(_t%d); _t%d = sp_strface_bc_bytes(_t%d); }\n", ts, ts, ts);
+  buf_printf(g_pre, "{ sp_str_coderange_checked(_t%d); _t%d = sp_strface_bc_bytes(_t%d); }\n", ts, ts, ts);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_is_binary(_t%d)", tbin, ts);
   if (proc) buf_printf(g_pre, " || !_t%d", proc);
   buf_puts(g_pre, ";\n");

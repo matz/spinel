@@ -90,3 +90,22 @@ class Base
 end
 class Side < Base; m :a, :b; end
 p Side.new.k_a, Side.new.k_b, Side.s_a, Side.s_b
+
+# the exception class of a clause of the block itself
+module Ext
+  class MyErr < StandardError; end
+
+  def guarded(name)
+    define_method("#{name}_g") do
+      raise MyErr, "m"
+    rescue MyErr => e
+      [e.class.name, name]
+    end
+  end
+end
+
+class Bar
+  extend Ext
+  guarded :b
+end
+p Bar.new.b_g

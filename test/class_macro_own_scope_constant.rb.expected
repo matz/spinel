@@ -14,3 +14,4 @@ Limits::Bad
 0
 true
 false
+["Ext::MyErr", :b]

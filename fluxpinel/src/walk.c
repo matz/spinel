@@ -3279,6 +3279,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       if (argc) fx_arity_error(argc, 0, 0, 0);
       return sp_box_int(fx_identity_hash(f->self));
     }
+    if ((!strcmp(name, "extend") || !strcmp(name, "define_singleton_method")) &&
+        fx_super_has(f, name) && fx_singleton_core(f->self, name, argc, argv, blk, &out))
+      return out;
     /* a method of Enumerable, over the each of the object */
     if (fx_enum_core(f->self, name, argc, argv, blk, &out)) return out;
     /* (a record whose class has no each of the program: the members) */

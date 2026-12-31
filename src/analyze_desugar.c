@@ -71393,6 +71393,92 @@ static int mm_class_value_split(Compiler *c, NodeTable *nt, int id, const int *m
   comp_stamp_scope_from(c, mark, id);
   return 1;
 }
+/* A call with a block on a boxed receiver that may be a class with a class method of the name, `t.map { |x| x }` with t
+   an Array or Q: where a builtin class has the name, its walk is written in place of the call, which left out Q's own.
+     t.equal?(Q) ? Q.map { |x| x } : t.map { |x| x }
+   Where an instance method of the program has the name too, the boxed dispatch serves both. */
+#define CVI_CLASSES 8
+/* The names whose boxed dispatch has the class's arm already. */
+static int cvi_served(const NodeTable *nt, int id, const char *nm) {
+  static const char *const names[] = { "each", "each_with_index", "each_with_object", "flat_map", "filter_map", "find",
+    "group_by", "partition", "take_while", "drop_while", "min_by", "max_by", "minmax", "minmax_by", "find_index", "tally_by",
+    "cycle", NULL };
+  /* (these but for some arguments: a splat, which is split by the builtin's counts, or a value ahead of the block) */
+  static const char *const bare[] = { "any?", "all?", "none?", "one?", "count", "inject", "reduce", NULL };
+  int argc = 0;
+  nt_call_args(nt, id, &argc);
+  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  for (int i = 0; !argc && bare[i]; i++) if (sp_streq(nm, bare[i])) return 1;
+  return 0;
+}
+static int cvi_classes(Compiler *c, int id, int r, const char *nm, int *own) {
+  const ClsSet *rs = cls_fact_node(c, r);
+  int n = 0, ncls = c->cls_fact_ncls, resp = -1;
+  comp_name_responders_nodep(c, nm, 1, &resp);
+  if (resp == 0) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->name || ki->is_singleton_of || ki->is_native_class || ki->core_slot >= 0 || ki->is_builtin_const) continue;
+    int mi = call_target(c, id, k, nm, CT_CMETHOD, NULL);
+    if (mi < 0 || !comp_class_may_be_value(c, k)) continue;
+    /* (a method builtins/ gives a class, Gem::Specification's map, has no body for a call made this late) */
+    int dk = c->scopes[mi].class_id, dn = dk >= 0 ? c->classes[dk].def_node : -1;
+    if (dn >= 0 && nt_int(c->nt, dn, "node_bi", 0)) continue;
+    if (rs && !rs->all && k < ncls && !cls_set_has(rs, k + ncls)) continue;
+    if (n == CVI_CLASSES) return 0;
+    own[n++] = k;
+  }
+  return n;
+}
+int desugar_class_value_iters(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), own[CVI_CLASSES];
+    const char *nm = nt_str(nt, id, "name");
+    if (r < 0 || blk < 0 || !nm) continue;
+    if (!builtin_name_below_object(nm) || cvi_served(nt, id, nm) || nt_safe_nav(nt, id) || nt_int(nt, id, "cvi_split", 0)) continue;
+    if (infer_type(c, r) != TY_POLY || an_user_recv_defines_method(c, nm)) continue;
+    int n = cvi_classes(c, id, r, nm, own);
+    if (!n) continue;
+    int mark = nt->count;
+    const int *par = nt_parents_pin(nt);
+    int p = par[id];
+    nt_parents_unpin(nt);
+    if (p < 0) continue;
+    int first = -1;
+    if (nt_kind(nt, r) != NK_LocalVariableReadNode) {
+      int rd;
+      first = mms_hold(c, nt, id, "k", r, &rd);
+      cls_fact_same(c, first, r);
+      cls_fact_same(c, rd, r);
+      nt_node_set_ref(nt, id, "receiver", rd);
+      r = rd;
+    }
+    int top = id;
+    for (int i = n - 1; i >= 0; i--) {
+      int kp = mm_path_node(nt, id, c->classes[own[i]].name), kr = mm_path_node(nt, id, c->classes[own[i]].name);
+      int rr = i == 0 && first >= 0 ? first : nt_clone_subtree(nt, r);
+      cls_fact_same(c, rr, r);
+      int q = ast_call(nt, rr, "equal?", ast_args(nt, &kp, 1));
+      nt_mark_builtin_call(nt, q);
+      int call = fwd_new_node_like(nt, id, "CallNode"), args = nt_ref(nt, id, "arguments");
+      nt_node_set_str(nt, call, "name", nm);
+      nt_node_set_ref(nt, call, "receiver", kr);
+      if (args >= 0) nt_node_set_ref(nt, call, "arguments", mm_copy(c, nt, args));
+      nt_node_set_ref(nt, call, "block", mm_copy(c, nt, blk));
+      top = mm_if_call(nt, id, q, call, top, NULL);
+    }
+    an_replace_child(c, p, id, top);
+    nt_node_set_int(nt, id, "cvi_split", 1);
+    comp_grow_node_arrays(c);
+    comp_stamp_scope_from(c, mark, id);
+    changed = 1;
+  }
+  return changed;
+}
 /* Can evaluating x run no code of the program's: a literal, ARGV or ENV, or a call on one (`ARGV.empty?`) of a name
    the program defines nowhere? */
 static int mm_runs_no_def(Compiler *c, int x) {

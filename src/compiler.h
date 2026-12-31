@@ -3484,7 +3484,11 @@ typedef struct {
   int always;
 } ConstDefinedPresence;
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own);
-int const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own, ConstDefinedPresence *p);
+/* A qualified leaf is present on a match, or on a fallback unless shadowed. */
+typedef struct {
+  ConstDefinedPresence match, shadow, fallback;
+} ConstDefinedLeaf;
+ConstDefinedLeaf const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own);
 int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own, int first_seg, int *out, int cap);
 void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);

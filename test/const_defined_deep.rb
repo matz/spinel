@@ -74,3 +74,39 @@ p Object.const_defined?("ShortBlank::BASE_LATER", false)
 TOP_ONLY = 6
 p Object.const_defined?("Blank::TOP_ONLY")
 p Object.const_defined?("ShortBlank::TOP_ONLY")
+
+# An ordinary class can reach past Object, but a write on Object hides
+# that fallback. Both the bounded and exhausted walks follow this rule.
+class Short; end
+p Object.const_defined?("C::BASE")
+p Object.const_defined?("Short::BASE")
+class BasicObject
+  BASE = 8
+end
+p Object.const_defined?("C::BASE")
+p Object.const_defined?("Short::BASE")
+p Object.const_defined?("Holder::BASE")
+p Object.const_defined?("C::BASE", false)
+p Object.const_defined?("C::TOP_ONLY")
+p Object.const_defined?("Short::TOP_ONLY")
+class Object
+  BASE = 9
+end
+p Object.const_defined?("C::BASE")
+p Object.const_defined?("Short::BASE")
+module Holder
+  BASE = 10
+end
+p Object.const_defined?("C::BASE")
+
+# A header can shadow an inherited value, and a qualified header can
+# define a member without a separate reopening of its owner.
+class BasicObject
+  Token = 11
+end
+p Object.const_defined?("C::Token")
+class Token; end
+p Object.const_defined?("C::Token")
+p Object.const_defined?("C::Marker")
+class Kernel::Marker; end
+p Object.const_defined?("C::Marker")

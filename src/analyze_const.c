@@ -1143,10 +1143,21 @@ static int leaf_cmp(const void *a, const void *b) {
 }
 /* Disqualify each class whose leaf name is `leaf` (`by`: the class indices
    sorted by leaf) */
-static void plain_drop_leaf(Compiler *c, const int *by, int n, const char *leaf) {
+static void plain_drop_leaf(Compiler *c, const int *by, int n, const char *leaf, int owner) {
   int a = 0, b = n;
   while (a < b) { int m = (a + b) / 2; if (strcmp(class_leaf(c->classes[by[m]].name), leaf) < 0) a = m + 1; else b = m; }
-  for (; a < n && sp_streq(class_leaf(c->classes[by[a]].name), leaf); a++) plain_first[by[a]] = -1;
+  for (; a < n && sp_streq(class_leaf(c->classes[by[a]].name), leaf); a++) {
+    int ci = by[a];
+    /* A write on another owner cannot establish this header's constant.
+       Keep the conservative rule for unresolved paths. */
+    if (owner >= 0) {
+      int enclosing = c->classes[ci].enclosing_class;
+      if (enclosing >= 0 && enclosing != owner) continue;
+      const char *path = class_ruby_name(c, ci);
+      if (enclosing < 0 && path && !strstr(path, "::") && owner != comp_core_class(c, CORE_OBJECT)) continue;
+    }
+    plain_first[ci] = -1;
+  }
 }
 static void plain_headers_build(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -1172,7 +1183,7 @@ static void plain_headers_build(Compiler *c) {
     int hc = elab_header_class(c, id, NULL, NULL);
     /* (a header the record maps to no class counts as one of each class
        with its leaf name) */
-    if (hc < 0 || hc >= n) { plain_drop_leaf(c, by, nb, hl); continue; }
+    if (hc < 0 || hc >= n) { plain_drop_leaf(c, by, nb, hl, -1); continue; }
     if (plain_first[hc] < 0) continue;
     LoadPoint hp = elab_point_of(c, id);
     if (hp.region != 0 || elab_point_may(c, id) || elab_in_method_body(c, id)) plain_first[hc] = -1;
@@ -1182,7 +1193,7 @@ static void plain_headers_build(Compiler *c) {
   for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, wk[k], id) {
     int t = k ? nt_ref(nt, id, "target") : id;
     const char *wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
-    if (wn) plain_drop_leaf(c, by, nb, wn);
+    if (wn) plain_drop_leaf(c, by, nb, wn, elab_const_write_owner(c, id));
   }
   free(by);
 }

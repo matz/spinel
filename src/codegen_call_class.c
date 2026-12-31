@@ -1206,11 +1206,20 @@ static void emit_cdp_test(Compiler *c, const ConstDefinedPresence *p, Buf *b) {
   if (total > 1) buf_puts(b, ")");
 }
 static void emit_const_defined_qual_leaf(Compiler *c, int cur, const char *leaf, int own, Buf *b) {
-  ConstDefinedPresence cdp;
-  if (!const_defined_qualified_leaf(c, cur, leaf, own, &cdp)) buf_puts(b, "0");
-  else if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
-  else buf_puts(b, "1");
-  const_defined_presence_free(&cdp);
+  ConstDefinedLeaf p = const_defined_qualified_leaf(c, cur, leaf, own);
+  int fallback = p.fallback.always || cdp_has_check(&p.fallback);
+  if (fallback) buf_puts(b, "(");
+  if (cdp_has_check(&p.match)) emit_cdp_test(c, &p.match, b);
+  else buf_puts(b, p.match.always ? "1" : "0");
+  if (fallback) {
+    buf_puts(b, " || (!");
+    emit_cdp_test(c, &p.shadow, b);
+    if (!p.fallback.always) { buf_puts(b, " && "); emit_cdp_test(c, &p.fallback, b); }
+    buf_puts(b, "))");
+  }
+  const_defined_presence_free(&p.match);
+  const_defined_presence_free(&p.shadow);
+  const_defined_presence_free(&p.fallback);
 }
 /* Select each prefix segment of a qualified `const_defined?` path (`A::B::C`)
    at runtime: the first present candidate class takes precedence (hiding

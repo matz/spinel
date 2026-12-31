@@ -4306,6 +4306,11 @@ static int cg_builtin_reaches(const char *rb, const char *kn) {
   }
   return 0;
 }
+static int cg_root_member(Compiler *c, const char *root, const char *leaf) {
+  char path[320];
+  if (snprintf(path, sizeof path, "%s::%s", root, leaf) >= (int)sizeof path) return -1;
+  return comp_class_at_ruby_path(c, path);
+}
 /* The class a header made under Kernel or BasicObject by its leaf (`module
    Kernel::Helper`), which every lookup ends at, past Object's own of the
    name: Object's ancestors close each class's and module's; -1 for none,
@@ -4317,10 +4322,8 @@ static int cg_object_tail_member(Compiler *c, int rk, const char *cgn) {
   int bare = rk >= 0 && rk < c->nclasses && class_below_object(c, rk);
   if (!bare && (comp_class_at_ruby_path(c, cgn) >= 0 || const_name_resolves_top_level(c, cgn))) return -1;
   const char *const top[2] = { "Kernel", "BasicObject" };
-  char path[320];
   for (int i = bare; i < 2; i++) {
-    snprintf(path, sizeof path, "%s::%s", top[i], cgn);
-    int k = comp_class_at_ruby_path(c, path);
+    int k = cg_root_member(c, top[i], cgn);
     if (k >= 0) return k;
   }
   return -1;
@@ -5060,24 +5063,54 @@ static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const cha
   if (anc != buf) free(anc);
 }
 
-/* Resolve the last segment of a qualified const_defined? and collect
-   its flags under the same lookup rule. Object is searched directly.
-   A blank-slate class also uses its normal lookup: it already excludes
-   Object and keeps BasicObject and the modules BasicObject mixes in. */
-int const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own, ConstDefinedPresence *p) {
-  *p = (ConstDefinedPresence){0};
-  if (!leaf || (k != CG_OBJECT && (k < 0 || k >= c->nclasses))) return 0;
-  if (k == CG_OBJECT || k == comp_core_class(c, CORE_OBJECT) || class_below_object(c, k)) {
-    if (!(own ? const_defined_own(c, k, leaf) : const_defined_from(c, k, leaf))) return 0;
-    *p = const_defined_presence(c, k, leaf, own);
-  } else if (own) {
-    if (!const_owned_by_class(c, k, leaf)) return 0;
-    cdp_add_owner(c, p, k, leaf);
-  } else {
-    if (!const_mro_probe(c, k, leaf, 0, 1)) return 0;
-    cdp_add_chain(c, p, k, leaf);
+static void cdp_add_object_own(Compiler *c, ConstDefinedPresence *p, const char *cgn) {
+  int obj_ci = comp_core_class(c, CORE_OBJECT);
+  if (reflection_root_const(cgn)) { p->always = 1; return; }
+  int tci = comp_class_at_ruby_path(c, cgn);
+  if (tci >= 0) cdp_add_cls(c, p, tci);
+  if (obj_ci >= 0) cdp_add_owner(c, p, obj_ci, cgn);
+  if (const_name_resolves_top_level(c, cgn)) {
+    LocalVar *lv = comp_const(c, cgn);
+    if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(p, lv);
   }
-  return 1;
+}
+
+/* The class walk and its unordered fallback both stop before Object.
+   In a qualified path, finding the leaf on Object stops lookup with a
+   negative answer. Keep that boundary even when the write is conditional. */
+ConstDefinedLeaf const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own) {
+  ConstDefinedLeaf p = {0};
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (!leaf || (k != CG_OBJECT && (k < 0 || k >= c->nclasses))) return p;
+  if (k == CG_OBJECT || k == obj || class_below_object(c, k)) {
+    if (own ? const_defined_own(c, k, leaf) : const_defined_from(c, k, leaf)) {
+      p.match = const_defined_presence(c, k, leaf, own);
+      if (!p.match.nlvs && !p.match.ncls) p.match.always = 1;
+    }
+    return p;
+  }
+  if (own) {
+    cdp_add_owner(c, &p.match, k, leaf);
+    return p;
+  }
+  cdp_add_chain(c, &p.match, k, leaf);
+  if (p.match.always || comp_class_is_module(c, &c->classes[k])) return p;
+  cdp_add_object_own(c, &p.shadow, leaf);
+  if (p.shadow.always) return p;
+  ConstDefinedPresence *tail = p.shadow.nlvs || p.shadow.ncls ? &p.fallback : &p.match;
+  if (obj >= 0) {
+    const ClassInfo *ci = &c->classes[obj];
+    for (int i = 0; i < ci->nprepended_mods; i++) cdp_add_chain(c, tail, ci->prepended_mods[i], leaf);
+    for (int i = 0; i < ci->nincluded_mods; i++) cdp_add_chain(c, tail, ci->included_mods[i], leaf);
+  }
+  for (int i = 0; i < c->ntoplevel_includes; i++)
+    cdp_add_chain(c, tail, c->toplevel_includes[i], leaf);
+  cdp_add_chain(c, tail, comp_core_class(c, CORE_KERNEL), leaf);
+  cdp_add_chain(c, tail, comp_core_class(c, CORE_BASIC_OBJECT), leaf);
+  /* A qualified header need not reopen the builtin it names. */
+  cdp_add_cls(c, tail, cg_root_member(c, "Kernel", leaf));
+  cdp_add_cls(c, tail, cg_root_member(c, "BasicObject", leaf));
+  return p;
 }
 
 static int cdp_seg_add(const Compiler *c, int ci, int *out, int *n, int cap) {
@@ -5181,14 +5214,7 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
     if (m >= 0) { cdp_add_cls(c, &p, m); if (own || p.always) return p; } }
   if (own && rk != CG_NONE) {
     if (rk == CG_OBJECT || (obj_ci >= 0 && rk == obj_ci)) {
-      if (reflection_root_const(cgn)) { p.always = 1; return p; }
-      int tci = comp_class_at_ruby_path(c, cgn);
-      if (tci >= 0) cdp_add_cls(c, &p, tci);
-      if (obj_ci >= 0) cdp_add_owner(c, &p, obj_ci, cgn);
-      if (const_name_resolves_top_level(c, cgn)) {
-        LocalVar *lv = comp_const(c, cgn);
-        if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(&p, lv);
-      }
+      cdp_add_object_own(c, &p, cgn);
       return p;
     }
     if (rk >= 0) {

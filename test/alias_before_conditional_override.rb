@@ -83,3 +83,19 @@ class Listed
   end
 end
 p Listed.instance_methods(false).sort
+
+# A keyword alias answers nil. alias_method answers the new name.
+class Snapshot
+  keyword = begin
+    def source = 10
+    alias chosen source
+  end
+  via_call = begin
+    def other = 11
+    alias_method :copied, :other
+  end
+  p [keyword, via_call]
+  def chosen = 20 if ARGV.empty?
+  def copied = 21 unless ARGV.empty?
+end
+p Snapshot.new.chosen, Snapshot.new.copied

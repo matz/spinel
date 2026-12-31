@@ -9,3 +9,6 @@ true
 [:taken]
 [:from_chain, :source]
 [:source, :visible]
+[nil, :copied]
+20
+11

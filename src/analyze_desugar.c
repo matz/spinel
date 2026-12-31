@@ -40683,14 +40683,17 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
     nt_copy_loc(nt, cp, a);
     if (top != cp) nt_copy_loc(nt, top, a);
-    nt_arr_replace(nt, v[i].st, "body", at, top);
-    /* (the alias statement, out of the tree now, is no alias a scan of the nodes finds) */
+    /* A copied def answers the new name, as alias_method does. A keyword
+       alias at the end of a statement list must still answer nil, even
+       when the enclosing class body's value is discarded. */
+    if (!am && at == bn - 1) cdef_insert_before(nt, v[i].st, a, &top, 1);
+    else nt_arr_replace(nt, v[i].st, "body", at, top);
     if (grouped) {
       v[i].al = -1; v[i].def = cp; v[i].alias_copy = 1;
       /* Preserve an enclosing statement where the dispatcher goes. */
       if (v[i].top == a) v[i].top = top;
     }
-    nt_node_set_type(nt, a, "NilNode");
+    nt_node_reset_keep_loc(nt, a, "NilNode");
     made = 1;
   }
   return made;

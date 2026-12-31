@@ -37734,7 +37734,7 @@ int desugar_forwarding_to_rest_callee_at(Compiler *c, LowerCtx *lc, int id) {
    own class body (a class body under a condition resets it); br: the branch
    of the innermost condition above, -1 under none; al: an alias statement,
    lf: any other statement the walk does not enter (def -1 for both) */
-typedef struct { int def, st, top, tst, cond, cm, cls; const char *path, *vis; int here, br, al, lf; } CondDef;
+typedef struct { int def, st, top, tst, cond, cm, cls; const char *path, *vis; int here, br, al, lf, alias_copy; } CondDef;
 static int cdef_vis_def(const NodeTable *nt, int id) {
   const char *nm = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
   int an = 0;
@@ -38189,13 +38189,13 @@ static void cdef_collect(const Compiler *c, NodeTable *nt, int mark_reopen, int 
   CondDef *pv = NULL;
   int pn = 0, pcap = 0;
   for (int r = 0; r < nt_nroots(nt); r++)
-    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 },
+    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1, 0 },
               &opens, 0, &pv, &pn, &pcap);
   cdef_free_vec(pv, pn);
   *v = NULL;
   *n = 0;
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
-    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 },
+    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1, 0 },
               &opens, mark_reopen, v, n, &cap);
   cdef_opens_free(&opens);
 }
@@ -40594,8 +40594,43 @@ static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, con
   }
   return d >= 0 && !cdef_reads_assigned_const(nt, d) ? d : (d >= 0 ? -2 : -1);
 }
-static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDef *v, int n) {
-  (void)c;
+/* A plain alias immediately after its source can be the first arm of
+   a later conditional redefinition. Include that snapshot in the group
+   so the branch that skips the def keeps the method the alias named. */
+static int cdef_alias_before_cond(Compiler *c, const NodeTable *nt, const CondDef *v, int n, int i, const char *on, const char *nn) {
+  if (is_implicitly_private_name(on) || is_implicitly_private_name(nn)) return 0;
+  if (!i || v[i].cond || v[i].cm || v[i].cls < 0 || v[i - 1].def < 0 || v[i - 1].st != v[i].st ||
+      v[i - 1].cm || v[i - 1].cond || !sp_streq(nt_str(nt, v[i - 1].def, "name"), on)) return 0;
+  /* A single conditional arm needs a fallback. Leave an existing
+     group alone, including its proof that it covers every branch. */
+  int arm = -1;
+  for (int j = 0; j < n; j++) {
+    if (v[j].cm || strcmp(v[j].path, v[i].path)) continue;
+    /* Either branch can bind the name, including an attr_reader in
+       the else. An enclosing begin already contributed its statements. */
+    if (j > i && (cdef_may_bind(nt, v[j].al, nn, 1, 0) ||
+                  (v[j].lf != v[i].top && cdef_may_bind(nt, v[j].lf, nn, 1, 0)))) return 0;
+    if (v[j].def < 0 || !sp_streq(nt_str(nt, v[j].def, "name"), nn)) continue;
+    if (j < i || arm >= 0 || !v[j].here || v[j].cls < 0) return 0;
+    arm = j;
+  }
+  /* Only plain zero-argument methods. A dispatcher built before
+     forwarding expands cannot know which blocks a forwarder needs. */
+  if (arm < 0 || def_shape(nt, v[i - 1].def) || def_shape(nt, v[arm].def)) return 0;
+  /* Both the copy and the dispatcher can change a class body's value. */
+  if (!cdef_aliases_plain(nt) || !an_value_dropped(c, comp_parent_map(c), v[i].cls) ||
+      !an_value_dropped(c, comp_parent_map(c), v[arm].cls)) return 0;
+  /* Leave lookup to the record when a prepend could shadow the
+     source, a visibility word controls the group, or a method
+     object can observe the alias's identity and source location. */
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *name = nt_str(nt, q, "name");
+    if (is_prepend_name(name) || is_method_object_maker(name) ||
+        (visibility_of_name(name) && cdef_call_names(nt, q, nn))) return 0;
+  }
+  return 1;
+}
+static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n, int grouped) {
   int made = 0, own_am = -1;
   for (int i = 0; i < n; i++) {
     int a = v[i].al;
@@ -40606,10 +40641,11 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
       own_am = 0;
       NT_FOREACH_KIND(nt, NK_DefNode, dd) if (is_alias_method_name(nt_str(nt, dd, "name"))) { own_am = 1; break; }
     }
-    if (a < 0 || (nt_kind(nt, a) != NK_AliasMethodNode && !(am && !own_am)) || !v[i].here || v[i].st < 0) continue;
+    if (a < 0 || (nt_kind(nt, a) != NK_AliasMethodNode && !(am && !own_am)) || v[i].here == grouped || v[i].st < 0) continue;
     int nw, od = cdef_alias(nt, a, &nw);
     const char *on = od >= 0 ? cdef_lit(nt, od) : NULL, *nn = nw >= 0 ? cdef_lit(nt, nw) : NULL;
     if (!on || !nn || sp_streq(on, nn)) continue;
+    if (grouped && !cdef_alias_before_cond(c, nt, v, n, i, on, nn)) continue;
     int d = -1, dj = -1;
     /* (an alias in a top-level `class << R` copies a class method of R's from any body of R before it) */
     int sgc = v[i].cls >= 0 && nt_kind(nt, v[i].cls) == NK_SingletonClassNode;
@@ -40635,7 +40671,7 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     int bn = 0; const int *b = nt_arr(nt, v[i].st, "body", &bn);
     int at = -1;
     for (int k = 0; k < bn && at < 0; k++) if (b[k] == a) at = k;
-    if (at < 0) continue;
+    if (at < 0 || (grouped && (at == 0 || b[at - 1] != d))) continue;
     /* (a source with a visibility word of its own, `private def m`, is copied with that word: the alias keeps
        its source's visibility) */
     int vc = -1;
@@ -40649,6 +40685,11 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     if (top != cp) nt_copy_loc(nt, top, a);
     nt_arr_replace(nt, v[i].st, "body", at, top);
     /* (the alias statement, out of the tree now, is no alias a scan of the nodes finds) */
+    if (grouped) {
+      v[i].al = -1; v[i].def = cp; v[i].alias_copy = 1;
+      /* Preserve an enclosing statement where the dispatcher goes. */
+      if (v[i].top == a) v[i].top = top;
+    }
     nt_node_set_type(nt, a, "NilNode");
     made = 1;
   }
@@ -40857,9 +40898,12 @@ void analyze_cond_def_groups(Compiler *c) {
   int n = 0;
   if (cdef_alias_sources(c)) comp_grow_node_arrays(c);
   cdef_collect(c, nt, 0, 0, &v, &n);
-  if (cdef_cond_alias_copies(c, nt, v, n)) comp_grow_node_arrays(c);
+  if (cdef_cond_alias_copies(c, nt, v, n, 0)) comp_grow_node_arrays(c);
   cdef_free_vec(v, n);
   cdef_collect(c, nt, 1, 0, &v, &n);
+  /* The grouping walk skips case and loop bodies the alias walk
+     visits. Only this walk can establish an actual later arm. */
+  if (cdef_cond_alias_copies(c, nt, v, n, 1)) comp_grow_node_arrays(c);
   cdef_refuse_no_use(c, nt, v, n);
   cdef_note_conv_hooks(c, nt, v, n);
   cdef_form_groups(c, nt, v, n);
@@ -41003,7 +41047,8 @@ static int cdef_alias_snapshot(Compiler *c, const CondDef *g0, const CondDef *g,
   int sect = 0, svis = cdef_alias_src_vis(nt, g0, g, a, base, &sect);
   if (!svis) return 0;
   char snap[48];
-  snprintf(snap, sizeof snap, "$__cond_alias%d", ++snaps);
+  if (g0->alias_copy) snprintf(snap, sizeof snap, "$__spinel_cond_snapshot_%d", al);
+  else snprintf(snap, sizeof snap, "$__cond_alias%d", ++snaps);
   DispArm arm[64];
   /* (the names the arms take, nm in desugar_conditional_defs: the earlier ones are not named yet) */
   char (*cn)[512] = sp_xmalloc(sizeof *cn * (size_t)narm);
@@ -42549,7 +42594,10 @@ int desugar_conditional_defs(Compiler *c) {
     else if (g[0].cm) snprintf(msg, sizeof msg, "undefined method '%s' for %s %s", base,
                                class_def_is_module(nt, g[0].cls) ? "module" : "class", cn);
     else snprintf(msg, sizeof msg, "undefined method '%s' for an instance of %s", base, cn);
-    snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
+    /* Alias fallback must neither claim a program global nor shift
+       the names already assigned to other groups. */
+    if (g[0].alias_copy) snprintf(sel, sizeof sel, "$__spinel_cond_alias_%d", g[0].def);
+    else snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
     if (lone_at && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
     DispArm *arm = malloc(sizeof(DispArm) * (size_t)ng);
     char (*nm)[512] = sp_xmalloc(sizeof *nm * (size_t)ng);
@@ -42669,7 +42717,8 @@ int desugar_conditional_defs(Compiler *c) {
     /* one of every branch of one chain (cond_all_arms): the name is there
        once the body has run, so a list of methods is not refused for it
        (ver_cond_scope); the dispatcher still answers before any arm ran */
-    if (cdef_group_exhaustive(nt, g, ng)) nt_node_set_int(nt, def, "cond_all_arms", 1);
+    /* An unconditional alias also covers the branch that skips the def. */
+    if (g[0].alias_copy || cdef_group_exhaustive(nt, g, ng)) nt_node_set_int(nt, def, "cond_all_arms", 1);
     else c->ncond_disp++;
     /* a lone one in a class other than Object or BasicObject is that
        class's and the classes below it, asked by the chain as the
@@ -42707,7 +42756,7 @@ int desugar_conditional_defs(Compiler *c) {
   free(lsel);
   free(ldef);
   comp_grow_node_arrays(c);
-  return groups > 0;
+  return groups > 0 || serial > 0;
 }
 
 /* ---- builtins/: Enumerable written in Ruby (builtins/enumerable.rb) ----

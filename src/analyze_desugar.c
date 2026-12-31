@@ -1673,12 +1673,14 @@ static int ie_literal_block_call(Compiler *c, int id) {
    chain is asked first (a blank slate's has no Object method); in any
    other, the call is left as it is. Elsewhere self is the class or main
    the code runs on. */
+static int recv_is_plain_object(const NodeTable *nt, const int *par, int r);
 static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, int obj) {
   int iec = ie_class_of(c, id);
   if (iec >= 0) {
     int q = ie_literal_block_call(c, id);
     /* (a method_missing of the program's takes no call of a method that the receiver's class has from Object) */
     return q >= 0 && !elab_names_method(c, nt_str(c->nt, q, "name")) && !class_is_blank_slate(c, iec) &&
+           cplan_root_guard_admits_class(c, iec, nm) &&
            call_target(c, id, iec, nm, 0, NULL) < 0;
   }
   Scope *sc = comp_scope_of(c, id);
@@ -1687,6 +1689,26 @@ static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, in
   /* (main's own `def self.m`: self is main) */
   if (sc && sc->is_cmethod && (cls < 0 || cls == c->toplevel_class)) cls = -1;
   else if (sc && sc->is_cmethod) return 0;
+  if (root_guard_marked(c, nm)) {
+    int q = ie_literal_block_call(c, id);
+    if (q >= 0) {
+      int qr = nt_ref(c->nt, q, "receiver");
+      if (qr >= 0) {
+        if (recv_is_plain_object(c->nt, nt_parents((NodeTable *)c->nt), qr)) return 0;
+        TyKind qrt = comp_ntype(c, qr);
+        if (qrt == TY_UNKNOWN || qrt == TY_POLY) return 0;
+        if (ty_is_object(qrt)) {
+          if (!cplan_root_guard_admits_class(c, ty_object_class(qrt), nm)) return 0;
+        }
+        else {
+          const char *gcls = root_receiver_class(qrt);
+          if (!gcls || !root_guard_admits(c, obj, nm, gcls)) return 0;
+        }
+      }
+      else if (cls < 0 || !cplan_root_guard_admits_class(c, cls, nm)) return 0;
+    }
+    else if (cls < 0 || !cplan_root_guard_admits_class(c, cls, nm)) return 0;
+  }
   if (cls >= 0) {
     if (cls == obj || comp_class_is_module(c, &c->classes[cls])) return 0;
     if (call_target(c, id, cls, nm, 0, NULL) >= 0) return 0;
@@ -76494,6 +76516,9 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
    UTF-8 byte, which no Symbol literal spells. A non-hex character does not
    follow the \xff in the C literal, so it is not read as a longer escape. */
 #define PDL_ABSENT_SYM "__sp_absent\xff"
+int pdl_is_absent_marker(const NodeTable *nt, int v) {
+  return v >= 0 && nt_kind(nt, v) == NK_SymbolNode && sp_streq(nt_str(nt, v, "value"), PDL_ABSENT_SYM);
+}
 static void pdl_collect_writes(const NodeTable *nt, int id, const char **out, int cap, int *n) {
   if (id < 0 || *n >= cap) return;
   NodeKind k = nt_kind(nt, id);

@@ -1976,7 +1976,7 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
    body or a class method, one of Class's or Module's own? */
 static int defined_bare_builtin(Compiler *c, int id, const char *cn) {
   Scope *s = comp_scope_of(c, id);
-  if (basicobject_own_method(cn) && !sp_streq(cn, "initialize") && !sp_streq(cn, "method_missing"))
+  if (basicobject_own_method(cn) && !is_initialize_name(cn) && !is_method_missing_method(cn))
     return 1;
   if (builtin_object_method_known(cn))
     return !(s && !s->is_cmethod && s->class_id >= 0 && class_is_blank_slate(c, s->class_id));
@@ -3290,7 +3290,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        stream has to consult that global, or `$stderr = $stdout` writes to the
        real stderr anyway and `$stderr == $stdout` answers false (#3406).
        A program that never assigns has no such global and emits as before. */
-    if (nm && (is_std_stream_global(nm))) {
+    if (nm && is_std_stream_global(nm)) {
       const char *base = sp_streq(nm, "$stdin") ? "sp_io_stdin()" : sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
       HolderRef sh;
       LocalVar *sv = holder_of_node_slot(c, id, &sh) ? sh.lv : NULL;
@@ -3318,7 +3318,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       {"$<",     "(&sp_argf_obj)",           SC_RAW},   /* ARGF's object, whatever a program's ARGF constant holds */
     };
     if (EMIT_SCOPED_CONST(gvar_rows, nm, b)) return 1;
-    if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }
+    if (nm && is_program_name_global(nm)) { buf_puts(b, "sp_program_name"); return 1; }
     if (is_loaded_features_global(nm)) { buf_puts(b, "sp_get_loaded_features()"); return 1; }
     if (is_load_path_global(nm)) { buf_puts(b, "sp_get_load_path()"); return 1; }
     if (is_errinfo_gvar_name(nm)) { buf_puts(b, "((sp_Exception *)sp_errinfo())"); return 1; }

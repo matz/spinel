@@ -548,6 +548,7 @@ VALUE rb_id2str(ID);
 VALUE rb_sym2str(VALUE);
 VALUE rb_sym_to_s(VALUE);
 int rb_proc_arity(VALUE);
+VALUE rb_proc_call_with_block(VALUE, int, const VALUE *, VALUE);
 int rb_block_given_p(void);
 void rb_need_block(void);
 VALUE rb_block_proc(void);

@@ -971,10 +971,13 @@ VALUE rb_str_equal(VALUE a,VALUE b) {
     if(!sp_rbval_is_string(ra))return Qfalse;
     return str_equal_other_unlocked(ra,rb) ? Qtrue : Qfalse;
 }
-int rb_proc_arity(VALUE proc) {
+static sp_Proc *proc_pointer(VALUE proc) {
     sp_RbVal r=sp_cext_rbval(proc);
     if(r.tag!=SP_TAG_OBJ || r.cls_id!=SP_BUILTIN_PROC || !r.v.p)rb_raise(rb_eTypeError,"expected a Proc");
-    return (int)sp_proc_arity((sp_Proc *)r.v.p);
+    return (sp_Proc *)r.v.p;
+}
+int rb_proc_arity(VALUE proc) {
+    return (int)sp_proc_arity(proc_pointer(proc));
 }
 void rb_ext_ractor_safe(bool safe) { (void)safe; }
 /* StringValue's conversion: what to_str answered (Qundef when the object has
@@ -1875,6 +1878,11 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     return dispatch(0, name, receiver, argc, args, NULL);
 }
 VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NULL); }
+VALUE rb_proc_call_with_block(VALUE proc, int argc, const VALUE *argv, VALUE block) {
+    sp_Proc *passed = NIL_P(block) ? NULL : proc_pointer(block);
+    VALUE list = rb_ary_new_from_values(argc, argv);
+    return dispatch(6, "call", proc, 1, &list, passed);
+}
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {

@@ -195,6 +195,7 @@ cruby_oracle('block_self')
 cruby_oracle('argcheck')
 cruby_oracle('calleach')
 cruby_oracle('yieldhash')
+cruby_oracle('procblock')
 cruby_oracle('formats')
 cruby_oracle('yields')
 cruby_oracle('categories') do |tmp, _|

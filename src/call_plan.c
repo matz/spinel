@@ -12441,6 +12441,41 @@ static int md_query_one_class(Compiler *c, int id, int r) {
   int ci = cplan_site_self_class(c, id, &cm);
   return cm && (cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE)) ? -1 : ci;
 }
+/* md_query_classes for each name of the program, where query id is on self in a class method that a class below may run:
+   the class that method is in and each below it, of the names each may hold (ver_names_of_class), name by name in the
+   record's order. *from: the first name not asked, where an ask moved the record. 0 for another site */
+static int md_query_self_classes(Compiler *c, int id, int r, const char *rn, CtClassFn fn, void *arg, int *from) {
+  const Scope *cm = NULL;
+  int ci = r < 0 || nt_kind(c->nt, r) == NK_SelfNode ? cplan_site_self_class(c, id, &cm) : -1, nd = 0, nn = 0, moved = 0;
+  if (ci < 0 || !cm || !(cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE))) return 0;
+  *from = -1;
+  if (call_target(c, id, ci, rn, CT_CMETHOD, NULL) >= 0) return 1;   /* (the program's own method of the query's name) */
+  ElabStamp st = elab_stamp(c);
+  while (elab_version_name(c, nn)) nn++;
+  const int *ds = comp_descendants(c, ci, &nd);
+  int *ks = sp_xmalloc(sizeof *ks * (size_t)(nd + 1)), *n = sp_xmalloc(sizeof *n * (size_t)(nd + 1));
+  int **ix = sp_xmalloc(sizeof *ix * (size_t)(nd + 1)), *at = sp_xcalloc((size_t)nn + 2, sizeof *at);
+  ks[0] = ci;
+  for (int j = 0; j < nd; j++) ks[j + 1] = ds[j];
+  for (int j = 0; j <= nd; j++) {
+    ix[j] = ver_names_of_class(c, ks[j], &n[j]);
+    for (int i = 0; i < n[j]; i++) at[ix[j][i] + 2]++;
+  }
+  for (int i = 2; i < nn + 2; i++) at[i] += at[i - 1];
+  int *of = sp_xmalloc(sizeof *of * (size_t)(at[nn + 1] + 1));   /* name i's classes: of[at[i]] up to of[at[i + 1]] */
+  for (int j = 0; j <= nd; j++) {
+    for (int i = 0; i < n[j]; i++) of[at[ix[j][i] + 1]++] = ks[j];
+    free(ix[j]);
+  }
+  for (int i = 0; i < nn && !moved; i++) {
+    const char *nm = at[i] < at[i + 1] ? elab_version_name(c, i) : NULL;
+    if (!nm || !ct_version_read(c, nm)) continue;
+    for (int j = at[i]; j < at[i + 1]; j++) fn(c, id, nm, of[j], 0, arg);
+    if (!elab_stamp_same(st, elab_stamp(c))) { *from = i + 1; moved = 1; }
+  }
+  free(ks); free(n); free(ix); free(at); free(of);
+  return 1;
+}
 /* A def a reopened Object gives a name some builtin's instances answer (puts, size): no call of the name takes an entry
    for one that has not run, as a call may be the builtin's, so its versions are not late (elab_method_late). A
    respond_to? of a name only the run knows, which may run ahead of the def, reads its history's cells for it
@@ -12570,6 +12605,7 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
       free(ix);
       if (!moved) return;
     }
+    else if (md_query_self_classes(c, id, r, rn, fn, arg, &from) && from < 0) return;
     for (int i = from; elab_version_name(c, i); i++) {
       const char *nm = elab_version_name(c, i);
       if (ct_version_read(c, nm)) md_query_classes(c, id, r, rn, nm, fn, arg);
@@ -41493,7 +41529,7 @@ static void ver_nested_edits(Compiler *c) {
     }
 }
 
-static int ver_cells_put(Compiler *c);
+static int ver_cells_put(Compiler *c, int marked);
 void ver_cells_write(Compiler *c) {
   ver_nested_edits(c);
   ver_forwarding_cells(c, 0);
@@ -41505,7 +41541,7 @@ void ver_cells_write(Compiler *c) {
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);
   ver_kernel_guards(c);
-  ver_cells_put(c);
+  ver_cells_put(c, 0);
   ver_memo_drop(c);   /* (the versions kept before the writes are asked again) */
 }
 /* (a word inside an expression's write of visibility cell `cell`, once per
@@ -42021,7 +42057,8 @@ static int guard_arm_versions(Compiler *c, const struct VerEntry *e, ElabVersion
   }
   return n;
 }
-static int ver_cells_put(Compiler *c) {
+/* marked: ver_presence_mark has marked each entry there is, and nothing has moved since */
+static int ver_cells_put(Compiler *c, int marked) {
   NodeTable *nt = (NodeTable *)c->nt;
   ElabVersion vs[VER_MAX_ARMS];
   VerWrite *w = NULL;
@@ -42033,7 +42070,10 @@ static int ver_cells_put(Compiler *c) {
   int *rms = NULL, nrm = ver_collect_body_removes(c, &rms);
   int *extra = NULL, nextra = 0, cextra = 0;
   int any = c->nver_entries || c->nver_guards || c->nver_vis_reads || nrm > 0;
-  if (any) ver_presence_mark(c);
+  if (any && (!marked || ver_check_on()) && ver_presence_mark(c) && marked) {
+    fprintf(stderr, "spinel: SP_VER_CHECK: a presence mark was missed where nothing had moved\n");
+    exit(1);
+  }
   int need_put = 0, has_twin = 0;
   for (int i = 0; i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
@@ -42475,7 +42515,9 @@ int ver_entries_demand(Compiler *c) {
   ver_entries_index(c);
   /* (the presence readers' marks, ver_presence_mark, ask the entries just made) */
   if (any || late) ver_memo_drop(c);
-  if (ver_cells_put(c) || taken || any || late || sum0 != ver_entries_sum(c) || scopes0 != c->nscopes ||
+  int still = !taken && !any && !late && !vis_marked && sum0 == ver_entries_sum(c) && scopes0 == c->nscopes &&
+              nodes0 == nt->count && ver0 == nt->version && edits0 == nt->edits;
+  if (ver_cells_put(c, still) || !still || sum0 != ver_entries_sum(c) || scopes0 != c->nscopes ||
       nodes0 != nt->count || ver0 != nt->version || edits0 != nt->edits)
     ver_memo_drop(c);   /* (the versions kept before the entries and the writes are asked again) */
   return any || late || new_guard || vis_marked;

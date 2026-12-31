@@ -2054,10 +2054,18 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   if ((!k && !boxed_recv) || nt_argv_has_splat(c->nt, argv, argc)) return 0;
   ConcatOperand *op = (ConcatOperand *)sp_xcalloc(argc ? argc : 1, sizeof *op);
   if (!op) { perror("calloc"); exit(1); }
-  /* (converted below, after the frozen check) */
   int source = argc == 1 ? ary_operand_source(c, argv[0]) : -1;
-  if (argc == 1) argv = &source;
-  if (!prepare_concat_operands(c, argv, argc, op)) { free(op); return 0; }
+  int wrapped = argc == 1 && source != argv[0];
+  if (wrapped) argv = &source;
+  /* Hold a runtime conversion for the boxed check after the frozen
+     guard. A method_missing adapter still needs its direct result
+     check to distinguish a nil answer from an absent conversion. */
+  if (wrapped && !cplan_type_made_to_ary(c, repr_array_operand(c, source).as_ty)) {
+    op[0].conv_mi = -1;
+    op[0].boxed = 1;
+    op[0].repr.as_ty = TY_POLY;
+  }
+  else if (!prepare_concat_operands(c, argv, argc, op)) { free(op); return 0; }
   int int_bulk = bulk && argc == 1 && rt == TY_INT_ARRAY && !op[0].boxed && op[0].conv_mi < 0 &&
                  op[0].repr.as_ty == rt;
   int single_length = argc == 1 && !op[0].boxed && op[0].conv_mi < 0 && !op[0].repr.may_nil;

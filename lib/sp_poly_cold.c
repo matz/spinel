@@ -24126,12 +24126,10 @@ sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v) {
   int cls = sp_poly_to_ary_cls(v);
   if (cls < 0) return v;
   SP_GC_ROOT_RBVAL(v);
+  /* Conversion can yield and the method can disappear while suspended. */
+  int present = sp_poly_cls_has_to_ary(cls);
   sp_RbVal a = sp_obj_to_ary_fn(v);
-  /* (nil from a #to_ary the class defines, which its probe answers true) */
-  if (sp_arr_res(a).tag == SP_TAG_NIL && sp_poly_cls_has_to_ary(cls)) {
-    const char *cn = sp_poly_class_name(v);
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives NilClass)", cn, cn));
-  }
+  if (present && sp_arr_res(a).tag == SP_TAG_NIL) sp_raise_to_ary_nil(v, 0);
   return sp_poly_ary_answer(v, a);
 }
 sp_RbVal sp_poly_ary_arg_ck(sp_RbVal v) { v = sp_arr_res(v);

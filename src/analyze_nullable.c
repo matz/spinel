@@ -3628,32 +3628,42 @@ static void nn_cond(Compiler *c, int id, const NNF *in, NNF *t, NNF *e, int ctx)
     }
     return;
   }
-  if (k == NK_ParenthesesNode) {
-    int b = nt_ref(nt, id, "body");
-    int n = 0; const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
-    if (st && n == 1) { nn_cond(c, st[0], in, t, e, ctx); return; }
-  }
+  int unwrapped = nt_paren_single(nt, id);
+  if (unwrapped != id) { nn_cond(c, unwrapped, in, t, e, ctx); return; }
   if (k == NK_CallNode && nt_ref(nt, id, "block") < 0) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     int ca = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-    if (nm && recv >= 0 && ca < 0 && sp_streq(nm, "!")) {
+    if (nm && recv >= 0 && ca < 0 && !nt_safe_nav(nt, id) && sp_streq(nm, "!") &&
+        !an_nil_pred_reopened(c, "!")) {
       nn_cond(c, recv, in, e, t, ctx);
       if (nn_test_runs_code(c, id)) {
         nn_call_kill(t, ctx, 0); nn_call_kill(e, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0);
       }
       return;
     }
-    /* `x.nil?`, `x == nil`, `x != nil` on a local */
-    int nilcmp = nm && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-                 ((ca < 0 && sp_streq(nm, "nil?")) ||
-                  (an == 1 && nt_kind(nt, av[0]) == NK_NilNode && (is_eq_or_ne(nm))));
-    if (nilcmp) {
-      *t = *in; nn_visit(c, recv, t, ctx);
-      if (nn_test_runs_code(c, id)) { nn_call_kill(t, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0); }
+    /* `x.nil?`, `x == nil`, `x != nil`, `nil == x`, `nil != x`, `x.is_a?(K)` */
+    int var = -1;
+    int pol = an_nil_test_atom(c, id, 0, &var);
+    if (pol != 0) {
+      *t = *in;
+      nn_visit(c, recv, t, ctx);
+      int amark = nn_nlog;
+      for (int i = 0; i < an; i++) nn_visit(c, av[i], t, ctx);
+      LocalVar *vl = nn_local_of(c, var);
+      if (var == recv || nt_paren_single(nt, recv) == var) {
+        int vk = nn_var(vl);
+        for (int i = amark; vl && i < nn_nlog; i++)
+          if ((nn_log[i].kind == NN_LOG_VAR && nn_log[i].lv == vl) ||
+              (nn_log[i].kind == NN_LOG_CALL && vk >= 0 && nn_exposed(vk, ctx)))
+            vl = NULL;
+      }
       *e = *t;
-      nn_add(sp_streq(nm, "!=") ? t : e, nn_local_of(c, recv));
+      if (vl) nn_add(pol > 0 ? t : e, vl);
+      if (nn_test_runs_code(c, id)) {
+        nn_call_kill(t, ctx, 0); nn_call_kill(e, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0);
+      }
       return;
     }
     NNRel r;
@@ -3675,6 +3685,12 @@ static void nn_cond(Compiler *c, int id, const NNF *in, NNF *t, NNF *e, int ctx)
     nn_add(t, lv);
     int kv = nn_var(lv);
     if (kv >= 0) for (int i = 0; i < nn_vars[kv].ncorr; i++) nn_add(t, nn_vars[kv].corr[i]);
+    return;
+  }
+  if (k == NK_LocalVariableWriteNode) {
+    *t = *in; nn_visit(c, id, t, ctx);
+    *e = *t;
+    nn_add(t, nn_local_of(c, id));
     return;
   }
   *t = *in; nn_visit(c, id, t, ctx);

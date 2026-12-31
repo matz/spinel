@@ -2267,7 +2267,9 @@ const char *const_node_errno_name(Compiler *c, int v) {
   if (strlen(pnm) + 2 + strlen(leaf) >= sizeof q) return NULL;
   snprintf(q, sizeof q, "%s::%s", pnm, leaf);
   int r = errno_row(q);
-  if (r < 0) return NULL;
+  /* A write to the leaf can replace the builtin exception with a value
+     whose class is unknown. The static errno table cannot resolve it. */
+  if (r < 0 || program_writes_const_in(c, pnm, leaf)) return NULL;
   const char *pkey = const_key_at(c, par);
   int pref = const_node_class_ref(c, par);
   int shadowed = (pref >= 0 && (comp_class_in_namespace(c, pref) || !sp_streq(c->classes[pref].name, pnm))) ||

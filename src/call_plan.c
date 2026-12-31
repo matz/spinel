@@ -30224,6 +30224,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     return;
   }
   if (k != NK_CallNode) return;
+  /* (mark_warn_uplevel found a run-time warn(uplevel:) in a frame it cannot follow) */
+  if (nt_int(c->nt, id, "warn_upl_dyn", 0) < 0) {
+    cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE,
+                     "warn(uplevel:) in a lambda, a class body, a block given to another method or a yielding method", buf, cap);
+    return;
+  }
   /* (an eval of a run-time String is built, to raise where it runs: emit_text_eval_hole) */
   if (!defer_refusals_at(c, id) && cplan_runtime_text_eval(c, id)) return;
   const char *what = NULL;

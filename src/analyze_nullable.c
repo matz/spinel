@@ -503,6 +503,12 @@ static LocalVar *nullable_elem_local(Compiler *c, int at, const char *nm) {
   return (ty_is_num_array(lv->type)) ? lv : NULL;
 }
 
+static LocalVar *elem_global(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  const char *rn = name ? comp_resolve_gvar(c, name + 1) : NULL;
+  return rn ? comp_gvar(c, rn) : NULL;
+}
+
 /* An array method whose result elements are the receiver's own, so element
    nilability passes straight through it. `compact` is deliberately absent: it
    is what REMOVES the nils. */
@@ -1265,6 +1271,10 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
       r |= elem_slots_d(c, nt_ref(nt, recv, "value"), tail, depth + 1, fn, ud);
     return r;
   }
+  if (nt_kind(nt, recv) == NK_GlobalVariableReadNode) {
+    LocalVar *g = elem_global(c, recv);
+    return g && ty_is_num_array(g->type) ? fn(c, &g->nullable_int_elem, recv, tail, ud) : 0;
+  }
   /* a builtin iterator that answers its block's value (`a.then { |x| x }`)
      or its memo (`each_with_object(b) { }`, `inject(b) { }`): the array is
      the block's tail's, or the argument's */
@@ -1504,6 +1514,10 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
     const char *n = nt_str(nt, v, "name");
     LocalVar *lv = n && s ? scope_local(s, n) : NULL;
     return (lv && (lv->nullable_int_elem & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_GlobalVariableReadNode) {
+    LocalVar *g = elem_global(c, v);
+    return (g && (g->nullable_int_elem & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
   }
   if (k == NK_InstanceVariableReadNode) {
     ClassInfo *ci = NULL;
@@ -8016,7 +8030,7 @@ static int nn_class_marks(const ClassInfo *ci) {
 }
 static int nn_gvar_marks(const Compiler *c) {
   int n = 0;
-  for (int i = 0; i < c->ngvars; i++) n += c->gvars[i].nullable_int ? 1 : 0;
+  for (int i = 0; i < c->ngvars; i++) n += (c->gvars[i].nullable_int ? 1 : 0) + c->gvars[i].nullable_int_elem;
   return n;
 }
 static void nn_marks_take(Compiler *c, NnMarkSig *g) {
@@ -8239,9 +8253,13 @@ static int mark_nullable_returns_and_writes(Compiler *c, NnMarkSig *sig) {
      printed NaN) wherever $g was read. */
   NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, id) {
     int v = nt_ref(nt, id, "value");
-    const char *gn = nt_str(nt, id, "name");
-    const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
-    LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
+    LocalVar *g = elem_global(c, id);
+    if (v >= 0 && g && ty_is_num_array(g->type)) {
+      if (g->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(g->nullable_int_elem));
+      if (!(g->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { g->nullable_int_elem |= NIE_REACH; changed = 1; }
+      if (!(g->nullable_int_elem & NIE_MARKED) && nullable_int_elem_expr(c, v)) { g->nullable_int_elem |= NIE_MARKED; changed = 1; }
+      continue;
+    }
     if (v < 0 || !nn_lv_wants_mark(g, 0)) continue;
     if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) {
       g->nullable_int = 1; comp_touch_global(); sig->gv = nn_gvar_marks(c); changed = 1;

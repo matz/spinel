@@ -695,6 +695,10 @@ int sp_cext_integer_pack(sp_RbVal v, void *words, size_t total, int twos) {
   return over ? sign * 2 : sign;
 }
 #ifdef SP_CEXT
+const char *sp_cext_encoding_name(sp_RbVal value) {
+  int isstr;
+  return sp_enc_compat_name(value, &isstr);
+}
 /* rb_sym2str uses the generated unit's frozen Symbol-name handle. */
 sp_RbVal sp_cext_sym2str(sp_sym s) {
   return sp_box_obj(sp_cext_sym_name_handle(s), SP_BUILTIN_STRBUF);

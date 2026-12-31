@@ -841,6 +841,13 @@ int elem_block_params(Compiler *c, int call, int *recv_out) {
   return rn == 1 || !both ? 1 : 2;
 }
 
+static int splat_elem_nilable(Compiler *c, VoWalk *w, int v, int depth) {
+  if (nt_kind(c->nt, v) != NK_SplatNode) return 0;
+  int e = nt_ref(c->nt, v, "expression");
+  if (e < 0 || !ty_is_array(infer_type(c, e))) return 0;
+  return w ? vo_walk_node(w, e, depth + 1) : nullable_int_elem_expr_at(c, e, depth + 1);
+}
+
 /* What array mutation `call` (`<<`, push, append, unshift, prepend,
    insert, `[]=`, fill, concat) stores: -1 when it is none of them, 1 when
    it can leave a nil gap, else 0. Both writes store the operands in
@@ -918,7 +925,7 @@ static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth)
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
   for (int k = from; k < to; k++) {
     int hit = elems ? (w ? vo_walk_node(w, av[k], depth + 1) : nullable_int_elem_expr_at(c, av[k], depth + 1))
-                    : nullable_int_value(c, av[k]);
+                    : nullable_int_value(c, av[k]) || splat_elem_nilable(c, w, av[k], depth);
     if (hit) return 1;
   }
   return 0;
@@ -938,7 +945,8 @@ static int nullable_elem_gap_shown(Compiler *c, int call) {
   int ca = nt_ref(nt, call, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
   for (int k = from; k < to; k++)
-    if (elems ? nullable_int_elem_expr_at(c, av[k], 1) : nullable_int_value(c, av[k])) return 1;
+    if (elems ? nullable_int_elem_expr_at(c, av[k], 1)
+              : nullable_int_value(c, av[k]) || splat_elem_nilable(c, NULL, av[k], 0)) return 1;
   return 0;
 }
 
@@ -1541,7 +1549,8 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
   NodeKind k = nt_kind(nt, v);
   if (k == NK_ArrayNode) {
     int en = 0; const int *els = nt_arr(nt, v, "elements", &en);
-    for (int i = 0; els && i < en; i++) if (nullable_int_value(c, els[i])) return VO_STOP_1;
+    for (int i = 0; els && i < en; i++)
+      if (nullable_int_value(c, els[i]) || splat_elem_nilable(c, w, els[i], depth)) return VO_STOP_1;
     return VO_STOP_0;
   }
   if (k == NK_LocalVariableReadNode) {

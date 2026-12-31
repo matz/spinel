@@ -538,8 +538,9 @@ typedef struct {
 } FxSide;
 
 /* The side table is a list of chunks of FX_SIDE_CHUNK records, so that a
-   record never moves when the table grows. */
-#define FX_SIDE_BITS 16
+   record never moves when the table grows. The first access to a record
+   allocates the chunk containing it. */
+#define FX_SIDE_BITS 5
 #define FX_SIDE_CHUNK ((uint32_t)1 << FX_SIDE_BITS)
 
 typedef struct {
@@ -558,8 +559,8 @@ typedef struct {
   uint32_t node_ids;     /* the last node id of all parses: each parse
                             continues the count of the one before */
   FxSide **side;         /* the side table: chunk i holds the records of the
-                            node ids from i << FX_SIDE_BITS */
-  uint32_t side_chunks;
+                            node ids from i << FX_SIDE_BITS, or is NULL */
+  uint32_t side_chunks;  /* the length of side */
   FxClass **classes;   /* Fluxpinel classes; classes[i] has cls_id FX_CLS_BASE + i */
   int nclasses, classes_cap;
   FxClass **builtins;  /* builtin classes made so far */
@@ -673,12 +674,15 @@ static void fx_park_restore(const FxPark *p) {
 }
 
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
+static FxSide *fx_side_chunk(uint32_t i);
 
 /* The record of the node n in the side table. */
 static inline FxSide *fx_side(const pm_node_t *n) {
   uint32_t id = n->node_id;
   if (__builtin_expect(id == 0 || id > L.node_ids, 0)) fx_side_broken(id);
-  return &L.side[id >> FX_SIDE_BITS][id & (FX_SIDE_CHUNK - 1)];
+  FxSide *chunk = L.side[id >> FX_SIDE_BITS];
+  if (__builtin_expect(!chunk, 0)) chunk = fx_side_chunk(id >> FX_SIDE_BITS);
+  return &chunk[id & (FX_SIDE_CHUNK - 1)];
 }
 
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);

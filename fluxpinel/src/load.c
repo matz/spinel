@@ -285,14 +285,23 @@ static void fx_side_broken(uint32_t id) {
   _exit(2);
 }
 
-/* Grows the side table to hold the node ids up to last. A new chunk is
-   all zero: no record keeps a field yet. */
+/* Grows the side table to hold the node ids up to last. */
 static void fx_side_grow(uint32_t last) {
   uint32_t need = (last >> FX_SIDE_BITS) + 1;
   if (need <= L.side_chunks) return;
-  L.side = realloc(L.side, sizeof *L.side * need);
-  for (uint32_t i = L.side_chunks; i < need; i++) L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
-  L.side_chunks = need;
+  uint32_t cap = L.side_chunks + L.side_chunks / 4;
+  if (cap < need) cap = need;
+  L.side = realloc(L.side, sizeof *L.side * cap);
+  if (!L.side) sp_oom_die();
+  memset(L.side + L.side_chunks, 0, sizeof *L.side * (cap - L.side_chunks));
+  L.side_chunks = cap;
+}
+
+/* Unused records start at zero. */
+static __attribute__((noinline)) FxSide *fx_side_chunk(uint32_t i) {
+  L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
+  if (!L.side[i]) sp_oom_die();
+  return L.side[i];
 }
 
 /* ---- the message of a SyntaxError, as prism's formatter writes it for CRuby

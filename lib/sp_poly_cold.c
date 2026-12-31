@@ -3296,7 +3296,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
   }
   if (sp_bsub_dup_hook && v.tag == SP_TAG_OBJ && v.v.p) {
     sp_bool handled = FALSE;
-    sp_RbVal r = sp_bsub_dup_hook(v, keep_frozen, &handled);
+    sp_RbVal r = sp_bsub_dup_hook(v, clone, &handled);
     if (handled) return r;
   }
   if (v.tag == SP_TAG_OBJ && v.v.p &&

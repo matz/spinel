@@ -25023,24 +25023,31 @@ static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
    subclass instance held in a boxed value (#7449). The box is its Array's,
    which the runtime's dup would copy as a plain Array; the class its scan
    names (sp_bsub_cls_of) makes its own copy (sp_X__dup), then runs that
-   class's copy hook (user_init_copy_scope), as a typed dup does. */
+   class's copy hook (user_init_copy_scope), as a typed dup does. clone: 0
+   for a dup, 1 for a clone, 2 and 3 for one with freeze: true and false
+   (the caller freezes the copy of a 2). */
 static void emit_arysub_dup_dispatch(Compiler *c, Buf *b) {
-  buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int keep_frozen, sp_bool *handled) {\n"
+  buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int clone, sp_bool *handled) {\n"
               "  switch (sp_bsub_cls_of(v)) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].ary_root <= 0) continue;
     const char *cn = c->classes[k].c_name;
     int container = comp_ary_is_array_proper(c, k) || comp_ary_is_hash(c, k);
     int defcls, dup = container && user_init_copy_scope(c, k, 0, &defcls) >= 0;
-    int clone = container && user_init_copy_scope(c, k, 1, &defcls) >= 0;
+    int clone = user_init_copy_scope(c, k, 1, &defcls) >= 0;
     buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; SP_GC_ROOT(o);\n"
-                  "      sp_%s *d = (sp_%s *)sp_%s__dup(o, keep_frozen ? %d : %d); SP_GC_ROOT(d);\n",
-               k, cn, cn, cn, cn, cn, clone ? -1 : 1, dup ? -1 : 0);
+                  "      sp_%s *d = (sp_%s *)sp_%s__dup(o, ",
+               k, cn, cn, cn, cn, cn);
+    /* (frozen once the hook has written the copy) */
+    if (clone) buf_printf(b, "clone ? %d : %d); SP_GC_ROOT(d);\n", container ? -1 : 0, dup ? -1 : 0);
+    else buf_printf(b, "%s); SP_GC_ROOT(d);\n", dup ? "clone == 1 ? 1 : clone ? 0 : -1" : "clone == 1");
     Buf t; memset(&t, 0, sizeof t);
-    if (emit_user_init_copy_calls(c, k, "keep_frozen", "d", "v", "o", &t)) buf_printf(b, "      %s\n", t.p);
-    if (clone) buf_puts(b, comp_ary_is_hash(c, k)
-      ? "      if (keep_frozen && sp_gc_is_frozen(o)) sp_gc_freeze(d);\n"
-      : "      if (keep_frozen && o->ary.frozen) d->ary.frozen = 1;\n");
+    if (emit_user_init_copy_calls(c, k, "clone", "d", "v", "o", &t)) buf_printf(b, "      %s\n", t.p);
+    if (clone) {
+      buf_puts(b, "      ");
+      emit_arysub_copy_freeze(c, k, "clone == 1", "o", "d", b);
+      buf_puts(b, "\n");
+    }
     free(t.p);
     buf_puts(b, "      sp_RbVal r = v; r.v.p = d; *handled = TRUE; return r;\n    }\n");
   }
@@ -26897,7 +26904,7 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone);\n");
   if (f->arysub)
-    buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int keep_frozen, sp_bool *handled);\n");
+    buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int clone, sp_bool *handled);\n");
   if (g_cgp.needs_class_machinery)
     buf_puts(b, "static int sp_poly_is_a(sp_RbVal obj, sp_Class klass);\n");
   if (f->reopens_cv_builtin)

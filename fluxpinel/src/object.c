@@ -2005,7 +2005,7 @@ static const FxEntry *fx_super_start(const FxClass *c, const FxMethod *m, const 
    two times, each time with the next entries after it. From a method of a
    refinement, super starts at the refined class itself. *found is the
    entry of the answer. */
-static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+static SP_NOINLINE FxMethod *fx_find_super_slow(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
   const FxEntry *e = fx_super_start(c, m, at, gen);
   /* under the name the method was written with: an alias and a copy of
@@ -2032,6 +2032,34 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
     if (c->attached && !fx_entry_meta(e) && fx_builtin_class_has(e->mod, name)) return NULL;
   }
   return NULL;
+}
+
+/* A module can occur twice in a chain. The starting entry and the
+   generation of the call distinguish the two searches. */
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                               const FxEntry **found) {
+  static struct {
+    const FxClass *c;
+    const FxMethod *m;
+    const FxEntry *at, *found;
+    FxMethod *answer;
+    unsigned call_gen, lookup_gen;
+  } cache[512];
+  size_t i = ((uintptr_t)c >> 4 ^ (uintptr_t)m >> 5 ^ (uintptr_t)at >> 4) & (sizeof cache / sizeof *cache - 1);
+  if (cache[i].lookup_gen != fx_methods_gen || cache[i].c != c || cache[i].m != m ||
+      cache[i].at != at || cache[i].call_gen != gen) {
+    const FxEntry *entry = NULL;
+    FxMethod *answer = fx_find_super_slow(c, m, at, gen, &entry);
+    cache[i].c = c;
+    cache[i].m = m;
+    cache[i].at = at;
+    cache[i].call_gen = gen;
+    cache[i].answer = answer;
+    cache[i].found = entry;
+    cache[i].lookup_gen = fx_methods_gen;
+  }
+  *found = cache[i].found;
+  return cache[i].answer;
 }
 
 static int fx_is_a(sp_RbVal v, const FxClass *k) {

@@ -89923,6 +89923,8 @@ static int oreu_seen(const NodeTable *nt) {
     NT_FOREACH_KIND(nt, kinds[k], id) {
       if (nt_int(nt, id, "node_bi", 0)) continue;   /* (not a builtin's own code) */
       const char *nm = nt_str(nt, id, kinds[k] == NK_SymbolNode ? "value" : "name");
+      int an = 0;
+      if (!k && is_method_defined_query(nm ? nm : "") && nt_call_args(nt, id, &an) && an == 1) continue;   /* (yes with either) */
       if (nm && (is_method_list(nm) || is_method_defined_query(nm) || is_method_object_maker(nm) || str_in(nm, names))) return 1;
     }
   return 0;

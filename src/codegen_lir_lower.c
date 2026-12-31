@@ -1,11 +1,12 @@
-/* lir_lower.c -- lower a Spinel method's body to typed LIR steps and print to C.
+/* codegen_lir_lower.c -- lower a Spinel method's body to typed LIR steps and print to C.
 
    Every Ruby semantic decision comes from Layer 1 plans (call_plan.h, repr.h,
-   builtin_ops.h, poll_plan.h, holder.h, codegen_internal.h). What a plan
+   builtin_ops.h, poll_plan.h, holder.h). The adapter also uses codegen
+   helpers for C types, signatures, and source locations. What a plan
    answers with more than Step 1's 17 ops can express refuses the whole method
    before emitting a byte or mutating any table, so the legacy emitter writes
    it unchanged. No raw Ruby method-name string comparisons live here. */
-#include "lir_lower.h"
+#include "codegen_lir_lower.h"
 #include "lir.h"
 #include "call_plan.h"
 #include "builtin_ops.h"
@@ -867,7 +868,7 @@ static void lower_broken(const Lowering *l, const char *what) {
   exit(1);
 }
 
-/* See lir_lower.h. */
+/* See codegen_lir_lower.h. */
 int lir_emit_method(Compiler *c, Scope *s, int in_root_context, Buf *out) {
   Lowering l = {
     .c = c,

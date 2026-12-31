@@ -192,7 +192,7 @@ lir-unit-test: build/lir-unit-test
 gate-props: lir-unit-test
 
 # Architectural boundary checks for LIR (#20000): core air gap, zero Ruby
-# method-name string compares in lir_lower.c, zero LIR-only Layer 1 decisions,
+# method-name string compares in codegen_lir_lower.c, zero LIR-only Layer 1 decisions,
 # and monotonic C-text rewrite pass ceiling.
 .PHONY: lir-boundaries-check
 lir-boundaries-check:

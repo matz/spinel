@@ -46,7 +46,7 @@ def write_fixture(dir, codegen_c:, call_plan_c:, lir_lower_c:, call_plan_h: "int
   end
   File.binwrite(File.join(dir, "src/call_plan.c"), call_plan_c)
   File.binwrite(File.join(dir, "src/codegen.c"), codegen_c)
-  File.binwrite(File.join(dir, "src/lir_lower.c"), lir_lower_c)
+  File.binwrite(File.join(dir, "src/codegen_lir_lower.c"), lir_lower_c)
   File.binwrite(File.join(dir, "tools/arch_kpi.baseline"), "cg_text_passes #{cg_text_passes}\n")
 end
 
@@ -154,7 +154,7 @@ Dir.mktmpdir("spinel-lir-boundaries-") do |dir|
   )
   _, err, st = run_check("--root", dir)
   ok(!st.success? && err.include?("no-lir-only-decision: `review_lir_only`"),
-     "rejects grouped-decl, split-signature, attributed, self-recursive, and multi-item-line definitions when called only from lir_lower.c (#{err})")
+     "rejects grouped-decl, split-signature, attributed, self-recursive, and multi-item-line definitions when called only from codegen_lir_lower.c (#{err})")
 
   # Negative fixture 2: nonmatching-name and local-alias Buf* rewrite passes must fail.
   write_fixture(
@@ -194,7 +194,7 @@ Dir.mktmpdir("spinel-lir-boundaries-") do |dir|
   ok(!st.success? && err.include?("parse-error: src/codegen.c:"),
      "rejects unbalanced conditional brace layout in src/codegen.c (#{err})")
 
-  # Negative fixture 4: missing Layer 1 header, src/codegen.c, or src/lir_lower.c fails cleanly.
+  # Negative fixture 4: missing Layer 1 header, src/codegen.c, or src/codegen_lir_lower.c fails cleanly.
   write_fixture(
     dir,
     codegen_c: "static int use_legacy(int x) { return review_lir_only(x); }\n",
@@ -212,10 +212,10 @@ Dir.mktmpdir("spinel-lir-boundaries-") do |dir|
   ok(!st.success? && err.include?("text-pass-ceiling: missing src/codegen.c"),
      "fails cleanly when src/codegen.c is missing (#{err})")
 
-  FileUtils.rm_f(File.join(dir, "src/lir_lower.c"))
+  FileUtils.rm_f(File.join(dir, "src/codegen_lir_lower.c"))
   _, err, st = run_check("--root", dir)
-  ok(!st.success? && err.include?("no-name-match: missing src/lir_lower.c"),
-     "fails cleanly when src/lir_lower.c is missing (#{err})")
+  ok(!st.success? && err.include?("no-name-match: missing src/codegen_lir_lower.c"),
+     "fails cleanly when src/codegen_lir_lower.c is missing (#{err})")
 end
 
 exit($failed ? 1 : 0)

@@ -2,7 +2,7 @@
 #include <ctype.h>
 #include "codegen_internal.h"
 #include "order_plan.h"
-#include "lir_lower.h"
+#include "codegen_lir_lower.h"
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "implied_calls.h"

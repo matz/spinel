@@ -526,7 +526,7 @@ SPINEL_MEMBERS = \
 	implied_calls \
 	lir \
 	lir_emit \
-	lir_lower \
+	codegen_lir_lower \
 	lir_plan \
 	main \
 	method_table_check \

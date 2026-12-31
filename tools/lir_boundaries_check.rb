@@ -6,11 +6,11 @@
 #      src/lir_emit.c #include only standard C headers and the compiler-free
 #      support headers (lir*.h, sp_buf.h, sp_xalloc.h) -- never compiler.h,
 #      types.h, node_table.h, call_plan.h, repr.h, holder.h, builtin_ops.h, etc.
-#   2. No Ruby method-name string comparisons in src/lir_lower.c: every Ruby
+#   2. No Ruby method-name string comparisons in src/codegen_lir_lower.c: every Ruby
 #      semantic classification comes from Layer 1 plans via enums/predicates.
 #   3. No LIR-only Layer 1 decisions: every function declared at top level in
-#      Layer 1 headers that src/lir_lower.c calls must also have at least one
-#      legacy call site outside src/lir_lower.c (excluding its own definition
+#      Layer 1 headers that src/codegen_lir_lower.c calls must also have at least one
+#      legacy call site outside src/codegen_lir_lower.c (excluding its own definition
 #      and any forward declarations).
 #   4. Monotonic C-text rewrite pass ceiling: post-emission Buf* text rewrite
 #      pass definitions in src/codegen.c may only decrease (ceiling read from
@@ -86,19 +86,19 @@ CORE_FILES.each do |rel|
   end
 end
 
-# ---- 2. No Ruby method-name string comparisons in src/lir_lower.c ----
-lower_path = File.join(root, "src/lir_lower.c")
+# ---- 2. No Ruby method-name string comparisons in src/codegen_lir_lower.c ----
+lower_path = File.join(root, "src/codegen_lir_lower.c")
 if File.exist?(lower_path)
   lower_stripped = strip_c(splice_c(File.binread(lower_path)))
 else
-  errors << "no-name-match: missing src/lir_lower.c"
+  errors << "no-name-match: missing src/codegen_lir_lower.c"
   lower_stripped = ""
 end
 
 FORBIDDEN_LOWER_CALLS = /\b(?:sp_streq|sp_str_eq|strcmp|strncmp|memcmp|strcasecmp|strncasecmp|nt_name_is[23]?|nt_name_has)\s*\(/
 lower_stripped.each_line.with_index(1) do |line, lineno|
   if line =~ FORBIDDEN_LOWER_CALLS
-    errors << "no-name-match: src/lir_lower.c:#{lineno}: raw string/name comparison (`#{Regexp.last_match(0).strip}`)"
+    errors << "no-name-match: src/codegen_lir_lower.c:#{lineno}: raw string/name comparison (`#{Regexp.last_match(0).strip}`)"
   end
 end
 
@@ -155,7 +155,7 @@ l1_called_by_lir = lower_called.select { |fn| l1_decls.key?(fn) }.sort
 other_c = {}
 Dir[File.join(root, "src/*.c")].sort.each do |p|
   rel = "src/#{File.basename(p)}"
-  next if rel.start_with?("src/lir")
+  next if rel.start_with?("src/lir", "src/codegen_lir")
   other_c[rel] = strip_c(splice_c(File.binread(p)))
 end
 
@@ -166,7 +166,7 @@ end
 header_inlines = [] # [[wrapper_name, body], ...]
 Dir[File.join(root, "src/*.h")].sort.each do |p|
   rel = "src/#{File.basename(p)}"
-  next if rel.start_with?("src/lir")
+  next if rel.start_with?("src/lir", "src/codegen_lir")
   src = strip_c(splice_c(File.binread(p)))
   begin
     each_top_level_c_unit(src) do |kind, header, body, _range|
@@ -263,7 +263,7 @@ end
 
 l1_called_by_lir.each do |fn|
   unless has_legacy_caller.call(fn)
-    errors << "no-lir-only-decision: `#{fn}` (declared in #{l1_decls[fn]}) has no legacy caller outside src/lir_lower.c"
+    errors << "no-lir-only-decision: `#{fn}` (declared in #{l1_decls[fn]}) has no legacy caller outside src/codegen_lir_lower.c"
   end
 end
 
@@ -294,7 +294,7 @@ elsif !parse_failed["src/codegen.c"]
 end
 
 if errors.empty?
-  puts "lir-boundaries-check: pass (air-gap clean, 0 name compares in lir_lower.c, #{l1_called_by_lir.size} shared Layer 1 queries, #{passes.size}/#{max_text_passes} text passes)"
+  puts "lir-boundaries-check: pass (air-gap clean, 0 name compares in codegen_lir_lower.c, #{l1_called_by_lir.size} shared Layer 1 queries, #{passes.size}/#{max_text_passes} text passes)"
   exit 0
 else
   errors.each { |e| warn "lir-boundaries-check: FAIL #{e}" }

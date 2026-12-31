@@ -1,0 +1,95 @@
+1
+[Object, 0, 2, nil]
+[Object, 1, 3, 4]
+[7, 1]
+wrong number of arguments (given 0, expected 1)
+:get
+1
+:class
+1
+8
+[:a, 5]
+3
+4
+tried to create Proc object without a block
+tried to create Proc object without a block
+:plain
+mine
+mine
+[1, "2", 3]
+[[1, 2], 5, []]
+["s", :t, [2.5]]
+[:a, nil, "c"]
+[:a, nil, "c"]
+"given"
+"none"
+"none"
+"boxed"
+"shown"
+none
+"none"
+:eq
+6
+5
+"class"
+"class"
+5
+true
+true
+"none"
+9
+true
+false
+"class"
+"given"
+["c", 1]
+["c", 7]
+["c", 1]
+["c", 7]
+["c", 1]
+true
+["c", 1]
+"7"
+"0"
+[1, 7]
+[1, 0]
+:a
+:same
+FrozenError
+:a
+:a
+FrozenError
+:a
+:one
+:two
+:a
+:b
+:a
+:b
+:class
+:only
+:a
+:class
+:b
+:class
+2
+3
+3
+3
+2.5
+TypeError
+false
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+true
+"wrong number of arguments (given 1, expected 0)"
+[[1], {k: 2}]
+[{k: 2}, [1]]
+"k1"
+wrong argument type NilClass (expected Proc/Method/UnboundMethod)
+:one
+wrong argument type Integer (expected Proc/Method/UnboundMethod)
+:two
+wrong argument type NilClass (expected Proc/Method/UnboundMethod)
+:two
+wrong argument type NilClass (expected Proc/Method/UnboundMethod)

@@ -6888,6 +6888,19 @@ static int emit_proc_of_block_arg(Compiler *c, int _blk, Buf *b) {
                   " _t%d; })", tp, _rp ? _rp : "NULL", tp, tp);
     return 1;
   }
+  /* (one given to define_singleton_method may be nil: a variable written under a condition, `x&.method(:m)`) */
+  TyKind _ft = _fwd >= 0 && nt_int(c->nt, _blk, "dsp_blk", 0) ? repr_as_ty(c, _fwd) : TY_UNKNOWN;
+  if (_ft == TY_PROC || _ft == TY_METHOD || _ft == TY_CURRY) {
+    int tv = ++g_tmp, tp = ++g_tmp;
+    buf_printf(b, "({ sp_%s *_t%d = ", _ft == TY_METHOD ? "BoundMethod" : _ft == TY_CURRY ? "Curry" : "Proc", tv);
+    emit_expr(c, _fwd, b);
+    buf_printf(b, "; sp_Proc *_t%d = _t%d", tp, tv);
+    if (_ft != TY_PROC) buf_printf(b, " ? sp_%s_to_proc(_t%d) : NULL", _ft == TY_METHOD ? "method" : "curry", tv);
+    buf_printf(b, "; if (!_t%d)"
+                  " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
+                  " _t%d; })", tp, tp);
+    return 1;
+  }
   if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
   /* a Method or a curry converts as `&m` does, to the lambda its
      to_proc answers (a fresh literal here yielded to no block: nil) */

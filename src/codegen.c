@@ -7169,11 +7169,11 @@ static int sg_parent_answers_as_object(Compiler *c, int par, const char *n) {
    parent is par, as a C expression over self and s's parameters, into out;
    0 when it is not one this can answer (then the override answers from the
    object's creation). */
-static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
+static int sg_object_default_of(Compiler *c, Scope *s, int par, int star, Buf *out) {
   const char *n = s->name;
   /* (boxed as the parent's own, not as what the object may become: sp_sg_box_obj) */
   const char *bx = c->classes[s->class_id].sg_self == 2 ? "(sp_box_obj)" : "sp_box_obj";
-  int poly = s->ret == TY_POLY, none = s->nparams == 0, rec = c->classes[par].is_struct || c->classes[par].is_data;
+  int poly = s->ret == TY_POLY, none = s->nparams == 0 || star, rec = c->classes[par].is_struct || c->classes[par].is_data;
   const char *bo = poly ? "sp_box_bool(" : "", *bc = poly ? ")" : "";
   if (none && (poly || s->ret == TY_STRING) && (sp_streq(n, "inspect") || sp_streq(n, "to_s"))) {
     /* the boxed dispatch on the parent's id renders it as the parent does */
@@ -7196,29 +7196,60 @@ static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
     buf_printf(out, "%s0%s", bo, bc);
     return 1;
   }
-  if (s->nparams == 1 && s->pnames[0] && s->rest_idx != 0 && is_eq_or_eqq_name(n)) {
+  if ((star || (s->nparams == 1 && s->rest_idx != 0)) && s->pnames[0] && is_eq_or_eqq_name(n)) {
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";
     if (!a) return 0;
-    char an[SP_NAMES_BUF]; sg_param_cname(c, s, 0, an, sizeof an);
+    char an[SP_NAMES_BUF + 32]; sg_param_cname(c, s, 0, an, SP_NAMES_BUF);
+    if (star) {
+      char el[sizeof an];
+      snprintf(el, sizeof el, "sp_PolyArray_get_m(%.*s, 0LL)", SP_NAMES_BUF, an);
+      memcpy(an, el, sizeof an);
+    }
     if (rec) {   /* a Struct or a Data compares its members */
       if (!sp_streq(n, "==") && !sp_streq(n, "!=")) return 0;
       buf_printf(out, "%s%ssp_poly_eq(sp_box_obj((void *)self, %d), ", bo, neg, par);
-      emit_boxed_repr(c, repr_of_slot(c, a), an, out);
+      if (star) buf_puts(out, an);
+      else emit_boxed_repr(c, repr_of_slot(c, a), an, out);
       buf_printf(out, ")%s", bc);
       return 1;
     }
     /* identity, as Object compares */
     buf_puts(out, bo);
-    if (comp_ty_value_obj(c, a->type)) buf_printf(out, "%s0", neg);
-    else if (ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an);
-    else if (a->type == TY_POLY)
+    if (!star && comp_ty_value_obj(c, a->type)) buf_printf(out, "%s0", neg);
+    else if (!star && ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an);
+    else if (star || a->type == TY_POLY)
       buf_printf(out, "%s(%s.tag == SP_TAG_OBJ && %s.v.p == (void *)self)", neg, an, an);
     else buf_printf(out, "%s0", neg);
     buf_puts(out, bc);
     return 1;
   }
   return 0;
+}
+
+/* ...of an s made of a Proc value, whose parameters are `*a, **k`, too: the rest has the call's arguments, as many as
+   Object's takes, where the keywords are one */
+static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
+  int star = s->def_node >= 0 && nt_int(c->nt, s->def_node, "dsp_def", 0) && s->rest_idx == 0 && s->pnames[0] && s->nparams == 1 + (s->kwrest_idx == 1);
+  LocalVar *a = star ? scope_local(s, s->pnames[0]) : NULL;
+  LocalVar *k = star && s->kwrest_idx == 1 ? scope_local(s, s->pnames[1]) : NULL;
+  if (!a || a->type != TY_POLY_ARRAY || (k && !ty_is_hash(k->type))) return sg_object_default_of(c, s, par, 0, out);
+  Buf e; memset(&e, 0, sizeof e);
+  int ok = sg_object_default_of(c, s, par, 1, &e), want = is_eq_or_eqq_name(s->name);
+  if (ok) {
+    char an[SP_NAMES_BUF]; sg_param_cname(c, s, 0, an, sizeof an);
+    int tn = ++g_tmp;
+    buf_printf(out, "({ long long _t%d = (long long)sp_PolyArray_length(%s)", tn, an);
+    if (k) {
+      char kn[SP_NAMES_BUF]; sg_param_cname(c, s, 1, kn, sizeof kn);
+      buf_printf(out, " + (%s && sp_%sHash_length(%s) > 0)", kn, ty_hash_cname(k->type), kn);
+    }
+    buf_printf(out, "; if (_t%d != %d) sp_raise_cls(\"ArgumentError\", "
+                    "sp_sprintf(\"wrong number of arguments (given %%lld, expected %d)\", _t%d)); %s; })",
+               tn, want, want, tn, e.p);
+  }
+  free(e.p);
+  return ok;
 }
 
 /* Does some class's runtime id differ from the class Ruby sees for it? */

@@ -36004,6 +36004,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG);     /* define_method(:m, -> { }) -> define_method(:m) { } */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG_EVAL); /* the same in a `K.class_eval do .. end` */
+  AN_STEP_V("desugar_singleton_method_procs", desugar_singleton_method_procs(c));   /* o.define_singleton_method(:m, &e) elsewhere -> $g = proc(&e); a def that runs $g */
   AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* ...and the blocks the two rows above made */
   /* (and its dead rescue LoadError dropped once here, ahead of the scope walk: a module_function of a method one
      def of which is in the clause took the clause's for a second live def and was refused) */
@@ -37000,6 +37001,14 @@ static void write_block_call_self(Compiler *c) {
   }
 }
 
+/* Is s made of a Proc value (desugar_singleton_method_procs), whose entry tests that its definition has run? One over
+   Enumerable's is none: a super into that with no block answers an Enumerator, which the spliced form has. */
+static int an_singleton_of_proc(Compiler *c, const Scope *s) {
+  if (s->class_id < 0 || s->is_cmethod || s->def_node < 0 || !nt_int(c->nt, s->def_node, "dsp_def", 0) ||
+      !c->classes[s->class_id].is_singleton_of || c->classes[s->class_id].is_value_type) return 0;
+  int par = c->classes[s->class_id].parent;
+  return par < 0 || !s->name || !comp_enum_reaches(c, par) || !comp_enum_answers_first(c, -1, par, s->name);
+}
 static void an_phase_block_inline(Compiler *c) {
   AN_STEP_V("desugar_begin_args", desugar_begin_args(c));
   AN_STEP_V("desugar_diverging_args", desugar_diverging_args(c));
@@ -37168,8 +37177,9 @@ static void an_phase_block_inline(Compiler *c) {
   const int *fpar = comp_parent_map(c);
   for (int mi = 0; mi < c->nscopes; mi++) {
     Scope *m = &c->scopes[mi];
-    /* (a define_method block's method with an environment runs its prologue, which loads it: never spliced) */
-    if (!m->blk_param || m->env_host) continue;
+    /* (a define_method block's method with an environment runs its prologue, which loads it: never spliced; nor one
+       that define_singleton_method makes of a Proc value, which tests that it is defined) */
+    if (!m->blk_param || m->env_host || an_singleton_of_proc(c, m)) continue;
     /* a bound builtin's wrapper keeps its `&__bam_b` a real parameter: the
        bound Method's fn calls the wrapper's own function by its signature,
        where a yield-inlined one's only function is the proc form, whose

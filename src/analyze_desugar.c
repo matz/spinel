@@ -38992,6 +38992,207 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   return 1;
 }
 
+/* The node below `id` that is called `name`, or -1; *up is its parent. */
+static int dsp_find(const NodeTable *nt, int id, const char *name, int *up) {
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) {
+    const char *s = nt_str(nt, ch, "name");
+    if (s && sp_streq(s, name)) { *up = id; return ch; }
+    int at = dsp_find(nt, ch, name, up);
+    if (at >= 0) return at;
+  }
+  return -1;
+}
+/* The `nil?`, `frozen?` and `proc` calls a made subtree holds run the builtin, whatever the program defines. */
+static void dsp_mark_builtin(NodeTable *nt, int id) {
+  const char *s = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  static const char *const own[] = { "nil?", "frozen?", "proc", "raise", "class", "===", NULL };
+  if (s && str_in(s, own)) nt_mark_builtin_call(nt, id);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) dsp_mark_builtin(nt, ch);
+}
+/* The Proc value of a define_singleton_method call with a literal name, or -1 where it has none that is run here; *amp
+   where it is the block. */
+static int dsp_proc_value(const NodeTable *nt, int id, int *amp) {
+  int an, blk = nt_ref(nt, id, "block");
+  const int *av = nt_call_args(nt, id, &an);
+  *amp = an == 1 && nt_kind(nt, blk) == NK_BlockArgumentNode;
+  int src = *amp ? nt_ref(nt, blk, "expression") : an == 2 && blk < 0 ? av[1] : -1;
+  if (src < 0 || !nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) return -1;
+  if (!*amp && (nt_is_str_or_sym_kind(nt_kind(nt, src)) || nt_kind(nt, src) == NK_NilNode)) return -1;
+  const char *sn = !*amp && nt_kind(nt, src) == NK_CallNode ? nt_str(nt, src, "name") : NULL;
+  return sn && (sp_streq(sn, "method") || sp_streq(sn, "instance_method") || sp_streq(sn, "public_method")) ? -1 : src;
+}
+/* Is the node at a read of call id's variable, recv? */
+static int dsp_same_var(Compiler *c, int id, int recv, int at) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return at < 0 || nt_kind(nt, at) == NK_SelfNode;
+  const char *v = nt_str(nt, recv, "name"), *w = at >= 0 && nt_kind(nt, at) == nt_kind(nt, recv) ? nt_str(nt, at, "name") : NULL;
+  return v && w && sp_streq(v, w) &&
+         (nt_kind(nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, at) == comp_scope_of(c, id));
+}
+/* Is name defined on id's variable a second time: by a def, a module it is extended by, a define_singleton_method? */
+static int dsp_twice(Compiler *c, int id, const char *name) {
+  static const char *const on[] = { "extend", "singleton_class", "instance_eval", "instance_exec", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int recv = nt_ref(nt, id, "receiver"), in_mod = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *n = nt_str(nt, d, "name");
+    if (!n || !sp_streq(n, name)) continue;
+    int at = nt_ref(nt, d, "receiver");
+    for (int q = at < 0 ? par[d] : -1; q >= 0 && at < 0; q = par[q]) {
+      NodeKind k = nt_kind(nt, q);
+      if (k == NK_SingletonClassNode) at = nt_ref(nt, q, "expression");
+      if (k == NK_ModuleNode || nt_is_block_kind(k)) in_mod = 1;
+      if (nt_is_class_or_mod_kind(k)) break;
+    }
+    if (dsp_same_var(c, id, recv, at)) return 1;
+  }
+  for (int w = 0; on[w]; w++)
+    for (int q = an_calls_named_first(c, on[w]); q >= 0; q = an_calls_named_next(q))
+      if ((in_mod || w == 1) && dsp_same_var(c, id, recv, nt_ref(nt, q, "receiver"))) return 1;
+  for (int q = an_calls_named_first(c, "define_singleton_method"); q >= 0; q = an_calls_named_next(q)) {
+    int an;
+    const int *av = nt_call_args(nt, q, &an);
+    const char *n = q != id && an ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (n && sp_streq(n, name) && dsp_same_var(c, id, recv, nt_ref(nt, q, "receiver"))) return 1;
+  }
+  return 0;
+}
+/* Is call id in a block that runs with another self: `k.instance_eval { define_singleton_method(:m, &e) }`? */
+static int dsp_in_eval(Compiler *c, int id) {
+  static const char *const ev[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int q = par[id]; q >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, q)); q = par[q])
+    if (nt_kind(nt, q) == NK_BlockNode && par[q] >= 0 && nt_str(nt, par[q], "name") && str_in(nt_str(nt, par[q], "name"), ev)) return 1;
+  return 0;
+}
+/* Does the program name clone, in a call or as a Symbol or String? */
+static int dsp_clones(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (an_calls_named_first(c, "clone") >= 0) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (nt_str(nt, s, "value") && sp_streq(nt_str(nt, s, "value"), "clone")) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (nt_str(nt, s, "content") && sp_streq(nt_str(nt, s, "content"), "clone")) return 1;
+  return 0;
+}
+/* Does an attr_reader or attr_accessor of the program list name? */
+static int dsp_attr_named(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int w = 0; w < 2; w++)
+    for (int q = an_calls_named_first(c, w ? "attr_accessor" : "attr_reader"); q >= 0; q = an_calls_named_next(q)) {
+      int an;
+      const int *av = nt_call_args(nt, q, &an);
+      for (int i = 0; i < an; i++) {
+        const char *n = sym_or_str_literal(nt, av[i]);
+        if (n && sp_streq(n, name)) return 1;
+      }
+    }
+  return 0;
+}
+static int sg_kernel_behind(const char *nm);
+static int sg_struct_behind(Compiler *c, const char *nm);
+/* Is a method of name one that a super with a splat does not reach (an attribute's, a Struct's or one of Kernel's), or
+   one whose calls pass no splat? */
+static int dsp_behind_kept(Compiler *c, const char *name) {
+  return sp_streq(name, "!") || sp_streq(name, "!=") || sp_streq(name, "to_a") || sg_kernel_behind(name) || sg_struct_behind(c, name) || dsp_attr_named(c, name);
+}
+static int sg_guard_new_def(Compiler *c, int d, int rv);
+/* A define_singleton_method given a Proc value that the rows above left (on
+   main, on an object, in a branch, a block or a value's place): a def that
+   runs the Proc, kept in a global of the call's own:
+
+     o.define_singleton_method(:m, &e)
+       -> $g = proc(&e); def o.m(*a, **k, &b) = __ie_bind($g, self).call(*a, **k, &b)
+
+   Where a variable receiver may be another object at each run (in a block, a
+   loop or a method), $g is a Hash by the object: `$g[o] = proc(&e)`, read as
+   `$g[self]`; a frozen object's definition raises, and its Proc goes under
+   nil. A constant or self there has the keys 0 and, frozen, 1. Left as they are: a name the object is given twice or that an attribute,
+   a Struct or Kernel has (dsp_behind_kept), one call in a block, a loop
+   or a method where the program clones, one on self in an eval block, a Proc a method is handed, and a
+   constant's or a missing receiver in a method. */
+void desugar_singleton_method_procs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *calls, count = nt->count;
+  static const char *const dsm[] = { "define_singleton_method", NULL };
+  int n = an_calls_named_any(c, dsm, count, &calls);
+  if (n && an_user_defines_method(c, "define_singleton_method")) n = 0;
+  unsigned char *kept = sp_xcalloc((size_t)n + 1, 1);
+  for (int i = 0; i < n; i++) {
+    int an, amp;
+    const char *nm = dsp_proc_value(nt, calls[i], &amp) >= 0 ? sym_or_str_literal(nt, nt_call_args(nt, calls[i], &an)[0]) : NULL;
+    kept[i] = !nm || dsp_behind_kept(c, nm) || dsp_twice(c, calls[i], nm);
+  }
+  for (int i = 0; i < n; i++) {
+    int id = calls[i], an, amp, recv = nt_ref(nt, id, "receiver"), src = kept[i] || nt_safe_nav(nt, id) ? -1 : dsp_proc_value(nt, id, &amp);
+    if (src < 0) continue;
+    NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+    int var = nt_is_lvar_or_ivar_read_kind(rk) || rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode;
+    if (!var && rk != NK_SelfNode && !nt_is_const_ref_kind(rk)) continue;
+    const int *par = comp_parent_map(c);
+    int def = -1, keyed = 0, up = par[id];
+    for (int q = up; q >= 0 && def < 0 && !nt_is_class_or_mod_kind(nt_kind(nt, q)); q = par[q]) {
+      NodeKind qk = nt_kind(nt, q);
+      if (qk == NK_DefNode) def = q;
+      keyed |= qk == NK_DefNode || nt_is_block_kind(qk) || qk == NK_WhileNode || qk == NK_UntilNode || qk == NK_ForNode;
+    }
+    if ((def >= 0 && (!var || dmp_def_param(nt, def, src))) || (keyed && dsp_clones(c))) continue;
+    if ((recv < 0 || rk == NK_SelfNode) && dsp_in_eval(c, id)) continue;
+    char g[96], given[420], text[1100];
+    const char *mname = nt_name_hold(nt, sym_or_str_literal(nt, nt_call_args(nt, id, &an)[0]));
+    snprintf(g, sizeof g, "$__spinel_dsp_%s", comp_node_tag(c, id));
+    /* (one that is no literal may be nil or another value, which raises here) */
+    NodeKind sk = nt_kind(nt, src);
+    int seen = !amp && sk != NK_LambdaNode && !(sk == NK_CallNode && nt_kind(nt, nt_ref(nt, src, "block")) == NK_BlockNode && is_proc_create(c, src));
+    snprintf(given, sizeof given, seen ? "(%s_v = __dsp_v; ::Proc === %s_v || ::Method === %s_v || ::UnboundMethod === %s_v ? %s_v : "
+             "raise(::TypeError, \"wrong argument type #{%s_v.class} (expected Proc/Method/UnboundMethod)\"))" :
+             amp ? "proc(&__dsp_v)" : "__dsp_v", g, g, g, g, g, g);
+    const char *at = !keyed ? "" : var ? "[__dsp_f.frozen? ? nil : __dsp_r]" : recv < 0 ? "[self.frozen? ? 1 : 0]" : "[__dsp_f.frozen? ? 1 : 0]";
+    snprintf(text, sizeof text, "%s%s%s%s = %s\n"
+             "def self.m(*__dmp_a, **__dmp_k, &__dmp_b) = __ie_bind(%s%s, self).call(*__dmp_a, **__dmp_k, &__dmp_b)\n",
+             keyed ? g : "", keyed ? " ||= {}.compare_by_identity\n" : "", g, at,
+             given, g, !keyed ? "" : var ? "[self]" : "[0]");
+    SnipFrame sf = { NULL, 0, 1, NULL, nt_int(nt, id, "node_line", 1), (int)nt_int(nt, id, "node_file", -1) };
+    NodeTable *tmp = sp_parse_snippet_in(text, &sf);
+    int st = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, ns = 0, pre[3];
+    const int *ss = st >= 0 ? nt_arr(tmp, st, "body", &ns) : NULL;
+    if (ns != 2 + keyed) { if (tmp) nt_free(tmp); continue; }
+    for (int k = 0; k < ns; k++) pre[k] = comp_import_subtree(c, tmp, ss[k]);
+    nt_free(tmp);
+    int w = pre[ns - 2], d = pre[ns - 1];
+    dsp_mark_builtin(nt, w);
+    static const char *const ph[] = { "__dsp_f", "__dsp_r", "__dsp_v" };
+    int pat[3], pup[3];
+    for (int k = 0; k < 3; k++) pat[k] = dsp_find(nt, w, ph[k], &pup[k]);
+    for (int k = 0; k < 3; k++) if (pat[k] >= 0) nt_replace_child(nt, pup[k], pat[k], k == 2 ? src : nt_clone_subtree(nt, recv));
+    nt_node_set_str(nt, d, "name", mname);
+    if (recv >= 0) nt_node_set_ref(nt, d, "receiver", recv);
+    for (int k = 0; k < ns - 1; k++) nt_node_set_int(nt, pre[k], "dmp_write", 1);
+    nt_node_set_int(nt, w, "dsp_value", seen ? src + 2 : 1);
+    nt_node_set_int(nt, d, "dsp_def", 1);
+    if (amp && pup[2] >= 0) nt_node_set_int(nt, pup[2], "dsp_blk", 1);
+    c->an.ie_bind_lambda = c->an.singleton_procs = 1;
+    if (nt_kind(nt, up) == NK_StatementsNode) {
+      int bn, at = 0; const int *bv = nt_arr(nt, up, "body", &bn);
+      while (at < bn && bv[at] != id) at++;
+      nt_arr_splice(nt, up, "body", at, 1, pre, ns);
+    }
+    else {
+      int px = nt_new_node(nt, "ParenthesesNode");
+      nt_replace_child(nt, up, id, px);
+      nt_node_set_ref(nt, px, "body", ast_stmts(nt, pre, ns));
+    }
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_reset(nt, id, "NilNode");
+    comp_grow_node_arrays(c);
+    if (var) sg_guard_new_def(c, d, recv);
+  }
+  free(kept);
+  free(calls);
+}
+
 /* Does subtree n, `level` blocks into a define_method block, read or write
    a local from outside the block? */
 static int dmpe_outer_local(const NodeTable *nt, int n, int level) {
@@ -44913,6 +45114,13 @@ static int sg_guard_def(Compiler *c, int d, int rv, SgClassDefs *defs, int n0) {
   int why = (sg_params_differ(c, d, rv, defs, n0, &blk) ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0) |
             sg_struct_behind(c, nt_str(c->nt, d, "name"));
   return why && sg_guard_params(c, d, blk || kernel == 2, why);
+}
+/* ...of def d, made after desugar_singleton_param_guards */
+static int sg_guard_new_def(Compiler *c, int d, int rv) {
+  SgClassDefs defs = { 0 };
+  int done = sg_own_receiver(c, rv) && sg_guard_def(c, d, rv, &defs, c->nt->count);
+  free(defs.v);
+  return done;
 }
 /* Each def of an object's own that takes other parameters than the class's method of the name, or that stands over one
    of Kernel's or Struct's, tests at its head whether it has run (sg_guard_params). Where the class's takes the same, its function

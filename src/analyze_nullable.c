@@ -2253,6 +2253,19 @@ static void alloc_sites_build(Compiler *c) {
     SP_VEC_ENSURE(g_alloc_sites, cap, g_nalloc_sites + 1, 16);
     g_alloc_sites[g_nalloc_sites++] = st;
   }
+  /* `[]` on a Class value builds an Array or Hash subclass without its initialize (emit_class_value_aref) */
+  if (c->has_arysub) {
+    for (int u = an_calls_named_first(c, "[]"); u >= 0; u = an_calls_named_next(u)) {
+      if (!nt_name_is(nt, u, SYM_AREF) || cplan_cv_ctor(c, u) != CVC_AREF) continue;
+      AllocSite st = { u, -1, -1, 0, 1, NULL, NULL, -1, -1, 0 };
+      int hit = 0;
+      st.own = sp_xcalloc((size_t)(mn > 0 ? mn : 1), 1);
+      for (int j = 0; j < mn; j++) if (cplan_cv_ctor_builds(c, u, j)) st.own[j] = hit = 1;
+      if (!hit) { free(st.own); continue; }
+      SP_VEC_ENSURE(g_alloc_sites, cap, g_nalloc_sites + 1, 16);
+      g_alloc_sites[g_nalloc_sites++] = st;
+    }
+  }
   /* String subclass +@, -@, dedup and encode create a fresh instance via
      sp_X__dup modes 4 and 5, bypassing initialize. */
   if (c->has_arysub) {

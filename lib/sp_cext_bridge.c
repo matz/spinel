@@ -1238,6 +1238,33 @@ rb_encoding *rb_enc_check(VALUE a,VALUE b) {
     const char *second=right==&ascii8bit ? "BINARY (ASCII-8BIT)" : right->name;
     sp_raise_cls("Encoding::CompatibilityError",sp_sprintf("incompatible character encodings: %s and %s",first,second));
 }
+sp_DsymTab *sp_cext_symbols;
+VALUE rb_check_symbol_cstr(const char *s, long len, rb_encoding *enc) {
+    if (len < 0 || (!s && len)) rb_raise(rb_eArgError, "invalid symbol name");
+    if (!sp_cext_symbols) rb_raise(rb_eRuntimeError, "C extension symbol table is missing");
+    /* no name is spelled in an encoding that ASCII does not read as itself */
+    if (enc == &utf16le || enc == &utf16be) return Qnil;
+    int ascii = 1, valid = 1;
+    for (long i = 0; i < len; ) {
+        if ((unsigned char)s[i] < 0x80) { i++; continue; }
+        ascii = 0;
+        int width = sp_utf8_valid_len((const unsigned char *)s + i, (size_t)(len - i));
+        if (!width) { valid = 0; break; }
+        i += width;
+    }
+    if (enc == &usascii && !ascii)
+        sp_raise_cls("EncodingError", "invalid symbol in encoding US-ASCII");
+    if (enc == &utf8 && !valid) {
+        char *name = sp_str_alloc((size_t)len);
+        memcpy(name, s, (size_t)len);
+        sp_str_sym_name_chk(name);
+    }
+    /* A Symbol keeps no encoding: its name is UTF-8 where the bytes are, so
+       a binary String names one only by bytes that are no UTF-8. */
+    if (!ascii && enc != &utf8 && !(enc == &ascii8bit && !valid)) return Qnil;
+    sp_sym id = sp_dsym_lookup(sp_cext_symbols, s ? s : "", (size_t)len);
+    return id < 0 ? Qnil : ID2SYM(id);
+}
 rb_encoding *rb_enc_get(VALUE value) { return string_binary(value) ? &ascii8bit : &utf8; }
 int rb_enc_get_index(VALUE value) { return rb_enc_get(value)->index; }
 VALUE rb_obj_encoding(VALUE value) {

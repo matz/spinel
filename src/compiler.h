@@ -2095,6 +2095,7 @@ typedef struct {
   int cext_to_int_own, cext_to_int_undef;   /* 1 Rational, 2 Complex, 4 Numeric: its body defines / undefines to_int */
   CextExtension *cext_extensions;
   int n_cext_extensions;
+  int cext_symbol_lookup;   /* an extension asks which names are Symbols: rb_check_symbol_cstr */
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;

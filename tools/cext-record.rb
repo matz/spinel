@@ -150,6 +150,7 @@ module CextRecord
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
+    rb_check_symbol_cstr
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_check rb_enc_compatible rb_enc_codepoint_len rb_enc_find rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
@@ -639,6 +640,7 @@ module CextRecord
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
+      manifest["symbol_lookup"] = true if undefined.include?("rb_check_symbol_cstr")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -745,6 +747,7 @@ module CextRecord
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }
     manifest.fetch("evals", []).each { |code| lines << "__cext_eval(#{code.dump})" }
     lines << "__cext_constant_reads()" if manifest["constant_reads"]
+    lines << "__cext_symbol_lookup()" if manifest["symbol_lookup"]
     manifest["literal_ids"].each do |name|
       next if name.start_with?("@") || name.match?(HIDDEN_IVAR)
       manifest["funcall_arities"].each { |arity| lines << "__cext_stub(0, #{name.dump}, #{arity})" }

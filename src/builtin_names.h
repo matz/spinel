@@ -171,6 +171,8 @@ int builtin_recv_arity_span(const char *name, int *lo, int *hi);
 void builtin_span_join_block(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int builtin_method_names(const char *cls, const char **out, int cap);
+/* Each name the builtins' tables hold, a name of several classes each time. */
+void builtin_each_method_name(void (*fn)(void *, const char *), void *data);
 int builtin_cmethod_known(const char *cls, const char *name);
 int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);
 int builtin_cmethod_known_any(const char *name);

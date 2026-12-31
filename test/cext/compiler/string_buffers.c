@@ -14,6 +14,13 @@ static VALUE fill(VALUE self, VALUE count) {
     return out;
 }
 
+static VALUE temporary(VALUE self, VALUE byte, VALUE count) {
+    (void)self;
+    VALUE buf = rb_str_tmp_new(NUM2LONG(count));
+    memset(RSTRING_PTR(buf), NUM2INT(byte), RSTRING_LEN(buf));
+    return rb_str_new(RSTRING_PTR(buf), RSTRING_LEN(buf));
+}
+
 static VALUE grow(VALUE self, VALUE text) {
     (void)self;
     rb_str_resize(text, RSTRING_LEN(text) + 2);
@@ -60,6 +67,7 @@ static VALUE quiet(VALUE self) { (void)self; rb_warning("verbose only %d", 1); r
 void Init_string_buffers(void) {
     VALUE mod = rb_define_module("Buffers");
     rb_define_module_function(mod, "fill", fill, 1);
+    rb_define_module_function(mod, "temporary", temporary, 2);
     rb_define_module_function(mod, "grow", grow, 1);
     rb_define_module_function(mod, "xor_in_place", xor_in_place, 2);
     rb_define_module_function(mod, "append", append, 1);

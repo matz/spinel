@@ -29,6 +29,7 @@ static VALUE callback(VALUE self) { (void)self; return rb_yield(INT2FIX(3)); }
 static VALUE string_callback(VALUE self) {
     (void)self;
     VALUE text = rb_str_new_cstr("arena");
+    rb_gc();
     VALUE result = rb_yield(text);
     return rb_funcall(result, rb_intern("+"), 1, rb_funcall(text, rb_intern("length"), 0));
 }
@@ -51,6 +52,10 @@ static void *io_wait_native(void *data) {
 }
 static VALUE wait_io(VALUE self) {
     (void)self;rb_thread_call_without_gvl(io_wait_native,NULL,RUBY_UBF_IO,NULL);
+    return Qnil;
+}
+static VALUE wait_process(VALUE self) {
+    (void)self;rb_thread_call_without_gvl(io_wait_native,NULL,RUBY_UBF_PROCESS,NULL);
     return Qnil;
 }
 static VALUE wait_select(VALUE self) {
@@ -109,16 +114,30 @@ static VALUE data_allocate(VALUE klass) {
 }
 static VALUE gc_callbacks(VALUE self) { (void)self; return __atomic_load_n(&marked, __ATOMIC_RELAXED) && __atomic_load_n(&freed, __ATOMIC_RELAXED) && !__atomic_load_n(&violation, __ATOMIC_RELAXED) ? Qtrue : Qfalse; }
 static VALUE data_touch(VALUE self) { (void)self; return serialized(self); }
+static VALUE held_class;
+static VALUE hold_class(VALUE self, VALUE object) {
+    (void)self;
+    held_class = rb_obj_class(object);
+    return Qnil;
+}
+static VALUE saved_class(VALUE self) { (void)self; return held_class; }
+static VALUE pass(VALUE self, VALUE object) { (void)self; return object; }
+
 void Init_cxl_sample(void) {
     VALUE klass = rb_define_class("CxlData", rb_cObject);
     rb_define_alloc_func(klass, data_allocate);
     rb_define_method(klass, "touch", data_touch, 0);
     VALUE module = rb_define_module("CxlSample");
+    rb_global_variable(&held_class);
+    rb_define_singleton_method(module, "hold_class", hold_class, 1);
+    rb_define_singleton_method(module, "saved_class", saved_class, 0);
+    rb_define_singleton_method(module, "pass", pass, 1);
     rb_define_singleton_method(module, "gc_callbacks", gc_callbacks, 0);
     rb_define_singleton_method(module, "protected_callback", protected_callback, 0);
     rb_define_singleton_method(module, "wait_interrupt", wait_interrupt, 0);
     rb_define_singleton_method(module, "wait_select", wait_select, 0);
     rb_define_singleton_method(module, "wait_io", wait_io, 0);
+    rb_define_singleton_method(module, "wait_process", wait_process, 0);
     rb_define_singleton_method(module, "waiting?", waiting_p, 0);
     rb_define_singleton_method(module, "reset", reset, 0);
     rb_define_singleton_method(module, "serialized", serialized, 0);

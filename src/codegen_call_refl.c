@@ -352,7 +352,7 @@ void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r) {
   /* (a hook's `def base.m` is the class's own: the module desugar_hook_param_defs made for it is extended) */
   for (int e = 0; !all && e < c->classes[ci].nextended_mods; e++) {
     int m = c->classes[ci].extended_mods[e];
-    if (m >= 0 && c->classes[m].name && strstr(c->classes[m].name, "__spinel_hook_defs_"))
+    if (m >= 0 && c->classes[m].def_node >= 0 && nt_int(c->nt, c->classes[m].def_node, "hook_defs", 0))
       refl_module_own_methods(c, m, 1, 1, 0, r);
   }
 }
@@ -735,8 +735,7 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
   int prot = 0, sg = 0;
   if (!object_method_list_form(name, &prot, &sg)) return 0;
   int all = an_object_methods_all_arg(c, -1, argc, argv);
-  int helper = sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-               sp_streq(name, "protected_methods");
+  int helper = !sg;
   if (all < 0 || (all == 1 && helper)) return 0;
   int tv = ++g_tmp, ta = ++g_tmp;
   char obj[24];
@@ -800,7 +799,8 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
       if (!c->classes[k].instantiated) continue;
       /* (an object of a singleton class lists as the class it was made from
          until its `def obj.m` runs: listed as that class, as a boxed one is) */
-      if (c->classes[k].is_singleton_of) k = c->classes[k].is_singleton_of - 1;
+      if (c->classes[k].is_singleton_of && !(c->classes[k].sg_self == 2 && an_object_methods_listable(c, id, k, name)))
+        k = c->classes[k].is_singleton_of - 1;
       if (k == cid) continue;
       /* (one that answers the name itself, or whose list is not made here,
          leaves the class's list for every object, as before) */
@@ -961,6 +961,41 @@ static void emit_refl_names_table(Compiler *c, int cid, const ReflNames *r, Buf 
   }
   mtab_build_leave(c);
 }
+/* The cases of the boxed list for the objects whose methods may give them accessors of their own
+   (register_self_accessors): the names of the statements that have run on the object, then its class's */
+static void emit_self_attr_lists(Compiler *c, const char *form, int pub, int prot, int priv, Buf *b) {
+  for (int k = 0; c->n_self_attrs && k < c->nclasses; k++) {
+    int up = c->classes[k].parent;
+    if (c->classes[k].sg_self != 2 || up < 0 || !an_object_methods_listable(c, -1, up, form)) continue;
+    ReflNames r = {0};
+    int nown = 1;
+    for (int s = 1; s < c->nscopes; s++) nown += c->scopes[s].class_id == k;
+    refl_object_methods_vis(c, up, pub, prot, priv, 0, &r);
+    buf_printf(b, "    case %d: { static const char *const t[] = { ", k);
+    emit_refl_names_table(c, up, &r, b);
+    buf_printf(b, "NULL }; const char *v1[sizeof t / sizeof *t + %d]; int i1 = 0;\n"
+                  "      uint32_t on = ((const struct { sp_int cls_id; uint32_t sgdefs; } *)v.v.p)->sgdefs; (void)on;\n", nown);
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *o = &c->scopes[s];
+      if (o->class_id != k || o->is_cmethod || !o->name || o->sg_def <= 0) continue;
+      unsigned mask = 0;
+      int first = 1, listed = 0;
+      for (int q = 1; q < c->nscopes; q++) {
+        const Scope *w = &c->scopes[q];
+        if (w->class_id != k || w->is_cmethod || w->sg_def <= 0 || !sp_streq(w->name, o->name)) continue;
+        first &= q >= s;
+        mask |= 1u << (w->sg_def - 1);
+      }
+      for (int i = 0; i < r.n && !listed; i++) listed = sp_streq(r.v[i], o->name);
+      int vis = cplan_method_vis(c, -1, k, o->name, 0, NULL);
+      if (!first || listed || !(vis == SP_VIS_PRIVATE ? priv : vis == SP_VIS_PROTECTED ? prot : pub)) continue;
+      buf_printf(b, "      if (on & 0x%xu) v1[i1++] = \"%s\";\n", mask, c_lit_text(o->name));
+    }
+    buf_puts(b, "      for (int i = 0; t[i]; i++) v1[i1++] = t[i];\n"
+                "      v1[i1] = NULL;\n      return sp_value_methods_from_table(v1); }\n");
+    refl_free(&r);
+  }
+}
 
 /* sp_value_methods(k): a fresh Array of the names of class k/4 of
    value_methods_classes, the list of form k%4 (value_methods_index,
@@ -1029,6 +1064,7 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
       buf_puts(b, "NULL }; n = t; break; }\n");
       refl_free(&r);
     }
+    emit_self_attr_lists(c, name, pub, prot, priv, b);
     buf_puts(b, "    default: break;\n    }\n");
   }
   buf_puts(b, "    if (n) return sp_value_methods_from_table(n);\n  } else {\n    const char *cn = sp_poly_class_name(v);\n");
@@ -1063,8 +1099,7 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
   /* the builtin default of a boxed call beside a class's own `methods`
      (emit_poly_builtin_default): the list, for the receivers no arm took */
   if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
-      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "protected_methods")) &&
+      is_object_method_list(name) &&
       an_object_methods_all_arg(c, -1, argc, argv) == 1) cls = "";
   if (!cls) return 0;
   int form = value_methods_form(name), prot = form == 1;

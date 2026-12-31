@@ -105,5 +105,8 @@ int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out);
    without looking at it ([], fetch, a Hash's key?, size, empty?, keys,
    values, first, last), and with one as the argument none */
 int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out);
+/* a number below MV_CALL_NAMES for each method name mv_call and mv_sub run, -1 for another name */
+enum { MV_CALL_NAMES = 128 };
+int mv_call_index(const char *name, size_t len);
 
 #endif

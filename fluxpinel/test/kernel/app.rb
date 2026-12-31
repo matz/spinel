@@ -316,6 +316,9 @@ module FxKernel
   # the place and one local of it
   def self.scoped(scope, src, n) = Fluxpinel.eval_with(self, scope, src, ["n"], [n], "scoped", 1)
 
+  # the same, and the code has the block of the call for its yield
+  def self.yielded(src, &b) = Fluxpinel.eval_with_block(self, "Object", src, nil, nil, "yielded", 1, b)
+
   # A run of Fluxpinel for the kernel that a jump can end (a `return` of a
   # Proc of a script): the line after the call tells that the kernel went
   # on, and the ensure tells that its frame ended.
@@ -770,6 +773,53 @@ class FxAsks
   end
 end
 
+# Methods that ask a boxed argument for its class where a test has told it
+class FxHeld
+  def initialize(v) = @v = v
+end
+class FxHeldError < StandardError; end
+class FxNarrowed
+  def self.held(x)
+    if x.is_a?(FxHeld)
+      [x.instance_variable_get(:@v), x.class.to_s, x.is_a?(FxHeld), x.is_a?(Comparable), x.instance_of?(FxHeld), x.instance_variables, x.respond_to?(:top)]
+    else
+      []
+    end
+  end
+  def self.told(x)
+    case x
+    when FxHeldError then [x.is_a?(FxHeldError), x.is_a?(Class), x.class.to_s, x.instance_variable_defined?(:@v)]
+    when FxHeld then [x.is_a?(Class), x.instance_variable_get(:@v), x.dup.class.to_s]
+    when Array then [x.is_a?(Enumerable), x.class.to_s, x.instance_variable_get(:@v), x.size]
+    when Hash then [x.is_a?(Enumerable), x.class.to_s, x.instance_variable_get(:@v), x.size]
+    when String then [x.is_a?(Comparable), x.class.to_s, x.instance_variable_get(:@v), x.size]
+    when Integer then [x.is_a?(Comparable), x.class.to_s]
+    else []
+    end
+  end
+  def self.warm = [FxHeld.new(1), FxHeldError.new("a"), [1], { a: 1 }, +"a", 1, nil].sum { |x| held(x).size + told(x).size }
+end
+
+# Methods that change a String or an Array in a slot that may hold either
+class FxJoined
+  def initialize
+    @kept = { "list" => [1], "text" => +"x" }
+  end
+  attr_reader :kept
+  def put(k, v) = @kept[k] = v
+  def one(k, v) = @kept[k].concat(v)
+  def chosen(k, v) = @kept[k].concat(v.is_a?(Array) || v.is_a?(String) ? v : [v])
+  def pushed(k, v) = @kept[k] << v
+  def ahead(k, v) = @kept[k].prepend(v)
+  def replaced(k, v) = @kept[k].replace(v)
+  def self.warm
+    j = new
+    j.put("more", [2]); j.put("name", +"y")
+    [j.one("list", [2]), j.one("text", "y"), j.chosen("list", 3), j.pushed("list", 4), j.pushed("text", "c"),
+     j.ahead("list", 0), j.ahead("text", "0"), j.replaced("more", ["m", 1]), j.replaced("name", "n")]
+  end
+end
+
 # Methods that run a builtin method of an argument by no call of its name
 class FxHidden
   def self.first_of(x)
@@ -832,6 +882,8 @@ class FxKeywords
   def self.yielded(h) = yield(**h)
   def self.passed_block(h) = yielded(h) { |**k| k.size }
   def self.written(h) = [{ **h }.class, { **h }.size]
+  def self.taker = proc { |a = 0, **k| [a, k.class] }
+  def self.named_taker = proc { |a: 0, **k| [a, k.class] }
   def self.warm
     [{ a: 1, "b" => 2 }, { a: 1 }].map { |h|
       [passed(h), passed_read(h), passed_class(h), passed_named(h), passed_only({ a: 1 }), passed_last(h), passed_pos(h),

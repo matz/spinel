@@ -185,6 +185,11 @@ typedef struct { int nv; int np; } sp_gc_frame_hdr;
    which a null pointer passes). SP_GC_SLOT_PTR(NULL) clears it where the
    scope opens and closes. */
 #define SP_GC_SLOT_PTR(ptr) ((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = SP_BUILTIN_OBJECT, .v = { .p = (void *)(ptr) } })
+/* The same for a String temporary (`const char *`), marked as its root was,
+   through sp_mark_string. The tag is one no boxed value has: only a frame's
+   mark reads it (sp_gc_mark_frame). Cleared as a pointer's slot is. */
+#define SP_GC_SLOT_STR_TAG (-1)
+#define SP_GC_SLOT_STR(ptr) ((sp_RbVal){ .tag = SP_GC_SLOT_STR_TAG, .v = { .s = (ptr) } })
 #define SP_GC_ROOT_FRAME(f) ((void)_sp_gc_root_push((void**)((uintptr_t)&(f) | (uintptr_t)3)))
 #define SP_GC_ENTRY_PTR(v)   ((void**)((uintptr_t)&(v) | _SP_GC_SLOT_TAG(v)))
 #define SP_GC_ENTRY_RBVAL(v) ((void**)((uintptr_t)&(v) | (uintptr_t)1))
@@ -681,6 +686,8 @@ void sp_gc_mark_drain(void);
 extern int sp_gc_minor;
 extern int sp_gc_young_probe_on, sp_gc_young_probe_hit;
 extern int sp_gc_age_survivors, sp_gc_age_on, sp_gc_root_phase;
+/* A minor collection keeps previous survivors unless aging left them young. */
+static inline int sp_gc_minor_keeps_marked(void) { return sp_gc_minor && !sp_gc_age_on; }
 extern size_t sp_gc_old_live;
 extern size_t sp_gc_young_kept_bytes, sp_gc_npromoted;
 extern int sp_gc_minor_on;
@@ -822,6 +829,7 @@ extern int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id);
 extern void (*sp_gc_mark_globals_hook)(void);
 extern void (*sp_gc_mark_static_streams_hook)(void);
 #ifdef SP_CEXT
+extern size_t sp_gc_cext_bytes;
 extern void (*sp_gc_mark_cext_hook)(void);
 extern void (*sp_gc_sweep_cext_hook)(int full);
 #endif
@@ -1049,6 +1057,10 @@ extern int (*sp_blank_slate_fn)(int cls_id, const char *m);
 /* the class id Ruby sees for a user class id: a synthesized singleton class
    answers as the class it hides behind (generated sp_cls_visible) */
 extern int (*sp_cls_visible_fn)(int cls_id);
+/* which statements have given program object o accessors of its own (`class << self; attr_reader :x; end` in a method),
+   one bit each: Ruby sees no singleton class while none has. NULL for an object of any other class, and no
+   function in a program with no such statement (written by the generated C) */
+extern uint32_t *(*sp_obj_sg_bits_fn)(void *o, int cls_id);
 /* the class index of the program's reopening of builtin class id bid, -1
    when it has none: such a class value is named by the index, as the
    constant is (generated sp_cls_reopen) */
@@ -1166,7 +1178,10 @@ static inline void sp_gc_mark_root_entry_flat(void **e) {
    the zero the frame started with, and is skipped. */
 static inline void sp_gc_mark_frame(const sp_gc_frame_hdr *h) {
   const sp_RbVal *v = (const sp_RbVal *)(h + 1);
-  for (int i = 0; i < h->nv; i++) sp_mark_rbval(v[i]);
+  for (int i = 0; i < h->nv; i++) {
+    if (v[i].tag == SP_GC_SLOT_STR_TAG) sp_mark_string(v[i].v.s);
+    else sp_mark_rbval(v[i]);
+  }
   void **const *p = (void **const *)(v + h->nv);
   for (int i = 0; i < h->np; i++) if (p[i]) sp_gc_mark_root_entry_flat(p[i]);
 }

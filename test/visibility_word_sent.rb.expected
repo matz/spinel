@@ -1,0 +1,27 @@
+pick :x
+pick [:y]
+pick "z"
+pick :x
+pick :z
+[Sent, [:x], [:y]]
+"private method 'x' called for an instance of Sent"
+pick :a
+pick :b
+[SentOnClass, [], []]
+3
+"private method 'a' called for class SentOnClass"
+"private method 'b' called for class SentOnClass"
+pick [:x, :y, :z]
+pick [:x]
+pick [:z]
+[:z]
+pick []
+[Walked, [:y], [:z]]
+1
+pick [:x, nil]
+nil is not a symbol nor a string
+pick nil
+nil is not a symbol nor a string
+[Fails, [:x], []]
+"private method 'x' called for an instance of Fails"
+[:mail, "a"]

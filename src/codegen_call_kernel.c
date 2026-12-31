@@ -1161,17 +1161,17 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
    name of an `alias $new $old`), each once, as Symbols in a new Array.
    The list is fixed at compile time, so a name is listed whether or not
    its assignment has run. The builtin globals a read of which spinel
-   refuses ($-0, $-F, $-W, $-a, $-l, $-p, $., $<, $=, $> and $@) are
+   refuses ($-0, $-F, $-W, $-a, $-l, $-p and $=) are
    left out, as docs/limitations.md says. */
 static int emit_global_variables(Compiler *c, Buf *b) {
   static const char *const builtin[] = {
     "$!", "$\"", "$$", "$&", "$'", "$*", "$+", "$,", "$-d", "$-i", "$-v", "$-w",
     "$/", "$0", "$:", "$;", "$?", "$DEBUG", "$FILENAME", "$LOADED_FEATURES",
     "$LOAD_PATH", "$PROGRAM_NAME", "$VERBOSE", "$\\", "$_", "$`", "$stderr",
-    "$stdin", "$stdout", "$~", "$-I", NULL
+    "$stdin", "$stdout", "$~", "$-I", "$.", "$<", "$>", "$@", NULL
   };
   static const char *const refused[] = {
-    "$-0", "$-F", "$-W", "$-a", "$-l", "$-p", "$.", "$<", "$=", "$>", "$@", NULL
+    "$-0", "$-F", "$-W", "$-a", "$-l", "$-p", "$=", NULL
   };
   const NodeTable *nt = c->nt;
   const char **names = NULL;

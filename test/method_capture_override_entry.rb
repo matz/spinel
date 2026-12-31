@@ -28,4 +28,7 @@ end
 send_request
 unbound = CLIENT.captured
 puts unbound.bind_call(CLIENT, { type: :headers, payload: [] }).inspect
+bound = CLIENT.captured_bound
+bound.call({ type: :data, payload: [] })
+bound.super_method.call({ type: :ping, payload: [] })
 puts OUT.bytesize > 0 ? "sent" : "nothing"

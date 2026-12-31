@@ -3,4 +3,7 @@ Connection#send_frame headers
 Client#send_frame
 Connection#send_frame headers
 nil
+Client#send_frame
+Connection#send_frame data
+Connection#send_frame ping
 sent

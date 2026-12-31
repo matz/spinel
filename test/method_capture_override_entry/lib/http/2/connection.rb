@@ -38,6 +38,9 @@ module HTTP2
         end
       end
     end
+    def captured_bound
+      method(:send_frame)
+    end
     def captured
       [method(:send_frame).unbind].first
     end

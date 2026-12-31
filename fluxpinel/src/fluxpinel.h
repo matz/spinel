@@ -59,6 +59,7 @@ typedef struct {
   FxMethodKind kind;
   int vis;                    /* FX_VIS_* */
   const pm_def_node_t *def;   /* FX_M_DEF */
+  const pm_node_t *at;        /* the node that ran when the method was made: whose code it is of (fx_mixes_compiled) */
   sp_sym ivar;                /* FX_M_READER / FX_M_WRITER: "@name" */
   FxIvarCache ic;             /* FX_M_READER / FX_M_WRITER: the slot of ivar */
   struct FxClass *owner;    /* the class or module that defines it */

@@ -1457,6 +1457,7 @@ int class_has_subclass(Compiler *c, int ocid);
 int exc_has_user_msg_override(Compiler *c);   /* call_plan.c */
 int exc_has_user_inspect(Compiler *c);        /* call_plan.c */
 int exc_has_nonstring_msg_override(Compiler *c);   /* call_plan.c */
+int exc_has_nonstring_inspect_override(Compiler *c); /* call_plan.c */
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 /* codegen_call.c: is arg of call id an object whose class has no #coerce? */

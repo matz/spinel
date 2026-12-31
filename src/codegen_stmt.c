@@ -4806,8 +4806,11 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_TIME)", tmp, tmp);
   /* the runtime's OpenStruct (require "ostruct"); without the require the
      name is a program class, matched by the class-table arm below */
-  else if (sp_streq(cn, "OpenStruct") && sp_feature_required("ostruct"))
-    buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_OPENSTRUCT)", tmp, tmp);
+  else if (sp_streq(cn, "OpenStruct") && sp_feature_required("ostruct")) {
+    /* (or an instance of the program's own subclass, builtins/ostruct.rb) */
+    if (comp_queue_base(c, cn) >= 0) buf_printf(b, "(%s.tag == SP_TAG_OBJ && sp_poly_kind_of_builtin(%s, \"OpenStruct\"))", tmp, tmp);
+    else buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_OPENSTRUCT)", tmp, tmp);
+  }
   /* a Range of any ends: each kind of end boxes under its own class id */
   else if (sp_streq(cn, "Range"))
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && sp_poly_is_range_kind(%s.cls_id))", tmp, tmp);
@@ -5782,7 +5785,7 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
   /* the class itself or a superclass by index; a module the class (or a
      superclass) includes by its `include` line, whether a user module or a
      builtin one such as Comparable (a module is never a parent) */
-  int tcid = pk;
+  int tcid = pk < 0 && is_openstruct_class_name(cn) ? comp_queue_base(c, cn) : pk;
   int is_mod = tcid >= 0 ? comp_class_is_module(c, &c->classes[tcid]) : is_builtin_module_name(cn);
   int mod_id = is_mod ? (tcid >= 0 ? tcid : elab_module_named(c, cn)) : -1;
   if (tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid) ||
@@ -26308,14 +26311,14 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
             buf_printf(b, "const char *_t%d = ", taR);
             emit_str_expr(c, argv[0], b);
             buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
-                          "sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)); }\n", tbR, tbR, tbR, taR);
+                          "sp_String_replace_enc(_t%d, sp_str_arg_not_nil(_t%d)); }\n", tbR, tbR, tbR, taR);
           } else {
             buf_printf(b, "sp_RbVal _t%d = ", taR);
             emit_boxed(c, argv[0], b);
             buf_puts(b, "; ");
             emit_gc_root_tmp(c, TY_POLY, taR, b);
             buf_printf(b, " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
-                          "sp_String_set_bin_enc(_t%d, sp_poly_arg_str_chk(_t%d)); }\n", tbR, tbR, tbR, taR);
+                          "sp_String_replace_enc(_t%d, sp_poly_arg_str_chk(_t%d)); }\n", tbR, tbR, tbR, taR);
           }
           return 1;
         }

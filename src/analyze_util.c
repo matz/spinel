@@ -10503,6 +10503,7 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
         if (name_eq(nt, d, cn) && list_names_from_outside(c, body_tail_value(nt, d), depth + 2)) return 1;
       return 0;
     }
+    if (sp_streq(cn, "[]")) return 0;   /* (most of what a container search asks of: none of the names below) */
     if (str_in(cn, OUT)) return 1;
     int blk = nt_ref(nt, n, "block");
     if ((sp_streq(cn, "map") || sp_streq(cn, "collect")) && blk >= 0) {
@@ -10596,8 +10597,9 @@ static int stores_outside_name(Compiler *c, int n, int depth) {
     return stores_outside_name(c, nt_ref(nt, n, "left"), depth + 1) || stores_outside_name(c, nt_ref(nt, n, "right"), depth + 1);
   const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
   if (!cn || call_may_run_def(c, n, cn)) return 0;
-  if (str_in(cn, LINE)) return 1;
   int r = nt_ref(nt, n, "receiver");
+  if (r >= 0 && sp_streq(cn, "[]")) return node_is_container_read(nt, n) && list_hands_outside_name(c, r);
+  if (str_in(cn, LINE)) return 1;
   if (r < 0) return 0;
   if (name_call_keeps_spelling(cn) || str_in(cn, TRIM)) return stores_outside_name(c, r, depth + 1);
   return (node_is_container_read(nt, n) || str_in(cn, TAKE)) && list_hands_outside_name(c, r);
@@ -10762,7 +10764,8 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
   if (fetch_fallback_is_computed(c, arg)) return 1;
   if (nt_kind(nt, r) == NK_CallNode) return 0;   /* (a Symbol's slice) */
   for (int k = 0; k < depth && k < 8; k++)
-    if (g_crh_path[k].kind == nt_kind(nt, r) && sp_streq(g_crh_path[k].name, nt_str(nt, r, "name"))) return 0;
+    if (g_crh_path[k].kind == nt_kind(nt, r) && sp_streq(g_crh_path[k].name, nt_str(nt, r, "name")))
+      return depth > 0 && list_hands_outside_name(c, r);   /* (another scope's, it may be) */
   if (depth < 8) { g_crh_path[depth].kind = nt_kind(nt, r); g_crh_path[depth].name = nt_str(nt, r, "name"); }
   /* (searched before from this depth or a shallower one, whose reach was as long: nothing more here; searched only
      from deeper, where the depth cap cut the search short: again, from here) */
@@ -10774,6 +10777,9 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
       if (hit) return 0;
     }
     anh_add(&g_crh_seen, g_crh_key(nt_kind(nt, r), rn, g_crh_owner(c, r), depth)); }
+  /* (a container another one's write reads, asked here once and not at each such write; the outermost is asked by
+     container_read_holds_computed) */
+  if (depth > 0 && list_hands_outside_name(c, r)) return 1;
   /* the container's own writes (`M = {...}`, `plan = [:"on_#{x}"]`,
      `@tab = [...]`) */
   /* (the writes of a local come off the index of local writes by name, not a walk over every write) */
@@ -10801,7 +10807,11 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
       else { if (wi >= nw) break; wn = ws[wi++]; }
       if (container_same(c, r, wn)) {
         int wv = nt_ref(nt, wn, "value");
-        if (subtree_builds_name(nt, wv, 0) || stores_outside_name(c, wv, 0)) return 1;
+        int read = wk == NK_LocalVariableWriteNode && wv >= 0 && node_is_container_read(nt, wv);
+        /* (`pr = tb[key]`: `tb` is searched below, and asked there for names from outside) */
+        int from = read && depth < 4 && sp_streq(nt_str(nt, wv, "name"), "[]") ? nt_ref(nt, wv, "receiver") : -1;
+        int below = from >= 0 && nt_kind(nt, from) != NK_CallNode && nt_str(nt, from, "name");
+        if (subtree_builds_name(nt, wv, 0) || (!below && stores_outside_name(c, wv, 0))) return 1;
         /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = tbl(key)`,
            `pr = [M.tbl(key)].first`): the names are whatever that method's tables hold, built where this walk does
            not look */
@@ -10812,8 +10822,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
           if (wr >= 0 && nt_kind(nt, wr) == NK_CallNode && nt_ref(nt, wr, "receiver") >= 0) return 1;
         }
         /* ... or out of another container (`pr = @tb[key]`, `pr = TB[key]`): the names that one holds */
-        if (wk == NK_LocalVariableWriteNode && wv >= 0 && node_is_container_read(nt, wv) &&
-            container_read_holds_computed_at(c, wv, depth + 1)) return 1;
+        if (read && container_read_holds_computed_at(c, wv, depth + 1)) return 1;
       }
     }
   }

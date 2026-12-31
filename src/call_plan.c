@@ -17,6 +17,9 @@
 #include "implied_calls.h"
 #include "method_table_check.h"
 
+/* Private to implied calls whose readers still need the table's method. */
+enum { CIT_TABLE = 16384 };
+
 typedef enum { BMISS_NONE, BMISS_GATE, BMISS_OWNER } BareMissArm;
 
 static BareMissArm cplan_bare_miss_arm(Compiler *c, int id);
@@ -10309,11 +10312,16 @@ static int cplan_implied_entry(Compiler *c, int cls, const char *name, int mi) {
   int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, name, ver_call_arity(c, -1, cls, 0, name, mi), VF_NONE);
   return ix >= 0 ? c->ver_entries[ix].scope : -1;
 }
-/* See call_plan.h. An Array subclass instance is an Array already
-   (comp_arysub_emb): CRuby takes it as it is and never calls its #to_ary. */
-int cplan_to_ary_method(Compiler *c, int id, int op, int cid) {
+/* CRuby takes an Array subclass as it is, even if it defines #to_ary. */
+static int to_ary_method(Compiler *c, int site, int op, int cid, unsigned flags) {
   if (comp_ary_is_array_proper(c, cid)) return -1;
-  return cplan_implied_target(c, id, op, cid, "to_ary", 0, NULL);
+  return cplan_implied_target(c, site, op, cid, "to_ary", flags, NULL);
+}
+int cplan_to_ary_method(Compiler *c, int id, int op, int cid) {
+  return to_ary_method(c, id, op, cid, 0);
+}
+int cplan_to_ary_table_method(Compiler *c, int site, int op, int cid) {
+  return to_ary_method(c, site, op, cid, CIT_TABLE);
 }
 /* See call_plan.h. */
 int cplan_made_to_ary(const Compiler *c, int mi) {
@@ -10488,8 +10496,7 @@ int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry
   return ct_boxed_to_ary_classes(c, id, op, 0, out, ans, cap);
 }
 
-/* See call_plan.h. An Array subclass instance is an Array already
-   (comp_implicit_to_ary_mi). */
+/* See call_plan.h. */
 int cplan_typed_to_ary_held(Compiler *c, TyKind t, int at, int op, int *boxed, int *hold) {
   if (boxed) *boxed = 0;
   if (hold) *hold = 0;
@@ -10505,7 +10512,7 @@ int cplan_typed_to_ary_held(Compiler *c, TyKind t, int at, int op, int *boxed, i
       return -1;
     }
   }
-  int mi = cls >= 0 ? comp_implicit_to_ary_mi(c, at, op, cls) : -1;
+  int mi = cls >= 0 ? cplan_to_ary_table_method(c, at, op, cls) : -1;
   /* (a to_ary the zero-argument call can enter: the desugared `t&.to_ary` call
      fills its defaults as any call does) */
   if (mi < 0 || !cplan_conv_zero_enters(c, mi)) return -1;

@@ -39,6 +39,8 @@ module Gem
 
   # The lib directories of the gems by name, the newest version first.
   def self.__fx_gem_lib_dirs
+    locked = __fx_lock__
+    return locked.split("\n") if locked
     gems = path.flat_map do |root|
       Dir.glob("#{root}/specifications/{,default/}*.gemspec").filter_map do |spec|
         stub = __fx_gem_stub(spec)
@@ -61,6 +63,12 @@ module Gem
     raise unless File.basename(File.dirname(spec)) == "default"
   end
   private_class_method :__fx_gem_stub
+
+  # The require paths of the gem of a gemspec, for bundler/setup.
+  def self.__fx_require_paths(spec)
+    stub = File.file?(spec) && __fx_gem_stub(spec)
+    stub ? stub.split(" ", 4)[3].to_s.split("\0") : ["lib"]
+  end
 
   def self.rubygems_version = @rubygems_version ||= Version.new(VERSION)
 

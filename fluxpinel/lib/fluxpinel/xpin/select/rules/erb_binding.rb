@@ -24,6 +24,11 @@
 # place. A local that the place writes only after the call is nil there,
 # as in a binding of CRuby. The interpreter has the locals as copies.
 #
+# The template has the block of the method of the place, as a layout
+# with `<%= yield %>` needs it. In a def, the call is
+# `::Fluxpinel.eval_with_block(..., LINE, BLOCK)`: BLOCK is a Proc that
+# yields, or nil with no block (the constant BLOCK below).
+#
 # The rule leaves:
 #
 # - a `binding` in any other place (a local, another call, a receiver
@@ -48,13 +53,17 @@ module Fluxpinel
         class ErbBinding
           WHYS = ["binding is not supported", "Kernel#binding is not supported"].freeze
           WHAT = "template of the ERB"
-          NOTE = "the template has copies of the locals, and does not see the block, the name of the method, " \
+          NOTE = "the template has copies of the locals, and does not see the name of the method, " \
                  "the global variables and the class variables of the program, and before the first load of a file " \
                  "not its private methods; it does not write an instance variable"
           SRC = "__fx_src"
           # `eval` and `print` of Kernel, as in ERB: the self of the
           # place can have a method of the name
           TEXT = "::Kernel.eval(#{SRC}, binding, \"(erb)\", 0)".freeze
+          # The block of the def as a Proc. A local of a `&name` is not
+          # always that block: the def can write it, and a parameter of a
+          # block can hide it.
+          BLOCK = "(block_given? ? proc { |*__fx_a, **__fx_k| yield(*__fx_a, **__fx_k) } : nil)"
           RESERVED = %w[
             BEGIN END __ENCODING__ __FILE__ __LINE__ alias and begin break case class def defined? do else elsif
             end ensure false for if in module next nil not or redo rescue retry return self super then true undef
@@ -97,7 +106,8 @@ module Fluxpinel
             return Skip.new("a #{call.name} whose receiver is #{why}") if why
             names, values = locals(path, call)
             return names if names.is_a?(Skip)
-            text = EvalWith.call(call, place, TEXT, [SRC, *names], ["#{place.text(made)}.src", *values], WHAT)
+            text = EvalWith.call(call, place, TEXT, [SRC, *names], ["#{place.text(made)}.src", *values], WHAT,
+                                 block_of(path))
             return text if text.is_a?(Skip)
             text = "(require \"erb/compiler\"; #{text})"
             text = "(::Kernel.print(#{text}); nil)" if call.name == :run
@@ -105,6 +115,16 @@ module Fluxpinel
           end
 
           private
+
+          # The Ruby text of the block of the method of the place, as a
+          # Proc or nil: a `yield` of the template calls it. nil when the
+          # place is in no def, where there is no block. path: the nodes
+          # from the root down to the `binding`.
+          def block_of(path)
+            home = path.rindex { |n| EvalWith::SCOPES.include?(n.class) }
+            method = home ? path[home] : nil
+            method.is_a?(Prism::DefNode) ? BLOCK : nil
+          end
 
           # Why the node is no `ERB.new` that the package compiles as
           # the interpreter does, or nil.

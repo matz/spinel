@@ -233,7 +233,9 @@ the app needs no build. `lib/spinatra/main.rb` has `set` and `helpers`
 in the way of Sinatra, and `lib/spinatra/erb.rb` has `erb`:
 
 - `set` is a `define_method` on the singleton class of the app.
-- `helpers` is an `include` of its modules in a class method.
+- `helpers` is an `include` of its modules in a class method. With a
+  block, it is a `class_eval` of the block. `spinel` compiles that
+  call, and the interpreter runs the block of the loaded app.
 - `erb` is an `ERB.new(text).result(binding)` in a method of the app.
 
 Results (2026-12-29, d529f86412 with `erb` in the app; 1 request of 15
@@ -272,10 +274,7 @@ Limits that this step shows:
   raises `TypeError`, where CRuby stores it.
 - The compiled part does not read a setting. See the side that calls,
   below.
-- A template does not have the block of the method that makes the
-  ERB. A layout with `<%= yield %>`, the form of Sinatra, raises
-  `LocalJumpError`. The layout of the example reads a local.
-- The compiled part does not see a module of `helpers`. A call there of
+- The compiled part does not see a method of `helpers`. A call there of
   a method that the app has too runs the method of the app, with no
   error.
 - A block or a helper of the loaded app does not write an instance
@@ -319,6 +318,13 @@ limit is one that Spinel keeps.
   way in Sinatra is `include(*extensions)` in a class method. `spinel`
   refuses that call, and the `select` form has a rule for it
   (section 6.2).
+- The row of `helpers do ... end` is for a block in the compiled part:
+  an app in the modular style. `spinel` compiles a `class_eval` with a
+  literal block in the class body, and refuses the block that comes
+  through `helpers`. A block of a loaded app works (section 6.2).
+  `spinel` refuses the `class_eval` in `helpers` for each program with
+  a `def` in a block of the compiled part that can become a Proc. The
+  interpreter then runs all of that program.
 - An Integer, a Symbol, `true`, `false` or `nil` as the value of `set`
   takes the way with a String. Each other value takes the way with
   `define_method`.

@@ -1,0 +1,6 @@
+undefined method 'zork' for an instance of Integer
+undefined method 'zork' for an instance of String
+[:hook, :zork, [1]]
+[:hook, :zork, [1]]
+[:hook, :zork, [1]]
+[:hook, :zork, [1]]

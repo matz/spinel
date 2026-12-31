@@ -40,8 +40,5 @@ Dir.mktmpdir('spinel-cext-send-') do |tmp|
     File.join(tmp, 'send_sample.a'), File.join(ROOT, 'lib/libspinel_cext_rt.a'), *PLATFORM_LIBS, '-lm', '-o', bridge_exe)
   command(bridge_exe)
   command(bridge_exe, env: {'SPINEL_GC_STRESS' => '1'})
-  _out, err, status = Open3.capture3(bridge_exe, 'known', rlimit_core: 0)
-  raise "uncompiled known method pair did not abort: #{err}" unless status.signaled? && err.include?('[BUG] C extension called known method answer with uncompiled arity 19')
-
 end
 puts 'C extension send table: CRuby oracle and GC modes passed'

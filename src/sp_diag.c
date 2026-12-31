@@ -124,12 +124,16 @@ void discard_refusals(int first, int end) {
 
 __attribute__((noreturn)) void unsup_leave(const char *file, int line, const char *msg) {
   diag_record(file, line, msg);
-  if (g_unsup.quiet && collect_mode() && g_unsup.armed) longjmp(g_unsup.recover, 1);
+  if (g_unsup.quiet && collect_mode() && g_unsup.armed) {
+    if (g_refuse_obs_hook) g_refuse_obs_hook(NULL);
+    longjmp(g_unsup.recover, 1);
+  }
   if (!unsup_muted(file, line, msg)) {
     if (g_refuse_obs_hook) g_refuse_obs_hook(msg);
     if (line > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, line, msg);
     else fprintf(stderr, "spinel: %s\n", msg);
   }
+  else if (g_refuse_obs_hook) g_refuse_obs_hook(NULL);
   if (collect_mode() && g_unsup.armed) longjmp(g_unsup.recover, 1);
   exit(1);
 }

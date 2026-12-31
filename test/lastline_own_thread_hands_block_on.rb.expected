@@ -1,0 +1,4 @@
+["inner", "outer"]
+[[nil, nil], "outer"]
+["inner", "outer"]
+["a", "b", "c"]

@@ -1667,6 +1667,8 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt);   /*
    module, in the order they run: `include A, B` as `include B` then
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
+void elab_fit_singleton_classes(Compiler *c);
+void elab_note_singleton_extend(Compiler *c, int cls, int mod, int node, int arg);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
 int elab_class_mixin_repeats(Compiler *c, int cls, int i);   /* does mixin i of elab_class_mixins(c, cls) change nothing, its module among the ancestors already: ELAB_YES / NO / UNKNOWN */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */

@@ -7617,6 +7617,72 @@ static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, i
                             SCM_COPY_SHADOW | SCM_COPY_REACHABLE | SCM_COPY_PARAM_TYPES);
 }
 
+/* The modules `extend` and a singleton body's `include` put on an object's links, for the load record to take as
+   those links' includes once every singleton def is filed (sg_note_extends). */
+typedef struct { int cls, mod, node, arg; } SgExtend;
+static struct { SgExtend *v; int n, cap; } g_sg_ext;
+
+static void sg_extend_pending(int cls, int mod, int node, int arg) {
+  SP_VEC_ENSURE(g_sg_ext.v, g_sg_ext.cap, g_sg_ext.n + 1, 8);
+  g_sg_ext.v[g_sg_ext.n++] = (SgExtend){ cls, mod, node, arg };
+}
+
+/* Does a visibility word of module mod leave one of its methods' visibility to the run (`private :m if c`)? */
+static int sg_module_vis_unsure(Compiler *c, int mod) {
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id != mod || m->is_cmethod || !m->name || !elab_history_vis_word(c, mod, 0, m->name)) continue;
+    ElabVersion v[2];
+    if (elab_history_versions(c, mod, 0, m->name, v, 2) == 1 && elab_version_vis(c, &v[0]) == -1) return 1;
+  }
+  return 0;
+}
+
+static int sg_link_root(const Compiler *c, int k) {
+  for (int d = 0; d < c->nclasses && c->classes[k].is_singleton_of > 0; d++) k = c->classes[k].is_singleton_of - 1;
+  return k;
+}
+
+/* Is a method of module mod also a def of a singleton link over class root? The record holds no singleton def, so
+   it would answer the module's version for it. */
+static int sg_module_name_redefined(Compiler *c, int mod, int root) {
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *d = &c->scopes[s];
+    if (d->class_id < 0 || d->is_cmethod || !d->name || d->origin_module_ci || !c->classes[d->class_id].is_singleton_of ||
+        sg_link_root(c, d->class_id) != root) continue;
+    int in_mod = comp_method_in_class(c, mod, d->name);
+    if (in_mod >= 0) return 1;
+  }
+  return 0;
+}
+
+/* Hand the record the pending extends of each object whose modules leave a visibility to the run, so a call reads
+   the cells their words write. An object with a singleton def over a module's name, or a program that removes or
+   undefines methods, keeps the static table's answer. */
+static void sg_note_extends(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int gone = an_calls_named_first(c, "remove_method") >= 0 || an_calls_named_first(c, "undef_method") >= 0;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; gone = 1; }
+  int noted = 0;
+  for (int i = 0; i < g_sg_ext.n && !gone; i++) {
+    int root = sg_link_root(c, g_sg_ext.v[i].cls), unsure = 0, redefined = 0;
+    for (int j = 0; j < g_sg_ext.n; j++) {
+      if (sg_link_root(c, g_sg_ext.v[j].cls) != root) continue;
+      unsure |= sg_module_vis_unsure(c, g_sg_ext.v[j].mod);
+      redefined |= sg_module_name_redefined(c, g_sg_ext.v[j].mod, root);
+    }
+    if (!unsure || redefined) continue;
+    elab_note_singleton_extend(c, g_sg_ext.v[i].cls, g_sg_ext.v[i].mod, g_sg_ext.v[i].node, g_sg_ext.v[i].arg);
+    noted = 1;
+  }
+  free(g_sg_ext.v);
+  g_sg_ext.v = NULL;
+  g_sg_ext.n = g_sg_ext.cap = 0;
+  /* (a link made after the last one noted, a `def o.x` in front, needs a history to read the chain through; a
+     program with nothing noted keeps the record without them, which reads as not held) */
+  if (noted) elab_fit_singleton_classes(c);
+}
+
 /* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */
 static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
   /* Record the membership the way `include` does, so the extended object
@@ -8115,6 +8181,7 @@ static int sg_body_includes(Compiler *c, SgMap *m, SgIncIndex *ix, int id, int w
       for (int i = na - 1; i >= 0; i--) {
         newci = sg_chain_link(c, m, wnode, parent_ci);
         sg_transplant_module(c, anc[i], newci);
+        sg_extend_pending(newci, anc[i], st, av[a]);
       }
       free(anc);
     }
@@ -8354,6 +8421,7 @@ void register_singleton_defs(Compiler *c) {
         for (int i = na - 1; i >= 0; i--) {
           newci = sg_chain_link(c, &m, wnode, parent_ci);
           sg_transplant_module(c, anc[i], newci);
+          sg_extend_pending(newci, anc[i], id, args[j]);
         }
         free(anc);
       }
@@ -8393,6 +8461,7 @@ void register_singleton_defs(Compiler *c) {
   }
   free(ix.use); free(ix.link);
   free(m.wkey); free(m.wci);
+  sg_note_extends(c);
   mtab_leave(c);
 }
 

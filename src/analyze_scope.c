@@ -12898,8 +12898,8 @@ static void check_builtin_subclasses(Compiler *c) {
     /* a reopen of an IO-family builtin with its own superclass
        (`class Socket < BasicSocket`); `Socket = Class.new(BasicSocket) {}`
        makes a new class */
-    /* Queue's and SizedQueue's subclasses, below builtins/queue.rb's classes */
-    if (par && is_queue_class_name(par)) {
+    /* Queue's, SizedQueue's and OpenStruct's subclasses, below the classes of builtins/queue.rb and builtins/ostruct.rb */
+    if (par && (is_queue_class_name(par) || sp_streq(par, "OpenStruct"))) {
       int qc = elab_header_class(c, id, NULL, NULL);
       if (qc >= 0 && (comp_queue_wrapper(c, qc) || comp_queue_wrapper(c, elab_class_super(c, qc)))) continue;
     }
@@ -17908,8 +17908,11 @@ void register_extends(Compiler *c) {
          singleton chain unconditionally: the class (and each subclass) is
          then a Comparable itself, `K.is_a?(Comparable)` */
       if (mod_id < 0 && !is_body && !mx[j].conditional && mx[j].ref >= 0 &&
-          nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref)) && is_comparable_module_name(key_name(c, mx[j].ref)))
-        c->classes[ci].cmp_extended = 1;
+          nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref))) {
+        const char *bm = key_name(c, mx[j].ref);
+        if (is_comparable_module_name(bm)) c->classes[ci].cmp_extended = 1;
+        else if (bm && sp_streq(bm, "Enumerable")) c->classes[ci].enum_extended = 1;   /* (Enumerable likewise) */
+      }
       /* (a class-body extend under a condition the run decides: its copies are guarded by a cell set in the list it
          runs in, as a method-body extend's are) */
       int cond_stmt = !is_body && mx[j].conditional;

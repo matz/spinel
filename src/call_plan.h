@@ -4241,6 +4241,7 @@ int exc_own_acc(Compiler *c, const char *name);
 int exc_has_user_msg_override(Compiler *c);
 int exc_has_user_inspect(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
+int exc_has_nonstring_inspect_override(Compiler *c);
 /* 1 when class `cid` or an ancestor unconditionally includes/prepends `mod`. */
 int class_includes_module(Compiler *c, int cid, int mod);
 /* Reopened builtin-primitive class predicate and cached class-id lists. */
@@ -4316,6 +4317,9 @@ int cplan_class_value_allocate(Compiler *c, int id);
 /* ...the same call in a program where some class has: that class's method
    answers for it, by class id, and sp_cls_allocate for every other class. */
 int cplan_class_value_allocate_own(Compiler *c, int id);
+/* Is the call an `allocate` typed and built as the method's own class
+   (allocate_on_own_class), with no dispatch on a class value? */
+int cplan_builds_own_class(Compiler *c, int id);
 /* The class method of program class ci that call id, named name, runs:
    for a `new` the one cplan_user_new answers (none where the builtin
    constructor answers a call before the class's `def self.new`), for any

@@ -48,9 +48,7 @@ call_plan.o                  emit_owner_class_test                codegen_call_m
 call_plan.o                  emit_poly_native_splat_arm           codegen_call.o
 call_plan.o                  exc_um_reentered                     codegen_call_exception.o
 call_plan.o                  exc_um_state_reader                  codegen_call_exception.o
-call_plan.o                  g_argov                              codegen_view.o
 call_plan.o                  g_arm                                codegen_view.o
-call_plan.o                  g_cg                                 codegen_util.o
 call_plan.o                  ivar_has_nilbit                      codegen_util.o
 call_plan.o                  ivar_read_slot_is_oint               codegen_util.o
 call_plan.o                  node_may_be_null_nil                 codegen.o

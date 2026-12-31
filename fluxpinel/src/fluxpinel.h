@@ -59,6 +59,7 @@ typedef struct {
   FxMethodKind kind;
   int vis;                    /* FX_VIS_* */
   const pm_def_node_t *def;   /* FX_M_DEF */
+  const pm_node_t *at;        /* the node that ran when the method was made: whose code it is of (fx_mixes_compiled) */
   sp_sym ivar;                /* FX_M_READER / FX_M_WRITER: "@name" */
   FxIvarCache ic;             /* FX_M_READER / FX_M_WRITER: the slot of ivar */
   struct FxClass *owner;    /* the class or module that defines it */
@@ -474,18 +475,21 @@ typedef enum {
 /* A source file that Fluxpinel parsed: the main program or a file that
    require_relative loaded. Its AST and its bytes live until the end, since
    methods keep its nodes. */
-typedef struct {
+typedef struct FxSource {
   const char *path;          /* as given for the main program; real path otherwise */
   const char *real;          /* the real path, by which a file loads once */
   const uint8_t *start, *end;   /* the bytes, to find the file of a node */
-  pm_options_t options;      /* the parser reads its filepath from here */
-  pm_parser_t parser;
+  pm_newline_list_t newline_list;
+  const pm_encoding_t *encoding;
+  int32_t start_line;
+  uint8_t warned;             /* a cached eval would skip the warnings */
   pm_node_t *root;
   uint8_t of_kernel;         /* its defs are the kernel's own (fx_redefines_compiled): 1 a text the kernel
                                 handed over with Fluxpinel.eval_with, 2 a file the kernel was compiled
                                 from, 3 neither, 0 not asked yet */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
+  struct FxSource *running_next;
   sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
   unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
@@ -553,6 +557,7 @@ typedef struct {
   pm_constant_pool_t pool;   /* the constants of every file: a node's
                                 constant id indexes this one pool */
   FxSource **sources;      /* the parsed files; sources[0] is the main one */
+  FxSource *running;       /* files with a require lock */
   int nsources, sources_cap;
   struct {                 /* the sources by the pages of their bytes (fx_source_of, walk.c) */
     uintptr_t *pages;      /* page number + 1 of each slot; 0 for an empty one */
@@ -572,7 +577,6 @@ typedef struct {
   sp_RbVal main;         /* the top-level self; a GC root */
   FxCtl ctl;
   sp_RbVal ctl_val;      /* the value that the jump carries; a GC root */
-  sp_RbVal console;      /* IO.console: the terminal, once opened; a GC root (file.c) */
   sp_RbVal popens;       /* IO.popen: the pid of each open child by its IO, a Hash or nil; a GC root (global.c) */
   const void *ctl_target;   /* FX_CTL_RETURN: a FxFrame; FX_CTL_BREAK_BLOCK: a FxBlock */
   uint64_t serial;       /* the last FxFrame.serial */
@@ -1132,6 +1136,8 @@ static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound);
 static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_PolyArray *fx_enum_first_n(sp_RbVal r, sp_int n);
+static sp_RbVal fx_hook_to_a_u(sp_RbVal v);
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;

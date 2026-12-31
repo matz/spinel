@@ -8722,6 +8722,9 @@ sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
 sp_bool sp_OpenStruct_eql(sp_OpenStruct *a, sp_OpenStruct *b);
+/* An OpenStruct a and an object b of a subclass of the program's: 1, and their member tables, which are what
+   OpenStruct#== and #eql? compare; 0 for another pair. */
+int sp_ostruct_sub_pair(sp_RbVal *a, sp_RbVal *b);
 /* #inspect: #<OpenStruct a=1, b="hi"> */
 const char *sp_OpenStruct_inspect(sp_OpenStruct *o);
 /* MatchData#named_captures(symbolize_names: true) and #deconstruct_keys: the
@@ -12721,7 +12724,9 @@ sp_IntArray *sp_process_groups(void);
 sp_int sp_process_getpgid(sp_int pid);
 sp_int sp_process_setpgid(sp_int pid, sp_int pgid);
 sp_int sp_process_setsid(void);
+sp_int sp_process_getsid(sp_int pid);
 void sp_proctitle_init(int argc, char **argv);
+void sp_proctitle_set_argv0(const char *s);
 sp_RbVal sp_process_setproctitle(sp_String *title);
 const char *sp_process_argv0(void);
 /* Process.getrlimit / setrlimit (lib/sp_cold.c). A Symbol or String names
@@ -12731,6 +12736,7 @@ sp_RbVal sp_process_rlim_const(int k);
 int sp_process_rlim_defined(int k);
 sp_int sp_process_rlimit_id(const char *name);
 int sp_process_rlimit_defined(const char *name);
+int sp_process_rlimit_entry(size_t idx, const char **name, int *id);
 sp_int sp_process_clock_id(const char *name);
 int sp_process_clock_defined(const char *name);
 unsigned long long sp_process_rlimit_value(sp_RbVal v, const char *name);
@@ -14571,7 +14577,7 @@ static SP_UNUSED sp_RbVal sp_rbs_need_cls_nn(sp_RbVal v, int cls, const char *wa
    not inline it; the body here is that one, kept so that `pr.call(x)` still
    inlines into the program (SP_ARCHIVE_INLINE writes out no copy). */
 #if !defined(SPINEL_EXT_HOST) && SP_HAVE_ARCHIVE_INLINE
-SP_ARCHIVE_INLINE sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+SP_ARCHIVE_INLINE sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, SP_PROC_NOARGS); return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
 #else
 sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);
 #endif

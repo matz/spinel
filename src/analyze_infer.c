@@ -4822,6 +4822,7 @@ static int an_to_a_result_returned(Compiler *c, int id) {
   if (!rsym || !an_local_holds_param(c, sc, rsym, nt_sym_cstr(c->nt, rsym))) return 0;
   return method_returns_node(c, sc, id);
 }
+static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc);
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE
    temp the dispatch accumulates into, and a user class's arm writes its own
@@ -7623,6 +7624,7 @@ static int infer_poly_core_face(Compiler *c, int id, const char *name, int recv,
      slot, and the build stopped. Only a DISAGREEING user return widens it:
      one that answers an Integer already agrees, and widening every
      `poly.size` would box a count the whole program reads as a number. */
+  if (an_poly_to_i_may_big(c, recv, name, argc)) { *out = TY_POLY; return 1; }
   if (sp_streq(name, "to_i") || is_len_alias(name)) {
     TyKind ur = an_user_read_ty(c, id, name, argc);
     /* a Range's or an Enumerator's size may be Infinity (an endless
@@ -8234,7 +8236,8 @@ static int an_method_is_named(Compiler *c, const Scope *sc) {
     for (int id = an_calls_named_first(c, takers[k]); id >= 0; id = an_calls_named_next(id)) {
       int n = 0, recv = nt_ref(nt, id, "receiver");
       const int *av = nt_call_args(nt, id, &n);
-      if (n >= 1 && an_literal_name(nt, av[0])) continue;
+      /* (with no argument it takes no Method: `route.method` reads a verb) */
+      if (n < 1 || an_literal_name(nt, av[0])) continue;
       if (k > 2 || recv < 0 || sc->is_cmethod || sc->class_id < 0 || an_recv_may_be_under(c, recv, sc->class_id)) return 1;
     }
   return 0;
@@ -8263,10 +8266,10 @@ int an_named_code_makes_bigint(Compiler *c) {
   return nb;
 }
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
-   holds, itself (an_program_makes_bigint): the answer is boxed */
+   holds, itself (an_named_code_makes_bigint): the answer is boxed */
 static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
-         an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
+         an_named_code_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
 }
 static int class_test_name(const char *s) {
   return s && (sp_streq(s, "is_a?") || sp_streq(s, "kind_of?") || sp_streq(s, "instance_of?"));
@@ -10481,6 +10484,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
+  /* (ahead of the union of the program's own `allocate`s, as the emit asks) */
+  if (cplan_builds_own_class(c, id)) { *out = ty_object(allocate_on_own_class(c, id)); return 1; }
   if (rt == TY_CLASS && is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) {
     *out = TY_POLY; return 1;
   }
@@ -10593,10 +10598,6 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
   }
 
-  {
-    int oc = allocate_on_own_class(c, id);
-    if (oc >= 0 && !class_is_exc_subclass(c, oc)) { *out = ty_object(oc); return 1; }
-  }
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cplan_class_value_allocate(c, id)) {
     *out = TY_POLY; return 1;
   }
@@ -10816,6 +10817,11 @@ int an_output_block_ok(Compiler *c, int id) {
     if (lit >= 0 && nt_kind(nt, lit) == NK_BlockNode && argc == 0 && recv < 0)
       return sp_streq(m, "lambda") || sp_streq(m, "proc");
   }
+  /* (a local of any type: what is no Proc is checked once the arguments have run, emit_call_non_proc_block. Not where
+     the program's respond_to? may answer for its to_proc, which leaves it unchecked, cplan_block_conv_user_reaches) */
+  if (k == NK_LocalVariableReadNode && !sp_streq(name, "warn") &&
+      an_name_binder_free(c, "respond_to?") && an_name_binder_free(c, RESPOND_TO_MISSING_NAME) &&
+      !nt_argv_has(nt, argv0, argc0, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 1;
   if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_GlobalVariableReadNode) return 0;
   /* (a slot typed nil so far may widen to a Hash or another value with a to_proc of its own) */
   return infer_type(c, e) == TY_PROC;
@@ -12169,6 +12175,9 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
       free(a);
       /* (an exception none of the reopenings is above answers the runtime's) */
       if (exc_state_reader(c, id, name, argc) && xt != (sp_streq(name, "cause") ? TY_EXCEPTION : TY_STR_ARRAY)) xt = TY_POLY;
+      if (sp_streq(name, "inspect") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+          xt != TY_UNKNOWN && (xt != TY_STRING || exc_has_nonstring_inspect_override(c)))
+        xt = TY_POLY;
       *out = xt;
       return 1;
     }
@@ -12191,6 +12200,8 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
        out of #message, the query is a union and rides the boxed dispatcher. */
     if ((rt == TY_EXCEPTION || ty_is_object(rt)) && (is_exception_message(name)) &&
         exc_has_nonstring_msg_override(c))
+      { *out = TY_POLY; return 1; }
+    if (sp_streq(name, "inspect") && exc_has_nonstring_inspect_override(c))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "message") || sp_streq(name, "to_s") ||
         sp_streq(name, "to_str") || sp_streq(name, "inspect") ||
@@ -17346,7 +17357,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
      program's answers no String; a reopening above picked at run time answers either a Ruby override's value or
      that text, kept boxed */
   case BSUP_EXC_TEXT: return super_reaches_exc_text(c, id, 0) ? TY_STRING : TY_UNKNOWN;
-  case BSUP_EXC_REOPEN: return is_exception_message(uname) ? TY_POLY : TY_UNKNOWN;
+  case BSUP_EXC_REOPEN: return (is_exception_message(uname) || is_inspect_name(uname)) ? TY_POLY : TY_UNKNOWN;
   default: return TY_UNKNOWN;
   }
 }

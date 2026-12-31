@@ -807,6 +807,7 @@ int infer_global_const_types(Compiler *c);
 int infer_multiwrite_const_types(Compiler *c);
 int masgn_tuple_rhs(const NodeTable *nt, int value);
 int multi_return_elem_types(Compiler *c, int value, TyKind *out, int max);
+int oa_value_dropped(Compiler *c, int id);   /* does nothing read the value of statement id? (analyze_obj_array.c) */
 int multi_return_elem_nodes(Compiler *c, int value, const int **elems);
 int scope_tuple_elem_nodes(Compiler *c, int mi, const int **elems);   /* analyze_pass.c: the same for a method scope */
 int method_overridden_below(Compiler *c, int site, int cid, const char *name, int mi);   /* analyze_pass.c: a descendant answers `name` with another method */
@@ -1002,6 +1003,7 @@ int respond_to_missing_reaches(Compiler *c, int cls);
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
 int respond_to_missing_answers(Compiler *c, int id, int cls);
 int exc_has_nonstring_msg_override(Compiler *c);                 /* call_plan.c */
+int exc_has_nonstring_inspect_override(Compiler *c);             /* call_plan.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */
@@ -1273,6 +1275,7 @@ int an_class_includes_enumerable(Compiler *c, int ci);
 int an_enum_reaches(Compiler *c, int ci);   /* analyze.c: ...through a superclass or a mixin too; -1 where it may */
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
+int desugar_enumerable_via_to_a_settled(Compiler *c);
 int desugar_public_method(Compiler *c);
 int desugar_lister_flag_arg(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
@@ -1298,6 +1301,7 @@ int super_passes_copy_original(Compiler *c, int id, const char *param);
 int desugar_kw_init_zsuper(Compiler *c);
 int desugar_kw_init_hash_new(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
+int desugar_json_generate_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
 int desugar_bare_sg_reader_calls(Compiler *c);
 int desugar_ie_bare_object_calls(Compiler *c);
@@ -1335,6 +1339,7 @@ void desugar_hook_param_defs(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
+int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
@@ -1392,6 +1397,7 @@ int desugar_attr_const_splat(Compiler *c);
 int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
 int desugar_self_accessors(Compiler *c);
+void mark_self_accessors(Compiler *c);
 int desugar_protocol_readers(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
 void desugar_builtin_subclasses_include(Compiler *c);
@@ -1876,6 +1882,8 @@ int sd_hold_discarded_call(Compiler *c, int id, int **prep);
 void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
 const int *call_keywords_to_hash(Compiler *c, int id, int *argc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
+/* ...where the writes run ahead of call id alone, not of other arms of its send */
+int sd_hold_call_own(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 /* The streaming helper (synth_enum_stream) of the Enumerable method that method s of an object's singleton class stands in
@@ -2000,6 +2008,7 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
 int desugar_define_method_block_given(Compiler *c);
 int desugar_held_const_get(Compiler *c);
 int desugar_unused_block_arg(Compiler *c);
+int desugar_class_value_unused_block(Compiler *c);
 int desugar_unpack_block(Compiler *c);
 int desugar_interp_reopened_to_s(Compiler *c);
 int desugar_interp_elided_to_s(Compiler *c);
@@ -2030,6 +2039,7 @@ int pum_name_is_implicit_callback(const char *nm);   /* the names builtin code c
 /* The fixpoint's rounds infer the methods a run may reach alone (analyze.c; SPINEL_REACH_SKIP=0 infers them all) */
 int an_reach_skip_on(void);
 void an_reach_live_update(Compiler *c);
+int an_reach_woken(void);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
 int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi);

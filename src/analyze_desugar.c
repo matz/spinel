@@ -38989,36 +38989,77 @@ static int dmo_named_has(const NodeTable *nt, const char *name, int cm, int dept
    each class that includes it, which this pass does not follow. Each
    super in the def's body (not in a def or class nested in it) becomes
    `self.method(args)` marked builtin_only, its own arguments or, for a
-   bare super, the def's required parameters. A def with other parameters,
-   or a super with a block, is left as it is. */
-static void dmo_rewrite(NodeTable *nt, int n, const int *preq, int npreq, int *changed) {
+   bare super, the def's required and optional parameters. One that hands
+   on a rest parameter alone (`def method(*a) = a.empty? ? @m : super`)
+   is `(a.size == 1 ? self.method(a[0]) : raise(ArgumentError, ...))`. A def
+   with other parameters, or a super with a block, is left as it is. */
+typedef struct { const char *names[8]; int n; const char *rest; int changed; } DmoParams;
+static int spl_call(NodeTable *nt, int recv, const char *name, const int *args, int argc, int blk);
+static int spl_arity_raise(NodeTable *nt, const char *rest, int lo, const char *lo_exp, const char *hi_exp);
+static int dmo_builtin(NodeTable *nt, int call, int like, int args) {
+  int self = fwd_new_node_like(nt, like, "SelfNode");
+  nt_node_set_str(nt, call, "name", "method");
+  nt_node_set_ref(nt, call, "receiver", self);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  nt_mark_builtin_call(nt, call);
+  return call;
+}
+static void dmo_rewrite(NodeTable *nt, int n, DmoParams *p) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_scope_owner_kind(k)) return;
   if ((nt_is_super_kind(k)) && nt_ref(nt, n, "block") < 0) {
-    int args = k == NK_SuperNode ? nt_ref(nt, n, "arguments") : -1;
-    if (k == NK_ForwardingSuperNode && npreq > 0) {
-      int *el = sp_xmalloc(sizeof(int) * (size_t)npreq);
-      for (int i = 0; i < npreq; i++) {
+    int args = k == NK_SuperNode ? nt_ref(nt, n, "arguments") : -1, an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int sp = an == 1 && nt_kind(nt, av[0]) == NK_SplatNode ? nt_ref(nt, av[0], "expression") : -1;
+    const char *rest = k == NK_ForwardingSuperNode ? p->rest : nt_kind(nt, sp) == NK_LocalVariableReadNode ? nt_str(nt, sp, "name") : NULL;
+    if (rest) {
+      int zero = hwi_new_int(nt, 0), one = hwi_new_int(nt, 1);
+      int first = spl_call(nt, hwi_lread(nt, rest), "[]", &zero, 1, -1), size = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+      int al = fwd_new_node_like(nt, n, "ArgumentsNode"), call = fwd_new_node_like(nt, n, "CallNode"), body = fwd_new_node_like(nt, n, "StatementsNode");
+      nt_node_set_arr(nt, al, "arguments", &first, 1);
+      int pick = disp_choose(nt, spl_call(nt, size, "==", &one, 1, -1), dmo_builtin(nt, call, n, al), spl_arity_raise(nt, rest, 1, NULL, "1"));
+      nt_node_set_arr(nt, body, "body", &pick, 1);
+      nt_node_reset_keep_loc(nt, n, "ParenthesesNode");
+      nt_node_set_ref(nt, n, "body", body);
+      p->changed = 1;
+      return;
+    }
+    if (k == NK_ForwardingSuperNode && p->n > 0) {
+      int el[8];
+      for (int i = 0; i < p->n; i++) {
         el[i] = fwd_new_node_like(nt, n, "LocalVariableReadNode");
-        nt_node_set_str(nt, el[i], "name", nt_str(nt, preq[i], "name"));
+        nt_node_set_str(nt, el[i], "name", p->names[i]);
         nt_node_set_int(nt, el[i], "depth", 0);
       }
       args = fwd_new_node_like(nt, n, "ArgumentsNode");
-      nt_node_set_arr(nt, args, "arguments", el, npreq);
-      free(el);
+      nt_node_set_arr(nt, args, "arguments", el, p->n);
     }
-    int self = fwd_new_node_like(nt, n, "SelfNode");
     nt_node_reset_keep_loc(nt, n, "CallNode");
-    nt_node_set_str(nt, n, "name", "method");
-    nt_node_set_ref(nt, n, "receiver", self);
-    nt_node_set_ref(nt, n, "arguments", args);
-    nt_node_set_ref(nt, n, "block", -1);
-    nt_mark_builtin_call(nt, n);
-    *changed = 1;
+    dmo_builtin(nt, n, n, args);
+    p->changed = 1;
     return;
   }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) dmo_rewrite(nt, _ch, preq, npreq, changed); }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) dmo_rewrite(nt, _ch, p); }
+}
+/* The parameters of an own `method` that dmo_rewrite takes, in p; 0 for others */
+static int dmo_params(const NodeTable *nt, int ps, DmoParams *p) {
+  int no = 0, nk = 0, npo = 0, nr = 0;
+  if (ps < 0) return 1;
+  if (nt_ref(nt, ps, "keyword_rest") >= 0) return 0;
+  nt_arr(nt, ps, "keywords", &nk); nt_arr(nt, ps, "posts", &npo);
+  const int *rq = nt_arr(nt, ps, "requireds", &nr), *op = nt_arr(nt, ps, "optionals", &no);
+  int rest = nt_ref(nt, ps, "rest");
+  if (nk || npo || nr + no > 8 || (rest >= 0 && (nr + no || nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name")))) return 0;
+  if (rest >= 0) p->rest = nt_str(nt, rest, "name");
+  for (int i = 0; i < nr + no; i++) {
+    int q = i < nr ? rq[i] : op[i - nr];
+    const char *nm = nt_kind(nt, q) == (i < nr ? NK_RequiredParameterNode : NK_OptionalParameterNode) ? nt_str(nt, q, "name") : NULL;
+    if (!nm) return 0;
+    p->names[p->n++] = nm;
+  }
+  return 1;
 }
 int desugar_method_override_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -39036,18 +39077,8 @@ int desugar_method_override_super(Compiler *c) {
     nt_parents_unpin(nt);
     if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || owner < 0 ||
         (nt_kind(nt, owner) != NK_ClassNode && nt_kind(nt, owner) != NK_ModuleNode)) continue;
-    int ps = nt_ref(nt, id, "parameters"), npreq = 0;
-    const int *preq = NULL;
-    if (ps >= 0) {
-      if (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 || nt_ref(nt, ps, "block") >= 0) continue;
-      int no = 0, nk = 0, npo = 0;
-      nt_arr(nt, ps, "optionals", &no); nt_arr(nt, ps, "keywords", &nk); nt_arr(nt, ps, "posts", &npo);
-      if (no || nk || npo) continue;
-      preq = nt_arr(nt, ps, "requireds", &npreq);
-      int ok = 1;
-      for (int i = 0; i < npreq && ok; i++) ok = nt_kind(nt, preq[i]) == NK_RequiredParameterNode && nt_str(nt, preq[i], "name");
-      if (!ok) continue;
-    }
+    DmoParams p = {0};
+    if (!dmo_params(nt, nt_ref(nt, id, "parameters"), &p)) continue;
     if (nt_kind(nt, owner) == NK_ClassNode && dmo_super_in_program(nt, class_def_name(nt, owner), cm, 0)) continue;
     if (nt_kind(nt, owner) == NK_ModuleNode && !cm) {
       parent = nt_parents_pin(nt);
@@ -39055,7 +39086,8 @@ int desugar_method_override_super(Compiler *c) {
       nt_parents_unpin(nt);
       if (other) continue;
     }
-    dmo_rewrite(nt, nt_ref(nt, id, "body"), preq, npreq, &changed);
+    dmo_rewrite(nt, nt_ref(nt, id, "body"), &p);
+    changed |= p.changed;
   }
   return changed;
 }
@@ -39095,20 +39127,28 @@ static int mbv_first_body(Compiler *c, const int *parent, int own, int n0) {
      class A; def method(n) ...    class A; def method(n) ...
 
    so that a call which may run on either side of the def chooses by the usual version cells. A `method` that takes no
-   argument (a request's verb) is no replacement a call of the builtin meets. */
+   argument (a request's verb) replaces it for a call of the builtin that may run ahead of the def alone. */
+static int mbv_called_ahead(Compiler *c, int def) {
+  for (int id = an_calls_named_first(c, "method"); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0;
+    nt_call_args(c->nt, id, &an);
+    if (an && elab_cmp(elab_point_of(c, id), elab_point_of(c, def)) != PROG_AFTER) return 1;
+  }
+  return 0;
+}
 int desugar_method_builtin_version(Compiler *c) {
   if (an_prog_never_gives("method", 0)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode || !nt_name_is(nt, id, SYM_METHOD) || cdef_arity(nt, id) == 0) continue;
+    if (nt_kind(nt, id) != NK_DefNode || !nt_name_is(nt, id, SYM_METHOD)) continue;
     int r = nt_ref(nt, id, "receiver"), cm = r >= 0 && nt_kind(nt, r) == NK_SelfNode;
     if (r >= 0 && !cm) continue;
     const int *parent = nt_parents_pin(nt);
     int st = parent[id], own = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? parent[st] : -1;
     int first = own >= 0 && nt_kind(nt, own) == NK_ClassNode ? mbv_first_body(c, parent, own, n0) : -1;
     nt_parents_unpin(nt);
-    if (first < 0 || dmo_body_has(nt, first, cm)) continue;
+    if (first < 0 || dmo_body_has(nt, first, cm) || (cdef_arity(nt, id) == 0 && !mbv_called_ahead(c, id))) continue;
     int def = fwd_new_node_like(nt, first, "DefNode"), params = nt_new_node(nt, "ParametersNode");
     int pv = cdef_local(nt, "RequiredParameterNode", "__cond0"), body = nt_ref(nt, first, "body");
     nt_pass_flag_set(nt, def, NT_PF_DISP_MADE);

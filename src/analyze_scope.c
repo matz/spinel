@@ -1438,9 +1438,6 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     int dpn = nt_ref(nt, kblk, "parameters");
     if (dpn >= 0 && nt_kind(nt, dpn) == NK_BlockParametersNode) {
       collect_def_params(c, dpn, ms);
-      int dps = nt_ref(nt, dpn, "parameters"), drn = 0;
-      if (dps >= 0) (void)nt_arr(nt, dps, "requireds", &drn);
-      ms->nrequired = drn;
     }
     int ms_idx = c->nscopes - 1;
     if (kbody >= 0) walk_scope_from(c, kbody, w, (ElabPos){ .e = -1 }, ms_idx, class_id, 0);
@@ -4746,14 +4743,10 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
   int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
   int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
             ? nt_ref(c->nt, dm_pn, "parameters") : -1;
-  int dm_rn = 0, dm_kn = 0;
-  if (dm_ps >= 0) {
-    (void)nt_arr(c->nt, dm_ps, "requireds", &dm_rn);
-    (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
-  }
+  int dm_kn = 0;
+  if (dm_ps >= 0) (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
   if (dm_kn == 0) collect_def_params(c, dm_pn, dm_s);
   else collect_positional_params(c, dm_ps, dm_s);
-  dm_s->nrequired = dm_rn;
   scope_env_link(c, dm_s, scope_idx, dm_blk);
   *child_out = dm_new_idx;
 }

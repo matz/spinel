@@ -14714,6 +14714,11 @@ int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *ou
    `def f(x, k:)` has one positional slot, not two. */
 void positional_arity(Compiler *c, Scope *m, int *required, int *total) {
   int pn = m ? nt_ref(c->nt, m->def_node, "parameters") : -1;
+  /* (a define_method's or define_singleton_method's list is its block's) */
+  if (pn < 0 && m && m->nparams > 0 && nt_kind(c->nt, m->def_node) == NK_CallNode) {
+    int bp = nt_ref(c->nt, nt_ref(c->nt, m->def_node, "block"), "parameters");
+    if (nt_kind(c->nt, bp) == NK_BlockParametersNode) pn = nt_ref(c->nt, bp, "parameters");
+  }
   if (pn >= 0) {
     int rn = 0, on = 0, postn = 0;
     nt_arr(c->nt, pn, "requireds", &rn);

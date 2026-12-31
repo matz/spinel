@@ -8353,7 +8353,8 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
   if (ecopy >= 0 && nt_kind(nt, ecopy) == NK_DefNode) {
     int ms = -1;
     for (int i = 0; i < c->nscopes && ms < 0; i++) if (c->scopes[i].def_node == ecopy) ms = i;
-    return ms >= 0 && oa_def_yields_dropped(c, par, named, ms, depth);
+    /* (a copy no call runs, left out of the analysis: its yields are not read) */
+    return ms >= 0 && !an_reach_skips(c, ms) && oa_def_yields_dropped(c, par, named, ms, depth);
   }
   int recv = nt_ref(nt, call, "receiver"), cls = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {

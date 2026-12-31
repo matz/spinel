@@ -3193,9 +3193,9 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
   view_push_builtin_probe(id, &gap);
   view_push_typed_face(c, recv, TY_CLASS, 0);
   int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : g_core_arm_bid ? view_push_core_class_is(c, recv, g_core_arm_bid) : -1;
-  if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
+  int btok = block >= 0 ? view_push_ref(c, id, "block", -1) : -1;
   int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->result.as_ty != TY_UNKNOWN && !gap;
-  if (block >= 0) nt_node_set_ref(nt, id, "block", block);
+  if (btok >= 0) view_pop(c, btok);
   if (ok && vk >= 0) {
     unsigned reads = view_class_is_read(vk);
     ok = pr->result.as_ty != TY_VOID && reads && !(reads & unsettled);
@@ -4797,6 +4797,11 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
      when it is a Hash; the callee's keyword parameters must not bind from it */
   int kwpos = nargs == 0 || nargs < argc ? 0
             : nt_argv_kwh(c->nt, argv, argc) >= 0 ? 2 : 1;
+  char *left = emit_kw_left_text(c);
+  Buf kwt = {0};
+  if (left) buf_printf(&kwt, "sp_kw_none_give(3, %s)", left);
+  else if (kwpos) buf_printf(&kwt, "%d", kwpos);
+  free(left);
   if (any_poly) {
     g_cgp.needs_proc_poly_argslot = 1;  /* channel array now lives in spinel_rt.h */
     /* Each argument is evaluated once into a natural-typed temp so it can be
@@ -4867,7 +4872,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       else buf_puts(b, "sp_box_nil()");
       buf_puts(b, k < SP_PROC_ARG_SLOTS ? ", " : "), ");
     }
-    if (kwpos) buf_printf(b, "_sp_proc_kwpos = %d, ", kwpos);
+    if (kwt.p) buf_printf(b, "_sp_proc_kwpos = %s, ", kwt.p);
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       int at_h = 0;
@@ -4898,7 +4903,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
     free(atmp);
   }
   else {
-    if (kwpos) buf_printf(b, "(_sp_proc_kwpos = %d, ", kwpos);
+    if (kwt.p) buf_printf(b, "(_sp_proc_kwpos = %s, ", kwt.p);
     buf_printf(b, "(sp_int[%d]){", nargs > 16 ? nargs : 16);
     for (int k = 0; k < nargs; k++) {
       if (k) buf_puts(b, ", ");
@@ -4906,8 +4911,9 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       else emit_expr(c, argv[k], b);
     }
     if (nargs == 0) buf_puts(b, "0");  /* C99: no empty initializer list */
-    buf_puts(b, kwpos ? "}))" : "})");
+    buf_puts(b, kwt.p ? "}))" : "})");
   }
+  free(kwt.p);
 }
 
 /* Emit a node as an sp_Rational value: a Rational stays as-is, an Integer is
@@ -5946,7 +5952,7 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
     NodeKind ak = nt_kind(nt, av[k]);
     if (ak == NK_SplatNode || (ak == NK_KeywordHashNode && kwh_only_spreads(nt, av[k]))) spread = 1;
   }
-  char cnt[48] = "0", vec[48] = "NULL", kwp[24] = "1";
+  char cnt[48] = "0", vec[48] = "NULL", kwp[56] = "1";
   if (spread) {
     g_pre = &pre;
     int ta = emit_spread_args_kw(c, av, ac, kwp, sizeof kwp);
@@ -5987,7 +5993,11 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
   }
   free(pre.p);
   int po = nt_name_is(nt, id, SYM_PUBLIC_SEND);
-  buf_printf(b, "_r%d = sp_dsend_dyn(_t%d, _t%d, %s, %s, %s, %s, %d); } } _r%d; })", t, tr, t, cnt, vec, blk, kwp, po, t);
+  char *left = emit_kw_left_text(c);
+  buf_printf(b, "_r%d = sp_dsend_dyn(_t%d, _t%d, %s, %s, %s, ", t, tr, t, cnt, vec, blk);
+  buf_printf(b, left ? "sp_kw_none_give(3, %s)" : "%s", left ? left : kwp);
+  buf_printf(b, ", %d); } } _r%d; })", po, t);
+  free(left);
   dsend_table_note_use(c);
 }
 
@@ -12088,9 +12098,12 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   int inner_h = !enum_walk && !stmt_form && ty_is_string(normal_ty) && repr_native_call_handle(c, id);
   int vnh = inner_h ? view_push_native_handle(id) : -1;
   if (enum_walk) {
-    set_enum_walk_result(tR);
+    /* (an answer nothing reads, as that of the each in an inlined all? or find, is not asked for: a stored map's
+       or select's walk has none to give, and raises) */
+    int dropped = comp_value_dropped(c, id);
+    if (!dropped) set_enum_walk_result(tR);
     emit_stmt(c, id, g_pre, g_indent);
-    int unwalked = enum_walk_result_pending();
+    int unwalked = !dropped && enum_walk_result_pending();
     set_enum_walk_result(0);
     if (boxed_walk && unwalked) {
       emit_indent(g_pre, g_indent);
@@ -19033,9 +19046,17 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   int proc = literal ? hoist_call_block_proc(c, id) : -1;
   if (literal && proc < 0) return 0;
   buf_puts(&expr, "({ ");
+  /* (the receiver first: it may rebind what the block argument reads, `src.map(&@list.method(:include?))`) */
+  if (!literal && subtree_has_side_effect(c, recv)) {
+    int tr = ++g_tmp;
+    emit_boxed(c, recv, &rb);
+    emit_root_rbval(&expr, tr, rb.p ? rb.p : "sp_box_nil()", " ");
+    free(rb.p); memset(&rb, 0, sizeof rb);
+    buf_printf(&rb, "_t%d", tr);
+  }
   if (!literal) proc = emit_block_proc_temp(c, blk, &expr);
   if (!literal && rt != TY_POLY && an_fwd_block_may_be_nil(c, id)) emit_fwd_proc_nil_check(proc, name, &expr);
-  emit_boxed(c, recv, &rb);
+  if (!rb.p) emit_boxed(c, recv, &rb);
   emit_poly_iter_recv_reject(c, id, name, &rb, &expr, 0);
   /* (nil has none of these but to_a and to_h: its NoMethodError after the block argument's to_proc) */
   if (!literal && !window && rt == TY_POLY && !comp_safe_nav(c, id) && !sp_streq(name, "to_a") && !sp_streq(name, "to_h")) {
@@ -24108,7 +24129,24 @@ static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
   buf_printf(b, at == TY_POLY ? ", SPL(\"%s\"), _t%d); })" : ", SPL(\"%s\"), sp_box_float(_t%d)); })", nm, t);
   return 1;
 }
+static void emit_call_asked(Compiler *c, int id, Buf *b);
 void emit_call(Compiler *c, int id, Buf *b) {
+  CgKwCall outer = g_cg.arm.kwc;
+  g_cg.arm.kwc = (CgKwCall){0};
+  if (kw_lone_on(c)) {
+    const char *nm = nt_str(c->nt, id, "name");
+    int recv = nt_ref(c->nt, id, "receiver");
+    g_cg.arm.kwc.call = id;
+    g_cg.arm.kwc.drops = is_public_send(nm) || nt_vis_enforce(c->nt, id) || is_eval_exec_family(nm) || nt_int(c->nt, id, "method_call", 0) ||
+                         (recv >= 0 && repr_as_ty(c, recv) == TY_METHOD);
+    if (!g_cg.arm.kwc.drops) g_cg.arm.kwc.left = nt_str(c->nt, id, "kw_empty");
+    /* (an arm of a send of a computed name passes what the send does) */
+    if (outer.call > 0 && nt_str(c->nt, id, "dyn_name") && is_send_family(nt_str(c->nt, outer.call, "name"))) g_cg.arm.kwc = outer;
+  }
+  emit_call_asked(c, id, b);
+  g_cg.arm.kwc = outer;
+}
+static void emit_call_asked(Compiler *c, int id, Buf *b) {
   const char *ext_name = NULL;
   int ext_recv = ext_sub_receiver(c, id, &ext_name);
   if (ext_recv >= 0 && g_arm.ext_recv != ext_recv) {
@@ -26431,19 +26469,29 @@ int emit_spread_args_kw(Compiler *c, const int *argv, int argc, char *kwpos, siz
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "int _t%d = 3;\n", tk);
     snprintf(kwpos, kwsz, "_t%d", tk);
+    if (kw_lone_on(c) && !g_cg.arm.kwc.drops) {
+      int none = ++g_tmp;
+      char flag[24];
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, none, "sp_box_nil()", "\n");
+      snprintf(flag, sizeof flag, "%s", kwpos);
+      snprintf(kwpos, kwsz, "sp_kw_none_give(%s, _t%d)", flag, none);
+      return emit_spread_args_into(c, argv, argc, flag, none);
+    }
   }
   else snprintf(kwpos, kwsz, "%d", last_kwh ? 2 : 1);
-  return emit_spread_args_into(c, argv, argc, last_kwh && kwpos[0] == '_' ? kwpos : NULL);
+  return emit_spread_args_into(c, argv, argc, last_kwh && kwpos[0] == '_' ? kwpos : NULL, 0);
 }
 
 int emit_spread_args(Compiler *c, const int *argv, int argc) {
-  return emit_spread_args_into(c, argv, argc, NULL);
+  return emit_spread_args_into(c, argv, argc, NULL, 0);
 }
 
 /* Append operands in order, writing each prelude before its item. A
    generator builds directly into its step's pack. A trailing keyword
-   splat that contributes a Hash sets the optional kwflag to 2. */
-static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, const char *kwflag) {
+   splat that contributes a Hash sets the optional kwflag to 2, and an
+   empty one goes to temp none where that is given. */
+static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, const char *kwflag, int none) {
   const NodeTable *nt = c->nt;
   for (int k = 0; k < argc; k++) {
     Buf ab = {0};
@@ -26455,7 +26503,10 @@ static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, 
     }
     emit_boxed(c, argv[k], &ab);
     emit_indent(g_pre, g_indent);
-    if (kwh_only_spreads(nt, argv[k]))
+    if (none && k == argc - 1 && kwh_only_spreads(nt, argv[k]))
+      buf_printf(g_pre, "{ sp_RbVal _kh = %s; if (sp_poly_length(_kh) > 0) { sp_PolyArray_push(_t%d, _kh); %s = 2; } else _t%d = _kh; }\n",
+                 ab.p ? ab.p : "sp_box_nil()", ta, kwflag, none);
+    else if (kwh_only_spreads(nt, argv[k]))
       buf_printf(g_pre, "{ sp_RbVal _kh = %s; if (sp_poly_length(_kh) > 0) { sp_PolyArray_push(_t%d, _kh);%s%s%s } }\n",
                  ab.p ? ab.p : "sp_box_nil()", ta,
                  kwflag && k == argc - 1 ? " " : "", kwflag && k == argc - 1 ? kwflag : "",
@@ -26466,12 +26517,12 @@ static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, 
   }
 }
 
-int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag) {
+int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag, int none) {
   g_cgp.needs_proc_poly_argslot = 1;
   int ta = ++g_tmp;
   emit_indent(g_pre, g_indent);
   emit_root_new(g_pre, "sp_PolyArray", ta, "\n");
-  emit_argument_items(c, argv, argc, ta, kwflag);
+  emit_argument_items(c, argv, argc, ta, kwflag, none);
   return ta;
 }
 
@@ -26505,7 +26556,7 @@ int emit_yielder_call(Compiler *c, int id, int value, Buf *b) {
   int t = ++g_tmp;
   emit_indent(g_pre, g_indent);
   emit_root_ptr(g_pre, "sp_PolyArray", t, "sp_PolyArray_new_pack()", "\n");
-  emit_argument_items(c, av, ac, t, NULL);
+  emit_argument_items(c, av, ac, t, NULL, 0);
   if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, id, fe, g_pre);
   if (push) {
     char count[40];
@@ -28098,11 +28149,9 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
      the emitters of a boxed receiver's builtins take no block, and the call fell through to a Hash's face) */
   { int r = nt_ref(c->nt, id, "receiver");
     if (r >= 0 && repr_as_ty(c, r) == TY_POLY && call_ignored_block_drops(c, id)) {
-      NodeTable *wnt = (NodeTable *)c->nt;
-      int blk = nt_ref(wnt, id, "block");
-      nt_node_set_ref(wnt, id, "block", -1);
+      int btok = view_push_ref(c, id, "block", -1);
       if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
-      nt_node_set_ref(wnt, id, "block", blk);
+      view_pop(c, btok);
       return;
     } }
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);

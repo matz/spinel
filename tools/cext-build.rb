@@ -162,7 +162,9 @@ module CextBuild
       loader = File.join(root, recipe.fetch('require') + '.rb')
       FileUtils.mkdir_p(File.dirname(loader))
       archive = Pathname.new(File.join(out, name + '.a')).relative_path_from(Pathname.new(File.dirname(loader))).to_s
-      libs = recipe.fetch('libs').select { |l| l.start_with?('-l') }.map { |l| l.delete_prefix('-l') }.join(';')
+      libs = result.fetch('libs').select do |lib|
+        lib.start_with?('-l') || lib.match?(/\A-Wl,-U,_[A-Za-z_][A-Za-z_0-9]*\z/)
+      end.map { |lib| lib.delete_prefix('-l') }.join(';')
       text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.rb'))
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)

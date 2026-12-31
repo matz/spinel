@@ -36,6 +36,18 @@ EOF
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude "$tmp/clib.c" -o "$tmp/clib"
 "$tmp/clib"
 "$tmp/immediates"
+for header in defines encoding io re st thread util version; do
+    macro=$(printf '%s' "$header" | tr 'a-z' 'A-Z')
+    cat > "$tmp/header.c" <<EOF
+#include <ruby.h>
+#if HAVE_RUBY_${macro}_H
+#include <ruby/$header.h>
+#else
+#error ruby.h does not advertise ruby/$header.h
+#endif
+EOF
+    ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude -fsyntax-only "$tmp/header.c"
+done
 for api in RBASIC ROBJECT RSTRUCT; do
     printf '#include <ruby.h>\nint main(void) { return %s(Qnil) != 0; }\n' "$api" > "$tmp/refuse.c"
     if ${CC:-cc} -O2 -Iinclude -c "$tmp/refuse.c" -o "$tmp/refuse.o" > "$tmp/error" 2>&1; then

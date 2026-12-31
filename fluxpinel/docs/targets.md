@@ -272,9 +272,6 @@ Limits that this step shows:
   raises `TypeError`, where CRuby stores it.
 - The compiled part does not read a setting. See the side that calls,
   below.
-- A template does not have the block of the method that makes the
-  ERB. A layout with `<%= yield %>`, the form of Sinatra, raises
-  `LocalJumpError`. The layout of the example reads a local.
 - The compiled part does not see a module of `helpers`. A call there of
   a method that the app has too runs the method of the app, with no
   error.

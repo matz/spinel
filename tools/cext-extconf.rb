@@ -68,9 +68,30 @@ module CextExtconf
         end
       end
     end
-    scripts.map { |script| recipe(File.join(target, File.dirname(script.delete_prefix(root + '/')), 'Makefile')) }
+    scripts.map do |script|
+      dir = File.dirname(script.delete_prefix(root + '/'))
+      made = recipe(File.join(target, dir, 'Makefile'))
+      dir == 'ext' ? made : in_place(root, dir.delete_prefix('ext/'), made)
+    end
   rescue Errno::ENOENT => error
     raise Refusal, "C extension needs [cext.*] in spin.toml or a host CRuby: #{error.message}"
+  end
+
+  # A gem with ext/ on the load path can require the extension beside its Makefile.
+  def in_place(root, dir, made)
+    installed = made.fetch('require')
+    local = File.join(dir, made.fetch('name'))
+    return made if local == installed
+    found = false
+    Dir.glob(File.join(root, 'lib/**/*.rb')).each do |file|
+      File.binread(file).each_line do |line|
+        match = line.match(/^\s*(?:Kernel\.)?require(?:\s+|\s*\(\s*)["']([^"']+)["']/)
+        next unless match
+        return made if match[1] == installed
+        found = true if match[1] == local
+      end
+    end
+    found ? made.merge('require' => local) : made
   end
 
   def variables(path)
@@ -114,9 +135,15 @@ module CextExtconf
     sources = if objects.empty?
       Shellwords.split(get.call('SRCS')).map { |file| File.expand_path(file, srcdir) }
     else
+      places = [srcdir, *get.call('VPATH').split(/[:\s]+/).map { |path| File.expand_path(path, dir) }, dir].uniq
       objects.map do |object|
-        stem = File.expand_path(object, srcdir).delete_suffix('.o')
-        ['.c', *CextRecord::ASSEMBLY].map { |ext| stem + ext }.find { |candidate| File.file?(candidate) } || stem + '.c'
+        stem = object.delete_suffix('.o')
+        found = nil
+        ['.c', *CextRecord::ASSEMBLY].each do |ext|
+          found = places.map { |place| File.expand_path(stem + ext, place) }.find { |path| File.file?(path) }
+          break if found
+        end
+        found || File.expand_path(stem + '.c', srcdir)
       end
     end.uniq
     raise Refusal, 'extconf did not name its C sources' if sources.empty? || sources.any? { |path| !CextRecord.source?(path) }

@@ -2010,7 +2010,8 @@ typedef enum {
   RGU_LIT_PAT,         /* single regex literal operand: emit_regex_pat_to_buf(ops[0]) */
   RGU_REGEX_EXPR,      /* single non-boxed runtime Regexp operand: emit_expr(ops[0]) */
   RGU_BOXED_OP,        /* single boxed operand from unwrapped array/splat */
-  RGU_OTHER_OP         /* single non-String, non-splat operand: sp_re_union_one(boxed) */
+  RGU_OTHER_OP,        /* single non-String, non-splat operand: sp_re_union_one(boxed) */
+  RGU_GATHER           /* a splat among the ops: gathered at run time, splat where they are the call's arguments */
 } RegexpUnionKind;
 
 typedef struct {
@@ -3092,6 +3093,7 @@ int cplan_runs_at_once(Compiler *c, int node);
    proves it has (the call runs once, at a point after the undef), 0 where it proves it has not, -1 where it cannot
    tell (the table's undef then stands for a reader that always took it). */
 int cplan_undef_at(Compiler *c, int id, int cls, const char *name);
+int cplan_template_self_yields(Compiler *c, int id);
 /* Has a remove_method of `name` run where call id runs, taking the method away: for side CT_OWN, class cls's own
    def (an own list's ask); for an instance side, every method of the chain (none is left behind it), as the record
    proves at the call. 0 where it has not, or the record cannot tell. */
@@ -3535,6 +3537,10 @@ int cplan_instance_bind_call(Compiler *c, int id);
    Where a removal leaves no target, the class named by NameError, else -1. */
 int cplan_fixed_instance(Compiler *c, int id, const char *sym);
 int cplan_missing_instance_class(Compiler *c, int id);
+/* Latch whole-program call-plan summaries once repr_seal() has finalized
+   analysis types, before any codegen view, yield-site hook, or ie_body_retype
+   mutation runs. */
+void cplan_seal(Compiler *c);
 /* Is capture id a `method` / `public_method` of a name no object has
    (an_name_never_made): CRuby's NameError whatever the receiver is? */
 int cplan_capture_never_made(Compiler *c, int id);

@@ -1590,7 +1590,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   }
   /* An argument or & expression may grow the original receiver or
      rebind its variable. Keep the handle, then read its current bytes. */
-  if (!tr && (argc || pass)) {
+  if (!tr) {
     owner = ++g_tmp;
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_String", owner, "\n", "sp_str_fd_owner(_t%d)", ts);
@@ -1603,10 +1603,12 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   }
   if (pass) proc = emit_block_proc_temp(c, block, g_pre);
   if (tr) {
+    owner = ++g_tmp;
     emit_indent(g_pre, g_indent);
-    emit_root_cstrf(g_pre, ts, "\n", "sp_poly_recv_s(_t%d, \"scrub\")", tr);
-  }
-  if (owner) {
+    emit_root_ptrf(g_pre, "sp_String", owner, "\n", "sp_poly_recv_strbuf(_t%d, \"scrub\")", tr);
+    emit_indent(g_pre, g_indent);
+    emit_root_cstrf(g_pre, ts, "\n", "sp_strbuf_read(_t%d)", owner);
+  } else if (argc || pass) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (_t%d) _t%d = sp_strbuf_read(_t%d);\n", owner, ts, owner);
   }
@@ -1618,7 +1620,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   }
   emit_indent(g_pre, g_indent);
   if (proc) buf_printf(g_pre, "if (_t%d) ", proc);
-  buf_printf(g_pre, "{ sp_str_coderange_checked(_t%d); _t%d = sp_strface_bc_bytes(_t%d); }\n", ts, ts, ts);
+  buf_printf(g_pre, "sp_str_coderange_checked(_t%d);\n", ts);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_scrub_copy_only(_t%d)", tbin, ts);
   if (proc) buf_printf(g_pre, " || !_t%d", proc);
   buf_puts(g_pre, ";\n");
@@ -1654,7 +1656,8 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
     g_indent = save;
   }
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_str_scrub_repl(sp_poly_arg_str_chk(%s)));\n", tout, vb.p ? vb.p : "sp_box_nil()");
+  buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_scrub_yielded(_t%d, _t%d, _t%d, %s));\n",
+             tout, owner, ts, tl, vb.p ? vb.p : "sp_box_nil()");
   free(vb.p);
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = _t%d + _t%d;\n", tp, tb, tn);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");

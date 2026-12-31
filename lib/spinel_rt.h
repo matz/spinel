@@ -3344,6 +3344,18 @@ static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_chk_slow(v);
 }
+/* A scrub block may edit bytes in place. It must not move the buffer or
+   change its length, even if the result needs a Ruby to_str call. */
+static inline void sp_scrub_check_modified(sp_String *owner, const char *start, sp_int len) {
+  if (owner && (owner->data != start || owner->len != len)) sp_raise_cls("RuntimeError", "string modified");
+}
+static inline const char *sp_scrub_yielded(sp_String *owner, const char *start, sp_int len, sp_RbVal value) {
+  sp_scrub_check_modified(owner, start, len);
+  SP_GC_ROOT_RBVAL(value);
+  const char *rep = sp_poly_arg_str_chk(value);
+  sp_scrub_check_modified(owner, start, len);
+  return sp_str_scrub_repl(rep);
+}
 /* the strict form at a slot CRuby takes nil in with a meaning of its own
    (chomp's separator): a boxed nil stays nil (NULL) */
 static SP_INLINE const char *sp_poly_arg_str_chk_nil(sp_RbVal v) {

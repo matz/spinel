@@ -155,6 +155,11 @@ cruby_oracle('catch_throw')
 cruby_oracle('frozencheck')
 cruby_oracle('held_values')
 cruby_oracle('endproc')
+cruby_oracle('makebt') do |tmp, archive|
+  exe = File.join(tmp, 'debug')
+  command(File.join(ROOT, 'bin/spinel'), '--debug', File.join(tmp, 'program.rb'), '--link', archive, '-o', exe)
+  raise 'unexpected C extension backtrace' unless command(exe) == command(File.join(tmp, 'program'))
+end
 cruby_oracle('sealed')
 cruby_oracle('bulk')
 cruby_oracle('timenew')

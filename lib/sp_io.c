@@ -4841,7 +4841,8 @@ const char *sp_sock_host_arg(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_NIL) return NULL;
   if (v.tag == SP_TAG_INT) {
-    if (v.v.i > (sp_int)UINT_MAX || v.v.i < (sp_int)INT_MIN)
+    /* (compared as long long: UINT_MAX does not fit a 32-bit sp_int) */
+    if ((long long)v.v.i > (long long)UINT_MAX || (long long)v.v.i < (long long)INT_MIN)
       sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'unsigned int'",
                                             (long long)v.v.i, v.v.i < 0 ? "small" : "big"));
     unsigned a = (unsigned)v.v.i;

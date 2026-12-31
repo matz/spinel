@@ -1,0 +1,19 @@
+["x", 2]
+["x", 0]
+[98, 99]
+98
+"unknown keyword: :bogus"
+"unknown keyword: :bogus"
+"unknown keyword: :bogus"
+"unknown keywords: :bogus, :other"
+read abc
+read C*
+read 1
+read 2
+"unknown keyword: :bogus"
+"unknown keyword: :\"with space\""
+"unknown keywords: :other, :bogus"
+"unknown keywords: :\"a\\x00b\", :\"a\\x00c\""
+"unknown keyword: :\"offset\\x00\""
+"unknown keyword: :kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+"unknown keywords: :keyword1, :keyword2, :keyword3, :keyword4, :keyword5, :keyword6, :keyword7, :keyword8, :keyword9, :keyword10, :keyword11, :keyword12, :keyword13, :keyword14, :keyword15, :keyword16, :keyword17, :keyword18, :keyword19, :keyword20, :keyword21, :keyword22, :keyword23, :keyword24, :keyword25, :keyword26, :keyword27, :keyword28, :keyword29, :keyword30, :keyword31, :keyword32, :keyword33, :keyword34, :keyword35, :keyword36, :keyword37, :keyword38, :keyword39, :keyword40, :keyword41, :keyword42, :keyword43, :keyword44, :keyword45, :keyword46, :keyword47, :keyword48, :keyword49, :keyword50, :keyword51, :keyword52, :keyword53, :keyword54, :keyword55, :keyword56, :keyword57, :keyword58, :keyword59, :keyword60"

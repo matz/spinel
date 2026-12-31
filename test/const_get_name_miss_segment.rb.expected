@@ -1,0 +1,35 @@
+uninitialized constant Float::Missing
+"Missing"
+Float
+uninitialized constant Float::Missing
+"Missing"
+Float
+uninitialized constant Float::Missing
+"Missing"
+Float
+uninitialized constant Math::Missing
+"Missing"
+Math
+uninitialized constant Missing
+"Missing"
+Object
+uninitialized constant Outer::Nope
+"Nope"
+Outer
+uninitialized constant Outer::Inner::Nope
+"Nope"
+Outer::Inner
+uninitialized constant Outer::Inner::Nope
+"Nope"
+Outer::Inner
+Outer::Inner
+uninitialized constant File::Stat::Nope
+uninitialized constant Encoding::Converter::Nope
+uninitialized constant Enumerator::Lazy::Nope
+uninitialized constant IO::WaitReadable::Nope
+true
+true
+:"DIG\x00x"
+:"DIG\x00x"
+:"DIG\x00x"
+:"DIG\x00x"

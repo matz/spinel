@@ -870,6 +870,34 @@ int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int 
   if (value >= 0) nt_node_set_int(nt, rd, "hold_of", value + 1);
   return rd;
 }
+/* Give call id its own argument list, splats, `**`s, keyword pairs and `&`, over the same operands: the arms of a
+   send share theirs, and one rewritten to read a local only it writes would leave the others reading it empty */
+static void sd_own_operand_nodes(NodeTable *nt, int id) {
+  int an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), n = 0;
+  if (an >= 0) nt_arr(nt, an, "arguments", &n);
+  if (n > 0) {
+    an = nt_clone_node(nt, an);
+    nt_node_set_ref(nt, id, "arguments", an);
+    int *own = sp_xmalloc(sizeof(int) * (size_t)n);
+    memcpy(own, nt_arr(nt, an, "arguments", &n), sizeof(int) * (size_t)n);
+    for (int k = 0; k < n; k++) {
+      NodeKind ak = nt_kind(nt, own[k]);
+      if (ak != NK_SplatNode && ak != NK_KeywordHashNode) continue;
+      own[k] = nt_clone_node(nt, own[k]);
+      int en = 0;
+      if (ak == NK_KeywordHashNode) nt_arr(nt, own[k], "elements", &en);
+      if (!en) continue;
+      int *el = sp_xmalloc(sizeof(int) * (size_t)en);
+      memcpy(el, nt_arr(nt, own[k], "elements", &en), sizeof(int) * (size_t)en);
+      for (int j = 0; j < en; j++) el[j] = nt_clone_node(nt, el[j]);
+      nt_node_set_arr(nt, own[k], "elements", el, en);
+      free(el);
+    }
+    nt_node_set_arr(nt, an, "arguments", own, n);
+    free(own);
+  }
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) nt_node_set_ref(nt, id, "block", nt_clone_node(nt, blk));
+}
 /* Hold the operands of call id that run code in locals, in CRuby's order
    (the arguments, a splat's and a `**`'s conversion, `&`'s to_proc: all
    ahead of the lookup), the writes into pre (at most cap) for the caller
@@ -974,7 +1002,7 @@ static int sd_quiet_operand(NodeTable *nt, int a) {
 /* ...and call id's receiver ahead of them, where the receiver or an operand runs code: for a step that comes after
    all of them and before the lookup, which the caller puts after the writes (the method_missing reason,
    desugar_method_missing_why). 0 where none runs code, with room in *prep for one statement; -1 for `...` */
-static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
+static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard, int own) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver"), an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), n = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -987,6 +1015,7 @@ static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
     *prep = sp_xmalloc(sizeof(int));
     return 0;
   }
+  if (own) sd_own_operand_nodes(nt, id);
   int np = sd_hold_call_operands(c, id, prep, discard ? SD_HOLD_TAIL : SD_HOLD_LEAF_BLOCK);
   if (np < 0 || r < 0 || made || nt_kind(nt, r) == NK_SelfNode) return np;
   int *pre = sp_xrealloc(*prep, sizeof(int) * (size_t)(np + 2)), one = 0;
@@ -996,12 +1025,16 @@ static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
   return np + 1;
 }
 int sd_hold_call_all(Compiler *c, int id, int **prep) {
-  return sd_hold_call_prefix(c, id, prep, 0);
+  return sd_hold_call_prefix(c, id, prep, 0, 0);
+}
+/* See analyze_internal.h */
+int sd_hold_call_own(Compiler *c, int id, int **prep) {
+  return sd_hold_call_prefix(c, id, prep, 0, 1);
 }
 /* When a rewrite removes the call, no later operand read can trigger a
    constant lookup or convert the block. Evaluate both in the prefix. */
 int sd_hold_discarded_call(Compiler *c, int id, int **prep) {
-  return sd_hold_call_prefix(c, id, prep, 1);
+  return sd_hold_call_prefix(c, id, prep, 1, 0);
 }
 static int kwb_const(NodeTable *nt, const char *name) {
   int k = ast_const_read(nt, name);

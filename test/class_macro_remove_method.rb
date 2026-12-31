@@ -44,13 +44,12 @@ g = Gauge.new
 g.level = 4
 p g.level, g.plain_level
 
-# a method_removed hook runs, and a super in the new method reaches the superclass's
+# a super in the new method reaches the superclass's
 class Top
   def hi = "top"
 end
 
 class Sub < Top
-  def self.method_removed(name) = puts("removed #{name}")
   def self.loud(name)
     remove_method(name) if method_defined?(name, false)
     define_method(name) { super().upcase }

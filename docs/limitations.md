@@ -1012,7 +1012,8 @@ ahead-of-time model:
   of another name with a rescue modifier remain refused. A class macro
   (`def self.setting(n)`) that the class body calls with literals may give
   `remove_method` the names it takes or computes, where each is a method of
-  the class's own by then and the macro defines it again. In a class's method body, literal-name
+  the class's own by then, the macro defines it again, and no
+  `method_removed` of the program's runs. In a class's method body, literal-name
   `remove_method`, `undef_method` (on implicit/`self` when `self` is a fixed
   class) and keyword `undef` (on the lexical class or `class << self` frame)
   update the target history's version cell at run time and raise `NameError`

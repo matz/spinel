@@ -3915,9 +3915,16 @@ static int ct_target_there(Compiler *c, const CtEnv *e, int f, const char *old, 
 
 /* Does each name that effect f, a remove_method, takes away belong to a method of class cls's own, there for certain when
    it runs: one an earlier effect of the call makes, or one the record places in cls at p? Another raises NameError. And
-   does a later effect of the call make it again? A macro that only removes keeps its call. */
+   does a later effect of the call make it again? A macro that only removes keeps its call. Not where a method_removed of
+   the program's runs: what it writes and defines, the rest of the macro may read. */
 static int ct_removes_own(Compiler *c, const CtEnv *e, int f, int cls, LoadPoint p) {
   const CtFx *r = &e->fx[f];
+  if (elab_method_at(c, cls, "method_removed", 1, p, NULL) != ELAB_NO) return 0;
+  for (int i = 0; i < f; i++) {
+    const CtFx *x = &e->fx[i];
+    const char *hook = "method_removed";
+    if (x->sg && !ct_fx_each_name(x, ct_name_is, &hook)) return 0;
+  }
   for (int k = 0; k < r->nattrs; k++) {
     const char *nm = r->attrs[k];
     int made = 0, again = 0;

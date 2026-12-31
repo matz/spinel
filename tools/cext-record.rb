@@ -293,8 +293,8 @@ module CextRecord
       end
     end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
-    # include every @name; their receiver is intentionally boxed and polymorphic.
-    ivars.concat(names.select { |n| n.start_with?("@") })
+    # include @name but keep class variable IDs (@@name) out of the ivar list.
+    ivars.concat(names.select { |n| n.start_with?("@") && !n.start_with?("@@") })
     ivars.each do |name|
       raise Refusal, "invalid literal instance variable #{name.inspect}" unless name =~ /\A@[A-Za-z_][A-Za-z_0-9]*\z/
     end

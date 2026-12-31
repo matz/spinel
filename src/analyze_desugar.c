@@ -13244,10 +13244,36 @@ static int cva_named(const NodeTable *nt, int attr, const ANameHash *h) {
   return 0;
 }
 static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd);
+/* May attr_* call st in the body of class or module node d run a method of the program's (`def self.attr_reader`), its
+   own, a superclass's or one a module extends it with? The run then makes what it declares (ct_macro_form). own: the
+   program's defs of those names. */
+static int attr_word_may_be_own(const NodeTable *nt, int st, int d, const int *own, int nown) {
+  const char *cn = nt_str(nt, st, "name");
+  int self_def = 0, any = 0, body = class_def_body(nt, d), bn = 0;
+  for (int i = 0; i < nown; i++) {
+    int m = own[i];
+    if (!sp_streq(nt_str(nt, m, "name"), cn)) continue;
+    any = 1;
+    int p = m;
+    const int *par = nt_parents((NodeTable *)nt);
+    while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
+    const char *a = p >= 0 ? class_def_bare_name(nt, p) : NULL, *b = class_def_bare_name(nt, d);
+    self_def |= p == d || (a && b && sp_streq(a, b));
+  }
+  if (!any || self_def || nt_ref(nt, d, "superclass") >= 0) return any;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) if (nt_kind(nt, bb[i]) == NK_CallNode && nt_name_is(nt, bb[i], SYM_EXTEND)) return 1;
+  return 0;
+}
 /* See analyze_internal.h. */
 int attr_words_to_defs(Compiler *c, const ANameHash *h) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = 0, *own = NULL, nown = 0, cown = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, m) {
+    if (!is_attr_name(nt_str(nt, m, "name"))) continue;
+    SP_VEC_ENSURE(own, cown, nown + 1, 8);
+    own[nown++] = m;
+  }
   for (int d = 0, n0 = nt->count; d < n0; d++) {
     NodeKind dk = nt_kind(nt, d);
     if (dk != NK_ClassNode && dk != NK_ModuleNode && dk != NK_SingletonClassNode) continue;
@@ -13255,7 +13281,7 @@ int attr_words_to_defs(Compiler *c, const ANameHash *h) {
     if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) nt_arr(nt, body, "body", &bn);
     for (int i = 0; i < bn; i++) {
       int st = nt_arr(nt, body, "body", &bn)[i], *defs = NULL, nd = 0;
-      int val = -1, attr = cvb_attr_word_value(nt, st) && cva_named(nt, st, h);
+      int val = -1, attr = cvb_attr_word_value(nt, st) && cva_named(nt, st, h) && !attr_word_may_be_own(nt, st, d, own, nown);
       if (attr && i == bn - 1) val = cvb_attr_names_node(nt, st, st);   /* (the body's value is the names) */
       attr = attr && biv_attr_defs(nt, st, &defs, &nd);
       SP_VEC_ENSURE(nb, cap, m + nd + 2, 16);
@@ -13269,6 +13295,7 @@ int attr_words_to_defs(Compiler *c, const ANameHash *h) {
     free(nb);
   }
   if (changed) comp_grow_node_arrays(c);
+  free(own);
   return changed;
 }
 static const char *const cva_words[] = { "public", "private", "protected", NULL };
@@ -14680,6 +14707,7 @@ static int kwh_hash_copy(NodeTable *nt, int kwh) {
   int hash = nt_new_node(nt, "HashNode"), *ev = sp_xmalloc(sizeof(int) * (size_t)(en + 1));
   for (int e = 0; e < en; e++) ev[e] = el[e];
   nt_node_set_arr(nt, hash, "elements", ev, en);
+  nt_node_set_int(nt, hash, "kw_hash", 1);   /* (`**h` alone is a copy of h's class: emit_ext_kw_class) */
   free(ev);
   return hash;
 }
@@ -14693,6 +14721,7 @@ const int *call_keywords_to_hash(Compiler *c, int id, int *argc) {
   if (n < 1 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return av;
   if (!nt_int(nt, id, "dyn_arm", 0)) {
     nt_node_set_type(nt, av[n - 1], "HashNode");
+    nt_node_set_int(nt, av[n - 1], "kw_hash", 1);
     return av;
   }
   int base = nt->count, *own = sp_xmalloc(sizeof(int) * (size_t)n);
@@ -15167,6 +15196,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       /* The call on the constant has its own return type, as in GC.count. */
       nt_node_set_int(nt, arm, "enum_own", 0);
       nt_node_set_int(nt, arm, "enum_cls_own", 0);
+      /* (and its splat is split by the count of the constant's method, where the call was kept whole for a class of the
+         program whose method takes a rest: splat_rest_owner_split) */
+      nt_node_set_int(nt, arm, "splat_rest_kept", 0);
       /* (an arm that is there on the chance, a boxed value's or one beside another receiver that can answer the
          call: one the emitter has no form for, Encoding.find's of `rows.find { |r| .. }` with no name or GC.config,
          raises where it runs, emit_call_builtin_split_arm) */

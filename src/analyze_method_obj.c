@@ -3883,6 +3883,7 @@ int desugar_builtin_method_obj(Compiler *c) {
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    if (r >= 0) changed |= an_bam_widen_literal(c, id);
     rt_of[q] = bam_prescan_recv_type(c, id, r, &reader_of[q]);
     if (r >= 0 && sp_streq(nt_str(nt, id, "name"), "method") &&
         bam_widen_stored_array(c, method_sym_arg(c, id), r, rt_of[q])) { mcalls[q] = -1; changed = 1; }

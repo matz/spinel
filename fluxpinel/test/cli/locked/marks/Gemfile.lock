@@ -1,0 +1,8 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+<<<<<<< HEAD
+    tablegem (1.2.0)
+=======
+    tablegem (1.10.0)
+>>>>>>> other

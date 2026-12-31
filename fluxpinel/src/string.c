@@ -693,9 +693,17 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     if (FX_IS("setbyte")) {
-      fx_str_mut(r, name);
+      /* Resolve the offset before the byte's to_int can resize the
+         String. Either conversion can freeze it before the write. */
+      sp_String *str = sp_poly_recv_strbuf(r, name);
+      SP_GC_ROOT(str);
+      sp_int index = sp_poly_arg_int_chk(a);
+      sp_int pos = index < 0 ? str->len + index : index;
+      if (pos < 0 || pos >= str->len)
+        sp_raise_cls("IndexError", sp_sprintf("index %lld out of string", (long long)index));
       sp_int b8 = sp_poly_arg_int_chk(b);
-      sp_String_setbyte(sp_poly_recv_strbuf(r, name), sp_poly_arg_int_chk(a), b8);
+      fx_str_mut(r, name);
+      sp_String_setbyte(str, pos, b8);
       *out = b;
       return 1;
     }

@@ -23,15 +23,6 @@
 # values.
 
 class Array
-  def each_index
-    i = 0
-    while i < self.size
-      yield i
-      i += 1
-    end
-    self
-  end
-
   def rindex(*args)
     return self.rindex(*args) unless args.empty?
     i = self.size - 1

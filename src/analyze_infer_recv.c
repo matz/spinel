@@ -56,16 +56,23 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
        time (#4331). */
     /* to_a / entries ignore their block: `arr.map.to_a { }` is the
        Enumerator's elements */
-    { const char *cn = nt_str(nt, n, "name");
+    { const char *cn = nt_str(nt, n, "name"), *in = nt_str(nt, id, "name");
       if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn) || is_with_object_alias(cn))) return 0;
       /* then and tap hand the block the Enumerator itself, and an instance_eval
          runs it on that: untyped, the block had nil for it */
       if (cn && (is_tap_alias(cn) || is_instance_eval_family(cn))) return 0;
+      /* these have no chain emitter either: over a blockless map, select or reject, whose walk no answer of the
+         block's stops, each reads the elements (`arr.map.sum { }` is `arr.sum { }`). Untyped, the call raised
+         NoMethodError */
+      static const char *const walks[] = {
+        "sum", "count", "inject", "reduce", "any?", "all?", "none?", "one?", "to_h", "uniq", "min", "max", "minmax",
+        "minmax_by", "sort", "take_while", "drop_while", "find_index", "chunk_while", "slice_when", "reverse_each",
+        "each_slice", "each_cons", "zip", "cycle", NULL };
+      if (cn && in && poly_blockless_enum_name(in) && str_in(cn, walks)) return 0;
       /* an endless `cycle` is no chain emitter's: its map, select,
          take_while and the rest ask the Enumerator, which they walk a step
          at a time (desugar_enum_walk_calls, the streaming emitters).
          Untyped, the call raised NoMethodError */
-      const char *in = nt_str(nt, id, "name");
       if (in && sp_streq(in, "cycle") && nt_ref(nt, id, "arguments") < 0) return 0; }
     return 1;
   }
@@ -2211,7 +2218,8 @@ static int infer_poly_merge_or_to_json(PolyCallCtx *p, TyKind *out) {
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&
         call_target(c, p->id, ty_object_class(rt), "to_json", CT_METHODS, NULL) < 0))) {
-    *out = (rt == TY_POLY && !an_builtin_only_p() && an_user_ret_disagrees(c, p->id, "to_json", TY_STRING))
+    *out = ((rt == TY_POLY || rt == TY_CLASS) && !an_builtin_only_p() &&
+            (an_user_ret_disagrees(c, p->id, "to_json", TY_STRING) || cplan_json_class_ret_disagrees(c, p->id)))
              ? TY_POLY : TY_STRING;
     return 1;
   }

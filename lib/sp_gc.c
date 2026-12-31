@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <time.h>
 #include "sp_gc.h"
+#include "sp_str.h"    /* sp_bytes_all_ascii */
 #include "sp_alloc.h"  /* sp_str_hash_word_store (retirement publication) */
 #include <signal.h>
 #include <unistd.h>
@@ -121,8 +122,25 @@ const char *(*sp_obj_cls_name_fn)(int cls_id) = NULL;
 int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;
 int sp_ext_sub_live = 0;
 void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed) = NULL;
+void (*sp_ext_sub_isa_fn)(sp_RbVal v, sp_RbVal k, const char *at) = NULL;
 sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept) = NULL;
 sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r) = NULL;
+const char *(*sp_ext_cls_name_fn)(sp_int cls) = NULL;
+sp_Class (*sp_ext_cls_super_fn)(sp_Class c) = NULL;
+/* An element of a String Array that is a host's object (sp_ext_sub_live) runs its own method of the name in CRuby. (Here and not with
+   the Strings: the key compare of each Hash probe needs it, also in an extension that links none of them) */
+void sp_ext_sub_elem(const char *s, const char *name) {
+  struct sp_String_s *o = s ? sp_str_fd_owner(s) : NULL;
+  if (o) sp_ext_sub_check_fn(sp_box_obj(o, SP_BUILTIN_STRBUF), name, 1);
+}
+int sp_str_key_eq_rare(const char *a, const char *k, size_t len) {
+  const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1, *hk = ((const sp_str_hdr *)(k - 1)) - 1;
+  if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) != 0 && !sp_bytes_all_ascii(a, len)) return 0;
+  if (SP_UNLIKELY(sp_ext_sub_live)) sp_ext_sub_elem(k, "eql?");
+  return 1;
+}
+int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b) = NULL;
+sp_RbVal (*sp_ext_object_fn)(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok) = NULL;
 int sp_enum_sub_edited = 0;   /* the program changes Enumerator's or its subclasses' methods */
 int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) = NULL;
 sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h) = NULL;

@@ -86,7 +86,17 @@ static int fx_kind_fits(unsigned long long mask, sp_RbVal v) {
 /* The rows of the generated table with a wrapper, sorted by name. A
    lookup reads only the rows of one name. */
 static const FxBop **fx_bop_index;
-static int fx_bop_nindex;
+typedef struct { int first, count; } FxBopGroup;
+static FxBopGroup *fx_bop_groups;
+static size_t fx_bop_mask;
+
+static FxBopGroup *fx_bop_group(const char *name) {
+  int high;
+  size_t i = sp_str_hash_n(name, strlen(name), &high) & fx_bop_mask;
+  while (fx_bop_groups[i].count && strcmp(fx_bop_index[fx_bop_groups[i].first]->name, name))
+    i = (i + 1) & fx_bop_mask;
+  return &fx_bop_groups[i];
+}
 
 /* By name, then in the order of the table: the first row that fits wins. */
 static int fx_bop_cmp(const void *a, const void *b) {
@@ -98,22 +108,29 @@ static int fx_bop_cmp(const void *a, const void *b) {
 /* Builds the index at the start, before a Thread can run a lookup. */
 static void fx_bop_init(void) {
   fx_bop_index = malloc(sizeof *fx_bop_index * (fx_bop_count + 1));
+  if (!fx_bop_index) sp_oom_die();
+  int nrows = 0;
   for (int i = 0; i < fx_bop_count; i++)
-    if (fx_bop_table[i].fn) fx_bop_index[fx_bop_nindex++] = &fx_bop_table[i];
-  qsort(fx_bop_index, fx_bop_nindex, sizeof *fx_bop_index, fx_bop_cmp);
+    if (fx_bop_table[i].fn) fx_bop_index[nrows++] = &fx_bop_table[i];
+  qsort(fx_bop_index, nrows, sizeof *fx_bop_index, fx_bop_cmp);
+
+  size_t cap = 1;
+  while (cap < 2 * (size_t)nrows) cap <<= 1;
+  fx_bop_mask = cap - 1;
+  fx_bop_groups = calloc(cap, sizeof *fx_bop_groups);
+  if (!fx_bop_groups) sp_oom_die();
+  for (int i = 0; i < nrows; i++) {
+    FxBopGroup *group = fx_bop_group(fx_bop_index[i]->name);
+    if (!group->count) group->first = i;
+    group->count++;
+  }
 }
 
 /* The first row of the index with this name; *n is the count of them. */
 static const FxBop **fx_bop_rows(const char *name, int *n) {
-  int lo = 0, hi = fx_bop_nindex;
-  while (lo < hi) {
-    int mid = (lo + hi) / 2;
-    if (strcmp(fx_bop_index[mid]->name, name) < 0) lo = mid + 1; else hi = mid;
-  }
-  int end = lo;
-  while (end < fx_bop_nindex && !strcmp(fx_bop_index[end]->name, name)) end++;
-  *n = end - lo;
-  return fx_bop_index + lo;
+  const FxBopGroup *group = fx_bop_group(name);
+  *n = group->count;
+  return fx_bop_index + group->first;
 }
 
 /* Whether a row answers for the program: a row of a library (io/console)
@@ -499,6 +516,9 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   if (argc == 0) {
     if (FX_IS("numerator")) *out = r;
     else if (FX_IS("denominator")) *out = sp_box_int(1);
+    /* A step past an int64 endpoint can promote to a Bignum. */
+    else if (FX_IS("succ") || FX_IS("next")) *out = sp_poly_add(r, sp_box_int(1));
+    else if (FX_IS("pred")) *out = sp_poly_sub(r, sp_box_int(1));
     else if (!b) return 0;
     else if (FX_IS("abs") || FX_IS("magnitude")) *out = sp_poly_abs(r);
     else if (FX_IS("abs2")) *out = sp_poly_abs2(r);
@@ -506,8 +526,6 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     else if (FX_IS("infinite?")) *out = sp_poly_infinite(r);
     else if (FX_IS("bit_length")) *out = sp_box_int(sp_bigint_bit_length(b));
     else if (FX_IS("size")) *out = sp_box_int(sp_bigint_int_size(b));
-    else if (FX_IS("succ") || FX_IS("next")) *out = sp_poly_add(r, sp_box_int(1));
-    else if (FX_IS("pred")) *out = sp_poly_sub(r, sp_box_int(1));
     else if (FX_IS("to_f")) *out = sp_box_float(sp_bigint_to_double(b));
     else if (FX_IS("to_i") || FX_IS("to_int") || FX_IS("ord") || FX_IS("round") || FX_IS("floor") ||
              FX_IS("ceil") || FX_IS("truncate"))
@@ -968,7 +986,7 @@ static struct {
 /* The kinds of receiver of fx_fast_call, with the names that it answers
    for each. A bit of fx_fast_off (1 << the index of the kind) is set while
    the program answers a name of the kind in place of the builtin method. */
-enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_KINDS = 5 };
+enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_STR = 32, FX_FAST_KINDS = 6 };
 static const struct {
   const char *cls;
   const char *names[19];
@@ -978,6 +996,7 @@ static const struct {
   { "Symbol", { "==", "===" } },
   { "Array", { "size", "length", "[]", "[]=", "<<" } },
   { "Hash", { "[]" } },
+  { "String", { "<<" } },
 };
 static sp_sym fx_fast_syms[FX_FAST_KINDS][19];
 static int fx_fast_off;
@@ -1043,7 +1062,7 @@ static SP_NOINLINE SP_COLD void fx_fast_recheck(void) {
   }
 }
 
-/* Whether fx_fast_call answers for the Array or the Hash r, of the kind
+/* Whether fx_fast_call answers for the Array, Hash or String r, of the kind
    bit: a value with a singleton class can have its own [], << or size. */
 static inline int fx_fast_obj(sp_RbVal r, int bit) {
   return !(fx_fast_off & bit) && !(SP_UNLIKELY(fx_fast_singletons) && fx_singleton_of(r, 0));
@@ -1055,11 +1074,12 @@ static inline int fx_fast_obj(sp_RbVal r, int bit) {
    - == and === of two Symbols
    - Array#[] and #[]= with an Integer index, Array#<<, size and length
    - Hash#[]
+   - String#<< with a String
    A call passes the name as a Symbol. The answers are the ones of that
    chain. Answers 0 for any other call, and for the calls of a kind of
    receiver whose names the program answers (fx_fast_off). */
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  /* an instance of a subclass of Array or Hash can have its own [], << or size */
+  /* an instance of a subclass of Array, Hash or String can have its own [], << or size */
   if (argc > 2 || fx_bsub_tail(r)) return 0;
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
@@ -1116,6 +1136,12 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     return 1;
   }
   if (r.tag != SP_TAG_OBJ || !r.v.p) return 0;
+  if (r.cls_id == SP_BUILTIN_STRBUF && argc == 1 && s == fx_ops.shl &&
+      a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && a.v.p && !fx_bsub_tail(a) && fx_fast_obj(r, FX_FAST_STR)) {
+    if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
+    *out = sp_poly_str_shl_builtin(r, a);
+    return 1;
+  }
   if (sp_poly_is_array_kind(r.cls_id)) {
     if (!fx_fast_obj(r, FX_FAST_ARY)) return 0;
     if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();

@@ -1,0 +1,60 @@
+by name: 7
+missing: IndexError: index 9 outside of array bounds: -2...2
+default: :d
+default unused: 7
+block: [:blk, 9]
+block unused: 7
+nil block: 7
+proc: [:proc, 9]
+no arguments: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+anonymous: 7
+anonymous block: [:blk, 9]
+nested: 7
+nested block: [:blk, 9]
+direct: 7
+direct missing: IndexError: index 9 outside of array bounds: -2...2
+beside a block: [7, 7, [:blk, 0]]
+beside a proc: [7, 7, [:proc, 0]]
+beside none: [7, 7, 7]
+own call: [7, [:blk, 7]]
+own call, proc: [7, [:proc, 7]]
+by name: [:own, [1], {}]
+missing: [:own, [9], {}]
+default: [:own, [9, :d], {}]
+default unused: [:own, [1, :d], {}]
+block: [:blk, [9]]
+block unused: [:blk, [1]]
+nil block: [:own, [1], {}]
+proc: [:proc, [9]]
+no arguments: [:own, [], {}]
+anonymous: [:own, [1], {}]
+anonymous block: [:blk, [9]]
+nested: [:own, [1], {}]
+nested block: [:blk, [9]]
+direct: [:own, [1], {}]
+direct missing: [:own, [9], {}]
+beside a block: [[:own, [1], {}], [:own, [1], {}], [:blk, 0]]
+beside a proc: [[:own, [1], {}], [:own, [1], {}], [:proc, 0]]
+beside none: [[:own, [1], {}], [:own, [1], {}], [:own, [1], {}]]
+own call: [[:own, [1], {}], [:blk, [:own, [1], {}]]]
+own call, proc: [[:own, [1], {}], [:proc, [:own, [1], {}]]]
+by name: :x
+missing: KeyError: key not found: 9
+default: :d
+default unused: :x
+block: [:blk, 9]
+block unused: :x
+nil block: :x
+proc: [:proc, 9]
+no arguments: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+anonymous: :x
+anonymous block: [:blk, 9]
+nested: :x
+nested block: [:blk, 9]
+direct: :x
+direct missing: KeyError: key not found: 9
+beside a block: [:x, :x, [:blk, 0]]
+beside a proc: [:x, :x, [:proc, 0]]
+beside none: [:x, :x, :x]
+own call: [:x, [:blk, :x]]
+own call, proc: [:x, [:proc, :x]]

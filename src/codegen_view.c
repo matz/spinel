@@ -65,6 +65,7 @@
    None is a view
    of a node: they count toward neither view_depth nor view_epoch. */
 
+#define SP_CODEGEN_ALLOW_SETTLED
 #define SP_NODE_FACT_OWNER 1
 #include "codegen_internal.h"
 #include <stdarg.h>

@@ -1,7 +1,8 @@
 # cycle, lazy and a bare zip on a boxed File walk its lines, as the other
 # Enumerable methods do; and a typed File's blockless map or select read
 # through with_index or with_object walks them too
-path = "/tmp/sp_io_enum_czl_#{Process.pid}.txt"
+require "tmpdir"
+path = File.join(Dir.tmpdir, "sp_io_enum_czl_#{Process.pid}.txt")
 File.write(path, "a\nb\nc\n")
 def boxed(path) = [File.open(path), 1].first
 p boxed(path).cycle.first(4)

@@ -7,6 +7,11 @@
 static VALUE once(int *calls) { ++*calls; return Qnil; }
 int main(void) {
     SIGNED_VALUE numbers[] = {RUBY_FIXNUM_MIN, -100, -1, 0, 1, 100, RUBY_FIXNUM_MAX};
+    const rb_data_type_t owned = {.function = {.dfree = RUBY_DEFAULT_FREE}};
+    const rb_data_type_t borrowed = {.function = {.dfree = RUBY_NEVER_FREE}};
+    assert(owned.function.dfree == RUBY_TYPED_DEFAULT_FREE);
+    assert(borrowed.function.dfree == RUBY_TYPED_NEVER_FREE);
+    assert(owned.function.dfree != borrowed.function.dfree);
     assert(sizeof(VALUE) == sizeof(void *));
     for (size_t i = 0; i < sizeof(numbers) / sizeof(*numbers); ++i) {
         VALUE v = LONG2FIX(numbers[i]);
@@ -16,6 +21,9 @@ int main(void) {
         assert(!NIL_P(v));
         assert(!SYMBOL_P(v));
     }
+    signed char byte = -1;
+    assert(FIX2INT(CHR2FIX(byte)) == 255);
+    assert(FIX2INT(RB_CHR2FIX(++byte)) == 0 && byte == 0);
     assert(!RTEST(Qfalse) && !RTEST(Qnil));
     assert(RTEST(Qtrue) && RTEST(Qundef));
     assert(NIL_P(Qnil) && !NIL_P(Qfalse));

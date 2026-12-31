@@ -11,3 +11,4 @@
 [:a]
 "TEXT"
 NoMethodError
+[:area, "area", 6]

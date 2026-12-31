@@ -1,0 +1,16 @@
+"first 1"
+"part"
+false
+false
+undefined method 'extra' for module Engine
+no such constant
+"first 1"
+"part"
+true
+true
+"extra"
+"second 1"
+"part again"
+true
+true
+"extra"

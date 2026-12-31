@@ -1,0 +1,29 @@
+[:shown, 1]
+undefined method 'other' for an instance of Bare :other []
+undefined method 'other' for an instance of Bare :other [1, {k: 2}]
+private method 'hidden' called for an instance of Bare :hidden []
+NameError: undefined local variable or method 'helper' for an instance of Bare
+ArgumentError: no method name given
+ArgumentError: method name must be a Symbol but String is given
+undefined method 'level=' for an instance of Bare :level= [3]
+undefined method '+' for an instance of Bare :+ [1]
+[[:shown, 1], {k: 2}, 3]
+undefined method 'other' for an instance of Explicit :other [1, {k: 2}]
+undefined method 'other' for an instance of Explicit :other []
+[1]
+undefined method 'other' for an instance of Optional :other [1]
+ArgumentError: method name must be a Symbol but NilClass is given
+1
+undefined method 'other' for an instance of Trailing :other [1]
+undefined method 'other' for an instance of Trailing :other []
+[:shown]
+undefined method 'other' for an instance of Changed :other [1]
+[:shown, 1]
+undefined method 'other' for an instance of Listed :other [1, :more]
+:module
+undefined method 'other' for an instance of Included :other [1]
+:below
+:module
+undefined method 'other' for an instance of Below :other [1]
+:class
+undefined method 'other' for class OnClass :other [1]

@@ -1,0 +1,34 @@
+[:own_then, [1]]
+[:own_then, [1]]
+[:mixed, [3]]
+[3]
+"ss"
+"nil"
+[2, 1]
+Plain
+[:on_class, [4]]
+[Plain]
+[:own_then, [1]]
+[2.5]
+2
+:sym
+[:own_tap, 2]
+:sym
+[:integer, [8]]
+["t"]
+undefined method 'then' for an instance of Gone
+5
+Enumerator
+[:own_then, [1, :proc]]
+[8, :proc]
+[:integer, [9, :proc]]
+["u", :proc]
+["6", ""]
+10
+nil
+[:own_then, 6]
+9
+[:returned, 3]
+[4]
+[:own_then, [1]]
+:broken

@@ -8,6 +8,7 @@
 */
 
 #include "re_internal.h"
+#include "re_gcb_control.h"
 #include <mruby/error.h>
 #include <mruby/internal.h>
 #include <mruby/string.h>
@@ -1654,7 +1655,7 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 #define RE_PROP_NAME_MAX 32
 #endif
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID, RE_PROP_BLOCK };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID, RE_PROP_BLOCK, RE_PROP_NONCHAR };
 
 /* The Unicode properties a POSIX name is another spelling of: CRuby reads
    \p{Alphabetic} and \p{Alpha} from one table. They are names of a property
@@ -1663,6 +1664,7 @@ static const struct { const char *name; uint8_t posix; } prop_posix_aliases[] = 
   { "alphabetic", RE_POSIX_ALPHA }, { "uppercase", RE_POSIX_UPPER },
   { "lowercase", RE_POSIX_LOWER }, { "whitespace", RE_POSIX_SPACE },
   { "wspace", RE_POSIX_SPACE },
+  { "asciihexdigit", RE_POSIX_XDIGIT }, { "ahex", RE_POSIX_XDIGIT },
 };
 
 #ifdef RE_UNICODE_CTYPE
@@ -1870,6 +1872,8 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
   }
+  if (strcmp(norm, "nchar") == 0 || strcmp(norm, "noncharactercodepoint") == 0)
+    return RE_PROP_NONCHAR;
   idx = prop_find_name(prop_id_names, norm);
   if (idx >= 0) {
     *want = (uint32_t)(idx % PROP_ID_COUNT);
@@ -2052,6 +2056,11 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
     if (kind == RE_PROP_GC) {
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
                             RE_PROP_GC_BITS, want, RE_PROP_GC, NULL, 0);
+    }
+    else if (kind == RE_PROP_NONCHAR) {
+      class_add_range(c, set, 0xFDD0, 0xFDEF);
+      for (uint32_t hi = 0xFFFF; hi <= 0x10FFFF; hi += 0x10000)
+        class_add_range(c, set, hi - 1, hi);
     }
     else if (kind == RE_PROP_ID) {
       uint32_t mask = 0;
@@ -4639,24 +4648,30 @@ compile_atom(re_compiler *c)
     }
     else if (ch == 'X') {
       /* `\X`, an extended grapheme cluster, as far as this engine reads it
-         without the grapheme tables: a pair of regional indicators (a flag);
-         an emoji (Extended_Pictographic) with the marks, the variation
+         without the grapheme tables: CRLF, a lone CR or LF, or a control; a pair of regional indicators (a flag);
+         an emoji (Extended_Pictographic) with the marks, skin tones, the variation
          selector 16 and the joiner sequences (a ZWJ and the emoji right after
          it, GB11: a second ZWJ breaks the sequence) that follow it; or any other
          character with the marks, a
          joiner or a selector that follow it, a joiner after a letter
          extending the letter and no more. That is what a line editor or a
          width counter meets of the cluster; conjoining Hangul jamo, prepend
-         characters and the other rules of UAX #29 count per code point. The
-         joiner and the selector are classes, so that on a binary subject,
-         whose bytes match no class member, every byte is its own cluster.
+         characters and the other rules of UAX #29 count per code point. On a
+         binary subject, only CRLF spans two bytes.
          Read from that spelling in its place, as `\R` is, atomic so a quantifier after it
          binds the whole cluster, and read without the /i of the pattern: the
          marks are what they are, where a folded mark class would take an iota
-         for the mark U+0345 that folds to it; on bytes, one byte. CRuby refuses
+         for the mark U+0345 that folds to it. CRuby refuses
          it in a look-behind, whose width it leaves open. */
-      static const char gc_utf8[] = "(?>(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|\\p{Extended_Pictographic}(?:\\p{M}|[\\u{FE0F}]|[\\u{200D}]\\p{Extended_Pictographic})*|[\\s\\S])(?:\\p{M}|[\\u{200D}]|[\\u{FE0F}])*)";
-      static const char gc_bytes[] = "(?>[\\s\\S])";
+      /* Emoji_Modifier is Sk, outside M. It extends both an emoji before
+         a joiner and the last character of any ordinary cluster. */
+#define GC_EXTEND "\\p{M}|\\p{Emoji_Modifier}"
+      static const char gc_utf8[] =
+        "(?>\\r\\n|[\\r\\n]|" RE_GCB_CONTROL "|(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|"
+        "\\p{Extended_Pictographic}(?:" GC_EXTEND "|[\\u{200D}]\\p{Extended_Pictographic})*|"
+        "[\\s\\S])(?:" GC_EXTEND "|[\\u{200D}])*)";
+#undef GC_EXTEND
+      static const char gc_bytes[] = "(?>\\r\\n|[\\s\\S])";
       for (uint32_t i = 0; i < c->level_count; i++)
         if (c->levels[i].kind == RE_LEVEL_LOOKBEHIND) compile_error(c, "invalid pattern in look-behind");
       next_char(c);

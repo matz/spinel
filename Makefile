@@ -523,6 +523,7 @@ SPINEL_MEMBERS = \
 	ct_eval \
 	ct_value \
 	decide \
+	emit_types \
 	ffi_spec \
 	holder \
 	implicit_calls \
@@ -537,6 +538,7 @@ SPINEL_MEMBERS = \
 	repr \
 	sha256 \
 	sp_buf \
+	sp_diag \
 	sp_xalloc \
 	ty_traits_check \
 	types \
@@ -544,6 +546,8 @@ SPINEL_MEMBERS = \
 	value_origin \
 	value_pos
 SPINEL_OBJ = $(addprefix build/csrc/,$(addsuffix .o,$(SPINEL_MEMBERS)))
+CODEGEN_MEMBERS = $(filter codegen%,$(SPINEL_MEMBERS))
+$(foreach d,$(SPINEL_OBJ_DIRS),$(addprefix $(d)/,$(addsuffix .o,$(CODEGEN_MEMBERS)))): SPINEL_TU_FLAGS := -DSP_CODEGEN_TU
 
 build/csrc:
 	@mkdir -p build/csrc
@@ -564,7 +568,7 @@ SPINEL_DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 # them all. The rules below for spinel_parse.c, rbs_map.c and
 # re_lit_check.c carry it too.
 build/csrc/%.o: src/%.c | build/csrc
-	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) $(SPINEL_TU_FLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
 
 # Build revision, embedded in `spinel --version` (and spin's probe records).
 # cmp-guarded so only a HEAD move recompiles main.o, not every build.
@@ -575,8 +579,10 @@ build/csrc/%.o: src/%.c | build/csrc
 # tag: "2026.09.08" when HEAD is the release, "2026.09.08+12" when it is twelve
 # commits past it, "unreleased" before the first tag. The --match patterns ARE
 # the format rule -- a tag shaped any other way is not a release, and is
-# ignored here rather than breaking anyone's build. The revision is git's own
-# short form (unique in the repository, seven digits at least): it is what
+# ignored here rather than breaking anyone's build. The revision is git's
+# short form at a fixed 12 digits (git's own choice grows with the number of
+# objects in the clone, and a fetch that changed it in the middle of a run
+# linked the compiler again under the tests that ran it): it is what
 # identifies a build (two builds of one release share a name and differ
 # here), and tools/spin.rb reads it from the parentheses of `spinel --version`
 # for the toolchain key its probe records are stored under.
@@ -587,7 +593,7 @@ build/csrc/%.o: src/%.c | build/csrc
 # repository's revision.
 build/csrc/spinel_rev.h: FORCE | build/csrc
 	@if [ -f .spinel-dist ]; then r=$$(sed -n 1p .spinel-dist); d=$$(sed -n 2p .spinel-dist); \
-	else r=$$(git rev-parse --short HEAD 2>/dev/null); \
+	else r=$$(git rev-parse --short=12 HEAD 2>/dev/null); \
 	  d=$$(git describe --tags --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]' \
 	         --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]*' 2>/dev/null); fi; \
 	[ -n "$$r" ] || r=unknown; \
@@ -789,7 +795,7 @@ define SPINEL_VARIANT_RULES
 SPINEL_VARIANT_OBJS += $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4)
 $(2)/%.o: src/%.c | build/csrc
 	@mkdir -p $(2)
-	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
+	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $$(SPINEL_TU_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
 $(2)/main.o: build/csrc/spinel_rev.h
 $(2)/codegen_util.o: build/csrc/sp_rt_names.h
 $(1): $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4) $(5) build/csrc/re_lit_check.o $$(RE_OBJ) $$(PRISM_LIB) $$(INLINE_RBS_LIBS) $$(PLATFORM_OBJ)
@@ -1394,7 +1400,7 @@ SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_
     timing-test shadow-check plan-check-test method-table-check repr-check-test arm-check-test \
     run-scale-test c-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
     process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
-    runtime-gvar-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
+    runtime-gvar-check frontend-link-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
     doctor-test bisect-test reduce-test diff-test run-test \
     $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
 ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)

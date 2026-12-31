@@ -185,6 +185,7 @@ typedef struct FxClass {
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
   int ncvars, cvars_cap;
+  sp_RbVal ivar_obj;               /* the object holding class instance variables */
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
@@ -337,6 +338,7 @@ typedef struct FxFrameStack {
   const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
   int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */
+  int in_tp;                       /* trace.c: suppress events inside the hook */
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
   int mm_why;                     /* the current fiber's last miss (FX_MISS_*) */
   int asking;                     /* a to_path of $LOAD_PATH runs (fx_load_path_as) */
@@ -417,27 +419,16 @@ typedef struct FxFrame {
                                  the method; NULL for a method of a call, whose
                                  entry is the first one of its owner that was
                                  there at the call (gen) */
-  unsigned gen;               /* fx_methods_gen at the call of the method */
-  int singleton_defs;         /* 1: inside class << self; 2: after module_function;
-                                 3: instance_eval of an object, whose singleton
-                                 methods Fluxpinel does not model; 4: instance_eval
-                                 of a class, where only a def is a class method */
-  int vis;                    /* the default visibility of a def here (FX_VIS_*): a
-                                 block frame uses that of its scope (fx_vis_frame) */
-  int vis_scope;              /* a block frame with a scope of its own: a class
-                                 body of Class.new, or a define_method body */
   struct FxFrame *parent;   /* a block frame: the frame of the enclosing scope */
   const FxBlock *block;     /* the block of the method, for yield; NULL for none */
   sp_RbVal *it;               /* the slot of `it` (a rooted slot after the locals) */
   sp_RbVal *anon;             /* [0]: anonymous *rest, [1]: anonymous **kwrest, also
                                  what `...` takes (rooted slots after `it`) */
   uint64_t serial;            /* unique to this frame, for FxBlock.serial */
-  int lambda;                 /* a lambda frame: return leaves it */
   int depth;                  /* the index of this frame in its frame stack */
+  unsigned gen;               /* fx_methods_gen at the call of the method */
   FxFrameStack *fs;         /* the frame stack of the fiber that runs it */
-  int heap;                   /* the frame of a FxEnv */
   uint64_t flips;             /* the flip-flops that are on, in the frame of a method or of an eval (fx_flip_flop) */
-  int eval_top;               /* the first frame of an eval, which has its own flip-flops */
   struct FxEnv *env;        /* a frame on the C stack: its heap copy, once a
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end
@@ -445,6 +436,18 @@ typedef struct FxFrame {
   /* the scope that the label of a block written here tells, also after this frame has ended */
   const FxMethod *bt_method;
   const char *bt_cls;
+  uint8_t singleton_defs;     /* 1: inside class << self; 2: after module_function;
+                                 3: instance_eval of an object, whose singleton
+                                 methods Fluxpinel does not model; 4: instance_eval
+                                 of a class, where only a def is a class method */
+  uint8_t vis;                /* the default visibility of a def here (FX_VIS_*): a
+                                 block frame uses that of its scope (fx_vis_frame) */
+  uint8_t vis_scope;          /* a block frame with a scope of its own: a class
+                                 body of Class.new, or a define_method body */
+  uint8_t lambda;             /* a lambda frame: return leaves it */
+  uint8_t heap;               /* the frame of a FxEnv */
+  uint8_t eval_top;           /* the first frame of an eval, which has its own flip-flops */
+  uint8_t extra_slots;        /* the heap copy needs it or the anonymous parameters */
   uint8_t bt_scope, bt_single, bt_levels;
 } FxFrame;
 
@@ -455,7 +458,7 @@ typedef struct FxEnv {
   FxFrame frame;            /* first: a pointer to the frame is one to the env */
   FxFrame *stack;           /* the frame on the C stack; valid while that is live */
   size_t nslots;
-  sp_RbVal slots[];           /* the locals, `it` and the two anonymous slots */
+  sp_RbVal slots[];           /* the locals, then optional slots for `it` and forwarding */
 } FxEnv;
 
 /* A pending jump out of the statement under evaluation. A break in a
@@ -525,6 +528,9 @@ typedef struct {
   union {
     FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
     FxCallCache call;   /* a call node */
+    struct { sp_sym id; uint8_t known; } symbol;   /* a literal Symbol */
+    uint32_t local;     /* local slot plus one, zero until first use */
+    uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
     uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
@@ -568,6 +574,9 @@ typedef struct {
   uint64_t serial;       /* the last FxFrame.serial */
   const void *kwhash;    /* the Hash that a call passes as keywords (`m(a: 1)`), so
                             that a Hash literal in the last place stays positional */
+  const void *kwnone;    /* an empty Hash of a class of the script that the call gives as `**h` alone:
+                            it is no argument, and a `**k` of the callee is of its class. The caller
+                            keeps it after its last argument (FX_ARGS_DYN) */
   int vcall;             /* the next fx_call_self is a bare name (`foo`), whose
                             miss is a NameError */
   FxFrameStack *fs;    /* the frame stack of the running fiber. A frame pops
@@ -653,11 +662,13 @@ static const void *fx_flagged_kw;   /* walk.c */
 static void fx_park_save(FxPark *p) {
   p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
+  p->kwnone = L.kwnone;
   p->vcall = L.vcall;
 }
 static void fx_park_restore(const FxPark *p) {
   fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
+  L.kwnone = p->kwnone;
   L.vcall = p->vcall;
 }
 
@@ -750,6 +761,10 @@ static FxCaught fx_caught_slot(void);
 #define fx_caught() (_fx_landed)
 static sp_Exception *fx_caught_obj(FxCaught *c);
 static void fx_run_main_source(const FxSource *s);   /* load.c */
+/* Event bits shared with lib/fluxpinel/trace_point.rb. */
+enum { FX_TP_CALL = 8, FX_TP_RETURN = 16, FX_TP_B_CALL = 256, FX_TP_B_RETURN = 512 };
+static int fx_tp_on;
+static sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *body, int in, int out);
 static __attribute__((noreturn)) void fx_reraise(FxCaught c);
 
 /* Pushes a rescue handler and pops it, as the code that spinel emits
@@ -787,7 +802,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
   fx_load_path_landed(__builtin_frame_address(0));                                   \
-  L.kwhash = NULL
+  L.kwhash = L.kwnone = NULL
 
 /* An entry into the walker from the runtime or the kernel: stmt runs
    under the walker lock, which a raise gives up on its way out. So does a

@@ -5583,13 +5583,19 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   if (second < 0 && first == CT_LEFT_MACRO) second = ct_macro_form_as(c, call, list, j, 0, 0, 0);
   return second < 0 ? -1 : second;
 }
+static NtWalkAction ct_is_node_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  return id == *(const int *)ud ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
 /* Did the run leave as written a call that hands locals of the run's to a macro it went into, one that makes methods by
-   names it computes? Where the call then stands, those locals tell the macro no names. */
+   names it computes, itself or in a loop's block (`names.each { |n| one(n) }`)? Where the call then stands, those locals
+   tell the macro no names. */
 static int ct_left_macro(const NodeTable *nt, const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++) {
     if (e->fx[f].k != CT_FX_RESIDUAL || nt_kind(nt, e->fx[f].site) != NK_CallNode) continue;
     for (int i = 1; i < e->nframes; i++)
-      if (e->frames[i].call == e->fx[f].site && nt_ref(nt, e->fx[f].site, "arguments") >= 0 && ct_holds_dm_refusal(nt, nt_ref(nt, e->frames[i].def, "body")))
+      if (nt_ref(nt, e->frames[i].call, "arguments") >= 0 && nt_walk_preorder(nt, e->fx[f].site, ct_is_node_cb, &e->frames[i].call) &&
+          ct_holds_dm_refusal(nt, nt_ref(nt, e->frames[i].def, "body")))
         return 1;
   }
   return 0;

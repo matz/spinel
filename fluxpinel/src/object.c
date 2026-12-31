@@ -83,7 +83,7 @@ static void fx_method_defn(FxMethod *m) {
 static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, const pm_def_node_t *def,
                                    sp_sym ivar, FxClass *owner) {
   FxMethod *m = calloc(1, sizeof *m);
-  *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner,
+  *m = (FxMethod){ .name = name, .kind = kind, .def = def, .at = def ? &def->base : fx_const_here(), .ivar = ivar, .owner = owner,
                    .builtin = FX_NO_SYM, .orig = FX_NO_SYM };
   fx_method_defn(m);
   if (kind == FX_M_DEF || kind == FX_M_PROC) m->r2k = calloc(1, 1);

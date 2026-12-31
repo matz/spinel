@@ -1423,7 +1423,7 @@ static void emit_non_proc_block_raise(Compiler *c, int id, int recv, const int *
     buf_printf(&pb, "(void)(%s); ", rb.p ? rb.p : "0");
     free(rb.p);
   }
-  emit_args_off_self(c, av, an, &pb);
+  emit_args_off_self_raising(c, av, an, &pb);
   emit_block_arg_type_error(c, fe, cn, &pb, 0);
   view_unbind(sv);
   g_pre = sv_pre;
@@ -1527,7 +1527,7 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
     if (!np_check_held(c, id, fe)) return 0;
     int sv_argov = g_argov.n, sv_np = np_block_node;
     emit_args_before_range_ends(c, &recv, 1, g_pre);
-    emit_args_off_self(c, av, an, g_pre);
+    emit_args_off_self_raising(c, av, an, g_pre);
     emit_indent(g_pre, g_indent);
     Buf cb1 = {0};
     emit_block_arg_check(c, fe, cn, &cb1);
@@ -1590,6 +1590,40 @@ int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent) {
   return 0;
 }
 
+/* The check of an output function's `&` argument (`puts(x, &b)`), which leaves the block unused, for its statement at
+   indent in b: 1 where the statement is the TypeError. Else 0, and where the check is emitted the arguments are run
+   into temps ahead of it, bound until the caller unbinds them. */
+int emit_output_block_arg(Compiler *c, int id, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  const char *cn;
+  int cb = np_block_node == id ? CB_BINDS : cplan_block_arg(c, id, &cn);
+  if (cb == CB_BINDS) return 0;
+  int an = 0, fe = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
+  const int *av = call_args(nt, id, &an);
+  if (cb != CB_RAISE && !np_operand_pure(c, fe)) return 0;
+  CgPre sv = cg_pre_enter(b, indent);
+  Buf ck = {0};
+  /* (an argument that raises does so ahead of the check) */
+  if (cb != CB_RAISE) emit_args_off_self_raising(c, av, an, g_pre);
+  /* (...and a splat of an object runs its to_a) */
+  for (int i = 0; cb == CB_RAISE && i < an; i++) {
+    emit_args_off_self_raising(c, av + i, 1, g_pre);
+    int x = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+    if (x < 0 || !ty_is_object(repr_as_ty(c, x))) continue;
+    Buf sb = {0};
+    emit_splat_operand_array(c, x, &sb);
+    emit_indent(g_pre, indent);
+    buf_printf(g_pre, "(void)%s;\n", sb.p ? sb.p : "0");
+    free(sb.p);
+  }
+  if (cb == CB_RAISE) emit_non_proc_block_raise(c, id, -1, av, an, fe, cn, &ck);
+  else emit_block_arg_check(c, fe, cn, &ck);
+  emit_indent(b, indent);
+  buf_printf(b, "(void)%s;\n", ck.p ? ck.p : "0");
+  free(ck.p);
+  cg_pre_leave(sv);
+  return cb == CB_RAISE;
+}
 /* The check of call id's `&` argument that is not bound as written, for
    an emitter that stages the call's operands itself and runs only on a
    receiver that is not nil: put after the operands and ahead of the call,

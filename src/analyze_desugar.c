@@ -36172,10 +36172,17 @@ static int dm_interp_name_may_be_dm(const NodeTable *nt, int call);
    in one walk of the table and extended over the nodes added since (the table only grows; the rewrite adds
    a def per site), so a program with many such calls is walked once. */
 static const char *const dmo_bindable[] = { "p", "format", "frozen?", "itself", "instance_variable_get",
-  "instance_variable_set", "is_a?", "class", "object_id", "respond_to?", "method", "public_method", NULL };
-#define DMO_NBIND 12
+  "instance_variable_set", "is_a?", "class", "object_id", "respond_to?", "method", "public_method",
+  "kind_of?", "nil?", "display", "then", "yield_self", "tap", "send", "public_send",
+  /* (a builtin class has its own of each from here: an object's only) */
+  "dup", "clone", "freeze", "to_s", "inspect", "hash", NULL };
+#define DMO_NBIND 26
+#define DMO_BLOCK 15     /* from here to DMO_OBJECT they take the caller's block */
+#define DMO_OBJECT 20
+#define DMO_STRUCT_TOO 3 /* (the first of those a Struct has Kernel's of: dup, clone, freeze) */
 /* ...and each one's arity, as CRuby's Kernel method has it: the def made of it takes as many arguments (-1: any) */
-static const int dmo_bindable_arity[DMO_NBIND] = { -1, -1, 0, 0, 1, 2, 1, 0, 0, -1, 1, 1 };
+static const int dmo_bindable_arity[DMO_NBIND] = { -1, -1, 0, 0, 1, 2, 1, 0, 0, -1, 1, 1,
+  1, 0, -1, 0, 0, 0, -1, -1, 0, 0, 0, 0, 0, 0 };
 typedef struct {
   int own_dm;                   /* a define_method of the program's own: a def, a literal, an interpolated name or class_eval text */
   int own_im;                   /* an instance_method of the program's own (a `def Kernel.instance_method`), or class_eval text that may define one */
@@ -36221,20 +36228,24 @@ static void dmo_eval_text_note(const NodeTable *nt, int call, DmoBindFacts *f) {
 }
 static const char *sym_or_str_literal_read(const NodeTable *nt, int node);
 static const char *sym_or_str_no_nul(const NodeTable *nt, int node);
-static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
-  static DmoBindFacts f; static const NodeTable *fnt; static int fcount = -1;
-  if (fnt != nt || nt->count < fcount) { memset(&f, 0, sizeof f); fnt = nt; fcount = 0; }
-  for (int id = fcount; id < nt->count; id++) {
+static int dmo_facts_count = -1;   /* the nodes read */
+/* A def of the program's, or one this pass made for it: the name it gives */
+static void dmo_def_note(const NodeTable *nt, int def, DmoBindFacts *f) {
+  const char *dn = nt_str(nt, def, "name");
+  if (!dn) return;
+  if (sp_streq(dn, "define_method")) f->own_dm = 1;
+  if (sp_streq(dn, "instance_method")) f->own_im = 1;
+  if (sp_streq(dn, "[]")) f->aref = 1;
+  int b = dmo_bindable_index(dn);
+  if (b >= 0) f->defs[b]++;
+}
+static DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
+  static DmoBindFacts f; static const NodeTable *fnt;
+  if (fnt != nt || nt->count < dmo_facts_count) { memset(&f, 0, sizeof f); fnt = nt; dmo_facts_count = 0; }
+  for (int id = dmo_facts_count; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_DefNode) {
-      const char *dn = nt_str(nt, id, "name");
-      if (!dn) continue;
-      if (sp_streq(dn, "define_method")) f.own_dm = 1;
-      if (sp_streq(dn, "instance_method")) f.own_im = 1;
-      if (sp_streq(dn, "[]")) f.aref = 1;
-      int b = dmo_bindable_index(dn);
-      if (b >= 0) f.defs[b]++;
-    } else if (k == NK_SymbolNode || k == NK_StringNode) {
+    if (k == NK_DefNode) dmo_def_note(nt, id, &f);
+    else if (k == NK_SymbolNode || k == NK_StringNode) {
       const char *lit = sym_or_str_literal(nt, id);
       if (lit && sp_streq(lit, "define_method")) f.own_dm = 1;
       if (lit && sp_streq(lit, "[]")) f.aref = 1;
@@ -36259,7 +36270,7 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
       if (b >= 0) f.asked[b]++;
     }
   }
-  fcount = nt->count;
+  dmo_facts_count = nt->count;
   return &f;
 }
 
@@ -36296,7 +36307,7 @@ static const char *sym_or_str_literal_read(const NodeTable *nt, int node) {
 /* `define_method(:m, Kernel.instance_method(:x))` (or Object's: every object may take them) -> a def
    of m that binds the builtin's method to self. The call was left for the run time, which has no UnboundMethod to
    give it, and m was never defined. Returns the def that replaces the call, or -1. */
-static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char *cn, int src, int blk) {
+static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int owner, int call, const char *cn, int src, int blk) {
   if (!sp_streq(cn, "define_method") || blk >= 0 || nt_kind(nt, src) != NK_CallNode) return -1;
   const char *sm = nt_str(nt, src, "name");
   int recv = nt_ref(nt, src, "receiver");
@@ -36321,7 +36332,12 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
      Every other name stays as it was. */
   int k = dmo_bindable_index(x);
   if (k < 0) return -1;
-  const DmoBindFacts *f = dmo_bind_facts(nt);
+  if (k >= DMO_OBJECT) {
+    int rec = class_def_record(nt, owner) >= 0 && k < DMO_OBJECT + DMO_STRUCT_TOO;
+    const char *own = class_def_is_class(nt, owner) ? class_def_name(nt, owner) : NULL;
+    if (!rec && !(own && dmo_class_object_chain(nt, own, 0))) return -1;
+  }
+DmoBindFacts *f = dmo_bind_facts(nt);
   /* (a name read from a literal Hash: the program's own `[]` may answer another) */
   if (f->aref && !sym_or_str_literal(nt, sv[0])) return -1;
   /* a def of x in the program (an override in some class) would run where Kernel's must: left as it was;
@@ -36337,6 +36353,7 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
      class body runs: the rewrite drops the lookup there) */
   if (f->own_dm || f->own_im || (!own_rto && (f->defs[k] || f->texts[k] || f->spelled[k] > f->asked[k]))) return -1;
 char text[1024], ps[64] = "*a", as[64] = "*a";
+int fwd = k >= DMO_BLOCK && k < DMO_OBJECT;
 /* (a name of a fixed arity takes that many arguments, so the def's arity is CRuby's; the rest pass each call's
    arguments on as an Array: a `...` def is refused for calls of the method with different positional counts,
    and none of these names takes a block) */
@@ -36346,14 +36363,36 @@ if (ar >= 0) {
   for (int q = 0; q < ar; q++) snprintf(ps + strlen(ps), sizeof ps - strlen(ps), "%sa%d", q ? ", " : "", q);
   snprintf(as, sizeof as, "%s", ps);
 }
-snprintf(text, sizeof text, "def %s(%s)\n  ::%s.instance_method(:%s).bind_call(self%s%s)\nend\n", m, ps, mod, x,
-         *as ? ", " : "", as);
+/* (send, public_send and clone are the calls themselves, which hand keywords on as keywords where bind_call does
+   not; send names its own missing method name) */
+if (sp_streq(x, "send") || sp_streq(x, "public_send"))
+  snprintf(text, sizeof text, "def %s(*a, **k, &b)\n  raise(::ArgumentError, \"no method name given\") if a.empty? && k.empty?\n"
+           "  %s(*a, **k, &b)\nend\n", m, x);
+else if (sp_streq(x, "clone"))
+  snprintf(text, sizeof text, "def %s(freeze: nil)\n  clone(freeze: freeze)\nend\n", m);
+else
+  snprintf(text, sizeof text, "def %s(%s%s%s)\n  ::%s.instance_method(:%s).bind_call(self%s%s%s)\nend\n", m, ps,
+           fwd && *ps ? ", " : "", fwd ? "&b" : "", mod, x, *as ? ", " : "", as, fwd ? ", &b" : "");
   NodeTable *tmp = sp_parse_snippet(text);
   if (!tmp) return -1;
   int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
   const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
-  int d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  int made = nt->count, d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
   nt_free(tmp);
+  /* (Kernel's raise and the builtins' empty?, instance_method and bind_call, whatever the program gives the names;
+     a def of send, public_send or clone leaves the call as it was, above) */
+  for (int id = made; id < nt->count; id++) {
+    const char *gn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!gn) continue;
+    if (sp_streq(gn, "raise")) nt_set_kernel_fn_call(nt, id);
+    else if (!sp_streq(gn, x)) nt_mark_builtin_call(nt, id);
+  }
+  /* (the def's own `freeze:` is no spelling of the program's, which would leave a later define_method of it; its name
+     counts as a def's) */
+  if (d >= 0) {
+    dmo_def_note(nt, d, f);
+    dmo_facts_count = nt->count;
+  }
   return d;
 }
 
@@ -37410,6 +37449,14 @@ static int dmp_def_of_class(Compiler *c, const NodeTable *nt, int d) {
   int up = par[d] >= 0 ? par[par[d]] : -1, ex = up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode ? nt_ref(nt, up, "expression") : -1;
   return ex >= 0 && nt_kind(nt, ex) == NK_SelfNode;
 }
+/* The call a def made by dmo_bind_builtin_def replaces, its `Kernel.instance_method(:x)` and that name: no calls
+   or literals from here on, for the walks over every call in the table. */
+static void dmo_bound_drop(NodeTable *nt, int call, int src) {
+  int sn; const int *sv = nt_call_args(nt, src, &sn);
+  if (sn == 1) nt_node_set_type(nt, sv[0], "NilNode");
+  nt_node_set_type(nt, src, "NilNode");
+  nt_node_set_type(nt, call, "NilNode");
+}
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` in a class,
    module or `class << self` body, where <proc> is a Proc literal or a body
    local assigned one once, earlier in the body -> `define_method(:m) { }`
@@ -37417,6 +37464,18 @@ static int dmp_def_of_class(Compiler *c, const NodeTable *nt, int d) {
    a copy. */
 int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   NodeTable *nt = (NodeTable *)c->nt;
+  /* a record builder's block (`S = Struct.new(:a) do`): the builtin's method bound to self, alone */
+  if (class_def_record(nt, lc->owner) >= 0 && nt_kind(nt, lc->owner) == NK_ConstantWriteNode) {
+    int rc = dm_stmt_call(nt, stmt), rn = 0, ri = lower_stmt_at(nt, lc, stmt);
+    const int *rv = rc >= 0 && nt_kind(nt, rc) == NK_CallNode ? nt_call_args(nt, rc, &rn) : NULL;
+    const char *nm = rv ? nt_str(nt, rc, "name") : NULL;
+    if (!nm || rc != stmt || ri < 0 || rn != 2 || nt_ref(nt, rc, "receiver") >= 0 || nt_ref(nt, rc, "block") >= 0) return 0;
+    int src = rv[1], copy = dmo_bind_builtin_def(c, nt, lc->owner, rc, nm, src, -1);
+    if (copy < 0) return 0;
+    dmo_bound_drop(nt, rc, src);
+    nt_arr_replace(nt, lc->body, "body", ri, copy);
+    return 1;
+  }
   /* at the top level, only a define_singleton_method on another receiver, a statement of its own */
   if (lc->owner >= 0 && nt_kind(nt, lc->owner) == NK_ProgramNode) {
     int tc = dm_stmt_call(nt, stmt);
@@ -37565,18 +37624,13 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   if (bv[i] == id && !in_def) {
     int copy = bind == 1 ? dmo_copy_class_def(nt, id, src) : -1, bound = 0;
     if (copy < 0) copy = dmo_copy_module_def(nt, id, cn, src, blk);
-    if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, id, cn, src, blk)) >= 0;
+    if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, lc->owner, id, cn, src, blk)) >= 0;
     if (copy >= 0) {
       nt_arr_replace(nt, body, "body", i, copy);
       /* the replaced call, its `Kernel.instance_method(:x)` and that name are no calls or literals any more:
          the walks over every call in the table (desugar_builtin_method_obj, which would lower the
          instance_method call again, and value_block_name_free once per one the new defs read) leave them out */
-      if (bound) {
-        int sn; const int *sv = nt_call_args(nt, src, &sn);
-        if (sn == 1) nt_node_set_type(nt, sv[0], "NilNode");
-        nt_node_set_type(nt, src, "NilNode");
-        nt_node_set_type(nt, id, "NilNode");
-      }
+      if (bound) dmo_bound_drop(nt, id, src);
       return 1;
     }
   }

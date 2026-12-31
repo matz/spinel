@@ -1,0 +1,12 @@
+ArgumentError
+"no method name given"
+ArgumentError
+"no method name given"
+TypeError
+"custom"
+[:key, [2]]
+Target
+true
+ArgumentError
+"no method name given"
+[:loud, [3]]

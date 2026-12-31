@@ -13517,6 +13517,7 @@ void sp_Enumerator_scan(void *p);
    hash's values / keys (each pair from the generic walker, second/first
    element taken). */
 sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside);
+sp_Enumerator *sp_enum_hash_side_enum(sp_RbVal h, int keyside);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 typedef struct { const char *cls; const char *msg; const char *name; } sp_enum_raise_cap;
 void sp_enum_raise_gen(sp_Fiber *f);

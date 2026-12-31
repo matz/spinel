@@ -25879,6 +25879,13 @@ void sp_srange_sym_begin_step_gen(sp_Fiber *f) {
 sp_RbVal sp_poly_srange_pct(sp_RbVal a, sp_RbVal b) {
   return sp_box_obj(sp_srange_step_enum(a, b, SPL("%")), SP_BUILTIN_ENUMERATOR);
 }
+/* The Enumerator of a Hash's blockless each_key (keyside) or each_value, which reads the Hash when it is walked */
+sp_Enumerator *sp_enum_hash_side_enum(sp_RbVal h, int keyside) {
+  SP_GC_ROOT_RBVAL(h);
+  const char *m = keyside ? SPL("each_key") : SPL("each_value");
+  if (sp_enum_hash_recv(h)) return sp_enum_ary_new(h, keyside ? SP_ENUM_ARY_KEY : SP_ENUM_ARY_VALUE, 0, m);
+  return sp_enum_with_src(sp_Enumerator_new_from_items(sp_enum_hash_side(h, keyside)), h, m);
+}
 sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside) {
   sp_int n = sp_poly_length(h);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -26091,6 +26098,7 @@ sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e) {
 }
 sp_Enumerator *sp_Enumerator_new_indices(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_INDEX, 0, SPL("each_index"));
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   sp_PolyArray *idx = sp_PolyArray_new();

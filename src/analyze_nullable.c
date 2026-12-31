@@ -503,6 +503,12 @@ static LocalVar *nullable_elem_local(Compiler *c, int at, const char *nm) {
   return (ty_is_num_array(lv->type)) ? lv : NULL;
 }
 
+static LocalVar *elem_global(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  const char *rn = name ? comp_resolve_gvar(c, name + 1) : NULL;
+  return rn ? comp_gvar(c, rn) : NULL;
+}
+
 /* An array method whose result elements are the receiver's own, so element
    nilability passes straight through it. `compact` is deliberately absent: it
    is what REMOVES the nils. */
@@ -582,6 +588,7 @@ static int map_next_may_be_nil(Compiler *c, int call) {
 static int nullable_int_elem_expr_at(Compiler *c, int v, int start_depth);
 static int nullable_int_elem_expr(Compiler *c, int v);
 
+static int cvar_slot(Compiler *c, int id, ClassInfo **cio);
 static int struct_member_slot(Compiler *c, int cid, const char *name, ClassInfo **out);
 /* What an object call (`k.arr`) hands out: *mi is the method the receiver's
    class chain resolves, whose tail decides, or else the answer is the ivar an
@@ -613,6 +620,10 @@ static int object_call_ivar(Compiler *c, int call, ClassInfo **out, int *mi) {
   }
   defc = ml.def_class;
   if (ml.kind != ML_ATTR || defc < 0) {
+    if (sp_streq(nm, "instance_variable_get") || is_ivar_remove_name(nm)) {
+      int an; const int *av = nt_call_args(nt, call, &an);
+      if (an == 1) return nullable_elem_ivar_in(c, cid, an_literal_name(nt, av[0]), out);
+    }
     /* a Struct / Data member's reader */
     ClassInfo *sci = NULL;
     int siv = struct_member_slot(c, cid, nm, &sci);
@@ -1181,6 +1192,14 @@ static int mark_slot_fn(Compiler *c, int *bits, int node, int tail, void *ud);
 static int is_ivar_write_kind(NodeKind k) {
   return k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
 }
+/* A method can return the array at its tail or through an explicit return. */
+static int elem_method_slots(Compiler *c, int mi, int call, int tail, int depth, ElemSlotFn fn, void *ud) {
+  int r = elem_slots_arms(c, scope_body_last(c, mi), call, tail, depth, fn, ud);
+  if (c->scopes[mi].def_node >= 0)
+    r |= elem_slots_jumps(c, c->scopes[mi].def_node, NK_ReturnNode, tail, depth, fn, ud);
+  return r;
+}
+
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud);
 static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   if (v < 0) return 0;
@@ -1218,6 +1237,15 @@ static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, 
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   const NodeTable *nt = c->nt;
   int r = 0;
+  if (nt_kind(nt, v) == NK_ClassVariableReadNode) {
+    ClassInfo *ci = NULL;
+    int cv = cvar_slot(c, v, &ci);
+    if (cv < 0 || !ty_is_num_array(ci->cvar_types[cv])) return 0;
+    int bits = ci->cvar_nullable_int_elem[cv];
+    r = fn(c, &bits, v, tail, ud);
+    ci->cvar_nullable_int_elem[cv] = (unsigned char)bits;
+    return r;
+  }
   /* an ivar write answers the Array its slot then holds: `@l ||= [1]` */
   if (is_ivar_write_kind(nt_kind(nt, v))) {
     ClassInfo *wc = NULL;
@@ -1239,11 +1267,12 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   { int one, cv = vp_one(nt, v, VPS_NONE, &one) == VP1_NODE ? one : -1;
     int cb = cv >= 0 && nt_kind(nt, cv) == NK_CallNode ? nt_ref(nt, cv, "block") : -1;
     if (cb >= 0 && nt_kind(nt, cb) == NK_BlockNode) r |= elem_slots_jumps(c, cb, NK_BreakNode, 1, depth, fn, ud); }
-  /* a value of several arms is each arm's array (`x = c ? a : b`) */
+  /* A begin with ensure can have a single value inside the body. */
   int one;
-  if (vp_one(nt, v, VPS_NONE, &one) == VP1_NODE && vp_one(nt, one, VPS_ALL, &one) == VP1_MANY)
+  if (vp_one(nt, v, VPS_ALL, &one) == VP1_MANY)
     return r | elem_slots_arms(c, v, -1, tail, depth, fn, ud);
-  int recv = mutated_array(c, v);
+  if (one < 0) return r;
+  int recv = mutated_array(c, one);
   if (recv < 0) return r;
   if (nt_kind(nt, recv) == NK_YieldNode) {
     YieldAsk ask;
@@ -1254,13 +1283,19 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
     free(tails);
     return r;
   }
-  if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+  if (nt_kind(nt, recv) == NK_LocalVariableReadNode || nt_kind(nt, recv) == NK_LocalVariableWriteNode) {
     const char *nm = nt_str(nt, recv, "name");
     Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
-    if (lv && (ty_is_num_array(lv->type)))
+    if (lv && ty_is_num_array(lv->type))
       r |= fn(c, &lv->nullable_int_elem, recv, tail, ud);
+    if (nt_kind(nt, recv) == NK_LocalVariableWriteNode)
+      r |= elem_slots_d(c, nt_ref(nt, recv, "value"), tail, depth + 1, fn, ud);
     return r;
+  }
+  if (nt_kind(nt, recv) == NK_GlobalVariableReadNode) {
+    LocalVar *g = elem_global(c, recv);
+    return g && ty_is_num_array(g->type) ? fn(c, &g->nullable_int_elem, recv, tail, ud) : 0;
   }
   /* a builtin iterator that answers its block's value (`a.then { |x| x }`)
      or its memo (`each_with_object(b) { }`, `inject(b) { }`): the array is
@@ -1277,16 +1312,26 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
       return r;
     }
   }
+  if (nt_kind(nt, recv) == NK_SuperNode || nt_kind(nt, recv) == NK_ForwardingSuperNode) {
+    Scope *sc = comp_scope_of(c, recv);
+    int mi = sc && sc->class_id >= 0 && sc->name ? cplan_super_target(c, recv, sc, NULL) : -1;
+    return mi < 0 ? r : r | elem_method_slots(c, mi, -1, tail, depth, fn, ud);
+  }
   ClassInfo *ci = NULL; int mi = -1, iv = -1;
   if (nt_kind(nt, recv) == NK_InstanceVariableReadNode) iv = nullable_elem_ivar(c, recv, &ci);
   else if (nt_kind(nt, recv) == NK_CallNode) iv = object_call_ivar(c, recv, &ci, &mi);
   if (iv < 0 && nt_kind(nt, recv) == NK_CallNode) {
     int tg[CPT_MAX], ntg = cplan_targets(c, recv, tg, CPT_MAX);
+    /* A setter assignment and instance_variable_set return the assigned value. */
+    int setter = call_is_setter_assign(nt, recv);
+    if (setter || (!ntg && is_ivar_set_name(nt_str(nt, recv, "name")))) {
+      int an; const int *av = nt_call_args(nt, recv, &an);
+      if (an == (setter ? 1 : 2) && nt_kind(nt, av[an - 1]) != NK_SplatNode)
+        return r | elem_slots_d(c, av[an - 1], tail, depth + 1, fn, ud);
+    }
     for (int k = 0; k < ntg; k++) {
       /* (the call is a name of what its method answers, as a reader is) */
-      r |= elem_slots_arms(c, scope_body_last(c, tg[k]), recv, tail, depth, fn, ud);
-      if (c->scopes[tg[k]].def_node >= 0)
-        r |= elem_slots_jumps(c, c->scopes[tg[k]].def_node, NK_ReturnNode, tail, depth, fn, ud);
+      r |= elem_method_slots(c, tg[k], recv, tail, depth, fn, ud);
     }
     return r;
   }
@@ -1495,10 +1540,19 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
     LocalVar *lv = n && s ? scope_local(s, n) : NULL;
     return (lv && (lv->nullable_int_elem & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
   }
+  if (k == NK_GlobalVariableReadNode) {
+    LocalVar *g = elem_global(c, v);
+    return (g && (g->nullable_int_elem & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
+  }
   if (k == NK_InstanceVariableReadNode) {
     ClassInfo *ci = NULL;
     int iv = nullable_elem_ivar(c, v, &ci);
     return (iv >= 0 && (ci->ivar_nullable_int_elem[iv] & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_ClassVariableReadNode) {
+    ClassInfo *ci = NULL;
+    int cv = cvar_slot(c, v, &ci);
+    return (cv >= 0 && (ci->cvar_nullable_int_elem[cv] & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
   }
   if (is_ivar_write_kind(k)) {
     ClassInfo *ci = NULL;
@@ -3574,32 +3628,42 @@ static void nn_cond(Compiler *c, int id, const NNF *in, NNF *t, NNF *e, int ctx)
     }
     return;
   }
-  if (k == NK_ParenthesesNode) {
-    int b = nt_ref(nt, id, "body");
-    int n = 0; const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
-    if (st && n == 1) { nn_cond(c, st[0], in, t, e, ctx); return; }
-  }
+  int unwrapped = nt_paren_single(nt, id);
+  if (unwrapped != id) { nn_cond(c, unwrapped, in, t, e, ctx); return; }
   if (k == NK_CallNode && nt_ref(nt, id, "block") < 0) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     int ca = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-    if (nm && recv >= 0 && ca < 0 && sp_streq(nm, "!")) {
+    if (nm && recv >= 0 && ca < 0 && !nt_safe_nav(nt, id) && sp_streq(nm, "!") &&
+        !an_nil_pred_reopened(c, "!")) {
       nn_cond(c, recv, in, e, t, ctx);
       if (nn_test_runs_code(c, id)) {
         nn_call_kill(t, ctx, 0); nn_call_kill(e, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0);
       }
       return;
     }
-    /* `x.nil?`, `x == nil`, `x != nil` on a local */
-    int nilcmp = nm && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-                 ((ca < 0 && sp_streq(nm, "nil?")) ||
-                  (an == 1 && nt_kind(nt, av[0]) == NK_NilNode && (is_eq_or_ne(nm))));
-    if (nilcmp) {
-      *t = *in; nn_visit(c, recv, t, ctx);
-      if (nn_test_runs_code(c, id)) { nn_call_kill(t, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0); }
+    /* `x.nil?`, `x == nil`, `x != nil`, `nil == x`, `nil != x`, `x.is_a?(K)` */
+    int var = -1;
+    int pol = an_nil_test_atom(c, id, 0, &var);
+    if (pol != 0) {
+      *t = *in;
+      nn_visit(c, recv, t, ctx);
+      int amark = nn_nlog;
+      for (int i = 0; i < an; i++) nn_visit(c, av[i], t, ctx);
+      LocalVar *vl = nn_local_of(c, var);
+      if (var == recv || nt_paren_single(nt, recv) == var) {
+        int vk = nn_var(vl);
+        for (int i = amark; vl && i < nn_nlog; i++)
+          if ((nn_log[i].kind == NN_LOG_VAR && nn_log[i].lv == vl) ||
+              (nn_log[i].kind == NN_LOG_CALL && vk >= 0 && nn_exposed(vk, ctx)))
+            vl = NULL;
+      }
       *e = *t;
-      nn_add(sp_streq(nm, "!=") ? t : e, nn_local_of(c, recv));
+      if (vl) nn_add(pol > 0 ? t : e, vl);
+      if (nn_test_runs_code(c, id)) {
+        nn_call_kill(t, ctx, 0); nn_call_kill(e, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0);
+      }
       return;
     }
     NNRel r;
@@ -3621,6 +3685,12 @@ static void nn_cond(Compiler *c, int id, const NNF *in, NNF *t, NNF *e, int ctx)
     nn_add(t, lv);
     int kv = nn_var(lv);
     if (kv >= 0) for (int i = 0; i < nn_vars[kv].ncorr; i++) nn_add(t, nn_vars[kv].corr[i]);
+    return;
+  }
+  if (k == NK_LocalVariableWriteNode) {
+    *t = *in; nn_visit(c, id, t, ctx);
+    *e = *t;
+    nn_add(t, nn_local_of(c, id));
     return;
   }
   *t = *in; nn_visit(c, id, t, ctx);
@@ -4832,6 +4902,10 @@ static int niv_ivar_read(Compiler *c, const NodeTable *nt, int v) {
     LoadPoint p = elab_point_of(c, v);
     if (p.region < 0 || elab_written_before(c, ELAB_MAIN_IVAR, ivname, p) != ELAB_YES) return 1;
   }
+  /* ...and in a method of main's: nil where the method may run ahead of one */
+  if (iv >= 0 && cid == c->toplevel_class && s && !prog_is_top_scope(c, s) && ie_class_of(c, v) < 0 &&
+      ci->ivar_types[iv] == TY_INT && !nn_ivar_read_nonnil(c, v) && !main_ivar_seeded_before_methods(c, ivname))
+    return 1;
   return iv >= 0 && (ci->ivar_nullable_int[iv] || ci->ivar_types[iv] == TY_POLY) &&
          !nn_ivar_read_nonnil(c, v);
 }
@@ -5502,6 +5576,17 @@ static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
       }
     }
     LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+    if (p && ty_is_num_array(p->type) && own >= 0 && s->pnames[own]) {
+      LocalVar *src = scope_local(s, s->pnames[own]);
+      if (src && ty_is_num_array(src->type)) {
+        int add = src->nullable_int_elem & (NIE_MARKED | NIE_REACH);
+        if (add & ~p->nullable_int_elem) { p->nullable_int_elem |= add; changed = 1; }
+        if (p->nullable_int_elem & NIE_STORED) {
+          int back = nie_alias_bits(p->nullable_int_elem);
+          if (back & ~src->nullable_int_elem) { src->nullable_int_elem |= back; changed = 1; }
+        }
+      }
+    }
     if (!nil || !p || (!ty_is_int_or_float(p->type)) ||
         p->nullable_int || param_strict(c, mi, k, NULL, NULL)) continue;
     p->nullable_int = 1; changed = 1;
@@ -8001,12 +8086,13 @@ static int nn_scope_marks(const Scope *s) {
 }
 static int nn_class_marks(const ClassInfo *ci) {
   int n = 0;
-  for (int i = 0; ci->cvar_nullable_int && i < ci->ncvars; i++) n += ci->cvar_nullable_int[i] ? 1 : 0;
+  for (int i = 0; ci->cvar_nullable_int && i < ci->ncvars; i++)
+    n += (ci->cvar_nullable_int[i] ? 1 : 0) + ci->cvar_nullable_int_elem[i];
   return n;
 }
 static int nn_gvar_marks(const Compiler *c) {
   int n = 0;
-  for (int i = 0; i < c->ngvars; i++) n += c->gvars[i].nullable_int ? 1 : 0;
+  for (int i = 0; i < c->ngvars; i++) n += (c->gvars[i].nullable_int ? 1 : 0) + c->gvars[i].nullable_int_elem;
   return n;
 }
 static void nn_marks_take(Compiler *c, NnMarkSig *g) {
@@ -8229,9 +8315,13 @@ static int mark_nullable_returns_and_writes(Compiler *c, NnMarkSig *sig) {
      printed NaN) wherever $g was read. */
   NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, id) {
     int v = nt_ref(nt, id, "value");
-    const char *gn = nt_str(nt, id, "name");
-    const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
-    LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
+    LocalVar *g = elem_global(c, id);
+    if (v >= 0 && g && ty_is_num_array(g->type)) {
+      if (g->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(g->nullable_int_elem));
+      if (!(g->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { g->nullable_int_elem |= NIE_REACH; changed = 1; }
+      if (!(g->nullable_int_elem & NIE_MARKED) && nullable_int_elem_expr(c, v)) { g->nullable_int_elem |= NIE_MARKED; changed = 1; }
+      continue;
+    }
     if (v < 0 || !nn_lv_wants_mark(g, 0)) continue;
     if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) {
       g->nullable_int = 1; comp_touch_global(); sig->gv = nn_gvar_marks(c); changed = 1;
@@ -8509,6 +8599,13 @@ static int mark_nullable_cvars(Compiler *c) {
     int v = nt_ref(nt, id, "value");
     ClassInfo *ci = NULL;
     int cv = v >= 0 ? cvar_slot(c, id, &ci) : -1;
+    if (cv >= 0 && ty_is_num_array(ci->cvar_types[cv])) {
+      unsigned char *bits = &ci->cvar_nullable_int_elem[cv];
+      if (*bits & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(*bits));
+      if (!(*bits & NIE_REACH) && elem_nil_reach_expr(c, v)) { *bits |= NIE_REACH; changed = 1; }
+      if (!(*bits & NIE_MARKED) && nullable_int_elem_expr(c, v)) { *bits |= NIE_MARKED; changed = 1; }
+      continue;
+    }
     if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
     if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
     if (nullable_int_value(c, v)) { ci->cvar_nullable_int[cv] = 1; changed = 1; }

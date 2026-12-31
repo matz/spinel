@@ -5554,12 +5554,12 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             buf_printf(b, " const char *_t%d = ", taR);
             emit_str_expr(c, argv[0], b);
             buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tbR, tbR);
-            buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)", tbR, taR);   /* the argument's encoding too */
+            buf_printf(b, " sp_String_replace_enc(_t%d, sp_str_arg_not_nil(_t%d)", tbR, taR);   /* the argument's encoding too */
           }
           else {
             buf_puts(b, " "); emit_root_boxed_node(c, argv[0], taR, " ", b);
             buf_printf(b, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tbR, tbR);
-            buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_poly_arg_str_chk(_t%d)", tbR, taR);
+            buf_printf(b, " sp_String_replace_enc(_t%d, sp_poly_arg_str_chk(_t%d)", tbR, taR);
           }
           /* marked to hand out the handle (`r = obj.buf.replace(x)`): the
              receiver itself, as for the appends */
@@ -13184,6 +13184,7 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
     /* (...a builtin's too: `A = Array`) */
     const char *held = target < 0 ? const_alias_builtin(c, argv[0]) : NULL;
     if (held) cn = held;
+    if (target < 0 && is_openstruct_class_name(cn)) target = comp_queue_base(c, cn);
     if (class_is_exc_subclass(c, cid)) {
       char qbuf[192];
       const char *qn = isa_exc_class_name(c, argv[0], qbuf, sizeof qbuf);
@@ -16002,7 +16003,8 @@ static int face_srange_sym_value(Compiler *c, int id, int t, const char *call, T
    kind from the receiver's: boxed beside a boxed receiver, an Integer Range
    under an Array or String face. Each such argument is viewed as its type
    under the face, so the arm's row and emitter read the Range the face
-   indexes with. Answers how many views it opened. */
+   indexes with. Unbox a Range already held for a mutator's frozen check.
+   The caller drops these bindings with the receiver's. */
 static int face_view_index_ranges(Compiler *c, int id, int *toks, int cap) {
   int argc, n = 0;
   const int *argv = call_args(c->nt, id, &argc);
@@ -16010,6 +16012,12 @@ static int face_view_index_ranges(Compiler *c, int id, int *toks, int cap) {
     int a = nt_paren_single(c->nt, argv[i]);
     if (nt_kind(c->nt, a) != NK_RangeNode || nt_int(c->nt, a, "index_of", 0) - 1 != id) continue;
     TyKind at = cg_natural_type(c, a);
+    int slot = at == TY_RANGE && repr_of(c, argv[i]).kind == RK_BOXED ? view_slot_for(argv[i]) : -1;
+    if (slot >= 0) {
+      char box[ARGOV_TEXT_LEN];
+      snprintf(box, sizeof box, "%s", g_argov.text[slot]);
+      view_bind(argv[i], "sp_range_ix_poly(%s)", box);
+    }
     if (at != repr_as_ty(c, a)) toks[n++] = view_push(c, a, at);
     if (argv[i] != a && at != repr_as_ty(c, argv[i])) toks[n++] = view_push(c, argv[i], at);
   }
@@ -16630,7 +16638,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nv >= 0) view_pop(c, nv);
   view_pop(c, fv);
   if (sv_shadow >= 0) view_pop(c, sv_shadow);
-  view_unbind(argov0 >= 0 ? argov0 : g_argov.n - 1);
+  view_unbind(argov0 >= 0 ? argov0 : slot);
   const char *call = cb.p ? cb.p : "0";
   Repr raise_r;
   if (emit_face_raise_passthrough(c, id, outer_ty, call, val, &raise_r)) {
@@ -22574,11 +22582,17 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
     buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && _u%d.cls_id == SP_BUILTIN_TIME && _u%d.v.p == (void *)_t%d)",
                t, t, t, t);
   }
-  else if (at == TY_POLY && kind == 2) {
+  else if ((at == TY_POLY && kind == 2) ||
+           /* (an object of a subclass of OpenStruct may be equal, builtins/ostruct.rb) */
+           (rt == TY_OPENSTRUCT && !is_equal && (at == TY_POLY || ty_is_object(at)) && comp_queue_base(c, "OpenStruct") >= 0)) {
     Buf rb; memset(&rb, 0, sizeof rb);
     char tref[24]; snprintf(tref, sizeof tref, "_t%d", t);
     emit_boxed_text(c, rt, tref, &rb);
-    buf_printf(b, "sp_RbVal _u%d = %s; ", t, a);
+    Buf ab; memset(&ab, 0, sizeof ab);
+    if (at == TY_POLY) buf_puts(&ab, a);
+    else emit_boxed_text(c, at, a, &ab);
+    buf_printf(b, "sp_RbVal _u%d = %s; ", t, ab.p ? ab.p : a);
+    free(ab.p);
     buf_printf(&test, "%s(%s, _u%d)", is_eql ? "sp_poly_eql" : "sp_poly_eq", rb.p ? rb.p : tref, t);
     free(rb.p);
   }

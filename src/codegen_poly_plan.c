@@ -2276,6 +2276,8 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
        the result back into the dispatch's poly slot. */
     TyKind bt9 = (c->poly_builtin_ty && id < c->node_cap)
                    ? c->poly_builtin_ty[id] : TY_UNKNOWN;
+    /* (an object boxed for the accessors its method gives it had a class, not poly, when the analysis recorded) */
+    if (bt9 == TY_UNKNOWN && c->n_self_attrs) bt9 = an_read_builtin_arm(c, id, 0);
     int vw = bt9 != TY_UNKNOWN ? view_push(c, id, bt9) : -1;
     Buf ib9; memset(&ib9, 0, sizeof ib9);
     /* what the re-entered emission hoists -- a temp of the receiver, an

@@ -951,7 +951,12 @@ module REXML
         end
         return nil
       end
-      match(index.to_s).first
+      path = index.to_s
+      if path == "*"
+        @element.children.each { |child| return child if child.is_a?(Element) }
+        return nil
+      end
+      match(path).first
     end
 
     def []=(index, element)

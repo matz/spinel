@@ -3831,6 +3831,18 @@ static int builtin_path_has_scope(Compiler *c, int id) {
   int par = nt_ref(nt, id, "parent");
   return par < 0 || (!const_path_misses_member(c, id) && !const_read_raises(c, par));
 }
+/* Whether NM read on the Class value PAR is a builtin's own constant for a
+   value PAR may be (`v = [Math, Integer][i]; v::PI`): a local that is always
+   one builtin is asked for that builtin alone. */
+static int value_may_hold_builtin_const(Compiler *c, int par, const char *nm) {
+  TyKind pt = repr_of(c, par).as_ty, tys[16], rt;
+  const char *owners[16];
+  int n = pt == TY_CLASS || pt == TY_POLY ? builtin_owners_of_const(c, nm, owners, tys, 16, &rt) : 0;
+  const char *only = n > 0 ? local_static_builtin(c, par) : NULL;
+  if (!only) return n > 0;
+  for (int i = 0; i < n; i++) if (sp_streq(owners[i], only)) return 1;
+  return 0;
+}
 
 /* The NameError of a read in the body of `self::X`'s reader
    (desugar_self_const_get), in a class method that takes the class the call
@@ -4193,9 +4205,11 @@ static void emit_const_path_undefined(Compiler *c, int id, Buf *b, Buf *checks, 
     }
   }
   int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_pass_flag(nt, par_idc, NT_PF_CMX_BI);
-  if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
+  int on_value = nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi);
+  if (!pbi && !(on_value && value_may_hold_builtin_const(c, par_idc, nm)) &&
+      !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
     warn_undefined_constant(c, id, fullname);
-  if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi) &&
+  if (on_value &&
       emit_const_path_dyn_builtin(c, id, b, nt, par_idc, par_r, par_t, nm))
     return;
   /* CRuby resolves the path left to right and names the first missing segment */

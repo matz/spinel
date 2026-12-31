@@ -1,0 +1,46 @@
+4
+1
+[1, 2, []]
+[1, 5, [6, 7]]
+[:none, 4]
+[:none, 2]
+8
+"nil"
+[:none, 4]
+[1, 2]
+wrong number of arguments (given 0, expected 1+)
+2
+[4, []]
+[2, ["a"]]
+4
+[4, []]
+[2, ["a", 3]]
+[4]
+[1]
+4
+2
+[1, []]
+[1, [2, "c"]]
+[:label, 7]
+[:label, 1]
+[1, 2, {}]
+[3, 4, {z: 5}]
+:none
+5
+[5, []]
+[5, [6]]
+wrong number of arguments (given 1, expected 0)
+[4, []]
+[1, [2]]
+[:outer, 4]
+[:outer, 1]
+5
+2
+[6, []]
+[1, [2]]
+4
+1
+4
+1
+[:none, 4]
+3

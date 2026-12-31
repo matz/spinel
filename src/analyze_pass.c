@@ -19601,6 +19601,8 @@ int widen_arg_array(Compiler *c, int arg) {
   NodeKind ak = nt_kind(nt, arg);
   if (ak == NK_ArrayNode) {
     if (!c->arr_want || arg >= c->node_cap || !is_fresh_array(c, arg) || c->arr_want[arg] == TY_POLY_ARRAY) return 0;
+    /* (a row a nested seed built is the seed's kind, and is built at it again each round) */
+    if (oa_seed_row_literal(arg)) return 0;
     comp_set_arr_want(c, arg, TY_POLY_ARRAY);
     return 1;
   }

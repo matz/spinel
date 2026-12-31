@@ -2166,6 +2166,9 @@ void ucall_arm_pop(void);
 void ucall_report(Compiler *c);
 /* --plan-check: codegen emitted the call node id (whatever it bound) */
 void ucall_emitted(int id);
+/* --plan-check: save/rollback non-probe ucall_emitted marks across EmitUnitState unwinds */
+int ucall_emitted_mark(void);
+void ucall_emitted_rollback(int mark);
 /* --plan-check: codegen emitted the visibility refusal for node id */
 void ucall_refused(int id);
 /* how deep emit_inline_call_x is in spliced bodies (codegen_iter.c) */

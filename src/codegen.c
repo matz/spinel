@@ -21550,7 +21550,6 @@ static int super_plan_mi(Compiler *c, int id) {
    Returns 1 if the expansion was emitted, 0 if it should fall through to a
    regular function call (parent doesn't yield, has early return, etc.). */
 int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
-  if (g_plan_check) ucall_emitted(id);
   Scope *s = comp_scope_of(c, id);
   if (s->class_id < 0 || !s->name) return 0;
   const Scope *st = comp_super_site(c, s);
@@ -21625,7 +21624,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
 
   /* --plan-check: the super is spliced from mi */
-  if (g_plan_check) ucall_observe(c, id, mi, shadow ? s->class_id : defcls, 0);
+  if (g_plan_check) { ucall_emitted(id); ucall_observe(c, id, mi, shadow ? s->class_id : defcls, 0); }
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
@@ -28167,6 +28166,8 @@ typedef struct EmitUnitState {
   /* the call being emitted past its read through ENV (emit_call_env_box_read): a refusal in a call inside that one
      left the inner call's id, and the outer call was read through ENV again without end */
   int env_skip;
+  /* --plan-check: non-probe ucall_emitted log mark, rolled back on abandoned units/statements */
+  int ucemit_mark;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -28178,6 +28179,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
   s->env_skip = env_read_skip_mark();
+  s->ucemit_mark = ucall_emitted_mark();
   s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
@@ -28194,6 +28196,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
   env_read_skip_reset(s->env_skip);
+  ucall_emitted_rollback(s->ucemit_mark);
   cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;

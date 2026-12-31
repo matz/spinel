@@ -9683,6 +9683,34 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   return 0;
 }
 
+/* Is a Bignum's `n[arg]` a bit field, arg an Integer Range, rather than one bit? */
+int bigint_aref_is_field(Compiler *c, int arg) {
+  return arg >= 0 && infer_type(c, arg) == TY_RANGE;
+}
+/* ...is arg one known only at run time (a Range among what it may hold), which the boxed index read answers? */
+int bigint_aref_boxed_arg(Compiler *c, int arg) {
+  return arg >= 0 && infer_type(c, arg) == TY_POLY;
+}
+/* ...the type of a Bignum's bit field n[start, len] or n[lo..hi]: an int where
+   the program writes a width of at most 31 bits (a literal len, or a literal
+   Range), which the masked field cannot outgrow on any word size; a boxed
+   Integer for any other, which may be wider than a word (every bit from start
+   up, for an endless range or a negative len) */
+TyKind bigint_aref_field_type(Compiler *c, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  long long w = -1;
+  if (argc == 2 && nt_kind(nt, argv[1]) == NK_IntegerNode) w = nt_int(nt, argv[1], "value", -1);
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_RangeNode) {
+    int lo = nt_ref(nt, argv[0], "left"), hi = nt_ref(nt, argv[0], "right");
+    if (lo >= 0 && hi >= 0 && nt_kind(nt, lo) == NK_IntegerNode && nt_kind(nt, hi) == NK_IntegerNode) {
+      long long l = nt_int(nt, lo, "value", 0), h = nt_int(nt, hi, "value", 0);
+      /* (the distance taken unsigned: literal ends far apart must not overflow) */
+      unsigned long long d = (unsigned long long)h - (unsigned long long)l;
+      if (h >= l && d < 64) w = (long long)d + (nt_range_excl(nt, argv[0]) ? 0 : 1);
+    }
+  }
+  return w >= 0 && w <= 31 ? TY_INT : TY_POLY;
+}
 /* An arithmetic, comparison, equality or bit operator by its operands' kinds, and a Bignum receiver (infer_call_inner's rules, in their order) */
 static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind *out) {
   if (recv >= 0 && argc == 1 && is_arith_op(name)) {
@@ -9922,9 +9950,14 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
         argc == 1) { *out = TY_BIGINT; return 1; }
     if (sp_streq(name, "pow") && argc == 2) { *out = TY_BIGINT; return 1; }
     if (sp_streq(name, "divmod") && argc == 1) { *out = TY_POLY_ARRAY; return 1; }
-    /* #[] is a single bit, a bit-slice (Range or start,len) -- all narrowed to
-       int here (a very wide slice truncates, like the int-receiver arm) (#3156) */
-    if (sp_streq(name, "[]") && (argc == 1 || argc == 2)) { *out = TY_INT; return 1; }
+    /* #[] is a single bit (an int); a bit field (an Integer Range, or start
+       and len) may be wider than a word (#3156, bigint_aref_field_type) */
+    if (sp_streq(name, "[]") && (argc == 2 || (argc == 1 && bigint_aref_is_field(c, argv[0])))) {
+      *out = bigint_aref_field_type(c, argc, argv);
+      return 1;
+    }
+    /* (an index known only at run time may be a Range, whose field may be wider than a word: the boxed read) */
+    if (sp_streq(name, "[]") && argc == 1) { *out = bigint_aref_boxed_arg(c, argv[0]) ? TY_POLY : TY_INT; return 1; }
     if ((sp_streq(name, "div") || sp_streq(name, "gcd") || sp_streq(name, "lcm") ||
          sp_streq(name, "ceildiv")) && argc == 1) { *out = TY_BIGINT; return 1; }
     if (is_bits_query(name) &&

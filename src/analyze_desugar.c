@@ -49052,15 +49052,22 @@ static int split_class_own_iterators(Compiler *c) {
     any |= has[i] = n > 0 && (builtin_enum_name_index(names[i]) < 0 || sp_streq(names[i], "each_with_object"));
   }
   if (!any) return 0;
-  int n0 = nt->count, changed = 0;
+  /* (all asked ahead of the first rewrite: one between two asks has the receiver walk's indexes built again) */
+  struct { int id, w; } *site = NULL;
+  int nsite = 0, cap = 0, n0 = nt->count;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cls_iter_split", 0) || nt_int(nt, id, "enum_cls_own", 0)) continue;
-    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), w = 0;
     const char *name = nt_str(nt, id, "name");
     if (recv < 0 || !name || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_safe_nav(nt, id) || nt_int(nt, id, "dyn_arm", 0)) continue;
-    int w = 0;
     while (w < NN && !(has[w] && sp_streq(names[w], name))) w++;
     if (w == NN || cplan_builtin_call(c, id) || infer_type(c, recv) != TY_POLY || poly_recv_cmethod_answers(c, id, names[w]) != 1) continue;
+    SP_VEC_ENSURE(site, cap, nsite + 1, 16);
+    site[nsite].id = id;
+    site[nsite++].w = w;
+  }
+  for (int q = 0; q < nsite; q++) {
+    int id = site[q].id, w = site[q].w, recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     int base = nt->count, encl = c->nscope[id];
     char rn[64];
     snprintf(rn, sizeof rn, "__clsrecv_%s", comp_node_tag(c, id));
@@ -49090,9 +49097,9 @@ static int split_class_own_iterators(Compiler *c) {
     comp_stamp_new_scope(c, base, encl);
     copy_nscope_along(c, blk, nt_ref(nt, arm[0], "block"));
     c->an.pivs_hold_ready = 0;
-    changed = 1;
   }
-  return changed;
+  free(site);
+  return nsite > 0;
 }
 int desugar_builtin_enum_calls(Compiler *c) {
   /* the variable-site index held for the pass, as in the method_missing

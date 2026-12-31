@@ -7695,7 +7695,8 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     for (int e = 0; e < kn && plain; e++) plain = nt_kind(nt, ke[e]) == NK_AssocNode;
     if (!plain) continue;
     for (int m = 0; m < ci->nivars; m++) {
-      if (ci->ivar_nullable_int[m] || (!ty_is_int_or_float(ci->ivar_types[m]))) continue;
+      int array = m < ci->nmembers && ty_is_num_array(ci->ivar_types[m]);
+      if (!array && (ci->ivar_nullable_int[m] || !ty_is_int_or_float(ci->ivar_types[m]))) continue;
       int vnode = kwh < 0 && m < an ? av[m] : -1, cnil = 0;
       for (int e = 0; e < kn; e++) {
         int key = nt_ref(nt, ke[e], "key");
@@ -7703,6 +7704,14 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
         if (kv && sp_streq(kv, ci->ivars[m] + 1)) vnode = nt_ref(nt, ke[e], "value");
         /* (a computed key, or a String one, may name any member: its value may be this one's) */
         else if (!kv && scalar_input_may_be_nil(c, nt_ref(nt, ke[e], "value"))) cnil = 1;
+      }
+      if (array) {
+        if (vnode < 0 || !ty_is_num_array(infer_type(c, vnode))) continue;
+        unsigned char *bits = &ci->ivar_nullable_int_elem[m];
+        if (*bits & NIE_STORED) changed |= mark_elem_slot(c, vnode, nie_alias_bits(*bits));
+        if (!(*bits & NIE_REACH) && elem_nil_reach_expr(c, vnode)) { *bits |= NIE_REACH; changed = 1; }
+        if (!(*bits & NIE_MARKED) && nullable_int_elem_expr(c, vnode)) { *bits |= NIE_MARKED; changed = 1; }
+        continue;
       }
       if (cnil || (vnode < 0 ? !ci->is_data : scalar_input_may_be_nil(c, vnode))) {
         { ci->ivar_nullable_int[m] = 1; comp_touch_class(ci->idx); } changed = 1;

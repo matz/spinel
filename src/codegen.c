@@ -23811,6 +23811,13 @@ static void emit_super_class_text(Compiler *c, int id, Scope *s, const char *una
    parameters to super, which the builtin answers. */
 static int emit_super_class_reflection_gap(Compiler *c, int id, const Scope *st, const char *uname, Buf *b) {
   const char *own = NULL;
+  /* (Module's constant calls: no arm looks a constant up or sets one from a super) */
+  if (sp_streq(uname, "const_set") || sp_streq(uname, "const_get") || sp_streq(uname, "const_defined?")) {
+    char mod[80];
+    snprintf(mod, sizeof mod, "super from class method `%s` into the builtin Module#%s", uname, uname);
+    emit_super_unsupported(c, id, mod, "call the method on the class instead", b);
+    return 1;
+  }
   if (!cplan_class_reflection_name(uname) || send_def_just_supers(c, (int)(st - c->scopes)) ||
       core_method_vis("Module", uname, 1, &own) <= 0)
     return 0;

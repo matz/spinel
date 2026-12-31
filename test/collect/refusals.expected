@@ -2157,17 +2157,21 @@ spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:10: Module#d
 == test/reject/class_macro_after_super_to_a_defining_method.rb [promote] rc=1
 spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_the_programs_const_get_hands_out_a_constant.rb [default] rc=1
+spinel: test/reject/class_macro_after_the_programs_const_get_hands_out_a_constant.rb:17: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/class_macro_after_the_programs_const_get_hands_out_a_constant.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_the_programs_const_get_hands_out_a_constant.rb [promote] rc=1
+spinel: test/reject/class_macro_after_the_programs_const_get_hands_out_a_constant.rb:17: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/class_macro_after_the_programs_const_get_hands_out_a_constant.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_the_programs_const_get_of_no_name_hands_out_a_constant.rb [default] rc=1
+spinel: test/reject/class_macro_after_the_programs_const_get_of_no_name_hands_out_a_constant.rb:17: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/class_macro_after_the_programs_const_get_of_no_name_hands_out_a_constant.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_the_programs_const_get_of_no_name_hands_out_a_constant.rb [promote] rc=1
+spinel: test/reject/class_macro_after_the_programs_const_get_of_no_name_hands_out_a_constant.rb:17: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/class_macro_after_the_programs_const_get_of_no_name_hands_out_a_constant.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_yield_to_a_defining_block.rb [default] rc=1
 spinel: test/reject/class_macro_after_yield_to_a_defining_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -4511,22 +4515,26 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/mixin_class_methods_block_lexical_module.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_const_defined.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_override_const_defined.rb:11: super from class method `const_defined?` into the builtin Module#const_defined? is not supported: call the method on the class instead
 spinel: test/reject/mixin_class_methods_block_override_const_defined.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/mixin_class_methods_block_override_const_defined.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_override_const_defined.rb:11: super from class method `const_defined?` into the builtin Module#const_defined? is not supported: call the method on the class instead
 spinel: test/reject/mixin_class_methods_block_override_const_defined.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/mixin_class_methods_block_override_const_get.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_override_const_get.rb:12: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/mixin_class_methods_block_override_const_get.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/mixin_class_methods_block_override_const_get.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_override_const_get.rb:12: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/mixin_class_methods_block_override_const_get.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/mixin_class_methods_block_override_const_set.rb [default] rc=1
-spinel: test/reject/mixin_class_methods_block_override_const_set.rb:4: unsupported call: node N (CallNode `const_defined?`) recv=SelfNode/ty48 argc=2 arg0ty7
+spinel: test/reject/mixin_class_methods_block_override_const_set.rb:11: super from class method `const_set` into the builtin Module#const_set is not supported: call the method on the class instead
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_const_set.rb [promote] rc=1
-spinel: test/reject/mixin_class_methods_block_override_const_set.rb:4: unsupported call: node N (CallNode `const_defined?`) recv=SelfNode/ty48 argc=2 arg0ty7
+spinel: test/reject/mixin_class_methods_block_override_const_set.rb:11: super from class method `const_set` into the builtin Module#const_set is not supported: call the method on the class instead
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [default] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
@@ -6159,17 +6167,21 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/table_loop_const_get_method_missing.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_redefined.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_redefined.rb:6: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/table_loop_const_get_redefined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/table_loop_const_get_redefined.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_redefined.rb:6: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/table_loop_const_get_redefined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/table_loop_const_get_singleton_defined.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_singleton_defined.rb:6: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/table_loop_const_get_singleton_defined.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_singleton_defined.rb:6: super from class method `const_get` into the builtin Module#const_get is not supported: call the method on the class instead
 spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/table_loop_error_class_takes_the_receiver.rb [default] rc=1
 spinel: test/reject/table_loop_error_class_takes_the_receiver.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written

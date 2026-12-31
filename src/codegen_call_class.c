@@ -7400,11 +7400,30 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
   if ((argc != 1 && argc != 2) || class_recv_user_cmethod(c, id, recv, name) >= 0) return 0;
   /* `k.const_defined?(:NAME, false)` on a class held in a value */
   if (argc == 2) {
-    if (nt_kind(nt, argv[1]) != NK_FalseNode || nt_kind(nt, argv[0]) != NK_SymbolNode ||
-        nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode ||
-        view_class_is(c, recv, ELAB_GAIN_CONSTS) >= 0) return 0;
-    const char *own0 = nt_str(nt, argv[0], "value");
+    /* self in a class method or a class body: any inherit flag, read before the lookup it picks. Not a builtin's
+       self, whose own constants the program's classes do not list */
+    int self = nt_kind(nt, recv) == NK_SelfNode;
+    NodeKind fk = nt_kind(nt, argv[1]);
+    if ((!self && (fk != NK_FalseNode || nt_kind(nt, argv[0]) != NK_SymbolNode ||
+                   view_class_is(c, recv, ELAB_GAIN_CONSTS) >= 0)) ||
+        nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+    const char *own0 = self ? vis_arg_name(nt, argv[0]) : nt_str(nt, argv[0], "value");
+    if (self && own0 && const_name_is_wrong(own0) && const_flag_literal(fk))
+      return emit_cls_value_const_defined(c, id, nt, name, recv, 1, argv, b);
     if (!own0 || const_name_is_wrong(own0) || strstr(own0, "::")) return 0;
+    if (self) {
+      int sk = const_get_recv_class(c, id, recv);
+      if (sk < 0) sk = class_body_self_ci(c, recv);
+      if (sk < 0 || sk >= c->nclasses || c->classes[sk].is_builtin_const) return 0;
+      if (fk == NK_TrueNode) return emit_cls_value_const_defined(c, id, nt, name, recv, 1, argv, b);
+      if (!const_flag_literal(fk)) {
+        Buf up = {0};
+        int r = emit_cls_value_const_defined(c, id, nt, name, recv, 1, argv, &up);
+        if (r != 1) { free(up.p); return r; }
+        buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_printf(b, ") ? %s : ", up.p);
+        free(up.p);
+      }
+    }
     int tc = ++g_tmp, obj = comp_core_class(c, CORE_OBJECT);
     char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
     class_value_key(c, -1, tcn, key, sizeof key);
@@ -7420,11 +7439,13 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
     if (const_defined_own(c, CG_OBJECT, own0))
       buf_printf(b, " || %s == %d", key, builtin_class_id("Object"));
     buf_puts(b, "); })");
+    if (self && !const_flag_literal(fk)) buf_puts(b, ")");
     return 1;
   }
   NodeKind a0k = nt_kind(nt, argv[0]);
   const char *cn0 = a0k == NK_SymbolNode ? nt_str(nt, argv[0], "value")
                   : a0k == NK_StringNode ? nt_str(nt, argv[0], "unescaped") : NULL;
+  if (!cn0) cn0 = vis_arg_name(nt, argv[0]);
   if (!cn0) return 0;
   const NodeKind rk0 = nt_kind(nt, recv);
   if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket"))

@@ -8370,6 +8370,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int named = rvk0 == NK_ConstantReadNode && rk1 != CG_NONE;
     int flagged = argc == 2 && (rtconst_calls(c) || named) &&
                   (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
+    int self_flag = sp_streq(nm, "const_defined?") && rvk0 == NK_SelfNode && argc == 2 &&
+                    (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
     if (sp_streq(nm, "const_defined?") && argc != 1 && !sock) {
       if (cbt && own_only && !rtconst_calls(c)) {
         if (nt_pass_flag(nt, id, NT_PF_DYN_CBT)) continue;
@@ -8380,9 +8382,9 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
           continue;
         }
       }
-      /* The own-only arm on a class value takes a literal Symbol and false
-         (emit_cls_value_const_defined). Each candidate supplies the Symbol. */
-      if (!flagged && !(rvk0 == NK_LocalVariableReadNode && fk == NK_FalseNode)) continue;
+      /* The own-only arm on a class value takes a literal Symbol and false, and
+         one on self any flag (emit_cls_value_const_defined). Each candidate supplies the Symbol. */
+      if (!flagged && !self_flag && !(rvk0 == NK_LocalVariableReadNode && fk == NK_FalseNode)) continue;
     }
     if (nrest > 8) continue;
     CgShared *got = shareable ? cg_share_find(&sh, &key) : NULL;
@@ -8527,8 +8529,10 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         arms[narm++] = rd;
         continue;
       }
-      int nb = bstart && k < nbase ? bstart[k + 1] - bstart[k] : 0;
-      int own = !bstart || k >= nbase || atrk[k];
+      /* (with an inherit flag on self, one arm on self: the class that holds the constant would find its own, where
+         self may be a class below it) */
+      int nb = bstart && k < nbase && !self_flag ? bstart[k + 1] - bstart[k] : 0;
+      int own = !bstart || k >= nbase || self_flag || atrk[k];
       int rkc = nb > 0 ? const_get_recv_class(c, id, recv) : -1;
       int q = 0, fail = 0;
       for (; q < nb + own && !fail; q++) {

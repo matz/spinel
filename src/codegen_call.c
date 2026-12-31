@@ -13800,7 +13800,7 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
                                 int with_block, int *argc, int kwh, char *exp, size_t n) {
   const char *owner = is_new_name(name) ? NULL : bop_class_owner(cls, name);
   const char *a = cls;
-  for (int i = 0; a; a = builtin_ancestor_at(cls, ++i)) {
+  for (int i = 0; a; a = builtin_ancestor_above_at(cls, i++)) {
     if (i > 0 && is_builtin_module_name(a)) continue;
     int ci = i > 0 ? comp_builtin_class_named(c, a) : -1;
     if (ci >= 0 && cplan_cmethod_target(c, id, ci, name, 0) >= 0) return 0;

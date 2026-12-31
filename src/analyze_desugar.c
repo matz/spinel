@@ -31506,7 +31506,7 @@ static int rbc_mixed_before(const NodeTable *nt, const int *par, RbcMixins *mx, 
 /* ...into builtin class `own` or one above it up to IO, ahead of the builtin's own NM, which `own` inherits. */
 static int rbc_mixed_ahead(Compiler *c, RbcMixins *mx, const SpStrSet *scopes, const char *own, const char *nm, const char **mod) {
   const char *a = own;
-  for (int i = 1; mx->n && a && !sp_streq(a, "IO"); a = builtin_ancestor_at(own, i++)) {
+  for (int i = 0; mx->n && a && !sp_streq(a, "IO"); a = builtin_ancestor_above_at(own, i++)) {
     int in = rbc_mixed_from(mx, scopes, a, nm, 0, 0, mod);
     if (in) return in;
   }

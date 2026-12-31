@@ -5874,12 +5874,6 @@ spinel: test/reject/super_initialize_rescue_mod_return_parens.rb:17: unsupported
 spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
 == test/reject/super_initialize_rescue_mod_ternary.rb [promote] rc=1
 spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
-== test/reject/super_into_method_missing_value.rb [default] rc=1
-spinel: test/reject/super_into_method_missing_value.rb:10: a super into a method whose own super reaches method_missing is not supported (method_missing is not dispatched); see docs/limitations.md
-spinel: 1 refusal, nothing written
-== test/reject/super_into_method_missing_value.rb [promote] rc=1
-spinel: test/reject/super_into_method_missing_value.rb:10: a super into a method whose own super reaches method_missing is not supported (method_missing is not dispatched); see docs/limitations.md
-spinel: 1 refusal, nothing written
 == test/reject/super_itself_reopened_string.rb [default] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1

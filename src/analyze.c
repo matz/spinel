@@ -3072,7 +3072,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     else if (sp_streq(nm, "Rational") && nt_ref(nt, id, "receiver") < 0) has_krat = 1;
     else if (sp_streq(nm, "Float")) has_kflt = 1;
     else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || (!has_hmerge && sub_with_replacement(nt, id, nm)) || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
-             sp_streq(nm, "replace") ||
+             sp_streq(nm, "replace") || sp_streq(nm, "__hash_brackets_splat") ||
              ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "arguments") >= 0) ||
              sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
     else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
@@ -40124,6 +40124,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_TREE(desugar_cmethod_cvar_reflection),  /* class_variable_get(:@@x) in def self.m -> K.class_variable_get */
   FP_MUT(desugar_array_at, ANPF_NONE),  /* a.at(i) -> a[i] */
   FP_MUT(desugar_array_first_last, ANPF_NONE),  /* arr.first -> arr[0], arr.last -> arr[-1] */
+  FP_MUT(desugar_hash_brackets_value, ANPF_NONE),  /* Hash[x], x no Array or Hash -> the runtime's reading of it */
   FP_MUT(desugar_to_h_block, ANPF_NONE),  /* recv.to_h{|e|[k,v]} -> recv.map{...}.to_h */
   FP_MUT(desugar_unpack_block, ANPF_NONE),  /* s.unpack(f){|v|..} -> (s.unpack(f).each{|v|..}; nil) */
   /* The callable pass holds effectful arguments ahead of &expr.

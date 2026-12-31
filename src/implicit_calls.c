@@ -225,6 +225,8 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       if (s->roles & BCR_ARG) ic_push(s, "to_ary", id, BCR_ARG, 0, NULL);
       return s->n;
     }
+    /* Hash[]'s one argument, or an element of the list it is (sp_hash_brackets_splat) */
+    if (nk == NK_CallNode && sp_streq(name, "__hash_brackets_splat") && (s->roles & BCR_ELEM)) ic_push(s, "to_ary", id, BCR_ELEM, 0, NULL);
     /* ENV converts both store operands and every values_at name through
        to_str. This singleton has no core class callback row. */
     if (nk == NK_CallNode && (sp_streq(name, "values_at") ||
@@ -378,6 +380,7 @@ int ic_extra_callbacks(const char *name, const char **out, int cap) {
     { "__splat_items",       { "to_a", NULL, NULL } },
     { "__ary_operand",       { "to_ary", NULL, NULL } },
     { "__ary_operand_boxed", { "to_ary", NULL, NULL } },
+    { "__hash_brackets_splat", { "to_ary", NULL, NULL } },
     { "shutdown",            { "to_str", "to_int", NULL } },
     { "getsockopt",          { "to_str", "to_int", NULL } },
     { "setsockopt",          { "to_str", "to_int", NULL } },

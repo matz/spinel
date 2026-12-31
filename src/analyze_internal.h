@@ -2081,6 +2081,7 @@ int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it 
 int sym_proc_poly_pair_view(Compiler *c, int id);
 int desugar_to_h_block(Compiler *c);
 int to_h_block_walked(const NodeTable *nt, int id);
+int desugar_hash_brackets_value(Compiler *c);
 int desugar_ffi_library_functions(Compiler *c);
 int desugar_native_func_defs(Compiler *c);
 int comp_ffi_library_module(const NodeTable *nt, const char *mn);

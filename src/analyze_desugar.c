@@ -26044,6 +26044,32 @@ int to_h_block_walked(const NodeTable *nt, int id) {
   int body = nt_ref(nt, blk, "body");
   return vp_first_jump(nt, body, VJ_BREAK) >= 0 && vp_first_jump(nt, body, VJ_REDO | VJ_RETRY) < 0;
 }
+/* `Hash[x]`, made x.to_h before any type is known (hash_brackets_desugar),
+   where x is no Array, Hash or boxed value: a to_h is not what Hash[] asks
+   for (`Hash[nil]` answered {}, a Struct its members, and an object's own
+   to_h ran). The runtime reads x by its to_hash or its to_ary, or raises. */
+int desugar_hash_brackets_value(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const calls_of[] = { "to_h", NULL };
+  int changed = 0, *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], recv = nt_ref(nt, id, "receiver");
+    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_TO_H) || recv < 0 ||
+        !nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) || nt_kind(nt, recv) == NK_ArrayNode) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_UNKNOWN || rt == TY_POLY || ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
+        (ty_is_object(rt) && comp_ary_root(c, ty_object_class(rt)) >= 0)) continue;
+    int base = nt->count, list = nt_new_node(nt, "ArrayNode");
+    if (list < 0) break;
+    nt_node_set_arr(nt, list, "elements", &recv, 1);
+    nt_node_set_str(nt, id, "name", "__hash_brackets_splat");
+    nt_node_set_ref(nt, id, "receiver", list);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
 /* `recv.to_h { |e| [k, v] }` -> `recv.map { |e| [k, v] }.to_h`. The block-taking
    to_h maps each element to a [key, value] pair and collects the pairs into a
    hash; map already lowers the block for any iterable and the blockless to_h

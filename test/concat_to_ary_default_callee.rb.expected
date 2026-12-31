@@ -1,0 +1,3 @@
+[0, :to_ary, :to_ary, 3]
+[:pair, :pair]
+[:explicit, :to_ary]

@@ -83057,6 +83057,9 @@ static int pdl_needs_callee(const NodeTable *nt, int node) {
   if (k == NK_ReturnNode || k == NK_YieldNode) return 1;
   /* (`block_given?` or `self.block_given?`, not where the program defines a method of the name, which the
      call may reach) */
+  /* Only the selected method knows its definition and the name the
+     call used. A caller filling the default has a different frame. */
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && is_current_method(nt_str(nt, node, "name"))) return 1;
   if (k == NK_CallNode && yic_is_block_given(nt, node)) return 1;
   int child;
   for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )

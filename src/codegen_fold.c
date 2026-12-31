@@ -273,7 +273,6 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
     return;
   }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  emit_callee_name(c, mi, name);
   /* a top-level alias resolves to the target's scope: emit ITS symbol, since
      the alias has no function of its own (#3730) */
   if (m) {
@@ -314,6 +313,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
       buf_puts(b, "NULL");
     }
   }
+  emit_callee_name(c, mi, name);
   buf_puts(b, ")");
 }
 
@@ -13657,7 +13657,8 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
   int kw_merged = kwh_merged(c, m, kwh);
   /* A supplied argument or a default can consume a pending alias.
      Finish binding both before the handoff, even in a wide arm. */
-  int ordered = (m->nparams && cplan_callee(c, callee_idx).takes_name) ||
+  int takes_name = m->nparams && cplan_callee(c, callee_idx).takes_name;
+  int ordered = takes_name ||
                 (m->nparams <= ORDERED_BIND_MAX && call_defaults_ordered(c, m, &L));
   if (ordered && kwh >= 0) {
     /* Supplied operands precede every default. The first default can
@@ -13730,7 +13731,9 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
      the renames too. A call that fills two or more defaults, one of which
      runs code, takes the same path for the order alone
      (call_defaults_ordered). */
-  if (ordered && (splat_idx < 0 || splat_tmp >= 0)) {
+  /* A splat the layout leaves as written is an ordinary argument
+     (ARG_NODE). It too must finish before an alias handoff. */
+  if (ordered && (takes_name || splat_idx < 0 || splat_tmp >= 0)) {
     int uid = ++g_tmp;
     int ren_base = g_ren.n;
     char (*tmpnames)[64] = sp_xcalloc((size_t)m->nparams, sizeof *tmpnames);
@@ -14026,7 +14029,7 @@ else {
 /* from_o: the temp is the oint of `from` (the base method's parameter holds
    its nil); an arm's parameter that holds none takes the value, nil
    raising, and one that does takes a plain temp lifted */
-static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind from, int from_h, int from_o, Buf *b) {
+static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind from, int from_h, int from_o, Buf *setup, Buf *call) {
   char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp_id);
   TyKind pt = TY_POLY;
   int pt_h = 0, pto = 0;
@@ -14038,7 +14041,19 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
     }
     pto = pl && oint_kind(pt) && slot_is_oint(pl);
   }
-  buf_puts(b, ", ");
+  buf_puts(call, ", ");
+  /* The shared argument is held already. A conversion specific to
+     this arm can still allocate or raise. Finish it before publishing
+     an alias, keeping the converted value alive across later ones. */
+  int hold = setup && (pt != from || pto != from_o || pt_h != from_h);
+  Buf *b = hold ? setup : call;
+  int tmp = 0;
+  if (hold) {
+    tmp = ++g_tmp;
+    if (pto) buf_puts(b, oint_ctype(pt));
+    else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), b);
+    buf_printf(b, " _t%d = ", tmp);
+  }
   if (from_o && pt == TY_POLY) buf_printf(b, "%s(%s)", from == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", tn);
   else if (from_o && pt == from && !pto) buf_printf(b, "%s(%s)", oint_arg(pt), tn);
   else if (!from_o && pt == from && pto) buf_printf(b, "%s(%s)", oint_of(pt), tn);
@@ -14049,6 +14064,11 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
   else if (from == TY_STRING && pt == TY_STRING)
     buf_printf(b, "%s%s%s", str_face_conv_open(from_h, pt_h), tn, str_face_conv_close(from_h, pt_h));
   else buf_puts(b, tn);
+  if (hold) {
+    buf_puts(b, "; ");
+    if (ty_gc_holds_refs(c, pt)) emit_gc_root_tmp_refs_h(c, pt, pt_h, tmp, b);
+    buf_printf(call, "_t%d", tmp);
+  }
 }
 
 /* The scope a dispatch arm calls for `kmi`: the method itself when it has a
@@ -14873,14 +14893,18 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
        loops in codegen_call.c (issue #1583). */
     if (!scope_has_callable_symbol(c, kmi)) continue;
     nd_callee(c, g_nd.call_id, kmi, ml.def_class, 1);
-    Buf _ac; memset(&_ac, 0, sizeof _ac);
-    buf_printf(&_ac, "%s(", mc_method(c, &c->scopes[kmi]));
-    emit_arm_self(c, arm_self_class(c, ml.def_class, kmi), selfptr, &_ac);
-    for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
-    buf_puts(&_ac, ")");
     *at = arm_text_next(*at, nat, cat, k);
     Buf *ab = &(*at)[*nat - 1].t;
     buf_printf(ab, " case %d: { ", k);
+    Buf setup = {0};
+    int alias = np && cplan_callee_name(c, kmi, name) != NULL;
+    Buf _ac; memset(&_ac, 0, sizeof _ac);
+    buf_printf(&_ac, "%s(", mc_method(c, &c->scopes[kmi]));
+    emit_arm_self(c, arm_self_class(c, ml.def_class, kmi), selfptr, &_ac);
+    for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], alias ? &setup : NULL, &_ac);
+    buf_puts(&_ac, ")");
+    if (setup.len) buf_printf(ab, "SP_GC_SAVE(); %s", setup.p);
+    free(setup.p);
     emit_arm_callee_name(c, kmi, name, ab);
     emit_disp_arm_assign(c, &c->scopes[kmi], _ac.p, slot, rtmp, ab);
     buf_puts(ab, "break; }");
@@ -15292,7 +15316,7 @@ static int disp_delegated_oint(Compiler *c, int cid, const char *name, int is_vi
   return 0;
 }
 
-static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls, const char *selfptr,
+static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, const char *name, int defcls, const char *selfptr,
                              int blk_node, int blk_tmp, int needs_blk_arg, int result_id,
                              TyKind ret, int ret_is_void, Repr slot, const DispArgs *da, Buf *b) {
   int pf_d = m && m->yields ? scope_proc_form_of(c, mi) : -1;
@@ -15323,11 +15347,13 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
   } else {
     buf_printf(b, "%s((sp_%s *)%s", mc_method(c, callee), arm_self_cname(c, defcls), selfptr);
   }
+  Buf *setup = cplan_callee_name(c, mi, name) ? g_pre : NULL;
   for (int k = 0; k < da->np; k++) {
-    if (pf_d >= 0) emit_arm_arg(c, callee, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], da->atmp_o[k], b);
-    else if (m && da->atmp_o[k] && da->atmp_ty[k] != TY_POLY) emit_arm_arg(c, m, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], 1, b);
+    if (pf_d >= 0) emit_arm_arg(c, callee, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], da->atmp_o[k], setup, b);
+    else if (m && da->atmp_o[k] && da->atmp_ty[k] != TY_POLY) emit_arm_arg(c, m, k, da->atmp[k], da->atmp_ty[k], da->atmp_h[k], 1, setup, b);
     else buf_printf(b, ", _t%d", da->atmp[k]);
   }
+  emit_callee_name(c, mi, name);
   if (pf_d >= 0 || needs_blk_arg) {
     if (blk_tmp >= 0) buf_printf(b, ", _t%d", blk_tmp);
     else buf_puts(b, ", NULL");
@@ -15504,8 +15530,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   /* Only hand off the alias after argument setup. An arity error
      or a raising default never enters the method to consume it. */
   if (!virtual) {
-    emit_callee_name(c, mi, name);
-    disp_emit_direct(c, cid, m, mi, defcls, selfptr, blk_node, blk_tmp, needs_blk_arg,
+    disp_emit_direct(c, cid, m, mi, name, defcls, selfptr, blk_node, blk_tmp, needs_blk_arg,
                      result_id, ret, ret_is_void, slot, &da, b);
   } else
     disp_emit_virtual_switch(c, cid, miss_id, name, m, defcls, selfptr, &da, slot, b);
@@ -15555,7 +15580,6 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  emit_callee_name(c, mi, name);
   if (m) nd_callee(c, id, mi, -1, 0);
   if (m) buf_printf(b, "%s(", mc_method(c, m));
   else buf_printf(b, "sp_%s(", mc_top(c, name));
@@ -15570,6 +15594,7 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
     else if (fwd) buf_puts(b, fwd);
     else buf_puts(b, "NULL");
   }
+  emit_callee_name(c, mi, name);
   buf_puts(b, ")");
 }
 

@@ -498,14 +498,28 @@ module CextRecord
     names
   end
 
+  # Runs a program of the build's for ten seconds at most, and stops what it started with it.
+  def run_bounded(program, out_path, err_path, label)
+    pid = Process.spawn(*program, pgroup: true, in: File::NULL, out: out_path, err: err_path)
+    wait = Thread.new { Process.waitpid2(pid)[1] }
+    unless wait.join(10)
+      begin
+        Process.kill("KILL", -pid)
+      rescue Errno::ESRCH
+        # The child finished between the timeout and the signal.
+      end
+      wait.join
+      raise Refusal, "#{label} exceeded 10 seconds"
+    end
+    wait.value
+  end
+
   # `link` builds the import probe. Each name of `data` is the linked archive's own, and leads to no code but the
   # functions Init may call.
   def check_imported_data(dir, link, data, init_imports, darwin)
     program=File.join(dir,'import-probe')
     list=command('nm','-P',program)
     placed=list.lines.map(&:split).select { |_,type| DATA_TYPES.include?(type) }.map { |sym,| darwin ? sym.delete_prefix('_') : sym }
-    # A shared library's object the program's code reads is copied into the program, and stays a dynamic symbol.
-    placed-=command('nm','-D','-P',program).lines.map { |line| line.split.first.to_s.split('@').first.to_s } unless darwin
     invalid=data-placed
     raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset, unless a linked archive defines it" unless invalid.empty?
     scan=File.join(dir,'import-scan')
@@ -515,10 +529,19 @@ module CextRecord
     command(*link.map { |arg| arg==probe ? source : arg },"#{ROOT}/tools/cext/import-scan.c",*(darwin ? [] : ['-ldl']),'-o',scan)
     symbols=File.join(dir,'import-scan.txt')
     File.write(symbols,command('nm','-P',scan))
-    reached=command(scan,scan,symbols,*data.map { |sym| darwin ? '_'+sym : sym }).lines.map(&:chomp)
-    reached=reached.map { |sym| sym.delete_prefix('_') } if darwin
-    reached=reached.uniq-init_imports
-    raise Refusal,"#{data.sort.join(', ')}: imported native data that leads to #{reached.sort.join(', ')} is outside the recorder subset; init_imports lists what Init may call" unless reached.empty?
+    out=File.join(dir,'import-scan.out')
+    err=File.join(dir,'import-scan.err')
+    status=run_bounded([scan,scan,symbols,*data.map { |sym| darwin ? '_'+sym : sym }],out,err,'the scan of the imported data')
+    raise Refusal,"the scan of the imported data failed: #{File.read(err).strip}" unless status.success?
+    found=File.read(out).lines.map(&:chomp).uniq
+    names=lambda { |kind| found.select { |line| line.start_with?(kind) }.map { |line| line[2..].to_s }.map { |sym| darwin ? sym.delete_prefix('_') : sym } }
+    # init_imports lists functions: a shared library's data stays out, also by name.
+    reached=names.call('f ')-init_imports+names.call('d ')
+    reached << 'memory or code without a name' if found.include?('?')
+    return if reached.empty?
+    invalid=data & reached
+    raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset, unless a linked archive defines it" unless invalid.empty?
+    raise Refusal,"#{data.sort.join(', ')}: imported native data that leads to #{reached.sort.join(', ')} is outside the recorder subset; init_imports lists the functions Init may call"
   end
 
   def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
@@ -627,18 +650,7 @@ module CextRecord
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
       err_path = File.join(dir, "events.err")
-      pid = Process.spawn(exe, pgroup: true, in: File::NULL, out: out_path, err: err_path)
-      wait = Thread.new { Process.waitpid2(pid)[1] }
-      unless wait.join(10)
-        begin
-          Process.kill("KILL", -pid)
-        rescue Errno::ESRCH
-          # The child finished between the timeout and the signal.
-        end
-        wait.join
-        raise Refusal, "#{init}: recorder exceeded 10 seconds"
-      end
-      status = wait.value
+      status = run_bounded([exe], out_path, err_path, "#{init}: recorder")
       unless status.success?
         message = File.read(err_path).strip
         message = "#{init}: recorder exited with #{status}" if message.empty?

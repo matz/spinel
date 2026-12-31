@@ -227,9 +227,10 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
     extern const linked_T native_linked;
     void Init_sample(void) { rb_define_const(rb_define_module("BuildSample"),"SIZE",INT2FIX(native_linked.size)); }
   C
-  leads=lambda do |body|
+  leads=lambda do |body,flags=[],strip=nil|
     File.write(library_source,"#include <stdlib.h>\ntypedef struct { int size; const void *next; } linked_T;\n"+body)
-    CextRecord.command('cc','-c',library_source,'-o',library_object)
+    CextRecord.command('cc',*flags,'-c',library_source,'-o',library_object)
+    CextRecord.command('strip',strip,library_object) if strip
     CextRecord.command('ar','rcs',library_archive,library_object)
   end
   leads.call("static const char *const names[]={\"a\",\"b\"};\nstatic const linked_T inner={2,names};\nconst linked_T native_linked={5,&inner};\n")
@@ -246,6 +247,36 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   end
   leads.call(hidden)
   CextBuild.build(data_recipe.merge('init_imports'=>['hidden']),cache:cache)
+  refused=lambda do |reason,extra={},compiler=ENV.fetch('CC','cc')|
+    begin
+      CextBuild.build(data_recipe.merge(extra),cache:cache,cc:compiler)
+      raise "data accepted: #{reason}"
+    rescue CextBuild::Refusal => error
+      raise unless error.message.include?('native_linked') && error.message.include?(reason)
+    end
+  end
+  # ...a pointer no alignment shows, one in memory a constructor allocated, and one a stripped archive has no name for,
+  # which is not its neighbour's
+  leads.call("static int hidden(void){return 3;}\nstruct __attribute__((packed)) packed_T { char c; int (*read)(void); };\nstatic const struct packed_T packed={1,hidden};\nconst linked_T native_linked={5,&packed};\n")
+  refused.call('leads to hidden')
+  leads.call("static int hidden(void){return 3;}\nlinked_T native_linked={5,0};\n__attribute__((constructor)) static void setup(void){int (**kept)(void)=malloc(sizeof *kept);*kept=hidden;native_linked.next=kept;}\n")
+  refused.call('without a name')
+  leads.call("int allowed(void){return 2;}\nstatic int hidden(void){return 3;}\nconst linked_T native_linked={5,(const void *)hidden};\n",[],'-x')
+  refused.call('is outside the recorder subset','init_imports'=>['allowed'])
+  # ...and a constructor that does not end is stopped
+  leads.call("const linked_T native_linked={5,0};\n__attribute__((constructor)) static void stuck(void){for(volatile int n=0;;)n=1;}\n")
+  begin
+    CextBuild.build(data_recipe,cache:cache)
+    raise 'an endless constructor was not stopped'
+  rescue CextBuild::Refusal => error
+    raise unless error.message.include?('exceeded 10 seconds')
+  end
+  unless RUBY_PLATFORM.include?('darwin')
+    # (without -fPIC a library function's address is its entry in the program)
+    leads.call("const linked_T native_linked={5,(const void *)getenv};\n",['-fno-pic'])
+    refused.call('leads to getenv',{},'cc -no-pie')
+    CextBuild.build(data_recipe.merge('init_imports'=>['getenv']),cache:cache,cc:'cc -no-pie')
+  end
   # ...nor a shared library's, also where the archive's own code has it copied into the program
   leads.call("extern int native_shared;\nint native_runtime(void){return native_shared;}\n")
   shared_source=File.join(root,'shared.c')
@@ -267,6 +298,25 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
     raise 'a shared library\'s data accepted'
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('native_shared: imported native data')
+  end
+  # ...reached through the archive's data as well, and named in init_imports or not
+  [[],['-fPIC']].each do |flags|
+    leads.call("extern int native_shared;\nint native_runtime(void){return native_shared;}\nconst linked_T native_linked={5,&native_shared};\n",flags)
+    File.write(source, <<~C)
+      #include <ruby.h>
+      typedef struct { int size; const void *next; } linked_T;
+      extern const linked_T native_linked;
+      extern int native_runtime(void);
+      static VALUE runtime(VALUE self) { (void)self; return INT2FIX(native_runtime()); }
+      void Init_sample(void) {
+        VALUE m=rb_define_module("BuildSample");
+        rb_define_const(m,"SHARED",INT2FIX(*(const int *)native_linked.next));
+        rb_define_singleton_method(m,"runtime",runtime,0);
+      }
+    C
+    [[],['native_shared']].each do |listed|
+      refused.call('leads to native_shared','libs'=>[library_archive,shared_library],'init_imports'=>listed)
+    end
   end
   File.write(source, <<~C)
     #include <ruby.h>

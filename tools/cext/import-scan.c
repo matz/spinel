@@ -2,9 +2,12 @@
  * recorder builds: one that leads to code would let Init run a native
  * function no stand-in sees.
  *   import-probe PROBE NM_LIST NAME...
- * NM_LIST is `nm -P PROBE`. Prints a line for each function or shared
- * library reached. A run, not a read of the file, so that the addresses are
- * the loader's and what a constructor stored is seen too. */
+ * NM_LIST is `nm -P PROBE`. Prints a line for each thing reached that is
+ * not the archives' own data: `f NAME` for a function, `d NAME` for a shared
+ * library's data, `?` for what has no name to check (a stripped function,
+ * memory a constructor allocated). A run, not a read of the file, so that
+ * the addresses are the loader's and what a constructor stored is seen too.
+ * Every offset is read, as a packed struct aligns nothing. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -13,6 +16,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/loader.h>
 #include <mach-o/dyld.h>
@@ -20,10 +25,13 @@
 #include <elf.h>
 #endif
 
-typedef struct { uintptr_t at, size; char *name; int seen; } Sym;
+typedef struct { uintptr_t at, size; char *name; } Sym;
 typedef struct { uintptr_t at, end; int code; } Sect;
+/* what the program shares with its libraries, by address: a function's PLT entry, an object copied into it */
+typedef struct { uintptr_t at; char *name; int code; } Shared;
 static Sym *syms; static size_t nsyms;
 static Sect *sects; static size_t nsects;
+static Shared *shared; static size_t nshared;
 char sp_cext_scan_anchor = 1;
 
 static void die(const char *what) { fprintf(stderr, "import scan: %s\n", what); exit(1); }
@@ -55,15 +63,41 @@ static void read_sections(const char *path) {
     }
 }
 #else
+/* The dynamic symbols that have an address here: an undefined one is a function's PLT entry, whose address the
+ * program takes for the function's; a defined object is a library's, copied into the program for code that
+ * reads it directly (or one of the program's a library reads, which is not told apart). */
+static void read_dynamic(FILE *f, const Elf64_Shdr *table, const Elf64_Shdr *strings) {
+    char *names = grown(NULL, (size_t)strings->sh_size, 1);
+    if (fseek(f, (long)strings->sh_offset, SEEK_SET) || fread(names, 1, (size_t)strings->sh_size, f) != strings->sh_size)
+        die("unreadable symbol names");
+    names[strings->sh_size] = 0;
+    for (Elf64_Xword i = 0; i < table->sh_size / sizeof(Elf64_Sym); i++) {
+        Elf64_Sym sym;
+        if (fseek(f, (long)(table->sh_offset + i * sizeof sym), SEEK_SET) || fread(&sym, sizeof sym, 1, f) != 1)
+            die("unreadable symbol table");
+        int code = ELF64_ST_TYPE(sym.st_info) == STT_FUNC;
+        if (!sym.st_value || sym.st_name >= strings->sh_size || (sym.st_shndx != SHN_UNDEF && code)) continue;
+        shared = grown(shared, nshared, sizeof *shared);
+        shared[nshared++] = (Shared){(uintptr_t)sym.st_value, names + sym.st_name, code};
+    }
+}
+static Elf64_Shdr section_header(FILE *f, const Elf64_Ehdr *head, Elf64_Word i) {
+    Elf64_Shdr s;
+    if (fseek(f, (long)(head->e_shoff + (Elf64_Off)i * head->e_shentsize), SEEK_SET) || fread(&s, sizeof s, 1, f) != 1)
+        die("unreadable section table");
+    return s;
+}
 static void read_sections(const char *path) {
     FILE *f = fopen(path, "rb");
     Elf64_Ehdr head;
     if (!f || fread(&head, sizeof head, 1, f) != 1 || memcmp(head.e_ident, ELFMAG, SELFMAG) ||
         head.e_ident[EI_CLASS] != ELFCLASS64) die("not a 64-bit ELF program");
     for (int i = 0; i < head.e_shnum; i++) {
-        Elf64_Shdr s;
-        if (fseek(f, (long)(head.e_shoff + (Elf64_Off)i * head.e_shentsize), SEEK_SET) || fread(&s, sizeof s, 1, f) != 1)
-            die("unreadable section table");
+        Elf64_Shdr s = section_header(f, &head, (Elf64_Word)i);
+        if (s.sh_type == SHT_DYNSYM) {
+            Elf64_Shdr strings = section_header(f, &head, s.sh_link);
+            read_dynamic(f, &s, &strings);
+        }
         if ((s.sh_flags & SHF_ALLOC) && !(s.sh_flags & SHF_TLS))
             add_section((uintptr_t)s.sh_addr, (uintptr_t)s.sh_size, (s.sh_flags & SHF_EXECINSTR) != 0);
     }
@@ -83,7 +117,7 @@ static void read_symbols(const char *path) {
         if (sscanf(line, "%65535s %c %llx %llx", name, &type, &at, &size) < 3) continue;
         if (strchr("UNaA-", type)) continue;
         syms = grown(syms, nsyms, sizeof *syms);
-        syms[nsyms] = (Sym){(uintptr_t)at, (uintptr_t)size, strdup(name), 0};
+        syms[nsyms] = (Sym){(uintptr_t)at, (uintptr_t)size, strdup(name)};
         if (!syms[nsyms++].name) die("out of memory");
     }
     fclose(f);
@@ -100,6 +134,49 @@ static Sym *symbol_of(uintptr_t at, const Sect *in) {
         if (syms[i].at >= in->at && (!best || syms[i].at > best->at || syms[i].size > best->size)) best = &syms[i];
     return best;
 }
+
+/* the function `at` lies in: within a symbol's size, or at the address of one without a size */
+static Sym *function_of(uintptr_t at) {
+    for (size_t i = 0; i < nsyms && syms[i].at <= at; i++)
+        if (syms[i].size ? at < syms[i].at + syms[i].size : at == syms[i].at) return &syms[i];
+    return NULL;
+}
+static const Shared *shared_at(uintptr_t at, uintptr_t end) {
+    for (size_t i = 0; i < nshared; i++) if (shared[i].at >= at && shared[i].at < end) return &shared[i];
+    return NULL;
+}
+/* is the page of `at` mapped? */
+static int is_memory(uintptr_t at) {
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+#ifdef __linux__
+    unsigned char in;
+#else
+    char in;
+#endif
+    return mincore((void *)(at / page * page), 1, &in) == 0;
+}
+/* is `at`, in a shared library, in its code? */
+#ifdef __APPLE__
+static int library_code(uintptr_t at, const Dl_info *info) {
+    /* (a stand-in's name covers its own address alone: any other place in a library is told nothing of) */
+    return (uintptr_t)info->dli_saddr == at;
+}
+#else
+#include <link.h>
+static int segment_code(struct dl_phdr_info *in, size_t size, void *ctx) {
+    (void)size;
+    uintptr_t at = *(uintptr_t *)ctx;
+    for (int i = 0; i < in->dlpi_phnum; i++) {
+        const ElfW(Phdr) *h = &in->dlpi_phdr[i];
+        if (h->p_type == PT_LOAD && at - in->dlpi_addr >= h->p_vaddr && at - in->dlpi_addr < h->p_vaddr + h->p_memsz)
+            return (h->p_flags & PF_X) ? 2 : 1;
+    }
+    return 0;
+}
+static int library_code(uintptr_t at, const Dl_info *info) {
+    return (uintptr_t)info->dli_saddr == at && dl_iterate_phdr(segment_code, &at) == 2;
+}
+#endif
 
 typedef struct { uintptr_t at, end; } Range;
 static Range *work; static size_t nwork;
@@ -140,21 +217,26 @@ int sp_cext_import_scan(int argc, char **argv) {
     Dl_info own, info;
     if (!dladdr(&sp_cext_scan_anchor, &own)) die("no program image");
     for (size_t w = 0; w < nwork; w++) {
-        const size_t word = sizeof(uintptr_t);
-        uintptr_t end = work[w].end;
-        for (uintptr_t p = (work[w].at + word - 1) / word * word; p + word <= end; p += word) {
+        const uintptr_t end = work[w].end;
+        const Shared *copied = shared_at(work[w].at, end);
+        if (copied) { printf("d %s\n", copied->name); continue; }
+        for (uintptr_t p = work[w].at; p + sizeof(uintptr_t) <= end; p++) {
             uintptr_t value;
-            memcpy(&value, (const void *)(p + slide), word);
+            memcpy(&value, (const void *)(p + slide), sizeof value);
             const Sect *in = value ? section_of(value - slide) : NULL;
-            if (!in) {
-                if (value && dladdr((void *)value, &info) && info.dli_fbase != own.dli_fbase)
-                    puts(info.dli_sname ? info.dli_sname : info.dli_fname);
-                continue;
+            if (in && !in->code) { add_object(value - slide, in); continue; }
+            if (in) {
+                const Sym *sym = function_of(value - slide);
+                const Shared *entry = shared_at(value - slide, value - slide + 1);
+                if (sym) printf("f %s\n", sym->name);
+                else if (entry) printf("f %s\n", entry->name);
+                else puts("?");
             }
-            if (!in->code) { add_object(value - slide, in); continue; }
-            Sym *sym = symbol_of(value - slide, in);
-            if (!sym) puts("a function");
-            else if (!sym->seen) { sym->seen = 1; puts(sym->name); }
+            else if (value && dladdr((void *)value, &info) && info.dli_fbase != own.dli_fbase) {
+                if (!info.dli_sname) puts("?");
+                else printf("%c %s\n", library_code(value, &info) ? 'f' : 'd', info.dli_sname);
+            }
+            else if (value && is_memory(value)) puts("?");
         }
     }
     return 0;

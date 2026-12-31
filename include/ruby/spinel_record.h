@@ -69,7 +69,7 @@ ID rb_intern2(const char *, long);
 #define CONST_ID_CACHE RUBY_CONST_ID_CACHE
 const char *rb_id2name(ID);
 static inline VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE superclass) {
-    return rb_define_class_under(outer, rb_id2name(id), superclass);
+    return rb_define_class_under(outer, rb_id2name(id), superclass ? superclass : rb_cObject);
 }
 static inline VALUE rb_define_module_id_under(VALUE outer, ID id) {
     return rb_define_module_under(outer, rb_id2name(id));
@@ -96,6 +96,10 @@ VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_struct_getmember(s, id) rb_struct_aref((s), ID2SYM(id))
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
+static inline VALUE rb_define_class_id(ID id, VALUE super) {
+    (void)id;   /* CRuby creates an anonymous class */
+    return rb_class_new(super ? super : rb_cObject);
+}
 #define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))
 /* StringValue: a String as it is, anything else through its to_str */
 VALUE sp_cext_to_str(VALUE, VALUE);

@@ -22485,13 +22485,27 @@ static int cm_core_name_absent(Compiler *c, int cls, const char *name) {
   }
   return 1;
 }
+/* Is every def of `name` a class method of a class cls does not descend from? */
+static int cm_defs_of_others(Compiler *c, int cls, const char *name) {
+  int any = 0;
+  for (int s = an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, name)) continue;
+    if (!sc->is_cmethod || sc->class_id < 0 || comp_class_is_module(c, &c->classes[sc->class_id]) || is_descendant(c, cls, sc->class_id)) return 0;
+    any = 1;
+  }
+  return any;
+}
 /* Is a class method `name` of cls one that no def, alias or define_method
-   of the program makes (no version of the name), where the record proves
+   of the program makes (no version of the name, or other classes' alone,
+   cm_defs_of_others), where the record proves
    none is defined at capture id: no method_missing or respond_to_missing?,
    nothing it cannot follow? (ct_undefined_at asks only a name with
    versions.) */
 static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name) {
-  if (!name || elab_method_versions(c, name)) return 0;
+  if (!name) return 0;
+  int others = elab_method_versions(c, name) > 0;
+  if (others && (comp_class_is_module(c, &c->classes[cls]) || !cm_defs_of_others(c, cls, name))) return 0;
   if ((core_method_name_any(name) || bop_core_name(name)) && !cm_core_name_absent(c, cls, name)) return 0;
   /* (a Symbol argument: CRuby names another side for a String's) */
   int ac = 0;
@@ -22501,6 +22515,7 @@ static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name)
      cannot place, too. Not a module's, whose NameError names its singleton class only once the record tells it is
      made: cplan_capture_names) */
   if (!comp_class_is_module(c, &c->classes[cls]) && an_name_unmade(c, name)) return 1;
+  if (others) return 0;
   int framed = elab_plan_enter(c, id);
   int none = elab_call_method(c, id, cls, name, 1, 1) == ELAB_NO;
   if (framed) elab_plan_leave(c);

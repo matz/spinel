@@ -25735,6 +25735,9 @@ static int splat_scope_never_recv(Compiler *c, int recv, const Scope *s) {
   if (splat_scope_behind_builtin(c, recv, s)) return 1;
   int f = nt_int(c->nt, recv, "fact_like", 0) ? (int)nt_int(c->nt, recv, "fact_like", 0) - 1 : recv;
   if (s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
+  /* (a value of a known type that is no class has no class method, whatever the facts leave open) */
+  TyKind rt = s->is_cmethod && !c->classes[s->class_id].is_singleton_of ? infer_type(c, recv) : TY_CLASS;
+  if (rt != TY_CLASS && !ty_is_untyped(rt)) return 1;
   for (int k = 0; k < c->nclasses; k++)
     if (is_descendant(c, k, s->class_id) &&
         !(s->is_cmethod ? cls_fact_excludes_class_value(c, f, k) : cls_fact_excludes(c, f, k))) return 0;

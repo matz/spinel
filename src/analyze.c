@@ -5974,6 +5974,7 @@ static int te_lvwrite(NodeTable *nt, const char *name, int value) {
 /* `r.to_enum(NAME, *args)` whose name the run decides (a value read, a String, a splat that may hold it) names no
    generator helper: it becomes, before any scope is built,
      lambda { |__ter, __ten = :each, *__tea|
+       __ten = __rtm_method_name(__ten)
        Enumerator.new { |__tey| __ter.__send__(__ten, *__tea) { |*__tev| __tey.yield(*__tev) } }
      }.call(r, NAME, *args)
    which calls the method the name has at each walk, as CRuby's Enumerator does. A size block that takes no
@@ -6073,7 +6074,13 @@ static int desugar_to_enum_run_time_names(Compiler *c) {
     nt_node_set_str(nt, oq, "name", ten); nt_node_set_ref(nt, oq, "value", dv);
     nt_node_set_arr(nt, lpp, "optionals", &oq, 1);
     int lblk = nt_new_node(nt, "BlockNode"); nt_node_set_ref(nt, lblk, "parameters", lp);
-    int lb = te_stmts1(nt, en); nt_node_set_ref(nt, lblk, "body", lb);
+    /* Convert the name once after all arguments have run. A mutable
+       String can change before the first walk. */
+    int key = te_lvread(nt, ten);
+    int conv = ast_call_args(nt, -1, "__rtm_method_name", &key, 1);
+    nt_mark_builtin_call(nt, conv);
+    int body[2] = { te_lvwrite(nt, ten, conv), en };
+    int lb = ast_stmts(nt, body, 2); nt_node_set_ref(nt, lblk, "body", lb);
     int lam = ast_builtin_lambda(nt, lblk);
     for (int j = base; j < nt->count; j++) if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
     int args = ast_args(nt, av, ac + 1);

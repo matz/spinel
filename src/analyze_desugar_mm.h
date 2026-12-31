@@ -13,6 +13,7 @@ int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 int cdef_stmts(NodeTable *nt, int st);
 int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int args, int ar, int vcall);
 int disp_raise_parts_named(Compiler *c, const char *name, int name_node, int em, int recv, int args, int ar, int vcall);
+void dsend_arms_again(NodeTable *nt, int id, const int *arms, int dn, const char *nm);
 int dsend_writer_has_class_mm(Compiler *c, int id, int recv);
 int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name);
 void dtb_mm_name(Compiler *c, int mi, const char *nm);

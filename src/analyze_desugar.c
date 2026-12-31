@@ -9894,46 +9894,30 @@ static int lazy_write_again(Compiler *c, int w, int id) {
   }
   return again;
 }
-/* Has what runs as the lazy chain at node is built an effect: its source and the arguments of its stages, not their blocks */
-static int lazy_source_effect(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  while (nt_kind(nt, node) == NK_CallNode) {
-    if (subtree_has_side_effect(c, nt_ref(nt, node, "arguments"))) return 1;
-    int lazy = nt_name_is(nt, node, SYM_LAZY) && nt_ref(nt, node, "block") < 0;
-    node = nt_ref(nt, node, "receiver");
-    if (lazy) return subtree_has_side_effect(c, node);
-  }
-  return subtree_has_side_effect(c, node);
-}
 static int block_conversion_call(NodeTable *nt, int expr);
 static int any_class_to_proc(Compiler *c);
 /* a read of a variable that a method called meanwhile may write */
 static int lazy_shared_read(NodeKind k) {
   return k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode;
 }
-/* Does what the lazy chain at node is built from read such a variable: -2 where only its source is one (*src: the call whose
-   receiver that is), 1 where anything else reads one, 0 where nothing does */
-static int lazy_source_shared(const NodeTable *nt, int node, int *src) {
+/* May a handler of the lazy chain at node be read, and converted or made where runs, ahead of the chain: 0 where it may,
+   1 where its source has to be held first (*src: the call whose receiver that is), -1 where it may not. An effect of what the
+   chain is built from comes first, and so does its read of a variable that code run ahead may write */
+static int lazy_source_order(Compiler *c, int node, int runs, int *src) {
   static const NodeKind ks[] = { NK_InstanceVariableReadNode, NK_GlobalVariableReadNode, NK_ClassVariableReadNode };
-  int call = -1;
-  while (nt_kind(nt, node) == NK_CallNode) {
-    int args = nt_ref(nt, node, "arguments"), lazy = nt_name_is(nt, node, SYM_LAZY) && nt_ref(nt, node, "block") < 0;
-    if (args >= 0 && nt_subtree_has_any_kind(nt, args, ks, 3)) return 1;
+  const NodeTable *nt = c->nt;
+  int call = -1, lazy = 0;
+  while (!lazy && nt_kind(nt, node) == NK_CallNode) {
+    int args = nt_ref(nt, node, "arguments");
+    if (args >= 0 && (subtree_has_side_effect(c, args) || (runs && nt_subtree_has_any_kind(nt, args, ks, 3)))) return -1;
+    lazy = nt_name_is(nt, node, SYM_LAZY) && nt_ref(nt, node, "block") < 0;
     call = node;
     node = nt_ref(nt, node, "receiver");
-    if (lazy) break;
   }
-  if (node < 0 || !nt_subtree_has_any_kind(nt, node, ks, 3)) return 0;
+  if (!subtree_has_side_effect(c, node) && !(runs && node >= 0 && nt_subtree_has_any_kind(nt, node, ks, 3))) return 0;
+  TyKind t = infer_type(c, node);
   *src = call;
-  return call >= 0 && lazy_shared_read(nt_kind(nt, node)) ? -2 : 1;
-}
-/* Is the variable the read at ex names written in more than one place */
-static int lazy_shared_rewritten(const NodeTable *nt, int ex) {
-  const char *nm = nt_str(nt, ex, "name");
-  int writes = 0;
-  for (int i = 0; nm && i < nt->count; i++)
-    if (nt_kind(nt, i) != nt_kind(nt, ex) && nt_str(nt, i, "name") && sp_streq(nt_str(nt, i, "name"), nm)) writes++;
-  return writes > 1;
+  return lazy && (lazy_shared_read(nt_kind(nt, node)) || ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE || t == TY_ENUMERATOR || t == TY_POLY) ? 1 : -1;
 }
 /* Has a stage below the one at id a `&pr` that is not a block yet: it is held first, as CRuby reads and converts them */
 static int lazy_stage_below_waits(const NodeTable *nt, int id) {
@@ -9964,8 +9948,6 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple, int conv) {
     if (writes == 0 || !again) return ex;
     if (again == 2 && feat_ck_closure_writes(nt, s->def_node >= 0 ? s->def_node : nt->root_id, nm, 0)) return -1;
   }
-  int effect = (conv || !nm) && lazy_source_effect(c, nt_ref(nt, id, "receiver"));
-  if ((conv || !simple) && effect) return -1;
   const int *par = comp_parent_map(c);
   int top = id;
   while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_CallNode && nt_ref(nt, par[top], "receiver") == top) top = par[top];
@@ -9973,11 +9955,9 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple, int conv) {
   if (forced && !conv) {
     /* (a stage's block or the handler itself may write the variable it is read from: CRuby has read it by then) */
     if (!simple || !lazy_shared_read(k) || top == id) return simple ? ex : -1;
-    if (lazy_source_effect(c, nt_ref(nt, id, "receiver"))) return lazy_shared_rewritten(nt, ex) ? -1 : ex;
   }
-  int src = -1, shared = conv || !simple ? lazy_source_shared(nt, nt_ref(nt, id, "receiver"), &src) : 0;
-  if (shared == 1) return -1;   /* (what runs ahead of the chain may write what the chain is built from) */
-  if (effect || (forced && top == id)) return -1;   /* (it may write the @ivar or $global, which CRuby reads after it) */
+  int src = -1, order = conv || !nm ? lazy_source_order(c, nt_ref(nt, id, "receiver"), conv || !simple, &src) : 0;
+  if (order < 0 || (forced && top == id)) return -1;
   int w = par[top], st = w >= 0 ? par[w] : -1, n = 0, at = -1;
   if (!forced && (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_kind(nt, st) != NK_StatementsNode)) return -1;
   const int *bv = forced ? NULL : nt_arr(nt, st, "body", &n);
@@ -9986,7 +9966,7 @@ static int lazy_hold_block(Compiler *c, int id, int ex, int simple, int conv) {
   char hn[72];
   snprintf(hn, sizeof hn, conv ? "__tpconv_lz_%s" : "__lazyb_%s", comp_node_tag(c, id));   /* (nt_held_block_conv) */
   int stm[3], ns = 0;   /* (fwd_wrap_call adds the chain) */
-  if (shared == -2) {   /* (its source is read first) */
+  if (order) {   /* (its source comes first) */
     char sn[72];
     snprintf(sn, sizeof sn, "__lazysrc_%s", comp_node_tag(c, id));
     int read = nt_ref(nt, src, "receiver");

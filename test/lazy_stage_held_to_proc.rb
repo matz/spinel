@@ -75,3 +75,29 @@ b = [Named.new(2), 0][0]
 l = [1].lazy.map(&a).map(&b)
 p l.to_a
 p [1].lazy.map(&a).map(&b).to_a
+
+# a source with an effect comes ahead of the handlers, and a later write of the variable is not seen
+class Setter
+  def set(f) = @f = f
+  def items = (puts "items"; [1, 2])
+  def pairs
+    return enum_for(:pairs) unless block_given?
+    yield 1, 2
+    yield 3, 4
+  end
+  def make(n) = (puts "make"; proc { |x| x + n })
+  def go
+    a = proc { |x| x + 1 }
+    b = proc { |x| x * 100 }
+    set(a)
+    p items.lazy.map { |x| set(b); x }.map(&@f).to_a
+    set(a)
+    l = items.lazy.map { |x| set(b); x }.map(&@f)
+    p l.to_a
+    l = items.lazy.map(&make(3)).select(&:even?)
+    p l.first(1)
+    set(proc { |x, y| [x, y] })
+    p pairs.lazy.map(&@f).to_a
+  end
+end
+Setter.new.go

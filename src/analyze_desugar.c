@@ -163,6 +163,12 @@ static AnDesugarCaches *ad_caches(Compiler *c) {
 }
 
 static int biv_def_in_class(Compiler *c, int cls_node, int d);
+static int in_zip_none_helper(Compiler *c, int id);
+static const char *enum_walk_zip_none_helper(Compiler *c, int id, int recv, TyKind rt);
+/* `recv.zip { }` with no argument */
+static int zip_of_nothing(const NodeTable *nt, int id) {
+  return nt_str_is(nt, id, "name", "zip") && nt_ref(nt, id, "arguments") < 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode;
+}
 
 /* Does recv, or a call it is made by, carry a block (`y(o) { |v| v }`,
    `y(o) { |v| [v] }[0]`), or is it a local such a call is written to? */
@@ -32269,6 +32275,10 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     /* skip one we already rewrote (its receiver IS the to_a) */
     const char *rnm = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
     if (rnm && sp_streq(rnm, "to_a")) continue;
+    /* (desugar_enum_walk_calls takes it) */
+    if (zip_of_nothing(nt, id) &&
+        call_target(c, -1, -1, "__enumw_zip0", CT_TOP | CT_SHARED, NULL) >= 0 &&
+        (in_zip_none_helper(c, id) || enum_walk_zip_none_helper(c, id, recv, infer_type(c, recv)))) continue;
     if (is_run_grouping(nm) && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "arguments") < 0 &&
         endless_step_receiver(nt, recv))
       unsupported_feature(c, id,
@@ -45303,6 +45313,27 @@ static void enum_walk_mark_sum_steps(Compiler *c) {
       if (sc >= 0 && (sc == s0 || sc == s1)) nt_mark_builtin_call(nt, id);
     }
 }
+/* Is call `id` the helper's own `recv.zip { }`, on an Array? */
+static int in_zip_none_helper(Compiler *c, int id) {
+  const Scope *in = comp_scope_of(c, id);
+  return in && in->name && strncmp(in->name, "__enumw_zip0", 12) == 0;
+}
+/* The helper of `recv.zip { }` with no argument, or NULL where the call stays: an Array's, a method of the program's, or a
+   receiver of no type yet. A boxed receiver may hold an Array, which the run tells, and so may one the optimistic rounds
+   type (which cannot wait: the walks of a Range or an Enumerator become its to_a's there). */
+static const char *enum_walk_zip_none_helper(Compiler *c, int id, int recv, TyKind rt) {
+  if (in_zip_none_helper(c, id)) return NULL;
+  if (rt == TY_UNKNOWN || ty_is_array(rt) || ty_is_obj_array(rt) ||
+      an_user_defines_method(c, "each_entry") || recv_may_reach_program_method(c, id, rt, "zip")) return NULL;
+  int lit = nt_kind(c->nt, nt_paren_single(c->nt, recv));
+  int safe = nt_safe_nav(c->nt, id);   /* (the helper tests the receiver for nil) */
+  int any = safe || rt == TY_POLY || (g_infer_optimistic && lit != NK_RangeNode && lit != NK_HashNode);
+  if (any && an_user_defines_method(c, "zip")) return NULL;
+  if (rt == TY_POLY) return g_infer_optimistic ? NULL : safe ? "__enumw_zip0_safe" : "__enumw_zip0_any";
+  if (ty_is_object(rt) && (comp_ary_is_array_proper(c, ty_object_class(rt)) || !comp_enum_behind(c, ty_object_class(rt)))) return NULL;
+  return ty_is_object(rt) || ty_is_hash(rt) || rt == TY_ENUMERATOR || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE
+             ? safe ? "__enumw_zip0_safe" : any ? "__enumw_zip0_any" : "__enumw_zip0" : NULL;
+}
 int desugar_enum_walk_calls(Compiler *c) {
   unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
@@ -45329,9 +45360,9 @@ int desugar_enum_walk_calls(Compiler *c) {
     }
     for (int ni = 0; ni < nnames; ni++) {
       for (int id = an_calls_named_first(c, names[ni]); id >= 0; id = an_calls_named_next(id)) {
-        if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+        if (nt_kind(nt, id) != NK_CallNode) continue;
         const char *cnm = nt_str(nt, id, "name");
-        if (!cnm || !sp_streq(cnm, names[ni])) continue;
+        if (!cnm || !sp_streq(cnm, names[ni]) || (nt_safe_nav(nt, id) && !zip_of_nothing(nt, id))) continue;
         const LowerRow *r = lower_row_nt(nt, id, LR_ENUM_WALK);
         int stepped = 0;
         if (!r) {
@@ -45350,7 +45381,7 @@ int desugar_enum_walk_calls(Compiler *c) {
   int changed = 0;
   for (int ci = 0; ci < ad->ew.n; ci++) {
     int id = ad->ew.items[ci].id;
-    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || (nt_safe_nav(nt, id) && !zip_of_nothing(nt, id))) continue;
     const LowerRow *r = ad->ew.items[ci].r;
     int stepped = ad->ew.items[ci].stepped;
     if (changed || nt->version != ad->ew.stamp.version || nt->edits != ad->ew.stamp.edits) {
@@ -45369,6 +45400,12 @@ int desugar_enum_walk_calls(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
+    int zip0 = sp_streq(r->name, "zip") && an == 0;
+    if (zip0) {
+      hn = enum_walk_zip_none_helper(c, id, recv, rt);
+      if (!hn) continue;
+      stepped = 0;
+    }
     ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
     /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators are all generators or
        endless ones (with a breaking block too: any other keeps its path): a test of the value at the run */
@@ -45378,7 +45415,7 @@ int desugar_enum_walk_calls(Compiler *c) {
       if (infer_type(c, av[0]) != TY_POLY || nt_int(nt, id, "enum_walk_kept", 0)) continue;
       ary_arg = 1;
     }
-    if (rt == TY_POLY && enum_walk_poly_helper(hn) && !nt_int(nt, id, "enum_walk_kept", 0) && cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) &&
+    if (!zip0 && rt == TY_POLY && enum_walk_poly_helper(hn) && !nt_int(nt, id, "enum_walk_kept", 0) && cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) &&
         !nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") &&
         comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) < 0 &&
         enum_walk_steps_code_poly(c, recv) &&
@@ -45386,7 +45423,7 @@ int desugar_enum_walk_calls(Compiler *c) {
       if (enum_walk_poly_split(c, id, hn, ary_arg)) changed = 1;
       continue;
     }
-    if (rt != TY_ENUMERATOR) continue;
+    if (rt != TY_ENUMERATOR && !zip0) continue;
     /* (not a Symbol's proc made a block, whose call takes a step's values
        its own way, nor a name the program gives Enumerator itself) */
     if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
@@ -45406,6 +45443,7 @@ int desugar_enum_walk_calls(Compiler *c) {
     free(na);
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_ref(nt, id, "receiver", -1);
+    nt_set_safe_nav(nt, id, 0);
     nt_node_set_str(nt, id, "name", hn);
     nt_clear_builtin_call(nt, id);
     comp_grow_node_arrays(c);

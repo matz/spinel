@@ -23595,6 +23595,9 @@ static int bare_top_def_misses(Compiler *c, int id) {
    top-level method, any object) */
 static int bare_all_raise(Compiler *c, int id, int report) {
   if (bare_refusal_kept(c, id)) return 0;
+  /* (a walk's helper the compiler calls, desugar_enum_walk_calls, is there for a self under BasicObject too) */
+  const char *hn = nt_str(c->nt, id, "name");
+  if (hn && strncmp(hn, "__enumw_", 8) == 0) return 0;
   int sel[64], *root = NULL, rcap = 0, n = cplan_bare_selves(c, id, sel, 64);
   if (n < 0) n = bare_root_list(c, id, &root, &rcap, NULL);
   if (n < 0 && bare_top_def_misses(c, id)) return 1;

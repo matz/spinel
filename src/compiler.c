@@ -2824,7 +2824,9 @@ int comp_basic_standin(const Compiler *c, int k) {
 const char *comp_queue_wrapper(const Compiler *c, int ci) {
   const char *b = ci >= 0 && ci < c->nclasses ? queue_base_builtin(c->classes[ci].name) : NULL;
   int def = b ? c->classes[ci].def_node : -1;
-  return def >= 0 && nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0)) == SP_LIB_BUILTIN ? b : NULL;
+  if (def < 0) return NULL;
+  int tier = nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0));
+  return tier == (sp_streq(b, "OpenStruct") ? SP_LIB_LIB : SP_LIB_BUILTIN) ? b : NULL;
 }
 /* See compiler.h */
 int comp_queue_base(const Compiler *c, const char *builtin) {
@@ -10633,9 +10635,9 @@ const char *class_ruby_name(Compiler *c, int ci) {
      it here directly -- the class is leaf-keyed and has no enclosing-class
      chain to rebuild the path from (see register_ffi_decls) */
   if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
-  /* builtins/queue.rb's classes show as the builtin each stands under */
+  /* Show the builtin name of the wrapper from queue.rb or ostruct.rb. */
   const char *qb = comp_queue_wrapper(c, ci);
-  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
+  if (qb) return sp_streq(qb, "OpenStruct") ? qb : sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
   /* collect ancestry. An encloser that carries its name (a class under a
      builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
      whole path above it. */
@@ -10773,6 +10775,8 @@ int class_builtin_superclass(Compiler *c, int i) {
    exception has no builtin cls_id (LoadError, SystemCallError, Errno::*, ...),
    else NULL. */
 const char *class_builtin_superclass_name(Compiler *c, int i) {
+  const char *wrapper = comp_queue_wrapper(c, c->classes[i].parent);
+  if (wrapper && sp_streq(wrapper, "OpenStruct")) return wrapper;
   if (c->classes[i].is_struct) return NULL;
   int sc_node = class_def_super(c->nt, c->classes[i].def_node);
   if (sc_node < 0) return NULL;

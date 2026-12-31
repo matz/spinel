@@ -141,6 +141,12 @@ if "$SPINEL" test/rbs-seed/nested_array_ivar.rb --rbs test/rbs-seed/sig -o "$tmp
   else echo "rbs-seed-test: FAIL (nested array seed binary exited non-zero)"; ok=0; fi;
 else echo "rbs-seed-test: FAIL (nested array seed binary did not build)"; ok=0; fi;
 ;;
+nested_seed_row_reaches_extension)
+if "$SPINEL" test/rbs-seed/nested_seed_row_reaches_extension.rb --rbs test/rbs-seed/sig -o "$tmp/nsre" >"$tmp/nsre.err" 2>&1 &&
+   "$tmp/nsre" > "$tmp/nsre.out" 2>/dev/null && cmp -s "$tmp/nsre.out" test/rbs-seed/nested_seed_row_reaches_extension.expected; then
+  ! grep -q 'did not converge' "$tmp/nsre.err" || { echo "rbs-seed-test: FAIL (a seeded table's row that may reach a C extension was widened and typed again every round)"; ok=0; };
+else echo "rbs-seed-test: FAIL (nested_seed_row_reaches_extension did not build or printed other output)"; sed -n 1,5p "$tmp/nsre.err"; ok=0; fi;
+;;
 nested_array_empty_rows)
 "$SPINEL" test/rbs-seed/nested_array_empty_rows.rb --rbs test/rbs-seed/sig \
   -c --no-line-map -o "$tmp/ner.c" 2>"$tmp/ner.err";
@@ -176,12 +182,6 @@ if "$SPINEL" test/rbs-seed/boxed_row_then_conflict.rb --rbs test/rbs-seed/sig -o
   echo "rbs-seed-test: FAIL (an Integer row and a Float row after a boxed row met an Array[Array[Integer]] seed and were not refused)"; ok=0;
 elif ! grep -q 'seed contradicted' "$tmp/brc.err"; then
   echo "rbs-seed-test: FAIL (the rows after a boxed row refused for another reason)"; sed -n 1,2p "$tmp/brc.err"; ok=0; fi;
-;;
-nested_seed_row_reaches_extension)
-if "$SPINEL" test/rbs-seed/nested_seed_row_reaches_extension.rb --rbs test/rbs-seed/sig -o "$tmp/nsre" >"$tmp/nsre.err" 2>&1 &&
-   "$tmp/nsre" > "$tmp/nsre.out" 2>/dev/null && cmp -s "$tmp/nsre.out" test/rbs-seed/nested_seed_row_reaches_extension.expected; then
-  ! grep -q 'did not converge' "$tmp/nsre.err" || { echo "rbs-seed-test: FAIL (a seeded table's row that may reach a C extension was widened and typed again every round)"; ok=0; };
-else echo "rbs-seed-test: FAIL (nested_seed_row_reaches_extension did not build or printed other output)"; sed -n 1,5p "$tmp/nsre.err"; ok=0; fi;
 ;;
 nested_array_literal_rows_conflict)
 if "$SPINEL" test/rbs-seed/nested_array_literal_rows_conflict.rb --rbs test/rbs-seed/sig -o "$tmp/nlrc" >"$tmp/nlrc.err" 2>&1; then

@@ -7225,7 +7225,7 @@ static int nullable_table_row_params(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     if (!rn2 || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rtt = infer_type(c, recv);
-    int built = nt_kind(nt, recv) != NK_ArrayNode && (rtt == TY_INT_ARRAY_ARRAY || rtt == TY_FLOAT_ARRAY_ARRAY);
+    int built = nt_kind(nt, recv) != NK_ArrayNode && ty_is_row_table(rtt);
     if (nt_kind(nt, recv) != NK_ArrayNode && !built) continue;
     if (!sp_streq(rn2, "each") && !sp_streq(rn2, "each_entry") && !sp_streq(rn2, "map") &&
         !sp_streq(rn2, "collect") && !sp_streq(rn2, "flat_map") && !sp_streq(rn2, "select") &&

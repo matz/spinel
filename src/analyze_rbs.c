@@ -279,6 +279,7 @@ static int seed_nested_array_req(const char *tok) {
   if (!tok) return 0;
   if (sp_streq(tok, "int_array_array"))   return SEED_OA_INT_TABLE;
   if (sp_streq(tok, "float_array_array")) return SEED_OA_FLT_TABLE;
+  if (sp_streq(tok, "str_array_array"))   return SEED_OA_STR_TABLE;
   return 0;
 }
 
@@ -4373,6 +4374,7 @@ void check_rbs_obj_array_seeds(Compiler *c) {
       /* promote: rows of the Integers the program boxes answer the request in the boxed table */
       if (req == SEED_OA_INT_TABLE)      { if (got == TY_INT_ARRAY_ARRAY || cl->ivar_oa_conflict[iv] == 2) continue; asked = "Array[Integer]"; }
       else if (req == SEED_OA_FLT_TABLE) { if (got == TY_FLOAT_ARRAY_ARRAY) continue; asked = "Array[Float]"; }
+      else if (req == SEED_OA_STR_TABLE) { if (got == TY_STR_ARRAY_ARRAY) continue; asked = "Array[String]"; }
       else {
         if (ty_is_obj_array(got)) continue;
         int want = req - 1;

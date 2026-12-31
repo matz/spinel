@@ -187,6 +187,7 @@ static const char *array_tag_for_elem(const char *elem) {
      * array kinds have no table form to ask for. */
     if (strcmp(elem, "int_array") == 0)   return "int_array_array";
     if (strcmp(elem, "float_array") == 0) return "float_array_array";
+    if (strcmp(elem, "str_array") == 0)   return "str_array_array";
     {
         size_t l = strlen(elem);
         int is_obj_arr = l >= 10 && strcmp(elem + l - 10, "_ptr_array") == 0;

@@ -19424,6 +19424,7 @@ static int obj_array_inspect_cls(Compiler *c, TyKind t) {
 static const char *inspect_kind_rt_fn(Compiler *c, TyKind t) {
   if (t == TY_INT_ARRAY_ARRAY) return "sp_insp_int_rows";
   if (t == TY_FLOAT_ARRAY_ARRAY) return "sp_insp_float_rows";
+  if (t == TY_STR_ARRAY_ARRAY) return "sp_insp_str_rows";
   if (t == TY_INT_ARRAY) return "sp_insp_ints";
   if (t == TY_FLOAT_ARRAY) return "sp_insp_floats";
   if (t == TY_STR_ARRAY) return "sp_insp_strs";

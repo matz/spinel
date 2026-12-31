@@ -77,6 +77,7 @@ SP_INSP_KIND(sp_insp_strs);
 SP_INSP_KIND(sp_insp_polys);
 SP_INSP_KIND(sp_insp_int_rows);
 SP_INSP_KIND(sp_insp_float_rows);
+SP_INSP_KIND(sp_insp_str_rows);
 SP_INSP_KIND(sp_insp_str_int);
 SP_INSP_KIND(sp_insp_str_str);
 SP_INSP_KIND(sp_insp_int_int);

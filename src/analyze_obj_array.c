@@ -129,7 +129,15 @@ static void oa_uf_union(OAS *sl, int a, int b) {
    and stays boxed, as two user classes would. */
 #define OA_CLS_IA (-1000)
 #define OA_CLS_FA (-1001)
-#define OA_CLS_IS_NESTED(x) ((x) == OA_CLS_IA || (x) == OA_CLS_FA)
+#define OA_CLS_SA (-1003)   /* string rows (-1002 is OA_CLS_PIA, below) */
+#define OA_CLS_IS_NESTED(x) ((x) == OA_CLS_IA || (x) == OA_CLS_FA || (x) == OA_CLS_SA)
+/* The row a nested sentinel stands for, and the table of such rows. */
+static TyKind oa_row_kind(int cls) {
+  return cls == OA_CLS_IA ? TY_INT_ARRAY : cls == OA_CLS_FA ? TY_FLOAT_ARRAY : TY_STR_ARRAY;
+}
+static TyKind oa_table_kind(int cls) {
+  return cls == OA_CLS_IA ? TY_INT_ARRAY_ARRAY : cls == OA_CLS_FA ? TY_FLOAT_ARRAY_ARRAY : TY_STR_ARRAY_ARRAY;
+}
 /* --int-overflow=promote: a row of Integers some of which are boxed (`[a, a + b]`
    once the widening made them poly). It is an Integer row as the program and an
    `Array[Array[Integer]]` seed mean it, but no unboxed table holds it: an int
@@ -182,7 +190,7 @@ static int oa_obj_class_of(Compiler *c, int node) {
   /* a new Array boxed as the general Array (box_lift_arr) */
   int boxed = node >= 0 ? nt_paren_single(c->nt, node) : node;
   if (c->box_lift_arr && boxed >= 0 && boxed < c->node_cap && c->box_lift_arr[boxed]) return -2;
-  if (ty_is_num_array(t)) {
+  if (ty_is_num_array(t) || t == TY_STR_ARRAY) {
     /* A literal whose elements are not all settled reads as a scalar array
        while the fixpoint runs -- an UNKNOWN element unifies away -- and
        `[obj, -1]` looked like one until `obj` acquired its class. Narrowing on
@@ -196,7 +204,7 @@ static int oa_obj_class_of(Compiler *c, int node) {
       for (int k = 0; k < en; k++)
         if (infer_type(c, els[k]) == TY_UNKNOWN) return -1;
     }
-    return t == TY_INT_ARRAY ? OA_CLS_IA : OA_CLS_FA;
+    return t == TY_INT_ARRAY ? OA_CLS_IA : t == TY_FLOAT_ARRAY ? OA_CLS_FA : OA_CLS_SA;
   }
   if (g_promote_mode && t == TY_POLY_ARRAY && nt_kind(c->nt, node) == NK_ArrayNode) {
     int en = 0; const int *els = nt_arr(c->nt, node, "elements", &en);
@@ -926,10 +934,11 @@ static TyKind walk_row_literal_kind(const NodeTable *nt, int v, int depth) {
   switch (nt_kind(nt, v)) {
   case NK_IntegerNode: return TY_INT;
   case NK_FloatNode: return TY_FLOAT;
-  case NK_StringNode: case NK_InterpolatedStringNode: case NK_SymbolNode: case NK_ArrayNode:
+  case NK_StringNode: case NK_InterpolatedStringNode: return TY_STRING;
+  case NK_SymbolNode: case NK_ArrayNode:
   case NK_HashNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_RationalNode:
   case NK_ImaginaryNode: case NK_RangeNode:
-    return TY_POLY;   /* neither an Integer nor a Float */
+    return TY_POLY;   /* no row's element */
   case NK_ParenthesesNode: {
     int b = nt_ref(nt, v, "body"), n = 0;
     const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
@@ -1217,7 +1226,7 @@ static int walk_row_variable_kept(Compiler *c, int w, TyKind row, int depth) {
 /* One read r of a name of the row (nm: the local's, or NULL), as walk_row_param_kept and walk_row_variable_kept ask */
 static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, int depth, int local) {
   const NodeTable *nt = c->nt;
-  TyKind et = row == TY_INT_ARRAY ? TY_INT : TY_FLOAT;
+  TyKind et = ty_array_elem(row);
   /* the value of a local's write (`x = row`, or the program block's
      parameter an inlined each_with_index binds): that local's reads
      decide too */
@@ -1294,11 +1303,12 @@ static int oa_walk_arm(Compiler *c, OaCtx *ctx, int id, int recv, int S) {
     int pi = name && (is_reduce_alias(name)) ? 1 : 0;
     const char *pn = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? block_param_name(c, blk, pi) : NULL;
     int bs = pn ? c->nscope[blk] : -1;
-    if (!pn || bs < 0 || block_param_is_multi(c, blk, pi)) sl[S].row_mut = 3;
+    if (!pn || bs < 0 || block_param_is_multi(c, blk, pi)) sl[S].row_mut = 19;
     else {
       if (c->an_main) c->an_main->walk_row_kept.n = 0;
       if (!walk_row_param_kept(c, bs, pn, TY_INT_ARRAY, 0, 0)) sl[S].row_mut |= 1;
       if (!walk_row_param_kept(c, bs, pn, TY_FLOAT_ARRAY, 0, 0)) sl[S].row_mut |= 2;
+      if (!walk_row_param_kept(c, bs, pn, TY_STR_ARRAY, 0, 0)) sl[S].row_mut |= 16;
     }
   }
   if (!fold && !(name && is_map_alias(name)) && !oa_is_walk_disc(c, ctx, id)) sl[S].row_iter |= 8;
@@ -1366,6 +1376,7 @@ static void oa_row_use(Compiler *c, OaCtx *ctx, int S, int rd) {
   if (c->an_main) c->an_main->walk_row_kept.n = 0;
   if (!walk_row_written_kept(c, rd, NULL, TY_INT_ARRAY, 0, 0)) sl[S].row_mut |= 1;
   if (!walk_row_written_kept(c, rd, NULL, TY_FLOAT_ARRAY, 0, 0)) sl[S].row_mut |= 2;
+  if (!walk_row_written_kept(c, rd, NULL, TY_STR_ARRAY, 0, 0)) sl[S].row_mut |= 16;
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != rd) {
     if (!oa_is_walk_disc(c, ctx, rd)) sl[S].row_escape = 1;
     return;
@@ -1386,7 +1397,7 @@ static void oa_row_use(Compiler *c, OaCtx *ctx, int S, int rd) {
   if (is_push_alias(nm) && argc >= 1 && blk < 0) {
     for (int a = 0; a < argc; a++) {
       TyKind at = nt_kind(nt, argv[a]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, argv[a]);
-      sl[S].row_cls = oa_cls_join(sl[S].row_cls, at == TY_INT ? OA_CLS_IA : at == TY_FLOAT ? OA_CLS_FA : -2);
+      sl[S].row_cls = oa_cls_join(sl[S].row_cls, at == TY_INT ? OA_CLS_IA : at == TY_FLOAT ? OA_CLS_FA : at == TY_STRING ? OA_CLS_SA : -2);
     }
     if (!oa_is_walk_disc(c, ctx, p)) sl[S].row_escape = 1;
     return;
@@ -3543,7 +3554,7 @@ int narrow_int_table_ivars(Compiler *c, int in_round) {
          is narrow_object_arrays' to decide, where the seed is evidence and
          an int row against it is the contradiction reported after the
          fixpoint rather than a table of the other kind (#4484) */
-      if (cl->ivar_oa_seed[iv] == SEED_OA_FLT_TABLE) continue;
+      if (cl->ivar_oa_seed[iv] == SEED_OA_FLT_TABLE || cl->ivar_oa_seed[iv] == SEED_OA_STR_TABLE) continue;
       const char *bare = ivn[0] == '@' ? ivn + 1 : ivn;
       if (comp_is_reader(cl, bare) || comp_is_writer(cl, bare)) continue;
       if (comp_is_sg_reader(cl, bare) || comp_is_sg_writer(cl, bare)) continue;
@@ -3767,13 +3778,13 @@ static int narrowed_local_other_writes_fit(Compiler *c, int s, const LocalVar *l
    block or lambda that binds it must be such a walk of the same class, and
    nothing else may write it.
 
-   An each-family walk over a table of Integer or Float rows binds a row the
+   An each-family walk over a table of Integer, Float or String rows binds a row the
    same way. Typed by the walk's binding alone, the parameter first saw the
    table boxed (a parameter's table narrows a round later) and kept that,
    and only the re-narrow after the fixpoint retyped it: the rewrites of
    the rounds had already passed it by, and `row.each(&h)` stayed in a form
    no emitter takes for a typed row. */
-static int walk_row_kind(TyKind t) { return ty_is_num_array(t); }
+static int walk_row_kind(TyKind t) { return ty_is_prim_array(t); }
 static void nwbp_mark_block_bad(Compiler *c, int blk, Scope *bs, int s,
                                 const int *off, const char *cand_lv, char *bad) {
   for (int pi = 0; ; pi++) {
@@ -3833,7 +3844,7 @@ static void nwbp_visit_block(Compiler *c, int id, int blk, Scope *bs, int s,
       }
       if (!extra) {
         rt = infer_type(c, recv);
-        int table = is_each && (rt == TY_INT_ARRAY_ARRAY || rt == TY_FLOAT_ARRAY_ARRAY);
+        int table = is_each && ty_is_row_table(rt);
         walk = may_walk && (ty_is_obj_array(rt) || table);
         fold = may_fold && ty_is_obj_array(rt);
         /* a zip with one operand binds the receiver's element first and the
@@ -4080,9 +4091,7 @@ int narrow_locals_from_arrays(Compiler *c) {
         /* a scalar-element array yields its element type; an out-of-range
            read is that type's nil (the sp_oint's flag / NULL), which it models */
         TyKind ec = ty_is_obj_array(rt) ? ty_object(ty_obj_array_class(rt))
-                  : (rt == TY_INT_ARRAY_ARRAY) ? TY_INT_ARRAY
-                  : (rt == TY_FLOAT_ARRAY_ARRAY) ? TY_FLOAT_ARRAY
-                  : (ty_is_prim_array(rt))
+                  : (ty_is_row_table(rt) || ty_is_prim_array(rt))
                     ? ty_array_elem(rt) : TY_UNKNOWN;
         if (ec == TY_UNKNOWN) { ok = 0; break; }
         /* an index that may be a Range reads a subarray too, boxed
@@ -4168,7 +4177,7 @@ static int oa_map_row_evidence(Compiler *c, int block, int tail) {
   if (tail < 0 || vp_first_jump(c->nt, nt_ref(c->nt, block, "body"), VJ_BREAK) >= 0) return -1;
   TyKind et = infer_map_block_elem_ty(c, block);
   int ec = oa_obj_class_of(c, tail);
-  if (!OA_CLS_IS_NESTED(ec) || et != (ec == OA_CLS_IA ? TY_INT_ARRAY : TY_FLOAT_ARRAY)) return -1;
+  if (!OA_CLS_IS_NESTED(ec) || et != oa_row_kind(ec)) return -1;
   return ec;
 }
 
@@ -4544,7 +4553,7 @@ static int g_oa_after_fixpoint;
 static void oa_restore_pin(Compiler *c, OAS *sl) {
   TyKind back = sl->old_pin;
   unsigned char *grace = sl->lv ? &sl->lv->oa_grace : &c->scopes[sl->sidx].ret_oa_grace;
-  if (back == TY_INT_ARRAY_ARRAY || back == TY_FLOAT_ARRAY_ARRAY || ty_is_obj_array(back)) {
+  if (ty_is_row_table(back) || ty_is_obj_array(back)) {
     if (*grace || g_oa_after_fixpoint) { back = TY_UNKNOWN; *grace = 0; }
     else *grace = 1;
   }
@@ -5532,7 +5541,7 @@ static void oa_seeded_literal_rows(Compiler *c, OAS *sl, int n) {
        or a remove, a comparison or a boxed row, as narrow_object_arrays
        checks) keeps its rows boxed */
     if (!sl[i].alive || sl[i].needs_cmp || sl[i].removes || sl[i].poly_elem) continue;
-    TyKind rk = sl[i].cls == OA_CLS_IA ? TY_INT_ARRAY : TY_FLOAT_ARRAY;
+    TyKind rk = oa_row_kind(sl[i].cls);
     for (const OaInput *e = sl[i].rows; e && sl[i].cls != -1; e = e->next) {
       int lit = e->node;
       if (lit >= c->node_cap) continue;
@@ -5599,7 +5608,7 @@ static int oa_stamp_walked_tables(Compiler *c) {
       if (wi == 0 && !oa_value_dropped(c, id)) continue;
       int rows = oa_walked_table_kind(c, recv);
       if (!OA_CLS_IS_NESTED(rows)) continue;
-      TyKind k = rows == OA_CLS_IA ? TY_INT_ARRAY_ARRAY : TY_FLOAT_ARRAY_ARRAY;
+      TyKind k = oa_table_kind(rows);
       if (c->arr_want[recv] != TY_UNKNOWN && c->arr_want[recv] != k) continue;   /* another producer's */
       if (n == cap) {
         cap = cap ? cap * 2 : 16;
@@ -6641,7 +6650,7 @@ static void oa_printer_claims(Compiler *c, OaCtx *ctx) {
    reads back as an sp_IntArray * -- a length of 8 and the poly array's
    storage as its elements, and a push into it lost. */
 static int oa_empty_rows(Compiler *c, const OAS *root, int cls) {
-  TyKind rk = cls == OA_CLS_IA ? TY_INT_ARRAY : TY_FLOAT_ARRAY;
+  TyKind rk = oa_row_kind(cls);
   int rows = 0;
   for (const OaInput *e = root->rows; e; e = e->next) {
     int lit = e->node;
@@ -8456,8 +8465,7 @@ static void oa_reset_arrays(Compiler *c) {
          evidence decide it again, the same as a pin this pass wrote itself. */
       if (sc->name && strncmp(sc->name, "__enum_", 7) == 0 &&
           sc->locals[li].name && sp_streq(sc->locals[li].name, "__self") &&
-          (sc->locals[li].type == TY_INT_ARRAY_ARRAY ||
-           sc->locals[li].type == TY_FLOAT_ARRAY_ARRAY))
+          ty_is_row_table(sc->locals[li].type))
         lv_set_type(&sc->locals[li], TY_POLY_ARRAY);
     }
   }
@@ -8479,7 +8487,7 @@ static int *oa_clear_wants(Compiler *c, int *count) {
       int table_lit = g_oa_empt_mine[id] & OA_TABLE_LIT;
       g_oa_empt_mine[id] = 0;
       if (id >= c->nt->count || id >= c->node_cap) continue;
-      if (!table_lit && !ty_is_num_array(c->arr_want[id])) continue;
+      if (!table_lit && !ty_is_prim_array(c->arr_want[id])) continue;
       comp_set_arr_want(c, id, TY_UNKNOWN);
       SP_VEC_ENSURE(cleared, cap_cleared, n_cleared + 1, 16);
       cleared[n_cleared++] = id;
@@ -8557,6 +8565,7 @@ static void oa_ivar_slots(Compiler *c, OaSlots *slots) {
          Its own slot must remain eligible to detect a conflict (#4484). */
       if (cl->ivar_oa_seed[iv] == SEED_OA_INT_TABLE) slot->cls = OA_CLS_IA;
       else if (cl->ivar_oa_seed[iv] == SEED_OA_FLT_TABLE) slot->cls = OA_CLS_FA;
+      else if (cl->ivar_oa_seed[iv] == SEED_OA_STR_TABLE) slot->cls = OA_CLS_SA;
       slot->seeded = OA_CLS_IS_NESTED(slot->cls);
     }
   }
@@ -8672,7 +8681,8 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
      into keeps its rows boxed */
   for (int i = 0; i < n; i++)
     if (oa_uf_find(sl, i) == i && ((sl[i].cls == OA_CLS_IA && (sl[i].row_mut & (sl[i].seeded ? 1 : 5))) ||
-                                   (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & (sl[i].seeded ? 2 : 10)))))
+                                   (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & (sl[i].seeded ? 2 : 10))) ||
+                                   (sl[i].cls == OA_CLS_SA && (sl[i].row_mut & 16))))
       sl[i].alive = 0;
   /* a nested scalar table at a method's branch tail is handed on boxed by reference (#4486); any other
      narrowed Array there would meet a boxed or general Array return */
@@ -8686,11 +8696,11 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
    Only stamp empty rows whose existing want permits the new type. */
 static void oa_stamp_inputs(Compiler *c, OAS *root, int member, TyKind ty) {
   if (!c->arr_want) return;
-  int table = ty == TY_INT_ARRAY_ARRAY || ty == TY_FLOAT_ARRAY_ARRAY;
+  int table = ty_is_row_table(ty);
   /* Aliases all reach the same decision. Preserve slot order for shared
      nodes: the first empty-row stamp wins, the last builder stamp wins. */
   if (table && root->rows) {
-    TyKind row = ty == TY_INT_ARRAY_ARRAY ? TY_INT_ARRAY : TY_FLOAT_ARRAY;
+    TyKind row = ty_array_elem(ty);
     for (const OaInput *e = root->rows; e; e = e->next) {
       int lit = e->node;
       if (lit >= c->node_cap || c->arr_want[lit] != TY_UNKNOWN) continue;
@@ -8756,8 +8766,7 @@ static int oa_apply_slots(Compiler *c, OAS *sl, int n) {
     }
     TyKind ty = TY_UNKNOWN;
     if (oa_component_narrows(c, root))
-      ty = root->cls == OA_CLS_IA ? TY_INT_ARRAY_ARRAY :
-           root->cls == OA_CLS_FA ? TY_FLOAT_ARRAY_ARRAY : ty_obj_array(root->cls);
+      ty = OA_CLS_IS_NESTED(root->cls) ? oa_table_kind(root->cls) : ty_obj_array(root->cls);
     oa_pin_slot(c, &sl[i], ty);
     oa_stamp_inputs(c, root, i, ty);
   }

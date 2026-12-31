@@ -6095,7 +6095,7 @@ static int table_row_alias(Compiler *c, const char *nm, Scope *sc, int depth) {
     int wr = wcn ? nt_ref(nt, wv, "receiver") : -1;
     TyKind wrt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
     if (wcn && (is_element_at_alias(wcn)) &&
-        (wrt == TY_INT_ARRAY_ARRAY || wrt == TY_FLOAT_ARRAY_ARRAY)) return 1;
+        ty_is_row_table(wrt)) return 1;
   }
   return 0;
 }

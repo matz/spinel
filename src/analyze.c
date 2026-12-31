@@ -24250,9 +24250,7 @@ static int narrow_params_from_arrays(Compiler *c) {
         if ((!idx_op && !end_op) || crecv < 0) { ok[slot] = 0; continue; }
         TyKind rt = infer_type(c, crecv);
         TyKind ec = ty_is_obj_array(rt) ? ty_object(ty_obj_array_class(rt))
-                  : (rt == TY_INT_ARRAY_ARRAY) ? TY_INT_ARRAY
-                  : (rt == TY_FLOAT_ARRAY_ARRAY) ? TY_FLOAT_ARRAY
-                  : (ty_is_prim_array(rt))
+                  : (ty_is_row_table(rt) || ty_is_prim_array(rt))
                     ? ty_array_elem(rt) : TY_UNKNOWN;
         if (ec == TY_UNKNOWN) { ok[slot] = 0; continue; }
         if (!saw[slot]) { elem[slot] = ec; saw[slot] = 1; }

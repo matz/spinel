@@ -1103,6 +1103,7 @@ typedef struct {
                                    is a contradiction (#4484). */
 #define SEED_OA_INT_TABLE (-1)
 #define SEED_OA_FLT_TABLE (-2)
+#define SEED_OA_STR_TABLE (-3)
   unsigned char *ivar_oa_conflict;  /* a nested-array seed met a row of another
                                        kind in narrow_object_arrays: the
                                        signature and the program disagree,

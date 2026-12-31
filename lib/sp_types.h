@@ -674,6 +674,7 @@ typedef struct{void**data;sp_int len;sp_int cap;void(*scan_elem)(void*);int32_t 
 #define SP_PTR_ELEM_OBJ      1   /* user objects, elem_cls = the static class (-1: read each object's own) */
 #define SP_PTR_ELEM_INT_ROWS 2   /* sp_IntArray rows (Array[Array[Integer]]) */
 #define SP_PTR_ELEM_FLT_ROWS 3   /* sp_FloatArray rows (Array[Array[Float]]) */
+#define SP_PTR_ELEM_STR_ROWS 4   /* sp_StrArray rows (Array[Array[String]]) */
 /* the element of a String Array (and a String Hash's value): the handle
    (SP_SEB spells the bytes face) */
 /* the shared String handle (sp_string.h) */

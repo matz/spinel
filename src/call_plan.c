@@ -6677,6 +6677,11 @@ static int ver_twin_of_face(Compiler *c, int r, const char *name, int face) {
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
 static int ver_face_twin_of(Compiler *c, int r, const char *name) { return ver_twin_of_face(c, r, name, VF_PRIVATE); }
+/* Has method r a face twin at all, one ver_face_twin_for may answer? Read off the entries alone, so asked before what
+   the call's receiver is: that reads its type, which leaves the answer kept for no later ask (g_ct_unkept) */
+static int ver_face_twinned(Compiler *c, int r, const char *name) {
+  return ver_twin_of_face(c, r, name, VF_PRIVATE) >= 0 || ver_twin_of_face(c, r, name, VF_PUBLIC) >= 0;
+}
 static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name);
 /* ...or, for call id on cls, the public face twin of an open history with a protected version, where the protected
    method is closed to the call (ver_protected_closed) */
@@ -15309,7 +15314,9 @@ static int cand_keeps(Compiler *c, int id) {
 static int cand_settled(Compiler *c, int id, const char *name, const PolyCand *pc, unsigned flags) {
   const Scope *m = &c->scopes[pc->mi];
   int sg = (flags & CT_CMETHOD) != 0, first_def = 0, body = 0, late = 0;
-  if ((flags & ~(unsigned)CT_CMETHOD) || pc->cls < 0 || m->mixin_guarded || m->entry || c->nvcall_twins || pos_front(c, pc->mi) ||
+  if (c->nvcall_twins && (ver_face_twinned(c, pc->mi, name) ||
+                          (m->def_node >= 0 && nt_int(c->nt, m->def_node, "vcall_twin", 0)))) return 0;
+  if ((flags & ~(unsigned)CT_CMETHOD) || pc->cls < 0 || m->mixin_guarded || m->entry || pos_front(c, pc->mi) ||
       (sg && c->has_cm_builtin_alias)) return 0;
   if (ver_chain_count(c, pc->cls, sg, name, &first_def, &body, &late) != 1 || body || late == 2 ||
       elab_method_vis_gated(c, name) || (!sg && ct_builtin_versions_holder(c, pc->cls, name) >= 0)) return 0;
@@ -16202,7 +16209,8 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
      argument names, as the entry's own else arm raises; not where the receiver's class makes the name public; nor a
      dispatcher's where only the run tells the receiver's class: a boxed object's visibility check ahead of the
      dispatch reads the twin's arms, cplan_disp_face, and leaves the dispatcher the calls it lets by) */
-  if (tw < 0 && rs && c->nvcall_twins && id >= 0 && !(flags & CT_CAPTURE) && cplan_call_enforces_vis(c, id) &&
+  if (tw < 0 && rs && c->nvcall_twins && id >= 0 && !(flags & CT_CAPTURE) && ver_face_twinned(c, r, name) &&
+      cplan_call_enforces_vis(c, id) &&
       !(cplan_mm_hook_def(name, rs->is_cmethod) && nt_vis_enforce(c->nt, id)))
     tw = ver_face_opened(c, r, cls, rs->is_cmethod, name) ||
                  (rs->entry != ENTRY_NAMED && ver_face_boxed(c, id)) ? -1 : ver_face_twin_for(c, id, r, cls, name);

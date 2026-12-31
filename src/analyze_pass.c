@@ -1841,8 +1841,88 @@ int scope_tuple_elem_nodes(Compiler *c, int mi, const int **elems) {
   *elems = av;
   return an;
 }
+/* Is node id, in parentheses or not, what an if or a loop tests? */
+static int node_is_predicate(const NodeTable *nt, const int *par, int id) {
+  int pa = par[id];
+  while (pa >= 0 && (nt_kind(nt, pa) == NK_ParenthesesNode || nt_kind(nt, pa) == NK_StatementsNode)) { id = pa; pa = par[pa]; }
+  if (pa < 0) return 0;
+  NodeKind k = nt_kind(nt, pa);
+  return (k == NK_IfNode || k == NK_UnlessNode || k == NK_WhileNode || k == NK_UntilNode) &&
+         nt_ref(nt, pa, "predicate") == id;
+}
+/* Can nothing change or hand on the Array the local nm holds? Every read of
+   the name, in any scope, takes it apart, tests it or asks it for an element
+   or its length. A store (`pair[1] = "x"`), a second name, an argument or a
+   returned pair could put another kind of value where the status was. */
+static int local_pair_untouched(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  if (!par) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn || !sp_streq(rn, nm) || node_is_predicate(nt, par, r)) continue;
+    int pa = par[r], argc = 0;
+    if (pa < 0) return 0;
+    if (nt_kind(nt, pa) == NK_MultiWriteNode && nt_ref(nt, pa, "value") == r && oa_value_dropped(c, pa)) continue;
+    if (nt_kind(nt, pa) != NK_CallNode || nt_ref(nt, pa, "receiver") != r || nt_ref(nt, pa, "block") >= 0) return 0;
+    const char *mn = nt_str(nt, pa, "name");
+    nt_call_args(nt, pa, &argc);
+    if (!mn || !((argc == 1 && sp_streq(mn, "[]")) ||
+                 (argc == 0 && (sp_streq(mn, "first") || sp_streq(mn, "last") || sp_streq(mn, "length") ||
+                                sp_streq(mn, "size") || sp_streq(mn, "nil?") || sp_streq(mn, "!"))))) return 0;
+    if (an_user_defines_method(c, mn)) return 0;   /* a reopened Array's own */
+  }
+  return 1;
+}
+/* Is value the [pid, status] pair of Process.wait2 / waitpid2, the call
+   itself or a local that holds nothing else? 1 for the one that waits, 2 for
+   one with flags, which WNOHANG makes nil while the child runs; else 0. */
+static int wait_pair_value(Compiler *c, int value) {
+  const NodeTable *nt = c->nt;
+  value = nt_paren_single(nt, value);
+  if (value < 0) return 0;
+  if (nt_kind(nt, value) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, value, "name");
+    int sc = value < c->node_cap ? c->nscope[value] : -1, kind = 0;
+    LocalVar *lv = nm && sc >= 0 ? scope_local(&c->scopes[sc], nm) : NULL;
+    if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return 0;
+    /* (a proc or a define_method block writes it from a scope of its own) */
+    if (lv->is_cell || c->scopes[sc].has_env_child || c->scopes[sc].env_host > 0) return 0;
+    for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, nm) || w >= c->node_cap || c->nscope[w] != sc) continue;   /* a hash bucket's other names */
+      int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_paren_single(nt, nt_ref(nt, w, "value")) : -1;
+      int k = v >= 0 && nt_kind(nt, v) == NK_CallNode ? wait_pair_value(c, v) : 0;
+      /* (and the write hands the pair to nobody: `other = (pair = ...)`) */
+      const int *par = k ? nt_parents((NodeTable *)nt) : NULL;
+      if (!par || !(node_is_predicate(nt, par, w) || oa_value_dropped(c, w))) return 0;
+      if (k > kind) kind = k;
+    }
+    return kind && local_pair_untouched(c, nm) ? kind : 0;
+  }
+  if (nt_kind(nt, value) != NK_CallNode) return 0;
+  const char *mn = nt_str(nt, value, "name");
+  int recv = nt_ref(nt, value, "receiver"), argc = 0;
+  if (!mn || (!sp_streq(mn, "wait2") && !sp_streq(mn, "waitpid2")) || recv < 0 ||
+      !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  /* (a program's own Process.wait2 answers what it says) */
+  if (!rn || !sp_streq(rn, "Process") || an_user_defines_method(c, mn) ||
+      class_recv_user_cmethod(c, value, recv, mn) >= 0) return 0;
+  const int *av = nt_call_args(nt, value, &argc);
+  for (int i = 0; i < argc; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 0;
+  return argc <= 1 ? 1 : argc == 2 ? 2 : 0;
+}
 int multi_return_elem_types(Compiler *c, int value, TyKind *out, int max) {
   const int *av = NULL;
+  int wait = max >= 2 ? wait_pair_value(c, value) : 0;
+  if (wait) {
+    /* the pid of a wait that may answer nil is an Integer or nil: boxed. A
+       status slot has a nil of its own. */
+    out[0] = wait == 1 ? TY_INT : TY_POLY;
+    out[1] = TY_PROCESS_STATUS;
+    return 2;
+  }
   int an = multi_return_elem_nodes(c, value, &av);
   if (an == 0 || an > max) return 0;
   for (int i = 0; i < an; i++) {

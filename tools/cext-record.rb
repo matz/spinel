@@ -93,8 +93,11 @@ module CextRecord
   end
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
-               rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
-               rb_path2class rb_str_append rb_str_buf_append].freeze
+               rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
+               rb_path2class rb_str_append rb_str_buf_append
+               rb_to_symbol
+               rb_range_values
+               rb_ary_each].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
@@ -125,6 +128,7 @@ module CextRecord
     rb_ary_resize rb_ary_delete_at
     rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ary_plus rb_ary_concat rb_ary_replace
+    rb_ary_each rb_ary_includes
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
@@ -146,31 +150,33 @@ module CextRecord
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_range_new rb_range_values
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
     rb_id2name rb_include_module rb_integer_pack
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
     rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
-    rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
+    rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_freeze
     rb_check_frozen rb_error_frozen_object rb_error_frozen
     rb_obj_is_instance_of rb_obj_is_proc
-    rb_obj_frozen_p rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_obj_frozen_p rb_obj_id rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
     rb_str_strlen rb_str_length rb_str_offset
     rb_proc_new
-    rb_str_intern rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
+    rb_str_intern rb_str_locktmp rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
     rb_str_new_shared rb_str_new_static rb_str_subseq
     rb_str_inspect rb_str_dump
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
-    rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
+    rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror
+    rb_to_symbol
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_int2inum rb_uint2inum
     rb_Rational rb_complex_new
@@ -258,6 +264,18 @@ module CextRecord
         expected = t == "rb_funcall" ? 3 + arity : t == "rb_funcallv" ? 4 : 6
         raise Refusal, "#{t}: argument count does not match literal arity" unless args.length == expected
         arities << arity
+      when "rb_Integer"
+        names.concat(%w[respond_to? to_int to_str to_i])
+        arities.concat([0, 2])
+      when "rb_to_symbol"
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 2])
+      when "rb_range_values"
+        names.concat(%w[respond_to? begin end exclude_end?])
+        arities.concat([0, 1])
+      when "rb_ary_each"
+        names << "each"
+        arities << 0
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true

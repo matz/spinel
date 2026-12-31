@@ -14,7 +14,8 @@
 #define VIEW_MAX 256
 
 enum {
-  VK_CALLBACK = -29,
+  VK_CALLBACK = -30,
+  VK_REF = -29,
   VK_SN_HIDE = -28,
   VK_DEDIT_OPEN = -27,
   VK_PROC_PARAMS = -26,
@@ -629,6 +630,20 @@ int view_push_sn_hide(Compiler *c, int id) {
   return tok;
 }
 
+/* Override one hot ref field (arguments, block, body, ...) on node `id` for
+   one nested emission without mutating NodeTable storage, edits, or parent
+   maps. Unwound automatically on refusal via view_unwind. */
+int view_push_ref(Compiler *c, int id, const char *key, int child) {
+  int tok = view_open_node(c, VK_REF, id, -1, key);
+  view_stack[tok].saved = nt_ref_view_push((NodeTable *)c->nt, id, key, child);
+  return tok;
+}
+
+/* A Class-valued receiver known to name class ci for this emission (a
+   class-tag arm's value of one class); view_class_is reads it and marks
+   the entry with what the emitter answers from (ELAB_GAIN_*: the class's
+   methods, constants or class variables), which view_class_is_read
+   reports for the arm's guard. */
 int view_push_class_is(Compiler *c, int node, int ci) {
   int tok = view_open_node(c, VK_CLASS_IS, node, ci, NULL);
   view_stack[tok].val = 0;
@@ -841,6 +856,8 @@ static void view_close(int tok) {
     view_stack[tok].c->io_builtin_node = view_stack[tok].saved;
   } else if (view_stack[tok].kind == VK_SN_HIDE) {
     view_stack[tok].c->sn_hide_node = view_stack[tok].saved;
+  } else if (view_stack[tok].kind == VK_REF) {
+    nt_ref_view_pop((NodeTable *)view_stack[tok].c->nt, view_stack[tok].saved);
   } else if (view_stack[tok].kind == VK_BINDING) {
     BindingView *v = (BindingView *)view_stack[tok].pre;
     binding_view_restore(view_stack[tok].c, v);

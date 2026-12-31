@@ -5620,6 +5620,12 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
     buf_printf(b, "_t%d", trv);
     return 1;
   }
+  /* (a send of the name beside a top-level def of it is typed boxed, as either may answer) */
+  if (repr_of(c, id).kind == RK_BOXED) {
+    char rs[24]; snprintf(rs, sizeof rs, "_t%d", tres);
+    emit_boxed_text(c, rt, rs, b);
+    return 1;
+  }
   buf_printf(b, "_t%d", tres);
   return 1;
 }

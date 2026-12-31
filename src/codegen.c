@@ -8488,10 +8488,12 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
      address is taken, that carries a qualifier, that is declared more than
      once or in a form this scan does not read keeps its per-root macro --
      the two forms coexist, each self-contained.
+   - a pointer or String temporary's root below the top scope can be a slot
+     holding a copy of it (frame_ptr_convertible, frame_str_convertible).
    - a root at the function's top scope (`SP_GC_ROOT*(lv_x)` at brace depth
      1: the prologue's locals) becomes an entry in the frame's pointer array,
      in the root array's own encoding, so the mark path is the one it had.
-     A root nested any deeper is left alone: its variable dies with its
+     Any other root nested deeper is left alone: its variable dies with its
      block, and the cleanup pop is what keeps a loop from accumulating them.
 
    The frame is zeroed once at entry (a zero slot is INT 0), so a slot holds
@@ -8500,10 +8502,19 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
    before its setjmp, which was already below this function's entry. */
 int g_no_root_frame = 0;
 
-typedef struct { char name[24]; int rooted, decls, addr, bad, slot, pdecls, passign, chr; } FrameTemp;
+/* pdecls: declarations `T *_tN = v`; chr: one of them is a `char *`;
+   sdecls: how many are `const char *`; svals: how many of those values are a
+   Ruby String's bytes (frame_str_value) */
+typedef struct { char name[24]; int rooted, decls, addr, bad, slot, pdecls, passign, chr, sdecls, svals; } FrameTemp;
+/* The value v[t] is declared with, from i to its `;` at e */
+typedef struct { int t; size_t i, e; } FrameInit;
 /* v in first-seen order; h maps a name to its index in v (open addressing,
    -1 empty), so a lookup does not walk every temporary of the function */
-typedef struct { FrameTemp *v; int n, cap; int *h; int hcap; } FrameTemps;
+typedef struct {
+  FrameTemp *v; int n, cap; int *h; int hcap;
+  FrameInit *in; int nin, cin;   /* the `char *` declarations, in text order */
+  int nstr;                      /* the temporaries frame_str_convertible takes */
+} FrameTemps;
 
 static int frame_idch(char c) { return isalnum((unsigned char)c) || c == '_'; }
 /* `_t<digits>`: the emitters' temporary names. */
@@ -8592,6 +8603,107 @@ static size_t frame_preceded_by(const char *p, size_t i, size_t lo, const char *
   return i - n;
 }
 
+static size_t frame_next_code(const char *p, size_t q, size_t end);
+static size_t frame_prev_code(const char *p, size_t lo, size_t i);
+/* The `;` ending the initialiser at i, or (size_t)-1 where it is longer than
+   FRAME_INIT_SCAN: initialisers nest, and reading each whole would cost the
+   square of a long expression's length. Spaces and preprocessor lines do not
+   count, so the answer is the same with and without --no-line-map. */
+#define FRAME_INIT_SCAN 4096
+static size_t frame_init_end(const char *p, size_t i, size_t end) {
+  int d = 0;
+  size_t code = 0;
+  while (i < end && code < FRAME_INIT_SCAN) {
+    size_t s = frame_skip_noncode(p, i, end);
+    if (s != i) { if (p[i] != '#') code += s - i; i = s; continue; }
+    char x = p[i];
+    if (!isspace((unsigned char)x)) code++;
+    if (x == '(' || x == '{' || x == '[') d++;
+    else if (x == ')' || x == '}' || x == ']') { if (--d < 0) return (size_t)-1; }
+    else if (x == ';' && !d) return i;
+    i++;
+  }
+  return (size_t)-1;
+}
+/* The `)` matching the `(` at i, or end */
+static size_t frame_paren_close(const char *p, size_t i, size_t end) {
+  int d = 0;
+  while (i < end) {
+    size_t s = frame_skip_noncode(p, i, end);
+    if (s != i) { i = s; continue; }
+    if (p[i] == '(') d++;
+    else if (p[i] == ')' && --d == 0) return i;
+    i++;
+  }
+  return end;
+}
+/* Is the C expression at i..end certain to be the bytes of a Ruby String, or
+   NULL: the answer of a runtime function that has no other, a String
+   literal's bytes, or a temporary declared with such a value and never
+   changed? A slot that outlives the temporary it copies (a statement
+   expression's: it is cleared where the expression next opens, not where it
+   closes) may hold only those. The slot's own mark keeps a String's bytes
+   for as long as it names them, through a growth that retires them too, and
+   a literal's are static; C memory of any other kind may be gone by the next
+   mark, which reads the byte before it. Anything unread here answers no,
+   which costs a root's push and pop. */
+static int frame_str_value(const char *p, size_t i, size_t end, FrameTemps *ts) {
+  static const char *const fns[] = {
+    "sp_strbuf_read", "sp_strbuf_read_own", "sp_String_cstr", "sp_String_cstr_nil",
+    "sp_str_plus", "sp_str_plus_lit", "sp_str_concat", "sp_str_concat3", "sp_str_concat4", "sp_str_concat_arr",
+    "sp_str_strip", "sp_str_downcase", "sp_str_upcase", "sp_str_repeat", "sp_str_dup", "sp_str_alloc_raw",
+    "sp_int_to_s", "sp_StrArray_join", "sp_PolyArray_join",
+    "sp_poly_unbox_s", "sp_poly_recv_s", "sp_poly_arg_str_chk", "sp_poly_arg_str_or_null", NULL };
+  static const char *const casts[] = { "(char *)", "(const char *)", NULL };
+  for (;;) {
+    i = frame_next_code(p, i, end);
+    end = frame_prev_code(p, i, end);
+    if (i >= end) return 0;
+    if (p[i] == '(') {
+      size_t cast = 0;
+      for (int k = 0; casts[k] && !cast; k++) {
+        size_t cn = strlen(casts[k]);
+        if (end - i > cn && !strncmp(p + i, casts[k], cn)) cast = cn;
+      }
+      if (cast) { i += cast; continue; }
+      if (frame_paren_close(p, i, end) != end - 1) return 0;
+      i = frame_next_code(p, i + 1, end - 1);
+      end = frame_prev_code(p, i, end - 1);
+      if (i >= end || p[i] != '{') continue;
+      /* a statement expression: the value of its last statement */
+      if (p[end - 1] != '}') return 0;
+      i++;
+      end = frame_prev_code(p, i, end - 1);
+      if (end == i || p[end - 1] != ';') return 0;
+      end--;
+      int d = 0;
+      for (size_t q = i; q < end; ) {
+        size_t s = frame_skip_noncode(p, q, end);
+        if (s != q) { q = s; continue; }
+        char x = p[q++];
+        if (x == '(' || x == '{' || x == '[') d++;
+        else if (x == ')' || x == '}' || x == ']') d--;
+        if (!d && (x == ';' || x == '}')) i = q;
+      }
+      continue;
+    }
+    size_t k = i;
+    while (k < end && frame_idch(p[k])) k++;
+    size_t n = k - i;
+    if (k == end) {
+      if (n == 4 && !strncmp(p + i, "NULL", 4)) return 1;
+      const FrameTemp *t = frame_temp_len(p + i, n) == n ? frame_temp(ts, p + i, n, 0) : NULL;
+      return t && t->pdecls >= 1 && t->svals == t->pdecls && !t->passign && !t->addr && !t->bad && !t->rooted && !t->decls;
+    }
+    if (n > 5 && !strncmp(p + i, "_fzl_", 5)) return end - k == 2 && p[k] == '.' && p[k + 1] == 'd';
+    if (p[k] != '(' || frame_paren_close(p, k, end) != end - 1) return 0;
+    if (n == 15 && !strncmp(p + i, "sp_str_or_empty", 15)) { i = k + 1; end--; continue; }
+    for (int f = 0; fns[f]; f++) if (strlen(fns[f]) == n && !strncmp(p + i, fns[f], n)) return 1;
+    return 0;
+  }
+}
+
+static int frame_str_convertible(const FrameTemp *t);
 /* First scan: every temporary that is rooted, how it is declared and whether
    its address is taken. */
 static void frame_collect(const char *p, size_t beg, size_t end, FrameTemps *ts) {
@@ -8657,7 +8769,15 @@ static void frame_collect(const char *p, size_t beg, size_t end, FrameTemps *ts)
           while (w > beg && frame_idch(p[w-1])) w--;
           if (star && asg && w < s && p[a] == '=' && !(s - w == 6 && !strncmp(p + w, "return", 6))) {
             t->pdecls++;
-            if (s - w == 4 && !strncmp(p + w, "char", 4)) t->chr = 1;
+            if (s - w == 4 && !strncmp(p + w, "char", 4)) {
+              t->chr = 1;
+              if (frame_preceded_by(p, w, beg, "const")) t->sdecls++;
+              size_t e = frame_init_end(p, a + 1, end);
+              if (e != (size_t)-1) {
+                SP_VEC_ENSURE(ts->in, ts->cin, ts->nin + 1, 64);
+                ts->in[ts->nin++] = (FrameInit){ (int)(t - ts->v), a + 1, e };
+              }
+            }
           }
           else if (asg || (q >= beg + 2 && (p[q-1] == '+' || p[q-1] == '-') && p[q-2] == p[q-1])) t->passign++;
         }
@@ -8666,15 +8786,28 @@ static void frame_collect(const char *p, size_t beg, size_t end, FrameTemps *ts)
     }
     i = k;
   }
+  /* (once every store is seen; a value that names a temporary asks that
+     one's, whose declaration comes before it) */
+  for (int q = 0; q < ts->nin; q++)
+    if (frame_str_value(p, ts->in[q].i, ts->in[q].e, ts)) ts->v[ts->in[q].t].svals++;
+  for (int q = 0; q < ts->n; q++) if (frame_str_convertible(&ts->v[q])) ts->nstr++;
 }
 /* A pointer temporary whose root (`SP_GC_ROOT(_tN);`, below the
    function's top scope) can be a frame slot holding a copy of it: declared
    with its value, never stored to again and its address never taken, so
    the copy names what the variable does for as long as the variable's
    scope lasts. Not a String (`char *`), which its root marks by its own
-   tag, and not a temporary the scan above saw as an sp_RbVal. */
+   tag (frame_str_convertible), and not a temporary the scan above saw as an
+   sp_RbVal. */
 static int frame_ptr_convertible(const FrameTemp *t) {
   return t && t->pdecls >= 1 && !t->passign && !t->addr && !t->bad && !t->chr && !t->rooted && !t->decls;
+}
+/* The same for a String temporary, `const char *` in every declaration (the
+   type SP_GC_ROOT reads the string tag from; SP_GC_ROOT_STR names it), whose
+   slot marks it through sp_mark_string (SP_GC_SLOT_STR). Whether the slot may
+   outlive its scope is frame_str_value's to say. */
+static int frame_str_convertible(const FrameTemp *t) {
+  return t && t->sdecls >= 1 && t->sdecls == t->pdecls && !t->passign && !t->addr && !t->bad && !t->rooted && !t->decls;
 }
 static int frame_convertible(FrameTemp *t) {
   return t && t->rooted > 0 && t->decls == 1 && !t->addr && !t->bad;
@@ -8925,7 +9058,17 @@ enum { GC_NO_FRAME, GC_FRAME, GC_FRAME_WITH_CONTEXT };
    `&&` or `||`), whose push and pop it saves on
    every pass. A function whose frame grows keeps its other roots
    (ptr_slots 3), and one whose frame grows with no such loop slot keeps
-   them all. (gc_frame_base_peak: dry run that answers base_peak.) */
+   them all. (gc_frame_base_peak: dry run that answers base_peak.)
+   A String temporary's root goes further, as a text-heavy function is mostly
+   those, and each push is C the compiler expands and pops on every exit. It
+   grows the frame too where its scope runs on every call, whose push and pop
+   cost more than the slot's zeroing, and, in a function with
+   FRAME_STR_MANY of them or more, by one slot past base_peak on the paths
+   that may not run: a slot serves every such root of its depth in turn.
+   Where Strings grew the frame its size is known (ptr_slots 4 counts it),
+   and a last pass (5) gives any root a slot below that size: the frame is
+   zeroed to it already. */
+#define FRAME_STR_MANY 8
 /* Dry-run peak slot count for convertible sp_RbVal temporaries alone (base_peak),
    without allocating or formatting a rewrite buffer. Resets ts->v[*].slot = -1. */
 static int gc_frame_base_peak(const char *p, size_t ins, size_t end, FrameTemps *ts) {
@@ -8980,14 +9123,16 @@ static int gc_frame_base_peak(const char *p, size_t ins, size_t end, FrameTemps 
   for (int ti = 0; ti < ts->n; ti++) ts->v[ti].slot = -1;
   return peak;
 }
+/* fill: the slots a pointer's or String's root may take whatever its scope
+   (base_peak, or the grown size in the last pass) */
 static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *site, int context, int ptr_slots,
-                                FrameTemps *ts, int base_peak) {
+                                FrameTemps *ts, int base_peak, int fill) {
   const char *p = b->p;
   size_t end = b->len;
   for (int ti = 0; ti < ts->n; ti++) ts->v[ti].slot = -1;
 
   Buf nb; memset(&nb, 0, sizeof nb);
-  int depth = 1, wm = 0, peak = 0, np = 0, nptr = 0, nval = 0, nloop = 0;
+  int depth = 1, wm = 0, peak = 0, np = 0, nptr = 0, nval = 0, ngrow = 0, nstrgrow = 0;
   int saved[FRAME_DEPTH_MAX];
   /* a pointer slot is cleared where its scope closes, so it names nothing
      past the scope its root covered: a pass through a loop does not keep
@@ -9094,11 +9239,16 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
       /* a pointer temporary's root below the top scope: a slot of the
          frame holds a copy of it until the scope closes, where the root
          was a push and a pop at every pass through the scope */
-      size_t ptl = n == 10 ? frame_temp_len(p + m, end - m) : 0;
-      int take = (ptr_slots == 1 || ptr_slots == 3) && depth > 1 && depth < FRAME_DEPTH_MAX && ptl && m + ptl + 1 < end &&
-                 p[m + ptl] == ')' && p[m + ptl + 1] == ';' &&
-                 (inloop[depth] || (ptr_slots == 1 && wm < base_peak)) &&
-                 frame_ptr_convertible(frame_temp(ts, p + m, ptl, 0));
+      size_t ptl = n == 10 || n == 14 ? frame_temp_len(p + m, end - m) : 0;
+      int take = ptr_slots && depth > 1 && depth < FRAME_DEPTH_MAX && ptl && m + ptl + 1 < end &&
+                 p[m + ptl] == ')' && p[m + ptl + 1] == ';';
+      const FrameTemp *pt = take ? frame_temp(ts, p + m, ptl, 0) : NULL;
+      int str = frame_str_convertible(pt) && (!sexpr[depth] || pt->svals == pt->pdecls);
+      /* (grow: worth a slot the frame lacks) */
+      int grow = take && (inloop[depth] ||
+                          (str && (every[depth] || (ts->nstr >= FRAME_STR_MANY && wm < base_peak + 1))));
+      take = take && (grow || ((ptr_slots == 1 || ptr_slots == 5) && wm < fill)) &&
+             (str || (n == 10 && frame_ptr_convertible(pt)));
       if (take && guarded[depth]) take = 0;
       if (take && !sexpr[depth]) {
         if (!jknown[depth]) { jlast[depth] = frame_scope_last_jump(p, ins, open_src[depth] + 1, end); jknown[depth] = 1; }
@@ -9107,12 +9257,12 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
       if (take) {
         GCF_FLUSH(i);
         nptr++;
-        if (inloop[depth]) nloop++;
+        if (grow) { ngrow++; if (str && !inloop[depth]) nstrgrow++; }
         int slot = wm++;
         if (wm > peak) peak = wm;
         if (npslot == cpslot) { cpslot = cpslot ? cpslot * 2 : 16; pslot = sp_xrealloc(pslot, (size_t)cpslot * 2 * sizeof(int)); }
         pslot[2 * npslot] = depth; pslot[2 * npslot + 1] = slot; npslot++;
-        buf_printf(&nb, "_gcf.v[%d] = SP_GC_SLOT_PTR(", slot);
+        buf_printf(&nb, "_gcf.v[%d] = SP_GC_SLOT_%s(", slot, str ? "STR" : "PTR");
         buf_putn(&nb, p + m, ptl);
         buf_puts(&nb, ");");
         i = m + ptl + 2; raw = i; continue;
@@ -9157,7 +9307,7 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
       i = k; raw = i; continue;
     }
     /* (a loop's body to come; a block's closing break/continue) */
-    if ((ptr_slots == 1 || ptr_slots == 3) && depth < FRAME_DEPTH_MAX) {
+    if (ptr_slots && depth < FRAME_DEPTH_MAX) {
       int isdo = n == 2 && !strncmp(p + i, "do", 2);
       if ((n == 3 && !strncmp(p + i, "for", 3)) || (n == 5 && !strncmp(p + i, "while", 5)) || isdo) {
         size_t q = frame_body_open(p, i, k, end);
@@ -9174,15 +9324,18 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
     i = k;
   }
   free(pslot);
-  if (nptr && !nval && !np) { free(nb.p); return gc_frame_build_inner(c, b, ins, site, context, 0, ts, base_peak); }
-  if (nptr && peak > base_peak && (ptr_slots == 1 || !nloop)) { free(nb.p); return gc_frame_build_inner(c, b, ins, site, context, nloop ? 3 : 0, ts, base_peak); }
+  int retry = -1, size = base_peak;
+  if (nptr && !nval && !np) retry = 0;
+  else if (ptr_slots == 4) { retry = 5; size = peak; }
+  else if (nptr && peak > fill && (ptr_slots == 1 || ptr_slots == 5)) retry = !ngrow ? 0 : nstrgrow && ptr_slots == 1 ? 4 : 3;
+  if (retry >= 0) { free(nb.p); return gc_frame_build_inner(c, b, ins, site, context, retry, ts, base_peak, size); }
   if (peak == 0 && np == 0) { free(nb.p); return 0; }
   GCF_FLUSH(end);
 #undef GCF_FLUSH
   if (!decide_fn("root-frame", site, NULL)) { free(nb.p); return 0; }
   if (context && !decide_fn("root-context", site, NULL)) {
     free(nb.p);
-    return gc_frame_build_inner(c, b, ins, site, 0, ptr_slots, ts, base_peak);
+    return gc_frame_build_inner(c, b, ins, site, 0, ptr_slots, ts, base_peak, fill);
   }
   /* b is the whole program's text so far, the function its tail: the
      frame replaces the tail in place, not by copying the program */
@@ -9205,10 +9358,10 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
   frame_collect(p, ins, end, &ts);
   int any = 0;
   for (int i = 0; i < ts.n; i++) if (frame_convertible(&ts.v[i])) { any = 1; break; }
-  if (!any && !text_has_code(p, ins, end, "SP_GC_ROOT")) { free(ts.v); free(ts.h); return 0; }
+  if (!any && !text_has_code(p, ins, end, "SP_GC_ROOT")) { free(ts.v); free(ts.h); free(ts.in); return 0; }
   int base_peak = any ? gc_frame_base_peak(p, ins, end, &ts) : 0;
-  int r = gc_frame_build_inner(c, b, ins, site, context, 1, &ts, base_peak);
-  free(ts.v); free(ts.h);
+  int r = gc_frame_build_inner(c, b, ins, site, context, 1, &ts, base_peak, base_peak);
+  free(ts.v); free(ts.h); free(ts.in);
   return r;
 }
 static void gc_frame_build(Compiler *c, Buf *b, size_t ins, const char *site) {
@@ -21397,7 +21550,6 @@ static int super_plan_mi(Compiler *c, int id) {
    Returns 1 if the expansion was emitted, 0 if it should fall through to a
    regular function call (parent doesn't yield, has early return, etc.). */
 int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
-  if (g_plan_check) ucall_emitted(id);
   Scope *s = comp_scope_of(c, id);
   if (s->class_id < 0 || !s->name) return 0;
   const Scope *st = comp_super_site(c, s);
@@ -21472,7 +21624,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
 
   /* --plan-check: the super is spliced from mi */
-  if (g_plan_check) ucall_observe(c, id, mi, shadow ? s->class_id : defcls, 0);
+  if (g_plan_check) { ucall_emitted(id); ucall_observe(c, id, mi, shadow ? s->class_id : defcls, 0); }
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
@@ -28014,6 +28166,8 @@ typedef struct EmitUnitState {
   /* the call being emitted past its read through ENV (emit_call_env_box_read): a refusal in a call inside that one
      left the inner call's id, and the outer call was read through ENV again without end */
   int env_skip;
+  /* --plan-check: non-probe ucall_emitted log mark, rolled back on abandoned units/statements */
+  int ucemit_mark;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -28025,6 +28179,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
   s->env_skip = env_read_skip_mark();
+  s->ucemit_mark = ucall_emitted_mark();
   s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
@@ -28041,6 +28196,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
   env_read_skip_reset(s->env_skip);
+  ucall_emitted_rollback(s->ucemit_mark);
   cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;

@@ -206,6 +206,7 @@ int view_push_proc_params(Compiler *c, int block, int pn);
 int view_proc_params(const Compiler *c, int block);
 int view_push_dedit_open(Compiler *c, int id);
 int view_push_sn_hide(Compiler *c, int id);
+int view_push_ref(Compiler *c, int id, const char *key, int child);
 
 int view_push_class_is(Compiler *c, int node, int ci);
 int view_class_is(Compiler *c, int node, unsigned reads);

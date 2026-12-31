@@ -45630,6 +45630,13 @@ int desugar_enum_walk_calls(Compiler *c) {
        dispatch, before either a boxed split or a direct walk. */
     if ((rt == TY_ENUMERATOR || rt == TY_POLY) &&
         an_enum_reopen_serves(c, id, TY_ENUMERATOR, nt_str(nt, id, "name"))) continue;
+    /* The indexed Array map emitter already reads each element at yield
+       time. Keep the chain intact so inference can type the result. */
+    if (stepped && rt == TY_ENUMERATOR && is_map_alias(r->name) &&
+        nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
+      int arr = an_indexed_each_source(nt, recv);
+      if (arr >= 0 && ty_is_array(infer_type(c, arr))) continue;
+    }
     int zip0 = sp_streq(r->name, "zip") && an == 0;
     if (zip0) {
       hn = enum_walk_zip_none_helper(c, id, recv, rt);

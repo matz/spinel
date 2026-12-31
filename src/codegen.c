@@ -757,10 +757,12 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
                    c->scopes[mi_c].ret_obj_may_nil;
   /* (#to_str's boxed answer is checked as #to_int's is: a String, or
      CRuby's TypeError naming the class and what it gave, sp_obj_to_str_answer) */
-  char str_tail[300];
+  char str_tail[300], int_head[48];
   const char *tail = ")";
+  /* (#to_int's: an Integer, a Float not being cut to one as an argument is) */
+  snprintf(int_head, sizeof int_head, "sp_obj_to_int_answer(%d, ", ty_is_object(t) ? ty_object_class(t) : -1);
   if (mi_c >= 0 && c->scopes[mi_c].ret == TY_POLY)
-    unbox = sp_streq(conv, "to_int") ? "sp_poly_arg_int_chk("
+    unbox = sp_streq(conv, "to_int") ? int_head
           : sp_streq(conv, "to_str") ? "sp_obj_to_str_answer("
           : sp_streq(conv, "to_f") ? "sp_obj_to_f_answer("
           : NULL;  /* #to_path is wrapped by its own site, not here */

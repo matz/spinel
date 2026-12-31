@@ -13653,17 +13653,24 @@ int emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb) 
 static void emit_proc_rest_bind(Compiler *c, Scope *bs, const char *name, int arity, Buf *pb) {
   LocalVar *lv = scope_local(bs, name);
   int lift = repr_local_may_hold_string(c, lv);
-  buf_printf(pb, "    sp_PolyArray *lv_%s = sp_PolyArray_new_cap(_sp_ps - %d - _sp_ot); SP_GC_ROOT(lv_%s);\n",
-             name, arity, name);
+  /* A block also emitted inline can have a boxed rest slot. Gather the
+     arguments into an Array first, then bind the representation read by
+     the body and captured by its cell. */
+  int boxed = lv && repr_of_slot(c, lv).kind == RK_BOXED;
+  const char *dst = boxed ? "rest" : "lv";
+  buf_printf(pb, "    sp_PolyArray *%s_%s = sp_PolyArray_new_cap(_sp_ps - %d - _sp_ot); SP_GC_ROOT(%s_%s);\n",
+             dst, name, arity, dst, name);
   /* (every argument the call passed, past the channel's slots too) */
   buf_printf(pb, "    { sp_int __k = %d + _sp_ot, __hi = _sp_ps;\n", arity);
   if (lift) {
     buf_puts(pb, "      sp_RbVal _sp_rest_value = sp_box_nil(); SP_GC_ROOT_RBVAL(_sp_rest_value);\n"
                  "      for (; __k < __hi; __k++) { _sp_rest_value = sp_proc_arg(__k);\n");
-    buf_printf(pb, "        sp_PolyArray_push(lv_%s, _sp_rest_value); } }\n", name);
+    buf_printf(pb, "        sp_PolyArray_push(%s_%s, _sp_rest_value); } }\n", dst, name);
   }
   else
-    buf_printf(pb, "      for (; __k < __hi; __k++) sp_PolyArray_push(lv_%s, sp_proc_arg(__k)); }\n", name);
+    buf_printf(pb, "      for (; __k < __hi; __k++) sp_PolyArray_push(%s_%s, sp_proc_arg(__k)); }\n", dst, name);
+  if (boxed)
+    buf_printf(pb, "    sp_RbVal lv_%s = sp_box_poly_array(rest_%s); SP_GC_ROOT_RBVAL(lv_%s);\n", name, name, name);
 }
 static int emit_proc_poly_arg(Compiler *c, LocalVar *lv, const char *name, int k, Buf *pb) {
   char ref[48];

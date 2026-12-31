@@ -1,7 +1,7 @@
 # A block parameter over a list whose names the program spells is one of
 # them, however the list is made: the call that makes it, and the other side
 # of a Hash that holds built strings, make no name computed. A Proc takes no
-# send of a computed name, so each of these was refused.
+# send of a computed name: one that only might be is read as a spelled one.
 def over(o, names) = names.each { |n| p o.send(n) }
 def pairs(o, h) = h.each { |n, label| puts label; p o.send(n) }
 
@@ -26,3 +26,23 @@ pairs(three, { call: "c#{x}", arity: "r" })
 h = {}
 h[:call] = "s#{x}"
 h.each_pair { |n, label| puts label; p three.send(n) }
+
+# Strings the program builds beside the names, not as one of them.
+suffix = "elt".reverse
+names = [:call, :arity]
+names[%w[id title].index("ti#{suffix}")] = :call
+names.each { |n| p three.send(n) }
+[[:call, "pair#{x}"]].each { |n, label| puts label; p three.send(n) }
+[:call].map { |n| puts "visit #{n}"; :arity }.each { |n| p three.send(n) }
+["drop#{x}"].map { :call }.each { |n| p three.send(n) }
+
+class Sender
+  def route(o, names) = names.each { |n| p o.send(n) }
+end
+
+class Counter
+  def route(o, names) = names.length
+end
+
+Sender.new.route(three, [:call])
+p Counter.new.route(three, ["source#{x}"])

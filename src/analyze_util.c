@@ -10187,15 +10187,23 @@ static int node_is_container_read(const NodeTable *nt, int n) {
    Only a computed name is rejected, so it fails loudly at build time rather than
    silently raising the wrong NoMethodError for a method the arms never built. */
 
+/* The to_sym and intern calls that build a name: any; one of anything but a literal; or of anything but a literal or
+   a local, as the element a map's block takes */
+typedef enum { CONV_ANY, CONV_VALUE, CONV_CALL } ConvBuilds;
+static int conv_builds(const NodeTable *nt, int call, ConvBuilds conv) {
+  int r = nt_ref(nt, call, "receiver");
+  NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+  return conv == CONV_ANY || (rk != NK_NONE && !nt_is_str_or_sym_kind(rk) && (conv == CONV_VALUE || rk != NK_LocalVariableReadNode));
+}
 /* Does subtree n build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
-static int subtree_builds_name_at(const NodeTable *nt, int n, int depth, int conv) {
+static int subtree_builds_name_at(const NodeTable *nt, int n, int depth, ConvBuilds conv) {
   if (n < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_InterpolatedSymbolNode || k == NK_InterpolatedStringNode) return 1;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
-    if (conv && cn && (is_symbol_conversion(cn))) return 1;
+    if (cn && is_symbol_conversion(cn) && conv_builds(nt, n, conv)) return 1;
     /* a String joined onto another value (`s + "="`, `s << "x"`): a name no literal spells. Two literals joined
        (`"ki" + "nd"`) are one, which the send's literals take (desugar_dynamic_send) */
     if (cn && (sp_streq(cn, "+") || sp_streq(cn, "<<") || sp_streq(cn, "concat"))) {
@@ -10210,7 +10218,7 @@ static int subtree_builds_name_at(const NodeTable *nt, int n, int depth, int con
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name_at(nt, _ch, depth + 1, conv)) return 1; }
   return 0;
 }
-static int subtree_builds_name(const NodeTable *nt, int n, int depth) { return subtree_builds_name_at(nt, n, depth, 1); }
+static int subtree_builds_name(const NodeTable *nt, int n, int depth) { return subtree_builds_name_at(nt, n, depth, CONV_ANY); }
 /* Does node x name the same container as receiver r: a local of the same
    scope, an ivar of the same class, a constant of the same name? */
 static int container_same(Compiler *c, int r, int x) {
@@ -10750,7 +10758,7 @@ static int list_stores_built(Compiler *c, int r, ListSide side) {
       const int *av = nt_call_args(nt, s, &an);
       for (int a = 0; a < an; a++) {
         if (i < 2 && an == 2 && side != LS_ALL && (a == 0) != (side == LS_KEYS)) continue;
-        if (subtree_builds_name_at(nt, av[a], 0, 0)) return 1;
+        if (subtree_builds_name_at(nt, av[a], 0, CONV_VALUE)) return 1;
       }
     }
   return 0;
@@ -10783,7 +10791,7 @@ static int list_param_holds_built(Compiler *c, int r, ListSide side, int depth) 
 static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
   static const char *const maps[] = { "map", "collect", "flat_map", "collect_concat", "filter_map", "to_h", NULL };
   const NodeTable *nt = c->nt;
-  if (n < 0 || depth > 24) return 0;
+  if (n < 0 || depth > 400) return 0;   /* (each variable is walked once: this bounds the stack alone) */
   NodeKind k = nt_kind(nt, n);
   const char *nm = nt_str(nt, n, "name");
   int en = 0;
@@ -10794,13 +10802,20 @@ static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
   }
   case NK_InterpolatedStringNode:   /* (the text a `split` cuts) */
     return 1;
+  case NK_StatementsNode: {
+    const int *b = nt_arr(nt, n, "body", &en);
+    return en > 0 && list_holds_built(c, b[en - 1], side, depth + 1);
+  }
+  case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+    return list_holds_built(c, nt_ref(nt, n, "statements"), side, depth + 1) ||
+           (k != NK_ElseNode && list_holds_built(c, nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause"), side, depth + 1));
   case NK_OrNode: case NK_AndNode:
     return list_holds_built(c, nt_ref(nt, n, "left"), side, depth + 1) || list_holds_built(c, nt_ref(nt, n, "right"), side, depth + 1);
   case NK_ArrayNode: {
     const int *el = nt_arr(nt, n, "elements", &en);
     for (int i = 0; i < en; i++)
       if (nt_kind(nt, el[i]) == NK_SplatNode ? list_holds_built(c, nt_ref(nt, el[i], "expression"), LS_ALL, depth + 1)
-                                             : subtree_builds_name_at(nt, el[i], 0, 0)) return 1;
+                                             : subtree_builds_name_at(nt, el[i], 0, CONV_VALUE)) return 1;
     return 0;
   }
   case NK_HashNode: case NK_KeywordHashNode: {
@@ -10810,8 +10825,8 @@ static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
         if (list_holds_built(c, nt_ref(nt, el[i], "value"), side, depth + 1)) return 1;
         continue;
       }
-      if (side != LS_VALUES && subtree_builds_name_at(nt, nt_ref(nt, el[i], "key"), 0, 0)) return 1;
-      if (side != LS_KEYS && subtree_builds_name_at(nt, nt_ref(nt, el[i], "value"), 0, 0)) return 1;
+      if (side != LS_VALUES && subtree_builds_name_at(nt, nt_ref(nt, el[i], "key"), 0, CONV_VALUE)) return 1;
+      if (side != LS_KEYS && subtree_builds_name_at(nt, nt_ref(nt, el[i], "value"), 0, CONV_VALUE)) return 1;
     }
     return 0;
   }
@@ -10848,7 +10863,7 @@ static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
   case NK_CallNode: {
     int r = nt_ref(nt, n, "receiver"), b = nt_ref(nt, n, "block"), an = 0;
     if (r < 0 || !nm) return 0;
-    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && str_in(nm, maps) && subtree_builds_name_at(nt, b, 0, 0)) return 1;
+    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && str_in(nm, maps) && subtree_builds_name_at(nt, b, 0, CONV_CALL)) return 1;
     const int *av = nt_call_args(nt, n, &an);
     if (an == 1 && (sp_streq(nm, "+") || sp_streq(nm, "|")) && list_holds_built(c, av[0], side, depth + 1)) return 1;
     if (sp_streq(nm, "keys")) side = LS_KEYS;
@@ -10862,13 +10877,15 @@ static int list_holds_built(Compiler *c, int n, ListSide side, int depth) {
 }
 /* Is the pos-th of the npos values call hands its block out of a list seen to hold built names? */
 static int block_list_side_holds_built(Compiler *c, int call, int pos, int npos, int depth) {
-  static const char *const whole[] = { "inject", "reduce", "each_slice", "each_cons", "each_with_object", "with_object", NULL };
+  static const char *const pairs[] = { "each", "each_pair", "map", "collect", "flat_map", "filter_map", "select", "filter",
+                                       "reject", "find", "detect", "find_all", "partition", "any?", "all?", "none?", "count",
+                                       "sum", "to_h", "sort_by", "min_by", "max_by", "group_by", "delete_if", "keep_if", NULL };
   const char *nm = nt_str(c->nt, call, "name");
   if (!nm) return 0;
-  int indexed = sp_streq(nm, "each_with_index") || sp_streq(nm, "with_index");
-  if (indexed && pos > 0) return 0;
+  if (pos > 0 && (sp_streq(nm, "each_with_index") || sp_streq(nm, "with_index"))) return 0;
+  /* (an iterator of the program's own may hand its block's two parameters anything) */
   ListSide side = sp_streq(nm, "each_key") ? LS_KEYS : sp_streq(nm, "each_value") ? LS_VALUES
-                : npos < 2 || indexed || str_in(nm, whole) ? LS_ALL : pos == 0 ? LS_KEYS : LS_VALUES;
+                : npos != 2 || !str_in(nm, pairs) ? LS_ALL : pos == 0 ? LS_KEYS : LS_VALUES;
   return list_holds_built(c, nt_ref(c->nt, call, "receiver"), side, depth);
 }
 static int block_list_holds_built(Compiler *c, int call, int pos, int npos) {
@@ -10920,7 +10937,9 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     /* a parameter no statement of the method rebinds: the names its callers hand it */
     if (first_w < 0) {
       int pos = 0, npos = 0, site = block_param_call(c, node, vn, &pos, &npos);
-      if (site >= 0) return block_list_holds_built(c, site, pos, npos) ? VO_STOP_1 : VO_STOP_0;
+      /* (an element of the list: where the receiver has no arms for a computed name, it is read as one the program
+         spells, dsend_slice_as_element) */
+      if (site >= 0) return !c->send_lists_read && block_list_holds_built(c, site, pos, npos) ? VO_STOP_1 : VO_STOP_0;
       return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
     }
     VoFrame fr;
@@ -11093,10 +11112,11 @@ int an_send_name_is_computed(Compiler *c, int arg) {
 /* ...asked for the name of send `id`, which may be read as an element of a
    table (dsend_slice_as_element). */
 int an_send_computes_name(Compiler *c, int id, int arg) {
-  int held = c->send_slices_read;
-  if (nt_int(c->nt, id, "dsend_slice_element", 0)) c->send_slices_read = 1;
+  int held = c->send_slices_read, held_lists = c->send_lists_read;
+  if (nt_int(c->nt, id, "dsend_slice_element", 0)) c->send_slices_read = c->send_lists_read = 1;
   int r = an_send_name_is_computed(c, arg);
   c->send_slices_read = held;
+  c->send_lists_read = held_lists;
   return r;
 }
 

@@ -55,6 +55,22 @@ Handed.new.pairs(filled)
 Handed.new.pairs("#{wid}th": 5)
 Handed.new(["#{wid}th"]).held
 
+Handed.new.list(wid.empty? ? [] : ["#{wid}th"])
+Handed.new.list([wid.sub("d", "dth").to_sym])
+
+# An iterator of the program's own may hand a value first.
+class Hash
+  def each_swapped
+    each { |k, v| yield v, k }
+  end
+end
+
+class Handed
+  def swapped(h) = h.each_swapped { |name, k| send(name, k) }
+end
+
+Handed.new.swapped({ 6 => "#{wid}th" })
+
 # A list of literals, as before.
 class Spelled
   def left(k) = p(["l", k])

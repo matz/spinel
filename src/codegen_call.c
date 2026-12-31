@@ -5603,7 +5603,7 @@ static void emit_dsend_miss_args(Compiler *c, int call, const int *av, int ac, B
 
 static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b);
 /* The NoMethodError of a computed send whose lookup fails, naming its arguments (NoMethodError#args) where they are
-   plain positionals, each boxed once in order; else the operands that act or raise (emit_dsend_miss_args) and the
+   plain positionals or gathered from a splat; else the operands that act or raise (emit_dsend_miss_args) and the
    error with no list. trv holds the boxed receiver. With kernel, Kernel's too-few check between them. */
 static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, int t, int trv, int args, int kernel, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -5613,6 +5613,17 @@ static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, 
   if (plain) {
     g_tmp += ac;
     for (int k = 0; k < ac; k++) emit_root_boxed_node(c, av[k], t0 + k, " ", b);
+  }
+  else if (args && ac > 0 && nt_argv_has(nt, av, ac, NT_ARG_SPLAT) &&
+           !nt_argv_has(nt, av, ac, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+    /* Forwarders (including aliases of send) carry their positionals
+       as a splat. Gather once, including any nonempty keyword hash. */
+    int ta = ++g_tmp;
+    emit_gather_call_args(c, av, ac, ta, b);
+    if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
+    buf_printf(b, "sp_raise_nomethod(sp_send_miss_msg_args(_t%d, _t%d, %d, _t%d->len, _t%d->data)); ",
+               t, trv, !nt_name_is(nt, call, SYM_PUBLIC_SEND), ta, ta);
+    return;
   }
   else if (args) emit_dsend_miss_args(c, call, av, ac, b);
   if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);

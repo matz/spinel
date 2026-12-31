@@ -26837,6 +26837,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (!name) return NULL;
   if (is_raise_alias(name) && nt_int(nt, id, "class_new_capture", 0) && cplan_reachable(c, id))
     return "Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md";
+  if (is_raise_alias(name) && nt_int(nt, id, "cond_alias_rebind", 0) && cplan_reachable_or_proc_form(c, id))
+    return "a conditional alias whose predicate may rebind the source method is not supported";
   if (is_raise_alias(name) && nt_int(nt, id, "cond_def_override", 0) && cplan_reachable_or_proc_form(c, id))
     return cond_def_override_why(0);
   int pq = is_method_presence_query(name);

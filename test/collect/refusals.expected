@@ -3070,6 +3070,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/cond_include_module_brings_math.rb [promote] rc=1
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_alias_predicate_rebind.rb [default] rc=1
+spinel: test/reject/conditional_alias_predicate_rebind.rb:11: a conditional alias whose predicate may rebind the source method is not supported
+spinel: 1 refusal, nothing written
+== test/reject/conditional_alias_predicate_rebind.rb [promote] rc=1
+spinel: test/reject/conditional_alias_predicate_rebind.rb:11: a conditional alias whose predicate may rebind the source method is not supported
+spinel: 1 refusal, nothing written
 == test/reject/conditional_extend_brings_extend.rb [default] rc=1
 spinel: test/reject/conditional_extend_brings_extend.rb:5: unsupported call: node N (CallNode `extend`) recv=ConstantReadNode/ty48 argc=2 arg0ty48
 spinel: 1 refusal, nothing written

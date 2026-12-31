@@ -20907,10 +20907,6 @@ static int dsend_rewrite_splat_name(NodeTable *nt, DsendSite *st) {
   nt_node_set_str(nt, nmcall, "name", "[]");
   nt_node_set_ref(nt, nmcall, "arguments", a0n);
   int sargs = nt_new_node(nt, "ArgumentsNode"); if (sargs < 0) return 0;
-  nt_node_set_arr(nt, sargs, "arguments", &nmcall, 1);
-  nt_node_set_ref(nt, st->id, "arguments", sargs);
-  nt_node_set_int(nt, st->id, "dsend_splat_name", 1);
-
   int r1 = nt_clone_subtree(nt, st->splat_src); if (r1 < 0) return 0;
   int i1 = nt_new_node(nt, "IntegerNode"); if (i1 < 0) return 0;
   nt_node_set_int(nt, i1, "value", 1);
@@ -20924,6 +20920,14 @@ static int dsend_rewrite_splat_name(NodeTable *nt, DsendSite *st) {
   nt_node_set_ref(nt, sp, "expression", drop);
   st->rest[0] = sp; st->nrest = 1;
   if (st->splat_kwh >= 0) st->rest[st->nrest++] = st->splat_kwh;
+  /* The missing arm needs the same operands as the named arms. Keep
+     its nodes separate so later argument rewrites stay arm-local. */
+  int args[3] = { nmcall };
+  for (int i = 0; i < st->nrest; i++)
+    if ((args[i + 1] = nt_clone_subtree(nt, st->rest[i])) < 0) return 0;
+  nt_node_set_arr(nt, sargs, "arguments", args, st->nrest + 1);
+  nt_node_set_ref(nt, st->id, "arguments", sargs);
+  nt_node_set_int(nt, st->id, "dsend_splat_name", 1);
   return 1;
 }
 
@@ -40847,10 +40851,11 @@ static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, con
   return d >= 0 && !cdef_reads_assigned_const(nt, d) ? d : (d >= 0 ? -2 : -1);
 }
 static int vwa_taken(const NodeTable *nt, const char *w, int *taken);
+enum { CDEF_ALIAS_MAY_REBIND = -3 };
 /* A plain alias immediately after its source snapshots that def.
    A conditional alias in the next statement sees the same body.
    Leave the first alias and any later redefinitions in place. */
-static int cdef_alias_chain_source(const NodeTable *nt, const CondDef *v, int j, int old, const CondDef *a, const char *dest, int *hooks) {
+static int cdef_alias_chain_source(Compiler *c, const NodeTable *nt, const CondDef *v, int j, int old, const CondDef *a, const char *dest, int *hooks) {
   const char *name = cdef_lit(nt, old);
   if (!name || !j || v[j].cm || v[j].cls < 0 || v[j].cond || nt_kind(nt, v[j].al) != NK_AliasMethodNode ||
       is_implicitly_private_name(name) || !cdef_aliases_plain(nt)) return -2;
@@ -40861,9 +40866,13 @@ static int cdef_alias_chain_source(const NodeTable *nt, const CondDef *v, int j,
   static const NodeKind stateful[] = { NK_RegularExpressionNode, NK_InterpolatedRegularExpressionNode, NK_FlipFlopNode };
   if (nt_subtree_has_any_kind(nt, src->def, stateful, 3)) return -2;
   int n = 0;
+  int pred = nt_ref(nt, a->top, "predicate");
   nt_arr(nt, a->st, "body", &n);
   if (n != 1 || nt_ref(nt, a->top, "statements") != a->st || !cdef_modifier_branch(nt, a->st) ||
-      cdef_changes_methods(nt, nt_ref(nt, a->top, "predicate"))) return -2;
+      cdef_changes_methods(nt, pred)) return -2;
+  /* A send alias is still an ordinary call here. Its later forwarding
+     can pass arguments to a skipped alias or observe the cloned body. */
+  if (an_aliases_name(c, "send", "__send__") || an_aliases_name(c, "public_send", NULL)) return -2;
   const int *stmts = nt_arr(nt, src->st, "body", &n);
   for (int i = 1; i + 1 < n; i++) {
     if (stmts[i] != v[j].al || stmts[i - 1] != src->def || stmts[i + 1] != a->top) continue;
@@ -40872,12 +40881,16 @@ static int cdef_alias_chain_source(const NodeTable *nt, const CondDef *v, int j,
     if (*hooks < 0) {
       *hooks = 0;
       for (int r = 0; r < nt_nroots(nt) && !*hooks; r++)
-        *hooks = cdef_may_bind(nt, nt_root(nt, r), "method_missing", 1, 0) ||
-                 cdef_may_bind(nt, nt_root(nt, r), "respond_to_missing?", 1, 0);
+        *hooks = cdef_may_bind(nt, nt_root(nt, r), "method_missing", 1, 1) ||
+                 cdef_may_bind(nt, nt_root(nt, r), "respond_to_missing?", 1, 1);
     }
     if (*hooks) return -2;
     NT_FOREACH_KIND(nt, NK_CallNode, q) {
       const char *nm = nt_str(nt, q, "name");
+      /* The predicate runs before the alias snapshots its source.
+         A call into the program could rebind it outside this subtree. */
+      if ((is_send_family(nm) || an_user_method_kinds(c, nm)) && nt_subtree_contains(nt, pred, q))
+        return CDEF_ALIAS_MAY_REBIND;
       /* The missing arm of a zero-parameter dispatcher cannot
          preserve arguments passed to a skipped alias. */
       if (sp_streq(nm, dest) && nt_ref(nt, q, "arguments") >= 0) return -2;
@@ -40923,7 +40936,13 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, const CondDef *v, 
         /* A generated dispatcher would change the class expression's value.
            A builtin reopening may refuse the corresponding conditional def. */
         d = v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && an_node_dropped(c, v[i].cls)
-              ? cdef_alias_chain_source(nt, v, j, jod, &v[i], nn, &hooks) : -2;
+              ? cdef_alias_chain_source(c, nt, v, j, jod, &v[i], nn, &hooks) : -2;
+        if (d == CDEF_ALIAS_MAY_REBIND) {
+          /* Leaving the alias unlowered loses it even if the branch runs. */
+          cdef_refuse(nt, a, "cond_alias_rebind");
+          made = 1;
+          d = -2;
+        }
         dj = j;
       }
       /* (a begin the walk does not enter, one with a rescue or an ensure that can change a method, `begin;

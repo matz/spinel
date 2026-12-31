@@ -24639,6 +24639,11 @@ int cplan_template_self_yields(Compiler *c, int id) {
   MethodLookup aml = { .def_class = -1 };
   if (call_target(c, id, cid, name, 0, &aml) >= 0 || aml.kind != ML_NONE || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   if (bare_builtin_ahead(c, id, cid, name)) return 0;
+  /* (a method every object has, Kernel's or the program's own of Object, answers on self's own class, or is undefined
+     there: those calls have their switch) */
+  if (cplan_undefined(c, cid, 0, name)) return 0;
+  BareKind own = cplan_bare_arm(c, id, cid).kind;
+  if (own == BA_CLASS || own == BA_TOP || own == BA_ROW || own == BA_BUILTIN) return 0;
   const int *ds = comp_descendants(c, cid, &nd);
   int below = 0;
   for (int i = 0; i < nd; i++) {

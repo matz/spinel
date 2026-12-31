@@ -6952,9 +6952,39 @@ const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
+/* Is the call `id` made on an Integer, by the is_a? around it: `x.m` alone in
+   the branch `x.is_a?(Integer)` picks? Nothing runs between the test and the
+   call's receiver, so no other value of x reaches it. */
+static int pc_recv_guarded_integer(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const int *par = comp_parent_map(c);
+  int n = par[id], pn = 0;
+  if (n < 0 || nt_kind(nt, n) != NK_StatementsNode) return 0;
+  nt_arr(nt, n, "body", &pn);
+  int iff = par[n];
+  if (pn != 1 || iff < 0 || nt_kind(nt, iff) != NK_IfNode || nt_ref(nt, iff, "statements") != n) return 0;
+  int pred = nt_ref(nt, iff, "predicate");
+  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "block") >= 0) return 0;
+  const char *q = nt_str(nt, pred, "name"), *v = nt_str(nt, recv, "name");
+  int pr = nt_ref(nt, pred, "receiver"), an = 0;
+  const int *av = nt_call_args(nt, pred, &an);
+  if (!q || !v || !is_kind_query(q) || an != 1 || pr < 0 || nt_kind(nt, pr) != NK_LocalVariableReadNode ||
+      !sp_streq(nt_str(nt, pr, "name"), v) || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) return 0;
+  const char *k = const_node_builtin_name(c, av[0]);
+  return k && sp_streq(k, "Integer") && !an_user_defines_or_reads(c, "is_a?") &&
+         !an_user_defines_or_reads(c, "kind_of?") && !an_user_defines_or_reads(c, "instance_of?");
+}
+/* May an Integer answer by class k: not by a class of the program's own, which has no Integer under it */
+static int pc_class_may_answer_integer(Compiler *c, int k) {
+  return !comp_class_in_namespace(c, k) &&
+         (is_builtin_class_name(c->classes[k].name) || is_builtin_module_name(c->classes[k].name) || is_builtin_reopen(c->classes[k].name));
+}
+
 /* The candidates of `name` for the call `id`: comp_poly_candidates less the
-   classes the call's receiver never holds (cls_fact_excludes, #8530), in the
-   same order. Every place that counts, types, binds or emits a boxed call's
+   classes the call's receiver never holds (cls_fact_excludes, #8530, and the
+   program's own where is_a?(Integer) guards to_i), in the same order.
+   Every place that counts, types, binds or emits a boxed call's
    arms asks through here, so they agree on the arms. Memoized per (name,
    receiver set) under comp_poly_candidates' stamps; a receiver with no fact
    answers the full list itself. */
@@ -6963,17 +6993,21 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
   const PolyCand *p = comp_poly_candidates(c, name, &npc);
   int recv = id >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
   int fi = cls_fact_idx(c, recv);
-  if (fi <= 0) { *n = npc; return p; }
+  /* Under promote an Integer can outgrow the word. Keep its boxed dispatch. */
+  int guarded = npc && !g_promote_mode && sp_streq(name, "to_i") && pc_recv_guarded_integer(c, id, recv);
+  if (fi <= 0 && !guarded) { *n = npc; return p; }
+  if (fi < 0) fi = 0;
+  int key = guarded ? -1 - fi : fi;   /* (a guarded call's list is its own) */
   struct pc_entry *e = NULL;
   int memo = sm_frozen && !mv_n;
   if (memo) {
     (void)pc_memo(c, name);   /* the stamps: a stale table is cleared with pc_tab's */
-    unsigned b = (sp_strhash(name) * 31u + (unsigned)fi) % PC_BUCKETS;
+    unsigned b = (sp_strhash(name) * 31u + (unsigned)key) % PC_BUCKETS;
     for (e = pf_tab[b]; e; e = e->next)
-      if (!e->sg && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
+      if (!e->sg && e->fi == key && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
     e = sp_xcalloc(1, sizeof *e);
     e->name = sp_xstrdup(name);
-    e->fi = fi;
+    e->fi = key;
     e->next = pf_tab[b]; pf_tab[b] = e;
   }
   else {
@@ -6983,7 +7017,7 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
   e->cands = npc ? sp_xmalloc(sizeof *e->cands * (size_t)npc) : NULL;
   e->n = 0;
   for (int i = 0; i < npc; i++)
-    if (!cls_fact_excludes(c, recv, p[i].cls)) e->cands[e->n++] = p[i];
+    if (!cls_fact_excludes(c, recv, p[i].cls) && (!guarded || pc_class_may_answer_integer(c, p[i].cls))) e->cands[e->n++] = p[i];
   *n = e->n; return e->cands;
 }
 

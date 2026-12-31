@@ -41364,7 +41364,9 @@ int elab_root_private_word_before(Compiler *c, int id, const char *name, int may
       if (v->kind != LR_VIS || v->vis != SP_VIS_PRIVATE || v->node == id ||
           v->unplaced || v->body || v->absent || v->cut || v->gate)
         continue;
-      if (!may && (v->may || elab_point_may(c, v->node) || elab_point_partial(c, v->node))) continue;
+      /* A rescued body can run in part even when the record proves this
+         particular visibility word ran before any possible exit. */
+      if (!may && (v->may || elab_point_may(c, v->node) || lr_applied(c, h, v) != 1)) continue;
       if (elab_order(c, v->node, id) == PROG_BEFORE) return 1;
     }
   }

@@ -16,10 +16,19 @@ rescue NoMethodError => e
 end
 
 # 1. Numeric#dup / String#dup stay public when Object makes :dup private; Plain.new.dup raises
-class Object
-  private :dup
+# A rescue makes the body partial. Only the first word is reached.
+begin
+  class Object
+    private :dup
+  end
+  raise NameError
+  class Object
+    private :freeze
+  end
+rescue NameError
 end
 class Plain; end
+p [:skipped_word, try_call { Plain.new.freeze.frozen? }]
 p [:int_dup, 1.dup]
 p [:flt_dup, 1.5.dup]
 p [:str_dup, "hi".dup]

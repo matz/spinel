@@ -1,3 +1,4 @@
+[:skipped_word, true]
 [:int_dup, 1]
 [:flt_dup, 1.5]
 [:str_dup, "hi"]

@@ -445,6 +445,7 @@ VALUE rb_str_tmp_new(long n) { (void)n;DENIED("rb_str_tmp_new"); }
 VALUE rb_str_buf_new(long n) { (void)n;DENIED("rb_str_buf_new"); }
 void rb_category_warn(rb_warning_category_t c,const char *s,...) { (void)c;(void)s;DENIED("rb_category_warn"); }
 void rb_category_warning(rb_warning_category_t c,const char *s,...) { (void)c;(void)s;DENIED("rb_category_warning"); }
+void rb_p(VALUE v) { (void)v;DENIED("rb_p"); }
 void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
 VALUE rb_str_to_interned_str(VALUE v) { (void)v;DENIED("rb_str_to_interned_str"); }

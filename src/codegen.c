@@ -14520,8 +14520,11 @@ static void emit_proc_create_expr(Compiler *c, const ProcEmitPlan *pl, const cha
     if (!stp_name) stp_name = nt_str(nt, pl->literal, "stp_name");
   }
   if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
-  /* (a split call's block that reads no self: bound to any receiver, -3) */
-  int own_free = pl->receiver.own_proc && !pl->receiver.rself;
+  /* A split block or a builder block that reads no self can run on
+     either receiver. The runtime marks these procs with -3. */
+  int own_free = !pl->receiver.rself && (pl->receiver.own_proc ||
+      (pl->receiver.ie_mark < 0 && !pl->receiver.cap_self && !pl->receiver.ie_rb &&
+       nt_int(nt, create, "ie_rself_mm", 0)));
   int wrap_ie = pl->receiver.ie_mark >= 0 || pl->receiver.rself || own_free;
   if (wrap_ie) buf_puts(b, "({ sp_Proc *_pie = ");
   /* the maker's self, for #binding.receiver (proc_binding_selves): boxed

@@ -37268,12 +37268,25 @@ int block_param_used_up(Compiler *c, int blk, const char *nm, int value) {
   return reads == used;
 }
 
-/* A fetch key of type `kt` whose block's parameter may be boxed: the type
-   is known and can hold neither a String nor a Symbol. A nil counts only
-   as the literal; a local that is nil so far may yet be typed a String. */
-static int fetch_key_boxes(const NodeTable *nt, int key, TyKind kt) {
-  return kt != TY_UNKNOWN && kt != TY_POLY && kt != TY_STRING && kt != TY_SYMBOL &&
-         (kt != TY_NIL || nt_kind(nt, key) == NK_NilNode);
+/* A fetch block may box a key that cannot become a String or a Symbol.
+   A local inferred nil this round may still change type. Accept it only
+   when every write to its slot (including captured writes) is literal nil. */
+static int fetch_key_boxes(Compiler *c, int key, TyKind kt) {
+  const NodeTable *nt = c->nt;
+  if (kt != TY_NIL) return kt != TY_UNKNOWN && kt != TY_POLY && kt != TY_STRING && kt != TY_SYMBOL;
+  if (nt_kind(nt, key) == NK_NilNode) return 1;
+  if (nt_kind(nt, key) != NK_LocalVariableReadNode) return 0;
+  Scope *sc = comp_scope_of(c, key);
+  LocalVar *lv = sc ? scope_local_node(nt, sc, key) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param) return 0;
+  int saw = 0;
+  for (int w = comp_lvw_first(c, lv->name); w >= 0; w = comp_lvw_next(c, w)) {
+    Scope *ws = comp_scope_of(c, w);
+    if (!ws || scope_local_node(nt, ws, w) != lv) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_kind(nt, nt_ref(nt, w, "value")) != NK_NilNode) return 0;
+    saw = 1;
+  }
+  return saw;
 }
 
 /* The local of the fetch block `blk`'s parameter `p0`, or NULL, as
@@ -37323,7 +37336,7 @@ static void fetch_blocks_list(Compiler *c) {
     int lit = kk == NK_IntegerNode || kk == NK_FloatNode || kk == NK_StringNode || kk == NK_SymbolNode ||
               kk == NK_NilNode || kk == NK_TrueNode || kk == NK_FalseNode;
     TyKind kt = lit ? infer_type(c, fav[0]) : TY_UNKNOWN;
-    if (lit && fetch_key_boxes(nt, fav[0], kt)) continue;
+    if (lit && fetch_key_boxes(c, fav[0], kt)) continue;
     SP_VEC_ENSURE(ap->fblk.v, ap->fblk.cap, ap->fblk.n + 1, 16);
     FetchBlk *f = &ap->fblk.v[ap->fblk.n++];
     f->key = fav[0]; f->blk = blk; f->kt = kt; f->p0 = p0;
@@ -37347,7 +37360,7 @@ static int fetch_params_may_box(Compiler *c) {
     TyKind kt = f->kt != TY_UNKNOWN ? f->kt : infer_type(c, f->key);
     LocalVar *lv = fetch_param_local(c, f->blk, f->p0);
     TyKind st = lv ? lv->type : TY_UNKNOWN;
-    if (!fetch_key_boxes(nt, f->key, kt) && st != TY_POLY &&
+    if (!fetch_key_boxes(c, f->key, kt) && st != TY_POLY &&
         !(st == kt && (kt == TY_STRING || kt == TY_SYMBOL))) return 0;
   }
   return 1;
@@ -37438,7 +37451,7 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
     if (fp && !ty_is_untyped(fp->type)) {
       int fac; const int *fav = nt_call_args(nt, id, &fac);
       TyKind fkt = fac > 0 ? infer_type(c, fav[0]) : TY_UNKNOWN;
-      if (fac > 0 && fetch_key_boxes(nt, fav[0], fkt) &&
+      if (fac > 0 && fetch_key_boxes(c, fav[0], fkt) &&
           fkt != fp->type && fetch_params_may_box(c) && lv_widen(fp, TY_POLY)) changed = 1;
     }
   }

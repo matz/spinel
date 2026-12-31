@@ -456,13 +456,13 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
    name with its dot, `&.` or `::`; it finds the node of the raise through
    RubyVM. The walker has the node: the landing (fx_bt_land) notes the node
    of the innermost frame on the exception, in its ivar table under a name
-   with no @, which no program reads and which goes with the exception;
-   clone and dup copy it. */
+   that the lists of the table leave out (sp_bivar_marker_p) and that goes
+   with the exception; clone and dup copy it. */
 
 static sp_sym fx_mark_key(void) {
   static sp_sym key;
   static int made;
-  if (!made) { key = sp_sym_intern("fx.raise_node"); made = 1; }
+  if (!made) { key = sp_bivar_marker_of(sp_sym_intern("fx.raise_node")); made = 1; }
   return key;
 }
 
@@ -489,25 +489,6 @@ static const pm_node_t *fx_mark_node(const sp_Exception *e) {
   sp_RbVal v = t && sp_SymPolyHash_has_key(t, fx_mark_key()) ? sp_SymPolyHash_get(t, fx_mark_key()) : sp_box_nil();
   sp_ivtbl_tables_unlock();
   return v.tag == SP_TAG_INT ? (const pm_node_t *)(intptr_t)v.v.i : NULL;
-}
-
-static void fx_mark_copy(const sp_Exception *from, sp_Exception *to) {
-  const pm_node_t *n = fx_mark_node(from);
-  if (n) fx_mark_note(to, n);
-}
-
-/* The mark and the ivars of the exception from go to its copy to. */
-static void fx_exc_copy_state(sp_RbVal from, sp_RbVal to) {
-  SP_GC_ROOT_RBVAL(from);
-  SP_GC_ROOT_RBVAL(to);
-  fx_mark_copy((const sp_Exception *)from.v.p, (sp_Exception *)to.v.p);
-  sp_RbVal names = fx_send(from, "instance_variables", 0, NULL);
-  SP_GC_ROOT_RBVAL(names);
-  for (sp_int i = 0; i < sp_poly_length(names); i++) {
-    sp_RbVal args[2] = { sp_poly_arr_get(names, i), sp_box_nil() };
-    args[1] = fx_send(from, "instance_variable_get", 1, args);
-    fx_send(to, "instance_variable_set", 2, args);
-  }
 }
 
 /* The name that the node n reads, for the search of the node of the error:
@@ -786,7 +767,7 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal c = fx_exc_box(name[0] == 'c' ? sp_exc_clone(e) : sp_exc_dup(e));
     SP_GC_ROOT_RBVAL(c);
-    fx_exc_copy_state(r, c);
+    sp_bivar_copy(r, c);   /* (the mark too; a frozen copy takes them) */
     *out = c;
     return 1;
   }
@@ -905,12 +886,7 @@ static void (*fx_exc_copy_kernel)(void *, void *);
 
 static void fx_exc_copy_hook(void *from, void *to) {
   if (fx_exc_copy_kernel) fx_exc_copy_kernel(from, to);
-  FX_HOOKED({
-    if (fx_exc_has_holder(from))
-      fx_exc_copy_state(fx_exc_box((sp_Exception *)from), fx_exc_box((sp_Exception *)to));
-    else
-      fx_mark_copy((const sp_Exception *)from, (sp_Exception *)to);
-  });
+  FX_HOOKED(sp_bivar_copy(fx_exc_box((sp_Exception *)from), fx_exc_box((sp_Exception *)to)));
 }
 
 static void fx_exc_hooks(void) {

@@ -188,7 +188,8 @@ static void dsn_memo_free(Compiler *c) {
 /* Everything Compiler.dsn holds, at the compiler's end */
 void dsn_free(Compiler *c) {
   dsn_memo_free(c);
-  anh_free(&c->dsn.lits);
+  anh_free(&c->dsn.lits); anh_free(&c->dsn.handed);
+  free(c->dsn.by_name); free(c->dsn.by_param);
 }
 /* The distinct names of the program's instance methods -- a named scope in
    a class, or a top-level def, that is not a class method -- in the order
@@ -1385,6 +1386,53 @@ void enum_send_copy_take_own(NodeTable *nt, int call) {
   enum_send_copy_take(nt, call);
 }
 
+/* The send id, whose dn arms are these, is lowered again: they are put by for it to take, but not nm's own (made
+   with no block where the name now comes with one) nor a method_missing's */
+void dsend_arms_again(NodeTable *nt, int id, const int *arms, int dn, const char *nm) {
+  int *keep = sp_xmalloc(sizeof(int) * (size_t)dn), nk = 0;
+  for (int i = 0; i < dn; i++) {
+    const char *an = nt_str(nt, arms[i], "dyn_name");
+    if (nt_pass_flag(nt, arms[i], NT_PF_DSEND_MM) || (nm && an && sp_streq(an, nm))) continue;
+    keep[nk++] = arms[i];
+  }
+  nt_node_set_arr(nt, id, "dyn_send_old_arms", keep, nk);
+  free(keep);
+  nt_node_set_arr(nt, id, "dyn_send_arms", NULL, 0);
+  nt_pass_flag_clear(nt, id, NT_PF_DYN_SEND_COMPLETE);
+}
+/* What dsend_called_unseen asks of the whole program, read once a pass: the names a literal or a super hands on, and
+   the sends and Methods by a name that is no literal. */
+static void dsn_unseen_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  anh_free(&c->dsn.handed); memset(&c->dsn.handed, 0, sizeof c->dsn.handed);
+  c->dsn.nby_name = 0;
+  c->dsn.foreign = (g_ext_classes && *g_ext_classes) || c->n_cext_extensions > 0;
+  for (int i = 0; i < c->n_native_funcs && !c->dsn.foreign; i++) c->dsn.foreign = c->native_funcs[i].runtime_ret;
+  static const NodeKind lit[] = { NK_SymbolNode, NK_StringNode }, sup[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int k = 0; k < 2; k++) {
+    NT_FOREACH_KIND(nt, lit[k], id) {
+      const char *v = nt_str(nt, id, k ? "content" : "value");
+      if (v && !anh_has(&c->dsn.handed, v)) anh_add(&c->dsn.handed, v);
+    }
+    NT_FOREACH_KIND(nt, sup[k], id) {
+      const Scope *ss = comp_scope_of(c, id);
+      if (ss && ss->name && !anh_has(&c->dsn.handed, ss->name)) anh_add(&c->dsn.handed, ss->name);
+    }
+  }
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && is_local_reflection(cn)) {   /* (a binding may write the method's parameters) */
+      const Scope *ss = comp_scope_of(c, id);
+      if (ss && ss->name && !anh_has(&c->dsn.handed, ss->name)) anh_add(&c->dsn.handed, ss->name);
+    }
+    if (!cn || !(is_send_family(cn) || sp_streq(cn, "method") || sp_streq(cn, "public_method") ||
+                 sp_streq(cn, "instance_method") || sp_streq(cn, "public_instance_method"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
+    SP_VEC_ENSURE(c->dsn.by_name, c->dsn.by_name_cap, c->dsn.nby_name + 1, 16);
+    c->dsn.by_name[c->dsn.nby_name++] = id;
+  }
+}
 /* Is there a call named `name` other than the arms a send by a run-time name made? */
 static int dsend_calls_written(Compiler *c, const char *name) {
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
@@ -1593,6 +1641,7 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
     }
     anh_free(&listed); anh_free(&listed_w);
   }
+  dsn_unseen_build(c);
   anh_free(&cand_set);
   int any_computed = 0;
   for (int id = 0; id < n0 && !any_computed; id++) {
@@ -2099,8 +2148,10 @@ static int desugar_send_class_recv(Compiler *c) {
   }
   return changed;
 }
+static void dsend_param_names_again(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
   int changed = dsend_drop_vis_block(c);
+  dsend_param_names_again(c);
   changed |= desugar_send_class_recv(c);
   changed |= desugar_nested_sends(c);
   dsn_memo_begin(c);
@@ -3182,6 +3233,97 @@ static int dsend_has_pending_site(Compiler *c, const NodeTable *nt, int n0, int 
   return 0;
 }
 
+/* May a call by a name the program does not write as a call's reach method owner: a literal that spells it (a send, a
+   Method, an alias, a list of names), a call the run time, a C extension or a script makes, a super, or a send of a
+   computed name to an object that may answer it? */
+static int dsend_called_unseen(Compiler *c, const Scope *owner) {
+  const NodeTable *nt = c->nt;
+  const char *m = owner->name;
+  if (c->dsn.foreign || anh_has(&c->dsn.lits, m) || anh_has(&c->dsn.handed, m) || bop_runtime_callback(m) ||
+      builtin_core_method_name(m) || core_class_value_name_any(m)) return 1;
+  for (int i = 0; i < c->dsn.nby_name; i++) {
+    int id = c->dsn.by_name[i], an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    unsigned waits = c->send_name_waits;
+    int computed = an > 0 && an_send_name_is_computed(c, av[0]);
+    if (!computed && waits != c->send_name_waits) return 1;   /* (not known yet) */
+    if (!computed || !dsend_may_spell(c, av[0], m, 0)) continue;
+    /* (self's own names: the method is no method of self's class, nor of one below it) */
+    int r = nt_ref(nt, id, "receiver");
+    const Scope *ss = r < 0 || nt_kind(nt, r) == NK_SelfNode ? comp_scope_of(c, id) : NULL;
+    if (!ss || !ss->name || ss->class_id < 0 || ss->is_cmethod || !is_send_family(nt_str(nt, id, "name")) ||
+        comp_class_is_module(c, &c->classes[ss->class_id]) || dsend_self_may_define(c, id, m)) return 1;
+  }
+  return 0;
+}
+/* The names a method's parameter arg can hold, where every call that reaches the method is one the program writes and
+   hands it a literal: `_read_data(io, :gets)` beside `_read_data(io, :read, n)`, whose `io.__send__(method, *rest)`
+   had an arm of each name the program spells. */
+static int dsend_param_names(Compiler *c, int arg, char ***names, int *n) {
+  const NodeTable *nt = c->nt;
+  *names = NULL; *n = 0;
+  const char *vn = arg >= 0 && nt_kind(nt, arg) == NK_LocalVariableReadNode ? nt_str(nt, arg, "name") : NULL;
+  int si = vn ? c->nscope[arg] : -1;
+  if (si < 0 || si >= c->nscopes) return 0;
+  const Scope *sc = &c->scopes[si];
+  if (!sc->name || sc->def_node < 0 || sc->shadow || strchr(sc->name, '#') || !strncmp(sc->name, "__", 2) ||
+      is_initialize_name(sc->name)) return 0;
+  int ps = nt_ref(nt, sc->def_node, "parameters"), nr = 0, pi = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  while (pi < nr && !(nt_kind(nt, req[pi]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, req[pi], "name"), vn))) pi++;
+  if (pi >= nr) return 0;
+  int body = nt_ref(nt, sc->def_node, "body"), cap = 0, ok = 1;
+  if (subtree_writes_var(c, body, vn, VW_LOCAL) || an_subtree_param_named(nt, body, vn)) return 0;
+  ANameHash seen; memset(&seen, 0, sizeof seen);
+  for (int id = an_calls_named_first(c, sc->name); ok && id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), sc->name)) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int k = 0; ok && k <= pi && k < an; k++) ok = !nt_is_nonpos_arg_kind(nt_kind(nt, av[k]));
+    if (!ok || an <= pi) continue;   /* (too few raise at the call) */
+    /* (a Symbol: the method may change a String it is handed) */
+    const char *v = nt_kind(nt, av[pi]) == NK_SymbolNode ? nt_str(nt, av[pi], "value") : NULL;
+    ok = v && *v && dsend_method_name_shaped(v) && !lr_name_makes_code(v);
+    if (ok) dsend_add_name(names, n, &cap, &seen, v);
+  }
+  anh_free(&seen);
+  if (ok && *n && !dsend_called_unseen(c, sc)) return 1;
+  dsend_free_names(*names, *n);
+  *names = NULL; *n = 0;
+  return 0;
+}
+/* ...for the send id, noted for dsend_param_names_again */
+static int dsend_param_names_of(Compiler *c, int id, int arg, char ***names, int *n) {
+  if (!dsend_param_names(c, arg, names, n)) return 0;
+  int at = 0;
+  while (at < c->dsn.nby_param && c->dsn.by_param[at].id != id) at++;
+  if (at == c->dsn.nby_param) {
+    SP_VEC_ENSURE(c->dsn.by_param, c->dsn.by_param_cap, at + 1, 8);
+    c->dsn.nby_param++;
+  }
+  c->dsn.by_param[at].id = id; c->dsn.by_param[at].n = *n;
+  return 1;
+}
+/* A body left out of the analysis till a call reached it (an_reach_park) may hand one of those methods another name,
+   or reach it another way: once some were taken back in, a send whose names are more now is lowered again. */
+static void dsend_param_names_again(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int woken = an_reach_woken();
+  if (woken == c->dsn.woken) return;
+  c->dsn.woken = woken;
+  if (!c->dsn.nby_param) return;
+  dsn_unseen_build(c);
+  for (int i = 0; i < c->dsn.nby_param; i++) {
+    int id = c->dsn.by_param[i].id, an = 0, dn = 0, n = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    const int *arms = nt_arr(nt, id, "dyn_send_arms", &dn);
+    char **names = NULL;
+    if (an < 1 || dn < 1) continue;
+    int same = dsend_param_names(c, dsend_name_local(c, av[0]), &names, &n) && n == c->dsn.by_param[i].n;
+    dsend_free_names(names, n);
+    if (!same) dsend_arms_again(nt, id, arms, dn, NULL);
+  }
+}
+
 typedef struct {
   int id, recv, splat_src, splat_kwh;
   const char *nm;
@@ -3216,7 +3358,8 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
   st->use = lits; st->nuse = nlit;
   int nl = dsend_name_local(c, arg0);
   if (dsend_local_names(c, nl, &st->own, &st->nown) ||
-      (mm_blocks->known = dsend_mm_param_names(c, nl, &st->own, &st->nown, mm_blocks))) {
+      (mm_blocks->known = dsend_mm_param_names(c, nl, &st->own, &st->nown, mm_blocks)) ||
+      dsend_param_names_of(c, st->id, nl, &st->own, &st->nown)) {
     if (st->fwd_name && !cls_fact_unbounded(c, st->recv)) {
       ANameHash held_names = {0};
       for (int k = 0; k < c->nclasses; k++) {

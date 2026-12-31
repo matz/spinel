@@ -31,6 +31,7 @@ extern const char *const object_methods[];
 extern const char *const object_ivar_reflections[];
 int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc);
 int dsend_poly_builtin_classes(Compiler *c, const char **out, int cap);
+void dsend_arms_again(NodeTable *nt, int id, const int *arms, int dn, const char *nm);
 int dsend_writer_has_class_mm(Compiler *c, int id, int recv);
 int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name);
 void dtb_mm_name(Compiler *c, int mi, const char *nm);

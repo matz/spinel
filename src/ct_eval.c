@@ -1260,6 +1260,15 @@ static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken
   h->shared = any_shared && mv_holds_mutable(h->mv);   /* (as a literal Hash: ct_eval) */
   return 1;
 }
+/* *d: the hidden local that holds expression node's value, written where the call stands */
+static void ct_hidden_value(CtEnv *e, int node, CtVal *d) {
+  memset(d, 0, sizeof *d);
+  d->k = CT_CODE;
+  CtFx *f = ct_fx(e, CT_FX_CODE, node);
+  f->block = node;
+  f->cls = d->tmp = ++e->ntmp;
+  f->in_def = 1;
+}
 /* The value of a parameter's default, or of a local's write. A class by name (`type = String`) is one the run does not
    know: a hidden local's, as an argument's (ct_arg_value), written where the call stands if the name reads the same
    class there. */
@@ -1267,13 +1276,20 @@ static int ct_default_value(const NodeTable *nt, CtEnv *e, int node, CtVal *d) {
   if (!ct_eval(nt, e, node, d)) return 0;
   if (d->k == CT_VALUE) return 1;
   if (!e->more || d->k != CT_CONST || nt_kind(nt, node) != NK_ConstantReadNode) return 0;
-  memset(d, 0, sizeof *d);
-  d->k = CT_CODE;
-  CtFx *f = ct_fx(e, CT_FX_CODE, node);
-  f->block = node;
-  f->cls = d->tmp = ++e->ntmp;
-  f->in_def = 1;
+  ct_hidden_value(e, node, d);
   return 1;
+}
+/* Is node an expression only the run time answers, which reads nothing of the frame or of self: `rand`, `rand(6)`,
+   `ENV["HOME"]`? */
+int ct_run_value(const NodeTable *nt, int node) {
+  int n = 0, r = nt_kind(nt, node) == NK_CallNode ? nt_ref(nt, node, "receiver") : -1;
+  if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
+  if (r < 0 ? strcmp(nt_str(nt, node, "name"), "rand")
+            : nt_kind(nt, r) != NK_ConstantReadNode || strcmp(nt_str(nt, r, "name"), "ENV") || strcmp(nt_str(nt, node, "name"), "[]")) return 0;
+  const int *a = ct_args(nt, node, &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, a[i]) != NK_IntegerNode && nt_kind(nt, a[i]) != NK_FloatNode && nt_kind(nt, a[i]) != NK_StringNode) return 0;
+  return n == 1 || r < 0;
 }
 static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *pv, int np, const char **kn, const CtVal *kv, int nk) {
   int nfx0 = e->nfx;
@@ -2319,6 +2335,10 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     }
     if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && nt_kind(nt, nt_ref(nt, n, "value")) == NK_ConstantReadNode &&
         ct_default_value(nt, e, nt_ref(nt, n, "value"), &v) && v.k == CT_CODE) return ct_env_write(e, nm, v, n);
+    if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && e->self_macro && e->more && ct_run_value(nt, nt_ref(nt, n, "value"))) {
+      ct_hidden_value(e, nt_ref(nt, n, "value"), &v);
+      return ct_env_write(e, nm, v, n);
+    }
     /* (a lambda or a proc written there: the object the local holds, which the kept code calls) */
     if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && ct_proc_literal(nt, e, nt_ref(nt, n, "value"))) {
       memset(&v, 0, sizeof v);

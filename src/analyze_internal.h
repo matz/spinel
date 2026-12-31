@@ -856,6 +856,7 @@ int ret_seed_holds(Compiler *c, Scope *s, TyKind r);
 int replaced_ret_seed_gives_way(Compiler *c, int si);
 void apply_inline_rbs(Compiler *c);
 void apply_rbs_seeds(Compiler *c, const char *path);
+int pdl_is_absent_marker(const NodeTable *nt, int v);  /* the Symbol an omitted argument leaves for a default the body runs */
 void apply_seed_family_returns(Compiler *c);
 int inline_rbs_has_errors(const Compiler *c);
 void check_rbs_obj_array_seeds(Compiler *c);

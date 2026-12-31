@@ -149,6 +149,7 @@ void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b) = NULL;
 sp_bool (*sp_time_user_eq_fn)(void *a, void *b) = NULL;
 int (*sp_blank_slate_fn)(int cls_id, const char *m) = NULL;
 int (*sp_cls_visible_fn)(int cls_id) = NULL;
+uint32_t *(*sp_obj_sg_bits_fn)(void *o, int cls_id) = NULL;
 int (*sp_cls_reopen_fn)(int bid) = NULL;
 int (*sp_class_le_id_fn)(int sub, int super) = NULL;
 sp_RbVal (*sp_class_cmp_fn)(sp_RbVal a, sp_RbVal b) = NULL;

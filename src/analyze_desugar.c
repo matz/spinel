@@ -81115,6 +81115,7 @@ static int sra_hidden(const SraScan *x, const char *nm) {
 /* `class << self; attr_accessor :name` names a reader Class, Module or Object already answer: a class value's
    `name`, `to_s` or `superclass` reads a class method of the program's, not a singleton accessor's slot, so the
    attr_* call is made the defs it stands for. */
+static int sat_body_of_self(Compiler *c, int id);
 int desugar_singleton_reflect_attrs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -81126,7 +81127,7 @@ int desugar_singleton_reflect_attrs(Compiler *c) {
   sra_close(&x);
   for (int s = 0; s < x.nsc; s++) {
     int id = x.sc[s];
-    if (sra_hidden(&x, x.sccls[s])) continue;
+    if (sra_hidden(&x, x.sccls[s]) || sat_body_of_self(c, id)) continue;
     int body = nt_ref(nt, id, "body"), bn = 0;
     const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     int *out = NULL, nout = 0, hit = 0;
@@ -84432,6 +84433,152 @@ int desugar_sclass_readers_through_class(Compiler *c) {
     free(nb); free(bb);
   }
   free(reads);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* ---- `class << self; attr_accessor :x; private :x; end` in an instance method ----
+   The accessors are the one object's that runs the method. They are spelled as the defs they mean, each with the
+   visibility the body leaves it, and the walk's defs go to a singleton class of the object's class
+   (register_self_accessors), which the statement gives the object. Taken where the body holds nothing but attr_* calls
+   and visibility words with literal names of these accessors. */
+typedef struct { const char *name; int writer, vis; long long line; } SelfAttr;
+/* The literal name of attr or visibility argument a, or NULL */
+static const char *sat_name(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  return k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+}
+/* Is nm a method of every object's that an accessor of the name may stand over: one whose own answer the accessor's
+   entry gives until the statement has run (sg_object_default)? */
+static int sat_object_default(const char *nm) {
+  return sp_streq(nm, "hash") || sp_streq(nm, "to_s") || sp_streq(nm, "inspect");
+}
+/* The accessors attr_* call st makes, with visibility vis, into v[0..*n) of cap 64; 0 where it is no such call */
+static int sat_attr_call(const NodeTable *nt, int st, int vis, SelfAttr *v, int *n) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  int rd = nm && (sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr"));
+  int wr = nm && (sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_writer"));
+  int an = 0;
+  const int *av = rd || wr ? nt_call_args(nt, st, &an) : NULL;
+  if (!an) return 0;
+  for (int a = 0; a < an; a++) {
+    const char *t = sat_name(nt, av[a]);
+    if (!t || !sca_attr_name(t) || strlen(t) > 200 || (is_object_method_name(t) && !sat_object_default(t))) return 0;
+    for (int w = !rd; w <= wr; w++) {
+      int at = 0;
+      while (at < *n && !(v[at].writer == w && sp_streq(v[at].name, t))) at++;
+      if (at == 64) return 0;
+      v[at] = (SelfAttr){ t, w, vis, nt_int(nt, st, "node_line", 0) };
+      *n += at == *n;
+    }
+  }
+  return 1;
+}
+/* The accessors the body of `class << self` node id makes; 0 where it holds something else */
+static int sat_body(const NodeTable *nt, int id, SelfAttr *v) {
+  int body = nt_ref(nt, id, "body"), bn = 0, n = 0, mode = BVIS_PUBLIC;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (sat_attr_call(nt, bb[i], mode, v, &n)) continue;
+    const char *nm = nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 && nt_ref(nt, bb[i], "block") < 0 ? nt_str(nt, bb[i], "name") : NULL;
+    int vis = nm ? visibility_of_name(nm) : 0, an = 0;
+    if (vis <= BVIS_MODULE_FUNCTION) return 0;
+    const int *av = nt_call_args(nt, bb[i], &an);
+    if (!an) { mode = vis; continue; }
+    if (an == 1 && sat_attr_call(nt, av[0], vis, v, &n)) continue;
+    for (int a = 0; a < an; a++) {
+      const char *t = sat_name(nt, av[a]);
+      size_t tl = t ? strlen(t) : 0;
+      int w = tl > 1 && t[tl - 1] == '=', at = 0;
+      while (at < n && !(v[at].writer == w && strlen(v[at].name) == tl - (size_t)w && !strncmp(v[at].name, t ? t : "", tl - (size_t)w))) at++;
+      if (!t || at == n) return 0;
+      v[at].vis = vis;
+    }
+  }
+  return n;
+}
+/* Does node id stand in the body of a `def m` of a class, on that method's own self? */
+static int sat_in_method(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = par ? par[id] : -1, h = 0;
+  for (; p >= 0 && nt_kind(nt, p) != NK_DefNode; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (h++ > nt->count || nt_is_module_body_kind(k) || k == NK_LambdaNode) return 0;
+    const char *cn = k == NK_CallNode && nt_ref(nt, p, "block") >= 0 ? nt_str(nt, p, "name") : NULL;
+    if (cn && (strstr(cn, "_eval") || strstr(cn, "_exec") || sp_streq(cn, "define_method") || sp_streq(cn, "new"))) return 0;
+  }
+  if (p < 0 || nt_ref(nt, p, "receiver") >= 0) return 0;
+  for (p = par[p]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode) return 1;
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || nt_is_module_body_kind(k)) return 0;
+  }
+  return 0;
+}
+/* Is node id a `class << self` in a method whose accessors desugar_self_accessors gives the object? */
+static int sat_body_of_self(Compiler *c, int id) {
+  SelfAttr v[64];
+  return nt_kind(c->nt, nt_ref(c->nt, id, "expression")) == NK_SelfNode && sat_body(c->nt, id, v) && sat_in_method(c, id);
+}
+/* May an object the statement (node id) has not run on answer method wn, of attribute nm, otherwise: by a def, an
+   attr_* or a method_missing of the program? */
+static int sat_name_elsewhere(Compiler *c, int id, const char *nm, const char *wn) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int hit = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && !nt_int(nt, d, "sg_self_attr", 0) && (sp_streq(dn, wn) || sp_streq(dn, "method_missing"))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (hit || !cn || (strncmp(cn, "attr", 4) && !sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method"))) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, k, &an);
+    int p = k;   /* (not this statement's own, nor one a rewrite has replaced) */
+    while (p >= 0 && p != id && nt_kind(nt, p) != NK_ProgramNode) p = par[p];
+    for (int a = 0; a < an && p >= 0 && p != id && !hit; a++) {
+      const char *t = sat_name(nt, av[a]);
+      hit = !t || sp_streq(t, nm) || sp_streq(t, wn);
+    }
+  }
+  return hit;
+}
+int desugar_self_accessors(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, id, "expression")) != NK_SelfNode) continue;
+    SelfAttr v[64];
+    int n = sat_body(nt, id, v);
+    if (!n || c->n_self_attrs == 32 || !sat_in_method(c, id) || an_user_defines_method(c, "attr_accessor") ||
+        an_user_defines_method(c, "attr_reader") || an_user_defines_method(c, "attr_writer")) continue;
+    int st[64];
+    for (int i = 0; i < n; i++) {
+      const char *iv = ivar_name_of(v[i].name);
+      int x = v[i].writer ? nt_new_node(nt, "InstanceVariableWriteNode") : nt_new_node(nt, "InstanceVariableReadNode");
+      nt_node_set_str(nt, x, "name", iv);
+      if (v[i].writer) nt_node_set_ref(nt, x, "value", ast_lvar_read(nt, "val"));
+      char wn[256];
+      snprintf(wn, sizeof wn, v[i].writer ? "%s=" : "%s", v[i].name);
+      int d = ma_def(nt, wn, 0, v[i].writer, x, v[i].line);
+      if (v[i].writer) { const char *ls[1] = { "val" }; nt_scope_locals_set(nt, d, ls, 1); }
+      nt_node_set_int(nt, d, "sg_self_attr", 1);
+      if (sat_name_elsewhere(c, id, v[i].name, wn)) sg_guard_params(c, d, 0, SG_GUARD_PARAMS);
+      st[i] = d;
+      if (v[i].vis == BVIS_PUBLIC) continue;
+      st[i] = nt_new_node(nt, "CallNode");
+      nt_node_set_str(nt, st[i], "name", v[i].vis == BVIS_PRIVATE ? "private" : "protected");
+      nt_node_set_ref(nt, st[i], "receiver", -1);
+      nt_node_set_ref(nt, st[i], "block", -1);
+      nt_node_set_ref(nt, st[i], "arguments", ast_args(nt, &d, 1));
+      nt_node_set_int(nt, st[i], "node_line", v[i].line);
+    }
+    nt_node_set_arr(nt, nt_ref(nt, id, "body"), "body", st, n);
+    nt_node_set_int(nt, id, "sg_self_attrs", ++c->n_self_attrs);
+    changed = 1;
+  }
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

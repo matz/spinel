@@ -17078,10 +17078,48 @@ int emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage) {
   buf_puts(stage, "})");
   return 1;
 }
+/* The refusal of an accessor a method gives its own self (register_self_accessors), which the receiver has once the
+   statement has run: until then the call goes on, and the accessor's entry answers it as the class does. */
+static int g_vis_sg_call = -1;
+static int emit_sg_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, int vis_override, Buf *b) {
+  int k = vr->vcid, t = 0;
+  char o[32];
+  Buf on = {0}, no = {0}, call = {0};
+  if (!c->n_self_attrs || k < 0 || c->classes[k].sg_self != 2) return 0;
+  t = ++g_tmp;
+  snprintf(o, sizeof o, "_t%d", t);
+  if ( !ty_is_object(repr_as_ty(c, vr->vrecv)) || !emit_sg_name_run(c, k, vr->vnm, o, &on)) return 0;
+  buf_printf(b, "({ sp_%s *%s = (sp_%s *)", c->classes[k].c_name, o, c->classes[k].c_name);
+  emit_expr(c, vr->vrecv, b);
+  buf_puts(b, "; "); emit_gc_root_tmp(c, ty_object(k), t, b); buf_puts(b, " ");
+  const char *sv_r = g_cg.self.inline_recv_expr; int sv_c = g_cg.self.inline_recv_class, sv_g = g_vis_sg_call, sv_s = g_vis_skip_call;
+  g_cg.self.inline_recv_expr = o; g_cg.self.inline_recv_class = k;
+  g_vis_sg_call = id;
+  emit_vis_refusal_x(c, id, &no, 0, vis_override);
+  g_vis_sg_call = sv_g;
+  g_vis_skip_call = id;
+  emit_call(c, id, &call);
+  g_vis_skip_call = sv_s;
+  g_cg.self.inline_recv_expr = sv_r; g_cg.self.inline_recv_class = sv_c;
+  buf_printf(b, "if (%s) (void)%s; %s; })", on.p, no.p, call.p);
+  free(on.p); free(no.p); free(call.p);
+  return 1;
+}
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
   if (id == g_vis_skip_call) return 0;
+  Buf ck = {0};
+  if (emit_sg_vcall_check(c, id, &ck)) {
+    Buf call = {0};
+    int sv = g_vis_skip_call;
+    g_vis_skip_call = id;
+    emit_call(c, id, &call);
+    g_vis_skip_call = sv;
+    buf_printf(b, "({ %s%s; })", ck.p, call.p);
+    free(ck.p); free(call.p);
+    return 1;
+  }
   int vflags = (guard ? CVIS_GUARD : 0) | (sn_guard_pending(c, id) ? CVIS_SN_PENDING : 0);
   cplan_call_vis(c, id, vflags, &vr);
   if (id == g_vis_force_call && g_vis_force_cm >= 0 && vr.kind == CVR_NONE && vr.plain && vr.vnm) {
@@ -17100,6 +17138,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   if (vr.kind == CVR_ROOT) { emit_root_vis_refusal(c, id, &vr, guard, b); return 1; }
   if (vis_override >= 0) vr.vis = vis_override;
   if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, &vr, b);
+  if (vr.kind == CVR_INSTANCE && vr.vrecv >= 0 && !vr.at_main && id != g_vis_sg_call && emit_sg_vis_refusal(c, id, &vr, vis_override, b)) return 1;
   int vrecv = vr.vrecv, vcid = vr.vcid, at_main = vr.at_main, vis = vr.vis;
   const char *vnm = vr.vnm;
   const char *vrn = at_main ? "main" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
@@ -17877,6 +17916,9 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
     int sv_pd3 = g_prot_declared; g_prot_declared = id;
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
     g_prot_declared = sv_pd3;
+    /* (a protected accessor of an object's own is open to that object alone, of its singleton class) */
+    int own_prot = c->classes[k].sg_self == 2 && plain && cplan_method_vis(c, id, k, vnm, 0, NULL) == SP_VIS_PROTECTED;
+    if (own_prot) vis = SP_VIS_PROTECTED;
     /* (a word on an inherited method that a run of the call may come before: refused once a private one has run) */
     char fcond[256], fpcond[512];
     int fself = -1;
@@ -17933,8 +17975,26 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
       /* a protected method's owner below the caller's class: the caller's self may be an instance of it (a
          superclass's method run on a subclass's object), which the run time tells */
       /* (that arm reads the caller's self, which only the site has) */
-      if (vis == SP_VIS_PROTECTED && plain) { emit_protected_self_open(c, id, k, vnm, b); movable = 0; }
+      if (own_prot) {
+        const Scope *in = comp_scope_of(c, id);
+        if (in && in->class_id >= 0 && !in->is_cmethod && c->classes[in->class_id].sg_self && g_cg.self.self && self_class_body(c, id) < 0)
+          buf_printf(b, " && _t%d.v.p != (void *)%s", tv, g_cg.self.self);
+        movable = 0;
+      }
+      else if (vis == SP_VIS_PROTECTED && plain) { emit_protected_self_open(c, id, k, vnm, b); movable = 0; }
+      /* (an accessor a method gives its own self is hidden once the statement has run: before, the call goes on) */
+      if (c->classes[k].sg_self == 2) {
+        char o[32]; snprintf(o, sizeof o, "_t%d.v.p", tv);
+        Buf on = {0};
+        if (emit_sg_name_run(c, k, vnm, o, &on)) { buf_printf(b, " && %s", on.p); movable = 0; }
+        free(on.p);
+      }
       arms++;
+      if (c->classes[k].sg_self == 2) {   /* (named as itself, `#<K:0x...>`) */
+        buf_printf(b, ") { %s", stage); emit_vis_raise_boxed(vis, vnm, tv, b); buf_puts(b, "; } ");
+        free(head);
+        continue;
+      }
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); %ssp_raise_cls(\"NoMethodError\", ", tv, stage);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);

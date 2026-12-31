@@ -1737,7 +1737,11 @@ const char *sp_nomethod_own_name_msg(const char *head, sp_RbVal v) {
 const char *sp_nomethod_instance_desc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cls_visible_fn) {
     int visible = sp_cls_visible_fn(v.cls_id);
-    if (visible >= 0 && visible != v.cls_id) return sp_obj_to_s_fallback(v);
+    if (visible >= 0 && visible != v.cls_id) {
+      const uint32_t *on = sp_obj_sg_bits_fn && v.v.p ? sp_obj_sg_bits_fn(v.v.p, v.cls_id) : NULL;
+      if (!on || *on) return sp_obj_to_s_fallback(v);
+      v.cls_id = visible;
+    }
   }
   /* (a builtin's subclass of the program, `class Bag < Array`, by its own id) */
   int own = v.tag != SP_TAG_OBJ || !v.v.p ? -1 : v.cls_id >= 0 ? v.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : -1;
@@ -3422,6 +3426,9 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     SP_GC_ROOT(src);
     void *n = sp_gc_alloc(payload, h->finalize, h->scan);
     memcpy(n, src, payload);
+    /* (a dup has none of the original's own accessors) */
+    uint32_t *on = !clone && sp_obj_sg_bits_fn ? sp_obj_sg_bits_fn(n, v.cls_id) : NULL;
+    if (on) *on = 0;
     /* a bare Object's ivars are its own table: the copy takes a copy */
     if (v.cls_id == SP_BUILTIN_OBJECT && ((sp_Object *)n)->ivars) {
       SP_GC_ROOT(n);

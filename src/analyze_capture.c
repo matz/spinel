@@ -217,6 +217,7 @@ int ctor_site_on_cycle(Compiler *c, int id, int initm) {
 static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *class_recv,
                                int *have_rt, TyKind *rt_out);
 static int a_self_call_override_takes_block(Compiler *c, int id, const char *name, int mi);
+static int a_top_def_takes_block(Compiler *c, int id, const char *name);
 
 /* A merge block handed to the runtime sees every source, including
    the values it stored at earlier conflicts. */
@@ -301,6 +302,7 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
                        c->scopes[mi].class_id != c->scopes[tmi].class_id)) && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
       /* (a top-level def a subclass of self's overrides takes it as a proc) */
       if (tmi >= 0 && recv < 0 && c->scopes[tmi].class_id < 0 && a_self_call_override_takes_block(c, nid, tn, tmi)) { lifted = 1; break; }
+      if (recv >= 0 && a_top_def_takes_block(c, nid, tn)) { lifted = 1; break; }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
       if (!c->scopes[tmi].blk_param) continue;
@@ -588,6 +590,28 @@ static int a_self_call_override_takes_block(Compiler *c, int id, const char *nam
   return 0;
 }
 
+/* Does call id, on another receiver than self, run a top-level def that takes its block (cplan_root_top_def)? The def
+   runs as its proc form, so a literal block is a real proc. */
+static int a_top_def_takes_block(Compiler *c, int id, const char *name) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (nt_kind(c->nt, recv) == NK_SelfNode) return 0;
+  int tm = call_target(c, id, -1, name, CT_TOP, NULL);
+  if (tm < 0 || c->scopes[tm].class_id >= 0 || c->scopes[tm].is_cmethod || !a_scope_takes_block(&c->scopes[tm])) return 0;
+  const CallPlan p = cplan_user_fresh(c, id);
+  if (p.via == UC_REOPEN && p.mi >= 0 && c->scopes[p.mi].class_id < 0) return 1;
+  /* (only where the receiver is known to have no method of the name ahead of Object's: `[x].each { }` is the Array's,
+     an object's may be its class's or a builtin's it stands on, and a type not inferred yet may turn out to be one) */
+  TyKind rt = infer_type(c, recv);
+  const char *bcn = root_receiver_class(rt);
+  if (ty_is_object(rt)) {
+    int k = ty_object_class(rt), mi = call_target(c, id, k, name, 0, NULL);
+    bcn = comp_super_builtin_root(c, k, NULL);
+    if (!bcn || (mi >= 0 && c->scopes[mi].class_id >= 0) || comp_chain_core_answers(c, k, name)) return 0;
+    if (sp_streq(bcn, "Object")) bcn = NULL;
+  }
+  if (rt == TY_UNKNOWN || (bcn && builtin_instance_method_known(bcn, name))) return 0;
+  return cplan_root_top_default(c, id, name) >= 0;
+}
 int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -656,6 +680,7 @@ int a_call_lifts_block(Compiler *c, int id) {
      does, so its block is lifted and captures enclosing locals; `Klass.new
      { }` with no `def self.new` hands it to initialize, which lifts it like
      any method keeping a real &block: a_block_call_target) */
+  if (recv >= 0 && a_top_def_takes_block(c, id, name)) return 1;
   int cls, class_recv, have_rt = 0;
   TyKind cached_rt = TY_UNKNOWN;
   int mi = a_block_call_target(c, id, 0, &cls, &class_recv, &have_rt, &cached_rt);

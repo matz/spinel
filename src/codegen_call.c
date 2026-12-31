@@ -23469,14 +23469,15 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   /* (a call a literal send or public_send was rewritten to: the guarded
      method is the send, which a blank slate without Kernel lacks) */
   const char *sent = nt_str(nt, id, "sent_by");
-  int via_send = sent && *sent;
+  int via_send = sent && *sent, own_send = via_send && basicobject_own_method(sent);   /* (__send__, which every object has) */
+  if (own_send) via_send = 0;
   if (via_send) name = sent;
   else if (is_itself_name(name) && comp_ignore_visibility(c, id)) return 0;
   if (basicobject_own_method(name)) return 0;
   /* (a define_singleton_method that moves its receiver to a singleton
      class: the receiver is the pointer in its slot, an object of the class) */
   if (sg_activates_ci(c, id) >= 0) return 0;
-  int is_obj_m = via_send || object_instance_method_name(name);
+  int is_obj_m = via_send || (!own_send && object_instance_method_name(name));
   /* (a method the program gives Object, Kernel or the top level, which the dispatch's default runs: sp_blank_slate_rt
      lists the builtin names only, so the test names the classes that lack it, kept in mm_cls) */
   int root_def = !is_obj_m && cplan_root_method(c, id, "Object", name, NULL) >= 0;
@@ -28827,6 +28828,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_nullable_scalar_nil_only)) return;
   if (emit_or_take_back(c, id, b, emit_nil_object_match)) return;
   if (emit_call_object_attr_reader(c, id, b)) return;
+  if (nt_send_blind(nt, id) && emit_boxed_blank_slate_guard(c, id, b)) return;
   if (emit_send_blind(c, id, b)) return;
   if (nt_vis_enforce(nt, id)) {
     int vr0 = nt_ref(nt, id, "receiver");

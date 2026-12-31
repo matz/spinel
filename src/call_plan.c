@@ -1989,7 +1989,13 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   if (rm < 0 || c->scopes[rm].class_id >= 0) return -1;
   int enforce = !boxed_method_forward(c, call, name) && !nt_pass_flag(c->nt, call, NT_PF_IMPLIED_CONV);
   if (v == -1 && cplan_top_lone_vis(c, name, 0, NULL) == SP_VIS_PUBLIC) v = SP_VIS_PUBLIC;
-  if (enforce && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED)) return -1;
+  /* (a send with a block reaches a private def too, main's only version: another may be a removal. One without a
+     block is UC_SEND_BLIND) */
+  if (enforce && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED)) {
+    if (nt_ref(nt, call, "block") < 0 || !(nt_send_blind(nt, call) || comp_ignore_visibility(c, call)) ||
+        cplan_top_lone_vis(c, name, 0, NULL) < 0) return -1;
+    enforce = 0;
+  }
   /* (a public method of a builtin of the name answers the call, as it did
      before: the program's def of a builtin's name, which has no self but
      main, is left to it; asked last, of the few calls the lookup binds) */
@@ -6074,6 +6080,19 @@ int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name) {
   return !cplan_call_enforces_vis(c, id) || cplan_method_vis(c, id, nc, name, 0, NULL) == SP_VIS_PUBLIC;
 }
 
+/* See call_plan.h. */
+int cplan_send_block_fallback(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0) return -1;
+  if (nt_kind(nt, blk) != NK_BlockNode) {
+    int e = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode || infer_type(c, e) != TY_PROC) return -1;
+  }
+  int mi = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), NULL);
+  return mi >= 0 && !c->scopes[mi].yields && !c->scopes[mi].blk_param ? mi : -1;
+}
+
 static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
   NodeKind k = nt_kind(c->nt, id);
@@ -6085,9 +6104,10 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
     int recv = nt_ref(c->nt, id, "receiver");
     const char *name = view_swap_name(c, id);
     if (recv >= 0 && comp_ntype(c, recv) == TY_POLY &&
-        nt_send_blind(c->nt, id) && nt_ref(c->nt, id, "block") < 0 && name &&
+        nt_send_blind(c->nt, id) && name &&
         send_blind_recv_owns(c, id, recv, TY_POLY, name)) {
-      int mi = call_target(c, id, -1, name, CT_TOP, NULL);
+      int mi = nt_ref(c->nt, id, "block") < 0 ? call_target(c, id, -1, name, CT_TOP, NULL)
+                                              : cplan_send_block_fallback(c, id, name);
       if (mi >= 0 && !c->scopes[mi].yields && !(c->scopes[mi].is_cmethod && nt_kind(c->nt, recv) != NK_SelfNode)) p->send_fallback = mi;
     }
     mtab_pop(c, mt_was);

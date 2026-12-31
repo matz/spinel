@@ -37456,6 +37456,23 @@ static int a_block_given_needs_frame(Compiler *c, int si) {
   free(names);
   return needs;
 }
+/* `each { |s| ... }` in a class whose subclasses alone define each, which yields: self as a boxed value answers it.
+   Where no class does, self is written out. */
+static void write_block_call_self(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    int how = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 ? cplan_template_self_yields(c, id) : 0;
+    if (!how) continue;
+    int base = nt->count, self = nt_ref(nt, id, "receiver");
+    if (self < 0) self = nt_new_node(nt, "SelfNode");
+    if (how == 1) nt_node_set_int(nt, self, "box_self", 1);
+    nt_node_set_ref(nt, id, "receiver", self);
+    nt_node_set_int(nt, id, "self_call", 1);
+    comp_stamp_nodes_from(c, base, id);
+  }
+}
+
 static void an_phase_block_inline(Compiler *c) {
   AN_STEP_V("desugar_begin_args", desugar_begin_args(c));
   AN_STEP_V("desugar_diverging_args", desugar_diverging_args(c));
@@ -46186,6 +46203,7 @@ void analyze_program(Compiler *c) {
   AN_STEP_V("resolve_yielder_args", resolve_yielder_args(c));
   if (c->n_cext_extensions) { AN_STEP_V("register_cext_layouts", register_cext_layouts(c)); inherit_cext_layouts(c); }
   AN_PHASE("block_inline", an_phase_block_inline(c));
+  AN_STEP_V("write_block_call_self", write_block_call_self(c));
   AN_PHASE("pre_fixpoint", an_phase_pre_fixpoint(c));
   /* the classes a value can hold, decided once from the program's shape
      (#8530): the fixpoint's binding of a boxed receiver's call reads it */

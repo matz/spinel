@@ -7421,7 +7421,11 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
   }
   if (nt_int(c->nt, id, "box_self", 0)) {   /* (self of a reopened Time or String, read as a boxed value: bsc_box_self) */
     const Scope *bs = comp_scope_of(c, id);
-    /* (of any other class: a super's method_missing that yields, mm_below_pick) */
+    if (bs && bs->class_id >= 0 && c->classes[bs->class_id].core_slot < 0) {   /* (of a class: write_block_call_self) */
+      emit_call_self_boxed(c, id, b);
+      return;
+    }
+    /* (of a builtin's reopening: a super's method_missing that yields, mm_below_pick) */
     if (bs && bs->class_id >= 0 && bs->class_id != comp_core_class(c, CORE_STRING) && bs->class_id != comp_core_class(c, CORE_TIME)) {
       if (repr_self_boxed(c, (int)(bs - c->scopes))) buf_puts(b, g_cg.self.self);
       else emit_boxed_text(c, ty_object(g_cg.self.emitting_class_id >= 0 ? g_cg.self.emitting_class_id : bs->class_id), g_cg.self.self, b);

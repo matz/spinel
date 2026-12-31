@@ -79349,13 +79349,40 @@ static int cvce_program_owns_class_eval(const NodeTable *nt, const int *parent) 
   }
   return 0;
 }
+/* Is r `self.class` in an instance method of a module, in no block? The class that includes the module is not known
+   there, so no class body can take the accessors. */
+static int cvce_module_self_class(const NodeTable *nt, const int *parent, int r) {
+  int rr = nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS) ? nt_ref(nt, r, "receiver") : -1;
+  if (rr < 0 || nt_kind(nt, rr) != NK_SelfNode || nt_ref(nt, r, "arguments") >= 0 || nt_ref(nt, r, "block") >= 0) return 0;
+  int d = civ_enclosing(nt, parent, r, NK_DefNode);
+  if (d < 0 || nt_ref(nt, d, "receiver") >= 0 || civ_in_block(nt, parent, r, d)) return 0;
+  int above = parent[d];
+  while (above >= 0 && !class_def_opens_frame(nt, above) && nt_kind(nt, above) != NK_SingletonClassNode) above = parent[above];
+  return above >= 0 && nt_kind(nt, above) == NK_ModuleNode && !civ_in_block(nt, parent, d, above);
+}
+/* `@x` at id as `r.instance_variable_get(:@x)`, `@x = v` as `r.instance_variable_set(:@x, v)` */
+static void cvce_ivar_call(NodeTable *nt, int id, int r) {
+  const char *iv0;
+  int kind = cbi_access_kind(nt, id, &iv0);
+  int av[2] = { fwd_new_node_like(nt, id, "SymbolNode"), kind == 1 ? nt_ref(nt, id, "value") : -1 };
+  nt_node_set_str(nt, av[0], "value", iv0);
+  int args = fwd_new_node_like(nt, id, "ArgumentsNode"), rc = nt_clone_subtree(nt, r);
+  nt_node_set_arr(nt, args, "arguments", av, kind == 1 ? 2 : 1);
+  nt_node_reset_keep_loc(nt, id, "CallNode");
+  nt_node_set_str(nt, id, "name", kind == 1 ? "instance_variable_set" : "instance_variable_get");
+  nt_node_set_ref(nt, id, "receiver", rc);
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_mark_builtin_call(nt, id);
+}
 static int cvce_rewrite(Compiler *c, NodeTable *nt, int id, int r, int blk) {
   int body = nt_ref(nt, blk, "body");
   if (nt_ref(nt, blk, "parameters") >= 0 || body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
   const int *parent = nt_parents_pin(nt);
   int m = civ_class_value_owner(nt, parent, r);
+  int in_mod = m < 0 && cvce_module_self_class(nt, parent, r);
   nt_parents_unpin(nt);
-  if (m < 0) return 0;
+  if (m < 0 && !in_mod) return 0;
+  if (in_mod && nt_subtree_has_kind(nt, body, NK_DefinedNode)) return 0;
   int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
   for (int i = 0; i < bn; i++) {
     NodeKind k = nt_kind(nt, bb[i]);
@@ -79385,11 +79412,16 @@ static int cvce_rewrite(Compiler *c, NodeTable *nt, int id, int r, int blk) {
   CbiProcLocals pl = {0};
   pl.cev = 1;
   cbi_collect(c, nt, body, 1, 0, &pl, &hits, &nhits, &cap, &trigger);
-  int mod = nt_kind(nt, m) == NK_ModuleNode;
+  int mod = m >= 0 && nt_kind(nt, m) == NK_ModuleNode;
   for (int h = 0; h < nhits; h++) {
     const char *iv0;
     int kind = cbi_access_kind(nt, hits[h], &iv0);
     if (kind < 0 || !civ_name_ok(iv0)) continue;
+    if (in_mod) {
+      if (kind == 1) c->bivar_table = 1;   /* (as ie_rself_ivar_call's write: a class value's ivar may need the map) */
+      cvce_ivar_call(nt, hits[h], r);
+      continue;
+    }
     char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
     civ_ensure_accessor_as(nt, m, iv, kind, mod);
     cbi_rewrite_access_recv(nt, hits[h], r);
@@ -79416,17 +79448,20 @@ int desugar_class_eval_ivars(Compiler *c) {
       own_ie = program_defines_name(nt, n0, "instance_eval") || program_defines_name(nt, n0, "instance_exec");
     if (!ie && own < 0) own = sce_program_owns_class_eval(c, nt);
     int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-    if (r >= 0 && !ie && class_eval_block(nt, id) >= 0 &&
+    /* (instance_eval is class_eval there: the block has no def) */
+    int ie_plain = ie && !own_ie && sp_streq(nm, "instance_eval") && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+                   nt_ref(nt, id, "arguments") < 0;
+    if (r >= 0 && (ie ? ie_plain && nt_kind(nt, r) == NK_CallNode : class_eval_block(nt, id) >= 0) &&
         (nt_kind(nt, r) == NK_LocalVariableReadNode || nt_kind(nt, r) == NK_CallNode)) {
       /* (a class value's class_eval is Module's unless a reopening of
          Module's chain gives it one: a program class's own def of the
          name, which sce_program_owns_class_eval counts, is not reached) */
-      if (own_cv < 0) {
+      if (!ie && own_cv < 0) {
         const int *parent = nt_parents_pin(nt);
         own_cv = cvce_program_owns_class_eval(nt, parent);
         nt_parents_unpin(nt);
       }
-      if (!own_cv && cvce_rewrite(c, nt, id, r, blk)) changed = 1;
+      if ((ie || !own_cv) && cvce_rewrite(c, nt, id, r, blk)) changed = 1;
       continue;
     }
     if ((ie ? own_ie : own) && !nt_int(nt, id, "oce_builtin", 0)) continue;

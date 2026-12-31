@@ -862,6 +862,10 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     /* nil =~ x is nil */
     if (r.tag == SP_TAG_NIL && !strcmp(name, "=~")) { *out = sp_box_nil(); return 1; }
     if (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=")) {
+      if (fx_is_string(r) && (fx_reopened_builtins || fx_singletons || fx_bsub_tail(r))) {
+        const FxMethod *cmp = fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>"));
+        if (cmp && cmp->owner != L.object && fx_comparable(name, r, a, out)) return 1;
+      }
       *out = sp_poly_relop_v(name, r, a);
       return 1;
     }

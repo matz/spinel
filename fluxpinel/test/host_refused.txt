@@ -61,6 +61,7 @@ stdout_writer
 stdout_writer_fixes
 string_append_backtrace
 string_byteindex_regexp
+string_order_override
 string_strip_bang_block
 super_object_hash
 time_compare_object

@@ -2532,22 +2532,28 @@ static void cf_all_params_at(CF *f, int mi, int line) {
   if (m->blk_param && m->blk_param[0]) cf_add_set_at(f, cf_lv_in(f, mi, m->blk_param), CF_ALL, line);
 }
 #define cf_all_params(f, mi) cf_all_params_at((f), (mi), __LINE__)
+/* The type of a parameter of a method the host calls whose C slot is a
+   number or a bool, else TY_UNKNOWN: it holds what the host passes. An
+   Integer, Float or bool seed on such a parameter never gives way
+   (param_seed_holds keeps a host's Integer, and the other rules are a
+   container's), and --ext-class's sp_ext_send converts each argument to the
+   slot's type, so whoever calls the method, the parameter holds that builtin
+   and nothing else */
+TyKind ext_param_scalar(const LocalVar *lv) {
+  TyKind t = lv && lv->rbs_seeded && !lv->rbs_nilable ? lv->rbs_type : TY_UNKNOWN;
+  /* (under --int-overflow=promote an Integer's slot is a boxed sp_RbVal
+     the entry does not check, so it holds what the host passes) */
+  if (t == TY_INT && g_promote_mode) return TY_UNKNOWN;
+  return t == TY_INT || t == TY_FLOAT || t == TY_BOOL ? t : TY_UNKNOWN;
+}
 /* The parameters of a method the host calls (an --ext-entry or --ext-class
-   method): what the host holds, except where the parameter's C slot is a
-   number or a bool. An Integer, Float or bool seed on such a parameter
-   never gives way (param_seed_holds keeps a host's Integer, and the other
-   rules are a container's), and --ext-class's sp_ext_send converts each
-   argument to the slot's type, so whoever calls the method, the parameter
-   holds that builtin and nothing else */
+   method): what the host holds, except a number or a bool */
 static void cf_host_params_at(CF *f, int mi, int line) {
   Scope *m = &f->c->scopes[mi];
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-    TyKind t = lv && lv->ext_abi && lv->rbs_seeded && !lv->rbs_nilable ? lv->rbs_type : TY_UNKNOWN;
-    /* (under --int-overflow=promote an Integer's slot is a boxed sp_RbVal
-       the entry does not check, so it holds what the host passes) */
-    if (t == TY_INT && g_promote_mode) t = TY_UNKNOWN;
-    if (t != TY_INT && t != TY_FLOAT && t != TY_BOOL) { cf_add_set_at(f, cf_param_el(f, mi, i), CF_ALL, line); continue; }
+    TyKind t = lv && lv->ext_abi ? ext_param_scalar(lv) : TY_UNKNOWN;
+    if (t == TY_UNKNOWN) { cf_add_set_at(f, cf_param_el(f, mi, i), CF_ALL, line); continue; }
     unsigned long long bk[CLS_BK_WORDS] = { 0 };
     if (t == TY_BOOL) { cf_bk_bit(bk, CORE_TRUECLASS); cf_bk_bit(bk, CORE_FALSECLASS); }
     else cf_bk_bit(bk, t == TY_INT ? CORE_INTEGER : CORE_FLOAT);

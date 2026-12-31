@@ -1,0 +1,4 @@
+["Integer", "String"]
+expected Integer or ::Forest
+{"kind" => "Learner", Forest: 1, "Base" => 2}
+958081

@@ -1,0 +1,4 @@
+[:m, :m]
+[:singleton_method_added, :m, :m]
+:m
+:m

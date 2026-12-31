@@ -363,7 +363,7 @@ process-fork-fail-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 # and at SPINEL_WORKERS=1, where main's drain runs every thread itself.
 .PHONY: thread-exit-status-test
 thread-exit-status-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
-	@bin=$$(mktemp /tmp/spinel-thexit.XXXXXX); ok=1; \
+	@bin=$$(mktemp "$${TMPDIR:-/tmp}/spinel-thexit.XXXXXX"); ok=1; \
 	for t in thread_abort_on_exception_exit_drain_no_hook thread_abort_on_exception_exit_drain_yielding_no_hook; do \
 	  $(SPINEL) "test/$$t.rb" -o "$$bin" >/dev/null 2>&1 || { echo "thread-exit-status-test: FAIL ($$t: compile)"; ok=0; continue; }; \
 	  for w in "" 1; do \
@@ -530,7 +530,7 @@ builtin-method-tables-regen:
 # program): the check asks for that node, a program node the dump numbers
 # plainly.
 value-pos-test: $(SPINEL)
-	@tmp=$$(mktemp -d /tmp/spinel-value-pos.XXXXXX); \
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-value-pos.XXXXXX"); \
 	printf '%s\n' 'require "builtins/enumerator"' > "$$tmp/builtin.rb"; \
 	$(SPINEL) --dump-value-positions "$$tmp/builtin.rb" > "$$tmp/builtin.out" 2>&1; \
 	$(SPINEL) --dump-value-positions test/value-pos/shapes.rb > "$$tmp/out" 2>&1; \

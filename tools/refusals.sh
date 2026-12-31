@@ -36,7 +36,7 @@ for a in "$@"; do
   esac
 done
 JOBS=${REFUSALS_JOBS:-$(sp_nproc)}
-tmp=$(mktemp -d /tmp/spinel-refusals.XXXXXX) || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-refusals.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
 list() {

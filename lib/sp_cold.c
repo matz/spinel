@@ -3944,7 +3944,7 @@ const char *sp_File_gets_limit(sp_File *f, const char *sep, sp_oint limit, sp_bo
     SP_IO_OPEN(f);
     char *r = sp_str_alloc(0);
     r[0] = 0;
-    if (f->bin_flag) sp_str_mark_binary(r);
+    if (f->bin_flag == SP_IO_BIN_RAW) sp_str_mark_binary(r);
     return r;
   }
   return sp_File_gets_sep(f, sep, limit.nil ? 0 : limit.v, chomp);
@@ -10048,7 +10048,7 @@ sp_RbVal sp_File_external_encoding(void *fp) {
   if (f->ext_enc == 2) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   if (f->ext_enc == 3) return sp_box_encoding((sp_Encoding){ &("\xff" "US-ASCII")[1] });
   if (f->ext_enc) return sp_box_encoding((sp_Encoding){ &("\xff" "UTF-8")[1] });
-  if (f->is_sock || f->bin_flag) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
+  if (f->is_sock || f->bin_flag == SP_IO_BIN_RAW) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   const char *m = f->mode && f->mode[0] ? f->mode : "r";
   if (strchr(m, 'b')) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   /* a closed handle given nothing answers the default external, as CRuby's

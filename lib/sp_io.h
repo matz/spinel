@@ -38,6 +38,8 @@
 #define SP_FNM_CASEFOLD 8
 #define SP_FNM_EXTGLOB  16
 
+enum { SP_IO_BIN_RAW = 1, SP_IO_BIN_KEEP_ENCODING = 2 };
+
 typedef struct {
   FILE *fp; const char *path; const char *mode; sp_int lineno;
   unsigned char bin_flag;      /* #binmode was called (#3131) */
@@ -651,11 +653,13 @@ sp_int sp_File_readbyte(sp_File *f);
 void sp_File_ungetbyte(sp_File *f, sp_int byte);
 sp_bool sp_File_binmode_p(sp_File *f);
 void sp_File_set_binmode(sp_File *f);
+void sp_File_binmode_checked(sp_File *f, int keep_encoding);
 /* Encoding.default_external is ASCII-8BIT (lib/sp_cold.c) */
 extern unsigned char sp_enc_default_ext_bin;
 /* Does a read with no length (and getc) answer ASCII-8BIT? */
 static inline sp_bool sp_File_reads_binary(sp_File *f) {
-  return f->ext_enc ? f->ext_enc == 2 : sp_File_binmode_p(f) || sp_enc_default_ext_bin;
+  if (f->ext_enc) return f->ext_enc == 2;
+  return (sp_File_binmode_p(f) && f->bin_flag != SP_IO_BIN_KEEP_ENCODING) || sp_enc_default_ext_bin;
 }
 /* File.open(path, encoding: e): 1 UTF-8, 2 ASCII-8BIT */
 sp_File *sp_File_with_enc(sp_File *f, int e);

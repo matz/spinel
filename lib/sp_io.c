@@ -8877,7 +8877,12 @@ sp_bool sp_File_binmode_p(sp_File *f) {
 }
 /* binmode makes the external encoding ASCII-8BIT again, whatever an earlier
    #set_encoding chose */
-void sp_File_set_binmode(sp_File *f) { SP_IO_OPEN(f); f->bin_flag = 1; f->ext_enc = 0; }
+void sp_File_set_binmode(sp_File *f) { SP_IO_OPEN(f); f->bin_flag = SP_IO_BIN_RAW; f->ext_enc = 0; }
+void sp_File_binmode_checked(sp_File *f, int keep_encoding) {
+  sp_io_check_frozen(f);
+  if (!keep_encoding) sp_File_set_binmode(f);
+  else if (!sp_File_binmode_p(f)) f->bin_flag = SP_IO_BIN_KEEP_ENCODING;
+}
 /* The handle flags codegen used to read straight off the struct (#2792,
    #3131): a closed handle answers IOError for them as for everything else.
    #sync= keeps the flush a truthy value implies (#4229). */

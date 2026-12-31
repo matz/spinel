@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_io.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1792,6 +1793,18 @@ static const char *required_id_name(ID id) {
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
 }
+static VALUE io_binmode(VALUE io, int keep_encoding) {
+    rb_check_type(io, T_FILE);
+    sp_File *f = sp_cext_rbval(io).v.p;
+    if (!f) rb_raise(rb_eTypeError, "expected IO");
+    /* a File::Stat shares the handle and has no stream, as in CRuby */
+    if (f->stat_snap || (f->mode && (!strcmp(f->mode, "stat") || !strcmp(f->mode, "lstat"))))
+        sp_raise_cls("IOError", "uninitialized stream");
+    sp_File_binmode_checked(f, keep_encoding);
+    return io;
+}
+VALUE rb_io_binmode(VALUE io) { return io_binmode(io, 1); }
+VALUE rb_io_ascii8bit_binmode(VALUE io) { return io_binmode(io, 0); }
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }

@@ -47,9 +47,11 @@ check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["c
   ids, _, bridge = CextRecord.scan(call)
   check(ids.empty? && bridge["computed_ids"], "#{call} is a computed ID")
 end
-check(CextRecord.stub_ids('static ID a, b = 0; void f(VALUE o, const ID c) { a = rb_intern("@a"); b = rb_intern(n); if (a == b) g(&d); ' \
+# (the names of interest alone: a parameter list gives its types' as well)
+stub_ids = ->(c) { used, literal, open = CextRecord.stub_ids(c); [used, literal, (open & %w[a b c d id n o s]).sort] }
+check(stub_ids.('static ID a, b = 0; void f(VALUE o, const ID c) { a = rb_intern("@a"); b = rb_intern(n); if (a == b) g(&d); ' \
                           'rb_ivar_get(o, a); rb_ivar_set(o, b, c); rb_ivar_get(o, rb_intern("@z")); rb_const_get(o, e[0]); }') ==
-      [["a", "b", ""], ["a"], ["o", "c", "b", "d"]], "stub IDs are followed by variable")
+      [["a", "b", ""], ["a"], %w[b c d o]], "stub IDs are followed by variable")
 {
   'rb_ivar_get(o, rb_intern2("@x", 2));' => [[], [], []],
   'rb_ivar_get(o, rb_intern("@" "x")); rb_ivar_get(o, (rb_intern("@y")));' => [[], [], []],
@@ -61,10 +63,19 @@ check(CextRecord.stub_ids('static ID a, b = 0; void f(VALUE o, const ID c) { a =
   's.id = rb_intern("@x"); change(&s.id, p); rb_ivar_get(o, s.id); rb_ivar_get(o, q->id);' => [[""], %w[id], %w[s]],
   'id = rb_intern("@x"); change(&(id), p); rb_ivar_get(o, id);' => [%w[id], %w[id], %w[id]],
   's.id = rb_intern("@x"); s = make(p); rb_ivar_get(o, s.id);' => [[""], %w[id], %w[s]],
-  'VALUE f(VALUE o, ID const id) { return rb_ivar_get(o, id); } ID a, b; ID id = rb_intern("@x");' => [%w[id], %w[id], %w[o id]],
-  'VALUE f(VALUE o, const volatile st_data_t id, long n) { return rb_ivar_get(o, id); } id = rb_intern("@x");' => [%w[id], %w[id], %w[o id n]],
   'a = b = rb_intern("@x"); c = n ? rb_intern("@x") : d;' => [[], %w[b], %w[a c]],
-}.each { |c, ids| check(CextRecord.stub_ids(c) == ids, "stub IDs of #{c}: #{CextRecord.stub_ids(c)}") }
+  'id = rb_intern("@x"); id += n; a <<= 1; b++; --(c); if (d <= n || o >= n || s - n) {}' => [[], %w[id], %w[a b c id]],
+  'id = rb_intern("@x"); VALUE g(VALUE o, ID (id)) { return rb_ivar_get(o, id); }' => [%w[id], %w[id], %w[id o]],
+  'id = rb_intern("@x"); if (id) { rb_ivar_get(o, id); } while (id) {} g(id);' => [%w[id], %w[id], []],
+}.each { |c, ids| check(stub_ids.("void f(void) { #{c} }") == ids, "stub IDs of #{c}: #{stub_ids.(c)}") }
+# a parameter holds what a caller gives, however it is spelled
+[
+  "ID id", "ID const id", "const volatile st_data_t id", "ID id __attribute__((unused))", "__attribute__((unused)) ID id",
+  "ID (id)", "__typeof__(ID) id", "ID id, ...", "ID id[1]", "struct t { int x; } *t, ID id"
+].map { |p| "static VALUE f(VALUE o, #{p}) {" }.push("static VALUE f(o, id) VALUE o; ID id; {").each do |f|
+  ids = stub_ids.("#{f} return rb_ivar_get(o, id); } void g(void) { ID id = rb_intern(\"@x\"); }")
+  check(ids == [%w[id], %w[id], %w[id o]], "stub IDs of #{f}: #{ids}")
+end
 check(!CextRecord.scan('rb_intern("a"); rb_intern2("abc", 2);')[2]["computed_ids"], "a literal ID is not a computed one")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")

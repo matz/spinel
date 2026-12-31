@@ -368,7 +368,7 @@ module CextRecord
   end
 
   # The IDs the ivar and constant calls take, by variable: [[used, "" for any other expression], [assigned a literal name],
-  # [assigned or passed anything else]]. An ivar or a constant is reached through the stub of its literal name.
+  # [assigned, passed or declared as a parameter anything else]]. An ivar or a constant is reached through the stub of its literal name.
   # A struct's member is any other expression: a copy or an initializer of the struct assigns it without its name.
   def stub_ids(text)
     tokens = source_only(text).scan(TOKEN)
@@ -379,12 +379,6 @@ module CextRecord
         id = arguments(tokens, i+2)[0][1] || []
         next if literal_id?(id)
         used << (id.length == 1 && id[0] =~ identifier ? id[0] : "")
-      elsif t =~ identifier && i > 0 && tokens[i-1] =~ identifier && [",", ")"].include?(tokens[i+1]) &&
-            !%w[return sizeof case else goto].include?(tokens[i-1])
-        # a declaration: a parameter's, `VALUE o, ID const id)`, holds what a caller gives
-        j = i - 1
-        j -= 1 while j >= 0 && (tokens[j] =~ identifier || tokens[j] == "*")
-        open << t if j >= 0 && ["(", ","].include?(tokens[j])
       elsif t == "&"
         i += 1 while tokens[i+1] == "("
         open << tokens[i+1] if tokens[i+1] =~ identifier
@@ -392,9 +386,34 @@ module CextRecord
         value = assigned_value(tokens, i+1)
         next if value == ["0"]
         (literal_id?(value) ? literal : open) << name
+      elsif t == "=" && i > 1 && (%w[+ - * / % & | ^].include?(tokens[i-1]) || %w[<< >>].include?(tokens[i-2, 2].join))
+        name = assigned_name(tokens, i - (%w[< >].include?(tokens[i-1]) ? 3 : 2)) and open << name
+      elsif %w[+ -].include?(t) && tokens[i+1] == t
+        open.concat([i > 0 ? assigned_name(tokens, i-1) : nil, tokens[i+2..].find { |n| n != "(" }].grep(identifier))
       end
     end
-    [used.uniq, literal.uniq, open.uniq]
+    [used.uniq, literal.uniq, (open + parameter_names(tokens)).uniq]
+  end
+
+  # Every name a parameter list may declare, which holds what a caller gives, however the list is spelled: outside a
+  # body each one in parentheses (`f(ID id __attribute__((unused)))`, `f(ID (id))`, `f(id) ID id;`), and in a body
+  # those of a `(...) {` that no statement heads, a nested function's or a block's
+  def parameter_names(tokens)
+    names = []; groups = []; braces = 0; last = nil
+    tokens.each_with_index do |t, i|
+      case t
+      when "(" then groups << i
+      when ")" then last = [groups.pop || 0, i]
+      when "{"
+        if braces > 0 && last && last[1] == i - 1 && !%w[if for while switch].include?(tokens[last[0]-1])
+          names.concat(tokens[last[0]..last[1]].grep(/\A[A-Za-z_]/))
+        end
+        braces += 1
+      when "}" then braces -= 1 if braces > 0
+      when /\A[A-Za-z_]/ then names << t if braces == 0 && !groups.empty?
+      end
+    end
+    names
   end
 
   def write_atomic(path, bytes)

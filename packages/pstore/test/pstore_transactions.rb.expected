@@ -1,0 +1,15 @@
+[:names, "count", :conf]
+["a", "b"]
+3
+{debug: true, level: 2.5}
+:dflt
+true
+false
+3
+[:names, "count", :conf]
+10
+"in read-only transaction"
+"nested transaction"
+"undefined key 'nope'"
+true
+true

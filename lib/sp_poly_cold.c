@@ -513,11 +513,7 @@ sp_RbVal sp_cext_hash_delete(sp_RbVal hash, sp_RbVal key) {
   return sp_hash_remove_entry(hash, key);
 }
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
-void sp_cext_hash_empty(sp_RbVal hash) {
-  if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) sp_raise_cls("TypeError", "expected a widened Hash");
-  if (sp_gc_is_frozen(hash.v.p)) sp_raise_frozen_hash_at(hash.v.p, SP_BUILTIN_POLY_POLY_HASH);
-  sp_PolyPolyHash_clear(hash.v.p);
-}
+void sp_cext_hash_empty(sp_RbVal hash) { sp_cext_hash_check(hash); sp_poly_clear(hash); }
 /* an object of the program as an Integer: its to_int, else CRuby's TypeError */
 sp_int sp_cext_object_to_int(sp_RbVal object) {
   return sp_poly_arg_int_obj(object);
@@ -632,6 +628,15 @@ sp_RbVal sp_cext_freeze(sp_RbVal v) {
   return sp_poly_freeze(v);
 }
 sp_RbVal sp_cext_ary_shift(sp_PolyArray *ary) { return sp_PolyArray_shift(ary); }
+/* Nested arrays can reach C with their elements still unboxed. */
+static sp_RbVal sp_cext_array_recv(sp_RbVal v) {
+  v = sp_arr_res(v);
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_array_kind(v.cls_id))
+    sp_raise_cls("TypeError", "expected an Array");
+  return v;
+}
+sp_int sp_cext_ary_len(sp_RbVal ary) { return sp_poly_arr_len(sp_cext_array_recv(ary)); }
+sp_RbVal sp_cext_ary_get(sp_RbVal ary, sp_int i) { return sp_poly_arr_get(sp_cext_array_recv(ary), i); }
 /* rb_ary_delete: every element == item goes, and the answer is item, or nil
    when none was there */
 sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
@@ -695,6 +700,10 @@ int sp_cext_integer_pack(sp_RbVal v, void *words, size_t total, int twos) {
   return over ? sign * 2 : sign;
 }
 #ifdef SP_CEXT
+const char *sp_cext_encoding_name(sp_RbVal value) {
+  int isstr;
+  return sp_enc_compat_name(value, &isstr);
+}
 /* rb_sym2str uses the generated unit's frozen Symbol-name handle. */
 sp_RbVal sp_cext_sym2str(sp_sym s) {
   return sp_box_obj(sp_cext_sym_name_handle(s), SP_BUILTIN_STRBUF);
@@ -712,6 +721,13 @@ sp_RbVal sp_cext_str_plus(sp_RbVal a, sp_RbVal b) {
   if (sp_str_is_binary(x) || sp_str_is_binary(y)) sp_String_force_encoding(r, 1);
   return sp_box_obj(r, SP_BUILTIN_STRBUF);
 }
+int sp_cext_range_values(sp_RbVal r, VALUE *first, VALUE *last, int *excl) {
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id)) return 0;
+  *first = sp_cext_value(sp_poly_range_begin_v(r));
+  *last = sp_cext_value(sp_poly_range_end_v(r));
+  *excl = sp_poly_range_exclude_end_p(r);
+  return 1;
+}
 /* An Array a method yields to a C extension's block (rb_block_call) that
    the analysis did not widen, since the block reaches the method through
    a name the extension computes (racc's yyparse(recv, mid)): C reads it as
@@ -725,9 +741,14 @@ sp_RbVal sp_cext_widen_array(sp_RbVal v) { v = sp_arr_res(v);
   SP_GC_ROOT(copy);
   return sp_box_poly_array(copy);
 }
+/* A typed Hash keeps its key and value types across a C call. */
 void sp_cext_hash_set(sp_RbVal hash, sp_RbVal key, sp_RbVal value) {
-  if(hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH)
-    sp_raise_cls("TypeError", "expected a widened Hash");
+  sp_cext_hash_check(hash);
+  if (hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
+    SP_GC_ROOT_RBVAL(hash); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(value);
+    sp_poly_set_poly(hash, key, value);
+    return;
+  }
   if(sp_gc_is_frozen(hash.v.p))sp_raise_frozen_hash_at(hash.v.p,SP_BUILTIN_POLY_POLY_HASH);
   sp_PolyPolyHash_set(hash.v.p,key,value);
 }
@@ -2839,7 +2860,7 @@ int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, s
   if (!cursor->hashes) return sp_poly_hash_find_live_by_raw_key(h, i, raw_k, out_v);
   sp_PolyPolyHash *x = h.v.p;
   sp_int hash = cursor->hashes->data[i];
-  sp_int slot = i < x->len && !x->ho.ndead ? x->order[i] : -1;
+  sp_int slot = i < x->len && SP_HOLEN(x) == x->len ? x->order[i] : -1;
   if (slot < 0 || x->hs[slot] != hash || !sp_rbval_raw_eq(x->keys[slot], raw_k))
     slot = sp_hash_raw_slot(x, hash, raw_k);
   if (slot < 0) return 0;
@@ -3012,7 +3033,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_merge(sp_PolyPolyHash *a, sp_PolyPolyHash *b)
   if (!b || b->len == 0) return sp_PolyPolyHash_dup(a);
   sp_int min_len = a->len >= b->len ? a->len : b->len;
   sp_int min_cap = sp_hash_cap_for(min_len);
-  sp_bool a_dense = (a->len > 0 && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap));
+  sp_bool a_dense = a->len * 4 >= a->cap;
   sp_PolyPolyHash *r;
   if (a_dense && min_cap <= a->cap) {
     r = sp_PolyPolyHash_dup(a);
@@ -3808,7 +3829,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_dup(sp_PolyPolyHash *h)
     r->ident = h->ident;
     return r;
   }
-  if (h->cap <= SP_HASH_INIT_CAP || h->len * 4 >= h->cap) {
+  if (h->len * 4 >= h->cap) {
     sp_PolyPolyHash *r = (sp_PolyPolyHash *)sp_gc_alloc(sizeof(sp_PolyPolyHash), sp_PolyPolyHash_fin, sp_PolyPolyHash_scan);
     SP_HDENSE(h);
     sp_int cap = h->cap;
@@ -11123,9 +11144,12 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
   sp_poly_coll_chk(v, "values_at");
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))) sp_poly_ary_chk(v, "values_at", 0);
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(idx);
-  /* a Struct read out of a container answers its members at the offsets, as
-     the typed Struct does; its length read as 0 here, so every offset was nil */
-  { sp_RbVal sv = sp_poly_struct_values(v); if (sv.tag != SP_TAG_NIL) v = sv; }
+  /* a Struct read out of a container uses Struct#values_at's bounds rules
+     (IndexError on out-of-range offsets, RangeError on ranges starting before
+     the front, nil past the end of a range) rather than Array#values_at's. */
+  { sp_RbVal sv = sp_poly_struct_values(v);
+    if (sv.tag != SP_TAG_NIL)
+      return sp_box_poly_array(idx ? sp_struct_values_at((sp_PolyArray *)sv.v.p, idx) : sp_PolyArray_new()); }
   int is_hash = v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id);
   sp_int alen = is_hash ? 0 : sp_poly_arr_len(v);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
@@ -20202,14 +20226,13 @@ void sp_PolyPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_PolyPolyHash*h=(sp_Po
 void sp_PolyPolyHash_scan(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->occ[i]){sp_mark_rbval(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
 static void sp_PolyPolyHash_set_hashed(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_int hs) {
-  sp_gc_wb(h);
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
-  if (h->len * 2 >= h->cap) sp_PolyPolyHash_grow(h);
   sp_int idx;
   for (;;) {
     idx = hs & h->mask;
     while (h->occ[idx]) {
       if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k)) {
+        sp_gc_wb(h);
         h->vals[idx] = v;
         return;
       }
@@ -20235,12 +20258,19 @@ static void sp_PolyPolyHash_set_hashed(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal 
     idx = hs & h->mask;
     while (h->occ[idx]) {
       if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k)) {
+        sp_gc_wb(h);
         h->vals[idx] = v;
         return;
       }
       idx = (idx + 1) & h->mask;
     }
     break;
+  }
+  if (h->len * 2 >= h->cap) {
+    /* Growth moves slots. The miss is known, so do not call eql? again. */
+    sp_PolyPolyHash_grow(h);
+    idx = hs & h->mask;
+    while (h->occ[idx]) idx = (idx + 1) & h->mask;
   }
   sp_gc_wb(h);
   h->keys[idx] = k;

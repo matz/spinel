@@ -104,16 +104,13 @@ static inline int sp_cext_special_const_p(VALUE v) {
 
 /* Unsigned shifting avoids undefined behaviour for negative integers. Decode
  * without an implementation-defined unsigned-to-signed conversion or shift. */
-static inline VALUE sp_cext_int2fix(SIGNED_VALUE n) {
-    return ((VALUE)n << 1) | RUBY_FIXNUM_FLAG;
-}
+#define INT2FIX(n) (((VALUE)(SIGNED_VALUE)(n) << 1) | RUBY_FIXNUM_FLAG)
 static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
     VALUE magnitude = v >> 1;
     return (v & ((VALUE)1 << (sizeof(VALUE) * CHAR_BIT - 1)))
         ? -1 - (SIGNED_VALUE)(~magnitude & (VALUE)INTPTR_MAX)
         : (SIGNED_VALUE)magnitude;
 }
-#define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
@@ -122,6 +119,7 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
+VALUE rb_Integer(VALUE);
 VALUE rb_ll2inum(long long);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))
@@ -185,6 +183,11 @@ VALUE rb_complex_new(VALUE, VALUE);
 #define SSIZET2NUM(v) SP_CEXT_TO_NUM(ssize_t, v)
 #define NUM2DEVT(v) SP_CEXT_NUM_TO(dev_t, v)
 #define DEVT2NUM(v) SP_CEXT_TO_NUM(dev_t, v)
+#define RB_INT2NUM INT2NUM
+#define RB_UINT2NUM UINT2NUM
+#define RB_LONG2NUM LONG2NUM
+#define RB_NUM2LONG NUM2LONG
+#define RB_NUM2INT NUM2INT
 /* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
    RangeError when the value does not fit */
 int sp_cext_integer_sign(VALUE);
@@ -294,6 +297,7 @@ int rb_type(VALUE);
 static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
 #define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
+VALUE rb_obj_id(VALUE);
 const char *rb_class2name(VALUE);
 VALUE rb_mod_name(VALUE klass);
 VALUE rb_class_name(VALUE);
@@ -407,6 +411,8 @@ VALUE rb_str_concat(VALUE, VALUE);
 VALUE rb_str_resize(VALUE, long);
 VALUE rb_str_times(VALUE, VALUE);
 VALUE rb_str_split(VALUE, const char *);
+VALUE rb_str_locktmp(VALUE);
+VALUE rb_str_unlocktmp(VALUE);
 void rb_str_modify(VALUE);
 void rb_str_modify_expand(VALUE, long);
 void rb_str_set_len(VALUE, long);
@@ -414,6 +420,12 @@ VALUE rb_str_buf_new(long);
 VALUE rb_str_append(VALUE, VALUE);
 VALUE rb_str_buf_append(VALUE, VALUE);
 /* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
+typedef enum {
+    RB_WARN_CATEGORY_NONE, RB_WARN_CATEGORY_DEPRECATED, RB_WARN_CATEGORY_EXPERIMENTAL,
+    RB_WARN_CATEGORY_PERFORMANCE, RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK
+} rb_warning_category_t;
+void rb_category_warn(rb_warning_category_t, const char *, ...);
+void rb_category_warning(rb_warning_category_t, const char *, ...);
 void rb_warn(const char *, ...);
 void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);
@@ -431,6 +443,7 @@ VALUE rb_block_proc(void);
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
 VALUE rb_struct_new(VALUE, ...);
+#define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
 #define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
 #define NORETURN(x) __attribute__((__noreturn__)) x
@@ -442,6 +455,8 @@ VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);
+VALUE rb_range_new(VALUE, VALUE, int);
+int rb_range_values(VALUE, VALUE *, VALUE *, int *);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
@@ -476,6 +491,7 @@ size_t sp_cext_hash_size(VALUE);
 size_t rb_hash_size_num(VALUE);
 VALUE rb_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
+#define RHASH_EMPTY_P(hash) (RHASH_SIZE(hash) == 0)
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_cat(VALUE, const VALUE *, long);
 VALUE rb_ary_pop(VALUE);
@@ -485,11 +501,15 @@ VALUE rb_ary_clear(VALUE ary);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);
+VALUE rb_ary_aref(int, const VALUE *, VALUE);
 VALUE rb_ary_entry(VALUE, long);
+VALUE rb_ary_each(VALUE);
+VALUE rb_ary_includes(VALUE, VALUE);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)
 #define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
+#define RARRAY_ASET(v,i,x) rb_ary_store((v),(i),(x))
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;

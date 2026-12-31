@@ -11,8 +11,8 @@
 # of `locals` is a local of the template.
 #
 # views/layout.erb, when it is there, has the page around the template.
-# It reads the text of the template from the local `content`, and has the
-# locals of the template too.
+# It has the text of the template at `<%= yield %>`, and has the locals
+# of the template too.
 #
 # ERB runs a template with a `binding`. Spinel does not compile a binding,
 # so `xpin compile --select` gives the call of `result(binding)` below to
@@ -37,7 +37,7 @@ module Spinatra
       content = erb_text(File.read(File.join(Base.views, "#{name}.erb")), locals)
       page = File.join(Base.views, "layout.erb")
       return content unless layout && File.exist?(page)
-      erb_text(File.read(page), locals.merge(content: content))
+      erb_text(File.read(page), locals) { content }
     end
 
     # The result of a template. No code runs after the template here, so

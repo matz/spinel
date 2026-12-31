@@ -21562,14 +21562,6 @@ static int super_plan_mi(Compiler *c, int id) {
    regular function call (parent doesn't yield, has early return, etc.). */
 static int emit_super_inline_asked(Compiler *c, int id, Buf *b, int indent, int as_expr);
 int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
-  CgKwCall outer = g_cg.arm.kwc;
-  g_cg.arm.kwc = (CgKwCall){0};
-  int done = emit_super_inline_asked(c, id, b, indent, as_expr);
-  g_cg.arm.kwc = outer;
-  return done;
-}
-static int emit_super_inline_asked(Compiler *c, int id, Buf *b, int indent, int as_expr) {
-  if (g_plan_check) ucall_emitted(id);
   Scope *s = comp_scope_of(c, id);
   if (s->class_id < 0 || !s->name) return 0;
   const Scope *st = comp_super_site(c, s);
@@ -21644,7 +21636,7 @@ static int emit_super_inline_asked(Compiler *c, int id, Buf *b, int indent, int 
   }
 
   /* --plan-check: the super is spliced from mi */
-  if (g_plan_check) ucall_observe(c, id, mi, shadow ? s->class_id : defcls, 0);
+  if (g_plan_check) { ucall_emitted(id); ucall_observe(c, id, mi, shadow ? s->class_id : defcls, 0); }
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
@@ -28194,6 +28186,8 @@ typedef struct EmitUnitState {
   /* the call being emitted past its read through ENV (emit_call_env_box_read): a refusal in a call inside that one
      left the inner call's id, and the outer call was read through ENV again without end */
   int env_skip;
+  /* --plan-check: non-probe ucall_emitted log mark, rolled back on abandoned units/statements */
+  int ucemit_mark;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -28205,6 +28199,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
   s->env_skip = env_read_skip_mark();
+  s->ucemit_mark = ucall_emitted_mark();
   s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
@@ -28221,6 +28216,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
   env_read_skip_reset(s->env_skip);
+  ucall_emitted_rollback(s->ucemit_mark);
   cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;
@@ -32618,9 +32614,8 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
       buf_puts(b, "  if (!strcmp(name, "); emit_str_literal(b, class_ruby_name(c, k));
       buf_printf(b, ")) return ((sp_RbVal){SP_TAG_CLASS,%d,{.i=%d}});\n", k, k);
     }
-    static const char *const cbuiltin[] = {"Kernel", "Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", "Symbol", "Numeric", NULL};
-    for (int i = 0; cbuiltin[i]; i++)
-      buf_printf(b, "  if (!strcmp(name, \"%s\")) return sp_box_class_name((&(\"\\xff\" \"%s\")[1]));\n", cbuiltin[i], cbuiltin[i]);
+    buf_puts(b, "  const char *builtin = sp_cext_builtin_name(name);\n"
+                 "  if (builtin) return sp_box_class_name(builtin);\n");
     buf_puts(b, "  sp_raise_cls(\"NameError\", \"unknown C extension class\");\n}\n"
                  "static int _sp_cext_data_class(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)

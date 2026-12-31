@@ -13676,13 +13676,16 @@ static int emit_proc_poly_arg(Compiler *c, LocalVar *lv, const char *name, int k
    runtime path passed a Hash past its npos positionals; taken out of the
    positional count. It is the trailing argument of a call of any count:
    past the channel's slots it is read from the call's wide store. */
-static void emit_proc_kw_head(int no_kw, int npos, Buf *pb) {
+static void emit_proc_kw_head(Compiler *c, int no_kw, int npos, Buf *pb) {
   char kwc[96];
   g_cgp.needs_proc_poly_argslot = 1;
   if (no_kw) snprintf(kwc, sizeof kwc, "_sp_kwpos == 2");
   else snprintf(kwc, sizeof kwc, "_sp_kwpos == 2 || (_sp_kwpos == 0 && argc > %d)", npos);
-  buf_printf(pb, "    int _sp_kwpos = _sp_proc_kwpos; _sp_proc_kwpos = 0;\n"
-                 "    sp_int _sp_haskw = argc > 0 && (%s)"
+  buf_puts(pb, "    int _sp_kwpos = _sp_proc_kwpos; _sp_proc_kwpos = 0;\n");
+  if (kw_lone_on(c))
+    buf_puts(pb, "    sp_RbVal _sp_kwnone = _sp_kwpos == 4 ? _sp_proc_kwnone : sp_box_nil(); (void)_sp_kwnone;"
+                 " if (_sp_kwpos == 4) _sp_kwpos = 3;\n");
+  buf_printf(pb, "    sp_int _sp_haskw = argc > 0 && (%s)"
                  " && sp_proc_arg(argc-1).tag == SP_TAG_OBJ"
                  " && sp_poly_is_hash_kind(sp_proc_arg(argc-1).cls_id);\n"
                  "    sp_RbVal _sp_kwh = _sp_haskw ? sp_proc_arg(argc-1) : sp_box_nil();"
@@ -13790,11 +13793,14 @@ static void emit_proc_keywords(Compiler *c, Scope *bs, int create, const int *kw
       if (kn) buf_printf(pb, "    sp_PolyPolyHash_delete((sp_PolyPolyHash *)_kwr_%s.v.p, sp_box_sym((sp_sym)%d));%c",
                          krn, comp_sym_intern(c, nt_wname(nt, kwn[j])), 10);
     }
+    if (ext_classes_on())
+      buf_printf(pb, "    _kwr_%s.v.p = sp_ext_sub_kwrest((sp_PolyPolyHash *)_kwr_%s.v.p, _sp_haskw ? _sp_kwh : _sp_kwnone);%c", krn, krn, 10);
+    if (c->bivar_table) buf_printf(pb, "    sp_bivar_copy(_sp_haskw ? _sp_kwh : _sp_kwnone, _kwr_%s);%c", krn, 10);
   }
-  else
-    buf_printf(pb, "    sp_RbVal _kwr_%s = _sp_haskw ? _sp_kwh"
+  else   /* (what the call gives is a Hash of its own, an empty `**h` too) */
+    buf_printf(pb, "    sp_RbVal _kwr_%s = _sp_haskw ? _sp_kwh%s"
                    " : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);"
-                   " SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, krn, 10);   /* the empty hash is held by nothing else */
+                   " SP_GC_ROOT_RBVAL(_kwr_%s);%c", krn, kw_lone_on(c) ? " : _sp_kwnone.tag != SP_TAG_NIL ? _sp_kwnone" : "", krn, 10);   /* the empty hash is held by nothing else */
   LocalVar *klv = scope_local(bs, krn);
   TyKind kty = klv ? klv->type : TY_POLY;
   if (kty == TY_POLY_POLY_HASH || kty == TY_SYM_POLY_HASH || kty == TY_STR_POLY_HASH) {
@@ -13952,6 +13958,9 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     char ref[48];
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_bigint_or_nil(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    /* (the one made of an Integer is held by nothing else) */
+    rooted = 1;
+    emit_gc_root_lv_lines(c, pt, 0, p, "    ", pb);
   }
   else if (pt == TY_POLY_ARRAY) {
     /* A general Array parameter may be handed an Array of another kind (an
@@ -13960,6 +13969,9 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     char ref[48];
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_poly_array(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    /* (nor is one made of another kind of Array) */
+    rooted = 1;
+    emit_gc_root_lv_lines(c, pt, 0, p, "    ", pb);
   }
   else if (proc_slot_is_ptr(pt)) {
     buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);
@@ -14060,7 +14072,8 @@ static void emit_proc_arity(Compiler *c, int create, int is_lambda, int arity, i
                             int nposts, int nnumbered, int has_kwp, int save_kwpos, Buf *pb) {
   if (!has_kwp) {
     if (save_kwpos || nt_int(c->nt, create, "stp_block_arity", 0))
-      buf_puts(pb, "    int _sp_kwpos = _sp_proc_kwpos; _sp_proc_kwpos = 0;\n");
+      buf_puts(pb, kw_lone_on(c) ? "    int _sp_kwpos = _sp_proc_kwpos == 4 ? 3 : _sp_proc_kwpos; _sp_proc_kwpos = 0;\n"
+                                 : "    int _sp_kwpos = _sp_proc_kwpos; _sp_proc_kwpos = 0;\n");
     else buf_puts(pb, "    _sp_proc_kwpos = 0;\n");
   }
   if (!is_lambda && proc_is_symbol_block(c->nt, create))
@@ -14514,7 +14527,7 @@ static void emit_proc_params_and_locals(Compiler *c, ProcEmitPlan *pl, Buf *pb) 
      proc, and cleared whatever this proc's shape is). A `**nil` proc takes
      keywords only from a call site that passed them, and refuses them. */
   int has_kwp = nkw > 0 || has_kwrest;
-  if (has_kwp) emit_proc_kw_head(no_kw, arity + nposts, pb);
+  if (has_kwp) emit_proc_kw_head(c, no_kw, arity + nposts, pb);
   int rest = pnode >= 0 ? nt_ref(nt, pnode, "rest") : -1;
   int spread = !pl->is_lambda && block_auto_splats(arity, nopts, nposts, rest >= 0);
   /* Empty **{} suppresses spreading except for a simple list of leading
@@ -20829,9 +20842,9 @@ static int emit_zsuper_kwrest(Compiler *c, Scope *s, Scope *pm) {
     buf_printf(g_pre, "%s(_t%d, ", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", t);
     emit_zsuper_boxed(c, kv, kv ? kv->type : TY_SYM_POLY_HASH, txt.p, g_pre);
     buf_puts(g_pre, ");\n");
-    if (any && kv && nextra == 0 && ext_classes_on()) {
+    if (kv && kw_lone_on(c)) {   /* (CRuby dups it, and adds this method's own keywords) */
       emit_indent(g_pre, g_indent);
-      emit_ext_kw_class(TY_POLY_POLY_HASH, t, kv->type, txt.p, g_pre);
+      emit_kw_lone_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, t, kv->type, txt.p, g_pre);
       buf_puts(g_pre, "\n");
     }
     free(txt.p);
@@ -21174,6 +21187,10 @@ static int zsuper_pack(Compiler *c, Scope *s, int kwpos, Buf *o) {
       buf_printf(o, "%s(_t%d, ", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", t);
       emit_zsuper_boxed(c, kv, kv ? kv->type : TY_SYM_POLY_HASH, txt.p, o);
       buf_puts(o, ");");
+      int lone = kv && c->bivar_table;
+      for (int i = 0; i < s->nparams && lone; i++)
+        lone = i == s->kwrest_idx || !s->pnames[i] || !callee_param_is_declared_kwarg(c, s, s->pnames[i]);
+      if (lone) emit_kw_lone_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, t, kv->type, txt.p, o);
       zsuper_gather_close(o);
       free(txt.p);
     }
@@ -21549,6 +21566,7 @@ static int super_plan_mi(Compiler *c, int id) {
 /* Inline super { block } when the parent method uses yield.
    Returns 1 if the expansion was emitted, 0 if it should fall through to a
    regular function call (parent doesn't yield, has early return, etc.). */
+static int emit_super_inline_asked(Compiler *c, int id, Buf *b, int indent, int as_expr);
 int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   Scope *s = comp_scope_of(c, id);
   if (s->class_id < 0 || !s->name) return 0;
@@ -22862,7 +22880,15 @@ static int emit_super_class_builtin(Compiler *c, int id, Scope *s, BsuperArm bar
   }
   return 0;
 }
+static void emit_super_asked(Compiler *c, int id, Buf *b);
+/* (a super in a body or a block emitted within a call has none of that call's keywords) */
 void emit_super(Compiler *c, int id, Buf *b) {
+  CgKwCall outer = g_cg.arm.kwc;
+  g_cg.arm.kwc = (CgKwCall){0};
+  emit_super_asked(c, id, b);
+  g_cg.arm.kwc = outer;
+}
+static void emit_super_asked(Compiler *c, int id, Buf *b) {
   int read = !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && repr_native_call_handle(c, id);
   if (read) buf_puts(b, "sp_strbuf_read(");
   /* Exception#initialize answers the exception: the store of the message
@@ -32578,9 +32604,28 @@ static void bigl_intern_program(Compiler *c) {
   }
 }
 
+/* Instances of these bundled Ruby classes have type T_DATA in CRuby.
+   A class of the same name in the program keeps its own type. */
+static int cext_package_data(Compiler *c, int k) {
+  static const char *const names[] = { "BigDecimal", "Date", "StringIO", "StringScanner", NULL };
+  for (; k >= 0; k = c->classes[k].parent) {
+    int n = c->classes[k].def_node;
+    if (n >= 0 && str_in(class_ruby_name(c, k), names) &&
+        an_file_in_package(c->nt, (int)nt_int(c->nt, n, "node_file", -1))) return 1;
+  }
+  return 0;
+}
+
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
     buf_puts(b, "static const char *_sp_cext_mod_name(sp_Class c) { return sp_str_frozen_name(sp_class_name_or_nil(c)); }\n");
+    int package_data = 0;
+    for (int k = 0; k < c->nclasses; k++) if (cext_package_data(c, k)) {
+      if (!package_data) buf_puts(b, "static int _sp_cext_package_data(int cls) { switch (cls) {\n");
+      package_data = 1;
+      buf_printf(b, "case %d: return 1;\n", k);
+    }
+    if (package_data) buf_puts(b, "default: return 0; } }\n");
     buf_puts(b, "static sp_RbVal _sp_cext_class_lookup(const char *name) {\n");
     for (int q = 0; q < c->n_cext_classes; q++) {
       const char *alias = c->cext_classes[q].alias;
@@ -32594,9 +32639,8 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
       buf_puts(b, "  if (!strcmp(name, "); emit_str_literal(b, class_ruby_name(c, k));
       buf_printf(b, ")) return ((sp_RbVal){SP_TAG_CLASS,%d,{.i=%d}});\n", k, k);
     }
-    static const char *const cbuiltin[] = {"Kernel", "Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", "Symbol", "Numeric", NULL};
-    for (int i = 0; cbuiltin[i]; i++)
-      buf_printf(b, "  if (!strcmp(name, \"%s\")) return sp_box_class_name((&(\"\\xff\" \"%s\")[1]));\n", cbuiltin[i], cbuiltin[i]);
+    buf_puts(b, "  const char *builtin = sp_cext_builtin_name(name);\n"
+                 "  if (builtin) return sp_box_class_name(builtin);\n");
     buf_puts(b, "  sp_raise_cls(\"NameError\", \"unknown C extension class\");\n}\n"
                  "static int _sp_cext_data_class(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
@@ -32666,6 +32710,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_superclass_fn = sp_class_superclass;\n"
                  "sp_cext_ancestors_fn = sp_class_ancestors;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
+    if (package_data) buf_puts(b, "sp_cext_package_data_fn = _sp_cext_package_data;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");
 }

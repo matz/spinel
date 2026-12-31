@@ -7,8 +7,10 @@ static VALUE size_of(VALUE self, VALUE v) {
     return rb_ary_new_from_args(3, SIZET2NUM(bytes), INT2FIX(leading), RBIGNUM_POSITIVE_P(v) ? Qtrue : Qfalse);
 }
 static VALUE words(VALUE self, VALUE v, VALUE width) {
-    size_t unused, bits = NUM2SIZET(width);
+    size_t unused = 0, bits = NUM2SIZET(width);
     size_t n = rb_absint_numwords(v, bits, &unused);
+    if (n == (size_t)-1)
+        return rb_ary_new_from_args(2, Qnil, rb_absint_numwords(v, bits, NULL) == (size_t)-1 ? Qtrue : Qfalse);
     return rb_ary_new_from_args(3, SIZET2NUM(n), SIZET2NUM(unused), SIZET2NUM(rb_absint_numwords(v, bits, NULL)));
 }
 static VALUE to_ll(VALUE self, VALUE v) { return LL2NUM(rb_big2ll(v)); }

@@ -1,0 +1,13 @@
+"&lt;a&gt;"
+"&lt;a href=\"x\"&gt;&amp;"
+"\"&lt;a href=&quot;x&quot;&gt;&amp;\""
+"&#xE9;&lt;&#x3042;&gt;"
+"\"it&apos;s\""
+"it's"
+"\"\""
+"\"a\u0000b&amp;\""
+"\xFF&lt;"
+"\"&#x1F340;\""
+"a\r\n&lt;b&gt;\r\n"
+"\"&lt;&amp;&gt;\""
+true

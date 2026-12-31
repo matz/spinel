@@ -108,6 +108,26 @@ int main(void) {
   assert(nt_ref(nt, blk, "body") == body);
   assert(nt_subtree_has_kind(nt, call, NK_BreakNode));
 
+  /* A write under a view goes to what is stored: the view still answers, and
+     the write is there when it is popped. A parent map built meanwhile and a
+     copy of the subtree are of the stored tree. */
+  int t_w = view_push_ref(c, call, "block", -1);
+  int t_abs = view_push_ref(c, bare_call, "block", blk);
+  nt_node_set_ref(nt, call, "arguments", args1);
+  assert(nt_ref(nt, call, "arguments") == args1);
+  int blk2 = nt_new_kind(nt, NK_BlockNode);
+  nt_node_set_ref(nt, call, "block", blk2);
+  assert(nt_ref(nt, call, "block") == -1);
+  assert(nt_parents(nt)[blk2] == call);
+  int twin = nt_clone_subtree(nt, call);
+  assert(nt_kind(nt, nt_ref(nt, twin, "block")) == NK_BlockNode);
+  view_pop(c, t_abs);
+  view_pop(c, t_w);
+  assert(nt_ref(nt, call, "block") == blk2);
+  assert(nt_ref(nt, bare_call, "block") == -1);
+  nt_node_set_ref(nt, call, "arguments", args0);
+  nt_node_set_ref(nt, call, "block", blk);
+
   /* Inference under a ref view must neither read stale pre-view memo entries
      nor pollute the memo for subsequent post-pop lookups. */
   int int_lit = nt_new_kind(nt, NK_IntegerNode);

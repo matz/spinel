@@ -1012,6 +1012,7 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) comp_class_free(&c->classes[i]);
   free(c->classes);
   free(c->capt_names);
+  free(c->capt_open);
   free(c->anon_struct_ids);
   free(c->class_head);
   free(c->class_next);
@@ -10376,8 +10377,12 @@ void comp_stamp_new_scope(Compiler *c, int base, int sc) {
 
 void comp_stamp_scope_from(Compiler *c, int base, int ref_id) {
   comp_grow_node_arrays(c);
-  int sc = c->nscope[ref_id];
-  for (int k = base; k < c->nt->count; k++) c->nscope[k] = sc;
+  int sc = c->nscope[ref_id], cbody = c->node_cbody ? c->node_cbody[ref_id] : -1;
+  for (int k = base; k < c->nt->count; k++) {
+    c->nscope[k] = sc;
+    /* (a statement of a class body: the self of a call copied or made there is the class) */
+    if (cbody >= 0 && c->node_cbody[k] < 0) c->node_cbody[k] = cbody;
+  }
 }
 
 void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody) {

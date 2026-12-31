@@ -5694,6 +5694,9 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
          they stopped at the 16th and dropped the rest without a word */
       if (splZ || (sp_streq(nmZ, "zip") && acZ > 16)) {
         int tops = ++g_tmp;
+        /* (typed boxed beside a method of the name of the program's, one `extend Enumerable` makes included) */
+        int boxedZ = repr_as_ty(c, id) == TY_POLY;
+        if (boxedZ) buf_puts(b, "sp_box_poly_array(");
         buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tops, "");
         for (int ai = 0; ai < acZ; ai++) {
           if (nt_kind(ntZ, avZ[ai]) == NK_SplatNode) {
@@ -5714,7 +5717,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
         }
         buf_printf(b, " sp_poly_%s_n(", sp_streq(nmZ, "zip") ? "zip" : "product");
         emit_boxed(c, recvZ, b);
-        buf_printf(b, ", _t%d); })", tops);
+        buf_printf(b, ", _t%d); })%s", tops, boxedZ ? ")" : "");
         return 1;
       }
     }
@@ -6617,7 +6620,12 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"zip\")", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
-    return emit_redispatch_poly_array(c, id, recv, ta, b);
+    /* (typed boxed beside a zip of the program's, one `extend Enumerable` makes included) */
+    int boxed = repr_as_ty(c, id) == TY_POLY;
+    if (boxed) buf_puts(b, "sp_box_poly_array(");
+    emit_redispatch_poly_array(c, id, recv, ta, b);
+    if (boxed) buf_puts(b, ")");
+    return 1;
   }
   if (sp_streq(name, "each_index") && blk >= 0 && argc == 0)
     return emit_poly_array_each_index(c, recv, blk, b, nt);
@@ -6705,19 +6713,34 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && ty_is_ptr_array(rt))
     return emit_ptr_array_call(c, id, b, nt, name, recv, argc, argv, rt);
   { int r; if (emit_str_mutator_call(c, id, b, nt, name, recv, argc, argv, rt, &r)) return r; }
-  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` on an
+  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` / `enum.sum(init) { }` on an
      Enumerator: materialize to a poly array and re-dispatch (#2878, #2943). */
   if (recv >= 0 && rt == TY_ENUMERATOR && g_argov.n < MAX_ARG_OVERRIDE &&
       ((sp_streq(name, "drop") && argc == 1 && nt_ref(nt, id, "block") < 0) ||
        ((sp_streq(name, "reject") || sp_streq(name, "select") || sp_streq(name, "filter") ||
          sp_streq(name, "sort_by") || is_map_alias(name) || is_sum_name(name)) &&
-        argc == 0 && nt_ref(nt, id, "block") >= 0))) {
+        (argc == 0 || (argc == 1 && is_sum_name(name) && !nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])))) &&
+        nt_ref(nt, id, "block") >= 0))) {
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
-    emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    ViewMark seed = view_mark();
+    /* (sum's start value is read once the Enumerator is made and before it is walked) */
+    if (argc == 1 && is_sum_name(name)) {
+      int te = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "%s", rb.p ? rb.p : "");
+      hold_and_bind_pre(c, argv[0], 1);
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(_t%d)", te);
+    }
+    else {
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    }
     free(rb.p);
-    return emit_redispatch_poly_array(c, id, recv, ta, b);
+    emit_redispatch_poly_array(c, id, recv, ta, b);
+    view_unwind(seed);
+    return 1;
   }
   if (recv >= 0 && rt == TY_POLY && emit_poly_array_call_arms(c, id, b, nt, name, recv, argc, argv))
     return 1;
@@ -13943,7 +13966,7 @@ static int encode_newline_key(const char *kn) {
   for (int k = 0; kn && NL[k]; k++) if (sp_streq(kn, NL[k])) return k;
   return -1;
 }
-static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int en, int newline_read) {
+static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int en, int newline_read, const char **encode) {
   static const char *const CHANGES[] = { "xml", "fallback", "newline", "universal_newline",
                                          "crlf_newline", "cr_newline", "lf_newline", NULL };
   for (int e = 0; e < en; e++) {
@@ -13951,13 +13974,21 @@ static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode
                      ? nt_str(nt, key, "value") : NULL;
     if (newline_read && encode_newline_key(kn) >= 0) continue;
+    if (encode && kn && sp_streq(kn, "xml")) {
+      int val = nt_ref(nt, els[e], "value");
+      const char *mode = nt_kind(nt, val) == NK_SymbolNode ? nt_str(nt, val, "value") : NULL;
+      if (mode && sp_streq(mode, "text")) *encode = "sp_str_encode_xml(1, ";
+      else if (mode && sp_streq(mode, "attr")) *encode = "sp_str_encode_xml(2, ";
+      else return kn;
+      continue;
+    }
     for (int k = 0; kn && CHANGES[k]; k++)
       if (sp_streq(kn, CHANGES[k])) return kn;
   }
   return NULL;
 }
 const char *encode_opt_unread(const NodeTable *nt, const int *els, int en) {
-  return encode_opt_unread_nl(nt, els, en, 0);
+  return encode_opt_unread_nl(nt, els, en, 0, NULL);
 }
 /* The N of the encode arguments (encode_args_hold) that read newline
    options into _a<N>_nl, which the answer then takes (sp_str_newline_apply);
@@ -13988,7 +14019,7 @@ static void encode_arg_root(Compiler *c, int node, const char *temp, Buf *b) {
   if (nm && (encoding_const_name(nm) || sp_streq(nm, "UTF8"))) return;
   buf_printf(b, " SP_GC_ROOT_RBVAL(%s);", temp);
 }
-static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, Buf *b) {
+static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, const char **encode, Buf *b) {
   const NodeTable *nt = c->nt;
   int kwh = -1, pos = argc;
   if (nt_argv_kwh(nt, argv, argc) >= 0) {
@@ -14007,15 +14038,18 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
   int en = 0; const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
   /* a `**` operand's options are read at run time (sp_str_encode_kw_splat),
      as a dynamic send's arm forwards them */
-  int kw_splat = 0;
+  int kw_splat = 0, replace = 0;
   for (int e = 0; e < en; e++) {
     if (nt_kind(nt, els[e]) == NK_AssocSplatNode) { kw_splat = 1; continue; }
     int key = nt_ref(nt, els[e], "key");
     NodeKind kk = nt_kind(nt, key);
     if (!nt_is_str_or_sym_kind(kk))
       unsupported_feature(c, els[e], "String#encode with an option hash known only at run time");
+    const char *kn = kk == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (kn && (sp_streq(kn, "invalid") || sp_streq(kn, "undef") || sp_streq(kn, "replace"))) replace = 1;
   }
-  const char *unread = encode_opt_unread_nl(nt, els, en, 1);
+  *encode = "sp_str_encode(";
+  const char *unread = encode_opt_unread_nl(nt, els, en, 1, (kw_splat || replace) ? NULL : encode);
   if (unread) {
     char msg[96];
     snprintf(msg, sizeof msg, "String#encode with the %s: option", unread);
@@ -14125,7 +14159,7 @@ static void emit_encode_args(int ta, int npos, Buf *b) {
    receiver is read first, as CRuby evaluates it. Answers the arguments'
    N. */
 static int encode_hold(Compiler *c, const char *ctype, const char *rootm, const char *recv_txt, int recv,
-                       const int *argv, int argc, int tr, int *npos, Buf *b) {
+                       const int *argv, int argc, int tr, int *npos, const char **encode, Buf *b) {
   int after = recv >= 0 && !arg_ran_first(recv, 0);
   if (after) {
     NodeKind k = nt_kind(c->nt, recv);
@@ -14140,17 +14174,18 @@ static int encode_hold(Compiler *c, const char *ctype, const char *rootm, const 
     after = !rebinds || mut;
   }
   if (!after) buf_printf(b, " %s _t%d = %s; %s(_t%d);", ctype, tr, recv_txt, rootm, tr);
-  int ta = encode_args_hold(c, argv, argc, npos, b);
+  int ta = encode_args_hold(c, argv, argc, npos, encode, b);
   if (after) buf_printf(b, " %s _t%d = %s; %s(_t%d);", ctype, tr, recv_txt, rootm, tr);
   return ta;
 }
 static void emit_str_encode_call(Compiler *c, const char *recv_txt, int recv, const int *argv, int argc, Buf *b) {
   int tr = ++g_tmp, npos;
   buf_puts(b, "({");
-  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
+  const char *encode;
+  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, &encode, b);
   buf_puts(b, " ");
   emit_encode_nl_open(ta, b);
-  buf_printf(b, "sp_str_encode(_t%d, ", tr);
+  buf_printf(b, "%s_t%d, ", encode, tr);
   emit_encode_args(ta, npos, b);
   buf_puts(b, ")");
   emit_encode_nl_close(ta, b);
@@ -14168,11 +14203,12 @@ static void emit_str_encode_bang_to(Compiler *c, const char *recv_txt, int recv,
                                     const char *into, Buf *b) {
   int tr = ++g_tmp, npos;
   buf_puts(b, "({");
-  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
+  const char *encode;
+  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, &encode, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\"); sp_str_check_mutable(_t%d);"
                 " %s(_t%d, ", tr, tr, into, tr);
   emit_encode_nl_open(ta, b);
-  buf_printf(b, "sp_str_encode(_t%d, ", tr);
+  buf_printf(b, "%s_t%d, ", encode, tr);
   emit_encode_args(ta, npos, b);
   buf_puts(b, ")");
   emit_encode_nl_close(ta, b);
@@ -14186,12 +14222,13 @@ static void emit_strbuf_encode_bang(Compiler *c, const char *ref, int hr, const 
   int th = ++g_tmp, npos;
   buf_printf(b, "({ sp_String *_t%d = %s;", th, ref);
   emit_route_recv_root(c, hr, th, 0, NULL, TY_STRING, b);
-  int ta = encode_args_hold(c, argv, argc, &npos, b);
+  const char *encode;
+  int ta = encode_args_hold(c, argv, argc, &npos, &encode, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\");"
                 " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
                 " sp_String_encode_into(_t%d, ", th, th, th, th);
   emit_encode_nl_open(ta, b);
-  buf_printf(b, "sp_str_encode(sp_String_cstr(_t%d), ", th);
+  buf_printf(b, "%ssp_String_cstr(_t%d), ", encode, th);
   emit_encode_args(ta, npos, b);
   buf_puts(b, ")");
   emit_encode_nl_close(ta, b);
@@ -19996,7 +20033,8 @@ static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
     buf_puts(b, " break;");
   }
   buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-  if (c->toplevel_class >= 0) {
+  /* (main's are kept in order where a boxed receiver may be main: a class method's own self is not) */
+  if (c->toplevel_class >= 0 && main_ivars_ordered(c)) {
     char ob[24], an[24];
     snprintf(ob, sizeof ob, "_t%d", tv); snprintf(an, sizeof an, "_ivl%d", tv);
     buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);
@@ -20545,13 +20583,14 @@ static void emit_poly_encoding_mutator(Compiler *c, const char *name, int recv, 
     int tv = ++g_tmp, npos;
     Buf rv = expr_buf(c, recv);
     buf_puts(b, "({");
-    int ta = encode_hold(c, "sp_RbVal", "SP_GC_ROOT_RBVAL", rv.p ? rv.p : "", recv, argv, argc, tv, &npos, b);
+    const char *encode;
+    int ta = encode_hold(c, "sp_RbVal", "SP_GC_ROOT_RBVAL", rv.p ? rv.p : "", recv, argv, argc, tv, &npos, &encode, b);
     free(rv.p);
     buf_printf(b, " if (!sp_rbval_is_string(_t%d)) sp_raise_poly_nomethod(\"encode!\", _t%d);"
                   " sp_String *_h%d = (sp_String *)_t%d.v.p;"
                   " if (sp_String_is_immutable(_h%d)) sp_raise_frozen_str(_h%d->data);"
-                  " sp_String_encode_into(_h%d, sp_str_encode(sp_String_cstr(_h%d), ",
-               tv, tv, tv, tv, tv, tv, tv, tv);
+                  " sp_String_encode_into(_h%d, %ssp_String_cstr(_h%d), ",
+               tv, tv, tv, tv, tv, tv, tv, encode, tv);
     emit_encode_args(ta, npos, b);
     buf_printf(b, ")); _t%d; })", tv);
     return;

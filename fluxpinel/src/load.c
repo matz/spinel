@@ -1839,6 +1839,37 @@ static int fx_gem_known(const char *name) {
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
   return 0;
 }
+/* Kernel#gem can name an installed gem before require adds its lib
+   directory. Check the name in the stub without running the gemspec. */
+static int fx_gem_installed(const char *name) {
+  size_t n = strlen(name);
+  for (const char *r = n ? fx_gem_roots_read(0) : ""; *r;) {
+    size_t rn = strcspn(r, FX_PATH_SEP_S);
+    char dir[PATH_MAX], file[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/specifications", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+      const char *base = e->d_name;
+      size_t len = strlen(base);
+      if (len < n + 10 || strncmp(base, name, n) || base[n] != '-' || !isdigit((unsigned char)base[n + 1]) ||
+          strcmp(base + len - 8, ".gemspec")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%s/%s", dir, base) >= sizeof file) continue;
+      FILE *f = fopen(file, "r");
+      if (!f) continue;
+      char *line = NULL;
+      size_t cap = 0;
+      if (getline(&line, &cap, f) > 0 && getline(&line, &cap, f) > (ssize_t)(8 + n))
+        found = !strncmp(line, "# stub: ", 8) && !strncmp(line + 8, name, n) && line[8 + n] == ' ';
+      free(line);
+      fclose(f);
+    }
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
+  return 0;
+}
+
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
 static int fx_gem_activate(const char *name) {
   if (!fx_gem_active_init) {

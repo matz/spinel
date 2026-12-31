@@ -1647,6 +1647,9 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
        as `slice` is; a one-index read is one element, below */
     if (!obj_rc && nm && sp_streq(nm, "[]") && slice_read_call(c, v))
       return vo_walk_node(w, rc, depth + 1) ? VO_STOP_1 : VO_STOP_0;
+    /* With a count, pop and shift return a slice of the receiver. */
+    if (is_pop_shift(nm) && rc >= 0 && nt_ref(nt, v, "arguments") >= 0 && ty_is_num_array(infer_type(c, rc)))
+      return vo_walk_node(w, rc, depth + 1) ? VO_STOP_1 : VO_STOP_0;
     if (!obj_rc && elem_preserving_call(nm))
       return vo_walk_node(w, rc, depth + 1) ? VO_STOP_1 : VO_STOP_0;
     /* `a.values_at(i, j)`: an index outside the Array is a nil element of

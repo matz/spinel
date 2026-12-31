@@ -84,7 +84,7 @@ typedef struct {
   unsigned char open_built;
   unsigned char open_ver;
   unsigned char open_has_tl;
-  unsigned char nflags;
+  unsigned short nflags;
   int hits;
   unsigned char *k_flags; /* per class k: bit 0=inst/rd, 1=cm, 2=wr, 3=sg */
   int *k_mi;              /* !versioned: per class k: scope >=0, -1 none, -2 ML_ATTR, -3 fallback to call_target */
@@ -103,6 +103,7 @@ enum {
   CF_NF_DROPS_BLK = 1u << 5,
   CF_NF_KCONV     = 1u << 6,
   CF_NF_SETTER    = 1u << 7,
+  CF_NF_TIME      = 1u << 8,
 };
 
 /* Immutable program-level tables shared across all three cf_solve walks in an_cls_facts */
@@ -155,6 +156,7 @@ typedef struct CF {
      ways: the code may store what it holds there, and read what is there. */
   int rt_obj, rtc;
   signed char spells_maker;   /* cf_spells_method_maker's answer: 0 not asked, 1 no, 2 yes */
+  int time_set;               /* cf_time_set's answer, 0 not made */
   int modfn_any;              /* some scope is a module_function (cf_modfn_bind) */
   int nanon;                  /* anonymous Struct/Data classes (cf_anon_struct_value) */
   int pr_built, pr_n[24], *pr_mi[24], *pr_disp[24];   /* cf_protocol_returns by name (cf_proto_ret_build) */
@@ -1380,7 +1382,7 @@ static CFByName *cf_byname_slot(CF *f, const char *name) {
   }
   CFByName *e = sh->bn[j] = sp_xcalloc(1, sizeof *e);
   e->name = sp_xstrdup(name);
-  unsigned char nf = 0;
+  unsigned nf = 0;
   if (cf_opaque_name(name)) nf |= CF_NF_OPAQUE;
   if (cf_scalar_answer(name)) nf |= CF_NF_SCALAR;
   if (cf_element_answer(name)) nf |= CF_NF_ELEM;
@@ -1389,7 +1391,8 @@ static CFByName *cf_byname_slot(CF *f, const char *name) {
   if (cf_drops_block_value(name)) nf |= CF_NF_DROPS_BLK;
   if (cf_kernel_conversion(name)) nf |= CF_NF_KCONV;
   if (setter_base(name) != NULL) nf |= CF_NF_SETTER;
-  e->nflags = nf;
+  if (is_time_answer_name(name)) nf |= CF_NF_TIME;
+  e->nflags = (unsigned short)nf;
   sh->bn_n++;
   return e;
 }
@@ -3611,9 +3614,38 @@ static void cf_to_set_value(CF *f, int v, const char *nm, int argc) {
   int sk = comp_builtin_class_named(f->c, "Set");
   if (sk >= 0 && sk < f->c->nclasses) cf_add_set(f, v, f->desc[sk]);
 }
+/* the set of a Time the runtime makes: a builtin value of class Time and no
+   Class object, or an instance of a class of the program's below Time */
+static int cf_time_set(CF *f) {
+  if (f->time_set) return f->time_set;
+  Compiler *c = f->c;
+  int b = cf_tb(f, 1), tk = comp_core_class(c, CORE_TIME);
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->has_arysub && c->classes[k].ary_root > 0 && c->classes[k].ary_time) cf_tb_bit(f, b, k);
+  int s = cf_union(f, cf_pool_tb(f, b, 0, 0), cf_bset(f, 1, 0, 0, CORE_TIME));
+  if (tk >= 0 && tk < c->nclasses) s = cf_union(f, s, f->desc[tk]);
+  return f->time_set = s;
+}
+/* May code of the program answer a call of nm on a builtin value, with an
+   answer the walk may not see: a method_missing of a builtin class it
+   reopens, a method or a reader it gives one, by itself or through a module,
+   or an alias in any class? (`class String; attr_accessor :local` is a
+   method there, whose body reads the value where the walk does not look;
+   `class Fiber; alias local resume` answers what the builtin does.) */
+static int cf_open_answer_unbound(CF *f, const char *nm) {
+  for (int i = 0; i < f->nopen; i++) if (f->mm_mi[f->open[i]] >= 0) return 1;
+  const CFByName *b = cf_byname(f, nm);
+  if (b->nro || b->ro_top) return 1;
+  for (int i = 0; i < b->nrd; i++) if (cf_open_class(f, b->rd[i]) || cf_open_self(f, b->rd[i])) return 1;
+  for (int k = 0; k < f->c->nclasses; k++) {
+    const ClassInfo *ci = &f->c->classes[k];
+    for (int i = 0; i < ci->naliases; i++) if (sp_streq(ci->alias_new[i], nm)) return 1;
+  }
+  return cf_open_defines(f, f->c->nclasses, nm);
+}
 static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc, int blk, const char *nm) {
   const NodeTable *nt = f->nt;
-  unsigned char nf = nm ? cf_byname_slot(f, nm)->nflags : 0;
+  unsigned nf = nm ? cf_byname_slot(f, nm)->nflags : 0;
   /* a builtin that answers a Proc: a conversion, a currying, a Hash's
      default proc, and a composition of a Proc */
   if (v >= 0 && nm) {
@@ -3687,6 +3719,22 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
          document's, `doc.size.max`) */
       int rs = recv_el >= 0 ? cf_set_of(f, recv_el) : CF_EMPTY;
       if (rs != CF_EMPTY && (rs == CF_ALL || f->pool[rs].os) && ostruct_member_name(nm)) cf_load(f, recv_el, v);
+      return;
+    }
+    /* a name only Time answers, of its instances or of its class
+       (is_time_answer_name): a Time, never the receiver or an argument as
+       they came. Read as an unknown builtin's, `Time.utc(y, m)` was
+       whatever its arguments may be, and `x.getutc` whatever x may be.
+       The answer shares what the receiver holds (the zone object it was
+       made with). An OpenStruct, which a program has only where it
+       requires ostruct, reads the name as its member. */
+    if ((nf & CF_NF_TIME) && !cf_open_answer_unbound(f, nm)) {
+      cf_add_set(f, v, cf_time_set(f));
+      if (recv_el >= 0) {
+        cf_share(f, v, recv_el);
+        int rs = sp_feature_required("ostruct") ? cf_set_of(f, recv_el) : CF_EMPTY;
+        if (rs != CF_EMPTY && (rs == CF_ALL || f->pool[rs].os)) cf_load(f, recv_el, v);
+      }
       return;
     }
     if (nf & CF_NF_ELEM) {
@@ -4341,7 +4389,8 @@ static void cf_native_answer(CF *f, int v, int recv_el, int k, const char *nm, i
   Compiler *c = f->c;
   int m = comp_native_method_find(c, k, nm, argc, 0);
   if (m < 0) {
-    if (cf_scalar_answer(nm)) cf_add_set(f, v, cf_bv_set(f));
+    /* (a name only Time answers is no method of the object: it raises) */
+    if (cf_scalar_answer(nm) || is_time_answer_name(nm)) cf_add_set(f, v, cf_bv_set(f));
     else cf_native_runtime_value(f, v);
     return;
   }
@@ -4372,7 +4421,7 @@ static void cf_native_class_answer(CF *f, int v, int x, const char *nm, int argc
       return;
     }
   if (comp_native_method_find(c, x, nm, argc, 1) >= 0) { cf_add_set(f, v, f->own[x]); return; }
-  if (cf_scalar_answer(nm)) { cf_add_set(f, v, cf_bv_set(f)); return; }
+  if (cf_scalar_answer(nm) || is_time_answer_name(nm)) { cf_add_set(f, v, cf_bv_set(f)); return; }
   cf_native_runtime_value(f, v);
 }
 
@@ -4816,7 +4865,8 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
   const char *base = (bn_slot->nflags & CF_NF_SETTER) ? setter_base(nm) : NULL;
   int is_w = base != NULL;
   if (!base) base = "";
-  int scalar_ans = (bn_slot->nflags & CF_NF_SCALAR) && cf_plain_builtin_call(f, argv, argc, blk);
+  int scalar_ans = ((bn_slot->nflags & CF_NF_SCALAR) || ((bn_slot->nflags & CF_NF_TIME) && !cf_open_answer_unbound(f, nm))) &&
+                   cf_plain_builtin_call(f, argv, argc, blk);
   /* a method many of the classes answer with is bound once (a receiver
      that may be any of hundreds of classes, a protocol method's parameter) */
   int ut_mi[CF_UT_CAP], ut_r[CF_UT_CAP], nut = 0;
@@ -6298,7 +6348,7 @@ static int cf_call_bare_scope(CF *f, int v, int si, const Scope *s, const char *
 }
 
 static int cf_call_bare_kernel(CF *f, const NodeTable *nt, int v, int si, const char *nm,
-                               const int *argv, int argc, int blk, unsigned char nf,
+                               const int *argv, int argc, int blk, unsigned nf,
                                int in_exec, int args_dyn) {
   Compiler *c = f->c;
   if (is_define_method_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);
@@ -6344,7 +6394,7 @@ static int cf_call_bare_kernel(CF *f, const NodeTable *nt, int v, int si, const 
 }
 
 static int cf_call_bare(CF *f, const NodeTable *nt, int v, const char *nm, const int *argv,
-                        int argc, int blk, CFByName *bn_slot, unsigned char nf, int args_dyn) {
+                        int argc, int blk, CFByName *bn_slot, unsigned nf, int args_dyn) {
   Compiler *c = f->c;
   int si = cf_scope_of(f, v);
   int in_exec = cf_owner_block(f, v, 0) >= 0 && cf_in_exec_block(f, v);
@@ -6548,7 +6598,7 @@ static int cf_call(CF *f, int v) {
     if (nc >= 0 && exc_ctor_class(c, v, nc)) { nm = "new"; cf_exc_ctor_kw(f, argv, argc); }
   }
   CFByName *bn_slot = cf_byname_slot(f, nm);
-  unsigned char nf = bn_slot->nflags;
+  unsigned nf = bn_slot->nflags;
   int args_dyn = cf_call_args_dynamic(nt, argv, argc, blk);
   if (f->round == 0 && ((nf & CF_NF_SETTER) || is_index_assign(nm))) cf_add_set(f, v, cf_bk_any(f));
   if (f->round == 0 || args_dyn) cf_scal_bind(f, v, nm, r, argv, argc, blk);

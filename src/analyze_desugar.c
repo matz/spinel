@@ -94109,6 +94109,12 @@ int lazy_program_calls(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) if (lzv_call(nt, id) && (!own || lzv_plain_source(nt, id))) return 1;
   return 0;
 }
+/* A stage, or an external walk, that only the class has */
+static int lzv_class_stage(const NodeTable *nt, int id, const char *nm) {
+  static const char *const names[] = { "chunk", "slice_before", "slice_after", "next", "peek", "next_values", "peek_values", "rewind", NULL };
+  static const char *const blockless[] = { "cycle", "each_entry", "reverse_each", NULL };
+  return str_in(nm, names) || (nt_ref(nt, id, "block") < 0 && str_in(nm, blockless));
+}
 /* Does a call of Enumerable's written on the chain that starts at `lazy` call id force it where it stands? The loop
    that forces it takes the stages in (the lazy emitters, desugar_lazy_terminal). A flat_map's block may answer a Lazy,
    which only the class takes apart, and an `each { }` with no stage before it answers the source's. */
@@ -94120,6 +94126,7 @@ static int lzv_forced_in_place(const NodeTable *nt, int id) {
     if (cur == id && (sp_streq(nm, "each") || sp_streq(nm, "eager"))) return 0;
     if (sp_streq(nm, "with_index") && nt_ref(nt, up, "block") >= 0) return 0;   /* (no loop takes its block in) */
     if (is_with_object_alias(nm) && nt_ref(nt, up, "block") < 0) return 0;   /* (a stage, which no loop takes in) */
+    if (lzv_class_stage(nt, up, nm)) return 0;
     if (an_lazy_terminal_fuses(nt, up)) return 1;
     if (is_each_window(nm)) return nt_ref(nt, up, "block") < 0 && !an_lazy_past_window(nt, up) && an_lazy_next_call(nt, up) >= 0;
     if (!lazy_stage_name(nm) && !is_with_index_alias(nm) && !sp_streq(nm, "zip"))
@@ -94191,6 +94198,21 @@ static int lzv_class(NodeTable *nt, int id) {
 static int lzv_enumerator(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_ConstantReadNode && nt_str_is(nt, id, "name", "Enumerator") && !nt_int(nt, id, "node_bi", 0);
 }
+/* Does the method (or top level) around call id read what a match left: `$~`, `$1`, `Regexp.last_match`? */
+static NtWalkAction lzv_reads_match_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (depth && nt_is_scope_owner_kind(k)) return NT_WALK_SKIP;
+  if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode) return NT_WALK_STOP;
+  if (k == NK_GlobalVariableReadNode && is_match_global_name(nt_str(nt, id, "name"))) return NT_WALK_STOP;
+  return k == NK_CallNode && nt_str_is(nt, id, "name", "last_match") ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int lzv_match_read(const NodeTable *nt, int id) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int top = id;
+  while (par[top] >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, top))) top = par[top];
+  return nt_walk_preorder(nt, top, lzv_reads_match_cb, NULL);
+}
 /* `def l = a.lazy.map { }` -> `def l = Enumerator::Lazy.__sp_of(a).map { }`, in the second compile of a program that
    holds a Lazy as a value: each chain that no call forces where it is written is an instance of the class of
    builtins/enumerator_lazy.rb. So is a super in a `def lazy` that the first compile found to be Enumerable's. (A
@@ -94235,6 +94257,24 @@ int desugar_lazy_values(Compiler *c) {
   }
   free(hold);
   lazy_retry_placed(NULL, 0);
+  /* a held Lazy's grep does not set the caller's $~, which its block or a later stage's may read: one that answers a Lazy
+     raises there. (The answer is asked, not the receiver: any other grep stays as written) */
+  int *grep = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), ng = 0;
+  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; changed && i < n && ids[i] < base; i++)
+    if (nt_ref(nt, ids[i], "receiver") >= 0 && !nt_int(nt, ids[i], "node_bi", 0) &&
+        (nt_str_is(nt, ids[i], "name", "grep") || nt_str_is(nt, ids[i], "name", "grep_v")) &&
+        nt_kind(nt, nt_ref(nt, ids[i], "receiver")) != NK_ArrayNode && lzv_match_read(nt, ids[i])) grep[ng++] = ids[i];
+  for (int i = 0; i < ng; i++) {
+    int up = nt_parents(nt)[grep[i]], word = fwd_new_node_like(nt, grep[i], "StringNode");
+    nt_node_set_str(nt, word, "unescaped", nt_str(nt, grep[i], "name"));
+    nt_node_set_str(nt, word, "content", nt_str(nt, grep[i], "name"));
+    int two[2] = { grep[i], word }, ask = fwd_new_call(nt, lzv_class(nt, grep[i]), "__sp_not_lazy", -1);
+    if (up < 0) continue;
+    an_replace_child(c, up, grep[i], ask);
+    nt_node_set_ref(nt, ask, "arguments", ast_args(nt, two, 2));
+  }
+  free(grep);
   /* the class stands beside Enumerator, not under it: `Enumerator === l` asks for either */
   for (int id = 0; changed && id < base; id++) {
     NodeKind k = nt_kind(nt, id);

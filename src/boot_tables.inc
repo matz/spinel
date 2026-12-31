@@ -46,15 +46,15 @@ static const char *const sp_gen_boot_builtins_enumerator[] = {
 };
 static const char *const sp_gen_boot_builtins_enumerator_lazy[] = {
   "l:__sp_absent", "l:__sp_ary", "l:__sp_count", "l:__sp_init", "l:__sp_int_range?",
-  "l:__sp_not_lazy", "l:__sp_of", "l:__sp_run", "l:__sp_stage", "l:__sp_walked", "l:__sp_zip_at",
-  "l:__sp_zip_source", "m:+", "m:chunk", "m:chunk_while", "m:collect", "m:collect_concat",
-  "m:compact", "m:cycle", "m:drop", "m:drop_while", "m:each", "m:each_cons", "m:each_entry",
-  "m:each_slice", "m:each_with_index", "m:each_with_object", "m:eager", "m:entries", "m:filter",
-  "m:filter_map", "m:find_all", "m:first", "m:flat_map", "m:force", "m:grep", "m:grep_v",
-  "m:inspect", "m:is_a?", "m:kind_of?", "m:lazy", "m:map", "m:next", "m:next_values", "m:peek",
-  "m:peek_values", "m:reject", "m:reverse_each", "m:rewind", "m:select", "m:size", "m:slice_after",
-  "m:slice_before", "m:slice_when", "m:take", "m:take_while", "m:to_a", "m:uniq", "m:with_index",
-  "m:with_object", "m:zip"
+  "l:__sp_not_lazy", "l:__sp_of", "l:__sp_place", "l:__sp_run", "l:__sp_stage", "l:__sp_walked",
+  "l:__sp_zip_at", "l:__sp_zip_source", "m:+", "m:chunk", "m:chunk_while", "m:collect",
+  "m:collect_concat", "m:compact", "m:cycle", "m:drop", "m:drop_while", "m:each", "m:each_cons",
+  "m:each_entry", "m:each_slice", "m:each_with_index", "m:each_with_object", "m:eager", "m:entries",
+  "m:filter", "m:filter_map", "m:find_all", "m:first", "m:flat_map", "m:force", "m:grep",
+  "m:grep_v", "m:inspect", "m:is_a?", "m:kind_of?", "m:lazy", "m:map", "m:next", "m:next_values",
+  "m:peek", "m:peek_values", "m:reject", "m:reverse_each", "m:rewind", "m:select", "m:size",
+  "m:slice_after", "m:slice_before", "m:slice_when", "m:take", "m:take_while", "m:to_a", "m:uniq",
+  "m:with_index", "m:with_object", "m:zip"
 };
 static const char *const sp_gen_boot_builtins_enumerator_produce_size[] = {
   "l:__sp_produce_size"
@@ -159,7 +159,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/encoding_converter", sp_gen_boot_builtins_encoding_converter, 2 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 35 },
   { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 65 },
-  { "builtins/enumerator_lazy", sp_gen_boot_builtins_enumerator_lazy, 61 },
+  { "builtins/enumerator_lazy", sp_gen_boot_builtins_enumerator_lazy, 62 },
   { "builtins/enumerator_produce_size", sp_gen_boot_builtins_enumerator_produce_size, 1 },
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },

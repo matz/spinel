@@ -1,0 +1,17 @@
+symbols beginning with an underscore are reserved
+[[:ok, [1]]]
+[[:ok, [1]]]
+[[:ok, [1]]]
+[[:ok, [1]]]
+[[:ok, [1]], [:_alone, [2]]]
+[[:ok, [1]]]
+[[1], [2, 3]]
+[1, 2, 3]
+[[1, 2], [3]]
+[1, 2, 3]
+[[1]]
+[1, 2]
+asked 1
+asked 2
+asked 3
+[[1], [2, 3]]

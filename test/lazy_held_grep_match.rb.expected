@@ -1,0 +1,4 @@
+["b", "d"]
+["AB"]
+Enumerator::Lazy#grep is not supported on a Lazy held as a value
+Enumerator::Lazy#grep_v is not supported on a Lazy held as a value

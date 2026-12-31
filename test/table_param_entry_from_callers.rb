@@ -66,20 +66,20 @@ m.map(1, [5, 6, 7, 8])
 p m.fetch(0) + m.fetch(1)
 
 # a caller whose receiver is a read of the same table: the check does not
-# start itself again
+# start itself again (a setter name no Symbol names, so the walk runs)
 class Integer
-  def put(a, row) = nil
+  def place_row(a, row) = nil
 end
-class Rows
+class Placed
   def initialize = @fetch = [nil] * 2
-  def put(a, row) = @fetch[a] = row
+  def place_row(a, row) = @fetch[a] = row
   def peek(a) = a + 1
   def read(a) = @fetch[a][a]
-  def run = @fetch[0][0].put(0, [3, 4])
+  def run = @fetch[0][0].place_row(0, [3, 4])
 end
-w = Rows.new
-w.put(0, [1, 2])
-w.put(1, w.method(:peek))
+w = Placed.new
+w.place_row(0, [1, 2])
+w.place_row(1, w.method(:peek))
 w.run
 p w.read(0), w.read(1)
 
@@ -113,8 +113,8 @@ p v.fetch(0), v.fetch(1)
 # a caller's argument that reads the same table
 class ArgRead
   def initialize = @t = [[1, 2], nil]
-  def put(a, row) = @t[a] = row
-  def run = put(1, @t[0][0].method(:+))
+  def stash_row(a, row) = @t[a] = row
+  def run = stash_row(1, @t[0][0].method(:+))
   def read(a) = @t[a][a]
 end
 x = ArgRead.new
@@ -132,3 +132,40 @@ k = Asked.new
 k.map(0, [5])
 k.map(1, k.method(:peek))
 p k.respond_to?(:map), k.fetch(0) + k.fetch(1)
+
+# a class method's callers on a constant receiver count too
+class ClassRows
+  def self.reset = @t = [[1, 2], nil]
+  def self.store_row(a, row) = @t[a] = row
+  def self.read(a) = @t[a][a]
+end
+ClassRows.reset
+ClassRows.store_row(0, [3, 4])
+ClassRows.store_row(1, {1 => "x"})
+p ClassRows.read(0), ClassRows.read(1)
+
+# relays that hand the row on, two calls each, and a call back into them
+# from the setter: a String row two relays deep is seen (and the walk
+# reaches each relay once)
+class Relays
+  def initialize = @t = [nil] * 4
+  def pk(a) = a + 1
+  def keep(a, row)
+    e = row
+    @t[a] = e
+    hop3(a + 1, e) if a > 100
+  end
+  def hop0(a, row) = keep(a, row)
+  def hop0b(a, row) = keep(a, row)
+  def hop1(a, row) = (hop0(a, row); hop0b(a, row))
+  def hop1b(a, row) = (hop0(a, row); hop0b(a, row))
+  def hop2(a, row) = (hop1(a, row); hop1b(a, row))
+  def hop2b(a, row) = (hop1(a, row); hop1b(a, row))
+  def hop3(a, row) = (hop2(a, row); hop2b(a, row))
+  def read(a) = @t[a][a]
+end
+rl = Relays.new
+rl.keep(0, [1, 2])
+rl.keep(1, rl.method(:pk))
+rl.hop2(2, "xyz")
+p rl.read(0) + rl.read(1), rl.read(2)

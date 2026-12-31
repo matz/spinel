@@ -2398,6 +2398,10 @@ typedef struct {
   int *deps; int ndeps, depcap, dfloor;
   TlvRef *refs; int nrefs, refcap;
   int pcycle;   /* (a parameter's walk came back to a parameter still being walked) */
+  /* (a parameter's verdict found in this walk under a group of locals not
+     yet closed: it holds while that group is open, the group's local of
+     visit number idx, anchor, still on the stack; its slot is -100 - i) */
+  struct { const LocalVar *anchor; int idx, k; } *ps; int nps, cps;
 } TableWalk;
 static void table_walk_dep(TableWalk *tw, int sc) {
   if (tw->ndeps > tw->dfloor && tw->deps[tw->ndeps - 1] == sc) return;   /* (not into an outer local's) */
@@ -2431,7 +2435,7 @@ static int *table_walk_slot(TableWalk *tw, const LocalVar *lv, int add) {
   }
   return &tw->hv[h];
 }
-static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw->stk); free(tw->deps); free(tw->refs); }
+static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw->stk); free(tw->deps); free(tw->refs); free(tw->ps); }
 /* Each local's verdict, kept over every table's check: an unrolled setup
    storing one local at every site, or into many tables, walked its every
    write per site. A verdict does not depend on the table asking, only on the
@@ -2833,11 +2837,12 @@ static int table_call_in_block(Compiler *c, int id) {
    does not tell. A program class's instance reaches the methods of its
    class and of its ancestors, and of a descendant's that it may be; a bare
    call those of the caller's class. A method of a module, of a builtin's
-   reopening or of Object (a top-level def) may answer any receiver. */
+   reopening or of Object (a top-level def) may answer any receiver, and a
+   class method any call of its name (`T.put(0, row)`: a Class receiver). */
 static int table_call_may_reach(Compiler *c, int id, const Scope *m, TableWalk *tw) {
   const NodeTable *nt = c->nt;
   int cid = m->class_id;
-  if (cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
+  if (m->is_cmethod || cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
       class_is_builtin_reopen(c, cid))
     return 1;
   int recv = nt_ref(nt, id, "receiver");
@@ -2912,6 +2917,18 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (!req || tw->depth >= 64) return 0;
   int *at = table_walk_slot(tw, lv, 0);
   if (at && *at == -2) { tw->pcycle = 1; return 0; }   /* (the walk came back to it) */
+  /* (its verdict earlier in this walk, under a group of locals that is
+     still open: a diamond of relays that hand the row on reaches it once;
+     what it read is noted as every type) */
+  if (at && *at <= -100) {
+    int ei = -100 - *at;
+    int *ai = table_walk_slot(tw, tw->ps[ei].anchor, 0);
+    if (ai && *ai == tw->ps[ei].idx) {
+      if (tw->ps[ei].idx < tw->low) tw->low = tw->ps[ei].idx;
+      table_walk_dep(tw, TLV_ANY);
+      return tw->ps[ei].k;
+    }
+  }
   /* (its verdict, found earlier in this round: what it read is not this
      walk's to note, so a local that reads it depends on every type) */
   int *kept = an_pure_reads ? NULL : table_param_memo(c, lv, 0);
@@ -2953,9 +2970,22 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   /* (a verdict is kept only when its walk met no local group still open,
      no parameter still being walked and no table check asked again) */
   int clean = tw->low == INT_MAX && !tw->pcycle && !g_tint_cycle && tw->budget >= 0;
+  int open_low = !clean && tw->low >= 0 && tw->low != INT_MAX && !tw->pcycle && !g_tint_cycle && tw->budget >= 0 ? tw->low : -1;
   if (outer_low < tw->low) tw->low = outer_low;
   tw->pcycle |= outer_pc; g_tint_cycle |= outer_tc;
-  *table_walk_slot(tw, lv, 0) = -1;
+  int slot = -1;
+  for (int i = tw->nstk - 1; open_low >= 0 && i >= 0; i--) {
+    int *ai = table_walk_slot(tw, tw->stk[i], 0);
+    if (!ai || *ai != open_low) continue;
+    if (tw->nps == tw->cps) {
+      tw->cps = tw->cps ? tw->cps * 2 : 16;
+      tw->ps = sp_xrealloc(tw->ps, sizeof *tw->ps * (size_t)tw->cps);
+    }
+    tw->ps[tw->nps].anchor = tw->stk[i]; tw->ps[tw->nps].idx = open_low; tw->ps[tw->nps].k = k;
+    slot = -100 - tw->nps++;
+    break;
+  }
+  *table_walk_slot(tw, lv, 0) = slot;
   if (clean && !an_pure_reads) *table_param_memo(c, lv, 1) = -3 - k;
   return k;
 }
@@ -2995,8 +3025,9 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
     }
   }
   /* (a parameter typed a Method or a box takes what its callers hand it:
-     a Method of a method that answers a String is no entry) */
-  if (is_local && (vt == TY_METHOD || vt == TY_PROC || vt == TY_POLY)) {
+     a Method of a method that answers a String is no entry; so does one
+     not typed yet, as a pass that types its method's body again leaves it) */
+  if (is_local && (vt == TY_METHOD || vt == TY_PROC || vt == TY_POLY || vt == TY_UNKNOWN)) {
     const char *nm = nt_str(nt, node, "name");
     Scope *s = comp_scope_of(c, node);
     LocalVar *lv = nm && s ? scope_local(s, nm) : NULL;

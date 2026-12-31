@@ -984,12 +984,14 @@ ahead-of-time model:
   A `<=>` whose result is only `poly`/unknown statically keeps the CRuby
   runtime behavior (an incomparable pair raises `ArgumentError`).
 - **`undef_method` / `remove_method` / `undef` on a class held in a variable,
-  on a module, or outside the versioned method-body subset** (`k.send(:undef_method, :m)`,
-  `k.class_eval { remove_method :m }`, `K.class_eval { undef_method :m }`) --
+  or outside the versioned method-body subset** (`k.send(:undef_method, :m)`,
+  `k.class_eval { remove_method :m }`, `K.undef_method :m` in a method) --
   rejected at compile time. The call is reported rather than silently ignored.
-  (A `remove_method` in a top-level `K.class_eval` block, K a class or module
-  the program has opened ahead of it, runs as in the class's body, where the
-  block takes no parameter and reads no local from outside it.) Interpolated symbol names in `undef`
+  (On a class or module named by a constant, or its `singleton_class`,
+  `K.undef_method :m`, `K.send(:remove_method, :m)` and a
+  `K.class_eval { undef_method :m }` whose block takes no parameter run as in
+  the class's body, where they are statements of the top level, or of an `if`
+  or `begin` there, whose value nothing reads and whose names are literals.) Interpolated symbol names in `undef`
   and `alias` (`undef :"ab#{"cd"}"`, `alias :"ef#{"gh"}" :abcd`) are folded when
   their value is known at compile time and rejected at compile time when dynamic. `remove_class_variable` with a
   literal name answers the value and leaves the variable unset (a read after

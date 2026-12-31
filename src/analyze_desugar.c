@@ -89585,6 +89585,182 @@ int desugar_class_eval_block_stmts(Compiler *c) {
   return changed;
 }
 
+/* ---- a removal given from outside the class ----
+ *
+ *   K.undef_method :m                      -> class K; undef_method :m; end
+ *   K.send(:remove_method, :m) if c        -> (class K; remove_method :m; end) if c
+ *   K.class_eval { undef_method :m }       -> class K; undef_method :m; end
+ *   K.singleton_class.remove_method :m     -> class << K; remove_method :m; end
+ *
+ * A statement of the top level, or of an `if` or `begin` there, on a class or module the program opens by that name:
+ * the names are literals, so the opening reads no constant and no local that the call would find elsewhere. */
+/* The names call n takes away by undef_method or remove_method of its receiver's, or by a send of one, from argument
+   *from on: the word, or NULL */
+static const char *orm_word(Compiler *c, int n, int *from) {
+  const NodeTable *nt = c->nt;
+  int an = 0;
+  const int *av = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "block") < 0 && !nt_safe_nav(nt, n) ? nt_call_args(nt, n, &an) : NULL;
+  const char *nm = an ? nt_str(nt, n, "name") : NULL;
+  *from = nm && is_send_family(nm);
+  if (*from) nm = an_user_defines_method(c, nm) ? NULL : sym_or_str_literal(nt, av[0]);
+  if (!nm || !is_method_removal_name(nm) || an <= *from || cb_program_defines(nt, nm, NULL) ||
+      (is_undef_method_name(nm) && undef_method_own(nt, n))) return NULL;
+  for (int i = *from; i < an; i++) if (!sym_or_str_literal(nt, av[i])) return NULL;
+  return nm;
+}
+typedef struct { ANameHash cls, mod; int *par; } OrmHeads;
+/* An empty opening of what receiver recv reads, a constant's class or module or its singleton_class: its body goes to
+   *body; -1 where the program opens none by the name */
+static int orm_opening(NodeTable *nt, const OrmHeads *h, int at, int recv, int *body) {
+  int sg = nt_kind(nt, recv) == NK_CallNode && sp_streq(nt_str(nt, recv, "name"), "singleton_class") && nt_ref(nt, recv, "arguments") < 0 &&
+           nt_ref(nt, recv, "block") < 0, bm = 0;
+  if (sg) recv = nt_ref(nt, recv, "receiver");
+  char path[512];
+  if (recv < 0 || !dmu_path_text(nt, recv, path, sizeof path)) return -1;
+  int is_mod = anh_has(&h->mod, path) ? 1 : anh_has(&h->cls, path) ? 0 : bce_target(nt, recv, &bm) ? bm : -1;
+  if (is_mod < 0) return -1;
+  *body = fwd_new_node_like(nt, at, "StatementsNode");
+  if (!sg) return bce_reopening(nt, at, recv, is_mod, *body);
+  int rn = fwd_new_node_like(nt, at, "SingletonClassNode");
+  nt_node_set_ref(nt, rn, "expression", nt_clone_subtree(nt, recv));
+  nt_node_set_ref(nt, rn, "body", *body);
+  return rn;
+}
+/* `undef_method :m` alone, the statement call n (its arguments from `from`) stands for */
+static int orm_removal(NodeTable *nt, int n, const char *word, int from) {
+  int an = 0;
+  char w[32];
+  snprintf(w, sizeof w, "%s", word);
+  const int *av0 = nt_call_args(nt, n, &an);
+  int *av = sp_xmalloc(sizeof(int) * (size_t)an);
+  memcpy(av, av0, sizeof(int) * (size_t)an);
+  int call = fwd_new_node_like(nt, n, "CallNode"), args = fwd_new_node_like(nt, n, "ArgumentsNode");
+  nt_node_set_arr(nt, args, "arguments", av + from, an - from);
+  nt_node_set_str(nt, call, "name", w);
+  nt_node_set_ref(nt, call, "receiver", -1);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  free(av);
+  return call;
+}
+static NtWalkAction orm_local_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return NT_WALK_SKIP;
+  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_NextNode || k == NK_BreakNode || k == NK_ReturnNode ?
+         NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+/* The statements call st, a class_eval whose block takes methods away among its statements, comes to: each run of the
+   others keeps a class_eval of its own. Onto out; their count, or 0 where the block stays whole. */
+static int orm_class_eval(Compiler *c, const OrmHeads *h, int st, int *out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block"), n = 0, from, some = 0, body, no = 0;
+  int list = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, blk, "parameters") < 0 ? nt_ref(nt, blk, "body") : -1;
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode || an_user_defines_method(c, nt_str(nt, st, "name"))) return 0;
+  const int *b0 = nt_arr(nt, list, "body", &n);
+  for (int i = 0; i < n; i++) some += nt_kind(nt, b0[i]) == NK_CallNode && nt_ref(nt, b0[i], "receiver") < 0 && orm_word(c, b0[i], &from) != NULL;
+  if (!some || (some < n && nt_walk_preorder(nt, list, orm_local_cb, NULL))) return 0;
+  int *b = sp_xmalloc(sizeof(int) * (size_t)n), *run = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(b, b0, sizeof(int) * (size_t)n);
+  for (int i = 0; i < n;) {
+    int nr = 0;
+    const char *w = NULL;
+    while (i < n && !(w = nt_kind(nt, b[i]) == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 ? orm_word(c, b[i], &from) : NULL)) run[nr++] = b[i++];
+    if (nr) {
+      int call = fwd_new_node_like(nt, st, "CallNode"), nb = fwd_new_node_like(nt, blk, "BlockNode"), ss = fwd_new_node_like(nt, list, "StatementsNode");
+      nt_node_set_arr(nt, ss, "body", run, nr);
+      nt_node_set_ref(nt, nb, "parameters", -1);
+      nt_node_set_ref(nt, nb, "body", ss);
+      nt_node_set_str(nt, call, "name", nt_str(nt, st, "name"));
+      nt_node_set_ref(nt, call, "receiver", nt_clone_subtree(nt, recv));
+      nt_node_set_ref(nt, call, "arguments", -1);
+      nt_node_set_ref(nt, call, "block", nb);
+      out[no++] = call;
+    }
+    for (nr = 0; i < n && (w = nt_kind(nt, b[i]) == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 ? orm_word(c, b[i], &from) : NULL); i++)
+      run[nr++] = orm_removal(nt, b[i], w, from);
+    if (!nr) break;
+    int rn = orm_opening(nt, h, st, recv, &body);
+    if (rn < 0) { no = 0; break; }
+    nt_node_set_arr(nt, body, "body", run, nr);
+    out[no++] = rn;
+  }
+  free(b); free(run);
+  return no;
+}
+/* The removals among the statements of `list`, which stands at the top level or in an `if` or `begin` there */
+static int orm_list(Compiler *c, const OrmHeads *h, int list) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, any = 0, changed = 0, no = 0;
+  const int *b0 = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  if (!n) return 0;
+  int *b = sp_xmalloc(sizeof(int) * (size_t)n), *out = NULL, cap = 0;
+  memcpy(b, b0, sizeof(int) * (size_t)n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, b[i]);
+    int from, body, rn = -1, m = 1;
+    if (k == NK_IfNode || k == NK_UnlessNode || k == NK_BeginNode) {
+      static const char *const parts[] = { "statements", "subsequent", "else_clause", "rescue_clause", "ensure_clause" };
+      for (int q = b[i], p = 0; p < 5; p++) {
+        int s = nt_ref(nt, q, parts[p]);
+        if (s >= 0 && nt_kind(nt, s) == NK_IfNode && p == 1) { q = s; p = -1; changed |= orm_list(c, h, nt_ref(nt, s, "statements")); continue; }
+        changed |= orm_list(c, h, s >= 0 && nt_kind(nt, s) != NK_StatementsNode ? nt_ref(nt, s, "statements") : s);
+      }
+    }
+    int recv = k == NK_CallNode ? nt_ref(nt, b[i], "receiver") : -1, bn = 0;
+    if (recv >= 0 && ct_value_discarded(nt, h->par, b[i])) {
+      int blk = nt_ref(nt, b[i], "block"), an = 0;
+      const char *w = orm_word(c, b[i], &from);
+      if (w && (rn = orm_opening(nt, h, b[i], recv, &body)) >= 0) {
+        int call = orm_removal(nt, b[i], w, from);
+        nt_node_set_arr(nt, body, "body", &call, 1);
+      }
+      else if (blk >= 0 && is_class_eval_family(nt_str(nt, b[i], "name")) && !nt_safe_nav(nt, b[i]) && !(nt_call_args(nt, b[i], &an), an) &&
+               nt_ref(nt, blk, "body") >= 0) {
+        nt_arr(nt, nt_ref(nt, blk, "body"), "body", &bn);
+        SP_VEC_ENSURE(out, cap, no + bn + 1, 16);
+        if (bn && (m = orm_class_eval(c, h, b[i], out + no)) > 0) { no += m; any = 1; continue; }
+      }
+    }
+    SP_VEC_ENSURE(out, cap, no + 1, 16);
+    any |= rn >= 0;
+    out[no++] = rn >= 0 ? rn : b[i];
+  }
+  if (any) nt_node_set_arr(nt, list, "body", out, no);
+  free(b); free(out);
+  return changed | any;
+}
+int desugar_outside_removals(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, some = 0, changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) some |= is_method_removal_name(nt_str(nt, id, "name"));
+  if (!some) NT_FOREACH_KIND(nt, NK_SymbolNode, id) some |= is_method_removal_name(nt_str(nt, id, "value"));
+  if (!some) return 0;
+  OrmHeads h; memset(&h, 0, sizeof h);
+  h.par = sp_xmalloc(sizeof(int) * (size_t)(n0 + 1));
+  memcpy(h.par, comp_parent_map(c), sizeof(int) * (size_t)n0);
+  char path[512];
+  for (int m = 0; m < 2; m++)
+    NT_FOREACH_KIND(nt, m ? NK_ModuleNode : NK_ClassNode, q) {
+      ANameHash *to = m ? &h.mod : &h.cls;
+      if (!ext_def_in_builtins(nt, q) && dmu_class_path(nt, h.par, q, path, sizeof path) && !anh_has(to, path)) anh_add(to, sp_xstrdup(path));
+    }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, q) {   /* (`K = Class.new do ... end` and its kin at the top level) */
+    int p = h.par[q], pp = p >= 0 ? h.par[p] : -1;
+    int rec = class_def_record(nt, q) >= 0;
+    if (!(rec || class_def_opens_frame(nt, q)) || pp < 0 || nt_kind(nt, pp) != NK_ProgramNode) continue;
+    ANameHash *to = !rec && class_def_is_module(nt, q) ? &h.mod : &h.cls;
+    if (!anh_has(to, nt_str(nt, q, "name"))) anh_add(to, sp_xstrdup(nt_str(nt, q, "name")));
+  }
+  for (int id = 0; id < n0; id++)
+    if (nt_kind(nt, id) == NK_ProgramNode) changed |= orm_list(c, &h, nt_ref(nt, id, "statements"));
+  anh_free_owned(&h.cls);
+  anh_free_owned(&h.mod);
+  free(h.par);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* An alias-only block on another class or module names no constants
    whose lookup could change when the block becomes a reopening. */
 static int cea_aliases_only(const NodeTable *nt, int body) {

@@ -13590,7 +13590,7 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
   }
   char *head = nomethod_instance_head(SP_VIS_PUBLIC, name);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\",");
-  if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, c->classes[cid].name);
+  if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, class_ruby_name(c, cid));
   free(head);
   buf_puts(b, "); ");
   if (hold && ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))

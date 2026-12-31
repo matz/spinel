@@ -15999,6 +15999,22 @@ static int pr_accessor_own(Compiler *c, int cls, const char *name, int wr, int c
   }
   return copies || !refl_member_of_struct_superclass(c, cls, name);
 }
+/* ...and one a module cls includes declares, which the class's own bodies do not: Module#instance_methods(false) leaves
+   it out, as it does a def of the module's */
+static int pr_accessor_included(Compiler *c, int cls, const char *name, int wr) {
+  ClassInfo *k = &c->classes[cls];
+  int in = 0;
+  if (comp_class_is_module(c, k) || (!wr && comp_is_own_reader(k, name))) return 0;
+  for (int m = 0; m < c->nclasses && !in; m++)
+    in = m != cls && comp_class_is_module(c, &c->classes[m]) && (wr ? comp_is_writer(&c->classes[m], name) : comp_is_reader(&c->classes[m], name)) &&
+         comp_mixes_in(c, cls, m, 0);
+  if (!in) return 0;
+  char *wn = wr ? setter_name_of(name) : NULL;
+  ElabVersion v[1];
+  int own = elab_history_versions(c, cls, 0, wn ? wn : name, v, 1);
+  free(wn);
+  return own == 0;
+}
 /* The scope of cls's own body of name that a prepended module's method of
    the name displaced (`__prep <n> name`, SHADOW_PREP): the entry the class
    defines under the name, which the module's copy answers; -1 where none. */
@@ -16651,8 +16667,8 @@ static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, in
           pr_named_own(c, cls, name, mi)) ||
          elab_has_multi_own(c, cls, 0, name) ||
          pr_prep_body(c, cls, name) >= 0 ||
-         (comp_is_reader(k, name) && pr_accessor_own(c, cls, name, 0, 0)) ||
-         (base && comp_is_writer(k, base) && pr_accessor_own(c, cls, base, 1, 0)) || pr_alias(c, cls, side, name);
+         (comp_is_reader(k, name) && pr_accessor_own(c, cls, name, 0, 0) && !pr_accessor_included(c, cls, name, 0)) ||
+         (base && comp_is_writer(k, base) && pr_accessor_own(c, cls, base, 1, 0) && !pr_accessor_included(c, cls, base, 1)) || pr_alias(c, cls, side, name);
 }
 /* Does instance class cls answer name with no entry of its own, by what a mixin or a core class brings: the names of
    Enumerable once it includes the module and has the `each` it serves (the synthesized __enum_to_a marks any yielding
@@ -17267,10 +17283,10 @@ static void list_instance_candidates(Compiler *c, int ci, unsigned side, CplanCa
   /* accessors are flattened into descendants, so a class lists the ones it
      introduces */
   for (int i = 0; i < k->nreaders; i++)
-    if (pr_accessor_own(c, ci, k->readers[i], 0, 1)) list_ask(c, ci, side, k->readers[i], fn, ud);
+    if (pr_accessor_own(c, ci, k->readers[i], 0, 1) && !((side & CT_OWN) && pr_accessor_included(c, ci, k->readers[i], 0))) list_ask(c, ci, side, k->readers[i], fn, ud);
   for (int i = 0; i < k->nwriters; i++) {
     char *wn = setter_name_of(k->writers[i]);
-    if (pr_accessor_own(c, ci, k->writers[i], 1, 1)) list_ask(c, ci, side, wn, fn, ud);
+    if (pr_accessor_own(c, ci, k->writers[i], 1, 1) && !((side & CT_OWN) && pr_accessor_included(c, ci, k->writers[i], 1))) list_ask(c, ci, side, wn, fn, ud);
     free(wn);
   }
   const char *mn;

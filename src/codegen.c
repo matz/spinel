@@ -18476,6 +18476,19 @@ static int obj_with_class_ok(Compiler *c, int i) {
   return obj_with_class_kind(c, i, NULL) != OWK_NONE;
 }
 
+/* May an object in a slot of Data class k be of a class below it, each of which sp_obj_with copies? */
+int data_with_by_class(Compiler *c, int k) {
+  int any = 0;
+  if (c->classes[k].is_value_type || (c->classes[k].instantiated && !obj_with_class_ok(c, k))) return 0;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == k || !c->classes[d].instantiated || c->classes[d].is_singleton_of || !is_descendant(c, d, k)) continue;
+    if (call_target(c, -1, d, "with", CT_METHODS, NULL) >= 0) continue;   /* (the call's own dispatch reaches it) */
+    if (!obj_with_class_ok(c, d)) return 0;
+    any = 1;
+  }
+  return any;
+}
+
 static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
   if (!g_cgp.gen_obj_with) return;
   buf_puts(b, "static sp_RbVal sp_obj_with(sp_RbVal v, sp_RbVal ov) {\n");

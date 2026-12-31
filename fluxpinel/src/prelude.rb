@@ -250,21 +250,6 @@ class Array
     indexes.map { |i| self.fetch(i) { |j| yield j } }
   end
 
-  def cycle(n = nil)
-    if n.nil?
-      while true
-        return nil if self.empty?
-        self.each { |e| yield e }
-      end
-    end
-    n = n.to_int
-    while n > 0
-      self.each { |e| yield e }
-      n -= 1
-    end
-    nil
-  end
-
   def zip(*others)
     self.zip(*others).each { |t| yield t }
     nil

@@ -4,6 +4,7 @@
 addrinfo_getaddrinfo_new
 alias_kernel_function
 array_brackets
+array_cycle_count
 autoload_kernel_require
 autoload_prepend_require
 autoload_provided_no_hook

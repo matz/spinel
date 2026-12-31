@@ -722,6 +722,20 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   sp_PolyArray *acc = NULL;
   SP_GC_ROOT(acc);
   int k;
+  if (FX_IS("cycle") && fx_is_array(r)) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+    const int endless = !argc || argv[0].tag == SP_TAG_NIL;
+    sp_int n = endless ? 1 : sp_poly_arg_int_chk(argv[0]);
+    while (n > 0 && sp_poly_length(r) > 0) {
+      for (sp_int i = 0; i < sp_poly_length(r); i++) {
+        fx_y1(blk, sp_poly_arr_get(r, i));
+        FX_STOP();
+      }
+      if (!endless) n--;
+    }
+    *out = sp_box_nil();
+    return 1;
+  }
   /* a beginless Range counts down from its end */
   if (argc == 0 && FX_IS("reverse_each") && fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) {
     const sp_Range *g = (const sp_Range *)r.v.p;

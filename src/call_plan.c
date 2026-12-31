@@ -44564,9 +44564,8 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
   /* (an exception's class is the run's: a method the program gives some exception classes is asked of the value) */
   if (rto.ans > 0 && rt == TY_EXCEPTION && exc_respond_cond_runs(c, pred, qm)) return -1;
   if (rto.ans >= 0 && rto.nil_obj && rto.ans != nil_too) return -1;
-  if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && nil_prog &&
-      (((ty_is_string(rt)) && repr_of(c, recv).may_nil) ||
-       ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv))))
+  if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 &&
+      (repr_has_nil_sentinel(c, recv, rt) || (nil_prog && ty_is_string(rt) && repr_of(c, recv).may_nil)))
     return -1;
   if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && cplan_matchdata_may_be_nil(c, recv, rt) &&
       !cplan_nil_prepends(c, qm))

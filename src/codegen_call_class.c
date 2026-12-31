@@ -1057,8 +1057,8 @@ static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, con
       an[ia] = rto.ans;
     }
   }
-  int num = ty_is_int_or_float(rt) && repr_has_opt(c, recv), ptr = 0;
-  if (!num) {
+  int scalar = repr_has_nil_sentinel(c, recv, rt), ptr = 0;
+  if (!scalar) {
     Repr rr = repr_of(c, recv);
     /* (a pointer whose NULL is its nil; any other nil form is left alone) */
     if (rr.may_nil && rr.kind != RK_PTR) return 0;
@@ -1068,7 +1068,7 @@ static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, con
   if (boxed) buf_puts(b, "sp_box_bool(");
   buf_puts(b, "({ ");
   char ref[32];
-  if (num) emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
+  if (scalar) emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
   else if (ptr) {
     buf_printf(b, "int _t%d = (", t);
     emit_expr(c, recv, b);
@@ -1085,8 +1085,8 @@ static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, con
     emit_cond(c, argv[1], b);
     buf_puts(b, "; ");
   }
-  if (num || ptr) {
-    if (num) emit_slot_truthy(rt, ref, b);
+  if (scalar || ptr) {
+    if (scalar) emit_slot_truthy(rt, ref, b);
     else buf_puts(b, ref);
     buf_puts(b, " ? ");
   }
@@ -1099,7 +1099,7 @@ static int emit_respond_to_builtin(Compiler *c, int id, int recv, TyKind rt, con
     }
     emit_class_cells_answer(c, &cs[0], cs[0].els, b);
   }
-  if (num || ptr) {
+  if (scalar || ptr) {
     buf_puts(b, " : ");
     emit_nil_side_answer(c, id, qm, argc, argv, flag ? t : 0, b);
   }
@@ -1812,17 +1812,22 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
       return 1;
     }
   }
-  /* the answer is the slot kind's; a nullable Integer or Float whose
-     nil flag is set is nil, which answers its own, smaller surface */
-  if (recv >= 0 && ty_is_int_or_float(rt) && repr_has_opt(c, recv)) {
+  /* A scalar's nil answers for itself even when the non-nil
+     answer is constant. Evaluate include_all after the receiver. */
+  if (recv >= 0 && repr_has_nil_sentinel(c, recv, rt)) {
     char ref[24];
+    if (boxed) buf_puts(b, "sp_box_bool(");
     buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
     int ia = nil_too == 2 ? ++g_tmp : 0;
     if (ia) { buf_printf(b, "int _ia%d = ", ia); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+    else if (argc >= 2 && !order_operand_inert(c, id, argv[1], 0)) {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); ");
+    }
     emit_slot_truthy(rt, ref, b);
     buf_printf(b, " ? %d : ", ans);
     emit_nil_side_answer(c, id, qm, argc, argv, ia, b);
     buf_puts(b, "; })");
+    if (boxed) buf_puts(b, ")");
     return 1;
   }
   /* boxed when the call is typed so ($stderr, a global, is folded here

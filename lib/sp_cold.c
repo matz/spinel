@@ -2595,8 +2595,8 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {recv = sp_arr_res(recv); 
   else if (recv.cls_id == SP_BUILTIN_PTR_ARRAY && src.cls_id == SP_BUILTIN_PTR_ARRAY) {
     /* a pointer array takes another's elements when they are of its kind (#4486) */
     sp_PtrArray *d = (sp_PtrArray *)recv.v.p, *sa = (sp_PtrArray *)src.v.p;
-    if (d == sa) return recv;
     if (d->frozen) { sp_raise_frozen_array_at(d, SP_BUILTIN_PTR_ARRAY); return recv; }
+    if (d == sa) return recv;
     for (sp_int i = 0; i < sa->len; i++) (void)sp_PtrArray_elem_unbox(d, sp_PtrArray_elem_box(sa, sa->data[i]));
     sp_gc_wb((void *)d);
     d->len = 0;
@@ -2611,6 +2611,7 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {recv = sp_arr_res(recv); 
     sp_typed_array_replace_boxed(recv, src);
   else if (recv.cls_id == SP_BUILTIN_POLY_ARRAY) {
     sp_PolyArray *d = (sp_PolyArray *)recv.v.p;
+    if (src.v.p == (void *)d) return recv;
     d->len = 0;
     switch (src.cls_id) {
       case SP_BUILTIN_INT_ARRAY: { sp_IntArray *s = (sp_IntArray *)src.v.p; for (sp_int i = 0; i < s->len; i++) sp_PolyArray_push(d, sp_IntArray_box_elem(s, i)); break; }
@@ -11721,6 +11722,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   if (!pat) sp_re_nil_pattern();
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int str_bin = sp_str_is_binary(str) ? 1 : 0;
+  const int ascii = sp_str_ascii_name(str);
   /* malloc scratch (realloc-safe); exact-sized string emitted below. */
   /* a short subject (an attribute being escaped, the common call) builds on
      the stack: the malloc was one of the two a page render made per escape */
@@ -11798,6 +11800,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     char *res = sp_str_alloc((size_t)slen);
     if (slen > 0) memcpy(res, str, (size_t)slen);
     if (st == 1) sp_str_mark_binary(res);
+    else if (ascii) sp_str_apply_encoding(res, SP_STR_US_ASCII);
     return res;
   }
   sp_re_sub_matched = 1;   /* (the bang forms' nil contract: a match, whatever it wrote) */
@@ -11815,6 +11818,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   memcpy(res, out, olen);
   if (out != out_sb) free(out);
   if (st == 1) sp_str_mark_binary(res);   /* the receiver's encoding, or the one its replacements took it to */
+  else if (ascii && !sp_bytes_non_ascii(res, olen)) sp_str_apply_encoding(res, SP_STR_US_ASCII);
   return res;
 }
 const char *sp_re_gsub_str_str_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h) {

@@ -3606,12 +3606,15 @@ static sp_RbVal sp_elems_to_h(sp_RbVal a) {
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+/* An empty result has no keys from which to infer a key type. */
+static sp_RbVal sp_box_empty_hash(void) { return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH); }
+
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);   /* fwd: drain an enumerator */
 sp_RbVal sp_poly_to_h_m(sp_RbVal v)
 { v = sp_arr_res(v);
   /* an Enumerator's pairs, as Enumerable#to_h reads them */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_elems_to_h(sp_box_poly_array(sp_enum_to_a_boxed(v)));
-  if (v.tag == SP_TAG_NIL) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+  if (v.tag == SP_TAG_NIL) return sp_box_empty_hash();
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return v;
   /* an OpenStruct (an OpenStruct|nil union reaches here boxed): its member
      table is already a symbol-keyed hash (#3282) */
@@ -3654,6 +3657,7 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
     }
     if (conv) v = sp_box_poly_array(conv);
     sp_int n = sp_poly_length(v);
+    if (n == 0) return sp_box_empty_hash();
     int all_sym = 1;
     for (sp_int i = 0; i < n && all_sym; i++) {
       sp_RbVal pair = sp_poly_arr_get(v, i);
@@ -3688,7 +3692,7 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
      non-empty one is CRuby's TypeError, and an empty one is {} */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) {
     if (((sp_Range *)v.v.p)->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
-    if (!((sp_Range *)v.v.p)->noend && sp_range_count(*(sp_Range *)v.v.p) <= 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+    if (!((sp_Range *)v.v.p)->noend && sp_range_count(*(sp_Range *)v.v.p) <= 0) return sp_box_empty_hash();
     sp_raise_cls("TypeError", "wrong element type Integer (expected array)");
   }
   /* a Range with a Float end is walked where it begins at an Integer (1..2.5) */
@@ -3708,7 +3712,7 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
     if (found)
       sp_raise_cls("TypeError", r.sym ? "wrong element type Symbol (expected array)"
                                      : "wrong element type String (expected array)");
-    return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+    return sp_box_empty_hash();
   }
   sp_RbVal eh = sp_obj_each_to_h(v);
   if (eh.tag == SP_TAG_OBJ) return eh;
@@ -10921,7 +10925,7 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) { args = sp_arr_res(args);
     if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)) {
       SP_GC_ROOT_RBVAL(a);
       sp_int hlen = a.v.p ? sp_poly_length(a) : 0;
-      if (hlen == 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+      if (hlen == 0) return sp_box_empty_hash();
       if (a.cls_id == SP_BUILTIN_SYM_POLY_HASH) {
         sp_SymPolyHash *src = (sp_SymPolyHash *)a.v.p;
         sp_SymPolyHash *r = (sp_SymPolyHash *)sp_gc_alloc(
@@ -11033,7 +11037,7 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) { args = sp_arr_res(args);
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) {
       SP_GC_ROOT_RBVAL(a);
       sp_int pn = sp_poly_length(a);
-      if (pn == 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+      if (pn == 0) return sp_box_empty_hash();
       int all_sym = 1, has_callback = 0;
       sp_RbVal e = sp_box_nil(), k = sp_box_nil(), val = sp_box_nil();
       SP_GC_ROOT_RBVAL(e); SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(val);
@@ -11055,7 +11059,7 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) { args = sp_arr_res(args);
       }
       if (!has_callback) {
         sp_int npairs = sp_poly_length(a);
-        if (npairs == 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+        if (npairs == 0) return sp_box_empty_hash();
         if (all_sym) {
           sp_SymPolyHash *h = sp_SymPolyHash_new_cap(npairs);
           SP_GC_ROOT(h);
@@ -11103,7 +11107,7 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) { args = sp_arr_res(args);
   /* Form 3: Hash[*flat_kv] -> even-length flat k, v pairs. */
   if (n % 2 != 0) sp_raise_cls("ArgumentError", "odd number of arguments for Hash");
   sp_int npairs = n / 2;
-  if (npairs == 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+  if (npairs == 0) return sp_box_empty_hash();
   int all_sym = 1, has_obj_key = 0;
   for (sp_int i = 0; i < n; i += 2) {
     sp_RbVal k = av->data[i];
@@ -20798,8 +20802,8 @@ sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b) {
 
 sp_RbVal sp_poly_arr_set_hash(sp_RbVal v, sp_int idx, sp_RbVal val) {
   v = sp_arr_for_store(v, val);
-  sp_poly_coll_chk(v, "[]=");
-  if (v.tag != SP_TAG_OBJ) return val;
+  /* Other receivers use the general []= path with an Integer key. */
+  if (v.tag != SP_TAG_OBJ) return sp_poly_set_poly(v, sp_box_int(idx), val);
   sp_poly_hash_check_mutable(v);
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  sp_IntArray_oset((sp_IntArray*)v.v.p, idx,
@@ -20808,19 +20812,10 @@ sp_RbVal sp_poly_arr_set_hash(sp_RbVal v, sp_int idx, sp_RbVal val) {
                                                    sp_poly_elem_f(val)); break;
     case SP_BUILTIN_STR_ARRAY:  sp_StrArray_set_e((sp_StrArray*)v.v.p, idx,
                                                  sp_poly_elem_e(val)); break;
-    case SP_BUILTIN_POLY_ARRAY: {
-      sp_PolyArray *_pa = (sp_PolyArray*)v.v.p;
-      if (_pa && !_pa->frozen) {
-        sp_gc_wb((void*)_pa);
-        while (_pa->len <= idx) sp_PolyArray_push(_pa, sp_box_nil());
-        _pa->data[idx] = val;
-      }
-      break;
-    }
+    case SP_BUILTIN_POLY_ARRAY: sp_PolyArray_set((sp_PolyArray*)v.v.p, idx, val); break;
     case SP_BUILTIN_POLY_POLY_HASH: sp_PolyPolyHash_set((sp_PolyPolyHash*)v.v.p, sp_box_int(idx), val); break;
     case SP_BUILTIN_PTR_ARRAY: { sp_PtrArray *_pa = (sp_PtrArray*)v.v.p; sp_PtrArray_set_grow(_pa, idx, sp_PtrArray_elem_unbox(_pa, val)); break; }
-    /* an Integer key into a typed hash: stored, or refused by its variant */
-    default: if (sp_poly_is_hash_kind(v.cls_id)) sp_poly_set_poly(v, sp_box_int(idx), val); break;
+    default: return sp_poly_set_poly(v, sp_box_int(idx), val);
   }
   return val;
 }

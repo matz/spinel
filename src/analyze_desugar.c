@@ -40627,6 +40627,9 @@ static int cdef_cond_in_body(Compiler *c, const NodeTable *nt, int d) {
   }
   return 0;
 }
+static int cdef_untracked_method_list(const char *nm) {
+  return nm && (sp_streq(nm, "private_methods") || sp_streq(nm, "protected_methods"));
+}
 /* The presence readers of the program, read once for the defs cdef_form_groups forms: every name is asked (a method
    list, or respond_to?, method_defined? and its kin naming a name only the run knows), or only the literal names
    kept. A lone def of an asked name under a run-time condition is left to the load record, whose version cell the
@@ -40639,7 +40642,7 @@ static int cdef_reader_asks(const NodeTable *nt, CdefReaders *rd, const char *ba
     rd->state = 2;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       const char *nm = nt_str(nt, id, "name");
-      if (nm && (sp_streq(nm, "private_methods") || sp_streq(nm, "protected_methods"))) { rd->state = 0; break; }
+      if (cdef_untracked_method_list(nm)) { rd->state = 0; break; }
       int pq = nm ? is_method_presence_query(nm) : 0;
       if (rd->state == 1 || pq == 0) continue;
       if (pq >= 2) { rd->state = 1; continue; }
@@ -40843,9 +40846,56 @@ static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, con
   }
   return d >= 0 && !cdef_reads_assigned_const(nt, d) ? d : (d >= 0 ? -2 : -1);
 }
-static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDef *v, int n) {
-  (void)c;
-  int made = 0, own_am = -1;
+static int vwa_taken(const NodeTable *nt, const char *w, int *taken);
+/* A plain alias immediately after its source snapshots that def.
+   A conditional alias in the next statement sees the same body.
+   Leave the first alias and any later redefinitions in place. */
+static int cdef_alias_chain_source(const NodeTable *nt, const CondDef *v, int j, int old, const CondDef *a, const char *dest, int *hooks) {
+  const char *name = cdef_lit(nt, old);
+  if (!name || !j || v[j].cm || v[j].cls < 0 || v[j].cond || nt_kind(nt, v[j].al) != NK_AliasMethodNode ||
+      is_implicitly_private_name(name) || !cdef_aliases_plain(nt)) return -2;
+  const CondDef *src = &v[j - 1];
+  if (src->def < 0 || src->cm || src->cond || src->st != v[j].st || src->st != a->tst ||
+      !sp_streq(nt_str(nt, src->def, "name"), name) || def_shape(nt, src->def)) return -2;
+  /* A clone has its own regexp cache and flip-flop state. */
+  static const NodeKind stateful[] = { NK_RegularExpressionNode, NK_InterpolatedRegularExpressionNode, NK_FlipFlopNode };
+  if (nt_subtree_has_any_kind(nt, src->def, stateful, 3)) return -2;
+  int n = 0;
+  nt_arr(nt, a->st, "body", &n);
+  if (n != 1 || nt_ref(nt, a->top, "statements") != a->st || !cdef_modifier_branch(nt, a->st) ||
+      cdef_changes_methods(nt, nt_ref(nt, a->top, "predicate"))) return -2;
+  const int *stmts = nt_arr(nt, src->st, "body", &n);
+  for (int i = 1; i + 1 < n; i++) {
+    if (stmts[i] != v[j].al || stmts[i - 1] != src->def || stmts[i + 1] != a->top) continue;
+    /* A skipped dispatcher must not suppress a custom missing hook.
+       An indirect send in the clone can read the original method name. */
+    if (*hooks < 0) {
+      *hooks = 0;
+      for (int r = 0; r < nt_nroots(nt) && !*hooks; r++)
+        *hooks = cdef_may_bind(nt, nt_root(nt, r), "method_missing", 1, 0) ||
+                 cdef_may_bind(nt, nt_root(nt, r), "respond_to_missing?", 1, 0);
+    }
+    if (*hooks) return -2;
+    NT_FOREACH_KIND(nt, NK_CallNode, q) {
+      const char *nm = nt_str(nt, q, "name");
+      /* The missing arm of a zero-parameter dispatcher cannot
+         preserve arguments passed to a skipped alias. */
+      if (sp_streq(nm, dest) && nt_ref(nt, q, "arguments") >= 0) return -2;
+      if (is_send_family(nm)) {
+        int ac = 0;
+        const int *av = nt_call_args(nt, q, &ac);
+        const char *to = ac ? cdef_lit(nt, av[0]) : NULL;
+        if (!to || (ac > 1 && (sp_streq(to, dest) || is_send_family(to)))) return -2;
+      }
+      if (is_prepend_name(nm) || is_method_object_maker(nm) || cdef_untracked_method_list(nm) ||
+          (is_send_family(nm) && nt_subtree_contains(nt, src->def, q))) return -2;
+    }
+    return src->def;
+  }
+  return -2;
+}
+static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
+  int made = 0, own_am = -1, hooks = -1, taken = -1;
   for (int i = 0; i < n; i++) {
     int a = v[i].al;
     /* (a literal alias_method call on no receiver as well, where the program has no alias_method of its own) */
@@ -40869,7 +40919,13 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
       int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
       /* (a def of the name, or an alias that makes it, under a condition of its own: no plain def is the one) */
       if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd), dj = j;
-      else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
+      else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) {
+        /* A generated dispatcher would change the class expression's value.
+           A builtin reopening may refuse the corresponding conditional def. */
+        d = v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && an_node_dropped(c, v[i].cls)
+              ? cdef_alias_chain_source(nt, v, j, jod, &v[i], nn, &hooks) : -2;
+        dj = j;
+      }
       /* (a begin the walk does not enter, one with a rescue or an ensure that can change a method, `begin;
          ensure; def m = 2; end`: an earlier def may not be the one the alias names) */
       else if (cdef_unwalked_begin_changes(nt, v[j].lf)) d = -2;
@@ -40885,6 +40941,10 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     int at = -1;
     for (int k = 0; k < bn && at < 0; k++) if (b[k] == a) at = k;
     if (at < 0) continue;
+    /* The intermediate alias may have become private by name, even
+       when the original has no visibility wrapper. */
+    int implicit = dj >= 0 && v[dj].al >= 0 && is_implicitly_private_name(on);
+    if (implicit && vwa_taken(nt, "private", &taken)) continue;
     /* (a source with a visibility word of its own, `private def m`, is copied with that word: the alias keeps
        its source's visibility) */
     int vc = -1;
@@ -40892,6 +40952,7 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     int top = nt_clone_subtree(nt, vc >= 0 ? vc : d), cp = vc >= 0 ? cdef_vis_def(nt, top) : top;
     if (cp < 0) continue;
     nt_node_set_str(nt, cp, "name", nn);
+    if (implicit) top = fwd_new_call(nt, -1, "private", cp);
     /* (`def self.m` copied into a `class << R` body is a def of the body's own) */
     if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
     nt_copy_loc(nt, cp, a);
@@ -42799,7 +42860,9 @@ int desugar_conditional_defs(Compiler *c) {
     else if (g[0].cm) snprintf(msg, sizeof msg, "undefined method '%s' for %s %s", base,
                                class_def_is_module(nt, g[0].cls) ? "module" : "class", cn);
     else snprintf(msg, sizeof msg, "undefined method '%s' for an instance of %s", base, cn);
-    snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
+    /* A dispatcher for a copied alias must not overwrite a Ruby global. */
+    do { snprintf(sel, sizeof sel, "$__cond_def%d", ++groups); }
+    while (nt_sym_lookup(nt, sel, strlen(sel)) != SP_SYM_NONE);
     if (lone_at && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
     DispArm *arm = malloc(sizeof(DispArm) * (size_t)ng);
     char (*nm)[512] = sp_xmalloc(sizeof *nm * (size_t)ng);

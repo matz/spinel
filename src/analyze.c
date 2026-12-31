@@ -43006,8 +43006,9 @@ static int pw_widen_params_and_blocks(Compiler *c) {
     }
     else for (int q = 0, nq = prci_scopes_for(c, &ix, un); nq < 0 ? q < c->nscopes - 1 : q < nq; q++) {
       int s = nq < 0 ? q + 1 : ix.sbuf[q];
-      if (!c->scopes[s].yields || !an_call_targets_scope(c, u, s, &c->scopes[s]) ||
-          an_builtin_recv_misses_scope(c, u, &c->scopes[s])) continue;
+      /* (a method made to take its block as a Proc calls it, `__yblk__.call(x, memo)`, as one with a &block does) */
+      if ((!c->scopes[s].yields && !(c->scopes[s].blk_param && c->scopes[s].blk_param[0])) ||
+          !an_call_targets_scope(c, u, s, &c->scopes[s]) || an_builtin_recv_misses_scope(c, u, &c->scopes[s])) continue;
       const int *sites = NULL;
       int ns = block_sites(c, s, &sites);
       for (int k = 0; k < ns; k++) {

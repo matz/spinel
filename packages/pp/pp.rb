@@ -253,4 +253,5 @@ module Kernel
     objs.each { |obj| PP.pp(obj) }
     objs.size <= 1 ? objs.first : objs
   end
+  module_function :pp
 end

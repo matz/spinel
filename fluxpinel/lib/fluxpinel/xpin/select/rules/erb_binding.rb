@@ -24,6 +24,11 @@
 # place. A local that the place writes only after the call is nil there,
 # as in a binding of CRuby. The interpreter has the locals as copies.
 #
+# The template has the block of the method of the place, as a layout
+# with `<%= yield %>` needs it. In a def, the call is
+# `::Fluxpinel.eval_with_block(..., LINE, BLOCK)`: BLOCK is a Proc that
+# yields, or nil with no block (the constant BLOCK below).
+#
 # The rule leaves:
 #
 # - a `binding` in any other place (a local, another call, a receiver
@@ -48,13 +53,17 @@ module Fluxpinel
         class ErbBinding
           WHYS = ["binding is not supported", "Kernel#binding is not supported"].freeze
           WHAT = "template of the ERB"
-          NOTE = "the template has copies of the locals, and does not see the block, the name of the method, " \
+          NOTE = "the template has copies of the locals, and does not see the name of the method, " \
                  "the global variables and the class variables of the program, and before the first load of a file " \
                  "not its private methods; it does not write an instance variable"
           SRC = "__fx_src"
           # `eval` and `print` of Kernel, as in ERB: the self of the
           # place can have a method of the name
           TEXT = "::Kernel.eval(#{SRC}, binding, \"(erb)\", 0)".freeze
+          # The block of the def as a Proc. A local of a `&name` is not
+          # always that block: the def can write it, and a parameter of a
+          # block can hide it.
+          BLOCK = "(block_given? ? proc { |*__fx_a, **__fx_k| yield(*__fx_a, **__fx_k) } : nil)"
           RESERVED = %w[
             BEGIN END __ENCODING__ __FILE__ __LINE__ alias and begin break case class def defined? do else elsif
             end ensure false for if in module next nil not or redo rescue retry return self super then true undef
@@ -97,7 +106,8 @@ module Fluxpinel
             return Skip.new("a #{call.name} whose receiver is #{why}") if why
             names, values = locals(path, call)
             return names if names.is_a?(Skip)
-            text = EvalWith.call(call, place, TEXT, [SRC, *names], ["#{place.text(made)}.src", *values], WHAT)
+            text = EvalWith.call(call, place, TEXT, [SRC, *names], ["#{place.text(made)}.src", *values], WHAT,
+                                 block_of(path))
             return text if text.is_a?(Skip)
             text = "(require \"erb/compiler\"; #{text})"
             text = "(::Kernel.print(#{text}); nil)" if call.name == :run
@@ -105,6 +115,16 @@ module Fluxpinel
           end
 
           private
+
+          # The Ruby text of the block of the method of the place, as a
+          # Proc or nil: a `yield` of the template calls it. nil when the
+          # place is in no def, where there is no block. path: the nodes
+          # from the root down to the `binding`.
+          def block_of(path)
+            home = path.rindex { |n| EvalWith::SCOPES.include?(n.class) }
+            method = home ? path[home] : nil
+            method.is_a?(Prism::DefNode) ? BLOCK : nil
+          end
 
           # Why the node is no `ERB.new` that the package compiles as
           # the interpreter does, or nil.
@@ -144,16 +164,18 @@ module Fluxpinel
             names = down.select { |n| HOLDERS.include?(n.class) }.flat_map { |n| n.locals.map(&:to_s) }.uniq
             names = names.grep(NAME)
             return [Skip.new("a local with the name #{SRC}"), nil] if names.include?(SRC)
-            # the end of the call in the text, with the body of a heredoc
-            # of its arguments: the code of that body runs ahead of it
-            finish = last_offset(call)
+            # A write runs ahead of the binding when its place is before
+            # the end of the call (place).
+            finish = place(down.take_while { |n| !n.equal?(call) }, call.location.end_offset)
             values = names.map do |name|
               return [Skip.new("the parameter #{name} of a block around it"), nil] if name.match?(NUMBERED)
               return [Skip.new("the local #{name}, whose name is a reserved word"), nil] if RESERVED.include?(name)
-              writes = writes_of(down, name)
+              places = writes_of(down, name)
+              writes = places.map(&:first)
               method = writes.find { |w| method?(w) }
               return [Skip.new("the local #{name} that is a Method of the compiled part"), nil] if method
-              next name if parameter?(down, name) || writes.any? { |w| w.location.start_offset < finish }
+              ahead = places.any? { |_, place| (place <=> finish).negative? }
+              next name if parameter?(down, name) || ahead
               # CRuby has such a local as nil. A loop, a `retry` or a
               # block that does not have the local as its own can have
               # written it in an earlier run.
@@ -164,21 +186,29 @@ module Fluxpinel
             [names, values]
           end
 
-          # the last offset of a node and of the nodes under it
-          def last_offset(node)
-            [node.location.end_offset, *node.compact_child_nodes.map { |child| last_offset(child) }].max
+          # The place of an offset of the text in the order in which Ruby
+          # reads the code. Ruby reads the body of a heredoc where the
+          # heredoc starts, and the body is after the end of that line
+          # in the text. So the place is the start of each heredoc
+          # around the offset, from the outer one, and then the offset.
+          # above: the nodes around the offset.
+          def place(above, offset)
+            heredocs = above.select { |n| n.respond_to?(:heredoc?) && n.heredoc? }
+            heredocs.map { |n| n.location.start_offset } + [offset]
           end
 
-          # The writes of a local of the place: the ones whose local is
-          # one of a node of down. A block beside the place can have a
-          # local of its own with the same name.
+          # The writes of a local of the place, each with its place
+          # (place): the ones whose local is one of a node of down. A
+          # block beside the place can have a local of its own with the
+          # same name.
           def writes_of(down, name)
             found = []
             EvalWith.writes(down.first, nil) do |w, above|
               next unless w.name.to_s == name && w.respond_to?(:depth)
               holders = above.select { |n| HOLDERS.include?(n.class) }
               holder = holders[-1 - w.depth]
-              found << w if holder && down.any? { |n| n.equal?(holder) }
+              next unless holder && down.any? { |n| n.equal?(holder) }
+              found << [w, place(above, w.location.start_offset)]
             end
             found
           end

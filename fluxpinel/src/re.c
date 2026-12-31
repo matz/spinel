@@ -153,6 +153,16 @@ static mrb_regexp_pattern *fx_re_compile(const char *src, int64_t len, uint32_t 
   return re_compile(x ? x : src, x ? (int64_t)strlen(x) : len, flags);
 }
 
+/* Keep the last escaped String pattern. The engine owns a copy of its
+   source, and an earlier MatchData can still refer to the previous pattern. */
+static mrb_regexp_pattern *fx_re_string_pattern(const char *src) {
+  static mrb_regexp_pattern *last;
+  size_t len = sp_str_byte_len(src);
+  if (last && sp_re_source_len(last) == len && !memcmp(sp_re_source(last), src, len)) return last;
+  last = re_compile(src, (int64_t)len, 0);
+  return last;
+}
+
 /* String#grapheme_clusters: the matches of `\X`. */
 static sp_RbVal fx_re_graphemes(const char *s) {
   static mrb_regexp_pattern *pat;
@@ -720,7 +730,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     pat = (mrb_regexp_pattern *)pv.v.p;
   } else {
     const char *ps = sp_re_escape(sp_poly_arg_str_chk(pv));
-    pat = re_compile(ps, (int64_t)sp_str_byte_len(ps), 0);
+    pat = fx_re_string_pattern(ps);
   }
   const char *s = fx_re_subject(r, name);
   SP_GC_ROOT_STR(s);
@@ -911,7 +921,7 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (FX_IS("scan") && argc == 1 && fx_is_string(argv[0])) {
     const char *ps = sp_re_escape(sp_poly_arg_str_chk(argv[0]));
     SP_GC_ROOT_STR(ps);
-    strpat[0] = fx_re_box(re_compile(ps, (int64_t)sp_str_byte_len(ps), 0));
+    strpat[0] = fx_re_box(fx_re_string_pattern(ps));
     SP_GC_ROOT_RBVAL(strpat[0]);
     argv = strpat;
   }
@@ -1022,8 +1032,9 @@ static int fx_re_md_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   SP_GC_ROOT(m);
   if (FX_IS("[]") && argc == 1 && fx_is_range(argv[0])) {
     const sp_Range *g = (const sp_Range *)argv[0].v.p;
-    *out = sp_box_poly_array(sp_MatchData_aref_range(m, g->nobeg ? INTPTR_MIN : g->first, g->noend ? INTPTR_MAX : g->last,
-                                                     (int)g->excl));
+    sp_PolyArray *a = sp_MatchData_aref_range(m, g->nobeg ? INTPTR_MIN : g->first, g->noend ? INTPTR_MAX : g->last,
+                                               (int)g->excl);
+    *out = a ? sp_box_poly_array(a) : sp_box_nil();
     return 1;
   }
   if (FX_IS("[]") && argc == 1) { *out = sp_poly_md_group(m, argv[0]); return 1; }

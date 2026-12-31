@@ -61,21 +61,22 @@ Each prism node gets one record (`FxSide`):
   `fx_session_state` (`src/console.c`) also parses, but only to see if the
   input is complete. It discards that tree, so the table does not see it.
 
-The table is a list of chunks (`L.side`). Each chunk holds 64K records:
+The table is a list of pointers to chunks (`L.side`). Each chunk holds 32
+records.
 
-- `fx_side(n)` selects the chunk with `id >> 16`, and the record in the
-  chunk with `id & 0xffff`.
-- The table grows by more chunks after each parse. A chunk never moves, so
-  an `FxSide*` stays valid across `eval` and `require`.
+- `fx_side(n)` selects the chunk with `id >> 5` and the record within
+  the chunk with `id & 31`.
+- Parsing reserves the pointers. The first use of a record allocates
+  the chunk. The pointers can move when the list grows, but a chunk
+  stays in place so an `FxSide*` stays valid across `eval` and `require`.
 - A `node_id` out of the table is a bug. `fx_side(n)` and the check after
   the parse call `fx_side_broken`, which writes a message and ends the
   process (`_exit(2)`), as the other fatal checks of the walker do.
 
 A record is a union of small structs, one for each node kind, and has 24
-bytes. Each node gets a record, also a node that needs none (a literal or
-`statements`). optcarrot has 4300 lines, so the table costs a few MB. Only
-the case of the walker for a kind reads or writes the field of that kind,
-so the case makes sure of the kind.
+bytes. A group of 32 node ids takes only a pointer until the walker
+uses a record in the group. Each case in the walker accesses only
+the field for the corresponding node kind.
 
 ## 3. The records
 

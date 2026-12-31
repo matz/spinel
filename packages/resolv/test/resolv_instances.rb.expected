@@ -1,0 +1,27 @@
+["first", "first"]
+["first", "second"]
+["second", "second"]
+["192.0.2.1", "192.0.2.2"]
+"192.0.2.3"
+["first", "first"]
+192.0.2.1
+192.0.2.2
+nil
+["first", "missing"]
+["second", "missing"]
+["first", "missing"]
+[]
+["first", "missing"]
+["second", "missing"]
+["first", "missing"]
+no address for missing
+["::1"]
+[]
+"192.0.2.9"
+["second", "second"]
+["192.0.2.3"]
+true
+["first", "first"]
+"192.0.2.1"
+["first", "first"]
+"192.0.2.1"

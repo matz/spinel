@@ -887,9 +887,6 @@ static void ie_nonobj_pop_ctx(Compiler *c, int nsnap, CgYieldState sv_nyield, in
 static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int recv,
                                  TyKind nrt, int nblk, int nblk_fwd, int nexec, Buf *b) {
   int nbp = nt_ref(nt, nblk, "parameters");
-  int ninner = nbp >= 0 ? nt_ref(nt, nbp, "parameters") : -1;
-  int npnode = ninner >= 0 ? ninner : nbp;
-  int nnp = 0; const int *nreqs = npnode >= 0 ? nt_arr(nt, npnode, "requireds", &nnp) : NULL;
   int niac; const int *niav = nt_call_args(nt, id, &niac);
   int nbody = nt_ref(nt, nblk, "body");
   int nbn = 0; const int *nbb = nbody >= 0 ? nt_arr(nt, nbody, "body", &nbn) : NULL;
@@ -936,32 +933,21 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
   BiRen nbi = { .cs_nren = g_ren.n, .ie_exec = nexec };
   nbi.bi_nren = nblk_fwd && g_cg.yield.block_nren < nbi.cs_nren ? g_cg.yield.block_nren : nbi.cs_nren;
   nbi.cnt = nbi.cs_nren - nbi.bi_nren;
-  if (nexec) {
+  /* (instance_eval's one argument is the receiver, which has run) */
+  if (nexec || nbp >= 0) {
+    int narg = recv >= 0 ? recv : id;
     Buf bb; memset(&bb, 0, sizeof bb);
     char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
     CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_cg.self.emitting_class_id);
     int dsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
-    emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
+    ViewMark vm = view_mark();
+    if (!nexec) vm = view_bind_typed_temp(c, narg, tself, is_cls_ie ? TY_CLASS : TY_POLY);
+    emit_block_binds(c, nblk, nexec ? niav : &narg, nexec ? niac : 1, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
+    if (!nexec) view_unwind(vm);
     view_pop(c, dsnap);
     cg_self_unbind(sv_dsb);
     buf_drain_to(&bb, g_pre);
   }
-  else {
-    if (nblk_fwd) bi_block_side(&nbi);
-    for (int p = 0; p < nnp; p++) {
-      const char *pn = nreqs ? nt_str(nt, nreqs[p], "name") : NULL;
-      if (!pn) continue;
-      LocalVar *plv = scope_local(comp_scope_of(c, nreqs[p]), pn);
-      if (!plv || plv->type == TY_UNKNOWN) continue;   /* unused param */
-      emit_indent(g_pre, g_indent);
-      if (plv->type == TY_POLY) buf_printf(g_pre, is_cls_ie ? "lv_%s = sp_box_class(_t%d);\n" : "lv_%s = _t%d;\n", rename_local(pn), tself);
-      else if (plv->type == TY_CLASS) buf_printf(g_pre, is_cls_ie ? "lv_%s = _t%d;\n" : "lv_%s = sp_poly_to_class(_t%d);\n", rename_local(pn), tself);
-      else { buf_printf(g_pre, "lv_%s = ", rename_local(pn)); emit_ie_param_default(c, plv->type, g_pre); buf_puts(g_pre, ";\n"); }
-    }
-    if (nblk_fwd) bi_method_side(&nbi);
-  }
-  if (!nexec && (block_keyword_name(c, nblk, 0) || block_kwrest_name(c, nblk)))
-    emit_block_kw_binds(c, nblk, -1, comp_scope_of(c, nblk), g_pre, g_indent, 0, nblk_fwd ? &nbi : NULL);
   view_unbind(sv_nargov);
 
   Repr nbtr = repr_of(c, nbn > 0 ? nbb[nbn - 1] : -1);
@@ -1221,10 +1207,12 @@ static void emit_ie_obj_splice(Compiler *c, int id, const NodeTable *nt, int rec
              rb.p ? rb.p : (self_is_val ? "{0}" : "NULL"));
   free(rb.p);
   /* (a local's receiver and a method's own self too where the parameters are bound first: a default may assign the
-     variable that holds it) */
+     variable that holds it; and a variable's where the body, a parameter's default, or what they
+     call, may; the call's arguments ran ahead, with the receiver held) */
   if (!self_is_val && g_cg.arm.ie_poly_node != id &&
-      ((ie_self_cls < 0 && operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv) &&
-        fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) ||
+      ((ie_self_cls < 0 && fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk) &&
+        ((operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv)) || read_rebound_by(c, recv, blk_body) ||
+         read_rebound_by(c, recv, nt_ref(nt, blk, "parameters")))) ||
        (!(ie_tramp ? ie_tramp == 2 : ieop == IEOP_EXEC) && ie_binds_before_recv(nt, blk)))) {
     emit_indent(g_pre, g_indent); emit_gc_root_tmp(c, rtype, tr, g_pre); buf_puts(g_pre, "\n");
   }
@@ -2292,8 +2280,8 @@ static int emit_fd_self_copy_arms(Compiler *c, int id, Buf *b, const NodeTable *
     buf_puts(b, "sp_File_dup("); emit_expr(c, recv, b); buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
     return 1;
   }
-  /* an Array of a class's instances, kept as pointers (narrow_object_arrays) */
-  if (fdm == FDM_DUP && ty_is_obj_array(rt) && rr.kind != RK_BOXED) {
+  /* Arrays of objects and tables of numeric rows both store pointers. */
+  if (fdm == FDM_DUP && ty_is_ptr_array(rt) && rr.kind != RK_BOXED) {
     buf_puts(b, "sp_PtrArray_dup("); emit_expr(c, recv, b); buf_puts(b, ")");
     return 1;
   }
@@ -3811,7 +3799,7 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
   /* a builtin class's own ivar, and the reflection on a value whose ivars
      the runtime's map holds once the program can store one */
   if (x->op->arg[0] == 'b') return emit_bivar_table_op(c, x, x->op->arg[1], b);
-  if (c->bivar_table && ty_bivar_keyed(rt)) return emit_bivar_table_op(c, x, x->op->arg[0], b);
+  if ((c->bivar_table || ext_classes_on()) && ty_bivar_keyed(rt)) return emit_bivar_table_op(c, x, x->op->arg[0], b);
   /* A set raises on a frozen kind, or is refused where no ivar slot exists.
      The receiver and arguments run first, including before a bad name. */
   int is_set = x->op->arg[0] == 's';

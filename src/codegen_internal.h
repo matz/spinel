@@ -168,6 +168,9 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
                           char *buf, size_t cap);
 const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap);
 int civ_defined_probed(Compiler *c, const char *nm);
+int civ_ordered(Compiler *c, int cid);
+int civ_mapped(Compiler *c, int cid);
+int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap);
 void emit_civ_slot_prelude(Buf *b);
@@ -528,12 +531,19 @@ typedef struct {
   CgCtorBlock   ctor_block;
 } CgFnState;
 
+/* The empty `**h` of the call being emitted (kw_lone_on), of which a `**k` it binds is a copy still */
+typedef struct {
+  const char *left;  /* the local that holds the one the call left out (split_kwsplat_calls), or NULL */
+  int call;          /* that call */
+  int drops;         /* a method CRuby writes in C is between (Method#call, public_send, instance_exec): it drops an empty one */
+} CgKwCall;
 typedef struct {
   int ie_poly_node;
   int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
+  CgKwCall kwc;
   int one_elem_raw;
   int poly_new_skip;
   int sock_name;         /* boxed temp of the name of the lookup on Socket whose table has been asked, or 0 (emit_sock_const_lookup) */
@@ -1808,6 +1818,8 @@ int kwrest_any_key(Compiler *c, const Scope *m);
    temp of the hash `m`'s `**kwrest` is (sp_SymPolyHash, or sp_PolyPolyHash
    when kwrest_any_key); returns the temp id. */
 int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp, TyKind ds_hash_type, int argsNode);
+char *emit_kw_left_text(Compiler *c);
+void emit_kw_left_out(Compiler *c, Scope *m, int any, int dst, Buf *b);
 /* The `unknown keyword` raise for a call's keyword hash, the last of its
    arguments `argv`, into `m`, once those have run (emit_call_arity_check). */
 int emit_unknown_kwarg_raise(Compiler *c, Scope *m, const int *argv, int argc);
@@ -1947,7 +1959,6 @@ int proc_slot_via_poly(Compiler *c, TyKind t);
 int cell_is_typed_ptr(Compiler *c, LocalVar *lv);
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int recv_may_be_sentinel(Compiler *c, int node);
-int nil_answers_name(const char *n);
 /* 1 iff node n is a Bignum pointer that can be NULL, a nil. */
 int bigint_node_may_nil(Compiler *c, int n);
 int emit_nil_object_own(Compiler *c, int id, Buf *b);
@@ -2018,7 +2029,7 @@ void emit_proc_arg_boxed(Compiler *c, TyKind at, const char *tn, int hold, Buf *
 int call_args_need_spread(const NodeTable *nt, const int *argv, int argc);
 int emit_spread_args(Compiler *c, const int *argv, int argc);
 int emit_spread_args_kw(Compiler *c, const int *argv, int argc, char *kwpos, size_t kwsz);
-int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag);
+int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag, int none);
 void emit_lowered_yield(Compiler *c, int id, Buf *b);
 void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, Buf *b);
 /* Unbox the boxed proc result (_sp_proc_poly_ret) to a call's inferred type. */
@@ -2164,6 +2175,9 @@ void ucall_arm_pop(void);
 void ucall_report(Compiler *c);
 /* --plan-check: codegen emitted the call node id (whatever it bound) */
 void ucall_emitted(int id);
+/* --plan-check: save/rollback non-probe ucall_emitted marks across EmitUnitState unwinds */
+int ucall_emitted_mark(void);
+void ucall_emitted_rollback(int mark);
 /* --plan-check: codegen emitted the visibility refusal for node id */
 void ucall_refused(int id);
 /* how deep emit_inline_call_x is in spliced bodies (codegen_iter.c) */
@@ -2172,27 +2186,8 @@ int inline_splice_depth(void);
 int inline_splice_call(void);
 int inline_splice_call_past_dtb(Compiler *c);   /* the innermost spliced call that is no `__dtb ` helper's */
 void inline_splice_depth_reset(int d);
-/* One refusal: where and what. Recorded in order for --emit-types. */
-typedef struct { const char *file; int line; const char *msg; } SpDiag;
-typedef struct { SpDiag *items; int n, cap; } CgDiagList;
-extern CgDiagList g_diag;
-void format_refusal_since(int first, char *msg, size_t cap);
-void discard_refusals(int first, int end);
-typedef struct {
-  jmp_buf recover;     /* per-unit recovery point, armed by the driver */
-  int armed;           /* nonzero while a recovery point is live */
-  int quiet;           /* record a refusal without printing it (codegen.c decides) */
-  int probe;           /* silent emittability probe (drop a dynamic-send arm) */
-  int deferred_diags;  /* the refusals a deferral took (codegen_util.c) */
-  int stmt_deferrals;  /* refusals emit_stmt_or_defer turned into a raise in place */
-  int mute_lo;         /* refusals g_diag.items[mute_lo, mute_hi) already reported during defer_retry_finer */
-  int mute_hi;
-} CgUnsupState;
-extern CgUnsupState g_unsup;
-int defer_refusals(void);
-void unsupported_feature_in_place(Compiler *c, int id, const char *msg);   /* a deferred refusal its emitter raises (codegen_util.c) */
-/* ...for one node: the switch, or its file's `# spinel: defer-refusals` */
-int defer_refusals_at(const Compiler *c, int node);
+/* Refusal/diagnostic state and helpers live in Layer 1 (sp_diag.h). */
+void codegen_util_init_refuse_hooks(void);
 int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
 int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
 /* Does mixin call id read, as its argument, a module a header may not have
@@ -2238,7 +2233,9 @@ int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 /* Does the program define #to_int, #to_str or #to_path at the roots (a top-level def, a reopened Object's)? */
 int prog_has_root_conv(Compiler *c, const char *conv);
 
+#if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_UNSUPPORTED)
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
+#endif
 int scope_dmp_gread(Compiler *c, int mi);
 void emit_dmp_proc(Compiler *c, int g, Buf *b);
 /* A warn(uplevel:) site records its caller around the call, including
@@ -2418,7 +2415,6 @@ void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int 
 int typed_array_lit_flag_free(Compiler *c, int node);
 /* A builtin type that certainly has no #to_ary, and its class name for the
    "no implicit conversion of X into Array" TypeError (codegen_call_recv.c). */
-int conv_to_ary_impossible(TyKind t);
 int conv_to_ary_misfit(Compiler *c, TyKind t);
 const char *conv_builtin_class_name(TyKind t);
 void ty_traits_render(const char *cell, const char *expr, Buf *b);
@@ -3028,7 +3024,6 @@ int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
-TyKind infer_call(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
@@ -3156,9 +3151,6 @@ int class_is_user_numeric(Compiler *c, int cid);  /* codegen.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);   /* call_plan.c */
-/* do a dispatch switch's arms bind the call's arguments differently (each
-   arm then lays them out itself)? the plan's CP_PER_ARM */
-int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name);
 /* would the shared switch of a dispatch on cid, whose chain has no method of
    name, raise ArgumentError for call's arguments ahead of the switch, where
    self of a class without one raises the plan's miss (cplan_dispatch_miss)?
@@ -3353,6 +3345,7 @@ int view_push_proc_params(Compiler *c, int block, int pn);
 int view_proc_params(const Compiler *c, int block);
 int view_push_dedit_open(Compiler *c, int id);
 int view_push_sn_hide(Compiler *c, int id);
+int view_push_ref(Compiler *c, int id, const char *key, int child);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */
@@ -3406,7 +3399,7 @@ ViewMark view_mark(void);
    (emit_unrouted_gap) sets *gap_hit: the builtin declined it. A gap of
    another call in the arm's text (in a block the arm splices, an operand)
    is that call's own raise, which the arm runs. facts_call is 1 + the id of a call emitted whole
-   as the builtin's because the class facts leave it alone
+   as the builtin's, by its mark or because the class facts leave it alone
    (cplan_builtin_call): a call in its operands or its block is no part
    of that arm (emit_call_inner). arm_cls names the builtin
    class every value of a builtin arm is (String's pre-arm), NULL where the
@@ -3461,6 +3454,13 @@ int view_push_ext_recv(int recv, const char *name);
 int ext_sub_receiver(Compiler *c, int id, const char **name);
 int ext_sub_ahead(Compiler *c, int recv);
 int ext_sub_receiver_now(Compiler *c, int recv);
+int ext_sub_class_views(Compiler *c, int id, int recv, int *views);
+int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b);
+int kw_lone_on(const Compiler *c);
+void emit_kw_lone_copy(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b);
+void emit_kw_lone_merge(Compiler *c, TyKind dt, int dst, TyKind st, const char *src, Buf *b);
+int emit_ext_sub_literal_max(Compiler *c, int id, Buf *b);
+static inline int ext_classes_on(void) { return g_ext_classes && *g_ext_classes; }
 int emit_ext_param_check(Compiler *c, int ci, int si, const char *name, const char *ex, const char *slot, int p, Buf *b);
 void emit_ext_keyword_checks(Compiler *c, int ci, int si, const char *kw, Buf *b);
 void emit_ext_param_back(unsigned long long back, const char *const *slots, const char *res, Buf *b);
@@ -3996,7 +3996,6 @@ int native_class_defines(Compiler *c, const char *name);
 const char *array_index_bad_class(Compiler *c, int id);
 /* the poly dispatch helpers other files read; the rest of its helpers
    are in codegen_poly.h */
-int  poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max);
 int  poly_redispatch_kind(Compiler *c, int id, const char *name, int argc);
 int  face_arg_misfit(Compiler *c, unsigned kind, int arg);
 int  face_args_misfit(Compiler *c, int id, unsigned kind);

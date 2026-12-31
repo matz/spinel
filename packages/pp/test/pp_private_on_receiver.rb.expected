@@ -1,0 +1,17 @@
+[:pp, []]
+[:pp, ["text", 1]]
+NoMethodError
+:pp
+"s"
+1
+2
+"s"
+[1, 2]
+[7]
+false
+true
+true
+1
+"two"
+:inside
+:inside

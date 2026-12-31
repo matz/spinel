@@ -185,6 +185,11 @@ typedef struct { int nv; int np; } sp_gc_frame_hdr;
    which a null pointer passes). SP_GC_SLOT_PTR(NULL) clears it where the
    scope opens and closes. */
 #define SP_GC_SLOT_PTR(ptr) ((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = SP_BUILTIN_OBJECT, .v = { .p = (void *)(ptr) } })
+/* The same for a String temporary (`const char *`), marked as its root was,
+   through sp_mark_string. The tag is one no boxed value has: only a frame's
+   mark reads it (sp_gc_mark_frame). Cleared as a pointer's slot is. */
+#define SP_GC_SLOT_STR_TAG (-1)
+#define SP_GC_SLOT_STR(ptr) ((sp_RbVal){ .tag = SP_GC_SLOT_STR_TAG, .v = { .s = (ptr) } })
 #define SP_GC_ROOT_FRAME(f) ((void)_sp_gc_root_push((void**)((uintptr_t)&(f) | (uintptr_t)3)))
 #define SP_GC_ENTRY_PTR(v)   ((void**)((uintptr_t)&(v) | _SP_GC_SLOT_TAG(v)))
 #define SP_GC_ENTRY_RBVAL(v) ((void**)((uintptr_t)&(v) | (uintptr_t)1))
@@ -681,6 +686,8 @@ void sp_gc_mark_drain(void);
 extern int sp_gc_minor;
 extern int sp_gc_young_probe_on, sp_gc_young_probe_hit;
 extern int sp_gc_age_survivors, sp_gc_age_on, sp_gc_root_phase;
+/* A minor collection keeps previous survivors unless aging left them young. */
+static inline int sp_gc_minor_keeps_marked(void) { return sp_gc_minor && !sp_gc_age_on; }
 extern size_t sp_gc_old_live;
 extern size_t sp_gc_young_kept_bytes, sp_gc_npromoted;
 extern int sp_gc_minor_on;
@@ -1012,11 +1019,22 @@ extern int (*sp_bsub_cls_fn)(sp_RbVal v);
    ahead would not run. */
 extern int sp_ext_sub_live;
 extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed);   /* (typed: the call asks no hook, `s == "a"` of a String) */
-/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it. The
-   answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
+/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it (bit 0),
+   or ask it for its class (bit 1). A name behind "\1<", "\1=", "\1?" or "\1@" is a question whose answer the host
+   compares: an instance of the module (or the class of the id), of that very class, respond_to?, an ivar. The answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
    value that is no such object */
 extern sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept);
 extern sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r);
+/* ...and where it asks whether its copy of v is an instance of its argument k */
+extern void (*sp_ext_sub_isa_fn)(sp_RbVal v, sp_RbVal k, const char *at);
+/* What a host answers of its own classes, whose ids the class table of the program (sp_ClassTab) does not have: the
+   name, the superclass, and whether b is among a's ancestors */
+extern const char *(*sp_ext_cls_name_fn)(sp_int cls);
+extern sp_Class (*sp_ext_cls_super_fn)(sp_Class c);
+extern int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b);
+/* A call of a method of Object that the host answers for an object of its own class (instance_variable_get, dup):
+   ok is false for another value */
+extern sp_RbVal (*sp_ext_object_fn)(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok);
 extern int sp_enum_sub_edited;
 /* the program's own <=> of a reopened Hash, Array or Time (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
@@ -1157,7 +1175,10 @@ static inline void sp_gc_mark_root_entry_flat(void **e) {
    the zero the frame started with, and is skipped. */
 static inline void sp_gc_mark_frame(const sp_gc_frame_hdr *h) {
   const sp_RbVal *v = (const sp_RbVal *)(h + 1);
-  for (int i = 0; i < h->nv; i++) sp_mark_rbval(v[i]);
+  for (int i = 0; i < h->nv; i++) {
+    if (v[i].tag == SP_GC_SLOT_STR_TAG) sp_mark_string(v[i].v.s);
+    else sp_mark_rbval(v[i]);
+  }
   void **const *p = (void **const *)(v + h->nv);
   for (int i = 0; i < h->np; i++) if (p[i]) sp_gc_mark_root_entry_flat(p[i]);
 }

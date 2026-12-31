@@ -85,6 +85,7 @@
 #include "encoding.c"
 #include "host.c"
 #include "binding.c"
+#include "trace.c"
 #include "location.c"
 #include "console.c"
 #include "xpin.c"

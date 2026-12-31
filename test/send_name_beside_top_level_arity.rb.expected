@@ -1,0 +1,16 @@
+3
+"ABC"
+1
+2
+1
+2
+4
+1
+1
+wrong number of arguments (given 0, expected 2)
+[2]
+[false, true]
+{a: 1}
+[2, 4]
+[[:a, 1]]
+[2, 3, 4]

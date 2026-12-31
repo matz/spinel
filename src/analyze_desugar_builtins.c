@@ -3918,11 +3918,13 @@ int desugar_builtin_splat_forward(Compiler *c) {
       int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
       /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
          splat's had no builtin arm) */
-      if (wt == TY_POLY ||
-          ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
+      int plain = wt == TY_RANGE || wt == TY_STR_RANGE || wt == TY_FLOAT_RANGE || wt == TY_ENUMERATOR || wt == TY_INT || wt == TY_FLOAT;
+      int any = nt_int(nt, id, "spl_typed_wait", 0) != 3;   /* (3: only for a receiver typed a builtin, splat_wait_typed) */
+      if ((wt == TY_POLY && any) ||
+          ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || plain || (ty_is_string(wt) && !affix)) &&
            !recv_may_reach_program_method(c, id, wt, nm))) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
-        nt_node_set_int(nt, id, "spl_recv_typed", 1);
+        nt_node_set_int(nt, id, "spl_recv_typed", any ? 1 : 2);
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
         continue;

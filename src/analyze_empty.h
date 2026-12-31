@@ -6,7 +6,6 @@
 #include "analyze_internal.h"
 
 /* Defined in analyze.c */
-int an_prog_symbol_name(const char *nm);
 int blkp_name_written(Compiler *c, int node, const char *nm);
 int iter_elem_block_method(const char *n);
 

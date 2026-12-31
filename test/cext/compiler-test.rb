@@ -161,6 +161,11 @@ cruby_oracle('block_self')
 cruby_oracle('argcheck')
 cruby_oracle('formats')
 cruby_oracle('yields')
+cruby_oracle('categories') do |tmp, _|
+  _, warnings, status = Open3.capture3(File.join(tmp, 'program'))
+  expected = "warning: new 1\nwarning: old 2\nwarning: slow 2\n"
+  raise "unexpected category warnings: #{warnings}" unless status.success? && warnings == expected
+end
 cruby_oracle('hidden_ivars')
 cruby_oracle('errraise')
 cruby_oracle('raise_program_class')

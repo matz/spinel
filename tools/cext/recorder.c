@@ -406,6 +406,8 @@ void rb_str_set_len(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_set_len"); 
 VALUE rb_str_append(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_str_append"); }
 VALUE rb_str_buf_append(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_str_buf_append"); }
 VALUE rb_str_buf_new(long n) { (void)n;DENIED("rb_str_buf_new"); }
+void rb_category_warn(rb_warning_category_t c,const char *s,...) { (void)c;(void)s;DENIED("rb_category_warn"); }
+void rb_category_warning(rb_warning_category_t c,const char *s,...) { (void)c;(void)s;DENIED("rb_category_warning"); }
 void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }

@@ -286,6 +286,7 @@ int an_ty_holds_nil(TyKind t);
    a `**x` left whole, or one an RBS signature pins? */
 int pm_param_kept(const Scope *ms, const LocalVar *lv);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
+int main_ivar_seeded_before_methods(Compiler *c, const char *name);
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);

@@ -22449,6 +22449,13 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
     int b = ie_rself_set_reaches(c, sr, k);
     if (b >= 0) return b;
   }
+  /* (self in a block instance_eval runs on a value that may be a class, desugar_class_value_eval_blocks: the classes
+     of that value) */
+  if (sr >= 0 && k >= 0 && k < c->nclasses && nt_kind(c->nt, sr) == NK_SelfNode && nt_pass_flag(c->nt, sr, NT_PF_IE_SELF)) {
+    int ev = -2 - ie_class_of(c, sr), r = ev >= 0 && ev < c->nt->count ? nt_ref(c->nt, ev, "receiver") : -1;
+    const ClsSet *cs = r >= 0 ? cls_fact_node(c, r) : NULL;
+    if (cs && !cs->all) return !cls_fact_excludes(c, r, k);
+  }
   const char *set = pivs_call_set(c, call, NULL, NULL, 0);
   if (k < 0 || k >= c->nclasses) return 0;
   if (set) return set[k];

@@ -2821,8 +2821,11 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     const char *fn = sp_streq(op, "&") ? "intersect" : (sp_streq(op, "|") ? "union" : "difference");
     size_t pre_mark = g_pre ? g_pre->len : 0;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (vt == TY_UNKNOWN) buf_puts(&rb, "NULL");
-    else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
+    /* An empty Array takes the slot's kind. Another unknown operand (`{}`)
+       stays NULL, which raises TypeError. */
+    if (vt == TY_UNKNOWN) {
+      if (!emit_empty_literal_as(c, v, t, &rb)) buf_puts(&rb, "NULL");
+    } else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
     else emit_expr(c, v, &rb);
     char tn[32];
     const char *src = array_op_assign_src(c, lval, k, v, pre_mark, tn, sizeof tn, b);
@@ -2834,7 +2837,8 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     return 1;
   }
   if (sp_streq(op, "+")) {
-    /* same-kind concat; an empty `[]` literal rhs concatenates NULL */
+    /* same-kind concat; an empty `[]` literal rhs takes the slot's kind (a
+       NULL is nil to the helper, which raises the TypeError of `a + nil`) */
     int rhs_empty = 0;
     NodeKind vk = nt_kind(c->nt, v);
     if (vk == NK_ArrayNode) {
@@ -2868,7 +2872,9 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     if (vt != t && !rhs_empty && !conv) return 0;
     size_t pre_mark = g_pre ? g_pre->len : 0;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (rhs_empty) buf_puts(&rb, "NULL");
+    if (rhs_empty) {
+      if (!emit_empty_literal_as(c, v, t, &rb)) { free(rb.p); return 0; }
+    }
     else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
     else emit_expr(c, v, &rb);
     char tn[32];
@@ -20594,10 +20600,20 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
      it, not as the assignment it feeds */
   { int uv = nt_ref(nt, id, "value");
     if (uv >= 0 && nt_kind(nt, uv) == NK_CallNode && repr_of(c, uv).as_ty == TY_UNKNOWN) {
-      /* (only a call the tables prove no method answers, arg_static_nomethod: another of no type is a gap) */
+      /* a method whose C function answers no value (it only raises, or
+         returns nil) leaves nil to destructure once it returns, as a single
+         assignment takes it; its raise, if it raises, runs first */
+      if (call_answers_no_value(c, uv)) {
+        masgn_emit_poly_rhs(&M, TY_UNKNOWN);
+        return 1;
+      }
+      /* (a call the tables prove no method answers, arg_static_nomethod, or
+         one on a constant defined nowhere, reads_missing_const: another of
+         no type is a gap) */
       Buf vb = {0};
-      if (arg_static_nomethod(c, uv)) emit_expr(c, uv, &vb);
-      if (!vb.p || !strstr(vb.p, "sp_raise_nomethod(")) unsupported(c, uv, "call");
+      if (arg_static_nomethod(c, uv) || reads_missing_const(c, uv))
+        emit_expr(c, uv, &vb);
+      if (!vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
       emit_indent(b, indent);
       buf_printf(b, "(void)(%s);\n", vb.p);
       free(vb.p);

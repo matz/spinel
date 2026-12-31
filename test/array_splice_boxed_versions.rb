@@ -16,3 +16,11 @@ class String
   def to_ary = [2]
 end
 splice(x)
+
+class String
+  def swap
+    def to_ary = [3]
+  end
+end
+"".swap
+splice(x)

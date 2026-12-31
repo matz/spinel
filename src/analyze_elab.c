@@ -4640,6 +4640,7 @@ static void lr_event(ElabRec *x, int cls, int sg, const char *name, LrKind kind,
    stands, and an alias, or an alias's forwarder (lr_def), takes its
    original's visibility */
 static int lr_chain_open(Compiler *c, int cls);
+static int lr_chain_open_for(Compiler *c, int cls, int def);
 static int lr_chain_core_rooted(Compiler *c, int cls);
 static int lr_main_alias_vis(Compiler *c, const char *target, LoadPoint p);
 static int lr_original_vis(Compiler *c, int cls, const char *name, int node);
@@ -4725,7 +4726,7 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
                  lr_chain_core_rooted(x->c, cls);
   int exc_init = !sg && kind == LR_DEF && is_initialize_name(name) && cls >= 0 &&
                  (class_is_exc_subclass(x->c, cls) || class_is_exc_reopen(x->c, cls));
-  if (body && !core_new && !exc_init && lr_chain_open(x->c, cls)) return;
+  if (body && !core_new && !exc_init && lr_chain_open_for(x->c, cls, sg ? -1 : node)) return;
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
   lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .owner = cls, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
                                                        .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi, .ordered_remove = ordered, .kword = x->kword });
@@ -6806,7 +6807,7 @@ static int lr_body_target(Compiler *c, const int *par, int n, int d, int walk, i
   else if (nt_kind(nt, d) == NK_CallNode) lr_word_side(c, par, n, d, e, cls, sg);
   else if (rk >= 0) *cls = nt_kind(nt, rk) == NK_SelfNode ? lr_body_self(c, par, n, d, e) : lr_body_const(c, rk, e, walk), *sg = 1;
   else *cls = lr_body_frame(c, par, n, d, e, 0, &fs, NULL), *sg = fs != LR_FS_NONE;
-  if (*cls < LR_MAIN || lr_chain_open(c, *cls)) return 0;
+  if (*cls < LR_MAIN || lr_chain_open_for(c, *cls, *sg ? -1 : d)) return 0;
   for (int a = *cls, k = 0; walk && a >= 0 && a < c->nclasses && k < lr_chain_bound(c); a = lr_super(c, a), k++) {
     const LrClass *kc = lr_class(r, a);
     if (!c->classes[a].is_builtin_const && (!kc || !kc->nopen)) return 0;
@@ -25884,15 +25885,26 @@ int lr_record_class(Compiler *c, int cls) {
    hold: one whose header names a superclass the record does not know (`<
    Struct.new(:a)`, a core class), a class with no header? Its ancestors
    past it are unknown. A record class's is the builtin Struct or Data,
-   then Object (lr_record_class). */
-static int lr_chain_open(Compiler *c, int cls) {
+   then Object (lr_record_class). For an instance def in a method body
+   (def >= 0), a boxed conversion can use its version cells up to a known
+   builtin that has no such method. Before the first def the operand stays
+   itself. Other lookups still need the whole chain. */
+static int lr_chain_open_for(Compiler *c, int cls, int def) {
   for (int a = cls, d = 0; a >= 0 && a < c->nclasses; a = lr_super(c, a)) {
     if (++d > lr_chain_bound(c)) return 1;
     LrClass *k = lr_class(c->lrec, a);
     int dn = c->classes[a].def_node;
     if (k && k->has_sup) {
       /* (`< Object` with no Object of the program's: the chain ends there as one with no superclass written) */
-      if (lr_later(c, &k->sup, k->sup_ref) < 0) return !elab_names_object(c->nt, class_def_super(c->nt, dn));
+      int sup = lr_later(c, &k->sup, k->sup_ref);
+      if (sup < 0) {
+        if (elab_names_object(c->nt, class_def_super(c->nt, dn))) return 0;
+        if (sup != LR_UNKNOWN_CLASS || def < 0 || nt_kind(c->nt, def) != NK_DefNode) return 1;
+        const NtConversion *conv = nt_implied_conversion(nt_str(c->nt, def, "name"));
+        if (!conv || !conv->boxed_arms || conv->missing != NTM_KEEP) return 1;
+        const char *root = comp_super_builtin_root(c, a, NULL);
+        return !root || !builtin_table_known(root) || builtin_method_answers(root, conv->name, 0);
+      }
       continue;
     }
     if (c->classes[a].parent >= 0 || (dn < 0 && c->classes[a].core_slot >= 0) ||
@@ -25900,6 +25912,9 @@ static int lr_chain_open(Compiler *c, int cls) {
     if (!class_def_is_class(c->nt, dn) || class_def_super(c->nt, dn) >= 0) return 1;
   }
   return 0;
+}
+static int lr_chain_open(Compiler *c, int cls) {
+  return lr_chain_open_for(c, cls, -1);
 }
 /* Is cls's chain open (lr_chain_open) only at a class whose header names a core class (`< Array`, `<
    StandardError`)? The class side's `new` past it is that core class's constructor, whatever else its chain holds. */

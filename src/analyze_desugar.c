@@ -52415,8 +52415,10 @@ static void copy_nscope_along(Compiler *c, int orig, int copy) {
       elsif a.length == 1 then r.inject(a[0]) { blk }
       else r.inject { blk } end)
    The block goes on the forms that take it (a seed and an operator leave it
-   unused). Over an Array, a Hash or a Range, whose inject is the builtin. */
-int desugar_reduce_splat_args(Compiler *c) {
+   unused). Over an Array, a Hash or a Range, whose inject is the builtin.
+   late: for a boxed receiver in a program with a method_missing, after the
+   passes that send the call as written to one (desugar_missing_splat_args). */
+static int reduce_splat_args(Compiler *c, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
@@ -52445,6 +52447,7 @@ int desugar_reduce_splat_args(Compiler *c) {
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE &&
         (rt != TY_POLY || an_user_recv_defines_method(c, nm) || an_native_defines_method(c, nm)))
       continue;
+    if (!late && rt == TY_POLY && iter_program_missing(c)) continue;
     int blk = nt_ref(nt, id, "block");
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     char rn[96], an[96];
@@ -52554,7 +52557,16 @@ static int iter_name_class_method(Compiler *c, const char *nm) {
       return 1;
   return 0;
 }
-int desugar_iter_splat_args(Compiler *c) {
+/* See analyze_internal.h. */
+int iter_program_missing(Compiler *c) {
+  return an_user_defines_method(c, "method_missing") || iter_name_class_method(c, "method_missing");
+}
+/* Do the class facts tell which classes the value of recv may have? */
+static int iter_recv_classes_told(Compiler *c, int recv) {
+  const ClsSet *set = cls_fact_node(c, nt_int(c->nt, recv, "fact_like", 0) ? (int)nt_int(c->nt, recv, "fact_like", 0) - 1 : recv);
+  return set && !set->all;
+}
+static int iter_splat_args(Compiler *c, int late) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
     "find_all", "reject", "sort_by", "group_by", "partition", "take_while", "drop_while",
@@ -52593,11 +52605,12 @@ int desugar_iter_splat_args(Compiler *c) {
        empty keeps the call as written, and the empty one makes the call
        with no argument:
          (r = recv; s = [*args]; s.length > 0 ? r.each(*s, &b) : r.each(&b)) */
-    /* (not in a program with a method_missing: the calls made here come
-       after its hook took the calls it splits, and a value whose class has
-       one reached no hook from them) */
+    /* (a value whose class has a method_missing went to its hook ahead of
+       this pass, where the facts tell the value's classes; where they do
+       not, the call stays as written: no hook is reached from the calls
+       made here) */
     int poly = 0;
-    if (rt == TY_POLY && (an_user_defines_method(c, "method_missing") || nt_safe_nav(nt, id))) continue;
+    if (rt == TY_POLY && (nt_safe_nav(nt, id) || (iter_program_missing(c) && (!late || !iter_recv_classes_told(c, recv))))) continue;
     if (rt == TY_POLY && cmeth[ni] < 0) cmeth[ni] = (signed char)iter_name_class_method(c, nm);
     if (rt == TY_POLY)
       poly = an_user_defines_method(c, nm) || cmeth[ni] || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
@@ -52733,6 +52746,12 @@ int desugar_iter_splat_args(Compiler *c) {
   }
   free(calls);
   return changed;
+}
+int desugar_iter_splat_args(Compiler *c) { return iter_splat_args(c, 0); }
+int desugar_reduce_splat_args(Compiler *c) { return reduce_splat_args(c, 0); }
+/* The two for the boxed receivers they left to the method_missing passes, which have run */
+int desugar_missing_splat_args(Compiler *c) {
+  return iter_program_missing(c) ? iter_splat_args(c, 1) | reduce_splat_args(c, 1) : 0;
 }
 
 static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n);
@@ -76082,8 +76101,32 @@ static int mm_class_root_hook(Compiler *c, int id, int h) {
   if (framed) elab_plan_leave(c);
   return res;
 }
+/* Does Kernel answer nm for call id on a value? A private function of it (`v.select { }`) does so only where the call
+   reaches a private method. */
+static int mm_kernel_answers(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!builtin_method_known("Kernel", nm) && !is_kernel_module_function(nm)) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  return !kernel_private_method(nm) || r < 0 || nt_kind(nt, r) == NK_SelfNode || nt_ignore_visibility(nt, id) || nt_send_blind(nt, id);
+}
+/* Does cls, Class or Module, answer nm for call id: a method of its own or an ancestor's, Kernel's as above? */
+static int mm_class_builtin_answers(Compiler *c, int id, const char *cls, const char *nm) {
+  return builtin_method_answers(cls, nm, 0) &&
+         (!kernel_private_method(nm) || builtin_method_known(cls, nm) || builtin_method_known("Module", nm) || mm_kernel_answers(c, id, nm));
+}
+/* May a builtin class's own class method nm (IO.select) answer for a class value of set: a builtin's Class object, or a
+   class of the program's below a builtin? */
+static int mm_set_builtin_cmethod(Compiler *c, const ClsSet *set, const char *nm) {
+  if (!builtin_cmethod_name_any(nm)) return 0;
+  if (set->bc) return 1;
+  for (int m = cls_set_next(set, c->cls_fact_ncls - 1); m >= 0; m = cls_set_next(set, m)) {
+    int k = m - c->cls_fact_ncls;
+    if (k < 0 || k >= c->nclasses || class_builtin_parent(c, k) != -116) return 1;
+  }
+  return 0;
+}
 static int mm_class_value_answers(Compiler *c, int id, const char *nm) {
-  if (builtin_object_method_known(nm) || builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) ||
+  if (builtin_object_method_known(nm) || mm_kernel_answers(c, id, nm) ||
       (!root_guard_marked(c, nm) && cplan_object_method_named(c, nm))) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
@@ -76445,8 +76488,8 @@ static int mm_collect_set_misses(Compiler *c, MmPass *mp, MmSite *s, const ClsSe
   if (s->cls_arm) {
     int ncm = 0;
     (void)comp_cmethod_candidates(c, nm, &ncm);
-    if (ncm > 0 || builtin_cmethod_name_any(nm) || builtin_method_answers("Module", nm, 0) ||
-        builtin_method_answers("Class", nm, 0) || mm_class_value_answers(c, id, nm) || !mm_late_classes(c, id, set, &s->late)) s->cls_arm = 0;
+    if (ncm > 0 || mm_set_builtin_cmethod(c, set, nm) || mm_class_builtin_answers(c, id, "Module", nm) ||
+        mm_class_builtin_answers(c, id, "Class", nm) || mm_class_value_answers(c, id, nm) || !mm_late_classes(c, id, set, &s->late)) s->cls_arm = 0;
   }
   int nk = nt_safe_nav(c->nt, id) ? comp_core_class(c, CORE_NILCLASS) : -1;
   for (int k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, -1); k >= 0; k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, k)) {
@@ -77418,8 +77461,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
     if (nt_pass_flag(nt, id, NT_PF_MM_SPLIT) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id)) continue;
     if (is_method_missing_method(nm) || builtin_object_method_known(nm) ||
-        builtin_method_answers("Module", nm, 0) ||
-        builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) ||
+        mm_class_builtin_answers(c, id, "Module", nm) || mm_kernel_answers(c, id, nm) ||
         (!root_guard_marked(c, nm) && cplan_object_method_named(c, nm))) continue;
     /* (a name Class answers, new, allocate and superclass among them, or a builtin class's own: a class answers it,
        a module, which is no Class, does not, and where every value of the program's is a module its hook does) */
@@ -77429,7 +77471,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
       all_mod = k >= 0 && k < nc && comp_class_is_module(c, &c->classes[k]);
     }
     /* (a builtin's class method answers only a class under a builtin) */
-    int from_builtin = !all_mod && builtin_method_answers("Class", nm, 0);
+    int from_builtin = !all_mod && mm_class_builtin_answers(c, id, "Class", nm);
     if (!all_mod && !from_builtin && builtin_cmethod_name_any(nm))
       for (int m = cls_set_next(rs, -1); !from_builtin && m >= 0; m = cls_set_next(rs, m)) {
         int k = m - nc;
@@ -77468,7 +77510,9 @@ int desugar_missing_cvalue_calls(Compiler *c) {
            its own is the one the split call reaches on its value) */
         int ci = comp_core_class(c, q);
         const char *cn = core_class_name(q);
-        if (!cn || builtin_method_known(cn, nm) || (ci >= 0 && ci < nc && call_target(c, id, ci, nm, 0, NULL) >= 0))
+        /* (its own or an ancestor's: an Array's inject is Enumerable's) */
+        if (!cn || builtin_method_known(cn, nm) || builtin_method_answers(cn, nm, 0) ||
+            (ci >= 0 && ci < nc && call_target(c, id, ci, nm, 0, NULL) >= 0))
           bok = 0;
       }
       if (!bok) continue;

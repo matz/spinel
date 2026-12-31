@@ -39463,6 +39463,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_missing_method_calls, ANPF_MM_MARK),  /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
   FP_MUT(desugar_missing_cvalue_calls, ANPF_MM_MARK),  /* v.m(a) on Class values none answers, one with a class-side hook -> v.method_missing(:m, a) */
   FP_MUT(desugar_exc_missing_calls, ANPF_MM_MARK | ANPF_FLUSH_MM),  /* e.m(a) no exception answers -> e.method_missing(:m, a) */
+  FP_MUT(desugar_missing_splat_args, ANPF_NONE),  /* v.map(*a) { }, v.inject(*a) beside a method_missing: the two splits by count, what no hook took */
   FP_MUT(desugar_nilable_object_nil_methods, ANPF_NONE),  /* obj_or_nil.m nil answers itself -> (nil == r ? nil.m : r.m) */
   FP_MUT(desugar_bare_kernel_split, ANPF_NONE),  /* format(a) only subclasses define -> (self.is_a?(D) ? self.format(a) : format(a)) */
   FP_MUT(desugar_fork_hook, ANPF_NONE),

@@ -2020,6 +2020,9 @@ int desugar_index_value_block_pass(Compiler *c);
 int desugar_display_port(Compiler *c);
 int desugar_value_form_drop_block(Compiler *c);
 int desugar_iter_splat_args(Compiler *c);
+int desugar_missing_splat_args(Compiler *c);
+/* Does a class of the program define method_missing, for its instances or for itself? */
+int iter_program_missing(Compiler *c);
 int desugar_builtin_iter_block_shapes(Compiler *c);
 /* m of a block written out for `&:m`, or NULL */
 const char *sym_proc_block_name(const NodeTable *nt, int blk);

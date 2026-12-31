@@ -81,6 +81,16 @@ Handed.new.rest("#{wid}th")
 Handed.new.memo(wid)
 Handed.new.lazy(wid)
 
+# An element that is a variable, and a list read by the `||=` that keeps it.
+word = "#{wid}th"
+Handed.new.rest(word)
+Handed.new.list([word])
+kept = [word]
+(kept ||= []).each { |name| Handed.new.send(name, 13) }
+spelled = [:list]
+spelled &&= ["#{wid}th"]
+spelled.each { |name| Handed.new.send(name, 14) }
+
 # An iterator of the program's own may hand a value first.
 class Hash
   def each_swapped

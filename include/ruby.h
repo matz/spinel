@@ -119,6 +119,7 @@ typedef pid_t rb_pid_t;
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
+#define PRI_LL_PREFIX "ll"
 #define RUBY_PRI_VALUE_MARK "\v"
 #define PRIsVALUE PRIiPTR RUBY_PRI_VALUE_MARK
 
@@ -183,6 +184,10 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
 VALUE rb_Integer(VALUE);
+#define HAVE_LONG_LONG 1
+#ifndef LONG_LONG
+#define LONG_LONG long long
+#endif
 VALUE rb_ll2inum(long long);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))

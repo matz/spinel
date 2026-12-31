@@ -2917,7 +2917,12 @@ static int table_param_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   size_t ml = strlen(mn);
   if (!ml || mn[ml - 1] == '=' || !(mn[0] == '_' || (mn[0] >= 'a' && mn[0] <= 'z')) ||
       sp_streq(mn, "initialize") || sp_streq(mn, "method_missing") || sp_streq(mn, "respond_to_missing?") ||
-      sp_streq(mn, "dig"))   /* (Hash#dig and Array#dig call a program's dig with what they hold) */
+      sp_streq(mn, "dig") || sp_streq(mn, "eql?") || sp_streq(mn, "equal?") || sp_streq(mn, "coerce") ||
+      sp_streq(mn, "initialize_copy") || sp_streq(mn, "initialize_dup") || sp_streq(mn, "initialize_clone") ||
+      sp_streq(mn, "respond_to?") || sp_streq(mn, "write") || sp_streq(mn, "call"))
+    /* (Ruby's own methods call these with values the program never names: Hash#dig and Array#dig a program's dig
+       with what they hold, uniq, -, tally and a Hash lookup eql?, arithmetic coerce, dup and clone the copy hooks,
+       puts write, a block call) */
     return 0;
   int pi = -1;
   for (int i = 0; i < m->nparams; i++)
@@ -3044,7 +3049,10 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
   /* (a parameter typed a Method or a box takes what its callers hand it:
      a Method of a method that answers a String is no entry; so does one
      not typed yet, as a pass that types its method's body again leaves it) */
-  if (is_local && (vt == TY_METHOD || vt == TY_PROC || vt == TY_POLY || vt == TY_UNKNOWN)) {
+  /* (...and so does one typed an Integer row in a caller the walk reached: a pass types it from the callers it has
+     typed so far, `relay(0, [1, 2])`, before one that hands `@r`) */
+  if (is_local && (vt == TY_METHOD || vt == TY_PROC || vt == TY_POLY || vt == TY_UNKNOWN ||
+                   (tw->depth > 0 && (vt == TY_INT_ARRAY || vt == TY_INT)))) {
     const char *nm = nt_str(nt, node, "name");
     Scope *s = comp_scope_of(c, node);
     LocalVar *lv = nm && s ? scope_local(s, nm) : NULL;
@@ -3058,6 +3066,9 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
      left such a relay's table boxed) */
   if (tw->depth > 0 && ((is_local && table_arg_block_param_unproven(c, node)) || vt == TY_METHOD || vt == TY_PROC))
     return 0;
+  /* (...nor a call there whose answer is typed an Integer row: a Struct member's reader, typed from the first
+     member value a pass saw) */
+  if (tw->depth > 0 && nt_kind(nt, node) == NK_CallNode && vt == TY_INT_ARRAY) return 0;
   if (vt == TY_INT || vt == TY_INT_ARRAY || vt == TY_METHOD || vt == TY_PROC)
     return 1;
   /* a box is taken for a dispatch entry only as a parameter or a block's,
@@ -3071,6 +3082,8 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
        proven by what the block is given) */
     if (is_local && tw->depth > 0 && table_arg_block_param_unproven(c, node)) return 0;
     if (is_local) return 1;
+    /* (...nor a box read from an ivar, a reader or another call there, whose writes the arms below do not see) */
+    if (tw->depth > 0) return 0;
     TableArms a = { c, node, 2, tw };
     for_each_value_position(nt, node, VP_WRITES | VPS_ALL, table_arm_int_returning, &a);
     return a.k;
@@ -3079,6 +3092,8 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
      that types the body again leaves it, answers what the method answers:
      a String or a box is no entry, whatever the walk takes it for) */
   if (vt == TY_UNKNOWN && nt_kind(nt, node) == NK_CallNode && table_call_ret_no_entry(c, node, tw)) return 0;
+  /* (in a caller the walk reached, a value not typed yet, as an ivar a later pass types, proves nothing) */
+  if (vt == TY_UNKNOWN && tw->depth > 0) return 0;
   if (vt == TY_NIL || vt == TY_UNKNOWN) return 2;
   return 0;
 }

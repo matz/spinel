@@ -4652,12 +4652,13 @@ void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail) {
 static void emit_runtime_class_match_tmp(Compiler *c, TyKind pt, int t, int cls_node, Buf *b);
 /* 1 if the `when` label (named cn) on a Class value names a module whose
    test the arm can ask the class at run time (sp_poly_is_a): a program's
-   module or Comparable, where the analysis vouches that every extend the
+   module, Comparable or Enumerable, where the analysis vouches that every extend the
    test counts has run by the label (comp_class_val_module_known) */
 static int class_val_when_module(Compiler *c, const char *cn, int label) {
   int ci = const_node_class_index(c, label);
   if (ci >= 0) return comp_class_is_module(c, &c->classes[ci]) && comp_class_val_module_known(c, ci, label);
   const char *bn = const_node_builtin_name(c, label);
+  if (is_enumerable_module_name(bn ? bn : cn)) return comp_class_val_module_known(c, -2, label);
   return is_comparable_module_name(bn ? bn : cn) && comp_class_val_module_known(c, -1, label);
 }
 /* `ClassName === _t<t>` for a Class-typed scrutinee: a class or module value

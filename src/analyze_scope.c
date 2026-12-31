@@ -17800,8 +17800,11 @@ void register_extends(Compiler *c) {
          singleton chain unconditionally: the class (and each subclass) is
          then a Comparable itself, `K.is_a?(Comparable)` */
       if (mod_id < 0 && !is_body && !mx[j].conditional && mx[j].ref >= 0 &&
-          nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref)) && is_comparable_module_name(key_name(c, mx[j].ref)))
-        c->classes[ci].cmp_extended = 1;
+          nt_is_const_ref_kind(nt_kind(c->nt, mx[j].ref))) {
+        const char *bm = key_name(c, mx[j].ref);
+        if (is_comparable_module_name(bm)) c->classes[ci].cmp_extended = 1;
+        else if (bm && sp_streq(bm, "Enumerable")) c->classes[ci].enum_extended = 1;   /* (Enumerable likewise) */
+      }
       /* (a class-body extend under a condition the run decides: its copies are guarded by a cell set in the list it
          runs in, as a method-body extend's are) */
       int cond_stmt = !is_body && mx[j].conditional;

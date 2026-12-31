@@ -99,6 +99,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "reallocation overflow during Init" => ["ruby_xrealloc2(NULL, SIZE_MAX, 2);", "allocation: integer overflow"],
     "object class during Init" => ['rb_obj_class(rb_cObject);', "rb_obj_class"],
     "class name during Init" => ['rb_class2name(rb_cObject);', "rb_class2name"],
+    "float conversion during Init" => ['NUM2DBL(DBL2NUM(0.5));', "NUM2DBL"],
     "number conversion during Init" => ['NUM2LONG(INT2FIX(1));', "NUM2LONG"],
     "value type during Init" => ['TYPE(rb_cObject);', "rb_type"],
     "hash read during Init" => ['rb_hash_aref(rb_cObject, Qnil);', "rb_hash_aref"],

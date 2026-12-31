@@ -1,0 +1,18 @@
+t
+"undefined method 'a' for an instance of K1"
+t a
+t c
+t a
+"undefined method 'a' for an instance of Before2"
+2
+"undefined method 'a' for an instance of K2"
+"undefined method 'b' for an instance of K2"
+"undefined method 'c' for an instance of Sub2"
+"undefined method 'a' for an instance of Inc2"
+"undefined method 'a' for an instance of S2"
+[:a, :b]
+[:c]
+NoMethodError
+3
+quiet a
+1

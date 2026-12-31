@@ -946,7 +946,8 @@ static int fx_builtin_responds(sp_RbVal r, const char *name) {
   /* io/console on an IO (global.c), once it is required; winsize is a row
      of the generated table */
   if (fx_console_loaded && fx_is_io(r) && (!strcmp(name, "winsize=") || !strcmp(name, "raw") ||
-                                           !strcmp(name, "raw!") || !strcmp(name, "noecho")))
+                                           !strcmp(name, "raw!") || !strcmp(name, "noecho") ||
+                                           !strcmp(name, "cooked") || !strcmp(name, "cooked!")))
     return 1;
   if (fx_is_io(r) && (!strcmp(name, "close_on_exec=") || !strcmp(name, "autoclose="))) return 1;   /* global.c */
   static const char *const any[] = { "!", "nil?", "to_s", "inspect", "==", "!=", "class", "is_a?", "kind_of?",
@@ -1142,7 +1143,7 @@ static inline int fx_plain_array(sp_RbVal r) {
    receiver whose names the program answers (fx_fast_off). */
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
   /* an instance of a subclass of Array, Hash or String can have its own [], << or size */
-  if (argc > 2 || fx_bsub_tail(r)) return 0;
+  if (argc > 2 || fx_bsub_tail(r) || fx_kernel_bsub(r) >= 0) return 0;
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (argc == 0) {
@@ -2662,7 +2663,11 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
       sp_PolyArray_push(w, v);
       *out = sp_box_poly_array(w);
     }
-    else *out = sp_box_poly_array(sp_kernel_array(v));
+    else {
+      /* (the runtime asks an object for its to_a, and wraps a class) */
+      sp_RbVal a = v.tag == SP_TAG_CLASS ? fx_hook_to_a_u(v) : sp_box_nil();
+      *out = sp_box_poly_array(sp_kernel_array(a.tag == SP_TAG_NIL ? v : a));
+    }
     return 1;
   }
   if (!strcmp(name, "Hash") && argc == 1) { *out = sp_kernel_hash(argv[0]); return 1; }

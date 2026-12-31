@@ -90,7 +90,15 @@ VALUE rb_exc_new_str(VALUE klass, VALUE message) {
     StringValue(message);
     const char *text = sp_exc_msg_given(RSTRING_PTR(message));
     SP_GC_ROOT_STR(text);
-    return new_exception(class_name(klass), text);
+    /* "" and a String with a NUL travel as other bytes: the exception is
+     * handed the String itself, a frozen literal too */
+    sp_RbVal value = sp_cext_rbval(message);
+    sp_String *owner = value.tag == SP_TAG_OBJ && value.cls_id == SP_BUILTIN_STRBUF ?
+        value.v.p : NULL;
+    SP_GC_ROOT(owner);
+    VALUE error = new_exception(class_name(klass), text);
+    sp_exc_attach_msg(sp_cext_rbval(error).v.p, owner);
+    return error;
 }
 const char *sp_poly_to_s(sp_RbVal);
 const char *sp_poly_inspect(sp_RbVal);

@@ -17611,13 +17611,16 @@ static int vis_call_operands(Compiler *c, int id, int *ops, char *spread, int ca
   return n;
 }
 /* CRuby evaluates a call's receiver and arguments before it looks the method up, so a word one of them runs is
-   seen by that call. Where one may run code, hold them all in order into out, ahead of the word's test, and bind
-   each for both forms. The g_argov mark to unbind, or -1 where nothing is held. */
-static int vis_stage_operands(Compiler *c, int id, Buf *out) {
+   seen by that call. Hold the operands in order when one may run code, or when both forms would emit the
+   arguments. The g_argov mark to unbind, or -1 where nothing is held. */
+static int vis_stage_operands(Compiler *c, int id, Buf *out, int share_args) {
   char spread[MAX_ARG_OVERRIDE] = {0};
   int ops[MAX_ARG_OVERRIDE], n = vis_call_operands(c, id, ops, spread, MAX_ARG_OVERRIDE), run = 0;
-  for (int i = 0; i < n; i++) run |= vis_operand_may_run(c, ops[i]);
-  if (!run || g_cg.self.inline_recv_expr || g_argov.n + n >= MAX_ARG_OVERRIDE) return -1;
+  if (n < 0 || g_cg.self.inline_recv_expr) return -1;
+  if (!share_args) {
+    for (int i = 0; i < n; i++) run |= vis_operand_may_run(c, ops[i]);
+    if (!run || g_argov.n + n >= MAX_ARG_OVERRIDE) return -1;
+  }
   int sv_argov = g_argov.n;
   Buf pre = {0};
   CgPre sv_p = cg_pre_enter(&pre, g_indent);
@@ -17669,7 +17672,7 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
   int forced = cm ? cm_cls >= 0 : 1;
   Buf rpre = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
-  int sv_argov = vis_stage_operands(c, id, &rpre);
+  int sv_argov = vis_stage_operands(c, id, &rpre, 0);
   const char *test = cond[0] ? cond : pcond;
   char both[800];
   if (cond[0] && pcond[0]) {
@@ -23798,8 +23801,14 @@ static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
   ViewMark vm = view_mark();
   Buf pre = {0}, val = {0};
   CgPre pp = cg_pre_enter(&pre, 0);
-  /* Both the refusal and the public call read the value tested here. */
-  int t = refuse == CRW_CLOSED ? -1 : hold_and_bind_pre(c, recv, 0);
+  /* Each arm consumes the arguments. Emitting them in both arms doubles
+     the work at each nested call. The receiver runs before them. */
+  if (nt_ref(c->nt, id, "arguments") >= 0) vis_stage_operands(c, id, &pre, 1);
+  int t = -1;
+  if (refuse != CRW_CLOSED) {
+    t = ran_first_temp_of(recv);
+    if (t < 0) t = hold_and_bind_pre(c, recv, 0);
+  }
   buf_puts(&pre, "if (");
   if (t >= 0) buf_printf(&pre, "%s_t%d", refuse == CRW_FALSE ? "!" : "", t);
   if (ver) {

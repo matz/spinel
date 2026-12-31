@@ -73722,7 +73722,8 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      unless an undef on the class side takes the name away (class_side_undef) */
   const char *own = NULL;
   int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-  { int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+  { int bclosed = vis == 1 && (cplan_cmethod_undef_at(c, id, k, nm) ||
+                               (outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL)));
     if ((vis == 1 && !bclosed) || (vis > 1 && nt_send_blind(nt, id) && class_side_undef(c, id, k, nm) != 1)) return 0; }
   /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
      not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the

@@ -1,0 +1,19 @@
+3
+undefined method 'new' for class Unit
+undefined local variable or method 'new' for class Unit
+undefined method 'new' for class Unit
+undefined local variable or method 'new' for class Unit
+undefined method 'new' for class Unit
+undefined method 'new' for class Unit
+:made
+:made
+undefined method 'new' for class List
+undefined method 'new' for class List
+undefined method 'new' for class Table
+undefined method 'new' for class Text
+[:new, [1]]
+[:new, []]
+undefined local variable or method 'name' for class Nameless
+undefined method 'name' for class Nameless
+undefined local variable or method 'allocate' for class Nameless
+"again"

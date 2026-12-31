@@ -19039,12 +19039,44 @@ if (st && elab_in_unplaced_block(c, id)) {
   if (framed) elab_plan_leave(c);
   return st;
 }
+/* Does an undef of class ci's class side stop call id of name: at the call's own point, or, for a call that runs
+   later (a class method's body), wherever it runs? A call on self in a class method answers for the classes below ci
+   too, so not where one of them has the name. */
+static int cmethod_undef_stops(Compiler *c, int id, int ci, const char *name, int self_call) {
+  if (cplan_cmethod_undef_at(c, id, ci, name)) return 1;
+  if (id < 0 || ci < 0 || ci >= c->nclasses || !elab_name_has_undef(c, name) ||
+      cplan_sg_cm_absent_at(c, id, ci, name, 0) != 2)
+    return 0;
+  for (int k = 0; self_call && k < c->nclasses; k++)
+    if (k != ci && is_descendant(c, k, ci) && call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
+  return 1;
+}
+/* The class whose own `def self.m` a call on self at id is written in, where the record does not tell self (a class
+   below may be the receiver): -1 for another scope, a method a module hands on, or a block that changes self */
+static int cmethod_body_class(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || !s->is_cmethod || s->def_node < 0 || s->is_extend_copy || s->is_transplanted_source || self_rebound_at(c, id))
+    return -1;
+  return s->class_id >= 0 && !comp_class_is_module(c, &c->classes[s->class_id]) ? s->class_id : -1;
+}
+/* Does no method_missing, class ci's or one of Object's, take a call id on ci that finds no method? */
+static int cmethod_hookless(Compiler *c, int id, int ci) {
+  return cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
+         !(!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"));
+}
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   int cr = nt_is_const_ref_kind(rk);
+  /* (`self.class.new` in a class nothing inherits: the class is that one) */
+  int sk = rk == NK_CallNode && elab_name_has_undef(c, name) ? self_class_static_ci(c, recv) : -1;
+  if (sk >= 0 && !cplan_builtin_call(c, id) && cmethod_undef_stops(c, id, sk, name, 0) &&
+      cmethod_hookless(c, id, sk)) {
+    if (anon) *anon = cm_self_name(c, sk, self_text, cap) ? -1 : sk;
+    return CM_NOMETHOD;
+  }
   if (!name || (recv >= 0 && !cr && rk != NK_SelfNode)) return CM_NONE;
   /* (self rebound by an instance_eval or instance_exec block is its
      receiver, not the self of the scope the block is written in: main's
@@ -19069,11 +19101,11 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
     }
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
-  int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
+  int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id), own = -1;
+  if (!cr && ci < -1 && elab_name_has_undef(c, name) && (own = cmethod_body_class(c, id)) >= 0 &&
+      cmethod_undef_stops(c, id, own, name, 1) && cmethod_hookless(c, id, own)) ci = own;
   if (ci >= 0 && ci < c->nclasses && !cplan_builtin_call(c, id) &&
-      cplan_cmethod_undef_at(c, id, ci, name) &&
-      cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
-      !(!root_guard_marked(c, "method_missing") && cplan_object_method_named(c, "method_missing"))) {
+      cmethod_undef_stops(c, id, ci, name, !cr) && cmethod_hookless(c, id, ci)) {
     if (anon) *anon = cm_self_name(c, ci, self_text, cap) ? -1 : ci;
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }

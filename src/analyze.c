@@ -35545,6 +35545,8 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   if (!brackets && !time_maker && cplan_hook_target(c, id, k, "initialize", NULL) >= 0) return;
   /* (a private one raises as any class's does) */
   if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !cplan_cmethod_visible(c, id, k, nm)) return;
+  /* (one an undef of the class side takes away does too) */
+  if (elab_name_has_undef(c, nm) && cplan_sg_cm_absent_at(c, id, k, nm, 0) == 2) return;
   int args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
   int an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);

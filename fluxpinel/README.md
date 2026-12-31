@@ -464,6 +464,8 @@ Fluxpinel cannot yet:
 - replace a method of a compiled class, or a builtin method (`String#upcase`,
   `Kernel#format`), in a program with compiled code: the definition raises
   `NotImplementedError`
+- trace compiled code: a `TracePoint` gets no event for a method or a
+  block of compiled code, or of a library of the build
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths
 

@@ -15569,7 +15569,8 @@ static int ct_lookup_object_top(Compiler *c, int id, int cls, const char *name, 
    as versions (ct_attr_version), so where none has run by id's point and the class has no Struct or Data member of the
    name, the ask answers none (MLW_RECORD). Where the name has versions otherwise, the answer is the table's, reported
    as an `accessor` table answer (id -1 asks it of every class: a candidate scan). */
-typedef struct AttrFact { int cls, first, versioned; char *name; } AttrFact;
+typedef enum { ATTR_UNVERSIONED, ATTR_NEEDS_POINT, ATTR_FIRST, ATTR_MEMBER } AttrProof;
+typedef struct AttrFact { int cls; AttrProof proof; char *name; } AttrFact;
 struct AttrFacts { AttrFact *slot; int cap, used; ElabStamp stamp; unsigned long hgen; };
 void attr_facts_free(Compiler *c) {
   if (!c->attr_facts) return;
@@ -15608,22 +15609,28 @@ static const AttrFact *attr_fact(Compiler *c, int cls, const char *name) {
   int j = (int)(ver_mix(sp_strhash(name) + (unsigned)cls * 0x9E3779B1u) & (unsigned)(m->cap - 1));
   for (; m->slot[j].name; j = (j + 1) & (m->cap - 1))
     if (m->slot[j].cls == cls && sp_streq(m->slot[j].name, name)) return &m->slot[j];
-  ElabVersion vs[2];
-  int versioned = ct_version_named(c, name), first = 0;
-  if (versioned && elab_chain_closed(c, cls, name)) {
+  AttrProof proof = ATTR_UNVERSIONED;
+  if (ct_version_named(c, name)) {
+    ElabVersion vs[2];
     int n = elab_chain_versions(c, cls, 0, name, vs, 2);
-    first = (n == 1 && ct_attr_version(vs[0].v) && vs[0].v->node >= 0 && elab_accessor_first(c, vs[0].v->node, name, cls)) ||
-            (n == 0 && ct_struct_member(c, cls, name) >= 0);
+    proof = ATTR_NEEDS_POINT;
+    if (n == 1 && ct_attr_version(vs[0].v) && vs[0].v->node >= 0 && elab_accessor_first(c, vs[0].v->node, name, cls))
+      proof = ATTR_FIRST;
+    else if (n == 0 && ct_struct_member(c, cls, name) >= 0)
+      proof = ATTR_MEMBER;
   }
-  m->slot[j] = (AttrFact){ cls, first, versioned, name_dup(name) };
+  m->slot[j] = (AttrFact){ cls, proof, name_dup(name) };
   m->used++;
   return &m->slot[j];
 }
 static void ct_attr_point(Compiler *c, int id, int cls, unsigned flags, const char *name, MethodLookup *ml) {
-  const AttrFact *af = attr_fact(c, cls, name);
-  /* (made before any code of the program's can run, or a Struct/Data member with no user history: live at every call;
-     re-verify elab_chain_closed in O(1) so AST mutations invalidate a cached first=1) */
-  if (!af->versioned || (af->first && elab_chain_closed(c, cls, name))) return;
+  AttrProof proof = attr_fact(c, cls, name)->proof;
+  /* A single, unconditional attr_* that precedes every possible call
+     needs no per-site window, even with an open builtin superclass.
+     A siteless scan or a synthesized member still needs the live
+     closed-chain proof, which can change after an AST edit. */
+  if (proof == ATTR_UNVERSIONED || (proof == ATTR_FIRST && id >= 0)) return;
+  if ((proof == ATTR_FIRST || proof == ATTR_MEMBER) && elab_chain_closed(c, cls, name)) return;
   if (id >= 0) {
     int none, framed = elab_plan_enter(c, id);
     const LrDef *d = ct_met_version(c, id, cls, name, 0, &none);

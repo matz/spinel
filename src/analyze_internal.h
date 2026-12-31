@@ -1728,6 +1728,7 @@ int desugar_feat_name_checks(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 void desugar_singleton_method_copy(Compiler *c);
+int desugar_attr_word_loops(Compiler *c);
 int desugar_vis_word_args(Compiler *c);
 int desugar_module_method_vis_words(Compiler *c);
 int an_class_owns_send(Compiler *c, int id, int ci, const char *name);

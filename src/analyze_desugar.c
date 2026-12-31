@@ -89014,6 +89014,113 @@ static int vwa_list(Compiler *c, int d, int body, const VwaAt *up, VwaRun *run) 
   }
   return changed;
 }
+/* The literal block `{ |name| body }` */
+static int awl_block(NodeTable *nt, int like, const char *name, int body) {
+  int req = fwd_new_node_like(nt, like, "RequiredParameterNode"), ps = fwd_new_node_like(nt, like, "ParametersNode");
+  int bp = fwd_new_node_like(nt, like, "BlockParametersNode"), blk = fwd_new_node_like(nt, like, "BlockNode");
+  nt_node_set_str(nt, req, "name", name);
+  nt_node_set_arr(nt, ps, "requireds", &req, 1);
+  nt_node_set_ref(nt, bp, "parameters", ps);
+  nt_node_set_ref(nt, blk, "parameters", bp);
+  nt_node_set_ref(nt, blk, "body", body);
+  return blk;
+}
+/* Is k a node that names a local? */
+static int awl_local_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode;
+}
+/* The body of `for v in xs` as a block's: the locals of the frame that are not v stand one scope further out. shift 0
+   only asks: 0 where the body writes a local of the frame, holds a def or a class body, or keeps v in a block that may
+   run later (kept: a define_method's, a lambda's), which sees the loop's last value, one variable for every round. *names: a macro word
+   (attr_*, define_method, alias_method) of self is given v. */
+static int awl_body(NodeTable *nt, int n, const char *v, int lv, int kept, int shift, int *names) {
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (awl_local_kind(k)) {
+    int d = nt_int(nt, n, "depth", 0);
+    if (d == lv && sp_streq(nt_str(nt, n, "name"), v)) { if (k != NK_LocalVariableReadNode || kept) return 0; }
+    else if (d >= lv) {
+      if (k != NK_LocalVariableReadNode) return 0;
+      if (shift) nt_node_set_int(nt, n, "depth", d + 1);
+    }
+  }
+  const char *cn = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  if (cn && (is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn))) *names = 1;
+  if (nt_is_block_kind(k)) lv++;
+  int ch, blk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1, runs = blk >= 0 && sp_streq(nt_str(nt, n, "name"), "each");
+  kept |= k == NK_LambdaNode;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (!awl_body(nt, ch, v, lv, kept || (ch == blk && !runs), shift, names)) return 0;
+  return 1;
+}
+/* Is v the parameter of block n (one awl_block made of an earlier loop, or the program's)? */
+static int awl_param(const NodeTable *nt, int n, const char *v) {
+  int bp = nt_is_block_kind(nt_kind(nt, n)) ? nt_ref(nt, n, "parameters") : -1, ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, rn = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  for (int i = 0; i < rn; i++) if (sp_streq(nt_str(nt, rq[i], "name"), v)) return 1;
+  return 0;
+}
+/* Does the subtree at n name local v outside a `for v in xs` (which writes it first) and a block whose own v it is? */
+static int awl_named(const NodeTable *nt, int n, const char *v) {
+  int ch;
+  NodeKind k = nt_kind(nt, n);
+  if (awl_param(nt, n, v)) return 0;
+  if (awl_local_kind(k) && sp_streq(nt_str(nt, n, "name"), v)) return 1;
+  if (k == NK_ForNode && nt_kind(nt, nt_ref(nt, n, "index")) == NK_LocalVariableTargetNode &&
+      sp_streq(nt_str(nt, nt_ref(nt, n, "index"), "name"), v)) return awl_named(nt, nt_ref(nt, n, "collection"), v);
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (awl_named(nt, ch, v)) return 1;
+  return 0;
+}
+/* A loop that gives a macro word of self its names, written as the each with a literal block that the compile-time run
+   of a class macro and the class body's own loops follow:
+     for n in names do attr_accessor n end     -> names.each { |n| attr_accessor n }
+     names.each(&method(:attr_accessor))       -> names.each { |x| attr_accessor x }
+   A `for`'s variable outlives the loop, so not where the method or class body names it elsewhere. */
+int desugar_attr_word_loops(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int id = 0, n0 = nt->count; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ForNode) {
+      int ix = nt_ref(nt, id, "index"), body = nt_ref(nt, id, "statements"), names = 0;
+      const char *v = nt_kind(nt, ix) == NK_LocalVariableTargetNode && nt_int(nt, ix, "depth", 0) == 0 ? nt_str(nt, ix, "name") : NULL;
+      if (!v || body < 0 || !awl_body(nt, body, v, 0, 0, 0, &names) || !names) continue;
+      const int *par = nt_parents(nt);
+      int own = par[id];
+      while (own >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, own)) && !nt_is_block_kind(nt_kind(nt, own))) own = par[own];
+      if (own < 0 || nt_is_block_kind(nt_kind(nt, own)) || awl_named(nt, own, v)) continue;
+      awl_body(nt, body, v, 0, 0, 1, &names);
+      int xs = nt_ref(nt, id, "collection"), blk = awl_block(nt, id, v, body);
+      nt_node_reset_keep_loc(nt, id, "CallNode");
+      nt_node_set_str(nt, id, "name", "each");
+      nt_node_set_ref(nt, id, "receiver", xs);
+      nt_node_set_ref(nt, id, "arguments", -1);
+      nt_node_set_ref(nt, id, "block", blk);
+      changed = 1;
+    }
+    else if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "each") && nt_ref(nt, id, "arguments") < 0) {
+      int ba = nt_ref(nt, id, "block"), m = nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1, an = 0;
+      const int *av = nt_kind(nt, m) == NK_CallNode ? nt_call_args(nt, m, &an) : NULL;
+      if (an != 1 || !sp_streq(nt_str(nt, m, "name"), "method") || nt_ref(nt, m, "block") >= 0 || nt_kind(nt, av[0]) != NK_SymbolNode ||
+          (nt_ref(nt, m, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, m, "receiver")) != NK_SelfNode) ||
+          !is_attr_name(nt_str(nt, av[0], "value")) || an_user_method_kinds(c, "method")) continue;
+      char x[48], w[32];
+      snprintf(x, sizeof x, "__aw_%d", id);
+      snprintf(w, sizeof w, "%s", nt_str(nt, av[0], "value"));
+      int rd = ast_lvar_read(nt, x), call = fwd_new_node_like(nt, id, "CallNode");
+      nt_node_set_str(nt, call, "name", w);
+      nt_node_set_ref(nt, call, "receiver", -1);
+      nt_node_set_ref(nt, call, "arguments", ast_args(nt, &rd, 1));
+      nt_node_set_ref(nt, call, "block", -1);
+      nt_set_ignore_visibility(nt, call, 1);
+      nt_node_set_ref(nt, id, "block", awl_block(nt, id, x, ast_stmts(nt, &call, 1)));
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_vis_word_args(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0, nopen = 0;

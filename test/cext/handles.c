@@ -11,7 +11,14 @@ static int finalized;
 static void finalize(void *p) { (void)p; ++finalized; }
 typedef struct { VALUE child; } payload;
 static int data_freed, data_marked;
-static void mark_data(void *p) { ++data_marked; rb_gc_mark(((payload *)p)->child); }
+static void mark_data(void *p) {
+    VALUE child = ((payload *)p)->child;
+    ++data_marked;
+    rb_gc_mark_maybe((VALUE)(uintptr_t)p);
+    rb_gc_mark_maybe(INT2FIX(17));
+    rb_gc_mark_maybe(child + 16);
+    rb_gc_mark_maybe(child);
+}
 static void free_data(void *p) { ++data_freed; free(p); }
 static const rb_data_type_t parent_type = {.wrap_struct_name = "Parent"};
 static const rb_data_type_t data_type = {
@@ -190,6 +197,9 @@ int main(void) {
     sp_gc_collect();
     assert(sp_cext_arena_snapshot().depth == 0);
     outer = sp_cext_arena_enter();
+    static char runtime_name[] = "UTF-8", program_name[] = "UTF-8";
+    sp_RbVal encoding = {SP_TAG_ENCODING, 0, {.s = runtime_name}};
+    VALUE utf8 = sp_cext_value(encoding);
     VALUE many[200];
     for (int i = 0; i < 200; ++i) {
         long *p = sp_gc_alloc(sizeof(long), NULL, NULL);
@@ -202,6 +212,10 @@ int main(void) {
         sp_RbVal v = sp_cext_rbval(many[i]);
         assert(*(long *)v.v.p == i && sp_cext_value(v) == many[i]);
     }
+    encoding.v.s = program_name;
+    assert(sp_cext_value(encoding) == utf8);
+    encoding.v.s = "ASCII-8BIT";
+    assert(sp_cext_value(encoding) != utf8);
     size_t grown = sp_cext_handle_capacity();
     sp_cext_arena_restore(outer);
     for (int i = 0; i < 256; ++i) sp_gc_collect();

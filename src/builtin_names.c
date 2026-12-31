@@ -539,10 +539,12 @@ int is_array_new(const char *recv, const char *meth) {
 }
 
 int is_send_family(const char *n) {
-  return sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n);
+  return n && (sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n));
 }
 const char *const send_family_names[] = { "send", "__send__", "public_send", NULL };
 const char *const method_object_maker_names[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method", NULL };
+const char *const bound_method_maker_names[] = { "method", "public_method", NULL };
+const char *const method_removal_names[] = { "remove_method", "undef_method", NULL };
 
 /* The name a builtins/ file gives a helper of its own (the enumerator's
    `__enumw_map`, enumerable.rb's `__no_false`, ThreadGroup's `__remove`):
@@ -1118,10 +1120,7 @@ int builtin_comparable_owns(const char *cls, const char *m) {
    CRuby 4.0 lists them (Enumerable.public_instance_methods(false),
    instance_method(m).arity), less the ones a Method's wrapper does not
    serve yet, whose capture stays the NameError it was: the wrapper's body
-   call found no method (chunk, and a Hash's
-   collect_concat, drop_while, minmax_by and take_while), did not compile
-   (each_with_object) or was refused (lazy), and cycle's raises
-   NoMethodError. */
+   call finds no method (a Hash's chunk) or is refused (lazy). */
 static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "all?", -1 }, { "any?", -1 }, { "chain", -1 }, { "collect", 0 }, { "compact", 0 }, { "count", -1 },
   { "detect", -1 }, { "drop", 1 }, { "each_cons", 1 }, { "each_entry", -1 }, { "each_slice", 1 },
@@ -1133,6 +1132,7 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "sort_by", 0 }, { "sum", -1 }, { "take", 1 }, { "to_a", -1 }, { "to_h", -1 }, { "to_set", -1 }, { "uniq", 0 }, { "zip", -1 },
   { "chunk_while", 0 }, { "slice_when", 0 }, { "each_with_object", 1 },
   { "tally", -1 }, { "grep", 1 }, { "grep_v", 1 },
+  { "collect_concat", 0 }, { "cycle", -1 }, { "drop_while", 0 }, { "minmax_by", 0 }, { "take_while", 0 },
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */
@@ -1149,8 +1149,7 @@ int builtin_enumerable_arity(const char *m, int *out) {
 /* ...of any of them, for a call on an object: the ones a Method's wrapper does not serve too */
 int builtin_enumerable_call_arity(const char *m, int *out) {
   static const struct { const char *m; int a; } rest[] = {
-    { "chunk", 0 }, { "collect_concat", 0 }, { "cycle", -1 }, { "drop_while", 0 }, { "lazy", 0 }, { "minmax_by", 0 },
-    { "take_while", 0 }, { NULL, 0 } };
+    { "chunk", 0 }, { "lazy", 0 }, { NULL, 0 } };
   for (int i = 0; m && rest[i].m; i++) if (sp_streq(rest[i].m, m)) { *out = rest[i].a; return 1; }
   return builtin_enumerable_arity(m, out);
 }
@@ -1166,9 +1165,6 @@ const char *builtin_enumerable_arity_name(int i) {
 int builtin_enumerable_owns(const char *cls, const char *m) {
   int a;
   if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash") || sp_streq(cls, "Range"))) return 0;
-  /* a Range's wrapper serves these three; the table leaves them out for Hash's sake */
-  if (sp_streq(cls, "Range") && (sp_streq(m, "take_while") || sp_streq(m, "drop_while") || sp_streq(m, "cycle")))
-    return !builtin_method_known(cls, m);
   return !builtin_method_known(cls, m) && builtin_enumerable_arity(m, &a);
 }
 
@@ -3703,6 +3699,8 @@ static const LowerRow lower_rows[] = {
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 1, 3, 0, 0, 0, 0,
+    "__sp_pipe_encoded", "builtins/io_pipe" },
   /* (...and on a value that may be IO, `k.pipe { }`: the library is there for the call the class value's split
      makes IO's, which desugar_dir_surface lowers by the class it names) */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
@@ -3891,6 +3889,12 @@ static const LowerRow lower_rows[] = {
     "__enumw_sort_by", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
+    "__enumw_zip0", "builtins/enumerator" },
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
+    "__enumw_zip0_any", "builtins/enumerator" },
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
+    "__enumw_zip0_safe", "builtins/enumerator" },
   /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
      CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
   { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,

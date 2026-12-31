@@ -1,3 +1,4 @@
+# Spinel has no error_highlight package.
 # The NameError spans the walker records for Exception#detailed_message.
 module ErrorHighlight
   VERSION = "0.7.2.fluxpinel"

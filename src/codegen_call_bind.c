@@ -181,7 +181,7 @@ static int callee_params_past_binder(Compiler *c, int id, Scope *tm) {
   int an = 0, argsn = nt_ref(nt, id, "arguments");
   const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
   const char *cn = nt_str(nt, id, "name");
-  int sh = cn && sp_streq(cn, "bind_call") && an > 0 ? 1 : 0;
+  int sh = cn && is_bind_call(cn) && an > 0 ? 1 : 0;
   const int *argv = av ? av + sh : NULL;
   int argc = an - sh;
   for (int i = 0; i < argc; i++) {
@@ -609,6 +609,18 @@ static void tramp_emit_bound_params(Compiler *c, Scope *tm, const ScopeAbi *tm_a
       emit_named_root(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, "_a", j, pb);
       buf_printf(pb, " if (_sp_haskw) %s(_a%d, _sp_kwh);",
                  any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", j);
+      /* (an empty `**h` is no argument to CRuby's Method#call: its class and variables stay behind) */
+      if (any && ext_classes_on()) buf_printf(pb, " if (_a%d->len > 0) _a%d = sp_ext_sub_kwrest(_a%d, _sp_kwh);", j, j, j);
+      if (c->bivar_table)
+        buf_printf(pb, " if (_a%d->len > 0) sp_bivar_copy(_sp_kwh, sp_box_obj(_a%d, %s));", j, j,
+                   any ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
+      if (!src->channel && kw_lone_on(c)) {   /* (send passes it on) */
+        buf_puts(pb, " if (_sp_kwpos == 4) {");
+        if (any && ext_classes_on()) buf_printf(pb, " _a%d = sp_ext_sub_kwrest(_a%d, _sp_kwnone);", j, j);
+        if (c->bivar_table)
+          buf_printf(pb, " sp_bivar_copy(_sp_kwnone, sp_box_obj(_a%d, %s));", j, any ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
+        buf_puts(pb, " }");
+      }
       for (int q = shift; q < np; q++)
         if (tm->pnames[q] && callee_param_is_declared_kwarg(c, tm, tm->pnames[q]))
           buf_printf(pb, any ? " sp_PolyPolyHash_delete(_a%d, sp_box_sym((sp_sym)%d));"
@@ -814,6 +826,8 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
     if (!takes_blk) buf_printf(pb, "  %s = NULL;\n", src->blk);
   } else {
     buf_printf(pb, "  int _sp_kwpos = %s; (void)_sp_kwpos;\n", src->kwpos);
+    if (tm->kwrest_idx >= 0 && kw_lone_on(c))
+      buf_puts(pb, "  sp_RbVal _sp_kwnone = _sp_kwpos == 4 ? _sp_proc_kwnone : sp_box_nil();\n");
     if (!takes_blk) buf_printf(pb, "  (void)%s;\n", src->blk);
   }
   if (src->channel && bam_binop_wrapper(c, mi) && bam_poly_wrapper(c, mi) &&
@@ -830,7 +844,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
                  "  }\n");
   } else if (bam_binop_wrapper(c, tm->idx)) {
     buf_puts(pb, "  if (argc < 1) ");
-    emit_arity_raise(pb, "argc", 1, 2, NULL);
+    emit_arity_raise(pb, "argc", 1, name_is_plain_setter(bam_builtin_sym(c, mi, "")) ? 1 : 2, NULL);
     buf_puts(pb, ";\n");
   }
   if (takes_blk) { buf_puts(pb, "  "); emit_gc_root_var(c, TY_PROC, "_blk", pb); buf_puts(pb, "\n"); }
@@ -964,7 +978,12 @@ void emit_method_call_block(Compiler *c, int id, Scope *tm, int lead_comma, Buf 
     buf_printf(b, "_t%d", tb);
   }
   else if (fwd) buf_puts(b, fwd);
-  else if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+  else {
+    int hold = g_pre && ctor_block_fresh(c, id);
+    if (hold) emit_ctor_block_hold_open(b);
+    if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+    if (hold) buf_puts(b, ")");
+  }
 }
 
 /* Whether a Method call passes more than plain positionals: a splat,
@@ -1013,7 +1032,7 @@ void emit_bm_spread_call(Compiler *c, int id, int recv, const int *argv, int arg
   emit_indent(g_pre, g_indent);
   emit_root_ptr(g_pre, "sp_BoundMethod", tr, rb.p, "\n");
   free(rb.p);
-  char kwp[24];
+  char kwp[56];
   int ta = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
   char blk[24] = "NULL";
   stage_method_block(c, id, blk, sizeof blk);
@@ -1102,7 +1121,7 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
     int an = 0, argsn = nt_ref(c->nt, id, "arguments");
     const int *av = argsn >= 0 ? nt_arr(c->nt, argsn, "arguments", &an) : NULL;
     const char *cn = nt_str(c->nt, id, "name");
-    int sh = cn && sp_streq(cn, "bind_call") && an > 0 ? 1 : 0;
+    int sh = cn && is_bind_call(cn) && an > 0 ? 1 : 0;
     emit_args_filled_argv(c, target, av ? av + sh : NULL, an - sh, argsn, lead, &args);
   }
   arm_dflt_leave(sv_arm);

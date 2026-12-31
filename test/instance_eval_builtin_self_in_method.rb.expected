@@ -1,0 +1,21 @@
+[5, 5, 1, "5"]
+[String, String, "String"]
+5
+"5"
+6
+1
+5
+"5"
+[]
+6
+["ab", 2, nil]
+[1, 2, [], nil, "AB", "ab"]
+[String, String, "String"]
+[M, M, "M"]
+[Integer, Integer, "Integer"]
+["x", "x", 1, 5, 1]
+["m", 1, true]
+[[1, "1", nil], ["x", "x", nil]]
+[5, 6]
+[5, 6]
+[11, "m", "m"]

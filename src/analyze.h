@@ -2145,7 +2145,8 @@ int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);
 
 /* Is `arg` a read of the name parameter of the method_missing it stands in
-   (its first required parameter, which nothing in the method binds again)?
+   (its first required parameter, or the first of its rest where it has no other, `*args` or `args[0]`, which nothing in the
+   method binds again or changes)?
    A send of it forwards the names the method_missing is handed. */
 int an_missing_name_param(Compiler *c, int arg);
 /* ...or of a copy of one that takes its block as a Proc (`method_missing#pf`)? */
@@ -2674,6 +2675,9 @@ int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node b
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
 int method_receiver_lookup(Compiler *c, int recv);   /* the lookup whose receiver a Method holds */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */
+int bigint_aref_is_field(Compiler *c, int arg);   /* a Bignum's n[arg] reads a bit field (an Integer Range) */
+int bigint_aref_boxed_arg(Compiler *c, int arg);   /* ...an index known only at run time, read boxed */
+TyKind bigint_aref_field_type(Compiler *c, int argc, const int *argv);   /* ...its type: int for a literal width up to 31, else boxed */
 int method_recv_owner_unknown(Compiler *c, int recv);     /* may a Method expr hold a builtin's whose owner no fact names */
 int bam_owner(Compiler *c, int mi, const char **name);     /* the owner a builtin's or accessor's wrapper stands for */
 int bam_main_singleton(Compiler *c, int mi);   /* does the wrapper stand for a method of main's singleton? */
@@ -2851,5 +2855,6 @@ void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src'
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
+const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 
 #endif

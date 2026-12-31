@@ -2,6 +2,12 @@
 
 static VALUE cPoint;
 
+#if RUBY_INTEGER_UNIFICATION
+static VALUE integer_class(VALUE self) { return rb_cInteger; }
+#else
+static VALUE integer_class(VALUE self) { return rb_cFixnum; }
+#endif
+
 static VALUE utf8(VALUE self) { return rb_utf8_str_new_cstr("\xc5\xbc"); }
 static VALUE format_int(VALUE self, VALUE n) { return rb_sprintf("%d", NUM2INT(n)); }
 static VALUE kernel(VALUE self) { return rb_mKernel; }
@@ -20,6 +26,7 @@ static VALUE invalid(VALUE self) { return rb_sprintf("%ls", L"x"); }
 
 void Init_sample(void) {
   VALUE m = rb_define_module("Sample");
+  rb_define_module_function(m, "integer_class", integer_class, 0);
   rb_define_module_function(m, "format_value", format_value, 1);
   rb_define_module_function(m, "sized", sized, 0);
 #if defined(SP_CEXT) || defined(SP_CEXT_RECORDER)

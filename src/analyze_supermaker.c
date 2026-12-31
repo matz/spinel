@@ -26,6 +26,10 @@
    as its argument, k as the class, and a constant by its full path, as
    make's scope finds it.
 
+   A Struct.new or Data.define with a block that has a method the class
+   below calls super from is written out the same way,
+     SpinelAnonClass<n> = Struct.new(:a) { def z = 1 }
+
    Which def the call reaches is asked where the walk enters the class
    (superclass_maker_check): the load record then says what ran before it. */
 #include <stdio.h>
@@ -842,6 +846,24 @@ static void sm_place(Compiler *c, HostStep *h, const SmIndex *ix, const int *ahe
   free(next);
 }
 
+/* Does a def of class header cls's class call super where the block of its superclass, the record call sc, has a def of
+   the name? The two are methods of two classes: a record's block is read as the body of the class below it otherwise. */
+static int sm_record_super(const SmIndex *ix, const NodeTable *nt, int cls, int sc) {
+  static const NodeKind sup[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  int blk = nt_ref(nt, sc, "block"), body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, n = 0;
+  const char *cn = class_def_name(nt, cls);
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; cn && i < n; i++) {
+    const char *m = nt_kind(nt, b[i]) == NK_DefNode ? nt_str(nt, b[i], "name") : NULL;
+    if (!m) continue;
+    for (int j = sm_name_first(&ix->defs, m); sm_name_at(&ix->defs, j, m); j++) {
+      int d = ix->defs.v[j].id, o = sm_def_owner(nt, ix->par, d);
+      if (o >= 0 && sp_streq(class_def_name(nt, o), cn) && (nt_ref(nt, d, "receiver") >= 0) == (nt_ref(nt, b[i], "receiver") >= 0) &&
+          nt_subtree_has_any_kind(nt, nt_ref(nt, d, "body"), sup, 2)) return 1;
+    }
+  }
+  return 0;
+}
 int desugar_superclass_maker(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, serial = 0;
@@ -850,7 +872,9 @@ int desugar_superclass_maker(Compiler *c, HostStep *h) {
   int *hdrs = NULL, *ahead = NULL;
   for (int cls = 0; cls < n0; cls++) {
     int sc = nt_kind(nt, cls) == NK_ClassNode ? class_def_super(nt, cls) : -1;
-    if (sc < 0 || nt_kind(nt, sc) != NK_CallNode || class_def_is_record_call(nt, sc)) continue;
+    if (sc < 0 || nt_kind(nt, sc) != NK_CallNode) continue;
+    int record = class_def_is_record_call(nt, sc);
+    if (record && nt_ref(nt, sc, "block") < 0) continue;
     Sm s; memset(&s, 0, sizeof s);
     if (!ix.par) {
       sm_index_make(nt, &ix);
@@ -862,7 +886,16 @@ int desugar_superclass_maker(Compiler *c, HostStep *h) {
     if (list < 0 || nt_kind(nt, list) != NK_StatementsNode || !sm_runs_once(nt, s.par, cls)) continue;
     /* (a number desugar_class_new_blocks does not reach) */
     snprintf(s.hidden, sizeof s.hidden, "SpinelAnonClass%d", 1000001 + serial);
-    int ok = sm_expand(&s, cls, sc, &hid, &ref);
+    if (record && !sm_record_super(&ix, nt, cls, sc)) continue;
+    if (record) {   /* SpinelAnonClass<n> = Struct.new(:a) { .. }, ahead of the header */
+      s.def = -1;
+      hid = sm_node(nt, sc, "ConstantWriteNode");
+      ref = sm_hidden_read(&s, sc);
+      nt_node_set_str(nt, hid, "name", s.hidden);
+      nt_node_set_ref(nt, hid, "value", sc);
+      nt_node_set_int(nt, cls, "anon_super", 1);
+    }
+    int ok = record || sm_expand(&s, cls, sc, &hid, &ref);
     comp_grow_node_arrays(c);
     if (!ok) continue;
     serial++;
@@ -872,7 +905,7 @@ int desugar_superclass_maker(Compiler *c, HostStep *h) {
       sm_name_add(&makers, nt_str(nt, s.def, "name"), s.def);
     }
     nt_node_set_ref(nt, cls, "superclass", ref);
-    nt_subtree_blank(nt, sc);
+    if (!record) nt_subtree_blank(nt, sc);
     ahead[cls] = hid;
   }
   if (changed) sm_place(c, h, &ix, ahead);

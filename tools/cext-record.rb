@@ -167,12 +167,12 @@ module CextRecord
     rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
     rb_str_strlen rb_str_length rb_str_offset
     rb_proc_new
-    rb_str_intern rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
+    rb_str_intern rb_str_locktmp rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
     rb_str_new_shared rb_str_new_static rb_str_subseq
     rb_str_inspect rb_str_dump
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
-    rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
+    rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
     rb_eof_error rb_loaderror

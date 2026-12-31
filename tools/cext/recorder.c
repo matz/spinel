@@ -398,6 +398,8 @@ VALUE rb_str_concat(VALUE v,VALUE other) { (void)v;(void)other;DENIED("rb_str_co
 VALUE rb_str_resize(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_resize"); }
 VALUE rb_str_times(VALUE s,VALUE n) { (void)s;(void)n;DENIED("rb_str_times"); }
 VALUE rb_str_split(VALUE s,const char *sep) { (void)s;(void)sep;DENIED("rb_str_split"); }
+VALUE rb_str_locktmp(VALUE v) { (void)v;DENIED("rb_str_locktmp"); }
+VALUE rb_str_unlocktmp(VALUE v) { (void)v;DENIED("rb_str_unlocktmp"); }
 void rb_str_modify(VALUE v) { (void)v;DENIED("rb_str_modify"); }
 void rb_str_modify_expand(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_modify_expand"); }
 void rb_str_set_len(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_set_len"); }

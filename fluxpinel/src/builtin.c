@@ -2187,8 +2187,17 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);
   if (blk && priv && !strcmp(name, "open")) return fx_kernel_open(argc, argv, blk);
-  /* loop, by a send or on self; with no block (`&nil`) its Enumerator */
-  if (!check && priv && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
+  /* the methods of Kernel that take the block of the call, by a send or on self: a def of the program in
+     Object comes first */
+  const int with_blk = !check && priv && (!strcmp(name, "loop") || !strcmp(name, "proc") || !strcmp(name, "lambda") ||
+                                          !strcmp(name, "catch") || !strcmp(name, "at_exit"));
+  if (with_blk && (m = fx_find_method(L.object, fx_name_sym(name))) && m->kind != FX_M_UNDEF)
+    return fx_invoke_b(m, recv, argc, argv, blk);
+  /* loop with no block (`&nil`) returns its Enumerator */
+  if (with_blk && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
+  if (with_blk && (blk || !strcmp(name, "proc") || !strcmp(name, "lambda")) &&
+      fx_kernel_block(NULL, name, argc, argv, blk, &out))
+    return out;
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize_copy")) {
     if (argc != 1) fx_arity_error(argc, 1, 1, 0);
     fx_timesub_copy_init(recv, argv[0]);

@@ -58,6 +58,7 @@ process_fork_hook
 raise_set_backtrace
 range_bignum_ends
 redefined_include
+send_kernel_redefined
 singleton_methods_arity
 singleton_methods_main
 singleton_object

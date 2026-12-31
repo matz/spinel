@@ -63,3 +63,56 @@ end
 $seen = 1
 p Counting.new.sum($seen), $seen
 p Counting.new.inject($seen, :+), $seen
+
+# and so is a local that a block #each calls assigns
+class Calling
+  include Enumerable
+  def initialize(&b) = @b = b
+  def each
+    @b.call
+    yield 1
+    self
+  end
+end
+x = 1
+p Calling.new { x += 10 }.sum(x)
+p x
+
+# &c of an object asks for its Proc before the walk
+class Times
+  def initialize(v) = @v = v
+  def to_proc
+    puts "to_proc"
+    v = @v
+    proc { |a| a * v }
+  end
+end
+c = Times.new(3)
+p two.map(&c)
+
+# a super hands its operands over the same way
+class Overriding
+  include Enumerable
+  def each
+    puts "each"
+    yield 1
+    yield 2
+    yield 3
+    self
+  end
+  def arg(n)
+    puts "arg"
+    n
+  end
+  def sum(n = 0) = super(arg(n + 1))
+  def min(n) = super(n + 1)
+  def first(n) = super(arg(n))
+  def inject(n, m) = super(arg(n), m)
+  def map(&b) = super(&b)
+end
+o = Overriding.new
+p o.sum(1)
+p o.min(1)
+p o.first(2)
+p o.inject(5, :+)
+p o.map { |v| v + 1 }

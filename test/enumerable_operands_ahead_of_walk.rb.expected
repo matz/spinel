@@ -107,3 +107,22 @@ nil
 11
 12
 21
+2
+11
+receiver
+to_proc
+walk
+[3, 6]
+arg
+each
+8
+each
+[1, 2]
+arg
+each
+[1, 2]
+arg
+each
+11
+each
+[2, 3, 4]

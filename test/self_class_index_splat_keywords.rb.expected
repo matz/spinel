@@ -1,0 +1,20 @@
+{1 => 2, 3 => 4}
+{1 => 2}
+{}
+{a: 1}
+Opts
+odd number of arguments for Hash
+{x: 1, y: 2}
+Opts
+{"k" => 1}
+{q: 1, z: 3}
+[1, 2, 3, 4, 5]
+List
+[0, 2, 4, 6, 8, 10, 9]
+[1, "x", :y]
+[[1, 2, 3, 4, 5, 0], [1, 2, 3, 4, 5, 1]]
+{x: 1}
+{x: 2}
+Derived
+undefined method '[]' for class Plain
+undefined method '[]' for class Plain

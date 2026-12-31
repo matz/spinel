@@ -17799,7 +17799,8 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   if (!nm || recv < 0 || !is_record_class_cmethod_with_args(nm)) return CVC_NONE;
   int aref = !is_new_name(nm);
   int vector = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
-  if (aref && vector) return CVC_NONE;
+  /* (keywords alone are one Hash to an Array's or a Hash's `[]`; a Struct's or Data's has no arm for them: cplan_as_new) */
+  if (aref && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return CVC_NONE;
   /* (a `new` with no arguments builds a blank instance, unless it has a
      block: the builtin's `new` takes that, a Hash's as its default proc) */
   if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0 && nt_ref(nt, id, "block") < 0) return CVC_NONE;
@@ -17848,6 +17849,7 @@ int cplan_as_new(Compiler *c, int id, int k) {
   const char *nm = nt_str(c->nt, id, "name");
   if (is_new_name(nm)) return 1;
   if (!is_aref_name(nm) || (k < 0 ? !c->has_record : k >= c->nclasses || !c->classes[k].is_struct)) return 0;
+  if (nt_args_has_keywords(c->nt, nt_ref(c->nt, id, "arguments"))) return 0;
   return cplan_cv_ctor(c, id) == CVC_AREF;
 }
 

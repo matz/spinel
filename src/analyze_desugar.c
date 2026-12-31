@@ -15665,6 +15665,8 @@ static int cvr_unanswered(Compiler *c, int id, const char *nm) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || infer_type(c, recv) != TY_CLASS ||
       !cvb_class_unanswered(c, nm)) return 0;
+  /* (a `[]` a class below Array or Hash answers has a dispatch, whose last arm is that error) */
+  if (cplan_cv_ctor(c, id) == CVC_AREF) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int base = nt->count;
   int rs = disp_missing_call(c, recv, nm, argv, argc);

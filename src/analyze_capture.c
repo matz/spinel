@@ -304,6 +304,9 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
       if (!c->scopes[tmi].blk_param) continue;
+      /* one that keeps its &block and splices nothing takes a proc too: a
+         `send(name, &b)` arm, which the forwarder is spliced around */
+      if (!c->scopes[tmi].yields && c->scopes[tmi].blk_param[0]) { lifted = 1; break; }
       int seen = 0;
       for (int i = 0; i < n && !seen; i++) seen = work[i] == tmi;
       if (seen) continue;

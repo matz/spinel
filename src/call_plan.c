@@ -3255,7 +3255,7 @@ static int exc_respond_cond_runs(Compiler *c, int id, const char *name) {
 static int exc_value_typed(Compiler *c, int id) {
   int n = 0;
   const int *av = nt_call_args(c->nt, id, &n);
-  return n != 1 || an_bare_empty_container(c, av[0]) || !ty_is_unknown_or_void(infer_type(c, av[0]));
+  return n != 1 || an_bare_empty_container(c, av[0]) || !ty_is_unknown_or_void(cplan_held_type(c, av[0]));
 }
 
 /* Is name such a writer, or the reader beside one? */
@@ -3423,7 +3423,7 @@ int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n) {
   int recv = nt_ref(c->nt, id, "receiver"), pf, an = 0, selfmi = -1;
   *n = 0;
   if (!name || nt_kind(c->nt, id) != NK_CallNode || !any_exc_reopen(c)) return NULL;
-  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_EXCEPTION;
+  TyKind rt = recv >= 0 ? cplan_held_type(c, recv) : TY_EXCEPTION;
   CplanExcArm *a = NULL;
   if (recv >= 0) {
     if (!cplan_exc_block_arms(c, id, rt, name, &pf)) return NULL;
@@ -17500,10 +17500,10 @@ CvCtor cplan_cv_ctor(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   /* a `[]` on any other type than a Class is an index: the cheap answer for
      most `[]`, ahead of the shape's receiver walks. Once types are sealed
-     read the current view (comp_ntype) rather than re-inferring, which would
-     overwrite an active view_push on recv (e.g. emit_call_reboxed). */
+     read the current view (cplan_held_type) rather than re-inferring, which
+     would overwrite an active view_push on recv (e.g. emit_call_reboxed). */
   if (recv < 0 || (nt_name_is(c->nt, id, SYM_AREF) &&
-                   (c->repr_sealed ? comp_ntype(c, recv) : infer_type(c, recv)) != TY_CLASS)) return CVC_NONE;
+                   cplan_held_type(c, recv) != TY_CLASS)) return CVC_NONE;
   CvCtor f = cplan_cv_ctor_shape(c, id);
   if (f == CVC_NONE) return f;
   /* a constant holds a class value where its slot is typed one
@@ -20972,12 +20972,21 @@ static void capt_add(Compiler *c, const char *name) {
   }
   c->capt_names[c->ncapt++] = name;
 }
+static TyKind cplan_settled_type(Compiler *c, int node);
+static int cplan_class_copy_unsure_scan(Compiler *c);
+
 /* A receiverless capture in the instance_eval of a value that is no object of the program's: its self's
    class is not the one the raise would name */
 static NtWalkAction capt_mark_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  Compiler *c = (Compiler *)ud;
   if (depth > 200) return NT_WALK_SKIP;
-  (void)ud;
-  if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0) nt_node_set_int((NodeTable *)nt, id, "capt_open", 1);
+  if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && id >= 0 && id < nt->count) {
+    if (!c->capt_open) {
+      c->capt_open = sp_xcalloc((size_t)nt->count, 1);
+      c->capt_open_cap = nt->count;
+    }
+    if (id < c->capt_open_cap) c->capt_open[id] = 1;
+  }
   return NT_WALK_CONTINUE;
 }
 static void capt_collect(Compiler *c) {
@@ -21013,7 +21022,7 @@ static void capt_collect(Compiler *c) {
     if (sp_streq(qn, "extend") || sp_streq(qn, "singleton_class") || sp_streq(qn, "define_singleton_method")) c->capt_state = 2;
     if (is_instance_eval_family(qn)) {
       int r = nt_ref(nt, q, "receiver"), b = nt_ref(nt, q, "block");
-      if (b >= 0 && r >= 0 && !ty_is_object(infer_type(c, r))) nt_walk_preorder(nt, b, capt_mark_cb, NULL);
+      if (b >= 0 && r >= 0 && !ty_is_object(cplan_settled_type(c, r))) nt_walk_preorder(nt, b, capt_mark_cb, c);
     }
     if (is_attr_name(qn)) {
       for (; k < an; k++) capt_add(c, an_literal_name(nt, av[k]));
@@ -21031,15 +21040,23 @@ static int capt_has(Compiler *c, const char *name) {
 }
 
 int cplan_capture_never_made(Compiler *c, int id) {
-  if (!nt_name_is2(c->nt, id, SYM_METHOD, SYM_PUBLIC_METHOD)) return 0;
+  if (!c->repr_sealed || !nt_name_is2(c->nt, id, SYM_METHOD, SYM_PUBLIC_METHOD)) return 0;
   const char *sym = method_sym_arg(c, id);
   if (!sym) return 0;
   if (!c->capt_state) capt_collect(c);
-  if (nt_int(c->nt, id, "capt_open", 0)) return 0;
+  if (id >= 0 && id < c->capt_open_cap && c->capt_open[id]) return 0;
   /* (the name given by the program: the receiver's table may hold it; and a `method` of the program's own
      takes the call) */
   return c->capt_state == 1 && !capt_has(c, sym) && !capt_has(c, "method") && !capt_has(c, "public_method") &&
          an_name_never_made(c, sym);
+}
+
+/* See call_plan.h. */
+void cplan_seal(Compiler *c) {
+  c->class_copy_unsure_state = cplan_class_copy_unsure_scan(c) ? 2 : 1;
+  if (!c->capt_state &&
+      (an_calls_named_first(c, "method") >= 0 || an_calls_named_first(c, "public_method") >= 0))
+    capt_collect(c);
 }
 
 int cplan_missing_instance_class(Compiler *c, int id) {
@@ -29417,16 +29434,20 @@ static int cplan_own_methods_listed(Compiler *c) {
 }
 /* ...may a `dup` or `clone` in the program copy a class: one on a receiver the analysis types a Class value (a
    constant naming one too). A copy keeps the class's per-class environment, where CRuby's has its own */
-static int cplan_class_copy_unsure(Compiler *c) {
+static int cplan_class_copy_unsure_scan(Compiler *c) {
   static const char *const nms[] = { "dup", "clone" };
   for (int k = 0; k < 2; k++)
     for (int id = an_calls_named_first(c, nms[k]); id >= 0; id = an_calls_named_next(id)) {
       int rv = nt_ref(c->nt, id, "receiver");
-      TyKind t = rv >= 0 ? infer_type(c, rv) : TY_UNKNOWN;
+      TyKind t = rv >= 0 ? cplan_settled_type(c, rv) : TY_UNKNOWN;
       /* (a box holding a class copies to the same class in general, which this form does not make worse) */
       if (rv >= 0 && t == TY_CLASS) return 1;
     }
   return 0;
+}
+static int cplan_class_copy_unsure(Compiler *c) {
+  if (c->class_copy_unsure_state) return c->class_copy_unsure_state == 2;
+  return cplan_class_copy_unsure_scan(c);
 }
 int cplan_dsm_memo(Compiler *c, int id) {
   struct CplanMemo *cm = cplan_memo(c);
@@ -36462,6 +36483,18 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
     }
   }
   return out;
+}
+
+/* Read a node's settled analysis type, bypassing codegen view_push and
+   sp_yield_site_type_hook overrides (for whole-program queries). */
+static TyKind cplan_settled_type(Compiler *c, int node) {
+  if (!c->repr_sealed) return infer_type(c, node);
+  TyKind t = comp_ntype_unviewed(c, node);
+  if (t != TY_UNKNOWN) return t;
+  an_pure_read_begin();
+  t = infer_type(c, node);
+  an_pure_read_end();
+  return t;
 }
 
 /* See call_plan.h. */

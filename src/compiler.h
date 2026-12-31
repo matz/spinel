@@ -2116,7 +2116,9 @@ typedef struct {
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
   const char **capt_names;
-  int ncapt, ccapt, capt_state;
+  unsigned char *capt_open;
+  int ncapt, ccapt, capt_state, capt_open_cap;
+  int class_copy_unsure_state; /* cplan_seal: 0 unsealed, 1 no TY_CLASS dup/clone, 2 has TY_CLASS dup/clone */
   /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
      #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
   int uses_time_conv;   /* a Time may be given an object's #to_r or #to_int (uses_rat_conv is set too) */
@@ -4296,6 +4298,10 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
   return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
+}
+/* Whole-program settled type ignoring any active codegen view_push override. */
+static inline TyKind comp_ntype_unviewed(const Compiler *c, int id) {
+  return comp_node_in(c, id) ? c->ntype[id] : TY_UNKNOWN;
 }
 #endif
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);

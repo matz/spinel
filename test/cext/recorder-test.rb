@@ -201,6 +201,24 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
 
+  File.write(a, <<~C)
+    #include <ruby.h>
+    #include <string.h>
+    extern int (bcmp)(const void *, const void *, size_t);
+    extern void (bzero)(void *, size_t);
+    extern char *(stpcpy)(char *, const char *);
+    void Init_sample(void) {
+        char buf[16];
+        bzero(buf, sizeof(buf));
+        char *end = stpcpy(buf, "copy");
+        if (end == buf + 4 && !bcmp(buf, "copy", 5)) rb_define_module("Copied");
+    }
+  C
+  [[], ["-O2"]].each do |flags|
+    recorded = CextRecord.record(**options.merge(sources: [a], cflags: flags))
+    check(recorded["definitions"].first["path"] == "Copied", "libc memory helpers #{flags.inspect}")
+  end
+
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")
   prologue = "#if defined(__APPLE__)\n#define SYMBOL(name) _##name\n#else\n#define SYMBOL(name) name\n#endif\n"

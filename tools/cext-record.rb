@@ -31,6 +31,13 @@ module CextRecord
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
             __chkstk_darwin in6addr_any in6addr_loopback].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
+  # Optimizers substitute these for operations such as memcmp and memset.
+  # Leave platform-specific names available to extension libraries elsewhere.
+  LIBC_HELPERS = [
+    *%w[bcmp bzero stpcpy __stpcpy_chk],
+    *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
+    *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux")),
+  ].freeze
   # Match C tokens after preprocessing, not source-text strings/comments.
   TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*|[^\s]/m
   module_function
@@ -544,7 +551,7 @@ module CextRecord
         end
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
-      unknown = (undefined.uniq - defined - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
+      unknown = (undefined.uniq - defined - LIBC - LIBC_HELPERS - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
       imports=[]; links=[]; record_objects=objects
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?

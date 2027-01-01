@@ -775,6 +775,11 @@ typedef struct {
                                    builtin's own call on self
                                    (lower_builtin_supers): it calls super
                                    still, where no super node is left */
+  unsigned char else_super;     /* a singleton method whose body runs the
+                                   builtin's for an object without it
+                                   (sg_body_else_super) */
+  unsigned char sg_argc1;       /* sg_body_else_super: arguments its super
+                                   passes, plus one (0: by shape) */
   unsigned char mixin_plain_late;   /* a plain copy an include or prepend
                                        that may not run made where its
                                        guard could not tell a brought

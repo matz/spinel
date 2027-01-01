@@ -7180,7 +7180,7 @@ static void synth_state_dumps(Compiler *c) {
    the same chain writes, lowered to Hash#[] on self by now, calls it: above such a class too, where a class with no
    `default` of its own has the builtin's read under the name, for the instances of the class below to replace. */
 static const char HASH_REF_NAME[] = "__hash ref";
-static void synth_hash_ref_def(Compiler *c, int k, const char *name, int asks) {
+static void synth_hash_ref_def(Compiler *c, int k, const char *name, int asks, int own) {
   NodeTable *nt = (NodeTable *)c->nt;
   int kr = ast_lvar_read(nt, "k");
   int body = ast_call_args(nt, nt_new_node(nt, "SelfNode"), "[]", &kr, 1);
@@ -7196,6 +7196,19 @@ static void synth_hash_ref_def(Compiler *c, int k, const char *name, int asks) {
     nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &body, 1));
     nt_node_set_ref(nt, ifn, "subsequent", els);
     body = ifn;
+    if (own) {   /* (a dup of an object with its own `default` reads as the builtin does: sg_has, sg_body_else_super) */
+      int kb = ast_lvar_read(nt, "k"), sg = ast_call_args(nt, nt_new_node(nt, "SelfNode"), "frozen?", NULL, 0);
+      nt_mark_builtin_call(nt, sg);
+      nt_node_set_int(nt, sg, "sg_has", 1);
+      int ref = ast_call_args(nt, nt_new_node(nt, "SelfNode"), "[]", &kb, 1);
+      nt_mark_builtin_call(nt, ref);
+      int e2 = nt_new_node(nt, "ElseNode"), i2 = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, e2, "statements", ast_stmts(nt, &ref, 1));
+      nt_node_set_ref(nt, i2, "predicate", sg);
+      nt_node_set_ref(nt, i2, "statements", ast_stmts(nt, &body, 1));
+      nt_node_set_ref(nt, i2, "subsequent", e2);
+      body = i2;
+    }
   }
   int def = nt_new_node(nt, "DefNode"), params = nt_new_node(nt, "ParametersNode");
   int req = nt_new_node(nt, "RequiredParameterNode");
@@ -7240,13 +7253,14 @@ static void synth_hash_default(Compiler *c) {
   /* (every super first: a `[]` made here reads the builtin's by itself) */
   for (int k = 0; any && k < ncls0; k++) {
     if (!at[k] || is_builtin_reopen(c->classes[k].name) || !hash_ref_supers(c, k)) continue;
-    if (!(at[k] & (HD_OWN | HD_ABOVE))) synth_hash_ref_def(c, k, HASH_REF_NAME, 0);
+    if (!(at[k] & (HD_OWN | HD_ABOVE))) synth_hash_ref_def(c, k, HASH_REF_NAME, 0, 0);
   }
   for (int k = 0; any && k < ncls0; k++) {
     if (!(at[k] & HD_OWN)) continue;
     int has_ref = call_target(c, -1, k, "[]", 0, NULL) >= 0;
-    synth_hash_ref_def(c, k, HASH_REF_NAME, 1);
-    if (!has_ref) synth_hash_ref_def(c, k, "[]", 1);
+    int own = c->classes[k].is_singleton_of && call_target(c, -1, c->classes[k].parent, "default", 0, NULL) < 0;
+    synth_hash_ref_def(c, k, HASH_REF_NAME, 1, own);
+    if (!has_ref) synth_hash_ref_def(c, k, "[]", 1, own);
   }
   free(at);
 }
@@ -36453,7 +36467,184 @@ static void super_clone_keyword(Compiler *c, int id) {
   comp_stamp_scope_from(c, n0, id);
   if (orphan >= 0) nt_subtree_blank((NodeTable *)c->nt, orphan);
 }
+#define SG_ARGC_NO_CALL (-2)
+/* If every direct call or literal send / public_send / __send__ to s->name
+   passes the same plain argument count k (s->nrequired <= k <= s->nparams)
+   with no block, splat, keyword hash, block-pass, dynamic send, or
+   method-object maker of that name, return k; SG_ARGC_NO_CALL where the
+   program writes no call (p, "#{}", case and the like make it), else -1. */
+static int sg_uniform_opt_argc(Compiler *c, Scope *s) {
+  const NodeTable *nt = c->nt;
+  int seen = SG_ARGC_NO_CALL;
+  for (int id = an_calls_named_first(c, s->name); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return -1;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an < s->nrequired || an > s->nparams) return -1;
+    for (int j = 0; j < an; j++) {
+      int k = nt_kind(nt, av[j]);
+      if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return -1;
+    }
+    if (seen < 0) seen = an;
+    else if (seen != an) return -1;
+  }
+  for (int u = 0; send_family_names[u]; u++) {
+    for (int id = an_calls_named_first(c, send_family_names[u]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      if (an < 1) continue;
+      const char *sn = method_sym_arg(c, id);
+      if (sn && (is_send_family(sn) || is_method_object_maker(sn))) sn = NULL;
+      if (sn && !sp_streq(sn, s->name)) continue;
+      if (!sn || nt_ref(nt, id, "block") >= 0) return -1;
+      for (int j = 0; j < an; j++) {
+        int k = nt_kind(nt, av[j]);
+        if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return -1;
+      }
+      int ca = an - 1;
+      if (ca < s->nrequired || ca > s->nparams) return -1;
+      if (seen < 0) seen = ca;
+      else if (seen != ca) return -1;
+    }
+  }
+  for (int u = 0; method_object_maker_names[u]; u++) {
+    for (int id = an_calls_named_first(c, method_object_maker_names[u]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      int an = 0;
+      nt_call_args(nt, id, &an);
+      if (an < 1) continue;
+      const char *sn = method_sym_arg(c, id);
+      if (!sn || sp_streq(sn, s->name)) return -1;
+    }
+  }
+  return seen;
+}
+/* Can a singleton method on a builtin subclass fall back to the builtin
+   with the same arguments? emit_method already delegates to a Ruby parent.
+   Leave block and keyword forwarding and Hash's restricted operation alone. */
+static int sg_over_builtin(Compiler *c, Scope *s) {
+  int k = s->class_id, par = k >= 0 ? c->classes[k].parent : -1;
+  if (k < 0 || !c->classes[k].is_singleton_of || comp_ary_root(c, k) < 0 || s->is_cmethod || !s->name || s->def_node < 0) return 0;
+  if (sp_streq(s->name, "compare_by_identity")) return 0;
+  int nkw;
+  nt_arr(c->nt, nt_ref(c->nt, s->def_node, "parameters"), "keywords", &nkw);
+  if (nkw || s->kwrest_idx >= 0 || s->blk_param || scope_has_yield_node(c, s)) return 0;
+  for (int j = 0; j < s->nparams; j++) if (!s->pnames[j] || !s->pnames[j][0]) return 0;
+  if (call_target(c, -1, par, s->name, CT_METHODS | CT_SHARED, NULL) >= 0 ||
+      call_attr_target(c, -1, par, s->name, CT_ATTR | CT_SHARED, NULL)) return 0;
+  const char *own = comp_super_bowner(c, s, s->name);
+  if (!own) return 0;
+  int core = builtin_core_class_slot(own);
+  /* (the facts' rows name the receiver's class, or Object for Object/Kernel/BasicObject methods) */
+  const char *cls = core == CORE_OBJECT || core == CORE_KERNEL || core == CORE_BASIC_OBJECT
+                  ? "Object" : comp_super_builtin_root(c, k, NULL);
+  s->sg_argc1 = 0;
+  if (s->nrequired != s->nparams - (s->rest_idx >= 0)) {
+    /* Passing an optional's default changes the call unless every call
+       passes the same count k: forward the first k parameters when any
+       omitted default is a side-effect-free literal and the builtin accepts k. */
+    if (s->rest_idx >= 0 || s->nparams >= 254) return 0;
+    int argc = sg_uniform_opt_argc(c, s);
+    int bmin = 0, bmax = -1, arity = 0;
+    const char *lo_e = NULL, *hi_e = NULL;
+    int has_spec = builtin_class_arity_spec(cls, s->name, &bmin, &bmax, &lo_e, &hi_e);
+    /* (the calls the runtime makes pass what the builtin takes) */
+    if (argc == SG_ARGC_NO_CALL) {
+      if (has_spec && bmin == bmax && bmin == s->nrequired) argc = bmin;
+      else if (builtin_method_arity(cls, s->name, &arity) && arity == s->nrequired) argc = arity;
+    }
+    if (argc < 0) return 0;
+    int fits = has_spec
+             ? (argc >= bmin && argc <= bmax)
+             : (builtin_method_arity(cls, s->name, &arity) && (arity >= 0 ? argc == arity : argc >= -arity - 1));
+    if (!fits) return 0;
+    for (int j = argc; j < s->nparams; j++) {
+      int dk = s->pdefault ? nt_kind(c->nt, s->pdefault[j]) : NK_NONE;
+      if (dk != NK_TrueNode && dk != NK_FalseNode && (dk == NK_NONE || !ctor_literal(c->nt, s->pdefault[j]))) return 0;
+    }
+    s->sg_argc1 = (unsigned char)(argc + 1);
+  }
+  BlockUse use = builtin_method_block_use(cls, s->name, NULL, NULL);
+  return is_eq_or_ne(s->name) || use == BU_IGNORES || use == BU_IGNORES_WARNS ||
+         (use == BU_UNPROVED && (builtin_name_ignores_block(s->name) ||
+                                 ((core == CORE_KERNEL || core == CORE_BASIC_OBJECT) && !object_method_reads_block(s->name))));
+}
+/* Is s a builtin subclass's singleton respond_to_missing?, with no program
+   method of the name above it? */
+static int sg_own_respond_to_missing(Compiler *c, Scope *s) {
+  int k = s->class_id, par = k >= 0 ? c->classes[k].parent : -1;
+  return k >= 0 && c->classes[k].is_singleton_of && comp_ary_root(c, k) >= 0 && !s->is_cmethod && s->def_node >= 0 &&
+         s->name && sp_streq(s->name, RESPOND_TO_MISSING_NAME) &&
+         call_target(c, -1, par, s->name, CT_METHODS | CT_SHARED, NULL) < 0;
+}
+/* A dup and the object before the def share the singleton's layout but
+   need the inherited method. Wrap the body in a test of self's class
+   (sg_has in emit_arysub_call) with a normal super in the other arm.
+   Keep the original body if the builtin super cannot be lowered. */
+static void sg_body_else_super(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int i = 0, n = c->nscopes; i < n; i++) {
+    Scope *s = &c->scopes[i];
+    int rtm = sg_own_respond_to_missing(c, s);
+    if (!rtm && !sg_over_builtin(c, s)) continue;
+    int body = s->body, at = body >= 0 ? body : s->def_node, first = nt->count;
+    int narg = s->sg_argc1 ? (int)s->sg_argc1 - 1 : s->rest_idx >= 0 ? s->nparams : s->nrequired;
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(narg + 1));
+    for (int j = 0; j < narg; j++) {
+      av[j] = arysub_node(c, "LocalVariableReadNode", at);
+      nt_node_set_str(nt, av[j], "name", s->pnames[j]);
+      if (j != s->rest_idx) continue;
+      int sp = arysub_node(c, "SplatNode", at);
+      nt_node_set_ref(nt, sp, "expression", av[j]);
+      av[j] = sp;
+    }
+    int sup = arysub_node(c, "SuperNode", at), has = arysub_node(c, "CallNode", at), self = arysub_node(c, "SelfNode", at);
+    int st = arysub_node(c, "StatementsNode", at), so = arysub_node(c, "StatementsNode", at), top = arysub_node(c, "StatementsNode", at);
+    int els = arysub_node(c, "ElseNode", at), sw = arysub_node(c, "IfNode", at);
+    int none = arysub_node(c, "BlockArgumentNode", at);
+    nt_node_set_ref(nt, none, "expression", arysub_node(c, "NilNode", at));
+    nt_node_set_ref(nt, sup, "block", none);   /* (none to pass on: the method keeps its shape) */
+    if (narg) nt_node_set_ref(nt, sup, "arguments", arysub_args(c, at, av, narg));
+    free(av);
+    for (int j = first; j < nt->count; j++) c->nscope[j] = i;
+    arysub_set_call(c, has, self, "frozen?", -1, -1);
+    nt_mark_builtin_call(nt, has);
+    nt_node_set_int(nt, has, "sg_has", 1);
+    if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) { nt_node_set_arr(nt, st, "body", &body, 1); body = st; }
+    nt_node_set_arr(nt, so, "body", &sup, 1);
+    nt_node_set_ref(nt, els, "statements", so);
+    nt_node_set_ref(nt, sw, "predicate", has);
+    nt_node_set_ref(nt, sw, "statements", body);
+    nt_node_set_ref(nt, sw, "subsequent", els);
+    nt_node_set_arr(nt, top, "body", &sw, 1);
+    int was = s->body;
+    s->body = top; comp_touch_scope(s->idx);
+    if (rtm) {   /* (Kernel's answers false, whatever the name) */
+      nt_node_reset(nt, sup, "FalseNode");
+      s->else_super = 1;
+      continue;
+    }
+    const CallPlan sp = cplan_user_fresh(c, sup);
+    const char *exp = NULL;
+    int given = sp.mi < 0 && sp.bsuper == BSUP_ARITY ? cplan_super_wrong_count(c, sup, &exp) : -1;
+    if (given >= 0 && exp) {   /* (a count the builtin never takes: its ArgumentError, which has no type to join) */
+      int bad = nt->count, rz = kwo_arity_raise(nt, -1, given, exp);
+      nt_node_set_arr(nt, so, "body", &rz, 1);
+      comp_stamp_new_scope(c, bad, i);
+      nt_node_reset(nt, sup, "NilNode");
+      s->else_super = 1;
+      continue;
+    }
+    int arm = sp.bsuper != BSUP_NONE && sp.bsuper != BSUP_ARITY && sp.bsuper != BSUP_RESPOND_TO;
+    s->else_super = sp.mi < 0 && (sp.bpath != BSP_NONE || arm);
+    if (s->else_super) continue;
+    s->body = was; comp_touch_scope(s->idx);
+    for (int j = first; j < nt->count; j++) nt_node_reset(nt, j, "NilNode");
+  }
+}
 static void lower_builtin_supers(Compiler *c) {
+  sg_body_else_super(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   /* (the parents of the nodes there are now: the lowering adds nodes, which rebuilds the map the next ask) */

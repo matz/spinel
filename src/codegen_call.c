@@ -2417,7 +2417,7 @@ static int reopened_ahead_of_calls(Compiler *c, int ci, const char *name) {
 static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand,
                                         const char *pick_name, Buf *b);
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
-                                       const char *pick_name, Buf *b);
+                                       const char *pick_name, int live_bsub, Buf *b);
 /* The nearest defining class for this handle, or the runtime's miss. */
 static void emit_io_pick_of(Compiler *c, const char *handle, const CplanIOArms *io, Buf *b) {
   buf_printf(b, "sp_io_pick_class(%s, (const char *const[]){", handle);
@@ -2673,7 +2673,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
 /* The key being emitted is of a call that is the builtin's alone (emit_poly_plan_key) */
 static int g_poly_key_builtin;
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
-                                       const char *pick_name, Buf *b) {
+                                       const char *pick_name, int live_bsub, Buf *b) {
   if (!program_has_arysub(c)) {
     emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, exc_cand, pick_name, b);
     return;
@@ -2682,7 +2682,9 @@ static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guar
   /* the key is a temp (_t), not a name of its own: pd_hoist moves only a
      switch whose every `_` name is a temp it can renumber, and an Array
      subclass anywhere in the program put this key on every dispatch */
-  buf_printf(b, "({ int _t%d = sp_bsub_cls_of(_t%d); _t%d >= 0", kt, tv, kt);
+  buf_printf(b, live_bsub
+             ? "({ int _t%d = sp_bsub_cls_fn ? sp_bsub_cls_fn(_t%d) : -1; _t%d >= 0"
+             : "({ int _t%d = sp_bsub_cls_of(_t%d); _t%d >= 0", kt, tv, kt);
   /* a class that leaves the name to Array keys by its Array's kind, to
      the builtin arms (comp_arysub_name_is_array) */
   for (int k = 0; pick_name && k < c->nclasses; k++)
@@ -2692,7 +2694,10 @@ static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guar
   buf_puts(b, "; })");
 }
 void emit_poly_dispatch_key(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand, Buf *b) {
-  emit_poly_dispatch_key_top(c, -1, tv, key_guard, prim_cand, exc_cand, NULL, b);
+  emit_poly_dispatch_key_top(c, -1, tv, key_guard, prim_cand, exc_cand, NULL, 0, b);
+}
+void emit_poly_dispatch_key_now(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand, Buf *b) {
+  emit_poly_dispatch_key_top(c, -1, tv, key_guard, prim_cand, exc_cand, NULL, 1, b);
 }
 /* `({ the user class of rescued value _t<tv> where a write of attr reaches that class's writer (exc_class_writes),
    else : `, the key of the rest following: 0 when no class has one. The write of a frozen one raises here (frz): the
@@ -2727,7 +2732,7 @@ void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *
   int sv = g_poly_key_builtin;
   g_poly_key_builtin = id >= 0 && cplan_builtin_call(c, id);
   emit_poly_dispatch_key_top(c, id, tv, (form & (PPF_KEY_CLS0 | PPF_KEY_CLSV)) != 0, (form & PPF_KEY_PRIM) != 0,
-                             (form & PPF_KEY_EXC) != 0, name, b);
+                             (form & PPF_KEY_EXC) != 0, name, 0, b);
   g_poly_key_builtin = sv;
   if (exc) buf_puts(b, "; })");
 }
@@ -10185,7 +10190,10 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
                      rn == NK_StringNode || rn == NK_IntegerNode || rn == NK_FloatNode;
     if (lk == 'n' && !nullable_int_value(c, recv)) scalar_lit = 1;
     if (rk == 'n' && !nullable_int_value(c, arg)) scalar_lit = 1;
-    if (lk && rk && lk != rk && !scalar_lit) { emit_poly_eq_ordered(c, id, recv, arg, eq, b); return 1; }
+    if (lk && rk && lk != rk && !scalar_lit && (eq || cplan_builtin_call(c, id) || !cplan_bsub_desc_overrides_ne(c, id, rt))) {
+      emit_poly_eq_ordered(c, id, recv, arg, eq, b);
+      return 1;
+    }
   }
   /* arr == [] : an array equals the empty literal iff it has no elements */
   {
@@ -10253,7 +10261,7 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
       else if (ty_is_hash(ts[q])) hsh++;
     }
     if (sub > 0 && (str == 2 || hsh == 2)) {
-      int own = 0;
+      int own = !eq && !cplan_builtin_call(c, id) && cplan_bsub_desc_overrides_ne(c, id, rt);
       for (int q = 0; q < 2; q++)
         if (ty_is_object(ts[q]) && cplan_implied_target(c, id, q ? arg : recv, ty_object_class(ts[q]), "==", 0, NULL) >= 0) own = 1;
       if (!own) { emit_poly_eq_ordered(c, id, recv, arg, eq, b); return 1; }
@@ -10266,7 +10274,8 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
     int oc = ra && ty_is_object(a0) ? ty_object_class(a0) : -1;
     int conv = oc >= 0 ? eq_array_operand_asks(c, id, arg, oc) : 0;
     if ((oc >= 0 && !conv) ||
-        (aa && ty_is_object(rt) && !eq_class_has_own_eq(c, ty_object_class(rt)))) {
+        (aa && ty_is_object(rt) && !eq_class_has_own_eq(c, ty_object_class(rt)) &&
+         (eq || cplan_builtin_call(c, id) || !cplan_bsub_desc_overrides_ne(c, id, rt)))) {
       /* two slots that both hold nil are equal */
       Buf na = {0}, nb = {0};
       if (eq_operand_nil_test(c, recv, rt, &na) && eq_operand_nil_test(c, arg, a0, &nb)) {
@@ -10279,7 +10288,7 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
       emit_voided_effects(c, recv, arg, eq ? 0 : 1, b);
       return 1;
     }
-    if (conv > 0) {
+    if (conv > 0 && (eq || cplan_builtin_call(c, id) || !cplan_bsub_desc_overrides_ne(c, id, rt))) {
       emit_poly_eq_ordered(c, id, recv, arg, eq, b);
       return 1;
     }
@@ -10314,7 +10323,8 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
       return 1;
     }
     if ((ty_is_hash(rt) || ty_is_hash(a0)) && rt != TY_POLY && a0 != TY_POLY &&
-        !(ty_is_object(rt) && eq_class_has_own_eq(c, ty_object_class(rt)))) {
+        !(ty_is_object(rt) && eq_class_has_own_eq(c, ty_object_class(rt))) &&
+        (eq || cplan_builtin_call(c, id) || !cplan_bsub_desc_overrides_ne(c, id, rt))) {
       if (ty_is_hash(rt) && ty_is_object(a0) && call_answers(c, -1, ty_object_class(a0), "to_hash", 0, &ml) &&
           cplan_method_vis(c, -1, ty_object_class(a0), "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
         emit_poly_eq_ordered(c, id, recv, arg, eq, b);
@@ -10361,11 +10371,14 @@ static int emit_eq_boxed_arm(Compiler *c, int id, int recv, int arg, TyKind rt,
     buf_puts(b, "sp_box_bool("); emit_poly_eq_ordered(c, id, recv, arg, eq, b); buf_puts(b, ")");
     return 1;
   }
-  if (repr_of(c, id).kind == RK_BOXED) {
+  int boxed_res = repr_of(c, id).kind == RK_BOXED;
+  if (boxed_res || (!eq && !cplan_builtin_call(c, id) && cplan_bsub_desc_overrides_ne(c, id, rt))) {
     int ta = ++g_tmp, tb = ++g_tmp;
     buf_puts(b, "({ "); ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", b);
     buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
-    buf_printf(b, "; sp_poly_eq_value(_t%d, _t%d, %d); })", ta, tb, eq ? 0 : 1);
+    buf_printf(b, boxed_res
+               ? "; sp_poly_eq_value(_t%d, _t%d, %d); })"
+               : "; sp_poly_truthy(sp_poly_eq_value(_t%d, _t%d, %d)); })", ta, tb, eq ? 0 : 1);
     return 1;
   }
   emit_poly_eq_ordered(c, id, recv, arg, eq, b);
@@ -13097,7 +13110,12 @@ static void emit_obj_cls_read(Compiler *c, const int *ks, int n, int t, Buf *b) 
   if (!embeds) { buf_printf(b, "sp_obj_cls_id_of(_p%d)", t); return; }
   buf_printf(b, "({ void (*_s%d)(void *) = ((sp_gc_hdr *)((char *)_p%d - sizeof(sp_gc_hdr)))->scan; ", t, t);
   for (int i = 0; i < n; i++)
-    if (ks[i] >= 0 && c->classes[ks[i]].ary_root > 0) buf_printf(b, "_s%d == sp_%s__gc_scan ? %d : ", t, c->classes[ks[i]].c_name, ks[i]);
+    if (ks[i] >= 0 && c->classes[ks[i]].ary_root > 0) {
+      if (c->classes[ks[i]].is_singleton_of)
+        buf_printf(b, "_s%d == sp_%s__gc_scan ? (int)((sp_%s *)_p%d)->cls_id : ", t, c->classes[ks[i]].c_name, c->classes[ks[i]].c_name, t);
+      else
+        buf_printf(b, "_s%d == sp_%s__gc_scan ? %d : ", t, c->classes[ks[i]].c_name, ks[i]);
+    }
   buf_puts(b, "-1; })");
 }
 /* See codegen_call_arms.h. */
@@ -24795,23 +24813,6 @@ static int emit_nil_split_test(Compiler *c, int id, Buf *b) {
 
 /* A marked remove_const (an_const_removals): the value, the flag cleared
    (the slot keeps the value rooted) */
-/* Does a method of the program's answer `name` on an object of Time subclass cid, or an operator name calls:
-   its own, or one of Time, Object, Kernel, Comparable or BasicObject, however it was given (a def, an alias,
-   define_method, a module)? Without one the comparison is the Time's */
-static int program_time_compares(Compiler *c, int id, int cid, const char *name) {
-  static const char *const above[] = { "Time", "Object", "Kernel", "Comparable", "BasicObject", NULL };
-  /* (`!=` is `==` negated, `===` is `==`, and Comparable's `==` is `<=>`) */
-  const char *ops[3] = { name, "==", "<=>" };
-  int n = is_spaceship_name(name) ? 1 : 3;
-  for (int i = 0; i < n; i++) {
-    if (call_target(c, id, cid, ops[i], CT_METHODS, NULL) >= 0) return 1;
-    for (int k = 0; above[k]; k++) {
-      int a = comp_builtin_class_named(c, above[k]);
-      if (a >= 0 && call_target(c, id, a, ops[i], CT_METHODS, NULL) >= 0) return 1;
-    }
-  }
-  return 0;
-}
 /* `==`, `!=`, `===` and `<=>` of a Time subclass's object, which is a pointer that may be NULL, where no
    method of the program's answers: nil's answer there, else the Time's. */
 static int emit_timesub_compare(Compiler *c, int id, Buf *b) {
@@ -24824,7 +24825,7 @@ static int emit_timesub_compare(Compiler *c, int id, Buf *b) {
   if (ac != 1 || !(cmp || ne || is_eqeq_name(name) || is_case_eq(name))) return 0;
   TyKind rt = repr_as_ty(c, recv);
   if (!ty_is_object(rt) || !comp_ary_is_time(c, ty_object_class(rt))) return 0;
-  if (program_time_compares(c, id, ty_object_class(rt), name)) return 0;
+  if (cplan_time_compares(c, id, ty_object_class(rt), name)) return 0;
   int t = ++g_tmp, u = ++g_tmp;
   buf_printf(b, "({ sp_Time *_t%d = (sp_Time *)(", t); emit_expr(c, recv, b);
   buf_printf(b, "); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", t, u); emit_boxed(c, av[0], b);
@@ -24898,6 +24899,13 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
+  int ne_arg = cplan_bsub_singleton_ne_arg(c, id);
+  if (ne_arg >= 0) {
+    buf_puts(b, "(!");
+    emit_poly_cmp_ordered(c, "sp_poly_eq_op", nt_ref(c->nt, id, "receiver"), ne_arg, b);
+    buf_puts(b, ")");
+    return;
+  }
   if (emit_timesub_compare(c, id, b)) return;
   if (an_time_self_call(c, id)) {
     int t = ++g_tmp;   /* (the slot may hold nil, which has no such method) */

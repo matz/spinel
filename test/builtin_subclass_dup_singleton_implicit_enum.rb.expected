@@ -1,0 +1,16 @@
+#<ImpWord>
+"abc"
+#<BoolDefWord>
+"xyz"
+["SG_LIST", "[1, 2]"]
+[1, 2]
+[[99], [10]]
+[:miss, :dup]
+6
+6
+[2, 3, 4]
+[[1, 2, 3], [1, 2, 3]]
+[1, 42, 1, 7]
+["one", "sg", "one", "missing!"]
+nil
+[nil, nil]

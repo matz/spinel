@@ -7491,6 +7491,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   dst->super_of = src->super_of;
   /* (a copy of a method the compiler wrote is one the program did not write either) */
   dst->unwritten = src->unwritten;
+  dst->else_super = src->else_super;
   dst->alias_of = src->alias_of ? sp_xstrdup(src->alias_of) : NULL;
   /* A copied &block has the same Proc-or-NULL ABI as the original. It is
      outside pnames, so copying the positional/keyword locals does not

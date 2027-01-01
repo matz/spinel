@@ -10096,6 +10096,9 @@ static int copy_hook_moves(Compiler *c, int cls, int mi) {
 /* Object's initialize_dup and initialize_clone delegate to initialize_copy.
    No block is passed, including when a copy is nested in another default. */
 int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls) {
+  /* The builtin subclass's dup has already lost its singleton class. */
+  if (specific && sp_streq(specific, "initialize_dup") && comp_ary_root(c, cls) >= 0)
+    cls = singleton_visible_ci(c, cls);
   MethodLookup ml = { .def_class = -1 };
   int mi = specific ? cplan_hook_target(c, id, cls, specific, &ml) : -1;
   if (mi < 0) {
@@ -46854,6 +46857,67 @@ CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {
         (!eq && cplan_implied_target(c, id, -1, k, "!=", 0, NULL) >= 0)) return CNE_OBJECT;
   }
   return CNE_BUILTIN;
+}
+
+/* self != other (including a super into BasicObject#!=) may run on
+   either the original or its dup. Return the operand when == needs
+   the current singleton class, -1 for ordinary dispatch. */
+int cplan_bsub_singleton_ne_arg(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!c->has_arysub || !nt_name_is(nt, id, SYM_NEQ)) return -1;
+  int recv = nt_ref(nt, id, "receiver"), n;
+  const int *args = nt_call_args(nt, id, &n);
+  if (nt_kind(nt, recv) != NK_SelfNode || n != 1 || nt_kind(nt, args[0]) == NK_SplatNode) return -1;
+  TyKind rt = repr_as_ty(c, recv), base;
+  if (!comp_arysub_call(c, id, rt, &base)) return -1;
+  int cls = ty_object_class(rt), nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  if (!cplan_builtin_call(c, id)) {
+    for (int i = -1; i < nd; i++) {
+      int k = i < 0 ? cls : ds[i];
+      if (call_target(c, id, k, "!=", CT_METHODS, NULL) >= 0) return -1;
+    }
+  }
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if (c->classes[k].is_singleton_of && call_target(c, id, k, "==", CT_OWN, NULL) >= 0) return args[0];
+  }
+  return -1;
+}
+
+/* Does a descendant (subclass or singleton) of a builtin subclass override != or ==? */
+int cplan_bsub_desc_overrides_ne(Compiler *c, int id, TyKind rt) {
+  if (!ty_is_object(rt)) return 0;
+  int cls = ty_object_class(rt);
+  if (comp_ary_root(c, cls) < 0) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  for (int i = 0; i < nd; i++)
+    if (call_target(c, id, ds[i], "!=", CT_METHODS, NULL) >= 0 ||
+        call_target(c, id, ds[i], "==", CT_OWN, NULL) >= 0) return 1;
+  return 0;
+}
+
+/* Does a method of the program's answer `name` on an object of Time subclass cid, or an operator name calls:
+   its own, a descendant's, or one of Time, Object, Kernel, Comparable or BasicObject, however it was given
+   (a def, an alias, define_method, a module)? Without one the comparison is the Time's. */
+int cplan_time_compares(Compiler *c, int id, int cid, const char *name) {
+  static const char *const above[] = { "Time", "Object", "Kernel", "Comparable", "BasicObject", NULL };
+  /* (`!=` is `==` negated, `===` is `==`, and Comparable's `==` is `<=>`) */
+  const char *ops[3] = { name, "==", "<=>" };
+  int n = sp_streq(name, "<=>") ? 1 : 3;
+  for (int i = 0; i < n; i++) {
+    if (call_target(c, id, cid, ops[i], CT_METHODS, NULL) >= 0) return 1;
+    int nd = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    for (int d = 0; d < nd; d++)
+      if (call_target(c, id, ds[d], ops[i], CT_METHODS, NULL) >= 0) return 1;
+    for (int k = 0; above[k]; k++) {
+      int a = comp_builtin_class_named(c, above[k]);
+      if (a >= 0 && call_target(c, id, a, ops[i], CT_METHODS, NULL) >= 0) return 1;
+    }
+  }
+  return 0;
 }
 
 /* Does a class below cls define name itself? */

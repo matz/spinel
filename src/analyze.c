@@ -6047,8 +6047,8 @@ static int te_size_block(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac >= 2 ? av[ac - 1] : -1;
 }
-/* `to_enum(:m) { size }` on self (or with no receiver): the block, which
-   takes no parameter, becomes the call's last argument `lambda { size }`,
+/* `to_enum(:m) { size }`, `to_enum { size }` or `to_enum(__method__) { size }`
+   on self (or with no receiver): the block, which takes no parameter, becomes the call's last argument `lambda { size }`,
    marked te_size, before any scope is built, so it is a closure of the
    method it is written in, which captures self and its locals. A block
    with parameters, which CRuby hands the call's arguments, stays, and is
@@ -6069,9 +6069,14 @@ static int desugar_to_enum_size_blocks(Compiler *c) {
       if (nt_ref(nt, bp, "parameters") >= 0 || ln > 0) continue;
     }
     int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
-    if (ac < 1 || nt_kind(nt, av0[0]) != NK_SymbolNode) continue;
-    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
+    if (ac > 0 && nt_kind(nt, av0[0]) != NK_SymbolNode && !te_method_name_read(nt, av0[0])) continue;
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 2));
     for (int j = 0; j < ac; j++) av[j] = av0[j];
+    /* (with no name it is each's) */
+    if (ac == 0) {
+      av[ac++] = ast_sym(nt, "each");
+      nt_node_set_int(nt, id, "te_each_made", 1);
+    }
     int plain = 1;
     for (int j = 1; j < ac && plain; j++) plain = !nt_is_nonpos_arg_kind(nt_kind(nt, av[j]));
     if (!plain) { free(av); continue; }
@@ -21830,8 +21835,10 @@ static int te_restore_size_block(Compiler *c, int id) {
   int args = nt_ref(nt, id, "arguments");
   if (args >= 0) {
     int *av = sp_xmalloc(sizeof(int) * (size_t)(ac - 1));
-    for (int j = 0; j < ac - 1; j++) av[j] = av0[j];
-    nt_node_set_arr(nt, args, "arguments", av, ac - 1);
+    /* (the name the program did not write goes too) */
+    int keep = nt_int(nt, id, "te_each_made", 0) ? 0 : ac - 1;
+    for (int j = 0; j < keep; j++) av[j] = av0[j];
+    nt_node_set_arr(nt, args, "arguments", av, keep);
     free(av);
   }
   nt_node_set_ref(nt, szb, "block", -1);
@@ -21868,6 +21875,7 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   if (is_sz) {
     nt_node_set_int(nt, own, "te_size", 1);
     nt_node_set_int(nt, kernel, "te_size", 1);
+    nt_node_set_int(nt, own, "te_each_made", nt_int(nt, id, "te_each_made", 0));
     nt_node_set_int(nt, id, "te_size", 0);
   }
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, kernel, 1);

@@ -192,16 +192,11 @@ module Spinatra
       throw :halt, nil
     end
 
-    # ends the block with what the app has set, or with the arguments:
-    # a status, a body, or the two
-    def halt(first = nil, second = nil)
-      if first.is_a?(Integer)
-        @status = first
-        @body = second.to_s unless second.nil?
-      elsif !first.nil?
-        @body = first.to_s
-      end
-      throw :halt, nil
+    # Ends the block. The arguments are the answer, as the value of a
+    # block is. With no argument, the answer is what the app has set.
+    def halt(*answer)
+      throw :halt, nil if answer.empty?
+      throw :halt, answer.size == 1 ? answer.first : answer
     end
 
     # leaves the route, and the next one that matches takes the request

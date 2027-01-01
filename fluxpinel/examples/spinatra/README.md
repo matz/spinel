@@ -42,7 +42,9 @@ examples/spinatra/
   the answer: a String is the body, an Integer is the status, and an
   Array is the status, the headers (not mandatory) and the body
   (`[202, { "x-post" => "2" }, "kept"]`). `[404]` is the status alone,
-  and an Array with no status is the body.
+  and an Array with no status is the body. `halt` takes the same
+  forms as its arguments, also in a filter
+  (`halt 403, { "x-a" => "1" }, "no"`).
 - `request`, with `request_method`, `path_info`, `query_string`,
   `content_type` and `body`
 - `not_found`, and `error` for a class of exception
@@ -69,8 +71,8 @@ that call.
 - After `halt 404, "text"` or a value with the status 404, the body is
   the text. Sinatra runs the `not_found` block for each answer with
   the status 404.
-- `halt` takes a status, a body, or the two. It does not take an Array
-  or headers.
+- `halt` with no argument keeps the body that the app has set. Sinatra
+  gives an empty body.
 - The framework decodes the query and a form body with
   `URI.decode_www_form_component` of the `uri` package. For a key or a
   value with a `%` and no 2 hex digits after it, the answer has the

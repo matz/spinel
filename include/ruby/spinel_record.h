@@ -97,6 +97,12 @@ static inline VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE superclas
 static inline VALUE rb_define_module_id_under(VALUE outer, ID id) {
     return rb_define_module_under(outer, rb_id2name(id));
 }
+int rb_is_const_id(ID);
+int rb_is_global_id(ID);
+int rb_is_instance_id(ID);
+int rb_is_class_id(ID);
+int rb_is_local_id(ID);
+int rb_is_attrset_id(ID);
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);
 #define rb_str_new2 rb_str_new_cstr
@@ -106,6 +112,7 @@ VALUE rb_to_symbol(VALUE);
 #define rb_to_id(v) SYM2ID(rb_to_symbol(v))
 #define rb_intern_str(v) SYM2ID(rb_str_intern(v))
 VALUE rb_funcall(VALUE, ID, int, ...);
+VALUE rb_check_funcall(VALUE, ID, int, const VALUE *);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
 /* a send whose argument count is the Array's, known only when it runs */
@@ -151,6 +158,7 @@ VALUE rb_eval_string(const char *);
 #define rb_stderr rb_eval_string("$stderr")
 VALUE rb_catch_obj(VALUE, rb_block_call_func_t, VALUE);
 void rb_throw_obj(VALUE, VALUE) SP_CEXT_NORETURN;
+VALUE rb_eval_string_protect(const char *, int *);
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;
@@ -188,6 +196,9 @@ VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
         ? rb_funcall(sp_mb_klass_, rb_intern("public_method_defined?"), 1, sp_mb_name_) \
         : rb_funcall(sp_mb_klass_, rb_intern("method_defined?"), 1, sp_mb_name_)) || \
   (!sp_mb_public_ && RTEST(rb_funcall(sp_mb_klass_, rb_intern("private_method_defined?"), 1, sp_mb_name_))); })
+#define rb_ary_to_ary(v) ({ VALUE sp_aa_v_ = (v); \
+  VALUE sp_aa_a_ = rb_check_convert_type(sp_aa_v_, T_ARRAY, "Array", "to_ary"); \
+  NIL_P(sp_aa_a_) ? rb_ary_new_from_args(1, sp_aa_v_) : sp_aa_a_; })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 VALUE rb_any_to_s(VALUE);

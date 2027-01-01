@@ -393,7 +393,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   the ensure clauses between and lands at the entry of the tag. A catch
   with no tag makes a new Object as the tag. Each handler of the walker
   lets a throw that passes it go on (`sp_unwind_resume`). No rescue
-  clause takes a throw.
+  clause takes a throw. A throw with no catch in the fiber of an
+  Enumerator's walk ends that fiber, and `sp_Fiber_resume` throws again
+  in the fiber that walks. The fiber of `next` raises
+  UncaughtThrowError.
 - **Missing methods.** A program that rescues `NoMethodError` can hide a
   method that Fluxpinel lacks. The oracle still sees the trace of the missing
   method when the output differs.
@@ -724,8 +727,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     the binding that spinel would pick at compile time: of the bindings
     of its arity, the first that takes each argument as is, else the
     first of the arity, else one with a `:rest`.
-  - A subclass of a native class (`native_subclass`) is a gap at its
-    first call. `native_share` has no effect: a StringIO does not write
+  - A subclass of StringIO works: `Sub.new("abc").read` answers
+    `"abc"`. `native_share` has no effect: a StringIO does not write
     into the String that it was made on, as it does under
     `--share-strings`.
 - **Callbacks.** `ffi_callback` declares a type for the arguments of the

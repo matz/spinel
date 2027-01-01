@@ -490,7 +490,8 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (argc >= 1 && FX_IS("values_at")) { *out = sp_poly_values_at_n(r, argc, argv); return 1; }
   /* zip(*others): a Range, an Enumerator or an object with an each of the
      program gives its first members, as many as the receiver has (it can be
-     endless) */
+     endless). With no element here, CRuby does not ask an operand that is no
+     Array for each. */
   if (FX_IS("zip")) {
     sp_PolyArray *ops = fx_ary_args(argc, argv);
     SP_GC_ROOT(ops);
@@ -498,6 +499,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     for (sp_int i = 0; i < ops->len; i++) {
       sp_RbVal o = fx_to_ary_of(ops->data[i]);
       sp_PolyArray_set(ops, i, o);
+      if (!n && !fx_is_array(o)) { sp_PolyArray_set(ops, i, sp_box_poly_array(sp_PolyArray_new())); continue; }
       if (fx_is_fx_object(o) || (!fx_is_array(o) && fx_find_hook(o, "each"))) {
         if (n > 0 && (!fx_check_respond_to(o, "each") ||
                       !sp_poly_truthy(fx_respond_to(o, sp_box_sym(sp_sym_intern("each")), sp_box_bool(0)))))

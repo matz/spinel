@@ -117,6 +117,14 @@ static inline sp_int sp_array_grown_cap(sp_int c){return c<16?16:c*2+1;}
    memory or the fill ran until the process was killed. */
 #define SP_ARY_MAX_SIZE ((sp_int)(INTPTR_MAX / (sp_int)sizeof(void *)))
 SP_COLD SP_NORETURN void sp_ary_size_too_big(void);
+/* Array#values_at stores nil at the final result index for an overrun.
+   Check that index before filling a potentially enormous span. */
+static inline void sp_ary_values_at_chk(sp_int prev, sp_int beg, sp_int end) {
+  if (end > beg && end - beg > SP_ARY_MAX_SIZE - prev) {
+    uintptr_t index = (uintptr_t)prev + (uintptr_t)(end - beg) - 1;
+    sp_raise_cls("IndexError", sp_sprintf("index %llu too big", (unsigned long long)index));
+  }
+}
 /* An Array.new size: negative is "negative array size", past the largest
    Array "array size too big" */
 static inline sp_int sp_ary_new_size_chk(sp_int n) {
@@ -546,6 +554,7 @@ static inline const char *sp_PtrArray_kind_name(sp_PtrArray *a) {
   switch (a->elem_kind) {
     case SP_PTR_ELEM_INT_ROWS: return "Array[Integer]";
     case SP_PTR_ELEM_FLT_ROWS: return "Array[Float]";
+    case SP_PTR_ELEM_STR_ROWS: return "Array[String]";
     case SP_PTR_ELEM_OBJ: return (a->elem_cls >= 0 && sp_obj_cls_name_fn) ? sp_obj_cls_name_fn(a->elem_cls) : "Object";
     default: return "Object";
   }
@@ -555,6 +564,7 @@ static inline sp_RbVal sp_PtrArray_elem_box(sp_PtrArray *a, void *e) {
   switch (a->elem_kind) {
     case SP_PTR_ELEM_INT_ROWS: return sp_box_obj(e, SP_BUILTIN_INT_ARRAY);
     case SP_PTR_ELEM_FLT_ROWS: return sp_box_obj(e, SP_BUILTIN_FLT_ARRAY);
+    case SP_PTR_ELEM_STR_ROWS: return sp_box_obj(e, SP_BUILTIN_STR_ARRAY);
     case SP_PTR_ELEM_OBJ: return sp_box_nullable_obj_dyn(e, 0);   /* the object's own class id, a subclass included */
     default: return sp_box_obj(e, SP_BUILTIN_OBJECT);
   }
@@ -590,6 +600,7 @@ static inline int sp_PtrArray_elem_ok(sp_PtrArray *a, sp_RbVal v, void **out) { 
   switch (a->elem_kind) {
     case SP_PTR_ELEM_INT_ROWS: if (v.cls_id != SP_BUILTIN_INT_ARRAY) return 0; break;
     case SP_PTR_ELEM_FLT_ROWS: if (v.cls_id != SP_BUILTIN_FLT_ARRAY) return 0; break;
+    case SP_PTR_ELEM_STR_ROWS: if (v.cls_id != SP_BUILTIN_STR_ARRAY) return 0; break;
     case SP_PTR_ELEM_OBJ:
       if (!(a->elem_cls < 0 || v.cls_id == a->elem_cls ||
             (v.cls_id >= 0 && sp_class_le_id_fn && sp_class_le_id_fn(v.cls_id, a->elem_cls)))) return 0;

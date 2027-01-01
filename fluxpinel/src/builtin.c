@@ -793,7 +793,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     if (!strcmp(name, "-")) { *out = sp_poly_sub(r, a); return 1; }
     if (!strcmp(name, "*")) { *out = sp_poly_mul(r, a); return 1; }
     if (!strcmp(name, "/")) { *out = sp_poly_div(r, a); return 1; }
-    if (!strcmp(name, "%")) { *out = sp_poly_mod(r, a); return 1; }
+    if (!strcmp(name, "%") && !fx_is_numeric_obj(r)) { *out = sp_poly_mod(r, a); return 1; }   /* (fx_numeric_core) */
     if (!strcmp(name, "**")) { *out = sp_poly_pow(r, a); return 1; }
     /* the bit operators of Integer, which answer a Bignum too */
     if (fx_is_integer(r)) {
@@ -816,7 +816,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     /* str << other on a mutable String: the handle grows in place */
     if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF && fx_is_string(a) &&
         (!strcmp(name, "<<") || !strcmp(name, "concat"))) {
-      sp_String_append((sp_String *)r.v.p, sp_poly_recv_s(a, name));
+      sp_String_append_bin((sp_String *)r.v.p, sp_poly_recv_s(a, name));
       *out = r;
       return 1;
     }
@@ -877,7 +877,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     }
     /* String#eql? is true only for another String. sp_poly_eql would call
        the == of an operand that has a to_str. */
-    if (!strcmp(name, "eql?")) {
+    if (!strcmp(name, "eql?") && !fx_is_numeric_obj(r)) {
       *out = sp_box_bool((!fx_is_string(r) || fx_is_string(a)) && sp_poly_eql(r, a));
       return 1;
     }
@@ -1349,6 +1349,27 @@ static int fx_enum_slice(sp_RbVal recv, const char *name, int argc, sp_RbVal *ar
   return fx_slice_enum(recv, name, argc, argv, blk, out);
 }
 
+/* Enumerable#zip with no element asks each operand for each, where Array#zip,
+   which takes the elements, does not. The operands are asked here and the
+   answer is given here, so that each is converted once. */
+static int fx_zip_empty(sp_int n, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (n) return 0;
+  for (int i = 0; i < argc; i++) {
+    sp_RbVal o = fx_to_ary_of(argv[i]);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (fx_is_array(o)) continue;
+    SP_GC_ROOT_RBVAL(o);
+    /* (a respond_to? of the program is asked with the name alone, as rb_respond_to asks it) */
+    sp_RbVal each = sp_box_sym(sp_sym_intern("each"));
+    FxMethod *rt = fx_find_hook(o, "respond_to?");
+    int has = sp_poly_truthy(rt ? fx_invoke(rt, o, 1, &each) : fx_respond_to(o, each, sp_box_bool(0)));
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (!has) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(o)));
+  }
+  *out = blk ? sp_box_nil() : sp_box_poly_array(sp_PolyArray_new());
+  return 1;
+}
+
 /* zip on a Hash, a Range with an end or an Enumerator: the Array of the
    elements takes it. */
 static int fx_zip_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -1368,6 +1389,7 @@ static int fx_zip_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal 
   }
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
+  if (fx_zip_empty(sp_poly_length(a), argc, argv, blk, out)) return 1;
   *out = fx_send_b(a, name, argc, argv, blk);
   return 1;
 }

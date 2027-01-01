@@ -1,0 +1,25 @@
+"App"
+"Sub"
+0
+:a
+1
+:a=
+0
+:r
+1
+:w=
+0
+:start
+4
+4
+[:a, 0]
+[:a=, 1]
+[:r, 0]
+[:start, 0]
+[:w=, 1]
+#<struct S x=7, y=2>
+0
+1
+undefined method 'r=' for class 'App'
+undefined method 'w' for class 'App'
+undefined method 'zz' for class 'App'

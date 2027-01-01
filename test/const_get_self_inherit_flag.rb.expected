@@ -1,0 +1,51 @@
+2
+"uninitialized constant Plain::LIMIT"
+:LIMIT
+Plain
+1
+1
+1
+1
+1
+1
+flag
+1
+1
+1
+[NameError, "uninitialized constant Base::EXTRA", :EXTRA, Base]
+Base::Part
+[NameError, "uninitialized constant Base::String", :String, Base]
+[1, nil]
+1
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+1
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+1
+flag
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+2
+[NameError, "uninitialized constant Plain::Part", :Part, Plain]
+[NameError, "uninitialized constant Plain::String", :String, Plain]
+[nil, 2]
+[NameError, "uninitialized constant Plain::LIMIT", :LIMIT, Plain]
+3
+3
+3
+3
+3
+3
+flag
+3
+3
+3
+[NameError, "uninitialized constant Own::EXTRA", :EXTRA, Own]
+Own::Part
+[NameError, "uninitialized constant Own::String", :String, Own]
+[3, nil]
+3
+4
+[NameError, "uninitialized constant Mod::String", :String, Mod]

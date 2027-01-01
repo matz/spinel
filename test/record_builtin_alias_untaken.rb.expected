@@ -1,0 +1,17 @@
+{a: [7], b: 2}
+[[7], 2]
+[:a, :b]
+2
+7
+[2, [7]]
+2
+#<struct S a=[7], b=5>
+[5]
+private method 'to_h' called for an instance of S
+T{x: 1}
+private method 'hh' called for an instance of T
+#<data W q=2, r=2>
+#<data W q=1, r=2>
+{q: 1, r: 2}
+unknown keyword: :z
+9

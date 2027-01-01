@@ -950,7 +950,10 @@ static int sp_io_fifo_state(sp_File *f) {
     int e = errno;
     if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl);
     sp_io_nb_unlock();
-    if (r == 1) ungetc((unsigned char)ch, fp);
+    if (r == 1) {
+      ungetc((unsigned char)ch, fp);
+      SP_ATOMIC_STORE(&f->ahead, sp_io_held(f), __ATOMIC_RELAXED);   /* (the program has read nothing) */
+    }
     else if (r == 0) ans = 0;
     else if (e == EAGAIN || e == EWOULDBLOCK) ans = -1;
   }
@@ -1149,9 +1152,8 @@ SP_NORETURN static void sp_io_raise_read_errno(const char *sock_call) {
 
    limit caps the bytes one read takes, for a readpartial of n: a filled
    buffer means more were waiting only when the read had the whole space. */
-static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {SP_GC_ROOT(f);
+static int sp_io_rbuf_fill_timed(sp_File *f, const char *sock_call, size_t limit, int timed) {SP_GC_ROOT(f);
   int parked = 0;   /* this fill has parked */
-  int timed = !sock_call && !limit;   /* readpartial waits past IO#timeout. */
   for (;;) {
     FILE *fp = sp_io_use(f);
     int fd = fileno(fp);
@@ -1194,7 +1196,12 @@ static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
     parked = 1;
   }
 }
+static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
+  return sp_io_rbuf_fill_timed(f, sock_call, limit, !sock_call && !limit);   /* readpartial waits past IO#timeout. */
+}
 int sp_io_rbuf_fill(sp_File *f) { return sp_io_rbuf_fill_as(f, NULL, 0); }
+/* A fill for a reader of at most n bytes, which leaves none it does not take. */
+int sp_io_rbuf_fill_upto(sp_File *f, size_t n) { return sp_io_rbuf_fill_timed(f, NULL, n, 1); }
 
 /* Up to n of the bytes rbuf holds, never a read. */
 size_t sp_io_rbuf_take(sp_File *f, void *buf, size_t n) {
@@ -2984,16 +2991,17 @@ FILE *sp_io_closed_sentinel(void) {
   if (!SP_ATOMIC_LOAD(&sentinel, __ATOMIC_ACQUIRE)) {
     FILE *s = fopen("/dev/null", "r+");
     if (!s) s = fopen("/dev/null", "r");
-#ifdef __wasi__
-    /* WASI has no /dev/null (nor any path the host did not grant): an
-       in-memory stream positioned at its end reads EOF the same way ("r"
-       makes the whole buffer readable, so it starts at the end). A write
-       racing a close fails here rather than being discarded. */
+#ifndef _WIN32
+    /* No descriptor is free, or the system is WASI, which has no /dev/null
+       (nor any path the host did not grant): an in-memory stream positioned
+       at its end reads EOF the same way ("r" makes the whole buffer
+       readable, so it starts at the end). A write racing a close fails here
+       rather than being discarded. */
     if (!s) { static char none[1]; if ((s = fmemopen(none, sizeof none, "r"))) fseek(s, 0, SEEK_END); }
 #endif
     if (!s) sp_raise_cls("IOError", "cannot open /dev/null");
 #if !defined(_WIN32) && !defined(__wasi__)
-    fcntl(fileno(s), F_SETFD, fcntl(fileno(s), F_GETFD) | FD_CLOEXEC);
+    if (fileno(s) >= 0) fcntl(fileno(s), F_SETFD, fcntl(fileno(s), F_GETFD) | FD_CLOEXEC);
 #endif
     if (!SP_ATOMIC_CAS(&sentinel, &(FILE *){NULL}, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) fclose(s);
   }
@@ -4699,16 +4707,19 @@ static const char *sp_sock_tcp_gai_name(const char *host) {
   const char *h = sp_net_host_name(host);
   return h && (inet_pton(AF_INET, h, abuf) == 1 || inet_pton(AF_INET6, h, abuf) == 1) ? "getaddrinfo" : "getaddrinfo(3)";
 }
+static SP_NORETURN void sp_sock_tcp_socket_failed(const char *host, sp_int port) {SP_GC_ROOT_STR(host);
+  extern int sp_net_connect_failed_addr(void *out, int cap);
+  struct sockaddr_storage ss;
+  int len = sp_net_connect_failed_addr(&ss, (int)sizeof ss);
+  if (len > 0) sp_sock_raise_errno_sa("connect(2)", (const char *)&ss, len);
+  sp_sock_raise_errno_host_port("connect(2)", host, port);
+}
 sp_File *sp_sock_tcp_socket(const char *host, sp_int port) {SP_GC_ROOT_STR(host);
   extern int sp_net_connect(const char *host, int port);
-  extern int sp_net_connect_failed_addr(void *out, int cap);
   int fd = sp_net_connect(host, (int)port);
   if (fd < 0) {
     sp_sock_raise_if_unresolved("getaddrinfo");
-    struct sockaddr_storage ss;
-    int len = sp_net_connect_failed_addr(&ss, (int)sizeof ss);
-    if (len > 0) sp_sock_raise_errno_sa("connect(2)", (const char *)&ss, len);
-    sp_sock_raise_errno_host_port("connect(2)", host, port);
+    sp_sock_tcp_socket_failed(host, port);
   }
   sp_File *f = sp_io_fdopen_sock(fd, SPL("tcp"));
   f->mode = SPL("socket");
@@ -4744,31 +4755,61 @@ sp_int sp_sock_port_arg_tcp(sp_RbVal v);
    a failed lookup raises what TCPSocket.new(host, port) raises for it. A
    nil timeout is no limit. A local host or port that is not nil is bound
    first. The timeout converts last, as CRuby reads it after the addresses. */
-sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
-                                  sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
+static int sp_sock_tcp_fd_from(const char *host, sp_int port, const char *lh, int has_lh, sp_RbVal local_port, sp_int *lp,
+                               sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_STR(lh);SP_GC_ROOT_RBVAL(timeout);
   extern double sp_sock_connect_seconds(sp_RbVal v);
+  int bound = has_lh || local_port.tag != SP_TAG_NIL;
+  *lp = bound ? sp_sock_port_arg_tcp(local_port) : 0;
+  int lport = bound ? sp_sock_int_arg(*lp) : 0;
+  double timeout_s = sp_sock_connect_seconds(timeout);
+  return sp_net_connect_from(host, (int)port, lh, bound ? &lport : NULL, timeout_s);
+}
+/* Where the last connect gave up, as the error of that names it; NULL when it did not */
+static const char *sp_sock_connect_timeout_text(void) {
   extern int sp_net_take_connect_timeout(void);
   extern int sp_net_connect_timeout_ip(char *ipbuf, int cap);
+  if (!sp_net_take_connect_timeout()) return NULL;
+  char ip[64] = "";
+  int p = sp_net_connect_timeout_ip(ip, (int)sizeof ip);
+  return sp_sprintf(strchr(ip, ':') ? "user specified timeout for [%s]:%d" : "user specified timeout for %s:%d", ip, p);
+}
+sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
+                                  sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
   const char *lh = sp_sock_host_arg(local_host);
   SP_GC_ROOT_STR(lh);
-  int bound = local_host.tag != SP_TAG_NIL || local_port.tag != SP_TAG_NIL;
-  sp_int lp = bound ? sp_sock_port_arg_tcp(local_port) : 0;
-  int lport = bound ? sp_sock_int_arg(lp) : 0;
-  double timeout_s = sp_sock_connect_seconds(timeout);
-  int fd = sp_net_connect_from(host, (int)port, lh, bound ? &lport : NULL, timeout_s);
-  if (fd < 0 && sp_net_take_connect_timeout()) {
-    char ip[64] = "";
-    int p = sp_net_connect_timeout_ip(ip, (int)sizeof ip);
-    sp_raise_cls("IO::TimeoutError", sp_sprintf(strchr(ip, ':') ? "user specified timeout for [%s]:%d"
-                                                               : "user specified timeout for %s:%d", ip, p));
-  }
+  sp_int lp;
+  int fd = sp_sock_tcp_fd_from(host, port, lh, local_host.tag != SP_TAG_NIL, local_port, &lp, timeout);
   if (fd < 0) {
+    const char *late = sp_sock_connect_timeout_text();
+    if (late) sp_raise_cls("IO::TimeoutError", late);
     int at_local = sp_net_take_local_failed();
     sp_sock_raise_if_unresolved(at_local ? "getaddrinfo" : sp_sock_tcp_gai_name(host));
     if (at_local) sp_sock_raise_errno_host_port("bind(2)", lh, lp);
     sp_sock_raise_errno_host_port("connect(2)", host, port);
   }
   return sp_io_fdopen_sock(fd, SPL("tcp"));
+}
+/* Socket.tcp of the same arguments: a Socket, and an error that names each
+   address in Socket's way */
+sp_File *sp_sock_tcp_socket_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
+                                 sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
+  const char *lh = sp_sock_host_arg(local_host);
+  SP_GC_ROOT_STR(lh);
+  sp_int lp;
+  int fd = sp_sock_tcp_fd_from(host, port, lh, local_host.tag != SP_TAG_NIL, local_port, &lp, timeout);
+  if (fd < 0) {
+    const char *late = sp_sock_connect_timeout_text();
+    if (late) sp_raise_cls("Errno::ETIMEDOUT", sp_sprintf("%s - %s", strerror(ETIMEDOUT), late));
+    int at_local = sp_net_take_local_failed(), e = errno;
+    sp_sock_raise_if_unresolved("getaddrinfo");
+    errno = e;
+    if (at_local && e == EAFNOSUPPORT) sp_raise_cls("SocketError", "no appropriate local address");
+    if (at_local) sp_sock_raise_errno(sp_sprintf("bind(2) for %s", lh ? lh : "localhost"));
+    sp_sock_tcp_socket_failed(host, port);
+  }
+  sp_File *f = sp_io_fdopen_sock(fd, SPL("tcp"));
+  f->mode = SPL("socket");
+  return f;
 }
 
 /* BasicSocket#do_not_reverse_lookup and its writer: a socket's own, so a
@@ -7398,8 +7439,10 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
        getc takes an ungetc byte first; an unbuffered fread on FreeBSD
        skips it and reads the descriptor) */
     sp_io_clear_stale(fp);
+    size_t buffered = sp_io_ahead_split(f);
     got = 0;
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) r[got++] = (char)c;
+    sp_io_ahead_read(f, buffered, want, 0);
     if ((size_t)got < want) fe = sp_io_read_errno(f);
     funlockfile(fp);
   }
@@ -7544,8 +7587,10 @@ const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_G
        getc takes an ungetc byte first; an unbuffered fread on FreeBSD
        skips it and reads the descriptor) */
     sp_io_clear_stale(fp);
+    size_t buffered = sp_io_ahead_split(f);
     got = 0;
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) tmp[got++] = (char)c;
+    sp_io_ahead_read(f, buffered, want, 0);
     if ((size_t)got < want) fe = sp_io_read_errno(f);
     funlockfile(fp);
   }
@@ -7584,9 +7629,44 @@ const char *sp_File_readpartial_checked(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   return sp_File_readpartial(f, n);
 }
 
-const char *sp_File_sysread_checked(sp_File *f, sp_int n) {SP_GC_ROOT(f);
+int sp_io_buffered(sp_File *f) {
+  if (f->own_buf) return sp_io_ahead_split(f) > 0;
+  (void)sp_io_use(f);
+  int r = sp_io_ahead_split(f) > 0;
+  sp_io_unuse(f);
+  return r;
+}
+
+/* sysread reads the descriptor, so it refuses a stream with a buffer, whose
+   bytes come first. Those a read(n) left in stdio are still the file's: the
+   descriptor goes back over them (a pipe keeps them, and they are read from
+   there). A zero count answers before the stream is asked. */
+static void sp_io_sysread_start(sp_File *f) {
+  SP_GC_ROOT(f);
+  sp_io_check_readable(f);
+  if (sp_io_buffered(f)) sp_raise_cls("IOError", "sysread for buffered IO");
+  sp_io_read_settle(f);
+}
+/* NULL at the end of the stream */
+const char *sp_File_sysread_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   if (n < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
-  return sp_File_readpartial(f, n);
+  if (n == 0) return sp_str_empty_binary();
+  sp_io_sysread_start(f);
+  return sp_File_readpartial_or_nil(f, n);
+}
+/* ... into buf, as sp_File_readpartial_into, where a zero count leaves buf's
+   bytes */
+const char *sp_File_sysread_into(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
+  if (n < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+  if (n == 0) return buf->data;
+  sp_io_sysread_start(f);
+  return sp_File_readpartial_into(f, n, buf);
+}
+const char *sp_File_sysread_checked(sp_File *f, sp_int n) {
+  const char *r = sp_File_sysread_or_nil(f, n);
+  if (!r) sp_raise_cls("EOFError", "end of file reached");
+  return r;
 }
 
 /* rb_syserr_fail_path in CRuby's io.c: "<strerror> @ <func> - <path>" for
@@ -8413,8 +8493,11 @@ sp_int sp_File_flush(sp_File *f) {
   int r = fflush(sp_io_enter(f));
   sp_io_leave(f);
   if (r != 0 && errno != EBADF) sp_io_write_stopped(f);
+  sp_io_read_settle(f);   /* (fflush does it in glibc, not in BSD stdio) */
   return 0;
 }
+/* A flush of a handle that writes, as CRuby makes one before a flock. */
+void sp_io_flush_writable(sp_File *f) { SP_GC_ROOT(f); if (sp_io_mode_allows(f, 1)) sp_File_flush(f); }
 
 sp_bool sp_File_eof_p(sp_File *f) {
   sp_io_check_readable(f);
@@ -8974,10 +9057,18 @@ sp_int sp_file_do_link(const char *oldp, const char *newp) {SP_GC_ROOT_STR(newp)
   if (link(oldp, newp) != 0) sp_file_raise_errno2("rb_file_s_link", oldp, newp);
   return 0;
 }
+/* umask(2) reads the mask only by setting one, so a read sets the mask twice;
+   one lock keeps another thread's read or change out of the middle. */
 sp_int sp_file_umask(sp_int mask, int have_arg) {
-  if (have_arg) return (sp_int)umask((mode_t)mask);
-  mode_t cur = umask(0);   /* read is destructive; restore immediately */
-  umask(cur);
+#ifdef SP_THREADS
+  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  sp_mutex_rt_lock(&mu);
+#endif
+  mode_t cur = umask(have_arg ? (mode_t)mask : 0);
+  if (!have_arg) umask(cur);
+#ifdef SP_THREADS
+  sp_mutex_rt_unlock(&mu);
+#endif
   return (sp_int)cur;
 }
 sp_int sp_file_mkfifo(const char *path, sp_int mode) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
@@ -9383,29 +9474,54 @@ void sp_File_set_close_on_exec(sp_File *f, sp_bool on) {
   if (fl >= 0) fcntl(fd, F_SETFD, on ? (fl | FD_CLOEXEC) : (fl & ~FD_CLOEXEC));
   sp_io_fd_unuse(f);
 }
+/* Is descriptor fd on the file stdout is on? */
+static int sp_io_fd_on_stdout(int fd) {
+  struct stat a, b;
+  return fstat(fd, &a) == 0 && fstat(fileno(stdout), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+/* O_NONBLOCK set on the file stdout is on: the bytes in stdio's buffer
+   are written first, and a full pipe is waited for in the scheduler, so
+   a reader thread on this worker can drain it. glibc drops its buffer
+   when a flush fails with EAGAIN, so there the flush runs while the
+   descriptor blocks, once the pipe has room (PIPE_BUF bytes, the size
+   of glibc's buffer for a pipe). Apple's stdio has the bytes after
+   EAGAIN, and the flush follows the flag. */
+static void sp_io_stdout_nb_before(void) {
+#if defined(__linux__)
+  if (__fpending(stdout)) sp_io_wait_writable(sp_io_stdout());
+#endif
+#if !defined(__APPLE__)
+  fflush(stdout);
+#endif
+}
+static void sp_io_stdout_nb_after(void) {
+#if defined(__APPLE__)
+  sp_io_stdout_drain(sp_io_stdout());
+#endif
+  sp_io_stdout_nb_note();
+}
+/* rb_io_set_nonblock: O_NONBLOCK set on a descriptor that may have no handle here. 0, or the errno */
+int sp_io_fd_set_nonblock(int fd) {
+  int so = sp_io_fd_on_stdout(fd);
+  if (so) sp_io_stdout_nb_before();
+  /* (read under the lock: another thread's read(2) may have the flag set for its own length) */
+  sp_io_nb_lock();
+  int flags = fcntl(fd, F_GETFL), set = flags >= 0 && !(flags & O_NONBLOCK);
+  int error = flags < 0 || (set && fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) ? errno : 0;
+  if (set && !error) sp_io_nb_flags_cleared();
+  sp_io_nb_unlock();
+  if (!error && so) sp_io_stdout_nb_after();
+  return error;
+}
 /* fcntl(cmd, arg); or, for nb 0 or 1, F_SETFL of the open file's own flags with O_NONBLOCK cleared or set */
 static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
-  /* O_NONBLOCK set on the file stdout is on: the bytes in stdio's buffer
-     are written first, and a full pipe is waited for in the scheduler, so
-     a reader thread on this worker can drain it. glibc drops its buffer
-     when a flush fails with EAGAIN, so there the flush runs while the
-     descriptor blocks, once the pipe has room (PIPE_BUF bytes, the size
-     of glibc's buffer for a pipe). Apple's stdio has the bytes after
-     EAGAIN, and the flush follows the flag. */
   int so = 0, set = cmd == F_SETFL && (arg & O_NONBLOCK), clear = cmd == F_SETFL && !(arg & O_NONBLOCK);
   if (set || clear) {
-    struct stat a, b;
-    int same = fstat(sp_io_fd_use(f), &a) == 0;
+    so = sp_io_fd_on_stdout(sp_io_fd_use(f));
     sp_io_fd_unuse(f);
-    so = same && fstat(fileno(stdout), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
   }
-#if defined(__linux__)
-  if (so && set && __fpending(stdout)) sp_io_wait_writable(sp_io_stdout());
-#endif
-#if !defined(__APPLE__)
-  if (so && set) fflush(stdout);
-#endif
+  if (so && set) sp_io_stdout_nb_before();
   /* a set of the open file's flags waits for a non-blocking read or write
      of a handle that shares it (sp_io_nb_begin to sp_io_nb_end): cleared
      between that call's set and its read(2) or write(2), the flag left it
@@ -9429,10 +9545,7 @@ static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_
   sp_io_fd_unuse(f);
   errno = fe;
   if (r < 0) sp_file_raise_errno("finish_narg", f->path ? f->path : "");
-#if defined(__APPLE__)
-  if (so && set) sp_io_stdout_drain(sp_io_stdout());
-#endif
-  if (so && set) sp_io_stdout_nb_note();
+  if (so && set) sp_io_stdout_nb_after();
   /* O_NONBLOCK cleared: the handle's descriptor blocks, and STDOUT's when
      the file is stdout's. 2 from here on, also before the first write
      asked (0), so a write on an IO.pipe end leaves the flag clear. */

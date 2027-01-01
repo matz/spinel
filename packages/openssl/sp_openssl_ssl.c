@@ -46,14 +46,46 @@ static void sp_ssl_release(int i) {
    context has none; OpenSSL sends them only to a server that asks. */
 static int sp_ssl_use_chain(SSL_CTX *ctx, const char *chain, const char *curve, const char *priv);
 
+/* DTLS needs both the protocol and the event timer API (OpenSSL 3.2). */
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L && !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_NO_DTLS)
+# define SP_SSL_DTLS 1
+#endif
+
+sp_int sp_ssl_dtls_version(void) {
+#if defined(SP_SSL_DTLS) && defined(DTLS1_3_VERSION)
+  return DTLS1_3_VERSION;
+#elif defined(SP_SSL_DTLS)
+  return DTLS1_2_VERSION;
+#else
+  return 0;
+#endif
+}
+
+static SSL_CTX *sp_ssl_new_ctx(const SSL_METHOD *tls, sp_int dtls) {
+  if (!dtls) return SSL_CTX_new(tls);
+#ifdef SP_SSL_DTLS
+  return SSL_CTX_new(DTLS_method());
+#else
+  return NULL;
+#endif
+}
+
+/* SSLContext#tuning puts the family first: choose the method before
+   applying the remaining settings to the new SSL_CTX. */
+static int sp_ssl_dtls(const char *tuning) {
+  return tuning && strncmp(tuning, "D:1\n", 4) == 0;
+}
+
 /* The protocol bounds SSLContext#min_version= and #max_version= set, 0 where
-   the program set none. TLS 1.2 is the floor a context without a minimum
+   the program set none. TLS 1.2 is the floor a TLS context without a minimum
    gets: 1.0 and 1.1 are withdrawn, and a server offering only those is not
    one to fall back to silently. A program that sets a lower minimum has
    asked for it, which is not silent. The bounds were checked when they were
    set (sp_ssl_proto_check), so this fails only as SSL_CTX_new could. */
-static int sp_ssl_bounds(SSL_CTX *ctx, sp_int min, sp_int max) {
-  if (!SSL_CTX_set_min_proto_version(ctx, min ? (int)min : TLS1_2_VERSION)) {
+static int sp_ssl_bounds(SSL_CTX *ctx, sp_int min, sp_int max, sp_int dtls) {
+  /* DTLS has its own version space. Leave an unset DTLS minimum to libssl. */
+  if (!min && !dtls) min = TLS1_2_VERSION;
+  if (!SSL_CTX_set_min_proto_version(ctx, (int)min)) {
     sp_ssl_note("SSL_CTX_set_min_proto_version");
     return 0;
   }
@@ -68,8 +100,8 @@ static int sp_ssl_bounds(SSL_CTX *ctx, sp_int min, sp_int max) {
    CRuby makes it on its context: 0 when OpenSSL takes both bounds, 1 when it
    refuses the minimum, 2 the maximum. The context is built and dropped, as
    sp_ssl_server_check's is. */
-sp_int sp_ssl_proto_check(sp_int min, sp_int max) {
-  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+sp_int sp_ssl_proto_check(sp_int min, sp_int max, sp_int dtls) {
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_method(), dtls);
   sp_int r = 0;
 
   if (!ctx) return 1;
@@ -114,6 +146,45 @@ static int sp_ssl_verify_cb(int ok, X509_STORE_CTX *sctx) {
   return 0;
 }
 
+#if defined(SP_SSL_DTLS) && !defined(OPENSSL_NO_SRTP)
+# define SP_SSL_SRTP 1
+#endif
+
+sp_int sp_ssl_srtp_supported(void) {
+#ifdef SP_SSL_SRTP
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+static int sp_ssl_set_srtp(SSL_CTX *ctx, const char *profiles) {
+#ifdef SP_SSL_SRTP
+  /* Unlike most SSL setters, this one returns zero on success. */
+  if (SSL_CTX_set_tlsext_use_srtp(ctx, profiles) == 0) return 1;
+#endif
+  sp_ssl_note("SSL_CTX_set_tlsext_use_srtp");
+  return 0;
+}
+
+sp_int sp_ssl_srtp_check(const char *profiles) {
+  ERR_clear_error();
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_method(), 1);
+  if (!ctx) { sp_ssl_note("SSL_CTX_new"); return 0; }
+  int ok = sp_ssl_set_srtp(ctx, profiles);
+  SSL_CTX_free(ctx);
+  return ok;
+}
+
+const char *sp_ssl_srtp_profile(sp_int h) {
+#ifdef SP_SSL_SRTP
+  sp_ssl_conn *c = sp_ssl_at(h);
+  const SRTP_PROTECTION_PROFILE *p = c ? SSL_get_selected_srtp_profile(c->ssl) : NULL;
+  if (p) return sp_str_dup_external(p->name);
+#endif
+  return sp_str_dup_external("");
+}
+
 static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **path) {
   *file = NULL;
   *path = NULL;
@@ -131,6 +202,13 @@ static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **pat
       memcpy(val, p + 2, len - 2);
       val[len - 2] = 0;
       switch (p[0]) {
+        case 's': {
+          char *list = sp_ssl_unhex(val, NULL);
+          if (!list) { sp_ssl_note("SRTP profile list"); ok = 0; }
+          else ok = sp_ssl_set_srtp(ctx, list);
+          free(list);
+          break;
+        }
         case 'c': {
           char *list = sp_ssl_unhex(val, NULL);
           if (!list || !SSL_CTX_set_cipher_list(ctx, list)) { sp_ssl_note("SSL_CTX_set_cipher_list"); ok = 0; }
@@ -234,14 +312,188 @@ sp_int sp_ssl_ctx_default(sp_int what) {
   return r;
 }
 
+typedef struct {
+  void (*fn)(int64_t, int64_t);
+  int64_t token;
+  int64_t slot;
+} sp_ssl_dispatch_arg;
+
+static void sp_ssl_dispatch_trampoline(void *p) {
+  sp_ssl_dispatch_arg *a = (sp_ssl_dispatch_arg *)p;
+  a->fn(a->token, a->slot);
+}
+
+/* One Ruby nonblocking call per BIO operation, including each DTLS
+   datagram. The callback sees a slot number. Only C sees the pointers,
+   which belong to libssl and expire as soon as the callback returns. */
+typedef struct {
+  sp_ssl_conn *conn;
+  int64_t token;
+  const char *out;
+  char *in;
+  int len, result, eof;
+} sp_ssl_transport;
+
+static void (*sp_ssl_io_dispatcher)(int64_t, int64_t);
+
+void sp_ssl_set_io_dispatcher(void (*f)(int64_t, int64_t)) {
+  SP_ATOMIC_STORE(&sp_ssl_io_dispatcher, f, __ATOMIC_RELEASE);
+}
+
+static sp_ssl_transport *sp_ssl_io_at(sp_int h) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  if (!c || c->fd >= 0 || !c->in_handshake || c->close_deferred) return NULL;
+  return BIO_get_data(SSL_get_rbio(c->ssl));
+}
+
+/* A positive length asks Ruby to read, a negative one to write. */
+sp_int sp_ssl_io_size(sp_int h) {
+  sp_ssl_transport *t = sp_ssl_io_at(h);
+  return !t ? 0 : t->out ? -t->len : t->len;
+}
+
+const char *sp_ssl_io_bytes(sp_int h) {
+  sp_ssl_transport *t = sp_ssl_io_at(h);
+  sp_ffi_bin_len = t && t->out ? t->len : 0;
+  return t && t->out ? t->out : "";
+}
+
+/* -1 and -2 are the two retry directions. A nil read answers EOF. */
+void sp_ssl_io_result(sp_int h, sp_int result, const char *bytes) {
+  sp_ssl_transport *t = sp_ssl_io_at(h);
+  if (!t || result < -2 || result > t->len) return;
+  if (t->in && result > 0) {
+    if (!bytes || sp_str_byte_len(bytes) != (size_t)result) return;
+    memcpy(t->in, bytes, (size_t)result);
+  }
+  t->result = (int)result;
+}
+
+static int sp_ssl_bio_call(BIO *bio, const char *out, char *in, int len) {
+  BIO_clear_retry_flags(bio);
+  if (len <= 0) return 0;
+  sp_ssl_transport *t = BIO_get_data(bio);
+  sp_ssl_conn *c = t->conn;
+  void (*fn)(int64_t, int64_t) = SP_ATOMIC_LOAD(&sp_ssl_io_dispatcher, __ATOMIC_ACQUIRE);
+  if (!c || !fn || c->close_deferred || c->alpn_exit.has_exit) return -1;
+  t->out = out;
+  t->in = in;
+  t->len = len;
+  t->result = -3;
+  sp_ssl_dispatch_arg call = { fn, t->token, (int64_t)(c - sp_ssl_tab) };
+  int exited = sp_exc_call_guarded(sp_ssl_dispatch_trampoline, &call, &c->alpn_exit);
+  t->out = NULL;
+  t->in = NULL;
+  t->len = 0;
+  if (exited || c->close_deferred) return -1;
+  if (t->result == -1) BIO_set_retry_read(bio);
+  if (t->result == -2) BIO_set_retry_write(bio);
+  if (in && t->result == 0) t->eof = 1;
+  return t->result < 0 ? -1 : t->result;
+}
+
+static int sp_ssl_bio_read(BIO *bio, char *data, int len) {
+  return sp_ssl_bio_call(bio, NULL, data, len);
+}
+
+static int sp_ssl_bio_write(BIO *bio, const char *data, int len) {
+  return sp_ssl_bio_call(bio, data, NULL, len);
+}
+
+static long sp_ssl_bio_ctrl(BIO *bio, int cmd, long n, void *p) {
+  sp_ssl_transport *t = BIO_get_data(bio);
+  if (cmd == BIO_CTRL_EOF) return t && t->eof;
+  return cmd == BIO_CTRL_FLUSH;
+}
+
+static int sp_ssl_bio_destroy(BIO *bio) {
+  free(BIO_get_data(bio));
+  return 1;
+}
+
+static BIO_METHOD *sp_ssl_io_method(void) {
+  static BIO_METHOD *method;
+  BIO_METHOD *m = SP_ATOMIC_LOAD(&method, __ATOMIC_ACQUIRE);
+  if (m) return m;
+  BIO_METHOD *fresh = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "Ruby IO");
+  if (!fresh) return NULL;
+  if (!BIO_meth_set_read(fresh, sp_ssl_bio_read) ||
+      !BIO_meth_set_write(fresh, sp_ssl_bio_write) ||
+      !BIO_meth_set_ctrl(fresh, sp_ssl_bio_ctrl) ||
+      !BIO_meth_set_destroy(fresh, sp_ssl_bio_destroy)) {
+    BIO_meth_free(fresh);
+    return NULL;
+  }
+  if (SP_ATOMIC_CAS(&method, &m, fresh, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fresh;
+  BIO_meth_free(fresh);
+  return m;
+}
+
+/* A real IO passes its descriptor. Other transports pass the negative
+   of their registry token and never enter fcntl or SSL_set_fd. */
+static int sp_ssl_attach_io(SSL *ssl, sp_int fd) {
+  if (fd >= 0) {
+    if (SSL_set_fd(ssl, (int)fd)) return 1;
+    sp_ssl_note("SSL_set_fd");
+    return 0;
+  }
+  BIO_METHOD *method = sp_ssl_io_method();
+  BIO *bio = method ? BIO_new(method) : NULL;
+  if (!bio) { sp_ssl_note("BIO_new"); return 0; }
+  sp_ssl_transport *t = calloc(1, sizeof(*t));
+  if (!t) { BIO_free(bio); sp_ssl_note("out of memory"); return 0; }
+  t->token = -(int64_t)fd;
+  BIO_set_data(bio, t);
+  BIO_set_init(bio, 1);
+  SSL_set_bio(ssl, bio, bio);
+  return 1;
+}
+
+static void sp_ssl_set_transport(sp_ssl_conn *c, sp_int fd) {
+  c->fd = fd >= 0 ? (int)fd : -1;
+  c->nonblock = fd < 0;
+  if (fd < 0) {
+    sp_ssl_transport *t = BIO_get_data(SSL_get_rbio(c->ssl));
+    t->conn = c;
+  }
+}
+
+static int sp_ssl_apply_mtu(SSL *ssl, sp_int mtu) {
+#ifdef SP_SSL_DTLS
+  if (SSL_set_mtu(ssl, (long)mtu)) return 1;
+#endif
+  sp_ssl_note("SSL_set_mtu");
+  return 0;
+}
+
+/* Before connect or accept the socket has no SSL yet. Ask the linked
+   library to validate the value now, then apply it to the real SSL before
+   the first handshake step. A later assignment updates that SSL directly. */
+sp_int sp_ssl_set_mtu(sp_int h, sp_int mtu) {
+  ERR_clear_error();
+  if (h >= 0) {
+    sp_ssl_conn *c = sp_ssl_at(h);
+    return c && !c->in_handshake && sp_ssl_apply_mtu(c->ssl, mtu);
+  }
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_method(), 1);
+  if (!ctx) { sp_ssl_note("SSL_CTX_new"); return 0; }
+  SSL *ssl = SSL_new(ctx);
+  SSL_CTX_free(ctx);
+  if (!ssl) { sp_ssl_note("SSL_new"); return 0; }
+  int ok = sp_ssl_apply_mtu(ssl, mtu);
+  SSL_free(ssl);
+  return ok;
+}
+
 static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                         sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                        sp_int min, sp_int max, const char *alpn_protos, const char *tuning) {
+                        sp_int min, sp_int max, const char *alpn_protos, sp_int mtu, const char *tuning) {
   sp_ssl_errbuf[0] = 0;
 
-  SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+  int dtls = sp_ssl_dtls(tuning);
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_client_method(), dtls);
   if (!ctx) { sp_ssl_note("SSL_CTX_new"); return -1; }
-  if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return -1; }
+  if (!sp_ssl_bounds(ctx, min, max, dtls)) { SSL_CTX_free(ctx); return -1; }
   char *ca_file = NULL, *ca_path = NULL;
   if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return -1; }
   int own_ca = ca_file || ca_path;
@@ -333,8 +585,11 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
     }
     SSL_CTX_set_cert_verify_callback(ctx, sp_ssl_verify_chain, NULL);
   }
-  if (!SSL_set_fd(ssl, (int)fd)) {
-    sp_ssl_note("SSL_set_fd");
+  if (!sp_ssl_attach_io(ssl, fd)) {
+    SSL_free(ssl); SSL_CTX_free(ctx);
+    return -1;
+  }
+  if (mtu && !sp_ssl_apply_mtu(ssl, mtu)) {
     SSL_free(ssl); SSL_CTX_free(ctx);
     return -1;
   }
@@ -348,8 +603,7 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
   }
   sp_ssl_tab[i].ssl = ssl;
   sp_ssl_tab[i].ctx = ctx;
-  sp_ssl_tab[i].fd  = (int)fd;
-  sp_ssl_tab[i].nonblock = 0;
+  sp_ssl_set_transport(&sp_ssl_tab[i], fd);
   sp_ssl_tab[i].alpn_in = NULL;
   sp_ssl_tab[i].alpn_in_len = 0;
   sp_ssl_tab[i].alpn_selected_len = 0;
@@ -425,8 +679,8 @@ static void sp_ssl_io_want(sp_ssl_conn *c, int ret, const char *what) {
 
 sp_int sp_ssl_connect_nb(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                          sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                         sp_int min, sp_int max, const char *alpn_protos, const char *tuning) {
-  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max, alpn_protos, tuning);
+                         sp_int min, sp_int max, const char *alpn_protos, sp_int mtu, const char *tuning) {
+  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max, alpn_protos, mtu, tuning);
   if (i < 0) { sp_ssl_want_state = 4; return -1; }
   sp_ssl_conn *c = &sp_ssl_tab[i];
   sp_ssl_arm_nonblock(c);
@@ -510,6 +764,34 @@ sp_int sp_ssl_write_nb(sp_int h, const char *data, sp_int n) {
   if (sp_ssl_cb_leave(c)) return 0;
   if (w > 0) return w;
   sp_ssl_io_want(c, w, "SSL_write");
+  return 0;
+}
+
+/* A negative interval means no timer. Zero means the event is due now. */
+double sp_ssl_event_timeout(sp_int h) {
+#ifdef SP_SSL_DTLS
+  sp_ssl_conn *c = sp_ssl_at(h);
+  struct timeval tv;
+  int infinite;
+  if (!c || c->in_handshake || !SSL_get_event_timeout(c->ssl, &tv, &infinite))
+    sp_raise_cls("OpenSSL::SSL::SSLError", "SSL_get_event_timeout");
+  if (!infinite) return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+#endif
+  return -1.0;
+}
+
+sp_int sp_ssl_handle_events(sp_int h) {
+#ifdef SP_SSL_DTLS
+  sp_ssl_conn *c = sp_ssl_at(h);
+  ERR_clear_error();
+  if (c && !c->in_handshake) {
+    c->in_handshake++;
+    int ok = SSL_handle_events(c->ssl);
+    if (sp_ssl_cb_leave(c)) return 0;
+    if (ok) return 1;
+  }
+  sp_ssl_note("SSL_handle_events");
+#endif
   return 0;
 }
 
@@ -627,7 +909,11 @@ sp_int sp_ssl_close(sp_int h) {
     c->close_deferred = 1;
     return 0;
   }
-  if (!SSL_in_init(c->ssl)) SSL_shutdown(c->ssl);
+  if (!SSL_in_init(c->ssl)) {
+    c->in_handshake++;
+    SSL_shutdown(c->ssl);
+    if (sp_ssl_cb_leave(c)) return 0;
+  }
   SSL_free(c->ssl);
   SSL_CTX_free(c->ctx);
   sp_ssl_vacate(c);
@@ -698,27 +984,14 @@ static int sp_ssl_use_chain(SSL_CTX *ctx, const char *chain, const char *curve, 
 
 /* Answers the context, or NULL with the reason in sp_ssl_last_error. It asks
    for no client certificate; sp_ssl_accept_nb sets what verify_mode says. */
-static SSL_CTX *sp_ssl_server_ctx(const char *chain, const char *curve, const char *priv) {
-  SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+static SSL_CTX *sp_ssl_server_ctx(const char *chain, const char *curve, const char *priv, sp_int dtls) {
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_server_method(), dtls);
 
   if (!ctx) { sp_ssl_note("SSL_CTX_new"); return NULL; }
-  /* The client side's floor and mode, for the same reasons. */
-  SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
   SSL_CTX_set_mode(ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
   SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
   if (!sp_ssl_use_chain(ctx, chain, curve, priv)) { SSL_CTX_free(ctx); return NULL; }
   return ctx;
-}
-
-typedef struct {
-  void (*fn)(int64_t, int64_t);
-  int64_t token;
-  int64_t slot;
-} sp_ssl_alpn_call_arg;
-
-static void sp_ssl_alpn_call_trampoline(void *p) {
-  sp_ssl_alpn_call_arg *a = (sp_ssl_alpn_call_arg *)p;
-  a->fn(a->token, a->slot);
 }
 
 static int sp_ssl_alpn_select_cb(SSL *ssl,
@@ -733,8 +1006,8 @@ static int sp_ssl_alpn_select_cb(SSL *ssl,
   c->alpn_in_len = inlen;
   c->alpn_selected_len = 0;
   c->alpn_status = 1;
-  sp_ssl_alpn_call_arg call = { dispatcher, token, (int64_t)(c - sp_ssl_tab) };
-  int exited = sp_exc_call_guarded(sp_ssl_alpn_call_trampoline, &call, &c->alpn_exit);
+  sp_ssl_dispatch_arg call = { dispatcher, token, (int64_t)(c - sp_ssl_tab) };
+  int exited = sp_exc_call_guarded(sp_ssl_dispatch_trampoline, &call, &c->alpn_exit);
   c->alpn_in = NULL;
   c->alpn_in_len = 0;
   if (exited || c->close_deferred) return SSL_TLSEXT_ERR_ALERT_FATAL;
@@ -770,8 +1043,8 @@ static int sp_ssl_sni_cb(SSL *ssl, int *ad, void *arg) {
   if (!c || !dispatcher) return SSL_TLSEXT_ERR_ALERT_FATAL;
   c->sni_name = name;
   c->sni_status = 1;
-  sp_ssl_alpn_call_arg call = { dispatcher, token, (int64_t)(c - sp_ssl_tab) };
-  int exited = sp_exc_call_guarded(sp_ssl_alpn_call_trampoline, &call, &c->alpn_exit);
+  sp_ssl_dispatch_arg call = { dispatcher, token, (int64_t)(c - sp_ssl_tab) };
+  int exited = sp_exc_call_guarded(sp_ssl_dispatch_trampoline, &call, &c->alpn_exit);
   c->sni_name = NULL;
   if (exited || c->close_deferred) return SSL_TLSEXT_ERR_ALERT_FATAL;
   return c->sni_status == 0 ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_ALERT_FATAL;
@@ -780,9 +1053,10 @@ static int sp_ssl_sni_cb(SSL *ssl, int *ad, void *arg) {
 static SSL_CTX *sp_ssl_build_server_ctx(const char *chain, const char *curve, const char *priv,
                                         sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max,
                                         sp_int alpn_token, sp_int sni_token, const char *tuning) {
-  SSL_CTX *ctx = sp_ssl_server_ctx(chain, curve, priv);
+  int dtls = sp_ssl_dtls(tuning);
+  SSL_CTX *ctx = sp_ssl_server_ctx(chain, curve, priv, dtls);
   if (!ctx) return NULL;
-  if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return NULL; }
+  if (!sp_ssl_bounds(ctx, min, max, dtls)) { SSL_CTX_free(ctx); return NULL; }
   char *ca_file = NULL, *ca_path = NULL;
   if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return NULL; }
   SSL_CTX_set_verify(ctx, (int)verify, sp_ssl_verify_cb);
@@ -822,7 +1096,7 @@ sp_int sp_ssl_sni_switch(sp_int h, const char *chain, const char *curve, const c
 
 sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const char *priv,
                         sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max,
-                        sp_int alpn_token, sp_int sni_token, const char *tuning) {
+                        sp_int alpn_token, sp_int sni_token, sp_int mtu, const char *tuning) {
   SSL_CTX *ctx;
   SSL *ssl;
   int i;
@@ -832,8 +1106,11 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   if (!(ctx = sp_ssl_build_server_ctx(chain, curve, priv, verify, cert_store, min, max, alpn_token, sni_token, tuning))) return -1;
   if (!(ssl = SSL_new(ctx))) { sp_ssl_note("SSL_new"); SSL_CTX_free(ctx); return -1; }
   SSL_set_accept_state(ssl);
-  if (!SSL_set_fd(ssl, (int)fd)) {
-    sp_ssl_note("SSL_set_fd");
+  if (!sp_ssl_attach_io(ssl, fd)) {
+    SSL_free(ssl); SSL_CTX_free(ctx);
+    return -1;
+  }
+  if (mtu && !sp_ssl_apply_mtu(ssl, mtu)) {
     SSL_free(ssl); SSL_CTX_free(ctx);
     return -1;
   }
@@ -846,8 +1123,7 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   sp_ssl_conn *c = &sp_ssl_tab[i];
   c->ssl = ssl;
   c->ctx = ctx;
-  c->fd  = (int)fd;
-  c->nonblock = 0;
+  sp_ssl_set_transport(c, fd);
   c->alpn_in = NULL;
   c->alpn_in_len = 0;
   c->alpn_selected_len = 0;
@@ -871,7 +1147,7 @@ sp_int sp_ssl_server_check(const char *chain, const char *curve, const char *pri
   SSL_CTX *ctx;
 
   sp_ssl_errbuf[0] = 0;
-  if (!(ctx = sp_ssl_server_ctx(chain, curve, priv))) return 0;
+  if (!(ctx = sp_ssl_server_ctx(chain, curve, priv, 0))) return 0;
   SSL_CTX_free(ctx);
   return 1;
 }

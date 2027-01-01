@@ -1,0 +1,8 @@
+{port: 80, host: nil}
+{port: 80, host: nil}
+:cls
+1
+wrong number of arguments (given 0, expected 1)
+undefined method 'one' for an instance of OnlyClass
+[:class_a, :class_b]
+[:b]

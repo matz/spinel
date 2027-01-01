@@ -952,6 +952,7 @@ void comp_free(Compiler *c) {
   c->ver_ix_nb = 0; c->ver_ix_n = c->ver_init_ncls = 0;
   free(c->ver_pins); c->ver_pins = NULL; c->nver_pins = 0;
   free(c->ver_pin_bits); c->ver_pin_bits = NULL; c->ver_pin_bits_cap = 0;
+  free(c->presence_reads); c->presence_reads = NULL; c->npresence_reads = c->presence_reads_cap = 0;
   free(c->ver_cell_dropped); c->ver_cell_dropped = NULL; c->nver_cell_dropped = 0;
   free(c->top_self_marks); c->top_self_marks = NULL; c->top_self_stamp = 0;
   free(c->ver_vis_after); c->ver_vis_after = NULL; c->nver_vis_after = 0;
@@ -999,6 +1000,7 @@ void comp_free(Compiler *c) {
     free(sc->lidx);
     free_str_vec(sc->pnames, sc->nparams);
     free(sc->pdefault);
+    free(sc->entry_arms);
   }
   free(c->scopes);
   free(c->scope_super_facts);
@@ -4593,6 +4595,13 @@ int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   if (sp_streq(n, "!=")) {
     MethodLookup eq = { .def_class = -1 };
     if (call_target(c, id, cid, "==", 0, &eq) >= 0 && (ro < 0 || eq.def_class != ro)) return 0;
+    int nd = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    for (int i = 0; i < nd; i++) {
+      MethodLookup dl = { .def_class = -1 };
+      if (call_target(c, id, ds[i], "!=", CT_METHODS, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+      if (call_target(c, id, ds[i], "==", CT_OWN, &dl) >= 0 && (ro < 0 || dl.def_class != ro)) return 0;
+    }
   }
   /* Time's comparisons come from Comparable, which asks <=>: a Time
      subclass defining its own <=> answers them with it */
@@ -4996,6 +5005,28 @@ static int entry_origin_module(const Compiler *c, int e) {
   return om;
 }
 
+/* The visibility of the attribute `name` in the first of cid's ancestors by include to have it, the modules those
+   modules include among them: a later include comes before an earlier one (an attribute's: a module's method the class
+   holds no copy of, an include that added nothing for it, is no answer of the module's); -1 where none has it. The
+   module is stored in *at. */
+static int included_attr_vis(Compiler *c, int cid, const char *name, int depth, int *at) {
+  const ClassInfo *ci = &c->classes[cid];
+  for (int m = ci->nincluded_mods - 1; m >= 0; m--) {
+    int mci = ci->included_mods[m];
+    if (mci < 0 || mci >= c->nclasses) continue;
+    ClassInfo *mc_ = &c->classes[mci];
+    const char *base = NULL;
+    int has = comp_is_reader(mc_, name) || ((base = setter_base(name)) != NULL && comp_is_writer(mc_, base));
+    for (int i = 0; has && i < mc_->nvis; i++)
+      if (sp_streq(mc_->vis_names[i], name)) { *at = mci; return mc_->vis_kinds[i]; }
+    /* (one it declares nothing for is public, unless a module it includes gave it) */
+    int v = depth < c->nclasses && !comp_is_own_reader(mc_, name) ? included_attr_vis(c, mci, name, depth + 1, at) : -1;
+    if (v >= 0) return v;
+    if (has) { *at = mci; return SP_VIS_PUBLIC; }
+  }
+  return -1;
+}
+
 /* An alias is a method of its own: `alias pz z; private :pz` makes only pz
    private, and the alias carries the visibility its target had at the alias
    (register_method_visibility records it), so the alias's own name is looked
@@ -5037,20 +5068,8 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
        no method scope with an origin module: the visibility is the included
        module's own table's (#8201) */
     if (mi < 0) {
-      for (int cid = class_id, g = 0; v < 0 && cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
-        ClassInfo *ci = &c->classes[cid];
-        for (int m = 0; v < 0 && m < ci->nincluded_mods; m++) {
-          int mci = ci->included_mods[m];
-          if (mci < 0 || mci >= c->nclasses) continue;
-          ClassInfo *mc_ = &c->classes[mci];
-          /* (an attribute's: a module's method the class holds no copy of, an include that added nothing for it, is
-             no answer of the module's) */
-          const char *base = NULL;
-          if (!comp_is_reader(mc_, name) && !((base = setter_base(name)) != NULL && comp_is_writer(mc_, base))) continue;
-          for (int i = 0; i < mc_->nvis; i++)
-            if (sp_streq(mc_->vis_names[i], name)) { dc = mci; v = mc_->vis_kinds[i]; break; }
-        }
-      }
+      for (int cid = class_id, g = 0; v < 0 && cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++)
+        v = included_attr_vis(c, cid, name, 0, &dc);
     }
     int om = mi >= 0 && mi < c->nscopes ? c->scopes[mi].origin_module_ci : 0;
     /* (the entry over a module's versions, a def in a begin and one in its rescue: its copies name the module) */
@@ -5063,6 +5082,12 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
           const char *nm = pass ? name : alias;
           for (int i = 0; i < mi_ci->nvis; i++)
             if (sp_streq(mi_ci->vis_names[i], nm)) { dc = mci; v = mi_ci->vis_kinds[i]; break; }
+        }
+        /* (a method that module has from one it includes: what the inner module declares, which the copy there names) */
+        int imi = v < 0 && mci != class_id ? comp_method_in_chain(c, mci, name, NULL) : -1;
+        if (imi >= 0 && c->scopes[imi].origin_module_ci > 0 && c->scopes[imi].origin_module_ci != om) {
+          int idc = -1, iv = comp_method_vis_declared(c, mci, name, &idc);
+          if (iv != SP_VIS_PUBLIC) { v = iv; dc = idc; }
         }
       }
     }
@@ -7490,9 +7515,8 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
-/* Does an instance of class cid, or of one below it, answer the call `self.class`
-   at recv with a method `class` of the program's, or a reader? */
-static int own_class_method_below(Compiler *c, int recv, int cid) {
+/* See compiler.h */
+int comp_own_class_method_below(Compiler *c, int recv, int cid) {
   for (int k = 0; k < c->nclasses; k++)
     if ((k == cid || is_descendant(c, k, cid)) && call_answers(c, recv, k, "class", 0, NULL)) return 1;
   return 0;
@@ -7511,7 +7535,7 @@ int comp_self_class_root(Compiler *c, int recv) {
   const ClassInfo *ci = &c->classes[k];
   if (!ci->name || ci->is_singleton_of || ci->def_node < 0 || nt_kind(nt, ci->def_node) != NK_ClassNode ||
       is_builtin_class_name(ci->name) || is_builtin_exception_name(ci->name)) return -1;
-  return own_class_method_below(c, recv, k) ? -1 : k;
+  return comp_own_class_method_below(c, recv, k) ? -1 : k;
 }
 
 /* The class-method candidates of `name` among class `root` and those below
@@ -9956,7 +9980,16 @@ int self_class_static_ci(Compiler *c, int recv) {
   if (ie < 0 && s && s->is_cmethod) return -1;
   int cid = ie >= 0 ? ie : s ? s->class_id : -1;
   if (cid < 0 || comp_class_is_module(c, &c->classes[cid])) return -1;
-  return comp_class_is_leaf(c, cid) && !own_class_method_below(c, recv, cid) ? cid : -1;
+  return comp_class_is_leaf(c, cid) && !comp_own_class_method_below(c, recv, cid) ? cid : -1;
+}
+
+/* ...for a name looked up among that class's instance methods. In a class
+   method self is the class and `self.class` is Class, but in a block an
+   object runs (`new.instance_eval { self.class }`). */
+int self_class_of_instance_ci(Compiler *c, int recv) {
+  int k = self_class_static_ci(c, recv);
+  const Scope *s = k >= 0 ? comp_scope_of(c, recv) : NULL;
+  return s && s->is_cmethod && ie_class_of(c, nt_ref(c->nt, recv, "receiver")) < 0 ? -1 : k;
 }
 
 /* A `super` in a class's own `def self.allocate` that no class method
@@ -10042,7 +10075,7 @@ int self_class_base_ci(Compiler *c, int recv) {
   if (cid < 0 || cid >= c->nclasses || s->is_cmethod || comp_class_is_module(c, &c->classes[cid])) return -1;
   const char *rn = nt_str(nt, recv, "name");
   int rr = nt_ref(nt, recv, "receiver");
-  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !own_class_method_below(c, recv, cid) ? cid : -1;
+  return rn && sp_streq(rn, "class") && rr >= 0 && nt_kind(nt, rr) == NK_SelfNode && !comp_own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
 /* A Class-valued receiver that carries its class only at run time: a variable,

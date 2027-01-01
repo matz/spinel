@@ -2672,6 +2672,10 @@ int cplan_boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base)
    receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
    told), whose method_missing takes the refused call. */
 int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv);
+/* The version of class owner's protected method `name` that call id, made from a class above owner, may run ahead of,
+   where the method the call reaches until then is open to it: its number, with the cell that tells it in cell; 0 where
+   the protected one is there at the call, or no kept cell tells */
+int cplan_protected_from(Compiler *c, int id, int owner, const char *name, char cell[32]);
 /* The facts of the tree alone cplan_block_self_untold asks of its caller:
    takes, may the program define a method nm (or a method_missing);
    subclassed, may a class of the program's have the class whose class

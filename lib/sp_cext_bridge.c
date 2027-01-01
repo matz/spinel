@@ -1,8 +1,15 @@
 /* Opted-in compiler bridge. The retained recorder objects are linked again;
  * deterministic Init registrations bind the same zero-based function slots. */
 #ifdef SP_CEXT
+#if defined(__APPLE__) && !defined(_DARWIN_UNLIMITED_SELECT)
+#define _DARWIN_UNLIMITED_SELECT
+#endif
 #include "sp_cext.h"
 #include "sp_exc.h"
+#include "sp_sched.h"
+#include <poll.h>
+#include <sys/select.h>
+#include <errno.h>
 #include "sp_string.h"
 #include "sp_str.h"
 #include "sp_enum.h"
@@ -65,7 +72,8 @@ typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
 
-enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2 };
+extern sp_RbVal sp_poly_str_mod(sp_RbVal, sp_RbVal);
+enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2, CEXT_STR_FORMAT = -3 };
 
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
@@ -89,6 +97,8 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
         result = sp_box_int(sp_cext_object_to_int(receiver));
     } else if (kind == CEXT_HASH_GET) {
         result = sp_cext_hash_get(receiver, args[0]);
+    } else if (kind == CEXT_STR_FORMAT) {
+        result = sp_poly_str_mod(receiver, args[0]);
     } else if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
         if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ)
@@ -104,6 +114,100 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
 #endif
     return result;
 }
+
+extern void sp_sig_after_wait(void);
+extern void sp_fiber_fire_inject_if_pending(void);
+
+static double wait_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    return (double)now.tv_sec+(double)now.tv_nsec/1000000000.0;
+}
+/* poll(2) on macOS reports priority for ordinary pipe data and misses
+ * out-of-band data, so a priority wait uses select(2) there, on three sets
+ * its caller made: a signal may end the wait, so none are allocated in it. */
+#ifdef __APPLE__
+static size_t select_words(int fd) { return (size_t)fd/32+1; }
+#endif
+static int poll_one(struct pollfd *entry,int ms,int32_t *sets) {
+#ifdef __APPLE__
+    if(sets) {
+        static const short kinds[]={POLLIN,POLLOUT,POLLPRI};
+        size_t words=select_words(entry->fd),word=words-1;
+        int32_t bit=(int32_t)((uint32_t)1<<((unsigned)entry->fd%32));
+        memset(sets,0,3*words*sizeof(*sets));
+        for(int i=0;i<3;i++)if(entry->events&kinds[i])sets[(size_t)i*words+word]=bit;
+        struct timeval limit={ms/1000,ms%1000*1000};
+        int n=select(entry->fd+1,(fd_set *)sets,(fd_set *)(sets+words),(fd_set *)(sets+2*words),ms<0 ? NULL : &limit);
+        entry->revents=0;
+        if(n>0)for(int i=0;i<3;i++)if(sets[(size_t)i*words+word]&bit)entry->revents|=kinds[i];
+        return n;
+    }
+#else
+    (void)sets;
+#endif
+    return poll(entry,1,ms);
+}
+static int wait_one(int fd,int events,const struct timeval *timeout,int32_t *sets) {
+    struct pollfd entry={.fd=fd,.events=(short)events};
+    double deadline=timeout ? wait_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1;
+    for(;;) {
+        sp_sig_after_wait();
+        sp_fiber_fire_inject_if_pending();
+        int n=poll_one(&entry,0,sets);
+        if(n>0)break;
+        if(n<0 && errno!=EINTR)return -1;
+        double left=timeout ? deadline-wait_now() : -1;
+        if(timeout && left<=0)return 0;
+#ifdef SP_THREADS
+        /* The scheduler watches reads and writes, and a close can drop the registration without a wake. Recheck periodically. */
+        double slice=(events&~(POLLIN|POLLOUT)) ? 0.05 : 1.0;
+        if(left<0 || left>slice)left=slice;
+        if(events&(POLLIN|POLLOUT))sp_sched_wait_io_timeout(fd,(short)(events&(POLLIN|POLLOUT)),left);
+        else sp_sched_sleep(left);
+#else
+        int ms=left<0 ? -1 : left>86400 ? 86400000 : (int)(left*1000)+1;
+        n=SP_SIG_BLOCKING(poll_one(&entry,ms,sets));
+        if(n<0 && errno!=EINTR)return -1;
+#endif
+    }
+    if(entry.revents&POLLNVAL) { errno=EBADF;return -1; }
+    int ready=0;
+    if(entry.revents&(POLLIN|POLLRDNORM|POLLRDBAND|POLLHUP|POLLERR))ready|=POLLIN;
+    if(entry.revents&(POLLOUT|POLLWRNORM|POLLWRBAND|POLLERR))ready|=POLLOUT;
+#ifdef __APPLE__
+    /* (a closed reader hangs up the writer with POLLHUP alone) */
+    if(entry.revents&POLLHUP)ready|=events&POLLOUT;
+#endif
+    if(entry.revents&POLLPRI)ready|=POLLPRI;
+    return ready;
+}
+int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
+    if(fd<0) { errno=EBADF;return -1; }
+    if(timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000)) { errno=EINVAL;return -1; }
+    int32_t *sets=NULL;
+#ifdef __APPLE__
+    if(events&POLLPRI && !(sets=malloc(3*select_words(fd)*sizeof(*sets)))) { errno=ENOMEM;return -1; }
+#endif
+    unsigned depth=sp_cext_lock_suspend();
+    const int roots=sp_gc_nroots;
+    jmp_buf frame;
+    if(setjmp(frame)!=0) {
+        CextExit left=cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots=roots;
+        free(sets);
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    int result=wait_one(fd,events,timeout,sets);
+    int error=errno;
+    sp_exc_disarm(); free(sets); sp_cext_lock_resume(depth);
+    if(result<0)errno=error;
+    return result;
+}
+int rb_thread_wait_fd(int fd) { return rb_wait_for_single_fd(fd,POLLIN,NULL); }
+int rb_thread_fd_writable(int fd) { return rb_wait_for_single_fd(fd,POLLOUT,NULL); }
 
 static const char *class_name(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);
@@ -403,6 +507,11 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
 void **sp_cext_data_slot(VALUE value) { return &data_object(value)->cext_data; }
 void *sp_cext_data_ptr(VALUE value) { return *sp_cext_data_slot(value); }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
+/* Does v have the conversion method, a private one too? The stub answers as
+ * CRuby's rb_check_funcall looks (analyze_cext.c). */
+static int has_conversion(VALUE v,ID id) {
+    return RTEST(rb_funcall(v,rb_intern("__cext_respond_to?"),1,ID2SYM(id)));
+}
 /* CRuby's float_out_of_range */
 static void float_out_of_range(double d,const char *type) {
     char text[32];
@@ -413,18 +522,28 @@ static void float_out_of_range(double d,const char *type) {
 }
 int sp_cext_rational_to_int, sp_cext_complex_to_int;
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
+/* the class of a Rational or a Complex, NULL for any other value */
+static const char *numeric_name(sp_RbVal number) {
+    if(number.tag!=SP_TAG_OBJ)return NULL;
+    if(number.cls_id==SP_BUILTIN_COMPLEX)return "Complex";
+    return number.cls_id==SP_BUILTIN_RATIONAL || number.cls_id==SP_BUILTIN_BIG_RATIONAL ? "Rational" : NULL;
+}
+static int numeric_to_int_route(sp_RbVal number) {
+    if(!numeric_name(number))return SP_CEXT_TO_INT_NONE;
+    return number.cls_id==SP_BUILTIN_COMPLEX ? sp_cext_complex_to_int : sp_cext_rational_to_int;
+}
+static void refuse_to_int(sp_RbVal number) {
+    if(numeric_to_int_route(number)==SP_CEXT_TO_INT_REFUSED)
+        rb_raise(rb_eNotImpError,"converting a %s is supported only where the program's to_int is a def in the class's body",numeric_name(number));
+}
 /* a Rational or a Complex as its to_int answers, the program's own where it defines one; any other value as it is */
 static sp_RbVal integer_part(VALUE value) {
     sp_RbVal number=sp_cext_rbval(value);
-    if(number.tag!=SP_TAG_OBJ)return number;
-    int complex=number.cls_id==SP_BUILTIN_COMPLEX;
-    if(!complex && number.cls_id!=SP_BUILTIN_RATIONAL && number.cls_id!=SP_BUILTIN_BIG_RATIONAL)return number;
-    const char *name=complex ? "Complex" : "Rational";
-    int route=complex ? sp_cext_complex_to_int : sp_cext_rational_to_int;
+    int route=numeric_to_int_route(number);
     if(route==SP_CEXT_TO_INT_BUILTIN)return sp_cext_integer_part(number);
     if(route==SP_CEXT_TO_INT_NONE)return number;
-    if(route==SP_CEXT_TO_INT_REFUSED)
-        rb_raise(rb_eNotImpError,"converting a %s is supported only where the program's to_int is a def in the class's body",name);
+    const char *name=numeric_name(number);
+    refuse_to_int(number);
     VALUE converted=dispatch(0,"to_int",value,0,NULL,NULL);
     number=sp_cext_rbval(converted);
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)
@@ -449,6 +568,27 @@ sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     return copy;
 }
 size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
+static VALUE implicit_integer(VALUE v,int strict) {
+    if(FIXNUM_P(v) || RB_TYPE_P(v,T_BIGNUM))return v;
+    sp_RbVal value=sp_cext_rbval(v);
+    if(value.tag==SP_TAG_FLT || numeric_to_int_route(value)==SP_CEXT_TO_INT_BUILTIN)
+        return sp_cext_value(sp_cext_integer_part(value));
+    refuse_to_int(value);
+    /* (a Rational or a Complex whose to_int the program undefines has none) */
+    int undefined=numeric_name(value) && numeric_to_int_route(value)==SP_CEXT_TO_INT_NONE;
+    if(!undefined && has_conversion(v,rb_intern("to_int"))) {
+        VALUE n=rb_funcall(v,rb_intern("to_int"),0);
+        if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
+        if(!strict)return Qnil;
+        const char *name=rb_obj_classname(v);
+        rb_raise(rb_eTypeError,"can't convert %s to Integer (%s#to_int gives %s)",name,name,rb_obj_classname(n));
+    }
+    if(!strict)return Qnil;
+    const char *name=v==Qnil ? "nil" : v==Qtrue ? "true" : v==Qfalse ? "false" : rb_obj_classname(v);
+    rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",name);
+}
+VALUE rb_to_int(VALUE v) { return implicit_integer(v,1); }
+VALUE rb_check_to_int(VALUE v) { return implicit_integer(v,0); }
 /* NUM2LONG and NUM2INT answer as CRuby's rb_num2long / rb_num2int, with the
  * same messages; an object of the program converts through its to_int. */
 long rb_num2long(VALUE value) {
@@ -1027,6 +1167,12 @@ VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
 VALUE rb_sym2str(VALUE symbol) {
     if(!SYMBOL_P(symbol))rb_raise(rb_eTypeError,"expected a Symbol");
     return sp_cext_value(sp_cext_sym2str((sp_sym)SYM2ID(symbol)));
+}
+VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
+    VALUE args = rb_ary_new_from_values(argc, argv);
+    fmt = rb_str_to_str(fmt);
+    sp_RbVal values = sp_cext_rbval(args);
+    return sp_cext_value(call_ruby_unlocked(CEXT_STR_FORMAT, NULL, sp_cext_rbval(fmt), 1, &values, NULL, NULL));
 }
 VALUE rb_str_plus(VALUE a,VALUE b) { return sp_cext_value(sp_cext_str_plus(sp_cext_rbval(a),sp_cext_rbval(b))); }
 int rb_str_cmp(VALUE a,VALUE b) { return sp_str_cmp_bytes(RSTRING_PTR(a),RSTRING_PTR(b)); }
@@ -2340,6 +2486,10 @@ static VALUE constant_get(VALUE receiver, ID id, int inherit) {
 VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
+static VALUE protected_eval(VALUE code) { return rb_eval_string((const char *)code); }
+VALUE rb_eval_string_protect(const char *code, int *state) {
+    return rb_protect(protected_eval, (VALUE)code, state);
+}
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");
     if (len > 0 && !s) rb_raise(rb_eArgError, "missing symbol name");

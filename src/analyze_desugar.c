@@ -41562,6 +41562,28 @@ static int cdef_alias_before_cond(Compiler *c, const NodeTable *nt, const CondDe
   return 1;
 }
 static int vwa_taken(const NodeTable *nt, const char *w, int *taken);
+/* A predicate runs before the alias takes its snapshot. The load
+   record is not built yet, so only follow a single, unambiguous def
+   that cannot hand control to another method of the program. */
+static NtWalkAction cdef_predicate_indirect(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return NT_WALK_STOP;
+  if (k != NK_CallNode) return NT_WALK_CONTINUE;
+  const char *nm = nt_str(nt, id, "name");
+  return is_method_name_reflection(nm) || is_proc_invoke(nm) || is_code_eval_name(nm) ||
+         is_eval_exec_family(nm) || an_user_method_kinds(ud, nm) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int cdef_alias_predicate_leaf(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), name)) continue;
+    int body = nt_ref(nt, d, "body");
+    return !def_shape(nt, d) && cdef_lone_alone(nt, name, d) && !cdef_changes_methods(nt, body) &&
+           !nt_walk_preorder(nt, body, cdef_predicate_indirect, c);
+  }
+  return 0;
+}
 enum { CDEF_ALIAS_MAY_REBIND = -3 };
 /* A plain alias immediately after its source snapshots that def.
    A conditional alias in the next statement sees the same body.
@@ -41598,21 +41620,21 @@ static int cdef_alias_chain_source(Compiler *c, const NodeTable *nt, const CondD
     if (*hooks) return -2;
     NT_FOREACH_KIND(nt, NK_CallNode, q) {
       const char *nm = nt_str(nt, q, "name");
-      /* The predicate runs before the alias snapshots its source.
-         A call into the program could rebind it outside this subtree. */
-      if ((is_send_family(nm) || an_user_method_kinds(c, nm)) && nt_subtree_contains(nt, pred, q))
+      int send = is_send_family(nm);
+      if ((send || an_user_method_kinds(c, nm)) && nt_subtree_contains(nt, pred, q) &&
+          (send || !cdef_alias_predicate_leaf(c, nm)))
         return CDEF_ALIAS_MAY_REBIND;
       /* Leave visible argument-bearing calls on their existing path.
          Other groups and inherited fallbacks can have different arities. */
       if (sp_streq(nm, dest) && nt_ref(nt, q, "arguments") >= 0) return -2;
-      if (is_send_family(nm)) {
+      if (send) {
         int ac = 0;
         const int *av = nt_call_args(nt, q, &ac);
         const char *to = ac ? cdef_lit(nt, av[0]) : NULL;
         if (!to || (ac > 1 && (sp_streq(to, dest) || is_send_family(to)))) return -2;
       }
       if (is_prepend_name(nm) || is_method_object_maker(nm) || cdef_untracked_method_list(nm) ||
-          (is_send_family(nm) && nt_subtree_contains(nt, src->def, q))) return -2;
+          (send && nt_subtree_contains(nt, src->def, q))) return -2;
     }
     return src->def;
   }
@@ -41650,8 +41672,13 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
         d = !grouped && v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && an_node_dropped(c, v[i].cls)
               ? cdef_alias_chain_source(c, nt, v, j, jod, &v[i], nn, &hooks) : -2;
         if (d == CDEF_ALIAS_MAY_REBIND) {
-          /* Leaving the alias unlowered loses it even if the branch runs. */
-          cdef_refuse(nt, a, "cond_alias_rebind");
+          /* The predicate still runs, including its side effects. Only
+             taking the branch needs the snapshot we cannot prove. */
+          int fail = cvb_raise(c, "NotImplementedError",
+                               "spinel: a conditional alias whose predicate may rebind the source method is not supported");
+          nt_copy_loc(nt, fail, a);
+          nt_arr_replace(nt, v[i].st, "body", 0, fail);
+          nt_node_reset_keep_loc(nt, a, "NilNode");
           made = 1;
           d = -2;
         }

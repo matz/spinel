@@ -35608,6 +35608,23 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
   if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_call_arity(name, &a))) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
 }
+/* The name a reopened builtin class's entry calls, with the caller's block, in its else arm where no version has run
+   and a block was given (ver_named_else): one the builtin's block forms of the poly surface drive as a proc
+   (poly_blk_prearm_name), with no argument; Array's `index` as find_index, the rename bec_prepare_call gives a
+   written call (where the program's own index answers, the entry has a version arm for it and does not reach here). NULL for none: the entry then takes no block for the builtin, as before. */
+static const char *ver_core_block_name(Compiler *c, int cls, const char *name, int ar) {
+  if (cls < 0 || !name || ar != 0 || !c->classes[cls].is_builtin_const) return NULL;
+  const char *root = cu_instance_root(c, cls);
+  const char *nm = root && sp_streq(root, "Array") && sp_streq(name, "index") ? "find_index" : name;
+  /* (not a Hash's form that changes the Hash in place, delete_if or transform_values!: the boxed call with a block
+     raises NoMethodError for some and answers nil for others, so the entry keeps the call without the block) */
+  if (root && sp_streq(root, "Hash")) {
+    const IterRow *ir = iter_row(BOP_ANY_HASH, nm, 0, 0);
+    int walk = ir && (ir->op == ITER_OP_EACH || ir->op == ITER_OP_EACH_PAIR || ir->op == ITER_OP_EACH_KEY || ir->op == ITER_OP_EACH_VALUE);
+    if (ir && (ir->answer == IA_BLOCKVALS_INPLACE || (ir->answer == IA_RECV && !walk))) return NULL;
+  }
+  return poly_blk_prearm_name(nm) ? nm : NULL;
+}
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
    one of Object's own public methods every object answers (builtin_object_method_known), taking ar arguments by its
    facts, that a super from the class's method reaches as the call on self (cplan_object_self_path, BSP_OBJECT)?
@@ -38436,9 +38453,18 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       nt_node_set_str(nt, given, "name", "__condb");
       return disp_choose(nt, given, arm[1], arm[0]);
     }
+    /* (on the reopened builtin class itself, given the entry's block: the builtin's call with that block, where one
+       was given, as a written call with a block binds it (ver_core_block_name); the call below, with none, where
+       none was) */
+    int core_blk = -1;
+    const char *core_nm = own && w->blk && !sg ? ver_core_block_name(c, cls, name, ar) : NULL;
+    if (core_nm) {
+      core_blk = disp_self_call(nt, core_nm, ar, 1);
+      nt_mark_builtin_call(nt, core_blk);
+    }
     int rec_aref = sg && is_aref_name(name) && elab_record_cmethod(c, w->cls, name);
     int call = rec_aref ? disp_forward_call(nt, "new", w->ar, w->blk)
-               : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
+               : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, core_blk >= 0 ? 0 : w->blk)
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
     if (core_new) {
@@ -38473,7 +38499,11 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       }
     }
     ver_pin(c, call, CT_PIN_BUILTIN, 0);
-    return bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
+    int res = bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
+    if (core_blk < 0) return res;
+    int given = nt_new_node(nt, "LocalVariableReadNode");
+    nt_node_set_str(nt, given, "name", "__condb");
+    return disp_choose(nt, given, core_blk, res);
   }
   case VK_IVAR: {
     const char *iv = NULL;
@@ -38871,6 +38901,8 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   /* (a class over Array, Hash or String: any of the builtin's that reads its block) */
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && !c->classes[cls].is_builtin_const && ver_builtin_instance_answers(c, cls, name, ar))
     return !builtin_name_ignores_block(name);
+  /* (...and the reopened builtin class itself, for a block form the builtin's call serves: ver_core_block_name) */
+  if (els == VK_BUILTIN && !sg && ver_core_block_name(c, cls, name, ar) && ver_builtin_instance_answers(c, cls, name, ar)) return 1;
   /* (a held method_missing's super is a call of its entry, which takes the block as a proc: ver_super_held) */
   if (els == VK_SUPER && (t = ver_super_held(c, sg, name, last)) >= 0) return c->scopes[t].blk_param || c->scopes[t].yields ? 1 : 0;
   if (els == VK_SUPER) t = ver_behind_target(c, -1, sg, name, last);

@@ -1352,6 +1352,13 @@ int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
 int desugar_own_allocate_super(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
+int desugar_outside_removals(Compiler *c);
+int desugar_outside_defs(Compiler *c);
+void odf_deepen(NodeTable *nt, int node, int lv);   /* node, moved into a block: the locals of a scope lv or more levels out of it stand one deeper */
+int desugar_class_eval_mixed(Compiler *c);
+int desugar_clone_rest(Compiler *c);
+int desugar_removals_over_enumerable(Compiler *c);
+int desugar_own_vis_word_defs(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
 char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
@@ -2074,6 +2081,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop);
 int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it was before the shaping, once the hop is unwrapped */
 int sym_proc_poly_pair_view(Compiler *c, int id);
 int desugar_to_h_block(Compiler *c);
+int to_h_block_walked(const NodeTable *nt, int id);
 int desugar_ffi_library_functions(Compiler *c);
 int desugar_native_func_defs(Compiler *c);
 int comp_ffi_library_module(const NodeTable *nt, const char *mn);

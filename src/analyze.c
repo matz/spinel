@@ -6048,8 +6048,8 @@ static int te_size_block(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac >= 2 ? av[ac - 1] : -1;
 }
-/* `to_enum(:m) { size }` on self (or with no receiver): the block, which
-   takes no parameter, becomes the call's last argument `lambda { size }`,
+/* `to_enum(:m) { size }`, `to_enum { size }` or `to_enum(__method__) { size }`
+   on self (or with no receiver): the block, which takes no parameter, becomes the call's last argument `lambda { size }`,
    marked te_size, before any scope is built, so it is a closure of the
    method it is written in, which captures self and its locals. A block
    with parameters, which CRuby hands the call's arguments, stays, and is
@@ -6070,9 +6070,14 @@ static int desugar_to_enum_size_blocks(Compiler *c) {
       if (nt_ref(nt, bp, "parameters") >= 0 || ln > 0) continue;
     }
     int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
-    if (ac < 1 || nt_kind(nt, av0[0]) != NK_SymbolNode) continue;
-    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
+    if (ac > 0 && nt_kind(nt, av0[0]) != NK_SymbolNode && !te_method_name_read(nt, av0[0])) continue;
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 2));
     for (int j = 0; j < ac; j++) av[j] = av0[j];
+    /* (with no name it is each's) */
+    if (ac == 0) {
+      av[ac++] = ast_sym(nt, "each");
+      nt_node_set_int(nt, id, "te_each_made", 1);
+    }
     int plain = 1;
     for (int j = 1; j < ac && plain; j++) plain = !nt_is_nonpos_arg_kind(nt_kind(nt, av[j]));
     if (!plain) { free(av); continue; }
@@ -16214,6 +16219,8 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
        NoMethodError, where Set.new said "value must be enumerable") */
     if (ty_object_class(rt) >= 0 && !comp_enum_behind(c, ty_object_class(rt))) return 0;
   }
+  /* (nor have these) */
+  if (rt == TY_TIME || rt == TY_MATCHDATA || rt == TY_EXCEPTION || rt == TY_PROC || rt == TY_METHOD || rt == TY_CLASS || rt == TY_REGEX) return 0;
   /* an Array goes in as it is: CRuby's to_set walks it with each,
      and a program's own Array#to_a (`def to_a = map(&:to_s)`) is no
      step of it (the set package walks one so too) */
@@ -19625,6 +19632,7 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (rt == TY_POLY && !chain_is_lazy_valued(c, recv) && (((blk >= 0 || enum_stream_asks(enum_stream_kind(nm, demr_call_argc(nt, id), 0))) && enum_stream_split(c, id, &ctx)) ||
                           enum_root_split(c, id, &ctx))) { changed = 1; continue; }
     if (rt == TY_POLY && blk >= 0 && sym_proc_poly_pair_view(c, id)) changed = 1;
+    if (rt == TY_ENUMERATOR && to_h_block_walked(nt, id)) continue;   /* (walked as its block runs: desugar_to_h_block) */
     if (rt == TY_ENUMERATOR && demr_desugar_enumerator(c, nt, id, nm, recv, rk, blk, rt, &changed)) continue;
     if (ctx.has_any_e2a && is_zip) changed |= demr_desugar_zip_args(c, nt, id, nm, qn, rt, &ctx);
     /* (a Range of other ends has no guard for an #each that may not have run) */
@@ -21242,9 +21250,15 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   return 1;
 }
 
+/* Does the program reopen Array (or Hash), t's class, with an #each? */
+static int core_each_reopened(Compiler *c, TyKind t) {
+  int core = ty_is_array(t) ? CORE_ARRAY : ty_is_hash(t) ? CORE_HASH : -1, k = core >= 0 ? comp_core_class(c, core) : -1;
+  return k >= 0 && call_target(c, -1, k, "each", CT_METHODS, NULL) >= 0;
+}
 /* Has the program a class of its own that answers an each a `for` over a
    boxed value may call, by its instances or itself? */
 static int for_poly_may_be_user_each(Compiler *c, int id) {
+  if (core_each_reopened(c, TY_POLY_ARRAY) || core_each_reopened(c, TY_POLY_POLY_HASH)) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ki = &c->classes[k];
     if (!ki->name || ki->is_native_class || k == c->toplevel_class) continue;
@@ -21253,6 +21267,19 @@ static int for_poly_may_be_user_each(Compiler *c, int id) {
     if (call_target(c, id, k, "each", CT_METHODS, NULL) >= 0) return 1;
   }
   return 0;
+}
+/* The type of the collection a `for` walks. It is marked to be read as the Array or Hash an instance of a subclass of one
+   is (ary_operand): one whose class has an #each of the program's is the instance, and the loop that each's block. */
+static TyKind for_collection_type(Compiler *c, int coll) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  TyKind rt = infer_type(c, coll);
+  long long op = nt_int(nt, coll, "ary_operand", 0);
+  if (!op || ty_is_object(rt)) return rt;
+  nt_node_set_int(nt, coll, "ary_operand", 0);
+  TyKind t = infer_uncached(c, coll);
+  if (ty_is_object(t) && an_builtin_sub_each(c, ty_object_class(t))) return t;
+  nt_node_set_int(nt, coll, "ary_operand", op);
+  return rt;
 }
 static int desugar_for_enumerable(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -21264,7 +21291,11 @@ static int desugar_for_enumerable(Compiler *c) {
     if (ck == NK_CallNode && nt_str(nt, coll, "name") &&
         (nt_name_is(nt, coll, SYM_U_ENUM_TO_A) ||
          sp_streq(nt_str(nt, coll, "name"), "__enum_to_a_raw"))) continue;  /* idempotent */
-    TyKind rt = infer_type(c, coll);
+    TyKind rt = for_collection_type(c, coll);
+    if (core_each_reopened(c, rt)) {   /* (an Array or a Hash whose #each the program reopened) */
+      if (for_each_block(c, id, coll, -1)) changed = 1;
+      continue;
+    }
     /* (a boxed collection an instance of the program's class with an each may
        be: the loop is that each's block, whatever the value is, as CRuby's
        `for` calls each; the collected walk reads a builtin's items only) */
@@ -21736,8 +21767,10 @@ static int te_restore_size_block(Compiler *c, int id) {
   int args = nt_ref(nt, id, "arguments");
   if (args >= 0) {
     int *av = sp_xmalloc(sizeof(int) * (size_t)(ac - 1));
-    for (int j = 0; j < ac - 1; j++) av[j] = av0[j];
-    nt_node_set_arr(nt, args, "arguments", av, ac - 1);
+    /* (the name the program did not write goes too) */
+    int keep = nt_int(nt, id, "te_each_made", 0) ? 0 : ac - 1;
+    for (int j = 0; j < keep; j++) av[j] = av0[j];
+    nt_node_set_arr(nt, args, "arguments", av, keep);
     free(av);
   }
   nt_node_set_ref(nt, szb, "block", -1);
@@ -21774,6 +21807,7 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   if (is_sz) {
     nt_node_set_int(nt, own, "te_size", 1);
     nt_node_set_int(nt, kernel, "te_size", 1);
+    nt_node_set_int(nt, own, "te_each_made", nt_int(nt, id, "te_each_made", 0));
     nt_node_set_int(nt, id, "te_size", 0);
   }
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, kernel, 1);
@@ -31137,27 +31171,17 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
    are left to Class#new's own splice.) */
 static int arysub_cnew_kept(Compiler *c, int k) {
   int nd = 0;
-  comp_descendants(c, k, &nd);
-  return nd > 0 || cplan_hook_target(c, -1, k, "initialize", NULL) >= 0 ||
-         call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = -1; i < nd; i++) {
+    int t = i < 0 ? k : ds[i];
+    if (cplan_hook_target(c, -1, t, "initialize", NULL) >= 0 || call_target(c, -1, t, "allocate", CT_CMETHOD, NULL) >= 0) return 1;
+  }
+  return 0;
 }
 /* Whether a call with a block may reach class k's `new` (or a
    descendant's): a super with no block of its own passes that block on.
    Only a `new` on a constant naming another class, a builtin's, or a bare
    `new` in another class's class method is known not to. */
-/* Whether argument list args passes a `**` splat. */
-static int arysub_args_kwsplat(const NodeTable *nt, int args) {
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++) {
-    if (nt_kind(nt, av[i]) == NK_AssocSplatNode) return 1;
-    if (nt_kind(nt, av[i]) != NK_KeywordHashNode) continue;
-    int en = 0;
-    const int *ev = nt_arr(nt, av[i], "elements", &en);
-    for (int j = 0; j < en; j++) if (nt_kind(nt, ev[j]) == NK_AssocSplatNode) return 1;
-  }
-  return 0;
-}
 static int arysub_new_gets_block(Compiler *c, int k) {
   static const char *const other[] = { "Array", "Hash", "String", "Struct", "Class", "Module",
     "Thread", "Proc", "Enumerator", "Fiber", "Data", "Set", "Mutex", "Queue", "Ractor", NULL };
@@ -31298,8 +31322,12 @@ static int kfn_kwless_args(Compiler *c, int id, int args, const char **k) {
    was given (resolve_forwarded_block). `super(&nil)` passes none. */
 static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, int init, int args, int blk, int kfn, int own_block_only) {
   const NodeTable *nt = c->nt;
-  /* (a `**` splat among the arguments is left to Class#new) */
-  if (init == 2 && arysub_args_kwsplat(nt, args)) return;
+  /* (`super(**k)` with nothing ahead: Array.new reads an empty one as its argument) */
+  if (init == 2 && args >= 0 && comp_ary_is_array_proper(c, s->class_id)) {
+    int an = 0;
+    const int *av = nt_arr(nt, args, "arguments", &an);
+    if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) return;
+  }
   /* (a block of its own in a self.new that a block may reach as well is
      left to Class#new) */
   if (init == 2 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && arysub_new_gets_block(c, s->class_id)) return;
@@ -31353,9 +31381,16 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   }
   /* In self.new, a split on block_given? would make the method a yielding
      one, which a call through a class value cannot reach: with no block
-     to pass on it passes none, and else it is left to Class#new. */
+     to pass on it passes none, a parameter that names it is passed, and
+     else it is left to Class#new. */
   if (init == 2) {
-    if (!arysub_new_gets_block(c, s->class_id)) arysub_super_into(c, id, id, mname, init, args, -1, kfn);
+    int with = -1;
+    if (arysub_new_gets_block(c, s->class_id)) {
+      int rd = s->blk_param && s->blk_param[0] ? zsuper_read(c, id, s->blk_param) : -1;
+      if (rd < 0 || (with = arysub_node(c, "BlockArgumentNode", id)) < 0) return;
+      nt_node_set_ref((NodeTable *)nt, with, "expression", rd);
+    }
+    arysub_super_into(c, id, id, mname, init, args, with, kfn);
     return;
   }
   /* A super with no block of its own passes the method's: `&blk` names it,
@@ -31432,6 +31467,56 @@ static void rewrite_time_maker_super(Compiler *c, int id, Scope *s) {
   arysub_set_call(c, id, alloc, "__sp_time_set", arysub_args(c, id, &made, 1), -1);
   nt_mark_builtin_call((NodeTable *)nt, id);
 }
+/* What `X[args]` of an Array or (hash) a Hash subclass puts in the instance it makes, for node `id`: `[args]`, or the
+   Hash `Hash[args]` builds */
+static int arysub_brackets_src(Compiler *c, int id, int hash, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!hash) {
+    int an = 0, src = arysub_node(c, "ArrayNode", id);
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (src >= 0) nt_node_set_arr(nt, src, "elements", av, an);
+    return src;
+  }
+  /* Hash[...] made into the pairs' to_h, as the early pass does to a
+     written one: Hash has no `[]` of its own at run time */
+  int src = arysub_builtin_call(c, id, "Hash", "[]", args, -1);
+  if (src >= 0 && hash_brackets_desugar(c, src, 1) && nt_name_is(nt, src, SYM_TO_H)) {
+    /* one argument: H's own Hash of its pairs, not the argument itself
+       nor its default, and not through a to_h of the program's */
+    nt_mark_builtin_call(nt, src);
+    int empty = arysub_node(c, "HashNode", id);
+    int merged = empty >= 0 ? arysub_new_call(c, id, empty, "merge", arysub_args(c, id, &src, 1), -1) : -1;
+    if (merged >= 0) nt_mark_builtin_call(nt, merged);
+    src = merged;
+  }
+  return src;
+}
+/* `super` in an Array or a Hash subclass's own `def self.[]`: what `X[...]` is for a class without one
+   (rewrite_array_subclass_new), made of the receiving class */
+static void rewrite_brackets_super(Compiler *c, int id, Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (s->is_extend_copy || s->def_node < 0 || c->node_cbody[s->def_node] != s->class_id || comp_super_shadow(c, s) ||
+      super_is_asked_defined(c, id)) return;
+  int p = c->classes[s->class_id].parent, ro = comp_arysub_reopen(c, s->class_id), blk = nt_ref(nt, id, "block");
+  if ((p >= 0 && call_target(c, id, p, "[]", CT_CMETHOD, NULL) >= 0) || (ro >= 0 && call_target(c, id, ro, "[]", CT_CMETHOD, NULL) >= 0)) return;
+  /* (neither takes a block: one only named is dropped) */
+  int be = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (be >= 0 && nt_kind(nt, be) != NK_LocalVariableReadNode) return;
+  int na = 0, zs = nt_kind(nt, id) == NK_ForwardingSuperNode;
+  const int *av = zs ? NULL : nt_call_args(nt, id, &na);
+  if (na > 0 && nt_argv_has(nt, av, na, NT_ARG_FORWARDING)) return;
+  int args = zs ? super_zsuper_args(c, id, s, NULL, 1) : nt_ref(nt, id, "arguments");
+  int self = zs && args < 0 ? -1 : arysub_node(c, "SelfNode", id);
+  if (self < 0) return;
+  int alloc = arysub_new_call(c, id, self, "allocate", -1, -1);
+  int hash = comp_ary_is_hash(c, s->class_id);
+  if (args >= 0) nt_arr(nt, args, "arguments", &na);
+  if (!na) { arysub_set_call(c, id, self, "allocate", -1, -1); return; }
+  int src = arysub_brackets_src(c, id, hash, args);
+  if (alloc < 0 || src < 0) return;
+  arysub_set_call(c, id, alloc, "replace", arysub_args(c, id, &src, 1), -1);
+  nt_mark_builtin_call((NodeTable *)nt, id);
+}
 static void rewrite_array_subclass_super(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, id);
@@ -31445,6 +31530,10 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
        instance of the class */
     if (is_time_ctor_name(s->name) && comp_ary_is_time(c, s->class_id)) {
       rewrite_time_maker_super(c, id, s);
+      return;
+    }
+    if (sp_streq(s->name, "[]") && (comp_ary_is_array_proper(c, s->class_id) || comp_ary_is_hash(c, s->class_id))) {
+      rewrite_brackets_super(c, id, s);
       return;
     }
     /* (only the class's own: not a copy a module's extend, include or
@@ -32119,25 +32208,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   int alloc = arysub_new_call(c, id, recv, "allocate", -1, -1);
   int src = -1;
   int hash = comp_ary_is_hash(c, k);
-  if (brackets && hash) {
-    /* Hash[...] made into the pairs' to_h, as the early pass does to a
-       written one: Hash has no `[]` of its own at run time */
-    src = arysub_builtin_call(c, id, "Hash", "[]", args, -1);
-    if (src >= 0 && hash_brackets_desugar(c, src, 1) && nt_name_is(nt, src, SYM_TO_H)) {
-      /* one argument: H's own Hash of its pairs, not the argument itself
-         nor its default, and not through a to_h of the program's */
-      nt_mark_builtin_call((NodeTable *)nt, src);
-      int empty = arysub_node(c, "HashNode", id);
-      int merged = empty >= 0 ? arysub_new_call(c, id, empty, "merge", arysub_args(c, id, &src, 1), -1) : -1;
-      if (merged >= 0) nt_mark_builtin_call((NodeTable *)nt, merged);
-      src = merged;
-    }
-  }
-  else if (brackets) {
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    src = arysub_node(c, "ArrayNode", id);
-    if (src >= 0) nt_node_set_arr((NodeTable *)nt, src, "elements", av, an);
-  }
+  if (brackets) src = arysub_brackets_src(c, id, hash, args);
   else src = arysub_builtin_call(c, id, core_class_name(comp_arysub_builtin(c, k)), tim ? nm : "new", args, blk);
   if (alloc < 0 || src < 0) return;
   arysub_set_call(c, id, alloc, tim ? "__sp_time_set" : rng ? "__sp_range_set" : "replace", arysub_args(c, id, &src, 1), -1);
@@ -32618,7 +32689,7 @@ static void rewrite_array_subclass_calls(Compiler *c) {
         nt_ref(nt, id, "block") < 0)
       opnd = nt_ref(nt, id, "receiver");
     if (opnd >= 0 && nt_kind(nt, opnd) != NK_ArrayNode)
-      nt_node_set_int((NodeTable *)nt, opnd, "ary_operand", 1);
+      nt_node_set_int((NodeTable *)nt, opnd, "ary_operand", k == NK_SplatNode ? 4 : 1);   /* (4: by a to_a of its own first) */
     /* ... and the argument of `Array.new(x)`, which copies an Array x even with a block (3:
        an Array subclass instance only; a Hash or String one is a size).
        Only self, a plain read or a call with no block: the view of a value an
@@ -33060,6 +33131,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
+  AN_STEP_V("desugar_own_vis_word_defs", desugar_own_vis_word_defs(c));   /* private def x = 1, private a method of the program's -> def x = 1; private :x */
   AN_STEP_V("desugar_core_body_calls", desugar_core_body_calls(c));   /* class Integer; hi 1; end, hi a def of Module's or Object's own -> Integer.hi 1 */
   AN_STEP_V("desugar_own_allocate_super", desugar_own_allocate_super(c));   /* def self.allocate(*a) = super -> (a.size == 0 ? super() : raise ArgumentError) */
   AN_STEP_V("desugar_own_class_eval", desugar_own_class_eval(c));   /* K.class_eval { }, K with a def self.class_eval -> K.__spinel_own_class_eval { } */
@@ -33107,6 +33179,8 @@ static void an_phase_desugar_register(Compiler *c) {
   if (AN_STEP("desugar_vis_word_args", desugar_vis_word_args(c)))   /* class K; private (nil; :m) / n = :m; private n -> private :m */
     AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* (the words it writes under a case) */
   AN_STEP_V("desugar_module_method_vis_words", desugar_module_method_vis_words(c));   /* module H; def hide = private(:b) -> private("b".to_sym) */
+  AN_STEP_V("desugar_outside_defs", desugar_outside_defs(c));   /* K.define_method(:m) { } -> K.class_eval { define_method(:m) { } } */
+  AN_STEP_V("desugar_class_eval_mixed", desugar_class_eval_mixed(c));   /* K.class_eval { def a = 1; attr_reader :c }, in a class body -> one class_eval each */
   AN_STEP_V("desugar_class_eval_guard_jump", desugar_class_eval_guard_jump(c));   /* class_eval do next if c; def a end -> unless c; def a end */
   AN_STEP_V("desugar_class_eval_value_tail", desugar_class_eval_value_tail(c));   /* x = K.class_eval do def a = 1; :v end -> x = (K.class_eval do def a = 1 end; K.class_eval do :v end) */
   AN_STEP_V("desugar_class_eval_value_hoist", desugar_class_eval_value_hoist(c));   /* (K.class_eval { def a = 1 }).tap { } -> K.class_eval { def a = 1 }; :a.tap { } */
@@ -33115,6 +33189,9 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_math_runtime_vis", desugar_math_runtime_vis(c));
   AN_STEP_V("desugar_class_eval_undefined_guards", desugar_class_eval_undefined_guards(c));
   AN_STEP_V("desugar_inherited_new_words", desugar_inherited_new_words(c));  /* class Hash; public_class_method :new if c -> a flag each Hash.new asks */
+  AN_STEP_V("desugar_clone_rest", desugar_clone_rest(c));   /* def clone(*a, **kw) = super(*a, **kw) -> def clone(**kw) = super(**kw) */
+  AN_STEP_V("desugar_outside_removals", desugar_outside_removals(c));   /* K.undef_method :m, K.class_eval { undef_method :m } -> class K; undef_method :m; end */
+  AN_STEP_V("desugar_removals_over_enumerable", desugar_removals_over_enumerable(c));   /* remove_method :sum, Enumerable's behind it -> remove_method :sum; def sum(*a, &b) = super */
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));
   AN_STEP_V("desugar_class_eval_block_stmts", desugar_class_eval_block_stmts(c));   /* K.class_eval do $g = 1 end -> class K; class_eval do $g = 1 end; end */
   /* `m(&nil)` is the blockless call */

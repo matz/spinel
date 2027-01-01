@@ -99,6 +99,8 @@ check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a 
   'rb_block_call(obj, id, 1, argv)' => "argument count",
   'rb_iv_get(obj, name)' => "literal",
   'rb_iv_set(obj, "@@bad", value)' => "instance variable",
+  'rb_eval_string_protect(code, &state)' => "literal",
+  'rb_eval_string_protect("1")' => "literal",
   'rb_eval_string(code)' => "literal",
   'rb_to_id(value)' => "runtime-computed",
   'rb_check_id(&value)' => "runtime-computed",

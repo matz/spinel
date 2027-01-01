@@ -363,6 +363,7 @@ int rb_const_defined(VALUE value,ID id) {
     Binding *b=binding(rb_cObject,name);
     return b && owner(b->value,"rb_const_defined")->builtin;
 }
+VALUE rb_eval_string_protect(const char *s, int *state) { (void)s;(void)state;DENIED("rb_eval_string_protect"); }
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
 VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
     (void)argc; (void)argv; (void)fmt; DENIED("rb_str_format");

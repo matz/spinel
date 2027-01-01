@@ -65,7 +65,7 @@ module CextRecord
         end
       end
     end.join
-    raise Refusal, "#{api}: only printable ASCII IDs are supported" unless value.bytes.all? { |b| (b >= 32 && b < 127) || (api == "rb_eval_string" && [9, 10, 13].include?(b)) }
+    raise Refusal, "#{api}: only printable ASCII IDs are supported" unless value.bytes.all? { |b| (b >= 32 && b < 127) || (%w[rb_eval_string rb_eval_string_protect].include?(api) && [9, 10, 13].include?(b)) }
     value
   rescue RangeError
     raise Refusal, "#{api}: C string escape is out of byte range"
@@ -102,6 +102,7 @@ module CextRecord
   end
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+               rb_eval_string_protect
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_obj_dup rb_obj_clone
                rb_path2class rb_str_append rb_str_buf_append rb_Float
@@ -253,6 +254,7 @@ module CextRecord
   HOST_OPEN_API = %w[
     rb_catch_obj rb_throw_obj
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_eval_string_protect
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id
   ].freeze
@@ -374,8 +376,9 @@ module CextRecord
         names.concat(%w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
         names << "to_s" if t == "rb_String"
         arities.concat([0, 1, 2])
-      when "rb_eval_string"
-        raise Refusal, "rb_eval_string: expected a literal string" unless args.length == 1
+      when "rb_eval_string", "rb_eval_string_protect"
+        expected = t == "rb_eval_string" ? 1 : 2
+        raise Refusal, "#{t}: expected a literal string" unless args.length == expected
         evals << c_string(args[0], t)
       when "rb_const_get", "rb_const_get_at"
         constants = true

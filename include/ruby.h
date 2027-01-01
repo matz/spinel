@@ -747,6 +747,7 @@ void *sp_cext_no_layout(VALUE) SP_CEXT_REFUSED("CRuby object layout is not provi
 #if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
 #include "ruby/spinel_record.h"
 #else
+VALUE rb_eval_string_protect(const char *, int *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
 VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
 #endif
 /* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */

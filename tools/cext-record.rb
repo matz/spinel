@@ -101,6 +101,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
+               rb_big_cmp
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_to_symbol
                rb_range_values
@@ -136,7 +137,7 @@ module CextRecord
     rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ary_plus rb_ary_concat rb_ary_replace
     rb_ary_each rb_ary_includes
-    rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
+    rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_big_cmp rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
     rb_class_superclass rb_mod_ancestors
@@ -303,6 +304,9 @@ module CextRecord
       when "rb_Float"
         names.concat(%w[respond_to? to_f])
         arities.concat([0, 2])
+      when "rb_big_cmp"
+        names.concat(%w[coerce <=> name receiver method method_defined? private_method_defined? owner arity respond_to? respond_to_missing?])
+        arities.concat([0, 1, 2])
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true

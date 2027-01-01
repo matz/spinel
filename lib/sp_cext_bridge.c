@@ -1695,6 +1695,10 @@ VALUE rb_hash_set_ifnone(VALUE hash,VALUE value) {
     sp_cext_hash_set_default(sp_cext_rbval(hash),sp_cext_rbval(value));
     return hash;
 }
+VALUE rb_hash_delete_if(VALUE hash) {
+    if(!current_block)return sp_cext_value(sp_cext_hash_delete_if_enum(sp_cext_rbval(hash)));
+    return dispatch(0,"delete_if",hash,0,NULL,current_block);
+}
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
 void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {

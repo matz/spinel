@@ -517,6 +517,10 @@ sp_RbVal sp_cext_hash_delete(sp_RbVal hash, sp_RbVal key) {
   return sp_hash_remove_entry(hash, key);
 }
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
+sp_RbVal sp_cext_hash_delete_if_enum(sp_RbVal hash) {
+  sp_cext_hash_check(hash);
+  return sp_box_obj(sp_enum_bang_new(hash, SPL("delete_if")), SP_BUILTIN_ENUMERATOR);
+}
 void sp_cext_hash_empty(sp_RbVal hash) { sp_cext_hash_check(hash); sp_poly_clear(hash); }
 /* an object of the program as an Integer: its to_int, else CRuby's TypeError */
 sp_int sp_cext_object_to_int(sp_RbVal object) {

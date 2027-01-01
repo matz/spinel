@@ -65359,6 +65359,91 @@ static int cn_expand_module_macros(Compiler *c) {
   free(skip);
   return changed;
 }
+/* May the constant su be the class `leaf`, by its name or by another one that the program assigns? With leaf NULL: is
+   su assigned a value that may be a class at all? */
+static int own_eval_may_be(NodeTable *nt, int n0, int su, const char *leaf, int depth) {
+  const char *name = nt_is_const_ref_kind(nt_kind(nt, su)) ? nt_str(nt, su, "name") : NULL;
+  if (!name || depth > 8 || (leaf && sp_streq(name, leaf))) return 1;
+  for (int id = 0; id < n0; id++) {
+    uint32_t t = nt_kind_traits(nt_kind(nt, id));
+    if (!(t & NTK_CONST_SLOT) || !(t & NTK_ANY_WRITE)) continue;
+    int at = nt_ref(nt, id, "target"), v = nt_ref(nt, id, "value");
+    if (!nt_str_is(nt, at >= 0 ? at : id, "name", name)) continue;
+    int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+    if (r >= 0 && is_record_class_builder(nt_str(nt, r, "name"), nt_str(nt, v, "name"))) continue;
+    if (!leaf || v < 0 || own_eval_may_be(nt, n0, v, leaf, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* May an object of the class `leaf` be of another class: one written below it, a Class.new of it or of a value, or a
+   copy of a class? */
+static int own_eval_class_has_below(NodeTable *nt, int n0, const char *leaf) {
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int su = nt_ref(nt, k, "superclass");
+    if (su >= 0 && own_eval_may_be(nt, n0, su, leaf, 0)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *nm = nt_str(nt, k, "name");
+    int r = nt_ref(nt, k, "receiver"), n = 0;
+    if (nm && sp_streq(nm, "const_set")) return 1;
+    if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    if ((sp_streq(nm, "dup") || sp_streq(nm, "clone")) && own_eval_may_be(nt, n0, r, leaf, 0)) return 1;
+    if (!is_class_new(nt_str(nt, r, "name"), nm)) continue;
+    const int *av = nt_call_args(nt, k, &n);
+    for (int i = 0; i < n; i++)
+      if (own_eval_may_be(nt, n0, av[i], leaf, 0)) return 1;
+  }
+  return 0;
+}
+/* Is each name in the constant path cp, read in the class it heads, that of one class or module? */
+static int own_eval_path_sure(NodeTable *nt, int n0, int cp) {
+  char **qs = NULL, **qn = inh_qualified_names(nt, nt_parents_pin(nt), n0, &qs);
+  int sure = qn != NULL;
+  for (int at = cp; sure && at >= 0; at = nt_ref(nt, at, "parent")) {
+    const char *leaf = nt_is_const_ref_kind(nt_kind(nt, at)) ? nt_str(nt, at, "name") : NULL, *one = NULL;
+    sure = leaf && !own_eval_may_be(nt, n0, at, NULL, 0);
+    for (int id = 0; sure && id < n0; id++) {
+      if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
+      int path = class_def_path(nt, id);
+      if (path < 0 || !nt_str_is(nt, path, "name", leaf)) continue;
+      if (!qn[id] || (one && !sp_streq(one, qn[id]))) sure = 0;
+      one = qn[id];
+    }
+  }
+  nt_parents_unpin(nt);
+  for (int i = 0; qn && i < n0; i++) { free(qn[i]); free(qs[i]); }
+  free(qn); free(qs);
+  return sure;
+}
+/* `self.class.class_eval { def m; end }` in an instance method of `class K`, where no class is below K, is
+   `K.class_eval { ... }`. */
+int desugar_own_class_eval_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !is_class_eval_family(nt_str(nt, id, "name"))) continue;
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str_is(nt, r, "name", "class") || nt_ref(nt, r, "arguments") >= 0) continue;
+    int rr = nt_ref(nt, r, "receiver");
+    if ((rr >= 0 && nt_kind(nt, rr) != NK_SelfNode) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+        !cn_has_def(nt, nt_ref(nt, blk, "body"))) continue;
+    const int *parent = nt_parents_pin(nt);
+    int d = parent[id], k = -1;
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, d)) && !class_def_opens_frame(nt, d)) d = parent[d];
+    if (d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0)
+      for (k = parent[d]; k >= 0 && nt_kind(nt, k) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, k)) && !class_def_opens_frame(nt, k); ) k = parent[k];
+    nt_parents_unpin(nt);
+    if (k < 0 || nt_kind(nt, k) != NK_ClassNode) continue;
+    int cp = nt_ref(nt, k, "constant_path");
+    const char *leaf = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!leaf || program_defines_name(nt, n0, "class") || own_eval_class_has_below(nt, n0, leaf) ||
+        !own_eval_path_sure(nt, n0, cp)) continue;
+    nt_node_set_ref(nt, id, "receiver", nt_clone_subtree(nt, cp));
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int expanded = cn_expand_module_macros(c);
@@ -65392,14 +65477,6 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     if (nm && recv >= 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
         is_eval_exec_family(nm)) {
       NodeKind rk0 = nt_kind(nt, recv);
-      /* `self.class.class_eval` names the enclosing class, as a constant does */
-      int self_class = 0;
-      if (rk0 == NK_CallNode) {
-        const char *rnm = nt_str(nt, recv, "name");
-        int rr = nt_ref(nt, recv, "receiver");
-        self_class = rnm && sp_streq(rnm, "class") && nt_ref(nt, recv, "arguments") < 0 &&
-                     (rr < 0 || nt_kind(nt, rr) == NK_SelfNode);
-      }
       /* `base.class_eval do def m; end end` in a module's mixin hook
          (`def self.included(base)` or `class << self; def included(base)`):
          base is the including class, which the walk's splice of the hook
@@ -65417,7 +65494,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         }
       }
       if (rk0 != NK_ConstantReadNode && rk0 != NK_ConstantPathNode && rk0 != NK_SelfNode &&
-          !self_class && !hook_base && cn_has_def(nt, nt_ref(nt, blk, "body"))) {
+          !hook_base && cn_has_def(nt, nt_ref(nt, blk, "body"))) {
         cn_neutralize(nt, blk);
         nt_node_reset(nt, id, "CallNode");
         nt_node_set_str(nt, id, "name", "raise");

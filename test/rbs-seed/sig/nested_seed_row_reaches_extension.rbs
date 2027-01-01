@@ -1,0 +1,7 @@
+class SeedRound
+  @calls: Array[Array[Integer]]
+  def initialize: () -> void
+  def call: (Integer, Integer) -> void
+  def line: (Integer) -> String
+  private def keep: (Array[Integer], Integer) -> void
+end

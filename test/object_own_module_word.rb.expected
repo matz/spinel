@@ -1,0 +1,12 @@
+[:attr, Foo, [:q]]
+[:alias, Foo, :bb, :aa]
+[:define, Foo, :x]
+[:attr, Bar, [:r]]
+[:attr, Own, [:t]]
+false
+1
+5
+false
+false
+nil
+2

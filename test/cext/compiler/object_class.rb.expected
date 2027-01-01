@@ -25,3 +25,7 @@ true
 ["String", "String", false, false]
 ["#<Class:0x>", "Class", false, false]
 ["#<Class:0x>", "Module", false, false]
+true
+true
+true
+true

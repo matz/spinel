@@ -1789,7 +1789,9 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
   if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
   switch (arm->op) {
   case GCOP_START_KW:
-    /* GC.start(full_mark:, immediate_mark:, immediate_sweep:): hints, values evaluated for effects */
+    /* GC.start(full_mark:, immediate_mark:, immediate_sweep:): every value is
+       evaluated in source order; full_mark: false (any falsy value) asks for a
+       minor collection, the others are hints with nothing to change. */
     if (nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
       int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
       int ok = 1;
@@ -1800,11 +1802,18 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
                     sp_streq(kn, "immediate_sweep"));
       }
       if (ok) {
-        buf_puts(b, "(");
+        /* (a repeated full_mark: the last one counts, as in the Hash CRuby builds) */
+        int t = ++g_tmp;
+        buf_printf(b, "({ int _fm%d = 1; ", t);
         for (int e = 0; e < en; e++) {
-          buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(nt, els[e], "value"), b); buf_puts(b, "), ");
+          int key = nt_ref(nt, els[e], "key"), val = nt_ref(nt, els[e], "value");
+          if (sp_streq(nt_str(nt, key, "value"), "full_mark")) {
+            buf_printf(b, "_fm%d = (", t); emit_cond(c, val, b); buf_puts(b, ") ? 1 : 0; ");
+          } else {
+            buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, "); ");
+          }
         }
-        buf_puts(b, "sp_gc_collect_request(), (sp_int)0)");
+        buf_printf(b, "sp_gc_start(_fm%d); (sp_int)0; })", t);
         return 1;
       }
     }
@@ -1971,9 +1980,9 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     buf_puts(b, "sp_process_setproctitle(sp_poly_arg_str_handle("); emit_boxed(c, argv[0], b); buf_puts(b, "))");
     return 1;
   case PROCOP_GETSID:
-    buf_puts(b, "((sp_int)getsid(");
+    buf_puts(b, "sp_process_getsid(");
     if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
-    buf_puts(b, "))");
+    buf_puts(b, ")");
     return 1;
   case PROCOP_CLOCK:
     emit_process_clock_arm(c, nt, arm->flag, argc, argv, b);
@@ -2290,19 +2299,6 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
 }
 
 /* the class methods of the builtin classes named by a constant (Thread, an exception class, ...), ahead of the Class.new dispatch */
-/* A family (or socktype) argument of Socket.getaddrinfo: nil or absent is 0
-   (unrestricted), anything else goes to sp_sock_addrinfo_hint, which reads an
-   Integer, or a String or Symbol name, as CRuby does. */
-static void emit_getaddrinfo_hint(Compiler *c, int arg, int is_family, Buf *b) {
-  if (arg < 0 || nt_kind(c->nt, arg) == NK_NilNode) {
-    buf_puts(b, "0");
-    return;
-  }
-  buf_puts(b, "sp_sock_addrinfo_hint(");
-  emit_boxed(c, arg, b);
-  buf_printf(b, ", %d)", is_family);
-}
-
 /* A domain or socket type argument of Socket.new, Socket.pair or
    UDPSocket.new: an Integer as it is, and a value that may be a String or a
    Symbol naming the constant through sp_sock_family_arg, as CRuby reads it */
@@ -2321,14 +2317,31 @@ void emit_sock_family_arg(Compiler *c, int arg, int is_family, Buf *b) {
    service name such as "http" that getservbyname(3) knows) through
    sp_sock_port_arg, as CRuby takes either wherever a port goes */
 void emit_sock_port_arg(Compiler *c, int arg, Buf *b) {
-  TyKind t = repr_as_ty(c, arg);
-  if (t != TY_STRING && t != TY_POLY) {
+  if (nt_kind(c->nt, arg) == NK_IntegerNode) {
     emit_int_expr(c, arg, b);
     return;
   }
   buf_puts(b, "sp_sock_port_arg(");
   emit_boxed(c, arg, b);
   buf_puts(b, ")");
+}
+
+/* A socket call's host and port arguments as statements that leave the host
+   (NULL for nil, or for `host` -1) rooted in _t<th> and the port in _t<tp>:
+   both evaluated in their order, and converted once both are, as CRuby does.
+   A host is nil, a String or an IPv4 address as an Integer
+   (sp_sock_host_arg), a port nil, an Integer or a String
+   (sp_sock_port_arg). `st` is "_tcp" or "_udp" where the socket's type
+   says which service a name is, "" where the call has none. */
+void emit_sock_host_port(Compiler *c, int host, int port, const char *st, int *th, int *tp, Buf *b) {
+  int vh = ++g_tmp, vp = ++g_tmp;
+  *th = ++g_tmp;
+  *tp = ++g_tmp;
+  if (host >= 0) emit_root_boxed_node(c, host, vh, " ", b);
+  emit_root_boxed_node(c, port, vp, " ", b);
+  if (host >= 0) emit_root_cstrf(b, *th, " ", "sp_sock_host_arg(_t%d)", vh);
+  else emit_root_cstr(b, *th, "NULL", " ");
+  buf_printf(b, "sp_int _t%d = sp_sock_port_arg%s(_t%d); ", *tp, st, vp);
 }
 
 /* [end0, end1] of a socket pair: Socket.pair(domain, type[, protocol]), or
@@ -2351,22 +2364,31 @@ static void emit_sock_pair(Compiler *c, int dom, int type, int proto, int is_uni
              tf, ta, tf, is_unix, ta, tb, tf, is_unix, tb, tp, tp, tp, ta, tp, tb, tp);
 }
 
-/* TCPSocket.new(host, port, connect_timeout: t): the connect that gives up
-   after t seconds. Host, port and t are evaluated once each, in the order
-   CRuby evaluates the arguments. t goes through its box: nil is no limit,
-   and anything else converts as a time interval does (a negative number,
-   or a value that is not a number, raises as CRuby's does). Returns 0 for
-   a call without the keyword, which emits nothing. */
-int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b) {
+/* TCPSocket.new(host, port[, local_host[, local_port]], connect_timeout: t):
+   the connect that gives up after t seconds, or starts from a local address.
+   The arguments are evaluated once each, in order. t goes through its box:
+   nil is no limit, and anything else converts as a time interval does (a
+   negative number, or a value that is not a number, raises as CRuby's does).
+   Returns 0 for a call with neither, which emits nothing. */
+int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b) {
   int kwh = argc >= 3 ? nt_argv_kwh(c->nt, argv, argc) : -1;
   int tv = kwh >= 0 ? struct_kwarg_value(c, kwh, "connect_timeout") : -1;
-  if (tv < 0) return 0;
-  int th = ++g_tmp, tp = ++g_tmp, tt = ++g_tmp;
-  buf_puts(b, "({ "); emit_root_str_node(c, argv[0], 0, th, " ", b);
-  buf_printf(b, "sp_int _t%d = ", tp); emit_int_expr(c, argv[1], b);
-  buf_printf(b, "; sp_RbVal _t%d = ", tt); emit_boxed(c, tv, b);
-  buf_printf(b, "; sp_sock_tcp_connect_timeout(_t%d, _t%d, _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
-             th, tp, tt, tt);
+  int npos = argc - (kwh >= 0);
+  if (tv < 0 && npos < 3) return 0;
+  int th = ++g_tmp, tp = ++g_tmp, tn = ++g_tmp, tt = ++g_tmp, tl[2];
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, argv[0], th, " ", b);
+  emit_root_boxed_node(c, argv[1], tp, " ", b);
+  for (int k = 0; k < 2; k++) {
+    tl[k] = ++g_tmp;
+    if (npos > 2 + k) emit_root_boxed_node(c, argv[2 + k], tl[k], " ", b);
+    else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tl[k]);
+  }
+  if (tv >= 0) emit_root_boxed_node(c, tv, tt, " ", b);
+  else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tt);
+  emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
+  buf_printf(b, "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg_tcp(_t%d), _t%d, _t%d, _t%d); })",
+             tn, tp, tl[0], tl[1], tt);
   return 1;
 }
 
@@ -2496,20 +2518,16 @@ static int emit_addrinfo_cmethod(Compiler *c, const char *name, int argc, const 
   case AIOP_TCP_UDP:
     /* (a port that is no Integer: a service's name, digits or nil. The host's bytes are read after the port's
        expression, which may change the String) */
-    if (repr_as_ty(c, argv[1]) != TY_INT || nt_kind(c->nt, argv[1]) != NK_IntegerNode) {
+    {
       int th = ++g_tmp, tp = ++g_tmp;
       buf_puts(b, "({ ");
       emit_root_boxed_node(c, argv[0], th, " ", b);
       emit_root_boxed_node(c, argv[1], tp, " ", b);
-      buf_printf(b, "sp_addrinfo_resolve_port(sp_poly_arg_str_chk(_t%d), _t%d, sp_sock_const(\"%s\")); })", th, tp, arm->fn);
+      buf_printf(b, "sp_addrinfo_resolve_port(sp_sock_host_arg(_t%d), _t%d, sp_sock_const(\"%s\")); })", th, tp, arm->fn);
       return 1;
     }
-    buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
-    emit_int_expr(c, argv[1], b);
-    buf_printf(b, ", sp_sock_const(\"%s\"))", arm->fn);
-    return 1;
   case AIOP_IP:
-    buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", 0, 0)");
+    buf_puts(b, "sp_addrinfo_resolve(sp_sock_host_arg("); emit_boxed(c, argv[0], b); buf_puts(b, "), 0, 0)");
     return 1;
   case AIOP_UNIX1:
     buf_puts(b, "sp_addrinfo_unix("); emit_str_expr(c, argv[0], b);
@@ -2526,13 +2544,12 @@ static int emit_addrinfo_cmethod(Compiler *c, const char *name, int argc, const 
   }
   case AIOP_GAI: {
     int th = ++g_tmp, tp = ++g_tmp, tv[4];
-    buf_printf(b, "({ const char *_t%d = ", th);
-    emit_native_value_arg(c, "string?", argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", th, tp);
-    if (nt_kind(c->nt, argv[1]) == NK_NilNode) buf_puts(b, "0"); else emit_sock_port_arg(c, argv[1], b);
-    buf_puts(b, "; ");
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], th, " ", b);
+    emit_root_boxed_node(c, argv[1], tp, " ", b);
     emit_root_boxed_args4(c, argv, argc, 2, tv, b);
-    buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, _t%d, _t%d, _t%d, _t%d, _t%d); })", th, tp, tv[0], tv[1], tv[2], tv[3]);
+    buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, _t%d, _t%d, _t%d, _t%d, _t%d); })",
+               th, tp, tv[0], tv[1], tv[2], tv[3]);
     return 1;
   }
   case AIOP_NEW: {
@@ -2554,7 +2571,7 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
   if (sp_streq(name, "getaddress") && argc == 1 &&
       (sp_streq(tcn, "IPSocket") || sp_streq(tcn, "TCPSocket") || sp_streq(tcn, "UDPSocket")) &&
       builtin_cmethod_unshadowed(c, id, tcn, name)) {
-    buf_puts(b, "sp_sock_getaddress("); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
+    buf_puts(b, "sp_sock_getaddress(sp_sock_host_arg("); emit_boxed(c, argv[0], b); buf_puts(b, "))");
     return 1;
   }
   if (sp_streq(tcn, "TCPSocket") && sp_streq(name, "gethostbyname") && argc == 1 &&
@@ -2622,31 +2639,37 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
       buf_puts(b, "NULL");
       return 1;
     }
-    buf_puts(b, tcp ? "sp_sock_tcp_socket(" : "sp_sock_unix_socket(");
+    if (tcp) {
+      int th, tp;
+      buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "_tcp", &th, &tp, b);
+      buf_printf(b, "sp_sock_tcp_socket(_t%d, _t%d); })", th, tp);
+      return 1;
+    }
+    buf_puts(b, "sp_sock_unix_socket(");
     emit_str_expr(c, argv[0], b);
-    if (tcp) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
     buf_puts(b, ")");
     return 1;
   }
   case SOCKOP_PAIR:
     emit_sock_pair(c, argv[0], argv[1], argc >= 3 ? argv[2] : -1, 0, b);
     return 1;
-  case SOCKOP_PACK_IN:
-    buf_puts(b, "sp_sock_pack_sockaddr_in(");
-    emit_sock_port_arg(c, argv[0], b);
-    buf_puts(b, ", ");
-    emit_native_value_arg(c, "string?", argv[1], b);
-    buf_puts(b, ")");
+  case SOCKOP_PACK_IN: {
+    int tp = ++g_tmp, th = ++g_tmp, tn = ++g_tmp;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], tp, " ", b);
+    emit_root_boxed_node(c, argv[1], th, " ", b);
+    emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
+    buf_printf(b, "sp_sock_pack_sockaddr_in(sp_sock_port_arg(_t%d), _t%d); })", tp, tn);
     return 1;
+  }
   case SOCKOP_TCP_SERVER_SOCKETS:
     if (nt_ref(nt, id, "block") >= 0)
       unsupported_feature(c, id, "Socket.tcp_server_sockets with a block is not supported: call it without one and close the Sockets in an ensure");
-    buf_puts(b, "sp_sock_tcp_server_sockets(");
-    if (argc == 2 && nt_kind(nt, argv[0]) != NK_NilNode) emit_str_expr(c, argv[0], b);
-    else buf_puts(b, "NULL");
-    buf_puts(b, ", ");
-    emit_int_expr(c, argv[argc - 1], b);
-    buf_puts(b, ")");
+    {
+      int th, tp;
+      buf_puts(b, "({ "); emit_sock_host_port(c, argc == 2 ? argv[0] : -1, argv[argc - 1], "_tcp", &th, &tp, b);
+      buf_printf(b, "sp_sock_tcp_server_sockets(_t%d, _t%d); })", th, tp);
+    }
     return 1;
   case SOCKOP_GETSERV:
     buf_puts(b, "sp_sock_getservbyname(");
@@ -2667,20 +2690,19 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
     buf_printf(b, "; sp_sock_%s(_t%d, _t%d); })", name, ts, tf);
     return 1;
   }
-  case SOCKOP_GETADDRINFO:
-    buf_puts(b, "sp_sock_getaddrinfo(");
-    emit_native_value_arg(c, "string?", argv[0], b);
-    buf_puts(b, ", ");
-    if (nt_kind(nt, argv[1]) == NK_NilNode) buf_puts(b, "0"); else emit_sock_port_arg(c, argv[1], b);
-    buf_puts(b, ", ");
-    emit_getaddrinfo_hint(c, argc > 2 ? argv[2] : -1, 1, b);
-    buf_puts(b, ", ");
-    emit_getaddrinfo_hint(c, argc > 3 ? argv[3] : -1, 0, b);
-    if (argc > 6) {
-      buf_puts(b, ", sp_sock_rl_flag("); emit_boxed(c, argv[6], b); buf_puts(b, "))");
-    }
-    else buf_puts(b, ", -1)");
+  case SOCKOP_GETADDRINFO: {
+    int th = ++g_tmp, tp = ++g_tmp, tv[4];
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], th, " ", b);
+    emit_root_boxed_node(c, argv[1], tp, " ", b);
+    emit_root_boxed_args4(c, argv, argc, 2, tv, b);
+    int tr = ++g_tmp;
+    buf_printf(b, "int _t%d = ", tr);
+    if (argc > 6) { buf_puts(b, "sp_sock_rl_flag("); emit_boxed(c, argv[6], b); buf_puts(b, ")"); }
+    else buf_puts(b, "-1");
+    buf_printf(b, "; sp_sock_getaddrinfo_args(_t%d, _t%d, _t%d, _t%d, _t%d, _t%d, _t%d); })", th, tp, tv[0], tv[1], tv[2], tv[3], tr);
     return 1;
+  }
   default: return 0;
   }
 }

@@ -101,7 +101,7 @@ module CextRecord
     raise Refusal, "scanner: unterminated API call"
   end
 
-  SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+  SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_funcall_passing_block rb_apply rb_block_call
                rb_eval_string_protect
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_obj_dup rb_obj_clone
@@ -109,7 +109,7 @@ module CextRecord
                rb_str_to_str rb_String
                rb_str_format
                rb_to_symbol
-               rb_range_values
+               rb_range_values rb_range_beg_len
                rb_to_int rb_check_to_int
                rb_ary_each rb_struct_new sp_cext_struct_get].freeze
   # what the runtime sends for rb_check_funcall (lib/sp_cext_bridge.c): names, and lookups with their argument counts
@@ -187,7 +187,7 @@ module CextRecord
     rb_enc_raise rb_enc_sprintf
     rb_check_funcall
     rb_Float rb_big2dbl rb_float_value
-    rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
+    rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_funcall_passing_block rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_gc_adjust_memory_usage
     rb_extract_keywords rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
@@ -322,6 +322,7 @@ module CextRecord
     # `ID name` and another's `char *name` are two variables (nokogiri's
     # gumbo.c), and by its name alone otherwise.
     func_of = Array.new(tokens.length); depth = 0; fid = nil; nfunc = 0; local_ids = Hash.new { |h, k| h[k] = {} }
+    params = []
     unit = text.hash.to_s(36)
     tokens.each_with_index do |t, k|
       if t == "{"
@@ -343,7 +344,10 @@ module CextRecord
         while j >= 0
           level += 1 if tokens[j] == ")"; level -= 1 if tokens[j] == "("
           break if level == 0
-          local_ids[fid][tokens[j]] = true if tokens[j] =~ /\A[A-Za-z_]\w*\z/ && %w[, )].include?(tokens[j+1])
+          if tokens[j] =~ /\A[A-Za-z_]\w*\z/ && %w[, )].include?(tokens[j+1])
+            local_ids[fid][tokens[j]] = true
+            params << [fid, tokens[j]]
+          end
           j -= 1
         end
       end
@@ -374,6 +378,9 @@ module CextRecord
       else var
       end
     end
+    # a parameter holds what each caller passes (helper(obj, rb_intern("x"))):
+    # an ID the scan does not follow
+    params.each { |f, name| id_other << "#{unit}:#{f}:#{name}" }
     paths = []; host_open = []
     constructors = []
     tokens.each_with_index do |t, i|
@@ -430,8 +437,8 @@ module CextRecord
           value = value.byteslice(0, len)
         end
         names << value
-      when "rb_funcall", "rb_funcallv", "rb_check_funcall", "rb_block_call"
-        vector = t == "rb_funcallv" || t == "rb_check_funcall"
+      when "rb_funcall", "rb_funcallv", "rb_check_funcall", "rb_funcall_passing_block", "rb_block_call"
+        vector = %w[rb_funcallv rb_check_funcall rb_funcall_passing_block].include?(t)
         # A single-character operator ID can be written as a C character.
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         a = args[2]
@@ -485,7 +492,7 @@ module CextRecord
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 2])
         pairs.concat(%w[respond_to? to_str].product([0, 2]))
-      when "rb_range_values"
+      when "rb_range_values", "rb_range_beg_len"   # (rb_range_beg_len reads the Range through rb_range_values)
         names.concat(%w[respond_to? begin end exclude_end?])
         arities.concat([0, 1])
         pairs.concat(%w[respond_to? begin end exclude_end?].product([0, 1]))
@@ -563,8 +570,10 @@ module CextRecord
     # is taken) holds an ID the scan cannot follow: its sends stay open
     ops = %w[= ! < > + - * / % & | ^]
     tokens.each_with_index do |t, i|
-      if t == "&" && tokens[i+1] =~ /\A[A-Za-z_]\w*\z/ && !(tokens[i-1] =~ /\A\w+\z/ || tokens[i-1] == ")" || tokens[i-1] == "]")
-        id_other << id_key.(tokens[i+1], i)
+      if t == "&" && !(tokens[i-1] =~ /\A\w+\z/ || tokens[i-1] == ")" || tokens[i-1] == "]")
+        j = i + 1
+        j += 1 while tokens[j] == "("   # (`&(id)`)
+        id_other << id_key.(tokens[j], i) if tokens[j] =~ /\A[A-Za-z_]\w*\z/
       end
       next unless t == "=" && tokens[i+1] != "=" && !ops.include?(tokens[i-1])
       lhs = tokens[i-1] == ")" && tokens[i-3] == "(" ? tokens[i-2] : tokens[i-1]
@@ -572,7 +581,9 @@ module CextRecord
       # (a member, `cur->parent = node`, is no variable; TOKEN reads `->` as two)
       at = tokens[i-1] == ")" ? i - 2 : i - 1
       next if tokens[at-1] == "." || (tokens[at-1] == ">" && tokens[at-2] == "-")
-      literal = tokens[i+1] == "rb_intern" && tokens[i+2] == "(" && tokens[i+3].to_s.start_with?('"') && tokens[i+4] == ")"
+      # (the whole expression: `id = rb_intern("a") ? x : y` is no literal's)
+      literal = tokens[i+1] == "rb_intern" && tokens[i+2] == "(" && tokens[i+3].to_s.start_with?('"') && tokens[i+4] == ")" &&
+                [";", ",", ")"].include?(tokens[i+5])
       id_other << id_key.(lhs, i) unless literal
     end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
@@ -966,6 +977,8 @@ module CextRecord
         send_pairs.concat(bridge.fetch("pairs", []))
         bridge.fetch("id_assigns", {}).each { |k, v| id_assigns[k].concat(v) }
         id_other.concat(bridge.fetch("id_other", []))
+        # (in C++ a reference, `ID &target`, assigns a variable the scan does not see)
+        id_other.concat(bridge.fetch("id_assigns", {}).keys) if cxx?(source)
         open_arities.concat(bridge.fetch("open_arities", []))
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
@@ -1106,7 +1119,7 @@ module CextRecord
       manifest["operator_ids"] = true if operators
       manifest["funcall_pairs"] = funcall_pairs.uniq.sort_by { |n, a| [n, a] }
       manifest["open_arities"] = open_arities.uniq.sort
-      manifest["computed_spread"] = true if computed_spread && !computed_ids
+      manifest["computed_spread"] = true if computed_spread
       manifest["spread_names"] = spread_names.uniq.sort if !spread_sends && !spread_names.empty?
       manifest["spread_sends"] = true if spread_sends
       # (the Ruby API the extension calls: what its own objects leave undefined, not what the recorder defines)
@@ -1250,10 +1263,9 @@ module CextRecord
       # (the arities a send of an ID the scan cannot follow is made with)
       computed_arities = manifest.key?("funcall_pairs") ? manifest.fetch("open_arities", []) : manifest["funcall_arities"]
       computed_arities.each { |arity| lines << "__cext_stub(5, \"\", #{arity})" }
-      lines << "__cext_stub(7, \"\", 1)" if manifest["spread_sends"]
-    elsif manifest["computed_spread"]
-      lines << "__cext_stub(7, \"\", 1)"
     end
+    # (a spread send of a computed name, beside other computed sends or alone)
+    lines << "__cext_stub(7, \"\", 1)" if manifest["computed_spread"] || (manifest["computed_ids"] && manifest["spread_sends"])
     lines.join("\n") + "\n"
   end
 

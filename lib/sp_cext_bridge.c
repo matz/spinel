@@ -1487,7 +1487,7 @@ VALUE rb_range_beg_len(VALUE range,long *begp,long *lenp,long len,int err) {
     long origbeg=beg,origend=end;
     if(beg<0) { beg+=len;if(beg<0)goto out_of_range; }
     if(end<0)end+=len;
-    if(!excl)end++;
+    if(!excl && end<LONG_MAX)end++;   /* (CRuby's end++ overflows at LONG_MAX; len clamps it below) */
     if(err==0 || err==2) {
         if(beg>len)goto out_of_range;
         if(end>len)end=len;
@@ -2622,6 +2622,9 @@ VALUE rb_struct_alloc(VALUE klass, VALUE values) {
     values = sp_cext_value(sp_cext_widen_array(sp_cext_rbval(values)));
     (void)array(values);
     return dispatch(11, "new", klass, 1, &values, current_block);
+}
+VALUE rb_funcall_passing_block(VALUE receiver, ID id, int argc, const VALUE *args) {
+    return dispatch(0, dispatch_name(id, "NoMethodError"), receiver, argc, args, current_block);
 }
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
     const char *name = dispatch_name(id, "NoMethodError");

@@ -160,7 +160,8 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
 Added for nokogiri (its C extension over libxml2, libxslt and libexslt):
 
 - **More of the C API**: `rb_range_beg_len`,
-  `rb_obj_call_init` (a send of `initialize` whose value is dropped),
+  `rb_obj_call_init` (a send of `initialize`, with the C method's block,
+  whose value is dropped), `rb_funcall_passing_block`,
   `rb_thread_current` / `rb_thread_local_aref` / `aset`
   (`Thread.current[]`), `rb_to_encoding`, `rb_enc_str_new_cstr`,
   `rb_cEncoding`, `ALLOCV` / `ALLOCV_N` / `ALLOCV_END` (the `RB_` forms'

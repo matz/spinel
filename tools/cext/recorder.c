@@ -680,6 +680,7 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
     DENIED("rb_funcallv");
 }
+VALUE rb_funcall_passing_block(VALUE v, ID id, int argc, const VALUE *args) { (void)v; (void)id; (void)argc; (void)args; DENIED("rb_funcall_passing_block"); }
 VALUE rb_io_path(VALUE io) { (void)io; DENIED("rb_io_path"); }
 VALUE rb_io_print(int n,const VALUE *a,VALUE io) { (void)n;(void)a;(void)io;DENIED("rb_io_print"); }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }

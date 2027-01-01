@@ -116,6 +116,8 @@ VALUE rb_funcall(VALUE, ID, int, ...);
 VALUE rb_check_funcall(VALUE, ID, int, const VALUE *);
 VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
+/* rb_funcallv with the running C method's block */
+VALUE rb_funcall_passing_block(VALUE, ID, int, const VALUE *);
 /* a send whose argument count is the Array's, known only when it runs */
 VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_proc_call(proc, args) rb_apply((proc), rb_intern("call"), (args))
@@ -125,9 +127,9 @@ VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_struct_aref(s, key) rb_funcall((s), rb_intern("[]"), 1, (key))
 #define rb_struct_aset(s, key, v) rb_funcall((s), rb_intern("[]="), 2, (key), (v))
 #define rb_struct_getmember(s, id) rb_struct_aref((s), ID2SYM(id))
-/* initialize, sent as CRuby's rb_obj_call_init sends it, without the C
-   method's block */
-#define rb_obj_call_init(obj, argc, argv) ((void)rb_funcallv((obj), rb_intern("initialize"), (argc), (argv)))
+/* initialize, sent as CRuby's rb_obj_call_init sends it: with the C
+   method's block (nokogiri's Node.new { ... }), its value dropped */
+#define rb_obj_call_init(obj, argc, argv) ((void)rb_funcall_passing_block((obj), rb_intern("initialize"), (argc), (argv)))
 /* Thread.current and its fiber-local values */
 #define rb_thread_current() rb_funcall(rb_cThread, rb_intern("current"), 0)
 #define rb_thread_local_aref(thread, id) rb_funcall((thread), rb_intern("[]"), 1, ID2SYM(id))

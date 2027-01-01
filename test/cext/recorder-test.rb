@@ -56,6 +56,22 @@ _, _, scoped = CextRecord.scan(<<~C)
 C
 check(scoped["pairs"].size == 1 && scoped["id_assigns"].values == [["name"]] && !scoped["id_other"].to_a.include?(scoped["pairs"][0][1]),
       "a function's own ID variable")
+# A parameter holds what each caller passes: its sends stay open
+_, _, param = CextRecord.scan(<<~C)
+  VALUE helper(VALUE obj, ID method) { if (!method) method = rb_intern("fallback"); return rb_funcall(obj, method, 0); }
+  VALUE run(VALUE obj) { return helper(obj, rb_intern("actual")); }
+C
+check(param["id_other"].to_a.include?(param["pairs"].find { |pr| pr[0] == :var }[1]), "an ID parameter is open")
+# An address taken in parentheses, and an expression that only starts with a literal, are open too
+_, _, open_forms = CextRecord.scan(<<~C)
+  static ID id_a, id_b;
+  void init(int c) { id_a = rb_intern("a"); take(&(id_a)); id_b = rb_intern("b") ? other() : 0; }
+  VALUE f(VALUE o) { rb_funcall(o, id_a, 1, o); return rb_funcall(o, id_b, 2, o, o); }
+C
+check(%w[id_a id_b].all? { |v| open_forms["id_other"].map(&var).include?(v) }, "&(id) and a partly literal expression open an ID")
+# A computed spread send beside other computed sends keeps its stub
+both = CextRecord.render({"extension" => "x", "init" => "Init_x", "definitions" => [], "literal_ids" => [], "funcall_arities" => [0], "computed_ids" => true, "computed_spread" => true})
+check(both.include?('__cext_stub(7, "", 1)') && both.include?('__cext_stub(5, "", 0)'), "a computed spread stub beside computed sends")
 # What the C may hand back (host_facts): closed only where every API function is on the closed list, a
 # constant read by a literal name alone, rb_obj_class only where nothing allocates
 check(CextRecord.scan('rb_path2class("A::B"); rb_const_get(rb_cObject, rb_intern_const("Racc"));')[2]["paths"] == %w[A::B Racc],

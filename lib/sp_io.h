@@ -785,6 +785,7 @@ const char *sp_Dir_to_s(sp_Dir *d);
 sp_RbVal sp_Dir_cmp(sp_Dir *d, sp_RbVal other);
 /* and the boxed count/include? there read the handle through these */
 const char *sp_Dir_read(sp_Dir *d);
+const char *sp_Dir_scan_entry(sp_Dir *d, int encoding, const char **type);
 sp_Dir *sp_Dir_rewind(sp_Dir *d);
 
 /* ---- sp_io_pipe/sysopen relocated from spinel_rt.h (0 optcarrot uses). ---- */

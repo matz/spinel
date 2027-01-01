@@ -1238,6 +1238,44 @@ static int fx_dir_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   return 0;
 }
 
+static sp_RbVal fx_dir_scan(const char *path, int encoding, const FxBlock *blk) {
+  SP_GC_SAVE();
+  sp_Dir *dir = sp_Dir_new(path);
+  SP_GC_ROOT(dir);
+  sp_PolyArray *entries = NULL;
+  SP_GC_ROOT(entries);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    if (!blk) entries = sp_PolyArray_new();
+    const char *name = NULL, *type;
+    SP_GC_ROOT_STR(name);
+    while ((name = sp_Dir_scan_entry(dir, encoding, &type)) != NULL) {
+      sp_RbVal entry = sp_box_str_new(name);
+      SP_GC_ROOT_RBVAL(entry);
+      sp_RbVal kind = sp_box_sym(sp_sym_intern(type));
+      if (blk) {
+        fx_y2(blk, entry, kind);
+        if (L.ctl != FX_CTL_NONE) break;
+      } else {
+        sp_PolyArray *pair = sp_PolyArray_new_cap(2);
+        SP_GC_ROOT(pair);
+        sp_PolyArray_push(pair, entry);
+        sp_PolyArray_push(pair, kind);
+        sp_PolyArray_push(entries, sp_box_poly_array(pair));
+      }
+    }
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    sp_Dir_close(dir);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  sp_Dir_close(dir);
+  return entries ? sp_box_poly_array(entries) : sp_box_nil();
+}
+
 /* The class methods of Dir on paths, through the runtime: the lists
    (children, entries, glob), the tests (exist?, empty?) and mkdir, rmdir
    and chdir; new, open and for_fd answer a handle. each_child and foreach
@@ -1245,14 +1283,43 @@ static int fx_dir_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 /* The class methods of Dir that fx_dir_class calls, for respond_to?. */
 static const char *const fx_dir_names[] = { "glob", "[]", "pwd", "getwd", "home", "chdir", "for_fd", "fchdir", "new",
                                             "open", "exist?", "empty?", "mkdir", "rmdir", "delete", "unlink",
-                                            "children", "entries", "each_child", "foreach", NULL };
+                                            "children", "entries", "each_child", "foreach", "scan", NULL };
 
 static int fx_dir_class(const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   int known = 0;
   for (int i = 0; fx_dir_names[i]; i++)
     if (FX_IS(fx_dir_names[i])) known = 1;
-  /* any other name (respond_to?, scan) is not a path call */
   if (!known) return 0;
+  if (FX_IS("scan")) {
+    sp_RbVal enc = sp_box_nil();
+    const int kw = argc && fx_is_kwargs(argv[argc - 1]);
+    if (argc - kw != 1) fx_arity_error(argc - kw, 1, 0, 0);
+    if (kw) {
+      sp_RbVal options = argv[1];
+      const char *unknown = NULL;
+      SP_GC_ROOT_STR(unknown);
+      sp_int count = 0;
+      for (sp_int i = 0; i < sp_poly_length(options); i++) {
+        sp_RbVal key, value;
+        sp_poly_hash_pair(options, i, &key, &value);
+        if (key.tag == SP_TAG_SYM && key.v.i == (sp_int)sp_sym_intern("encoding")) { enc = value; continue; }
+        const char *shown = sp_poly_inspect(key);
+        SP_GC_ROOT_STR(shown);
+        unknown = count++ ? sp_sprintf("%s, %s", unknown, shown) : shown;
+      }
+      if (count) sp_raise_kw_error("unknown", count, unknown);
+    }
+    SP_GC_ROOT_RBVAL(enc);
+    sp_RbVal encoding = enc.tag == SP_TAG_NIL ? sp_encoding_default_external() : sp_encoding_find(enc);
+    const int mode = sp_force_encoding_mode(encoding);
+    if (mode < 0 && enc.tag != SP_TAG_NIL)
+      sp_raise_cls("NotImplementedError", sp_sprintf("Dir.scan with encoding %s: spinel has UTF-8, ASCII-8BIT and "
+                                                     "US-ASCII only", encoding.v.s));
+    const char *path = fx_path_arg(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = fx_dir_scan(path, mode, blk);
+    return 1;
+  }
   if (argc == 0 && (FX_IS("new") || FX_IS("open"))) fx_arity_error(0, 1, 0, 0);
   if (FX_IS("glob") || FX_IS("[]")) return fx_dir_glob(name, argc, argv, blk, out);
   if (argc == 0 && !blk) {

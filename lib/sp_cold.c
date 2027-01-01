@@ -4682,20 +4682,23 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
   sp_File_put_byte(f, (int)(n & 0xff));
   return v;
 }
+static const char *sp_mode_ftype(mode_t mode) {
+  if (S_ISREG(mode)) return SPL("file");
+  if (S_ISDIR(mode)) return SPL("directory");
+  if (S_ISLNK(mode)) return SPL("link");
+  if (S_ISFIFO(mode)) return SPL("fifo");
+  if (S_ISCHR(mode)) return SPL("characterSpecial");
+  if (S_ISBLK(mode)) return SPL("blockSpecial");
+#ifdef S_ISSOCK
+  if (S_ISSOCK(mode)) return SPL("socket");
+#endif
+  return SPL("unknown");
+}
 const char *sp_file_ftype(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   struct stat st;
   if (lstat(path ? path : "", &st) != 0)
     sp_file_raise_errno("rb_file_s_ftype", path ? path : "");
-  if (S_ISREG(st.st_mode)) return (&("\xff" "file")[1]);
-  if (S_ISDIR(st.st_mode)) return (&("\xff" "directory")[1]);
-  if (S_ISLNK(st.st_mode)) return (&("\xff" "link")[1]);
-  if (S_ISFIFO(st.st_mode)) return (&("\xff" "fifo")[1]);
-  if (S_ISCHR(st.st_mode)) return (&("\xff" "characterSpecial")[1]);
-  if (S_ISBLK(st.st_mode)) return (&("\xff" "blockSpecial")[1]);
-#ifdef S_ISSOCK
-  if (S_ISSOCK(st.st_mode)) return (&("\xff" "socket")[1]);
-#endif
-  return (&("\xff" "unknown")[1]);
+  return sp_mode_ftype(st.st_mode);
 }
 /* The `_real?` predicates test the real uid/gid, which is exactly what
    access(2) does; their plain counterparts test the effective ids, which needs
@@ -5852,6 +5855,57 @@ const char *sp_Dir_read(sp_Dir *d) {
   const char *r = sp_str_dup_external(e->d_name);
   if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)r);
   return r;
+}
+
+static const char *sp_dir_entry_type(sp_Dir *d, const struct dirent *entry) {
+#ifdef DT_UNKNOWN
+  switch (entry->d_type) {
+    case DT_REG: return SPL("file");
+    case DT_DIR: return SPL("directory");
+    case DT_LNK: return SPL("link");
+#ifdef DT_FIFO
+    case DT_FIFO: return SPL("fifo");
+#endif
+#ifdef DT_CHR
+    case DT_CHR: return SPL("characterSpecial");
+#endif
+#ifdef DT_BLK
+    case DT_BLK: return SPL("blockSpecial");
+#endif
+#ifdef DT_SOCK
+    case DT_SOCK: return SPL("socket");
+#endif
+    default: break;
+  }
+#endif
+  struct stat st;
+#if defined(_WIN32) || defined(SP_NEWLIB_SYS_STAT_H)   /* (neither has fstatat) */
+  if (lstat(sp_sprintf("%s/%s", d->path ? d->path : ".", entry->d_name), &st) == 0)
+#else
+  if (fstatat(dirfd(d->dp), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0)
+#endif
+    return sp_mode_ftype(st.st_mode);
+  return SPL("unknown");
+}
+
+const char *sp_Dir_scan_entry(sp_Dir *d, int encoding, const char **type) {
+  SP_GC_ROOT(d);
+  SP_DIR_OPEN(d);
+  struct dirent *entry;
+  while (errno = 0, (entry = readdir(d->dp)) != NULL) {
+    const char *name = entry->d_name;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+    *type = sp_dir_entry_type(d, entry);
+    size_t len = strlen(name);
+    /* CRuby makes a US-ASCII name with other bytes binary */
+    if (encoding == SP_STR_US_ASCII)
+      for (size_t i = 0; i < len; i++)
+        if ((unsigned char)name[i] > 127) encoding = SP_STR_BINARY;
+    return sp_str_apply_encoding(sp_str_from_bytes(name, len), encoding);
+  }
+  int e = errno;
+  if (e) sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s - readdir", strerror(e)));
+  return NULL;
 }
 /* NULL is Ruby nil in the string convention: a Dir from Dir.for_fd has no path,
    and CRuby answers nil for it rather than an empty string (#3365). */

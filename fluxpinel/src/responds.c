@@ -190,8 +190,12 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn) {
   return cls;
 }
 
+/* Dir.scan is newer than the CRuby the tables are generated from. */
+static int fx_rs_dir_scan(const char *cls, const char *mn) { return !strcmp(cls, "Dir") && !strcmp(mn, "scan"); }
+
 /* The class of the superclass chain of cls whose singleton table has mn, or NULL when none has it. */
 static const char *fx_rs_sing_owner_name(const char *cls, const char *mn) {
+  if (fx_rs_dir_scan(cls, mn)) return "Dir";
   for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
     if (fx_rs_has(row->sing, row->feat_sing, mn)) return row->name;
   return NULL;
@@ -206,6 +210,7 @@ static int fx_rs_own(sp_RbVal r, const char *mn) {
    a singleton method of it or of a superclass, or a method of Class (of
    Module for a module). */
 static int fx_rs_singleton(const char *cls, const char *mn) {
+  if (fx_rs_dir_scan(cls, mn)) return 1;
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
   int module = row->is_module;

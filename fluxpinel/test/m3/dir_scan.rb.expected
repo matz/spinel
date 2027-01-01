@@ -1,0 +1,15 @@
+true
+[[".hidden", :file], ["dangling", :link], ["file", :file], ["link", :link], ["subdir", :directory]]
+nil
+[[".hidden", :file, "US-ASCII"], ["dangling", :link, "US-ASCII"], ["file", :file, "US-ASCII"], ["link", :link, "US-ASCII"], ["subdir", :directory, "US-ASCII"]]
+"ASCII-8BIT"
+String
+"stop"
+5
+Errno::ENOENT
+[ArgumentError, "unknown keyword: :other"]
+"unknown keywords: :other, :more"
+"wrong number of arguments (given 0, expected 1)"
+"Dir.scan with encoding ISO-8859-1: spinel has UTF-8, ASCII-8BIT and US-ASCII only"
+"ASCII-8BIT"
+[["é", :file]]

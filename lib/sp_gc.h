@@ -287,7 +287,7 @@ extern int sp_gc_obj_budget_mode;   /* 0 obj, 1 walk, 2 gated (default) */
 extern size_t sp_gc_obj_alpha1024;  /* the last gate decision, in 1024ths */
 extern int sp_gc_obj_budget_fixed;
 /* The barrier proper. Out of line and behind the mode test: with the minor
-   mark off, which is the default, every store site pays one predictable
+   mark off (SPINEL_GC_MINOR=0), every store site pays one predictable
    branch instead of carrying the tag protocol and the remembered-set push
    inline. Inlining all of it cost ~5% on optcarrot, whose inner loops write
    object references per scanline. */
@@ -335,7 +335,7 @@ static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #else
   /* Nothing reads the remembered set unless a minor mark runs, and whether one
      can is decided once, from the environment, before main. So with the
-     generational mark off -- the default -- the whole barrier is bookkeeping
+     generational mark off (SPINEL_GC_MINOR=0) the whole barrier is bookkeeping
      for a reader that never comes. rubys observed the other half of this from
      the source: `old` is set on every survivor regardless of the mode, so the
      barrier was doing its full work in both. */

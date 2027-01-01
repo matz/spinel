@@ -6651,6 +6651,11 @@ static int oa_empty_rows(Compiler *c, const OAS *root, int cls) {
   return rows;
 }
 
+/* Is slot s a local of a builtin's Enumerable copy? */
+static int oa_enum_copy_param(Compiler *c, const OAS *s) {
+  const char *mn = s->sidx >= 0 && s->sidx < c->nscopes ? c->scopes[s->sidx].name : NULL;
+  return !mn || strncmp(mn, "__enum_", 7) == 0;
+}
 /* narrow_object_arrays' step 4b: a call on another call's value. Its
    receiver is the slot that call answers (call_ret: a method's return slot,
    a filter's result), so `f(a).size` or `a.select { }.each { }` is a
@@ -6697,6 +6702,12 @@ static void oa_call_value_uses(Compiler *c, OaCtx *ctx, const unsigned char *dea
     int a = g_oa_carg_node[k];
     if (a >= 0 && a < nc && ctx->call_ret[a] >= 0) {
       oa_uf_union(ctx->sl, ctx->call_ret[a], g_oa_carg_slot[k]);
+      g_oa_carg_node[k] = -1;
+    }
+    /* a map with a block builds a new Array, classified as one a local is written is (not an Enumerable copy's
+       receiver: oa_call_edges takes no rows there) */
+    else if (a >= 0 && is_map_alias(nt_str(nt, a, "name")) && nt_ref(nt, a, "block") >= 0 && !oa_enum_copy_param(c, &ctx->sl[g_oa_carg_slot[k]])) {
+      oa_classify_value(c, ctx->sl, ctx->n, ctx->read_slot, ctx->call_ret, ctx->claimed, g_oa_carg_slot[k], a);
       g_oa_carg_node[k] = -1;
     }
     else if (a >= 0) {

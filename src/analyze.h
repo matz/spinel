@@ -2103,6 +2103,9 @@ int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_def
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
+/* Can spawn check unknown option keys after the Ruby wrappers have
+   processed the Hash without a program method changing the result? */
+int an_spawn_check_keys(Compiler *c);
 int an_prog_meta_by_value(void);
 int an_prog_gives_by_value(void);   /* does the program define or rename a method by a name it computes? */
 /* A single word-sized Integer literal, including nested parentheses. */
@@ -2882,6 +2885,5 @@ int block_arg_typed_nil(Compiler *c, int id);
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
-const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 
 #endif

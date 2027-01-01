@@ -172,7 +172,7 @@ int cplan_super_gathered(Compiler *c, int id, int *lo, int *hi);
 /* Does Comparable's clamp or between? reached by super lack <=> on this receiver? */
 int cplan_super_comparison_missing(Compiler *c, int id, int cls);
 
-typedef struct {
+typedef struct CallPlan {
   int mi;                  /* the method scope, or -1; bcls the builtin class of a value of no program class (a method moved from a guard class is only its) */
   int method_node;         /* bound Method source node, or -1 */
   int send_fallback;       /* boxed send: top-level def if no class arm, or -1 */
@@ -342,6 +342,9 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests);
 /* A conversion performed by a helper, separately from the enclosing call. */
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name);
+/* Keep the operand's selected to_ary for a direct call. A class switch
+   still needs its own lookup per arm. Pass -1 for the table lookup. */
+CallPlan cplan_to_ary_conversion(Compiler *c, int id, int op, int ci, int mi);
 /* Does the capture `mn` (a `method(:sym)` call) bind, on some subclass's
    instance, another method than its static target (method_obj_self_family)?
    A Method it makes then has no one target where it is used. */

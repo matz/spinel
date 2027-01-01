@@ -9959,6 +9959,15 @@ int self_class_static_ci(Compiler *c, int recv) {
   return comp_class_is_leaf(c, cid) && !own_class_method_below(c, recv, cid) ? cid : -1;
 }
 
+/* ...for a name looked up among that class's instance methods. In a class
+   method self is the class and `self.class` is Class, but in a block an
+   object runs (`new.instance_eval { self.class }`). */
+int self_class_of_instance_ci(Compiler *c, int recv) {
+  int k = self_class_static_ci(c, recv);
+  const Scope *s = k >= 0 ? comp_scope_of(c, recv) : NULL;
+  return s && s->is_cmethod && ie_class_of(c, nt_ref(c->nt, recv, "receiver")) < 0 ? -1 : k;
+}
+
 /* A `super` in a class's own `def self.allocate` that no class method
    `allocate` of the program above it answers reaches Class#allocate: an
    empty object of the receiving class, with no initialize. Codegen builds

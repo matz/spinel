@@ -26,3 +26,24 @@ end
 
 l = Leaf.new(1)
 p l.init, l.who, l.call_it, l.call_up, l.call_reader, l.info
+
+# a block an object runs, in a class method
+class Box
+  def marker = :inst
+  def self.within = new.instance_eval { self.class.instance_method(:marker) }
+end
+p Box.within.name, Box.within.owner
+
+# self.class in a class method is Class, which has neither method (one error is CRuby's, the other Spinel's own)
+class Box
+  attr_reader :tag
+  def self.marked = self.class.instance_method(:marker)
+  def self.tagged = self.class.instance_method(:tag)
+end
+
+def found
+  yield.name
+rescue NameError, NotImplementedError
+  :none
+end
+p found { Box.marked }, found { Box.tagged }

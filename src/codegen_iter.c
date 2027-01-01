@@ -5746,6 +5746,7 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
   else if (needs_root(rt)) buf_printf(&gb, " SP_GC_ROOT(_sn%d);", t);
   if (boxed) buf_printf(&gb, " if (_sn%d.tag != SP_TAG_NIL) {\n", t);
   else if (oint_kind(rt)) buf_printf(&gb, " if (!_sn%d.nil) {\n", t);   /* an Integer / Float receiver is held as its oint */
+  else if (rt == TY_CLASS) buf_printf(&gb, " if (!sp_class_nil_p(_sn%d)) {\n", t);
   else buf_printf(&gb, " if (_sn%d != NULL) {\n", t);
   int slot = oint_kind(rt) && !boxed ? view_bind(recv, "_sn%d.v", t) : view_bind(recv, "_sn%d", t);
   int sv = g_cg.arm.sn_skip; g_cg.arm.sn_skip = id;

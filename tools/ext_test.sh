@@ -227,7 +227,7 @@ if [ $ok -eq 1 ]; then
     echo "ext-test: FAIL (all_builtins emission)"; ok=0;
   elif $CC -O1 -w $PLATFORM_FLAGS -Ilib test/ext/all_builtins_host.c "$tmp/ab.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/abhost" 2>"$tmp/cc.err"; then
     "$tmp/abhost" > "$tmp/out" 2>&1; rc=$?;
-    printf '[1, 2]\n[1, 2, 3]\n[3, 3, 1, 1, 2, 2]\n' | cmp -s - "$tmp/out" && [ $rc -eq 0 ] ||
+    cmp -s "$tmp/out" test/ext/expected_all_builtins && [ $rc -eq 0 ] ||
       { echo "ext-test: FAIL (--ext-class all lost a builtins/ method, or status $rc)"; cat "$tmp/out"; ok=0; };
   else echo "ext-test: FAIL (all_builtins host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
   if ! "$SPINEL" test/ext/all_builtins_process.rb -c --no-line-map --ext-init Init_ext_all_builtins_process \

@@ -105,6 +105,8 @@ part_1a() {
   grep -Eq 'sp_int lv_x\b' "$tmp/dbj.c" || { echo "infer-test: FAIL (require \"json\" alone boxed an Integer of the program's)"; ok=0; };
   compile_c test/dynamic_new_class_methods.rb dcm.c
   grep -Eq 'sp_int lv_x\b' "$tmp/dcm.c" || { echo "infer-test: FAIL (a class method's def bound its class's initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_opened_by_self.rb dco.c
+  assert_struct Step dco.c 'sp_int iv_size;' "a class that opens itself with class << self was built by a new on an unpinned receiver"
   compile_c test/dynamic_new_class_named_by_string.rb dcs.c
   grep -Eq 'sp_int lv_x\b' "$tmp/dcs.c" || { echo "infer-test: FAIL (a String spelling a class's name bound its initialize to a new on an unpinned receiver)"; ok=0; };
   compile_c test/dynamic_new_class_compared_redefined.rb dcr.c
@@ -1202,6 +1204,14 @@ part_2b() {
 }
 
 part_2c() {
+  if [ -x "${SPINEL_DIR%/}/spinel_rbs_extract" ]; then
+    "$SPINEL" test/infer/emit_types_declared.rb --rbs test/infer/emit_types_declared_sig --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on emit_types_declared)"; ok=0; }
+    for p in value flag; do grep -q "\"param\":\"$p\".*\"note\":\"declared: the type in the signature is boxed\"" "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: $p, boxed by its signature, is declared, not untraced)"; ok=0; }; done
+  fi
+  "$SPINEL" test/infer/emit_types_declared.rb --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (emit_types_declared without signatures)"; ok=0; }
+  grep -q '"name":"unused".*"compiled":false' "$tmp/etd.json" && ! grep -q '"name":"initialize".*"compiled":false' "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: only the method no call reaches says it is not compiled)"; ok=0; }
+  if grep -q '"method":"title".*"note":"declared:' "$tmp/etd.json"; then echo "infer-test: FAIL (boxed String return reported as declared untyped)"; ok=0; fi
+  [ "$(grep -c '"kind":"BlockNode".*"inlined":' "$tmp/etd.json")" = 2 ] || { echo "infer-test: FAIL (expected only the compiled method and top-level blocks)"; ok=0; }
   "$SPINEL" test/infer/emit_rbs_main_singleton.rb --emit-rbs -o "$tmp/ems.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_main_singleton)"; ok=0; };
   [ "$(grep -c 'def k:' "$tmp/ems.rbs")" = 1 ] && grep -q '^  def k: () -> String$' "$tmp/ems.rbs" && ! grep -q 'helper' "$tmp/ems.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote main's def self.k as an Object#k)"; cat "$tmp/ems.rbs"; ok=0; };
   mkdir -p "$tmp/emssig" && cp "$tmp/ems.rbs" "$tmp/emssig/" && "$SPINEL" test/infer/emit_rbs_main_singleton.rb --rbs "$tmp/emssig" -o "$tmp/ems" >/dev/null 2>&1 && "$tmp/ems" | cmp -s - test/infer/emit_rbs_main_singleton.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_main_singleton's own --emit-rbs did not run as the program)"; ok=0; };

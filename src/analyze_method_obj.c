@@ -906,6 +906,23 @@ static int bam_value_only_called(Compiler *c, int id) {
   }
   return ok;
 }
+/* Is the Method capture `id` makes, or a local it is written to, the receiver of a call that reads the capture for its
+   one method (`o.method(:m).unbind`, `m.bind(o)`, `m.super_method`: neither of bam_use_calls's)? Such a call needs
+   the capture whole, and a split's value has none. */
+static int bam_value_asked(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = par[id];
+  if (p < 0) return 0;
+  if (nt_kind(nt, p) == NK_CallNode) return nt_ref(nt, p, "receiver") == id;
+  if (nt_kind(nt, p) != NK_LocalVariableWriteNode) return 0;
+  const char *vn = nt_str(nt, p, "name");
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    if (!vn || !sp_streq(nt_str(nt, r, "name"), vn) || c->nscope[r] != c->nscope[p] || par[r] < 0) continue;
+    if (nt_kind(nt, par[r]) == NK_CallNode && nt_ref(nt, par[r], "receiver") == r && !bam_use_calls(nt, par, r)) return 1;
+  }
+  return 0;
+}
 /* The statements of a split's arm whose Method is also asked about itself:
    `sel = n; cap = capture`, the arm's number and its capture kept */
 static int bam_arm_stmts(NodeTable *nt, const char *sel, int n, const char *cap, int capture) {
@@ -3008,8 +3025,10 @@ static int bam_split_poly_versions(Compiler *c, int id, int recv, const char *sy
   NodeTable *nt = (NodeTable *)c->nt;
   int bam_use = 0;
   if (rt != TY_POLY || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, id, "bam_split_done", 0) ||
-      nt_ref(nt, id, "block") >= 0 || !(bam_use = bam_value_only_called(c, id)))
+      nt_ref(nt, id, "block") >= 0)
     return 0;
+  bam_use = bam_value_only_called(c, id);
+  if (!bam_use && bam_value_asked(c, id)) return 0;
   int nk = 0, any_prepend = -1;
   const int *ks = poly_recv_classes(c, id, &nk);
   int vk[16], nvk = 0;

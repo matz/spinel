@@ -286,6 +286,10 @@ double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);
 VALUE rb_cstr2inum(const char *, int);
+VALUE rb_Float(VALUE);
+double rb_big2dbl(VALUE);
+double rb_float_value(VALUE);
+#define RFLOAT_VALUE(v) rb_float_value((VALUE)(v))
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
 VALUE rb_rational_num(VALUE);
 VALUE rb_rational_den(VALUE);
@@ -632,6 +636,9 @@ long sp_cext_array_len(VALUE);
 #define RARRAY_LEN(v) sp_cext_array_len(v)
 #define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
 #define RARRAY_ASET(v,i,x) rb_ary_store((v),(i),(x))
+/* Read-only snapshot for the current C call. Take a fresh snapshot after mutation. */
+const VALUE *rb_array_const_ptr(VALUE);
+#define RARRAY_CONST_PTR rb_array_const_ptr
 
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;

@@ -34833,6 +34833,7 @@ int desugar_delegate_class_superclass(Compiler *c, HostStep *h) {
   }
   dcn_free(&skip);
   dcn_free(&named);
+  if (changed) desugar_forwarding_beside_builtin(c);   /* (the methods just written) */
   return changed;
 }
 
@@ -35246,13 +35247,19 @@ static int fwd_same_name_builtin(FwdCtx *fx, int def, int call, const char *name
 /* Which of the requested channels do callers supply? A class value
    can select a builtin even beside an unrelated initialize. Count
    positionals after the wrapper's leading parameters in that case,
-   and let another ... supply all three channels. */
-static int fwd_caller_channels(FwdCtx *fx, const char *name, int want, int nlead) {
+   and let another ... supply all three channels. With `written`, not a
+   forwarder's own call of its name, which passes what the callers counted here do (fwd_identity_forward). */
+static int fwd_caller_channels_of(FwdCtx *fx, const char *name, int want, int nlead, int written) {
   const NodeTable *nt = fx->nt;
   int shape = 0;
   for (int k = fwd_calls_of(fx, name); k >= 0; k = fx->calls.next[k]) {
     int id = fx->call[k].id, skip;
     if (!fwd_call_names(nt, id, name, &skip)) continue;
+    if (written) {
+      int wn;
+      const int *wv = nt_call_args(nt, id, &wn);
+      if (fwd_identity_forward(nt, id, wv + skip, wn - skip, name)) continue;
+    }
     if (nt_ref(nt, id, "block") >= 0) shape |= 4;
     if (want & 3) {
       int ac;
@@ -35266,6 +35273,9 @@ static int fwd_caller_channels(FwdCtx *fx, const char *name, int want, int nlead
     if ((shape & want) == want) break;
   }
   return shape & want;
+}
+static int fwd_caller_channels(FwdCtx *fx, const char *name, int want, int nlead) {
+  return fwd_caller_channels_of(fx, name, want, nlead, 0);
 }
 
 /* The shape of a `...` method whose `new` has no initialize to describe it.
@@ -38195,6 +38205,133 @@ static int fwd_module_word(Compiler *c, int def, int pn, const char *name) {
   if (nt_kind(nt, body) == NK_SuperNode) nt_node_reset_keep_loc(nt, body, "ForwardingSuperNode");
   comp_stamp_new_nodes(c, base, mi, c->node_cbody[def]);
   return 1;
+}
+
+/* Does constant read recv spell a class or a module, the program's or a builtin's? */
+static int fwd_const_names_class(const NodeTable *nt, int recv) {
+  const char *nm = nt_str(nt, recv, "name");
+  if (!nm || is_builtin_class_name(nm)) return 1;
+  for (int d = 0; d < nt->count; d++) {
+    const char *dn = class_def_is_class(nt, d) || class_def_is_module(nt, d) ? class_def_bare_name(nt, d) : NULL;
+    if (dn && sp_streq(dn, nm)) return 1;
+  }
+  return 0;
+}
+/* The channels def, of the name, is given where no call names it: by a `super` in another def of the name, and a block
+   by an alias of it or a Method */
+static int fwd_unnamed_callers(const NodeTable *nt, int def, const char *name) {
+  int shape = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (d == def || !sp_streq(nt_str(nt, d, "name"), name)) continue;
+    int nsub = 0;
+    int *sub = nt_subtree_ids((NodeTable *)nt, &d, 1, &nsub);
+    for (int i = 0; i < nsub; i++) {
+      NodeKind k = nt_kind(nt, sub[i]);
+      if (k != NK_SuperNode && k != NK_ForwardingSuperNode) continue;
+      int ac = 0, sh = k == NK_ForwardingSuperNode ? def_shape(nt, d) : 0;
+      const int *av = nt_call_args(nt, sub[i], &ac);
+      shape |= sh < 0 ? 7 : sh;
+      if (k == NK_ForwardingSuperNode || nt_ref(nt, sub[i], "block") >= 0) shape |= 4;
+      if (ac) {
+        NodeKind last = nt_kind(nt, av[ac - 1]);
+        shape |= last == NK_ForwardingArgumentsNode ? 7 : last == NK_KeywordHashNode ? 3 : 1;
+      }
+    }
+    free(sub);
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
+    if (sp_streq(sym_or_str_literal(nt, nt_ref(nt, a, "old_name")), name)) shape |= 4;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    const char *cn = ac ? nt_str(nt, id, "name") : NULL;
+    if (cn && (is_method_object_maker(cn) || sp_streq(cn, "alias_method")) && sp_streq(sym_or_str_literal(nt, av[ac - 1]), name)) shape |= 4;
+  }
+  return shape;
+}
+/* The channels the `...` of def takes where it is handed to a method of the program's name that the receiver, whose
+   class is not read here, may have of a builtin's: those the defs of the name and the def's own callers use, together.
+   0 where the forward needs no more than the defs say, or hands the `...` to anything else. */
+static int fwd_beside_builtin_shape(FwdCtx *fx, int def) {
+  const NodeTable *nt = fx->nt;
+  const char *dname = nt_str(nt, def, "name");
+  if (!dname || is_method_missing_name(dname) || is_initialize_name(dname)) return 0;
+  int nsub = 0, want = 0, beside = 0, callers = -1;
+  int *sub = nt_subtree_ids((NodeTable *)nt, &def, 1, &nsub);
+  for (int i = 0; i < nsub && want >= 0; i++) {
+    int id = sub[i], ac = 0;
+    NodeKind k = nt_kind(nt, id);
+    if (id != def && (k == NK_DefNode || k == NK_ForwardingSuperNode || k == NK_SuperNode)) { want = -1; break; }
+    if (k != NK_CallNode) continue;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1 || nt_kind(nt, av[ac - 1]) != NK_ForwardingArgumentsNode) continue;
+    const char *name = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    /* (`@list.__send__(:index, ...)` sends the name it spells) */
+    int sent = name && is_send_family(name) && ac == 2;
+    if (sent) name = sym_or_str_literal(nt, av[0]);
+    if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || is_new_name(name) || fwd_takes_anything_name(name) ||
+        !builtin_name_answered_any(name) || (nt_is_const_ref_kind(nt_kind(nt, recv)) && fwd_const_names_class(nt, recv))) { want = -1; break; }
+    /* (an Enumerator over the forwarder, `enum_for(:map!)`, calls it with a block, which where no call names it nothing
+       shows; a forward by any other call keeps fwd_rest_callee_pass's answer) */
+    int enumerated = sent && fwd_fixed_arity(fx, dname) == -2 && fwd_enumerated(fx, dname);
+    int sh = def_shape_union_by_name(fx, name);
+    if (sh < 0 && !enumerated) continue;
+    if (sh < 0) sh = 0;
+    if (enumerated) { sh |= 5; beside = 1; }
+    if (callers < 0) callers = fwd_caller_channels_of(fx, dname, 7, 0, 1) | fwd_unnamed_callers(nt, def, dname);
+    want |= sh | callers | (sent ? 4 : 0);   /* (`...` hands a send the block too, whichever method it reaches) */
+    if (((sh | callers) & 2) || (callers & ~sh & 1)) beside = 1;
+  }
+  free(sub);
+  return want > 0 && beside ? (want & 3 ? want : want | 1) : 0;
+}
+/* `def index(...) = @list.index(...)` in a program with a `def index(name:)` -> `def index(*, **, &) = @list.index(*, **, &)`,
+   the anonymous parameters a program writes for it. Ahead of every step that reads a call: a builtin's method takes its
+   `**` parted where it is empty and its block by the steps before the load walk, which the rewrite after it
+   (fwd_rest_callee_pass) comes too late for. */
+int desugar_forwarding_beside_builtin(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int nd = 0;
+  int *defs = NULL;   /* (def, shape) pairs: every shape is read of the program as it is written */
+  FwdCtx fx;
+  fwd_ctx_init(&fx, c);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int pn = nt_ref(nt, d, "parameters");
+    int shape = pn >= 0 && nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) == NK_ForwardingParameterNode ? fwd_beside_builtin_shape(&fx, d) : 0;
+    if (!shape) continue;
+    defs = sp_xrealloc(defs, sizeof *defs * (size_t)(nd + 1) * 2);
+    defs[2 * nd] = d; defs[2 * nd++ + 1] = shape;
+  }
+  fwd_ctx_free(&fx);
+  for (int k = 0; k < nd; k++) {
+    int def = defs[2 * k], shape = defs[2 * k + 1], pn = nt_ref(nt, def, "parameters");
+    int nsub = 0;
+    int *sub = nt_subtree_ids(nt, &def, 1, &nsub);
+    if (shape & 1) nt_node_set_ref(nt, pn, "rest", fwd_new_node_like(nt, pn, "RestParameterNode"));
+    nt_node_set_ref(nt, pn, "keyword_rest", shape & 2 ? fwd_new_node_like(nt, pn, "KeywordRestParameterNode") : -1);
+    if (shape & 4) nt_node_set_ref(nt, pn, "block", fwd_new_node_like(nt, pn, "BlockParameterNode"));
+    for (int i = 0; i < nsub; i++) {
+      int call = sub[i], ac = 0;
+      const int *av = nt_kind(nt, call) == NK_CallNode ? nt_call_args(nt, call, &ac) : NULL;
+      if (ac < 1 || nt_kind(nt, av[ac - 1]) != NK_ForwardingArgumentsNode) continue;
+      int *args = sp_xmalloc(sizeof *args * (size_t)(ac + 1)), n = ac - 1;
+      memcpy(args, av, sizeof *args * (size_t)n);
+      if (shape & 1) args[n++] = fwd_new_node_like(nt, call, "SplatNode");
+      if (shape & 2) {
+        int kh = fwd_new_node_like(nt, call, "KeywordHashNode"), as = fwd_new_node_like(nt, call, "AssocSplatNode");
+        nt_node_set_arr(nt, kh, "elements", &as, 1);
+        args[n++] = kh;
+      }
+      nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", args, n);
+      if (shape & 4) nt_node_set_ref(nt, call, "block", fwd_new_node_like(nt, call, "BlockArgumentNode"));
+      free(args);
+    }
+    free(sub);
+  }
+  free(defs);
+  if (nd) comp_grow_node_arrays(c);
+  return nd > 0;
 }
 
 /* One pass over the `...` forwarders, in source order. With `wait`, one

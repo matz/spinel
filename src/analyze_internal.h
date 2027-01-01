@@ -1359,6 +1359,7 @@ int desugar_class_eval_mixed(Compiler *c);
 int desugar_clone_rest(Compiler *c);
 int desugar_removals_over_enumerable(Compiler *c);
 int desugar_hash_subclass_patterns(Compiler *c);
+int desugar_forwarding_beside_builtin(Compiler *c);
 int desugar_own_vis_word_defs(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);

@@ -32051,17 +32051,49 @@ static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
    (dyn), which the split tests for where it runs: one that parameter's
    calls pass converts as any other. */
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
-/* The argument at pos of the call that opened the current guess (spec_call), when it is a call of sc's name: 0 where it
+/* What a call's arguments give a rest parameter that takes them from first on, the last `posts` left out: the part at
+   the path elems of an Array of them. What a splat hands over is a guess: how many of its items come before is not known */
+static void psb_rest_args(Compiler *c, const int *av, int ac, int first, int posts, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  int st = elems & 15, in = elems >> 4, any = st < PS_AT0;
+  if (!elems || st == PS_KEY) return;
+  for (int k = 0; k < ac; k++) {
+    NodeKind ak = nt_kind(nt, av[k]);
+    if (ak == NK_SplatNode) {
+      s->spec++;
+      psb_collect(c, nt_ref(nt, av[k], "expression"), ps_cat(PS_ITEM, in), s, depth + 1);
+      s->spec--;
+      any = 1;
+    }
+    else if (ak != NK_ForwardingArgumentsNode && k >= first && k < ac - posts &&
+             (any || st == ps_at(k - first) || ps_at(k - first) == PS_ELEM))
+      psb_collect(c, av[k], in, s, depth + 1);
+  }
+}
+/* Which of a call's arguments a parameter takes: the one at pos, all from pos on but the last posts (rest), or the one
+   that is `post` places into the last posts (post >= 0, `def m(*fs, last)`) */
+typedef struct { int pos, rest, post, posts; } PsbSlot;
+/* ...its place among ac arguments, -1 where the call has none for it or a splat hides which it is */
+static int psb_slot_arg(const NodeTable *nt, PsbSlot sl, const int *av, int ac) {
+  int at = sl.post >= 0 ? ac - sl.posts + sl.post : sl.pos;
+  if (at < 0 || at >= ac) return -1;
+  for (int k = sl.post >= 0 ? at : 0, e = sl.post >= 0 ? ac : at + 1; k < e; k++) {
+    NodeKind ak = nt_kind(nt, av[k]);
+    if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) return -1;
+  }
+  return at;
+}
+/* The argument at sl of the call that opened the current guess (spec_call), when it is a call of sc's name: 0 where it
    is a call of another name, whose argument the calls of sc's name hand on */
-static int psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, PsbSyms *s, int depth) {
+static int psb_opener_arg(Compiler *c, const Scope *sc, PsbSlot sl, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int call = s->spec_call;
   if (call < 0 || call >= nt->count || nt_kind(nt, call) != NK_CallNode) return 1;
   const char *cnm = nt_str(nt, call, "name");
   if (!cnm || !(sp_streq(cnm, sc->name) || (sp_streq(sc->name, "initialize") && sp_streq(cnm, "new")))) return 0;
   int ac = 0; const int *av = call_args(nt, call, &ac);
-  if (pos >= ac) return 1;
-  for (int k = 0; k <= pos; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 1;
+  int at = sl.rest ? sl.pos : psb_slot_arg(nt, sl, av, ac);
+  if (at < 0) return 1;
   /* once per opener and depth, marked before the walk: the argument's own reads of the parameter come back here,
      and a shallower visit walks again, as one cut off by the depth cap may have missed its Symbols */
   int seen = -1;
@@ -32074,7 +32106,8 @@ static int psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, PsbS
   else if (s->obusy == call) return 1;   /* (past the table: no re-entry while it is walked) */
   int busy = s->obusy;
   s->obusy = call;
-  psb_collect(c, av[pos], elems, s, depth + 1);
+  if (sl.rest) psb_rest_args(c, av, ac, sl.pos, sl.posts, elems, s, depth);
+  else psb_collect(c, av[at], elems, s, depth + 1);
   s->obusy = busy;
   return 1;
 }
@@ -32100,6 +32133,22 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
       pos = rn + k;
       optional = 1;
     }
+  /* a rest one (`def m(*fs)`): the Array of the arguments past the others */
+  int rest = 0, rp = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
+  if (pos < 0 && rp >= 0 && nt_kind(nt, rp) == NK_RestParameterNode && sp_streq(nt_str(nt, rp, "name"), vn)) {
+    if (!elems) return;
+    pos = rn + on;
+    rest = 1;
+  }
+  /* one after it (`def m(*fs, last)`), counted from the last argument; its pos only tells it from the others */
+  int post = -1;
+  const int *pq = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
+  for (int k = 0; k < qn && pos < 0; k++)
+    if (nt_kind(nt, pq[k]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, pq[k], "name"), vn)) {
+      pos = rn + on + 1 + k;
+      post = k;
+    }
+  PsbSlot slot = { pos, rest, post, qn };
   if (pos < 0) {
     /* a keyword parameter takes what its calls pass, which is not read here */
     const char *arrs[1] = { "keywords" };
@@ -32126,11 +32175,11 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
   /* (an opener of another name, the method's own dispatcher calling it, `[]` of a def under a condition calling
      `[]#__cond1`: the walk goes on through the calls of the name, the dispatcher's own call among them, which hands
      on what its opener passes) */
-  if (seen >= 0 && s->pv[seen].depth <= depth && (!guess || psb_opener_arg(c, sc, pos, elems, s, depth))) return;
+  if (seen >= 0 && s->pv[seen].depth <= depth && (!guess || psb_opener_arg(c, sc, slot, elems, s, depth))) return;
   if (seen < 0) {
     if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) {
       if (!guess) psb_unread(s);
-      else psb_opener_arg(c, sc, pos, elems, s, depth);
+      else psb_opener_arg(c, sc, slot, elems, s, depth);
       return;
     }
     seen = s->npv++;
@@ -32160,7 +32209,13 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
       NodeKind ak = nt_kind(nt, av[k]);
       if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) plain = 0;
     }
-    if (plain && pos >= ac) continue;
+    int at = pos;
+    if (rest) plain = 1;   /* (psb_rest_args reads the splats) */
+    else if (post >= 0) {
+      if ((at = psb_slot_arg(nt, slot, av, ac)) < 0) continue;
+      plain = 1;
+    }
+    else if (plain && pos >= ac) continue;
     if (!psb_call_may_reach(c, call, sc)) continue;
     /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`, and a lowered dynamic-send arm
        (`target.configure(*args)` from `target.__send__(m, *args)`) on an untyped receiver counts for every method of the
@@ -32181,7 +32236,8 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     /* (what a call gives an optional parameter is a guess too: its Symbols count, and a value of no known source,
        `load(io, @hook)` for a `load(source, proc = nil)`, is not one made at run time) */
     s->spec += on_guess || optional;
-    psb_collect(c, av[pos], elems, s, depth + 1);
+    if (rest) psb_rest_args(c, av, ac, pos, qn, elems, s, depth);
+    else psb_collect(c, av[at], elems, s, depth + 1);
     s->spec -= on_guess || optional;
     s->spec_call = outer_call;
   }
@@ -32194,7 +32250,7 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     for (int call = an_calls_named_first(c, sends[w]); call >= 0; call = an_calls_named_next(call)) {
       if (nt_kind(nt, call) != NK_CallNode || !psb_runtime_named_send(nt, call)) continue;
       int ac = 0; const int *av = call_args(nt, call, &ac);
-      int plain = !elems && pos + 1 < ac && nt_kind(nt, av[pos + 1]) == NK_SymbolNode;
+      int plain = !elems && post < 0 && pos + 1 < ac && nt_kind(nt, av[pos + 1]) == NK_SymbolNode;
       for (int k = 0; k <= pos + 1 && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
       if (plain) psb_collect(c, av[pos + 1], elems, s, depth + 1);
     }
@@ -32339,9 +32395,11 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
 
 /* The arguments of a call of a block or lambda (a yield's, a `f.call`'s) under the parameter that takes the part at
    path: several arguments are its parameters' in order, and one Array is taken apart */
-static void psb_passed(Compiler *c, int call, int path, PsbSyms *s, int depth) {
+static void psb_passed(Compiler *c, int call, int path, int any, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int an = 0; const int *av = nt_call_args(nt, call, &an);
+  /* (any: path starts at the list of the arguments, a rest parameter's or one's after it) */
+  if (any) psb_rest_args(c, av, an, 0, 0, path, s, depth);
   int st = path & 15, at = st >= PS_AT0 ? st - PS_AT0 : 0;
   if (an == 1) psb_collect(c, av[0], path, s, depth + 1);
   if (at >= an) return;
@@ -32350,7 +32408,7 @@ static void psb_passed(Compiler *c, int call, int path, PsbSyms *s, int depth) {
   else if (an > 1) psb_collect(c, av[0], path, s, depth + 1);
 }
 /* the calls of the callable the variable `name` holds, a node of kind rk reading it */
-static void psb_calls_of(Compiler *c, NodeKind rk, const char *name, int sc, int path, PsbSyms *s, int depth) {
+static void psb_calls_of(Compiler *c, NodeKind rk, const char *name, int sc, int path, int any, PsbSyms *s, int depth) {
   if (!name) return;
   struct PsbIndex *ix = psb_run_calls(c);
   int lo = 0, hi = ix->prn_n, n = 0;
@@ -32365,7 +32423,7 @@ static void psb_calls_of(Compiler *c, NodeKind rk, const char *name, int sc, int
     if (rk == NK_LocalVariableReadNode && psb_node_scope(c, ix->prn[i].call) != sc) continue;
     psb_vec_push(&calls, &n, &cap, cbuf, ix->prn[i].call);
   }
-  for (int i = 0; i < n; i++) psb_passed(c, calls[i], path, s, depth);
+  for (int i = 0; i < n; i++) psb_passed(c, calls[i], path, any, s, depth);
   if (calls != cbuf) free(calls);
 }
 static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, PsbSyms *s, int depth);
@@ -32382,6 +32440,7 @@ static void psb_collect_bound(Compiler *c, const PsbIterParam *p, int elems, Psb
 }
 static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
+  int any = p->rest || (p->path & 15) == PS_ELEM;
   if (p->kind == PSB_OF_YIELD) {
     int tg[CPT_MAX], ntg = cplan_targets(c, p->call, tg, CPT_MAX);
     int rv = nt_ref(nt, p->call, "receiver"), outer = s->spec_call;
@@ -32390,9 +32449,9 @@ static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, Psb
     if (guess) s->spec_call = p->call;
     s->spec += guess;
     for (int t = 0; t < ntg; t++) {
-      NT_FOREACH_KIND(nt, NK_YieldNode, y) if (psb_node_scope(c, y) == tg[t]) psb_passed(c, y, path, s, depth);
+      NT_FOREACH_KIND(nt, NK_YieldNode, y) if (psb_node_scope(c, y) == tg[t]) psb_passed(c, y, path, any, s, depth);
       int d = c->scopes[tg[t]].def_node, dp = d >= 0 ? nt_ref(nt, d, "parameters") : -1, bk = dp >= 0 ? nt_ref(nt, dp, "block") : -1;
-      if (bk >= 0) psb_calls_of(c, NK_LocalVariableReadNode, nt_str(nt, bk, "name"), tg[t], path, s, depth);
+      if (bk >= 0) psb_calls_of(c, NK_LocalVariableReadNode, nt_str(nt, bk, "name"), tg[t], path, any, s, depth);
     }
     s->spec -= guess;
     s->spec_call = outer;
@@ -32403,11 +32462,11 @@ static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, Psb
   int w = par && p->call < nt->par_cap ? par[p->call] : -1;
   const char *wn = w >= 0 ? nt_str(nt, w, "name") : NULL;
   switch (nt_kind(nt, w)) {
-  case NK_CallNode: if (nt_ref(nt, w, "receiver") == p->call) psb_passed(c, w, path, s, depth); return;
-  case NK_LocalVariableWriteNode: psb_calls_of(c, NK_LocalVariableReadNode, wn, psb_node_scope(c, w), path, s, depth); return;
-  case NK_ConstantWriteNode: psb_calls_of(c, NK_ConstantReadNode, wn, -1, path, s, depth); return;
-  case NK_InstanceVariableWriteNode: psb_calls_of(c, NK_InstanceVariableReadNode, wn, -1, path, s, depth); return;
-  case NK_GlobalVariableWriteNode: psb_calls_of(c, NK_GlobalVariableReadNode, wn, -1, path, s, depth); return;
+  case NK_CallNode: if (nt_ref(nt, w, "receiver") == p->call) psb_passed(c, w, path, any, s, depth); return;
+  case NK_LocalVariableWriteNode: psb_calls_of(c, NK_LocalVariableReadNode, wn, psb_node_scope(c, w), path, any, s, depth); return;
+  case NK_ConstantWriteNode: psb_calls_of(c, NK_ConstantReadNode, wn, -1, path, any, s, depth); return;
+  case NK_InstanceVariableWriteNode: psb_calls_of(c, NK_InstanceVariableReadNode, wn, -1, path, any, s, depth); return;
+  case NK_GlobalVariableWriteNode: psb_calls_of(c, NK_GlobalVariableReadNode, wn, -1, path, any, s, depth); return;
   default: return;
   }
 }

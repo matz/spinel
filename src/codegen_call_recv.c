@@ -15834,6 +15834,10 @@ static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) 
      block parameter -- the store fell to the by-value form, which writes into
      a copy of the element and loses the assignment (#4078). */
   if (rargc != 1) return 0;
+  /* an object of a class with a `[]` of its own has no slot to address: what
+     its `[]` answers is the receiver */
+  { TyKind ot = repr_as_ty(c, ro);
+    if (ty_is_object(ot) && comp_poly_arm_defines_n(c, ty_object_class(ot), "[]", 1)) return 0; }
   { TyKind it = repr_as_ty(c, rargv[0]);
     /* The slot helpers address the outer by INTEGER index, so a boxed index is
        only usable when the outer really is an array -- a boxed Hash KEY would

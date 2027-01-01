@@ -1982,6 +1982,7 @@ static void cr_mark_name(CrReachCtx *R, const char *name) {
   cr_mark_token(R, cr_name_mark(&buf, name));
 }
 
+static int g_cr_asking;   /* an_reach_ask's census: untyped, but the classes reached code is typed with are open */
 static void cr_drain_bfs(CrReachCtx *R) {
   const Compiler *c = R->c;
   while (R->qhead < R->qtail) {
@@ -1996,7 +1997,7 @@ static void cr_drain_bfs(CrReachCtx *R) {
       if (t >= 0 && t < c->nscopes && c->scopes[t].is_proc_form && c->scopes[t].pf_source > 0 &&
           c->scopes[c->scopes[t].pf_source - 1].entry == ENTRY_DISPATCH) cr_mark_token(R, mn);
     }
-    cr_live_scope(&R->lv, s, R->scope_calls[s], R->sc_n[s], R->typed);
+    cr_live_scope(&R->lv, s, R->scope_calls[s], R->sc_n[s], R->typed || g_cr_asking);
   }
 }
 
@@ -2551,6 +2552,9 @@ static void cr_propagate_aliases_and_prep(CrReachCtx *R) {
   }
 }
 
+/* What compute_reachable_once takes as reached beside what the tree reaches (an_reach_ask): names, and scopes */
+static const ANameHash *g_cr_also;
+static const unsigned char *g_cr_also_sc;
 static void compute_reachable_once(Compiler *c, int typed) {
   cr_implied_begin();
   cr_hook_memo_reset();   /* the entries and the typed filter the lists read change only between calls */
@@ -2573,10 +2577,17 @@ static void compute_reachable_once(Compiler *c, int typed) {
   }
   ic_begin(c, typed);
   if (typed == 2) { g_cr_typed = &c->ic->class_only; cplan_targets_drop(); }
-  else { g_cr_untyped = &c->ic->class_only; cr_literal_locals_build(c); }
+  else {
+    g_cr_untyped = &c->ic->class_only;
+    /* (a local only literals write may be typed as more, by what is pushed on it: the settled census goes by the type) */
+    if (g_cr_asking) cr_literal_locals_drop();
+    else cr_literal_locals_build(c);
+  }
 
   cr_collect_scopes(&R);
   cr_seed_roots_and_index(&R);
+  for (int s = 0; g_cr_also_sc && s < c->nscopes; s++) if (g_cr_also_sc[s]) cr_live_reach_as(&R.lv, s, 1);
+  for (int i = 0; g_cr_also && i < g_cr_also->n; i++) cr_mark_name(&R, g_cr_also->key[i]);
   cr_drain_bfs(&R);
   cr_mark_implicit_ast_calls(&R);
   cr_mark_implicit_conversions(&R);
@@ -2602,6 +2613,40 @@ static void compute_reachable_once(Compiler *c, int typed) {
   mtab_leave(c);
   cr_hook_memo_reset();
   if (typed) c->reach_passes++;
+}
+/* What compute_reachable would reach on the tree as it stands, were the names of `also` called and the scopes of
+   `roots` reached too: 1 in live[s] for each scope s. Only an answer: what the last compute_reachable
+   said of the program stays as it was, but for the names it opens (g_cr_live_dyn, g_cr_live_adm), which only grow. */
+void an_reach_ask(Compiler *c, const ANameHash *also, const unsigned char *roots, unsigned char *live) {
+  int ns = c->nscopes, nc = c->nclasses, dead_n = g_dead_init_n;
+  int (*sf)[4] = sp_xmalloc(sizeof *sf * (size_t)(ns + 1)), (*cf)[4] = sp_xmalloc(sizeof *cf * (size_t)(nc + 1));
+  for (int s = 0; s < ns; s++) {
+    const Scope *q = &c->scopes[s];
+    sf[s][0] = q->reachable; sf[s][1] = q->reach_miscalled; sf[s][2] = q->reach_called; sf[s][3] = q->reach_sent;
+  }
+  for (int k = 0; k < nc; k++) {
+    const ClassInfo *q = &c->classes[k];
+    cf[k][0] = q->unreferenced; cf[k][1] = q->no_instance; cf[k][2] = q->no_class_value; cf[k][3] = q->live_sides;
+  }
+  g_dead_init_n = 0;   /* (no constant's value is left out: its marks are the last tree's) */
+  g_cr_also = also; g_cr_also_sc = roots; g_cr_asking = 1;
+  compute_reachable_once(c, 0);
+  cr_implied_end();
+  g_cr_also = NULL; g_cr_also_sc = NULL; g_cr_asking = 0;
+  g_dead_init_n = dead_n;
+  for (int s = 0; s < ns; s++) {
+    Scope *q = &c->scopes[s];
+    live[s] = q->reachable != 0;
+    q->reachable = sf[s][0]; q->reach_miscalled = sf[s][1]; q->reach_called = sf[s][2]; q->reach_sent = sf[s][3];
+    comp_touch_scope(q->idx);
+  }
+  for (int k = 0; k < nc; k++) {
+    ClassInfo *q = &c->classes[k];
+    if (q->unreferenced != cf[k][0]) c->cls_pool_gen++;
+    q->unreferenced = cf[k][0]; q->no_instance = cf[k][1]; q->no_class_value = cf[k][2]; q->live_sides = cf[k][3];
+    comp_touch_class(q->idx);
+  }
+  free(sf); free(cf);
 }
 
 /* Mark each user class whose exact cls_id can appear at runtime. A poly value

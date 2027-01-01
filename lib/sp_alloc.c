@@ -1185,6 +1185,9 @@ SP_CONSTRUCTOR static void sp_alloc_report_boot(void) {
       sa.sa_handler = sp_alloc_report_handler;
       sigemptyset(&sa.sa_mask);
       sa.sa_flags = SA_RESTART;
+#ifdef SA_ONSTACK
+      sa.sa_flags |= SA_ONSTACK;
+#endif
       sigaction(sp_resolve_report_signal(), &sa, NULL); }
     atexit(sp_alloc_report_dump);
   }

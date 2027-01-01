@@ -591,6 +591,7 @@ int   sp_slab_sweep_idle(int wid, int full);   /* a sweep of this worker's chunk
 void  sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st);
 void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), void *arg);
 void  sp_slab_release(void);
+int   sp_slab_release_due(int wid);
 void  sp_slab_release_worker(int wid);   /* one worker's lists, by their owner, beside the program */
 void  sp_slab_release_from(int first);   /* the slots from `first` on, under the barrier */
 #if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)

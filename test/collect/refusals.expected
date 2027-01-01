@@ -140,6 +140,24 @@ spinel: test/collect/inline_depth_after_refusals.rb:401: unsupported call: node 
 spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: 66 refusals, nothing written
+== test/reject/alias_before_conditional_name.rb [default] rc=1
+spinel: test/reject/alias_before_conditional_name.rb:5: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_name.rb [promote] rc=1
+spinel: test/reject/alias_before_conditional_name.rb:5: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_once.rb [default] rc=1
+spinel: test/reject/alias_before_conditional_once.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_once.rb [promote] rc=1
+spinel: test/reject/alias_before_conditional_once.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_vis_bare.rb [default] rc=1
+spinel: test/reject/alias_before_conditional_vis_bare.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/alias_before_conditional_vis_bare.rb [promote] rc=1
+spinel: test/reject/alias_before_conditional_vis_bare.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_alias_sent.rb [default] rc=1
 spinel: test/reject/alias_guard_definer_alias_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_alias_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
@@ -1158,6 +1176,14 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_proc_block_arg.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_proc_class_from_included_module.rb [default] rc=1
+spinel: test/reject/class_eval_proc_class_from_included_module.rb:17: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_included_module.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_class_from_included_module.rb:17: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_superclass.rb [default] rc=1
+spinel: test/reject/class_eval_proc_class_from_superclass.rb:16: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_class_from_superclass.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_class_from_superclass.rb:16: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_proc_module_aliased_class_new.rb [default] rc=1
 spinel: test/reject/class_eval_proc_module_aliased_class_new.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_proc_module_aliased_class_new.rb [promote] rc=1
@@ -1984,6 +2010,12 @@ spinel: test/reject/class_macro_after_computed_send_of_a_defining_method.rb:9: M
 spinel: test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb [promote] rc=1
 spinel: test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/class_macro_after_core_mixin_with_a_hook.rb [default] rc=1
+spinel: test/reject/class_macro_after_core_mixin_with_a_hook.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_core_mixin_with_a_hook.rb [promote] rc=1
+spinel: test/reject/class_macro_after_core_mixin_with_a_hook.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_cycle_read_under_guess.rb [default] rc=1
 spinel: test/reject/class_macro_after_cycle_read_under_guess.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2228,6 +2260,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_own_class_case_eq.rb [promote] rc=1
 spinel: test/reject/class_macro_own_class_case_eq.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_remove_method_hook.rb [default] rc=1
+spinel: test/reject/class_macro_remove_method_hook.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_remove_method_hook.rb:8: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/class_macro_remove_method_hook.rb [promote] rc=1
+spinel: test/reject/class_macro_remove_method_hook.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_remove_method_hook.rb:8: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
 == test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
 spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -3948,12 +3986,6 @@ spinel: test/reject/forward_args_counts_delete_cap_wrapper.rb:4: `...` forwarded
 spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_counts_delete_splat_first.rb [promote] rc=1
 spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_counts_inject.rb [default] rc=1
-spinel: test/reject/forward_args_counts_inject.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
-== test/reject/forward_args_counts_inject.rb [promote] rc=1
-spinel: test/reject/forward_args_counts_inject.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
-spinel: 1 refusal, nothing written
 == test/reject/forward_args_counts_ivar_get.rb [default] rc=1
 spinel: test/reject/forward_args_counts_ivar_get.rb:5: unsupported expression: node N (ForwardingArgumentsNode)
 spinel: 1 refusal, nothing written
@@ -4263,6 +4295,12 @@ spinel: test/reject/lazy_chain_forced_by_eager.rb:5: unsupported a lazy chain fo
 spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_forced_by_eager.rb [promote] rc=1
 spinel: test/reject/lazy_chain_forced_by_eager.rb:5: unsupported a lazy chain forced by `eager` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `eager`) recv=CallNode/ty0 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/lazy_held_stage_block_argument.rb [default] rc=1
+spinel: test/reject/lazy_held_stage_block_argument.rb:11: unsupported a lazy chain held in a local with a stage given this block argument (it may be nil, or written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force the chain where it is built: node N (CallNode `map`) recv=CallNode/ty0 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/lazy_held_stage_block_argument.rb [promote] rc=1
+spinel: test/reject/lazy_held_stage_block_argument.rb:11: unsupported a lazy chain held in a local with a stage given this block argument (it may be nil, or written again before the chain is forced): write the block, `{ |x| pr.call(x) }`, or force the chain where it is built: node N (CallNode `map`) recv=CallNode/ty0 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_with_index_float_offset.rb [default] rc=1
 spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
@@ -5804,10 +5842,6 @@ spinel: test/reject/subclass_array_class_new_call.rb:5: Class.new(Array) without
 spinel: test/reject/subclass_hash_class_new.rb:5: Class.new(Hash) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Hash`
 == test/reject/subclass_hash_class_new.rb [promote] rc=1
 spinel: test/reject/subclass_hash_class_new.rb:5: Class.new(Hash) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Hash`
-== test/reject/subclass_hash_zsuper_fwd_counts.rb [default] rc=1
-spinel: test/reject/subclass_hash_zsuper_fwd_counts.rb:7: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/subclass_hash_zsuper_fwd_counts.rb [promote] rc=1
-spinel: test/reject/subclass_hash_zsuper_fwd_counts.rb:7: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/subclass_hash_zsuper_keyword.rb [default] rc=1
 spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword parameters are not known is not supported yet; pass the arguments explicitly
 == test/reject/subclass_hash_zsuper_keyword.rb [promote] rc=1

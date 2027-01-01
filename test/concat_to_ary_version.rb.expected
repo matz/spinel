@@ -1,0 +1,9 @@
+Child
+[0, 1, 3]
+[0, 2, 3]
+[0, 1, 1]
+"can't convert Bad to Array (Bad#to_ary gives NilClass)"
+"can't convert Yielding to Array (Yielding#to_ary gives NilClass)"
+[0, 1, 3]
+"no implicit conversion of Derived into Array"
+[0, 2, 3]

@@ -3465,6 +3465,7 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
 int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
   static const struct { const char *name; int lo, hi; } tab[] = {
     { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { "loop", 0, 0 }, { "catch", 0, 1 },
+    { "select", 1, 4 },
     { NULL, 0, 0 }
   };
   for (int i = 0; tab[i].name; i++)
@@ -3926,7 +3927,7 @@ static const LowerRow lower_rows[] = {
     "__enumw_uniq", "builtins/enumerator" },
   { LR_ENUM_WALK, "sort_by", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_sort_by", "builtins/enumerator" },
-  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS | LR_NO_SPLAT, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
     "__enumw_zip0", "builtins/enumerator" },
@@ -3934,6 +3935,15 @@ static const LowerRow lower_rows[] = {
     "__enumw_zip0_any", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
     "__enumw_zip0_safe", "builtins/enumerator" },
+  /* (zip(*a) { }: a may be empty, or hold the one argument a breaking block's walk takes) */
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS, 0, 0, 0,
+    "__enumw_zip0", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS, 0, 0, 0,
+    "__enumw_zip0_any", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS, 0, 0, 0,
+    "__enumw_zip0_safe", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS | LR_BREAKS, 0, 0, 0,
+    "__enumw_zip1", "builtins/enumerator" },
   /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
      CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
   { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,

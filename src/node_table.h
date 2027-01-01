@@ -1400,6 +1400,11 @@ static inline int nt_pass_flag(const NodeTable *nt, int id, uint64_t flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;
 }
+/* Was the call, on a self an instance_eval block runs with, written as a bare name? Where that self answers none of the
+   name it is CRuby's NameError. (bare_miss: the mark of one that asks the classes as `self.name` does) */
+static inline int nt_bare_miss(const NodeTable *nt, int id) {
+  return nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) || nt_int(nt, id, "bare_miss", 0);
+}
 /* Is call id a `Hash[...]`: of one argument, written as its to_h until the argument's type is known (hash_brackets_desugar),
    or read by the runtime (sp_hash_brackets_splat)? */
 static inline int nt_is_hash_brackets(const NodeTable *nt, int id) {

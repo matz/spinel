@@ -238,7 +238,6 @@ module REXML
     def parent=(other)
       super(other)
       Entities.check(@string) if @raw && !@parent.nil?
-      other
     end
 
     def node_type = :text
@@ -457,6 +456,7 @@ module REXML
 
     def normalized=(new_normalized)
       @normalized = new_normalized
+      nil
     end
 
     def to_string
@@ -863,7 +863,7 @@ module REXML
       else
         old.replace_with(t)
       end
-      text
+      self
     end
 
     def add_text(text)

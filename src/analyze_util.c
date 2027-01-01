@@ -9249,6 +9249,8 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
          takes its class-side one below; the maker tests the slot's class at run time (emit_method_obj_target) */
       if (k < 0 && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode && infer_type(c, recv) == TY_CLASS)
         k = class_ivar_static_ci(c, recv);
+      /* `self.class.instance_method(:m)` in an instance method of a class nothing inherits from: that class's */
+      if (k < 0) k = self_class_of_instance_ci(c, recv);
       goto found;
     }
   }
@@ -12750,7 +12752,7 @@ int ext_param_ty_checked(TyKind t) {
   switch (t) {
   case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_POLY:
   case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
-  case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY:
+  case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY: case TY_STR_ARRAY_ARRAY:
   case TY_SYM_POLY_HASH: case TY_STR_POLY_HASH: case TY_POLY_POLY_HASH:
     return 1;
   default:

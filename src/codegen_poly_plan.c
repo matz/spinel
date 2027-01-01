@@ -1947,7 +1947,8 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
      non-yielding user `map` leaves a block-carrying call to the builtin
      path entirely, which is why the same shape is correct without the
      yield. */
-  { const char *pen_op = blk_tmp0 >= 0 ? poly_enum_op_for(name) : NULL;
+  const int bblk = ps->own ? -1 : blk_tmp0;   /* the block a builtin's arm drives */
+  { const char *pen_op = bblk >= 0 ? poly_enum_op_for(name) : NULL;
     if (pen_op) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_PROC, -1, TY_UNKNOWN, PC_SAME);
       char pcall[160];
@@ -1983,7 +1984,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     } }
   /* ...and an IO's each (each_line) reads its lines to the end, where a class of the program's own each beside it
      made this dispatch: its arms had no IO among them (a forwarding `@io.each(*args, **opts, &block)`) */
-  if (blk_tmp0 >= 0 && is_each_name(name)) {
+  if (bblk >= 0 && is_each_name(name)) {
     int io = comp_builtin_class_named(c, "IO"), fl = comp_builtin_class_named(c, "File");
     if (!(io >= 0 && call_answers(c, id, io, name, 0, NULL)) && !(fl >= 0 && call_answers(c, id, fl, name, 0, NULL))) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_PROC, -1, TY_UNKNOWN, PC_SAME);
@@ -2008,7 +2009,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     {"each_line", PB0_EACH_LINE, NULL, 0}, {"each_char", PB0_EACH_CHAR, "sp_str_chars", 1},
     {"each_byte", PB0_EACH_BYTE, "sp_str_bytes", 2}, {"each_codepoint", PB0_EACH_CODEPOINT, "sp_str_codepoints", 0xff},
   };
-  const PolyNameArm *ba = blk_tmp0 >= 0 ? POLY_NAME_FIND(k_pre0_blk, name) : NULL;
+  const PolyNameArm *ba = bblk >= 0 ? POLY_NAME_FIND(k_pre0_blk, name) : NULL;
   /* (not the class the program opens again with the name: the switch below has an arm for its method) */
   if (ba && cplan_iter_arm_reopened(c, id, name)) ba = NULL;
   if (ba) {
@@ -2109,8 +2110,8 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     }
   }
   /* a boxed Proc/Curry/Method in a slot a user `call`/`[]` shadows (#4395) */
-  if (emit_poly_callable_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
-                                blk_tmp0, b) && g_plan_check)
+  if (!ps->own && emit_poly_callable_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
+                                            blk_tmp0, b) && g_plan_check)
     pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CALLABLE, -1, TY_UNKNOWN, PC_SAME);
   /* a class-valued receiver dispatches class-side, ahead of the instance
      arms (#4218) */
@@ -3213,13 +3214,14 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
      arms (#4218). */
   int cls_side = emit_poly_cls_value_prearm(c, id, name, pos_argc, atmp, atmp_ty, T->atmp_h, htmp, kw, tv,
                                             is_setter_val ? -1 : tr, ret, blk_tmp2, b);
-  if (!cls_side && g_cgp.needs_class_machinery && argc == pos_argc && !has_splat_arg)
+  if (!cls_side && !ps->own && g_cgp.needs_class_machinery && argc == pos_argc && !has_splat_arg)
     emit_poly_class_row(c, name, T, b);
   /* a boxed Proc/Curry/Method in a slot a user `call`/`[]` shadows (#4395);
      the keyword split binds by name to a user candidate, so skip it. A
      splatted argument is one temp holding an array, not one temp per
      value, so the positional publish sequence below cannot spread it. */
-  if (kw_pos && !has_splat_arg) {
+  if (ps->own) { }
+  else if (kw_pos && !has_splat_arg) {
     if (kwall >= 0) {
       for (int e = 0; e < 2; e++) {
         char kg[48];
@@ -3265,7 +3267,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
    when the dispatch has no such arm. */
 int emit_poly_callable_kwh_decl(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                                 const PolyKw *kw, Buf *b) {
-  if (ps->kwh < 0 || ps->has_splat_arg || ps->kw_pos || !is_call_or_yield(name)) return 0;
+  if (ps->own || ps->kwh < 0 || ps->has_splat_arg || ps->kw_pos || !is_call_or_yield(name)) return 0;
   int kht = ++g_tmp, tv = T->tv;
   buf_printf(b, "sp_SymPolyHash *_t%d = NULL; SP_GC_ROOT(_t%d); "
                 "if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
@@ -4602,7 +4604,7 @@ static void emit_poly_default_str_find_index(Compiler *c, int id, int dop, const
 }
 
 static void emit_poly_default_generic(Compiler *c, int id, int recv, const char *name,
-                                      const PolyNameArm *da, const PolyTemps *T, const PolyKw *kw,
+                                      int own, const PolyNameArm *da, const PolyTemps *T, const PolyKw *kw,
                                       int splat_a, int blk_tmp2, int is_setter_val, int is_arr_index,
                                       int pa_frame, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -4617,7 +4619,8 @@ static void emit_poly_default_generic(Compiler *c, int id, int recv, const char 
      name; a String, Array or Hash receiver still has to be replaced
      rather than told it has no such method. Same shape as the to_i /
      to_h / join arms of the zero-argument dispatch (#4240). */
-  if (dop == DN_REPLACE && T->argc == 1 && splat_a < 0 && T->ret == TY_POLY) {
+  if (own) { }   /* (no arm of a builtin: cplan_poly_own_only) */
+  else if (dop == DN_REPLACE && T->argc == 1 && splat_a < 0 && T->ret == TY_POLY) {
     emit_poly_default_replace(c, T, kw, b);
   }
   /* blockless upto / downto: a class defining the name took the
@@ -4825,7 +4828,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     {"replace", DN_REPLACE, NULL, 0}, {"upto", DN_UPTO, NULL, 1}, {"downto", DN_UPTO, NULL, 0},
     {"round", DN_ROUND, NULL, 0}, {"find_index", DN_FIND_INDEX, NULL, 0}, {"rindex", DN_RINDEX, NULL, 0},
   };
-  const PolyNameArm *da = POLY_NAME_FIND(k_def_n, name);
+  const PolyNameArm *da = ps->own ? NULL : POLY_NAME_FIND(k_def_n, name);
   int kwmark = g_argov.n;
   if (bop_share_named(BOP_ANY_ARRAY, name) == BSH_PACK)
     bind_poly_kw_temps(c, kw);
@@ -4835,10 +4838,11 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
      `"abc".include?(:x)` is a TypeError in CRuby, not a NoMethodError --
      so those names keep their existing answer rather than gain a
      mislabelled raise (#3394). */
-  if (!ps->pred && !(ps->strftime && ps->ncand == 0) && !is_aref && !is_aref2 && !is_fetch && !ps->include &&
-      !ps->push && !ps->cover && !ps->gcdlcm && !ps->strdel && !ps->strsplit &&
-      !ps->pdelete && !ps->pdig && !ps->pvalues_at && !ps->pfirstn && !ps->pmerge) {
-    emit_poly_default_generic(c, id, recv, name, da, T, kw, splat_a, blk_tmp2,
+  if (ps->own ||
+      (!ps->pred && !(ps->strftime && ps->ncand == 0) && !is_aref && !is_aref2 && !is_fetch && !ps->include &&
+       !ps->push && !ps->cover && !ps->gcdlcm && !ps->strdel && !ps->strsplit &&
+       !ps->pdelete && !ps->pdig && !ps->pvalues_at && !ps->pfirstn && !ps->pmerge)) {
+    emit_poly_default_generic(c, id, recv, name, ps->own, da, T, kw, splat_a, blk_tmp2,
                               is_setter_val, ps->arr_index, pa_frame, b);
   }
   /* `[]` gets a default of its own. The arms above enumerate the kinds
@@ -4910,7 +4914,7 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   /* (a vcall on a boxed self that no class's arm takes, where the owner gives the undefined raise on every self
      the default may run with: CRuby's NameError, naming self as it runs) */
   /* (so is one on the self a Proc's body runs with, which a rebinding gave it: no arm took that self) */
-  int rself_vcall = recv >= 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
+  int rself_vcall = recv >= 0 && nt_bare_miss(c->nt, id);
   if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
     buf_printf(b, "%s sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", counted ? "" : " default:", name, tv, tv);

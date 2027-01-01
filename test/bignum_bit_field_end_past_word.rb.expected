@@ -1,0 +1,28 @@
+1..M: RangeError
+2..M: RangeError
+(M-3)..M: RangeError
+0...M: 1267650600228229401496703205381
+1...M: 633825300114114700748351602690
+M..M: 0
+(M-3)...M: 0
+[1, M]: RangeError
+[M, 3]: RangeError
+[M - 3, 4]: RangeError
+[M - 3, 3]: 0
+[-1, M]: 2535301200456458802993406410762
+boxed 1..M: RangeError
+boxed [M, 3]: RangeError
+boxed M..M: 0
+arg 1..M: RangeError
+arg [1, M]: RangeError
+arg [M - 1, 1]: 0
+negative 1..M: RangeError
+negative [M, 3]: RangeError
+small [M, 3]: 0
+small (M-1)..M: 0
+negative small [M, 1]: 1
+2**62 [M, 1]: RangeError
+-2**62 [M, 1]: 1
+-2**62 - 1 [M, 1]: RangeError
+method small [M, 1]: 0
+method big [M, 1]: RangeError

@@ -814,6 +814,7 @@ void desugar_method_singleton_define(Compiler *c);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
 void register_ffi_decls(Compiler *c);
+void rewrite_ffi_alias_calls(Compiler *c);
 void ffi_check_active_callbacks(Compiler *c);
 int ffi_find_func(Compiler *c, const char *mod, const char *name);
 int ffi_find_func_over_builtin(Compiler *c, const char *mod, const char *name);
@@ -1406,6 +1407,7 @@ int desugar_core_kernel_name_split(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
 int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
+int desugar_builtin_class_eval_body(Compiler *c);
 int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
@@ -1676,6 +1678,7 @@ LowerFn desugar_builder_block_param_at, desugar_builder_block_param_left;   /* a
 LowerFn desugar_forwarding_to_rest_callee_at, desugar_recursive_param_defaults_at;
 LowerFn desugar_stored_enum_each_at;                                         /* analyze_desugar.c */
 int program_makes_method(const NodeTable *nt, int n0, const char *name);   /* analyze_desugar.c */
+int own_enum_rewrite(NodeTable *nt, int id, const char *mname, int walked, int size);   /* recv.to_enum(:m) -> Enumerator.new; analyze_desugar.c */
 int own_enum_block_exits(const NodeTable *nt, int id);   /* a return or a break under id; analyze_desugar.c */
 LowerFn desugar_literal_undef_method_at, desugar_literal_undef_method_left;
 /* May undef_method call st be answered by a method of the program's own, which the class-body macro's run and the load walk
@@ -1768,6 +1771,7 @@ int widen_dig_walk_params(Compiler *c);
 int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
+int ie_call_unknown(Compiler *c, int n);
 int desugar_reduce_splat_args(Compiler *c);
 int desugar_zip_splat_args(Compiler *c);
 int zip_splat_splits(Compiler *c, int id);   /* is call id a zip(*a) { } that pass is to tell apart by its count? */
@@ -1858,6 +1862,7 @@ enum { SPL_WAIT_BUILTIN = 1, SPL_WAIT_REST_OWNER, SPL_WAIT_KEYWORDS, SPL_WAIT_CO
 int splat_name_aliased(const Compiler *c, const char *nm);
 void expand_static_splat_args(Compiler *c, int from, int count);
 int nt_recv_self_class(const NodeTable *nt, int r);
+int od_top_const(NodeTable *nt, const char *name);
 int an_spread_waiting_printf(Compiler *c, int rest);
 /* May a call of nm on recv, a variable's or a call's value, be a builtin class's own class method: one the program reads as
    a value somewhere (a call's receiver is none) has it. `v` keeps those classes over the calls of one pass (n -1 at first) */
@@ -1913,9 +1918,11 @@ int attr_as_def(NodeTable *nt, int call, const char *base, int writer);   /* `de
    vcall, the NameError a variable-like call raises: disp_raise_no_method's
    vcall). An arm whose stmt is set (1 + a node) runs that statement in
    place of the call: a version entry's arm for an undef raises there */
-typedef struct { const char *sel; int val; const char *callee; int hist, stmt; } DispArm;
+typedef struct { const char *sel; int val; const char *callee; int hist, stmt;
+                 int branch, test, call;   /* node ids filled by disp_def_build */
+               } DispArm;
 int disp_def_build(NodeTable *nt, int like, const char *name, int sg, int ar, int blk,
-                   const DispArm *arm, int narm, int els);
+                   DispArm *arm, int narm, int els);
 /* `if <arm[0].sel> == <arm[0].val> || ... then <then> end`, a statement
    ahead of a call kept as it is behind its versions' cells, its test alone,
    `if <pred> then <then> else <els> end`, `case when <when[0]> then
@@ -2510,6 +2517,7 @@ void narrow_nil_guard_params(Compiler *c);
 int narrow_nonblock_guards(Compiler *c);
 /* shared by analyze.c and analyze_ie.c (the instance_eval self map) */
 int ie_nonobj_node(Compiler *c, int node);
+int ie_blk_only_evaled(Compiler *c, int n, const char *bp, int depth);
 int ie_recv_mark(Compiler *c, int id, TyKind rt);
 void proc_binding_selves(Compiler *c);
 void mark_ie_rebindable_literals(Compiler *c);

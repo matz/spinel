@@ -6153,7 +6153,7 @@ static int table_row_alias(Compiler *c, const char *nm, Scope *sc, int depth) {
     int wr = wcn ? nt_ref(nt, wv, "receiver") : -1;
     TyKind wrt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
     if (wcn && (is_element_at_alias(wcn)) &&
-        (wrt == TY_INT_ARRAY_ARRAY || wrt == TY_FLOAT_ARRAY_ARRAY)) return 1;
+        ty_is_row_table(wrt)) return 1;
   }
   return 0;
 }
@@ -11605,10 +11605,12 @@ static int class_value_fill_evidence(Compiler *c) {
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     CvCtor f = cplan_cv_ctor(c, id);
+    int boxed = f == CVC_NONE && nt_name_is(nt, id, SYM_AREF);
+    if (boxed) f = CVC_AREF;
     if (f == CVC_NONE) continue;
     int argc = 0; const int *argv = call_args(nt, id, &argc);
     for (int k = 0; k < c->nclasses; k++) {
-      if (!cplan_cv_ctor_builds(c, id, k)) continue;
+      if (!(boxed ? cplan_boxed_aref_builds(c, id, k) : cplan_cv_ctor_builds(c, id, k))) continue;
       int root = comp_ary_root(c, k);
       TyKind *slot = &c->classes[root].ary_kind, was = *slot, now = was;
       if (c->classes[root].ary_hash) now = TY_POLY_POLY_HASH;
@@ -16084,8 +16086,11 @@ static int cla_layout_arg(Compiler *c, int call, int si, Scope *sc, const int *a
    asked afresh at each read, as the walk past the list asks every call: the
    list stopped at the first such call before, and every read of the
    parameter walked the rest of the name's calls again. `loose` is set once
-   the list has passed one. */
-typedef struct { int si, next, n, cap, loose; int *call; } ClpEntry;
+   the list has passed one. `from` holds cla_layout_arg's answer for each of
+   the np parameters at each call (CLP_UNASKED: not asked yet): it stands as
+   long as the list does, and most steps of a walk read it alone. */
+typedef struct { int si, next, n, cap, loose, np; int *call, *from; } ClpEntry;
+enum { CLP_UNASKED = -2 };
 static ClpEntry *clp_tab; static int clp_cap, clp_n;
 static const NodeTable *clp_nt; static unsigned clp_ver, clp_gen, clp_drops; static int clp_count, clp_nscopes;
 static unsigned clp_epoch;   /* bumped by each reset: a walk's entry is gone past one */
@@ -16107,7 +16112,7 @@ static const char *clp_call_name(const Scope *sc) { return sp_streq(sc->name, "i
 static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
   const NodeTable *nt = c->nt;
   if (!clp_holds(c)) {
-    for (int i = 0; i < clp_cap; i++) free(clp_tab[i].call);
+    for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].from); }
     if (clp_tab) memset(clp_tab, 0, sizeof *clp_tab * (size_t)clp_cap);
     clp_n = 0; clp_epoch++;
     clp_nt = nt; clp_ver = nt->version; clp_count = nt->count; clp_gen = comp_scope_index_gen();
@@ -16130,8 +16135,9 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
     h = (h + 1) & (unsigned)(clp_cap - 1);
   }
   ClpEntry *e = &clp_tab[h];
-  e->si = si; e->n = 0; e->cap = 4; e->loose = 0;
+  e->si = si; e->n = 0; e->cap = 4; e->loose = 0; e->np = sc->nparams;
   e->call = sp_xmalloc(sizeof(int) * (size_t)e->cap);
+  e->from = sp_xmalloc(sizeof(int) * (size_t)e->cap * (size_t)(e->np + 1));
   e->next = an_calls_named_first(c, clp_call_name(sc));
   clp_n++;
   return e;
@@ -16157,7 +16163,9 @@ static int clp_extend(Compiler *c, int si, unsigned ep) {
   if (e->n == e->cap) {
     e->cap *= 2;
     e->call = sp_xrealloc(e->call, sizeof(int) * (size_t)e->cap);
+    e->from = sp_xrealloc(e->from, sizeof(int) * (size_t)e->cap * (size_t)(e->np + 1));
   }
+  for (int i = 0; i < e->np; i++) e->from[e->n * e->np + i] = CLP_UNASKED;
   e->call[e->n++] = call;
   return 1;
 }
@@ -16386,9 +16394,13 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
         int raw = e->call[q];
         if (raw == INT_MIN) continue;
         int call = raw < 0 ? ~raw : raw;
-        int an = 0;
+        int from = pi < e->np ? e->from[q * e->np + pi] : CLP_UNASKED, an = 0;
+        if (from == -1) continue;   /* (the call hands the parameter no argument, and nothing was asked) */
         const int *av = nt_call_args(nt, call, &an);
-        int from = cla_layout_arg(c, call, si, sc, av, an, pi);
+        if (from == CLP_UNASKED) {
+          from = cla_layout_arg(c, call, si, sc, av, an, pi);
+          if (clp_epoch == ep && (e = clp_find(si)) && pi < e->np) e->from[q * e->np + pi] = from;
+        }
         int hit = from >= 0 && from < an;
         if (!hit) ;   /* (a layout may ask a `**` value's type, whose walk may grow the table: e is read again below) */
         else if (raw < 0) {   /* (asked afresh, as the walk past the list asks each call) */
@@ -17116,8 +17128,12 @@ static void cl_node_step(Compiler *c, ContainerLiterals *out, int depth, const v
 /* An ask from outside any walk (a fresh list) is a visit kept as the others
    are; one from inside a walk goes on in that walk's list */
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
-  struct ContainerMemo *m = cl_memo(c);
-  if (m->walking || out->count || out->levels || out->seen.n) {
+  struct ContainerMemo *m = c->container_memo;
+  int walking = m && m->walking;
+  if (walking || out->count || out->levels || out->seen.n) {
+    /* (the table is asked only by container_kept, which checks what its answers rest on itself: most asks come from
+       inside a walk and only go on) */
+    if (!walking) m = cl_memo(c);
     cl_walk_enter(m);
     container_literals_walk(c, n, out, depth);
     m->walking--;
@@ -26143,6 +26159,16 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
      * pushed onto @q reaches C when @q.shift does */
     int owner=name ? comp_ivar_owner(c,v) : -1;
     if(owner>=0) {
+      /* A row handed to C must stay the same mutable Array. Keep the
+         nested declaration, but stop rebuilding its rows as typed arrays. */
+      ClassInfo *cl = &c->classes[owner];
+      int iv = comp_ivar_index(cl, name);
+      if (iv >= 0 && cl->ivar_oa_seed[iv] < 0 && !class_ivar_pinned(cl, name) &&
+          (cl->ivar_types[iv] == TY_POLY_ARRAY || ty_is_row_table(cl->ivar_types[iv]))) {
+        ivar_set_type(cl, iv, TY_POLY_ARRAY);
+        class_pin_ivar(cl, name);
+        changed = 1;
+      }
       int count=0;int *values=cext_ivar_container_stores(c,name,owner,&count);
       for(int j=0;j<count;j++)changed|=cext_widen_containers(c,values[j],seen);
       free(values);
@@ -33959,6 +33985,7 @@ static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const cha
       int rd = ie_receiver_read(c, root, tmp);
       if (rd < 0) return root;
       nt_node_set_ref(nt, root, "receiver", rd);
+      if (nt_vcall(nt, root)) nt_node_set_int(nt, root, "bare_miss", 1);
       nt_set_vcall(nt, root, 0);   /* no longer a bare identifier */
     }
   }
@@ -34055,8 +34082,25 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[root];
       nt_set_self_receiver(nt, root, sn);
-      /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss) */
-      if (nt_vcall(nt, root)) nt_pass_flag_set(nt, root, NT_PF_RSELF_VCALL);
+      /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss. One a class
+         the boxed self may hold has on its own side is a call on self as written: a call so marked asks no class) */
+      if (nt_vcall(nt, root)) {
+        if (!cls && rci == -2 && ie_class_answers_bare(c, root, nm, -1)) {
+          nt_set_vcall(nt, root, 0);
+          nt_node_set_int(nt, root, "bare_miss", 1);   /* (still a NameError where the self answers none) */
+        }
+        else nt_pass_flag_set(nt, root, NT_PF_RSELF_VCALL);
+      }
+      changed = 1;
+    }
+    /* (so marked while the receiver was of one class, or given its self by desugar_reopen_implicit_self, and now known to
+       hold a class that answers the name) */
+    else if (nm && !cls && rci == -2 && (nt_pass_flag(nt, root, NT_PF_RSELF_VCALL) || nt_vcall(nt, root)) &&
+             nt_kind(nt, nt_ref(nt, root, "receiver")) == NK_SelfNode &&
+             nt_pass_flag(nt, nt_ref(nt, root, "receiver"), NT_PF_IE_SELF) && ie_class_answers_bare(c, root, nm, -1)) {
+      nt_pass_flag_clear(nt, root, NT_PF_RSELF_VCALL);
+      nt_set_vcall(nt, root, 0);
+      nt_node_set_int(nt, root, "bare_miss", 1);
       changed = 1;
     }
     /* a receiver whose class the run time knows, one that may have a method
@@ -34397,6 +34441,49 @@ static int ie_block_self_calls(Compiler *c, int blk, int body, const char *rcls)
   int prms = nt_ref(c->nt, blk, "parameters");
   return ie_subtree_self_calls(c, body, rcls, 0) | (prms >= 0 ? ie_subtree_self_calls(c, prms, rcls, 0) : 0);
 }
+/* Does the subtree use block parameter bp only as the `&bp` of an instance_eval or instance_exec with a receiver of its
+   own, and yield nothing? */
+int ie_blk_only_evaled(Compiler *c, int n, const char *bp, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  if (depth > 200) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_YieldNode || nt_is_scope_owner_kind(k)) return 0;
+  if (nt_is_lvar_kind(k) && sp_streq(nt_str(nt, n, "name"), bp)) return 0;
+  int skip = -1;
+  if (k == NK_CallNode && is_instance_eval_family(nt_str(nt, n, "name"))) {
+    int r = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
+    int e = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode &&
+        sp_streq(nt_str(nt, e, "name"), bp)) skip = blk;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+      if (ch != skip && !ie_blk_only_evaled(c, ch, bp, depth + 1)) return 0; }
+  return 1;
+}
+/* `o.instance_eval(&b)` on a boxed o, in the method whose block b is (`def ev(o, &b)`): the receiverless calls of the
+   blocks written at the method's calls are o's, as those of a literal block there are. Only where the method does
+   nothing else with b and no other method has its name, so that no such block runs on its maker's self. */
+static int ie_forwarded_block_self_calls(Compiler *c, int id, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int e = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  const Scope *s = comp_scope_of(c, id);
+  if (e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode || !s || s->def_node < 0 || !s->name || !s->blk_param ||
+      !s->blk_param[0] || !sp_streq(nt_str(nt, e, "name"), s->blk_param) || builtin_method_known_any(s->name)) return 0;
+  for (int k = 0; k < c->nscopes; k++)
+    if (&c->scopes[k] != s && c->scopes[k].name && sp_streq(c->scopes[k].name, s->name)) return 0;
+  if (!ie_blk_only_evaled(c, s->body, s->blk_param, 0)) return 0;
+  const char *const names[] = { s->name, NULL };
+  int changed = 0, *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int lb = nt_kind(nt, calls[q]) == NK_CallNode ? nt_ref(nt, calls[q], "block") : -1;
+    int body = lb >= 0 && nt_kind(nt, lb) == NK_BlockNode ? nt_ref(nt, lb, "body") : -1;
+    if (body >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode)) changed |= ie_block_self_calls(c, lb, body, NULL);
+  }
+  free(calls);
+  return changed;
+}
 /* instance_eval / instance_exec with a block on a BUILTIN receiver: splice the
    body inline with self bound to a temp (#2634). User-object receivers keep
    the dedicated codegen path (ie_direct), which handles their ivars/methods.
@@ -34466,12 +34553,15 @@ int desugar_instance_eval_builtin(Compiler *c) {
        so it takes a `self` receiver and dispatches on the rebound self rather
        than main */
     if (rt == TY_POLY || rt == TY_NIL) {
+      if (cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN) continue;
       int blk = nt_ref(nt, id, "block");
       int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
       if (body >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode))
         changed |= ie_block_self_calls(c, blk, body, rt == TY_NIL ? "NilClass" : NULL);
+      else if (rt == TY_POLY) changed |= ie_forwarded_block_self_calls(c, id, n0);
       continue;
     }
+    if (!ty_is_object(rt) && !cplan_ie_plain(c, id) && cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN) continue;
     /* builtin value receivers only; user objects ride ie_direct, and an
        unresolved receiver may still become one */
     if (!(rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL ||
@@ -34495,6 +34585,11 @@ int desugar_instance_eval_builtin(Compiler *c) {
     }
     if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) {
       changed |= ie_block_self_calls(c, blk, body, NULL);
+      continue;
+    }
+    /* (a call split by class keeps its block) */
+    if (cplan_ie_recv(c, id, recv, rt) == IE_RUN_SPLIT) {
+      changed |= ie_block_self_calls(c, blk, body, builtin_class_of_type(rt));
       continue;
     }
     const char *ie_rcls = NULL;
@@ -39459,6 +39554,20 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
     if (mi < 0) mi = comp_self_call_mi(c, id, name);
   } else if (mi < 0) {
     TyKind rt0 = infer_type(c, recv);
+    /* (true's method and false's: one block for the yields of both) */
+    int bt = -1, bf = -1;
+    int plain = is_instance_eval_family(name) && cplan_ie_plain(c, id);
+    if (rt0 == TY_BOOL && !plain && cplan_bool_sides(c, id, &bt, &bf) && bt >= 0 && bf >= 0 && bt != bf) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
+    }
+    /* (the arguments of the builtin's instance_exec and the yields of the program's own) */
+    int takes = 0;
+    if (is_instance_eval_family(name) && !plain && (rt0 == TY_POLY || rt0 == TY_NIL || (rt0 == TY_INT && g_promote_mode) || cplan_ie_typed_split(c, id, name, recv, rt0)) &&
+        cplan_ie_own_any(c, id, &takes) && takes) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
+    }
     /* a builtin's name a class below the receiver's overrides: one proc
        for the override's yields and the builtin's (cplan_sub_over_builtin) */
     if (cplan_sub_over_builtin_rt(c, id, rt0)) {
@@ -39754,8 +39863,11 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
     return cs_type_params_site(c, recv, argv, argc);
   /* A parenthesized value (`(t = expr; lambda { |x| x.send(t) }).call(v)`,
      which a computed Symbol's `.to_proc` becomes): the literal in its value
-     position. Left untyped, the parameter took the Integer default. */
-  if (nt_kind(nt, recv) == NK_ParenthesesNode) {
+     position. Left untyped, the parameter took the Integer default. A write
+     called where it stands (`(f = ->(s) { }).call(v)`) is the literal it
+     writes; its parentheses may be gone by now. */
+  if (rk == NK_ParenthesesNode || rk == NK_LocalVariableWriteNode ||
+      rk == NK_InstanceVariableWriteNode || rk == NK_GlobalVariableWriteNode) {
     if (depth > 4) return 0;
     CsProcArms a = { c, recv, argv, argc, depth, 0 };
     for_each_value_position(nt, recv, VPS_ALL, cs_proc_arm, &a);
@@ -40130,10 +40242,17 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       if (user_tap_plan(c, id, &p)) continue;
       if (p.mi >= 0 && c->scopes[p.mi].entry) ver_tap_entry = 1;
     }
-    int intern_only = 0;
+    int intern_only = 0, widen_only = 0;
     if (yields_self) {
       if (rt == TY_UNKNOWN) intern_only = 1;
       if (ty_is_nil_or_void(rt)) rt = TY_POLY;
+    } else if (sp_streq(cname, "instance_eval") && !cplan_ie_plain(c, id) &&
+               ((rt == TY_POLY && cplan_ie_has_own(c, cname) && cplan_ie_recv(c, id, recv, rt) != IE_RUN_OWN) ||
+                cplan_ie_typed_split(c, id, cname, recv, rt))) {
+      /* a call whose builtin arm yields the boxed receiver while a method of
+         the program's yields another value: widen with TY_POLY */
+      rt = TY_POLY;
+      widen_only = 1;
     } else {
       if (!ty_is_object(rt)) continue;
       int mi = call_target(c, id, ty_object_class(rt), cname, 0, NULL);
@@ -40142,8 +40261,9 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       }
       else {
         /* a program's own instance_eval that forwards no block is typed by what it yields */
-        int oc = mi < 0 ? comp_core_class(c, CORE_OBJECT) : -1;
-        if (oc >= 0) mi = call_target(c, id, oc, cname, 0, NULL);
+        int oc = mi < 0 && (cplan_ie_plain(c, id) || !class_is_blank_slate(c, ty_object_class(rt))) ? comp_core_class(c, CORE_OBJECT) : -1;
+        if (oc >= 0) mi = cplan_ie_target(c, id, oc, cname, 0, NULL);
+        if (mi < 0 && !cplan_ie_plain(c, id)) mi = cplan_ie_bo_mi(c, id, cname);
         if (mi >= 0 && comp_trampoline_kind(c, mi) != 1) continue;
       }
     }
@@ -40167,7 +40287,7 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (!intern_only && !lv_is_handle_of(c, lv, rt)) {
-        if (ver_tap_entry) { if (bp_widen(bs, p, rt)) changed = 1; }
+        if (ver_tap_entry || widen_only) { if (bp_widen(bs, p, rt)) changed = 1; }
         /* (a method that hands its block to instance_eval: what else the block may be handed to has boxed the slot,
            block_params_widen, which would box it again each round) */
         else if (lv->type != rt && !(!yields_self && lv->type == TY_POLY && !sp_streq(cname, "instance_eval"))) { lv_set_type(lv, rt); changed = 1; }
@@ -40201,6 +40321,15 @@ static int ibp_instance_exec_blocks(Compiler *c, const NodeTable *nt, int has_tr
       TyKind xrt = infer_type(c, xrecv);
       if (!ty_is_object(xrt) ||
           comp_trampoline_kind(c, call_target(c, id, ty_object_class(xrt), cname, 0, NULL)) != 2) continue;
+    } else if (!cplan_ie_plain(c, id)) {
+      TyKind xrt = infer_type(c, xrecv);
+      if (ty_is_object(xrt)) {
+        int oc = ty_object_class(xrt);
+        int mi = call_target(c, id, oc, cname, 0, NULL);
+        if (mi >= 0 ? comp_trampoline_kind(c, mi) != 2 : cplan_ie_own_class(c, id, oc)) continue;
+      } else if (cplan_ie_recv(c, id, xrecv, xrt) == IE_RUN_OWN) {
+        continue;
+      }
     }
     int iargs = nt_ref(nt, id, "arguments");
     int iac = 0; const int *iav = iargs >= 0 ? nt_arr(nt, iargs, "arguments", &iac) : NULL;
@@ -45257,7 +45386,7 @@ void analyze_pass_caches_free(Compiler *c) {
   free(cla_tab); cla_tab = NULL;
   cla_cap = cla_n = 0; cla_nt = NULL; cla_ver = cla_gen = 0; cla_count = cla_nscopes = 0;
 
-  for (int i = 0; i < clp_cap; i++) free(clp_tab[i].call);
+  for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].from); }
   free(clp_tab); clp_tab = NULL;
   clp_cap = clp_n = 0; clp_nt = NULL; clp_ver = clp_gen = clp_drops = 0; clp_count = clp_nscopes = 0;
 

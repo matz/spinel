@@ -709,6 +709,7 @@ typedef struct {
      named as a core one, `take`): ret_unread's looser half */
   unsigned char ret_unheld;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
+  struct VerArms *entry_arms;   /* version targets and cell tests, in dispatch order */
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments
                                here as one of the methods it may reach
@@ -774,6 +775,11 @@ typedef struct {
                                    builtin's own call on self
                                    (lower_builtin_supers): it calls super
                                    still, where no super node is left */
+  unsigned char else_super;     /* a singleton method whose body runs the
+                                   builtin's for an object without it
+                                   (sg_body_else_super) */
+  unsigned char sg_argc1;       /* sg_body_else_super: arguments its super
+                                   passes, plus one (0: by shape) */
   unsigned char mixin_plain_late;   /* a plain copy an include or prepend
                                        that may not run made where its
                                        guard could not tell a brought
@@ -1088,9 +1094,8 @@ typedef struct {
                             per-round re-assert restores (#4444). */
   int *ivar_oa_seed;            /* an --rbs seed asked for one of the unboxed
                                    pointer arrays: 1 + the class index for
-                                   `Array[Class]`, or SEED_OA_INT_TABLE /
-                                   SEED_OA_FLT_TABLE for `Array[Array[Integer]]`
-                                   / `Array[Array[Float]]`. It is not a type pin:
+                                   `Array[Class]`, or a negative table sentinel
+                                   for Integer, Float or String rows. It is not a type pin:
                                    the narrowing pass decides from the uses, and
                                    a request it could not honour is reported
                                    after the fixpoint (#4444). Pinning a nested
@@ -1103,6 +1108,7 @@ typedef struct {
                                    is a contradiction (#4484). */
 #define SEED_OA_INT_TABLE (-1)
 #define SEED_OA_FLT_TABLE (-2)
+#define SEED_OA_STR_TABLE (-3)
   unsigned char *ivar_oa_conflict;  /* a nested-array seed met a row of another
                                        kind in narrow_object_arrays: the
                                        signature and the program disagree,
@@ -1825,11 +1831,6 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
-                   /* the methods a class with a method_missing defines, or may undefine from a class above, each with
-                      whether an object may lack it where a call runs (late: -1 not asked yet), for the
-                      histories, scopes and classes they were read from (dsend_mm_late) */
-                   struct DsnLate { const char *nm; int cls, hook, late; } *mml; int nmml, mml_built;
-                   unsigned long mml_hgen; unsigned mml_edit, mml_name, mml_shape; int mml_nhist, mml_recorded;
                    ANameHash lits;
                    /* what else may call a method by its name (dsn_unseen_build): the names a literal or a super
                       hands on, the calls that take a name which is no literal, and whether C or a script calls */
@@ -3354,6 +3355,9 @@ int        class_body_self_ci(Compiler *c, int node);   /* the class a class bod
 /* the class method call id runs on a class body's self, recv: that one class's, not each class's of the
    name; -1 for another receiver or none (analyze_util.c) */
 int        class_body_self_cmethod(Compiler *c, int id, int recv, const char *name);
+/* Does an instance of class cid, or of one below it, answer the call `x.class` at recv with a method `class` of the
+   program's, or a reader? */
+int        comp_own_class_method_below(Compiler *c, int recv, int cid);
 /* the class X where recv is `self.class` in an instance method of X, a class of the program: it can hold X
    or a class below it; -1 for another receiver (compiler.c) */
 int        comp_self_class_root(Compiler *c, int recv);
@@ -4518,6 +4522,7 @@ int class_recv_is_dynamic(Compiler *c, int recv);
 int class_recv_may_be_dynamic(Compiler *c, int recv);
 int ie_class_eval_target(Compiler *c, int body);
 int self_class_static_ci(Compiler *c, int recv);  /* self.class naming one class */
+int self_class_of_instance_ci(Compiler *c, int recv);  /* ...but not in a class method, where it is Class */
 int self_class_base_ci(Compiler *c, int recv);    /* self.class: the instance method's own class */
 int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's own class */
 

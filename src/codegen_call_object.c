@@ -2036,7 +2036,8 @@ static void emit_arysub_init_copy_arg(Compiler *c, int id, uint8_t fdm, TyKind r
   int pi;
   LocalVar *original = arm_arg_local(c, m, &pi);
   TyKind ictp = original ? original->type : TY_UNKNOWN;
-  if (!ty_is_object(ictp) && ictp != TY_POLY) {
+  int star = init_copy_takes_star(m);
+  if (!star && !ty_is_object(ictp) && ictp != TY_POLY) {
     unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
                                "is not typed as the class is not supported yet");
     return;
@@ -2044,12 +2045,20 @@ static void emit_arysub_init_copy_arg(Compiler *c, int id, uint8_t fdm, TyKind r
   char copyself[64];
   snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
   Buf a0; memset(&a0, 0, sizeof a0);
-  if (ictp == TY_POLY) {
+  if (star || ictp == TY_POLY) {
     buf_printf(&a0, "sp_box_obj(_t%d, ", t);
     arysub_box_id(c, rt, &a0);
     buf_puts(&a0, ")");
   }
   else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
+  if (star) {
+    size_t n = strlen(a0.p) + 160;
+    char *arg = sp_xmalloc(n);
+    init_copy_star_arg(a0.p, arg, n);
+    free(a0.p);
+    a0.p = arg;
+    pi = 0;
+  }
   emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
   free(a0.p);
 }

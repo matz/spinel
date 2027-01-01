@@ -240,10 +240,30 @@ module Spinatra
       false
     end
 
-    # runs the block with halt; a String that it answers is the body
+    # runs the block with halt, and takes the value that it answers
     def invoke
-      text = catch(:halt) { yield }
-      @body = text.to_s unless text.nil?
+      take(catch(:halt) { yield })
+    end
+
+    # The value of a block. A String is the body, and an Integer is the
+    # status. An Array is the status, then the headers (not mandatory),
+    # then the body. An Array with no status is the body.
+    def take(value)
+      if value.is_a?(Integer)
+        @status = value
+      elsif value.is_a?(Array) && value.first.is_a?(Integer)
+        @status = value.first
+        headers(value[1]) if value.size == 3
+        take_body(value.last) if value.size > 1
+      else
+        take_body(value)
+      end
+    end
+
+    # the parts of an Array are the body; nil keeps the body
+    def take_body(value)
+      return if value.nil?
+      @body = value.is_a?(Array) ? value.join : value.to_s
     end
 
     # invoke, with the handlers of not_found and error

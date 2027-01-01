@@ -27,7 +27,7 @@ examples/spinatra/
 ├── site.rb                  the classic style: an app at the top level
 ├── views/                   its templates: `page.erb` and `layout.erb`
 ├── bin/serve.rb             its main: loads the app at each run
-├── requests.txt             15 requests
+├── requests.txt             16 requests
 └── gen.rb                   writes many requests
 ```
 
@@ -38,6 +38,11 @@ examples/spinatra/
 - `before` and `after` filters, for each path or for a pattern
 - `halt`, `pass` and `redirect`
 - `status`, `body`, `headers` and `content_type`
+- The value of the block of a route, of `not_found` or of `error` as
+  the answer: a String is the body, an Integer is the status, and an
+  Array is the status, the headers (not mandatory) and the body
+  (`[202, { "x-post" => "2" }, "kept"]`). `[404]` is the status alone,
+  and an Array with no status is the body.
 - `request`, with `request_method`, `path_info`, `query_string`,
   `content_type` and `body`
 - `not_found`, and `error` for a class of exception
@@ -58,10 +63,14 @@ that call.
   `params["id"]`. `params.key?(:id)` is `false`, and
   `params.fetch(:id)` raises `KeyError`. Write with a String key:
   `params["title"] = "x"`.
-- A route answers a String, which is the body. An Integer or an Array
-  is not a status.
-- After `halt 404, "text"`, the body is the text. Sinatra runs the
-  `not_found` block for each answer with the status 404.
+- A value of a block that is not a String, an Integer, an Array or
+  `nil` is the body, through `to_s`. Sinatra takes such a value as the
+  body only when it has `each`.
+- After `halt 404, "text"` or a value with the status 404, the body is
+  the text. Sinatra runs the `not_found` block for each answer with
+  the status 404.
+- `halt` takes a status, a body, or the two. It does not take an Array
+  or headers.
 - The framework decodes the query and a form body with
   `URI.decode_www_form_component` of the `uri` package. For a key or a
   value with a `%` and no 2 hex digits after it, the answer has the

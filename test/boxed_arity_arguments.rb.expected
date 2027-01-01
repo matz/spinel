@@ -1,0 +1,12 @@
+ArgumentError
+RuntimeError
+[:first, :second, :start, :stop]
+ArgumentError
+RuntimeError
+[:first, :second, :start, :stop]
+one
+two
+0
+one
+two
+ArgumentError

@@ -282,6 +282,8 @@ struct timespec rb_time_timespec_interval(VALUE);
 struct timeval rb_time_timeval(VALUE);
 struct timeval rb_time_interval(VALUE);
 
+double rb_cstr_to_dbl(const char *, int);
+double rb_str_to_dbl(VALUE, int);
 double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);
@@ -349,7 +351,12 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define RB_ZALLOC_N ZALLOC_N
 #define RB_ZALLOC ZALLOC
 #define RB_REALLOC_N REALLOC_N
-void *sp_cext_allocv(VALUE *, size_t, size_t);
+void *rb_alloc_tmp_buffer(volatile VALUE *, long);
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *, size_t, size_t);
+void rb_free_tmp_buffer(volatile VALUE *);
+void *sp_cext_allocv(volatile VALUE *, size_t, size_t);
+#define RB_ALLOCV(handle,size) rb_alloc_tmp_buffer(&(handle),(long)(size))
+#define RB_ALLOCV_END(handle) rb_free_tmp_buffer(&(handle))
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
 /* CRuby's value_type.h numbers */
 #define RUBY_T_MASK 0x1f
@@ -399,12 +406,20 @@ VALUE rb_class_path(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
+VALUE rb_external_str_new(const char *, long);
+VALUE rb_external_str_new_cstr(const char *);
+VALUE rb_locale_str_new(const char *, long);
+VALUE rb_locale_str_new_cstr(const char *);
+VALUE rb_filesystem_str_new(const char *, long);
+VALUE rb_filesystem_str_new_cstr(const char *);
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_io_print(int, const VALUE *, VALUE);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE
+VALUE rb_obj_dup(VALUE);
+VALUE rb_obj_clone(VALUE);
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_init_copy(VALUE, VALUE);
 #define RB_OBJ_INIT_COPY(obj, orig) ((obj) != (orig) && (rb_obj_init_copy((obj), (orig)), 1))
@@ -430,6 +445,7 @@ void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_adjust_memory_usage(ssize_t);
+int rb_during_gc(void);
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
 void rb_gc_mark_maybe(VALUE);
@@ -470,12 +486,15 @@ void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *
 int rb_typeddata_is_kind_of(VALUE, const rb_data_type_t *);
 void *rb_check_typeddata(VALUE, const rb_data_type_t *);
 void *sp_cext_data_ptr(VALUE);
+void **sp_cext_data_slot(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);
 #define TypedData_Wrap_Struct(k,t,p) rb_data_typed_object_wrap((k),(p),(t))
 #define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
 #define Check_TypedStruct(v,t) rb_check_typeddata((VALUE)(v),(t))
 #define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)Check_TypedStruct((v),(t)))
-#define DATA_PTR(v) sp_cext_data_ptr(v)
+#define DATA_PTR(v) (*sp_cext_data_slot(v))
+#define RTYPEDDATA_DATA(v) DATA_PTR(v)
+#define RTYPEDDATA_GET_DATA(v) sp_cext_data_ptr(v)
 #define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
 char *sp_cext_string_ptr(VALUE);
 long sp_cext_string_len(VALUE);
@@ -497,6 +516,7 @@ VALUE rb_str_new_static(const char *, long);
 VALUE rb_str_subseq(VALUE, long, long);
 VALUE rb_str_export_locale(VALUE);
 VALUE rb_str_encode_ospath(VALUE);
+VALUE rb_str_export(VALUE);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 VALUE rb_str_inspect(VALUE str);
@@ -568,6 +588,7 @@ VALUE rb_block_proc(void);
 /* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_alloc(VALUE, VALUE);
 VALUE rb_struct_new(VALUE, ...);
 #define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);
@@ -605,12 +626,14 @@ VALUE rb_ary_replace(VALUE, VALUE);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);
+int rb_get_kwargs(VALUE, const ID *, int, int, VALUE *);
 VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
 VALUE rb_hash_fetch(VALUE hash, VALUE key);
 VALUE rb_hash_delete(VALUE hash, VALUE key);
 VALUE rb_hash_dup(VALUE);
 VALUE rb_hash_set_ifnone(VALUE hash, VALUE value);
 #define RHASH_SET_IFNONE(h, v) rb_hash_set_ifnone((VALUE)(h), (VALUE)(v))
+VALUE rb_extract_keywords(VALUE *);
 VALUE rb_hash_clear(VALUE);
 VALUE rb_hash_freeze(VALUE);
 /* the callback answers ST_CONTINUE or ST_STOP */
@@ -626,6 +649,9 @@ VALUE rb_ary_pop(VALUE);
 VALUE rb_ary_shift(VALUE ary);
 VALUE rb_ary_unshift(VALUE ary, VALUE item);
 VALUE rb_ary_clear(VALUE ary);
+VALUE rb_ary_reverse(VALUE);
+VALUE rb_ary_sort(VALUE);
+VALUE rb_ary_sort_bang(VALUE);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);

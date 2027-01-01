@@ -179,6 +179,7 @@ static void dsn_memo_free(Compiler *c) {
   dsend_free_names(c->dsn.bi, c->dsn.nbi);
   anh_free(&c->dsn.bi_seen); memset(&c->dsn.bi_seen, 0, sizeof c->dsn.bi_seen);
   c->dsn.bi = NULL; c->dsn.nbi = 0; c->dsn.bi_built = 0; c->dsn.nbi_held = 0;
+  free(c->dsn.mml); c->dsn.mml = NULL; c->dsn.nmml = 0; c->dsn.mml_built = 0;
   c->dsn.all = NULL; c->dsn.nall = 0; c->dsn.all_built = 0;
   c->dsn.all_any_keys = NULL; c->dsn.nall_any = 0;
   c->dsn.names = NULL; c->dsn.n = NULL; c->dsn.ncls = c->dsn.nscp = 0;
@@ -920,6 +921,103 @@ static int dsend_def_name_idle(Compiler *c, int sy) {
   }
   return 0;
 }
+/* Is Symbol node sy an argument of a word that only marks the method it names (`private :m`, `ruby2_keywords(:m)`),
+   which calls none? */
+static int dsend_symbol_declares(Compiler *c, int sy) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int a = par[sy], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+  const char *m = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "receiver") < 0 ? nt_str(nt, call, "name") : NULL;
+  return m && (visibility_of_name(m) || sp_streq(m, "ruby2_keywords"));
+}
+/* May an object of class k lack its own method nm where a call of it runs: one made after method_missing's def ran
+   (mm), or removed again? The entry over its versions then hands the name to method_missing, in a call made after the
+   sends here are lowered. */
+static int dsend_mm_name_late(Compiler *c, int k, int mm, const char *nm) {
+  if (elab_method_at(c, k, nm, 0, elab_point_of(c, c->scopes[mm].def_node), NULL) != ELAB_YES) return 1;
+  ElabVersion vs[16];
+  int nv = elab_history_versions(c, k, 0, nm, vs, 16);
+  for (int i = 0; i < nv; i++) if (vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 1;
+  return nv < 0;
+}
+/* Add nm, which a call may come to hand on, with the block one comes with */
+static void dsend_mm_add_late(Compiler *c, const char *nm, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
+  dsend_add_name(names, n, cap, seen, nm);
+  for (int id = blocks ? an_calls_named_first(c, nm) : -1; id >= 0; id = an_calls_named_next(id))
+    if (nt_ref(c->nt, id, "block") >= 0) { dsend_mm_note_block(blocks, nm); break; }
+}
+/* The methods dsend_mm_late_names asks about, in the order it adds them */
+static struct DsnLate *dsend_mm_late_build(Compiler *c, int *n) {
+  /* the methods of each class with a hook, in one walk of the scopes: head by class, next by scope, in program order */
+  int nk = c->nclasses, any = 0, cap = 0;
+  struct DsnLate *l = NULL;
+  int *hook = sp_xmalloc(sizeof(int) * (size_t)(nk + 1)), *head = sp_xmalloc(sizeof(int) * (size_t)(nk + 1));
+  *n = 0;
+  for (int k = 0; k < nk; k++) {
+    hook[k] = comp_class_is_module(c, &c->classes[k]) ? -1 : cplan_mm_owner(c, -1, k, 0).hook;
+    if (hook[k] >= 0 && c->scopes[hook[k]].def_node < 0) hook[k] = -1;
+    head[k] = -1;
+    any |= hook[k] >= 0;
+  }
+  int *next = any ? sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1)) : NULL;
+  for (int s = any ? c->nscopes - 1 : -1; s >= 0; s--) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id < 0 || sc->class_id >= nk || hook[sc->class_id] < 0 || !sc->name || sc->is_cmethod || sc->def_node < 0) continue;
+    next[s] = head[sc->class_id];
+    head[sc->class_id] = s;
+  }
+  for (int k = 0; k < nk; k++)
+    for (int s = head[k]; s >= 0; s = next[s]) {
+      const char *nm = c->scopes[s].name;
+      if (is_method_missing_name(nm) || !dsend_method_name_shaped(nm)) continue;
+      SP_VEC_ENSURE(l, cap, *n + 1, 64);
+      l[(*n)++] = (struct DsnLate){ nm, k, hook[k], -1 };
+    }
+  /* (one a class above has, which the class with the hook may undefine) */
+  for (int s = 0; any && s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    const char *nm = sc->name;
+    if (!nm || sc->is_cmethod || sc->class_id < 0 || sc->class_id >= nk || sc->def_node < 0 || is_method_missing_name(nm) ||
+        !elab_name_has_undef(c, nm) || !dsend_method_name_shaped(nm)) continue;
+    for (int k = 0; k < nk; k++)
+      if (hook[k] >= 0 && is_descendant(c, k, sc->class_id)) {
+        SP_VEC_ENSURE(l, cap, *n + 1, 64);
+        l[(*n)++] = (struct DsnLate){ nm, k, hook[k], 1 };
+        break;
+      }
+  }
+  free(hook); free(head); free(next);
+  return l;
+}
+/* ...the memo's while the pass runs, as each forwarding send asks for them; else the asker's own, which it frees */
+static struct DsnLate *dsend_mm_late(Compiler *c, int *n, int *owned) {
+  *owned = !c->dsn.on;
+  if (*owned) return dsend_mm_late_build(c, n);
+  dsn_memo_sync(c);
+  ElabStamp st = elab_stamp(c);
+  unsigned long hgen = elab_hgen(c);   /* (not the record's version, which every send lowered moves) */
+  unsigned shape = comp_class_shape_gen();
+  if (!c->dsn.mml_built || c->dsn.mml_hgen != hgen || c->dsn.mml_nhist != st.nhist || c->dsn.mml_recorded != st.recorded ||
+      c->dsn.mml_edit != c->scope_edit_gen || c->dsn.mml_name != c->scope_name_gen || c->dsn.mml_shape != shape) {
+    free(c->dsn.mml);
+    c->dsn.mml = dsend_mm_late_build(c, &c->dsn.nmml);
+    c->dsn.mml_built = 1;
+    c->dsn.mml_hgen = hgen; c->dsn.mml_nhist = st.nhist; c->dsn.mml_recorded = st.recorded;
+    c->dsn.mml_edit = c->scope_edit_gen; c->dsn.mml_name = c->scope_name_gen; c->dsn.mml_shape = shape;
+  }
+  *n = c->dsn.nmml;
+  return c->dsn.mml;
+}
+static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
+  int nl, owned;
+  struct DsnLate *l = dsend_mm_late(c, &nl, &owned);
+  for (int i = 0; i < nl; i++) {
+    if (an_calls_named_first(c, l[i].nm) < 0) continue;
+    if (l[i].late < 0) l[i].late = dsend_mm_name_late(c, l[i].cls, l[i].hook, l[i].nm);
+    if (l[i].late) dsend_mm_add_late(c, l[i].nm, names, n, cap, seen, blocks);
+  }
+  if (owned) free(l);
+}
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
    on its method_missing's own) */
 static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, DsendMmBlocks *blocks) {
@@ -930,7 +1028,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   ANameHash seen; memset(&seen, 0, sizeof seen);
   NT_FOREACH_KIND(nt, NK_SymbolNode, sy) {
     const char *v = nt_str(nt, sy, "value");
-    if (v && sp_streq(v, "method_missing") && !dsend_def_name_idle(c, sy)) { ok = 0; break; }
+    if (v && sp_streq(v, "method_missing") && !dsend_def_name_idle(c, sy) && !dsend_symbol_declares(c, sy)) { ok = 0; break; }
   }
   NT_FOREACH_KIND(nt, NK_StringNode, st) {
     if (!ok) break;
@@ -1001,6 +1099,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
     if (xk == NK_SymbolNode) { const char *v = nt_str(nt, av[0], "value"); if (v && dsend_method_name_shaped(v)) { dsend_add_name(names, n, &cap, &seen, v); dsend_mm_note_block(blocks, v); } }
     else if (!dsend_is_mm_name_param(c, dsend_name_local(c, av[0])) && !an_scope_dispatches_mm(c, ss)) ok = 0;
   }
+  if (ok) dsend_mm_late_names(c, names, n, &cap, &seen, blocks);
   anh_free(&seen);
   if (!ok || *n == 0) {
     dsend_free_names(*names, *n); *names = NULL; *n = 0;
@@ -1038,6 +1137,7 @@ static void dsend_mm_literal_names(Compiler *c, char ***names, int *n) {
         q = e ? e + 1 : NULL;
       }
   }
+  dsend_mm_late_names(c, names, n, &cap, &seen, NULL);
   anh_free(&seen);
 }
 
@@ -1276,7 +1376,7 @@ static int dsend_bare_class_sends(Compiler *c, int source) {
 
 /* (the names one ask has gone through, each with what it found: a name reached by more than one alias is asked
    once, and one being asked, or past the list's room, is not excluded) */
-typedef struct DsendAritySeen { const char *name[24]; signed char res[24]; int n; } DsendAritySeen;
+typedef struct DsendAritySeen { const char *name[24]; signed char res[24]; int n, inst; } DsendAritySeen;   /* inst: on an instance, which reaches no class method */
 static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, DsendAritySeen *seen);
 static int dsend_arity_excludes_at(Compiler *c, const char *name, int argc, DsendAritySeen *seen) {
   for (int i = 0; i < seen->n; i++) if (sp_streq(seen->name[i], name)) return seen->res[i];
@@ -1302,6 +1402,7 @@ static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, Dsen
     Scope *sc = &c->scopes[s];
     if (!sc->name || !sp_streq(sc->name, name)) continue;
     defined = 1;
+    if (seen->inst && sc->is_cmethod) continue;
     if (argc >= sc->nrequired && (sc->rest_idx >= 0 || argc <= sc->nparams)) return 0;
   }
   const char *wbase = NULL;
@@ -1325,6 +1426,17 @@ static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, Dsen
 }
 static int dsend_defined_arity_excludes(Compiler *c, const char *name, int argc) {
   DsendAritySeen seen = { .n = 0 };
+  return dsend_arity_excludes_at(c, name, argc, &seen);
+}
+/* ...and for a send on self, past the class methods of the name where self is an instance: in an instance method of a
+   class of the program's, or of a module nothing extends */
+static int dsend_self_arity_excludes(Compiler *c, int id, int recv, const char *name, int argc, int any_side) {
+  DsendAritySeen seen = {0};
+  const Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  if (!any_side && recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && k >= 0 && k < c->nclasses && !sc->is_cmethod && !sc->is_module_function &&
+      ie_class_of(c, id) == -1 && !is_builtin_class_name(c->classes[k].name) && !is_builtin_module_name(c->classes[k].name))
+    seen.inst = !comp_class_is_module(c, &c->classes[k]) || !cr_module_extended(c, k, 0);
   return dsend_arity_excludes_at(c, name, argc, &seen);
 }
 
@@ -3336,6 +3448,7 @@ typedef struct {
   int nrest, rest[64], rest_variadic;
   int computed, fwd_name;
   int class_recv, obj_recv, builtin_recv, nprog, no_lit_relower;
+  int self_any_side;   /* no arm left without self's class methods: count them too, an arm that raises */
   unsigned class_only;
   int sblk, blk_by_name, bi_blk;
   TyKind drt;
@@ -3347,7 +3460,7 @@ typedef struct {
    be a builtin value needs it where the builtin's method takes them: beside a top-level `def size(a)`,
    `"abc".public_send(m)` is String's size. (Not a name of a class method's: dsend_cmethod_arity_hidden.) */
 static int dsend_arity_excludes_arm(Compiler *c, const DsendSite *st, const char *cn) {
-  if (!dsend_defined_arity_excludes(c, cn, st->nrest)) return 0;
+  if (!dsend_self_arity_excludes(c, st->id, st->recv, cn, st->nrest, st->self_any_side)) return 0;
   int lo = 0, hi = -1;
   if (st->recv < 0 || st->class_recv >= 0 || st->obj_recv >= 0 || !builtin_recv_arity_span(cn, &lo, &hi) ||
       st->nrest < lo || (hi >= 0 && st->nrest > hi)) return 1;
@@ -3391,7 +3504,10 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
       st->nown = w;
       anh_free_owned(&held_names);
     }
-    int fits = st->splat_src >= 0;
+    /* (a splat among the arguments may hold any number of them) */
+    int sn = 0, fits = st->splat_src >= 0;
+    const int *sv = nt_call_args(nt, st->id, &sn);
+    for (int k = 1; k < sn && !fits; k++) fits = nt_kind(nt, sv[k]) == NK_SplatNode;
     for (int k = 0; k < st->nown && !fits; k++) fits = !dsend_arity_excludes_arm(c, st, st->own[k]);
     if (fits) { st->use = st->own; st->nuse = st->nown; }
     else { dsend_free_names(st->own, st->nown); st->own = NULL; st->nown = 0; }
@@ -3856,7 +3972,7 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
     int brow = builtin_recv_arity_span(cn, &lo, &hi);
     int bfits = brow && st->nrest >= lo && (hi < 0 || st->nrest <= hi);
     if (k >= st->nprog ? brow && !bfits
-                       : !bfits && dsend_defined_arity_excludes(c, cn, st->nrest) &&
+                       : !bfits && dsend_self_arity_excludes(c, id, recv, cn, st->nrest, st->self_any_side) &&
                          !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, cn, st->nrest))) {
       if (k < st->nprog) dsend_note_arity_miss(amiss, cn);
       return 0;
@@ -4276,6 +4392,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (dsend_build_arm(c, nt, &st, k, arg0, &mm_blocks, noblk_was, &open, nscopes,
                           &kwdefs, &kwdefs_made, &kwl, &noblk, &amiss, arms, &narm, &nreused) < 0)
         break;
+      /* (with no arm the send would be refused, where CRuby raises as it runs) */
+      if (k == st.nuse - 1 && !narm && amiss.len && !st.self_any_side && st.nmmk <= 0 && st.cmmk < 0 && top_h < 0 &&
+          recv >= 0 && nt_kind(nt, recv) == NK_SelfNode) {
+        st.self_any_side = 1; k = -1; amiss.len = 0;
+      }
     }
     int mm_tests[16], nmm_tests = 0;
     if (st.nmmk > 0 || st.cmmk >= 0)

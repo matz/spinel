@@ -142,12 +142,19 @@ void sp_cext_lock_resume(unsigned depth) {
     if (cxl_depth) abort();
     sp_cext_lock(); cxl_depth = depth;
 }
+/* The mutex names a thread of the parent as its owner, and the one thread of
+ * the child has another id: an unlock there fails. */
+void sp_cext_lock_forked(void) {
+    cxl_init();
+    if (cxl_depth && pthread_mutex_lock(&cxl)) abort();
+}
 #else
 void sp_cext_lock(void) {}
 void sp_cext_unlock(void) {}
 unsigned sp_cext_lock_depth(void) { return 0; }
 unsigned sp_cext_lock_suspend(void) { return 0; }
 void sp_cext_lock_resume(unsigned depth) { (void)depth; }
+void sp_cext_lock_forked(void) {}
 #endif
 
 typedef struct {
@@ -182,6 +189,11 @@ void *rb_thread_call_with_gvl(void *(*function)(void *), void *data) {
 
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
                                   rb_unblock_function_t *unblock, void *unblock_data) {
+    return rb_nogvl(function, data, unblock, unblock_data, 0);
+}
+
+void *rb_nogvl(void *(*function)(void *), void *data,
+               rb_unblock_function_t *unblock, void *unblock_data, int flags) {
     void *result = NULL;
     SP_STACK_ASK(2048);
 #ifdef SP_THREADS
@@ -219,7 +231,7 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     if(repeat)pthread_sigmask(SIG_SETMASK,&previous_mask,NULL);
 #endif
     sp_cext_lock_resume(depth);
-    sp_fiber_fire_inject_if_pending();
+    if (!(flags & RB_NOGVL_INTR_FAIL)) sp_fiber_fire_inject_if_pending();
     return result;
 }
 #endif

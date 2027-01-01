@@ -1,0 +1,33 @@
+"NoMethodError: undefined method 'foo' for an instance of M"
+"NoMethodError: undefined method 'foo' for an instance of R"
+"NoMethodError: undefined method 'foo' for an instance of A"
+"NoMethodError: undefined method 'foo' for an instance of H"
+"NoMethodError: undefined method 'foo' for an instance of N"
+"NoMethodError: undefined method 'foo' for an instance of M"
+"NoMethodError: undefined method 'foo' for an instance of R"
+"NoMethodError: undefined method 'foo' for an instance of A"
+"NoMethodError: undefined method 'foo' for an instance of H"
+4
+"NoMethodError: undefined method 'to_s' for an instance of C2"
+"NoMethodError: undefined method '==' for an instance of C2"
+"obj"
+"NoMethodError: undefined method 'foo' for an instance of Z"
+"NoMethodError: undefined method 'top1' for an instance of T1"
+"NoMethodError: undefined method 'kern1' for an instance of T1"
+"NoMethodError: undefined method 'inc1' for an instance of T1"
+11
+12
+13
+"NoMethodError: undefined method 'top1' for an instance of T1"
+"NoMethodError: undefined method 'kern1' for an instance of T1"
+"NoMethodError: undefined method 'inc1' for an instance of T1"
+false
+true
+false
+true
+21
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+"NoMethodError: undefined method 'top2' for an instance of T3"
+"NoMethodError: undefined method 'top2' for an instance of T3"
+"NoMethodError: undefined method 'top2' for an instance of T3"

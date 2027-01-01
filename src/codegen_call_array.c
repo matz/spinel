@@ -1952,7 +1952,8 @@ static int concat_converter_mi(Compiler *c, int host, int op, int cid) {
   int mi = cplan_to_ary_method(c, host, op, cid);
   /* (one made of method_missing whose result is typed as no Array) */
   if (cplan_made_to_ary(c, mi) && !ty_is_array((TyKind)c->scopes[mi].ret) && c->scopes[mi].ret != TY_POLY) return -1;
-  return mi >= 0 && c->scopes[mi].nparams == 0 ? mi : -1;
+  /* Dispatch owns the zero-argument call, including defaults and arity errors. */
+  return mi;
 }
 
 /* Capture before any later conversion this lowering may perform. Direct
@@ -1982,6 +1983,8 @@ static int prepare_concat_operands(Compiler *c, int id, const int *argv, int arg
       }
       int cid = ty_object_class(r.as_ty);
       out[i].conversion = cplan_to_ary_conversion(c, id, argv[i], cid, mi);
+      /* A switch uses its own base method for the common return layout. */
+      if (out[i].conversion.mi >= 0) mi = out[i].conversion.mi;
       out[i].conv_mi = mi;
       out[i].obj_ty = r.as_ty;
       out[i].obj_boxed = r.kind == RK_BOXED;
@@ -2069,10 +2072,16 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   if ((!k && !boxed_recv) || nt_argv_has_splat(c->nt, argv, argc)) return 0;
   ConcatOperand *op = (ConcatOperand *)sp_xcalloc(argc ? argc : 1, sizeof *op);
   if (!op) { perror("calloc"); exit(1); }
-  /* (converted below, after the frozen check) */
   int source = argc == 1 ? ary_operand_source(c, argv[0]) : -1;
-  if (argc == 1) argv = &source;
-  if (!prepare_concat_operands(c, id, argv, argc, op)) { free(op); return 0; }
+  int wrapped = argc == 1 && source != argv[0];
+  if (wrapped) argv = &source;
+  /* Hold the operand for conversion after the frozen guard. */
+  if (wrapped && cplan_concat_boxed_conversion(c, repr_array_operand(c, source).as_ty)) {
+    op[0].conv_mi = -1;
+    op[0].boxed = 1;
+    op[0].repr.as_ty = TY_POLY;
+  }
+  else if (!prepare_concat_operands(c, id, argv, argc, op)) { free(op); return 0; }
   int int_bulk = bulk && argc == 1 && rt == TY_INT_ARRAY && !op[0].boxed && op[0].conv_mi < 0 &&
                  op[0].repr.as_ty == rt;
   int single_length = argc == 1 && !op[0].boxed && op[0].conv_mi < 0 && !op[0].repr.may_nil;
@@ -3946,4 +3955,3 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent) {
   arysub_view_close(c, &v);
   return 1;
 }
-

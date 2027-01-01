@@ -188,9 +188,14 @@ VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
         ? rb_funcall(sp_mb_klass_, rb_intern("public_method_defined?"), 1, sp_mb_name_) \
         : rb_funcall(sp_mb_klass_, rb_intern("method_defined?"), 1, sp_mb_name_)) || \
   (!sp_mb_public_ && RTEST(rb_funcall(sp_mb_klass_, rb_intern("private_method_defined?"), 1, sp_mb_name_))); })
+#define rb_ary_to_ary(v) ({ VALUE sp_aa_v_ = (v); \
+  VALUE sp_aa_a_ = rb_check_convert_type(sp_aa_v_, T_ARRAY, "Array", "to_ary"); \
+  NIL_P(sp_aa_a_) ? rb_ary_new_from_args(1, sp_aa_v_) : sp_aa_a_; })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 VALUE rb_any_to_s(VALUE);
+VALUE rb_str_to_str(VALUE);
+VALUE rb_String(VALUE);
 /* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */
 VALUE sp_cext_obj_as_string(VALUE, VALUE);
 #define rb_obj_as_string(v) ({ VALUE sp_os_v_ = (v); \

@@ -89,6 +89,8 @@ part_1a() {
   [ "$(struct_body Bag afs.c | grep -c 'sp_IntArray \* iv_[a-g];')" = 7 ] || { echo "infer-test: FAIL (an empty [] a helper only pushes into lost the helper's element kind)"; ok=0; };
   compile_c test/array_table_index_method.rb tim.c
   assert_struct Table tim.c 'sp_PtrArray * iv_rows;' "a table of Integer rows lost its kind where its class answers a row by a [] of its own"
+  compile_c test/module_initialize_super_reach.rb mis.c
+  assert_struct Table mis.c 'sp_PtrArray * iv_rows;' "a super in an unrelated module's initialize boxed a table's rows"
   compile_c test/array_table_built_in_argument.rb tba.c
   assert_struct Grid tba.c 'sp_PtrArray * iv_rows;' "a table a map builds right in a call's argument was boxed where one a local holds is not"
   SPINEL_CLS_FACTS=1 "$SPINEL" test/infer/open_receiver_beside_plain_self.rb -c -o "$tmp/orp.c" 2> "$tmp/orp.txt" >/dev/null || { echo "infer-test: FAIL (open_receiver_beside_plain_self: -c)"; ok=0; };
@@ -736,6 +738,8 @@ part_1c() {
   grep -q 'sp_IntArray \* iv_alias_i;' "$tmp/and.c" && grep -q 'sp_FloatArray \* iv_alias_f;' "$tmp/and.c" && grep -q 'sp_StrArray \* iv_seed_s;' "$tmp/and.c" || { echo "infer-test: FAIL (an ivar written another ivar and pushed its own kind stayed boxed)"; ok=0; };
   grep -q 'sp_PolyArray \* iv_seed_w;' "$tmp/and.c" || { echo "infer-test: FAIL (an ivar whose alias was pushed another kind kept its typed Array)"; ok=0; };
   grep -q 'sp_IntArray \* iv_kept_r;' "$tmp/and.c" && grep -q 'sp_IntArray \* iv_kept_m;' "$tmp/and.c" && grep -q 'sp_IntArray \* lv_kept_a = NULL;' "$tmp/and.c" || { echo "infer-test: FAIL (an Array read out of a reader, a Struct member or an element and pushed its own kind stayed boxed)"; ok=0; };
+  compile_c test/array_filled_by_callee_types.rb afc.c
+  grep -qE 'sp_o?float iv_x;' "$tmp/afc.c" || { echo "infer-test: FAIL (an attribute read out of an empty array a method fills left the attribute boxed)"; ok=0; };
   compile_c test/hc_frozen_store.rb hfs.c
   for fn in store_ints store_floats; do
     awk "/^[a-z].* sp_${fn}\\(.*\\{\$/,/^}/" "$tmp/hfs.c" | grep -qE 'SP_LIKELY\(\(unsigned long long\)_t[0-9]+ < \(unsigned long long\)_hcw[0-9_]+\)\) _hcd' || { echo "infer-test: FAIL ($fn: a cached store did not test its index against the write length)"; ok=0; };

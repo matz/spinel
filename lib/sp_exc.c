@@ -3605,7 +3605,7 @@ SP_NORETURN void sp_exc_replay(const sp_exc_guard_state *st) {
 }
 void sp_sched_trap_enter(void);   /* lib/sp_sched.c: Mutex#lock raises inside a trap proc */
 void sp_sched_trap_leave(void);
-void sp_sig_proc_left(int no);   /* lib/sp_cold.c: a delivery that waited for the proc runs next */
+void sp_sig_proc_done(int no);   /* lib/sp_cold.c: unblocks the signal; a delivery that waited for the proc runs next */
 void sp_sig_claims_drop(void);   /* lib/sp_cold.c */
 /* The depth check of sp_trap_call, for sp_sig_run_pending to make before it
    claims the signal, and whether it would pass, for sp_sig_hold_end_run
@@ -3639,8 +3639,7 @@ void sp_trap_call(sp_Proc *p, int no) {
   SP_GC_ROOT_RBVAL(state.value);
   /* out of line on purpose: glibc marks sigprocmask __leaf__, and GCC would
      keep the unwind state in registers across a direct call */
-  sp_sig_unblock(no, 0);
-  sp_sig_proc_left(no);
+  sp_sig_proc_done(no);
   sp_sig_claims_drop();
   sp_unwind_restore(&state);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();

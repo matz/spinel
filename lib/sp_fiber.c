@@ -1609,7 +1609,12 @@ static sp_Fiber*sp_fiber_re_eff(sp_Fiber*f){return f->re_shared&&f->re_owner?f->
 /* The fiber whose registers are live: an Enumerator's generator records it
    when it is made (sp_Enumerator_new_gen), and runs in it */
 sp_Fiber*sp_fiber_re_home(void){return sp_fiber_current?sp_fiber_re_eff(sp_fiber_current):NULL;}
+/* lib/sp_cold.c: the count of trap procs open on fibers, whose signals'
+   claims go with their fiber at a switch */
+extern int sp_sig_nopen;
+void sp_sig_fiber_switch(sp_Fiber*from,sp_Fiber*to);
 static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter){
+  if(SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_nopen,__ATOMIC_RELAXED)))sp_sig_fiber_switch(from,to);
   sp_Fiber*ef=sp_fiber_re_eff(from);
   /* (the trap thread's runs in the one that entered it; an Enumerator's
      bound to no fiber yet, in the first one that enters it) */

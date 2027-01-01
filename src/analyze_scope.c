@@ -3674,14 +3674,16 @@ static int dsm_module_extended(Compiler *c, const char *leaf, int cls, int call)
    attr, directly or through a send of one)? It has no scope the walk can
    scan. Only the name the call defines counts, as for the user-method
    index (umk_call): an alias_method's new name, a definer's first
-   argument, an attr's each. */
-static int dsm_name_made_without_def(Compiler *c) {
+   argument, an attr's each. With cls >= 0, only one that an instance of
+   cls may answer by (dsm_made_for_instance). */
+static int dsm_made_for_instance(Compiler *c, int n, int cls);
+static int dsm_name_made_without_def(Compiler *c, int cls) {
   const NodeTable *nt = c->nt;
   const char *nm = "define_singleton_method";
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     int nn = nt_ref(nt, a, "new_name");
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (v && sp_streq(v, nm)) return 1;
+    if (v && sp_streq(v, nm) && (cls < 0 || dsm_made_for_instance(c, a, cls))) return 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     int used = 0;
@@ -3690,7 +3692,7 @@ static int dsm_name_made_without_def(Compiler *c) {
     int an; const int *av = nt_call_args(nt, k, &an);
     for (int i = used; i < an && (i == used || is_attr_name(dn)); i++) {
       const char *v = vis_arg_name(nt, av[i]);
-      if (v && sp_streq(v, nm)) return 1;
+      if (v && sp_streq(v, nm) && (cls < 0 || dsm_made_for_instance(c, k, cls))) return 1;
     }
   }
   return 0;
@@ -3762,7 +3764,7 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
       const char *dn = nt_str(nt, d, "name");
       if (dn && sp_streq(dn, nm) && dsm_def_reaches_class(c, nt, par, d, cls)) return 1;
     }
-    return dsm_name_made_without_def(c);
+    return dsm_name_made_without_def(c, -1);
   }
   for (int si = an_scopes_named_first(c, nm); si >= 0; si = an_scopes_named_next(c, nm, si)) {
     const Scope *sc = &c->scopes[si];
@@ -3781,9 +3783,52 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
       return 1;
     if (comp_class_is_module(c, ki) && dsm_module_extended(c, dsm_leaf(ki->name), cls, now ? call : -1)) return 1;
   }
-  return dsm_name_made_without_def(c);
+  return dsm_name_made_without_def(c, -1);
 }
 
+/* Is the alias or definer call n, by the class it stands in or is sent to, one that gives its method to an instance of
+   cls: in cls or a class up its chain, or in a module that such a class includes or prepends? One at the top level,
+   in a method's body or sent to a computed value may be any. */
+static int dsm_made_for_instance(Compiler *c, int n, int cls) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  const char *leaf = NULL;
+  int mod = 0, rv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, rv))) return 1;
+    leaf = dsm_leaf(const_key_at(c, rv));
+    mod = 1;   /* (a class or a module) */
+  }
+  else {
+    int h = par[n];
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode &&
+           nt_kind(nt, h) != NK_DefNode && nt_kind(nt, h) != NK_BlockNode) h = par[h];
+    if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) return 0;
+    if (h < 0 || (nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode)) return 1;
+    leaf = dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
+    mod = nt_kind(nt, h) == NK_ModuleNode;
+  }
+  if (!leaf || dsm_names_related(c, leaf, cls, 0)) return 1;
+  if (!mod) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, e) {
+    const char *en = nt_str(nt, e, "name");
+    if (!en || (!sp_streq(en, "include") && !sp_streq(en, "prepend"))) continue;
+    int an, brings = 0;
+    const int *av = nt_call_args(nt, e, &an);
+    for (int i = 0; i < an && !brings; i++)
+      brings = !nt_is_const_ref_kind(nt_kind(nt, av[i])) || dsm_module_brings(c, par, dsm_leaf(const_key_at(c, av[i])), leaf, 0);
+    if (!brings) continue;
+    int to = nt_ref(nt, e, "receiver"), h = par[e];
+    if (to >= 0 && nt_kind(nt, to) != NK_SelfNode) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, to)) || dsm_names_related(c, dsm_leaf(const_key_at(c, to)), cls, 0)) return 1;
+      continue;
+    }
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_DefNode) h = par[h];
+    if (h < 0 || nt_kind(nt, h) == NK_DefNode) return 1;
+    if (nt_kind(nt, h) == NK_ClassNode && dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, 0)) return 1;
+  }
+  return 0;
+}
 /* ...and of a call on self in an instance method of class cls: an instance method of cls or of a class up its chain, or one an
    alias or a definer makes, which has no scope here? */
 static int own_dsm_answers_object(Compiler *c, int cls) {
@@ -3798,7 +3843,7 @@ static int own_dsm_answers_object(Compiler *c, int cls) {
     while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode) h = par[h];
     if (h >= 0 && nt_kind(nt, h) == NK_ClassNode && dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, 0)) return 1;
   }
-  return dsm_name_made_without_def(c);
+  return dsm_name_made_without_def(c, cls);
 }
 /* Does the define_singleton_method call id, on self, stand in the block of an
    eval form whose receiver is a value (`k.instance_eval { ... }`), and not

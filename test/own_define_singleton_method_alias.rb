@@ -9,3 +9,14 @@ class ByDefiner
   def run = define_singleton_method(:inspect) { 8 }
 end
 p ByAlias.new.run, ByDefiner.new.run
+# from a module that a parent class includes through another
+module Maker
+  def mine(name, &b) = [name, b.call]
+  alias define_singleton_method mine
+end
+module Outer; include Maker; end
+class Parent; include Outer; end
+class Child < Parent
+  def run = define_singleton_method(:to_s) { 9 }
+end
+p Child.new.run

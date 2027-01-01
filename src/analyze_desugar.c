@@ -43989,7 +43989,11 @@ static void sg_own_defs_note(const NodeTable *nt, SgOwnDefs *d, const char *name
   }
   int b = params >= 0 ? nt_ref(nt, params, "block") : -1;
   if (b >= 0 && !nt_str(nt, b, "name")) return;
-  sg_own_defs_add(d, name, n, b >= 0 || (body >= 0 && nt_subtree_yields(nt, body, 1)));
+  int blk = b >= 0 || (body >= 0 && nt_subtree_yields(nt, body, 1));
+  sg_own_defs_add(d, name, n, blk);
+  /* (a bare super hands on the block the call passes, as the Enumerator of an each or a map does: the method takes one by then) */
+  if (!blk && body >= 0 && (enum_blockless_enumerates(name, 0) || enum_blockless_enumerates(name, 1)) &&
+      nt_subtree_has_kind(nt, body, NK_ForwardingSuperNode)) sg_own_defs_add(d, name, n, 1);
 }
 /* Is rv, a def's or a call's receiver, an object of its own: neither self nor a class or module the program opens? */
 static int sg_own_receiver(Compiler *c, int rv) {

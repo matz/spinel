@@ -36405,7 +36405,7 @@ static int class_or_below_defines(Compiler *c, int ci, const char *m) {
   return has;
 }
 /* Does Enumerable's method mn, given argc arguments and no block, answer an Enumerator of its own call? */
-static int enum_blockless_enumerates(const char *mn, int argc) {
+int enum_blockless_enumerates(const char *mn, int argc) {
   static const char *const none[] = { "each_with_index", "reverse_each", "find_index", "find_all", "select", "filter",
     "filter_map", "reject", "collect", "map", "flat_map", "collect_concat", "partition", "group_by", "minmax_by",
     "sort_by", "take_while", "drop_while", "find", "detect", "min_by", "max_by", NULL };
@@ -36468,13 +36468,46 @@ static void enum_super_calls_again(Compiler *c, int id, int n, const char *mn) {
   comp_stamp_nodes_from(c, base, id);
   if (!anh_has(&c->enum_again, mn)) anh_add(&c->enum_again, sp_xstrdup(mn));
 }
-/* May the Enumerator of a blockless super in s call the method again (enum_super_calls_again)? Not in what stands behind
-   another method until that one's include or extend has run, which is Enumerable's own; nor in an object's own method,
-   which must stay one that is spliced in: its function hands a call ahead of its def or extend on only to a method
-   behind it of the same parameters, and has no other answer than NoMethodError. */
-static int super_may_call_again(Compiler *c, const Scope *s) {
-  return s->class_id >= 0 && !s->super_behind && !c->classes[s->class_id].is_singleton_of &&
-         !(s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0)) && comp_enum_reaches(c, s->class_id);
+/* Does the statement of method s, an object's own (`def o.map`, or one in `class << o`), run at the top level ahead of
+   every call that may reach it? A call in a method, a loop or a block has no place of its own, nor has a send of a name
+   the run gives: 0 there. */
+static int sg_def_ahead_of_calls(Compiler *c, const Scope *s, const char *m) {
+  const NodeTable *nt = c->nt;
+  int np = 0;
+  const int *up = elab_node_parents(c, &np);
+  if (s->def_node < 0 || s->def_node >= np || s->origin_module_ci) return 0;
+  for (int p = up[s->def_node]; p >= 0 && p < np; p = up[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_StatementsNode && k != NK_SingletonClassNode && k != NK_ProgramNode) return 0;
+  }
+  LoadPoint at = elab_point_of(c, s->def_node);
+  if (at.region < 0) return 0;
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    const char *nm = nt_str(nt, id, "name");
+    int an = 0;
+    int by_name = nm && (is_send_family(nm) || is_method_object_maker(nm) || sp_streq(nm, "to_enum") || sp_streq(nm, "enum_for"));
+    const int *av = by_name ? nt_call_args(nt, id, &an) : NULL;
+    const char *asked = an > 0 ? an_literal_name(nt, av[0]) : nm;
+    if (!nm || (asked && !sp_streq(asked, m)) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER)) continue;
+    if (elab_cmp(elab_point_of(c, id), at) != PROG_AFTER) return 0;
+  }
+  for (int id = comp_kind_first(c, NK_BlockArgumentNode); id >= 0; id = comp_kind_next(c, id)) {
+    int x = nt_ref(nt, id, "expression");
+    if (x >= 0 && nt_kind(nt, x) == NK_SymbolNode && sp_streq(nt_str(nt, x, "value"), m) &&   /* (`&:map`) */
+        elab_cmp(elab_point_of(c, id), at) != PROG_AFTER) return 0;
+  }
+  return 1;
+}
+/* May the Enumerator of a blockless super in s, whose builtin's name is m, call the method again
+   (enum_super_calls_again)? Not in what stands behind another method until that one's include or extend has run, which
+   is Enumerable's own. An object's own method is then no longer spliced in, and its function hands a call ahead of its
+   def or extend on only to a method behind it of the same parameters (sg_delegate_scope), or raises NoMethodError: it
+   may where there is one, or where no call is ahead. */
+static int super_may_call_again(Compiler *c, const Scope *s, const char *m) {
+  if (s->class_id < 0 || s->super_behind || (s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0)) ||
+      !comp_enum_reaches(c, s->class_id)) return 0;
+  return !c->classes[s->class_id].is_singleton_of || an_mixin_behind(c, s) >= 0 || an_enum_stream_behind(c, s) >= 0 ||
+         sg_def_ahead_of_calls(c, s, m);
 }
 /* Is blk, the block of a super in s, the method's own (`&`, or `&b` for its `&b`, never assigned)? */
 static int super_hands_own_block(Compiler *c, const Scope *s, int blk) {
@@ -36831,7 +36864,7 @@ static void lower_builtin_supers(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     /* (the method's own block, which it may have been given none of: the call with none is an Enumerator's) */
-    int calls_again = enum_super && !reopen_enum && !prog_enum && super_may_call_again(c, st) &&
+    int calls_again = enum_super && !reopen_enum && !prog_enum && super_may_call_again(c, st, mname) &&
                       (enum_blockless_enumerates(mname, 0) || enum_blockless_enumerates(mname, 1)) &&
                       (sp_streq(mname, comp_scope_user_name(st)) || class_or_below_defines(c, st->class_id, mname));
     if (calls_again && super_hands_own_block(c, s, blk)) blk = -1;

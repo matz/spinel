@@ -6030,6 +6030,23 @@ sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e, sp_RbVal ifnone) {SP_GC_R
   d->has_ifnone = TRUE; d->ifnone = ifnone;
   return d;
 }
+/* `x.to_enum(:m) { size }` of a builtin x: its blockless m's Enumerator, sized by what the block answers, asked each time.
+   A copy from its start, for the same reason. */
+sp_Enumerator *sp_enum_sized(sp_Enumerator *e, sp_RbVal block) {SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(block);
+  if (!e) return e;
+  sp_Enumerator *d = sp_Enumerator_dup(e);
+  d->frozen = FALSE; d->cursor = 0; d->peeked = FALSE;
+  d->fib = NULL; d->gen_finished = FALSE; d->fed_end = FALSE;
+  if (!d->meth || strcmp(d->meth, "each_with_object") != 0) d->gen_result = sp_box_nil();   /* (that one's is its memo) */
+  d->feed = sp_box_nil(); d->has_feed = FALSE;
+  d->size_own = 3; d->size_nil = FALSE; d->gen_label = NULL; d->size = block;
+  d->sized_of = e;
+  return d;
+}
+sp_RbVal sp_poly_enum_sized(sp_RbVal e, sp_RbVal block) {
+  if (e.tag != SP_TAG_OBJ || e.cls_id != SP_BUILTIN_ENUMERATOR || !e.v.p) return e;
+  return sp_box_obj(sp_enum_sized((sp_Enumerator *)e.v.p, block), SP_BUILTIN_ENUMERATOR);
+}
 /* Public dup clears frozen state; internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an arithmetic sequence has no allocator in CRuby: its dup raises */
@@ -6066,6 +6083,7 @@ void sp_Enumerator_scan(void *p) {
   sp_mark_string(e->meth);
   if (e->walk_buf) sp_gc_mark(e->walk_buf);
   if (e->walk_of) sp_gc_mark(e->walk_of);
+  if (e->sized_of) sp_gc_mark(e->sized_of);
   if (e->insp_meth) { sp_mark_string(e->insp_meth); sp_mark_rbval(e->insp_src); sp_mark_rbval(e->insp_arg); }
   if (e->has_ifnone) sp_mark_rbval(e->ifnone);
 }
@@ -7642,6 +7660,7 @@ static sp_EnumDirect *sp_bsearch_run_fresh(sp_EnumDirect *direct) {
   sp_Enumerator *s = sp_Enumerator_dup(source->search);
   sp_gc_wb((void *)run);
   run->search = s;
+  s->sized_of = NULL;   /* (the walk's own copy: its start is no rewind of the Enumerator it was made from) */
   sp_Enumerator_rewind(s);
   return &run->direct;
 }
@@ -7791,7 +7810,7 @@ sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
 /* (rewinding a call's Enumerator rewinds the Enumerator the call was made on, too) */
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (!e) return NULL;
-  sp_RbVal over = e->insp_meth ? e->insp_src : e->source;
+  sp_RbVal over = e->sized_of ? sp_box_obj(e->sized_of, SP_BUILTIN_ENUMERATOR) : e->insp_meth ? e->insp_src : e->source;
   if (over.tag == SP_TAG_OBJ && over.cls_id == SP_BUILTIN_ENUMERATOR && over.v.p && over.v.p != (void *)e) {
     SP_GC_ROOT(e);
     sp_Enumerator_rewind((sp_Enumerator *)over.v.p);

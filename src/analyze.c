@@ -22245,6 +22245,25 @@ static int te_own_answers(Compiler *c, int id, TyKind rt) {
   int k = ty_is_object(rt) ? ty_object_class(rt) : core_of_type(rt) >= 0 ? comp_core_class(c, core_of_type(rt)) : -1;
   return k >= 0 && te_own_runs(c, call_target(c, id, k, nm, CT_METHODS, NULL));
 }
+/* Call id, a builtin's own walk that `to_enum(:m) { size }` became, and szb its size block as a lambda ->
+   `__enum_sized(<id>, szb)`. Under `&.` the block is dropped. */
+static void te_size_wrap(Compiler *c, int id, int szb) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  nt_node_set_int(nt, id, "te_size", 0);
+  if (nt_safe_nav(nt, id)) return;
+  int walk = nt_new_node(nt, "CallNode");
+  nt_node_set_str(nt, walk, "name", nt_str(nt, id, "name"));
+  nt_node_set_ref(nt, walk, "receiver", nt_ref(nt, id, "receiver"));
+  nt_node_set_ref(nt, walk, "arguments", nt_ref(nt, id, "arguments"));
+  nt_node_set_int(nt, walk, "node_line", nt_int(nt, id, "node_line", 0));
+  int av[2] = { walk, szb }, args = ast_args(nt, av, 2);
+  nt_node_set_str(nt, id, "name", "__enum_sized");
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_mark_builtin_call(nt, id);
+  comp_grow_node_arrays(c);
+  c->nscope[walk] = c->nscope[args] = c->nscope[id];
+}
 static int desugar_to_enum(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -22259,7 +22278,8 @@ static int desugar_to_enum(Compiler *c) {
        activesupport's index_by / index_with / Array#extract! -- names what
        Enumerator#size returns. On self it is the lambda argument
        desugar_to_enum_size_blocks made it, which goes on to the helper
-       `__to_sized_enum#m`, which builds Enumerator.new(lambda). Elsewhere it is
+       `__to_sized_enum#m`, which builds Enumerator.new(lambda). A builtin's own
+       walk takes it from te_size_wrap. Elsewhere it is
        dropped once the call is rewritten below (left on the builtin form it
        would run as the iteration's block). A call the rewrite leaves is
        refused downstream as before. */
@@ -22293,9 +22313,9 @@ static int desugar_to_enum(Compiler *c) {
       int empty = ast_args(nt, NULL, 0);
       nt_node_set_ref(nt, id, "arguments", empty);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
-      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[empty] = c->nscope[id];
+      if (szb >= 0) te_size_wrap(c, id, szb);
       changed = 1;
       continue;
     }
@@ -22431,9 +22451,9 @@ static int desugar_to_enum(Compiler *c) {
       int newargs = ast_args(nt, rest, ac > 1 ? ac - 1 : 0);
       nt_node_set_ref(nt, id, "arguments", newargs);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
-      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[newargs] = c->nscope[id];
+      if (szb >= 0) te_size_wrap(c, id, szb);
       free(rest);
       changed = 1;
       continue;

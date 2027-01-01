@@ -1593,6 +1593,88 @@ static int di_program_blocks(Compiler *c) {
   if (an_calls_named_first(c, "default_proc=") >= 0) return 1;
   return cg_program_has_const_reflection(c);
 }
+static void cr_dead_marks_grow(int nn) {
+  if (g_dead_init_n >= nn) return;
+  g_dead_init = sp_xrealloc(g_dead_init, (size_t)nn);
+  g_dead_write = sp_xrealloc(g_dead_write, (size_t)nn);
+  memset(g_dead_init + g_dead_init_n, 0, (size_t)(nn - g_dead_init_n));
+  memset(g_dead_write + g_dead_init_n, 0, (size_t)(nn - g_dead_init_n));
+  g_dead_init_n = nn;
+}
+/* ---- Stored blocks nothing runs ----
+   A hook's copy of a stored block (`base.class_eval(&@b)`) is what runs in each
+   includer. The block as written is a proc kept in @b: its body runs only if
+   reached code reads @b for more than `defined?` or `.source_location`. Where
+   none does, the body is not walked and the C writes an empty proc. */
+
+/* Is node u in the tree and in code the C writes? */
+static int cr_stored_in_written_code(Compiler *c, const int *par, int u) {
+  const NodeTable *nt = c->nt;
+  int si = u < c->node_cap ? c->nscope[u] : 0;
+  if (si > 0 && si < c->nscopes && !scope_written(c, &c->scopes[si])) return 0;
+  int top = u;
+  for (int d = 0; par[top] >= 0 && d < nt->count; d++) top = par[top];
+  for (int i = 0; i < nt_nroots(nt); i++)
+    if (nt_root(nt, i) == top) return 1;
+  return 0;   /* (a node an edit took out) */
+}
+/* May read u of the ivar run what it holds? */
+static int cr_stored_read_runs(Compiler *c, const int *par, int u) {
+  const NodeTable *nt = c->nt;
+  int p = par[u];
+  if (p < 0) return 1;
+  if (nt_kind(nt, p) == NK_DefinedNode) return 0;
+  const char *nm = nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == u ? nt_str(nt, p, "name") : NULL;
+  return !(nm && sp_streq(nm, "source_location") && cplan_builtin_reopen_def(c, p, "Proc", nm, NULL) == -1);
+}
+/* Does literal u spell ivar iv, or its bare name, where code may read the ivar by
+   it (`instance_variable_get(:@b)`, `attr_reader :b`)? */
+static int cr_stored_name_spelled(Compiler *c, const int *par, int u, const char *iv) {
+  const NodeTable *nt = c->nt;
+  const char *v = nt_str(nt, u, nt_kind(nt, u) == NK_SymbolNode ? "value" : "content");
+  if (!v || !(sp_streq(v, iv) || sp_streq(v, iv + 1))) return 0;
+  int p = par[u];
+  if (p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode) p = par[p];
+  const char *nm = p >= 0 && nt_kind(nt, p) == NK_CallNode ? nt_str(nt, p, "name") : NULL;
+  return !(nm && sp_streq(nm, "instance_variable_defined?"));
+}
+/* May reached code run the block that ivar iv holds? */
+static int cr_stored_block_runs(Compiler *c, const int *par, const char *iv) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_InstanceVariableReadNode, NK_InstanceVariableOrWriteNode,
+                                    NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode,
+                                    NK_SymbolNode, NK_StringNode };
+  for (int k = 0; k < (int)(sizeof kinds / sizeof *kinds); k++)
+    NT_FOREACH_KIND(nt, kinds[k], u) {
+      int runs;
+      if (kinds[k] == NK_SymbolNode || kinds[k] == NK_StringNode) runs = cr_stored_name_spelled(c, par, u, iv);
+      else {
+        const char *un = nt_str(nt, u, "name");
+        runs = un && sp_streq(un, iv) && cr_stored_read_runs(c, par, u);
+      }
+      if (runs && cr_stored_in_written_code(c, par, u)) return 1;
+    }
+  return 0;
+}
+/* The set after a walk: 1 when a block's body is newly left out */
+static int cr_dead_blocks_update(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const struct StoredBlocks *sb = &c->stored_blocks;
+  const int *par = sb->n ? comp_parent_map(c) : NULL;
+  if (!par || g_ext_init_name) return 0;
+  int grew = 0;
+  for (int i = 0; i < sb->n; i++) {
+    int body = nt_ref(nt, sb->blk[i], "body");
+    const char *iv = nt_str(nt, sb->write[i], "name");
+    if (body < 0 || !iv || cr_stored_block_runs(c, par, iv) ||
+        !decide_node(nt, sb->blk[i], "block-unbuilt", iv)) continue;
+    cr_dead_marks_grow(nt->count);
+    g_dead_init[body] = 1;
+    grew = 1;
+  }
+  return grew;
+}
+
 /* The set after a walk: 1 when it grew */
 static int cr_dead_inits_update(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -1654,13 +1736,7 @@ static int cr_dead_inits_update(Compiler *c) {
     free(in_dead);
   }
   int grew = 0;
-  if (g_dead_init_n < nn) {
-    g_dead_init = sp_xrealloc(g_dead_init, (size_t)nn);
-    g_dead_write = sp_xrealloc(g_dead_write, (size_t)nn);
-    memset(g_dead_init + g_dead_init_n, 0, (size_t)(nn - g_dead_init_n));
-    memset(g_dead_write + g_dead_init_n, 0, (size_t)(nn - g_dead_init_n));
-    g_dead_init_n = nn;
-  }
+  cr_dead_marks_grow(nn);
   for (int i = 0; i < nc; i++)
     if (dead[i] && !g_dead_write[wnode[i]] && decide_node(nt, wnode[i], "const-unbuilt", c->consts[i].name)) {
       g_dead_write[wnode[i]] = 1; g_dead_init[wval[i]] = 1; grew = 1;
@@ -1733,7 +1809,9 @@ void compute_reachable(Compiler *c, int typed) {
   if (g_dead_init) memset(g_dead_init, 0, (size_t)g_dead_init_n);
   if (g_dead_write) memset(g_dead_write, 0, (size_t)g_dead_init_n);
   compute_reachable_once(c, typed);
-  if (cr_dead_inits_update(c)) {
+  int dead = cr_dead_inits_update(c);
+  dead |= cr_dead_blocks_update(c);
+  if (dead) {
     int reach_passes = c->reach_passes;
     compute_reachable_once(c, typed);
     c->reach_passes = reach_passes;   /* (one pass of the pipeline's) */

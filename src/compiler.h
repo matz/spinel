@@ -2052,6 +2052,10 @@ typedef struct {
   int *gvar_ix, gvar_ix_cap;   /* open addressing over the names, by index into gvars (-1 free); a program with thousands of globals asks by name on every read */
   LocalVar *consts;   /* top-level constants (FOO) */
   int nconsts, cconsts;
+  /* The blocks a mixin's method only stores in an ivar (`@b = block`), which a
+     hook's copy runs: (the block literal, the write). Such a block's own body
+     runs only where code reads the ivar (cr_dead_blocks_update). */
+  struct StoredBlocks { int *blk, *write; int n, cap; } stored_blocks;
   /* the constant writes of each slot key, as of the node table it was made
      for (analyze_util.c, const_writes_head; NULL before the first ask) */
   struct ConstWrites *const_writes;

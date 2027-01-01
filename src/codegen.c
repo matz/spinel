@@ -14457,6 +14457,7 @@ static int proc_emit_plan_init(Compiler *c, int create, ProcEmitPlan *pl) {
 
   pl->bs = comp_scope_of(c, create);  /* enclosing scope: holds params + locals */
   pl->body = proc_body_node(c, create);
+  if (an_dead_init_node(pl->body)) pl->body = -1;   /* (a stored block nothing runs) */
   pl->param_node = proc_params_node(c, create);
   pl->sig = proc_signature(c, create, pl->param_node, &pl->params);
   proc_collect_used(c, pl->body, &pl->used);

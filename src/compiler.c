@@ -1067,6 +1067,7 @@ void comp_free(Compiler *c) {
   free(c->scall.head); free(c->scall.next);
   free(c->bcall.head); free(c->bcall.next);
   free(c->ret_ix.head); free(c->ret_ix.next);
+  free(c->stored_blocks.blk); free(c->stored_blocks.write);
   free(c->cell_writes.w); free(c->cell_writes.seed); free(c->cell_writes.at);
   analyze_caches_free(c);
   an_rat_rw_free(c);

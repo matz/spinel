@@ -31228,6 +31228,55 @@ static struct LrFeatBlkFn *lr_feat_blk_fn_sync(Compiler *c, const char *fn) {
   }
   return b;
 }
+/* A read of the block parameter that cannot run it: the value the ivar write
+   stores, or `block.source_location`. */
+static int lr_feat_blk_param_kept(const NodeTable *nt, const int *par, int read, int w) {
+  int p = par[read];
+  if (p == w) return 1;
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == read &&
+         nt_str(nt, p, "name") && sp_streq(nt_str(nt, p, "name"), "source_location");
+}
+/* Does method d do nothing with its block but keep it, by ivar write w? It does
+   not yield or read the parameter otherwise, no `super` beside the write hands
+   the block on, and the write's value goes nowhere (`(@b = block).call`). */
+static int lr_feat_blk_only_stored(Compiler *c, int d, int w) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int body = nt_ref(nt, d, "body"), ps = nt_ref(nt, d, "parameters");
+  int bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  const char *bnm = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  if (!par || !bnm || nt_subtree_has_kind(nt, body, NK_YieldNode)) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    if (!nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), bnm)) continue;
+    int a = par[r];
+    while (a >= 0 && a != d) a = par[a];
+    if (a == d && !lr_feat_blk_param_kept(nt, par, r, w)) return 0;
+  }
+  for (int n = w; n != d;) {
+    int list = par[n], owner = list >= 0 ? par[list] : -1, sn = 0;
+    if (owner < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+    const int *st = nt_arr(nt, list, "body", &sn);
+    for (int i = 0; i < sn; i++)
+      if (st[i] != n && (nt_subtree_has_kind(nt, st[i], NK_SuperNode) ||
+                         nt_subtree_has_kind(nt, st[i], NK_ForwardingSuperNode))) return 0;
+    if (owner == d) break;
+    if (nt_kind(nt, owner) == NK_ElseNode) owner = par[owner];
+    if (owner < 0 || nt_kind(nt, owner) != NK_IfNode) return 0;
+    n = owner;
+  }
+  return 1;
+}
+static void lr_feat_blk_note_stored(Compiler *c, int blk, int w) {
+  struct StoredBlocks *sb = &c->stored_blocks;
+  for (int i = 0; i < sb->n; i++) if (sb->blk[i] == blk) return;
+  if (sb->n >= sb->cap) {
+    sb->cap = sb->cap ? sb->cap * 2 : 4;
+    sb->blk = sp_xrealloc(sb->blk, sizeof(int) * (size_t)sb->cap);
+    sb->write = sp_xrealloc(sb->write, sizeof(int) * (size_t)sb->cap);
+  }
+  sb->blk[sb->n] = blk;
+  sb->write[sb->n++] = w;
+}
 static int lr_feat_blk_state(Compiler *c, int mod, int hdr, const char *iv, LoadPoint p, int *lit, int *frame) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -31324,6 +31373,7 @@ static int lr_feat_blk_state(Compiler *c, int mod, int hdr, const char *iv, Load
   }
   if (count == 1 && (lr_feat_outer_local(nt, nt_ref(nt, *lit, "body"), 0) || lr_feat_body_ivar(nt, nt_ref(nt, *lit, "body"), 0) || lr_feat_jump_in(c, nt_ref(nt, *lit, "body"), NULL, 0, 1)))
     return 0;
+  if (count == 1 && lr_feat_blk_only_stored(c, def, w)) lr_feat_blk_note_stored(c, *lit, w);
   return count == 1 ? 1 : count == 0 ? 2 : 0;
 }
 /* ...for the hook being read (the record's feat), which may run one such ivar's block */

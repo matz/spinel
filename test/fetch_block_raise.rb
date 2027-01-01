@@ -138,3 +138,23 @@ def or_f(h, k, f) = h.fetch(k) { f || raise("or") }
     t { or_f({ 1 => 2 }, k, f) }
   end
 end
+
+# an arm that calls a helper which only ever raises there, of another type, beside a bare return
+def check(v)
+  raise "check" unless v
+  "checked"
+end
+def help_a(a, k) = a.fetch(k) { begin; return; rescue; check(false); end }
+def help_b(a, k) = a.fetch(k) { k > 9 ? (return) : ((begin; check(false); rescue; raise "x"; end)) }
+def help_c(a, k) = a.fetch(k) { (begin; check(false); ensure; puts "e"; end) || return }
+def help_d(a, k) = a.fetch(k) { puts "lead"; begin; return; rescue; check(false); end }
+[[7, 8], [1.5, 2.5]].each { |a| p a.size }
+[1, 5, 12].each do |k|
+  t { help_a([7, 8], k) }
+  t { help_b([7, 8], k) }
+  t { help_c([7, 8], k) }
+  t { help_d([7, 8], k) }
+end
+def help_f(a, k) = a.fetch(k) { begin; return; rescue; check(false); end }
+t { help_f([1.5], 0) }
+t { help_f([1.5], 3) }

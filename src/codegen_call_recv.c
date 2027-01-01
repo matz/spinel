@@ -6929,7 +6929,9 @@ static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", ++g_tmp);
   buf_printf(b, "({ %s %s = %s;\n", oint_ctype(vt), dest, oint_nil(vt));
   CgPre saved = cg_pre_enter(b, g_indent);
-  emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
+  /* (one that gives no value is run for its raise, its exit or its return: an arm's own type is no value's) */
+  if (miss_block_gives_no_value(c, blk)) emit_stmts(c, nt_ref(c->nt, blk, "body"), b, g_indent);
+  else emit_block_value_into(c, blk, dest, 0, (BvDest){ .ty = vt, .oint = 1 }, g_indent);
   cg_pre_leave(saved);
   buf_printf(b, " %s; })", dest);
 }

@@ -37,6 +37,7 @@ int hwi_lwrite(NodeTable *nt, const char *nm, int val, int model);
 int hwi_new_int(NodeTable *nt, long long v);
 int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 int mo_program_hooks(const NodeTable *nt);
+int range_leaving_walk(Compiler *c, int id);
 int nil_split_may_nil(Compiler *c, int n, int depth);
 int nil_split_onum_name(const char *nm);
 int nil_split_prog_name(Compiler *c, int id, const char *nm);

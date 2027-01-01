@@ -565,6 +565,7 @@ static inline sp_String *sp_String_new_empty_like(const char *s) {
   sp_String *out = sp_String_new("");
   out->binary = sp_str_is_binary(s);
   out->ascii_name = sp_str_ascii_name(s);
+  sp_fd_sync_binary(out);
   return out;
 }
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){

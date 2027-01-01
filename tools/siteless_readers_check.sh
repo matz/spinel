@@ -98,6 +98,7 @@ src/analyze_method_obj.c:bam_desugar_receiverless
 src/analyze_method_obj.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
+src/analyze_desugar.c:range_leaving_walk
 src/analyze_desugar_builtins.c:desugar_enum_walk_calls
 src/analyze_desugar_builtins.c:enum_walk_mark_sum_steps
 src/analyze_desugar_builtins.c:enum_walk_reserves_zip

@@ -1184,6 +1184,7 @@ static inline int is_hash_const_name(const char *n) { return n && sp_streq(n, "H
 static inline int is_erb_const_name(const char *n) { return n && sp_streq(n, "ERB"); }      /* ERB: a class of the program's own by that name */
 static inline int is_ffi_registry_name(const char *n) { return n && sp_streq(n, "FFI__Registry"); }   /* FFI__Registry: the module the bundled ffi package defines */
 static inline int is_hash_read_only(const char *n) { return bn_has(n, BN_HASH_READ_ONLY); }      /* the Hash calls that read a table and leave it as it is */
+static inline int is_to_ary_name(const char *n) { return n && sp_streq(n, "to_ary"); }       /* to_ary: implicit Array conversion */
 static inline int is_to_a_name(const char *n) { return n && sp_streq(n, "to_a"); }           /* to_a: the receiver's own Array, for an Array */
 static inline int is_hash_self_answer(const char *n) { return bn_has(n, BN_HASH_SELF_ANSWER); }    /* each each_pair each_key each_value freeze to_h: answer the Hash itself */
 static inline int is_core_change_call(const char *n) { return bn_has(n, BN_CORE_CHANGE_CALL); }    /* class_eval .. module_exec include prepend define_method send family alias_method remove_method undef_method: may change a class's methods */

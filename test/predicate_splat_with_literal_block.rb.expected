@@ -1,0 +1,60 @@
+true
+false
+true
+true
+:out
+:ret
+true
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+false
+false
+false
+false
+false
+false
+false
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+true
+false
+true
+true
+:out
+:ret
+true
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+true
+true
+true
+false
+:out
+:ret
+true
+gen 1
+gen 2
+true
+gen 1
+false
+gen 1
+gen 2
+gen 3
+true
+gen 1
+gen 2
+gen 3
+true
+gen 1
+gen 2
+:out
+gen 1
+gen 2
+:ret
+gen 1
+true
+NoMethodError: undefined method 'any?' for an instance of Integer
+NoMethodError: undefined method 'all?' for an instance of Integer
+NoMethodError: undefined method 'none?' for an instance of Integer
+NoMethodError: undefined method 'one?' for an instance of Integer
+NoMethodError: undefined method 'any?' for an instance of Integer
+NoMethodError: undefined method 'any?' for an instance of Integer
+NoMethodError: undefined method 'any?' for an instance of Integer
+NoMethodError: undefined method 'any?' for an instance of Integer

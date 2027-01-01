@@ -8628,6 +8628,8 @@ sp_RbVal sp_MatchData_match_length_name(sp_MatchData *m, const char *name);
 /* GC.stat(key): the one statistic, by a Symbol's or a String's name;
    CRuby's ArgumentError for a key the collector does not keep. */
 sp_int sp_gc_stat_key(sp_RbVal k);
+/* GC.stat: the statistics of sp_gc_stat by Symbol, as CRuby's Hash has them. */
+sp_SymPolyHash *sp_gc_stat_syms(void);
 sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h);
 
 /* SymPolyHash: symbol keys, sp_RbVal values -- same shape as SymStrHash but with poly values. */

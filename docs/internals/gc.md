@@ -238,8 +238,9 @@ GC.enable    # collect again; true if it was disabled
 ```
 
 `GC.stat` reports `bytes`, `old_bytes`, `threshold`, `cycle`, `full_runs`,
-`minor_gc_count`, `major_gc_count`, `remembered`, `remembered_peak` and
-`heap_live_slots`. String handles and their collected payloads contribute to
+`minor_gc_count`, `major_gc_count`, `remembered`, `remembered_peak`,
+`retired_bytes`, `heap_live_slots` and `total_allocated_objects`. The keys are
+Symbols, as in CRuby. String handles and their collected payloads contribute to
 the object heap's counters. `major_gc_count` is `full_runs` under CRuby's name,
 and `minor_gc_count` the cycles that were not full.
 

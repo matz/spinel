@@ -39271,14 +39271,22 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
 static int disp_builtin_eq(NodeTable *nt, int l, int r);
 int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (ar >= 0 && ar != 1) return disp_raise_arity(c, nt_new_int(nt, ar), 1);
+  if (ar >= 0 && ar != 1) {
+    int wrong = disp_raise_arity(c, nt_new_int(nt, ar), 1);
+    nt_node_set_int(nt, wrong, "vk_obj_builtin_else", 1);   /* (a method found all the same, as below) */
+    return wrong;
+  }
   int run = nt_new_node(nt, "SelfNode");
   if (copy) {
     int call = disp_forward_call(nt, "initialize_copy", 1, 0);
     nt_set_ignore_visibility(nt, call, 1);
     if (ar < 0) {
-      int orig = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "[]", nt_new_int(nt, 0));
-      nt_mark_builtin_call(nt, orig);
+      /* (keywords alone are the one argument) */
+      int first = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "[]", nt_new_int(nt, 0));
+      int none = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "empty?", -1);
+      nt_mark_builtin_call(nt, first);
+      nt_mark_builtin_call(nt, none);
+      int orig = disp_choose(nt, none, cdef_local(nt, "LocalVariableReadNode", "__condk"), first);
       nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", &orig, 1);
     }
     run = disp_ahead(nt, &call, 1, run);

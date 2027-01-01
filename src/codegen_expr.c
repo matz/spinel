@@ -8268,7 +8268,7 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
   if (ty_k == NK_IndexOperatorWriteNode) { emit_index_operator_value(c, id, b); return; }
 
   if (ty_k == NK_RetryNode) { emit_retry_expr(c, id, b); return; }
-  if (ty_k == NK_NextNode || ty_k == NK_BreakNode || ty_k == NK_ReturnNode) {
+  if (ty_k == NK_NextNode || ty_k == NK_BreakNode || ty_k == NK_ReturnNode || ty_k == NK_RedoNode) {
     emit_jump_expr(c, id, ty_k, b);
     return;
   }

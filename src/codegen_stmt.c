@@ -25895,6 +25895,9 @@ void emit_stmts(Compiler *c, int id, Buf *b, int indent) {
     emit_block_locals_reset(c, block_of_body(c, id), b, indent);
     redo_lbl = g_redo.pending; g_redo.pending = 0;
   }
+  else if (id >= 0 && g_redo.pending && g_cg.fn.redo_depth > 0 && g_redo.owner[g_cg.fn.redo_depth - 1] == id) {
+    redo_lbl = g_redo.pending; g_redo.pending = 0;   /* (a lambda's body: emit_proc_result) */
+  }
 
   if (id < 0) return;
   const NodeTable *nt = c->nt;
@@ -26092,12 +26095,15 @@ int emit_top_stmts(Compiler *c, int id, Buf *b, int indent, size_t *cuts) {
 void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent) {
   if (id < 0) { emit_tail_no_arm("", b, indent); return; }
   const NodeTable *nt = c->nt;
+  int redo = g_redo.pending, head = redo ? cplan_block_param_rebind_len(nt, id) : 0;   /* (emit_proc_result's) */
+  g_redo.pending = 0;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_StatementsNode) {
     int n = 0;
     const int *body = nt_arr(nt, id, "body", &n);
     if (n == 0) emit_tail_no_arm("", b, indent);
     for (int k = 0; k < n; k++) {
+      if (redo && k == (head < n ? head : n - 1)) { emit_indent(b, indent); buf_printf(b, "_redo_%d: ;\n", redo); }
       g_cg.fn.stmt_cur = body[k]; g_cg.fn.stmt_prev = k ? body[k - 1] : -1;
       if (k == n - 1) emit_body_stmt(c, body[k], b, indent, 1);
       else {

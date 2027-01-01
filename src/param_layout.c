@@ -345,6 +345,8 @@ int scope_param_synthesized(Compiler *c, const Scope *m, int i) {
 }
 
 int arity_recv_slot(Compiler *c, const Scope *m) {
+  /* (a walk's helper, builtins/enumerator.rb, takes its Enumerator or String first) */
+  if (m && m->name && !strncmp(m->name, "__enumw_", 8) && m->nparams > 0) return 1;
   return m && m->def_node >= 0 &&
          (nt_int(c->nt, m->def_node, "enum_bi", -1) >= 0 || nt_int(c->nt, m->def_node, "bx_own", 0)) &&
          m->nparams > 0 && is_reopen_self_name(m->pnames[0]);

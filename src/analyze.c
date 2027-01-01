@@ -6605,22 +6605,51 @@ static int desugar_transform_wait(Compiler *c) {
   return changed;
 }
 
-/* The lines desugar_enum_chain_shapes made of a blockless each_line
-   (marked el_wait) for its String's walk: once the receiver is typed, an
-   IO's, or a boxed value's, which may be one, is each_line again, the
-   Enumerator of its lines that IO answers (IO has no lines). */
+static void hash_brackets_adopt(Compiler *c, int id, int base, int late);
+/* A String's walk helper (marked io_walk, the walk's name) whose argument is
+   an IO: the walk of the IO's own Enumerator. */
+static int str_walk_of_io(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *walk = nt_str(nt, id, "io_walk");
+  int an, base = nt->count;
+  const int *av = walk && *walk ? nt_call_args(nt, id, &an) : NULL;
+  if (!av || an < 1 || infer_type(c, av[0]) != TY_IO) return 0;
+  int src = av[0], na[2] = { -1, an > 1 ? av[1] : -1 }, chars = sp_streq(walk, "each_char"), line = sp_streq(walk, "each_line");
+  na[0] = nt_new_node(nt, "CallNode");
+  if (na[0] < 0) return 0;
+  nt_node_set_str(nt, na[0], "name", line ? "each_line" : chars ? "each_char" : "each_byte");
+  nt_node_set_ref(nt, na[0], "receiver", src);
+  int args = ast_args(nt, na, an);
+  if (args < 0) return 0;
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_node_set_str(nt, id, "name", "__enumw_with_index");
+  nt_node_set_str(nt, id, "io_walk", "");
+  hash_brackets_adopt(c, id, base, 1);
+  return 1;
+}
+/* The lines, chars or bytes desugar_enum_chain_shapes made of a blockless
+   each_line, each_char or each_byte (marked el_wait) for its String's walk:
+   once the receiver is typed, an IO's is the walk again, the Enumerator that
+   IO answers (IO has none of the three), and so is each_line of a boxed
+   value, which may be one. */
 static int desugar_lines_wait(Compiler *c) {
   if (g_infer_optimistic) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (str_walk_of_io(c, id)) { changed = 1; continue; }
     if (nt_int(nt, id, "el_wait", 0) != 1) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
     TyKind t = infer_type(c, recv);
     if (t == TY_UNKNOWN) continue;
     nt_node_set_int(nt, id, "el_wait", 2);
-    if (t == TY_IO || t == TY_POLY) { nt_node_set_str(nt, id, "name", "each_line"); changed = 1; }
+    const char *nm = nt_str(nt, id, "name");
+    int lines = sp_streq(nm, "lines");
+    if (t == TY_IO || (t == TY_POLY && lines)) {
+      nt_node_set_str(nt, id, "name", lines ? "each_line" : sp_streq(nm, "chars") ? "each_char" : "each_byte");
+      changed = 1;
+    }
   }
   return changed;
 }
@@ -8282,6 +8311,13 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
   int wan; const int *wav = nt_call_args(nt, id, &wan);
   NodeKind wsk = wsrc >= 0 ? nt_kind(nt, wsrc) : NK_NilNode;
   int wvar = nt_is_lvar_or_ivar_read_kind(wsk);
+  /* (the offset by a splat, which the rows leave out, as they do a walk of self with no receiver written and one
+     with `&.` at both calls, which answers nil for a nil) */
+  if (!swr && wsrc >= 0 && !(nt_safe_nav(nt, id) && nt_safe_nav(nt, recv)) && wan == 1 &&
+      nt_kind(nt, wav[0]) == NK_SplatNode && nt_kind(nt, wblk) == NK_BlockNode &&
+      vp_first_jump(nt, nt_ref(nt, wblk, "body"), VJ_BREAK) >= 0)
+    for (int i = 0; (swr = lower_row_at(i)) != NULL; i++)
+      if (swr->family == LR_STR_WALK && sp_streq(swr->recv_name, rn)) break;
   /* and a String that is no variable: the (walk; s) form below cannot
      read it again, and the walk alone answered the pieces (the shape is
      LR_STR_WALK's row) */
@@ -8294,17 +8330,18 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
     nt_node_set_str(nt, id, "name", swr->target);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_ref(nt, id, "arguments", nargs);
+    if (!cp) nt_node_set_str(nt, id, "io_walk", rn);
     comp_grow_node_arrays(c);
     return;
   }
   /* (each_codepoint's stays: `codepoints` raises for broken UTF-8 ahead of the walk, which gives what comes
      before the broken bytes) */
   if (cp) return;
-  /* (each_line's, which an IO answers as well: desugar_lines_wait) */
+  /* (an IO answers the walk as well: desugar_lines_wait) */
   int el = sp_streq(rn, "each_line");
   if (el || sp_streq(rn, "each_char")) nt_node_set_str(nt, recv, "written_name", rn);
   nt_node_set_str(nt, recv, "name", sp_streq(rn, "each_char") ? "chars" : el ? "lines" : "bytes");
-  if (el) nt_node_set_int(nt, recv, "el_wait", 1);
+  nt_node_set_int(nt, recv, "el_wait", 1);
   int eachn = an_interpose_recv_call(c, id, "each", -1);
   if (eachn < 0) return;
   /* with a block the call answers the String, not the pieces the walk
@@ -8490,7 +8527,7 @@ static void lower_chained_call_recv(Compiler *c, LowerCtx *lc, int id, const cha
     int el = sp_streq(rn, "each_line");
     nt_node_set_str(nt, recv, "written_name", rn);
     nt_node_set_str(nt, recv, "name", el ? "lines" : "chars");
-    if (el) nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
+    nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
   }
   else if (is_lazy_force(nm) && sp_streq(rn, "take") &&
            nt_ref(nt, id, "block") < 0) {

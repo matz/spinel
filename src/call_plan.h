@@ -2151,10 +2151,13 @@ int cplan_plan_root_switch(Compiler *c, const CallPlan *p, int scls);
    (poly_block_dispatch_cands refuses a program with more). */
 enum { CPB_MAX_CANDS = 64 };
 
+/* The targets of a list of candidates (of, n), kept over the tests of many methods against one plan */
+typedef struct { const PolyCand *of; int *t; int n; } CandArms;
+
 /* The methods a boxed native-block call's statement-level dispatch reaches
    (each arm's method and its proc form), asked once for a call and kept
    here: a caller testing many methods against one plan owns one, zeroed
-   in `state`, and passes it to every cplan_virtual_member, so the poly-block
+   in `state`, `inst` and `cmeth` (whose `t` it frees), and passes it to every cplan_virtual_member, so the poly-block
    plan is built once, not once per method. */
 typedef struct {
   int state;       /* 0: not asked, 1: no native-block dispatch, 2: mi[0..n), 3: too many to hold, ask the plan */
@@ -2162,6 +2165,9 @@ typedef struct {
   /* a method and its proc form for each candidate's arm, and room for
      the two a default or trial arm would add if one ever had a method */
   int mi[2 * CPB_MAX_CANDS + 2];
+  /* the targets of the name's candidates, by the instance methods and by the class methods, each asked at the first
+     method tested against it */
+  CandArms inst, cmeth;
 } PolyBlockMembers;
 
 /* whether mi is the plan's method or, for a switch, one of its arms; blk

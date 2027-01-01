@@ -6132,7 +6132,9 @@ static void cplan_block_members(Compiler *c, int id, const PolyCand *pcs, int np
   }
 }
 
+static int cand_arm_among(Compiler *c, int id, const char *name, int mi, int inst, PolyBlockMembers *arms);
 int cplan_virtual_member(Compiler *c, int id, const CallPlan *p, int mi, PolyBlockMembers *blk) {
+  PolyBlockMembers *arms = blk;
   if (mi < 0) return 0;
   if (p->send_fallback == mi) return 1;
   if (p->mi < 0) return 0;
@@ -6149,7 +6151,7 @@ int cplan_virtual_member(Compiler *c, int id, const CallPlan *p, int mi, PolyBlo
       return found;
     }
   }
-  if (p->by_name) return cplan_cand_arm(c, id, name, mi, 0);
+  if (p->by_name) return cand_arm_among(c, id, name, mi, 0, arms);
   if (p->via == UC_POLY) {
     int npc = 0;
     const PolyCand *pcs = comp_poly_candidates(c, name, &npc);
@@ -6164,7 +6166,7 @@ int cplan_virtual_member(Compiler *c, int id, const CallPlan *p, int mi, PolyBlo
       for (int i = 0; i < bp.n; i++)
         if (bp.arm[i].mi == mi || scope_proc_form_of(c, bp.arm[i].mi) == mi) return 1;
     }
-    return cplan_cand_arm(c, id, name, mi, 1);
+    return cand_arm_among(c, id, name, mi, 1, arms);
   }
   if (p->via == UC_REOPEN) {
     int recv = nt_ref(c->nt, id, "receiver");
@@ -15680,22 +15682,44 @@ int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc,
 }
 static int ver_entry_face(const Compiler *c, int e);
 /* Is mi the method the arm of candidate pc of call id's dispatch calls, or the twin of mi's face the arm binds in
-   its place (ver_face_twin_for)? */
-static int cand_arm_calls(Compiler *c, int id, const char *name, const PolyCand *pc, int mi, unsigned flags, int face) {
+   its place (ver_face_twin_for)? kept: the arm's target where a test of another method of the same plan asked it
+   (CAND_ARM_UNASKED before), or NULL. */
+enum { CAND_ARM_UNASKED = -99 };
+static int cand_arm_calls(Compiler *c, int id, const char *name, const PolyCand *pc, int mi, unsigned flags, int face, int *kept) {
   if (pc->mi >= 0 && pc->mi == mi) return 1;   /* (ahead of the target's ask, which may note an entry) */
-  int t = pc->mi >= 0 ? cplan_cand_target(c, id, name, pc, flags) : call_target(c, id, pc->cls, name, flags, NULL);
+  int t = kept ? *kept : CAND_ARM_UNASKED;
+  if (t == CAND_ARM_UNASKED) {
+    t = pc->mi >= 0 ? cplan_cand_target(c, id, name, pc, flags) : call_target(c, id, pc->cls, name, flags, NULL);
+    if (kept) *kept = t;
+  }
   return t == mi || (face != VF_NONE && t >= 0 && ver_twin_of_face(c, t, name, face) == mi);
+}
+/* The kept targets of one list of candidates: made for it, or anew where the list is another than they were asked of.
+   Each method of a name was tested against every candidate of the name, so the targets of K candidates were asked
+   K times each. */
+static int *cand_arms_kept(CandArms *k, const PolyCand *pcs, int n) {
+  if (k->of != pcs || k->n != n) {
+    k->of = pcs; k->n = n;
+    k->t = (int *)sp_xrealloc(k->t, (size_t)(n + 1) * sizeof *k->t);
+    for (int i = 0; i < n; i++) k->t[i] = CAND_ARM_UNASKED;
+  }
+  return k->t;
+}
+static int cand_arm_among(Compiler *c, int id, const char *name, int mi, int inst, PolyBlockMembers *arms) {
+  int n = 0, face = c->nvcall_twins ? ver_entry_face(c, mi) : VF_NONE;
+  const PolyCand *pcs = inst ? comp_poly_candidates(c, name, &n) : NULL;
+  int *kept = arms && n > 0 ? cand_arms_kept(&arms->inst, pcs, n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (cand_arm_calls(c, id, name, &pcs[i], mi, 0, face, kept ? &kept[i] : NULL)) return 1;
+  pcs = comp_cmethod_candidates(c, name, &n);
+  kept = arms && n > 0 ? cand_arms_kept(&arms->cmeth, pcs, n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (pcs[i].mi >= 0 && cand_arm_calls(c, id, name, &pcs[i], mi, CT_CMETHOD, face, kept ? &kept[i] : NULL)) return 1;
+  return 0;
 }
 /* See call_plan.h. */
 int cplan_cand_arm(Compiler *c, int id, const char *name, int mi, int inst) {
-  int n = 0, face = c->nvcall_twins ? ver_entry_face(c, mi) : VF_NONE;
-  const PolyCand *pcs = inst ? comp_poly_candidates(c, name, &n) : NULL;
-  for (int i = 0; i < n; i++)
-    if (cand_arm_calls(c, id, name, &pcs[i], mi, 0, face)) return 1;
-  pcs = comp_cmethod_candidates(c, name, &n);
-  for (int i = 0; i < n; i++)
-    if (pcs[i].mi >= 0 && cand_arm_calls(c, id, name, &pcs[i], mi, CT_CMETHOD, face)) return 1;
-  return 0;
+  return cand_arm_among(c, id, name, mi, inst, NULL);
 }
 /* The method call id finds by name, call_target's start: the table's
    (ct_table), but main's own method ahead of Object's for a call on main
@@ -25030,7 +25054,7 @@ static int ct_below_arms(Compiler *c, int id, const CallPlan *p, const char *nam
 
 /* set when an answer was CPT_UNKNOWN for a receiver not yet typed: that answer is not held */
 static int g_ct_unsettled;
-static int ct_resolve(Compiler *c, int id, int *out) {
+static int ct_resolve_in(Compiler *c, int id, int *out, PolyBlockMembers *blk) {
   int text = ct_exception_text(c, id, out);
   if (text != -2) return text;
   const CallPlan plan = cplan_user_fresh(c, id);
@@ -25065,8 +25089,6 @@ static int ct_resolve(Compiler *c, int id, int *out) {
   if (ctm->ct.nidx < 0 || ctm->ct.idx_nscopes != c->nscopes ||
       ctm->ct.idx_sgen != comp_scope_index_gen() || ctm->ct.idx_sc_name != c->scope_name_gen)
     ct_index_build(c, ctm);
-  PolyBlockMembers blk;
-  blk.state = 0;
   int lo = 0, hi = nbelow < 0 ? ctm->ct.nidx : 0;
   g_ct_sort_c = c;
   while (lo < hi) {
@@ -25082,7 +25104,7 @@ static int ct_resolve(Compiler *c, int id, int *out) {
   if (nm_cnt > 0) memcpy(matches, ctm->ct.idx + lo, (size_t)nm_cnt * sizeof *matches);
   for (int i = 0; i < nm_cnt; i++) {
     int k = matches[i];
-    if (k == plan.mi || !cplan_virtual_member(c, id, &plan, k, &blk)) continue;
+    if (k == plan.mi || !cplan_virtual_member(c, id, &plan, k, blk)) continue;
     if (n == CPT_MAX) { if (matches != match_stack) free(matches); return CPT_UNKNOWN; }
     out[n++] = k;
   }
@@ -25103,11 +25125,19 @@ static int ct_resolve(Compiler *c, int id, int *out) {
          above has the methods of that name) */
       if (k < 0 || !c->scopes[k].name || sp_streq(c->scopes[k].name, name)) continue;
       for (int j = 0; j < n && !seen; j++) seen = out[j] == k;
-      if (seen || !cplan_virtual_member(c, id, &plan, k, &blk)) continue;
+      if (seen || !cplan_virtual_member(c, id, &plan, k, blk)) continue;
       if (n == CPT_MAX) return CPT_UNKNOWN;
       out[n++] = k;
     }
   }
+  return n;
+}
+static int ct_resolve(Compiler *c, int id, int *out) {
+  PolyBlockMembers blk;
+  blk.state = 0;
+  blk.inst = blk.cmeth = (CandArms){ NULL, NULL, 0 };
+  int n = ct_resolve_in(c, id, out, &blk);
+  free(blk.inst.t); free(blk.cmeth.t);
   return n;
 }
 

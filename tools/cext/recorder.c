@@ -369,6 +369,9 @@ VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
     (void)argc; (void)argv; (void)fmt; DENIED("rb_str_format");
 }
 VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
+VALUE rb_vsprintf(const char *fmt, va_list ap) { (void)fmt; (void)ap; DENIED("rb_vsprintf"); }
+VALUE rb_str_catf(VALUE v, const char *fmt, ...) { (void)v; (void)fmt; DENIED("rb_str_catf"); }
+VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { (void)v; (void)fmt; (void)ap; DENIED("rb_str_vcatf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
     (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
 }

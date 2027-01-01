@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_sym_names.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1392,6 +1393,11 @@ static int new_str_binary(const char *bytes,long length,rb_encoding *encoding) {
 }
 VALUE rb_enc_str_new(const char *bytes,long length,rb_encoding *encoding) {
     return cext_str_new(bytes,length,new_str_binary(bytes,length,encoding));
+}
+int rb_enc_symname_p(const char *name,rb_encoding *encoding) {
+    if(encoding!=&utf8 && encoding!=&ascii8bit && encoding!=&usascii)
+        rb_raise(rb_eNotImpError,"rb_enc_symname_p of %s is not supported",encoding->name);
+    return sp_sym_simple_text_p(name);
 }
 const char *rb_enc_name(rb_encoding *encoding) { return encoding->name; }
 int rb_enc_mbminlen(rb_encoding *encoding) { return encoding==&utf16le || encoding==&utf16be ? 2 : 1; }

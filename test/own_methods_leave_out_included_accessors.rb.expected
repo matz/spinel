@@ -1,0 +1,29 @@
+[:b, :b=, :d, :own]
+[:b, :b=, :d, :own]
+[]
+false
+true
+true
+false
+true
+true
+[:a, :a=, :b, :b=, :d, :m, :own, :r]
+[:a=]
+true
+false
+[:b, :b=, :d, :own]
+false
+[:a]
+Again
+Gen
+[]
+[:t]
+false
+nil
+false
+false
+true
+[]
+true
+true
+[:a, :b]

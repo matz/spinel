@@ -87,6 +87,10 @@ part_1a() {
   struct_body Left gbo.c | grep -Fq 'sp_PolyPolyHash * iv_letters;' && struct_body Right gbo.c | grep -Fq 'sp_PolyPolyHash * iv_numbers;' || { echo "infer-test: FAIL (a boxed getter receiver lost a possible owner)"; ok=0; };
   compile_c test/array_filled_by_callee_shapes.rb afs.c
   [ "$(struct_body Bag afs.c | grep -c 'sp_IntArray \* iv_[a-g];')" = 7 ] || { echo "infer-test: FAIL (an empty [] a helper only pushes into lost the helper's element kind)"; ok=0; };
+  compile_c test/array_table_index_method.rb tim.c
+  assert_struct Table tim.c 'sp_PtrArray * iv_rows;' "a table of Integer rows lost its kind where its class answers a row by a [] of its own"
+  compile_c test/array_table_built_in_argument.rb tba.c
+  assert_struct Grid tba.c 'sp_PtrArray * iv_rows;' "a table a map builds right in a call's argument was boxed where one a local holds is not"
   SPINEL_CLS_FACTS=1 "$SPINEL" test/infer/open_receiver_beside_plain_self.rb -c -o "$tmp/orp.c" 2> "$tmp/orp.txt" >/dev/null || { echo "infer-test: FAIL (open_receiver_beside_plain_self: -c)"; ok=0; };
   grep -Eq "_self.rb:34 eat receiver: Apple( [+]|$)" "$tmp/orp.txt" && grep -Eq "_self.rb:35 eat receiver: Pear( [+]|$)" "$tmp/orp.txt" || { echo "infer-test: FAIL (a dup or a << on a value of any class joined the elements of every such receiver through a self that holds none)"; ok=0; };
   compile_c test/obj_array_reduce_narrows.rb oar.c || return 1

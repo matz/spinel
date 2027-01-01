@@ -22099,6 +22099,10 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       changed = 1;
     }
     TyKind rt = infer_type(c, recv);
+    /* (a run-time send's arm named `method` on a class value whose class is unknown only guesses at every class
+       method of the program for its capture; skip it as a source capture, as net/protocol's unused
+       Protocol.protocol_param is reached through one) */
+    if (nt_int(nt, id, "dyn_arm", 0) && rt == TY_CLASS && dsend_class_recv(c, id, recv) < 0) continue;
     /* (the builtin's half, a node past n0, gets its arms in this pass too) */
     if (bam_split_class_method(c, id, recv, NULL, rt)) { changed = 1; n0 = nt->count; continue; }
     if (rt == TY_POLY && bam_split_user_method(c, id, recv, NULL, rt)) { changed = 1; n0 = nt->count; continue; }

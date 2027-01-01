@@ -42,7 +42,8 @@ static int oa_rows_literal(const NodeTable *nt, int node) {
    reads answer give (oa_row_use), for a table whose rows are empty literals.
    printed: a printer is handed the slot (oa_printer_takes_args).
    row_mut: a walk's block may store into the row it binds a value an
-   Integer row (bit 1) or a Float row (bit 2) cannot hold (oa_walk_arm). */
+   Integer row (bit 1) or a Float row (bit 2) cannot hold (oa_walk_arm); bits
+   4 and 8, a store into the row itself (oa_row_use), which a seed rules. */
 typedef struct OaInput {
   int slot, node;
   struct OaInput *next;
@@ -1355,6 +1356,15 @@ static void oa_row_use(Compiler *c, OaCtx *ctx, int S, int rd) {
   int argc; const int *argv = nt_call_args(nt, p, &argc);
   int blk = nt_ref(nt, p, "block");
   if (!nm || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) { sl[S].row_escape = 1; return; }
+  /* `t[i] << 0.5`, `t[i][j] = "s"`: a value of another kind stored into the row itself. A typed row has no place for
+     it and the emitter refuses the program, though the store may never run: a boxed row checks it where it is stored.
+     (4 and 8: a seeded table keeps its rows, and the store contradicts the seed) */
+  if (blk < 0 && argc >= 1 && (is_push_alias(nm) || sp_streq(nm, "[]=")))
+    for (int a = is_push_alias(nm) ? 0 : argc - 1; a < argc; a++) {
+      if (nt_kind(nt, argv[a]) == NK_SplatNode) continue;
+      if (!walk_row_store_fits(c, argv[a], TY_INT)) sl[S].row_mut |= 4;
+      if (!walk_row_store_fits(c, argv[a], TY_FLOAT)) sl[S].row_mut |= 8;
+    }
   if (is_push_alias(nm) && argc >= 1 && blk < 0) {
     for (int a = 0; a < argc; a++) {
       TyKind at = nt_kind(nt, argv[a]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, argv[a]);
@@ -8632,8 +8642,8 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
   /* a table whose rows a walk's block may store another kind of value
      into keeps its rows boxed */
   for (int i = 0; i < n; i++)
-    if (oa_uf_find(sl, i) == i && ((sl[i].cls == OA_CLS_IA && (sl[i].row_mut & 1)) ||
-                                   (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & 2))))
+    if (oa_uf_find(sl, i) == i && ((sl[i].cls == OA_CLS_IA && (sl[i].row_mut & (sl[i].seeded ? 1 : 5))) ||
+                                   (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & (sl[i].seeded ? 2 : 10)))))
       sl[i].alive = 0;
   /* a nested scalar table at a method's branch tail is handed on boxed by reference (#4486); any other
      narrowed Array there would meet a boxed or general Array return */

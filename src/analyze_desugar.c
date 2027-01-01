@@ -20405,7 +20405,8 @@ static int dsend_may_hold_class(Compiler *c, int recv) {
   return 0;
 }
 /* A send by a slice (`n[2..]`, `$1`) to a receiver a computed name has no
-   arms for, a class or a Proc in a parameter: from here on its name is read
+   arms for, a class or a Proc in a parameter (or by a block's parameter, over
+   a list that holds a built name): from here on its name is read
    as an element of a table, whose arms are the program's literals. Not while
    the receiver's type may still change. */
 static int dsend_slice_as_element(Compiler *c, int id, int name) {
@@ -33002,6 +33003,12 @@ static int spl_own_rest_only(Compiler *c, int id) {
   return sv >= 0 && nt_kind(c->nt, sv) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(c->nt, sv, "name"));
 }
 static int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm);
+/* Is call id one no arm is wired for, typed by the `break` of its block alone (`r.uniq { |x| break x }`)? */
+static int break_types_unwired_walk(const NodeTable *nt, int id, const char *nm, TyKind rt) {
+  int blk = nt_ref(nt, id, "block");
+  int unwired = rt == TY_RANGE && (sp_streq(nm, "uniq") || sp_streq(nm, "sort"));
+  return unwired && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) >= 0;
+}
 int desugar_enumerable_via_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -33094,7 +33101,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        rerouting it through to_a would answer an Array instead. (A Hash's each_slice or each_cons with a block has
        none, and the type it can have is the one a `break` in the block gives it.) */
     int walked = how == 2 && nt_ref(nt, id, "block") >= 0 && (sub || (ty_is_hash(rt) && is_each_window(nm)));
-    if (comp_ntype(c, id) != TY_UNKNOWN && !walked) continue;
+    if (comp_ntype(c, id) != TY_UNKNOWN && !walked && !break_types_unwired_walk(nt, id, nm, rt)) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
@@ -38091,6 +38098,15 @@ static int fwd_in_struct_block(const NodeTable *nt, int def) {
     }
   return 1;
 }
+/* Is recv the constant Array, Hash or String, of no class the program nests under the name? */
+static int fwd_new_of_collection(const NodeTable *nt, int recv) {
+  static const char *const names[] = { "Array", "Hash", "String", NULL };
+  const char *nm = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (!nm || !str_in(nm, names)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (class_def_name(nt, k) && sp_streq(class_def_name(nt, k), nm)) return 0;
+  return 1;
+}
 /* Does a super in `initialize` at def reach the one of a builtin class whose instances hold a value, an exception's, a
    Struct's or an Array's, which takes more than one count of arguments? */
 static int fwd_init_of_builtin(FwdCtx *fx, int def) {
@@ -38108,6 +38124,30 @@ static int fwd_init_of_builtin(FwdCtx *fx, int def) {
     k = up;
   }
   return 0;
+}
+/* The builtin class above the class the node cls defines, past the program's: a core slot, or -1 */
+static int fwd_class_core_root(FwdCtx *fx, int cls) {
+  int k = cls >= 0 ? elab_header_class(fx->c, cls, NULL, NULL) : -1, core = -1;
+  for (int hop = 0; k >= 0 && hop < 64; hop++) {
+    int up = elab_class_super_now(fx->c, k, &core);
+    if (up < 0) return up == ELAB_SUP_CORE ? core : -1;
+    k = up;
+  }
+  return -1;
+}
+/* ...above the class whose own class method def is */
+static int fwd_cmethod_core_root(FwdCtx *fx, int def) {
+  const NodeTable *nt = fx->nt;
+  int r = nt_ref(nt, def, "receiver");
+  return fwd_class_core_root(fx, r < 0 ? fwd_sclass_owner(nt, def) : nt_kind(nt, r) == NK_SelfNode ? fwd_enclosing_class(nt, def) : -1);
+}
+static int fwd_core_holds_elements(int core) { return core == CORE_ARRAY || core == CORE_HASH; }
+/* Is def, a `self.new`, an Array's or a Hash's subclass's, where no such class has an initialize to hand a block to? */
+static int fwd_new_builds_elements(FwdCtx *fx, int def) {
+  if (!fwd_core_holds_elements(fwd_cmethod_core_root(fx, def))) return 0;
+  NT_FOREACH_KIND(fx->nt, NK_DefNode, d)
+    if (is_initialize_name(nt_str(fx->nt, d, "name")) && fwd_core_holds_elements(fwd_class_core_root(fx, fwd_enclosing_class(fx->nt, d)))) return 0;
+  return 1;
 }
 /* A replacement of Module's own word supers past the builtin. Even a
    missing super observes the actual arguments (NoMethodError#args).
@@ -38258,6 +38298,13 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         nt_node_set_int(nt, def, "fwd_builtin", 1);
         to_builtin = 1;
         sh = 1 | fwd_caller_channels(fx, "new", 6, 0);
+      }
+      /* (an Array or a Hash subclass's own `self.[]`: keywords are one Hash more, and a block is not taken) */
+      if (sh == -1 && is_super && nlead >= 0 && sp_streq(dname, "[]") && fwd_core_holds_elements(fwd_cmethod_core_root(fx, def))) sh = 1;
+      /* (`Hash.new(...)`: the constructors of the builtins that take more than one count) */
+      if (sh == -1 && is_new && nlead >= 0 && fwd_new_of_collection(nt, nt_ref(nt, id, "receiver"))) {
+        sh = 1 | fwd_caller_channels(fx, dname, 6, 0);
+        to_builtin = 1;
       }
       if (!is_super) only_super = 0;
       else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
@@ -38413,7 +38460,9 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     if (self_new && only_super) nt_node_set_int(nt, def, "fwd_new_super", shifted ? 2 : 1);
     /* A pure super forwarder passes its block implicitly. A wrapper
        that also uses the block needs the explicit & for the splice. */
-    int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def);
+    /* (an Array's or a Hash's own construction takes it, named) */
+    int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def) &&
+                         !fwd_new_builds_elements(fx, def);
     int fwd_block = !implicit_block && ((shape & 4) || fwd_caller_channels(fx, dname, 4, 0));
     /* A target that yields (including a record's to_h) needs no explicit
        block where none can arrive. Splicing a block at every call doubles
@@ -65127,11 +65176,16 @@ static int cn_inline_mixin_module(NodeTable *nt, int *parent, int id) {
   return 1;
 }
 /* The one statement of def d when it mixes a new module into self, `include(Module.new do ... end)`: the call, or -1.
-   (cn_inline_macro_modules leaves a nil ahead of it.) */
+   (cn_inline_macro_modules leaves a nil ahead of it.) A plain value the method answers after it is let go: the macro's
+   call is a statement of a class body at the file's top level, and nothing reads its value. */
 static int cn_module_macro_stmt(const NodeTable *nt, int d) {
   int body = nt_ref(nt, d, "body"), n = 0, ac = 0;
   const int *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  if (n == 2 && nt_kind(nt, ss[0]) == NK_NilNode) { ss++; n--; }
+  if (n >= 2 && nt_kind(nt, ss[0]) == NK_NilNode) { ss++; n--; }
+  if (n == 2) {
+    NodeKind vk = nt_kind(nt, ss[1]);
+    if (vk == NK_LocalVariableReadNode || vk == NK_SelfNode || vk == NK_NilNode || vk == NK_TrueNode || vk == NK_SymbolNode) n--;
+  }
   if (n != 1 || nt_kind(nt, ss[0]) != NK_CallNode || nt_ref(nt, ss[0], "block") >= 0) return -1;
   int recv = nt_ref(nt, ss[0], "receiver");
   const char *nm = nt_str(nt, ss[0], "name");
@@ -65143,13 +65197,13 @@ static int cn_module_macro_stmt(const NodeTable *nt, int d) {
       !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, av[0], "name")) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   return ss[0];
 }
-/* Write the module of a method that is only `mod = Module.new do ... end` and `include mod` where it is mixed in. */
+/* Write the module of a method that is `mod = Module.new do ... end` and `include mod` where it is mixed in. */
 static int cn_inline_macro_modules(NodeTable *nt) {
   int *parent = NULL, changed = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     int body = nt_ref(nt, d, "body"), n = 0;
     const int *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    int v = n == 2 && nt_kind(nt, ss[0]) == NK_LocalVariableWriteNode ? nt_ref(nt, ss[0], "value") : -1;
+    int v = (n == 2 || n == 3) && nt_kind(nt, ss[0]) == NK_LocalVariableWriteNode ? nt_ref(nt, ss[0], "value") : -1;
     int mr = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1, blk = mr >= 0 ? nt_ref(nt, v, "block") : -1;
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_kind(nt, mr) != NK_ConstantReadNode || !nt_str(nt, v, "name") ||
         !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, v, "name"))) continue;
@@ -65375,7 +65429,9 @@ static int cn_expand_module_macros(Compiler *c) {
     int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
     if (on || sn || kn || (pn >= 0 && (nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0)) ||
         (rest >= 0 ? ac < rn : ac != rn) || (rest >= 0 && !nt_str(nt, rest, "name"))) continue;
-    for (int i = 0; i < ac; i++) ok &= cn_plain_literal(nt, av[i]);
+    /* (`memoize def area = ...`: the def, and then the call with its name) */
+    for (int i = 0; i < ac; i++)
+      ok &= cn_plain_literal(nt, av[i]) || (ac == 1 && nt_kind(nt, av[i]) == NK_DefNode && nt_ref(nt, av[i], "receiver") < 0 && nt_str(nt, av[i], "name"));
     for (int i = 0; i < rn; i++) ok &= nt_kind(nt, rq[i]) == NK_RequiredParameterNode;
     if (!ok) continue;
     int np = rn + (rest >= 0);
@@ -65390,10 +65446,18 @@ static int cn_expand_module_macros(Compiler *c) {
     if (ac) memcpy(args, av, sizeof *args * (size_t)ac);
     if (cn_macro_stmt_moves(nt, st, params, np, 0) &&
         !(moved && (cn_reads_lexical_scope(nt, st) || cn_module_shadowed(nt, parent)))) {
-      int list = parent[id], ln = 0, k = 0;
+      int list = parent[id], ln = 0, k = 0, def = ac == 1 && nt_kind(nt, args[0]) == NK_DefNode ? args[0] : -1;
       int copy = nt_clone_subtree(nt, st);
       cn_macro_rename(nt, copy, 0, params, held, np);
-      int *put = sp_xmalloc(sizeof *put * (size_t)(np + 1));
+      int *put = sp_xmalloc(sizeof *put * (size_t)(np + 2));
+      if (def >= 0) {
+        args[0] = fwd_new_node_like(nt, id, "SymbolNode");
+        nt_node_set_str(nt, args[0], "value", nt_str(nt, def, "name"));
+        /* (the detached list must not keep naming the def: the parent map takes the last list that does) */
+        nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", NULL, 0);
+        nt_node_set_ref(nt, id, "arguments", -1);
+        put[k++] = def;
+      }
       for (int i = 0; i < np; i++) {
         int v;
         if (i < rn) v = nt_clone_subtree(nt, args[i]);

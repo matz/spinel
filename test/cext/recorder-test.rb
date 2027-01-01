@@ -21,6 +21,12 @@ ids, arities, bridge = CextRecord.scan(<<~C)
 C
 check(ids == %w[@@count @other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
+ops, _, op_bridge = CextRecord.scan("rb_funcall(obj, minus ? '-' : '+', 1, v); rb_apply(obj, '*', args);")
+check(ops == %w[* + -] && op_bridge["operator_ids"], "operator character IDs")
+check(CextRecord.scan("ID2SYM('!');")[2]["operator_ids"], "operator ID without a send")
+ops, _, op_bridge = CextRecord.scan("rb_funcall(obj, '\\x2b', 1, v); rb_funcallv(obj, '\\055', 1, &v);")
+check(ops == %w[+ -] && op_bridge["operator_ids"], "escaped operator character IDs")
+check(!CextRecord.scan("c = '\\''; d = '\\0'; e = '\\n'; f = 'ab';")[2]["operator_ids"], "other character literals")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
                  "paths" => ["Error"], "host_open" => []}, "bridge scan operations")
@@ -231,6 +237,28 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     raise "assembly calling Ruby's C API accepted"
   rescue CextRecord::Refusal => e
     check(e.message.include?("rb_str_new") && e.message.include?("assembly"), "assembly calling Ruby's C API")
+  end
+
+  File.write(a, <<~C)
+    #include <ruby.h>
+    extern void optional_hook(void) __attribute__((weak));
+    void Init_sample(void) {
+        if (optional_hook) optional_hook();
+        rb_define_module("NoHook");
+    }
+  C
+  recorded = CextRecord.record(**options.merge(sources: [a], libs: []))
+  check(recorded["definitions"].first["path"] == "NoHook", "an absent weak hook")
+
+  if RUBY_PLATFORM.include?("darwin")
+    check(recorded["link_flags"] == ["-Wl,-U,_optional_hook"], "a missing weak hook needs a Darwin linker flag")
+  end
+  File.write(b, "extern void optional_hook(void); void call_hook(void) { optional_hook(); }\n")
+  begin
+    CextRecord.record(**options.merge(sources: [a, b], libs: []))
+    raise "a strong reference to the missing hook was accepted"
+  rescue CextRecord::Refusal => e
+    check(e.message.include?("optional_hook"), "missing required hook diagnostic")
   end
 
   # A macro-produced literal survives preprocessing; comments do not create IDs.

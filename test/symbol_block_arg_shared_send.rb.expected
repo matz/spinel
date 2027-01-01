@@ -1,0 +1,42 @@
+"plain 1"
+1
+[:rest, []]
+false
+[:one, 5]
+[:opt, 5, 2]
+[:rest, [5]]
+7
+[:one, 6]
+7
+"NoMethodError: private method 'hidden' called for an instance of Base"
+"NoMethodError: protected method 'guarded' called for an instance of Base"
+"ArgumentError: failed"
+"NoMethodError: undefined method 'nothing' for an instance of Base"
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+[:lambda, 1]
+[:lambda, 2]
+"plain 3"
+3
+[:rest, []]
+false
+[:sub, :one, 5]
+[:opt, 5, 2]
+[:rest, [5]]
+7
+[:sub, :one, 6]
+7
+"NoMethodError: private method 'hidden' called for an instance of Sub"
+"NoMethodError: protected method 'guarded' called for an instance of Sub"
+"ArgumentError: failed"
+"NoMethodError: undefined method 'nothing' for an instance of Sub"
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+[:lambda, 1]
+[:lambda, 2]
+7
+279
+"NoMethodError: undefined method 'm280' for an instance of Many"
+[:may_x, []]
+[:may_y, [1]]
+"NoMethodError: undefined method 'not_x' for an instance of Miss"
+[-2, true]
+1

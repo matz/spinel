@@ -1,0 +1,25 @@
+recv: ["hello", "hello", true, #<Encoding:UTF-8>]
+less than it held: "hey"
+a long datagram: "hello"
+a nil buffer: "nil"
+nil flags: "flags"
+a peek: ["peek", "peeked"]
+a binary buffer: ["\xC3\xA9", #<Encoding:BINARY (ASCII-8BIT)>]
+a frozen buffer: FrozenError: can't modify frozen String: "literal"
+an Integer buffer: TypeError: no implicit conversion of Integer into String
+recvfrom: "pair"
+UDP recvfrom: ["from", true, true, "127.0.0.1"]
+would block: IO::EAGAINWaitReadable: Resource temporarily unavailable - recvfrom(2) would block
+without exception: [:wait_readable, "from"]
+recv_nonblock: ["nonblock", true]
+recv_nonblock's flags: ["twice", "twice"]
+a stream: "str"
+the rest: "eam"
+its end: [nil, "eam"]
+its end, recv_nonblock: [nil, "eam"]
+a splat: "splat"
+a splat of two: "splat"
+a splat, recv_nonblock: "splat nb"
+run time: "run time"
+in a Hash: {buffer: "held"}
+in an object: "ivar"

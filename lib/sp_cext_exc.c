@@ -26,10 +26,11 @@ void sp_cext_exception_caught(void *);
 
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError, rb_eLoadError;
+VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
+void (*sp_cext_warn_fn)(const char *) = NULL;
 sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *) = NULL;
 
 static VALUE named_class(const char *name) {
@@ -47,6 +48,7 @@ void sp_cext_exceptions_init(void) {
     rb_eRangeError = named_class(&("\xff" "RangeError")[1]);
     rb_eNoMemError = named_class(&("\xff" "NoMemoryError")[1]);
     rb_eSystemCallError = named_class(&("\xff" "SystemCallError")[1]);
+    rb_eNameError = named_class(&("\xff" "NameError")[1]);
     rb_eNotImpError = named_class(&("\xff" "NotImplementedError")[1]);
     rb_eLoadError = named_class(&("\xff" "LoadError")[1]);
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
@@ -56,6 +58,7 @@ static const char *class_name(VALUE klass) {
     sp_RbVal v = sp_cext_rbval(klass);
     if (v.tag == SP_TAG_CLASS) {
         if (v.cls_id == SP_CLASS_BY_NAME) return v.v.s;
+        if (v.cls_id < 0 && sp_builtin_class_to_s(v.v.i)[0]) return sp_builtin_class_to_s(v.v.i);
         if (sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)v.v.i);
     }
     sp_raise_cls("TypeError", "exception class required");
@@ -252,6 +255,20 @@ void rb_enc_raise(rb_encoding *encoding, VALUE klass, const char *fmt, ...) {
     sp_exc_attach_msg(exception(error), sp_cext_rbval(message).v.p);
     rb_exc_raise(error);
 }
+void rb_name_error(ID id, const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    size_t bytes;
+    const char *s = format(fmt, args, &bytes); va_end(args);
+    SP_GC_ROOT_STR(s);
+    VALUE message = rb_str_new(s, (long)bytes);
+    const char *text = sp_exc_msg_given(RSTRING_PTR(message));
+    SP_GC_ROOT_STR(text);
+    VALUE error = new_exception("NameError", text);
+    sp_Exception *e = exception(error);
+    sp_exc_attach_msg(e, sp_cext_rbval(message).v.p);
+    e->xname = sp_cext_rbval(ID2SYM(id));
+    rb_exc_raise(error);
+}
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);
     va_list args; va_start(args, fmt);
@@ -269,7 +286,16 @@ void rb_loaderror(const char *fmt, ...) {
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 static void print_warning(const char *fmt, va_list args) {
     const char *message = format(fmt, args, NULL);
-    fprintf(stderr, "warning: %s\n", message);
+    if (!sp_cext_warn_fn) { fprintf(stderr, "warning: %s\n", message); return; }
+    SP_GC_ROOT_STR(message);
+    size_t n = sp_str_byte_len(message);
+    char *line = sp_str_alloc(n + 10);
+    memcpy(line, "warning: ", 9);
+    memcpy(line + 9, message, n);
+    line[n + 9] = '\n';
+    line[n + 10] = 0;
+    SP_GC_ROOT_STR(line);
+    sp_cext_warn_fn(line);
 }
 void rb_warn(const char *fmt, ...) {
     va_list args; va_start(args, fmt);

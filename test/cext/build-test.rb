@@ -168,6 +168,23 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('native_setup') && error.message.include?('not allowed during Init')
   end
+# an operator ID only the threaded variant writes keeps its flag
+File.write(source, <<~C)
+  #include <ruby.h>
+  static VALUE add(VALUE self, VALUE a, VALUE b) {
+  #ifdef SP_THREADS
+    return rb_funcall(a, '+', 1, b);
+  #else
+    return Qnil;
+  #endif
+  }
+  void Init_sample(void) {
+    VALUE m = rb_define_module("BuildSample");
+    rb_define_module_function(m, "add", add, 2);
+  }
+C
+operator = CextBuild.build(recipe, cache: cache)
+raise 'threaded operator ID lost' unless File.read(File.join(operator.fetch('directory'), 'declarations.rb')).include?('__cext_operator_ids()')
   File.write(source, <<~C)
     #include <ruby.h>
     void Init_sample(void) {
@@ -185,5 +202,37 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('declarations differ')
   end
+end
+Dir.mktmpdir('spinel-cext-feature-') do |root|
+  lib = File.join(root, 'lib')
+  FileUtils.mkdir_p(lib)
+  File.write(File.join(root, 'sample.c'), "#include <ruby.h>\nstatic VALUE answer(VALUE self) { (void)self; return INT2FIX(41); }\n" \
+                                          "void Init_sample(void) { rb_define_singleton_method(rb_define_module(\"Sample\"), \"answer\", answer, 0); }\n")
+  File.write(File.join(root, 'spin.toml'), "[package]\nname = \"feature-test\"\n[cext.sample]\ninit = \"Init_sample\"\nsources = [\"sample.c\"]\nrequire = \"sample\"\n")
+  File.write(File.join(lib, 'sample.rb'), "require \"sample.so\"\nmodule Sample\n  def self.next = answer + 1\nend\n")
+  built = CextBuild.build(CextBuild.recipes(root).fetch(0), cache: File.join(root, 'cache'))
+  {"require \"sample\"\np Sample.answer, Sample.next\n" => "41\n42\n", "require \"sample.so\"\np Sample.answer\n" => "41\n"}.each do |code, want|
+    program = File.join(root, 'program.rb')
+    File.write(program, code)
+    CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-I', built.fetch('include'), '-I', lib, '--link', built.fetch('archive'), '-o', File.join(root, 'program'))
+    got = CextRecord.command(File.join(root, 'program'))
+    raise "#{code}: #{got}" unless got == want
+  end
+  # a require by a computed name finds the loader too, where the feature has no wrapper
+  File.delete(File.join(lib, 'sample.rb'))
+  File.write(program = File.join(root, 'program.rb'), "require \"sample\"\n%w[sample sample.so sample.rb].each do |name|\n  p require(name)\nrescue LoadError => e\n  puts e.message\nend\n")
+  CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-I', built.fetch('include'), '-I', lib, '--link', built.fetch('archive'), '-o', File.join(root, 'program'))
+  got = CextRecord.command(File.join(root, 'program'))
+  raise "computed require: #{got}" unless got == "false\nfalse\ncannot load such file -- sample.rb\n"
+  # a wrapper the program was not compiled with is not passed over for the loader
+  File.write(File.join(lib, 'sample.rb'), "require \"sample.so\"\n")
+  got = CextRecord.command(File.join(root, 'program'))
+  raise "wrapper added after the compile: #{got}" unless got == "cannot load such file -- sample\nfalse\ncannot load such file -- sample.rb\n"
+  # a name with no room for the whole suffix has no loader
+  File.write(File.join(root, 'x.s.rb'), "puts 'x.s'\n")
+  File.write(program, "require_relative \"x.s\" if ARGV.size > 5\nbegin\n  require_relative(\"./\" * 2046 + \"x\" + ARGV.join)\nrescue LoadError\n  puts 'none'\nend\n")
+  CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-o', File.join(root, 'program'))
+  got = CextRecord.command(File.join(root, 'program'))
+  raise "long name: #{got}" unless got == "none\n"
 end
 puts 'C extension builder: variants, cache, dependencies and Init refusal passed'

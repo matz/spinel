@@ -146,6 +146,11 @@ extern unsigned long g_nt_transient_edits;
 extern int g_nt_probe_depth;
 static inline unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
 static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
+/* The edits that count for what reads the tree's names and shape alone: not an int field's or a pass flag's, nor, outside a
+   probe, those a probe made and took back. A cache keyed on it keeps an_nt_in_probe beside it. */
+static inline unsigned long an_nt_shape_edits(const NodeTable *nt) {
+  return (an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
+}
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
@@ -1693,6 +1698,7 @@ typedef struct {
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
   unsigned send_name_waits;   /* the reads an_send_name_is_computed met whose receiver or index had no type yet */
   unsigned send_name_waits_from;   /* ...their count where the walk under way began */
+  int send_lists_read;        /* ...asked with a block's parameter taken as an element of a list of literals */
   int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element (dedit_shape's undefs) */
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
@@ -2752,6 +2758,7 @@ void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept throug
 int psb_no_hold(Compiler *c);    /* and whether each still holds */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
+void cmr_opt_turn(Compiler *c, int opt);
 void cmr_opt_drop_typed(Compiler *c);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);
@@ -2954,6 +2961,7 @@ int comp_lwrite_next(const Compiler *c, int w);
 /* Is node n a statement the next statement follows (through parentheses),
    so its value is dropped? (analyze_util.c, on vp_climb) */
 int comp_value_dropped(Compiler *c, int n);
+int comp_value_tested(Compiler *c, int n);   /* read for its truth alone */
 int comp_kind_first(Compiler *c, int kind);
 int comp_kind_next(const Compiler *c, int id);
 /* Does a bare-form gets or readline read ARGF's next line (compiler.c, bare_gets_scan)? kernel_self: the call's self
@@ -3000,6 +3008,8 @@ int    comp_cbody_call_mi(Compiler *c, int call_node, const char *name);
    constant's class method -- rather than through a top-level def? srt is
    recv's type. */
 int    send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name);
+int    send_block_top_def(Compiler *c, int id);   /* the top-level def a send with a block reaches, or -1 (analyze_desugar.c) */
+int    def_reads_own_self(const NodeTable *nt, int def);   /* (analyze_desugar.c) */
 /* What a dispatch of `name` over cid's subtree answers: r (the base method
    base_mi's answer) unified with the return of every other implementation a
    class in the subtree runs -- its chain's, so a module a subclass includes
@@ -3498,6 +3508,8 @@ int        const_defined_from(Compiler *c, int rk, const char *cgn);   /* ... an
 int        const_defined_own(Compiler *c, int rk, const char *cgn);
 int        class_below_object(Compiler *c, int k);   /* below BasicObject, or BasicObject itself: its constants reach no Object */    /* R.const_defined?(N, false): R's own, Object's builtin names too */
 int        const_seen_by_class(Compiler *c, int k, const char *cgn);
+#define CG_TAIL_UNASKED (-2)
+int        const_seen_by_class_tail(Compiler *c, int k, const char *cgn, int tail[2]);
 LocalVar  *const_defined_slot(Compiler *c, int rk, const char *cgn);
 typedef struct {
   const LocalVar **lvs;
@@ -4078,6 +4090,7 @@ int        self_is_main_raw(Compiler *c, int node);
 int        self_class_body(Compiler *c, int node);
 int        sclass_self_target(Compiler *c, int node);
 int        attr_decl_call(Compiler *c, int id);
+const char *dm_decl_call(Compiler *c, int id);
 enum { VIS_DECL_NIL = 1, VIS_DECL_SYM, VIS_DECL_STR, VIS_DECL_ARRAY, VIS_DECL_SELF };
 int        vis_decl_call(Compiler *c, int id);
 int        vis_decl_class(Compiler *c, int id);   /* the class such a word acts on (a class body's, or a method body's word's), -1 for none */

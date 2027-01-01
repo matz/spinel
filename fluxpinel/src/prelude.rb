@@ -238,37 +238,6 @@ class Array
     self.product(*others).each { |t| yield t }
     self
   end
-
-  def bsearch_index
-    lo = 0
-    hi = self.size
-    found = nil
-    while lo < hi
-      mid = lo + (hi - lo) / 2
-      v = yield(self[mid])
-      if v == true
-        found = mid
-        hi = mid
-      elsif v == false || v.nil?
-        lo = mid + 1
-      elsif v.is_a?(Numeric)
-        return mid if v == 0
-        if v > 0
-          lo = mid + 1
-        else
-          hi = mid
-        end
-      else
-        raise TypeError, "wrong argument type #{v.class} (must be numeric, true, false or nil)"
-      end
-    end
-    found
-  end
-
-  def bsearch
-    i = self.bsearch_index { |e| yield e }
-    i.nil? ? nil : self[i]
-  end
 end
 
 class Enumerator

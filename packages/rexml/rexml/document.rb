@@ -609,7 +609,11 @@ module REXML
       out
     end
 
-    def length = to_a.length
+    def length
+      count = 0
+      @groups.each { |group| count += group.length }
+      count
+    end
     alias size length
 
     def empty? = @keys.empty?
@@ -951,7 +955,12 @@ module REXML
         end
         return nil
       end
-      match(index.to_s).first
+      path = index.to_s
+      if path == "*"
+        @element.children.each { |child| return child if child.is_a?(Element) }
+        return nil
+      end
+      match(path).first
     end
 
     def []=(index, element)

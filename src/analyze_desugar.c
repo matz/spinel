@@ -43160,6 +43160,27 @@ static int cdef_runs_ahead(const NodeTable *nt, const int *parent, int a, int b)
   }
   return a == b ? 0 : -1;
 }
+/* The nodes that may define a class or a module (class_def_is_class, class_def_is_module), in the order of their
+   ids: the class and module bodies, and the constant writes, whose value may build one. The loop's body edits no
+   node. */
+typedef struct { NtKindIter k[4]; } CdefClassIter;
+static CdefClassIter cdef_classes_begin(const NodeTable *nt) {
+  static const NodeKind kinds[4] = { NK_ClassNode, NK_ModuleNode, NK_ConstantWriteNode, NK_ConstantPathWriteNode };
+  CdefClassIter it;
+  for (int i = 0; i < 4; i++) it.k[i] = nt_kind_iter_begin(nt, kinds[i]);
+  return it;
+}
+static int cdef_classes_next(CdefClassIter *it) {
+  NtKindIter *low = NULL;
+  for (int i = 0; i < 4; i++) {
+    NtKindIter *x = &it->k[i];
+    if (x->i < x->n && (!low || x->ids[x->i] < low->ids[low->i])) low = x;
+  }
+  return low && nt_kind_iter_next(low) ? low->id : -1;
+}
+static void cdef_classes_close(CdefClassIter *it) {
+  for (int i = 0; i < 4; i++) nt_kind_iter_close(&it->k[i]);
+}
 /* The definition the bare constant cn, written as the superclass in the class header at from, names: that of the
    innermost body around the header that holds one by then, as CRuby looks it up. -1 where the program defines none
    there, -2 where the bodies do not tell: one written under a path, one of another file or under a condition while
@@ -43170,7 +43191,8 @@ static int cdef_superclass_def(const NodeTable *nt, const int *parent, int from,
   /* the nearest one known to run ahead, and the nearest one that may: one of another file, whose order is not known,
      or under a condition. d is how many bodies out it is, so two of one d are one class */
   int best = -1, bestd = 1 << 30, untimed = -1, untimedd = 1 << 30, two = 0;
-  for (int id = 0; id < nt->count; id++) {
+  CdefClassIter it __attribute__((cleanup(cdef_classes_close))) = cdef_classes_begin(nt);
+  for (int id; (id = cdef_classes_next(&it)) >= 0; ) {
     if (!(class_def_is_class(nt, id) || class_def_is_module(nt, id)) || !sp_streq(class_def_name(nt, id), cn)) continue;
     if (!class_def_bare_name(nt, id)) return -2;
     int io = cdef_outer_class(nt, parent, id, &g), d = 0, e = o, guarded = 0;
@@ -43212,7 +43234,8 @@ static int cdef_parent_answers(NodeTable *nt, int cls, const char *name) {
     int header = -1;
     int first = depth ? cdef_superclass_def(nt, parent, from, cn) : cls, g = 0, defines = 0, untold = 0;
     if (first == -2 || (first >= 0 && !class_def_is_class(nt, first))) return 0;
-    for (int id = 0; first >= 0 && id < nt->count; id++) {
+    CdefClassIter it __attribute__((cleanup(cdef_classes_close))) = cdef_classes_begin(nt);
+    for (int id; first >= 0 && (id = cdef_classes_next(&it)) >= 0; ) {
       if (!class_def_is_class(nt, id) || !sp_streq(class_def_name(nt, id), cn)) continue;
       if (id != first && (!class_def_bare_name(nt, id) || !class_def_bare_name(nt, first))) return 0;
       if (!cdef_same_class(nt, parent, first, id)) continue;

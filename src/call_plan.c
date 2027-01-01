@@ -11141,9 +11141,11 @@ static int ver_vis_runs(Compiler *c, int rcls, int sg, const char *name) {
    made at the call would say the method is private where it is not there yet. */
 static int ver_lone_closed_late(Compiler *c, int rcls, int sg, const char *name, int face) {
   ElabVersion vs[VER_MAX_ARMS];
-  if (rcls < 0 || rcls >= c->nclasses || c->classes[rcls].is_builtin_const || elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS) != 1) return 0;
+  /* (the name's late bit first: it reads no class, where the chain is walked for every class a call may land on) */
+  if (rcls < 0 || rcls >= c->nclasses || c->classes[rcls].is_builtin_const || !elab_method_late(c, name) ||
+      elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS) != 1) return 0;
   int vis = elab_version_vis(c, &vs[0]);
-  return vs[0].v->kind == LR_DEF && vs[0].v->body && (ver_closed_to(vis, face) || vis == SP_VIS_PROTECTED) && elab_method_late(c, name);
+  return vs[0].v->kind == LR_DEF && vs[0].v->body && (ver_closed_to(vis, face) || vis == SP_VIS_PROTECTED);
 }
 /* ...or are its versions some closed to a call of face, a protected one
    to any, some open, each with the visibility its arm takes (`private def

@@ -2098,6 +2098,11 @@ static void sp_str_sets_check(const char *s, const char **sets, sp_int n, int no
   for (sp_int i = 0; i < n; i++)
     if (sets[i] && !sp_str_is_binary(sets[i])) sp_str_set_ascii(sets[i]);
 }
+static void sp_str_set_incompatible(int mode, int other) {
+  static const char *const names[] = {"UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII"};
+  sp_raise_cls("Encoding::CompatibilityError",
+               sp_sprintf("incompatible character encodings: %s and %s", names[mode], names[other]));
+}
 static void sp_str_filter_check(const char *s, const char **sets, sp_int n, int nothing) {
   if (nothing && !sp_str_byte_len(s)) return;
   int mode = sp_str_encoding_mode_of(s);
@@ -2106,11 +2111,7 @@ static void sp_str_filter_check(const char *s, const char **sets, sp_int n, int 
     const char *set = sets[i];
     if (!set || (!invalid && !sp_str_ascii_name(set)) || sp_str_ascii_only(set)) continue;
     int other = sp_str_encoding_mode_of(set);
-    if (mode != other && !sp_str_ascii_only(s)) {
-      static const char *const names[] = {"UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII"};
-      sp_raise_cls("Encoding::CompatibilityError",
-                   sp_sprintf("incompatible character encodings: %s and %s", names[mode], names[other]));
-    }
+    if (mode != other && !sp_str_ascii_only(s)) sp_str_set_incompatible(mode, other);
     invalid = 1;
   }
   if (invalid) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
@@ -2496,6 +2497,12 @@ static SP_INLINE const char *sp_tr_one_to_one(const char *s, size_t bl, const ui
   else if (!rbin || n == 0) sp_str_mark_ascii7(r);
   return r;
 }
+/* When tr_s changes encoding, even an unmatched byte counts as a
+   change unless the receiver consists entirely of NULs. */
+static int sp_tr_nonzero(const char *s, size_t len) {
+  for (size_t i = 0; i < len; i++) if (s[i]) return 1;
+  return 0;
+}
 /* tr, and tr_s when `squeeze`: one body, inlined into each with the flag a
    constant, so that neither tests it per character. */
 static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, const char *to, int squeeze) {
@@ -2543,14 +2550,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   uint32_t rep256[256];
   size_t hi_from_count = 0;
   int one_to_one = sp_tr_build_tables(fcps, fn, negate, tcps, tn, bin, byte_input, squeeze, hit, rep256, map, &hi_from_count);
-  /* A character replaced, which is when the answer takes a BINARY
-     replacement's encoding. Beside an ASCII set tr_s takes that encoding as a
-     change of its own, for any receiver but one of NULs alone (CRuby compares
-     each character with the byte after it): tr_s! answers self then with no
-     character replaced. */
-  int any = 0;
-  if (squeeze && tn && bin != input_bin)
-    for (size_t i = 0; !any && i < bl; i++) any = s[i] != 0;
+  int any = squeeze && tn && bin != input_bin && sp_tr_nonzero(s, bl);
   if (one_to_one) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
@@ -2662,45 +2662,54 @@ static const char *sp_str_tr_ascii(const char *s, const char *from, const char *
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!from || !to) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   if (!sp_str_byte_len(s)) { sp_str_tr_hit = 0; return sp_str_dup(s); }
+  /* Check the receiver and both sets for compatibility before decoding.
+     An empty source never reads the replacement's first character. */
   int high = !sp_str_ascii_only(s);
-  int mode = SP_STR_US_ASCII;
+  int mode = high ? sp_str_encoding_mode_of(s) : -1;
   const char *sets[] = {from, to};
   for (int i = 0; i < 2; i++) {
     if (sp_str_ascii_only(sets[i])) continue;
     int other = sp_str_encoding_mode_of(sets[i]);
-    if (other == SP_STR_US_ASCII)
-      sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
-    if (high)
-      sp_raise_cls("Encoding::CompatibilityError", other == SP_STR_BINARY
-        ? "incompatible character encodings: US-ASCII and BINARY (ASCII-8BIT)"
-        : "incompatible character encodings: US-ASCII and UTF-8");
-    if (mode != SP_STR_US_ASCII && mode != other) sp_str_enc_incompatible(mode == SP_STR_BINARY);
+    if (mode >= 0 && mode != other) sp_str_set_incompatible(mode, other);
     mode = other;
   }
-  if (high && (squeeze || !sp_str_byte_len(to)))
-    sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
+  if (mode == SP_STR_US_ASCII) {
+    if ((!sp_str_ascii_only(from) || (!sp_str_ascii_only(to) && sp_str_byte_len(from))) ||
+        (high && (squeeze || !sp_str_byte_len(to))))
+      sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
+    if (!sp_str_byte_len(from)) {
+      sp_str_tr_hit = squeeze && !sp_str_ascii_name(s) && sp_tr_nonzero(s, sp_str_byte_len(s));
+      const char *r = sp_str_dup(s);
+      return sp_str_tr_hit ? sp_str_apply_encoding(r, mode) : r;
+    }
+  }
+  if (mode < 0) mode = SP_STR_US_ASCII;
   const char *src = s;
   if (high || (mode == SP_STR_BINARY && !sp_str_ascii_only(from)))
     src = sp_str_apply_encoding(sp_str_dup(s), SP_STR_BINARY);
   SP_GC_ROOT_STR(src);
   const char *r = sp_str_tr_impl(src, from, to, squeeze);
   if (squeeze && mode == SP_STR_UTF8 && sp_str_ascii_only(from) && !sp_str_tr_hit)
-    for (size_t i = 0, n = sp_str_byte_len(s); i < n; i++)
-      if (s[i]) { sp_str_tr_hit = 1; break; }
+    sp_str_tr_hit = sp_tr_nonzero(s, sp_str_byte_len(s));
   return sp_str_apply_encoding(r, sp_str_tr_hit && sp_str_byte_len(to) ? mode : SP_STR_US_ASCII);
+}
+static inline const char *sp_str_translate(const char *s, const char *from, const char *to, int squeeze) {
+  if (SP_UNLIKELY(sp_str_ascii_name(s) ||
+                  (sp_str_ascii_name(from) && !sp_str_ascii_only(from)) ||
+                  (sp_str_ascii_name(to) && !sp_str_ascii_only(to))))
+    return sp_str_tr_ascii(s, from, to, squeeze);
+  return sp_str_tr_impl(s, from, to, squeeze);
 }
 /* Issue #798: guard NULL inputs (CRuby treats nil/no-op gracefully). */
 const char *sp_str_tr(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr");
-  if (SP_UNLIKELY(sp_str_ascii_name(s))) return sp_str_tr_ascii(s, from, to, 0);
-  return sp_str_tr_impl(s, from, to, 0);
+  return sp_str_translate(s, from, to, 0);
 }
 const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr_s");
-  if (SP_UNLIKELY(sp_str_ascii_name(s))) return sp_str_tr_ascii(s, from, to, 1);
-  return sp_str_tr_impl(s, from, to, 1);
+  return sp_str_translate(s, from, to, 1);
 }
 const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);

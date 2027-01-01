@@ -6342,6 +6342,13 @@ void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber) {
   sp_unwind_restore(&uw);
 }
 
+sp_RbVal sp_enum_walk_result(sp_Enumerator *e);   /* sp_poly_cold.c */
+/* Is e an Enumerator over an Array or a Hash that a with_index over it reads as it is walked? Not a with_index itself,
+   whose steps' #feed goes to the walk it is over, nor bsearch_index's, whose answers turn the search */
+static sp_bool sp_enum_ary_read_live(sp_Enumerator *e) {
+  if (!e || !e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_str(e)->ary_kind == SP_ENUM_ARY_BSEARCH) return FALSE;
+  return !(sp_enum_str(e)->ary_kind == SP_ENUM_ARY_PAIRS && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR);
+}
 static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
   SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
@@ -6351,6 +6358,7 @@ static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal fe
     /* (an arithmetic sequence's each answers the sequence, its with_index
        the step's receiver) */
     if (step == SP_ENUM_RUN_RETURN) *out = run->walk && run->walk->is_aseq ? sp_aseq_receiver(run->walk) : value;
+    else if (sp_enum_ary_read_live(run->source)) { *out = sp_enum_walk_result(run->source); return SP_ENUM_RUN_RETURN; }
     return step;
   }
   SP_GC_ROOT_RBVAL(value);
@@ -6968,7 +6976,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return sp_enum_inherit_size(r, e);
   }
-  if (e && (e->gen || e->endless)) {
+  /* (any other over an Array or a Hash is read as this one is walked, as a generator is) */
+  if (e && (e->gen || e->endless || sp_enum_ary_read_live(e))) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
     sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
@@ -10035,7 +10044,11 @@ sp_StrArray *sp_srange_first_n(sp_RbVal box, sp_int n, int take) {
     sp_str_upto_each(cur, last, r.excl, sp_srange_take_push, &st);
     return a;
   }
-  for (; a->len < n; cur = sp_str_succ(cur)) sp_StrArray_push_e(a, sp_String_new_shared(sp_str_from_bytes(cur, sp_str_byte_len(cur))));
+  for (; a->len < n; cur = sp_str_succ(cur)) {
+    size_t len = sp_str_byte_len(cur);
+    sp_StrArray_push_e(a, sp_String_new_shared(sp_str_from_bytes(cur, len)));
+    if (len == 0) break;   /* (the empty String has no successor) */
+  }
   return a;
 }
 sp_bool sp_srange_eq(sp_StrRange a, sp_StrRange b) {
@@ -10185,8 +10198,10 @@ static void sp_endless_srange_gen(sp_Fiber *f) {
   SP_GC_ROOT_STR(cur);
   for (;;) {
     /* a Range of Symbols yields the Symbol of the name */
-    if (cap->sym) sp_Fiber_yield(sp_box_sym(sp_json_sym_intern_fn(cur)));   /* the program's interner */
+    size_t len = sp_str_byte_len(cur);
+    if (cap->sym) sp_Fiber_yield(sp_box_sym(sp_sym_intern_n_fn(cur, len)));   /* the program's interner */
     else sp_Fiber_yield(sp_box_obj(sp_String_new_unfrozen(cur), SP_BUILTIN_STRBUF));
+    if (len == 0) return;   /* (the empty String has no successor: it is the only member) */
     cur = sp_str_succ_n(cur, cap->step);
   }
 }
@@ -11238,16 +11253,23 @@ sp_PolyArray *sp_io_pipe(void) {
    does its own: a close would stop the scheduler or the trap thread, and
    their bytes would go to the file that takes the number. */
 int (*sp_fd_owned_fn)(int);   /* Fluxpinel's own, or NULL */
-static int sp_fd_owned(int fd) {
-  if (fd < 0) return 0;
+static int sp_fd_owned(int fd) {   /* -1: not open */
+  if (fd < 0) return -1;
+  int own = 0;
 #ifdef SP_THREADS
   extern int sp_sched_owns_fd(int fd);
-  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1] || sp_sched_owns_fd(fd)) return 1;
+  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1]) return 1;
+  own = sp_sched_owns_fd(fd);
+#else
+  if (fcntl(fd, F_GETFD) < 0) own = -1;
 #endif
-  return sp_fd_owned_fn && sp_fd_owned_fn(fd);
+  return own ? own : sp_fd_owned_fn && sp_fd_owned_fn(fd);
 }
 void sp_io_check_fd(int fd) {
-  if (sp_fd_owned(fd)) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+  int own = sp_fd_owned(fd);
+  if (own > 0) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+  /* (one of the runtime's on its way up, sp_fd_up, has left the number since) */
+  if (own < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
 }
 /* IO.for_fd(fd, mode): wrap a descriptor the program already owns. autoclose
    false leaves the fd open when the handle is collected, which is the point of
@@ -11281,7 +11303,13 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
   int d = (int)fd;
   if (!autoclose) {
     d = dup(d);
-    if (d < 0) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
+    if (d < 0 && errno != EBADF) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
+    /* (asked again: the runtime may have opened one on the number since) */
+    if (d < 0 || sp_fd_owned((int)fd)) {
+      if (d >= 0) close(d);
+      sp_io_check_fd((int)fd);
+      sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+    }
   }
   sp_File *f = sp_io_fdopen_ex(d, *mode ? mode : SPL("r"), !autoclose);
   if (f) {

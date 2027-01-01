@@ -535,8 +535,12 @@ static inline struct sp_String_s*sp_str_born_owner(const char*s){
 static inline struct sp_String_s *sp_str_encoding_owner(const char *s) {
   if (!s) return NULL;
   unsigned char mk = sp_str_marker_load(s);
-  return mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
-    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
+  if (mk == SP_STR_MARKER_PAYLOAD) return sp_str_fd_owner(s);
+  if (mk != SP_STR_MARKER_HEAP && mk != SP_STR_MARKER_HEAP_FROZEN && mk != SP_STR_MARKER_FROZEN) return NULL;
+  /* Retained bytes keep the tag, though a slot cannot adopt their handle. */
+  const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
+  struct sp_String_s *owner = (struct sp_String_s *)SP_STR_BORN_LINK(h);
+  return owner && (const char *)(owner + 1) == (const char *)h ? owner : NULL;
 }
 static inline int sp_str_valid_nonascii(const char *s) {
   struct sp_String_s *owner = sp_str_encoding_owner(s);

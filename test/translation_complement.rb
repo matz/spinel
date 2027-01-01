@@ -97,3 +97,35 @@ begin
 rescue RangeError => e
   p e.message
 end
+
+# A match retains its subject. Copying it into a String keeps the coderange.
+/(A)/ =~ "b".tr("^a", "é").tr("^a", "A")
+subject = $~.string
+p subject.bytes, subject.ascii_only?, $~.string.ascii_only?
+
+# Well-formed UTF-8 bytes can still be invalid in the set's declared encoding.
+bad = "é".dup.force_encoding("US-ASCII")
+begin
+  p "x".tr("x", bad).bytes
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p "x".tr_s(bad, "a").bytes
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p "x".tr_s("x", bad).bytes
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  p "x".tr("é", bad)
+rescue Encoding::CompatibilityError => e
+  p e.message
+end
+# An empty source reads no replacement character. tr_s can still change encoding.
+p "x".tr("", bad).encoding, "x".b.tr_s("", bad).encoding
+z = +"\0"
+p z.tr_s!("", bad), z.encoding

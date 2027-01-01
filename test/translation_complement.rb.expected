@@ -72,3 +72,14 @@ true
 "A"
 "C"
 "128578 out of char range"
+[65]
+false
+false
+"invalid byte sequence in US-ASCII"
+"invalid byte sequence in US-ASCII"
+"invalid byte sequence in US-ASCII"
+"incompatible character encodings: UTF-8 and US-ASCII"
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+nil
+#<Encoding:UTF-8>

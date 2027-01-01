@@ -20,8 +20,10 @@ examples/spinatra/
 ├── lib/spinatra.rb          the framework
 ├── lib/spinatra/main.rb     the classic style: `set`, `helpers`, the top level
 ├── lib/spinatra/erb.rb      the `erb` helper
+├── lib/spinatra/webrick.rb  a WEBrick server for an app
 ├── blog.rb                  the modular style: 2 apps, Blog and Site
 ├── bin/blog.rb              its main: answers each request of a file
+├── bin/blog_server.rb       its server: answers HTTP requests
 ├── site.rb                  the classic style: an app at the top level
 ├── views/                   its templates: `page.erb` and `layout.erb`
 ├── bin/serve.rb             its main: loads the app at each run
@@ -43,7 +45,8 @@ examples/spinatra/
 - `erb`, with a layout and with locals (`lib/spinatra/erb.rb`)
 
 The framework has no socket. `Blog.call(verb, path, query)` answers the
-status, the headers and the body of one request.
+status, the headers and the body of one request. `lib/spinatra/webrick.rb`
+gives the requests of a WEBrick server to that call.
 
 ## Differences from Sinatra
 
@@ -96,6 +99,34 @@ build/fluxpinel examples/spinatra/bin/blog.rb examples/spinatra/requests.txt
 
 The 3 commands print the same lines. Spinel compiles all of the app, so
 the binary has no interpreter.
+
+## A server with WEBrick
+
+`bin/blog_server.rb` answers HTTP requests with the app of `blog.rb`.
+It needs the WEBrick gem (`gem install webrick`). From `fluxpinel/`:
+
+```sh
+WEBRICK_LIB=$(ruby -e 'print Gem::Specification.find_by_name("webrick").full_gem_path + "/lib"')
+../bin/spinel --defer-refusals -I "$WEBRICK_LIB" \
+  examples/spinatra/bin/blog_server.rb -o /tmp/blog_server
+PORT=9292 /tmp/blog_server
+```
+
+In another terminal:
+
+```sh
+curl http://127.0.0.1:9292/posts/2
+# post 2: Spinel
+```
+
+Spinel compiles the app, the framework and the source of the gem. The
+binary has no interpreter. `spinel` refuses 1 place of WEBrick, which the
+server of this example does not run, and `--defer-refusals` moves that
+refusal to the run. CRuby runs the same file:
+`ruby examples/spinatra/bin/blog_server.rb`.
+
+The server listens on 127.0.0.1 only. The app gets the query of the URL
+and then the body of the request as one query (`title=Nine`).
 
 ## The classic style
 

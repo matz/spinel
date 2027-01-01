@@ -12453,7 +12453,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     *out = 1; return 1;
   }
   if (sp_streq(name, "to_h") && argc == 0) { emit_struct_to_h(c, id, sc, recv, b, nt); *out = 1; return 1; }
-  if (sp_streq(name, "values_at")) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
+  if (sp_streq(name, "values_at") && !sc->is_data) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
     emit_struct_hash_method(c, sc, recv, b);
     *out = 1; return 1;
@@ -21232,13 +21232,12 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     buf_puts(b, boxed ? "), SP_BUILTIN_ENUMERATOR)" : ")");
     return 1;
   }
-  /* zip with no argument: each element alone, on every owner and on a File or an IO, whose lines
-     sp_poly_arr_recv reads (no face arm takes one) */
+  /* The zero-argument helper roots the boxed receiver before any allocation. */
   if (kinds && argc == 0 && !has_blk && is_zip_name(name)) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
-    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_n(" : "sp_poly_zip_n(");
+    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_none(" : "sp_poly_zip_none(");
     emit_boxed(c, recv, b);
-    buf_puts(b, boxed ? ", sp_PolyArray_new()))" : ", sp_PolyArray_new())");
+    buf_puts(b, boxed ? "))" : ")");
     return 1;
   }
   int one = kinds && !(kinds & (kinds - 1)), misfit = one && face_args_misfit(c, id, kinds);

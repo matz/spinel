@@ -750,6 +750,8 @@ static void nt_ref_probe_end(const NtRefProbe *p) {
 /* The call's answer with its block taken off, as a builtin that leaves the
    block unused answers it: the block is put back after via NtRefProbe. */
 static TyKind infer_call_without_block(Compiler *c, int id) {
+  /* (none, or one a codegen view hides: the probe would put back what it read, and the node lose its block) */
+  if (nt_ref(c->nt, id, "block") < 0) return infer_call(c, id);
   NtRefProbe probe;
   nt_ref_probe_begin(&probe, (NodeTable *)c->nt, id, "block");
   TyKind t = infer_call(c, id);
@@ -11249,7 +11251,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       const char *szn = ivar_name_of(name);
       if (comp_inst_ivar_index(sc, szn) < 0) { *out = TY_INT; return 1; }
     }
-    if (sp_streq(name, "values_at")) { *out = TY_POLY_ARRAY; return 1; }   /* no keys selects nothing */
+    if (sp_streq(name, "values_at") && !sc->is_data) { *out = TY_POLY_ARRAY; return 1; }   /* no keys selects nothing */
     if (sp_streq(name, "hash") && argc == 0) {
       /* a member of that name wins, like size/length above (#4190) */
       const char *hn2 = ivar_name_of(name);

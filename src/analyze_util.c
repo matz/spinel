@@ -10081,13 +10081,51 @@ static int method_write_target(Compiler *c, int w) {
   return mn >= 0 ? method_obj_target_mi(c, mn) : -1;
 }
 
+/* Does the bind site of a Method of method mi (-1: no target known) stamp the position method_recv_stamped asks for? */
+static int method_target_stamped(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+  return dn >= 0 && (bam_poly_wrapper(c, mi) || !nt_str(nt, dn, "bam_sym") || nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) ||
+                     cplan_missing_guard(c, mi) >= 0);
+}
+/* Does the program leave Method's own source_location alone: does it name neither Method nor UnboundMethod, spell the
+   name in no Symbol or String, and define it in classes alone? */
+static int method_source_location_own(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind consts[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_SymbolNode, NK_StringNode };
+  for (int k = 0; k < 4; k++)
+    NT_FOREACH_KIND(nt, consts[k], id) {
+      const char *v = nt_str(nt, id, k < 2 ? "name" : k == 2 ? "value" : "content");
+      if (v && !nt_int(nt, id, "node_bi", 0) && (sp_streq(v, "Method") || sp_streq(v, "UnboundMethod") || (k > 1 && sp_streq(v, "source_location")))) return 0;
+    }
+  for (int s = an_scopes_named_first(c, "source_location"); s >= 0; s = an_scopes_named_next(c, "source_location", s))
+    if (c->scopes[s].class_id < 0 || comp_class_is_module(c, &c->classes[c->scopes[s].class_id])) return 0;
+  return 1;
+}
+/* Does every call of the program that makes a Method stamp the position source_location reads? A method defined from a
+   Proc the program holds stands at the Proc's position, one of an eval's text at the eval's, and a delegator at
+   forwardable.rb's, which the site does not stamp. */
+static int method_makers_stamped(Compiler *c) {
+  if (c->def_pos_apart || !method_source_location_own(c)) return 0;
+  static const char *const makers[] = { "method", "public_method", "singleton_method", "instance_method",
+                                        "public_instance_method", "super_method" };
+  for (size_t i = 0; i < sizeof makers / sizeof makers[0]; i++)
+    for (int id = an_calls_named_first(c, makers[i]); id >= 0; id = an_calls_named_next(id)) {
+      int mi = method_obj_target_mi(c, id);
+      if (!method_target_stamped(c, mi) || nt_int(c->nt, c->scopes[mi].def_node, "fw_from", -1) >= 0) return 0;
+    }
+  return 1;
+}
+
 /* Does recv, a local written more than one Method, hold only Methods whose
    bind site stamped the position a read answers from (emit_method_desc_args)?
    Each of its writes must make one, by a `method(:sym)` node with a
    target: one with none raises NameError at the bind, where CRuby may
    find the method (a module function's instance copy, a name
-   respond_to_missing? answers). A boxed receiver stamps its selected target
-   at capture (emit_capture_source). Of a fixed builtin's
+   respond_to_missing? answers). A parameter, which no write names, or a
+   local written from one may hold the Method of each maker of the program.
+   A boxed receiver stamps its selected target at capture
+   (emit_capture_source). Of a fixed builtin's
    wrapper (bam_sym) only an accessor's (bam_accessor) and a method_missing
    Method's (cplan_missing_guard: none) have a known position: whether
    CRuby writes a builtin in C or in Ruby no fact tells. */
@@ -10100,13 +10138,10 @@ int method_recv_stamped(Compiler *c, int recv) {
   for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
     const char *wn = nt_str(nt, w, "name");
     if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
-    int mi = method_write_target(c, w);
-    int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (dn < 0 || (!bam_poly_wrapper(c, mi) &&
-         nt_str(nt, dn, "bam_sym") && !nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) && cplan_missing_guard(c, mi) < 0)) return 0;
+    if (!method_target_stamped(c, method_write_target(c, w))) return method_makers_stamped(c);
     n++;
   }
-  return n > 0;
+  return n > 0 || method_makers_stamped(c);
 }
 
 /* Is method mi a builtin's wrapper whose bind site stamps no owner: one

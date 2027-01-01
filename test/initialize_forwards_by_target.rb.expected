@@ -1,0 +1,40 @@
+"Eaa"
+"a"
+1
+[nil, nil]
+[]
+[5]
+1
+[1, 2, 3]
+[1, 4, 5]
+1
+[1, 2, nil]
+[1, 4, nil]
+[1, 2, 7]
+1
+1
+ArgumentError
+1
+"x"
+"Eff"
+[1, 2]
+[1, 3]
+1
+"x"
+"Egg"
+[1, 2]
+[1, 3]
+#<struct Thh a=1, b=nil>
+#<struct Thh a=1, b=2>
+1
+[1, 5]
+[1, 2]
+"wrong number of arguments (given 0, expected 1..2)"
+[3, 5]
+Kjj
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+Kkk
+ArgumentError
+"Ell"
+"a"

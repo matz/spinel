@@ -1379,6 +1379,110 @@ int desugar_eval_block_self_param(Compiler *c) {
   }
   return changed;
 }
+/* Does the program give the root (Object, Kernel or BasicObject), its top level, or a module, which the root may
+   include, an instance method mname? The one that a call ahead of the class_eval reaches. */
+static int mo_root_defines(const NodeTable *nt, const int *par, const char *mname) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "node_bi", 0) || !sp_streq(nt_str(nt, d, "name"), mname)) continue;
+    int p = d < nt->count ? par[d] : -1;
+    while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_ProgramNode) p = par[p];
+    if (p < 0 || nt_kind(nt, p) == NK_ProgramNode || nt_kind(nt, p) == NK_ModuleNode) return 1;
+    const char *cn = nt_is_class_or_mod_kind(nt_kind(nt, p)) ? class_def_name(nt, p) : NULL;
+    if (cn && (sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject"))) return 1;
+  }
+  return 0;
+}
+/* Does the program ask whether instances have mname in a way that reads no version slot? A call with a name known
+   only when it runs counts. respond_to? of a written name asks the slot. */
+static int mo_presence_asked(const NodeTable *nt, const char *mname) {
+  static const char *const one[] = { "method_defined?", "public_method_defined?", "instance_method",
+    "public_instance_method", "public_method", "respond_to?", NULL };
+  static const char *const lists[] = { "methods", "public_methods", "instance_methods", "public_instance_methods", NULL };
+  NT_FOREACH_KIND(nt, NK_DefinedNode, q) {
+    int v = nt_ref(nt, q, "value");
+    while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+      int n = 0, b = nt_ref(nt, v, "body");
+      const int *st = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+      v = n == 1 ? st[0] : -1;
+    }
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), mname)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *qn = nt_str(nt, q, "name");
+    if (!qn || nt_int(nt, q, "node_bi", 0)) continue;
+    int an = 0, k = 0, args = nt_ref(nt, q, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int sent = sp_streq(qn, "send") || sp_streq(qn, "__send__") || sp_streq(qn, "public_send");
+    if (sent && an) { qn = sym_or_str_literal_read(nt, av[0]); k = 1; }
+    if (!qn) continue;
+    for (int i = 0; lists[i]; i++) if (sp_streq(qn, lists[i])) return 1;
+    if (sp_streq(qn, "method") && an > k && !sym_or_str_literal_read(nt, av[k])) return 1;
+    for (int i = 0; one[i]; i++) {
+      if (!sp_streq(qn, one[i]) || an <= k) continue;
+      const char *asked = sym_or_str_literal_read(nt, av[k]);
+      if (!asked || (sp_streq(asked, mname) && (sent || !sp_streq(qn, "respond_to?")))) return 1;
+    }
+  }
+  return 0;
+}
+static int mo_has_optional(const NodeTable *nt, int d) {
+  int ps = nt_ref(nt, d, "parameters"), n = 0;
+  if (ps < 0) return 0;
+  nt_arr(nt, ps, "optionals", &n);
+  if (n > 0) return 1;
+  const int *kw = nt_arr(nt, ps, "keywords", &n);
+  for (int i = 0; i < n; i++) if (nt_kind(nt, kw[i]) == NK_OptionalKeywordParameterNode) return 1;
+  return 0;
+}
+/* Has another def of d's name an optional parameter too? One Object method would give both one default. */
+static int mo_default_shared(const NodeTable *nt, int d) {
+  if (!mo_has_optional(nt, d)) return 0;
+  const char *mn = nt_str(nt, d, "name");
+  NT_FOREACH_KIND(nt, NK_DefNode, e) {
+    if (e != d && nt_ref(nt, e, "receiver") < 0 && !nt_int(nt, e, "node_bi", 0) &&
+        sp_streq(nt_str(nt, e, "name"), mn) && mo_has_optional(nt, e)) return 1;
+  }
+  return 0;
+}
+/* Is d's name also defined under a condition? Such defs share a dispatcher, which a version slot does not reach. */
+static int mo_defined_conditionally(const NodeTable *nt, const int *par, int d) {
+  const char *mn = nt_str(nt, d, "name");
+  NT_FOREACH_KIND(nt, NK_DefNode, e) {
+    const char *base = nt_str(nt, e, "cond_base");
+    if (e == d || e >= nt->count || nt_ref(nt, e, "receiver") >= 0 || nt_int(nt, e, "node_bi", 0)) continue;
+    if (nt_pass_flag(nt, e, NT_PF_COND_ARM) && base && sp_streq(base, mn)) return 1;
+    if (!sp_streq(nt_str(nt, e, "name"), mn)) continue;
+    for (int p = par[e]; p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p)); p = par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_AndNode || k == NK_OrNode) return 1;
+    }
+  }
+  return 0;
+}
+/* Can g's new method d go to Object, behind its version slot? Not one that g or Object has already: the calls ahead
+   of the class_eval are the builtin's. */
+static int mo_bce_can_hoist_def(const NodeTable *nt, const int *par, const char *g, int d) {
+  const char *mn = nt_str(nt, d, "name");
+  return mn && !is_object_method_name(mn) && !builtin_owns_instance_method(g, mn) &&
+         !builtin_answers_ahead_of(g, mn, "Object") && !mo_root_defines(nt, par, mn) &&
+         !mo_default_shared(nt, d) && !mo_defined_conditionally(nt, par, d);
+}
+/* ...and none where the program asks for one of the names that a class_eval of a builtin defines: a def moved for one
+   call would answer the question about another's. */
+static int mo_bce_names_asked(Compiler *c, const NodeTable *nt, int n0) {
+  int *calls = NULL, n = an_calls_named_if(c, is_class_eval_family, n0, &calls), asked = 0;
+  for (int q = 0; q < n && !asked; q++) {
+    int recv = nt_ref(nt, calls[q], "receiver"), blk = nt_ref(nt, calls[q], "block");
+    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !mo_guard_class(nt_str(nt, recv, "name"))) continue;
+    int body = nt_ref(nt, blk, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn && !asked; i++)
+      asked = nt_kind(nt, bb[i]) == NK_DefNode && nt_str(nt, bb[i], "name") && mo_presence_asked(nt, nt_str(nt, bb[i], "name"));
+  }
+  free(calls);
+  return asked;
+}
+
 /* The empty reopening gives a builtin exception class a place for
    singleton methods. Instance methods need their own visibility checks
    before the class_eval runs. */
@@ -1394,7 +1498,7 @@ static int bce_exception_singletons(const NodeTable *nt, int recv, int body) {
 }
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, asked = -1;
   changed |= bce_unwrap_defs(c, n0);
   int *par = an_build_parent_index(nt, n0);
   if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -1440,11 +1544,53 @@ int desugar_builtin_class_eval(Compiler *c) {
         /* ...but one of defs alone in a method body stays where it runs, as on a class of the program's
            (class_eval_reopen_class), which places each def at the call: the reopening taken to the start is an empty
            one, for the builtin's class */
-        int defs_only = in_def, singleton_only = 1;
+        int defs_only = in_def, singleton_only = 1, instance_only = 1;
         for (int i = 0; i < bn2 && defs_only; i++) {
           int rv = nt_ref(nt, bb2[i], "receiver");
           if (rv < 0) singleton_only = 0;
+          else instance_only = 0;
           defs_only = nt_kind(nt, bb2[i]) == NK_DefNode && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode);
+        }
+        /* These reopenings move instance methods to Object. The call
+           enables the methods together and returns the last def's name. */
+        const char *gname = nt_str(nt, recv, "name");
+        int can_hoist = defs_only && instance_only && mo_guard_class(gname);
+        /* (nor a class whose reopening desugar_builtin_reopen_methods passes over) */
+        if (can_hoist && ((sp_streq(gname, "Proc") && mo_proc_aliases_builtin(nt, n0)) || mo_program_owns(c, nt, n0, gname)))
+          can_hoist = 0;
+        for (int i = 0; i < bn2 && can_hoist; i++)
+          can_hoist = mo_bce_can_hoist_def(nt, par, gname, bb2[i]);
+        if (can_hoist && asked < 0) asked = mo_bce_names_asked(c, nt, n0);
+        if (asked > 0) can_hoist = 0;
+        if (can_hoist) {
+          int *run = sp_xmalloc(sizeof(int) * (size_t)(bn2 + 1));
+          for (int i = 0; i < bn2; i++) {
+            int d = bb2[i];
+            char mark[48];
+            mo_slot_var(gname, nt_str(nt, d, "name"), mark, sizeof mark);
+            int ver = d + 1;
+            nt_node_set_str(nt, d, "mo_cond_mark", mark);
+            nt_node_set_int(nt, d, "mo_cond_ver", ver);
+            int wk = fwd_new_node_like(nt, st, "GlobalVariableWriteNode");
+            nt_node_set_str(nt, wk, "name", mark);
+            nt_pass_flag_set(nt, wk, NT_PF_DISP_MADE);
+            nt_node_set_ref(nt, wk, "value", ast_int(nt, ver));
+            run[i] = wk;
+          }
+          int last = bb2[bn2 - 1];
+          int rn = bce_reopening(nt, st, recv, 0, body);
+          if (rn < 0) { free(run); continue; }
+          hoist[nh++] = rn;
+          int sym = fwd_new_node_like(nt, last, "SymbolNode");
+          nt_node_set_str(nt, sym, "value", nt_str(nt, last, "name"));
+          run[bn2] = sym;
+          int list = fwd_new_node_like(nt, st, "StatementsNode");
+          nt_node_set_arr(nt, list, "body", run, bn2 + 1);
+          free(run);
+          nt_node_reset_keep_loc(nt, st, "ParenthesesNode");
+          nt_node_set_ref(nt, st, "body", list);
+          changed = 1;
+          continue;
         }
         if (defs_only) {
           for (int i = 0; i < bn2; i++)
@@ -2429,6 +2575,85 @@ int desugar_removals_over_enumerable(Compiler *c) {
     free(b); free(out);
   }
   free(par);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* A hash pattern reads a Hash subclass by the subclass's own key? and []:
+ *
+ *   class H < Hash; def [](k) = "own"; end
+ *   case h in {a: x} ...          -> class H < Hash; def deconstruct_keys(keys) ...; end
+ *
+ * CRuby asks Hash#deconstruct_keys, which answers the receiver, and then sends it key? and [] for each key of the
+ * pattern; the patterns here read the entries. The method the class is given answers a Hash of what those two say, for
+ * the keys up to the first that is missing, and the receiver where the pattern has no keys or takes the rest. Not in a
+ * program that lists methods or captures one (oreu_seen), or names deconstruct_keys other than in a def. */
+static int hsp_reads_keys(const NodeTable *nt) {
+  int some = 0;
+  NT_FOREACH_KIND(nt, NK_HashPatternNode, p) some |= !nt_int(nt, p, "node_bi", 0);
+  if (!some || oreu_seen(nt)) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) if (!nt_int(nt, u, "node_bi", 0) && sp_streq(nt_str(nt, u, "name"), "deconstruct_keys")) return 0;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, u) if (!nt_int(nt, u, "node_bi", 0) && sp_streq(nt_str(nt, u, "value"), "deconstruct_keys")) return 0;
+  return 1;
+}
+/* Is the class the header h opens a Hash, by the names the headers give their superclasses? No where two classes of one
+   name differ in it, and for one the program has a deconstruct_keys in, or in a module. */
+static int hsp_is_hash(const NodeTable *nt, int h, int depth) {
+  int up = nt_ref(nt, h, "superclass"), yes = 0;
+  const char *me = class_def_name(nt, h), *nm = up >= 0 && nt_is_const_ref_kind(nt_kind(nt, up)) ? nt_str(nt, up, "name") : NULL;
+  if (me && up < 0 && !depth)   /* (a reopening: by the header that names one) */
+    NT_FOREACH_KIND(nt, NK_ClassNode, k)
+      if (class_def_name(nt, k) && sp_streq(class_def_name(nt, k), me) && nt_ref(nt, k, "superclass") >= 0) return hsp_is_hash(nt, k, 1);
+  if (!me || !nm || depth > 32) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (nt_int(nt, d, "node_bi", 0) || !sp_streq(nt_str(nt, d, "name"), "deconstruct_keys")) continue;
+    int in = fwd_enclosing_class(nt, d);
+    if (in < 0 || !class_def_name(nt, in) || sp_streq(class_def_name(nt, in), me) || sp_streq(class_def_name(nt, in), "Hash")) return 0;
+  }
+  if (is_hash_const_name(nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    if (!class_def_name(nt, k) || !sp_streq(class_def_name(nt, k), nm) || nt_ref(nt, k, "superclass") < 0) continue;
+    if (!hsp_is_hash(nt, k, depth + 1)) return 0;
+    yes = 1;
+  }
+  return yes;
+}
+int desugar_hash_subclass_patterns(Compiler *c) {
+  static const char text[] =
+    "def deconstruct_keys(keys)\n"
+    "  return self unless keys\n"
+    "  found = ::Hash.new\n"
+    "  keys.each do |k|\n"
+    "    break unless key?(k)\n"
+    "    found[k] = self[k]\n"
+    "  end\n"
+    "  found\n"
+    "end\n";
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!hsp_reads_keys(nt)) return 0;
+  int changed = 0, n0 = nt->count;
+  for (int h = 0; h < n0; h++) {
+    int list = nt_kind(nt, h) == NK_ClassNode ? class_def_body(nt, h) : -1, n = 0, own = 0, tn = 0;
+    if (list < 0 || nt_int(nt, h, "node_bi", 0) || nt_kind(nt, list) != NK_StatementsNode) continue;
+    const int *b = nt_arr(nt, list, "body", &n);
+    for (int i = 0; i < n; i++)
+      own |= nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") < 0 &&
+             (sp_streq(nt_str(nt, b[i], "name"), "[]") || sp_streq(nt_str(nt, b[i], "name"), "key?"));
+    if (!own || !hsp_is_hash(nt, h, 0)) continue;
+    NodeTable *tmp = sp_parse_snippet(text);
+    int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1;
+    const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tn) : NULL;
+    int def = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    nt_free(tmp);
+    if (def < 0) continue;
+    /* (ahead of the body, where no bare `private` has been said) */
+    int *out = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+    out[0] = def;
+    memcpy(out + 1, nt_arr(nt, list, "body", &n), sizeof(int) * (size_t)n);
+    nt_node_set_arr(nt, list, "body", out, n + 1);
+    free(out);
+    changed = 1;
+  }
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

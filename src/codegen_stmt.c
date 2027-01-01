@@ -18082,7 +18082,7 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
     return;
   }
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
-  buf_printf(b, ")->cls_id = %d", ci);
+  buf_printf(b, ")->cls_id = %d", sg_self_variant(c, ci));
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
@@ -20667,18 +20667,10 @@ static void masgn_emit_poly_rhs(const MasgnScalarCtx *M, TyKind st) {
       int tgt = M->rights[j];
       NodeKind lk = nt_kind(nt, tgt);
       if (lk == NK_NONE) continue;
-      const char *rlvn = nt_str(nt, tgt, "name");
-      if (lk == NK_LocalVariableTargetNode && !rlvn) continue;
       int tix = masgn_emit_post_idx(M, len_expr, j);
       char rgx[128];
       snprintf(rgx, sizeof rgx, "(_t%d >= _t%d ? sp_box_nil() : sp_poly_massign_get(_t%d, _t%d))", tix, tn, tarr, tix);
-      if (lk != NK_LocalVariableTargetNode) {
-        emit_massign_poly_target(c, M->id, M->mt, tgt, rgx, TY_POLY, -1, M->indent, b);
-        continue;
-      }
-      emit_indent(b, M->indent);
-      emit_local_ref(c, tgt, rlvn, b);
-      buf_printf(b, " = %s;\n", rgx);
+      emit_massign_poly_target(c, M->id, M->mt, tgt, rgx, TY_POLY, -1, M->indent, b);
     }
   }
 }

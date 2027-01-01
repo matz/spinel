@@ -39,7 +39,7 @@ sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
 void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
 sp_int sp_cext_ary_len(sp_RbVal);
 sp_RbVal sp_cext_ary_get(sp_RbVal, sp_int);
-sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal, int *);
 sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
 sp_RbVal sp_cext_rational(sp_RbVal, sp_RbVal);
 double sp_cext_num2dbl(sp_RbVal);
@@ -94,6 +94,7 @@ extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 sp_RbVal sp_cext_class_lookup(const char *);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+extern sp_int (*sp_cext_builtin_id_fn)(const char *);
 extern int (*sp_cext_package_data_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */

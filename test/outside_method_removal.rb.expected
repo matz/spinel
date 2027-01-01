@@ -1,0 +1,32 @@
+1
+2
+undefined a
+undefined b
+removed c
+"undefined method 'a' for an instance of Out::K"
+"undefined method 'b' for an instance of Out::K"
+"undefined method 'c' for an instance of Out::K"
+4
+method 'zz' not defined in Out::K
+undefined method 'zz' for class 'Out::K'
+[:d]
+false
+:q
+:qt
+[:u, :p]
+3
+"undefined method 't' for an instance of Q"
+"private method 'v' called for an instance of Q"
+:p
+1
+NoMethodError
+NoMethodError
+2
+false
+1
+:c
+"undefined method 's' for an instance of I"
+"undefined method 't' for an instance of I"
+"undefined method 'c' for class I"
+"undefined method 's' for an instance of G"
+2

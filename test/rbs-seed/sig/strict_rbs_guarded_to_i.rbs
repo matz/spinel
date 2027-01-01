@@ -1,0 +1,3 @@
+module GuardedToI
+  def self.publish: (String stream) -> Integer
+end

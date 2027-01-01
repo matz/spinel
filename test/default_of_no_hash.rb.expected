@@ -1,0 +1,21 @@
+undefined method 'default' for an instance of Integer
+undefined method 'default' for an instance of Float
+undefined method 'default' for an instance of String
+undefined method 'default' for an instance of Symbol
+undefined method 'default' for an instance of Array
+undefined method 'default' for an instance of Range
+undefined method 'default' for true
+undefined method 'default' for nil
+undefined method 'default' for an instance of Pair
+undefined method 'default' for an instance of Point
+undefined method 'default' for an instance of Time
+ran
+undefined method 'default' for an instance of Integer
+nil
+nil
+nil
+nil
+3
+nil
+nil
+:own

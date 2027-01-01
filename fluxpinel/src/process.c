@@ -12,119 +12,13 @@
 
 #include "fluxpinel.h"
 #include <fcntl.h>
-#include <sys/resource.h>   /* RLIMIT_* and getrlimit */
+#include <sys/resource.h>   /* PRIO_* */
 
 static sp_int fx_fork_pid(void);
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
 static int fx_process_wait(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
-
-/* The resources of getrlimit and setrlimit that the platform names, as
-   CRuby defines the constants it finds. */
-static const struct { const char *name; int v; } fx_rlimits[] = {
-#ifdef RLIMIT_AS
-  { "AS", RLIMIT_AS },
-#endif
-#ifdef RLIMIT_CORE
-  { "CORE", RLIMIT_CORE },
-#endif
-#ifdef RLIMIT_CPU
-  { "CPU", RLIMIT_CPU },
-#endif
-#ifdef RLIMIT_DATA
-  { "DATA", RLIMIT_DATA },
-#endif
-#ifdef RLIMIT_FSIZE
-  { "FSIZE", RLIMIT_FSIZE },
-#endif
-#ifdef RLIMIT_MEMLOCK
-  { "MEMLOCK", RLIMIT_MEMLOCK },
-#endif
-#ifdef RLIMIT_MSGQUEUE
-  { "MSGQUEUE", RLIMIT_MSGQUEUE },
-#endif
-#ifdef RLIMIT_NICE
-  { "NICE", RLIMIT_NICE },
-#endif
-#ifdef RLIMIT_NOFILE
-  { "NOFILE", RLIMIT_NOFILE },
-#endif
-#ifdef RLIMIT_NPROC
-  { "NPROC", RLIMIT_NPROC },
-#endif
-#ifdef RLIMIT_RSS
-  { "RSS", RLIMIT_RSS },
-#endif
-#ifdef RLIMIT_RTPRIO
-  { "RTPRIO", RLIMIT_RTPRIO },
-#endif
-#ifdef RLIMIT_RTTIME
-  { "RTTIME", RLIMIT_RTTIME },
-#endif
-#ifdef RLIMIT_SBSIZE
-  { "SBSIZE", RLIMIT_SBSIZE },
-#endif
-#ifdef RLIMIT_SIGPENDING
-  { "SIGPENDING", RLIMIT_SIGPENDING },
-#endif
-#ifdef RLIMIT_STACK
-  { "STACK", RLIMIT_STACK },
-#endif
-};
-
-/* An rlim_t as an Integer: unsigned, so a value past sp_int (RLIM_INFINITY
-   on Linux) is a Bignum, as CRuby gives it. */
-static sp_RbVal fx_box_rlim(rlim_t v) {
-  if ((unsigned long long)v <= (unsigned long long)INT64_MAX) return sp_box_int((sp_int)v);
-  unsigned char b[8];
-  for (int i = 0; i < 8; i++) b[i] = (unsigned char)(((unsigned long long)v >> (8 * i)) & 0xff);
-  return sp_box_bigint(sp_bigint_from_le_bytes(0, b, 8));
-}
-
-/* A limit given to setrlimit, as CRuby reads one: an Integer of the width
-   of rlim_t (a Bignum up to 2**64 - 1), a Float, or one of the names
-   INFINITY, SAVED_MAX and SAVED_CUR as a Symbol or a String, with no
-   prefix; RangeError for an Integer outside the type, ArgumentError for
-   another name. */
-static rlim_t fx_rlim_arg(sp_RbVal v) {
-  if (v.tag == SP_TAG_BIGINT) {
-    sp_Bigint *b = (sp_Bigint *)v.v.p;
-    unsigned char bytes[sizeof(rlim_t)] = { 0 };
-    if (sp_bigint_sign(b) < 0 || sp_bigint_to_le_bytes(b, bytes, sizeof bytes) > sizeof bytes)
-      sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long long'");
-    unsigned long long u = 0;
-    for (size_t i = 0; i < sizeof bytes; i++) u |= (unsigned long long)bytes[i] << (8 * i);
-    return (rlim_t)u;
-  }
-  if (v.tag == SP_TAG_SYM || fx_is_string(v)) {
-    const char *n = v.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)v.v.i) : sp_poly_recv_s(v, "setrlimit");
-    SP_GC_ROOT_STR(n);
-    if (!strcmp(n, "INFINITY")) return RLIM_INFINITY;
-#ifdef RLIM_SAVED_MAX
-    if (!strcmp(n, "SAVED_MAX")) return RLIM_SAVED_MAX;
-#endif
-#ifdef RLIM_SAVED_CUR
-    if (!strcmp(n, "SAVED_CUR")) return RLIM_SAVED_CUR;
-#endif
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid resource value: %s", n));
-  }
-  if (v.tag == SP_TAG_FLT) return (rlim_t)v.v.f;
-  return (rlim_t)sp_poly_arg_int_chk(v);
-}
-
-/* The resource of getrlimit and setrlimit: an Integer, or a Symbol or a
-   String that names one without the RLIMIT_ prefix; ArgumentError for a
-   name of no resource, or with a NUL byte, as CRuby words them. */
-static int fx_rlimit_resource(sp_RbVal v) {
-  if (v.tag != SP_TAG_SYM && !fx_is_string(v)) return (int)sp_poly_arg_int_chk(v);
-  const char *n = v.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)v.v.i) : sp_poly_recv_s(v, "getrlimit");
-  SP_GC_ROOT_STR(n);
-  if (strlen(n) != sp_str_byte_len(n)) sp_raise_cls("ArgumentError", "string contains null byte");
-  for (size_t i = 0; i < sizeof fx_rlimits / sizeof fx_rlimits[0]; i++)
-    if (!strcmp(n, fx_rlimits[i].name)) return fx_rlimits[i].v;
-  sp_raise_cls("ArgumentError", sp_sprintf("invalid resource name: %s", n));
-}
 
 /* The constants of Process, with the values of the platform. */
 static void fx_process_consts(FxClass *c) {
@@ -142,20 +36,19 @@ static void fx_process_consts(FxClass *c) {
   };
   for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
     fx_const_set(c, sp_sym_intern(k[i].name), sp_box_int(k[i].v));
-  for (size_t i = 0; i < sizeof fx_rlimits / sizeof fx_rlimits[0]; i++)
-    fx_const_set(c, sp_sym_intern(sp_sprintf("RLIMIT_%s", fx_rlimits[i].name)), sp_box_int(fx_rlimits[i].v));
+  const char *rname;
+  int rid;
+  for (size_t i = 0; sp_process_rlimit_entry(i, &rname, &rid); i++)
+    fx_const_set(c, sp_sym_intern(sp_sprintf("RLIMIT_%s", rname)), sp_box_int(rid));
+  static const char *const rlim_names[] = { "RLIM_INFINITY", "RLIM_SAVED_MAX", "RLIM_SAVED_CUR" };
   /* the Bignum first, rooted, since C may make the Symbol after it */
-  sp_RbVal inf = fx_box_rlim(RLIM_INFINITY);
+  sp_RbVal inf = sp_box_nil();
   SP_GC_ROOT_RBVAL(inf);
-  fx_const_set(c, sp_sym_intern("RLIM_INFINITY"), inf);
-#ifdef RLIM_SAVED_MAX
-  inf = fx_box_rlim(RLIM_SAVED_MAX);
-  fx_const_set(c, sp_sym_intern("RLIM_SAVED_MAX"), inf);
-#endif
-#ifdef RLIM_SAVED_CUR
-  inf = fx_box_rlim(RLIM_SAVED_CUR);
-  fx_const_set(c, sp_sym_intern("RLIM_SAVED_CUR"), inf);
-#endif
+  for (int i = 0; i < 3; i++) {
+    if (!sp_process_rlim_defined(i)) continue;
+    inf = sp_process_rlim_const(i);
+    fx_const_set(c, sp_sym_intern(rlim_names[i]), inf);
+  }
 }
 
 /* The constants of Fcntl (require "fcntl"): the commands and flags of
@@ -183,77 +76,6 @@ static void fx_fcntl_consts(FxClass *c) {
     fx_const_set(c, sp_sym_intern(k[i].name), sp_box_int(k[i].v));
 }
 
-/* The clock of clock_gettime: an id, or a Symbol that names a clock
-   constant, as CRuby takes :CLOCK_MONOTONIC. */
-static sp_int fx_clock_id(sp_RbVal v) {
-  if (v.tag == SP_TAG_SYM) {
-    sp_RbVal c;
-    FxClass *p = fx_builtin("Process");
-    if (!strncmp(sp_sym_to_s((sp_sym)v.v.i), "CLOCK_", 6) && fx_const_scoped(p, (sp_sym)v.v.i, &c)) return c.v.i;
-  }
-  return sp_poly_arg_int_chk(v);
-}
-
-/* clock_gettime and clock_getres in the unit of the call: an Integer for
-   an integer unit, a Float for a float unit and for none. */
-static sp_RbVal fx_clock(const char *name, int argc, sp_RbVal *argv) {
-  sp_int id = fx_clock_id(argv[0]);
-  int64_t ns = FX_IS("clock_getres") ? sp_process_clock_res_ns(id) : sp_process_clock_units(id, 1);
-  const char *unit = argc >= 2 && argv[1].tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)argv[1].v.i) : "float_second";
-  if (!strcmp(unit, "nanosecond")) return sp_box_int(ns);
-  if (!strcmp(unit, "microsecond")) return sp_box_int(ns / 1000);
-  if (!strcmp(unit, "millisecond")) return sp_box_int(ns / 1000000);
-  if (!strcmp(unit, "second")) return sp_box_int(ns / 1000000000);
-  if (!strcmp(unit, "float_microsecond")) return sp_box_float(ns / 1e3);
-  if (!strcmp(unit, "float_millisecond")) return sp_box_float(ns / 1e6);
-  if (!strcmp(unit, "float_second")) return sp_box_float(ns / 1e9);
-  sp_raise_cls("ArgumentError", sp_sprintf("unexpected unit: %s", unit));
-}
-
-/* Process.setproctitle writes the title over the memory of the command
-   line, the strings of argv and the environment strings that follow them,
-   as CRuby does where the system has no setproctitle(3)
-   (missing/setproctitle.c): ps reads that memory. fx_proctitle_init runs
-   first in main and copies the strings of argv and environ out of it, so
-   that $0, ARGV and ENV keep theirs. A title is cut to 1023 bytes (the
-   buffer of CRuby's setproctitle) and to what the memory holds; the rest
-   of the strings of argv is zeroed, as in CRuby, so that ps shows the
-   title alone. */
-static char *fx_title_mem;        /* the memory of the command line */
-static size_t fx_title_argv_len;  /* the strings of argv in it */
-static size_t fx_title_len;       /* with the environment strings after them */
-static const char *fx_argv0;      /* Process.argv0: $0 as the program started */
-
-static void fx_proctitle_init(int argc, char **argv) {
-  extern char **environ;
-  if (argc == 0 || !argv[0]) return;
-  char *last = NULL;
-  for (int i = 0; i < argc; i++)
-    if (!last || last + 1 == argv[i]) last = argv[i] + strlen(argv[i]);
-  char *last_env = last;
-  int n = 0;
-  for (; environ[n]; n++)
-    if (last_env + 1 == environ[n]) last_env = environ[n] + strlen(environ[n]);
-  fx_title_mem = argv[0];
-  fx_title_argv_len = (size_t)(last - argv[0]);
-  fx_title_len = (size_t)(last_env - argv[0]);
-  for (int i = 0; i < argc; i++) argv[i] = strdup(argv[i]);
-  char **env = calloc((size_t)n + 1, sizeof *env);
-  for (int i = 0; i < n; i++) env[i] = strdup(environ[i]);
-  environ = env;
-}
-
-static void fx_proctitle_set(const char *title) {
-  if (!fx_title_len) return;
-  size_t len = strlen(title);
-  if (len > 1023) len = 1023;
-  size_t n = len < fx_title_len ? len : fx_title_len - 1;
-  memcpy(fx_title_mem, title, n);
-  fx_title_mem[n] = '\0';
-  size_t pad = len > fx_title_argv_len ? fx_title_len : fx_title_argv_len;
-  for (len = n + 1; len < pad; len++) fx_title_mem[len] = '\0';
-}
-
 static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   /* Process.exit, exit! and abort are Kernel's (fx_exit_kernel) */
   if (FX_IS("exit") || FX_IS("exit!") || FX_IS("abort")) return fx_exit_kernel(name, argc, argv);
@@ -268,7 +90,7 @@ static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (FX_IS("pid")) { *out = sp_box_int((sp_int)getpid()); return 1; }
     if (FX_IS("ppid")) { *out = sp_box_int(sp_process_ppid()); return 1; }
     if (FX_IS("argv0")) {
-      sp_RbVal s = fx_new_string((const uint8_t *)fx_argv0, strlen(fx_argv0));
+      sp_RbVal s = sp_box_str_new(sp_process_argv0());
       *out = fx_send(s, "freeze", 0, NULL);
       return 1;
     }
@@ -281,35 +103,14 @@ static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (FX_IS("_fork")) { *out = sp_box_int(fx_fork_pid()); return 1; }
     if (FX_IS("times")) { *out = sp_box_tms(sp_process_times()); return 1; }
     if (FX_IS("groups")) { *out = sp_box_int_array(sp_process_groups()); return 1; }
-    /* a session of its own; the runtime has no function for the process
-       group calls (spinel refuses them), so they are the system calls */
-    if (FX_IS("setsid")) {
-      pid_t r = setsid();
-      if (r < 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
-      *out = sp_box_int((sp_int)r);
-      return 1;
-    }
+    if (FX_IS("setsid")) { *out = sp_box_int(sp_process_setsid()); return 1; }
   }
-  /* Process.getrlimit(resource) and setrlimit(resource, soft, hard = soft):
-     the runtime has neither, so they are the system calls */
   if (FX_IS("getrlimit") && argc == 1) {
-    struct rlimit rl;
-    if (getrlimit(fx_rlimit_resource(argv[0]), &rl) < 0)
-      sp_raise_cls(sp_errno_class_name(errno), sp_sprintf("%s - getrlimit", strerror(errno)));
-    sp_PolyArray *a = sp_PolyArray_new();
-    SP_GC_ROOT(a);
-    sp_PolyArray_push(a, fx_box_rlim(rl.rlim_cur));
-    sp_PolyArray_push(a, fx_box_rlim(rl.rlim_max));
-    *out = sp_box_poly_array(a);
+    *out = sp_box_poly_array(sp_process_getrlimit(argv[0]));
     return 1;
   }
   if (FX_IS("setrlimit") && (argc == 2 || argc == 3)) {
-    int res = fx_rlimit_resource(argv[0]);
-    /* a hard limit left out, or nil, is the soft one */
-    struct rlimit rl;
-    rl.rlim_cur = fx_rlim_arg(argv[1]);
-    rl.rlim_max = argc == 3 && argv[2].tag != SP_TAG_NIL ? fx_rlim_arg(argv[2]) : rl.rlim_cur;
-    if (setrlimit(res, &rl) < 0) sp_raise_cls(sp_errno_class_name(errno), sp_sprintf("%s - setrlimit", strerror(errno)));
+    sp_process_setrlimit(argv[0], argv[1], argc == 3 ? argv[2] : sp_box_nil());
     *out = sp_box_nil();
     return 1;
   }
@@ -317,22 +118,16 @@ static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     /* the String, or what to_str answers: CRuby's StringValue */
     sp_RbVal s = fx_to_str_arg(argv[0]);
     if (!fx_is_string(s))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           s.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(s)));
-    fx_proctitle_set(sp_poly_recv_s(s, "setproctitle"));
-    *out = s;
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(s)));
+    *out = sp_process_setproctitle((sp_String *)s.v.p);
     return 1;
   }
   if (FX_IS("getpgid") && argc == 1) {
-    pid_t r = getpgid((pid_t)sp_poly_arg_int_chk(argv[0]));
-    if (r < 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
-    *out = sp_box_int((sp_int)r);
+    *out = sp_box_int(sp_process_getpgid(sp_poly_arg_int_chk(argv[0])));
     return 1;
   }
   if (FX_IS("setpgid") && argc == 2) {
-    if (setpgid((pid_t)sp_poly_arg_int_chk(argv[0]), (pid_t)sp_poly_arg_int_chk(argv[1])) < 0)
-      sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
-    *out = sp_box_int(0);
+    *out = sp_box_int(sp_process_setpgid(sp_poly_arg_int_chk(argv[0]), sp_poly_arg_int_chk(argv[1])));
     return 1;
   }
   /* Process.kill(sig, *pids): one send for each pid, counted */
@@ -343,11 +138,13 @@ static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     return 1;
   }
   if (FX_IS("getsid") && argc <= 1) {
-    *out = sp_box_int((sp_int)getsid(argc ? (pid_t)sp_poly_arg_int_chk(argv[0]) : 0));
+    *out = sp_box_int(sp_process_getsid(argc ? sp_poly_arg_int_chk(argv[0]) : 0));
     return 1;
   }
   if ((FX_IS("clock_gettime") || FX_IS("clock_getres")) && argc >= 1 && argc <= 2) {
-    *out = fx_clock(name, argc, argv);
+    int res = FX_IS("clock_getres");
+    sp_int id = sp_process_clock_arg(argv[0], res);
+    *out = sp_process_clock_dyn(id, argc == 2 ? argv[1] : sp_box_nil(), res);
     return 1;
   }
   if (FX_IS("getpriority") && argc == 2) {
@@ -1206,9 +1003,11 @@ static int fx_process_wait(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
   return 0;
 }
 
-/* GC.start(full_mark:, immediate_mark:, immediate_sweep:): one collector
-   and one kind of collection, so the options change nothing. */
-static int fx_gc_start_opts(int argc, sp_RbVal *argv) {
+/* GC.start(full_mark:, immediate_mark:, immediate_sweep:): full_mark: false
+   (any falsy value) asks for a minor collection, written to *full; the other
+   options change nothing. */
+static int fx_gc_start_opts(int argc, sp_RbVal *argv, int *full) {
+  *full = 1;
   if (argc == 0) return 1;
   if (argc > 1 || !fx_is_hash(argv[0]) || argv[0].v.p != L.kwhash) return 0;
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[0]);
@@ -1216,13 +1015,15 @@ static int fx_gc_start_opts(int argc, sp_RbVal *argv) {
     sp_RbVal k = kw->keys[kw->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
     if (strcmp(kn, "full_mark") && strcmp(kn, "immediate_mark") && strcmp(kn, "immediate_sweep")) return 0;
+    if (!strcmp(kn, "full_mark")) *full = sp_poly_truthy(kw->vals[kw->order[i]]) ? 1 : 0;
   }
   return 1;
 }
 
 static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if ((FX_IS("start") && fx_gc_start_opts(argc, argv)) || (FX_IS("compact") && argc == 0)) {
-    sp_gc_collect_request();
+  int full = 1;
+  if ((FX_IS("start") && fx_gc_start_opts(argc, argv, &full)) || (FX_IS("compact") && argc == 0)) {
+    sp_gc_start(full);
     *out = sp_box_nil();
     return 1;
   }
@@ -1278,7 +1079,8 @@ static int fx_filetest_has(const char *name) {
 static int fx_process_responds(sp_RbVal r, const char *name) {
   static const char *const process[] = { "pid", "ppid", "uid", "gid", "euid", "egid", "getpgrp", "times", "groups",
                                          "exit", "exit!", "abort",
-                                         "getsid", "setsid", "getpgid", "setpgid", "clock_gettime", "clock_getres", "getpriority", "kill", "spawn",
+                                         "getsid", "setsid", "getpgid", "setpgid", "getrlimit", "setrlimit",
+                                         "clock_gettime", "clock_getres", "getpriority", "kill", "spawn",
                                          "exec", "fork", "_fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
                                          "setproctitle", "argv0", "warmup", NULL };
   static const char *const gc[] = { "start", "compact", "stat", "total_time", "enable", "disable", NULL };

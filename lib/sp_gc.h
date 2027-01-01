@@ -287,7 +287,7 @@ extern int sp_gc_obj_budget_mode;   /* 0 obj, 1 walk, 2 gated (default) */
 extern size_t sp_gc_obj_alpha1024;  /* the last gate decision, in 1024ths */
 extern int sp_gc_obj_budget_fixed;
 /* The barrier proper. Out of line and behind the mode test: with the minor
-   mark off, which is the default, every store site pays one predictable
+   mark off (SPINEL_GC_MINOR=0), every store site pays one predictable
    branch instead of carrying the tag protocol and the remembered-set push
    inline. Inlining all of it cost ~5% on optcarrot, whose inner loops write
    object references per scanline. */
@@ -335,7 +335,7 @@ static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #else
   /* Nothing reads the remembered set unless a minor mark runs, and whether one
      can is decided once, from the environment, before main. So with the
-     generational mark off -- the default -- the whole barrier is bookkeeping
+     generational mark off (SPINEL_GC_MINOR=0) the whole barrier is bookkeeping
      for a reader that never comes. rubys observed the other half of this from
      the source: `old` is set on every survivor regardless of the mode, so the
      barrier was doing its full work in both. */
@@ -591,6 +591,7 @@ int   sp_slab_sweep_idle(int wid, int full);   /* a sweep of this worker's chunk
 void  sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st);
 void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), void *arg);
 void  sp_slab_release(void);
+int   sp_slab_release_due(int wid);
 void  sp_slab_release_worker(int wid);   /* one worker's lists, by their owner, beside the program */
 void  sp_slab_release_from(int first);   /* the slots from `first` on, under the barrier */
 #if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)
@@ -734,6 +735,7 @@ extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
+extern int sp_gc_minor_next;   /* GC.start(full_mark: false): the next collection may stay minor (sp_alloc.c) */
 long long sp_gc_live_objects(void);   /* GC.stat's heap_live_slots: the objects the heap holds (sp_gc.c) */   /* GC.start's: the next collection is a full one (sp_alloc.c) */
 long long sp_gc_total_allocated_objects(void);   /* GC.stat's total_allocated_objects: cumulative GC allocations (sp_slab.c) */
 #ifdef SP_THREADS
@@ -784,6 +786,7 @@ extern int sp_gc_trimmer_on;
 void sp_gc_collect_retune(void);
 void sp_stw_collect(void);
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_start(int full_mark);    /* GC.start(full_mark:): a full collection, or a minor one when 0 */
 /* ObjectSpace finalizers left pending by a collection. They run at a safe
    point of the program -- a method's entry, a loop's back-edge, GC.start,
    exit -- never inside the allocation that collected, where the runtime may
@@ -948,6 +951,8 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
 extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
+/* the member table of an object of the program's own subclass of OpenStruct (builtins/ostruct.rb), nil for another */
+extern sp_RbVal (*sp_ostruct_sub_fn)(int cls_id, void *p);
 /* What #to_str gives by method_missing for an object whose #to_ary comes the same way, nil for none: Array#join
    asks it ahead of the #to_ary. */
 extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);
@@ -1057,6 +1062,10 @@ extern int (*sp_blank_slate_fn)(int cls_id, const char *m);
 /* the class id Ruby sees for a user class id: a synthesized singleton class
    answers as the class it hides behind (generated sp_cls_visible) */
 extern int (*sp_cls_visible_fn)(int cls_id);
+/* which statements have given program object o accessors of its own (`class << self; attr_reader :x; end` in a method),
+   one bit each: Ruby sees no singleton class while none has. NULL for an object of any other class, and no
+   function in a program with no such statement (written by the generated C) */
+extern uint32_t *(*sp_obj_sg_bits_fn)(void *o, int cls_id);
 /* the class index of the program's reopening of builtin class id bid, -1
    when it has none: such a class value is named by the index, as the
    constant is (generated sp_cls_reopen) */

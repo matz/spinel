@@ -409,6 +409,8 @@ module CextRecord
         pairs.concat(%w[respond_to? to_str].product([0, 1]))
       when "rb_str_format"   # (its format converts as rb_str_to_str does, its arguments as String#%'s)
         names.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        names << "singleton_methods"
+        pairs << ["singleton_methods", 0]
         arities.concat([0, 1, 2])
         pairs.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?].product([0, 1, 2]))
       when "rb_str_scrub"
@@ -550,6 +552,8 @@ module CextRecord
         end
       when "rb_String", "rb_str_to_str"
         names.concat(%w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        names << "singleton_methods"
+        pairs << ["singleton_methods", 0]
         names << "to_s" if t == "rb_String"
         arities.concat([0, 1, 2])
         conversion = %w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?]

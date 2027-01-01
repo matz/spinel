@@ -19587,6 +19587,37 @@ static int dsend_self_kernel_guard(Compiler *c, int id, int recv, const char *na
   }
   return guard;
 }
+/* An arm of a send on another receiver than self for Kernel's exit or rand, which a builtin class has a method of too
+   (Thread#exit, Monitor#exit, Random#rand, and the class side of Thread and Random): whether the value is one
+   of those, `recv.is_a?(Thread) || ...`, whose method the arm calls, Kernel's private function on every other object.
+   -1 for another name, or where the program defines or undefines it. */
+static int dsend_kernel_shared_guard(Compiler *c, int id, int recv, const char *name) {
+  /* (a class object is one of them where it is that class, no other: `Object.send(:exit)` is Kernel's) */
+  static const char *const owners[][5] = { { "exit", "Thread", "Monitor", "=Thread", NULL }, { "rand", "Random", "=Random", NULL } };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int o = sp_streq(name, "exit") ? 0 : sp_streq(name, "rand") ? 1 : -1;
+  if (o < 0 || an_user_defines_or_reads(c, name) || elab_name_has_undef(c, name)) return -1;
+  int guard = -1, no = 0;
+  while (no < 4 && owners[o][no + 1]) no++;
+  /* (and an object with no Kernel, a BasicObject's, whose own lookup raises NoMethodError or asks its method_missing) */
+  for (int k = 0; k < no + c->nclasses; k++) {
+    const char *on = k < no ? owners[o][k + 1] : cplan_class_kernel(c, k - no) == KERN_LACKS ? c->classes[k - no].name : "";
+    if (on && !*on) continue;
+    int same = on && *on == '=';
+    int kp = on ? mm_path_node(nt, id, on + same) : -1;
+    int test = kp >= 0 ? fwd_new_call(nt, recv, same ? "equal?" : "is_a?", kp) : -1;
+    if (test < 0) return -1;
+    nt_mark_builtin_call(nt, test);
+    if (guard < 0) { guard = test; continue; }
+    int or = nt_new_node(nt, "OrNode");
+    if (or < 0) return -1;
+    nt_node_set_ref(nt, or, "left", guard);
+    nt_node_set_ref(nt, or, "right", test);
+    guard = or;
+  }
+  nt_node_set_int(nt, guard, "dsend_shared_guard", 1);
+  return guard;
+}
 /* An arm of a send on another receiver than self for Kernel function name, given fewer arguments than the function
    takes (kernel_fn_too_few): the object's own method where its class has one, `recv.respond_to?(:name) ||
    recv.is_a?(K) || ...` over the classes of the program that define it (a private def too), Kernel's private
@@ -20724,10 +20755,11 @@ static int dsend_slice_as_element(Compiler *c, int id, int name) {
   nt_node_set_int((NodeTable *)c->nt, id, "dsend_slice_element", 0);
   return 0;
 }
-/* Is send id's computed name a slice, which may be read as an element? */
-static int dsend_name_is_slice(Compiler *c, int name) {
+/* Is send id's computed name a slice, which may be read as an element? With strict, a name from outside the program's
+   text (ARGV, a list a block walks) is none: its literals hold it only by chance. */
+static int dsend_name_is_slice(Compiler *c, int name, int strict) {
   int held = c->send_slices_read;
-  c->send_slices_read = 1;
+  c->send_slices_read = strict ? 2 : 1;
   int slice = !an_send_name_is_computed(c, name);
   c->send_slices_read = held;
   return slice;
@@ -21341,6 +21373,16 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
       st->own[st->nown++] = sp_xstrdup("method");
       break;
     }
+    /* (and Kernel's functions the program spells, where the name comes from outside its text: `r.send(ARGV[0] || :exit)`
+       reaches them by a literal, and the receiver's names hold none) */
+    if (dsend_name_is_slice(c, argv[0], 0) && !dsend_name_is_slice(c, argv[0], 1)) {
+      int cap = st->nown; ANameHash seen = {0};
+      for (int j = 0; j < st->nown; j++) anh_add(&seen, st->own[j]);
+      for (int k = 0; k < ncand && k < 256; k++)
+        if (kernel_private_method(cand[k]) || is_kernel_module_function(cand[k]))
+          dsend_add_name(&st->own, &st->nown, &cap, &seen, cand[k]);
+      anh_free(&seen);
+    }
   }
   else if (any) {
     int cap = 0; ANameHash seen = {0};
@@ -21594,7 +21636,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
   }
   if (st->nown == 0) { free(st->own); st->own = NULL; return -1; }
   /* (a shared helper's name is a parameter, which reads as a slice whatever its sites hand it: each was asked) */
-  if (!nt_int(nt, id, "dtb_any", 0) && dsend_name_is_slice(c, argv[0]) &&
+  if (!nt_int(nt, id, "dtb_any", 0) && dsend_name_is_slice(c, argv[0], 1) &&
       (dsend_cmethod_arity_hidden(c, id, st->own, st->nprog, st->nrest) ||
        dsend_splat_unfit(c, id, st->obj_recv, st->own, st->nown))) {
     dsend_free_names(st->own, st->nown);
@@ -21757,8 +21799,9 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
   if (kpriv) nt_node_set_int(nt, call, "dsend_kernel_priv", 1);
   if (!kbare && recv >= 0 && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, call, "self_made", 1);
   if (kbare) { nt_node_set_int(nt, call, "kernel_recv", 1); nt_mark_builtin_call(nt, call); }
-  else if (self_recv && !st->sock_name && !sp_streq(nm, "public_send") && is_kfn) {
-    int kg = dsend_self_kernel_guard(c, id, recv, cn);
+  else if (is_kfn && !st->sock_name && !sp_streq(nm, "public_send") &&
+           (self_recv || (recv >= 0 && !st->builtin_recv && !sp_streq(nm, "method") && (sp_streq(cn, "exit") || sp_streq(cn, "rand"))))) {
+    int kg = self_recv ? dsend_self_kernel_guard(c, id, recv, cn) : dsend_kernel_shared_guard(c, id, recv, cn);
     if (sel >= 0) {
       int orn = kg >= 0 ? nt_new_node(nt, "OrNode") : -1;
       if (orn >= 0) { nt_node_set_ref(nt, orn, "left", sel); nt_node_set_ref(nt, orn, "right", kg); }
@@ -21892,6 +21935,15 @@ static void dsend_build_mm_arm(Compiler *c, NodeTable *nt, const DsendSite *st, 
   nt_set_ignore_visibility(nt, mm, 1);
 }
 
+/* The tests of an arm's guard that ask receiver `from` ask `to` instead */
+static void dsend_guard_ask(NodeTable *nt, int g, int from, int to) {
+  if (g < 0) return;
+  if (nt_kind(nt, g) == NK_OrNode) {
+    dsend_guard_ask(nt, nt_ref(nt, g, "left"), from, to);
+    dsend_guard_ask(nt, nt_ref(nt, g, "right"), from, to);
+  }
+  else if (nt_kind(nt, g) == NK_CallNode && nt_ref(nt, g, "receiver") == from) nt_node_set_ref(nt, g, "receiver", to);
+}
 /* Register dt_names, hoist effectful/rebound String/poly receiver once into
    __dsr_<tag>, stamp new nodes, expand static splats, and lower block-bearing
    min(n)/max(n) arms. */
@@ -21937,6 +21989,7 @@ static void dsend_hoist_recv_and_finalize(Compiler *c, NodeTable *nt, const Dsen
         }
         nt_node_set_ref(nt, arms[k], "receiver", ta);
       }
+      for (int k = 0; k < narm; k++) dsend_guard_ask(nt, nt_ref(nt, arms[k], "dsend_kernel_guard"), st->recv, ta);
       for (int k = 0; k < nmm_tests; k++) nt_node_set_ref(nt, mm_tests[k], "receiver", ta);
       cls_fact_same(c, ta, st->recv);
       cls_fact_same(c, pr, st->recv);   /* (a later pass may hold it in a temp: fwd_hoist_temp) */
@@ -22205,7 +22258,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     unsigned waits = c->send_name_waits;
     st.computed = an_send_computes_name(c, id, argv[0]) || nt_int(nt, id, "dtb_any", 0);
     int late = !st.computed && waits != c->send_name_waits;
-    if (!nt_int(nt, id, "dsend_first_type", 0) && (late || (st.computed && dsend_name_is_slice(c, argv[0]))))
+    if (!nt_int(nt, id, "dsend_first_type", 0) && (late || (st.computed && dsend_name_is_slice(c, argv[0], 0))))
       nt_node_set_int(nt, id, "dsend_first_type", 1 + (int)infer_type(c, recv));
     if (late) continue;
     st.fwd_name = !st.computed && an_missing_name_param_any(c, argv[0]);
@@ -22467,7 +22520,9 @@ static int desugar_dynamic_instance_method(Compiler *c) {
     ANameHash seen; memset(&seen, 0, sizeof seen);
     for (int k = 0; k < nown; k++) {
       MethodLookup ml = { .def_class = -1 };
-      if (!anh_has(&seen, own[k]) && (call_target(c, -1, ci, own[k], 0, &ml) >= 0 || ml.kind == ML_ATTR)) {
+      const char *wb = setter_base(own[k]);
+      if (!anh_has(&seen, own[k]) && (call_target(c, -1, ci, own[k], 0, &ml) >= 0 || ml.kind == ML_ATTR ||
+                                      (wb && call_attr_target(c, id, ci, wb, CT_ATTR | CT_WRITER, NULL)))) {
         anh_add(&seen, own[k]);
         own[kept++] = own[k];
       }

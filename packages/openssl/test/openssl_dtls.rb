@@ -248,6 +248,14 @@ def check_dtls
   end
 end
 
+class DatagramLimit
+  def initialize(size)
+    @size = size
+  end
+
+  def to_int = @size
+end
+
 # Inspect the server flight at the receiving UDP socket. The two
 # connections share a context but have different per-socket limits.
 def check_mtu
@@ -261,7 +269,12 @@ def check_mtu
       cctx.max_version = :DTLS1_2
       client = OpenSSL::SSL::DTLSSocket.new(a, cctx)
       server = OpenSSL::SSL::DTLSSocket.new(b, ctx)
-      server.mtu = size
+      server.mtu = DatagramLimit.new(size)
+      begin
+        server.mtu = DatagramLimit.new("1200")
+        raise "invalid to_int accepted"
+      rescue TypeError
+      end
       begin
         server.mtu = 0
         raise "zero MTU accepted"

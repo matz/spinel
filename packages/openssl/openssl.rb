@@ -1669,7 +1669,17 @@ module OpenSSL
       # SSL_set_mtu belongs to the connection. The application controls
       # OP_NO_QUERY_MTU independently through SSLContext#options.
       def mtu=(value)
-        size = Native.long_arg(value)
+        number = value
+        unless Integer === value || Float === value
+          unless value.respond_to?(:to_int, true)
+            raise TypeError, "no implicit conversion into Integer"
+          end
+          number = value.__send__(:to_int)
+          unless Integer === number
+            raise TypeError, "can't convert #{value.class} into Integer (#{value.class}#to_int gives #{number.class})"
+          end
+        end
+        size = Native.long_arg(number)
         raise SSLError, "SSL_set_mtu" unless NativeTLS.set_mtu(@handle, size) == 1
         @mtu = size
         value

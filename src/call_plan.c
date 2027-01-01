@@ -22095,12 +22095,18 @@ int cplan_capture_uses_default_missing(Compiler *c, int k) {
   }
   return 1;
 }
-static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
-  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
-      ct_accessor_class(c, k, sym) >= 0)
-    return 0;
+/* See call_plan.h. */
+int cplan_class_hooked(Compiler *c, int k) {
+  static const char *const hooks[] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
   for (int i = 0; i < 2; i++)
     if (call_target(c, -1, k, hooks[i], CT_METHODS | CT_SHARED, NULL) < 0 && (i || !cplan_capture_uses_default_missing(c, k))) return 0;
+  return 1;
+}
+static int ct_capture_hooked(Compiler *c, int k, const char *sym) {
+  /* (the hooks first: few classes have them, and what answers the name is a walk of the class's chain) */
+  if (k < 0 || !sym || !cplan_class_hooked(c, k) || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
+      ct_accessor_class(c, k, sym) >= 0)
+    return 0;
   /* (a method of the name, but for the stand-in a later include or
      prepend puts in front of none, cplan_capture_arm) */
   mtab_enter(c);   /* (the plan's own read: the captured name, on k's chain and under it) */
@@ -22147,7 +22153,7 @@ int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
     int n = elab_history_versions(c, k, 0, sym, versions, VER_MAX_ARMS), undef = 0;
     for (int i = 0; i < n; i++) undef |= versions[i].v->kind == LR_UNDEF;
     if (!undef) return 0;
-  } else if (!ct_capture_hooked(c, k, sym, hooks)) return 0;
+  } else if (!ct_capture_hooked(c, k, sym)) return 0;
   /* method_missing a def surely live where the capture runs, or none in the program that k may reach, and respond_to_missing? one the capture's test asks
      there (ct_rtm_asked_live), or either a def on the object (`def o.m`, not an extend's copy), which answers once a
      def on the object has run, as its other methods do (a singleton's stand-in class with neither hook its own has no

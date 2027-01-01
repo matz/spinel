@@ -31,6 +31,10 @@ typedef struct {
   unsigned version;
   unsigned long edits;
 } AdNtStamp;
+/* The names a method of the program may take (name_makers_read): a def's, those an alias, define_method or a Struct /
+   Data member makes, and those an attr_* makes, writers with their `=`; mm: a method_missing def; any, any_attr: a
+   maker other than an attr_*, or an attr_*, given a name only the run time knows */
+typedef struct { ANameHash defs, made, attrs; int mm, any, any_attr; } NameMakers;
 
 static inline int ad_nt_fresh(const AdNtStamp *s, const NodeTable *nt) {
   return s->nt == nt && s->count == nt->count && s->version == nt->version && s->edits == nt->edits;
@@ -127,7 +131,7 @@ typedef struct AnDesugarCaches {
   /* desugar_enum_walk_calls */
   struct { AdNtStamp stamp; int n, cap; EnumWalkCand *items; } ew;
   /* value_block_name_free */
-  struct { AdNtStamp stamp; int settled; char **key; signed char (*ans)[4]; int n, cap; } vbn;
+  struct { AdNtStamp stamp; int settled, held; NameMakers by; } vbn;
   /* desugar_builtin_enum_calls_held */
   struct { AdNtStamp stamp; int nenum; int *calls, ncalls, ccalls; unsigned char *in_default, *chained; } bec;
   struct { const NodeTable *nt; int *ids, n, cap, upto; } bec_direct;
@@ -47952,20 +47956,6 @@ int desugar_display_port(Compiler *c) {
    plain read was bound to a local by desugar_index_value_block_pass, so
    what is dropped is a literal block, a Symbol, nil, a lambda literal,
    or a read of a local or an instance variable that holds a Proc or nil. */
-static int value_block_lit_is(const NodeTable *nt, int n, const char *name) {
-  NodeKind k = nt_kind(nt, n);
-  const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-  return v ? sp_streq(v, name) : 1;  /* a name only the run time knows may be it */
-}
-/* ...or the writer `name` is, as attr_accessor, attr_writer and a Struct
-   member make one (`attr_accessor :v` makes v=) */
-static int value_block_lit_is_writer(const NodeTable *nt, int n, const char *name) {
-  size_t len = strlen(name);
-  if (len < 2 || name[len - 1] != '=') return 0;
-  NodeKind k = nt_kind(nt, n);
-  const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-  return v ? strlen(v) == len - 1 && strncmp(v, name, len - 1) == 0 : 1;
-}
 /* Can an attr_* make a method `name`? Its names are a local's or a constant's: it raises NameError for `m?`, `m!`
    and an operator. */
 static int attr_can_make(const char *name) {
@@ -47973,25 +47963,40 @@ static int attr_can_make(const char *name) {
   unsigned char f = (unsigned char)name[0];
   return len > 0 && name[len - 1] != '?' && name[len - 1] != '!' && (f == '_' || f >= 0x80 || isalpha(f));
 }
-/* (skip: by node, 1 for a call that is not asked, of the first nskip nodes; a later node is a copy of such a call. Or
-   NULL) */
-static int value_block_name_free_scan(Compiler *c, const char *name, unsigned how, const unsigned char *skip, int nskip) {
+/* The name literal n gives a maker, NULL for one only the run time knows */
+static const char *name_maker_lit(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+static void name_makers_add(ANameHash *set, const char *v, const char *end) {
+  size_t n = strlen(v) + strlen(end) + 1;
+  char *k = sp_xmalloc(n);
+  snprintf(k, n, "%s%s", v, end);
+  if (anh_has(set, k)) free(k); else anh_add(set, k);
+}
+/* What makes a method in the program, read in one walk of its defs and binder calls. (skip: by node, 1 for a call that
+   is not asked, of the first nskip nodes; a later node is a copy of such a call. Or NULL) */
+static void name_makers_read(Compiler *c, const unsigned char *skip, int nskip, NameMakers *m) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const binders[] = { "define_method", "define_singleton_method", "alias_method", "attr",
                                          "attr_reader", "attr_accessor", "attr_writer", "new", "define", NULL };
-  int attrs = attr_can_make(name);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (dn && !nt_int(nt, d, "node_bi", 0) && ((!(how & NB_NO_DEFS) && sp_streq(dn, name)) || ((how & NB_MM) && is_method_missing_method(dn)))) return 0;
+    if (!dn || nt_int(nt, d, "node_bi", 0)) continue;
+    name_makers_add(&m->defs, dn, "");
+    m->mm |= is_method_missing_method(dn);
   }
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
-    if (!nt_int(nt, a, "node_bi", 0) && value_block_lit_is(nt, nt_ref(nt, a, "new_name"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    if (nt_int(nt, a, "node_bi", 0)) continue;
+    const char *v = name_maker_lit(nt, nt_ref(nt, a, "new_name"));
+    if (v) name_makers_add(&m->made, v, ""); else m->any = 1;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     const char *cn = nt_str(nt, k, "name");
     if (!cn || nt_int(nt, k, "node_bi", 0) || (skip && (k >= nskip || skip[k]))) continue;
     int w = 0;
     while (binders[w] && !sp_streq(binders[w], cn)) w++;
-    if (!binders[w] || (w >= 3 && w <= 6 && !attrs)) continue;
+    if (!binders[w]) continue;
     int an = 0; const int *av = call_args(nt, k, &an);
     /* Struct.new / Data.define name members; another `new` takes values */
     if (w >= 7) {
@@ -47999,69 +48004,54 @@ static int value_block_name_free_scan(Compiler *c, const char *name, unsigned ho
       const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode ? key_name(c, rc) : NULL;
       if (!rn || !sp_streq(rn, w == 7 ? "Struct" : "Data")) continue;
     }
+    int attr = w >= 3 && w <= 6;
     /* define_method and alias_method name the method first; the others name one in each argument */
     int last = w <= 2 ? (an > 0 ? 1 : 0) : an;
     for (int i = 0; i < last; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
       if (ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) continue;
-      if (value_block_lit_is(nt, av[i], name)) return 0;
-      if ((w == 5 || w == 6 || w == 7) && value_block_lit_is_writer(nt, av[i], name)) return 0;
+      const char *v = name_maker_lit(nt, av[i]);
+      if (!v) { if (attr) m->any_attr = 1; else m->any = 1; continue; }
+      name_makers_add(attr ? &m->attrs : &m->made, v, "");
+      /* (attr_accessor, attr_writer and a Struct member make the writer too: `attr_accessor :v` makes v=) */
+      if (w >= 5 && w <= 7) name_makers_add(attr ? &m->attrs : &m->made, v, "=");
     }
   }
-  return 1;
 }
-/* value_block_name_free's answers, by name and how, while the table is the
-   one they were found in (its count, version and edits; the reader names
-   comp_name_reader_any adds are asked each time): a round's captures ask
-   the same few names again and again, each time a walk of every def and
-   every binder call of the program. */
-static void vbn_memo_reset(AnDesugarCaches *ad, const NodeTable *nt) {
-  for (int i = 0; i < ad->vbn.cap; i++) { free(ad->vbn.key[i]); ad->vbn.key[i] = NULL; }
-  ad->vbn.n = 0;
-  ad_nt_set(&ad->vbn.stamp, nt);
-  ad->vbn.settled = g_scopes_settled != 0;
+static void name_makers_free(NameMakers *m) {
+  anh_free_owned(&m->defs); anh_free_owned(&m->made); anh_free_owned(&m->attrs);
+  memset(m, 0, sizeof *m);
 }
-static signed char *vbn_memo_slot(AnDesugarCaches *ad, const char *name) {
-  if (ad->vbn.n * 2 >= ad->vbn.cap) {
-    int ocap = ad->vbn.cap, ncap = ocap ? ocap * 2 : 64;
-    char **ok = ad->vbn.key;
-    signed char (*oa)[4] = ad->vbn.ans;
-    ad->vbn.key = sp_xcalloc((size_t)ncap, sizeof *ad->vbn.key);
-    ad->vbn.ans = sp_xmalloc((size_t)ncap * sizeof *ad->vbn.ans);
-    ad->vbn.cap = ncap;
-    for (int i = 0; i < ocap; i++) {
-      if (!ok[i]) continue;
-      unsigned j = sp_strhash(ok[i]) & (unsigned)(ncap - 1);
-      while (ad->vbn.key[j]) j = (j + 1) & (unsigned)(ncap - 1);
-      ad->vbn.key[j] = ok[i];
-      memcpy(ad->vbn.ans[j], oa[i], sizeof oa[i]);
-    }
-    free(ok); free(oa);
-  }
-  unsigned mask = (unsigned)(ad->vbn.cap - 1), j = sp_strhash(name) & mask;
-  while (ad->vbn.key[j]) {
-    if (sp_streq(ad->vbn.key[j], name)) return ad->vbn.ans[j];
-    j = (j + 1) & mask;
-  }
-  ad->vbn.key[j] = sp_xstrdup(name);
-  memset(ad->vbn.ans[j], -1, sizeof ad->vbn.ans[j]);
-  ad->vbn.n++;
-  return ad->vbn.ans[j];
+static int name_makers_none(const NameMakers *m, const char *name, unsigned how) {
+  return !m->any && !((how & NB_MM) && m->mm) && !(!(how & NB_NO_DEFS) && anh_has(&m->defs, name)) && !anh_has(&m->made, name) &&
+         !((m->any_attr || anh_has(&m->attrs, name)) && attr_can_make(name));
 }
-static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
+/* The makers are kept while the table is the one they were read in (its count, version and edits), or while they are
+   held (an_name_makers_hold); the reader names comp_name_reader_any adds are asked each time. */
+static const NameMakers *name_makers(Compiler *c) {
   const NodeTable *nt = c->nt;
   AnDesugarCaches *ad = ad_caches(c);
+  if (ad->vbn.held && ad->vbn.stamp.nt == nt) return &ad->vbn.by;
   if (g_scopes_settled && ad->vbn.settled && ad->vbn.stamp.nt == nt && ad->vbn.stamp.count == nt->count) {
     /* Settled codegen AST: temporary call renames and int tags (e.g.
        emit_boxed_class_aref) never add defs, aliases, or binder calls. */
   } else if (!ad_nt_fresh(&ad->vbn.stamp, nt) || (!g_scopes_settled && ad->vbn.settled)) {
-    vbn_memo_reset(ad, nt);
+    name_makers_free(&ad->vbn.by);
+    name_makers_read(c, NULL, 0, &ad->vbn.by);
+    ad_nt_set(&ad->vbn.stamp, nt);
+    ad->vbn.settled = g_scopes_settled != 0;
   } else if (g_scopes_settled) {
     ad->vbn.settled = 1;
   }
-  signed char *a = &vbn_memo_slot(ad, name)[how & 3];
-  if (*a < 0) *a = (signed char)value_block_name_free_scan(c, name, how, NULL, 0);
-  return *a && !comp_name_reader_any(c, name);
+  return &ad->vbn.by;
+}
+/* See analyze_internal.h. */
+void an_name_makers_hold(Compiler *c, int on) {
+  if (on) name_makers(c);
+  ad_caches(c)->vbn.held = on;
+}
+static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
+  return name_makers_none(name_makers(c), name, how) && !comp_name_reader_any(c, name);
 }
 int an_name_binder_free(Compiler *c, const char *name) { return value_block_name_free(c, name, NB_MM); }
 int an_name_maker_free(Compiler *c, const char *name, unsigned how) { return value_block_name_free(c, name, how); }
@@ -64787,6 +64777,14 @@ static int cn_name_taken_away(const NodeTable *nt, const char *nm) {
   }
   return 0;
 }
+/* Does nothing but a def make a method nm, the calls skip marks aside (name_makers_read)? */
+static int cn_name_unmade(Compiler *c, const char *nm, const unsigned char *skip, int nskip) {
+  NameMakers m = {0};
+  name_makers_read(c, skip, nskip, &m);
+  int none = name_makers_none(&m, nm, NB_NO_DEFS);
+  name_makers_free(&m);
+  return none;
+}
 /* A class body's call, with literal arguments, of a class method that only mixes in a module it makes from them:
 
      def self.fields(*names) = include(Module.new { names.each { |n| define_method(n) { n } } })
@@ -64821,7 +64819,7 @@ static int cn_expand_module_macros(Compiler *c) {
     NT_FOREACH_KIND(nt, NK_DefNode, q) if (nt_str(nt, q, "name") && sp_streq(nt_str(nt, q, "name"), nm)) { d = q; defs++; }
     int st = defs == 1 && d < n0 ? cn_module_macro_stmt(nt, d) : -1;
     if (st < 0 || order[d] > order[id] || !order[d] || comp_name_reader_any(c, nm) ||
-        !value_block_name_free_scan(c, nm, NB_NO_DEFS, skip, n0) ||
+        !cn_name_unmade(c, nm, skip, n0) ||
         cn_name_taken_away(nt, nm) || !cn_macro_reaches(nt, parent, order, cls, id, d, &moved)) continue;
     const int *av = nt_call_args(nt, id, &ac);
     int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, sn = 0, kn = 0, ok = 1;
@@ -87511,8 +87509,7 @@ void analyze_desugar_caches_free(Compiler *c) {
   free(ad->enum_keep.g); free(ad->enum_keep.b);
   anh_free(&ad->sew.params);
   free(ad->ew.items);
-  for (int i = 0; i < ad->vbn.cap; i++) free(ad->vbn.key[i]);
-  free(ad->vbn.key); free(ad->vbn.ans);
+  name_makers_free(&ad->vbn.by);
   free(ad->bec.calls); free(ad->bec.in_default); free(ad->bec.chained);
   free(ad->bec_direct.ids);
   free(ad->bsc.calls);

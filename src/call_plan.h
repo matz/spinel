@@ -369,6 +369,8 @@ int cplan_capture_missing(Compiler *c, int id);
    its NameError. desugar_missing_method_obj makes the Method's methods
    where it answers 1. */
 int cplan_capture_misses(Compiler *c, int id, int k, const char *sym);
+/* Do both hooks answer on class k's chain, as cplan_capture_misses asks of every class but a reopened String? */
+int cplan_class_hooked(Compiler *c, int k);
 /* Can the capture use BasicObject's default method_missing? */
 int cplan_capture_uses_default_missing(Compiler *c, int k);
 /* The test a capture of target t runs first,

@@ -15606,6 +15606,8 @@ static int demr_rewrite_find_nil(Compiler *c, NodeTable *nt, int id, DemrRecvTy 
   if (fac == 1 && nt_kind(nt, fav[0]) == NK_NilNode && fr >= 0) {
     TyKind frt = demr_recv_ty(c, rty);
     if (ty_is_array(frt) || ty_is_hash(frt) || frt == TY_RANGE || frt == TY_ENUMERATOR) {
+      /* The walk ignores a nil fallback, but Enumerator#inspect shows it. */
+      if (nt_ref(nt, id, "block") < 0) nt_node_set_int(nt, id, "enum_nil_fallback", 1);
       nt_node_set_ref(nt, id, "arguments", -1);
       *changed = 1;
       return 1;
@@ -15679,6 +15681,8 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   int hop = own ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
   if (hop >= 0) {
     nt_mark_builtin_call(nt, hop);   /* (the members, whatever a to_h or to_a of the program's answers) */
+    nt_node_set_int(nt, id, "struct_own_each", 1);
+    nt_node_set_str(nt, id, "enum_label", wix ? "each_with_index" : "each_pair");
     if (!wix) nt_node_set_str(nt, id, "name", "each");
     *changed = 1;
     return 1;

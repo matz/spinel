@@ -3687,8 +3687,11 @@ int const_reads_nested_class(Compiler *c, int n) {
   if (d == -2) return 1;
   if (d < 0 || !def_qualified(nt, par, d, q, sizeof q) || sp_streq(q, nm)) return 0;
   int v = nt_kind(nt, d) == NK_ConstantWriteNode ? nt_paren_single(nt, nt_ref(nt, d, "value")) : -1;
-  return !(v >= 0 && const_path_root_kind(nt, v) == 1 && sp_streq(nt_str(nt, v, "name"), nm) &&
-           (nt_ref(nt, v, "parent") < 0 || nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode));
+  if (v < 0 || const_path_root_kind(nt, v) != 1 || !sp_streq(nt_str(nt, v, "name"), nm)) return 1;
+  /* (`::Socket`, or `Object::Socket` and `::Object::Socket` where that is the top-level Object) */
+  int of = nt_ref(nt, v, "parent");
+  const char *on = of >= 0 ? nt_str(nt, of, "name") : NULL;
+  return of >= 0 && !(on && sp_streq(on, "Object") && nt_ref(nt, of, "parent") < 0 && !const_reads_nested_class(c, of));
 }
 
 static int class_qualified_super(const NodeTable *nt, const int *par, int def, int *owner_out) {

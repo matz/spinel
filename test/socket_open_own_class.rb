@@ -29,6 +29,19 @@ module Info
   end
   def self.connect = Addrinfo.new.connect { |x| x }
 end
+module AliasThroughObject
+  Socket = ::Object::Socket
+  def self.tcp(port) = Socket.tcp("127.0.0.1", port) { |x| x.class }
+end
+module OwnObject
+  module Object
+    class Addrinfo
+      def connect = yield(:custom)
+    end
+  end
+  Addrinfo = Object::Addrinfo
+  def self.connect = Addrinfo.new.connect { |x| x }
+end
 class Socket
   class << (self)
     def unix(path) = yield([:custom, path])
@@ -39,11 +52,11 @@ p Cable.own, Cable.tcp, Cable.unix
 p Cable::TCPSocket.open(2) { |x| x }
 p UNIXSocket.open("a", 1) { 2 }
 p Socket.unix("unused") { |v| v }
-p Info.connect
+p Info.connect, OwnObject.connect
 
 server = TCPServer.new("127.0.0.1", 0)
 port = server.addr[1]
-p Cable.builtin(port), Alias.tcp(port)
+p Cable.builtin(port), Alias.tcp(port), AliasThroughObject.tcp(port)
 p TCPSocket.open("127.0.0.1", port) { |x| x.class }
 p Socket.tcp("127.0.0.1", port) { |x| x.class }
 server.close

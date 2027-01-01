@@ -5,7 +5,9 @@
 [:mine, 2]
 [:custom, "unused"]
 :custom
+:custom
 TCPSocket
+Socket
 Socket
 TCPSocket
 Socket

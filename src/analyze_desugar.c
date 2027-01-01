@@ -31103,6 +31103,13 @@ static int fwd_kept_nil_split(Compiler *c, int id, int blk, int ex, int recv, Ty
       (recv_may_reach_program_method(c, id, rt, name) && !synth)) return 0;
   return fwd_nil_test_after_operands(c, id, blk, ex);
 }
+/* Is call id String#split or String#lines with arguments the boxed receiver's block loop reads? */
+static int fwd_boxed_str_pieces(Compiler *c, int id, const char *name) {
+  int ac = 0;
+  const int *av = nt_call_args(c->nt, id, &ac);
+  if (sp_streq(name, "split")) return ac <= 2 && fwd_plain_args(c->nt, id);
+  return sp_streq(name, "lines") && (ac == 0 || (poly_lines_args(c, ac, av) && string_line_args(c, ac, av)));
+}
 static int fwd_enum_find(Compiler *c, int id, const FwdCallInfo *fi, TyKind rt, const char *name) {
   return rt == TY_ENUMERATOR && fi->anon && (sp_streq(name, "find") || sp_streq(name, "detect")) &&
          !fwd_call_has_splat(c->nt, id) && !recv_may_reach_program_method(c, id, rt, name);
@@ -31206,8 +31213,10 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
     pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") || sp_streq(name, "each_codepoint") ? TY_INT : TY_STRING;
     return 1;
   }
-  /* (a super into String's lines, the builtin's loop over a boxed self) */
-  if (rt == TY_POLY && sp_streq(name, "lines") && cplan_builtin_call(c, id)) {
+  /* (split and lines of a String in a box: with no block they answer the Array. A super into String's lines is the
+     builtin's loop over a boxed self) */
+  if (rt == TY_POLY && ((sp_streq(name, "lines") && cplan_builtin_call(c, id)) ||
+                        (fwd_boxed_str_pieces(c, id, name) && !recv_may_reach_program_method(c, id, rt, name)))) {
     pty[0] = TY_STRING;
     return 1;
   }

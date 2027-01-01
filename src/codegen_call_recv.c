@@ -21564,7 +21564,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
   /* a boxed replacement (`value.to_s` where some class's to_s answers a
      non-String) is converted where it is passed, raising TypeError for
      a non-String as CRuby does; it fell to NoMethodError naming String */
-  if (rt == TY_POLY && nt_ref(nt, id, "block") < 0 && !user_defines_or_reads(c, name) && is_substitution(name) && argc == 2 && repr_of(c, argv[0]).as_ty == TY_STRING &&
+  if (rt == TY_POLY && !user_defines_or_reads(c, name) && is_substitution(name) && argc == 2 && !boxed_row_has_block(c, id, name) && repr_of(c, argv[0]).as_ty == TY_STRING &&
       (repr_of(c, argv[1]).as_ty == TY_STRING || repr_of(c, argv[1]).as_ty == TY_POLY)) {
     emit_poly_str_transform_answer(c, id, recv, argc, argv, name, name, b);
     return 1;

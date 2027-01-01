@@ -23739,11 +23739,14 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
     return 0;
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
-  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) ||
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
       g_argov.n + argc + 2 > MAX_ARG_OVERRIDE)
     return 0;
   int valued = cplan_core_aref_class_valued(c);
-  if (!valued) return 0;
+  if (nt_argv_has(nt, argv, argc, NT_ARG_KEYWORDS)) valued &= ~2;   /* (`Dir[pat, base: d]` has its own arm) */
+  int nsub = 0;
+  for (int k = 0; c->has_arysub && k < c->nclasses; k++) nsub += cplan_boxed_aref_builds(c, id, k) && cv_container_fits(c, k);
+  if (!nsub && !valued) return 0;
   /* The holds and the call's own statements are written into buffers of
      this expression's, not the statement's prelude: the call may be an
      operand that an enclosing emitter renders inside its own `({ })`,
@@ -23779,6 +23782,24 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
      dispatch, which runs that def: only the other class's builtin []) */
   int test_a = !core_class_own_aref(c, id, CORE_ARRAY), test_h = !core_class_own_aref(c, id, CORE_HASH);
   char cond[256];
+  /* (each Array or Hash subclass the value may be builds one of its own) */
+  if (nsub) {
+    int rt = ++g_tmp;
+    Buf sw = {0};
+    for (int k = 0; k < c->nclasses; k++)
+      if (cplan_boxed_aref_builds(c, id, k) && cv_container_fits(c, k)) {
+        char an[24];
+        snprintf(an, sizeof an, "%d", argc);
+        emit_cv_ctor_arm(c, id, k, an, ab.p, rt, &sw);
+      }
+    Buf own = {0};
+    buf_printf(&own, "({ int _bx%d = 1; sp_RbVal _t%d = sp_box_nil(); if (%s.tag == SP_TAG_CLASS) switch (%s) { %s"
+                     "default: _bx%d = 0; } else _bx%d = 0; if (!_bx%d) _t%d = ({ %s%s; }); _t%d; })",
+               rt, rt, tvn, key, sw.p, rt, rt, rt, rt, ip.p ? ip.p : "", eb.p ? eb.p : "sp_box_nil()", rt);
+    free(sw.p); free(ip.p); free(eb.p);
+    memset(&ip, 0, sizeof ip);
+    eb = own;
+  }
   if (valued & 2) {
     int kd = comp_builtin_class_named(c, "Dir");
     if (kd < 0) kd = builtin_class_id("Dir");

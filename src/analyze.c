@@ -3510,6 +3510,13 @@ void compute_instantiated(Compiler *c, int early) {
             if (cplan_cv_ctor_builds(c, id, k)) c->classes[k].instantiated = 1;
       }
     }
+    /* (...as one on a boxed value that may be such a class does) */
+    else if (!early && c->has_arysub && nt_name_is(nt, id, SYM_AREF)) {
+      Scope *encl = comp_scope_of(c, id);
+      if (!encl || encl->reachable)
+        for (int k = 0; k < c->nclasses; k++)
+          if (cplan_boxed_aref_builds(c, id, k)) c->classes[k].instantiated = 1;
+    }
     /* `self.new(...)` in a class method builds what a bare `new(...)` there
        builds (below), and only from a method something reaches. In a block
        that may run on another self (`Other.instance_eval { self.new }`, a

@@ -11605,10 +11605,12 @@ static int class_value_fill_evidence(Compiler *c) {
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     CvCtor f = cplan_cv_ctor(c, id);
+    int boxed = f == CVC_NONE && nt_name_is(nt, id, SYM_AREF);
+    if (boxed) f = CVC_AREF;
     if (f == CVC_NONE) continue;
     int argc = 0; const int *argv = call_args(nt, id, &argc);
     for (int k = 0; k < c->nclasses; k++) {
-      if (!cplan_cv_ctor_builds(c, id, k)) continue;
+      if (!(boxed ? cplan_boxed_aref_builds(c, id, k) : cplan_cv_ctor_builds(c, id, k))) continue;
       int root = comp_ary_root(c, k);
       TyKind *slot = &c->classes[root].ary_kind, was = *slot, now = was;
       if (c->classes[root].ary_hash) now = TY_POLY_POLY_HASH;

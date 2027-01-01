@@ -306,21 +306,30 @@ void sp_str_enc_incompatible(int recv_bin) {
     ? "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
     : "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
 }
+void sp_str_enc_mismatch(int left, int right) {
+  static const char *const names[] = {"UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII"};
+  sp_raise_cls("Encoding::CompatibilityError",
+               sp_sprintf("incompatible character encodings: %s and %s", names[left], names[right]));
+}
 /* One step of the encoding rule over an interpolation. `state` is the
    encoding so far, -1 while only
    US-ASCII parts (an Integer's to_s, nothing yet) have gone in, 0 UTF-8, 1
-   binary; `acc` holds the `acc_len` bytes already joined. A part in the same
+   binary, 2 explicit US-ASCII; `acc` holds the `acc_len` bytes already joined. A part in the same
    encoding, or an ASCII-only one, keeps it; one whose high bytes meet an
    ASCII-only run so far takes the run over. High bytes in two different
-   encodings are incompatible. */
-int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
-  if (state < 0) return part_len ? part_bin : -1;
-  if (part_bin == state || part_len == 0) return state;
+   encodings are incompatible, but UTF-8 beside US-ASCII is UTF-8 (a String
+   method may have dropped a US-ASCII name). */
+int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int mode) {
+  if (state < 0) return part_len ? mode : -1;
+  if (mode == state || part_len == 0) return state;
   for (size_t i = 0; i < part_len; i++)
     if ((unsigned char)part[i] >= 0x80) {
       for (size_t j = 0; j < acc_len; j++)
-        if ((unsigned char)acc[j] >= 0x80) sp_str_enc_incompatible(state);
-      return part_bin;
+        if ((unsigned char)acc[j] >= 0x80) {
+          if (state != SP_STR_BINARY && mode != SP_STR_BINARY) return SP_STR_UTF8;
+          sp_str_enc_mismatch(state, mode);
+        }
+      return mode;
     }
   return state;
 }
@@ -2098,11 +2107,6 @@ static void sp_str_sets_check(const char *s, const char **sets, sp_int n, int no
   for (sp_int i = 0; i < n; i++)
     if (sets[i] && !sp_str_is_binary(sets[i])) sp_str_set_ascii(sets[i]);
 }
-static void sp_str_set_incompatible(int mode, int other) {
-  static const char *const names[] = {"UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII"};
-  sp_raise_cls("Encoding::CompatibilityError",
-               sp_sprintf("incompatible character encodings: %s and %s", names[mode], names[other]));
-}
 static void sp_str_filter_check(const char *s, const char **sets, sp_int n, int nothing) {
   if (nothing && !sp_str_byte_len(s)) return;
   int mode = sp_str_encoding_mode_of(s);
@@ -2111,7 +2115,7 @@ static void sp_str_filter_check(const char *s, const char **sets, sp_int n, int 
     const char *set = sets[i];
     if (!set || (!invalid && !sp_str_ascii_name(set)) || sp_str_ascii_only(set)) continue;
     int other = sp_str_encoding_mode_of(set);
-    if (mode != other && !sp_str_ascii_only(s)) sp_str_set_incompatible(mode, other);
+    if (mode != other && !sp_str_ascii_only(s)) sp_str_enc_mismatch(mode, other);
     invalid = 1;
   }
   if (invalid) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in US-ASCII"));
@@ -2493,8 +2497,11 @@ static SP_INLINE const char *sp_tr_one_to_one(const char *s, size_t bl, const ui
   sp_str_tr_hit = any;
   int rbin = any ? bin : sbin;
   if (rbin) sp_str_mark_binary(r);
-  if (!rbin && any && observed >= 128) sp_str_born_owner(r)->valid_nonascii = 1;
-  else if (!rbin || n == 0) sp_str_mark_ascii7(r);
+  if (!any) {
+    if (sp_str_is_ascii7(s)) sp_str_mark_ascii7(r);
+    else sp_str_born_owner(r)->valid_nonascii = sp_str_valid_nonascii(s);
+  } else if (observed >= 128) sp_str_born_owner(r)->valid_nonascii = 1;
+  else if (!squeeze || !rbin || n == 0) sp_str_mark_ascii7(r);
   return r;
 }
 /* When tr_s changes encoding, even an unmatched byte counts as a
@@ -2670,7 +2677,7 @@ static const char *sp_str_tr_ascii(const char *s, const char *from, const char *
   for (int i = 0; i < 2; i++) {
     if (sp_str_ascii_only(sets[i])) continue;
     int other = sp_str_encoding_mode_of(sets[i]);
-    if (mode >= 0 && mode != other) sp_str_set_incompatible(mode, other);
+    if (mode >= 0 && mode != other) sp_str_enc_mismatch(mode, other);
     mode = other;
   }
   if (mode == SP_STR_US_ASCII) {

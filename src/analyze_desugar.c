@@ -1367,6 +1367,30 @@ int desugar_json_generate_core(Compiler *c) {
   return changed;
 }
 
+
+/* May node id stand in a block run with another object as self, inside the class body or def around it: one given to
+   `String.class_eval`, or to a method the program defines, which may hand it to such a call, or a proc's or lambda's,
+   which `other.instance_exec(&PR)` may run? */
+static int block_self_is_another(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+    if (k == NK_LambdaNode) return 1;
+    if (k != NK_BlockNode || par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode) continue;
+    int rv = nt_ref(nt, par[p], "receiver");
+    const char *cn = nt_str(nt, par[p], "name");
+    if (cn && (sp_streq(cn, "proc") || sp_streq(cn, "lambda"))) return 1;
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && is_self_rebinding_call(cn)) return 1;
+    /* (`Struct.new(:a) do ... end`, a body of the class it makes, whatever class has a `new` of its own) */
+    const char *rn = rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? nt_str(nt, rv, "name") : NULL;
+    if (cn && sp_streq(cn, "new") && rn && is_builtin_class_name(rn)) { if (sp_streq(rn, "Proc")) return 1; continue; }
+    NT_FOREACH_KIND(nt, NK_DefNode, d) if (cn && sp_streq(nt_str(nt, d, "name"), cn)) return 1;
+  }
+  return 0;
+}
+
 /* A bare `new(...)` in a class body (`MAP = { 0 => new(0) }`, `ONE = new(1)`)
    is a call on the class itself, which is the implicit self there. Nothing
    resolved it: the constant it initialised typed unknown and was dropped,
@@ -1386,7 +1410,10 @@ int desugar_class_body_bare_new(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int is_alloc = nm && sp_streq(nm, "allocate");
     if (!nm || (!sp_streq(nm, "new") && !is_alloc)) continue;
-    if (nt_ref(nt, id, "receiver") >= 0) continue;
+    /* (`self.new`, as a class method's own `new` is written by the time a macro's run moves it to the body:
+       `const_set(:RED, new(name))`) */
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && (nt_kind(nt, rv) != NK_SelfNode || block_self_is_another(c, id))) continue;
     if (id >= c->node_cap) continue;
     int cid = self_class_body(c, id);
     Scope *sc = comp_scope_of(c, id);
@@ -36653,7 +36680,9 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
   if (an < 1) return 0;
   NodeKind nk = nt_kind(nt, av[0]);
   int keyed = nk == NK_LocalVariableReadNode && !in_def;
-  if (nk != NK_SymbolNode && nk != NK_StringNode && !keyed && !(in_def && nk == NK_LocalVariableReadNode)) return 0;
+  /* (a name the method builds, `define_method("on_#{name}", &blk)`, which runs after the read of a local as before it) */
+  int built = in_def && (nk == NK_InterpolatedStringNode || nk == NK_InterpolatedSymbolNode) && nt_kind(nt, src) == NK_LocalVariableReadNode;
+  if (nk != NK_SymbolNode && nk != NK_StringNode && !keyed && !built && !(in_def && nk == NK_LocalVariableReadNode)) return 0;
   /* A Method a `&` hands a define_singleton_method outside a method body
      is the lambda its to_proc makes, which runs the method on the receiver
      the Method was made on, whatever the defined method's receiver: the
@@ -37373,6 +37402,14 @@ void desugar_singleton_method_copy(Compiler *c) {
   sx_close(&x);
   comp_grow_node_arrays(c);
 }
+/* Is def d a class method as it is written: `def self.m`, or a def of a `class << self`? */
+static int dmp_def_of_class(Compiler *c, const NodeTable *nt, int d) {
+  int r = nt_ref(nt, d, "receiver");
+  if (r >= 0) return nt_kind(nt, r) == NK_SelfNode;
+  const int *par = comp_parent_map(c);
+  int up = par[d] >= 0 ? par[par[d]] : -1, ex = up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode ? nt_ref(nt, up, "expression") : -1;
+  return ex >= 0 && nt_kind(nt, ex) == NK_SelfNode;
+}
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` in a class,
    module or `class << self` body, where <proc> is a Proc literal or a body
    local assigned one once, earlier in the body -> `define_method(:m) { }`
@@ -37456,7 +37493,8 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
       int dc = dm_stmt_call(nt, s0);
       NodeKind sk0 = nt_kind(nt, s0);
       int branch = sk0 == NK_IfNode || sk0 == NK_UnlessNode || sk0 == NK_BeginNode;
-      if (!branch && (dc < 0 || !nt_str(nt, dc, "name") || !is_define_method_name(nt_str(nt, dc, "name")))) continue;
+      const char *dn = dc >= 0 ? nt_str(nt, dc, "name") : NULL;
+      if (!branch && !(dn && (is_define_method_name(dn) || (is_define_singleton_method_name(dn) && dmp_def_of_class(c, nt, stmt))))) continue;
       if (desugar_define_method_proc_arg_at(c, &in, s0)) { any = 1; nt_arr(nt, db, "body", &n); k += n - n0; }
     }
     return any;
@@ -43572,6 +43610,8 @@ int desugar_conditional_defs(Compiler *c) {
        builtin's, on the class) */
     int bcm = g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && (builtin_cmethod_known(cn, base) || sp_streq(base, "new"));
     if (bclass || bcm || kfn) parent = 0;
+    /* (not a reopened BasicObject's own, above which there is nothing, nor a builtin module's, whose super is not compiled) */
+    int basic_mm = is_method_missing_method(base) && g[0].cls >= 0 && !bclass && !bcm && !(cn && (is_basic_object_name(cn) || is_builtin_module_name(cn)));
     if ((bclass || bcm) && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       /* (the class side's call names the class, as a call of the builtin written in the program does) */
@@ -43583,7 +43623,9 @@ int desugar_conditional_defs(Compiler *c) {
       nt_mark_builtin_call(nt, els);
       nt_set_kernel_fn_call(nt, els);
     }
-    else if ((g[0].cm && is_module_hook_name(base)) || parent) els = disp_super_call(nt, ar, blk);
+    /* (a class's or module's method_missing: BasicObject's, whose raise names the method the call named, as a super the program
+       writes there does, desugar_method_missing_super) */
+    else if ((g[0].cm && is_module_hook_name(base)) || parent || basic_mm) els = disp_super_call(nt, ar, blk);
     /* (an instance method of a module runs on an object of a class that has it: the message names that object; so
        does one of a class, which runs on its subclasses' objects too, a reopened Numeric's on an Integer) */
     else if (!g[0].cm) {
@@ -43620,7 +43662,8 @@ int desugar_conditional_defs(Compiler *c) {
     nt_pass_flag_set(nt, def, NT_PF_COND_LONE_DISP);
     /* (its else arm raises NoMethodError; a variable-like call's twin raises
        NameError: ver_vcall_twins) */
-    if (!(g[0].cm && is_module_hook_name(base)) && !((bclass || bcm) && !blk) && !parent) nt_pass_flag_set(nt, def, NT_PF_COND_RAISE_ELS);
+    if (!(g[0].cm && is_module_hook_name(base)) && !((bclass || bcm) && !blk) && !parent && !basic_mm)
+      nt_pass_flag_set(nt, def, NT_PF_COND_RAISE_ELS);
     /* the arms in order: the dispatcher links the first, each arm the next
        (the readers of the record walk them, no scan of every def) */
     nt_node_set_int(nt, def, "cond_first_arm", g[0].def);

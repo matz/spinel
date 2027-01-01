@@ -2,6 +2,7 @@
  * deterministic Init registrations bind the same zero-based function slots. */
 #ifdef SP_CEXT
 #include "sp_cext.h"
+#include "sp_exc.h"
 #include "sp_string.h"
 #include "sp_str.h"
 #include "sp_enum.h"
@@ -104,6 +105,7 @@ static const char *class_name(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);
     if (r.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module expected");
     if (r.cls_id == SP_CLASS_BY_NAME) return r.v.s;
+    if (r.cls_id < 0 && sp_builtin_class_to_s(r.v.i)[0]) return sp_builtin_class_to_s(r.v.i);
     if (sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)r.v.i);
     sp_raise_cls("TypeError", "unknown C extension class");
 }
@@ -303,6 +305,7 @@ void rb_define_const(VALUE o,const char *n,VALUE v) {
 }
 static void sp_cext_init_locked(sp_cext_extension *extension) {
     if (extension->initialized) return;
+    sp_cext_builtin_id_fn = sp_builtin_id_of_name;
     sp_cext_exceptions_init();
 #define BUILTIN(var,name) do { var=lookup(name);rb_gc_register_address(&var); } while(0)
 #define SP_CEXT_INIT(var, name, module) BUILTIN(var,name);
@@ -359,15 +362,17 @@ VALUE rb_obj_alloc(VALUE klass) {
     rb_check_type(klass,T_CLASS);
     if(!strcmp(class_name(klass),"Object"))return sp_cext_value(sp_cext_plain_object_new());
     sp_RbVal value=sp_cext_rbval(klass);
+    if(value.tag==SP_TAG_CLASS && (sp_class_is_module_fn ? sp_class_is_module_fn : sp_builtin_class_is_module)(sp_unbox_class(value)))
+        rb_raise(rb_eTypeError,"wrong argument type Module (expected Class)");
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
         return sp_cext_value(sp_box_obj(sp_cext_class_alloc_fn(value.cls_id),value.cls_id));
-    if(value.tag==SP_TAG_CLASS && value.cls_id>=0)
+    if(value.tag==SP_TAG_CLASS)
         return dispatch(9,"allocate",klass,0,NULL,NULL);
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {
     sp_RbVal k=sp_cext_rbval(klass);
-    if(k.tag!=SP_TAG_CLASS || k.cls_id==SP_CLASS_BY_NAME || !sp_cext_object_alloc_fn ||
+    if(k.tag!=SP_TAG_CLASS || k.cls_id==SP_CLASS_BY_NAME || k.cls_id<0 || !sp_cext_object_alloc_fn ||
        !sp_cext_data_class_fn || !sp_cext_data_class_fn((int)k.v.i)) rb_raise(rb_eTypeError,"class has no TypedData layout");
     void *ptr=sp_cext_object_alloc_fn((int)k.v.i);
     sp_cext_data *o=ptr; o->cext_data=data; o->cext_type=type;

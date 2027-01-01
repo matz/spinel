@@ -129,3 +129,12 @@ end
 p "x".tr("", bad).encoding, "x".b.tr_s("", bad).encoding
 z = +"\0"
 p z.tr_s!("", bad), z.encoding
+
+# A miss preserves the coderange, even when the bytes alone suggest ASCII.
+v = "b".tr("^a", "é").tr("^a", "A")
+p v.tr_s("x", "z").ascii_only?, v.b.tr("x", "z").ascii_only?, v.b.tr_s("x", "z").ascii_only?
+p v.tr_s("A", "z").ascii_only?, "é".b.tr("^A", "z").ascii_only?, "x".b.tr("^A", "\xff".b).ascii_only?
+/A/ =~ v.b
+p $~.string.ascii_only?
+v.setbyte(0, 255)
+p v.valid_encoding?

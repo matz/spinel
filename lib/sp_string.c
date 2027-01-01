@@ -317,9 +317,9 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   int valid_nonascii = !a7 && sp_str_valid_nonascii(s);
   sp_String *r = sp_String_new_inline_len(s, len);
   r->ascii_name = ascii_name;
-  r->valid_nonascii = valid_nonascii;
   if (bin) { r->binary = 1; sp_fd_publish(r); }
   if (a7) sp_fd_mark_ascii7(r);
+  else r->valid_nonascii = valid_nonascii;
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;
 }

@@ -56,6 +56,7 @@ static const char *class_name(VALUE klass) {
     sp_RbVal v = sp_cext_rbval(klass);
     if (v.tag == SP_TAG_CLASS) {
         if (v.cls_id == SP_CLASS_BY_NAME) return v.v.s;
+        if (v.cls_id < 0 && sp_builtin_class_to_s(v.v.i)[0]) return sp_builtin_class_to_s(v.v.i);
         if (sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)v.v.i);
     }
     sp_raise_cls("TypeError", "exception class required");

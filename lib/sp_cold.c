@@ -9131,6 +9131,8 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
         sp_str_fd_publish_flags(h, 0);
       } else {
         sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
+        sp_String *owner = sp_str_encoding_owner(s);
+        if (owner) sp_str_set_valid_nonascii(owner, 0);
         sp_str_fe_mut_bump();
       }
       sp_str_lcache_drop_only(s);

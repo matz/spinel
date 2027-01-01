@@ -1375,6 +1375,27 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     va_end(ap);
     return argc;
 }
+VALUE rb_range_beg_len(VALUE range,long *begp,long *lenp,long len,int err) {
+    VALUE b,e;int excl;
+    if(!rb_range_values(range,&b,&e,&excl))return Qfalse;
+    long beg=NIL_P(b) ? 0 : NUM2LONG(b);
+    long end=NIL_P(e) ? -1 : NUM2LONG(e);
+    if(NIL_P(e))excl=0;
+    long origbeg=beg,origend=end;
+    if(beg<0) { beg+=len;if(beg<0)goto out_of_range; }
+    if(end<0)end+=len;
+    if(!excl)end++;
+    if(err==0 || err==2) {
+        if(beg>len)goto out_of_range;
+        if(end>len)end=len;
+    }
+    len=end-beg;if(len<0)len=0;
+    *begp=beg;*lenp=len;
+    return Qtrue;
+out_of_range:
+    if(err)rb_raise(rb_eRangeError,"%ld..%s%ld out of range",origbeg,excl?".":"",origend);
+    return Qnil;
+}
 int rb_type(VALUE value) {
     sp_RbVal v = sp_cext_rbval(value);
     if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cext_package_data_fn && sp_cext_package_data_fn(v.cls_id))
@@ -1622,6 +1643,12 @@ static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
     }
     return cext_str_new(bytes,len,to==&ascii8bit);
 }
+rb_encoding *rb_to_encoding(VALUE value) {
+    sp_RbVal r=sp_cext_rbval(value);
+    if(r.tag!=SP_TAG_ENCODING && !sp_rbval_string_bytes(r))
+        rb_raise(rb_eTypeError,"wrong argument type %s (expected Encoding)",rb_obj_classname(value));
+    return encoding_of(value);
+}
 VALUE rb_str_encode(VALUE value,VALUE to,int flags,VALUE options) { (void)flags;(void)options;return string_in_encoding(value,encoding_of(to)); }
 /* Export keeps the original String on a conversion error. Binary export
  * accepts the bytes as they stand, including non-ASCII text. */
@@ -1747,6 +1774,7 @@ static int new_str_binary(const char *bytes,long length,rb_encoding *encoding) {
 VALUE rb_enc_str_new(const char *bytes,long length,rb_encoding *encoding) {
     return cext_str_new(bytes,length,new_str_binary(bytes,length,encoding));
 }
+VALUE rb_enc_str_new_cstr(const char *bytes,rb_encoding *encoding) { return rb_enc_str_new(bytes,(long)strlen(bytes),encoding); }
 const char *rb_enc_name(rb_encoding *encoding) { return encoding->name; }
 int rb_enc_mbminlen(rb_encoding *encoding) { return encoding==&utf16le || encoding==&utf16be ? 2 : 1; }
 int rb_enc_mbmaxlen(rb_encoding *encoding) { return encoding==&utf8 || encoding==&utf16le || encoding==&utf16be ? 4 : 1; }
@@ -2718,6 +2746,10 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
 #endif
 
 #ifdef SP_CEXT
+/* The C method running now, for rb_call_super: its extension, slot and
+ * receiver (guarded by the extension lock, like the current block). */
+typedef struct CextCall { sp_cext_extension *ext; int slot; VALUE self; struct CextCall *outer; } CextCall;
+static CextCall *current_call;
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
     const int entry_roots = sp_gc_nroots;
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
@@ -2729,11 +2761,13 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     const int body_roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
     sp_Proc *saved = current_block;
+    CextCall call = {ext, slot, Qnil, current_call};
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
         sp_exc_disarm();
         sp_cext_current_block = saved;
+        current_call = call.outer;
         sp_cext_arena_restore(mark);
         sp_gc_nroots = entry_roots;
         sp_cext_unlock();
@@ -2761,6 +2795,7 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
         for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(args->data[i]);
     }
     VALUE recv = sp_cext_value(self), result = Qnil;
+    call.self = recv; current_call = &call;
     VALUE (*fn)(ANYARGS) = ext->functions[slot];
     if (arity == -1) result = ((VALUE (*)(int,VALUE *,VALUE))fn)(argc, argv, recv);
     else if (arity == -2) result = ((VALUE (*)(VALUE,VALUE))fn)(recv, sp_cext_value(sp_box_poly_array(args)));
@@ -2785,10 +2820,28 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     }
     sp_exc_disarm();
     sp_cext_current_block = saved;
+    current_call = call.outer;
     sp_RbVal value = sp_cext_rbval(result);
     sp_cext_arena_restore(mark);
     sp_gc_nroots = body_roots;
     sp_cext_unlock();
     return value;
+}
+/* super from a C method: the method of its name the extension defined on
+ * the nearest ancestor, which the compiler recorded beside the slot (a
+ * Ruby-defined super method is not reached from C) */
+VALUE rb_call_super(int argc,const VALUE *argv) {
+    CextCall *call=current_call;
+    if(!call)sp_raise_cls("RuntimeError","super called outside of method");
+    const int *super=call->ext->supers ? &call->ext->supers[2*call->slot] : NULL;
+    if(!super || super[0]<0)rb_raise(rb_eNotImpError,"rb_call_super of a method the extension did not define on an ancestor is not supported");
+    if(argc<0)rb_raise(rb_eArgError,"negative argument count");
+    const int roots=sp_gc_nroots;
+    sp_PolyArray *args=sp_PolyArray_new();
+    SP_GC_ROOT(args);
+    for(int i=0;i<argc;i++)sp_PolyArray_push(args,sp_cext_rbval(argv[i]));
+    sp_RbVal r=sp_cext_invoke(call->ext,super[0],super[1],sp_cext_rbval(call->self),args,current_block);
+    sp_gc_nroots=roots;
+    return sp_cext_value(r);
 }
 #endif

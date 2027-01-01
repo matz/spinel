@@ -191,4 +191,34 @@ static inline void st_free_table(st_table *t) {
     ruby_xfree(t->entries);
     ruby_xfree(t);
 }
+/* each live entry in insertion order, as CRuby's st_foreach visits them
+   (nokogiri frees a document's unlinked nodes so); the callback answers
+   ST_CONTINUE, ST_STOP or ST_DELETE */
+typedef int st_foreach_callback_func(st_data_t, st_data_t, st_data_t);
+static inline int st_foreach(st_table *t, st_foreach_callback_func *func, st_data_t arg) {
+    for (st_index_t i = 0; i < t->used; i++) {
+        struct sp_st_entry *e = &t->entries[i];
+        if (!e->live) continue;
+        int r = func(e->key, e->value, arg);
+        if (r == ST_STOP) break;
+        if (r == ST_DELETE && e->live) { e->live = 0; t->num_entries--; }
+    }
+    return 0;
+}
+/* CRuby's locale-independent ASCII comparisons */
+static inline int st_locale_insensitive_strncasecmp(const char *s1, const char *s2, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        int c1 = (unsigned char)s1[i], c2 = (unsigned char)s2[i];
+        if ('A' <= c1 && c1 <= 'Z') c1 += 'a' - 'A';
+        if ('A' <= c2 && c2 <= 'Z') c2 += 'a' - 'A';
+        if (c1 != c2) return c1 < c2 ? -1 : 1;
+        if (!c1) return 0;
+    }
+    return 0;
+}
+static inline int st_locale_insensitive_strcasecmp(const char *s1, const char *s2) {
+    return st_locale_insensitive_strncasecmp(s1, s2, (size_t)-1);
+}
+#define st_strcasecmp st_locale_insensitive_strcasecmp
+#define st_strncasecmp st_locale_insensitive_strncasecmp
 #endif

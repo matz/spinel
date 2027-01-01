@@ -2,8 +2,9 @@
 name = "racc"
 
 # Pre-installed spin package: ships with the compiler, versioned with it.
-# `require "racc/parser"` -- racc 1.8.1's runtime (lib/ vendored unchanged,
-# COPYING), with its C parser core racc/cparse compiled from source by the
+# `require "racc/parser"` -- racc 1.8.1's runtime (lib/ vendored, COPYING;
+# parser.rb takes the C runtime core alone, marked `# spinel:`), with its C
+# parser core racc/cparse compiled from source by the
 # C extension layer (#7210); Racc::Parser::Racc_Runtime_Type is "c".
 
 [cext.cparse]
@@ -11,3 +12,7 @@ init = "Init_cparse"
 require = "racc/cparse"
 sources = ["ext/cparse/cparse.c"]
 cflags = ["-DRACC_INFO_VERSION=1.8.1", "-DHAVE_RB_EXT_RACTOR_SAFE"]
+# A reduce (cparse's sends of two and three arguments by a computed name) is
+# one of the parser's _reduce_N methods, or _reduce_none: those sends reach
+# only them, not every method of the program
+computed_names = ["2:_reduce_*", "3:_reduce_*"]

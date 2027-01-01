@@ -231,6 +231,10 @@ endif
 ifneq ($(SQLITE3_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/sqlite3/test/%.rb,$(PKG_TESTS))
 endif
+# nokogiri's need its extension, built only where libxml2 2.13+ and libxslt are
+ifneq ($(LIBXML2_AVAILABLE),yes)
+PKG_TESTS := $(filter-out packages/nokogiri/test/%.rb,$(PKG_TESTS))
+endif
 ifneq ($(TEST_SKIP),)
 PKG_TESTS := $(filter-out $(TEST_SKIP),$(PKG_TESTS))
 endif

@@ -648,12 +648,6 @@ static int mms_no_name_raise(NodeTable *nt, int like) {
   nt_node_set_int(nt, no_id, "kernel_recv", 1);
   return no_id;
 }
-/* A builtin's method nm on obj, with arg (-1 for none), whatever the program defines */
-static int mms_builtin(NodeTable *nt, int obj, const char *nm, int arg) {
-  int k = fwd_new_call(nt, obj, nm, arg);
-  nt_mark_builtin_call(nt, k);
-  return k;
-}
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, def = s->def_node;
@@ -768,7 +762,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         comp_sym_intern(c, "");
         ev[en++] = none;
         nt_node_set_arr(nt, all, "elements", ev, en);
-        first = mms_builtin(nt, all, "[]", nt_new_int(nt, 0));
+        first = fwd_builtin_call(nt, all, "[]", nt_new_int(nt, 0));
       }
       nt_node_set_ref(nt, entry, "value", first);
     } else recv_nm = NULL;
@@ -837,8 +831,8 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int hold[5], nh = 0, whole = -1;
     if (packed) {
       hold[nh++] = mms_hold(c, nt, sp, "l", list, &whole);
-      hold[nh++] = mms_hold(c, nt, sp, "f", mms_builtin(nt, nt_clone_subtree(nt, whole), "[]", nt_new_int(nt, 0)), &name);
-      hold[nh++] = mms_hold(c, nt, sp, "a", mms_builtin(nt, nt_clone_subtree(nt, whole), "drop", nt_new_int(nt, 1)), &list);
+      hold[nh++] = mms_hold(c, nt, sp, "f", fwd_builtin_call(nt, nt_clone_subtree(nt, whole), "[]", nt_new_int(nt, 0)), &name);
+      hold[nh++] = mms_hold(c, nt, sp, "a", fwd_builtin_call(nt, nt_clone_subtree(nt, whole), "drop", nt_new_int(nt, 1)), &list);
     }
     int guarded = nt_kind(nt, name) != NK_SymbolNode;
     /* (a name that is neither, `super([n, 1][0], 1)` or `super((x; n), ...)`: evaluated once, ahead of the rest) */
@@ -886,7 +880,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
     raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
-    if (packed) raise = disp_choose(nt, mms_builtin(nt, whole, "empty?", -1), mms_no_name_raise(nt, sp), raise);
+    if (packed) raise = disp_choose(nt, fwd_builtin_call(nt, whole, "empty?", -1), mms_no_name_raise(nt, sp), raise);
     if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_pass_flag_set(nt, raise, NT_PF_MM_SUPER_RAISE);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
     int p = sp_par[i];

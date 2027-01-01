@@ -25,8 +25,8 @@
 #include <stdlib.h>
 #include <stdarg.h>   /* sp_sprintf */
 #include <unistd.h>
-#include <pwd.h>     /* getpwnam for File.expand_path("~user") */
 #include "sp_alloc.h"   /* sp_str_alloc / sp_str_set_len / sp_raise_cls */
+#include "sp_userdb.h"  /* sp_userdb_user for File.expand_path("~user") */
 #include "sp_array.h"   /* sp_StrArray for Dir.glob */
 #include "sp_hash.h"    /* sp_StrIntHash for Dir.glob(sort: false) */
 #include <dirent.h>
@@ -292,7 +292,7 @@ int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
    as CRuby expands it, with *rest at the path after the name; ArgumentError
    for a user it has not. NULL when p is not of that form ("~", "~/x", a
    name with no tilde). Windows has no passwd database: NULL there. */
-static const char *sp_file_tilde_home(const char *p, const char **rest) {
+static char *sp_file_tilde_home(const char *p, const char **rest) {
 #if defined(_WIN32)
   (void)p; (void)rest;
   return NULL;
@@ -303,10 +303,14 @@ static const char *sp_file_tilde_home(const char *p, const char **rest) {
   size_t m = n < sizeof user ? n : sizeof user - 1;
   memcpy(user, p + 1, m);
   user[m] = 0;
-  struct passwd *pw = getpwnam(user);
-  if (!pw) sp_raise_cls("ArgumentError", sp_sprintf("user %s doesn't exist", user));
+  struct passwd pw;
+  char *buf = sp_userdb_user(user, &pw);
+  if (!buf) sp_raise_cls("ArgumentError", sp_sprintf("user %s doesn't exist", user));
   *rest = p + 1 + n;
-  return pw->pw_dir;
+  char *home = strdup(pw.pw_dir ? pw.pw_dir : "");
+  free(buf);
+  if (!home) sp_oom_die();
+  return home;
 #endif
 }
 
@@ -391,7 +395,8 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
      allocated. */
   const char *parts[5] = { NULL, NULL, NULL, NULL, NULL };
   char *cwd = NULL;
-  const char *urest, *uhome = tilde ? sp_file_tilde_home(path, &urest) : NULL;
+  const char *urest;
+  char *uhome = tilde ? sp_file_tilde_home(path, &urest) : NULL;   /* (malloc'd; the base's below) */
   if (uhome) {   /* ~user */
     parts[0] = uhome; parts[1] = urest;
   }
@@ -407,9 +412,10 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   }
   else {
     if (base && base[0]) {
-      const char *brest, *bhome = tilde ? sp_file_tilde_home(base, &brest) : NULL;
-      if (bhome) {   /* ~user */
-        parts[0] = bhome; parts[1] = brest;
+      const char *brest;
+      if (tilde) uhome = sp_file_tilde_home(base, &brest);
+      if (uhome) {   /* ~user */
+        parts[0] = uhome; parts[1] = brest;
       }
       else if (tilde && base[0] == '~' && (base[1] == '\0' || base[1] == '/')) {
         parts[0] = home; parts[1] = base + 1;
@@ -434,6 +440,7 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   }
   char *raw = sp_file_path_cat(parts, 5);
   free(cwd);
+  free(uhome);
 
 #if defined(_WIN32)
   /* "/x" is the current drive's (or share's): Windows has no root above
@@ -5897,10 +5904,15 @@ sp_bool sp_dir_empty(const char *path) {SP_GC_ROOT_STR(path);
 }
 const char *sp_dir_home_user(const char *user) {SP_GC_ROOT_STR(user);
   if (!user || !*user) return sp_dir_home();
-  struct passwd *pw = getpwnam(user);
-  if (!pw || !pw->pw_dir)
+  struct passwd pw;
+  char *buf = sp_userdb_user(user, &pw);
+  if (!buf || !pw.pw_dir) {
+    free(buf);
     sp_raise_cls("ArgumentError", sp_sprintf("user %s doesn't exist", user));
-  return sp_str_dup_external(pw->pw_dir);
+  }
+  const char *home = sp_str_dup_external(pw.pw_dir);
+  free(buf);
+  return home;
 }
 sp_StrArray *sp_dir_children(const char *path) {SP_GC_ROOT_STR(path); return sp_dir_entries_impl(path, 1); }
 /* Dir.entries / Dir.children with an encoding: keyword, the form Find.find
@@ -9150,6 +9162,8 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
         sp_str_fd_publish_flags(h, 0);
       } else {
         sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
+        sp_String *owner = sp_str_encoding_owner(s);
+        if (owner) sp_str_set_valid_nonascii(owner, 0);
         sp_str_fe_mut_bump();
       }
       sp_str_lcache_drop_only(s);
@@ -9960,54 +9974,43 @@ sp_bool sp_argf_eof(void) { return !sp_argf_ensure(); }
    0 optcarrot uses; reach only sp_range.h + lib-visible sp_float_to_s/
    sp_str_inspect/sp_str_eq/sp_StrArray_from_string_range/sp_sprintf. ---- */
 
-/* Float range (1.0..3.0). Endpoints stay sp_float, so cover?/include?/begin/end
-   are exact. -HUGE_VAL / +HUGE_VAL are the beginless / endless sentinels. */
 /* A NaN bound compares with nothing, so CRuby refuses a range that has one
    and another bound to compare it with; a beginless or endless one is kept. */
 static void sp_frange_check(sp_float f, sp_float l, sp_int om) {
   if (!(om & SP_FRANGE_NO_BEGIN) && !(om & SP_FRANGE_NO_END) && (f != f || l != l))
     sp_raise_cls("ArgumentError", "bad value for range");
 }
-sp_FloatRange sp_frange_new(sp_float f, sp_float l, sp_int e) {
-  sp_frange_check(f, l, 0);
-  sp_FloatRange r; r.first = f; r.last = l; r.excl = e; r.omitted = 0; r.unfrozen = 0; return r;
-}
-/* Same, recording which bound was written as absent rather than infinite. */
 sp_FloatRange sp_frange_new_o(sp_float f, sp_float l, sp_int e, sp_int om) {
   sp_frange_check(f, l, om);
-  sp_FloatRange r; r.first = f; r.last = l; r.excl = e; r.omitted = om; r.unfrozen = 0; return r;
+  return (sp_FloatRange){ .first = f, .last = l, .excl = e, .omitted = om };
+}
+static sp_bool sp_frange_contains(sp_FloatRange r, sp_range_end_t x) {
+  if (x.flt && isnan(x.f)) return 0;
+  if (r.first != -HUGE_VAL && sp_range_end_order(x, sp_frange_lo(r)) < 0) return 0;
+  if (r.last == HUGE_VAL) return 1;
+  int c = sp_range_end_order(x, sp_frange_hi(r));
+  return r.excl ? c < 0 : c <= 0;
 }
 sp_bool sp_frange_cover(sp_FloatRange r, sp_float x) {
-  /* a NaN compares with no bound (Float#<=> answers nil), so CRuby's
-     cover? finds it in no Range, an endless or beginless one included;
-     both tests below are false for it and let it through */
-  if (isnan(x)) return 0;
-  if (r.first != -HUGE_VAL && x < r.first) return 0;
-  if (r.last != HUGE_VAL && (r.excl ? x >= r.last : x > r.last)) return 0;
-  return 1;
+  return sp_frange_contains(r, (sp_range_end_t){ .flt = 1, .f = x });
 }
-/* ...and an Integer x, compared with the bounds exactly (#7505): converted to
-   a double first, an Integer past 2^53 rounded onto a bound */
 sp_bool sp_frange_cover_i(sp_FloatRange r, sp_int x) {
-  if (r.first != -HUGE_VAL && sp_int_flt_cmp(x, r.first) < 0) return 0;
-  if (r.last != HUGE_VAL) {
-    int c = sp_int_flt_cmp(x, r.last);
-    if (r.excl ? c >= 0 : c > 0) return 0;
-  }
-  return 1;
+  return sp_frange_contains(r, (sp_range_end_t){ .i = x });
 }
 sp_bool sp_frange_eq(sp_FloatRange a, sp_FloatRange b) {
-  return a.first == b.first && a.last == b.last && a.excl == b.excl;
+  return a.excl == b.excl && !((a.omitted ^ b.omitted) & (SP_FRANGE_NO_BEGIN | SP_FRANGE_NO_END)) &&
+         sp_range_end_order(sp_frange_lo(a), sp_frange_lo(b)) == 0 &&
+         sp_range_end_order(sp_frange_hi(a), sp_frange_hi(b)) == 0;
 }
 const char *sp_frange_inspect(sp_FloatRange r) {
   /* an OMITTED bound prints as nothing; an explicit infinity prints itself */
   const char *lo = (r.omitted & SP_FRANGE_NO_BEGIN) ? ""
-                 : (r.omitted & SP_FRANGE_INT_BEGIN) ? sp_sprintf("%lld", (long long)r.first)
+                 : (r.omitted & SP_FRANGE_INT_BEGIN) ? sp_sprintf("%lld", (long long)r.int_first)
                  : sp_float_to_s(r.first);
   /* the begin's text is a new String the end's can collect */
   SP_GC_ROOT_STR(lo);
   const char *hi = (r.omitted & SP_FRANGE_NO_END) ? ""
-                 : (r.omitted & SP_FRANGE_INT_END) ? sp_sprintf("%lld", (long long)r.last)
+                 : (r.omitted & SP_FRANGE_INT_END) ? sp_sprintf("%lld", (long long)r.int_last)
                  : sp_float_to_s(r.last);
   SP_GC_ROOT_STR(hi);
   return sp_sprintf("%s%s%s", lo, r.excl ? "..." : "..", hi);
@@ -11006,6 +11009,19 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
   int caps[2];
   return sp_re_exec_ck(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
 }
+/* sub looks up a slice of the subject, keeping its seven-bit coderange.
+   gsub constructs each key from the matched bytes. A literal pattern
+   can serve as the key unless a byte translation left it with a
+   coderange different from the one the matched bytes would have. */
+static const char *sp_sub_hash_key(const char *str, const char *pat, size_t start, size_t len, int global) {
+  int keep = !global && sp_str_is_ascii7(str);
+  int tagged = pat && sp_str_is_ascii7(pat);
+  if (!sp_str_valid_nonascii(pat) &&
+      ((keep == tagged && (!pat || sp_str_is_binary(str) == sp_str_is_binary(pat))) ||
+       sp_bytes_all_ascii(str + start, len))) return pat;
+  if (keep) return sp_str_substr(str, (sp_int)start, (sp_int)len);
+  return sp_str_bin_like(str, (char *)sp_str_from_bytes(str + start, len));
+}
 /* Issue #910: sub(string, hash) -- literal-substring pattern
    with a hash replacement. Replaces only the first match. */
 const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrHash *h) {SP_GC_ROOT_STR(pat);SP_GC_ROOT(h);SP_GC_ROOT_STR(str);
@@ -11017,7 +11033,9 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
   sp_re_sub_matched = 1;
   size_t before = (size_t)(found - str);
   if (sp_re_track_last) sp_re_set_lit_match(str, (sp_int)before, (sp_int)(before + plen));
-  const char *rep = (h && sp_StrStrHash_has_key(h, pat)) ? sp_StrStrHash_get(h, pat) : &("\xff" "")[1];
+  const char *key = sp_sub_hash_key(str, pat, before, plen, 0);
+  SP_GC_ROOT_STR(key);
+  const char *rep = (h && sp_StrStrHash_has_key(h, key)) ? sp_StrStrHash_get(h, key) : &("\xff" "")[1];
   size_t rlen = sp_str_byte_len(rep);
   size_t rest = slen - before - plen;
   size_t total = before + rlen + rest;
@@ -11038,14 +11056,17 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   if (!pat) sp_re_nil_pattern();
   if (!str) return str;
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
-  const char *rep = (h && sp_StrStrHash_has_key(h, pat)) ? sp_StrStrHash_get(h, pat) : &("\xff" "")[1];
+  const char *first = plen ? sp_bytestr(str, slen, pat, plen) : str;
+  if (!first) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
+  const char *key = sp_sub_hash_key(str, pat, (size_t)(first - str), plen, 1);
+  SP_GC_ROOT_STR(key);
+  const char *rep = (h && sp_StrStrHash_has_key(h, key)) ? sp_StrStrHash_get(h, key) : &("\xff" "")[1];
   if (!rep) rep = &("\xff" "")[1];
   SP_GC_ROOT_STR(rep);
   size_t rlen = sp_str_byte_len(rep), n = 0;
   int bin = sp_str_is_binary(str);
   if (plen == 0) { for (size_t i = 0; i < slen; i++) if (bin || ((unsigned char)str[i] & 0xC0) != 0x80) n++; n++; }
-  else for (const char *q = sp_bytestr(str, slen, pat, plen); q; q = sp_bytestr(q + plen, slen - (size_t)(q + plen - str), pat, plen)) n++;
-  if (n == 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
+  else for (const char *q = first; q; q = sp_bytestr(q + plen, slen - (size_t)(q + plen - str), pat, plen)) n++;
   sp_re_sub_matched = 1;
   size_t total = slen + n * rlen - (plen ? n * plen : 0);
   char *out = sp_str_alloc_raw(total + 1);
@@ -12356,8 +12377,12 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   size_t mlen = (size_t)(caps[1] - caps[0]);
   /* a missing key answers the hash's DEFAULT, which is what Hash.new("?")
      exists for; hard-coding "" dropped it (#3824) */
-  const char *rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
-                       : re_gsub_str_hash_lookup(h, str + caps[0], mlen, str_bin);
+  const char *key = sp_sub_hash_key(str, NULL, (size_t)caps[0], mlen, 0);
+  SP_GC_ROOT_STR(key);
+  const char *rep;
+  if (key) rep = ph ? sp_PolyPolyHash_repl(ph, key) : h ? sp_StrStrHash_get(h, key) : NULL;
+  else rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
+                : re_gsub_str_hash_lookup(h, str + caps[0], mlen, str_bin);
   if (!rep) rep = &("\xff" "")[1];
   /* a value's to_s is a new String, held across the allocations below */
   SP_GC_ROOT_STR(rep);

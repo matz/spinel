@@ -622,12 +622,13 @@ static void emit_values_at_boxed(const char *an, const char *pe, const char *vg,
   int k = ++g_tmp;
   buf_printf(b, "{ sp_RbVal _v%d = %s; SP_GC_ROOT_RBVAL(_v%d); sp_RbVal _e%d = sp_poly_frange_ix(_v%d); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
                 " sp_Range _r%d = sp_range_ix(*(sp_Range *)_e%d.v.p); sp_int _n%d = sp_%sArray_length(_t%d);"
-                " sp_int _f%d = _r%d.first == INTPTR_MIN ? 0 : (_r%d.first < 0 ? _r%d.first + _n%d : _r%d.first);",
-             k, val, k, k, k, k, k, k, k, k, an, tr, k, k, k, k, k, k);
-  buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));"
-                " sp_int _l%d = _r%d.last == INTPTR_MAX ? _n%d - 1 : ((_r%d.last < 0 ? _r%d.last + _n%d : _r%d.last) - (_r%d.excl ? 1 : 0));",
-             k, k, k, k, k, k, k, k, k, k);
-  buf_printf(b, " for (sp_int _k%d = _f%d; _k%d <= _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
+                " sp_int _f%d, _l%d;",
+             k, val, k, k, k, k, k, k, k, k, an, tr, k, k);
+  buf_printf(b, " if (!sp_range_values_at_span(_r%d, _n%d, &_f%d, &_l%d))"
+                " sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));",
+             k, k, k, k, k);
+  buf_printf(b, " sp_ary_values_at_chk(sp_%sArray_length(_t%d), _f%d, _l%d);", an, to, k, k);
+  buf_printf(b, " for (sp_int _k%d = _f%d; _k%d < _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
                 " else %s(_t%d, sp_%sArray_%s(_t%d, sp_poly_arg_int_chk(_e%d))); } ",
              k, k, k, k, k, pe, to, an, vg, tr, k, pe, to, an, vg, tr, k);
 }
@@ -4742,15 +4743,11 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "{ sp_Range _t%d = ", traw); emit_expr(c, argv[a], b);
       buf_printf(b, "; sp_Range _t%d = sp_range_ix(_t%d)", trng, traw);
       buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tlen, an, tr);
-      buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
-                    " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
-                 tlo, trng, trng, trng, tlen, trng);
-      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
-                 tlo, traw);
-      buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
-                    " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
-                 thi, trng, tlen, trng, trng, tlen, trng, trng);
-      buf_printf(b, " for (sp_int _t%d = _t%d; _t%d <= _t%d; _t%d++)"
+      buf_printf(b, " sp_int _t%d, _t%d; if (!sp_range_values_at_span(_t%d, _t%d, &_t%d, &_t%d))"
+                    " sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
+                 tlo, thi, trng, tlen, tlo, thi, traw);
+      buf_printf(b, " sp_ary_values_at_chk(sp_%sArray_length(_t%d), _t%d, _t%d);", an, to, tlo, thi);
+      buf_printf(b, " for (sp_int _t%d = _t%d; _t%d < _t%d; _t%d++)"
                     " %s(_t%d, sp_%sArray_%s(_t%d, _t%d)); } ",
                  ti, tlo, ti, thi, ti, pe.p, to, an, vg, tr, ti);
     }
@@ -11923,7 +11920,8 @@ static void emit_struct_values_at(Compiler *c, ClassInfo *sc, int recv,
       int rl4 = nt_ref(nt, argv[a4], "left"), rr4 = nt_ref(nt, argv[a4], "right");
       if ((rl4 >= 0 && nt_kind(nt, rl4) != NK_IntegerNode) ||
           (rr4 >= 0 && nt_kind(nt, rr4) != NK_IntegerNode) ||
-          (rl4 >= 0 && nt_int(nt, rl4, "value", 0) + sc->nmembers < 0)) { ok4 = 0; break; }
+          (rl4 >= 0 && nt_int(nt, rl4, "value", 0) < -sc->nmembers) ||
+          (rr4 >= 0 && nt_int(nt, rr4, "value", 0) >= INTPTR_MAX)) { ok4 = 0; break; }
       long long lo4 = rl4 >= 0 && nt_kind(nt, rl4) == NK_IntegerNode
                         ? nt_int(nt, rl4, "value", 0) : 0;
       long long hi4 = rr4 >= 0 && nt_kind(nt, rr4) == NK_IntegerNode
@@ -12593,31 +12591,7 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* Is binding `nm` one of a one-argument native method bound twice, for a
-   Regexp pattern and for a String (StringScanner#scan), that answer alike?
-   The two in *re and *str: a boxed argument picks one at run time. */
-int native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const NativeMethod **str) {
-  const NativeMethod *mre = NULL, *mstr = NULL, *mn = &c->native_methods[nm];
-  for (int i = 0; i < c->n_native_methods; i++) {
-    const NativeMethod *m = &c->native_methods[i];
-    if (m->class_id != mn->class_id || m->kind != 0 || m->nargs != 1 ||
-        m->rest || !sp_streq(m->name, mn->name)) continue;
-    if (sp_streq(m->args[0], "regexp")) mre = m;
-    else if (sp_streq(m->args[0], "string")) mstr = m;
-  }
-  if (!mre || !mstr || (mn != mre && mn != mstr) || !sp_streq(mre->ret, mstr->ret) ||
-      sp_streq(mre->ret, "cstring") || sp_streq(mre->ret, "cbinstr")) return 0;
-  *re = mre; *str = mstr;
-  return 1;
-}
-
-/* Does such a method's argument node, of type t, go boxed: a value known only
-   at run time, or one that is neither a Regexp nor a String, whose #to_str or
-   TypeError the conversion gives (a literal nil or Boolean raises in
-   emit_native_method_call) */
-int native_pattern_boxes(Compiler *c, int node, TyKind t) {
-  return t != TY_REGEX && t != TY_STRING && t != TY_NIL && t != TY_BOOL && re_lit_index(c, node) < 0;
-}
+/* native_pattern_pair and native_pattern_boxes are defined in call_plan.c. */
 
 /* Such a method (native_pattern_pair) called with a boxed argument: the
    Regexp binding when the value is a Regexp at run time, else the String
@@ -14990,7 +14964,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       if (!sp_streq(name, rd[i][0])) continue;
       int mm = i == 6;
       if (mm ? repr_as_ty(c, id) != TY_POLY_ARRAY || !an_frange_minmax_poly(c, recv)
-             : repr_of(c, id).kind != RK_BOXED || !an_frange_may_int(c, recv)) break;
+             : repr_of(c, id).kind != RK_BOXED) break;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
       buf_printf(b, "; %s(_t%d); })", rd[i][1], tr);
       return 1;
@@ -15019,8 +14993,8 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       int as_int2 = repr_as_ty(c, id) == TY_INT;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
       /* an omitted end: #end is nil and #last the RangeError, as CRuby */
-      if (as_int2 && repr_opt_producer(c, id)) buf_printf(b, "; sp_oint_of((sp_int)_t%d.last); })", tr);
-      else if (as_int2) buf_printf(b, "; (sp_int)_t%d.last; })", tr);
+      if (as_int2 && repr_opt_producer(c, id)) buf_printf(b, "; sp_oint_of(_t%d.int_last); })", tr);
+      else if (as_int2) buf_printf(b, "; _t%d.int_last; })", tr);
       else {
         /* #end answers the endpoint with its nil (an endless range);
            #last the plain endpoint (an endless range raises) */
@@ -15042,8 +15016,8 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       buf_puts(b, "; ");
       /* an Integer end: its nil (an empty range) kept where the consumer takes the oint */
       if (as_int && repr_opt_producer(c, id))
-        buf_printf(b, "sp_ofloat _m%d = sp_frange_max_v(_t%d); _m%d.nil ? sp_oint_nil() : sp_oint_of((sp_int)_m%d.v); })", tr, tr, tr, tr);
-      else if (as_int) buf_printf(b, "(sp_int)sp_ofloat_arg(sp_frange_max_v(_t%d)); })", tr);
+        buf_printf(b, "sp_unbox_oint(sp_frange_max_box(_t%d)); })", tr);
+      else if (as_int) buf_printf(b, "sp_oint_arg(sp_unbox_oint(sp_frange_max_box(_t%d))); })", tr);
       else { oint_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_frange_max_v(_t%d)", tr); oint_close(c, id, b); buf_puts(b, "; })"); }
       return 1;
     }

@@ -345,8 +345,10 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define ALLOC(type) ((type *)ruby_xmalloc(sizeof(type)))
 #define ZALLOC_N(type,n) ((type *)ruby_xcalloc((size_t)(n),sizeof(type)))
 #define ZALLOC(type) ZALLOC_N(type,1)
-#define MEMCPY(to, from, type, n) memcpy((to), (from), sizeof(type) * (size_t)(n))
-#define MEMMOVE(to, from, type, n) memmove((to), (from), sizeof(type) * (size_t)(n))
+#define MEMZERO(p, type, n) memset((p), 0, sp_cext_memsize(sizeof(type), (n)))
+#define MEMCMP(a, b, type, n) memcmp((a), (b), sp_cext_memsize(sizeof(type), (n)))
+#define MEMCPY(to, from, type, n) memcpy((to), (from), sp_cext_memsize(sizeof(type), (n)))
+#define MEMMOVE(to, from, type, n) memmove((to), (from), sp_cext_memsize(sizeof(type), (n)))
 #define REALLOC_N(var,type,n) ((var)=(type *)ruby_xrealloc2((void *)(var),(size_t)(n),sizeof(type)))
 #define RB_ALLOC_N ALLOC_N
 #define RB_ALLOC ALLOC
@@ -487,6 +489,12 @@ typedef struct rb_data_type_struct {
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
 
+VALUE rb_data_object_wrap(VALUE, void *, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
+VALUE rb_data_object_zalloc(VALUE, size_t, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
+#define Data_Wrap_Struct(k,m,f,p) rb_data_object_wrap((k),(p),(RUBY_DATA_FUNC)(m),(RUBY_DATA_FUNC)(f))
+#define Data_Make_Struct(k,T,m,f,p) ({ VALUE _v=rb_data_object_zalloc((k),sizeof(T),(RUBY_DATA_FUNC)(m),(RUBY_DATA_FUNC)(f)); (p)=(T *)DATA_PTR(_v); _v; })
+#define Data_Get_Struct(v,T,p) ((p)=(T *)DATA_PTR(v))
+
 VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
 void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
 int rb_typeddata_is_kind_of(VALUE, const rb_data_type_t *);
@@ -588,6 +596,7 @@ VALUE rb_id2str(ID);
 VALUE rb_sym2str(VALUE);
 VALUE rb_sym_to_s(VALUE);
 int rb_proc_arity(VALUE);
+ID rb_frame_this_func(void);
 int rb_block_given_p(void);
 void rb_need_block(void);
 VALUE rb_block_proc(void);
@@ -620,6 +629,8 @@ VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
 void rb_hash_bulk_insert(long, const VALUE *, VALUE);
+typedef VALUE rb_hash_update_func(VALUE, VALUE, VALUE);
+VALUE rb_hash_update_by(VALUE, VALUE, rb_hash_update_func *);
 VALUE rb_ary_new_capa(long);
 #define rb_ary_new2 rb_ary_new_capa
 VALUE rb_ary_new_from_args(long, ...);
@@ -684,6 +695,21 @@ extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 extern VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_STANDARD_ERRORS(X) \
+    X(rb_eIndexError, "IndexError") \
+    X(rb_eKeyError, "KeyError") \
+    X(rb_eIOError, "IOError") \
+    X(rb_eNoMethodError, "NoMethodError") \
+    X(rb_eZeroDivError, "ZeroDivisionError") \
+    X(rb_eFloatDomainError, "FloatDomainError") \
+    X(rb_eThreadError, "ThreadError") \
+    X(rb_eEncodingError, "EncodingError") \
+    X(rb_eStopIteration, "StopIteration") \
+    X(rb_eRegexpError, "RegexpError") \
+    X(rb_eLocalJumpError, "LocalJumpError")
+#define SP_CEXT_DECLARE_ERROR(var, name) extern VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DECLARE_ERROR)
+#undef SP_CEXT_DECLARE_ERROR
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
 VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);
@@ -736,6 +762,11 @@ static inline int rb_long2int(long number) {
     if (number > INT_MAX) rb_raise(rb_eRangeError, "integer %ld too big to convert to 'int'", number);
     if (number < INT_MIN) rb_raise(rb_eRangeError, "integer %ld too small to convert to 'int'", number);
     return (int)number;
+}
+static inline size_t sp_cext_memsize(size_t size, size_t count) {
+    if (size && count > SIZE_MAX / size)
+        rb_raise(rb_eArgError, "malloc: possible integer overflow (%zu*%zu)", size, count);
+    return size * count;
 }
 
 /* APIs requiring CRuby's layout or VM are deliberately diagnosed at the

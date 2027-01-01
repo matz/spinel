@@ -18,6 +18,7 @@ int dsend_writer_has_class_mm(Compiler *c, int id, int recv);
 int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name);
 void dtb_mm_name(Compiler *c, int mi, const char *nm);
 int enum_name_alias_checks(Compiler *c);
+int fwd_builtin_call(NodeTable *nt, int obj, const char *nm, int arg);
 int fwd_nil_test(NodeTable *nt, int recv);
 int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
 int local_read_like_depth(NodeTable *nt, int like, const char *name, int depth);

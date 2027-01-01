@@ -33643,7 +33643,10 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss. One a class
          the boxed self may hold has on its own side is a call on self as written: a call so marked asks no class) */
       if (nt_vcall(nt, root)) {
-        if (!cls && rci == -2 && ie_class_answers_bare(c, root, nm, -1)) nt_set_vcall(nt, root, 0);
+        if (!cls && rci == -2 && ie_class_answers_bare(c, root, nm, -1)) {
+          nt_set_vcall(nt, root, 0);
+          nt_node_set_int(nt, root, "bare_miss", 1);   /* (still a NameError where the self answers none) */
+        }
         else nt_pass_flag_set(nt, root, NT_PF_RSELF_VCALL);
       }
       changed = 1;

@@ -26,3 +26,16 @@ begin
 rescue NameError => e
   puts e.class
 end
+
+# a name only another class's own side answers is as undefined
+class Closed
+  def self.tone = 1
+end
+def probe(o) = o.instance_eval { tone }
+def probed
+  yield
+rescue NameError => e
+  [e.class, e.message[0, 40]]
+end
+p probed { probe([1]) }, probed { probe("s") }
+p probed { ev([1]) { tone } }, probed { ev("s") { tone } }, ev(Closed) { tone }

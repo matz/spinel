@@ -11,3 +11,8 @@
 :top
 :main
 NameError
+[NameError, "undefined local variable or method 'tone"]
+[NameError, "undefined local variable or method 'tone"]
+[NameError, "undefined local variable or method 'tone"]
+[NameError, "undefined local variable or method 'tone"]
+1

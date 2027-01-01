@@ -66790,7 +66790,7 @@ int desugar_builtin_class_eval_body(Compiler *c) {
     if (!exec && an) continue;
     int body = nt_ref(nt, blk, "body"), prms = nt_ref(nt, blk, "parameters");
     if (body < 0 || sce_defines(nt, body) || bcb_declares(nt, body) || an_subtree_has_ivar(nt, body, 0) ||
-        an_subtree_has_ivar(nt, prms, 0)) continue;
+        (prms >= 0 && (sce_defines(nt, prms) || bcb_declares(nt, prms))) || an_subtree_has_ivar(nt, prms, 0)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
     if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
     nt_node_set_str(nt, id, "name", to);

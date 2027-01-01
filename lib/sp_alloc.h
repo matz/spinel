@@ -190,6 +190,7 @@ extern int sp_gc_disabled;             /* GC.disable: no collection but one the 
 int  sp_gc_set_disabled(int off);       /* GC.disable / GC.enable: was it disabled before? */
 void sp_stw_collect(void);   /* lib/sp_sched.c: stop-the-world collect (threaded) */
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_start(int full_mark);    /* GC.start(full_mark:): a full collection, or a minor one when 0 */
 void sp_gc_join_collection(void);   /* park for a collection another thread asked */
 
 /* SPINEL_ALLOC_REPORT counters (#1336): defined in sp_alloc.c. The `on` flag
@@ -527,8 +528,12 @@ static inline struct sp_String_s*sp_str_born_owner(const char*s){
 static inline struct sp_String_s *sp_str_encoding_owner(const char *s) {
   if (!s) return NULL;
   unsigned char mk = sp_str_marker_load(s);
-  return mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
-    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
+  if (mk == SP_STR_MARKER_PAYLOAD) return sp_str_fd_owner(s);
+  if (mk != SP_STR_MARKER_HEAP && mk != SP_STR_MARKER_HEAP_FROZEN && mk != SP_STR_MARKER_FROZEN) return NULL;
+  /* Retained bytes keep the tag, though a slot cannot adopt their handle. */
+  const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
+  struct sp_String_s *owner = (struct sp_String_s *)SP_STR_BORN_LINK(h);
+  return owner && (const char *)(owner + 1) == (const char *)h ? owner : NULL;
 }
 static inline int sp_str_ascii_name(const char *s) {
   struct sp_String_s *owner = sp_str_encoding_owner(s);
@@ -1655,6 +1660,7 @@ sp_RbVal sp_range_allocate(void);
 const char *sp_RangeSub_to_s(sp_RangeSub *r);
 const char *sp_RangeSub_inspect(sp_RangeSub *r);
 void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode);
+void sp_rangesub_set_frozen(sp_RangeSub *d, int fz);   /* a new copy's frozen state */
 sp_RbVal sp_box_orange(sp_ObjRange *r);
 sp_RbVal sp_orange_first(const sp_ObjRange *r);
 sp_RbVal sp_orange_last(const sp_ObjRange *r);

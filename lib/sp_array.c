@@ -800,7 +800,7 @@ sp_IntArray*sp_IntArray_uniq(sp_IntArray*a){SP_GC_ROOT(a);sp_IntArray*b=sp_IntAr
   if (SP_UNLIKELY(SP_MAY_NIL(a))) {for(sp_int i=0;i<a->len;i++){sp_oint o=sp_IntArray_oget(a,i);if(!ia_include_o(b,o))sp_IntArray_push_o(b,o);}return b;}
   for(sp_int i=0;i<a->len;i++){int found=0;for(sp_int j=0;j<b->len;j++){if(b->data[b->start+j]==a->data[a->start+i]){found=1;break;}}if(!found)sp_IntArray_push(b,a->data[a->start+i]);}
   return b;}
-sp_IntArray*sp_IntArray_intersect(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+sp_IntArray*sp_IntArray_intersect(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);if(!a)return r;if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   if (sp_setop_hashes(b->len, a->len)) {
     sp_iset in_b; sp_iset_init(&in_b, b->len);
     sp_iset_add_all(&in_b, b);
@@ -816,7 +816,7 @@ sp_IntArray*sp_IntArray_intersect(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {for(sp_int i=0;i<a->len;i++){sp_oint v=sp_IntArray_oget(a,i);if(ia_include_o(b,v)&&!ia_include_o(r,v))sp_IntArray_push_o(r,v);}return r;}
   for(sp_int i=0;i<a->len;i++){sp_int v=a->data[a->start+i];if(sp_IntArray_include(b,v)&&!sp_IntArray_include(r,v))sp_IntArray_push(r,v);}
   return r;}
-sp_bool sp_IntArray_intersect_p(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+sp_bool sp_IntArray_intersect_p(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); if (a->len==0||b->len==0)return 0;
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {
     sp_oint a0 = sp_IntArray_oget(a, 0), b0 = sp_IntArray_oget(b, 0);
     if (a0.nil == b0.nil && (a0.nil || a0.v == b0.v)) return 1;
@@ -839,7 +839,7 @@ sp_bool sp_IntArray_intersect_p(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC
   }
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {for(sp_int i=0;i<a->len;i++)if(ia_include_o(b,sp_IntArray_oget(a,i)))return 1;return 0;}
   for(sp_int i=0;i<a->len;i++)if(sp_IntArray_include(b,a->data[a->start+i]))return 1;return 0;}
-sp_IntArray*sp_IntArray_union(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);
+sp_IntArray*sp_IntArray_union(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {
     sp_iset seen; sp_iset_init(&seen, n);
@@ -1225,7 +1225,7 @@ static void sp_fset_add_all(sp_fset *t, sp_FloatArray *a) {
     for (sp_int i = 0; i < a->len; i++) sp_fset_add(t, d[i]);
   }
 }
-sp_FloatArray*sp_FloatArray_intersect(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+sp_FloatArray*sp_FloatArray_intersect(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);if(!a)return r;if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   if (sp_setop_hashes(b->len, a->len)) {
     sp_fset in_b; sp_fset_init(&in_b, b->len); sp_fset_add_all(&in_b, b);
     if (SP_UNLIKELY(SP_MAY_NIL(a))) {
@@ -1237,7 +1237,7 @@ sp_FloatArray*sp_FloatArray_intersect(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROO
     return r;
   }
   for(sp_int i=0;i<a->len;i++){sp_ofloat v=sp_FloatArray_oget(a,i);if(fa_include_o(b,v)&&!fa_include_o(r,v))sp_FloatArray_push_o(r,v);}return r;}
-sp_bool sp_FloatArray_intersect_p(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+sp_bool sp_FloatArray_intersect_p(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); if (a->len==0||b->len==0)return 0;
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {
     sp_ofloat a0 = sp_FloatArray_oget(a, 0), b0 = sp_FloatArray_oget(b, 0);
     if (a0.nil == b0.nil && (a0.nil || a0.v == b0.v)) return 1;
@@ -1258,7 +1258,7 @@ sp_bool sp_FloatArray_intersect_p(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a)
     return any;
   }
   for(sp_int i=0;i<a->len;i++)if(fa_include_o(b,sp_FloatArray_oget(a,i)))return 1;return 0;}
-sp_FloatArray*sp_FloatArray_union(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);
+sp_FloatArray*sp_FloatArray_union(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {
     sp_fset seen; sp_fset_init(&seen, n);
@@ -1556,14 +1556,22 @@ sp_StrArray*sp_StrArray_uniq(sp_StrArray*a){SP_GC_ROOT(a);sp_StrArray*b=sp_StrAr
     return b;
   }
   for(sp_int i=0;i<a->len;i++){int found=0;for(sp_int j=0;j<b->len;j++){if(b->data[j]==a->data[i]||(b->data[j]&&a->data[i]&&!sp_str_cmp_bytes(SP_SEB(b->data[j]),SP_SEB(a->data[i])))){found=1;break;}}if(!found)sp_StrArray_push_e(b,a->data[i]);}return b;}
+/* One part of a String array's join. `high` is set once the joined bytes are
+   known to have a high byte: US-ASCII after UTF-8 then needs no scan of them. */
+static inline int sp_join_step(int st, int *high, const char *acc, size_t acc_len, const char *part, size_t len, int mode) {
+  if (st == mode || (*high && st == SP_STR_UTF8 && mode == SP_STR_US_ASCII) || sp_bytes_all_ascii(part, len)) return st;
+  st = sp_str_enc_step(st, acc, acc_len, part, len, mode);
+  *high = 1;
+  return st;
+}
 /* byte_len for both the separator and each element: an embedded NUL is a byte
    of the string, and strlen stopped at it (the opportunistic NUL policy). Two-
-   pass exact-size sp_str_alloc with inline sp_str_enc_step_i. */
+   pass exact-size sp_str_alloc with sp_join_step. */
 const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (!a) return sp_str_empty;
   sp_int n = a->len;
-  if (n == 0) return sp_str_alloc(0);
+  if (n == 0) return sp_str_apply_encoding(sp_str_alloc(0), SP_STR_US_ASCII);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   size_t total = 0;
   if (sl > 0 && n > 1) {
@@ -1579,13 +1587,15 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
     }
   }
   char *r = sp_str_alloc(total);
-  int st = -1;
+  const char *first = SP_SEB(a->data[0]);
+  int st = first ? sp_str_encoding_mode_of(first) : SP_STR_US_ASCII;
   size_t off = 0;
-  int sb = sep ? sp_str_is_binary(sep) : 0;
+  int sb = sep ? sp_str_encoding_mode_of(sep) : 0;
+  int high = 0;
   for (sp_int i = 0; i < n; i++) {
     if (i > 0 && sl > 0) {
       memcpy(r + off, sep, sl);
-      st = sp_str_enc_step_i(st, r, off, sep, sl, sb);
+      st = sp_join_step(st, &high, r, off, sep, sl, sb);
       off += sl;
     }
     const char *e = SP_SEB(a->data[i]);
@@ -1593,13 +1603,12 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
       size_t el = sp_str_byte_len(e);
       if (el > 0) {
         memcpy(r + off, e, el);
-        st = sp_str_enc_step_i(st, r, off, e, el, sp_str_is_binary(e));
+        st = sp_join_step(st, &high, r, off, e, el, sp_str_encoding_mode_of(e));
         off += el;
       }
     }
   }
-  if (st == 1) sp_str_mark_binary(r);
-  return r;
+  return sp_join_result(r, total, st);
 }
 /* An element is rooted as one (SP_GC_ROOT): it is the handle,
    which SP_GC_ROOT_STR read as bytes and kept nothing of, so the handle
@@ -1607,7 +1616,7 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
 sp_bool sp_StrArray_include_e(sp_StrArray*a,sp_strelem v){SP_GC_ROOT(a);SP_GC_ROOT(v);if (SP_UNLIKELY(!a)) sp_nil_recv("include?");for(sp_int i=0;i<a->len;i++)if(sp_str_eq(SP_SEB(a->data[i]),SP_SEB(v)))return TRUE;return FALSE;}
 /* the same asked with bytes, which is not an element */
 sp_bool sp_StrArray_include(sp_StrArray*a,const char*v){SP_GC_ROOT(a);SP_GC_ROOT_STR(v);if (SP_UNLIKELY(!a)) sp_nil_recv("include?");for(sp_int i=0;i<a->len;i++)if(sp_str_eq(SP_SEB(a->data[i]),v))return TRUE;return FALSE;}
-sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();SP_GC_ROOT(r);if(!a)return r;if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   str_array_eql_ck(a, b);
   if (sp_setop_hashes(b->len, a->len)) {
     sp_sset in_b; sp_sset_init(&in_b, b->len, 1);
@@ -1617,7 +1626,7 @@ sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_
     return r;
   }
   for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(sp_StrArray_include_e(b,v)&&!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}return r;}
-sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); if (a->len==0||b->len==0)return 0;
   str_array_eql_ck(a, b);
   if (a->data[0] == b->data[0] || sp_str_eq(SP_SEB(a->data[0]), SP_SEB(b->data[0]))) return 1;
   sp_StrArray *small = a->len <= b->len ? a : b;
@@ -1630,7 +1639,7 @@ sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC
     return any;
   }
   for(sp_int i=0;i<a->len;i++)if(sp_StrArray_include_e(b,a->data[i]))return 1;return 0;}
-sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();
+sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");sp_StrArray*r=sp_StrArray_new();
   if (SP_UNLIKELY(sp_ext_sub_live)) { str_array_eql_ask(a, NULL); if (a) str_array_eql_ask(b, a); str_array_eql_ask(b, NULL); }
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {

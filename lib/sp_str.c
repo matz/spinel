@@ -305,21 +305,30 @@ void sp_str_enc_incompatible(int recv_bin) {
     ? "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
     : "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
 }
+void sp_str_enc_mismatch(int left, int right) {
+  static const char *const names[] = {"UTF-8", "BINARY (ASCII-8BIT)", "US-ASCII"};
+  sp_raise_cls("Encoding::CompatibilityError",
+               sp_sprintf("incompatible character encodings: %s and %s", names[left], names[right]));
+}
 /* One step of the encoding rule over an interpolation. `state` is the
    encoding so far, -1 while only
    US-ASCII parts (an Integer's to_s, nothing yet) have gone in, 0 UTF-8, 1
-   binary; `acc` holds the `acc_len` bytes already joined. A part in the same
+   binary, 2 explicit US-ASCII; `acc` holds the `acc_len` bytes already joined. A part in the same
    encoding, or an ASCII-only one, keeps it; one whose high bytes meet an
    ASCII-only run so far takes the run over. High bytes in two different
-   encodings are incompatible. */
-int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
-  if (state < 0) return part_len ? part_bin : -1;
-  if (part_bin == state || part_len == 0) return state;
+   encodings are incompatible, but UTF-8 beside US-ASCII is UTF-8 (a String
+   method may have dropped a US-ASCII name). */
+int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int mode) {
+  if (state < 0) return part_len ? mode : -1;
+  if (mode == state || part_len == 0) return state;
   for (size_t i = 0; i < part_len; i++)
     if ((unsigned char)part[i] >= 0x80) {
       for (size_t j = 0; j < acc_len; j++)
-        if ((unsigned char)acc[j] >= 0x80) sp_str_enc_incompatible(state);
-      return part_bin;
+        if ((unsigned char)acc[j] >= 0x80) {
+          if (state != SP_STR_BINARY && mode != SP_STR_BINARY) return SP_STR_UTF8;
+          sp_str_enc_mismatch(state, mode);
+        }
+      return mode;
     }
   return state;
 }

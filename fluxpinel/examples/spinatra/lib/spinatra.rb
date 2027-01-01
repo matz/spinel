@@ -90,6 +90,12 @@ module Spinatra
     def self.not_found(&block) = @@missing[self] = block
     def self.error(klass, &block) = @@errors[self][klass] = block
 
+    # the defs of the block become methods of the app, for each block of it
+    def self.helpers(&block)
+      class_eval(&block) if block
+      self
+    end
+
     def self.chain = @@chains[self]
     def self.own_routes = @@routes[self]
     def self.own_befores = @@befores[self]
@@ -113,7 +119,8 @@ module Spinatra
     def initialize(verb, path, query)
       @request_verb = verb
       @request_path = path
-      @params = {}
+      # the keys are Strings; params[:id] reads params["id"]
+      @params = Hash.new { |hash, key| key.is_a?(Symbol) ? hash[key.to_s] : nil }
       query.split("&").each do |pair|
         key, value = pair.split("=", 2)
         @params[key] = value.to_s unless key.nil? || key.empty?

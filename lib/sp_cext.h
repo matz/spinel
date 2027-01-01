@@ -4,7 +4,9 @@
 #include "sp_gc.h"
 #include "sp_alloc.h"
 #include "sp_proc.h"
+sp_RbVal sp_cext_backtrace(void);
 sp_RbVal sp_cext_object_class(sp_RbVal);
+VALUE sp_cext_range_field(sp_RbVal, int);
 int sp_cext_frozen(sp_RbVal);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);
@@ -27,6 +29,7 @@ sp_RbVal sp_cext_double_to_integer(double);
 enum { SP_CEXT_TO_INT_BUILTIN, SP_CEXT_TO_INT_SENT, SP_CEXT_TO_INT_NONE, SP_CEXT_TO_INT_REFUSED };
 extern int sp_cext_rational_to_int, sp_cext_complex_to_int;
 int sp_cext_type(sp_RbVal, int (*)(int));
+int sp_cext_hash_has_default_proc(sp_RbVal);
 sp_RbVal sp_cext_hash_get(sp_RbVal, sp_RbVal);
 int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
@@ -36,7 +39,7 @@ sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
 void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
 sp_int sp_cext_ary_len(sp_RbVal);
 sp_RbVal sp_cext_ary_get(sp_RbVal, sp_int);
-sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal, int *);
 sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
 sp_RbVal sp_cext_rational(sp_RbVal, sp_RbVal);
 double sp_cext_num2dbl(sp_RbVal);
@@ -48,6 +51,7 @@ int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
 const char *sp_cext_encoding_name(sp_RbVal);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
+sp_RbVal sp_cext_intern_string(const char *);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_widen_array(sp_RbVal);
 
@@ -61,6 +65,7 @@ typedef struct {
     VALUE *constants;
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
+    const char *const *function_names, *const *constant_names;   /* as recorded; NULL for an allocator, or for the whole list where none was recorded */
 } sp_cext_extension;
 void sp_cext_init(sp_cext_extension *);
 void sp_cext_lock(void);
@@ -86,8 +91,10 @@ extern void *(*sp_cext_class_alloc_fn)(int);
 const char *sp_cext_builtin_name(const char *);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern const char *(*sp_cext_mod_name_fn)(sp_Class);
+sp_RbVal sp_cext_class_lookup(const char *);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+extern sp_int (*sp_cext_builtin_id_fn)(const char *);
 extern int (*sp_cext_package_data_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */

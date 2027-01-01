@@ -8358,14 +8358,42 @@ static int ox_write_traced(Compiler *c, int w, int rv) {
   nt_node_set_ref(nt, w, "value", was);
   return tr;
 }
-/* May a class get a method `extend` in a way that is no def in it: an alias, a define_method, a module's def? Those
-   are in no class's table yet. */
+/* May a class or an object get a method `extend` in a way that is no def in the class: an alias, a define_method, a
+   module's def, a singleton def (`def x.extend`, in `class << x`, a define_singleton_method)? Those are in no class's
+   table yet. */
 static int ox_extend_given(Compiler *c) {
   const NodeTable *nt = c->nt;
+  const int *up = nt_parents(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, "extend")) continue;
+    int dr = nt_ref(nt, d, "receiver"), p = up[d];
+    if (dr >= 0 && nt_kind(nt, dr) != NK_SelfNode) return 1;
+    while (p >= 0 && nt_kind(nt, p) != NK_SingletonClassNode && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) p = up[p];
+    if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    int an = 0;
+    const int *av = nt_name_is(nt, call, SYM_DEFINE_SINGLETON_METHOD) ? nt_call_args(nt, call, &an) : NULL;
+    if (an > 0 && (!nt_is_str_or_sym_kind(nt_kind(nt, av[0])) || lit_name_is(nt, av[0], "extend"))) return 1;
+  }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) if (lit_name_is(nt, nt_ref(nt, a, "new_name"), "extend")) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, call) if (dyn_def_binds_name(nt, call, "extend")) return 1;
   for (int k = 0; k < c->nclasses; k++)
     if (comp_class_is_module(c, &c->classes[k]) && comp_method_in_class(c, k, "extend") >= 0) return 1;
+  return 0;
+}
+/* May write w of a `C.new.extend(M)` be seen before M's `extended` has returned, or after it raised? CRuby writes the
+   variable behind both: an instance variable or a constant any method reads, a local only a rescue or an ensure
+   around it. */
+static int ox_write_seen(const NodeTable *nt, int w) {
+  if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 1;
+  const int *up = nt_parents(nt);
+  for (int p = up[w]; p >= 0; p = up[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BeginNode || k == NK_RescueModifierNode) return 1;
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  }
   return 0;
 }
 /* `x = C.new.extend(M)`, and `x.extend(M)` where M has a `self.extended`: the extend stands on the variable, as
@@ -8397,7 +8425,7 @@ int desugar_object_extends(Compiler *c) {
     const int *up = nt_parents(nt);
     int base = nt->count, wr = -1, at = id, list = up[id], seq[5], n = 0, rd;
     if (fresh && list >= 0 && ox_read_type(nt_kind(nt, list)) && up[list] >= 0 &&
-        nt_kind(nt, up[list]) == NK_StatementsNode && ox_write_traced(c, list, rv)) {
+        nt_kind(nt, up[list]) == NK_StatementsNode && !(hook && ox_write_seen(nt, list)) && ox_write_traced(c, list, rv)) {
       wr = at = list;
       list = up[wr];
     }

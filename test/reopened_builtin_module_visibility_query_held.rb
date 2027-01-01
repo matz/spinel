@@ -20,3 +20,9 @@ end
 end
 [Hash, Array, Range, Table, Bag].each { |k| p [k, k.method_defined?(:min_by), k.private_method_defined?(:min_by)] }
 [String, Integer, Time, Hash].each { |k| p [k, k.public_method_defined?(:clamp), k.protected_method_defined?(:clamp)] }
+
+# Array has a map of its own ahead of the module; Complex undefines clamp
+module Enumerable; private :map; end
+class Row < Array; include Enumerable; end
+%i[map min_by max_by].each { |name| p [name, Row.method_defined?(name), Row.private_method_defined?(name)] }
+[Complex, Rational].each { |k| p [k, k.method_defined?(:clamp), k.protected_method_defined?(:clamp)] }

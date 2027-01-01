@@ -15,3 +15,8 @@
 [Integer, false, true]
 [Time, false, true]
 [Hash, false, false]
+[:map, true, false]
+[:min_by, false, true]
+[:max_by, true, false]
+[Complex, false, false]
+[Rational, true, true]

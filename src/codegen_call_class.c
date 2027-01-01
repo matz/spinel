@@ -10186,8 +10186,9 @@ static void emit_md_rows(const MdRows *r, char **names, const int *order, int nn
               "  }\n"
               "  return -1;\n}\n");
 }
-/* Does an ancestor of root nearer than `to` have m in the runtime's table? It
-   decides then, and a farther reopened row must not answer. */
+/* Does an ancestor of root nearer than `to` have m in the runtime's table, or
+   undefine it (Complex's clamp)? It decides then, and a farther reopened row
+   must not answer. */
 static int refl_md_nearer_defines(const char *root, const char *to, const char *m) {
   size_t l;
   for (const char *p = core_class_ancestors(root), *nx; p && p != to; p = nx) {
@@ -10196,7 +10197,7 @@ static int refl_md_nearer_defines(const char *root, const char *to, const char *
     if (l >= sizeof name) continue;
     memcpy(name, p, l);
     name[l] = 0;
-    if (core_method_vis(name, m, 0, NULL) > 0) return 1;
+    if (core_method_vis(name, m, 0, NULL) > 0 || core_method_undefined(name, m)) return 1;
   }
   return 0;
 }
@@ -10204,7 +10205,7 @@ static int refl_md_nearer_defines(const char *root, const char *to, const char *
    of a builtin see undef_method, visibility words, prepends and defs on
    reopened ancestors before falling back to the static core method table.
    With sure, none for a name a word or an undef of which a throw or a
-   condition may skip. */
+   condition may skip (2: only those of Comparable and Enumerable). */
 static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, int sure, const ReflNames *asked, int only,
                                     const int *callers, int ncallers, Buf *rows) {
   int nrows = 0;
@@ -10228,7 +10229,7 @@ static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, int su
           if ((only && !refl_names_has(asked, qm)) || refl_names_has(&seen, qm)) continue;
           if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ac, qm)) continue;
           if (refl_md_nearer_defines(root, p, qm)) continue;
-          if (sure && !elab_body_words_sure(c, ac, qm)) continue;
+          if ((sure == 1 || (sure && comp_class_is_module(c, &c->classes[ac]))) && !elab_body_words_sure(c, ac, qm)) continue;
           CplanCells cs;
           if (cplan_guarded_presence(c, ac, qm, 0, &cs)) {
             buf_puts(rows, "      if (inherit && !strcmp(name, \"");
@@ -10470,8 +10471,11 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     /* (a builtin module the class or one above it includes: its methods, by the runtime's table, past the program's
        own and Kernel's rows, for a name the run time gives) */
     static const char *const refl_bmods[] = { "Comparable", "Enumerable", NULL };
+    const char *root = refl_builtin_root(c, k), *ranc = root && *root ? core_class_ancestors(root) : NULL;
     for (int q = 0; refl_bmods[q]; q++) {
       int inc = 0;
+      /* (one the builtin root includes already stays behind the root: Array's own map, below) */
+      if (ranc && core_ancestry_contains(ranc, refl_bmods[q])) continue;
       for (int u = k, n = 0; !inc && u >= 0 && u < c->nclasses && n < c->nclasses; u = c->classes[u].parent, n++) {
         inc = q == 0 ? comp_comparable_reaches(c, u) : comp_enum_reaches(c, u);
         if (u == c->classes[u].parent) break;
@@ -10484,9 +10488,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     /* Inherited builtin methods below Object follow the program's own
        rows. Leave methods reached through Object to the shared tail. */
-    const char *root = refl_builtin_root(c, k);
     if (root && *root && !sp_streq(root, "Object") && core_class_ancestors(root)) {
-      nrows += refl_md_builtin_anc_rows(c, k, root, 0, &asked, only, callers, ncallers, &rows);
+      nrows += refl_md_builtin_anc_rows(c, k, root, 2, &asked, only, callers, ncallers, &rows);
       int needed = !only;
       for (int j = 0; j < asked.n && !needed; j++)
         needed = core_method_vis(root, asked.v[j], 1, NULL) > 0;

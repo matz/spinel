@@ -2929,7 +2929,7 @@ static int load_cands_cmp(const void *x, const void *y) {
 }
 void nt_swap_nodes(NodeTable *nt, int a, int b) {
   if (a < 0 || b < 0 || a >= nt->count || b >= nt->count || a == b) return;
-  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) nt->lvw_low_ver++;
+  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) { nt->lvw_low_ver++; nt->lvw_ver++; }
   if (nt->par) par_trade(nt, a, b);
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];
@@ -2992,7 +2992,20 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   if (a < nt->elab_mark || b < nt->elab_mark) { nt->elab_ver++; nt->elab_touched = 1; }
   else { nt_elab_touch(nt, a); nt_elab_touch(nt, b); }
   nt_sof_touch(nt, a); nt_sof_touch(nt, b);
-  nki_drop(nt);   /* the kind index lists ids by kind: rebuild it */
+  /* The kind index lists ids by kind: the two numbers exchanged kinds, which
+     is noted as two retypes (nki_retyped) for the index to move at its next
+     question. Dropping the index here had a pass that moves a call into a
+     fresh node per site (fwd_move_call) rebuild it, a walk of every node of
+     the program, once per site. The counters a drop moves still move: a
+     swap renumbers, which the caches keyed on them rebuild for; the index
+     of local writes moves for a swap of a write (above), the only swap
+     that renumbers what it lists. */
+  nt->kind_retype_ver++; nt->kind_drop_ver++;
+  nt->const_ver++; nt->lit_str_ver++;
+  if (nt->nodes[a].kind != nt->nodes[b].kind) {
+    nki_retyped(nt, a, (NodeKind)nt->nodes[b].kind);
+    nki_retyped(nt, b, (NodeKind)nt->nodes[a].kind);
+  }
 }
 
 /* Return the ids of nodes of kind `k` (ascending), writing the count to *count.

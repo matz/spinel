@@ -23936,7 +23936,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) { return bare_arm_
    are settled) */
 typedef struct BareMemo { int id, self; BareArm arm; } BareMemo;
 #define BARE_TREE_MEMO 4096
-struct BareTreeMemo { int id, self; unsigned gen; BareArm arm; };
+struct BareTreeMemo { int id, self; unsigned gen; BareArm arm; int ndep, dep[IMEMO_DEPS_MAX]; };
 /* See call_plan.h. */
 BareArm cplan_bare_arm(Compiler *c, int id, int self) {
   BareArm a = cplan_bare_lookup(c, id, self);
@@ -23971,8 +23971,17 @@ BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
     if (!c->bare_tree_memo && !(c->bare_tree_memo = sp_xcalloc(BARE_TREE_MEMO, sizeof *c->bare_tree_memo)))
       return bare_arm_lookup(c, id, self);
     struct BareTreeMemo *t = &c->bare_tree_memo[(((unsigned)id * 2654435761u) ^ ((unsigned)self * 40503u)) & (BARE_TREE_MEMO - 1)];
-    if (t->gen != gen || t->id != id || t->self != self) *t = (struct BareTreeMemo){ id, self, gen, bare_arm_lookup(c, id, self) };
-    return t->arm;
+    if (t->gen == gen && t->id == id && t->self == self) {
+      if (imemo_dep_on) imemo_deps_join(t->dep, t->ndep);
+      return t->arm;
+    }
+    /* (put together beside the slot: the lookup may ask another that takes it) */
+    struct BareTreeMemo n = { .id = id, .self = self, .gen = gen };
+    int rec = imemo_sub_open();
+    n.arm = bare_arm_lookup(c, id, self);
+    n.ndep = imemo_sub_close(rec, n.dep);
+    *t = n;
+    return n.arm;
   }
   BareMemo *m = c->bare_memo;
   unsigned cap = c->bare_memo_cap;

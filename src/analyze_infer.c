@@ -394,6 +394,15 @@ void imemo_deps_join(const int *dep, int n) {
   ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
   if (n < 0) up->n = -1; else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
 }
+/* See compiler.h. */
+int imemo_pool_keep(ImemoDepPool *p, const int *dep, int n) {
+  int at = p->n;
+  if (n <= 0) return at;
+  SP_VEC_ENSURE(p->v, p->cap, at + n, 256);
+  memcpy(p->v + at, dep, sizeof *dep * (size_t)n);
+  p->n += n;
+  return at;
+}
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {
   if (g_imemo_rec_n <= 0) return;

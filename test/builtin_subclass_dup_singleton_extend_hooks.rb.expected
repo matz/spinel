@@ -1,0 +1,6 @@
+[:m1, :m1, :m1, :m1, :m2, :m2]
+[true, :m1, false, :m2]
+[nil, nil, nil]
+[:m1, :m1, :m2, :m2, :m2, :m2, :m3, :m3, nil]
+[:mc, [1, 2], :mc, :mc, :m2, [1, 2], nil, [1, 2]]
+[:mc, 7, :mc, :mc, :m2, 7, nil, 7]

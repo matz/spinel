@@ -200,6 +200,17 @@ cruby_oracle('symbol_ids')
 cruby_oracle('kernelref')
 cruby_oracle('idname')
 cruby_oracle('opids')
+# A to_int changed in a form the compiler does not follow is refused where a conversion runs
+cruby_oracle('intconv') do |tmp, archive|
+  file = File.join(tmp, 'refused.rb')
+  File.write(file, "require_relative 'intconv'\nclass Rational; def forty = 40; alias to_int forty; end\n" \
+                   "begin; IntConv.convert(7r/2); rescue NotImplementedError => e; puts e.message; end\n" \
+                   "begin; IntConv.check(7r/2); rescue NotImplementedError => e; puts e.message; end\n")
+  command(File.join(ROOT, 'bin/spinel'), file, '--link', archive, '-o', File.join(tmp, 'refused'))
+  want = "converting a Rational is supported only where the program's to_int is a def in the class's body\n" * 2
+  raise "rb_to_int by an alias: #{want}" unless command(File.join(tmp, 'refused')) == want
+end
+cruby_oracle('intconv', program: 'intconv_undef')
 cruby_oracle('encoding_indexes')
 cruby_oracle('rbint')
 cruby_oracle('convenc')
@@ -223,8 +234,11 @@ cruby_oracle('argcheck')
 cruby_oracle('getkw')
 cruby_oracle('calleach')
 cruby_oracle('warnio')
+cruby_oracle('waitfd')
 cruby_oracle('yieldhash')
 cruby_oracle('formats')
+cruby_oracle('strformat')
+cruby_oracle('strformat_args')
 cruby_oracle('yields')
 cruby_oracle('categories') do |tmp, _|
   _, warnings, status = Open3.capture3(File.join(tmp, 'program'))
@@ -330,6 +344,7 @@ end
 cruby_oracle('integer_conversions', program: 'numeric_subclass_to_int')
 cruby_oracle('integer_conversions', program: 'numeric_undef_to_int')
 cruby_oracle('string_constants')
+cruby_oracle('safeval')
 cruby_oracle('strappend')
 cruby_oracle('rangec')
 cruby_oracle('constid')

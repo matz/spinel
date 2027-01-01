@@ -1,0 +1,52 @@
+-- accept_loop
+Socket 127.0.0.1 to one of them
+Socket 127.0.0.1 to one of them
+Socket 127.0.0.1 stop
+:left
+[false, false]
+no sockets: ArgumentError: no sockets
+-- tcp_server_sockets, with a block
+[Array, Socket, false]
+[true]
+raising: ArgumentError: out
+[true]
+-- tcp_server_loop
+tsrif
+pots
+4
+Errno::ECONNREFUSED
+-- unix_server_socket
+Socket
+true
+true
+[false, true]
+false
+Errno::EADDRINUSE
+-- unix_server_loop
+true hello
+:left
+false
+-- accept_loop on a TCPServer and a UNIXServer
+TCPSocket
+nil
+UNIXSocket
+nil
+-- udp_server_sockets
+[[Socket, "127.0.0.1", false]]
+1
+true
+true
+Errno::EADDRINUSE
+-- udp_server_loop_on
+message 0 from 127.0.0.1 to 127.0.0.1
+#<Socket::UDPSource: 127.0.0.1:PORT to 127.0.0.1:PORT>
+re: message 0
+message 1 from 127.0.0.1 to 127.0.0.1
+#<Socket::UDPSource: 127.0.0.1:PORT to 127.0.0.1:PORT>
+re: message 1
+Socket::UDPSource
+-- udp_server_recv
+[["alone", true]]
+-- udp_server_loop
+"AGAIN"
+"again"

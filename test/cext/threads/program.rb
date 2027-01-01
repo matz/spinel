@@ -36,3 +36,14 @@ threads = nil
 GC.start
 raise 'TypedData callbacks did not run' unless CxlSample.gc_callbacks
 puts total
+
+reader, writer = IO.pipe
+worker = Thread.new do
+  CxlSample.unlocked
+  writer.write("x")
+  writer.flush
+end
+raise "descriptor wait timed out" unless CxlSample.wait_readable(reader.fileno)
+worker.join
+reader.close
+writer.close

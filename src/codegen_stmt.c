@@ -18157,8 +18157,8 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
 }
-/* The condition, in singleton method s, that the statement making it has not run on self, the C expression (nor on what self is a #dup
-   of): the class id says it, or the bits of the statements that define the name. */
+/* The condition, in singleton method s, that the statement making it has not run on self (or that self is a #dup whose
+   cls_id was restored to the visible class): the class id says it, or the bits of the statements that define the name. */
 /* Does the head of singleton method s's body test whether s has run (sg_guard_params), with a method of its class's or
    Kernel's or Struct's to run until then? */
 int sg_body_guards(Compiler *c, const Scope *s) {

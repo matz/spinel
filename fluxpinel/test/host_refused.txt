@@ -45,6 +45,7 @@ kernel_drops_block
 kernel_function_replaced
 kernel_receiver_frame
 kernel_require_alias
+match_data_copy
 method_defined_visibility
 method_name
 missing_method_block

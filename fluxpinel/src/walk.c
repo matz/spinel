@@ -3456,14 +3456,15 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   int tsub = fx_timesub_of(f->self) != NULL;
   /* (initialize_copy of a Time is Time's own, so not that of a plain one) */
   const int ptime = fx_is_plain_time(f->self) && strcmp(name, "initialize_copy");
-  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub || ptime) &&
+  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || fx_is_md(f->self) || tsub ||
+       ptime) &&
       (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
     /* one argument, and for initialize_clone the keywords of clone after it */
     int ckw = argc == 2 && !strcmp(name, "initialize_clone") && fx_is_hash(argv[1]) && argv[1].v.p == L.kwhash;
     if (argc != 1 && !ckw) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
     if (ckw) fx_clone_kwargs(argv[1]);
     /* initialize_dup and initialize_clone of Object call initialize_copy */
-    /* (the copy of an Array, a Hash or a String ends in its builtin initialize_copy, which replaces the contents) */
+    /* (the copy of an Array, a Hash, a String or a MatchData ends in its builtin initialize_copy, which replaces the contents) */
     if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub && !ptime) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
                             ((tsub || ptime) && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
       fx_send(f->self, "initialize_copy", 1, argv);

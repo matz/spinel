@@ -3791,8 +3791,9 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
 static int dsm_answers_below(Compiler *c, const char *leaf, int cls) {
   const NodeTable *nt = c->nt;
   const char *cl = dsm_leaf(c->classes[cls].name);
+  if (dsm_names_related(c, leaf, cls, 1)) return 1;
   for (int i = 0; leaf && i < 16; i++) {
-    if (dsm_names_related(c, leaf, cls, 1) || (cl && sp_streq(leaf, cl))) return 1;
+    if (cl && sp_streq(leaf, cl)) return 1;
     const char *up = NULL;
     NT_FOREACH_KIND(nt, NK_ClassNode, k) {
       int sup = nt_ref(nt, k, "superclass");
@@ -3805,6 +3806,12 @@ static int dsm_answers_below(Compiler *c, const char *leaf, int cls) {
     leaf = up;
   }
   return 0;
+}
+/* Does the `class << self` at h stand in a method's body, where it opens an object's singleton? One in a class body
+   opens the class's. */
+static int dsm_singleton_in_def(const NodeTable *nt, const int *par, int h) {
+  while (h >= 0 && nt_kind(nt, h) != NK_DefNode) h = par[h];
+  return h >= 0;
 }
 /* Is the def, alias or definer call n, by the class it stands in or is sent to, one that gives its method to an
    instance of cls or of a class below it, as the self of a method of cls is: in cls or a class up or down its chain, or
@@ -3824,7 +3831,7 @@ static int dsm_made_for_instance(Compiler *c, int n, int cls) {
     int h = par[n];
     while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode &&
            nt_kind(nt, h) != NK_DefNode && nt_kind(nt, h) != NK_BlockNode) h = par[h];
-    if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) return 0;
+    if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) return dsm_singleton_in_def(nt, par, h);
     if (h < 0 || (nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode)) return 1;
     leaf = dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
     mod = nt_kind(nt, h) == NK_ModuleNode;
@@ -3844,8 +3851,10 @@ static int dsm_made_for_instance(Compiler *c, int n, int cls) {
       if (!nt_is_const_ref_kind(nt_kind(nt, to)) || dsm_answers_below(c, dsm_leaf(const_key_at(c, to)), cls)) return 1;
       continue;
     }
-    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_DefNode) h = par[h];
-    if (h < 0 || nt_kind(nt, h) == NK_DefNode) return 1;
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode &&
+           nt_kind(nt, h) != NK_DefNode) h = par[h];
+    if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode && !dsm_singleton_in_def(nt, par, h)) continue;
+    if (h < 0 || nt_kind(nt, h) == NK_DefNode || nt_kind(nt, h) == NK_SingletonClassNode) return 1;
     if (nt_kind(nt, h) == NK_ClassNode && dsm_answers_below(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls)) return 1;
   }
   return 0;

@@ -814,6 +814,10 @@ int repr_has_opt(const Compiler *c, int node) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_opt_kind(c, node) != TY_UNKNOWN);
 }
 
+int repr_has_nil_sentinel(const Compiler *c, int node, TyKind t) {
+  return ty_is_int_or_float(t) ? repr_has_opt(c, node) : t == TY_SYMBOL && repr_of(c, node).may_nil;
+}
+
 int repr_opt_producer(const Compiler *c, int node) {
   if (node < 0) return 0;
   if (nt_kind(c->nt, node) == NK_NilNode) return 1;

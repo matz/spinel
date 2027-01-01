@@ -30,6 +30,8 @@ module CextRecord
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
             __chkstk_darwin in6addr_any in6addr_loopback].freeze
+  # nm's letters for a defined object: .data, .rodata, .bss, their small sections, common, a weak object
+  DATA_TYPES = %w[D R B G S C V].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # Optimizers substitute these for operations such as memcmp and memset.
   # Leave platform-specific names available to extension libraries elsewhere.
@@ -101,6 +103,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
+               rb_obj_dup rb_obj_clone
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_str_to_str rb_String
                rb_to_symbol
@@ -138,6 +141,7 @@ module CextRecord
     rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ary_plus rb_ary_concat rb_ary_replace
     rb_ary_each rb_ary_includes
+    rb_ary_reverse rb_ary_sort rb_ary_sort_bang
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
     rb_check_arity rb_need_block
@@ -160,6 +164,8 @@ module CextRecord
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_buf_cat rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
     rb_during_gc
     rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset rb_fd_max
+    rb_external_str_new rb_external_str_new_cstr rb_external_str_new_with_enc rb_filesystem_str_new rb_filesystem_str_new_cstr
+    rb_locale_str_new rb_locale_str_new_cstr
     rb_enc_mbminlen
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
@@ -184,8 +190,10 @@ module CextRecord
     rb_long2int
     rb_make_backtrace
     rb_name_error
+    rb_nogvl
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
+    rb_obj_dup rb_obj_clone
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
     rb_check_frozen rb_error_frozen_object rb_error_frozen rb_io_taint_check
     rb_obj_is_instance_of rb_obj_is_proc
@@ -203,6 +211,7 @@ module CextRecord
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
+    rb_struct_alloc
     rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
@@ -225,6 +234,7 @@ module CextRecord
     ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert sp_cext_convert_must
     sp_cext_coderange_clean_p
     sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
+    sp_cext_data_slot
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
     sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
@@ -266,7 +276,7 @@ module CextRecord
 
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
-    names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
+    names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; interned = false; spread = false
     paths = []; host_open = []
     constructors = []
     tokens.each_with_index do |t, i|
@@ -291,6 +301,11 @@ module CextRecord
         constructors << count
       when "rb_intern", "rb_intern2"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_intern2" ? 2 : 1)
+        # An ID made of a name the C code has at run time is a computed one, as SYM2ID's is.
+        unless !args[0].empty? && args[0].all? { |a| a.start_with?('"') } && (t == "rb_intern" || args[1].length == 1 && args[1][0] =~ /\A[0-9]+\z/)
+          computed = true; interned = true
+          next
+        end
         value = c_string(args[0], t)
         if t == "rb_intern2"
           size = args[1]
@@ -331,6 +346,10 @@ module CextRecord
       when "rb_Float"
         names.concat(%w[respond_to? to_f])
         arities.concat([0, 2])
+      when "rb_obj_dup", "rb_obj_clone"
+        # The compiler retains initialize_dup and initialize_clone for these sends.
+        names << (t == "rb_obj_dup" ? "dup" : "clone")
+        arities << 0
       when "rb_apply"
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
@@ -378,9 +397,102 @@ module CextRecord
     end
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
-      "operator_ids" => (true if tokens.any? { |token| operator_id(token) }),
+      "computed_interns" => (true if interned), "operator_ids" => (true if tokens.any? { |token| operator_id(token) }),
       "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?),
       "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
+  end
+
+  # Is the expression a literal name's ID, rb_intern("@x") or rb_intern2("@x", 2), as scan reads one?
+  def literal_id?(tokens)
+    tokens = tokens[1...-1] while tokens[0] == "(" && arguments(tokens, 1) == [[tokens[1...-1]], tokens.length - 1]
+    return false unless %w[rb_intern rb_intern2].include?(tokens[0]) && tokens[1] == "("
+    args, close = arguments(tokens, 2)
+    close == tokens.length - 1 && args.length == (tokens[0] == "rb_intern2" ? 2 : 1) && !args[0].empty? &&
+      args[0].all? { |a| a.start_with?('"') } &&
+      (args.length == 1 || args[1].length == 1 && args[1][0].match?(/\A[0-9]+\z/))
+  end
+
+  # The variable tokens[..last] ends with, `id`, `s->id` or either in parentheses (RUBY_CONST_ID's `(id) = `,
+  # `ID (id) = `), past a declaration's attributes (`ID id __attribute__((unused)) = `), or nil. Any other target in
+  # parentheses (`_Generic(0, int: id, default: n) = `) may be each variable it names: these go to open
+  def assigned_name(tokens, last, open)
+    while last > 0 && tokens[last] == ")"
+      first = last; depth = 0
+      last.downto(0) do |i|
+        depth += {")" => 1, "(" => -1}.fetch(tokens[i], 0)
+        first = i
+        break if depth == 0
+      end
+      unless first > 0 && %w[__attribute__ __attribute __asm__ __asm asm].include?(tokens[first-1])
+        inner = tokens[first..last].reject { |t| ["(", ")"].include?(t) }
+        return inner.last if inner.length.odd? && inner.each_with_index.all? { |t, i| i.odd? ? t == "." : t =~ /\A[A-Za-z_]/ }
+        open.concat(inner.grep(/\A[A-Za-z_]/))
+        return nil
+      end
+      last = first - 2
+    end
+    last >= 0 && tokens[last] =~ /\A[A-Za-z_]/ ? tokens[last] : nil
+  end
+
+  # The expression an assignment at tokens[start] gives, to the `;`, `,` or `)` that ends it
+  def assigned_value(tokens, start)
+    depth = 0
+    (start...tokens.length).each do |i|
+      t = tokens[i]
+      return tokens[start...i] if depth == 0 && [";", ",", ")", "}"].include?(t)
+      depth += 1 if ["(", "[", "{"].include?(t)
+      depth -= 1 if [")", "]", "}"].include?(t)
+    end
+    tokens[start..]
+  end
+
+  # The IDs the ivar and constant calls take, by variable: [[used, "" for any other expression], [assigned a literal name],
+  # [assigned, passed or declared as a parameter anything else]]. An ivar or a constant is reached through the stub of its literal name.
+  # A struct's member is any other expression: a copy or an initializer of the struct assigns it without its name.
+  def stub_ids(text)
+    tokens = source_only(text).scan(/&&|\+\+|--|->|#{TOKEN}/).map { |t| t == "->" ? "." : t }
+    used = []; literal = []; open = []
+    identifier = /\A[A-Za-z_]/
+    tokens.each_with_index do |t, i|
+      if %w[rb_ivar_get rb_ivar_set rb_const_get rb_const_get_at].include?(t) && tokens[i+1] == "("
+        id = arguments(tokens, i+2)[0][1] || []
+        next if literal_id?(id)
+        used << (id.length == 1 && id[0] =~ identifier ? id[0] : "")
+      elsif t == "&"
+        i += 1 while tokens[i+1] == "("
+        open << tokens[i+1] if tokens[i+1] =~ identifier
+      elsif t == "=" && i > 0 && tokens[i+1] != "=" && (name = assigned_name(tokens, i-1, open))
+        value = assigned_value(tokens, i+1)
+        next if value == ["0"]
+        (literal_id?(value) ? literal : open) << name
+      elsif t == "=" && i > 1 && (%w[+ - * / % & | ^].include?(tokens[i-1]) || %w[<< >>].include?(tokens[i-2, 2].join))
+        name = assigned_name(tokens, i - (%w[< >].include?(tokens[i-1]) ? 3 : 2), open) and open << name
+      elsif %w[++ --].include?(t)
+        open.concat([i > 0 ? assigned_name(tokens, i-1, open) : nil, tokens[i+1..].find { |n| n != "(" }].grep(identifier))
+      end
+    end
+    [used.uniq, literal.uniq, (open + parameter_names(tokens)).uniq]
+  end
+
+  # Every name a parameter list may declare, which holds what a caller gives, however the list is spelled: outside a
+  # body each one in parentheses (`f(ID id __attribute__((unused)))`, `f(ID (id))`, `f(id) ID id;`), and in a body
+  # those of a `(...) {` that no statement heads, a nested function's or a block's. A `sizeof(id)` declares nothing
+  def parameter_names(tokens)
+    names = []; groups = []; braces = 0; last = nil
+    tokens.each_with_index do |t, i|
+      case t
+      when "(" then groups << i
+      when ")" then last = [groups.pop || 0, i]
+      when "{"
+        if braces > 0 && last && last[1] == i - 1 && !%w[if for while switch].include?(tokens[last[0]-1])
+          names.concat(tokens[last[0]..last[1]].grep(/\A[A-Za-z_]/))
+        end
+        braces += 1
+      when "}" then braces -= 1 if braces > 0
+      when /\A[A-Za-z_]/ then names << t if braces == 0 && !groups.empty? && !%w[sizeof _Alignof __alignof__].include?(tokens[groups.last-1])
+      end
+    end
+    names
   end
 
   def write_atomic(path, bytes)
@@ -546,6 +658,52 @@ module CextRecord
     names
   end
 
+  # Runs a program of the build's for ten seconds at most, and stops what it started with it.
+  def run_bounded(program, out_path, err_path, label)
+    pid = Process.spawn(*program, pgroup: true, in: File::NULL, out: out_path, err: err_path)
+    wait = Thread.new { Process.waitpid2(pid)[1] }
+    unless wait.join(10)
+      begin
+        Process.kill("KILL", -pid)
+      rescue Errno::ESRCH
+        # The child finished between the timeout and the signal.
+      end
+      wait.join
+      raise Refusal, "#{label} exceeded 10 seconds"
+    end
+    wait.value
+  end
+
+  # `link` builds the import probe. Each name of `data` is the linked archive's own, and leads to no code but the
+  # functions Init may call.
+  def check_imported_data(dir, link, data, init_imports, darwin)
+    program=File.join(dir,'import-probe')
+    list=command('nm','-P',program)
+    placed=list.lines.map(&:split).select { |_,type| DATA_TYPES.include?(type) }.map { |sym,| darwin ? sym.delete_prefix('_') : sym }
+    invalid=data-placed
+    raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset, unless a linked archive defines it" unless invalid.empty?
+    scan=File.join(dir,'import-scan')
+    source=File.join(dir,'import-scan.c')
+    File.write(source,File.read(File.join(dir,'import-probe.c')).sub(/int main.*/m,"int sp_cext_import_scan(int, char **);\nint main(int argc, char **argv) { return imports[0]==0 ? 1 : sp_cext_import_scan(argc, argv); }\n"))
+    probe=File.join(dir,'import-probe.c')
+    command(*link.map { |arg| arg==probe ? source : arg },"#{ROOT}/tools/cext/import-scan.c",*(darwin ? [] : ['-ldl']),'-o',scan)
+    symbols=File.join(dir,'import-scan.txt')
+    File.write(symbols,command('nm','-P',scan))
+    out=File.join(dir,'import-scan.out')
+    err=File.join(dir,'import-scan.err')
+    status=run_bounded([scan,scan,symbols,*data.map { |sym| darwin ? '_'+sym : sym }],out,err,'the scan of the imported data')
+    raise Refusal,"the scan of the imported data failed: #{File.read(err).strip}" unless status.success?
+    found=File.read(out).lines.map(&:chomp).uniq
+    names=lambda { |kind| found.select { |line| line.start_with?(kind) }.map { |line| line[2..].to_s } }
+    # init_imports lists functions: a shared library's data stays out, also by name.
+    reached=names.call('f ')-init_imports+names.call('d ')
+    reached << 'memory or code without a name' if found.include?('?')
+    return if reached.empty?
+    invalid=data & reached
+    raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset, unless a linked archive defines it" unless invalid.empty?
+    raise Refusal,"#{data.sort.join(', ')}: imported native data that leads to #{reached.sort.join(', ')} is outside the recorder subset; init_imports lists the functions Init may call"
+  end
+
   def link_imports(compiler, dir, symbols, links)
     probe = File.join(dir, "import-probe.c")
     declarations = symbols.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
@@ -578,8 +736,8 @@ module CextRecord
     Dir.mktmpdir("spinel-cext-record-") do |dir|
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
-      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
-      paths = []; host_open = []; operators = false
+      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; computed_interns = false; spread_sends = false; constructors = []; callable = []
+      paths = []; host_open = []; ids_used = []; ids_literal = []; ids_open = []; cxx_ids = false; operators = false
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -605,12 +763,21 @@ module CextRecord
         ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
+        computed_interns ||= bridge["computed_interns"]
+        used, literal, open = stub_ids(preprocessed)
+        # (in C++ a call, or a reference to it, may assign any variable unseen)
+        cxx_ids ||= cxx?(source)
+        ids_used.concat(used); ids_literal.concat(literal); ids_open.concat(open)
         operators ||= bridge["operator_ids"]
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
         command(*compile, "-c", source, "-o", obj)
         objects << obj
+      end
+      # An ivar or a constant has a stub by its literal name alone, so a name interned at run time must not get to one.
+      if computed_interns && !(ids_used - (cxx_ids ? [] : ids_literal - ids_open)).empty?
+        raise Refusal, "rb_ivar_get/rb_ivar_set/rb_const_get: beside a computed rb_intern the ID must be a literal one, or in C a variable only literal ones are assigned to"
       end
       rec = File.join(dir, "recorder.o")
       command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
@@ -641,11 +808,9 @@ module CextRecord
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - LIBC_HELPERS - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
-      imports=[]; links=[]; weak_flags=[]; record_objects=objects
+      imports=[]; links=[]; weak_flags=[]; data=[]; record_objects=objects
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
-        invalid=unknown-callable
-        raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
         missing = (unknown - required).select { |sym| missing_weak?(compiler, dir, sym, links) }
         unknown -= missing
@@ -653,9 +818,18 @@ module CextRecord
         link_imports(compiler, dir, unknown, links) unless unknown.empty?
       end
       unless unknown.empty?
+        # Data is no call the recorder could stand in for: Init reads it where the linked archive defines it. A name the
+        # sources never call may also be a function, and one of a shared library is not the archive's: both refuse.
+        data=unknown-callable
+        # The functions Init may not call are left out of the recorder's link, which may then take the data from another
+        # library than the program's: it is checked as each of the two finds it.
+        [unknown,data|(unknown&init_imports)].uniq.each do |names|
+          link_imports(compiler,dir,names,links)
+          check_imported_data(dir,[*compiler,File.join(dir,'import-probe.c'),*links],data,init_imports,darwin)
+        end unless data.empty?
         stub=File.join(dir,'imports.c')
         replacements={}
-        (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
+        (unknown-init_imports-data).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
         record_objects=objects.each_with_index.map do |object,index|
           copy=File.join(dir,"record-extension#{index}.o")
           redirect_imports(object,copy,replacements);copy
@@ -673,23 +847,12 @@ module CextRecord
       # Match the program's archive link so an unrelated object defining main stays out.
       recorded = File.join(dir, "recorded.a")
       command("ar", "rcs", recorded, *record_objects)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? ? [] : links), *weak_flags, "-o", exe)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, recorded, *imports, archive, *(init_imports.empty? && data.empty? ? [] : links), *weak_flags, "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
       err_path = File.join(dir, "events.err")
-      pid = Process.spawn(exe, pgroup: true, in: File::NULL, out: out_path, err: err_path)
-      wait = Thread.new { Process.waitpid2(pid)[1] }
-      unless wait.join(10)
-        begin
-          Process.kill("KILL", -pid)
-        rescue Errno::ESRCH
-          # The child finished between the timeout and the signal.
-        end
-        wait.join
-        raise Refusal, "#{init}: recorder exceeded 10 seconds"
-      end
-      status = wait.value
+      status = run_bounded([exe], out_path, err_path, "#{init}: recorder")
       unless status.success?
         message = File.read(err_path).strip
         message = "#{init}: recorder exited with #{status}" if message.empty?
@@ -711,6 +874,7 @@ module CextRecord
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["link_flags"] = weak_flags unless weak_flags.empty?
+      manifest["struct_alloc"] = true if undefined.include?("rb_struct_alloc")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -839,6 +1003,7 @@ module CextRecord
       lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
       lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
     end
+    lines << '__cext_stub(11, "new", 1)' if manifest["struct_alloc"]
     if manifest["spread_sends"]
       manifest["literal_ids"].each do |name|
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)

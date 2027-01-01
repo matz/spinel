@@ -515,10 +515,10 @@ int  g_indent = 0;
 /* Node whose Class-tag dispatch is emitting its non-Class arm, so the
    re-entered emission takes the ordinary path instead of rebuilding it. */
 /* True if evaluating the subtree at `id` may allocate (and so may trigger
-   a GC): any call, container literal, lambda, string, symbol or regexp
-   interpolation, or a read of the last match qualifies -- `$~` builds its
-   MatchData, $` and $' their String; $& and $+ are reads, counted with
-   them. Operand ordering also uses this walk: even a call that cannot
+   a GC): any call, container literal, lambda, backtick command, string, symbol
+   or regexp interpolation, or a read of the last match qualifies -- `$~`
+   builds its MatchData, $` and $' their String; $& and $+ are reads, counted
+   with them. Operand ordering also uses this walk: even a call that cannot
    collect can raise before the next operand runs. */
 static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
@@ -529,6 +529,7 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
       nt_is_hash_kind(k) ||
       k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode ||
       k == NK_InterpolatedRegularExpressionNode || k == NK_BackReferenceReadNode ||
+      k == NK_XStringNode || k == NK_InterpolatedXStringNode ||
       k == NK_LambdaNode || k == NK_SuperNode ||
       k == NK_ForwardingSuperNode || k == NK_YieldNode)
     return NT_WALK_STOP;
@@ -3186,6 +3187,43 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
 }
 int strbuf_slot_text(Compiler *c, int recv, Buf *b) { return strbuf_slot_into(c, recv, b); }
 int strbuf_slot_has(Compiler *c, int recv) { return strbuf_slot_into(c, recv, NULL); }
+
+int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b) {
+  switch (h->kind) {
+  case HK_LOCAL:
+    /* via emit_local_ref: a celled or captured local derefs its cell */
+    if (b) emit_local_ref(c, h->node, h->name, b);
+    return 1;
+  case HK_IVAR:
+    if (!b) return 1;
+    if (h->cls_slot) buf_printf(b, "civ_%s_%s", comp_class_sym(&c->classes[h->cid]), iv_c(h->name + 1));
+    else buf_printf(b, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(h->name + 1));
+    return 1;
+  case HK_GVAR:
+    if (b) buf_printf(b, "gv_%s", h->lv->name);
+    return 1;
+  case HK_CONST: {
+    /* a constant not assigned yet is a NameError at the read; the text stays an lvalue */
+    if (!b) return 1;
+    int cptr = view_const_slot(c, h->node);   /* its slot, held by emit_const_recv_wrap */
+    if (cptr) buf_printf(b, "(*_p%d)", cptr);
+    else if (!emit_const_cmx_slot_read(c, h->node, h->lv, b)) emit_const_slot_read(c, h->node, h->lv, h->lv->name, 0, 0, b);
+    return 1;
+  }
+  case HK_CVAR:
+    if (b) buf_printf(b, "cvar_%s_%s", comp_class_sym(&c->classes[h->cid]), h->name + 2);
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+int holder_static_handle_buf(Compiler *c, int node, Buf *b) {
+  HolderRef h;
+  if (!holder_static_node(nt_kind(c->nt, node)) || !holder_of_node(c, node, &h) || !h.r.handle)
+    return 0;
+  return holder_slot_buf(c, &h, b);
+}
 /* Hide the renames from `base` up while a caller's expression is emitted
    (a provided argument reads none of the callee's parameters). A call in
    that expression pushes renames of its own into the same slots, so the
@@ -3380,6 +3418,9 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
                          "compile time (see docs/limitations.md)", mname);
       return CR_FEATURE;
     }
+    /* a `load` the parser did not make a file's load (sp_load_once_note) */
+    const char *lw = recv < 0 ? nt_str(c->nt, id, "load_why") : NULL;
+    if (lw) { snprintf(msg, cap, "%s", lw); return CR_FEATURE; }
     int n = snprintf(msg, cap, "unsupported %s: node %d (%s `%s`) recv=%s/ty%d argc=%d",
                      what, id, ty, mname,
                      recv >= 0 ? nt_type(c->nt, recv) : "-",

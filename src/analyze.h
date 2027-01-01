@@ -2900,6 +2900,7 @@ void anh_add(ANameHash *st, const char *nm);
 void anh_free(ANameHash *st);
 void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
 void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
+const char *cext_numeric_to_int_route(Compiler *c, const char *cn, int bit);
 int fiber_body_uses_self(Compiler *c, int id);
 int block_arg_typed_nil(Compiler *c, int id);
 
@@ -2921,4 +2922,6 @@ void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
 int re_lit_node(Compiler *c, int nid);
 const char *re_lit_src(Compiler *c, int nid);
 
+/* analyze.c: does the keyword hash `kwh` with a `**` operand always hold a key? */
+int kwh_never_empty(const NodeTable *nt, int kwh);
 #endif

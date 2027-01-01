@@ -1,0 +1,10 @@
+true
+[0, 1, 2, 3]
+[0, 1, 2, 3]
+true
+[0, 4, 5, 3]
+[0, 4, 5, 3]
+true
+true
+"can't convert WrongParts to Array (WrongParts#to_ary gives Integer)"
+[0, 3]

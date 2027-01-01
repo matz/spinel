@@ -37,6 +37,25 @@ static VALUE by_id(VALUE self, VALUE receiver, VALUE name) {
     ID id = rb_sym2id(name);
     return rb_ary_new_from_args(3, rb_id2sym(id), rb_id2str(id), rb_funcall(receiver, id, 0));
 }
+/* names the C code has at run time */
+static const char *kind(int n) {
+    static const char *const names[] = { "area", "scale", "not a method" };
+    return names[n % 3];
+}
+static VALUE kinds(VALUE self) {
+    (void)self;
+    VALUE seen = rb_ary_new();
+    for (int i = 0; i < 3; i++) rb_ary_push(seen, ID2SYM(rb_intern(kind(i))));
+    return seen;
+}
+static VALUE by_kind(VALUE self, VALUE receiver, VALUE n) {
+    (void)self;
+    return rb_funcall(receiver, rb_intern(kind(NUM2INT(n))), 0);
+}
+static VALUE by_text(VALUE self, VALUE receiver, VALUE text) {
+    (void)self;
+    return rb_funcall(receiver, rb_intern2(RSTRING_PTR(text), RSTRING_LEN(text)), 0);
+}
 void Init_symbol_ids(void) {
     VALUE mod = rb_define_module("CextSymbolIds");
     rb_define_module_function(mod, "call0", call0, 2);
@@ -45,4 +64,7 @@ void Init_symbol_ids(void) {
     rb_define_module_function(mod, "name_of", name_of, 1);
     rb_define_module_function(mod, "by_id", by_id, 2);
     rb_define_module_function(mod, "literal", literal, 1);
+    rb_define_module_function(mod, "kinds", kinds, 0);
+    rb_define_module_function(mod, "by_kind", by_kind, 2);
+    rb_define_module_function(mod, "by_text", by_text, 2);
 }

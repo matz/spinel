@@ -16622,6 +16622,26 @@ static int aseq_step_never_number(TyKind t) {
          ty_is_object(t);
 }
 
+/* Does the program name nothing that makes a Rational or a Complex: a literal, either class, a conversion to one, a
+   quotient or a power (`2 ** -1`)? */
+static int program_has_only_real_steps(const NodeTable *nt) {
+  int n = 0;
+  nt_nodes_of_kind(nt, NK_RationalNode, &n);
+  if (n) return 0;
+  nt_nodes_of_kind(nt, NK_ImaginaryNode, &n);
+  if (n) return 0;
+  static const char *const makers[] = { "Rational", "Complex", "to_r", "to_c", "rationalize", "quo", "**", "pow", "i", NULL };
+  static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode, NK_SymbolNode };
+  for (int k = 0; k < 4; k++) {
+    const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n; i++) {
+      const char *nm = nt_str(nt, ids[i], kinds[k] == NK_SymbolNode ? "value" : "name");
+      if (nm && str_in(nm, makers)) return 0;
+    }
+  }
+  return 1;
+}
+
 /* Is call `id` a blockless Integer#step, Float#step or Range#step that
    answers an Enumerator::ArithmeticSequence: a number or an Integer or
    Float Range as the receiver, numbers (or a nil limit) as the arguments,
@@ -16642,7 +16662,8 @@ int an_step_answers_aseq(Compiler *c, int id) {
   int no_number = 0;
   for (int i = 0; i < argc; i++) {
     TyKind at = infer_type(c, argv[i]);
-    if (nt_kind(nt, argv[i]) == NK_SplatNode) return 0;
+    /* (a Range's step splatted, `r.step(*a)`, is counted as the sequence is built) */
+    if (nt_kind(nt, argv[i]) == NK_SplatNode) return range && !nt_int(nt, id, "step_vals", 0);
     /* (a Rational limit or step keeps the boxed walk it had) */
     if (at == TY_INT || at == TY_FLOAT || at == TY_BIGINT) continue;
     /* (a nil limit is the endless walk, a nil step the default one) */
@@ -16657,8 +16678,9 @@ int an_step_answers_aseq(Compiler *c, int id) {
        the sequence decides by its value when it is built (sp_aseq_new).
        (One that may be a Rational or a Complex keeps the boxed walk.) */
     if (i == argc - 1 && (range || argc == 2) && at == TY_POLY &&
-        !cls_fact_may_hold_builtin(c, argv[i], CORE_RATIONAL) &&
-        !cls_fact_may_hold_builtin(c, argv[i], CORE_COMPLEX)) continue;
+        ((!cls_fact_may_hold_builtin(c, argv[i], CORE_RATIONAL) &&
+          !cls_fact_may_hold_builtin(c, argv[i], CORE_COMPLEX)) ||
+         (range && program_has_only_real_steps(nt)))) continue;
     return 0;
   }
   /* (a step_values_consumer reads the values of a walk by numbers; one by a step that is no number
@@ -51289,6 +51311,9 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
             (id >= n0 || !bx_closure_settled(c, A, site_closure[id] - 1, gd))) nt_node_set_int(nt, entry, "bx_unsettled", 1);
         if (ver != gd) nt_node_set_int(nt, entry, "bx_earlier", 1);   /* (a later version follows it) */
       }
+      /* (...as does a call that may run ahead of the program's digits or gcd: desugar_builtin_scalar_calls) */
+      if (closure && bx == SP_BX_INTEGER && !multi && nt_int(nt, gd, "bx_orig_def", 0) && sp_builtin_extra_name_index(bx, cn0) >= 0 &&
+          (id >= n0 || !bx_closure_settled(c, A, site_closure[id] - 1, gd))) nt_node_set_int(nt, entry, "bx_unsettled", 1);
       if (ord) nt_node_set_int(nt, entry, "bx_ord", ord[vk] + 10);
       if (last < 0) {
         nt_node_set_int(nt, id, "bx_copy", entry);
@@ -52108,6 +52133,9 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     }
     const char *name = nt_str(nt, id, "name");
     TyKind rt = infer_type(c, recv);
+    /* (a call that may run ahead of the program's def takes the ordinary path, whose entry asks whether the def has
+       run. Not on a Bignum: that path has no entry for one) */
+    if (bx == SP_BX_INTEGER && rt == TY_INT && nt_int(nt, copy, "bx_unsettled", 0)) continue;
     /* (Integer's copy on a receiver that is no Integer takes the Comparable method's, and a send's Comparable copy
        on an Integer takes Integer's: desugar_builtin_scalar_defs) */
     int alt = (int)nt_int(nt, id, "bx_cmp_alt", -1);

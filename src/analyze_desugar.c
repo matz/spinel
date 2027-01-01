@@ -40143,6 +40143,9 @@ int disp_raise_arity_text(Compiler *c, int given, const char *count) {
   int ra[2] = { ec, msg }, rargs = nt_new_node(nt, "ArgumentsNode"), raise = fwd_new_call(nt, -1, "raise", -1);
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
   nt_node_set_ref(nt, raise, "arguments", rargs);
+  /* (Kernel#raise, whatever the program defines) */
+  nt_node_set_int(nt, raise, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, raise);
   return raise;
 }
 /* `<l> == <r>` on Integers the dispatch computes for its own use: the builtin's ==, not a program's Integer#==,

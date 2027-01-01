@@ -6975,8 +6975,10 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
     int args = nt_ref(nt, id, "arguments");
     int an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    int splat = nt_argv_has(nt, av, an, NT_ARG_SPLAT);
-    if (an == 0 || (!splat && an > c->classes[dc].nmembers)) continue;
+    /* (more values than members: a `*rest` of the initialize would take them, where Data.new refuses the count) */
+    int over = an > c->classes[dc].nmembers;
+    int splat = over || nt_argv_has(nt, av, an, NT_ARG_SPLAT);
+    if (an == 0) continue;
     if (nt_argv_has(nt, av, an, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
     if (splat && (nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || !data_new_recv_repeats(nt, recv))) continue;
     mtab_push_in(c, id);
@@ -6986,7 +6988,9 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
     if (sent && (ways || call_target(c, -1, ci, "new", CT_CMETHOD, NULL) >= 0)) continue;
     /* Only the builtin Data constructor converts positional arguments to
        member keywords. A program's new or [] receives the original call. */
-    if (cplan_user_new(c, id, ci) >= 0 || cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
+    int init = cplan_user_new(c, id, ci) >= 0 ? -1 : cplan_hook_target(c, id, ci, "initialize", NULL);
+    if (init < 0) continue;
+    if (over && !nt_argv_has(nt, av, an, NT_ARG_SPLAT) && c->scopes[init].rest_idx < 0) continue;
     /* (a private `new` raises NoMethodError whatever the count; `D[*a]` asks for `[]`) */
     if (splat && !cplan_cmethod_visible(c, id, ci, nt_int(nt, id, "index_ctor", 0) ? "[]" : "new")) continue;
     take[ntake].id = id;

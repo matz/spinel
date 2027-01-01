@@ -19440,6 +19440,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        (detect to find): the one a class's own reader or method answers */
     const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
     if (enum_each_hop_unwrap(c, id)) { changed = 1; continue; }
+    if (recv >= 0 && zip_splat_splits(c, id)) continue;   /* (desugar_zip_splat_args takes it) */
     if (sp_streq(nm, "lazy") && ctx.has_any_e2a && enum_lazy_source(c, id, &ctx)) { changed = 1; continue; }
     if (recv < 0) {
       changed |= demr_desugar_implicit_self(c, nt, id, nm, qn, &ctx);
@@ -39716,6 +39717,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_fresh_array_map_bang, ANPF_NONE),  /* "1 2".split.map! { |s| s.to_i } -> map */
   FP_MUT(desugar_multi_yield_map_param, ANPF_NONE),  /* multi-yield each: map's |x| takes the 1st */
   FP_MUT(desugar_ewi_pack_values, ANPF_NONE),  /* multi-yield each: each_with_index packs */
+  FP_MUT(desugar_zip_splat_args, ANPF_NONE),  /* zip(*a) { } -> a.length > 0 ? zip(*a) { } : zip { } */
   FP_MUT(desugar_enum_walk_calls, ANPF_NONE),  /* enum.map { break } -> __enumw_map(enum) { } */
   FP_MUT(desugar_quant_callable_pattern, ANPF_NONE),  /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
   FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */

@@ -32785,6 +32785,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     /* skip one we already rewrote (its receiver IS the to_a) */
     const char *rnm = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
     if (rnm && sp_streq(rnm, "to_a")) continue;
+    if (zip_splat_splits(c, id)) continue;   /* (desugar_zip_splat_args takes it) */
     /* (desugar_enum_walk_calls takes it) */
     if (zip_of_nothing(nt, id) &&
         call_target(c, -1, -1, "__enumw_zip0", CT_TOP | CT_SHARED, NULL) >= 0 &&
@@ -52723,6 +52724,98 @@ static int reduce_splat_args(Compiler *c, int late) {
     Scope *s = comp_scope_of(c, id);
     scope_local_intern(s, rn);
     scope_local_intern(s, an);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
+/* `recv.zip(*a) { }`: with a empty, any value but an Array gives the block each member itself (enum_walk_zip_none_helper),
+   and an Enumerator's walk that a break may leave reads one other side (__enumw_zip1). Which it is only the run tells:
+     (r = recv; s = [*a]; s.length > 0 ? r.zip(*s) { } : r.zip { })
+   with `s.length == 1 ? r.zip(s[0]) { } :` ahead where the block breaks out of, or returns from, an Enumerator's. */
+int zip_splat_splits(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!nt_str_is(nt, id, "name", "zip") || nt_int(nt, id, "zip_kept", 0) || !lower_row_nt(nt, id, LR_ZIP_SPLAT)) return 0;
+  int argc = 0;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc > 16) return 0;
+  for (int k = 0; k < argc; k++) if (nt_ref(nt, av[k], "expression") < 0) return 0;   /* (`zip(*)`) */
+  int recv = nt_ref(nt, id, "receiver");
+  return enum_walk_zip_none_helper(c, id, recv, infer_type(c, recv)) != NULL;
+}
+int desugar_zip_splat_args(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  static const char *const names[] = { "zip", NULL };
+  int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], argc = 0;
+    if (nt_kind(nt, id) != NK_CallNode || !zip_splat_splits(c, id)) continue;
+    const int *av0 = nt_call_args(nt, id, &argc);
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), av[16];
+    for (int k = 0; k < argc; k++) av[k] = av0[k];
+    TyKind rt = infer_type(c, recv);
+    int bb = nt_ref(nt, blk, "body");
+    int one_way = (rt == TY_ENUMERATOR || rt == TY_POLY) &&
+                  (vp_first_jump(nt, bb, VJ_BREAK) >= 0 || vp_first_jump(nt, bb, VJ_RETURN | VJ_BLOCKS_AS_PROCS) >= 0);
+    int safe = nt_safe_nav(nt, id), base = nt->count;
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    char rn[96], sn[96];
+    snprintf(rn, sizeof rn, "__zsp_%s_r", comp_node_tag(c, id));
+    snprintf(sn, sizeof sn, "__zsp_%s_s", comp_node_tag(c, id));
+    BsB b = { nt, 1, blk };
+    /* the call moves to a new number, and the conditional takes `id`'s */
+    int call = bs_new(&b, "CallNode");
+    if (!b.ok) continue;
+    elab_swap_nodes(c, id, call);
+    nt_node_reset(nt, id, "ParenthesesNode");
+    int ary = bs_new(&b, "ArrayNode");
+    if (ary >= 0) nt_node_set_arr(nt, ary, "elements", av, argc);
+    int wr = bs_write(&b, rn, recv), ws = bs_write(&b, sn, ary);
+    int blk2 = nt_clone_subtree(nt, blk), blk3 = one_way ? nt_clone_subtree(nt, blk) : -1;
+    int sp = bs_new(&b, "SplatNode");
+    if (sp >= 0) nt_node_set_ref(nt, sp, "expression", bs_read(&b, sn));
+    int full = bs_call(&b, bs_read(&b, rn), "zip", &sp, 1);
+    if (full >= 0) { nt_node_set_ref(nt, full, "block", blk2); nt_node_set_int(nt, full, "zip_kept", 1); }
+    nt_node_set_ref(nt, call, "receiver", bs_read(&b, rn));
+    nt_node_set_ref(nt, call, "arguments", -1);
+    nt_set_safe_nav(nt, call, 0);
+    int len = bs_bcall(&b, bs_read(&b, sn), "length", NULL, 0), zero = bs_int(&b, 0);
+    int gt = bs_bcall(&b, len, ">", &zero, 1);
+    int sel = bs_if(&b, gt, &full, 1, &call, 1), own[6] = { len, gt, -1, -1, -1, -1 };
+    if (one_way) {
+      int i0 = bs_index(&b, sn, 0), one = bs_call(&b, bs_read(&b, rn), "zip", &i0, 1);
+      if (one >= 0) nt_node_set_ref(nt, one, "block", blk3);
+      int len1 = bs_bcall(&b, bs_read(&b, sn), "length", NULL, 0), lit1 = bs_int(&b, 1);
+      int eq1 = bs_bcall(&b, len1, "==", &lit1, 1);
+      own[2] = i0; own[3] = len1; own[4] = eq1;
+      sel = bs_if(&b, eq1, &one, 1, &sel, 1);
+    }
+    int body[3] = { wr, ws, sel }, st;
+    if (safe) {
+      /* (`r&.zip(*a) { }`: nil answers itself, and the arguments are not run) */
+      int nl = bs_new(&b, "NilNode");
+      own[5] = bs_bcall(&b, bs_read(&b, rn), "nil?", NULL, 0);
+      int some[2] = { wr, bs_if(&b, own[5], &nl, 1, body + 1, 2) };
+      st = bs_stmts(&b, some, 2);
+    }
+    else st = bs_stmts(&b, body, 3);
+    if (!b.ok || st < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    for (int k = 0; k < 6; k++) if (own[k] >= 0) nt_mark_builtin_call(nt, own[k]);
+    nt_node_set_ref(nt, id, "body", st);
+    if (line > 0) {
+      nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file);
+      for (int j = base; j < nt->count; j++)
+        if (nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
+    }
+    comp_stamp_scope_from(c, base, id);
+    /* the block's copies sit in the scopes its original does */
+    copy_nscope_along(c, blk, blk2);
+    copy_nscope_along(c, blk, blk3);
+    Scope *s = comp_scope_of(c, id);
+    scope_local_intern(s, rn);
+    scope_local_intern(s, sn);
     changed = 1;
   }
   free(calls);

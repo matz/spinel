@@ -39,6 +39,9 @@ VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_DEFINE_ERROR(var, name) VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DEFINE_ERROR)
+#undef SP_CEXT_DEFINE_ERROR
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
 static void refuse(const char *api, const char *why) {
@@ -145,6 +148,9 @@ void sp_cext_record_begin(const char *name) {
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
     BUILTIN(rb_eLoadError, "LoadError", 0);
     BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
+#define SP_CEXT_INIT_ERROR(var, name) BUILTIN(var, name, 0);
+    SP_CEXT_STANDARD_ERRORS(SP_CEXT_INIT_ERROR)
+#undef SP_CEXT_INIT_ERROR
 #undef BUILTIN
     for (Node *n=nodes; n; n=n->next) { n->builtin=1; bind(rb_cObject,n->name,(VALUE)n); }
 }

@@ -1,0 +1,31 @@
+["a", true, nil]
+["b", false, "c"]
+["d", false, "e"]
+["", false, nil]
+2
+1
+["f", 1, nil]
+["", false, nil]
+[1, 2]
+[[1, 2], {}]
+[[], {k: 3}]
+[[1], {k: 4}]
+[[], {}]
+[[{k: 5}], {}]
+[[6], {z: 7}]
+[[], {}]
+{a: 1}
+{a: 2}
+[1, {b: 3}]
+[1, nil]
+[1, {b: 4}]
+30
+6
+[9, 8]
+[[], {}]
+[[1, 2], {k: 8}]
+[1, 2, {a: 3}]
+3
+missing keyword: :k
+unknown keyword: :j
+wrong number of arguments (given 1, expected 0)

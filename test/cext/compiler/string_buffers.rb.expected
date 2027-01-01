@@ -1,5 +1,9 @@
 ["abcdefghijklmnopqrstuvwxyzabcd", 30, "ASCII-8BIT"]
 ""
+"aaa"
+""
+4096
+"negative string size (or size too big)"
 [97, 98]
 4
 ["idmmn", true]

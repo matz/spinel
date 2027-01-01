@@ -81,8 +81,6 @@ typedef struct {
   uint8_t home_single;        /* it is in the singleton class of home */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); FX_NO_SYM for a method of its own name */
-  unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
-                                 definition (an alias, a module_function copy); NULL for another kind */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
@@ -475,18 +473,21 @@ typedef enum {
 /* A source file that Fluxpinel parsed: the main program or a file that
    require_relative loaded. Its AST and its bytes live until the end, since
    methods keep its nodes. */
-typedef struct {
+typedef struct FxSource {
   const char *path;          /* as given for the main program; real path otherwise */
   const char *real;          /* the real path, by which a file loads once */
   const uint8_t *start, *end;   /* the bytes, to find the file of a node */
-  pm_options_t options;      /* the parser reads its filepath from here */
-  pm_parser_t parser;
+  pm_newline_list_t newline_list;
+  const pm_encoding_t *encoding;
+  int32_t start_line;
+  uint8_t warned;             /* a cached eval would skip the warnings */
   pm_node_t *root;
   uint8_t of_kernel;         /* its defs are the kernel's own (fx_redefines_compiled): 1 a text the kernel
                                 handed over with Fluxpinel.eval_with, 2 a file the kernel was compiled
                                 from, 3 neither, 0 not asked yet */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
+  struct FxSource *running_next;
   sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
   unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
@@ -537,7 +538,10 @@ typedef struct {
     uint8_t param_slots; /* method parameters: 0 unknown, 1 in order, 2 general binding */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
-    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 until classified by re.c */
+    struct {
+      uint8_t re_touch;  /* a block or a lambda (fx_re_block_touches): 0 until classified by re.c */
+      uint8_t r2k;       /* ruby2_keywords, shared by methods of the same def or block */
+    };
   };
 } FxSide;
 
@@ -554,6 +558,7 @@ typedef struct {
   pm_constant_pool_t pool;   /* the constants of every file: a node's
                                 constant id indexes this one pool */
   FxSource **sources;      /* the parsed files; sources[0] is the main one */
+  FxSource *running;       /* files with a require lock */
   int nsources, sources_cap;
   struct {                 /* the sources by the pages of their bytes (fx_source_of, walk.c) */
     uintptr_t *pages;      /* page number + 1 of each slot; 0 for an empty one */
@@ -1008,8 +1013,6 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_ostruct_responds(sp_RbVal r, const char *name);
 
-static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
-
 /* time.c */
 static void fx_time_zones_mark(void);
 static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -1132,6 +1135,8 @@ static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound);
 static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_PolyArray *fx_enum_first_n(sp_RbVal r, sp_int n);
+static sp_RbVal fx_hook_to_a_u(sp_RbVal v);
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;

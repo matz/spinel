@@ -96,7 +96,7 @@ static sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *
   const int ret = L.ctl == FX_CTL_RETURN && L.ctl_target == f, next = L.ctl == FX_CTL_NEXT;
   const pm_node_t *at = f->fs->tr[f->depth].at;
   /* the line of a `return`, or of the end of the scope */
-  const pm_parser_t *p = &fx_source_of(scope)->parser;
+  const FxSource *p = fx_source_of(scope);
   const int line = ret && at ? fx_line(at) : pm_newline_list_line_column(&p->newline_list, scope->location.end - 1, p->start_line).line;
   fx_tp_at(out, f, scope, line, ret || next ? L.ctl_val : L.ctl == FX_CTL_NONE ? v : sp_box_nil());
   return v;

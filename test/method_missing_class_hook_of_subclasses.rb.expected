@@ -1,0 +1,15 @@
+none
+Base zork [1]
+One zork [1]
+Two zork [1]
+Three zork [1]
+none: undefined method 'zork' for class Plain
+item zork [1]
+none: undefined method 'zork' for an instance of Integer
+Base zork [0]
+One zork [0]
+Two zork [0]
+Three zork [0]
+none
+item zork [0]
+none

@@ -158,6 +158,30 @@ needs it.
   the present methods have no comment that names the reason
   ([guidelines/builtins.md](guidelines/builtins.md), rule 3). With the
   comments, `make census` can list the candidates for spinel.
+- **A package that only the compiled part requires** (no check box):
+  the interpreter of a binary does not know the packages that the
+  compiled part requires. For a class in C of a package (StringIO,
+  StringScanner), code of the interpreter then has the class with no
+  methods:
+  - `StringIO.new` raises `NotImplementedError`.
+  - A call with no block on an instance that the compiled part made
+    raises `NoMethodError`.
+  - CRuby and the interpreter alone run the two.
+  - A `require` of the package in code of the interpreter binds the
+    methods, and the two work ([app_guide.md](app_guide.md), section
+    3.16). That `require` answers `true`, where CRuby answers `false`.
+  - A package in Ruby is the reverse. `URI.parse` works in a loaded
+    file with no `require`, and raises `TypeError` after a
+    `require "uri"` there. The cause is open.
+  - The candidate: the binary loads the copy of the interpreter for
+    each package of the compiled part with a class in C. A package
+    with C and Ruby (`openssl`, `zlib`) has no test of this. No target
+    needs it.
+- **A subclass of a class in C of a package, from a loaded file** (no
+  check box, the cause is open): a loaded file defines
+  `class Sub < StringIO` and gives an instance to a method of the
+  compiled part. A call of `read` there raises `NoMethodError`. CRuby
+  and the interpreter alone run it. No target needs it.
 
 ## 6. Hooks that tell of a wait
 

@@ -1165,6 +1165,20 @@ int narrow_site_boxed_block_params(Compiler *c);
 /* Prefix call id with n statements. stm has room for the call at stm[n]. */
 void fwd_wrap_call(Compiler *c, int id, int *stm, int n);
 int desugar_to_proc_block_arg(Compiler *c);
+/* The block argument of a send by a run-time name that block argument blk, of a call the send may make, stands for;
+   -1 for any other. The send converts its block, once for every call it may make: they convert none. */
+int dsend_block_source(const NodeTable *nt, int blk);
+/* The one write of the local a send by a run-time name hands its block argument blk in, the slot its calls read; -1 where
+   blk is no such send's. */
+int dsend_slot(Compiler *c, int blk);
+int dsend_waits(const NodeTable *nt, int id);   /* a send whose calls wait for its block argument's slot */
+/* Give the slot val, with statement hold (or -1) ahead of it: nodes from base on are new. */
+int dsend_slot_set(Compiler *c, int slot, int hold, int val, int base);
+int in_defined_operand(Compiler *c, int id);
+int psb_may_be_symbol(Compiler *c, int node);
+/* The innermost enclosing block or lambda in this frame, or -1. */
+int an_local_block(NodeTable *nt, int id);
+void an_add_block_local(NodeTable *nt, int block, const char *name);
 int desugar_proc_expr_block_arg(Compiler *c);
 int desugar_to_hash_splat(Compiler *c);
 int desugar_kernel_array_conv(Compiler *c);
@@ -1255,6 +1269,7 @@ int lazy_source_known(const NodeTable *nt, int id);   /* is its source surely as
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
 int desugar_catch_without_block(Compiler *c);
+int desugar_eval_without_block(Compiler *c);
 int desugar_quant_callable_pattern(Compiler *c);
 int desugar_index_op_write_user(Compiler *c);
 int desugar_var_op_write_user(Compiler *c);
@@ -1414,6 +1429,9 @@ const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_scl
 int toplevel_include_object_eligible(Compiler *c, int st);
 const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
 void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
+/* Tell the load record of class cls, made for a builtin the program opens without a header (`def Kernel.m`): its walks
+   compare with the record's core slots. */
+void elab_core_class_made(Compiler *c, int cls);
 int desugar_table_loop_const_sets(Compiler *c);
 int args_seen_copies(Compiler *c, int args, int **out);
 int desugar_builtin_class_alias_reads(Compiler *c);
@@ -1830,8 +1848,11 @@ int type_block_rest_params(Compiler *c);
 void check_block_rest_support(Compiler *c);
 int block_rest_unbound_name(const char *nm);   /* a builtin walk whose emitter binds no `*rest` of its block; analyze_pass.c */
 int desugar_dynamic_send(Compiler *c);
+int desugar_send_block_slots(Compiler *c);
 int desugar_kind_query_nonclass(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
+/* Why expand_static_splat_args left a call whole (spl_typed_wait). */
+enum { SPL_WAIT_BUILTIN = 1, SPL_WAIT_REST_OWNER, SPL_WAIT_KEYWORDS, SPL_WAIT_CONCRETE_BUILTIN };
 int splat_name_aliased(const Compiler *c, const char *nm);
 void expand_static_splat_args(Compiler *c, int from, int count);
 int nt_recv_self_class(const NodeTable *nt, int r);

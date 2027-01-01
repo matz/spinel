@@ -2359,6 +2359,7 @@ static int singleton_const_class(Compiler *c, int recv, int class_id) {
   if (ci < 0 && (is_builtin_class_name(name) || is_builtin_module_const_name(name))) {
     comp_class_new(c, name, -1);
     ci = c->nclasses - 1;
+    elab_core_class_made(c, ci);
   }
   return ci;
 }
@@ -7676,6 +7677,18 @@ static int sg_link_root(const Compiler *c, int k) {
   return k;
 }
 
+/* May a visibility word of the module of pending extend x run after the extend does (a later reopening's
+   `private :m`)? The copies carry each method's last visibility, which the calls before the word must not see. */
+static int sg_module_vis_later(Compiler *c, const SgExtend *x) {
+  ElabWindow w;
+  if (elab_call_window(c, x->node, &w) != ELAB_YES) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id == x->mod && !m->is_cmethod && m->name && elab_vis_word_after(c, x->mod, 0, m->name, &w)) return 1;
+  }
+  return 0;
+}
+
 /* Do the pending extends over class root leave a method's visibility to the run, with nothing of its own on any of
    those objects' links? roots[j] is pending extend j's class; vis holds each module's answer once asked (0 not yet,
    1 no, 2 yes). */
@@ -7686,7 +7699,7 @@ static int sg_root_takes_record(Compiler *c, int root, const int *roots, signed 
     int mod = g_sg_ext.v[j].mod;
     if (roots[j] != root) continue;
     if (!vis[mod]) vis[mod] = sg_module_vis_unsure(c, mod) ? 2 : 1;
-    if (vis[mod] == 2) return 1;
+    if (vis[mod] == 2 || sg_module_vis_later(c, &g_sg_ext.v[j])) return 1;
   }
   return 0;
 }
@@ -8818,6 +8831,15 @@ static int cmethod_names_ivar(Compiler *c, int ci, const char *ivname) {
       const char *nm = nt_str(nt, id, "name");
       if (si >= 0 && si < c->nscopes && c->scopes[si].is_cmethod &&
           c->scopes[si].class_id == ci && nm && sp_streq(nm, ivname)) return 1;
+    }
+  /* (one of a name the run gives may be this one's) */
+  static const char *const by_name[] = { "instance_variable_get", "instance_variable_set", "instance_variable_defined?" };
+  for (size_t k = 0; k < sizeof by_name / sizeof by_name[0]; k++)
+    for (int id = an_calls_named_first(c, by_name[k]); id >= 0; id = an_calls_named_next(id)) {
+      const Scope *s = comp_scope_of(c, id);
+      if (!s || !s->is_cmethod || s->class_id != ci || nt_ref(nt, id, "receiver") >= 0) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (ac && nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
     }
   return 0;
 }
@@ -18500,8 +18522,8 @@ static int cmethod_reaches_override(Compiler *c, int mi, int ci, int def_cls, in
    still pointed at the base class's slot (#4051). A `class << self` accessor
    (`self.x = v`) reads and writes such an @ivar as well. The depth cap bounds the walk
    and doubles as a cycle guard for mutually-recursive cmethods. */
-/* Is call id instance_variable_get, _set or _defined? of a literal `@x`? */
-static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
+/* Is call id instance_variable_get, _set or _defined? of a literal `@x`, or of a name the run gives? */
+static int is_ivar_reflection_call(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "instance_variable_get") && !sp_streq(nm, "instance_variable_set") &&
               !sp_streq(nm, "instance_variable_defined?"))) return 0;
@@ -18509,6 +18531,7 @@ static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
   if (!av || ac < 1) return 0;
   const char *iv = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                    nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
   return iv && iv[0] == '@' && iv[1] != '@';
 }
 static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, unsigned char *seen);
@@ -18532,10 +18555,9 @@ static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, un
     if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
         k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
         k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableTargetNode) return 1;
-    /* a receiverless instance_variable_get, _set or _defined? of a literal
-       name, which desugar_ivar_reflection_self_recv makes that access once
+    /* a receiverless instance_variable_get, _set or _defined?, which desugar_ivar_reflection_self_recv makes that access once
        this step has run */
-    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_literal_call(nt, id)) return 1;
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_call(nt, id)) return 1;
     /* a super runs the parent's method of the name with self the same
        class: its @ivars are the calling class's as well */
     if (nt_is_super_kind(k)) {

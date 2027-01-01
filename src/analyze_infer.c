@@ -9180,7 +9180,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { "Thread",            "abort_on_exception",   0, APR_AC_ANY, 0,             TY_BOOL       },
         { "Thread",            "report_on_exception=", 0, APR_AC_ANY, 0,             TY_POLY       },
         { "Thread",            "abort_on_exception=",  0, APR_AC_ANY, 0,             TY_POLY       },
-        { "Thread",            "handle_interrupt",     1, 1,          ACM_REQ_BLOCK, TY_POLY       },
+        { "Thread",            "handle_interrupt",     1, 1,          0,             TY_POLY       },
         { "Thread",            "pending_interrupt?",   0, 1,          0,             TY_BOOL       },
         { "Queue",             "new",                  0, APR_AC_ANY, 0,             TY_QUEUE      },
         { "SizedQueue",        "new",                  0, APR_AC_ANY, 0,             TY_QUEUE      },
@@ -15359,6 +15359,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   /* Receiverless internal desugar helpers */
   if (recv < 0) {
+    if (argc == 1 && sp_streq(name, "__class#aref?")) return TY_BOOL;
+    if (argc == 2 && sp_streq(name, "__class#aref")) return TY_POLY;
     if (sp_streq(name, "__enum_chain") && argc == 1) return TY_ENUMERATOR;
     if (argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) return TY_SYMBOL;
     { TyKind ed; if (infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }

@@ -1248,8 +1248,9 @@ emit:;
     buf_printf(g_pre, "sp_Proc *_t%d = %s; ", tp, pb.p);
     emit_root_rbval(g_pre, ts, sb.p ? sb.p : "sp_box_nil()", "\n");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
-               exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+    buf_printf(g_pre, "if (!_t%d) { ", tp);
+    emit_no_block_raise(exec, g_pre);
+    buf_puts(g_pre, "; }\n");
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (_t%d->ie_cls != -1 && _t%d->ie_cls != -3 && !(_t%d.tag == SP_TAG_OBJ && sp_class_le_ids(_t%d.cls_id, (int)_t%d->ie_cls - 1))) "
                "sp_raise_cls(\"NotImplementedError\", \"instance_eval of a proc spinel could not trace to the receiver's class\");\n",
@@ -1279,8 +1280,9 @@ emit:;
   buf_printf(g_pre, "sp_Proc *_t%d = %s; sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, pb.p,
              c->classes[rc].c_name, ts, sb.p, ts);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
-             exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+  buf_printf(g_pre, "if (!_t%d) { ", tp);
+  emit_no_block_raise(exec, g_pre);
+  buf_puts(g_pre, "; }\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d->ie_cls != -1 && _t%d->ie_cls != -3 && ", tp, tp);
   /* (the object's own class: a method a subclass inherits runs the block its caller made for the subclass;
@@ -1338,8 +1340,9 @@ int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b) {
   emit_indent(g_pre, g_indent);
   emit_root_ptr(g_pre, "sp_Proc", tp, pb.p, "\n");
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
-             exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+  buf_printf(g_pre, "if (!_t%d) { ", tp);
+  emit_no_block_raise(exec, g_pre);
+  buf_puts(g_pre, "; }\n");
   char ref[64];
   snprintf(ref, sizeof ref, "%s(_t%d, _t%d)", ie_bind_fn(nt, id), tp, tr);
   const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref;
@@ -8351,6 +8354,54 @@ static int emit_boxed_each_enum(Compiler *c, int id, int ea, const char *lab, in
   buf_printf(b, "} _t%d ? sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR) : _t%d; })", te, te, tr);
   return 1;
 }
+/* Cache the gaps between Array and Hash subclasses across splat sites. */
+static int next_aref_subclass(Compiler *c, int from) {
+  static CgMemo memo;
+  int k;
+  if (!c->has_arysub) return -1;
+  if (cg_memo_get(c, &memo, "[]", from, &k)) return k;
+  for (k = from; k < c->nclasses; k++)
+    if (cplan_cv_ctor_class(c, -1, CVC_AREF, k)) break;
+  if (k == c->nclasses) k = -1;
+  cg_memo_put(&memo, "[]", from, k);
+  return k;
+}
+
+/* Emit the same cases for the guard and the constructor. Only the
+   constructor has the second argument, the gathered argument vector. */
+static void emit_splat_class_aref(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  int test = argc == 1, tr = ++g_tmp, res = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tr, " ", b);
+  if (!test) {
+    buf_puts(b, "sp_PolyArray *_args = sp_poly_to_poly_array(");
+    emit_boxed(c, argv[1], b);
+    buf_puts(b, "); SP_GC_ROOT(_args); ");
+  }
+  buf_printf(b, "%s _t%d = %s; if (_t%d.tag == SP_TAG_CLASS) switch (", test ? "sp_bool" : "sp_RbVal", res,
+             test ? "FALSE" : "sp_box_nil()", tr);
+  char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", tr);
+  emit_class_value_key(c, argv[0], tmp, b);
+  buf_puts(b, ") { ");
+  const char *names[] = { "Array", "Hash", "Dir" };
+  for (int i = 0; i < 3; i++) {
+    int k = comp_builtin_class_named(c, names[i]);
+    if (k >= 0 && call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    buf_printf(b, "case %d: ", k >= 0 ? k : builtin_class_id(names[i]));
+    if (test) buf_printf(b, "_t%d = TRUE; break; ", res);
+    else buf_printf(b, "_t%d = sp_builtin_class_aref('%c', _args->len, _args->data); break; ", res, names[i][0]);
+  }
+  for (int k = next_aref_subclass(c, 0); k >= 0; k = next_aref_subclass(c, k + 1)) {
+    if (!cls_value_reaches(c, argv[0], k) || call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) continue;
+    if (test) buf_printf(b, "case %d: _t%d = TRUE; break; ", k, res);
+    else {
+      buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', _args->len, _args->data); ",
+                 k, comp_ary_is_hash(c, k) ? 'H' : 'A');
+      emit_cv_container_result(c, id, k, res, b);
+    }
+  }
+  buf_printf(b, "} _t%d; })", res);
+}
+
 /* Desugared internal Enumerable / exception / instance_eval / runtime helpers. */
 static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const char *name,
                                           int argc, const int *argv, Buf *b) {
@@ -8515,6 +8566,10 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], t, " ", b);
       buf_printf(b, "_t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : "
                     "({ const char *_name = sp_poly_to_name(_t%d); sp_sym_intern_n(_name, sp_str_byte_len(_name)); }); })", t, t, t);
+      return 1;
+    }
+    if ((argc == 1 && sp_streq(name, "__class#aref?")) || (argc == 2 && sp_streq(name, "__class#aref"))) {
+      emit_splat_class_aref(c, id, argc, argv, b);
       return 1;
     }
     if (sp_streq(name, "__enum#boxed") && argc == 1) { emit_boxed(c, argv[0], b); return 1; }
@@ -14799,6 +14854,10 @@ static int enum_call_hop_obj(Compiler *c, int id, int sized, int *win) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), an = 0;
+  if (!sized && nt_int(nt, id, "struct_own_each", 0)) {
+    *win = 0;
+    return nt_ref(nt, recv, "receiver");
+  }
   if (!nm || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "struct_own_each", 0) || sp_streq(nm, "cycle") ||
       (sized && enum_name_sizeless(nm))) return -1;
   int copy = recv < 0 && strncmp(nm, "__enum_", 7) == 0;
@@ -14903,11 +14962,26 @@ static int emit_enum_labeled(Compiler *c, int id, Buf *b) {
     emit_gc_root_var(c, TY_ENUMERATOR, tn, b);
     buf_puts(b, " ");
   }
-  buf_printf(b, "sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
+  const char *label = nt_int(c->nt, id, "struct_own_each", 0) ? nt_str(c->nt, id, "enum_label") : NULL;
+  if (label) {
+    buf_printf(b, "sp_enum_set_insp(_t%d, ", tv); emit_boxed(c, obj, b);
+    buf_printf(b, ", SPL(\"%s\"), 0, sp_box_nil()); })", label);
+  } else {
+    buf_printf(b, "sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
+  }
   view_unbind(mark);
   return 1;
 }
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
+  if (nt_int(c->nt, id, "enum_nil_fallback", 0) && repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED) {
+    int t = ++g_tmp;
+    Buf call = {0};
+    emit_call_unwrapped(c, id, &call);
+    buf_printf(b, "({ sp_Enumerator *_t%d = %s; ", t, call.p);
+    free(call.p);
+    buf_printf(b, "sp_enum_set_insp(_t%d, _t%d->source, _t%d->meth, 1, sp_box_nil()); })", t, t, t);
+    return 1;
+  }
   if (repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED && emit_enum_labeled(c, id, b)) return 1;
   if (repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED) {
     int obj = enum_own_sized_obj(c, id);
@@ -18598,6 +18672,10 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
                                int argc, const int *argv, int literal, Buf *b) {
   /* (a Class value viewed boxed: its class method's, no walk of a collection) */
   if (recv >= 0 && recv == g_cg.arm.cls_value_recv) return 0;
+  /* (a boxed receiver that may hold a Class whose class method answers `name`:
+     defer to emit_unresolved_class_value, which dispatches SP_TAG_CLASS first
+     and re-enters here with cls_tag_skip set for non-Class values) */
+  if (rt == TY_POLY && cls_value_owns_name(c, id, name)) return 0;
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
@@ -18606,7 +18684,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (literal && ((argc && !tk_map && !sum_init) || rt != TY_POLY || comp_safe_nav(c, id))) return 0;
   if (!literal && argc && !tk_map && is_transform_keys_family(name)) return 0;
   int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
-               !user_defines_or_reads(c, name) && !cls_value_owns_name(c, id, name);
+               !user_defines_or_reads(c, name);
   const char *op = window ? NULL : poly_enum_op_for(name);
   if (!window && (!op || (rt != TY_POLY && !fwd_typed_ary_to_driver(c, id)))) return 0;
   /* (the driver takes no argument: a call written with one is the dispatch's, as a literal block's is) */

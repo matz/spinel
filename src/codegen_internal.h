@@ -3773,7 +3773,8 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
 int frange_index_view(Compiler *c, int id, ViewMark *save);
 int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty);
 TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty, int mi, int ta, Buf *b, Buf *out);
-void emit_to_ary_dispatch(Compiler *c, int id, int op, int cid, const char *selfptr, Buf *out);
+struct CallPlan;
+void emit_to_ary_dispatch(Compiler *c, int id, int cid, const struct CallPlan *conversion, const char *selfptr, Buf *b, Buf *out);
 int emit_boxed_to_ary(Compiler *c, int id, int op, int src, Buf *b, int indent);
 struct CplanToAry;   /* (call_plan.h) */
 /* The conversions of the boxed value v (an lvalue) to the Array the

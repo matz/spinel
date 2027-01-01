@@ -6503,13 +6503,25 @@ CallPlan cplan_send_arm(Compiler *c, int id) {
   return p;
 }
 
-CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name) {
+static CallPlan conversion_plan(Compiler *c, int ci, const char *name, int mi) {
   CallPlan p;
-  int mi = cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
   cplan_set(&p, mi, ci, UC_INST, cplan_dispatch_form(c, -1, ci, name, mi >= 0));
   p.chain = 1;
   p.delegate = name;
   return p;
+}
+
+CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name) {
+  int mi = cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
+  return conversion_plan(c, ci, name, mi);
+}
+
+CallPlan cplan_to_ary_conversion(Compiler *c, int id, int op, int ci, int mi) {
+  if (mi >= 0) {
+    CallPlan p = conversion_plan(c, ci, "to_ary", mi);
+    if (p.dispatch == CP_DIRECT) return p;
+  }
+  return cplan_conversion(c, id, op, ci, "to_ary");
 }
 
 CallPlan cplan_exception_render(Compiler *c, int id, int xcm) {

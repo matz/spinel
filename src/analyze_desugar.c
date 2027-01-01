@@ -62217,6 +62217,24 @@ int desugar_kernel_body_frames(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* `class T; define_method(:x, &@b); rescue E; end`: a class body with a rescue or an ensure of its own is a begin.
+   It is made the one statement of a list, as `class T; begin; ...; rescue E; end; end` has it, for the passes that
+   read a class body's statements. */
+int desugar_class_body_begins(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+  int changed = 0;
+  for (int q = 0; q < 3; q++) NT_FOREACH_KIND(nt, kinds[q], k) {
+    int b = nt_ref(nt, k, "body");
+    if (b < 0 || nt_kind(nt, b) != NK_BeginNode) continue;
+    int list = fwd_new_node_like(nt, b, "StatementsNode");
+    nt_node_set_arr(nt, list, "body", &b, 1);
+    nt_node_set_ref(nt, k, "body", list);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* Does the subtree at n, in a Kernel body, hold a mixin word whose self is Kernel? */
 static int kmx_has_inner(const NodeTable *nt, int n) {
   int ch;

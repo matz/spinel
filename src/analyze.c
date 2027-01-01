@@ -16279,6 +16279,8 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
        NoMethodError, where Set.new said "value must be enumerable") */
     if (ty_object_class(rt) >= 0 && !comp_enum_behind(c, ty_object_class(rt))) return 0;
   }
+  /* (nor have these) */
+  if (rt == TY_TIME || rt == TY_MATCHDATA || rt == TY_EXCEPTION || rt == TY_PROC || rt == TY_METHOD || rt == TY_CLASS || rt == TY_REGEX) return 0;
   /* an Array goes in as it is: CRuby's to_set walks it with each,
      and a program's own Array#to_a (`def to_a = map(&:to_s)`) is no
      step of it (the set package walks one so too) */

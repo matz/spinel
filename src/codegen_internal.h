@@ -1913,6 +1913,8 @@ void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
+int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
+int setter_arg_rereads(Compiler *c, int arg);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */

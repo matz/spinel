@@ -1,0 +1,13 @@
+"ok"
+"ok"
+"ok"
+"ok"
+[:argument]
+"a<255>b"
+"a<255>b"
+"a!b"
+"a?b"
+[:argument]
+"NoMethodError"
+"NoMethodError"
+[:argument]

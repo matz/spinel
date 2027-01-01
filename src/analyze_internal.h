@@ -298,6 +298,8 @@ int main_ivar_seeded_before_methods(Compiler *c, const char *name);
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
+int an_setter_empty_open(Compiler *c, int id, int mi);
+int an_setter_empty_read(Compiler *c, int id, int mi);
 int an_literal_int_rows(Compiler *c, int arr);
 int an_empty_container_disagrees(int kind, TyKind other);
 TyKind an_unify_value(Compiler *c, TyKind other, int v);
@@ -492,6 +494,7 @@ int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int an_user_defines_method_any_side(Compiler *c, const char *name);
 int an_core_class_defines(const NodeTable *nt, const char *cls, const char *name);
 void an_note_meta_symbol(Compiler *c, const char *nm, int is_alias);
 int an_prog_touches_method(Compiler *c, const char *name);
@@ -744,6 +747,7 @@ typedef struct {
 } ElabPos;
 enum { EP_NODE, EP_SPINE, EP_LIST, EP_NEW };
 ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp);
+int elab_may_freeze_class(Compiler *c);   /* a method-table edit can raise FrozenError */
 int elab_write_value_kind(NodeKind k, int *may);   /* a write whose value the load walk places where the write stands */
 int elab_ref_last(const NodeTable *nt, int id, int ref);
 int elab_walk_enter(Compiler *c, int ch, ElabPos *pos);

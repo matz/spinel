@@ -17470,8 +17470,8 @@ static void emit_poly0_box_call(Compiler *c, int recv, const char *fn,
   buf_puts(b, box_fn ? "))" : ")");
 }
 
-/* Stage-1 builtin_ops fallback for zero-arg boxed calls not in poly0_arms. */
-static int emit_poly0_builtin_op_fallback(Compiler *c, int id, int recv, TyKind rt,
+/* Stage-1 builtin_ops fallback for boxed calls outside poly0_arms. */
+static int emit_poly_builtin_op_fallback(Compiler *c, int id, int recv, TyKind rt,
                                           const char *name, Buf *b) {
   /* String/Symbol transforms registered in builtin_ops.c (stage 1): skip
      when a user class owns the name so a member/method wins via dispatch. */
@@ -17964,7 +17964,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   };
   const CallArmRow *arm = CALL_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {
-    if (!emit_poly0_builtin_op_fallback(c, id, recv, rt, name, b)) return 0;
+    if (!emit_poly_builtin_op_fallback(c, id, recv, rt, name, b)) return 0;
     *out = 1; return 1;
   }
   switch (arm->op) {
@@ -21541,11 +21541,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
         for (int k = 0; k < c->nclasses && !has_user; k++)
           if (comp_poly_arm_defines_n(c, k, name, argc)) has_user = 1;
         if (!has_user || g_arm.builtin_arm) {
-          buf_puts(b, "sp_poly_case_eq_match(");
-          emit_expr(c, recv, b);
-          buf_puts(b, ", ");
-          emit_boxed(c, argv[0], b);
-          buf_puts(b, ")");
+          emit_poly_cmp_ordered(c, "sp_poly_case_eq_match", recv, argv[0], b);
           return 1;
         }
       }
@@ -21884,6 +21880,8 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       }
       break;
     case PC_SCRUB:
+      if (rt == TY_POLY && nt_ref(nt, id, "block") >= 0)
+        return emit_poly_builtin_op_fallback(c, id, recv, rt, name, b);
       if (rt == TY_POLY && !user_defines_or_reads(c, name)) {
         buf_puts(b, "sp_box_str_new(");
         emit_poly_str_transform(c, recv, argc, argv, name, "scrub", 0, b);

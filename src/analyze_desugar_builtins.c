@@ -5916,6 +5916,17 @@ int enum_reopen_unsure(Compiler *c, int id, TyKind rt, const char *name) {
            call_target(c, id, ty_object_class(rt), "__enum_to_a", CT_METHODS, NULL) >= 0;
   return rt == TY_POLY || !enum_recv_class_owns(c, id, rt, bec_orig_name(nt, id, name));
 }
+/* The definition's cycle has no Enumerator of its own (the emitter builds it), so a `cycle(n, &b)` whose b may be nil
+   is parted from its blockless form ahead of the rewrite. 1 when it was. */
+static int enum_cycle_nil_split(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || nt_safe_nav(nt, id) ||
+      nt_int(nt, blk, "fwd_non_nil", 0) || nt_pass_flag(nt, blk, NT_PF_FWD_NIL_TESTED)) return 0;
+  int ex = nt_ref(nt, blk, "expression");
+  if (ex < 0 || (nt_kind(nt, ex) != NK_InstanceVariableReadNode && !an_fwd_block_may_be_nil(c, id)) ||
+      !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex))) return 0;
+  return fwd_nil_test_after_operands(c, id, blk, ex);
+}
 /* Check early waits, unrenames, specialized typed-emitter carve-outs, and core-class reopens.
    Returns 1 if the call should be skipped (`continue`), 0 to proceed. */
 static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
@@ -6006,6 +6017,10 @@ static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
   if (nt_int(nt, id, "enum_range_own", 0) || nt_int(nt, id, "enum_os_own", 0) ||
       nt_int(nt, id, "enum_cls_own", 0))
     return 1;
+  if (!s->reopened && !s->prog_takes && sp_streq(name, "cycle") && enum_cycle_nil_split(c, id, blk)) {
+    *changed = 1;
+    return 1;
+  }
   /* Dedicated typed-emitter carve-outs for blockless forms when not served by a reopen. */
   if (blk < 0 && !s->prog_takes && !s->reopened) {
     if ((sp_streq(name, "minmax") && (ty_is_array(rt) || ty_is_hash(rt))) ||

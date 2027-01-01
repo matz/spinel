@@ -11446,7 +11446,7 @@ static int block_makes_proc_call(Compiler *c, int id) {
   if (!nm || ac > 0 || nt_safe_nav(nt, id)) return 0;
   if (sp_streq(nm, "proc") || sp_streq(nm, "lambda"))
     return (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL))) &&
-           ((!an_user_defines_method(c, nm) && !ct_method_defined(nt, nm)) || (recv < 0 && proc_off_its_classes(c, id)));
+           ((!an_user_defines_method_any_side(c, nm) && !ct_method_defined(nt, nm)) || (recv < 0 && proc_off_its_classes(c, id)));
   return sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Proc") &&
          const_node_class_index(c, recv) < 0 && !an_defines_for_class_value(c, nm);
 }
@@ -29215,10 +29215,10 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
        pointer nt_arr returned dangling */
     int argv[24];
     for (int k = 0; k < argc; k++) argv[k] = argv0[k];
-    int sp_at = -1;
+    int sp_at = -1, multiple = 0;
     for (int k = 0; k < argc; k++) {
       NodeKind ak = nt_kind(nt, argv[k]);
-      if (ak == NK_SplatNode) { if (sp_at >= 0) { sp_at = -1; break; } sp_at = k; }
+      if (ak == NK_SplatNode) { if (sp_at >= 0) { multiple = 1; break; } sp_at = k; }
     }
     if (sp_at < 0) continue;
     /* Only the fixed-arity builtins, which is the whole population that needs
@@ -29231,6 +29231,22 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
        expand only where the length is static. */
     const char *cnm = nt_str(nt, id, "name");
     if (!cnm) continue;
+    if (multiple) {
+      /* File path resolution takes one or two positional arguments. Gather
+         them in evaluation order and reuse the single-splat length dispatch. */
+      int recv = nt_ref(nt, id, "receiver");
+      if (!(sp_streq(cnm, "expand_path") || sp_streq(cnm, "absolute_path")) ||
+          !splat_recv_builtin_const(c, id) || !sp_streq(const_recv_builtin_name(c, recv), "File") ||
+          !splat_builtin_spec_range(c, id, cnm, NULL, NULL) || nt_argv_kwh(nt, argv, argc) >= 0) continue;
+      int base = nt->count, array = ast_array(nt, argv, argc);
+      int spread = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, spread, "expression", array);
+      argv[0] = spread;
+      argc = 1;
+      sp_at = 0;
+      nt_node_set_arr(nt, an, "arguments", argv, argc);
+      comp_stamp_nodes_from(c, base, id);
+    }
     if (splat_own_class_method(c, id, cnm)) continue;
     splat_bare_builtin_self(c, id, cnm);
     if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
@@ -30336,7 +30352,7 @@ int bo_may_act(Compiler *c, int e) {
     int blk = nt_ref(nt, e, "block");
     /* (a name the program defines itself runs its code: `proc`, `lambda` and
        `method` are the builtins' only while it does not) */
-    if (nm && (is_proc_constructor(nm) || is_method_ref_name(nm)) && an_user_defines_method(c, nm)) return 1;
+    if (nm && (is_proc_constructor(nm) || is_method_ref_name(nm)) && an_user_defines_method_any_side(c, nm)) return 1;
     if (nt_ref(nt, e, "receiver") < 0 && nm && (is_proc_constructor(nm)) &&
         blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, e, "arguments") < 0)
       return 0;

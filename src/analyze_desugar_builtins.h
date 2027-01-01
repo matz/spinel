@@ -29,6 +29,7 @@ void copy_nscope_along(Compiler *c, int orig, int copy);
 int fwd_body_def(const NodeTable *nt, int st);
 void fwd_key_add(char *key, size_t cap, const char *seg);
 int fwd_lex_parent(const NodeTable *nt, int id);
+int fwd_nil_test_after_operands(Compiler *c, int id, int blk, int ex);
 void fwd_ns_key(const NodeTable *nt, int id, char *key, size_t cap);
 int fwd_resolve_const(const NodeTable *nt, const char *ctx, int ref, const char *refname,
                       int flags, char *out, size_t cap, int *is_module);

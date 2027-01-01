@@ -2494,23 +2494,22 @@ static sp_RbVal fx_kernel_String(sp_RbVal v) {
    Integer, a String) raises TypeError, as CRuby's rb_obj_dig does */
 static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
   if (argc == 0 || v.tag == SP_TAG_NIL) return v;
-  int plain = v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_SYM ||
-              v.tag == SP_TAG_BOOL || v.tag == SP_TAG_BIGINT || sp_rbval_is_string(v);
-  const char *cls = sp_poly_class_name(v);
-  SP_GC_ROOT_STR(cls);
-  if (!plain && !fx_is_array(v) && !fx_is_hash(v)) {
-    /* respond_to?(:dig, true), by that of the program where it has one */
+  if (!fx_is_array(v) && !fx_is_hash(v)) {
+    /* Even a primitive can have a program-defined dig. Ask
+       respond_to?(:dig, true), including the program's own hook. */
     sp_RbVal av[2] = { sp_box_sym(sp_sym_intern("dig")), sp_box_bool(1) };
     FxMethod *rt = fx_find_hook(v, "respond_to?");
-    plain = !sp_poly_truthy(rt ? fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, av) : fx_respond_to(v, av[0], av[1]));
-    /* (a respond_to? that says yes with no method behind it) */
-    if (!plain && fx_is_fx_object(v) && !fx_find_method(fx_lookup_class(v), sp_sym_intern("dig")) &&
-        !fx_find_hook(v, "method_missing") && !fx_record_of(fx_class_of(v)))
-      plain = 1;
-    const FxClass *k = fx_class_value(v);
-    if (plain && k && !k->is_module) cls = sp_sprintf("#<Class:%s>", k->name);
+    int responds = sp_poly_truthy(rt ? fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, av)
+                                    : fx_respond_to(v, av[0], av[1]));
+    /* A respond_to? that says yes with no method behind it is still a miss. */
+    if (!responds || (!fx_find_hook(v, "dig") && !fx_find_hook(v, "method_missing") &&
+                      !fx_responds_builtin(v, "dig"))) {
+      const FxClass *k = fx_class_value(v);
+      const char *cls = k && !k->is_module ? sp_sprintf("#<Class:%s>", k->name) : sp_poly_class_name(v);
+      SP_GC_ROOT_STR(cls);
+      sp_raise_cls("TypeError", sp_sprintf("%s does not have #dig method", cls));
+    }
   }
-  if (plain) sp_raise_cls("TypeError", sp_sprintf("%s does not have #dig method", cls));
   return fx_send(v, "dig", argc, argv);
 }
 

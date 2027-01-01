@@ -14,3 +14,27 @@ class Target
   end
 end
 p Pair.new(Target.new, 1).dig(:left, :a, :b)
+
+# Claiming to respond does not provide a method. Reopening the same
+# class with a real dig then works through all three containers.
+class Integer
+  def respond_to?(name, *)
+    name == :dig || super
+  end
+end
+begin
+  record.dig(:left, :key)
+rescue TypeError => error
+  p error.message
+end
+class Integer
+  def dig(*path) = path
+end
+class String
+  def dig(*path) = [self, path]
+end
+[7, "s"].each do |v|
+  p Pair.new(v, nil).dig(:left, :a, :b)
+  p [v].dig(0, :a, :b)
+  p({ x: v }.dig(:x, :a, :b))
+end

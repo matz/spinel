@@ -1465,6 +1465,104 @@ static int mdfold_find_call(const Compiler *c, NodeTable *nt, const int *parent,
   return e;
 }
 
+/* ---- `remove_method :m` of a builtin class's own method ----
+ *
+ *   class String
+ *     remove_method :upcase
+ *     def upcase ...
+ *
+ * Removing it leaves the class without the method, its own or one the program wrote over it, as `undef_method :m`
+ * does, except that a method of a class or module above it is reached again. So where none has the name, or where a
+ * def of the name follows in the same body, the call becomes `undef m`, which the walk reads. Not where a
+ * hook could tell the two apart, or where the program gives the name to a module or class that may stand above. */
+static int core_remove_later_def(const NodeTable *nt, const int *parent, int id, const char *m) {
+  int at = id, up = parent[id];
+  /* (a modifier `if` or `unless` around the call) */
+  while (up >= 0 && (nt_is_cond_kind(nt_kind(nt, up)) ||
+                     (nt_kind(nt, up) == NK_StatementsNode && parent[up] >= 0 && nt_is_cond_kind(nt_kind(nt, parent[up])))))
+    at = up, up = parent[up];
+  int bn = 0, past = 0;
+  const int *bb = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? nt_arr(nt, up, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (past && nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0 && sp_streq(nt_str(nt, bb[i], "name"), m)) return 1;
+    past |= bb[i] == at;
+  }
+  return 0;
+}
+/* The builtin class whose own body, at the top of the program, runs the call; NULL: another place */
+static const char *core_remove_class(const NodeTable *nt, const int *parent, int id) {
+  int a = parent[id];
+  while (a >= 0 && (nt_kind(nt, a) == NK_StatementsNode || nt_is_cond_kind(nt_kind(nt, a)))) a = parent[a];
+  if (a < 0 || nt_kind(nt, a) != NK_ClassNode) return NULL;
+  int cp = nt_ref(nt, a, "constant_path");
+  if (cp < 0 || (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0)) return NULL;
+  for (int p = nt_kind(nt, cp) == NK_ConstantReadNode ? parent[a] : -1; p >= 0; p = parent[p])
+    if (nt_is_scope_owner_kind(nt_kind(nt, p)) || nt_is_block_kind(nt_kind(nt, p))) return NULL;
+  const char *nm = nt_str(nt, cp, "name");
+  return nm && is_builtin_class_name(nm) ? nm : NULL;
+}
+/* Does the program give the name to a method that class cls may reach from above itself? */
+static int core_remove_named_above(NodeTable *nt, const int *parent, const char *cls, const char *m) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), m) || mdfold_apart(nt, parent, d, cls)) continue;
+    const char *on = NULL;
+    for (int p = parent[d]; p >= 0 && !on; p = parent[p])
+      if (nt_kind(nt, p) == NK_ClassNode) { int cp = nt_ref(nt, p, "constant_path"); on = cp >= 0 ? nt_str(nt, cp, "name") : ""; }
+      else if (nt_is_block_kind(nt_kind(nt, p)) || nt_is_scope_owner_kind(nt_kind(nt, p))) on = "";
+    if (!on || !sp_streq(on, cls)) return 1;
+  }
+  return 0;
+}
+/* How many literal undef, undef_method and remove_method sites name m: a second edit of one class raises NameError */
+static int core_edit_sites(NodeTable *nt, const char *m) {
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *nm = nt_str(nt, k, "name");
+    if (!nm || !(sp_streq(nm, "remove_method") || sp_streq(nm, "undef_method"))) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, k, &ac);
+    for (int i = 0; i < ac; i++) { const char *v = engine_sym_or_str(nt, av[i]); n += v && sp_streq(v, m); }
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int un = 0;
+    const int *uv = nt_arr(nt, u, "names", &un);
+    for (int i = 0; i < un; i++) n += nt_str(nt, uv[i], "value") && sp_streq(nt_str(nt, uv[i], "value"), m);
+  }
+  return n;
+}
+int desugar_core_remove_method(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, hooks = -1, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "remove_method")) continue;
+    int r = nt_ref(nt, id, "receiver"), ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || ac < 1 || nt_ref(nt, id, "block") >= 0) continue;
+    const int *parent = nt_parents_pin(nt);
+    const char *cls = core_remove_class(nt, parent, id);
+    int ok = cls != NULL;
+    if (ok && hooks < 0) {
+      static const char *const words[] = { "remove_method", "undef_method", "method_removed", "method_undefined", NULL };
+      hooks = 0;
+      for (int i = 0; words[i]; i++) hooks |= cb_program_defines(nt, words[i], NULL);
+    }
+    for (int i = 0; ok && !hooks && i < ac; i++) {
+      const char *m = engine_sym_or_str(nt, av[i]);
+      /* (a boxed Symbol's to_proc still runs the builtin's) */
+      ok = m && core_method_vis(cls, m, 0, NULL) > 0 && !(sp_streq(cls, "Symbol") && sp_streq(m, "to_proc")) &&
+           (core_remove_later_def(nt, parent, id, m) ||
+            (core_method_vis(cls, m, 2, NULL) <= 0 && !core_remove_named_above(nt, parent, cls, m)));
+      ok = ok && core_edit_sites(nt, m) == 1;
+    }
+    nt_parents_unpin(nt);
+    if (!ok || hooks) continue;
+    nt_node_set_str(nt, id, "name", "undef_method");
+    desugar_literal_undef_method_at(c, NULL, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 int desugar_builtin_method_defined_conds(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

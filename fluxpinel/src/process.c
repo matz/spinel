@@ -1003,9 +1003,11 @@ static int fx_process_wait(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
   return 0;
 }
 
-/* GC.start(full_mark:, immediate_mark:, immediate_sweep:): one collector
-   and one kind of collection, so the options change nothing. */
-static int fx_gc_start_opts(int argc, sp_RbVal *argv) {
+/* GC.start(full_mark:, immediate_mark:, immediate_sweep:): full_mark: false
+   (any falsy value) asks for a minor collection, written to *full; the other
+   options change nothing. */
+static int fx_gc_start_opts(int argc, sp_RbVal *argv, int *full) {
+  *full = 1;
   if (argc == 0) return 1;
   if (argc > 1 || !fx_is_hash(argv[0]) || argv[0].v.p != L.kwhash) return 0;
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[0]);
@@ -1013,13 +1015,15 @@ static int fx_gc_start_opts(int argc, sp_RbVal *argv) {
     sp_RbVal k = kw->keys[kw->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
     if (strcmp(kn, "full_mark") && strcmp(kn, "immediate_mark") && strcmp(kn, "immediate_sweep")) return 0;
+    if (!strcmp(kn, "full_mark")) *full = sp_poly_truthy(kw->vals[kw->order[i]]) ? 1 : 0;
   }
   return 1;
 }
 
 static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if ((FX_IS("start") && fx_gc_start_opts(argc, argv)) || (FX_IS("compact") && argc == 0)) {
-    sp_gc_collect_request();
+  int full = 1;
+  if ((FX_IS("start") && fx_gc_start_opts(argc, argv, &full)) || (FX_IS("compact") && argc == 0)) {
+    sp_gc_start(full);
     *out = sp_box_nil();
     return 1;
   }

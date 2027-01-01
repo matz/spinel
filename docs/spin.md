@@ -17,11 +17,14 @@ cd myapp
 spin run              # compile bin/myapp.rb and run it
 ```
 
+The scaffold is a manifest, one executable and an empty `test/`. A package
+grows into this shape as you add files:
+
 ```
 myapp/
   spin.toml            # the manifest (name, [dependencies])
-  myapp.rb            # library code: require "myapp" resolves here
-  myapp/              # subfeatures: require "myapp/util" -> myapp/util.rb
+  myapp.rb            # yours to add; library code: require "myapp" resolves here
+  myapp/              # yours to add; subfeatures: require "myapp/util" -> myapp/util.rb
   bin/myapp.rb        # each bin/*.rb is an executable (a compile root)
   test/               # each test/*.rb is a test program
   build/              # disposable output (spin clean)

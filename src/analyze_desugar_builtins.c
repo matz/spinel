@@ -5780,7 +5780,7 @@ static int bec_prepare_call(Compiler *c, NodeTable *nt, int id, BecSite *s, int 
 
 /* Does call id, on a value of type rt, take the copy of a reopening's method where nothing says the reopening has run?
    (An object's class has its own versions of the name too: an_guard_enum_reopen tests both.) */
-static int enum_reopen_unsure(Compiler *c, int id, TyKind rt, const char *name) {
+int enum_reopen_unsure(Compiler *c, int id, TyKind rt, const char *name) {
   const NodeTable *nt = c->nt;
   int copy = (int)nt_int(nt, id, "enum_copy", -1);
   if (rt == TY_UNKNOWN || copy < 0 || copy >= nt->count || !nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) ||

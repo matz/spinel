@@ -2311,7 +2311,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   /* the tail after the last match by its byte count: a NUL in it ends a C
      string, and the tail was cut there */
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_n(_t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, tpos, tslen, tpos);
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_span(_t%d, _t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, ts, tpos, tslen, tpos);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_re_sub_matched = 1;\n");   /* the bang forms' nil contract */
   if (tsm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = 1;\n", tsm); }
   if (polypat) {
@@ -2400,7 +2400,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_n(_t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_span(_t%d, _t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, ts, tpos, tme, tslen, tpos, tme);
   }
   else {
     /* an empty match keeps the character after it and steps past the
@@ -2411,10 +2411,6 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tkm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_re_put_back_match(&_t%d);\n", tkm); }
-  /* the result of a binary subject is binary, as CRuby's gsub and the
-     non-block form's (sp_re_gsub) */
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { _t%d->binary = 1; sp_fd_publish(_t%d); }\n", ts, tout, tout, tout);
   buf_printf(b, "_t%d->data", tout);
   if (tsm) transform->matched = tsm;
   return 1;
@@ -7793,7 +7789,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   if (region) emit_walk_ensure_finish(c, &completed, g_pre, g_indent);
   if (f_ifnone) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, SP_PROC_NOARGS), _sp_proc_poly_ret);\n",
                tfn, tres, tfn);
   }
   if (q_one) buf_printf(b, "(_t%d == 1)", tres);
@@ -10804,17 +10800,26 @@ void emit_args_in_source_order(Compiler *c, const int *argv, int argc, Buf *b) {
 }
 
 /* See codegen_internal.h. */
-void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b) {
+static void emit_args_off_self_ex(Compiler *c, const int *argv, int argc, int raising, Buf *b) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   Buf *sv_pre = g_pre; g_pre = b;
   for (int i = 0; i < nv; i++) {
     int x = nt_kind(c->nt, vals[i]) == NK_SplatNode ? nt_ref(c->nt, vals[i], "expression") : vals[i];
-    emit_arg_first(c, vals[i], value_rebound(c, vals, ds, nv, i, NULL, 0) || fiber_body_uses_self(c, x), b);
+    int rb = raising && arg_may_raise(c, x) ? 2 : value_rebound(c, vals, ds, nv, i, NULL, 0) || fiber_body_uses_self(c, x);
+    int na = g_argov.n;
+    emit_arg_first(c, vals[i], rb, b);
+    /* (a boxed splat's to_a runs where it stands: its uses read the elements) */
+    if (!raising || x == vals[i] || repr_as_ty(c, x) != TY_POLY) continue;
+    if (!arg_ran_first(x, 0)) emit_arg_temp(c, x);
+    emit_splat_copy(c, x, na);
   }
   g_pre = sv_pre;
   free(vals); free(ds);
 }
+void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b) { emit_args_off_self_ex(c, argv, argc, 0, b); }
+/* See codegen_internal.h. */
+void emit_args_off_self_raising(Compiler *c, const int *argv, int argc, Buf *b) { emit_args_off_self_ex(c, argv, argc, 1, b); }
 
 /* Box the merged keyword arguments into a rooted temporary. */
 int emit_merged_keyword_hash(Compiler *c, int kwh) {
@@ -15369,7 +15374,6 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         unsupported_feature(c, g_nd.call_id, msg.p);
       }
     }
-  emit_callee_name(c, mi, name);
   int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd.call_id, cid, name, m != NULL && !root_m);
   int virtual = form >= CP_SWITCH;
   TyKind ret = m ? m->ret : TY_UNKNOWN;
@@ -15392,13 +15396,16 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   nd_stamp(g_nd.call_id, virtual ? ND_SWITCH : ND_DIRECT);
   if (!virtual && m) nd_callee(c, g_nd.call_id, mi, defcls, 0);
   Repr slot = repr_dispatch_slot(c, virtual ? result_id : -1, ret, repr_storage_is_handle(ret));
-  if (result_id < 0 && is_eqeq_name(name) &&
+  /* A direct to_ary also boxes the selected method's return. Keep
+     a nullable Integer in that slot through a no-block proc form. */
+  if (result_id < 0 && (is_eqeq_name(name) || (!virtual && is_to_ary_name(name))) &&
       disp_delegated_oint(c, cid, name, virtual, m, ret, g_nd.call_id)) {
     slot.kind = RK_OPT;
     slot.opt_producer = 1;
     slot.may_nil = 1;
   }
   if (virtual && form == CP_PER_ARM) {
+    emit_callee_name(c, mi, name);
     unsigned char *held = disp_held_new(c, miss_id, cid, name);
     emit_dispatch_per_arm(c, cid, miss_id, name, selfptr, argsNode, blk_node, mi, defcls, slot, held, b);
     free(held);
@@ -15412,6 +15419,8 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
     buf_puts(b, disp_arity_zero_val(c, m, ret, slot, ret_is_void, virtual));
     return;
   }
+  /* An arity error never enters the method to consume its alias. */
+  emit_callee_name(c, mi, name);
   DispArgs da;
   disp_eval_args(c, cid, pm, selfptr, argsNode, argv, argc, judged_d, argov_saved_d, &da);
   int needs_blk_arg = m && m->blk_param && m->blk_param[0] && !m->yields;

@@ -6,6 +6,7 @@ alias_kernel_function
 array_brackets
 array_cycle_count
 array_each_index_size
+array_search_results
 array_uniq_keys
 autoload_kernel_require
 autoload_prepend_require
@@ -33,6 +34,7 @@ extend_no_receiver_undefined
 fast_array_ends
 fast_calls
 fast_calls_reopen
+fast_integer_predicates
 gem_deprecate
 hash_subclass_each
 ignored_block_dup_super

@@ -1711,6 +1711,14 @@ static inline int nt_argv_has_forwarding(const NodeTable *nt, const int *argv, i
 static inline int nt_argv_kwh(const NodeTable *nt, const int *argv, int argc) {
   return argv && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
 }
+/* A socket's recv, recvfrom or recv_nonblock whose arguments the runtime
+   takes as a list, answering a boxed value: a splat among them, or more than
+   the calls emitted on their own take (a buffer, recv_nonblock's flags) */
+static inline int nt_socket_recv_list(const NodeTable *nt, const char *name, const int *argv, int argc) {
+  int nb = name && strcmp(name, "recv_nonblock") == 0;
+  if (!name || (!nb && strcmp(name, "recv") != 0 && strcmp(name, "recvfrom") != 0)) return 0;
+  return nt_argv_has_splat(nt, argv, argc) || argc - (nt_argv_kwh(nt, argv, argc) >= 0) > (nb ? 1 : 2);
+}
 /* Value node for keyword `kname` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);

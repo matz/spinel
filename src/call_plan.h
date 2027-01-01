@@ -172,7 +172,7 @@ int cplan_super_gathered(Compiler *c, int id, int *lo, int *hi);
 /* Does Comparable's clamp or between? reached by super lack <=> on this receiver? */
 int cplan_super_comparison_missing(Compiler *c, int id, int cls);
 
-typedef struct {
+typedef struct CallPlan {
   int mi;                  /* the method scope, or -1; bcls the builtin class of a value of no program class (a method moved from a guard class is only its) */
   int method_node;         /* bound Method source node, or -1 */
   int send_fallback;       /* boxed send: top-level def if no class arm, or -1 */
@@ -342,6 +342,9 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests);
 /* A conversion performed by a helper, separately from the enclosing call. */
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name);
+/* Keep the operand's selected to_ary for a direct call. A class switch
+   still needs its own lookup per arm. Pass -1 for the table lookup. */
+CallPlan cplan_to_ary_conversion(Compiler *c, int id, int op, int ci, int mi);
 /* Does the capture `mn` (a `method(:sym)` call) bind, on some subclass's
    instance, another method than its static target (method_obj_self_family)?
    A Method it makes then has no one target where it is used. */
@@ -369,6 +372,8 @@ int cplan_capture_missing(Compiler *c, int id);
    its NameError. desugar_missing_method_obj makes the Method's methods
    where it answers 1. */
 int cplan_capture_misses(Compiler *c, int id, int k, const char *sym);
+/* Do both hooks answer on class k's chain, as cplan_capture_misses asks of every class but a reopened String? */
+int cplan_class_hooked(Compiler *c, int k);
 /* Can the capture use BasicObject's default method_missing? */
 int cplan_capture_uses_default_missing(Compiler *c, int k);
 /* The test a capture of target t runs first,
@@ -1088,6 +1093,8 @@ int cplan_hook_may_be_late(Compiler *c, int id, int k);
 int cplan_late_class_hook_guard(Compiler *c, int id, int k);
 /* ...the version cell it reads, into cell, and the value it must have reached; 0 where there is no such test */
 int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]);
+/* ...and whether that class-side method_missing is there at each run of call id, as the tables tell it */
+int cplan_class_hook_ran(Compiler *c, int id, int k);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
@@ -1271,11 +1278,8 @@ int cplan_targets_unsettled(void);
 int cplan_targets_has(Compiler *c, int id, int mi);
 /* The method the implied call `name` node id makes on operand op runs on
    an instance of cls (side 0; CT_CMETHOD its class object, CT_OWN its own
-   method, CT_TOP the top-level function of the name, cls not read; CIT_TABLE
-   the table's method alone: no undef the record proves, no version, which
-   is what a reader answered before the plan asked at its node, until step 4
-   plans its row): the
-   version the record proves there where a row of tools/implied_calls.yml is planned for the call (a multiple assignment's
+   method, CT_TOP the top-level function of the name, cls not read):
+   the version the record proves there where a row of tools/implied_calls.yml is planned for the call (a multiple assignment's
    to_ary of its value), else an entry whose every state finds a method;
    anything else the table's method (*ml ML_TABLE, or ML_METHOD where the
    name has one version), so a reader of the implied call asks here and
@@ -1283,8 +1287,6 @@ int cplan_targets_has(Compiler *c, int id, int mi);
    -1 with ML_NONE where the table has no method or an undef on the chain
    provably ran before the site (an undef the record cannot place there leaves
    the table's method, ML_TABLE). *ml may be NULL */
-/* A flag of cplan_implied_target's side alone (call_target does not read it): see there */
-enum { CIT_TABLE = 16384 };
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml);
 /* The method an implied `===` on an object of class cls runs (op the operand of the row at site: a `when` value, a
    pin, a pattern's value): the plan's `===`, else Kernel#===, which is rb_equal, so the class's `==` (*via_eq 1:
@@ -1396,6 +1398,9 @@ int cplan_concat_boxed_conversion(Compiler *c, TyKind t);
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */
 int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
+/* The same Array exclusion, but the table's method. Desugaring checks
+   its shape separately from the version that runs at the site. */
+int cplan_to_ary_table_method(Compiler *c, int site, int op, int cid);
 /* The method the builtin runs for node id on class ci: with name
    "initialize", the initialize Class#new runs when id (a `new` the
    program's `new` does not answer, a `raise K`) builds an instance of
@@ -3503,7 +3508,10 @@ int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants)
    of the class is made and after call id may first run. -1 where every one runs before, there is none, or the cells do not tell;
    without EVG_BUILD, 0 where there is a test. For a boxed receiver's arm (EVG_BOXED) an undef that runs before every
    object is one too, as the arm has no other place that raises. With EVG_UNDEF only where every one is an undef. */
-enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4 };
+/* With EVG_MODULE the versions a reopening of Enumerable itself has, and those alone (cls is not read); with EVG_CLASS
+   the classes' alone, for a call told to run ahead of any reopening. One told to run after it (enum_reopen_ran) asks
+   for no more than the classes' either. */
+enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4, EVG_MODULE = 8, EVG_CLASS = 16 };
 int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
@@ -4245,6 +4253,7 @@ int exc_own_acc(Compiler *c, const char *name);
 int exc_has_user_msg_override(Compiler *c);
 int exc_has_user_inspect(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
+int exc_has_nonstring_inspect_override(Compiler *c);
 /* 1 when class `cid` or an ancestor unconditionally includes/prepends `mod`. */
 int class_includes_module(Compiler *c, int cid, int mod);
 /* Reopened builtin-primitive class predicate and cached class-id lists. */
@@ -4580,6 +4589,8 @@ int conv_hook_is_mm(Compiler *c, int mi);
 /* That method of class cls for conversion `name`, or mi -1. With a `?` at its end, the one that answers
    respond_to?(`name`) for the class where it has no such method (conv_mm_question) */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name);
+/* Has a pass made that method, reached or not? */
+int cplan_conv_mm_made(Compiler *c, int cls, const char *name);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);

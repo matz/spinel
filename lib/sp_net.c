@@ -129,6 +129,16 @@ static void sp_net_resolve_run(void *p) {
     struct sp_net_resolve_job *j = p;
     j->rc = getaddrinfo(j->host, j->port, j->hints, j->res);
 }
+/* The host getaddrinfo(3) is asked for a program's, as CRuby's ext/socket
+   reads it: "" and "<any>" are the IPv4 wildcard and "<broadcast>" its
+   broadcast address. NULL (nil) stays: the loopback, or the wildcard where
+   AI_PASSIVE is given. */
+const char *sp_net_host_name(const char *host) {
+    if (!host || (*host && *host != '<')) return host;
+    if (!*host || strcmp(host, "<any>") == 0) return "0.0.0.0";
+    return strcmp(host, "<broadcast>") == 0 ? "255.255.255.255" : host;
+}
+
 static int sp_net_is_numeric_host(const char *host, int family) {
     if (!host || !*host || strchr(host, '%')) return 0;
     struct in_addr a4;
@@ -301,10 +311,10 @@ static int sp_net_backlog(int backlog) {
 }
 
 /* TCPServer.new(host, port): like sp_net_listen but bound to a specific
-   address, resolved through getaddrinfo (so "localhost" works). A NULL/empty
-   host binds INADDR_ANY. A backlog of 0 is SOMAXCONN. The port goes to the
-   resolver as given, as CRuby passes it. Returns the listening fd, or -1.
-   (#2922) */
+   address, resolved through getaddrinfo (so "localhost" works). A NULL host
+   is the wildcard address, and so is an empty one (sp_net_host_name). A
+   backlog of 0 is SOMAXCONN. The port goes to the resolver as given, as
+   CRuby passes it. Returns the listening fd, or -1. (#2922) */
 int sp_net_listen_host(const char *host, int port, int backlog) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
@@ -313,7 +323,7 @@ int sp_net_listen_host(const char *host, int port, int backlog) {
     hints.ai_flags    = AI_PASSIVE;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res) != 0) return -1;
+    if (sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res) != 0) return -1;
     int fd = -1, err = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         fd = sp_net_socket_cloexec(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
@@ -350,7 +360,7 @@ int sp_net_listen_all(const char *host, int port, int *fds, int cap, const char 
     hints.ai_flags    = AI_PASSIVE;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    int rc = sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res);
+    int rc = sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res);
     if (rc != 0) { *op = gai_strerror(rc); return -1; }
     int n = 0, e = 0;
     *op = "bind(2)";
@@ -930,22 +940,22 @@ int sp_net_fd_family(int fd) {
 /* Where a datagram socket's bind, connect or send(mesg, flags, host, port)
    goes: the first address `host` and `port` resolve to within `family`
    (any, when AF_UNSPEC), copied into `to` (of `cap` bytes), and its length;
-   -1 when they do not resolve. `passive` takes the wildcard address for no
-   host, as a bind does. Apart from the call itself because the lookup
+   -1 when they do not resolve. No host is the loopback, for a bind too, as
+   in CRuby. Apart from the call itself because the lookup
    parks: the caller takes its use of the handle for the call alone, as a
    use spans no park (sp_io.c). */
-int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap) {SP_GC_ROOT_STR(host);
+int sp_net_udp_addr(int family, const char *host, int port, void *to, int cap) {SP_GC_ROOT_STR(host);
+    host = sp_net_host_name(host);
     int fast = sp_net_parse_numeric_sockaddr(family, host, port, to, cap);
     if (fast >= 0) return fast;
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = family;
     hints.ai_socktype = SOCK_DGRAM;
-    if (passive) hints.ai_flags = AI_PASSIVE;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
     struct addrinfo *head = NULL;
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &head) != 0) return -1;
+    if (sp_net_resolve(host, portbuf, &hints, &head) != 0) return -1;
     if (!head || head->ai_addrlen > (socklen_t)cap) {
         if (head) freeaddrinfo(head);
         errno = EINVAL;
@@ -1275,7 +1285,7 @@ int sp_net_getaddress(const char *host, char *ipbuf, int ipcap, const char **err
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
-    int rc = sp_net_resolve((host && *host) ? host : NULL, NULL, &hints, &res);
+    int rc = sp_net_resolve(sp_net_host_name(host), NULL, &hints, &res);
     if (rc != 0) { if (err) *err = gai_strerror(rc); return -1; }
     if (ipbuf && ipcap > 0) ipbuf[0] = '\0';
     int ok = (res && sp_net_sa_ip(res->ai_addr, ipbuf, ipcap, NULL) >= 0) ? 0 : -1;
@@ -1296,7 +1306,7 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
     hints.ai_socktype = socktype > 0 ? socktype : 0;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res) != 0) return -1;
+    if (sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res) != 0) return -1;
     int n = 0;
     for (struct addrinfo *ai = res; ai && n < cap; ai = ai->ai_next) {
         rows[n].family   = ai->ai_family;
@@ -1412,22 +1422,39 @@ int sp_net_host_by_addr(const void *addr, int len, int family, sp_net_hostent *o
    sp_net_getaddrinfo_all's; -1 with the error kept when it fails. */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap) {
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    return sp_net_getaddrinfo_service(host, portbuf, family, socktype, protocol, flags, rows, cap);
+}
+/* The service as getaddrinfo(3) takes it, so that a name has the ports of
+   the socket types it is listed for. Copied first, as sp_net_service_port
+   copies it. */
+int sp_net_getaddrinfo_service(const char *host, const char *service, int family, int socktype, int protocol,
+                               int flags, sp_net_addr_row *rows, int cap) {
     if (!rows || cap <= 0) { sp_net_gai_error = 0; return -1; }
+    char svc[256];
+    size_t slen = service ? strlen(service) : 0;
+    if (slen >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    if (service) memcpy(svc, service, slen + 1);
+    else memcpy(svc, "0", 2);
+    /* (a number, leading zeros and all, 65536 for any past a port, or -1 for a name) */
+    int port = 0;
+    for (const char *p = svc; *p && port >= 0; p++)
+        port = *p < '0' || *p > '9' ? -1 : port > 65535 ? 65536 : port * 10 + (*p - '0');
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = family > 0 ? family : AF_UNSPEC;
     hints.ai_socktype = socktype > 0 ? socktype : 0;
     hints.ai_protocol = protocol > 0 ? protocol : 0;
     hints.ai_flags    = flags;
-    char portbuf[16];
-    snprintf(portbuf, sizeof(portbuf), "%d", port);
-    const char *h = (host && *host) ? host : NULL;
+    const char *h = sp_net_host_name(host);
     /* a socket type with no ports (a protocol such as ICMP, which answers
        SOCK_RAW) refuses any service: looked up without one, the port is
-       the one given, as CRuby answers it */
+       the one given, as CRuby answers it. No type has a port that is none. */
     int noserv = 0;
-    if (sp_net_resolve(h, portbuf, &hints, &res) != 0) {
-        if (sp_net_gai_error != EAI_SERVICE || sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
+    if (sp_net_resolve(h, svc, &hints, &res) != 0) {
+        if (sp_net_gai_error != EAI_SERVICE || port < 0 || port > 65535) return -1;
+        if (sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
         noserv = 1;
     }
     int n = 0;
@@ -1537,7 +1564,34 @@ static void sp_net_connect_gave_up(const struct addrinfo *ai) {
 
 static int sp_net_connect_until(int fd, const struct sockaddr *sa, socklen_t len, double deadline);
 
-static int sp_net_connect_impl(const char *host, int port, int has_timeout, double timeout_s) {
+/* Whether this worker's last connect failed at its local address, which the
+   caller's error then names (sp_net_take_local_failed). */
+static SP_TLS int sp_net_local_failed;
+int sp_net_take_local_failed(void) {
+    int f = sp_net_local_failed;
+    sp_net_local_failed = 0;
+    return f;
+}
+
+/* Bind a socket about to connect to `to` to the address of its family among
+   `local`, as CRuby's TCPSocket.new does with a local host or port. With
+   none, the first there is, so bind(2) tells what is wrong. */
+static const struct addrinfo *sp_net_local_of(const struct addrinfo *local, int family) {
+    while (local && local->ai_family != family) local = local->ai_next;
+    return local;
+}
+static int sp_net_bind_local(int fd, const struct addrinfo *local, const struct addrinfo *to) {
+    const struct addrinfo *l = sp_net_local_of(local, to->ai_family);
+    if (!l) l = local;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    return bind(fd, l->ai_addr, l->ai_addrlen);
+}
+
+/* `local_port` is the local address's port, or NULL for a connect
+   from wherever the system picks, which has no `local_host` either. */
+static int sp_net_connect_impl(const char *host, int port, const char *local_host, const int *local_port,
+                               int has_timeout, double timeout_s) {
     SP_STACK_ASK(6144);
     sp_net_connect_failed_len = 0;
     if (has_timeout) sp_net_connect_timed_out = 0;
@@ -1549,21 +1603,32 @@ static int sp_net_connect_impl(const char *host, int port, int has_timeout, doub
 
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    if (sp_net_resolve(host, portbuf, &hints, &res) != 0) return -1;
+    sp_net_local_failed = 0;
+    if (sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res) != 0) return -1;
 
+    /* A Thread#raise or #kill wakes a parked connect, but is held back
+       until the socket and the address lists are freed. */
+    sp_fiber_defer_inject();
+    struct addrinfo *local = NULL;
+    int at_local = 0;
+    if (local_port) {
+        snprintf(portbuf, sizeof(portbuf), "%d", *local_port);
+        at_local = sp_net_resolve(sp_net_host_name(local_host), portbuf, &hints, &local) != 0;
+    }
     /* One deadline for every address the name resolves to, started after
        the lookup, so a host with several addresses still answers in time. */
     double deadline = has_timeout ? sp_net_now() + timeout_s : 0.0;
-    /* A Thread#raise or #kill wakes a parked connect, but is held back
-       until the socket and the address list are freed. */
-    sp_fiber_defer_inject();
     int fd = -1, err = 0;
-    for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
+    for (struct addrinfo *ai = at_local ? NULL : res; ai != NULL; ai = ai->ai_next) {
         if (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) break;
         if (has_timeout && sp_net_now() >= deadline) { sp_net_connect_gave_up(ai); break; }
+        /* (an address no local one can reach is tried only for want of another, as in CRuby) */
+        if (local && !sp_net_local_of(local, ai->ai_family) && (ai->ai_next || err)) continue;
         fd = sp_net_socket_cloexec(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) { err = errno; sp_net_connect_failed_len = 0; continue; }
-        int rc = has_timeout ? sp_net_connect_until(fd, ai->ai_addr, ai->ai_addrlen, deadline)
+        if (fd < 0) { err = errno; at_local = 0; sp_net_connect_failed_len = 0; continue; }
+        at_local = local && sp_net_bind_local(fd, local, ai) != 0;
+        int rc = at_local ? -1
+               : has_timeout ? sp_net_connect_until(fd, ai->ai_addr, ai->ai_addrlen, deadline)
                              : sp_net_connect_wait(fd, ai->ai_addr, ai->ai_addrlen);
         if (rc == 0) break;
         err = errno;
@@ -1576,6 +1641,8 @@ static int sp_net_connect_impl(const char *host, int port, int has_timeout, doub
         if (rc == -2) { sp_net_connect_gave_up(ai); break; }
     }
     freeaddrinfo(res);
+    if (local) freeaddrinfo(local);
+    sp_net_local_failed = at_local;
     sp_fiber_undefer_inject();
     if (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) {
         if (fd >= 0) { close(fd); fd = -1; }   /* even if it connected */
@@ -1592,7 +1659,7 @@ static int sp_net_connect_impl(const char *host, int port, int has_timeout, doub
 }
 
 int sp_net_connect(const char *host, int port) {
-    return sp_net_connect_impl(host, port, 0, 0.0);
+    return sp_net_connect_impl(host, port, NULL, NULL, 0, 0.0);
 }
 
 /* The address of sp_net_connect's last failed connect, packed into out;
@@ -1641,10 +1708,14 @@ int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s)
     return sp_net_connect_until(fd, (const struct sockaddr *)sa, (socklen_t)len, sp_net_now() + timeout_s);
 }
 
-/* sp_net_connect with a deadline of timeout_s seconds (see sp_net.h). */
-int sp_net_connect_timeout(const char *host, int port, double timeout_s) {
+/* sp_net_connect with a deadline of timeout_s seconds, from a local address
+   (see sp_net.h). */
+int sp_net_connect_from(const char *host, int port, const char *local_host, const int *local_port, double timeout_s) {
     sp_net_connect_timed_out = 0;
-    return sp_net_connect_impl(host, port, timeout_s >= 0, timeout_s);
+    return sp_net_connect_impl(host, port, local_host, local_port, timeout_s >= 0, timeout_s);
+}
+int sp_net_connect_timeout(const char *host, int port, double timeout_s) {
+    return sp_net_connect_from(host, port, NULL, NULL, timeout_s);
 }
 
 /* Whether this worker's last timed connect gave up on its deadline; clears it. */
@@ -2196,14 +2267,14 @@ int sp_net_pack_sockaddr_in(const char *host, int port, void *out, int cap) {
     struct addrinfo hints, *res = NULL;
     char portbuf[16];
     if (!out || cap <= 0) return -1;
-    int p = port < 0 ? 0 : port;
-    int fast = sp_net_parse_numeric_sockaddr(AF_UNSPEC, host, p, out, cap);
+    host = sp_net_host_name(host);
+    int fast = sp_net_parse_numeric_sockaddr(AF_UNSPEC, host, port, out, cap);
     if (fast >= 0) return fast;
-    snprintf(portbuf, sizeof portbuf, "%d", p);
+    snprintf(portbuf, sizeof portbuf, "%d", port);
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res) != 0 || !res)
+    if (sp_net_resolve(host, portbuf, &hints, &res) != 0 || !res)
         return -1;
     int len = (int)res->ai_addrlen;
     if (len > cap) { freeaddrinfo(res); return -1; }

@@ -1987,6 +1987,9 @@ int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
 int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
+/* The suffix of the sp_String_set_bin that writes String#prepend's text: its encoding too, but not where a file's
+   literals are in another encoding than UTF-8, which the text does not tell */
+static inline const char *prepend_enc(Compiler *c) { return c->nt->other_encoding ? "" : "_enc"; }
 int scope_is_quantifier_body(Compiler *c, const Scope *m);
 const char *pattern_eqq_fn(void);
 int scope_match_is_callers(const Compiler *c, const Scope *m);   /* a Method's wrapper of a builtin, whose matches are its caller's `$~` */

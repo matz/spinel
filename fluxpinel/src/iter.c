@@ -1312,7 +1312,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     return 1;
   }
   if (FX_IS("each_grapheme_cluster")) {
-    sp_RbVal a = fx_re_graphemes(sp_poly_recv_s(r, name));
+    sp_RbVal a = sp_box_poly_array(sp_str_gclusters_poly(sp_poly_recv_s(r, name)));
     SP_GC_ROOT_RBVAL(a);
     const sp_PolyArray *pa = (const sp_PolyArray *)a.v.p;
     for (sp_int i = 0; i < pa->len; i++) {

@@ -520,7 +520,7 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
      to 0, so the start goes in after it */
   parser.node_id = L.node_ids;
   s->root = pm_parse(&parser);
-  if (parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
+  if (parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = sp_re_any_encoding = 1;
   /* the start depends on a field of the parser of prism: stop if a new
      prism counts in another way */
   if (s->root->node_id <= L.node_ids || s->root->node_id > parser.node_id) fx_side_broken(s->root->node_id);

@@ -34202,6 +34202,7 @@ static void emit_entry_startup(Compiler *c, Buf *body) {
     buf_puts(body, threads ? "    sp_sig_install_thread_defaults();\n" : "    sp_sig_install_defaults();\n");
   }
   if (g_cgp.reads_match_regs) buf_puts(body, "    sp_re_track_last = 1;\n");
+  if (c->nt->other_encoding) buf_puts(body, "    sp_re_any_encoding = 1;\n");
   if (!g_ext_init_name) {
     emit_main_args(c, body);
     if (g_opt_debug) emit_main_debug(c, body);

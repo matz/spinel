@@ -166,8 +166,10 @@ void sp_re_set_captures(const char *str, int *caps, int ncaps);
 extern int sp_re_track_last;   /* gsub / sub / scan record `$~` (sp_re.c) */
 void sp_re_clear_last_match(void);
 void sp_re_assign_last_match(sp_RbVal v);   /* `$~ = v` */
-/* ArgumentError for a UTF-8 subject that is not valid UTF-8, as CRuby's search */
-void sp_re_check_subject(const char *str);
+/* ArgumentError for a UTF-8 subject that is not valid UTF-8, and
+   Encoding::CompatibilityError for one pat's encoding does not fit, as CRuby's search */
+void sp_re_check_subject(const void *pat, const char *str);
+extern int sp_re_any_encoding;   /* a source is in another encoding than UTF-8: no CompatibilityError */
 void sp_re_set_last_match(const mrb_regexp_pattern *pat, const char *str, const int *caps, int n);
 void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
 sp_int sp_re_match(mrb_regexp_pattern *pat, const char *str);

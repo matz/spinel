@@ -1700,7 +1700,7 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "const char *_t%d = %s;\n", ts, pv.p ? pv.p : "\"\"");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_re_once_%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", nid, ts, ts, flg);
+    buf_printf(g_pre, "sp_re_once_%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d | sp_re_union_str_flag(_t%d));\n", nid, ts, ts, flg, ts);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
     free(pv.p);
@@ -1721,7 +1721,7 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
     emit_indent(g_pre, g_indent);
     /* the pattern text may hold a NUL (Regexp.new("a\0b")), and strlen would
        compile only the part before it */
-    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", tp, ts, ts, flg);
+    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d | sp_re_union_str_flag(_t%d));\n", tp, ts, ts, flg, ts);
     buf_printf(b, "_t%d", tp);
     return 1;
   }

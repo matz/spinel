@@ -11017,10 +11017,10 @@ sp_PolyArray *sp_str_lines_poly(const char *s) {SP_GC_ROOT_STR(s);
    unlike Regexp#match?(str, pos) which uses byte offset. Convert the
    codepoint index to a byte offset before dispatching to spinel_re_exec. */
 sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cpos) {SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
   sp_int cl = sp_str_length(str);
   if (cpos < 0) cpos += cl;
   if (cpos < 0 || cpos > cl) return FALSE;
+  sp_re_check_subject(pat, str);
   size_t boff = sp_utf8_byte_offset(str, cpos);
   /* the subject's own length and mode, as sp_re_match_p reads them: strlen
      stopped at an embedded NUL, and a binary subject matched as UTF-8 */
@@ -12271,7 +12271,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * matched substring is dropped (CRuby returns "", not the match).
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   /* (a nil pattern raises before the scratch below is taken: the raise
      would jump past its free) */
   if (!pat) sp_re_nil_pattern();
@@ -12385,7 +12385,7 @@ const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Po
 /* Issue #910: sub(regex, hash) -- same lookup semantics as
    sp_re_gsub_str_str_hash but only the first match. */
 static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
+  sp_re_check_subject(pat, str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int ncaps = sp_re_ncaps(pat);
   SP_RE_CAPS(caps, ncaps);

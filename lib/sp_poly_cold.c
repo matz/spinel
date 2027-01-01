@@ -10546,7 +10546,7 @@ sp_RbVal sp_poly_insert(sp_RbVal v, sp_int i, sp_RbVal x) {
     if (!s) s = (&("\xff")[1]);
     if (i == -1) i = (sp_int)sp_str_length(s);
     else if (i < 0) i++;
-    return sp_poly_str_become(v, sp_str_splice_at(s, i, 0, sp_poly_arg_str_chk(x), 0));
+    return sp_poly_str_become_ex(v, sp_str_splice_at(s, i, 0, sp_poly_arg_str_chk(x), 0), !sp_re_any_encoding);
   }
   if (v.tag == SP_TAG_OBJ && v.v.p) {
     /* frozen before the element kind: a FrozenError, not a TypeError */
@@ -26059,7 +26059,7 @@ const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int o
     if (!pattern) sp_re_nil_pattern();
     SP_GC_ROOT_RBVAL(r);
     const char *es = sp_re_escape(pattern);
-    mrb_regexp_pattern *re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
+    mrb_regexp_pattern *re = re_compile(es, (int64_t)sp_str_byte_len(es), sp_re_union_str_flag(es));
     sp_re_sub_matched = 0;
     return once ? sp_re_sub_v(re, str, r) : sp_re_gsub_v(re, str, r);
   }
@@ -26155,7 +26155,7 @@ const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX && pat.v.p) re = (mrb_regexp_pattern *)pat.v.p;
   else if (sp_rbval_is_string(pat)) {
     const char *es = sp_re_escape(sp_poly_recv_s(pat, once ? "sub" : "gsub"));
-    re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
+    re = re_compile(es, (int64_t)sp_str_byte_len(es), sp_re_union_str_flag(es));
   }
   else sp_scan_bad_pattern(pat);
   return once ? sp_re_sub_v(re, s, r) : sp_re_gsub_v(re, s, r);

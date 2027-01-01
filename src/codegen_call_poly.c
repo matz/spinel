@@ -1141,7 +1141,7 @@ static int emit_poly_strbuf_mutator(Compiler *c, const char *name, int recv, int
       buf_puts(b, "; ");
     }
   } else {
-    buf_printf(b, "sp_String_set_bin(_m%d, ", tv);
+    buf_printf(b, "sp_String_set_bin%s(_m%d, ", prepend_enc(c), tv);
     for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
     emit_str_expr(c, argv[0], b);
     for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }

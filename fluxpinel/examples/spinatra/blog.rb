@@ -15,7 +15,11 @@ class Blog < Spinatra::Base
 
   after { headers "x-posts" => POSTS.size.to_s }
 
-  get("/") { "posts: #{POSTS.keys.join(' ')}" }
+  helpers do
+    def post_ids = POSTS.keys.join(" ")
+  end
+
+  get("/") { "posts: #{post_ids}" }
 
   get("/posts/:id") do
     pass if params["id"] == "new"

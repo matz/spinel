@@ -750,6 +750,8 @@ static void nt_ref_probe_end(const NtRefProbe *p) {
 /* The call's answer with its block taken off, as a builtin that leaves the
    block unused answers it: the block is put back after via NtRefProbe. */
 static TyKind infer_call_without_block(Compiler *c, int id) {
+  /* (none, or one a codegen view hides: the probe would put back what it read, and the node lose its block) */
+  if (nt_ref(c->nt, id, "block") < 0) return infer_call(c, id);
   NtRefProbe probe;
   nt_ref_probe_begin(&probe, (NodeTable *)c->nt, id, "block");
   TyKind t = infer_call(c, id);
@@ -1078,6 +1080,7 @@ typedef struct {
   int *lit, nlit, clit;      /* the Range literals with a side that is not written out */
   int *made, nmade, cmade;   /* Range.new and a Range subclass's */
   int inf_enum;              /* a call that may make an Enumerator whose size is Infinity */
+  int in_probe;
 } AnOpenRangeCache;
 typedef struct {
   const NodeTable *nt;
@@ -4087,7 +4090,7 @@ int hash_enum_redispatch(Compiler *c, int id) {
      definition of (desugar_builtin_enum_calls takes the call to it) */
   if ((sp_streq(name, "uniq") || sp_streq(name, "zip") || sp_streq(name, "reverse_each") ||
        sp_streq(name, "find_all") || sp_streq(name, "sort") || sp_streq(name, "min") ||
-       sp_streq(name, "max")) && an_enum_prog_method(c, name)) return 0;
+       sp_streq(name, "max")) && an_enum_prog_call(c, id, name)) return 0;
   int block = nt_ref(nt, id, "block");
   /* blockless pair-order Enumerables: min/max compare the [k, v] pairs */
   if (block < 0 && (is_extrema_family(name)))
@@ -7270,6 +7273,8 @@ static int infer_poly_socket_fallback(Compiler *c, int id, const NodeTable *nt,
       !nt_argv_has_splat(nt, argv, argc) && nt_kind(nt, argv[0]) != NK_SymbolNode &&
       (nt_kind(nt, argv[1]) == NK_IntegerNode || nt_kind(nt, argv[1]) == NK_ConstantPathNode))
     { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
+  if (nt_socket_recv_list(nt, name, argv, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   if (sp_streq(name, "recv_nonblock") && !nt_argv_has_splat(nt, argv, argc) &&
       argc - (nt_argv_kwh(nt, argv, argc) >= 0) == 1)
     { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_STRING); return 1; }
@@ -8380,8 +8385,9 @@ static void an_open_range_sites(Compiler *c) {
   const NodeTable *nt = c->nt;
   AnOpenRangeCache *orc = &an_infer_caches(c)->orc;
   unsigned shape = comp_class_shape_gen();
-  unsigned long edits = nt->edits - nt->int_edits;
-  if (orc->nt == nt && orc->count == nt->count && orc->version == nt->version && orc->edits == edits &&
+  unsigned long edits = an_nt_shape_edits(nt);
+  int in_probe = an_nt_in_probe();
+  if (orc->nt == nt && orc->in_probe == in_probe && orc->count == nt->count && orc->version == nt->version && orc->edits == edits &&
       orc->ncls == c->nclasses && orc->arysub == c->has_arysub && orc->shape == shape) return;
   orc->nlit = orc->nmade = orc->inf_enum = 0;
   int n = 0;
@@ -8391,13 +8397,15 @@ static void an_open_range_sites(Compiler *c) {
     SP_VEC_ENSURE(orc->lit, orc->clit, orc->nlit + 1, 16);
     orc->lit[orc->nlit++] = ids[i];
   }
+  int nsub = 0, *sub = c->has_arysub && c->nclasses > 0 ? sp_xmalloc(sizeof(int) * (size_t)c->nclasses) : NULL;   /* (Range's subclasses) */
+  for (int k = 0; sub && k < c->nclasses; k++)
+    if (c->classes[k].name && comp_ary_is_range(c, k)) sub[nsub++] = k;
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     int r = nt_ref(nt, id, "receiver");
     const char *cn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
     if (!cn) continue;
     int rng = sp_streq(cn, "Range");
-    for (int k = 0; !rng && c->has_arysub && k < c->nclasses; k++)
-      rng = comp_ary_is_range(c, k) && c->classes[k].name && sp_streq(c->classes[k].name, cn);
+    for (int k = 0; !rng && k < nsub; k++) rng = sp_streq(c->classes[sub[k]].name, cn);
     if (rng) {
       SP_VEC_ENSURE(orc->made, orc->cmade, orc->nmade + 1, 16);
       orc->made[orc->nmade++] = id;
@@ -8407,10 +8415,11 @@ static void an_open_range_sites(Compiler *c) {
       orc->inf_enum = ac >= 1;
     }
   }
+  free(sub);
   static const char *const makers[] = { "loop", "cycle", "produce", "to_enum", "enum_for" };
   for (size_t i = 0; !orc->inf_enum && i < sizeof makers / sizeof makers[0]; i++)
     orc->inf_enum = an_calls_named_first(c, makers[i]) >= 0;
-  orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits;
+  orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits; orc->in_probe = in_probe;
   orc->ncls = c->nclasses; orc->arysub = c->has_arysub; orc->shape = shape;
 }
 /* May the program make an Integer Range that is endless or beginless at
@@ -8957,6 +8966,7 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
         { *out = TY_ADDRINFO; return 1; }
       if ((sp_streq(name, "getsockname") || sp_streq(name, "getpeername")) && argc == 0)
         { *out = TY_STRING; return 1; }
+      if (nt_socket_recv_list(nt, name, argv, argc)) { *out = TY_POLY; return 1; }
       /* the non-blocking family: the handle / the bytes / the byte count, each
          nullable so `exception: false` can answer nil */
       if (sp_streq(name, "accept_nonblock") || sp_streq(name, "recv_nonblock") ||
@@ -10494,6 +10504,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
 
   if (attr_decl_call(c, id)) { *out = TY_POLY_ARRAY; return 1; }
+  if (dm_decl_call(c, id)) { *out = TY_SYMBOL; return 1; }
   switch (vis_decl_call(c, id)) {
     case VIS_DECL_NIL:   *out = TY_NIL; return 1;
     case VIS_DECL_SYM:   *out = TY_SYMBOL; return 1;
@@ -11240,7 +11251,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       const char *szn = ivar_name_of(name);
       if (comp_inst_ivar_index(sc, szn) < 0) { *out = TY_INT; return 1; }
     }
-    if (sp_streq(name, "values_at")) { *out = TY_POLY_ARRAY; return 1; }   /* no keys selects nothing */
+    if (sp_streq(name, "values_at") && !sc->is_data) { *out = TY_POLY_ARRAY; return 1; }   /* no keys selects nothing */
     if (sp_streq(name, "hash") && argc == 0) {
       /* a member of that name wins, like size/length above (#4190) */
       const char *hn2 = ivar_name_of(name);

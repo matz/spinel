@@ -207,6 +207,8 @@ int sp_io_seek(sp_File *f, off_t off, int whence);   /* fseeko that leaves no bu
 void sp_io_write_settle(sp_File *f);   /* before a read or a seek: nothing left to write */
 int sp_io_fd_use(sp_File *f);         /* the descriptor, with a use of the handle held */
 void sp_io_fd_unuse(sp_File *f);      /* drop it; errno is kept */
+int sp_io_fd_park_use(sp_File *f, int *parked);   /* descriptor use that #reopen does not wait on */
+void sp_io_fd_park_unuse(sp_File *f, int parked); /* drop it; errno is kept */
 void sp_io_flush_for_size(sp_File *f); /* File#size's flush, raising as a write does */
 void sp_io_stdout_check_frozen(void);
 extern int sp_io_stdout_raw;   /* bare output leaves stdio out (sp_io_stdout_put_raw) */
@@ -560,7 +562,10 @@ sp_File *sp_sock_udp_new(sp_int family);
 const char *sp_sock_gethostname(void);
 sp_int sp_sock_named_const(const char *name, sp_int is_family);
 sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family);
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, int rl);
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
+                                  sp_int flags, int rl);
+sp_int sp_sock_hint_int(sp_RbVal v);
+sp_int sp_sock_hint_arg(sp_RbVal v, sp_int is_family);
 const char *sp_sock_getaddress(const char *host);
 sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer);
 const char *sp_sock_getname(sp_File *f, sp_int peer);
@@ -592,13 +597,14 @@ sp_File *sp_sock_tcp_client(const char *host, sp_int port);
 sp_File *sp_sock_unix_socket(const char *path);
 sp_File *sp_sock_tcp_socket(const char *host, sp_int port);
 /* TCPSocket.new(host, port, connect_timeout: seconds); negative is no limit */
-sp_File *sp_sock_tcp_connect_timeout(const char *host, sp_int port, double timeout_s);
+sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port, sp_RbVal timeout);
 sp_int sp_sock_bind(sp_File *f, const char *host, sp_int port);
 sp_int sp_sock_connect(sp_File *f, const char *host, sp_int port);
 /* Socket#bind / #connect with a packed sockaddr */
 sp_int sp_sock_bind_sa(sp_File *f, const char *sa, sp_int salen);
 sp_int sp_sock_connect_sa(sp_File *f, const char *sa, sp_int salen);
-sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port);
+sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags);
+sp_int sp_sock_send_to(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port);
 sp_int sp_sock_send_sa(sp_File *f, const char *data, sp_int len, sp_int flags, const char *sa);
 sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
@@ -614,6 +620,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags);
    for :wait_readable (exc 0) */
 void sp_sock_recvfrom_nb_require(sp_File *f);
 sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, struct sp_String_s *out, sp_bool exc, sp_bool *wait);
+sp_RbVal sp_sock_recv_nb(sp_File *f, sp_int len, sp_int flags, struct sp_String_s *out, sp_bool exc, sp_bool *wait);
 /* #recvmsg and #sendmsg, and their _nonblock forms (lib/sp_io.c) */
 void sp_sock_msg_require(sp_File *f, const char *m);
 int sp_sock_own_family(sp_File *f);

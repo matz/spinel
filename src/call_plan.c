@@ -1564,11 +1564,21 @@ int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
   return 0;
 }
 
+/* Is call id a bare or self call of a method the class around it defines itself under name nm, one of Object's
+   public lookups (public_method, public_send)? It is that method, so a private one runs. A capture desugared
+   to `method` is not. */
+static int cplan_own_public_lookup(Compiler *c, int id, const char *nm) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (!nm || nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) || (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  return s && s->class_id >= 0 && call_target(c, -1, s->class_id, nm, s->is_cmethod ? CT_CMETHOD : CT_METHODS, NULL) >= 0;
+}
 /* Is call id a public_method or public_instance_method lookup, as written or once desugared? Public whatever its
    receiver, self included. */
 static int cplan_public_lookup(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  return nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) || (nm && is_public_method_lookup(nm));
+  return nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) ||
+         (nm && is_public_method_lookup(nm) && !cplan_own_public_lookup(c, id, nm));
 }
 /* Does call id enforce visibility: public_send, a public lookup, or a call with an explicit
    receiver that is not self (`send`, a call on self and one that skips
@@ -1579,7 +1589,7 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
   unsigned short cf = nt_cflags(nt, id);
   if (cf & NT_CF_VIS_ENFORCE) return 1;
   const char *nm = nt_str(nt, id, "name");
-  if ((nm && is_public_send(nm)) || cplan_public_lookup(c, id)) return 1;
+  if ((nm && is_public_send(nm) && !cplan_own_public_lookup(c, id, nm)) || cplan_public_lookup(c, id)) return 1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   return !(cf & (NT_CF_SEND_BLIND | NT_CF_DYN_ARM | NT_CF_SELF_CALL)) &&
@@ -1715,7 +1725,10 @@ static int kernel_function_of_io(const char *m) {
 }
 static void cplan_top_self_marks(Compiler *c) {
   const NodeTable *nt = c->nt;
-  unsigned long stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
+  const unsigned long now[] = { (unsigned long)nt->count, (unsigned long)c->nscopes, an_nt_shape_edits(nt), (unsigned long)an_nt_in_probe(),
+                                (unsigned long)nt->version, (unsigned long)comp_class_shape_gen(), (unsigned long)c->scope_edit_gen };
+  unsigned long stamp = 0;
+  for (size_t i = 0; i < sizeof now / sizeof now[0]; i++) stamp = (stamp ^ now[i]) * 1000003ul;
   if (c->top_self_marks && c->top_self_stamp == stamp) return;
   free(c->top_self_marks);
   c->top_self_marks = sp_xcalloc((size_t)c->nscopes + 1, 1);
@@ -6490,17 +6503,25 @@ CallPlan cplan_send_arm(Compiler *c, int id) {
   return p;
 }
 
-static int splice_site(Compiler *c, int id);
-CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name) {
+static CallPlan conversion_plan(Compiler *c, int ci, const char *name, int mi) {
   CallPlan p;
-  /* A slice write dispatches the same version whose result the splice
-     plan checked. The last definition may take different arguments. */
-  int mi = splice_site(c, id) && sp_streq(name, "to_ary") ? cplan_to_ary_method(c, id, op, ci)
-                                                          : cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
   cplan_set(&p, mi, ci, UC_INST, cplan_dispatch_form(c, -1, ci, name, mi >= 0));
   p.chain = 1;
   p.delegate = name;
   return p;
+}
+
+CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name) {
+  int mi = cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
+  return conversion_plan(c, ci, name, mi);
+}
+
+CallPlan cplan_to_ary_conversion(Compiler *c, int id, int op, int ci, int mi) {
+  if (mi >= 0) {
+    CallPlan p = conversion_plan(c, ci, "to_ary", mi);
+    if (p.dispatch == CP_DIRECT) return p;
+  }
+  return cplan_conversion(c, id, op, ci, "to_ary");
 }
 
 CallPlan cplan_exception_render(Compiler *c, int id, int xcm) {
@@ -12730,6 +12751,41 @@ static int md_query_one_class(Compiler *c, int id, int r) {
   int ci = cplan_site_self_class(c, id, &cm);
   return cm && (cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE)) ? -1 : ci;
 }
+/* md_query_classes for each name of the program, where query id is on self in a class method that a class below may run:
+   the class that method is in and each below it, of the names each may hold (ver_names_of_class), name by name in the
+   record's order. *from: the first name not asked, where an ask moved the record. 0 for another site */
+static int md_query_self_classes(Compiler *c, int id, int r, const char *rn, CtClassFn fn, void *arg, int *from) {
+  const Scope *cm = NULL;
+  int ci = r < 0 || nt_kind(c->nt, r) == NK_SelfNode ? cplan_site_self_class(c, id, &cm) : -1, nd = 0, nn = 0, moved = 0;
+  if (ci < 0 || !cm || !(cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE))) return 0;
+  *from = -1;
+  if (call_target(c, id, ci, rn, CT_CMETHOD, NULL) >= 0) return 1;   /* (the program's own method of the query's name) */
+  ElabStamp st = elab_stamp(c);
+  while (elab_version_name(c, nn)) nn++;
+  const int *ds = comp_descendants(c, ci, &nd);
+  int *ks = sp_xmalloc(sizeof *ks * (size_t)(nd + 1)), *n = sp_xmalloc(sizeof *n * (size_t)(nd + 1));
+  int **ix = sp_xmalloc(sizeof *ix * (size_t)(nd + 1)), *at = sp_xcalloc((size_t)nn + 2, sizeof *at);
+  ks[0] = ci;
+  for (int j = 0; j < nd; j++) ks[j + 1] = ds[j];
+  for (int j = 0; j <= nd; j++) {
+    ix[j] = ver_names_of_class(c, ks[j], &n[j]);
+    for (int i = 0; i < n[j]; i++) at[ix[j][i] + 2]++;
+  }
+  for (int i = 2; i < nn + 2; i++) at[i] += at[i - 1];
+  int *of = sp_xmalloc(sizeof *of * (size_t)(at[nn + 1] + 1));   /* name i's classes: of[at[i]] up to of[at[i + 1]] */
+  for (int j = 0; j <= nd; j++) {
+    for (int i = 0; i < n[j]; i++) of[at[ix[j][i] + 1]++] = ks[j];
+    free(ix[j]);
+  }
+  for (int i = 0; i < nn && !moved; i++) {
+    const char *nm = at[i] < at[i + 1] ? elab_version_name(c, i) : NULL;
+    if (!nm || !ct_version_read(c, nm)) continue;
+    for (int j = at[i]; j < at[i + 1]; j++) fn(c, id, nm, of[j], 0, arg);
+    if (!elab_stamp_same(st, elab_stamp(c))) { *from = i + 1; moved = 1; }
+  }
+  free(ks); free(n); free(ix); free(at); free(of);
+  return 1;
+}
 /* A def a reopened Object gives a name some builtin's instances answer (puts, size): no call of the name takes an entry
    for one that has not run, as a call may be the builtin's, so its versions are not late (elab_method_late). A
    respond_to? of a name only the run knows, which may run ahead of the def, reads its history's cells for it
@@ -12859,6 +12915,7 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
       free(ix);
       if (!moved) return;
     }
+    else if (md_query_self_classes(c, id, r, rn, fn, arg, &from) && from < 0) return;
     for (int i = from; elab_version_name(c, i); i++) {
       const char *nm = elab_version_name(c, i);
       if (ct_version_read(c, nm)) md_query_classes(c, id, r, rn, nm, fn, arg);
@@ -14019,6 +14076,12 @@ static CplanClassHook ct_made_helper(Compiler *c, int cls, const char *name) {
   int mi = call_target(c, -1, cls, name, CT_METHODS | CT_SHARED, &ml);
   mtab_leave(c);
   return mi < 0 || ml.def_class < 0 ? (CplanClassHook){ -1, -1 } : (CplanClassHook){ mi, ml.def_class };
+}
+/* See call_plan.h. */
+int cplan_conv_mm_made(Compiler *c, int cls, const char *name) {
+  char hn[64];
+  snprintf(hn, sizeof hn, "__mmc %s", name);
+  return ct_made_helper(c, cls, hn).mi >= 0;
 }
 /* See call_plan.h. */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name) {
@@ -17789,6 +17852,10 @@ int cplan_ie_poly_own(Compiler *c, int id) {
   int takes = 0;
   return nt_int(c->nt, id, "ie_own_split", 0) != 2 && cplan_ie_own_any(c, id, &takes) && !(takes & 2);
 }
+/* (the class of a `self.class` without subclasses is known, and `new` on it has its own arms: `[]` has none) */
+static int cv_ctor_known_self_class(Compiler *c, int recv, int aref) {
+  return aref && nt_kind(c->nt, recv) == NK_CallNode && self_class_static_ci(c, recv) >= 0;
+}
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return CVC_NONE;
@@ -17806,11 +17873,13 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
      block: the builtin's `new` takes that, a Hash's as its default proc) */
   if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0 && nt_ref(nt, id, "block") < 0) return CVC_NONE;
   if (aref) {
+    /* (a `[]` of the program's own answers: any class's, or the known class's) */
     int ncc = 0;
-    comp_cmethod_candidates(c, nm, &ncc);
+    if (cv_ctor_known_self_class(c, recv, 1)) ncc = call_target(c, id, self_class_static_ci(c, recv), nm, CT_CMETHOD, NULL) >= 0;
+    else comp_cmethod_candidates(c, nm, &ncc);
     if (ncc) return CVC_NONE;
   }
-  if (!class_recv_may_be_dynamic(c, recv) || class_var_static_ci(c, recv) >= 0) return CVC_NONE;
+  if (!(class_recv_may_be_dynamic(c, recv) || cv_ctor_known_self_class(c, recv, aref)) || class_var_static_ci(c, recv) >= 0) return CVC_NONE;
   return aref ? CVC_AREF : vector ? CVC_NEW_VECTOR : CVC_NEW;
 }
 
@@ -17828,7 +17897,7 @@ CvCtor cplan_cv_ctor(Compiler *c, int id) {
   if (f == CVC_NONE) return f;
   /* a constant holds a class value where its slot is typed one
      (class_recv_is_dynamic) */
-  if (!class_recv_is_dynamic(c, recv)) return CVC_NONE;
+  if (!class_recv_is_dynamic(c, recv) && !cv_ctor_known_self_class(c, recv, f == CVC_AREF)) return CVC_NONE;
   return f;
 }
 
@@ -22111,12 +22180,18 @@ int cplan_capture_uses_default_missing(Compiler *c, int k) {
   }
   return 1;
 }
-static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
-  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
-      ct_accessor_class(c, k, sym) >= 0)
-    return 0;
+/* See call_plan.h. */
+int cplan_class_hooked(Compiler *c, int k) {
+  static const char *const hooks[] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
   for (int i = 0; i < 2; i++)
     if (call_target(c, -1, k, hooks[i], CT_METHODS | CT_SHARED, NULL) < 0 && (i || !cplan_capture_uses_default_missing(c, k))) return 0;
+  return 1;
+}
+static int ct_capture_hooked(Compiler *c, int k, const char *sym) {
+  /* (the hooks first: few classes have them, and what answers the name is a walk of the class's chain) */
+  if (k < 0 || !sym || !cplan_class_hooked(c, k) || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
+      ct_accessor_class(c, k, sym) >= 0)
+    return 0;
   /* (a method of the name, but for the stand-in a later include or
      prepend puts in front of none, cplan_capture_arm) */
   mtab_enter(c);   /* (the plan's own read: the captured name, on k's chain and under it) */
@@ -22163,7 +22238,7 @@ int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
     int n = elab_history_versions(c, k, 0, sym, versions, VER_MAX_ARMS), undef = 0;
     for (int i = 0; i < n; i++) undef |= versions[i].v->kind == LR_UNDEF;
     if (!undef) return 0;
-  } else if (!ct_capture_hooked(c, k, sym, hooks)) return 0;
+  } else if (!ct_capture_hooked(c, k, sym)) return 0;
   /* method_missing a def surely live where the capture runs, or none in the program that k may reach, and respond_to_missing? one the capture's test asks
      there (ct_rtm_asked_live), or either a def on the object (`def o.m`, not an extend's copy), which answers once a
      def on the object has run, as its other methods do (a singleton's stand-in class with neither hook its own has no
@@ -27837,7 +27912,7 @@ static int cplan_bind_call_gap(Compiler *c, int id) {
 }
 
 /* A poly call passing a splat to a reachable candidate whose parameter list
-   cannot gather it (recorded by cpoly_user_arms_n in PolyPlan.splat_refuse). */
+   cannot gather it (recorded by cpoly_user_arms in PolyPlan.splat_refuse). */
 static int cplan_poly_splat_gap(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id)) return 0;
@@ -30854,115 +30929,145 @@ static int cpoly_reader_arm(Compiler *c, int id, int k, const char *name, TyKind
   return 1;
 }
 
-/* The user-class arms of a zero-argument poly dispatch, in emission order.
-   The plan supplies each class's method, reader, native binding or refusal. */
-static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, PolyPlan *p) {
-  int cap = 0, slot_oint = -1, wr_miss = cplan_writer_misses(c, id, name);
-  int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-  int nks = cpoly_arm_classes(c, id, name, ks);
-  for (int ki = 0; ki < nks; ki++) {
-    int k = ks[ki];
-    /* A never-instantiated class can't be this poly value's runtime class,
-       so drop its arm (method or reader); the referenced symbol then DCEs
-       as an unreferenced static (#1608). A primitive reopen's instances
-       exist without any constructor, so it keeps its arm (#4219). */
-    if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-    if (wr_miss && cplan_boxed_writer_attr_wins(c, id, k, setter_base(name))) {
-      cpoly_add(p, &cap, PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
-      continue;
-    }
-    /* native (C-backed) class arm: dispatch a declared no-arg method to its
-       C symbol on the cast receiver, coercing the result into the slot. */
-    if (comp_native_binding_class(c, k, name) >= 0) {
-      /* (a subclass's dup or clone is no call of the binding, which would copy the native part alone: the
-         default arm copies the object at its own size) */
-      int nroot = c->classes[k].nsub_root - 1;
-      if (is_object_copy(name) && nroot >= 0 && nroot != k && !c->classes[nroot].native_free) continue;
-      int nmi = comp_native_method_find(c, k, name, 0, 0);
-      /* only a binding that takes no argument: the lookup falls back to
-         any arity, and StringScanner#peek(len) beside two user `peek`s
-         got an arm calling it with none, which C refused (#5359). A
-         receiver of that class then lands in the default arm. */
-      if (nmi >= 0 && native_takes(&c->native_methods[nmi], 0)) {
-        TyKind mret = repr_native_arm_handle(c, id, k) ? TY_STRING : comp_native_ret_ty(c, nmi, k);
-        cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, mret == TY_NIL ? PC_VOID : cpoly_conv(ret, mret));
-      }
-      /* one that needs arguments is CRuby's ArgumentError for this call */
-      else if (nmi >= 0 && c->native_methods[nmi].nargs > 0 && c->classes[k].instantiated)
-        cpoly_add(p, &cap, PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
-      continue;
-    }
-    MethodLookup ml = { .def_class = -1 };
-    int mi = call_target(c, id, k, name, 0, &ml), defcls = ml.def_class;
-    /* an undef on k's chain below the method stops the lookup there: no arm,
-       and k's values reach the default's NoMethodError, as a call on k does */
-    if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
-    /* a guard class's method moved onto Object is not Object's or a plain class's arm */
-    if (mi >= 0 && root_guard_marked(c, name) && !cplan_root_guard_admits_class(c, k, name) && root_guard_hides(c, k, name))
-      continue;
-    /* A Struct's synthesized each or each_pair, called with no block on a
-       boxed receiver: the typed receiver answers an Enumerator over the
-       members (its blockless each is redirected through __enum_to_a, its
-       each_pair through to_h), and the synthesized method, which yields,
-       raised LocalJumpError when this arm called it with no block. The
-       each Enumerator is built over the member array the generated
-       per-class dispatch answers, the each_pair one over the member hash
-       the to_h hook answers, so it yields [name, value] pairs. Not for a
-       Data class, which has neither name in CRuby. */
-    if (mi >= 0 && c->classes[k].is_struct && !c->classes[k].is_data && g_cgp.gen_obj_struct_values &&
-        ret == TY_POLY && nt_ref(c->nt, id, "block") < 0 &&
-        nt_str(c->nt, c->scopes[mi].def_node, "synth") &&
-        (is_each_or_pair(name) || sp_streq(name, "each_with_index"))) {
-      cpoly_add(p, &cap, PA_SYNTH_ENUM, k, mi, TY_ENUMERATOR, PC_SAME);
-      continue;
-    }
-    /* Skip a method with no standalone definition to call: DCE-pruned (its
-       params stayed TY_UNKNOWN so it was marked unreachable) or inlined at
-       call sites because it yields. Emitting a `case` arm that calls the
-       absent `sp_Class_method` symbol dangles at link (issue #1583). The
-       class can never be the receiver of this poly value anyway. */
-    /* A yielding candidate has a proc form emitted for exactly this
-       dispatch (#3399); it is as callable as any other symbol here. */
-    { char zexp[600];
-      if (poly_arm_refuses_none(c, mi, zexp, sizeof zexp) && !call_attr_target(c, id, k, name, 0, NULL)) {
-        cpoly_add(p, &cap, PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
-        continue;
-      } }
-    /* call_target ranks a def and a reader by which class defines
-       them nearer; the reader below takes the arm when it wins (#7248). */
-    /* (a def of the top level where k's own is not defined yet, found on no class of the program: the default arm
-       answers it, as for the classes with no method of the name) */
-    if (mi >= 0 && defcls >= 0 && c->scopes[mi].nrequired == 0 &&
-        (!call_attr_target(c, id, k, name, 0, NULL)) &&
-        (scope_has_callable_symbol(c, mi) || scope_needs_proc_form(c, mi)) &&
-        !(c->classes[defcls].name && sp_streq(c->classes[defcls].name, "Class"))) {
-      /* A proc form is a separately inferred clone, so its own return type
-         is the one to read -- not the original's, which an inlined-only
-         method never needed (#3399). */
-      int pfi = scope_proc_form_of(c, mi);
-      Scope *ms = &c->scopes[pfi >= 0 ? pfi : mi];
-      TyKind cret = repr_method_ret_ty(ms);
-      int conv;
-      if (method_is_void(ms)) conv = PC_VOID;
-      else {
-        TyKind slotty = is_scalar_ret(ret) ? ret : TY_INT;
-        conv = cpoly_conv(ret, cret);
-        if (conv == PC_SAME && cret == TY_BIGINT && (ty_is_int_or_float(slotty))) conv = PC_NUM;
-        /* a String's handle into a plain String slot is read, as a reader's is */
-        else if (conv == PC_SAME && cret == TY_STRING && ret == TY_STRING) conv = PC_COPY;
-      }
-      cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, cret, conv);
-      p->arm[p->n - 1].def = (short)defcls;
-      continue;
-    }
-    cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap);
+/* Parsed keyword-hash and positional-splat shape of a poly call's argument list.
+   Computed once per call and shared across poly_specials_n, cpoly_user_arms,
+   and cpoly_prearms_n. */
+typedef struct PolyKwShape {
+  int kwh;            /* trailing KeywordHashNode id, or -1 */
+  int pos_argc;       /* positional argument count */
+  int kw_ds;          /* non-zero if **splat or non-Symbol key forces hash-arg path */
+  int kw_strkey;      /* non-zero if keyword hash has a non-Symbol key */
+  int kw_pos;         /* kwh < 0 || kw_ds */
+  int has_splat_arg;  /* nt_argv_has_splat(nt, argv, argc) */
+  int splat_a;        /* index of first SplatNode in [0..pos_argc), or -1 */
+  int splat_last;     /* 1 iff single SplatNode at pos_argc - 1 */
+} PolyKwShape;
+
+static void poly_kw_splat_scan(const NodeTable *nt, const int *argv, int pos_argc, int *splat_a, int *splat_last) {
+  int nspl = 0;
+  *splat_a = -1;
+  *splat_last = 0;
+  for (int a = 0; a < pos_argc; a++) {
+    if (nt_kind(nt, argv[a]) != NK_SplatNode) continue;
+    if (*splat_a < 0) *splat_a = a;
+    nspl++;
   }
-  free(ks);
+  *splat_last = nspl == 1 && *splat_a == pos_argc - 1;
 }
+
+static void poly_kw_shape(Compiler *c, int argc, const int *argv, PolyKwShape *out) {
+  const NodeTable *nt = c->nt;
+  *out = (PolyKwShape){ .kwh = -1, .pos_argc = argc, .kw_pos = 1, .splat_a = -1 };
+  if (argc <= 0 || !argv) return;
+  out->has_splat_arg = nt_argv_has_splat(nt, argv, argc);
+  if (nt_argv_kwh(nt, argv, argc) >= 0) {
+    int en = 0; const int *els = nt_arr(nt, argv[argc - 1], "elements", &en);
+    int plain = en > 0, nds = 0;
+    for (int e = 0; e < en; e++) {
+      if (nt_kind(nt, els[e]) == NK_AssocSplatNode) {
+        if (!poly_kw_splat_ok(c, els[e])) { plain = 0; break; }
+        nds++;
+        continue;
+      }
+      int key = nt_ref(nt, els[e], "key");
+      if (key < 0) { plain = 0; break; }
+      if (nt_kind(nt, key) != NK_SymbolNode) out->kw_strkey = 1;
+    }
+    if (plain) {
+      out->kwh = argv[argc - 1];
+      out->pos_argc = argc - 1;
+      out->kw_ds = nds > 0 || out->kw_strkey;
+    }
+  }
+  out->kw_pos = out->kwh < 0 || out->kw_ds;
+  if (out->has_splat_arg) poly_kw_splat_scan(nt, argv, out->pos_argc, &out->splat_a, &out->splat_last);
+}
+
+/* Populate per-element keyword value types for a plain Symbol-keyed keyword hash.
+   Caller frees returned array (NULL when kwh < 0 or kw_ds). */
+static TyKind *poly_build_kwty(Compiler *c, int kwh, int kw_ds, const int **out_els, int *out_n) {
+  *out_els = NULL; *out_n = 0;
+  if (kwh < 0 || kw_ds) return NULL;
+  const NodeTable *nt = c->nt;
+  int kwn = 0;
+  const int *kwels = nt_arr(nt, kwh, "elements", &kwn);
+  TyKind *kwty = sp_xmalloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
+  for (int e = 0; e < kwn; e++) {
+    int val = nt_ref(nt, kwels[e], "value");
+    TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
+    kwty[e] = (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val)))
+              ? TY_POLY : at;
+  }
+  *out_els = kwels; *out_n = kwn;
+  return kwty;
+}
+
+/* Resolution detail level for cpoly_resolve. */
+enum {
+  CPOLY_ARMS    = 0, /* user-class arms + flags only (cplan_poly_arms) */
+  CPOLY_TARGETS = 1, /* CPOLY_ARMS + class-value & root/Object default method arms (ct_emitted) */
+  CPOLY_FULL    = 2, /* complete plan including builtin families & trials (cplan_poly) */
+};
 
 static int cpoly_native_conv(TyKind mret, TyKind ret, int is_setter_val) {
   if (mret == TY_NIL || is_setter_val) return PC_VOID;
   return cpoly_conv(ret, mret);
+}
+
+static void cpoly_native_arm0(Compiler *c, int id, int k, const char *name, TyKind ret, PolyPlan *p, int *cap) {
+  /* (a subclass's dup or clone is no call of the binding, which would copy the native part alone: the
+     default arm copies the object at its own size) */
+  int nroot = c->classes[k].nsub_root - 1;
+  if (is_object_copy(name) && nroot >= 0 && nroot != k && !c->classes[nroot].native_free) return;
+  int nmi = comp_native_method_find(c, k, name, 0, 0);
+  /* only a binding that takes no argument: the lookup falls back to
+     any arity, and StringScanner#peek(len) beside two user `peek`s
+     got an arm calling it with none, which C refused (#5359). A
+     receiver of that class then lands in the default arm. */
+  if (nmi >= 0 && native_takes(&c->native_methods[nmi], 0)) {
+    TyKind mret = repr_native_arm_handle(c, id, k) ? TY_STRING : comp_native_ret_ty(c, nmi, k);
+    cpoly_add(p, cap, PA_NATIVE, k, -1, mret, mret == TY_NIL ? PC_VOID : cpoly_conv(ret, mret));
+  }
+  /* one that needs arguments is CRuby's ArgumentError for this call */
+  else if (nmi >= 0 && c->native_methods[nmi].nargs > 0 && c->classes[k].instantiated)
+    cpoly_add(p, cap, PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
+}
+
+static void cpoly_native_arm_n(Compiler *c, int k, int nk, const char *name, int argc, const int *argv,
+                               const PolyKwShape *kws, TyKind *atmp_ty, TyKind ret, int is_setter_val,
+                               PolyPlan *p, int *cap) {
+  if (kws->has_splat_arg && cplan_native_splat_listed(c->nt, argv, kws->pos_argc, kws->kwh) && c->classes[k].instantiated) {
+    const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
+    if (!rm) {
+      if (emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, ret, 0, is_setter_val, NULL, NULL))
+        cpoly_add(p, cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
+      return;
+    }
+    TyKind mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
+    cpoly_add(p, cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
+    return;
+  }
+  if (kws->has_splat_arg || !c->classes[k].instantiated) return;
+  TyKind mret = TY_UNKNOWN;
+  if (!kws->kw_pos) {
+    TyKind held = atmp_ty[kws->pos_argc];
+    atmp_ty[kws->pos_argc] = TY_SYM_POLY_HASH;   /* the keywords as one Hash */
+    int nmi = poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, NULL, &mret, NULL);
+    atmp_ty[kws->pos_argc] = held;
+    if (nmi >= 0) cpoly_add(p, cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
+    return;
+  }
+  if (!kws->kw_ds) {
+    if (poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, NULL, &mret, NULL) < 0) return;
+    cpoly_add(p, cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
+    return;
+  }
+  int fit = 0;
+  for (int n = kws->pos_argc; n <= argc && !fit; n++)
+    if (poly_native_arm_fits(c, k, name, n, argv, atmp_ty, NULL, &mret, NULL) >= 0 &&
+        (mret == TY_NIL || is_setter_val || ret == TY_POLY || mret == TY_POLY || mret == ret))
+      fit = 1;
+  if (fit) cpoly_add(p, cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
 }
 
 /* Last keyword element matching `name`, or -1 when absent. */
@@ -31075,6 +31180,36 @@ int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_
   int k = nt_ref(nt, els[0], "key");
   return k >= 0 && nt_kind(nt, k) == NK_SymbolNode && nt_str_is(nt, k, "value", "half");
 }
+/* Classify the default-arm shape of an N-arg poly dispatch once for both
+   cpoly_cases_n and cpoly_prearms_n. */
+static int cpoly_n_is_generic_default(const NodeTable *nt, int id, const char *name, int argc,
+                                      const PolySpecialsN *ps, int splat_a,
+                                      int *out_aref, int *out_aref2, int *out_fetch) {
+  int is_aref = sp_streq(name, "[]") && argc == 1 && splat_a < 0;
+  int is_aref2 = sp_streq(name, "[]") && argc == 2 && splat_a < 0;
+  int is_fetch = sp_streq(name, "fetch") && (argc == 1 || argc == 2) && splat_a < 0 &&
+                 nt_ref(nt, id, "block") < 0;
+  if (out_aref) *out_aref = is_aref;
+  if (out_aref2) *out_aref2 = is_aref2;
+  if (out_fetch) *out_fetch = is_fetch;
+  return !ps->pred && !(ps->strftime && ps->ncand == 0) && !is_aref && !is_aref2 && !is_fetch &&
+         !ps->include && !ps->push && !ps->cover && !ps->gcdlcm && !ps->strdel && !ps->strsplit &&
+         !ps->pdelete && !ps->pdig && !ps->pvalues_at && !ps->pfirstn && !ps->pmerge;
+}
+
+static int cpoly_n_generic_special(Compiler *c, int id, const char *name, int argc,
+                                   const PolySpecialsN *ps, int splat_a, TyKind ret) {
+  if (sp_streq(name, "replace") && argc == 1 && splat_a < 0 && ret == TY_POLY) return PB_ND_REPLACE;
+  if (is_bounded_int_step(name) && argc == 1 && ps->pos_argc == 1 &&
+      splat_a < 0 && nt_ref(c->nt, id, "block") < 0 && ret == TY_POLY)
+    return PB_ND_UPTO;
+  if (is_round_family(name) && splat_a < 0 &&
+      ((argc == 1 && ps->pos_argc == 1) || poly_round_half_call(c->nt, id, name, ps->pos_argc)))
+    return PB_ND_ROUND;
+  if (splat_a < 0 && poly_num_arm(name, ps->pos_argc) >= 0) return PB_ND_NUM;
+  return 0;
+}
+
 static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind ret,
                           const TyKind *atmp_ty, const PolySpecialsN *ps, int splat_a, PolyPlan *p, int *cap) {
   int kwh = ps->kwh, plain = kwh < 0 && splat_a < 0;
@@ -31128,24 +31263,11 @@ static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const
   if (aref && (ty_is_untyped(kt))) cpoly_family(p, cap, PB_AREF_POLY);
   if (ps->pred) cpoly_family(p, cap, PB_PRED_N);
   /* the `default:` arm (emit_poly_defaults_n) */
-  int is_aref = sp_streq(name, "[]") && argc == 1 && splat_a < 0;
-  int is_aref2 = sp_streq(name, "[]") && argc == 2 && splat_a < 0;
-  int is_fetch = sp_streq(name, "fetch") && (argc == 1 || argc == 2) && splat_a < 0 &&
-                 nt_ref(c->nt, id, "block") < 0;
-  if (!ps->pred && !(ps->strftime && ps->ncand == 0) && !is_aref && !is_aref2 && !is_fetch && !ps->include && !ps->push &&
-      !ps->cover && !ps->gcdlcm && !ps->strdel && !ps->strsplit && !ps->pdelete && !ps->pdig &&
-      !ps->pvalues_at && !ps->pfirstn && !ps->pmerge) {
+  int is_aref = 0, is_aref2 = 0, is_fetch = 0;
+  if (cpoly_n_is_generic_default(c->nt, id, name, argc, ps, splat_a, &is_aref, &is_aref2, &is_fetch)) {
     cpoly_family(p, cap, PB_ND_GENERIC);
-    if (sp_streq(name, "replace") && argc == 1 && splat_a < 0 && ret == TY_POLY) cpoly_family(p, cap, PB_ND_REPLACE);
-    /* a blockless upto / downto's Enumerator, as emit_poly_defaults_n takes it */
-    else if (is_bounded_int_step(name) && argc == 1 && ps->pos_argc == 1 &&
-             splat_a < 0 && nt_ref(c->nt, id, "block") < 0 && ret == TY_POLY)
-      cpoly_family(p, cap, PB_ND_UPTO);
-    else if (is_round_family(name) && splat_a < 0 &&
-             ((argc == 1 && ps->pos_argc == 1) || poly_round_half_call(c->nt, id, name, ps->pos_argc)))
-      cpoly_family(p, cap, PB_ND_ROUND);
-    /* by the positional count, as emit_poly_defaults_n takes the arm */
-    else if (splat_a < 0 && poly_num_arm(name, ps->pos_argc) >= 0) cpoly_family(p, cap, PB_ND_NUM);
+    int sp_fam = cpoly_n_generic_special(c, id, name, argc, ps, splat_a, ret);
+    if (sp_fam) cpoly_family(p, cap, sp_fam);
     else if (ps->arr_index && !sp_streq(name, "find_index")) cpoly_family(p, cap, PB_ND_STR_INDEX);
     else if (ps->arr_index && argc == 1) cpoly_family(p, cap, PB_ND_FIND_INDEX);
   }
@@ -31217,77 +31339,63 @@ static int cpoly_root_default_n(Compiler *c, int id, TyKind ret, int is_setter_v
 }
 
 static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind ret,
-                            const TyKind *atmp_ty, int kwall_any, int is_setter_val, PolyPlan *p, int *cap) {
+                            const TyKind *atmp_ty, const PolySpecialsN *ps, int splat_a, int splat_last,
+                            const PolyArgs *pargs, int is_setter_val, int mode, PolyPlan *p, int *cap) {
   const NodeTable *nt = c->nt;
-  PolySpecialsN ps;
-  poly_specials_n(c, id, name, argc, argv, &ps);
-  int splat_a = -1, splat_last = 0;
-  poly_specials_n_splat(c, argv, &ps, &splat_a, &splat_last);
-  int pos_argc = ps.pos_argc, kwh = ps.kwh;
-  if (ps.cover) cpoly_family(p, cap, PB_COVER);
-  if (ps.ctryconv) cpoly_family(p, cap, PB_TRY_CONVERT);
-  if (ps.gcdlcm) cpoly_family(p, cap, PB_GCDLCM);
-  if (ps.unpack1 && ps.str_arm == CP_STR_BUILTIN) cpoly_family(p, cap, PB_UNPACK1);
-  if (ps.include) cpoly_family(p, cap, PB_INCLUDE);
-  if (ps.str_arm == CP_STR_BUILTIN) {
-    if (ps.strdel && (ret == TY_POLY || ret == TY_STRING)) cpoly_family(p, cap, PB_STR_DELETE);
-    if (ps.strpart && (ret == TY_POLY || ret == TY_STR_ARRAY)) cpoly_family(p, cap, PB_STR_PARTITION);
-    if (ps.strencode && pos_argc <= 2 && (ret == TY_POLY || ret == TY_STRING)) cpoly_family(p, cap, PB_STR_ENCODE);
-    if (ps.strsplit && (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY))
-      cpoly_family(p, cap, PB_STR_SPLIT_N);
-  }
-  if (ps.strsetop_n && ps.str_arm != CP_STR_NONE &&
-      (sp_streq(name, "count") ? ret == TY_POLY || ret == TY_INT : ret == TY_POLY || ret == TY_STRING))
-    cpoly_family(p, cap, PB_STR_SETOP);
-  if (ps.pstore && ret == TY_POLY) cpoly_family(p, cap, PB_STORE);
-  if (ps.index) cpoly_family(p, cap, PB_INT_BITREF);
-  /* the class-side arms read the keyword values' types when the keywords
-     split off one by one */
-  int kwn = 0;
-  const int *kwels = NULL;
-  TyKind *kwty = NULL;
-  if (kwh >= 0 && !ps.kw_ds) {
-    kwels = nt_arr(nt, kwh, "elements", &kwn);
-    kwty = sp_xmalloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
-    for (int e = 0; e < kwn; e++) {
-      int val = nt_ref(nt, kwels[e], "value");
-      TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
-      kwty[e] = (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val)))
-                ? TY_POLY : at;
+  int pos_argc = ps->pos_argc, kwh = ps->kwh, full = mode == CPOLY_FULL;
+  if (full) {
+    if (ps->cover) cpoly_family(p, cap, PB_COVER);
+    if (ps->ctryconv) cpoly_family(p, cap, PB_TRY_CONVERT);
+    if (ps->gcdlcm) cpoly_family(p, cap, PB_GCDLCM);
+    if (ps->unpack1 && ps->str_arm == CP_STR_BUILTIN) cpoly_family(p, cap, PB_UNPACK1);
+    if (ps->include) cpoly_family(p, cap, PB_INCLUDE);
+    if (ps->str_arm == CP_STR_BUILTIN) {
+      if (ps->strdel && (ret == TY_POLY || ret == TY_STRING)) cpoly_family(p, cap, PB_STR_DELETE);
+      if (ps->strpart && (ret == TY_POLY || ret == TY_STR_ARRAY)) cpoly_family(p, cap, PB_STR_PARTITION);
+      if (ps->strencode && pos_argc <= 2 && (ret == TY_POLY || ret == TY_STRING)) cpoly_family(p, cap, PB_STR_ENCODE);
+      if (ps->strsplit && (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY))
+        cpoly_family(p, cap, PB_STR_SPLIT_N);
     }
+    if (ps->strsetop_n && ps->str_arm != CP_STR_NONE &&
+        (sp_streq(name, "count") ? ret == TY_POLY || ret == TY_INT : ret == TY_POLY || ret == TY_STRING))
+      cpoly_family(p, cap, PB_STR_SETOP);
+    if (ps->pstore && ret == TY_POLY) cpoly_family(p, cap, PB_STORE);
+    if (ps->index) cpoly_family(p, cap, PB_INT_BITREF);
   }
-  PolyKw kw = { kwh, kwn, ps.kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
-  PolyArgs A = { argv, pos_argc, NULL, atmp_ty, NULL, &kw, NULL };
-  cpoly_cls_value_arms(c, id, name, pos_argc, &A, ret, !is_setter_val, p, cap);
-  free(kwty);
-  int callable = is_call_or_yield(name);
-  /* (of any argument count: one past the channel's slots rides the call's
-     wide store) */
-  if (callable && ((!ps.has_splat_arg && (ps.kw_pos || kwh >= 0)) || splat_last))
-    cpoly_family(p, cap, PB_CALLABLE);
-  if (ps.kw_pos && ps.straset && ps.str_arm == CP_STR_BUILTIN) cpoly_family(p, cap, PB_STR_ASET);
-  if (ps.kw_pos && !ps.has_splat_arg && ps.str_arm == CP_STR_BUILTIN &&
-      cpoly_str_trial(c, id, name, argc, argv, atmp_ty, ret, p))
-    cpoly_trial(p, cap, PT_STR);
-  cpoly_cases_n(c, id, name, argc, argv, ret, atmp_ty, &ps, splat_a, p, cap);
+  cpoly_cls_value_arms(c, id, name, pos_argc, pargs, ret, !is_setter_val, p, cap);
+  if (full) {
+    int callable = is_call_or_yield(name);
+    /* (of any argument count: one past the channel's slots rides the call's
+       wide store) */
+    if (callable && ((!ps->has_splat_arg && (ps->kw_pos || kwh >= 0)) || splat_last))
+      cpoly_family(p, cap, PB_CALLABLE);
+    if (ps->kw_pos && ps->straset && ps->str_arm == CP_STR_BUILTIN) cpoly_family(p, cap, PB_STR_ASET);
+    if (ps->kw_pos && !ps->has_splat_arg && ps->str_arm == CP_STR_BUILTIN &&
+        cpoly_str_trial(c, id, name, argc, argv, atmp_ty, ret, p))
+      cpoly_trial(p, cap, PT_STR);
+    cpoly_cases_n(c, id, name, argc, argv, ret, atmp_ty, ps, splat_a, p, cap);
+  }
+  int is_aref = 0, is_aref2 = 0, is_fetch = 0;
+  int generic = cpoly_n_is_generic_default(nt, id, name, argc, ps, splat_a, &is_aref, &is_aref2, &is_fetch);
   /* (a root default no class answers ahead of is the whole default: no tail after it) */
-  int root_whole = cplan_poly_has_family(p, PB_ND_GENERIC) && cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
-  int q_timed = splat_a < 0 && kw.kwall < 0 && kw.kwn == 1 && !sp_streq(name, "append") && an_queue_timeout_arg(nt, id) >= 0;
+  int root_whole = generic && cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
+  const PolyKw *kw = pargs->kw;
+  int q_timed = splat_a < 0 && kw->kwall < 0 && kw->kwn == 1 && !sp_streq(name, "append") && an_queue_timeout_arg(nt, id) >= 0;
+  int has_other_root = (ps->push && !q_timed) || ps->pred ||
+      (!generic && (ps->pfirstn ? ret == TY_POLY
+                  : (ps->pdelete || ps->pdig || ps->pvalues_at) ? ret == TY_POLY
+                  : ps->pmerge || is_aref2 || is_aref || is_fetch));
   /* ...and the [] and fetch defaults, which take it ahead of their builtin read (emit_poly_aref_default), those of
      first(n), delete, dig, values_at and merge, and a push's, but a Queue's timed one */
-  if (cplan_poly_has_family(p, PB_ND_AREF2) || cplan_poly_has_family(p, PB_ND_AREF) ||
-      cplan_poly_has_family(p, PB_ND_FIRSTN) || cplan_poly_has_family(p, PB_ND_KEYS) ||
-      cplan_poly_has_family(p, PB_ND_MERGE) || cplan_poly_has_family(p, PB_PRED_N) || (ps.push && !q_timed))
-    (void)cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
-  if (cplan_poly_has_family(p, PB_ND_GENERIC) && !root_whole && !cplan_poly_has_family(p, PB_ND_REPLACE) &&
-      !cplan_poly_has_family(p, PB_ND_UPTO) &&
-      !cplan_poly_has_family(p, PB_ND_ROUND) && !cplan_poly_has_family(p, PB_ND_NUM) &&
-      !cpoly_obj_default_n(c, id, name, kwh, pos_argc, splat_a, p, cap))
+  if (has_other_root) (void)cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
+  if (generic && !root_whole && !cpoly_n_generic_special(c, id, name, argc, ps, splat_a, ret) &&
+      !cpoly_obj_default_n(c, id, name, kwh, pos_argc, splat_a, p, cap) && full)
     cpoly_trial(p, cap, PT_GENERIC_TAIL);
+  if (!full) return;
   /* the families that write the switch's `default:` themselves */
   static const int dflt[] = { PB_ND_GENERIC, PB_ND_FIRSTN, PB_ND_KEYS, PB_ND_MERGE, PB_ND_AREF2, PB_ND_AREF,
                               PB_PUSH, PB_INCLUDE_CASES, PB_PRED_N };
-  int has_default = ps.cover || (ps.strftime && ps.ncand == 0);
+  int has_default = ps->cover || (ps->strftime && ps->ncand == 0);
   for (size_t i = 0; i < sizeof dflt / sizeof dflt[0]; i++) has_default |= cplan_poly_has_family(p, dflt[i]);
   if (!is_setter_val && !has_default) cpoly_trial(p, cap, PT_DEFAULT_N);
 }
@@ -31376,142 +31484,97 @@ int cplan_poly_callable_declines(Compiler *c, int id, const char *name, int is_a
   return 0;
 }
 
-/* The arms the user-class loop of a poly dispatch with arguments writes. */
-static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
-                              TyKind ret, PolyPlan *p, int full) {
+/* Unified user-class arm builder for both 0-arg and N-arg poly dispatches.
+   For argc > 0, parses PolyKwShape and builds PolySpecialsN / PolyKw once,
+   sharing them across splat refusal, pre-arms (when mode >= CPOLY_TARGETS),
+   and per-class resolution. */
+static void cpoly_user_arms(Compiler *c, int id, const char *name, int argc, const int *argv,
+                            TyKind ret, PolyPlan *p, int mode) {
   const NodeTable *nt = c->nt;
-  int cap = 0;
-  int has_splat_arg = nt_argv_has_splat(nt, argv, argc);
-  int kwh = -1, pos_argc = argc, kw_ds = 0, kw_strkey = 0;
-  if (nt_argv_kwh(nt, argv, argc) >= 0) {
-    int en = 0; const int *els = nt_arr(nt, argv[argc - 1], "elements", &en);
-    int plain = en > 0, nds = 0;
-    for (int e = 0; e < en; e++) {
-      if (nt_kind(nt, els[e]) == NK_AssocSplatNode) {
-        if (!poly_kw_splat_ok(c, els[e])) { plain = 0; break; }
-        nds++;
-        continue;
-      }
-      int key = nt_ref(nt, els[e], "key");
-      if (key < 0) { plain = 0; break; }
-      if (nt_kind(nt, key) != NK_SymbolNode) kw_strkey = 1;
-    }
-    if (plain) { kwh = argv[argc - 1]; pos_argc = argc - 1; kw_ds = nds > 0 || kw_strkey; }
-  }
-  int kw_pos = kwh < 0 || kw_ds;
-  int splat_a = -1, nspl = 0;
-  if (has_splat_arg)
-    for (int a = 0; a < pos_argc; a++) {
-      if (nt_kind(nt, argv[a]) != NK_SplatNode) continue;
-      if (splat_a < 0) splat_a = a;
-      nspl++;
-    }
-  int splat_last = nspl == 1 && splat_a == pos_argc - 1;
-  /* emit_poly_prearms_n_blk refuses a splat before other arguments on a
-     callable call ahead of emit_poly_user_arms_n whenever
-     emit_poly_method_dispatch_n enters; set here so both arms-only
-     (cplan_poly_arms) and full plans carry splat_refuse = 2 without refusing
-     calls that emit_poly_callable_invoke handles ahead of it. */
-  if (splat_a >= 0 && !splat_last && is_call_alias(name) &&
-      (sp_streq(name, "[]") || cplan_poly_callable_declines(c, id, name, 0, argc, argv) ||
-       (g_cg.fn.cls_tag_skip != id && cls_value_sg_accessor_named(c, name, argc)))) {
+  int cap = 0, slot_oint = -1, wr_miss = cplan_writer_misses(c, id, name);
+  PolyKwShape kws;
+  poly_kw_shape(c, argc, argv, &kws);
+  int is_setter_val = 0, reader_args = 0, attr_wr = 0;
+  const char *wbase = NULL;
+  TyKind *atmp_ty = NULL, *kwty = NULL;
+  PolyKw kw = { -1, 0, -1, NULL, NULL, NULL, 0 };
+  PolyArgs pargs = { argv, kws.pos_argc, NULL, NULL, NULL, &kw, NULL };
+  if (argc > 0) {
     PolySpecialsN ps;
-    poly_specials_n(c, id, name, argc, argv, &ps);
-    if (ps.ncand > 0 || user_answers_call(c, id, name) || poly_cmethod_collision(c, id, name))
-      p->splat_refuse = 2;
-  }
-  int is_setter_val = argc == 1 && !has_splat_arg && call_is_setter_assign(nt, id) &&
-                      nt_ref(nt, id, "block") < 0;
-  int reader_args = cplan_reader_takes_args(nt, id, is_setter_val);
-  int slot_oint = -1;
-  TyKind *atmp_ty = sp_xmalloc(sizeof(TyKind) * (size_t)argc);
-  for (int a = 0; a < argc; a++) atmp_ty[a] = TY_UNKNOWN;
-  for (int a = 0; a < pos_argc; a++) {
-    if (nt_kind(nt, argv[a]) == NK_SplatNode) { atmp_ty[a] = TY_POLY_ARRAY; continue; }
-    TyKind at = cplan_poly_arg_storage(c, argv[a]);
-    atmp_ty[a] = ty_is_nil_void_or_unknown(at) ? TY_POLY : at;
-  }
-  int kwall_any = kw_ds && (kw_strkey || poly_kw_any_key(c, kwh));
-  if (kw_ds) atmp_ty[pos_argc] = kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
-  else if (kwh >= 0 && cplan_poly_kwh_operand(name, argc)) atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
-  p->flags = PPF_ROOT | (poly_key_cls0(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_CLS0 : 0) |
-             (poly_key_prim(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_PRIM : 0) |
-             (cpoly_key_clsv(c, id, name) ? PPF_KEY_CLSV : 0) |
-             (poly_exc_cand(c, name) ? PPF_KEY_EXC : 0);
-  int kwn = 0;
-  const int *kwels = NULL;
-  TyKind *kwty = NULL;
-  if (kwh >= 0 && !kw_ds) {
-    kwels = nt_arr(nt, kwh, "elements", &kwn);
-    kwty = sp_xmalloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
-    for (int e = 0; e < kwn; e++) {
-      int val = nt_ref(nt, kwels[e], "value");
-      TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
-      kwty[e] = (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val)))
-                ? TY_POLY : at;
+    int have_ps = 0;
+    /* emit_poly_prearms_n_blk refuses a splat before other arguments on a
+       callable call ahead of emit_poly_user_arms_n whenever
+       emit_poly_method_dispatch_n enters; set here so both arms-only
+       (cplan_poly_arms) and full plans carry splat_refuse = 2 without refusing
+       calls that emit_poly_callable_invoke handles ahead of it. */
+    if (kws.splat_a >= 0 && !kws.splat_last && is_call_alias(name) &&
+        (sp_streq(name, "[]") || cplan_poly_callable_declines(c, id, name, 0, argc, argv) ||
+         (g_cg.fn.cls_tag_skip != id && cls_value_sg_accessor_named(c, name, argc)))) {
+      poly_specials_n(c, id, name, argc, argv, &ps);
+      have_ps = 1;
+      if (ps.ncand > 0 || user_answers_call(c, id, name) || poly_cmethod_collision(c, id, name))
+        p->splat_refuse = 2;
     }
+    is_setter_val = argc == 1 && !kws.has_splat_arg && call_is_setter_assign(nt, id) &&
+                    nt_ref(nt, id, "block") < 0;
+    reader_args = cplan_reader_takes_args(nt, id, is_setter_val);
+    atmp_ty = sp_xmalloc(sizeof(TyKind) * (size_t)argc);
+    for (int a = 0; a < argc; a++) atmp_ty[a] = TY_UNKNOWN;
+    for (int a = 0; a < kws.pos_argc; a++) {
+      if (nt_kind(nt, argv[a]) == NK_SplatNode) { atmp_ty[a] = TY_POLY_ARRAY; continue; }
+      TyKind at = cplan_poly_arg_storage(c, argv[a]);
+      atmp_ty[a] = ty_is_nil_void_or_unknown(at) ? TY_POLY : at;
+    }
+    int kwall_any = kws.kw_ds && (kws.kw_strkey || poly_kw_any_key(c, kws.kwh));
+    if (kws.kw_ds) atmp_ty[kws.pos_argc] = kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
+    else if (kws.kwh >= 0 && cplan_poly_kwh_operand(name, argc)) atmp_ty[kws.pos_argc] = TY_SYM_POLY_HASH;
+    p->flags = PPF_ROOT | (poly_key_cls0(c, id, name, argc, kws.kwh, kws.pos_argc, kws.splat_a) ? PPF_KEY_CLS0 : 0) |
+               (poly_key_prim(c, id, name, argc, kws.kwh, kws.pos_argc, kws.splat_a) ? PPF_KEY_PRIM : 0) |
+               (cpoly_key_clsv(c, id, name) ? PPF_KEY_CLSV : 0) |
+               (poly_exc_cand(c, name) ? PPF_KEY_EXC : 0);
+    int kwn = 0;
+    const int *kwels = NULL;
+    kwty = poly_build_kwty(c, kws.kwh, kws.kw_ds, &kwels, &kwn);
+    kw = (PolyKw){ kws.kwh, kwn, kws.kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
+    pargs.atmp_ty = atmp_ty;
+    if (mode >= CPOLY_TARGETS) {
+      if (!have_ps) poly_specials_n(c, id, name, argc, argv, &ps);
+      int splat_a = -1, splat_last = 0;
+      poly_specials_n_splat(c, argv, &ps, &splat_a, &splat_last);
+      cpoly_prearms_n(c, id, name, argc, argv, ret, atmp_ty, &ps, splat_a, splat_last,
+                      &pargs, is_setter_val, mode, p, &cap);
+    }
+    /* a class whose writer is an attr writer takes the field-write arm the
+       dispatch writes after the user arms: no user arm for it */
+    TyKind wret = repr_poly_result_slot(is_scalar_ret(ret) ? ret : TY_POLY);
+    int wr_empty = is_setter_val && kws.pos_argc == 1 && kws.splat_a < 0 &&
+                   (atmp_ty[0] == TY_POLY || atmp_ty[0] == TY_POLY_POLY_HASH) && an_bare_empty_container(c, argv[0]);
+    attr_wr = poly_writer_attr_arms(c, id, name, argc, kws.pos_argc, kws.kwh, kws.splat_a, wret,
+                                    kws.pos_argc == 1 ? poly_arg_temp_ty(c, name, kws.pos_argc, argv[0]) : TY_POLY,
+                                    is_setter_val && !wr_empty, &wbase);
   }
-  PolyKw kw = { kwh, kwn, kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
-  PolyArgs pargs = { argv, pos_argc, NULL, atmp_ty, NULL, &kw, NULL };
-  if (full) cpoly_prearms_n(c, id, name, argc, argv, ret, atmp_ty, kwall_any, is_setter_val, p, &cap);
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   int nks = cpoly_arm_classes(c, id, name, ks);
-  /* a class whose writer is an attr writer takes the field-write arm the
-     dispatch writes after the user arms: no user arm for it */
-  const char *wbase = NULL;
-  /* (as the dispatch reads the result: a call typed as no value answers boxed) */
-  TyKind wret = repr_poly_result_slot(is_scalar_ret(ret) ? ret : TY_POLY);
-  /* (the value's kind as the emitter's temp holds it: the gate answers alike on both sides) */
-  int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, wret,
-                                      pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
-                                      is_setter_val, &wbase);
-  int wr_miss = cplan_writer_misses(c, id, name);
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
+    if (argc == 0 && !c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
     if (attr_wr && cplan_boxed_writer_attr_wins(c, id, k, wbase)) continue;
-    if (wr_miss && c->classes[k].instantiated && cplan_boxed_writer_attr_wins(c, id, k, setter_base(name))) {
+    if (wr_miss && (argc == 0 || c->classes[k].instantiated) &&
+        cplan_boxed_writer_attr_wins(c, id, k, setter_base(name))) {
       cpoly_add(p, &cap, PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
       continue;
     }
-    if (cplan_kernel_print_writes(c, id, name, k)) continue;
-    if (!has_splat_arg && kwh < 0 && cplan_struct_aset(c, k, name, argc)) {
-      cpoly_add(p, &cap, PA_STRUCT_SET, k, -1, ret, PC_SAME);
-      continue;
+    if (argc > 0) {
+      if (cplan_kernel_print_writes(c, id, name, k)) continue;
+      if (!kws.has_splat_arg && kws.kwh < 0 && cplan_struct_aset(c, k, name, argc)) {
+        cpoly_add(p, &cap, PA_STRUCT_SET, k, -1, ret, PC_SAME);
+        continue;
+      }
     }
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      if (has_splat_arg && cplan_native_splat_listed(c->nt, argv, pos_argc, kwh) && c->classes[k].instantiated) {
-        const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
-        if (!rm) {
-          if (emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, ret, 0, is_setter_val, NULL, NULL))
-            cpoly_add(p, &cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
-          continue;
-        }
-        TyKind mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
-        cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
-        continue;
-      }
-      if (has_splat_arg || !c->classes[k].instantiated) continue;
-      TyKind mret = TY_UNKNOWN;
-      if (!kw_pos) {
-        TyKind held = atmp_ty[pos_argc];
-        atmp_ty[pos_argc] = TY_SYM_POLY_HASH;   /* the keywords as one Hash */
-        int nmi = poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, NULL, &mret, NULL);
-        atmp_ty[pos_argc] = held;
-        if (nmi >= 0) cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
-        continue;
-      }
-      if (!kw_ds) {
-        if (poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, NULL, &mret, NULL) < 0) continue;
-        cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
-        continue;
-      }
-      int fit = 0;
-      for (int n = pos_argc; n <= argc && !fit; n++)
-        if (poly_native_arm_fits(c, k, name, n, argv, atmp_ty, NULL, &mret, NULL) >= 0 &&
-            (mret == TY_NIL || is_setter_val || ret == TY_POLY || mret == TY_POLY || mret == ret))
-          fit = 1;
-      if (fit) cpoly_add(p, &cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
+      if (argc == 0) cpoly_native_arm0(c, id, k, name, ret, p, &cap);
+      else cpoly_native_arm_n(c, k, nk, name, argc, argv, &kws, atmp_ty, ret, is_setter_val, p, &cap);
       continue;
     }
     MethodLookup ml = { .def_class = -1 };
@@ -31523,33 +31586,69 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     if (mi >= 0 && root_guard_marked(c, name) && !cplan_root_guard_admits_class(c, k, name) && root_guard_hides(c, k, name))
       continue;
     if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-    /* an attr reader given arguments reads its ivar once the run finds
-       them empty (spreads), and raises ArgumentError otherwise */
-    if (mi < 0 && reader_args && cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap)) continue;
-    if (mi < 0 || defcls < 0) continue;   /* (a def of the top level: the default arm's, cpoly_user_arms0) */
-    char arm_exp[600];
-    int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
-    if (arm_fit == 0) continue;
-    if (arm_fit < 0) { cpoly_add(p, &cap, PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID); continue; }
-    if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) continue;
-    int pfi = scope_proc_form_of(c, mi);
-    Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
-    ArgLayout L;
-    poly_arm_layout(c, ks, &pargs, &L);
-    /* A non-gathering arm has no sound arg layout for a splat (inlined layout
-       leaves L.splat == -1 and pairs the splat node's TY_POLY_ARRAY against
-       parameter `splat_a`), so refuse before cplan_arm_args_fit can drop it. */
-    if (splat_a >= 0 && !L.gather && !p->splat_refuse) p->splat_refuse = 1;
-    PolyArgFit fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, &kw);
-    arg_layout_free(&L);
-    if (fits == PAF_DROP) continue;
-    if (fits == PAF_UNFIT_DECL) { cpoly_add(p, &cap, PA_UNFIT, k, mi, TY_UNKNOWN, PC_VOID); continue; }
-    TyKind mret = repr_method_ret_ty(ks);
-    int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
-             : mret == TY_STRING && ret == TY_STRING ? PC_COPY
-             : cpoly_conv(ret, mret);
-    cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret, conv);
-    p->arm[p->n - 1].def = (short)defcls;
+    if (argc == 0) {
+      /* A Struct's synthesized each or each_pair, called with no block on a boxed receiver. */
+      if (mi >= 0 && c->classes[k].is_struct && !c->classes[k].is_data && g_cgp.gen_obj_struct_values &&
+          ret == TY_POLY && nt_ref(nt, id, "block") < 0 &&
+          nt_str(nt, c->scopes[mi].def_node, "synth") &&
+          (is_each_or_pair(name) || sp_streq(name, "each_with_index"))) {
+        cpoly_add(p, &cap, PA_SYNTH_ENUM, k, mi, TY_ENUMERATOR, PC_SAME);
+        continue;
+      }
+      { char zexp[600];
+        if (poly_arm_refuses_none(c, mi, zexp, sizeof zexp) && !call_attr_target(c, id, k, name, 0, NULL)) {
+          cpoly_add(p, &cap, PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
+          continue;
+        } }
+      if (mi < 0 || defcls < 0 || c->scopes[mi].nrequired != 0 ||
+          call_attr_target(c, id, k, name, 0, NULL) ||
+          (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) ||
+          (c->classes[defcls].name && sp_streq(c->classes[defcls].name, "Class"))) {
+        cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap);
+        continue;
+      }
+      int pfi = scope_proc_form_of(c, mi);
+      Scope *ms = &c->scopes[pfi >= 0 ? pfi : mi];
+      TyKind cret = repr_method_ret_ty(ms);
+      int conv;
+      if (method_is_void(ms)) conv = PC_VOID;
+      else {
+        TyKind slotty = is_scalar_ret(ret) ? ret : TY_INT;
+        conv = cpoly_conv(ret, cret);
+        if (conv == PC_SAME && cret == TY_BIGINT && ty_is_int_or_float(slotty)) conv = PC_NUM;
+        else if (conv == PC_SAME && cret == TY_STRING && ret == TY_STRING) conv = PC_COPY;
+      }
+      cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, cret, conv);
+      p->arm[p->n - 1].def = (short)defcls;
+    } else {
+      /* an attr reader given arguments reads its ivar once the run finds
+         them empty (spreads), and raises ArgumentError otherwise */
+      if (mi < 0 && reader_args && cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap)) continue;
+      if (mi < 0 || defcls < 0) continue;   /* (a def of the top level: the default arm's) */
+      char arm_exp[600];
+      int arm_fit = poly_arm_count(c, &c->scopes[mi], kws.kwh, kws.pos_argc, kws.splat_a, arm_exp, sizeof arm_exp);
+      if (arm_fit == 0) continue;
+      if (arm_fit < 0) { cpoly_add(p, &cap, PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID); continue; }
+      if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) continue;
+      int pfi = scope_proc_form_of(c, mi);
+      Scope *ms = &c->scopes[pfi >= 0 ? pfi : mi];
+      ArgLayout L;
+      poly_arm_layout(c, ms, &pargs, &L);
+      /* A non-gathering arm has no sound arg layout for a splat (inlined layout
+         leaves L.splat == -1 and pairs the splat node's TY_POLY_ARRAY against
+         parameter `splat_a`), so refuse before cplan_arm_args_fit can drop it. */
+      if (kws.splat_a >= 0 && !L.gather && !p->splat_refuse) p->splat_refuse = 1;
+      PolyArgFit fits = cplan_arm_args_fit(c, ms, &L, kws.pos_argc, atmp_ty, &kw);
+      arg_layout_free(&L);
+      if (fits == PAF_DROP) continue;
+      if (fits == PAF_UNFIT_DECL) { cpoly_add(p, &cap, PA_UNFIT, k, mi, TY_UNKNOWN, PC_VOID); continue; }
+      TyKind mret = repr_method_ret_ty(ms);
+      int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ms) ? PC_VOID
+               : mret == TY_STRING && ret == TY_STRING ? PC_COPY
+               : cpoly_conv(ret, mret);
+      cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret, conv);
+      p->arm[p->n - 1].def = (short)defcls;
+    }
   }
   free(kwty);
   free(atmp_ty);
@@ -31801,9 +31900,9 @@ static void cpoly_flags0(Compiler *c, int id, const char *name, PolyPlan *p, Pol
   mtab_pop(c, mt_was);
 }
 
-static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
+static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int mode) {
   free(p->arm);
-  p->arm = NULL; p->n = 0; p->flags = 0; p->splat_refuse = 0; p->full = full;
+  p->arm = NULL; p->n = 0; p->flags = 0; p->splat_refuse = 0; p->full = (mode == CPOLY_FULL);
   p->ntype = comp_ntype(c, id);
   /* a call typed as no value (unknown, void, nil) answers boxed, as the
      emitters render it (emit_poly_dispatch): a bound method's thunk calling
@@ -31815,14 +31914,21 @@ static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
   int recv = nt_ref(c->nt, id, "receiver");
   int argc = 0;
   int args = nt_ref(c->nt, id, "arguments");
-  if (args >= 0) (void)nt_arr(c->nt, args, "arguments", &argc);
+  const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
   if (!name || recv < 0) return;
   if (argc == 0) {
     PolySpecials0 ps;
     cpoly_flags0(c, id, name, p, &ps);
-    cpoly_user_arms0(c, id, name, p->ret, p);
-    if (!full) return;
+    cpoly_user_arms(c, id, name, 0, NULL, p->ret, p, mode);
+    if (mode == CPOLY_ARMS) return;
     int cap = p->n;
+    if (mode == CPOLY_TARGETS) {
+      PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL, NULL };
+      (void)cpoly_cls_value_arms(c, id, name, 0, &none, p->ret, 1, p, &cap);
+      if (cplan_root_split0(c, id, p->ret)) (void)cpoly_root_default_n(c, id, p->ret, 0, p, &cap);
+      else cpoly_obj_default0(c, id, name, p->ret, p, &cap);
+      return;
+    }
     cpoly_prearms0(c, id, name, &ps, p->ret, p, &cap);
     cpoly_prearms0_blk(c, id, name, &ps, p->ret, p, &cap);
     cpoly_cases0(name, &ps, p, &cap);
@@ -31841,7 +31947,7 @@ static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
     if (cplan_poly_has_family(p, PB_D_ARRAY_TRANSFORM)) cpoly_trial(p, &cap, PT_ARRAY_FALLBACK);
     if (!done) cpoly_trial(p, &cap, PT_DEFAULT0);
   }
-  else cpoly_user_arms_n(c, id, name, argc, nt_arr(c->nt, args, "arguments", &argc), p->ret, p, full);
+  else cpoly_user_arms(c, id, name, argc, argv, p->ret, p, mode);
 }
 
 static PolyPlan cplan_poly_level(Compiler *c, int id, int full);
@@ -31855,6 +31961,7 @@ static PolyPlan cpoly_keep(Compiler *c, PolyPlan p) {
   return p;
 }
 
+static int cplan_core_mixin_answers(Compiler *c, int call, int k, const char *name);
 /* The builtin classes the tables give as answering `name` ahead of Object
    (builtin_next_class_answering), with their core slots, asked of the tables
    once per name: the walk over every table is what a send's split costs, and
@@ -31886,8 +31993,8 @@ void cplan_send_owners_free(Compiler *c) {
    name against, ahead of the top-level def Object holds: each builtin class
    the tables give as answering the name ahead of Object that the receiver
    may be an instance of (cls_fact_may_hold_builtin), then each class of the
-   program under such a builtin class that its fact does not rule out
-   (cls_fact_excludes). out takes the first max names (NULL, 0 to count);
+   program under such a builtin class, or with Enumerable's or Comparable's
+   method of the name, that its fact does not rule out (cls_fact_excludes). out takes the first max names (NULL, 0 to count);
    the count of all is returned. None means no class that answers the name
    can reach the receiver: the send calls the def, as for a name no builtin
    answers. */
@@ -31901,11 +32008,13 @@ int cplan_send_split_owners(Compiler *c, int recv, const char *name, const char 
   for (int k = 0; k < c->nclasses; k++) {
     if (comp_class_is_module(c, &c->classes[k])) continue;
     int bp = class_builtin_parent(c, k), ex = cls_fact_excludes(c, recv, k);
-    if (!builtin_id_below_object_answers(bp, name)) continue;
+    int mixin = !builtin_id_below_object_answers(bp, name);
+    if (mixin && !cplan_core_mixin_answers(c, -1, k, name)) continue;
     /* An instance of a builtin class includes the instances of the program's subclasses of it, which a builtin call
        the facts do not model hands back (`MyA.new.rotate!`): the class part excludes such a class only where the
        receiver cannot be the builtin class it descends from either */
     if (ex) {
+      if (mixin) continue;
       const BuiltinClass *r = NULL;
       for (int i = 0; (r = builtin_class_at(i)) && r->id != bp; i++) {}
       if (r && !cls_fact_may_hold_builtin(c, recv, builtin_core_class_slot(r->name))) continue;
@@ -31932,7 +32041,7 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
   int tmp0 = g_tmp;
 #endif
   PolyPlan r = {0};
-  cpoly_resolve(c, id, &r, full);
+  cpoly_resolve(c, id, &r, full ? CPOLY_FULL : CPOLY_ARMS);
 #ifndef NDEBUG
   assert(g_tmp == tmp0);   /* resolving emits nothing */
 #endif
@@ -31960,15 +32069,16 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
   return r;
 }
 
-/* Resolve the complete plan without reading or writing the per-node memo.
-   Use while inference facts are still moving. */
+/* Resolve method-bearing arms (user, class-value, root/Object default) without
+   reading or writing the per-node memo or building builtin families/trials.
+   Use in ct_emitted while inference facts are still moving. */
 static PolyPlan cplan_poly_fresh(Compiler *c, int id) {
   PolyPlan r = {0};
   if (id < 0 || id >= c->node_cap) return r;
 #ifndef NDEBUG
   int tmp0 = g_tmp;
 #endif
-  cpoly_resolve(c, id, &r, 1);
+  cpoly_resolve(c, id, &r, CPOLY_TARGETS);
 #ifndef NDEBUG
   assert(g_tmp == tmp0);   /* resolving emits nothing */
 #endif
@@ -31979,7 +32089,7 @@ static PolyPlan cplan_poly_fresh(Compiler *c, int id) {
 static PolyPlan cplan_poly_arms_fresh(Compiler *c, int id) {
   PolyPlan r = {0};
   if (id < 0 || id >= c->node_cap) return r;
-  cpoly_resolve(c, id, &r, 0);
+  cpoly_resolve(c, id, &r, CPOLY_ARMS);
   return cpoly_keep(c, r);
 }
 
@@ -33495,6 +33605,14 @@ static int cplan_mm_may_answer(Compiler *c, int call, int k) {
   }
   return 1;
 }
+/* Does class k answer name with Enumerable's or Comparable's own method: the class has the module, and no undef took
+   the name? */
+static int cplan_core_mixin_answers(Compiler *c, int call, int k, const char *name) {
+  if (cplan_undefined(c, k, 0, name)) return 0;
+  return (core_method_vis("Enumerable", name, 0, NULL) == 1 && comp_enum_reaches(c, k) && comp_enum_answers_first(c, call, k, name)) ||
+         (core_method_vis("Comparable", name, 0, NULL) == 1 && comp_comparable_reaches(c, k) &&
+          comp_comparable_answers_first(c, call, k, name));
+}
 /* See call_plan.h. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name) {
   int oc = comp_core_class(c, CORE_OBJECT);
@@ -33504,11 +33622,7 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
   int at = -1;
   cplan_method_vis(c, call, k, name, 0, &at);
   if (at >= 0 && at != oc) return 1;
-  /* (Enumerable's or Comparable's own method, where the class has the module and no undef took the name) */
-  if (!cplan_undefined(c, k, 0, name) &&
-      ((core_method_vis("Enumerable", name, 0, NULL) == 1 && comp_enum_reaches(c, k) && comp_enum_answers_first(c, call, k, name)) ||
-       (core_method_vis("Comparable", name, 0, NULL) == 1 && comp_comparable_reaches(c, k) &&
-        comp_comparable_answers_first(c, call, k, name)))) return 1;
+  if (cplan_core_mixin_answers(c, call, k, name)) return 1;
   const char *base = NULL;
   return call_attr_target(c, -1, k, name, CT_ATTR, NULL) ||
          ((base = setter_base(name)) != NULL && call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL)) ||
@@ -38590,6 +38704,7 @@ static int ver_range_each_restored(Compiler *c, const ElabVersion *vs, int nv) {
   }
   return conditional;
 }
+static int ver_expr_write_site(Compiler *c, const NodeTable *nt, const int *par, int node, int st);
 static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   VerNamedAsks *q = arg;
   Compiler *c = q->c;
@@ -38613,7 +38728,9 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
     held |= nt_pass_flag(c->nt, d->node, NT_PF_COND_LONE) ? 1
           : ver_cond_accessor(c, &vs[i]) ? 2
           : (d->may && ver_in_md_guard(c->nt, par, d->node)) ? 4 : 0;
-    if (st < 0 || par[st] < 0 || (d->may == LR_MAY_IN && st != d->node) || ver_in_unrun_body(c, par, d->node)) { bad = 1; continue; }
+    if (st < 0 || par[st] < 0 ||
+        (d->may == LR_MAY_IN && st != d->node && ver_expr_write_site(c, c->nt, par, d->node, st) < 0) ||
+        ver_in_unrun_body(c, par, d->node)) { bad = 1; continue; }
     if ((held & 2) && d->kind == LR_UNDEF && d->may == LR_MAY_IN) {
       blocked[nb++] = vs[i];
       continue;
@@ -39922,6 +40039,11 @@ int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]) {
   return cplan_hook_definition_cell(c, id, o.hook, 1, cell);
 }
 /* See call_plan.h. */
+int cplan_class_hook_ran(Compiler *c, int id, int k) {
+  MmOwner o = cplan_mm_owner_run(c, id, k, 1);
+  return o.hook >= 0 && o.run == MM_RAN && c->scopes[o.hook].entry == ENTRY_NONE && !mm_hook_taken_out(c, o.hook);
+}
+/* See call_plan.h. */
 int cplan_late_class_hook_guard(Compiler *c, int id, int k) {
   char cell[32];
   int val = cplan_late_class_hook_cell(c, id, k, cell);
@@ -40186,17 +40308,30 @@ static int def_before_call_runs(Compiler *c, int id, int node) {
 }
 /* See call_plan.h. */
 int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how) {
-  if (cls < 0 || cls >= c->nclasses || core_method_vis("Enumerable", name, 0, NULL) <= 0 || !comp_enum_reaches(c, cls)) return -1;
+  int module = (how & EVG_MODULE) != 0;
+  if (core_method_vis("Enumerable", name, 0, NULL) <= 0 ||
+      (!module && (cls < 0 || cls >= c->nclasses || !comp_enum_reaches(c, cls)))) return -1;
+  if (ct_pin_find(c, id)) return -1;   /* (an arm of the versions' own entry: its version is told) */
   VerIds at = {0};
   DispArm *arm = NULL;
   char (*sel)[32] = NULL;
   int n = 0, late = 0, test = -1;
-  for (int k = cls, d = 0; k >= 0 && d < c->nclasses && comp_enum_reaches(c, k); k = c->classes[k].parent, d++) {
-    if (comp_enum_prepended(c, k)) goto done;
+  /* (the classes from cls up, then a reopening of Enumerable itself, whose defs stand in place of the builtin's: not
+     one behind a def that is there at every call) */
+  int en = elab_module_named(c, "Enumerable"), sure = 0;
+  if (en >= c->nclasses || (how & EVG_CLASS) || (id >= 0 && nt_int(c->nt, id, "enum_reopen_ran", 0))) en = -1;
+  for (int k = module ? en : cls, d = 0; k >= 0 && d <= c->nclasses; d++) {
+    int mod = k == en;
+    if (mod ? sure : comp_enum_prepended(c, k)) { if (mod) break; goto done; }
+    int next = mod ? -1 : c->classes[k].parent;
+    if (!mod && (next < 0 || !comp_enum_reaches(c, next))) next = en;
+    int at_k = k;
+    k = next;
     ElabVersion own[VER_MAX_ARMS];
-    int nv = elab_history_versions(c, k, 0, name, own, VER_MAX_ARMS);
+    int nv = elab_history_versions(c, at_k, 0, name, own, VER_MAX_ARMS);
     if (nv < 0) goto done;
     if (!nv) continue;
+    int n0 = n, may_any = 0;
     arm = sp_xrealloc(arm, sizeof *arm * (size_t)(n + nv));
     sel = sp_xrealloc(sel, 32 * (size_t)(n + nv));
     for (int i = 0; i < nv; i++) {
@@ -40204,12 +40339,17 @@ int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int
       if (v->body || v->arm1 || v->may == LR_MAY_IN || v->cut || v->gate || v->unplaced ||
           (v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD && v->kind != LR_ALIAS && v->kind != LR_UNDEF && v->kind != LR_REMOVE)) goto done;
       if ((how & EVG_UNDEF) && v->kind != LR_UNDEF && v->kind != LR_REMOVE) goto done;
-      late |= (!v->early && !def_opens_class(c, k, v->node) && !def_before_call_runs(c, id, v->node)) || (v->kind == LR_UNDEF && (how & EVG_BOXED));
+      int may = !v->early && (mod || !def_opens_class(c, at_k, v->node)) && !def_before_call_runs(c, id, v->node);
+      may_any |= may;
+      late |= may || (v->kind == LR_UNDEF && (how & EVG_BOXED));
+      sure |= !may && !v->may && v->kind != LR_UNDEF && v->kind != LR_REMOVE;
       if (v->kind == LR_REMOVE) continue;
       ver_cell_name(own[i].cell, sel[n]);
       arm[n++] = (DispArm){ NULL, own[i].n, name, own[i].cell + 1, 0 };
     }
-    ver_ids_add(&at, k);
+    /* (a reopening of Enumerable that has run by every call: the copy of its method answers behind the test) */
+    if (mod && !may_any) { n = n0; continue; }
+    ver_ids_add(&at, at_k);
   }
   if (!late || !n) goto done;
   if (!(how & EVG_BUILD)) { test = 0; goto done; }
@@ -41976,6 +42116,53 @@ static int ver_io_class_remove(Compiler *c, const int *par, const ElabVersion *v
    read, `r = def self.m = 1` ending a body, which the write would answer */
 static void ver_word_writes(Compiler *c, const int *par, VerCellsAt *cells, VerWrite **w, int *nw, int *nh,
                             const ElabVersion *vs, int nv, int pass);
+static void ver_vis_after_add(Compiler *c, int node, int cell, int v, int elem, int cls, int entry);
+/* Is an argument of visibility word `word` ahead of its argument `dm`, a define_method, a def of the same name? The
+   word writes that def's version, so the later one's too. */
+static int ver_word_def_ahead(Compiler *c, const NodeTable *nt, int word, int dm) {
+  const char *name = dm_decl_call(c, dm);
+  int an = 0; const int *av = nt_call_args(nt, word, &an);
+  for (int i = 0; name && i < an && av[i] != dm; i++)
+    if (nt_kind(nt, av[i]) == NK_DefNode && sp_streq(nt_str(nt, av[i], "name"), name)) return 1;
+  return 0;
+}
+/* When definition `node` sits inside an expression (not a direct statement of
+   a StatementsNode, e.g. `c && define_method(:m) { }`, `c || def m = 1`,
+   `expr rescue def m = 1`, `c && private(def m = 1)`), return the expression
+   node that writes the version/visibility cells as it runs via ver_vis_after,
+   instead of hoisting the cell write into the enclosing statement list.
+   Returns -1 when `node` is a normal statement (or inside a class_eval reopen
+   whose block statements do not run). */
+static int ver_expr_write_site(Compiler *c, const NodeTable *nt, const int *par, int node, int st) {
+  if (node < 0 || st < 0 || st == node || par[node] < 0) return -1;
+  if (nt_kind(nt, par[node]) == NK_StatementsNode) return -1;
+  /* Ensure ver_write_stmt stayed in node's own statement list (not lifted out
+     of a class_eval/instance_eval reopen block whose statements do not run). */
+  int x = node;
+  while (x >= 0 && par[x] >= 0 && nt_kind(nt, par[x]) != NK_StatementsNode) x = par[x];
+  if (x != st) return -1;
+  NodeKind k = nt_kind(nt, node);
+  int is_def = k == NK_DefNode;
+  int is_call_decl = k == NK_CallNode && (dm_decl_call(c, node) || attr_decl_call(c, node));
+  if (!is_def && !is_call_decl) return -1;
+  int top_vis = -1, emit_site = node, cur = node;
+  for (;;) {
+    int p = par[cur], pp = p >= 0 ? par[p] : -1;
+    if (p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode && pp >= 0 &&
+        nt_kind(nt, pp) == NK_CallNode && vis_word_call(nt, pp, NULL)) {
+      top_vis = pp;
+      if ((is_def || ver_word_def_ahead(c, nt, pp, node)) && vis_decl_call(c, pp)) emit_site = pp;
+      cur = pp;
+      continue;
+    }
+    break;
+  }
+  if (top_vis >= 0) {
+    if (par[top_vis] >= 0 && nt_kind(nt, par[top_vis]) == NK_StatementsNode) return -1;
+    return emit_site;
+  }
+  return node;
+}
 static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCellsAt *cells, const ElabVersion *v, int rt, int pass, VerWrite **wp, int *nwp, int *nh) {
   /* (a body remove_method / undef_method / undef checks presence and writes
      its cell in order at emission time, emit_body_remove_undef) */
@@ -42010,24 +42197,35 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     for (int j = 0; j < n; j++) ver_write_version(c, nt, par, cells, &src[j], vis, pass, wp, nwp, nh);
   }
   if (pass) {
-    /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
-    int only = elab_version_by_class(c, v);
-    VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node) &&
-                   !ver_def_runs_first(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
-    /* Publish a later edit immediately before its own callback. */
-    if (anchored) x.stmt = hook, x.after = 0;
-    /* A deferred alias without a single copyable source checks for
-       undef at the statement itself. Publish both destination cells
-       only on the normal continuation of that check. */
-    if (v->v->kind == LR_ALIAS && nt_str(nt, node, "alias_source")) x.after = 1;
-    /* The dispatcher runs after the conditional even when no arm
-       ran. Only the selected arm below installs a method. */
-    if (!v->v->arm1 || !nt_pass_flag(nt, node, NT_PF_COND_LONE_DISP)) {
-      if (cw) x.from = from[0], ver_write_add(wp, nwp, x);
-      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from[1], ver_write_add(wp, nwp, x);
+    int expr_site = !anchored && !from[0] && !from[1] && mixed < 0 &&
+                    v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF &&
+                    (!v->v->arm1 || !nt_pass_flag(nt, node, NT_PF_COND_LONE_DISP))
+                    ? ver_expr_write_site(c, nt, par, node, st) : -1;
+    if (expr_site >= 0) {
+      int only = elab_version_by_class(c, v);
+      if (cw) ver_vis_after_add(c, expr_site, v->cell, v->n, -1, only, 1);
+      if (vw) ver_vis_after_add(c, expr_site, v->cell, v->v->vis, -1, only, 0);
+      if (v->cell >= *nh) *nh = v->cell + 1;
+    } else {
+      /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
+      int only = elab_version_by_class(c, v);
+      VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node) &&
+                     !ver_def_runs_first(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
+      /* Publish a later edit immediately before its own callback. */
+      if (anchored) x.stmt = hook, x.after = 0;
+      /* A deferred alias without a single copyable source checks for
+         undef at the statement itself. Publish both destination cells
+         only on the normal continuation of that check. */
+      if (v->v->kind == LR_ALIAS && nt_str(nt, node, "alias_source")) x.after = 1;
+      /* The dispatcher runs after the conditional even when no arm
+         ran. Only the selected arm below installs a method. */
+      if (!v->v->arm1 || !nt_pass_flag(nt, node, NT_PF_COND_LONE_DISP)) {
+        if (cw) x.from = from[0], ver_write_add(wp, nwp, x);
+        if (vw) x.n = v->v->vis, x.vis = 1, x.from = from[1], ver_write_add(wp, nwp, x);
+      }
+      if (v->cell >= *nh) *nh = v->cell + 1;
+      for (int vis = 0; vis <= 1; vis++) if (from[vis] > *nh) *nh = from[vis];
     }
-    if (v->cell >= *nh) *nh = v->cell + 1;
-    for (int vis = 0; vis <= 1; vis++) if (from[vis] > *nh) *nh = from[vis];
   }
   /* Not the lone conditional def's dispatcher alone: it stands after the condition, and the
      method is there as soon as one of its arms (`name#__condN`, cond_disp) runs in its branch */
@@ -42080,7 +42278,7 @@ static void ver_nested_edits(Compiler *c) {
     }
 }
 
-static int ver_cells_put(Compiler *c);
+static int ver_cells_put(Compiler *c, int marked);
 void ver_cells_write(Compiler *c) {
   ver_nested_edits(c);
   ver_forwarding_cells(c, 0);
@@ -42092,7 +42290,7 @@ void ver_cells_write(Compiler *c) {
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);
   ver_kernel_guards(c);
-  ver_cells_put(c);
+  ver_cells_put(c, 0);
   ver_memo_drop(c);   /* (the versions kept before the writes are asked again) */
 }
 /* (a word inside an expression's write of visibility cell `cell`, once per
@@ -42100,7 +42298,11 @@ void ver_cells_write(Compiler *c) {
 static void ver_vis_after_add(Compiler *c, int node, int cell, int v, int elem, int cls, int entry) {
   int n = c->nver_vis_after;
   for (int i = 0; i < n; i++)
-    if (c->ver_vis_after[i].node == node && c->ver_vis_after[i].cell == cell && c->ver_vis_after[i].entry == entry) return;
+    if (c->ver_vis_after[i].node == node && c->ver_vis_after[i].cell == cell && c->ver_vis_after[i].entry == entry) {
+      /* (`private(def m = 1, def m = 2)`: the later def is the one in force) */
+      if (entry && v > c->ver_vis_after[i].v) c->ver_vis_after[i].v = v;
+      return;
+    }
   if (!(n & (n - 1))) c->ver_vis_after = sp_xrealloc(c->ver_vis_after, sizeof *c->ver_vis_after * (size_t)(n ? 2 * n : 1));
   c->ver_vis_after[c->nver_vis_after++] = (struct VerVisAfter){ node, cell, v, elem, cls, entry };
 }
@@ -42512,7 +42714,7 @@ static void ver_word_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
       }
       if (nt_kind(nt, par[wn]) != NK_StatementsNode) {
         ver_vis_after_add(c, wn, vs[j].cell, wv, -1, only, 0);
-        if (!takes) continue;
+        if (!takes || ver_expr_write_site(c, nt, par, d, st) >= 0) continue;
       }
       /* (ahead of a word of literal names that is no last statement: a later name the class has none of raises
          NameError where the word runs, after the names ahead of it changed, emit_vis_word_absent) */
@@ -42564,6 +42766,12 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
     ver_word_writes(c, par, cells, w, nw, nh, vs, nv, pass);
     int node = vs[0].v->node, st = ver_write_stmt(c, nt, par, node);
     if (st < 0 || par[st] < 0 || !ver_cell_once(cells, node, -2 - vs[0].cell) || !pass) continue;
+    int expr_site = ver_expr_write_site(c, nt, par, node, st);
+    if (expr_site >= 0) {
+      ver_vis_after_add(c, expr_site, vs[0].cell, vs[0].v->vis, -1, -1, 0);
+      if (vs[0].cell >= *nh) *nh = vs[0].cell + 1;
+      continue;
+    }
     ver_write_add(w, nw, (VerWrite){ par[st], st, node, vs[0].v->vis, vs[0].cell, !ver_stmt_runs_no_code(nt, st) && !ver_def_ahead_in_eval(nt, par, st, node) &&
                                                                   !ver_def_runs_first(nt, par, st, node), 0, -1, vs[0].v->body != 0, 1 });
     if (vs[0].cell >= *nh) *nh = vs[0].cell + 1;
@@ -42608,7 +42816,8 @@ static int guard_arm_versions(Compiler *c, const struct VerEntry *e, ElabVersion
   }
   return n;
 }
-static int ver_cells_put(Compiler *c) {
+/* marked: ver_presence_mark has marked each entry there is, and nothing has moved since */
+static int ver_cells_put(Compiler *c, int marked) {
   NodeTable *nt = (NodeTable *)c->nt;
   ElabVersion vs[VER_MAX_ARMS];
   VerWrite *w = NULL;
@@ -42620,7 +42829,10 @@ static int ver_cells_put(Compiler *c) {
   int *rms = NULL, nrm = ver_collect_body_removes(c, &rms);
   int *extra = NULL, nextra = 0, cextra = 0;
   int any = c->nver_entries || c->nver_guards || c->nver_vis_reads || nrm > 0;
-  if (any) ver_presence_mark(c);
+  if (any && (!marked || ver_check_on()) && ver_presence_mark(c) && marked) {
+    fprintf(stderr, "spinel: SP_VER_CHECK: a presence mark was missed where nothing had moved\n");
+    exit(1);
+  }
   int need_put = 0, has_twin = 0;
   for (int i = 0; i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
@@ -42752,9 +42964,11 @@ static int ver_cells_put(Compiler *c) {
   ver_copy_writes(c, par, &cells, &w, &nw);
   free(cells.at); free(cells.e); free(par);
   /* the zero writes: one per cell, at its first write, none where the first statement writes it */
+  for (int k = 0; k < c->nver_vis_after; k++)
+    if (c->ver_vis_after[k].cell >= nh) nh = c->ver_vis_after[k].cell + 1;
   unsigned char *hz = sp_xcalloc(2 * (size_t)nh + 2, 1);   /* (2 * cell, its visibility cell's one more) */
   int at0 = ntop ? first[0] : -1, nz = 0;
-  VerWrite *all = sp_xmalloc(sizeof *all * (size_t)(2 * nw + nextra + 1));
+  VerWrite *all = sp_xmalloc(sizeof *all * (size_t)(2 * nw + nextra + c->nver_vis_after + 1));
   for (int k = 0; k < nw; k++) if (w[k].stmt == at0) hz[2 * w[k].cell + w[k].vis] = 1;
   for (int k = 0; k < nw; k++) {   /* (made in the order one insertion at a time made them) */
     char cell[32];
@@ -42802,6 +43016,18 @@ static int ver_cells_put(Compiler *c) {
     if (at0 >= 0 && !hz[2 * extra[k]] && !comp_gvar(c, cell + 1)) {
       hz[2 * extra[k]] = 1;
       all[nz] = (VerWrite){ top, at0, -1, 0, extra[k], 0, nz, ver_cell_node(c, cell, at0, 0), 0, 0 };
+      nz++;
+    }
+  }
+  for (int k = 0; k < c->nver_vis_after; k++) {
+    const struct VerVisAfter *a = &c->ver_vis_after[k];
+    int evis = !a->entry;
+    char cell[32];
+    if (evis) ver_vis_cell_name(a->cell, cell);
+    else ver_cell_name(a->cell, cell);
+    if (at0 >= 0 && !hz[2 * a->cell + evis] && !comp_gvar(c, cell + 1)) {
+      hz[2 * a->cell + evis] = 1;
+      all[nz] = (VerWrite){ top, at0, -1, 0, a->cell, 0, nz, ver_cell_node(c, cell, at0, 0), 0, evis };
       nz++;
     }
   }
@@ -43063,7 +43289,9 @@ int ver_entries_demand(Compiler *c) {
   ver_entries_index(c);
   /* (the presence readers' marks, ver_presence_mark, ask the entries just made) */
   if (any || late) ver_memo_drop(c);
-  if (ver_cells_put(c) || taken || any || late || sum0 != ver_entries_sum(c) || scopes0 != c->nscopes ||
+  int still = !taken && !any && !late && !vis_marked && sum0 == ver_entries_sum(c) && scopes0 == c->nscopes &&
+              nodes0 == nt->count && ver0 == nt->version && edits0 == nt->edits;
+  if (ver_cells_put(c, still) || !still || sum0 != ver_entries_sum(c) || scopes0 != c->nscopes ||
       nodes0 != nt->count || ver0 != nt->version || edits0 != nt->edits)
     ver_memo_drop(c);   /* (the versions kept before the entries and the writes are asked again) */
   return any || late || new_guard || vis_marked;
@@ -47168,28 +47396,18 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      against `def m(a, k: 1)` raised `wrong number of arguments` where
      CRuby names the unknown keyword. Such a hash is built whole, of any
      key, in source order, like one a `**` brings (kw_ds, kwall_any). */
-  int kwh = -1, pos_argc = argc, kw_ds = 0, kw_strkey = 0;
-  { NodeKind l_k = nt_kind(nt, argv[argc - 1]);
-    if (l_k == NK_KeywordHashNode) {
-      int en = 0; const int *els = nt_arr(nt, argv[argc - 1], "elements", &en);
-      int plain = en > 0, nds = 0;
-      for (int e = 0; e < en; e++) {
-        if (nt_kind(nt, els[e]) == NK_AssocSplatNode) {
-          if (!poly_kw_splat_ok(c, els[e])) { plain = 0; break; }
-          nds++;
-          continue;
-        }
-        int key = nt_ref(nt, els[e], "key");
-        if (key < 0) { plain = 0; break; }
-        if (nt_kind(nt, key) != NK_SymbolNode) kw_strkey = 1;
-      }
-      if (plain) { kwh = argv[argc - 1]; pos_argc = argc - 1; kw_ds = nds > 0 || kw_strkey; }
-    }
-  }
+  PolyKwShape kws;
+  poly_kw_shape(c, argc, argv, &kws);
+  int kwh = kws.kwh, pos_argc = kws.pos_argc, kw_ds = kws.kw_ds, kw_strkey = kws.kw_strkey, kw_pos = kws.kw_pos;
   if (kw_ds) is_strencode = 0;
-  int kw_pos = kwh < 0 || kw_ds;
   int ncand = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  int full_scan = any_exc_reopen(c) || (is_element_access(name) && is_store_alias(name)) ||
+                  ct_top_chain(c, name, 0) >= 0;
+  int npc = 0;
+  const PolyCand *pcs = full_scan ? NULL : comp_poly_candidates(c, name, &npc);
+  int nloop = full_scan ? c->nclasses : npc;
+  for (int ki = 0; ki < nloop; ki++) {
+    int k = full_scan ? ki : pcs[ki].cls;
     if (!has_splat_arg && kwh < 0 && cplan_struct_aset(c, k, name, argc)) { ncand++; continue; }
     /* a native class's methods are its declared bindings (#4504), as
        are those of a subclass of one where it does not answer the name
@@ -47347,15 +47565,10 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
    per argument temp stand down. */
 void poly_specials_n_splat(Compiler *c, const int *argv, PolySpecialsN *s, int *splat_a, int *splat_last) {
   const NodeTable *nt = c->nt;
-  int pos_argc = s->pos_argc;
+  *splat_a = -1;
+  *splat_last = 0;
   if (s->has_splat_arg) {
-    int nspl = 0;
-    for (int a = 0; a < pos_argc; a++) {
-      if (nt_kind(nt, argv[a]) != NK_SplatNode) continue;
-      if ((*splat_a) < 0) (*splat_a) = a;
-      nspl++;
-    }
-    (*splat_last) = nspl == 1 && (*splat_a) == pos_argc - 1;
+    poly_kw_splat_scan(nt, argv, s->pos_argc, splat_a, splat_last);
     /* unshift inserts each value at its own index: after a splat that is
        the run time's */
     if (!(*splat_last)) s->unshift = 0;

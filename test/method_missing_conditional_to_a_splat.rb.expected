@@ -1,0 +1,15 @@
+[1, 2]
+[0, 3, 4, 9]
+[5, 6]
+[1, 2]
+[7, 5, 6]
+[4, 3]
+1
+[2]
+[Skipped]
+1
+[Refuses]
+true
+can't convert Answers to Array (Answers#to_a gives Integer)
+[1, 2]
+1

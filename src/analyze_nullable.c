@@ -6231,6 +6231,18 @@ static int nil_key_ivar(NilKeyWalk *k, int v) {
   ivar_slots_free(&sl);
   return hit;
 }
+/* A read of the builtin classes' that answers nil as a matter of course: a Hash's `h[k]` and a String's `s[/re/]`. Not
+   `a[i]` or `s[i]`: a Hash keyed by a column of a row is not boxed for an index that is rarely out of range. */
+static int nil_key_missed_read(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver"), an;
+  const int *av = nt_call_args(nt, v, &an);
+  if (!nm || r < 0 || an < 1 || !(sp_streq(nm, "[]") || sp_streq(nm, "slice")) || cplan_user(c, v).mi >= 0) return 0;
+  TyKind rt = infer_type(c, r);
+  if (ty_is_hash(rt)) return an == 1 && sp_streq(nm, "[]") && ty_hash_val(rt) == TY_STRING && recv_hash_new_default_arg(c, r) < 0;
+  return rt == TY_STRING && infer_type(c, av[0]) == TY_REGEX;
+}
 static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   NilKeyWalk *k = ud;
   Compiler *c = k->c;
@@ -6255,7 +6267,7 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   }
   if (nt_kind(nt, v) == NK_CallNode) {
     int mi = wnh_call_target(c, v);
-    return mi >= 0 && mi < c->nscopes ? nil_key_method(k, mi) : nil_key_ivar(k, v);
+    return mi >= 0 && mi < c->nscopes ? nil_key_method(k, mi) : nil_key_ivar(k, v) || (!k->elems && nil_key_missed_read(c, v));
   }
   if (nt_kind(nt, v) == NK_SuperNode || nt_kind(nt, v) == NK_ForwardingSuperNode) {
     int targets[CPT_MAX], n = cplan_entries(c, v, targets, CPT_MAX);

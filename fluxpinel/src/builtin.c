@@ -2689,12 +2689,17 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   /* Array(v), Hash(v) and String(v), as the helpers of the runtime and
      CRuby convert them */
   if (!strcmp(name, "Array") && argc == 1) {
-    /* (the program's edits of MatchData#to_a are not seen here: a MatchData is wrapped) */
     sp_RbVal v = argv[0];
+    /* (a MatchData's to_a may be the program's, which the runtime does not see) */
     if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA) {
-      sp_PolyArray *w = sp_PolyArray_new(); SP_GC_ROOT(w);
-      sp_PolyArray_push(w, v);
-      *out = sp_box_poly_array(w);
+      sp_RbVal a = fx_try_convert_by(v, "to_ary", "Array", fx_is_array);
+      if (a.tag == SP_TAG_NIL && L.ctl == FX_CTL_NONE) a = fx_try_convert_by(v, "to_a", "Array", fx_is_array);
+      if (a.tag == SP_TAG_NIL) {
+        sp_PolyArray *w = sp_PolyArray_new(); SP_GC_ROOT(w);
+        sp_PolyArray_push(w, v);
+        a = sp_box_poly_array(w);
+      }
+      *out = a;
     }
     else {
       /* (the runtime asks an object for its to_a, and wraps a class) */

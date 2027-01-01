@@ -10413,12 +10413,17 @@ int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root) {
 }
 
 /* See codegen_internal.h. */
-int hold_and_bind_pre(Compiler *c, int node, int root) {
-  Repr r = repr_of(c, node);
+HeldOperand hold_for_binding_pre(Compiler *c, int node, Repr r, int root) {
   int t = hold_operand_pre_repr(c, node, r, ++g_tmp, root);
-  TyKind ty = r.as_ty;
-  ran_first_bind_o(node, t, repr_storage_is_handle(ty) ? t : -1, r.kind == RK_OPT && oint_kind(ty));
-  return t;
+  return (HeldOperand){ t, repr_storage_is_handle(r.as_ty) ? t : -1, r.kind == RK_OPT && oint_kind(r.as_ty) };
+}
+int bind_held_operand(int node, HeldOperand held) {
+  return ran_first_bind_o(node, held.temp, held.handle, held.optional);
+}
+int hold_and_bind_pre(Compiler *c, int node, int root) {
+  HeldOperand held = hold_for_binding_pre(c, node, repr_of(c, node), root);
+  bind_held_operand(node, held);
+  return held.temp;
 }
 
 /* The walk of read_rebound_by and read_code_rebound_by. `bound`: a node
@@ -15374,7 +15379,6 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         unsupported_feature(c, g_nd.call_id, msg.p);
       }
     }
-  emit_callee_name(c, mi, name);
   int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd.call_id, cid, name, m != NULL && !root_m);
   int virtual = form >= CP_SWITCH;
   TyKind ret = m ? m->ret : TY_UNKNOWN;
@@ -15397,13 +15401,16 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   nd_stamp(g_nd.call_id, virtual ? ND_SWITCH : ND_DIRECT);
   if (!virtual && m) nd_callee(c, g_nd.call_id, mi, defcls, 0);
   Repr slot = repr_dispatch_slot(c, virtual ? result_id : -1, ret, repr_storage_is_handle(ret));
-  if (result_id < 0 && is_eqeq_name(name) &&
+  /* A direct to_ary also boxes the selected method's return. Keep
+     a nullable Integer in that slot through a no-block proc form. */
+  if (result_id < 0 && (is_eqeq_name(name) || (!virtual && is_to_ary_name(name))) &&
       disp_delegated_oint(c, cid, name, virtual, m, ret, g_nd.call_id)) {
     slot.kind = RK_OPT;
     slot.opt_producer = 1;
     slot.may_nil = 1;
   }
   if (virtual && form == CP_PER_ARM) {
+    emit_callee_name(c, mi, name);
     unsigned char *held = disp_held_new(c, miss_id, cid, name);
     emit_dispatch_per_arm(c, cid, miss_id, name, selfptr, argsNode, blk_node, mi, defcls, slot, held, b);
     free(held);
@@ -15417,6 +15424,8 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
     buf_puts(b, disp_arity_zero_val(c, m, ret, slot, ret_is_void, virtual));
     return;
   }
+  /* An arity error never enters the method to consume its alias. */
+  emit_callee_name(c, mi, name);
   DispArgs da;
   disp_eval_args(c, cid, pm, selfptr, argsNode, argv, argc, judged_d, argov_saved_d, &da);
   int needs_blk_arg = m && m->blk_param && m->blk_param[0] && !m->yields;

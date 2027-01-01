@@ -1980,6 +1980,8 @@ static int held_index_key(Compiler *c, int x) {
   return v;
 }
 
+static int mixed_array_results(Compiler *c, int mi);
+
 /* The element type a splice RHS (`a[s,l] = rhs` / `a[range] = rhs`) would
    contribute to the receiver: a typed array source contributes its element
    type; a poly array -- or nil, which only a poly array can hold --
@@ -2007,6 +2009,11 @@ static TyKind splice_incoming_elem(Compiler *c, int id, int rhs) {
       TyKind r = (TyKind)c->scopes[mi].ret;
       if (r == TY_POLY_ARRAY) return TY_POLY_ARRAY;
       if (ty_is_array(r)) return ty_array_elem(r);
+      /* A literal can choose mixed storage at construction. A parameter
+         or alias must keep the caller's representation. */
+      if (r == TY_POLY && is_concat_name(nt_str(c->nt, id, "name")) &&
+          nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_ArrayNode && mixed_array_results(c, mi))
+        return TY_POLY_ARRAY;
       return TY_UNKNOWN;
     }
     return t;
@@ -18130,6 +18137,21 @@ static const struct MethodLeavesEntry *comp_method_leaves_entry(Compiler *c, int
   return e;
 }
 
+/* A boxed to_ary can select arrays of different element kinds.
+   Non-array answers raise in concat and supply no element evidence. */
+static int mixed_array_results(Compiler *c, int mi) {
+  const struct MethodLeavesEntry *v = comp_method_leaves_entry(c, mi);
+  if (!v || v->failed) return 0;
+  TyKind first = TY_UNKNOWN;
+  for (int i = 0; i < v->n; i++) {
+    TyKind a = comp_ntype(c, v->leaves[i]);
+    if (!ty_is_array(a)) continue;
+    if (a == TY_POLY_ARRAY || (first != TY_UNKNOWN && first != a)) return 1;
+    first = a;
+  }
+  return 0;
+}
+
 int method_returns_node(Compiler *c, int mi, int id) {
   const struct MethodLeavesEntry *e = comp_method_leaves_entry(c, mi);
   if (!e || e->failed) return 0;
@@ -26550,8 +26572,12 @@ static void bind_pos_plain_arg(Compiler *c, int call_id, Scope *m, LocalVar *p, 
   /* Reverse binding for mutated ARRAY / HASH arguments (#2989). */
   if (p->push_widened && p->type == TY_POLY_ARRAY) {
     g_wcause_scope = (int)(m - c->scopes); g_wcause_name = p->name;
-    *changed |= widen_arg_array(c, anode);
+    int w = widen_arg_array(c, anode);
     g_wcause_scope = -1; g_wcause_name = NULL;
+    /* (a row of a table, `g(rows[0])`: where the rows are built, as a push into it does, push_escape_widen) */
+    if (!w && !g_infer_optimistic && ty_is_array(at) && at != TY_POLY_ARRAY && !ty_is_ptr_array(at) && local_table_row(c, anode, 0))
+      w = widen_boxed_array_sources(c, anode, TY_POLY, 0);
+    *changed |= w;
   }
   if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at))
     *changed |= widen_arg_hash(c, anode);
@@ -33251,6 +33277,13 @@ int desugar_class_eval_value(Compiler *c) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body");
     if (body < 0) continue;
+    /* (define_methods alone define the methods as defs do) */
+    int stc = 0;
+    if (nt_kind(nt, body) == NK_StatementsNode) nt_arr(nt, body, "body", &stc);
+    if (!ie && site < 0 && stc && class_eval_reopen_class(c, id, -1) >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode)) {
+      if (!parent_map) parent_map = an_parent_map(nt);
+      if (parent_map && id < n0 && ct_value_discarded(nt, parent_map, id)) continue;
+    }
     if (nt_subtree_has_kind(nt, body, NK_DefNode)) {   /* reopen path */
       /* ...whose value, where the call stands as one, is the Symbol of the last def:
          `(K.class_eval { defs }; :name)`, the call a statement as it is alone */
@@ -42281,6 +42314,8 @@ static CrImplied *cr_implied_slot(Compiler *c, int id, const char *nm, int k, un
                        .flags = flags, .shape = cr_implied.shape };
   return cr_implied_find(want);
 }
+static char cr_target_mark(Compiler *c, int id, int mi, int argc);
+static int cr_call_argc(const NodeTable *nt, int id);
 static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   CrMarks *m = arg;
   if (m->on_instance && (flags & CT_CMETHOD)) return;   /* (one of the name may be the macro that defined the method it does reach) */
@@ -42302,7 +42337,15 @@ static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned
       cr_implied.n++;
     }
   }
-  if (mi >= 0) cr_add_scope(mi, m->out, m->n, m->cap);
+  /* (a class method, or what a send's arm lists, is marked as cr_add_targets marks it: a guess or a miscall is no
+     sign that the program calls it) */
+  if (mi >= 0 && nt_kind(c->nt, id) == NK_CallNode && !(flags & (CT_CAPTURE | CT_IMPLIED)) &&
+      sp_streq(nt_str(c->nt, id, "name"), nm) && (c->scopes[mi].is_cmethod || nt_int(c->nt, id, "dyn_arm", 0) > 0)) {
+    char mark[24];
+    snprintf(mark, sizeof mark, "%c%d", cr_target_mark(c, id, mi, c->scopes[mi].entry == ENTRY_NONE ? cr_call_argc(c->nt, id) : -1), mi);
+    cr_add_name(m->out, m->n, m->cap, mark);
+  }
+  else if (mi >= 0) cr_add_scope(mi, m->out, m->n, m->cap);
   if (w >= 0) cr_add_scope(w, m->out, m->n, m->cap);
 }
 /* The marks of the methods call id binds to under its own name nm alone (cr_mark_version), not the names it reaches
@@ -42749,6 +42792,13 @@ int cr_miscalls(Compiler *c, int mi, int argc) {
   return 1;
 }
 
+/* The mark of method mi as a target of call id, which passes argc arguments (-1: not known): '\x09' one the call
+   only miscalls, '\x0b' one it only guesses at, '\x01' one it calls (cr_add_targets) */
+static char cr_target_mark(Compiler *c, int id, int mi, int argc) {
+  if (cr_miscalls(c, mi, argc)) return '\x09';
+  return nt_int(c->nt, id, "dyn_arm", 0) > 0 || (c->scopes[mi].is_cmethod && cr_recv_unknown(c, id)) ? '\x0b' : '\x01';
+}
+
 /* Reach, for the call `id`, each method the call plan lists as its target
    (cplan_emitted_targets), whatever its arity: its code is what the call
    runs, or what its dispatch arms name, and a call that passes the wrong
@@ -42773,8 +42823,7 @@ static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int
     int en = c->scopes[tg[i]].entry;
     if (c->scopes[tg[i]].replaced ||
         (en != ENTRY_NONE && en != ENTRY_NAMED && !(sup && en == ENTRY_DISPATCH))) continue;
-    int guess = !sup && (nt_int(c->nt, id, "dyn_arm", 0) > 0 || (c->scopes[tg[i]].is_cmethod && cr_recv_unknown(c, id)));
-    snprintf(m, sizeof m, "%c%d", cr_miscalls(c, tg[i], argc) ? '\x09' : guess ? '\x0b' : '\x01', tg[i]);
+    snprintf(m, sizeof m, "%c%d", sup ? '\x01' : cr_target_mark(c, id, tg[i], argc), tg[i]);
     cr_add_name(out, n, cap, m);
   }
   return ntg;

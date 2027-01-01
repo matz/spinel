@@ -1001,6 +1001,7 @@ int cm_fold_emit_arms(Compiler *c, int id, Scope *encl, int smi, const char *key
 int cm_fold_marks_call(int id);   /* a call the comparison of the two marks */
 /* The bare `new` at id of a fold host built class k in an arm of its switch on the receiving class */
 void cm_fold_new_arm(int id, int k);
+void cm_fold_new_arms_undo(int id);
 enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
@@ -1730,7 +1731,12 @@ int hold_string_handle(Compiler *c, int node, Buf *b);
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
 /* hold_operand_pre using the node's Repr directly (preserving RK_OPT / RK_BOXED). */
 int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
-/* hold_operand_pre_repr and bind the temp to `node` (optional for RK_OPT). */
+/* Hold in evaluation order. The binding can wait until all sibling
+   operands have run, without losing the handle or optional representation. */
+typedef struct { int temp, handle, optional; } HeldOperand;
+HeldOperand hold_for_binding_pre(Compiler *c, int node, Repr r, int root);
+int bind_held_operand(int node, HeldOperand held);
+/* Hold the operand and immediately bind it to its node. */
 int hold_and_bind_pre(Compiler *c, int node, int root);
 /* Parameter dependencies or observable effects require ordered bindings. */
 int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L);
@@ -1932,6 +1938,7 @@ int emit_nil_object_match(Compiler *c, int id, Buf *b);
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent);
 int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
+int sg_self_variant(Compiler *c, int k);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
 int sg_self_family(Compiler *c, int ci);   /* do objects of a class of ci's hierarchy take accessors of their own (ClassInfo.sg_self)? */
@@ -2390,6 +2397,8 @@ const char *conv_builtin_class_name(TyKind t);
 void ty_traits_render(const char *cell, const char *expr, Buf *b);
 const char *raise_tail_value_c(Compiler *c, TyKind t);
 const char *raise_tail_value_node(Compiler *c, int id);
+/* Is `text` a statement expression that ends in a boxed nil (a call refused with a raise)? A box of it is itself. */
+int text_ends_boxed_nil(const char *text);
 const char *array_times_type_error(TyKind at);
 void emit_array_repeat_chk(Compiler *c, int node, int tn, int ta, Buf *b);
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b);
@@ -3657,6 +3666,7 @@ int exc_um_state_reader(int id, const char *name);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
 int range_redefines(Compiler *c, int id, const char *name);
 int range_has_boxed_bound(Compiler *c, int range);
+int emit_float_range_clamp(Compiler *c, int arg, int recv, Buf *b);
 void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b);
 int emit_range_call(Compiler *c, int id, Buf *b);
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b);
@@ -3771,7 +3781,8 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
 int frange_index_view(Compiler *c, int id, ViewMark *save);
 int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty);
 TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty, int mi, int ta, Buf *b, Buf *out);
-void emit_to_ary_dispatch(Compiler *c, int id, int op, int cid, const char *selfptr, Buf *out);
+struct CallPlan;
+void emit_to_ary_dispatch(Compiler *c, int id, int cid, const struct CallPlan *conversion, const char *selfptr, Buf *b, Buf *out);
 int emit_boxed_to_ary(Compiler *c, int id, int op, int src, Buf *b, int indent);
 struct CplanToAry;   /* (call_plan.h) */
 /* The conversions of the boxed value v (an lvalue) to the Array the

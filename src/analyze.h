@@ -614,6 +614,17 @@ int elab_name_has_multi(const Compiler *c, const char *name);
 /* Is a version of `name`, on any class, an alias (yes where nothing is recorded)? */
 int elab_name_aliased(Compiler *c, const char *name);
 int elab_chain_has_unplaced(Compiler *c, int cls, const char *name);
+/* Is non-singleton cls's instance chain for `name` completely closed in the
+   load record (recorded, no unseen runs, every AST definer/removal/mixin for
+   `name` recorded as placed, no open superclass, no unplaced entry or opaque
+   definer on any reachable chain class, and for Struct no history on reopened
+   Enumerable)? */
+int elab_chain_closed(Compiler *c, int cls, const char *name);
+/* Does non-builtin, non-native, non-record, non-singleton class/module `cls`'s
+   own instance history for `name` have zero entries of any kind in a complete
+   load record (no unseen runs, no open superclass, no unrecorded AST
+   definer/removal for `name`, and no opaque definer on `cls`)? */
+int elab_own_history_absent(Compiler *c, int cls, const char *name);
 typedef struct { char **v; int n, cap; char **cb; int ncb, ccb; } ElabMade;   /* the names class-body macros made, sorted */
 void elab_made_add(ElabMade *m, const char *name);
 int elab_made_has(const ElabMade *m, const char *name);
@@ -697,6 +708,12 @@ typedef struct {
 } ElabForwarding;
 /* The visibility cls's words over name give, each placed unconditionally ahead of node id; -1 otherwise. */
 int elab_word_vis_before(Compiler *c, int cls, const char *name, int id);
+/* Does a `private :name` word in an Object or Kernel reopening stand ahead of call id in load order
+   (unconditionally unless `may` is non-zero)? */
+int elab_root_private_word_before(Compiler *c, int id, const char *name, int may);
+/* True when the load record proves class `cls` has no instance-side method or visibility entry for `name`
+   active at placed load point `p`. */
+int elab_vis_absent_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 /* ...the class side's (elab_next_forwarding hands both sides) */
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
@@ -1676,6 +1693,8 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt);   /*
    module, in the order they run: `include A, B` as `include B` then
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
+void elab_hold_singleton(Compiler *c, int cls);
+void elab_note_singleton_extend(Compiler *c, int cls, int mod, int node, int arg);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
 int elab_class_mixin_repeats(Compiler *c, int cls, int i);   /* does mixin i of elab_class_mixins(c, cls) change nothing, its module among the ancestors already: ELAB_YES / NO / UNKNOWN */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
@@ -1717,6 +1736,8 @@ int elab_module_named(Compiler *c, const char *nm);
    supplies a binding (such as an unknown builtin module's constants).
    A lowered read name is searched under its original lexical name. */
 int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out);
+/* ...constant `name` read of class cls (`Types::Text`) or, cls -1, of the top level (`::Text`) */
+int elab_const_in(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out);
 int elab_builtin_class_stays(Compiler *c, const char *name);   /* `name` is the builtin class in every scope: nothing writes or removes it */
 /* Is every write of a constant named `name` the program may make d's
    (elab_const_at's answer): d itself, or a header of d's class (a
@@ -1728,6 +1749,9 @@ int elab_builtin_class_stays(Compiler *c, const char *name);   /* `name` is the 
    own (Math::PI) is no write, and is the caller's to rule out
    (elab_scopes_hold_builtin_consts). */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d);
+/* ...or by writes of a constant of the name in another scope (`K::Gen` beside `Made::Gen`): for a caller that asks what the
+   read finds at its point, not what a later one does */
+int elab_const_written_only_by_in_scope(Compiler *c, const char *name, const LrDef *d);
 /* Does a send of a name the run gives have to raise NotImplementedError
    where it reaches remove_const, const_set or an eval of a String? The
    record leaves such a send out of a constant's finality (lr_final_index),
@@ -2103,6 +2127,9 @@ int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_def
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
+/* Can spawn check unknown option keys after the Ruby wrappers have
+   processed the Hash without a program method changing the result? */
+int an_spawn_check_keys(Compiler *c);
 int an_prog_meta_by_value(void);
 int an_prog_gives_by_value(void);   /* does the program define or rename a method by a name it computes? */
 /* A single word-sized Integer literal, including nested parentheses. */
@@ -2874,6 +2901,5 @@ void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src'
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
 int lazy_retry_placed(const char *file, int line);
-const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 
 #endif

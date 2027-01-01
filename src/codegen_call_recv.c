@@ -12453,7 +12453,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     *out = 1; return 1;
   }
   if (sp_streq(name, "to_h") && argc == 0) { emit_struct_to_h(c, id, sc, recv, b, nt); *out = 1; return 1; }
-  if (sp_streq(name, "values_at")) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
+  if (sp_streq(name, "values_at") && !sc->is_data) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
   if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
     emit_struct_hash_method(c, sc, recv, b);
     *out = 1; return 1;
@@ -13590,7 +13590,7 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
   }
   char *head = nomethod_instance_head(SP_VIS_PUBLIC, name);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\",");
-  if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, c->classes[cid].name);
+  if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, class_ruby_name(c, cid));
   free(head);
   buf_puts(b, "); ");
   if (hold && ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))
@@ -15834,6 +15834,10 @@ static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) 
      block parameter -- the store fell to the by-value form, which writes into
      a copy of the element and loses the assignment (#4078). */
   if (rargc != 1) return 0;
+  /* an object of a class with a `[]` of its own has no slot to address: what
+     its `[]` answers is the receiver */
+  { TyKind ot = repr_as_ty(c, ro);
+    if (ty_is_object(ot) && comp_poly_arm_defines_n(c, ty_object_class(ot), "[]", 1)) return 0; }
   { TyKind it = repr_as_ty(c, rargv[0]);
     /* The slot helpers address the outer by INTEGER index, so a boxed index is
        only usable when the outer really is an array -- a boxed Hash KEY would
@@ -20768,19 +20772,11 @@ static void emit_poly_match_call1(Compiler *c, int id, int recv, int arg, Buf *b
 /* Boxed 1-arg #clamp(range): handles literal Integer/Float ranges on their
    fast paths and any runtime Range (or non-Range TypeError) via sp_poly_clamp_val. */
 static void emit_poly_clamp1(Compiler *c, int recv, int arg, Buf *b) {
-  const NodeTable *nt = c->nt;
   TyKind at = repr_as_ty(c, arg);
   buf_puts(b, "({ ");
   int tv = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
-  if (nt_kind(nt, arg) == NK_RangeNode && at == TY_FLOAT_RANGE) {
-    int tf = ++g_tmp;
-    buf_printf(b, "sp_FloatRange _t%d = ", tf); emit_expr(c, arg, b);
-    buf_printf(b, "; sp_poly_recv_ck(_t%d, \"clamp\");"
-                  " if (_t%d.excl && !(_t%d.omitted & SP_FRANGE_NO_END))"
-                  " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");"
-                  " sp_num_clamp_open(_t%d, (_t%d.omitted & SP_FRANGE_NO_BEGIN) ? sp_box_nil() : sp_box_float(_t%d.first),"
-                  " (_t%d.omitted & SP_FRANGE_NO_END) ? sp_box_nil() : sp_box_float(_t%d.last)); })",
-               tv, tf, tf, tv, tf, tf, tf, tf);
+  if (emit_float_range_clamp(c, arg, tv, b)) {
+    buf_puts(b, "})");
     return;
   }
   if (at == TY_RANGE) {
@@ -21025,9 +21021,10 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM ||"
                         " (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id))) ? ",
                      tsv, tsv, tsv, tsv);
-          if (g_arm.builtin_arm) {
+          if (g_arm.builtin_arm || user_defines_or_reads(c, "[]")) {
             /* there the `[]` re-entry below would ask that class's `[]` too
-               and find no arm for an Array (#5114) */
+               and find no arm for an Array (#5114); and an Array subclass's
+               own `[]` is no slice */
             if (argc == 1) {
               buf_printf(b, "sp_poly_index_poly(_t%d, ", tsv); emit_boxed(c, argv[0], b); buf_puts(b, ")");
             }
@@ -21232,13 +21229,12 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     buf_puts(b, boxed ? "), SP_BUILTIN_ENUMERATOR)" : ")");
     return 1;
   }
-  /* zip with no argument: each element alone, on every owner and on a File or an IO, whose lines
-     sp_poly_arr_recv reads (no face arm takes one) */
+  /* The zero-argument helper roots the boxed receiver before any allocation. */
   if (kinds && argc == 0 && !has_blk && is_zip_name(name)) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
-    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_n(" : "sp_poly_zip_n(");
+    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_none(" : "sp_poly_zip_none(");
     emit_boxed(c, recv, b);
-    buf_puts(b, boxed ? ", sp_PolyArray_new()))" : ", sp_PolyArray_new())");
+    buf_puts(b, boxed ? "))" : ")");
     return 1;
   }
   int one = kinds && !(kinds & (kinds - 1)), misfit = one && face_args_misfit(c, id, kinds);

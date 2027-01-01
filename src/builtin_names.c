@@ -3465,6 +3465,7 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
 int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
   static const struct { const char *name; int lo, hi; } tab[] = {
     { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { "loop", 0, 0 }, { "catch", 0, 1 },
+    { "select", 1, 4 },
     { NULL, 0, 0 }
   };
   for (int i = 0; tab[i].name; i++)

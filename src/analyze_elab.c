@@ -126,7 +126,6 @@ static int lr_named(Compiler *c, const char *name);
    them, and registered what they define. Its last statement is not known
    until the walk leaves it (elab_walk_leave): until then it completes
    after any point. */
-static int lr_jumps(const NodeTable *nt, int node);
 static int lr_cmod_stmt(ElabWalk *w, int node, int k);
 static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
   LoadRecord *r = w->r;
@@ -11327,7 +11326,6 @@ static void lr_body_stmt_forms(ElabRec *x, int ci, int fnode, const int *st, int
 static const int *lr_body_stmts(const NodeTable *nt, int body, int *n, int *one);
 static int lr_runs_up_to(const NodeTable *nt, const int *par, int n, int node, int top);
 static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node, int top, int *cond);
-static int lr_jumps(const NodeTable *nt, int node);
 static void lr_nested_header(ElabRec *x, int node, int e, int qmay) {
   const NodeTable *nt = x->c->nt;
   LoadRecord *r = x->r;
@@ -11802,7 +11800,6 @@ static void lr_body_defs(Compiler *c, int ci, int body, int fnode) {
    leave the body early (a return, a break, a next, a throw)? A def under a
    condition, in a rescued begin, in a block of its own or after an early
    exit may not run with it. */
-static int lr_jumps(const NodeTable *nt, int node);
 static int lr_runs_with_body(const NodeTable *nt, const int *par, int n, int d, int body) {
   for (int v = d, p; v >= 0 && v < n && (p = par[v]) >= 0 && p < n; v = p) {
     if (p == body) return 1;
@@ -11851,7 +11848,7 @@ static int lr_jumps_in(const NodeTable *nt, int node, int own) {
   }
   return 0;
 }
-static int lr_jumps(const NodeTable *nt, int node) { return lr_jumps_in(nt, node, 0); }
+int lr_jumps(const NodeTable *nt, int node) { return lr_jumps_in(nt, node, 0); }
 
 /* The versions bodies make (LrDef.body): each keyword def with no point,
    in a method's body, a lambda, a block or an END, is a version of the

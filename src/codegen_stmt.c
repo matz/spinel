@@ -24545,6 +24545,11 @@ static int emit_jump_unboxed(Compiler *c, int node, TyKind slot, const char *var
   free(v.p);
   return 1;
 }
+/* See codegen_internal.h. */
+void emit_slot_value_text(const char *txt, const char *var, int boxed, Buf *b) {
+  if (!boxed && text_diverges(txt)) buf_printf(b, "({ (void)(%s); (__typeof__(%s)){0}; })", txt, var);
+  else buf_puts(b, txt);
+}
 static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   const NodeTable *nt = c->nt;
   if (ty_k == NK_BreakNode) {
@@ -24640,17 +24645,20 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
         emit_jump_nil(c, b, indent, g_cg.loop.break_var, g_cg.loop.break_ty, bo, loop_break_is_handle());
       }
       else {
-        emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.break_var);
-        if (g_cg.loop.res_poly) emit_boxed(c, bvargs[0], b);
-        else if (bo) emit_oint_expr(c, bvargs[0], g_cg.loop.next_ty, b);
-        else if (loop_break_is_handle()) emit_strbuf_handle_of(c, bvargs[0], b);
+        Buf vb = {0};
+        if (g_cg.loop.res_poly) emit_boxed(c, bvargs[0], &vb);
+        else if (bo) emit_oint_expr(c, bvargs[0], g_cg.loop.next_ty, &vb);
+        else if (loop_break_is_handle()) emit_strbuf_handle_of(c, bvargs[0], &vb);
         /* (an object of a class below the loop's value's: the store spells
            the cast, by the slot's kind; not every value, as a nil one into a
            plain Integer slot would take an oint's nil there) */
-        else if (slot_takes_subclass(c, g_cg.loop.break_ty, repr_as_ty(c, bvargs[0]))) emit_expr_slot(c, bvargs[0], g_cg.loop.break_ty, b);
-        else if (emit_jump_unboxed(c, bvargs[0], g_cg.loop.break_ty, g_cg.loop.break_var, b)) { }
-        else emit_expr(c, bvargs[0], b);
+        else if (slot_takes_subclass(c, g_cg.loop.break_ty, repr_as_ty(c, bvargs[0]))) emit_expr_slot(c, bvargs[0], g_cg.loop.break_ty, &vb);
+        else if (emit_jump_unboxed(c, bvargs[0], g_cg.loop.break_ty, g_cg.loop.break_var, &vb)) { }
+        else emit_expr(c, bvargs[0], &vb);
+        emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.break_var);
+        emit_slot_value_text(vb.p ? vb.p : "", g_cg.loop.break_var, g_cg.loop.res_poly, b);
         buf_puts(b, ";\n");
+        free(vb.p);
       }
     }
     else {
@@ -24694,7 +24702,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
             if (vn9 != nv[0]) vt9[nv9++] = view_push(c, nv[0], g_cg.loop.next_ty);
           }
         }
-        emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.next_var);
+        Buf nb = {0};
         /* A typed-array arm into a poly-array slot converts: the slot took
            that kind from the tail, or from an arm of another kind, and the
            arm's own struct does not fit it (#4747). */
@@ -24702,24 +24710,27 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
         const char *apf9 = at9 != TY_POLY_ARRAY ? repr_array_to_poly_fn(at9, 0) : NULL;
         /* The destination owns the store's representation. A boxed yield
            carrier boxes even a next value already held as a String handle. */
-        if (g_cg.loop.res_poly) emit_boxed(c, nv[0], b);
+        if (g_cg.loop.res_poly) emit_boxed(c, nv[0], &nb);
         /* a next that leaves a block read as the handle */
         else if (g_cg.loop.next_handle) {
-          emit_strbuf_handle_of(c, nv[0], b);
+          emit_strbuf_handle_of(c, nv[0], &nb);
         }
         else if (g_cg.loop.next_ty == TY_STRING && repr_of(c, nv[0]).kind == RK_BOXED) {
-          buf_puts(b, "sp_strface_b_box("); emit_expr(c, nv[0], b); buf_puts(b, ")");
+          buf_puts(&nb, "sp_strface_b_box("); emit_expr(c, nv[0], &nb); buf_puts(&nb, ")");
         }
-        else if (g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty)) emit_oint_expr(c, nv[0], g_cg.loop.next_ty, b);
-        else if (emit_jump_unboxed(c, nv[0], g_cg.loop.next_ty, g_cg.loop.next_var, b)) { }
+        else if (g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty)) emit_oint_expr(c, nv[0], g_cg.loop.next_ty, &nb);
+        else if (emit_jump_unboxed(c, nv[0], g_cg.loop.next_ty, g_cg.loop.next_var, &nb)) { }
         else if (ty_is_int_or_float(g_cg.loop.next_ty)) {
           /* a plain slot never holds a nil: the backstop */
           if (node_may_be_nil(c, nv[0])) refuse_nil_store(c, nv[0], g_cg.loop.next_ty, "a `next` value into a plain slot");
-          emit_expr(c, nv[0], b);
+          emit_expr(c, nv[0], &nb);
         }
-        else if (apf9) { buf_printf(b, "%s(", apf9); emit_expr(c, nv[0], b); buf_puts(b, ")"); }
-        else emit_expr(c, nv[0], b);
+        else if (apf9) { buf_printf(&nb, "%s(", apf9); emit_expr(c, nv[0], &nb); buf_puts(&nb, ")"); }
+        else emit_expr(c, nv[0], &nb);
+        emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.next_var);
+        emit_slot_value_text(nb.p ? nb.p : "", g_cg.loop.next_var, g_cg.loop.res_poly, b);
         buf_puts(b, ";\n");
+        free(nb.p);
         while (nv9 > 0) view_pop(c, vt9[--nv9]);
       }
     }

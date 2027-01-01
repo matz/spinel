@@ -6126,13 +6126,14 @@ TyKind block_value_join_ty(Compiler *c, int body, TyKind tail) {
     return TY_POLY;
   return r;
 }
-/* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
-   block's value meet a `next` value of another kind (`next 1..2 if c;
+/* Does a fold whose accumulator `acc`, no number or object, is reassigned to
+   its block's value meet a `next` value of another kind (`next 1..2 if c;
    m.push(v)`)? The accumulator then holds either, boxed. A `next` of an
    Array beside an Array (a Hash beside a Hash) is the kinds' own join. */
-int fold_container_next_other_kind(Compiler *c, int body, TyKind acc) {
-  if (body < 0 || (!ty_is_array(acc) && !ty_is_hash(acc))) return 0;
+int fold_next_other_kind(Compiler *c, int body, TyKind acc) {
+  if (body < 0 || acc == TY_UNKNOWN || acc == TY_POLY || acc == TY_NIL || ty_is_numeric(acc) || ty_is_object(acc)) return 0;
   TyKind nx = block_next_value_ty(c, body);
+  if (acc == TY_STRING && (nx == TY_NIL || nx == TY_VOID)) return 0;   /* (a String slot holds nil) */
   return nx != TY_UNKNOWN && nx != acc && !(ty_is_array(nx) && ty_is_array(acc)) && !(ty_is_hash(nx) && ty_is_hash(acc));
 }
 

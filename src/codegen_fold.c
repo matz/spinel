@@ -4568,7 +4568,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     }
     else emit_expr(c, bb[bn - 1], &tail);
     g_pre = saved_pre;
-    buf_printf(b, "_t%d = %s; } } ", tacc, tail.p ? tail.p : "0");
+    buf_printf(b, "%s = ", nx_acc);
+    emit_slot_value_text(tail.p ? tail.p : "0", nx_acc, acc_ty == TY_POLY, b);
+    buf_puts(b, "; } } ");
     free(tail.p);
   }
   if (rd_lbl) g_cg.fn.redo_depth--;
@@ -6224,7 +6226,9 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
       else if (dest_oint && oint_kind(g_cg.loop.next_ty)) emit_oint_expr(c, tail, g_cg.loop.next_ty, &vb);
       else emit_expr(c, tail, &vb);
       emit_indent(g_pre, bi);
-      buf_printf(g_pre, "%s = %s;\n", dest, vb.p ? vb.p : "");
+      buf_printf(g_pre, "%s = ", dest);
+      emit_slot_value_text(vb.p ? vb.p : "", dest, want_poly, g_pre);
+      buf_puts(g_pre, ";\n");
       free(vb.p);
     }
   }

@@ -218,8 +218,12 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   else if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;
+    TyKind bt0 = bt;
     /* (a value a `next` hands back of another kind than the tail's: `next "s" if c; a + 1` answers either, boxed) */
     { int bd = block >= 0 && nt_kind(nt, block) == NK_BlockNode ? nt_ref(nt, block, "body") : -1;
+      /* (an untyped last value always raises: the `next` values alone) */
+      if (bd >= 0 && br.kind != RK_BOXED && bt == TY_UNKNOWN && init >= 0) bt = br.as_ty = block_value_join_ty(c, bd, bt);
+      if (bt == TY_POLY && br.kind != RK_BOXED) br.kind = RK_BOXED;
       if (bd >= 0 && br.kind != RK_BOXED && bt != TY_UNKNOWN && block_value_join_ty(c, bd, bt) == TY_POLY && bt != TY_POLY) {
         br.kind = RK_BOXED; bt = br.as_ty = TY_POLY;
       } }
@@ -235,7 +239,7 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
     else if (ty_is_numeric(bt)) acc_ty = fold_accumulator_type(acc_ty, bt);
     /* The binding, result and slot see the same successive values.
        A boxed tail cannot be assigned to a concrete object pointer. */
-    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY || bt == TY_BOOL))
+    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY || bt == TY_BOOL || bt0 == TY_UNKNOWN))
       acc_ty = fold_accumulator_type(acc_ty, br.kind == RK_BOXED ? TY_POLY : bt);
     /* With no seed the accumulator starts at the first element and kept that
        type however the block answered. A body that is an UNRESOLVED call --
@@ -247,10 +251,10 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
              (br.kind == RK_BOXED || bt == TY_UNKNOWN))
       acc_ty = TY_POLY;
   }
-  /* (an Array or Hash seed beside a `next` of another kind, `next 1..2 if c; m.push(v)`: either, boxed, as the
-     inference has it, fold_container_next_other_kind) */
+  /* (a seed beside a `next` of another kind, `next 1..2 if c; m.push(v)`: either, boxed, as the
+     inference has it, fold_next_other_kind) */
   if (init >= 0 && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
-      fold_container_next_other_kind(c, nt_ref(nt, block, "body"), acc_ty))
+      fold_next_other_kind(c, nt_ref(nt, block, "body"), acc_ty))
     acc_ty = TY_POLY;
   /* A block that may answer nil leaves nil in the accumulator, which the
      slot of a number, a Symbol or a boolean seed cannot hold: accumulate

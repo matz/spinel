@@ -1404,6 +1404,9 @@ int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
 int next_value_emitted_boxed(Compiler *c, int id);
+/* The C value txt as what the slot var is assigned: where txt always raises, whose own C type may be another than the
+   slot's (an untyped call's sp_RbVal), a zero of the slot's type after it. boxed: the slot is an sp_RbVal */
+void emit_slot_value_text(const char *txt, const char *var, int boxed, Buf *b);
 int poly_binop_answers_boxed(const char *op);
 int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b);
 void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);

@@ -1160,7 +1160,10 @@ static void emit_ie_obj_body(Compiler *c, int id, const NodeTable *nt, int blk_b
       if (vb.p) buf_printf(g_pre, "%s;\n", vb.p);
     }
     else {
-      buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0");
+      snprintf(bvbuf, sizeof bvbuf, "_t%d", tres);
+      buf_printf(g_pre, "%s = ", bvbuf);
+      emit_slot_value_text(vb.p ? vb.p : "0", bvbuf, body_ty == TY_POLY, g_pre);
+      buf_puts(g_pre, ";\n");
     }
     free(vb.p);
   }

@@ -1,0 +1,95 @@
+1
+[1]
+"1"
+1
+[1]
+"1"
+[1]
+"1"
+"1"
+["1", "2"]
+[1]
+[[1], [2]]
+Enumerator
+Array
+[:gsub, [7, 8], {}]
+[:gsub, [7, 8, 9], {}]
+[:gsub, [7, 8], {k: 5}]
+[:first, [7, 8], {}]
+[:first, [7, 8, 9], {}]
+[:first, [7, 8], {k: 5}]
+NoMethodError
+said T
+said NilClass
+T
+nil
+said T
+1
+said Missing
+said Integer
+[:one, [2], {}]
+said NilClass
+nil
+said T
+1
+said T
+NoMethodError
+said Missing
+said Integer
+[:other, [2], {}]
+said NilClass
+nil
+said Missing
+[:other, [], {}]
+said T
+to_proc
+[1, 1]
+said Missing
+said Integer
+to_proc
+[:one, [2], {}]
+said NilClass
+nil
+said T
+to_proc
+[1, 1]
+said T
+to_proc
+NoMethodError
+said Missing
+said Integer
+to_proc
+[:other, [2], {}]
+said NilClass
+nil
+said Missing
+to_proc
+[:other, [], {}]
+said T
+"1"
+said Missing
+said Integer
+[:one, [2], {}]
+said NilClass
+nil
+said T
+"1"
+said T
+NoMethodError
+said Missing
+said Integer
+[:other, [2], {}]
+said NilClass
+nil
+said Missing
+[:other, [], {}]
+said Missing
+said Integer
+[:one, [2], {}]
+said NilClass
+nil
+said Missing
+said Integer
+[:other, [2], {}]
+said NilClass
+nil

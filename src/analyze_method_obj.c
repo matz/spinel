@@ -2876,6 +2876,7 @@ static int bam_resolve_imcap(Compiler *c, int id, int recv, BamPlan *p) {
     if (kb && builtin_id_has_instance_method(kb, sym)) {
       comp_class_new(c, kn, -1);
       k = c->nclasses - 1;
+      elab_core_class_made(c, k);
     }
   }
   if (bam_user_attr_capture(c, id, k, sym)) { p->rt = ty_object(k); return 1; }

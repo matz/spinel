@@ -14,5 +14,9 @@ typedef void rb_unblock_function_t(void *);
 #define RUBY_UBF_IO ((rb_unblock_function_t *)(intptr_t)-1)
 #define RUBY_UBF_PROCESS RUBY_UBF_IO
 void *rb_thread_call_with_gvl(void *(*)(void *), void *);
+#define RB_NOGVL_INTR_FAIL 0x1
+#define RB_NOGVL_UBF_ASYNC_SAFE 0x2
+#define RB_NOGVL_OFFLOAD_SAFE 0x4
+void *rb_nogvl(void *(*)(void *), void *, rb_unblock_function_t *, void *, int);
 void *rb_thread_call_without_gvl(void *(*)(void *), void *, rb_unblock_function_t *, void *);
 #endif

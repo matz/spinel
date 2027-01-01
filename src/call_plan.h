@@ -1406,6 +1406,8 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
 /* The same Array exclusion, but the table's method. Desugaring checks
    its shape separately from the version that runs at the site. */
 int cplan_to_ary_table_method(Compiler *c, int site, int op, int cid);
+/* Does a splice need checked conversion? mi is -1 for a boxed source. */
+int cplan_splice_boxed(Compiler *c, int id, int mi);
 /* The method the builtin runs for node id on class ci: with name
    "initialize", the initialize Class#new runs when id (a `new` the
    program's `new` does not answer, a `raise K`) builds an instance of
@@ -1577,11 +1579,13 @@ int cplan_masgn_takes_apart(Compiler *c, int mw, int value, TyKind t);
    another version its window proves; for the program's String, the
    scope the plan answers called directly behind the String kind's test
    (a box of a String carries no class id of the program's) */
-typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_KIND } CtaHow;
-/* live: mi is a conditional def's dispatch, and the arm runs it only
-   where the run time's test finds a version defined (emit_implied_entry_test);
-   elsewhere the value stays itself, as CRuby's has no to_ary to call */
-typedef struct CplanToAry { int mi; CtaHow how; int live; } CplanToAry;
+typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_EXACT_STRING, CTA_KIND } CtaHow;
+/* A missing conversion keeps the original value. A version entry
+   supplies its own test, a single class hook uses the conversion cells. */
+typedef enum { CTA_ALWAYS, CTA_ENTRY_LIVE, CTA_CONVERSION_LIVE } CtaLive;
+/* A wrong arity changes the action after the receiver and version
+   match. The same kind or class test still selects the arm. */
+typedef struct CplanToAry { int mi; CtaHow how; CtaLive live; int arity_error; } CplanToAry;
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */
@@ -2740,9 +2744,10 @@ void pa_report(void);
    be nil from a nil the program writes (NFW_NIL, NFW_NO_ELSE,
    NFW_SAFE_NAV, NFW_UNSET). An ivar keeps cplan_ivar_nil_recv_guard's policy;
    a local or a global qualifies when its slot holds the pointer or a
-   shared String's handle, where the test reads it. Inside the call's own
-   emission the receiver is seen as tested (Repr.nil_tested, a view), so
-   the call is armed once. */
+   shared String's handle, where the test reads it. An optional Integer or
+   Float local also qualifies for a call with arguments that nil does not
+   answer. Inside the call's own emission the receiver is seen as tested
+   (Repr.nil_tested, a view), so the call is armed once. */
 typedef enum {
   CN_NONE,     /* not nil here, a `&.` call, or a method the program gives nil */
   CN_RAISE,    /* nil has no such method: NoMethodError, after the operands */
@@ -4715,6 +4720,15 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 /* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
+/* The bindings a native call with a splat chooses from by its count of arguments: one per fixed count, and the :rest one */
+typedef struct {
+  NativeMethod *rest, *arm[16];
+  int counts[16], nc, mn, mx;
+} NativeSplat;
+int cplan_native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s);
+int cplan_native_splat_slot_ok(const char *spec);
+int cplan_native_splat_switch_ok(const NativeSplat *s, int self_cls, int kind, TyKind ret, int voidret, int boxed);
+int cplan_poly_native_splat_fits(Compiler *c, int k, int nk, const char *name, TyKind ret, int voidret);
 /* Do a call's splat arguments and keywords (kwh, -1 for none) go to a native class's bindings as one list? Keywords
    do as its last element, a Hash, where the one splat is the last positional: the dispatch holds that list. */
 int cplan_native_splat_listed(const NodeTable *nt, const int *argv, int pos_argc, int kwh);

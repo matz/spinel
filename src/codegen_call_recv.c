@@ -21531,11 +21531,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
         for (int k = 0; k < c->nclasses && !has_user; k++)
           if (comp_poly_arm_defines_n(c, k, name, argc)) has_user = 1;
         if (!has_user || g_arm.builtin_arm) {
-          buf_puts(b, "sp_poly_case_eq_match(");
-          emit_expr(c, recv, b);
-          buf_puts(b, ", ");
-          emit_boxed(c, argv[0], b);
-          buf_puts(b, ")");
+          emit_poly_cmp_ordered(c, "sp_poly_case_eq_match", recv, argv[0], b);
           return 1;
         }
       }

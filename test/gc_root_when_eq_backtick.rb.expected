@@ -1,0 +1,49 @@
+str backtick
+str interp backtick
+int array backtick
+time backtick
+arr fresh matcher
+str arr sub matcher
+arr held drop matcher
+hash fresh matcher
+hash expr fresh matcher
+range stmt
+range expr
+range right pre
+range backtick
+true
+false
+true
+true
+false
+true
+false
+true
+true
+false
+false
+true
+true
+false
+true
+true
+true
+false
+false
+false
+false
+false
+true
+true
+false
+true
+true
+true
+true
+true
+true
+true
+cmp drop stmt
+cmp drop expr
+obj range drop
+cmethod drop

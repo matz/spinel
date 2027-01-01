@@ -5401,15 +5401,21 @@ int poly_binop_recv_temp(Compiler *c, int recv, int arg, Buf *b, int *stmt_expr)
    the frame and read it back on every pass. */
 static int arg_runs_nothing(Compiler *c, int n);
 static int boxed_arg_needs_recv_root(Compiler *c, int recv, int arg) {
-  /* (an argument whose box copies a Rational, Complex or Range into a new
-     cell allocates too, beside a receiver whose box holds heap: a call's
-     poly answer, or a typed receiver's new box) */
+  /* (an argument whose evaluation or box allocates -- a container, command,
+     interpolation, Rational, Complex, Range, value object, or non-literal
+     String such as $1 or $0 -- can collect a receiver whose box holds heap
+     and is not already held by a variable: a call's poly answer, or a typed
+     receiver's new box) */
   Repr ar = repr_of(c, arg);
+  if (!operand_may_allocate(c, arg) &&
+      (!repr_box_allocates(c, ar) || repr_frozen_literal(c, arg)))
+    return 0;
   /* (a receiver a variable holds as it is -- a poly local, an Object --
      needs no hold: only one whose box is a new cell or a fresh value) */
   Repr rr = repr_of(c, recv);
-  return repr_box_form(c, ar) == RF_STRUCT && repr_box_allocates(c, ar) && repr_box_holds_heap(c, recv) &&
-         (repr_box_allocates(c, rr) || arg_wants_root(c, TY_POLY, recv));
+  return repr_box_holds_heap(c, recv) &&
+         ((repr_box_allocates(c, rr) && !repr_frozen_literal(c, recv)) ||
+          operand_may_allocate(c, recv) || arg_wants_root(c, TY_POLY, recv));
 }
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b) {
   int sbox = boxed_arg_needs_recv_root(c, recv, arg);
@@ -5419,7 +5425,10 @@ void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int 
     int se = 0;
     /* (held boxed and rooted ahead of the call: the receiver may be typed,
        an Array for `a.eql?(r)`) */
-    int t = order ? poly_binop_recv_temp(c, recv, arg, b, &se) : hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
+    int t;
+    if (order) t = poly_binop_recv_temp(c, recv, arg, b, &se);
+    else if (g_pre) t = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
+    else { buf_puts(b, "({ "); t = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b); se = 1; }
     buf_printf(b, "%s(%s_t%d, ", fn, lead, t);
     emit_boxed(c, arg, b);
     buf_puts(b, se ? "); })" : ")");
@@ -26455,7 +26464,7 @@ int push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind a
    still needs closing. */
 int poly_binop_recv_temp(Compiler *c, int recv, int arg, Buf *b, int *stmt_expr) {
   int t = ++g_tmp;
-  if (subtree_may_allocate(c, arg)) {
+  if (subtree_may_allocate(c, arg) && g_pre) {
     t = hold_operand_pre(c, recv, TY_POLY, 1, t, 1);
     *stmt_expr = 0;
     return t;

@@ -8812,10 +8812,24 @@ static int emit_when_string_range(Compiler *c, int cond, int t, Buf *b) {
   int tr = right >= 0 ? ++g_tmp : -1;
   buf_puts(b, "({ ");
   if (left >= 0) {
-    buf_printf(b, "const char *_t%d = ", tl); emit_expr(c, left, b); buf_puts(b, "; ");
+    Buf lpre = {0}, lv = {0}, *sv = cg_pre_capture(&lpre);
+    emit_expr(c, left, &lv);
+    cg_pre_restore(sv);
+    buf_drain_to(&lpre, b);
+    buf_printf(b, "const char *_t%d = %s; ", tl, lv.p ? lv.p : "NULL");
+    free(lv.p);
+    if (right >= 0 && operand_may_allocate(c, right)) {
+      emit_gc_root_tmp(c, TY_STRING, tl, b);
+      buf_puts(b, " ");
+    }
   }
   if (right >= 0) {
-    buf_printf(b, "const char *_t%d = ", tr); emit_expr(c, right, b); buf_puts(b, "; ");
+    Buf rpre = {0}, rv = {0}, *sv = cg_pre_capture(&rpre);
+    emit_expr(c, right, &rv);
+    cg_pre_restore(sv);
+    buf_drain_to(&rpre, b);
+    buf_printf(b, "const char *_t%d = %s; ", tr, rv.p ? rv.p : "NULL");
+    free(rv.p);
   }
   buf_printf(b, "_t%d", t);
   /* A nil endpoint (NULL for a String-typed slot, e.g. an unset ivar) is an
@@ -8835,7 +8849,7 @@ static int emit_when_string_range(Compiler *c, int cond, int t, Buf *b) {
    rooted even when it was read from a local: a `when` operand can reassign
    that local, and the temporary is then the only reference left. */
 static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_nil);
-static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int nw, int subj_nil) {
+static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int nw) {
   const NodeTable *nt = c->nt;
   if (!ty_gc_holds_refs(c, pt)) return 0;   /* (a String Range's ends and a value object's Strings too) */
   if (pt == TY_EXCEPTION && nw > 0 && exc_own_eq_name(c, "==")) return 1;   /* (a number `when` asks its own ==) */
@@ -8852,13 +8866,17 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
       if ((pt == TY_POLY || pt == TY_EXCEPTION) && repr_box_allocates(c, cr) &&
           ct != TY_RANGE && ct != TY_FLOAT_RANGE &&
           nt_kind(nt, conds[k]) != NK_SplatNode && !repr_frozen_literal(c, conds[k])) return 1;
-      /* A boxed, Method or Proc operand is called with the subject. The call
-         can run any code (emit_when_boxed_test); so is an object one that
-         takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
-         its parameter before it collects */
-      if (cr.kind == RK_BOXED || ct == TY_METHOD || ct == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
+      /* A boxed, Method, Proc, user-object or object-Range operand calls code
+         with the subject (#===, #==, #<=>), which may drop its parameter
+         before it collects; so can a class with its own class method #===. */
+      if (cr.kind == RK_BOXED || ct == TY_METHOD || ct == TY_PROC ||
+          ty_is_object(ct) || ct == TY_OBJ_RANGE ||
           (ct == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0) ||
-          (repr_as_ty(c, conds[k]) == TY_EXCEPTION && exc_own_eq_name(c, "==="))) return 1;   /* (an exception's own === or == too) */
+          (ct == TY_EXCEPTION && exc_own_eq_name(c, "==="))) return 1;   /* (an exception's own === or == too) */
+      if (nt_is_const_ref_kind(nt_kind(nt, conds[k]))) {
+        int ci = const_node_class_index(c, conds[k]);
+        if (ci >= 0 && pm_own_cmethod_eqq(c, conds[k], ci) >= 0) return 1;
+      }
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
       if (nt_kind(nt, conds[k]) == NK_SplatNode) {
@@ -9008,15 +9026,33 @@ static int when_is_container_lit(const Compiler *c, int cond) {
   return k == NK_ArrayNode || k == NK_HashNode;
 }
 static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety);
-/* Where the === function fn is one of Object's or Kernel's, which takes self
-   boxed, open a block holding the pattern rooted: boxing the subject may
-   collect. The temp's number, or -1; the caller closes with `; })`. */
-static int emit_eqq_self_open(Compiler *c, int fn, int cond, Buf *b) {
-  if (!repr_self_boxed(c, fn)) return -1;
+/* Open a block holding the matcher `cond` rooted across boxing the subject
+   and running the === function `fn` (which does not root its own self).
+   The temp's number, or -1; the caller closes with `; })`. */
+static int emit_eqq_self_open(Compiler *c, int fn, int cond, TyKind wt, int def_class, Buf *b) {
+  if (repr_self_boxed(c, fn)) {
+    int tp = ++g_tmp;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, cond, tp, " ", b);
+    return tp;
+  }
+  if (!ty_gc_holds_refs(c, wt)) return -1;
   int tp = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tp);
-  emit_boxed(c, cond, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tp);
+  buf_puts(b, "({ ");
+  if (def_class >= 0 && !comp_ty_value_obj(c, wt)) {
+    const char *dcn = c->classes[def_class].c_name;
+    buf_printf(b, "sp_%s *_t%d = (sp_%s *)(", dcn, tp, dcn);
+    emit_expr(c, cond, b);
+    buf_puts(b, "); ");
+  }
+  else {
+    emit_ctype(c, wt, b);
+    buf_printf(b, " _t%d = ", tp);
+    emit_expr(c, cond, b);
+    buf_puts(b, "; ");
+  }
+  emit_gc_root_tmp_refs(c, wt, tp, b);
+  buf_puts(b, " ");
   return tp;
 }
 static void emit_eqq_self(Compiler *c, int tp, int cond, Buf *b) {
@@ -9027,7 +9063,7 @@ static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *
   if (!ty_is_array(pt) && !ty_is_obj_array(pt) && !ty_is_hash(pt)) return 0;
   TyKind wat = repr_of(c, cond).as_ty;
   int wn = ic_operand_host(c, cond), emi = -1, via_eq = 0;
-  MethodLookup ml = {0};
+  MethodLookup ml = { .def_class = -1 };
   if (ty_is_object(wat)) emi = cplan_case_eqq_target(c, wn, cond, ty_object_class(wat), &ml, &via_eq);
   char stmp[24]; snprintf(stmp, sizeof stmp, "_t%d", t);
   if (ty_is_array(wat) || ty_is_obj_array(wat) || ty_is_hash(wat) || ty_is_untyped(wat)) {
@@ -9059,14 +9095,19 @@ static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *
       buf_puts(b, "0");
       return 1;
     }
-    int tp = emit_eqq_self_open(c, emi, cond, b);
+    int tp = emit_eqq_self_open(c, emi, cond, wat, ml.def_class, b);
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "%s(", mc_method(c, ems));
     emit_eqq_self(c, tp, cond, &call);
     buf_puts(&call, ", ");
     emit_case_subject_arg(c, cond, ems, pt, stmp, NULL, NULL, &call);
     emit_eqq_call_tail(c, emi, &call);
-    emit_eqq_answer_cond(c, ems, call.p, b);
+    if (tp >= 0 && !repr_self_boxed(c, emi) && !comp_ty_value_obj(c, wat)) {
+      buf_printf(b, "_t%d ? ", tp);
+      emit_eqq_answer_cond(c, ems, call.p, b);
+      buf_printf(b, " : _t%d == NULL", t);
+    }
+    else emit_eqq_answer_cond(c, ems, call.p, b);
     if (tp >= 0) buf_puts(b, "; })");
     free(call.p);
   }
@@ -9485,7 +9526,7 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, TyKind ety
   if (!when_eqq_param_ok(c, wp, pt, ety) || ws->ret == TY_UNKNOWN) return 0;
   /* (Object's and Kernel's take self boxed, and test no `==` identity first) */
   if (repr_self_boxed(c, weq)) {
-    int tp = emit_eqq_self_open(c, weq, cond, b);
+    int tp = emit_eqq_self_open(c, weq, cond, wpt, wdef, b);
     Buf sb; memset(&sb, 0, sizeof sb);
     buf_printf(&sb, "%s(_t%d, ", mc_method(c, ws), tp);
     snprintf(sref, sizeof sref, "_t%d", t);
@@ -9556,7 +9597,7 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
       emit_expr(c, cond, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d == _t%d || ", tc, tc, t);
     }
-    int tp = emit_eqq_self_open(c, emi, cond, b);
+    int tp = ident && !repr_self_boxed(c, emi) ? -1 : emit_eqq_self_open(c, emi, cond, pt, eml.def_class, b);
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "%s(", mc_method(c, ems));
     if (ident && tp < 0) buf_printf(&call, "_t%d", tc);
@@ -10549,7 +10590,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
       buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL;\n", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, ";\n", b);
-    if (case_subject_needs_root(c, pt, whens, nw, pred >= 0 && repr_of(c, pred).may_nil)) {
+    if (case_subject_needs_root(c, pt, whens, nw)) {
       emit_indent(b, indent);
       emit_gc_root_tmp_refs(c, pt, t, b);
       buf_puts(b, "\n");
@@ -10804,7 +10845,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
             Scope *ws = weq >= 0 ? &c->scopes[weq] : NULL;
             LocalVar *wp = ws ? eqq_param(ws) : NULL;
             if (ws && !comp_ty_value_obj(c, wpt) && when_eqq_param_ok(c, wp, pt, TY_UNKNOWN)) {
-              int tp = emit_eqq_self_open(c, weq, conds[j], b);
+              int tp = emit_eqq_self_open(c, weq, conds[j], wpt, wdef, b);
               Buf call; memset(&call, 0, sizeof call);
               buf_printf(&call, "%s(", mc_method(c, ws));
               emit_eqq_self(c, tp, conds[j], &call);
@@ -11050,7 +11091,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL; ", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, "; ", b);
-    if (case_subject_needs_root(c, pt, whens, nw, pred >= 0 && repr_of(c, pred).may_nil)) { emit_gc_root_tmp_refs(c, pt, t, b); buf_puts(b, " "); }
+    if (case_subject_needs_root(c, pt, whens, nw)) { emit_gc_root_tmp_refs(c, pt, t, b); buf_puts(b, " "); }
   }
 
   /* Fast path: `case <int> when <integer literals>` captures the branch value

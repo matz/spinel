@@ -528,9 +528,6 @@ VALUE rb_locale_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_local
 VALUE rb_locale_str_new_cstr(const char *s) { (void)s;DENIED("rb_locale_str_new_cstr"); }
 VALUE rb_filesystem_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_filesystem_str_new"); }
 VALUE rb_filesystem_str_new_cstr(const char *s) { (void)s;DENIED("rb_filesystem_str_new_cstr"); }
-VALUE rb_external_str_new_with_enc(const char *s,long n,rb_encoding *e) {
-    (void)s;(void)n;(void)e;DENIED("rb_external_str_new_with_enc");
-}
 VALUE rb_usascii_str_new(const char *s,long len) { (void)s;(void)len;DENIED("rb_usascii_str_new"); }
 VALUE rb_usascii_str_new_cstr(const char *s) { (void)s;DENIED("rb_usascii_str_new_cstr"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
@@ -549,7 +546,9 @@ void rb_error_arity(int a,int mn,int mx) { (void)a;(void)mn;(void)mx;DENIED("rb_
 VALUE rb_ary_new(void) { DENIED("rb_ary_new"); }
 VALUE rb_range_new(VALUE a,VALUE b,int x) { (void)a;(void)b;(void)x;DENIED("rb_range_new"); }
 int rb_range_values(VALUE r,VALUE *a,VALUE *b,int *x) { (void)r;(void)a;(void)b;(void)x;DENIED("rb_range_values"); }
-VALUE rb_hash_new(void) { DENIED("rb_hash_new"); }
+/* an empty Hash made in Init and handed to Ruby (nokogiri's XSLT @modules):
+   an opaque value here, as the bridge's own Init makes it */
+VALUE rb_hash_new(void) { Node *n=new_node();n->opaque=T_HASH;return (VALUE)n; }
 char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
 int rb_cloexec_open(const char *p,int f,mode_t m) { (void)p;(void)f;(void)m;DENIED("rb_cloexec_open"); }
@@ -600,8 +599,9 @@ int rb_type(VALUE v) {
     return n->module ? T_MODULE : T_CLASS;
 }
 VALUE rb_Integer(VALUE v) { (void)v;DENIED("rb_Integer"); }
-VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }
 VALUE rb_time_num_new(VALUE s,VALUE o) { (void)s;(void)o;DENIED("rb_time_num_new"); }
+/* an Integer a Fixnum holds (INT2NUM of an enum in nokogiri's constants): no runtime state */
+VALUE rb_ll2inum(long long n) { if(n<RUBY_FIXNUM_MIN || n>RUBY_FIXNUM_MAX)DENIED("LL2NUM");return INT2FIX(n); }
 /* Init constructs the Float at runtime, including values JSON cannot represent. */
 VALUE rb_float_new(double n) {
     (void)n;
@@ -683,6 +683,7 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
     DENIED("rb_funcallv");
 }
+VALUE rb_funcall_passing_block(VALUE v, ID id, int argc, const VALUE *args) { (void)v; (void)id; (void)argc; (void)args; DENIED("rb_funcall_passing_block"); }
 VALUE rb_io_path(VALUE io) { (void)io; DENIED("rb_io_path"); }
 VALUE rb_io_print(int n,const VALUE *a,VALUE io) { (void)n;(void)a;(void)io;DENIED("rb_io_print"); }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
@@ -725,7 +726,7 @@ VALUE rb_uint2big(uintptr_t n) { (void)n;DENIED("rb_uint2big"); }
 VALUE rb_big_norm(VALUE v) { (void)v;DENIED("rb_big_norm"); }
 VALUE rb_dbl2big(double d) { (void)d;DENIED("rb_dbl2big"); }
 VALUE rb_big2str(VALUE v,int base) { (void)v;(void)base;DENIED("rb_big2str"); }
-VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
+VALUE rb_ull2inum(unsigned long long n) { if(n>(unsigned long long)RUBY_FIXNUM_MAX)DENIED("ULL2NUM");return INT2FIX((long long)n); }
 VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
 VALUE rb_Rational(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_Rational"); }
@@ -803,7 +804,19 @@ int rb_utf8_encindex(void) { return 1; }
 int rb_usascii_encindex(void) { return 2; }
 rb_encoding *rb_enc_find(const char *n) { (void)n;DENIED("rb_enc_find"); }
 int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
-rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
+/* A UTF-8 String made in Init (nokogiri's version constants come through
+   rb_external_str_new_with_enc): the encoding is a marker here, as the
+   bridge's own Init makes the value; any other encoding refuses. */
+static char utf8_marker;
+rb_encoding *rb_utf8_encoding(void) { return (rb_encoding *)(void *)&utf8_marker; }
+VALUE rb_external_str_new_with_enc(const char *s,long n,rb_encoding *e) {
+    if(e!=rb_utf8_encoding())refuse("rb_external_str_new_with_enc","only UTF-8 Strings are recorded during Init");
+    return rb_str_new(s,n);
+}
+VALUE rb_enc_str_new_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_str_new_cstr"); }
+rb_encoding *rb_to_encoding(VALUE v) { (void)v;DENIED("rb_to_encoding"); }
+VALUE rb_range_beg_len(VALUE r,long *b,long *l,long n,int e) { (void)r;(void)b;(void)l;(void)n;(void)e;DENIED("rb_range_beg_len"); }
+VALUE rb_call_super(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_call_super"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
 rb_encoding *rb_enc_from_index(int i) { (void)i;DENIED("rb_enc_from_index"); }
 int rb_enc_to_index(rb_encoding *e) { (void)e;DENIED("rb_enc_to_index"); }

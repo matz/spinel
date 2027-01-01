@@ -30479,16 +30479,25 @@ const int *an_instance_lookup_prelude(Compiler *c, int site, int *count) {
   return body;
 }
 
-/* The names a method of the program's with no named `&` parameter answers
-   to: its def's, and any an alias, or an alias of that one, gives it. */
-static void bo_dropping_names(Compiler *c, ANameHash *names) {
+/* A method without a named & parameter may drop the block operand.
+   One with defaults can run them before the operand is bound. Hold an
+   acting block before either kind of call, including through aliases. */
+static int bo_has_defaults(const NodeTable *nt, int params) {
+  int child;
+  for (NtChildIter it = nt_children(nt, params); nt_child_next(nt, &it, &child); ) {
+    NodeKind k = nt_kind(nt, child);
+    if (k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) return 1;
+  }
+  return 0;
+}
+static void bo_ordered_names(Compiler *c, ANameHash *names) {
   const NodeTable *nt = c->nt;
   anh_add(names, "");   /* (no name: the set is collected) */
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn || anh_has(names, dn)) continue;
     int params = nt_ref(nt, d, "parameters"), bp = params >= 0 ? nt_ref(nt, params, "block") : -1;
-    if (bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode && nt_str(nt, bp, "name")) continue;
+    if (bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode && nt_str(nt, bp, "name") && !bo_has_defaults(nt, params)) continue;
     anh_add(names, dn);
   }
   for (int i = 0; i < names->n; i++)
@@ -30516,16 +30525,15 @@ static int bo_calls_builtin(Compiler *c, int id, const char *name) {
   return !self || self->class_id < 0 ||
          (!act_has_override(c, self->class_id, name, self->is_cmethod) && !act_has_override(c, self->class_id, name, 0));
 }
-/* May call `id` reach a method of the program's that takes no `&` parameter,
-   and so leave its acting block expression `be` (-1 for none) unrun: a call
-   of one of `names` (bo_dropping_names, collected at the first ask), or a
-   send of a name the run gives. Any other call keeps its form: a builtin's
+/* Can call `id` drop its acting block operand or bind defaults first?
+   Check dynamic sends, methods with ordered operands and builtins
+   that can ignore a block. Any other call keeps its form: a builtin's
    (`puts("a", &e)`, `attr_reader(:a, &e)`, `Struct.new(:a, &e)`) is known
    by it, in parentheses no more, and so is a call `defined?` reads. Nor is
    a mixin or `binding`, which runs the operand or is refused for it, nor a
    sequence that ends in `true` or `false`, whose conversion is the
    literal's. */
-static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
+static int bo_needs_order(Compiler *c, int id, int be, ANameHash *names) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (be < 0 || !name || is_mixin_call(name) || sp_streq(name, "binding")) return 0;
@@ -30544,7 +30552,7 @@ static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
     name = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   }
   if (name) {
-    if (!names->n) bo_dropping_names(c, names);
+    if (!names->n) bo_ordered_names(c, names);
     /* (a builtin that takes the block and leaves it unused drops it in its arm, beside a method of the name that runs it) */
     if ((!anh_has(names, name) && !builtin_read_ignores_block(name)) || bo_calls_builtin(c, id, name)) return 0;
   }
@@ -30624,8 +30632,8 @@ static int bo_spreads_held(Compiler *c) {
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
    the order of function arguments to the compiler: `run(say(1), &blk(1))`
    printed the block's side effect first. When the block expression can act
-   and something ahead of it can too, or the method called may take no block
-   (bo_may_be_dropped), the call becomes
+   and something ahead of it can too, or the callee can drop it or run a default
+   (bo_needs_order), the call becomes
      (__bo_N_0 = recv; __bo_N_1 = arg; ...; __bo_N_b = expr; __bo_N_0.m(__bo_N_1, ..., &__bo_N_b))
    so the order is the statements'. A safe navigation guards the argument
    statements and call with a nil test on the held receiver. An operand
@@ -30664,11 +30672,18 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     /* `&s` reads s after the operands ahead of it, and one of them may
        rebind it (`m((s = :downcase), &s)`): a block made from it keeps what
        it read, so s is read in its turn */
-    int lread = nt_kind(nt, be) == NK_LocalVariableReadNode;
+    int read = nt_paren_single(nt, be);
+    int lread = nt_kind(nt, read) == NK_LocalVariableReadNode;
+    /* A default can invoke a closure which replaces the caller's block
+       variable. Snapshot a mutable read after the explicit arguments,
+       even when the call spells no assignment to it. */
+    int capture = (lread || nt_kind(nt, read) == NK_InstanceVariableReadNode) &&
+                  bo_read_rebound(c, read, id) &&
+                  (is_super ? !bo_in_defined(nt, id) : bo_needs_order(c, id, be, &names));
     int ign = !seq && !lread && !is_super && bo_builtin_ignores(c, id, be);
-    if (!seq && !lread && !ign && !bo_may_act(c, be)) continue;
+    if (!seq && !lread && !capture && !ign && !bo_may_act(c, be)) continue;
     /* An inlined parent can yield several times. Evaluate the block operand once, after the arguments. */
-    Scope *in = is_super && (seq || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
+    Scope *in = is_super && (seq || capture || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
     int wr = -1;
     int once = in && in->class_id >= 0 && class_super_index(c, in->class_id, &wr) >= 0;
     /* (`defined?` runs no operand, and answers for the bare `super` alone) */
@@ -30681,7 +30696,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     int ahead = bo_may_act(c, recv), plain = 1, last_kw_effect = -1;
     /* (the reads ahead the block expression may change: held in their turn) */
     int effect = !seq && !lread && bo_may_act(c, be) ? be : -1;
-    int rb_recv = bo_read_rebound(c, recv, effect), rebound = rb_recv;
+    int rb_recv = bo_read_rebound(c, recv, effect), rebound = rb_recv || capture;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av0[k]);
       if (ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
@@ -30705,8 +30720,8 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
       }
     }
     if (lread && !seq && !bo_may_act(c, be)) {
-      const char *bn = nt_str(nt, be, "name");
-      int rebinds = bn && rr_writes_var(nt, recv, "LocalVariable", bn);
+      const char *bn = nt_str(nt, read, "name");
+      int rebinds = capture || (bn && rr_writes_var(nt, recv, "LocalVariable", bn));
       for (int k = 0; bn && k < an && !rebinds; k++) rebinds = rr_writes_var(nt, av0[k], "LocalVariable", bn);
       if (!rebinds) continue;
     }
@@ -30716,9 +30731,9 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
        receiver and a literal name. */
     int lookup = !is_super && is_instance_method_name(nt_str(nt, id, "name"));
     /* An ordinary << can lower to a mutation that ignores the block, and
-       a method that takes none leaves the operand out of its call.
+       a method may drop the operand or run a default before it.
        Evaluate its block operand even when nothing ahead of it acts. */
-    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !ign && !once && !bo_may_be_dropped(c, id, effect, &names))) continue;
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !ign && !once && !bo_needs_order(c, id, effect, &names))) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
@@ -30734,18 +30749,23 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     if (!bo_hoist_init(&h, c, sc, id, seq, lread, nops)) { free(av); continue; }
     /* A sequence can reassign even a plain read: capture the receiver and
        arguments before it, inside the call's own evaluation site. */
-    int kw_effect = last_kw_effect >= 0 ? nt_argv_kwh(nt, av, an) : -1;
+    int kwh = nt_argv_kwh(nt, av, an);
+    int kw_effect = last_kw_effect >= 0 ? kwh : -1;
+    int late_splat = kwh >= 0 && blockarg_plain_read(nt, be) && call_reads_splat_late(c, av, an, kwh);
     int nrecv = bo_hoist(&h, recv, safe || rb_recv || bo_read_rebound(c, recv, kw_effect) || bo_later_arg_rebinds(c, recv, av, 0, an));
     int nhead = h.ns;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
       if (ak == NK_SplatNode) {
-        /* Expansion is part of evaluating the argument. Holding only the
-           source lets &expr mutate the elements or run before to_a.
-           Reuse [*source] lowering, leaving anonymous forwarding alone. */
-        if (nt_ref(nt, av[k], "expression") >= 0) {
-          int list = nt_new_node(nt, "ArrayNode");
-          nt_node_set_arr(nt, list, "elements", &av[k], 1);
+        /* Leave anonymous forwarding alone. An acting block operand
+           needs the expanded list before it can mutate the source. */
+        int x = nt_ref(nt, av[k], "expression");
+        if (x >= 0) {
+          /* With a plain block read and plain keywords, a lone splat
+             converts here but spreads after the following positionals.
+             Keep the converted Array itself for the argument binder. */
+          int late = late_splat && k + 2 < an;
+          int list = late ? sd_bcall(nt, "__splat_list", -1, &x, 1) : ast_array(nt, &av[k], 1);
           int held = bo_hoist(&h, list, 1);
           av[k] = nt_new_node(nt, "SplatNode");
           nt_node_set_ref(nt, av[k], "expression", held);
@@ -30791,7 +30811,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
         be = ps[pn - 1];
       }
     }
-    int nbe = bo_hoist(&h, be, 0);
+    int nbe = bo_hoist(&h, be, capture);
     if (ign) {
       h.stm[h.ns++] = bo_convert(nt, nbe);
       nt_node_set_ref(nt, id, "block", -1);

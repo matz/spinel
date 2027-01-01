@@ -132,8 +132,9 @@ const char *raise_fn(const char *fn);
    code to run and always splices. (The super splice still declines past it,
    to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
-/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
-   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+/* Usual limit for ordered binding at the call site. A dispatch arm handing
+   off __callee__ must bind its defaults even past this limit. A Method call
+   with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
 #define ORDERED_BIND_MAX 64
 typedef struct {
   Buf *from;
@@ -2160,6 +2161,7 @@ void ucall_refused(int id);
 int inline_splice_depth(void);
 /* the call whose body emit_inline_call_x splices innermost, or -1 */
 int inline_splice_call(void);
+int inline_splice_call_for(int mi);   /* the call splicing this lexical method, or -1 */
 int inline_splice_call_past_dtb(Compiler *c);   /* the innermost spliced call that is no `__dtb ` helper's */
 void inline_splice_depth_reset(int d);
 /* Refusal/diagnostic state and helpers live in Layer 1 (sp_diag.h). */
@@ -3334,8 +3336,6 @@ void emit_ext_param_back(unsigned long long back, const char *const *slots, cons
 void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b);
 int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name);
 int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn);
-/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
 /* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
    Array operand x ran into, binding x to it from g_argov mark start. */
 const char *splat_copy_fn(TyKind at);

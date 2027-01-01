@@ -1,0 +1,16 @@
+"Own.max 1"
+9
+[9]
+"Own.select [4] 2"
+[9]
+NoMethodError
+"Own.max 1"
+"Own.max 2"
+"Own.max 1"
+"Own.max 2"
+[9]
+[9, 3]
+1
+private method 'max' called for class Shut
+9
+:closed

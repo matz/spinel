@@ -4014,11 +4014,25 @@ static int dmu_strings_told_apart(const NodeTable *nt) {
     "reverse!", "succ!", "next!", "chomp!", "chop!", "strip!", "lstrip!", "rstrip!", "delete_prefix!", "delete_suffix!",
     "unicode_normalize!", "scrub!", "append_as_bytes", "equal?", "object_id", "__id__", "compare_by_identity", "frozen?", "freeze",
     "instance_variable_set", NULL };
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || nt_int(nt, id, "node_bi", 0)) continue;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_NONE || nt_int(nt, id, "node_bi", 0)) continue;
+    /* (`v <<= x`; `v[0] += x`, `v[0] ||= x`, `v[0], w = x`; `&:clear`) */
+    const char *op = nt_str(nt, id, "binary_operator");
+    if ((op && sp_streq(op, "<<")) || (k == NK_SymbolNode && nt_str(nt, id, "value") && str_in(nt_str(nt, id, "value"), names))) return 1;
+    int iw = k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode || k == NK_IndexTargetNode;
+    if (k != NK_CallNode && !iw) continue;
+    const char *nm = iw ? "[]=" : nt_str(nt, id, "name");
+    if (!nm) continue;
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
+    /* (a call by a name the run gives may be any) */
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") || sp_streq(nm, "method") || sp_streq(nm, "public_method")) {
+      NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+      const char *s = ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (ak != NK_SymbolNode && (!s || str_in(s, names))) return 1;
+    }
+    if (iw) { if (an != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 1; continue; }
     if (sp_streq(nm, "[]=") ? (an != 2 || nt_kind(nt, av[0]) != NK_SymbolNode) : str_in(nm, names)) {
       /* (a constant's table that is frozen where it is written is no String) */
       NodeKind rk = nt_kind(nt, nt_ref(nt, id, "receiver"));
@@ -4402,7 +4416,8 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
         int chooses = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && dmu_chooses(nt, nt_ref(nt, blk, "body"));
         if (!chooses && bb[i] < n0 && (!hit || dmu_stands_alone(nt, bb[i], named)) && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
-          for (int m = 0; m + 1 < np && !named; m++) named = dmu_mentions_const(nt, part[m]);   /* (the last is the table) */
+          /* (the last is the table, but for a computed list) */
+          for (int m = 0; m < np && !named; m++) named = !(m == np - 1 && nt_int(nt, part[m], "dmu_loop_value", 0)) && dmu_mentions_const(nt, part[m]);
           hit = 1;
           dmu_wide_free(&wx);   /* (the copies may set constants, and the statements moved) */
         }

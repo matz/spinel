@@ -165,20 +165,21 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (argc == 0) {
         int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
         int rnode = nt_paren_single(nt, recv);
-        /* ...a local holding only such a literal too: `q = 0.5..3; q.end` is 3,
-           when its end is an Integer literal the stored double holds exactly */
+        /* A stored Integer end keeps the whole word. */
         if (at_end && nt_kind(nt, rnode) != NK_RangeNode) {
           int sl = local_sole_range_shape(c, rnode);
           int se = sl >= 0 ? nt_ref(nt, sl, "right") : -1;
-          long long v = se >= 0 && nt_kind(nt, se) == NK_IntegerNode ? nt_int(nt, se, "value", 0) : 0;
-          if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && v >= -(1LL << 53) && v <= (1LL << 53)) rnode = sl;
+          if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && comp_ntype(c, se) == TY_INT) rnode = sl;
         }
         /* any other may hold an Integer bound only the run time knows:
            the Integer or the Float, boxed */
         if (nt_kind(nt, rnode) != NK_RangeNode && nt_ref(nt, id, "block") < 0 && an_frange_may_int(c, recv)) { *out = TY_POLY; return 1; }
         if (nt_kind(nt, rnode) == NK_RangeNode) {
           int side = nt_ref(nt, rnode, at_end ? "right" : "left");
-          if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
+          if (side >= 0) {
+            TyKind type = infer_type(c, side);
+            if (type == TY_INT || type == TY_POLY) { *out = type; return 1; }
+          }
         }
         *out = TY_FLOAT; return 1;
       }

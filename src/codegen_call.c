@@ -15699,8 +15699,7 @@ static void emit_checked_range_bounds(Compiler *c, int range, int lo, int hi, Bu
   buf_printf(b, "sp_range_poly_check(_t%d, _t%d); ", lo, hi);
 }
 
-/* A FloatRange would round an Integer endpoint above 2^53. Keep the
-   literal bounds in their own types until Comparable picks a value. */
+/* A literal clamp needs no materialized Range. */
 int emit_float_range_clamp(Compiler *c, int arg, int recv, Buf *b) {
   int range = nt_paren_single(c->nt, arg);
   if (range < 0 || nt_kind(c->nt, range) != NK_RangeNode || repr_as_ty(c, arg) != TY_FLOAT_RANGE) return 0;

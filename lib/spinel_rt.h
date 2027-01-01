@@ -3950,17 +3950,19 @@ static SP_O0_INLINE SP_UNUSED sp_float sp_frange_first_v(sp_FloatRange r) { if (
 static SP_O0_INLINE SP_UNUSED sp_ofloat sp_frange_min_v(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
   if (r.omitted & SP_FRANGE_RT_INT_BEGIN) sp_frange_int_bound_raise("min");
-  if (!(r.omitted & SP_FRANGE_NO_END) && (r.first > r.last || (r.first == r.last && r.excl))) return sp_ofloat_nil();
+  int order = sp_frange_order(r);
+  if (!(r.omitted & SP_FRANGE_NO_END) && (order > 0 || (order == 0 && r.excl))) return sp_ofloat_nil();
   return sp_ofloat_of(r.first);
 }
 static SP_O0_INLINE SP_UNUSED sp_float sp_frange_last_v(sp_FloatRange r) { if (r.omitted & SP_FRANGE_NO_END) sp_raise_cls("RangeError", "cannot get the last element of endless range"); if (r.omitted & SP_FRANGE_RT_INT_END) sp_frange_int_bound_raise("last"); return r.last; }
 static SP_O0_INLINE SP_UNUSED sp_ofloat sp_frange_max_v(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_END) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
   if (r.omitted & SP_FRANGE_RT_INT_END) sp_frange_int_bound_raise("max");
-  if (!(r.omitted & SP_FRANGE_NO_BEGIN) && r.first > r.last) return sp_ofloat_nil();
+  int order = sp_frange_order(r);
+  if (!(r.omitted & SP_FRANGE_NO_BEGIN) && order > 0) return sp_ofloat_nil();
   /* an exclusive end CRuby checks next: a Float one has no greatest member */
   if (r.excl && !(r.omitted & SP_FRANGE_INT_END)) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
-  if (r.excl && !(r.omitted & SP_FRANGE_NO_BEGIN) && r.first == r.last) return sp_ofloat_nil();
+  if (r.excl && !(r.omitted & SP_FRANGE_NO_BEGIN) && order == 0) return sp_ofloat_nil();
   return sp_ofloat_of(sp_frange_max(r));
 }
 /* to_a: 1 for to_a, 2 for reverse_each, which starts from the end */
@@ -4037,13 +4039,6 @@ sp_bool sp_range_cover_rng(sp_Range a, sp_Range b);
    sp_range_cover_rng decides it for an Integer a (CRuby's
    r_cover_range_p): b is not empty, its begin is not below a's, and its end
    lies within a's. */
-/* an Integer Range's end against a Float: -1, 0 or 1, or 2 when one is NaN.
-   An Integer end compares exactly (#7505). */
-static SP_O0_INLINE SP_UNUSED int sp_range_end_flt_cmp(sp_Range r, sp_float x) {
-  if (!r.fe) return sp_int_flt_cmp(r.last, x);
-  if (r.fend != r.fend || x != x) return 2;
-  return (r.fend > x) - (r.fend < x);
-}
 sp_bool sp_frange_cover_rng(sp_FloatRange a, sp_Range b);
 /* Range#cover?(range) for two Float Ranges, as sp_frange_cover_rng decides
    it for an Integer Range b (CRuby's r_cover_range_p): b is not empty, its
@@ -4400,20 +4395,16 @@ sp_RbVal sp_range_count_v(sp_Range r, int is_size);
 sp_PolyArray *sp_range_first_n_v(sp_Range r, sp_int n);
 /* A boxed Float Range's readers, as the typed ones answer: an Integer end
    (the literal 1.5..5) reads back as one, an open side raises or is nil. */
-static SP_O0_INLINE SP_UNUSED sp_RbVal sp_frange_box_bound(sp_FloatRange r, sp_ofloat x, int int_bit) {
-  if (x.nil) return sp_box_nil();   /* an empty range's #max */
-  return (r.omitted & int_bit) ? sp_box_int((sp_int)x.v) : sp_box_float(x.v);
-}
 /* A Float Range's readers where its bound may be an Integer (written or
    known at run time): the Integer read back as one, the rest as the Float
    readers answer, an open side raising or nil as they do */
 static SP_UNUSED sp_RbVal sp_frange_begin_box(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_BEGIN) return sp_box_nil();
-  return sp_frange_box_bound(r, sp_ofloat_of(r.first), SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN);
+  return (r.omitted & SP_FRANGE_INT_BEGIN) ? sp_box_int(r.int_first) : sp_box_float(r.first);
 }
 static SP_UNUSED sp_RbVal sp_frange_end_box(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_END) return sp_box_nil();
-  return sp_frange_box_bound(r, sp_ofloat_of(r.last), SP_FRANGE_INT_END | SP_FRANGE_RT_INT_END);
+  return (r.omitted & SP_FRANGE_INT_END) ? sp_box_int(r.int_last) : sp_box_float(r.last);
 }
 static SP_UNUSED sp_RbVal sp_frange_first_box(sp_FloatRange r) {
   if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("RangeError", "cannot get the first element of beginless range");
@@ -4424,15 +4415,12 @@ static SP_UNUSED sp_RbVal sp_frange_last_box(sp_FloatRange r) {
   return sp_frange_end_box(r);
 }
 static SP_UNUSED sp_RbVal sp_frange_min_box(sp_FloatRange r) {
-  int rt = r.omitted & SP_FRANGE_RT_INT_BEGIN;
   r.omitted &= (unsigned char)~SP_FRANGE_RT_INT_BEGIN;
-  return sp_frange_box_bound(r, sp_frange_min_v(r), rt ? SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN : SP_FRANGE_INT_BEGIN);
+  return sp_frange_min_v(r).nil ? sp_box_nil() : sp_frange_begin_box(r);
 }
 static SP_UNUSED sp_RbVal sp_frange_max_box(sp_FloatRange r) {
-  int rt = r.omitted & SP_FRANGE_RT_INT_END;
-  /* (an Integer end known at run time is an Integer end for the exclusion test too) */
-  if (rt) r.omitted = (unsigned char)((r.omitted & ~SP_FRANGE_RT_INT_END) | SP_FRANGE_INT_END);
-  return sp_frange_box_bound(r, sp_frange_max_v(r), SP_FRANGE_INT_END);
+  r.omitted &= (unsigned char)~SP_FRANGE_RT_INT_END;
+  return sp_frange_max_v(r).nil ? sp_box_nil() : sp_frange_end_box(r);
 }
 static SP_UNUSED sp_PolyArray *sp_frange_minmax_poly(sp_FloatRange r) {
   sp_RbVal hi = sp_frange_max_box(r); SP_GC_ROOT_RBVAL(hi);
@@ -4468,8 +4456,7 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_poly_frange_bits(sp_RbVal v, sp_int nil_
    sp_range_new_box makes of a Float begin, else the Integer one as written */
 static SP_UNUSED sp_FloatRange sp_range_frange_box(sp_RbVal f, sp_RbVal l, sp_int x) {
   if (f.tag == SP_TAG_FLT || (f.tag == SP_TAG_NIL && l.tag == SP_TAG_FLT))
-    return sp_frange_new_o(sp_poly_frange_bound(f, -HUGE_VAL), sp_poly_frange_bound(l, HUGE_VAL), x,
-                           sp_poly_frange_bits(f, 1, 4) | sp_poly_frange_bits(l, 2, 8));
+    return sp_frange_new_box(f, l, x);
   return sp_range_frange(sp_range_new_pend(sp_range_lo_bound(f), l, x));
 }
 static SP_O0_INLINE SP_UNUSED sp_int sp_poly_recv_i(const char *m, sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_raise_nomethod(sp_nomethod_msg(m, v)); return sp_poly_to_i(v); }
@@ -5482,7 +5469,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_begin_v((sp_TimeRange *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->first;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 0);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_BEGIN) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.first), SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN); }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_begin_box(*(sp_FloatRange *)v.v.p);
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("begin", v);
   return sp_box_oint(sp_range_begin_o(*(sp_Range *)v.v.p));
 }
@@ -5491,7 +5478,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_end_v((sp_TimeRange *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->last;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 1);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_END) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.last), SP_FRANGE_INT_END | SP_FRANGE_RT_INT_END); }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_end_box(*(sp_FloatRange *)v.v.p);
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("end", v);
   return sp_range_end_box(*(sp_Range *)v.v.p);
 }
@@ -6074,8 +6061,8 @@ static SP_O0_INLINE sp_bool sp_range_frange_eq(sp_Range r, sp_FloatRange f) {
   int rb = r.nobeg, re = !r.fe && r.noend;
   int fb = (f.omitted & SP_FRANGE_NO_BEGIN) != 0, fe = (f.omitted & SP_FRANGE_NO_END) != 0;
   if (rb != fb || re != fe) return FALSE;
-  if (!rb && sp_int_flt_cmp(r.first, f.first) != 0) return FALSE;
-  if (!re && (r.fe ? r.fend != f.last : sp_int_flt_cmp(r.last, f.last) != 0)) return FALSE;
+  if (!rb && sp_range_end_order((sp_range_end_t){ .i = r.first }, sp_frange_lo(f)) != 0) return FALSE;
+  if (!re && sp_range_end_order(sp_range_hi(r), sp_frange_hi(f)) != 0) return FALSE;
   return sp_range_excl_end(r) == (f.excl != 0);
 }
 /* Complex#eql?: each part eql? to the other's, so the values and the kind
@@ -13226,9 +13213,6 @@ sp_PolyArray *sp_queue_init_items(sp_RbVal v);
    NoMethodError when the call is made, where the Enumerator walked it as
    empty (nil, a user object with no #each) */
 sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m);
-/* One end of a numeric Range for Range#overlap?: absent (nil), or an
-   Integer or a Float. */
-typedef struct { int nil, flt; sp_int i; sp_float f; } sp_range_end_t;
 int sp_range_end_cmp(sp_range_end_t a, sp_range_end_t b);
 /* The ends of a boxed Integer or Float Range; 0 when v is no such Range. */
 int sp_range_ends(sp_RbVal v, sp_range_end_t *b, sp_range_end_t *e, int *excl);

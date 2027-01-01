@@ -14963,7 +14963,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       if (!sp_streq(name, rd[i][0])) continue;
       int mm = i == 6;
       if (mm ? repr_as_ty(c, id) != TY_POLY_ARRAY || !an_frange_minmax_poly(c, recv)
-             : repr_of(c, id).kind != RK_BOXED || !an_frange_may_int(c, recv)) break;
+             : repr_of(c, id).kind != RK_BOXED) break;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
       buf_printf(b, "; %s(_t%d); })", rd[i][1], tr);
       return 1;
@@ -14992,8 +14992,8 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       int as_int2 = repr_as_ty(c, id) == TY_INT;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
       /* an omitted end: #end is nil and #last the RangeError, as CRuby */
-      if (as_int2 && repr_opt_producer(c, id)) buf_printf(b, "; sp_oint_of((sp_int)_t%d.last); })", tr);
-      else if (as_int2) buf_printf(b, "; (sp_int)_t%d.last; })", tr);
+      if (as_int2 && repr_opt_producer(c, id)) buf_printf(b, "; sp_oint_of(_t%d.int_last); })", tr);
+      else if (as_int2) buf_printf(b, "; _t%d.int_last; })", tr);
       else {
         /* #end answers the endpoint with its nil (an endless range);
            #last the plain endpoint (an endless range raises) */
@@ -15015,8 +15015,8 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       buf_puts(b, "; ");
       /* an Integer end: its nil (an empty range) kept where the consumer takes the oint */
       if (as_int && repr_opt_producer(c, id))
-        buf_printf(b, "sp_ofloat _m%d = sp_frange_max_v(_t%d); _m%d.nil ? sp_oint_nil() : sp_oint_of((sp_int)_m%d.v); })", tr, tr, tr, tr);
-      else if (as_int) buf_printf(b, "(sp_int)sp_ofloat_arg(sp_frange_max_v(_t%d)); })", tr);
+        buf_printf(b, "sp_unbox_oint(sp_frange_max_box(_t%d)); })", tr);
+      else if (as_int) buf_printf(b, "sp_oint_arg(sp_unbox_oint(sp_frange_max_box(_t%d))); })", tr);
       else { oint_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_frange_max_v(_t%d)", tr); oint_close(c, id, b); buf_puts(b, "; })"); }
       return 1;
     }

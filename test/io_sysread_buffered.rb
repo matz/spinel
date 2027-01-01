@@ -2,8 +2,9 @@
 # buffer holds bytes a line or byte read left there, and say nothing of it
 # after a read(n), a readpartial or a seek, which leave no such buffer.
 require "stringio"
+require "tmpdir"
 
-PATH = "/tmp/spinel_io_sysread_buffered_#{$$}"
+PATH = File.join(Dir.tmpdir, "spinel_io_sysread_buffered_#{$$}")
 
 def t(label)
   r = yield

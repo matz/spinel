@@ -20721,7 +20721,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
       Buf vb = {0};
       int gap = !arg_static_nomethod(c, uv) && !reads_missing_const(c, uv), was = g_diag.n;
       emit_expr(c, uv, &vb);
-      if (gap && g_diag.n > was) { free(vb.p); return 1; }
+      /* (a deferred one may have left its raise in the text: the call is refused below, as the statement) */
+      if (gap && g_diag.n > was && !defer_refusals_at(c, uv)) { free(vb.p); return 1; }
       if (gap || !vb.p || (!strstr(vb.p, "sp_raise_nomethod(") && !text_diverges(vb.p))) unsupported(c, uv, "call");
       emit_indent(b, indent);
       buf_printf(b, "(void)(%s);\n", vb.p);

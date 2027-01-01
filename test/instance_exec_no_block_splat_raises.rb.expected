@@ -1,0 +1,12 @@
+each
+RuntimeError: from each
+1
+each
+RuntimeError: from each
+RangeError: cannot convert endless range to an array
+TypeError: can't iterate from Float
+to_a
+RuntimeError: from to_a
+3
+LocalJumpError: no block given
+LocalJumpError: no block given

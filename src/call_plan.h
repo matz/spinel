@@ -940,7 +940,26 @@ CvCtor cplan_cv_ctor(Compiler *c, int id);
    in a class of the program's (not a reopened builtin)? A boxed receiver
    that may be one of its instances calls that method, not the builtin's
    splice. */
+/* Is call id, an instance_eval or instance_exec, to be compiled as if only the methods of the program's own classes counted
+   (the queries below answer so)? It is where it may run a method of the program's that has no use for its block, is not
+   marked by cplan_ie_note_defs, has a super that is the builtin's, may hand its block an Array or Hash on an unboxed self,
+   or is one of Comparable, Enumerable or an exception class beside exception classes of the program's. */
+int cplan_ie_plain(Compiler *c, int id);
+/* Mark each def of the two names, before a pass rewrites it, that stands in a class or module body or a class_eval's block
+   at the top level, in no condition, loop, method or other block, and takes no parameter apart: a call that may run another
+   one is plain (cplan_ie_plain), and so is one whose block has keyword parameters. */
+void cplan_ie_note_defs(Compiler *c);
+/* ...has the program such a method of the name? (a boxed receiver's call) */
+int cplan_ie_plain_name(Compiler *c, const char *name);
+/* ...the method such a call is proven to run on class k, -1 for none and
+   for a builtin class's that only a run-time condition puts there */
+int cplan_ie_target(Compiler *c, int id, int k, const char *name, unsigned flags, MethodLookup *out);
+int cplan_ie_bo_mi(Compiler *c, int id, const char *name);
+/* ...with the ones Object and BasicObject give it */
+int cplan_ie_own_mi(Compiler *c, int id, int k, const char *name);
 int cplan_ie_own_class(Compiler *c, int id, int k);
+/* May a class of the program have an instance_eval or instance_exec (name) of its own? */
+int cplan_ie_has_own(Compiler *c, const char *name);
 /* The classes that can be such a class for a method name, ascending: the
    classes with a method or an alias of the name and the classes under
    them, or every class where a module has one. Made once while the
@@ -957,6 +976,29 @@ int cplan_ie_own_any(Compiler *c, int id, int *takes_block);
    at run time (ie_own_split 2, build_ie_map): the builtin's splice then
    runs for every value. */
 int cplan_ie_poly_own(Compiler *c, int id);
+/* 1 when a boxed receiver resolves to a program-defined instance_eval or
+   instance_exec across BasicObject and Object (BasicObject defines the method,
+   or Object defines the method and each BasicObject subclass defines it too). */
+int cplan_ie_poly_all_own(Compiler *c, int id);
+/* 1 when a typed non-object receiver of type rt resolves to a program-defined
+   instance_eval or instance_exec (a class method, a reopen of the receiver's
+   builtin class, or a reopen of Numeric, Object, or BasicObject). */
+int cplan_ie_nonobj_own(Compiler *c, int id, const char *name, int recv, TyKind rt);
+/* 1 when a non-literal TY_BOOL receiver calls instance_eval or instance_exec
+   and exactly one of TrueClass and FalseClass defines the method, or a
+   TY_EXCEPTION one does and a class below Exception defines it: rebox so
+   emit_ie_own_split runs the program method for that side and BasicObject's
+   builtin for the other. */
+int cplan_ie_typed_split(Compiler *c, int id, const char *name, int recv, TyKind rt);
+/* What an instance_eval or instance_exec call runs on a receiver of type rt: the builtin's method, one of the
+   program's for each value, or one or the other by the value's class (a boxed receiver, a Boolean one side
+   has the method for, an object a subclass overrides it for). recv is the receiver's node, -1 for self. */
+enum { IE_RUN_BUILTIN = 0, IE_RUN_OWN, IE_RUN_SPLIT };
+int cplan_ie_recv(Compiler *c, int id, int recv, TyKind rt);
+/* Integer's own instance_eval or instance_exec (name) for a boxed Bignum at call id (-1: any call's): none, one that does
+   not read self, which the dispatch's Integer arm runs, or one that does, which no arm can. */
+enum { IE_BIG_NONE = 0, IE_BIG_FREE, IE_BIG_SELF };
+int cplan_ie_big(Compiler *c, int id, const char *name);
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id);
 /* ...whether a call of form f builds an instance of class k when its
    receiver holds k: a subclass of Array or Hash that runs no constructor of

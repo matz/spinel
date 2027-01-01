@@ -7956,28 +7956,34 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
   }
 }
 
-/* Does class ci, or a link its singleton chain stands on, define `name`? */
-static int sg_chain_defines(Compiler *c, int ci, const char *name) {
-  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent)
-    if (comp_method_in_class(c, ci, name) >= 0) return 1;
+/* The method `name` of class ci or of a link its singleton chain stands on: 0 for none, 1 one of the object's own or
+   of a module an `extend` put there, 2 one of the object's own where `node`, which defines it again, calls super */
+static int sg_chain_defines(Compiler *c, int ci, const char *name, int node) {
+  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
+    int mi = comp_method_in_class(c, ci, name);
+    if (mi < 0) continue;
+    return !c->scopes[mi].origin_module_ci &&
+           (nt_subtree_has_kind(c->nt, node, NK_SuperNode) || nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) ? 2 : 1;
+  }
   return 0;
 }
-/* Does a def in the body of a `class << obj`, or under an `if` in it, name a
-   method the chain at ci has already? */
+/* ...for the defs in the body of a `class << obj`, or under an `if` in it: the greatest of them */
 static int sg_body_replaces(Compiler *c, int node, int ci) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_module_body_kind(k)) return 0;
-  if (k == NK_DefNode) return nt_ref(nt, node, "receiver") < 0 && sg_chain_defines(c, ci, nt_str(nt, node, "name"));
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (sg_body_replaces(c, _ch, ci)) return 1; }
-  return 0;
+  if (k == NK_DefNode) return nt_ref(nt, node, "receiver") < 0 ? sg_chain_defines(c, ci, nt_str(nt, node, "name"), node) : 0;
+  int most = 0;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { int r = sg_body_replaces(c, _ch, ci); if (r > most) most = r; } }
+  return most;
 }
 /* Does singleton node `id` define again a method the object of write `wnode`,
    whose singleton chain ends at `ci`, has from an earlier one? The calls
    between the two run the first body, so the second gets a link of its own,
-   activated where it stands. One whose body calls super keeps the shared
-   link: super skips the replaced method, and a link would reach it. So does
+   activated where it stands. One whose body calls super, over a method of the
+   object's own, keeps the shared link: super skips the replaced method, and a
+   link would reach it (a module's is what super is to reach). So does
    one in a loop or a block the object outlives, whose earlier definition may
    run again after it. */
 static int sg_replaces(Compiler *c, int id, int wnode, int ci, int is_dsm, int is_scls) {
@@ -7988,10 +7994,10 @@ static int sg_replaces(Compiler *c, int id, int wnode, int ci, int is_dsm, int i
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
     hit = sg_chain_defines(c, ci, ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                                  ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL);
+                                  ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL, id);
   }
-  else hit = sg_chain_defines(c, ci, nt_str(nt, id, "name"));
-  if (!hit || nt_subtree_has_kind(nt, id, NK_SuperNode) || nt_subtree_has_kind(nt, id, NK_ForwardingSuperNode)) return 0;
+  else hit = sg_chain_defines(c, ci, nt_str(nt, id, "name"), id);
+  if (hit != 1) return 0;
   const int *up = nt_parents((NodeTable *)nt);
   for (int p = up[id]; p >= 0; p = up[p]) {
     NodeKind k = nt_kind(nt, p);

@@ -1,0 +1,19 @@
+[:id, 3]
+[:mail, 3]
+[:title, 1]
+[:id, :name, :mail]
+{null: false, unique: true}
+[:title]
+{}
+[]
+:a
+:b
+{a: [:x, :y], b: [:z]}
+[:x, :y, :z]
+"open of 2"
+"read of 1"
+[:open, :close, :read]
+[[:open, :close], [:read]]
+{once: true}
+"close of 3"
+[[:open, :close, :late], [:read]]

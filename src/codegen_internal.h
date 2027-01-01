@@ -19,6 +19,7 @@
 #include "repr.h"
 #include "order_plan.h"
 #include "view_state.h"
+#include "param_layout.h"
 #include "../lib/sp_sym_names.h"
 
 #include <stdio.h>
@@ -226,6 +227,7 @@ void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
+const char *io_readpartial_buf_entry(const char *name, int into);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
 int sb_block_hoists(Compiler *c, int id);
@@ -541,7 +543,6 @@ typedef struct {
 } CgKwCall;
 typedef struct {
   int ie_poly_node;
-  int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
@@ -1916,6 +1917,7 @@ void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, cons
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
 int setter_arg_rereads(Compiler *c, int arg);
+int call_recv_path_root_call(Compiler *c, int id);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
@@ -2583,6 +2585,8 @@ const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname);
 const char *mc_top(Compiler *c, const char *name);
 /* A method's C function, spelled from the method (codegen_util.c) */
 const char *mc_method(Compiler *c, const Scope *s);
+int sg_repl_bit(Compiler *c, const char *name);   /* the bit of _sp_sgrepl for the accessor name, or -1 */
+int sg_held_scope(Compiler *c, int si);           /* does scope si have a second entry for a Method taken of it? */
 int mc_version_unkept(const Scope *s);
 /* The next of the eight names mc_method's answers live in, set to the
    formatted text: valid for the next seven spellings */
@@ -2976,16 +2980,6 @@ void emit_kw_splat_conv_check(Compiler *c, TyKind t, const char *val);
    stands, the temp then holding what binds: nil, a Hash, or the Hash a user
    object's #to_hash answered; anything else raises the TypeError. */
 void emit_kw_splat_conv_temp(Compiler *c, const char *tmp);
-/* Can method_missing handle a boxed object with no #to_hash? */
-int kw_splat_user_may_convert(Compiler *c);
-/* A `**` operand of a kind that is no Hash but can still be nil at run time
-   -- a nilable Integer or Float slot's nil, a pointer-backed kind's
-   NULL -- or that is true or false, which CRuby's TypeError names by value:
-   its conversion is checked on the boxed value, as a boxed one is. */
-int kw_splat_checked_boxed(Compiler *c, int node);
-/* A `**` operand that raises its TypeError whatever it holds: true or
-   false, or a kind that is no Hash and cannot be nil. */
-int kw_splat_raises(Compiler *c, int node);
 /* The same conversion inline, as a statement of an enclosing `({ ... })`:
    evaluates the `**` operand `node` into `b` and checks it there, for a
    site that evaluates its arguments in its own order. */

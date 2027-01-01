@@ -108,15 +108,7 @@ static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   return m.n;
 }
 
-/* The parameters node of method mi: its def's, or a define_method's
-   block's (inside its BlockParametersNode); -1 for none */
-int scope_params_node(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-  if (dn >= 0 && nt_kind(nt, dn) == NK_CallNode) dn = nt_ref(nt, dn, "block");
-  int pn = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
-  return pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode ? nt_ref(nt, pn, "parameters") : pn;
-}
+/* scope_params_node is defined in param_layout.c. */
 
 /* The entries of a list as sp_BoundMethod.params carries it, "kind[:name]"
    separated by spaces (builtin_method_params), onto v */
@@ -4643,6 +4635,12 @@ int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap) {
   return na;
 }
 static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
+  if (sg_held_scope(c, mi)) {
+    c->sg_held = mi + 1;
+    buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));
+    c->sg_held = 0;
+    return;
+  }
   int arms[16], preds[16];
   int na = cond_capture_arms(c, mi, arms, preds, 16);
   if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
@@ -5994,10 +5992,16 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   size_t start = b->len;
   int tr = ++g_tmp, ok = 1, th = -1;
   char obj[64];
+  /* (an accessor a def has replaced on the object is not what the name captures: the switch takes its default, the
+     method under it) */
+  int hb = -1, hk = -1;
+  for (int i = 0; i < nf && hk < 0; i++)
+    if (sg_held_scope(c, fm[i])) { hb = sg_repl_bit(c, c->scopes[fm[i]].name); hk = fc[i]; }
   buf_printf(b, "({ sp_BoundMethod *_t%d; ", tr);
   if (on_self) {
     snprintf(obj, sizeof obj, "%s", g_cg.self.self);
     buf_puts(b, "switch (");
+    if (hk >= 0) buf_printf(b, "(((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", c->classes[hk].c_name, obj, 1u << hb);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, ") { ");
   }
@@ -6007,7 +6011,9 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     snprintf(obj, sizeof obj, "_t%d", th);
     buf_printf(b, "__auto_type %s = (", obj);
     emit_expr(c, recv, b);
-    buf_printf(b, "); switch (%s ? (int)", obj);
+    buf_puts(b, "); switch (");
+    if (hk >= 0) buf_printf(b, "%s && (((sp_%s *)%s)->_sp_sgrepl & 0x%xu) ? -2 : ", obj, c->classes[hk].c_name, obj, 1u << hb);
+    buf_printf(b, "%s ? (int)", obj);
     emit_family_cls_id(c, fc[0], obj, b);
     buf_puts(b, " : -1) { ");
   }

@@ -204,10 +204,13 @@ sp_bool sp_enum_ary_read_live(sp_Enumerator *e);
 sp_Enumerator *sp_enum_hash_cursor(sp_Enumerator *e);
 sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e);
 int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out);
+sp_Enumerator *sp_enum_ary_run(sp_Enumerator *e);
+int sp_enum_ary_run_step(sp_Enumerator *run, sp_RbVal *out);
+sp_bool sp_enum_ary_streams(sp_Enumerator *e);
 static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {
   if (source && source->gen == sp_enum_direct_generate) return sp_enum_fresh_direct_run(source);
   /* (one over an Array lays its items out again if the Array has changed:
-     sp_enum_ary_walk) */
+     sp_enum_ary_prepare) */
   if (SP_UNLIKELY(source && source->str_tail)) source = sp_enum_ary_prepare(source);
   return source;
 }
@@ -241,7 +244,10 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   if (!source) return SP_ENUM_RUN_DONE;
   if (source->gen) return sp_enum_run_resume(source, fiber, feed, out);
   if (SP_UNLIKELY(source->str_tail)) {
-    int step = sp_enum_ary_step(source, cursor, out);
+    /* (a walk its own block keeps adding to has no end: the safe point sp_enum_run_resume is) */
+    if (SP_UNLIKELY(sp_enum_poll_due())) sp_enum_pull_signal(source, fiber, feed);
+    int step = sp_enum_ary_run_step(source, out);
+    if (step < 0) step = sp_enum_ary_step(source, cursor, out);
     if (step >= 0) return step ? SP_ENUM_RUN_YIELD : SP_ENUM_RUN_DONE;
   }
   sp_PolyArray *items = source->items;
@@ -329,6 +335,7 @@ typedef struct {
   unsigned char ary_kind;                /* ...SP_ENUM_ARY_* */
   sp_bool has_ary;                       /* ...set: ary is the Array */
   sp_bool ary_hash;                      /* ...or a Hash, read as the Array of its pairs */
+  sp_bool ary_live;                      /* ...a walk's own copy, which reads the Array as it goes (sp_enum_ary_run) */
 } sp_EnumStr;
 /* e's fields past the Enumerator's: e->str_tail is set */
 static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {

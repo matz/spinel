@@ -1,0 +1,9 @@
+to_ary
+true
+true
+[:a, :b, :x, :y]
+{size: 2, once: true}
+[:update, :push, :append, :store]
+:update
+:append
+"ab"

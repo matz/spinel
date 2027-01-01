@@ -1705,7 +1705,7 @@ typedef struct {
   unsigned send_name_waits;   /* the reads an_send_name_is_computed met whose receiver or index had no type yet */
   unsigned send_name_waits_from;   /* ...their count where the walk under way began */
   int send_lists_read;        /* ...asked with a block's parameter taken as an element of a list of literals */
-  int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element (dedit_shape's undefs) */
+  int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element; 2: but not a name from outside the program (dedit_shape's undefs) */
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
   char *touch_name; int touch_nodes, touch_classes, touch_result;   /* an_prog_touches_method, kept */
@@ -2010,6 +2010,7 @@ typedef struct {
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
   int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
   int n_self_attrs;     /* the statements that give self accessors of its own, each a bit of _sp_sgdefs */
+  int sg_held;          /* scope index + 1 whose second entry (sg_held_scope) is being named; 0 otherwise */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers
@@ -2419,7 +2420,7 @@ typedef struct {
      Zero for none. Face: VF_NONE, or the visibility the arms of the versions
      that are closed to it raise for (call_plan.h); vis, 1 where a class method's respond_to? reads the
      entry's cells (cplan_cmethod_presence), so its versions' visibility cells are written whatever the face
-     (ver_presence_mark), or 2 where an instance guard reflects a hidden
+     (ver_entry_vis_mark), or 2 where an instance guard reflects a hidden
      String history; anyform, 1 where its else arm runs a method or
      the core's no-op, raising nothing of its own, so a variable-like call
      takes it as a call with a receiver does (ver_late_make). Each name
@@ -2439,6 +2440,10 @@ typedef struct {
      leaves out (call_plan.c, ver_cells_settle) */
   unsigned char *ver_cell_dropped;
   int nver_cell_dropped;
+  /* Reflection reads from the latest demand round. Global slots stay
+     stable when inference adds more globals. A list can read many. */
+  struct PresenceRead { int call, slot; } *presence_reads;
+  int npresence_reads, presence_reads_cap;
   /* the visibility cells a visibility word inside an expression writes as
      its own call runs (`c && public(:m, :n)`), one per cell, with the
      value (call_plan.c, ver_cells_put; cplan_vis_cell_after) */
@@ -3329,8 +3334,9 @@ void       const_path_written(const NodeTable *nt, int id, char *out, size_t cap
 /* The class Ruby sees for `ci`: a synthesized singleton subclass reports its
    parent (CRuby hides the singleton class), every other class reports itself. */
 static inline int singleton_visible_ci(Compiler *c, int ci) {
-  if (ci < 0 || ci >= c->nclasses) return ci;
-  return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
+  /* (a loop: a singleton class made for accessors hides behind a link of the chain, itself a singleton class) */
+  while (ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of) ci = c->classes[ci].is_singleton_of - 1;
+  return ci;
 }
 /* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
    (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */

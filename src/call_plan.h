@@ -2021,9 +2021,14 @@ typedef struct {
   char *own[2];      /* the classes that have a method of the name: public, and those include_all alone counts */
   int from;          /* the first top-level statement whose queries find it so (exc_order_from) */
 } ExcRespond;
-/* ...for query id. *held is 0 where a body that touches the name may run after the query: NULL then, but for a name
-   builtins/ gives some exceptions. */
-const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held);
+typedef struct {
+  CplanExcArm *arms;   /* freed by the caller */
+  int n, held;
+  const ExcRespond *table;
+} CplanExcRespond;
+/* Does a literal respond_to? use the exception tables instead of version cells?
+   Pass NULL when only the choice of plan is needed. */
+int cplan_exc_respond_plan(Compiler *c, int id, const char *name, int argc, CplanExcRespond *out);
 void exc_order_note(Compiler *c);   /* reads the program as written, ahead of each pass */
 void exc_order_free(Compiler *c);
 void exc_responds_free(Compiler *c);
@@ -4848,4 +4853,19 @@ int exc_own_method_name(const char *name, int ar);
    and codegen_stmt. */
 enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
 int cplan_is_ver_cell_write(const NodeTable *nt, int st);
+
+/* Pure poly-dispatch, keyword-splat, and exception-reentry queries (call_plan.c). */
+/* A `**` operand of a kind that is no Hash but can still be nil at run time
+   -- a nilable Integer or Float slot's nil, a pointer-backed kind's
+   NULL -- or that is true or false, which CRuby's TypeError names by value:
+   its conversion is checked on the boxed value, as a boxed one is. */
+int kw_splat_checked_boxed(Compiler *c, int node);
+/* A `**` operand that raises its TypeError whatever it holds: true or
+   false, or a kind that is no Hash and cannot be nil. */
+int kw_splat_raises(Compiler *c, int node);
+int kw_splat_operand_nilable(Compiler *c, int node, TyKind t);
+LocalVar *poly_anon_kwrest(Compiler *c, int node);
+int poly_kw_empty_literal(const NodeTable *nt, int src);
+int poly_kw_brings_none(Compiler *c, int src);
+int exc_um_skip_swap(int id);
 #endif

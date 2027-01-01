@@ -18,4 +18,5 @@ void rb_io_check_closed(rb_io_t *);
 #define FPTR_TO_FD(fptr) ((fptr)->fd)
 VALUE rb_io_path(VALUE);
 VALUE rb_io_taint_check(VALUE);
+void rb_io_set_nonblock(rb_io_t *);
 #endif

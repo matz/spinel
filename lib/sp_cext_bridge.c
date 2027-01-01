@@ -18,6 +18,7 @@
 #include "sp_hash.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
+#include <errno.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -1327,6 +1328,77 @@ static VALUE checked_conversion(VALUE value,ID method) {
     struct checked_send convert={value,method,0,{Qnil,Qnil}};
     return checked_send(&convert);
 }
+/* rb_check_funcall: Qundef only where there is no such method. The lookup binds
+ * Kernel's and Module's own methods, so one that the program defines over them
+ * is not called. The stubs are the recorder's (CHECKED_STUBS). */
+struct checked_funcall { VALUE value, klass; ID method; int argc; const VALUE *argv; int told, hooked; };
+static VALUE funcall_sent(VALUE data) {
+    struct checked_funcall *c=(struct checked_funcall *)data;
+    return rb_funcallv(c->value,c->method,c->argc,c->argv);
+}
+static int funcall_own(VALUE value,VALUE sym) {
+    return RTEST(dispatch(4,"::Object === r && ::Kernel.instance_method(:singleton_methods).bind_call(r).include?(a0)\nrescue ::NoMethodError\nfalse",value,1,&sym,NULL));
+}
+static int funcall_defines(VALUE klass,VALUE sym,VALUE inherit) {
+    VALUE args[]={sym,inherit};
+    return RTEST(dispatch(4,"::Module.instance_method(:method_defined?).bind_call(r, a0, a1) || ::Module.instance_method(:private_method_defined?).bind_call(r, a0, a1)",klass,2,args,NULL));
+}
+/* a hook of the object or of its class in place of the default one */
+static int funcall_hook(struct checked_funcall *c,const char *name) {
+    VALUE sym=ID2SYM(rb_intern(name));
+    if(funcall_own(c->value,sym))return 1;
+    VALUE list=dispatch(4,"::Module.instance_method(:ancestors).bind_call(r)",c->klass,0,NULL,NULL);
+    for(long i=0;i<RARRAY_LEN(list);i++) {
+        VALUE owner=rb_ary_entry(list,i);
+        const char *known=rb_class2name(owner);
+        if(!strcmp(known,"Kernel") || !strcmp(known,"BasicObject"))return 0;
+        if(strcmp(known,"Exception") && funcall_defines(owner,sym,Qfalse))return 1; /* (Exception's do as the default ones) */
+    }
+    return 0;
+}
+/* A NoMethodError out of a method_missing goes on where the object said that it
+ * responds. With no method_missing, the send's own error for the name is the miss. */
+static VALUE funcall_missing(VALUE data,VALUE error) {
+    struct checked_funcall *c=(struct checked_funcall *)data;
+    int miss=c->hooked ? !c->told : !sp_cext_super_error(error) &&
+        rb_funcall(error,rb_intern("name"),0)==ID2SYM(c->method) &&
+        rb_funcall(error,rb_intern("receiver"),0)==c->value;
+    if(miss && !c->hooked) {
+        VALUE said=rb_funcall(error,rb_intern("message"),0);
+        miss=!strncmp(StringValueCStr(said),"undefined method ",17);
+    }
+    if(!miss)rb_exc_raise(error);
+    return Qundef;
+}
+VALUE rb_check_funcall(VALUE value,ID method,int argc,const VALUE *argv) {
+    VALUE sym=ID2SYM(method), query[]={sym,Qtrue};
+    struct checked_funcall call={value,rb_obj_class(value),method,argc,argv,0,0};
+    int object=funcall_defines(call.klass,ID2SYM(rb_intern("instance_variable_get")),Qtrue);
+    if(funcall_hook(&call,"respond_to?")) {
+        struct checked_send ask={value,rb_intern("respond_to?"),2,{sym,Qtrue}};
+        VALUE answer;
+        if(!object || funcall_hook(&call,"method")) /* no Method to ask the arity of: a hook that takes one argument says so */
+            answer=rb_rescue2(checked_call,(VALUE)&ask,one_argument,(VALUE)&ask,rb_eArgError,(VALUE)0);
+        else {
+            long count=NUM2LONG(dispatch(4,"r.method(:respond_to?).arity",value,0,NULL,NULL));
+            if(count>2)rb_raise(rb_eArgError,"respond_to? must accept 1 or 2 arguments (requires %ld)",count);
+            if(count==1)ask.argc=1;
+            answer=checked_call((VALUE)&ask);
+        }
+        if(!RTEST(answer))return Qundef;
+        call.told=1;
+    }
+    int asked=funcall_hook(&call,"respond_to_missing?");
+    if((asked || !object) && (funcall_defines(call.klass,sym,Qtrue) || funcall_own(value,sym)))return funcall_sent((VALUE)&call);
+    call.hooked=funcall_hook(&call,"method_missing");
+    /* Kernel's respond_to? finds the object's own methods too, and runs its respond_to_missing? */
+    int responds=object ? RTEST(dispatch(4,"::Object === r && ::Kernel.instance_method(:respond_to?).bind_call(r, a0, a1)",value,2,query,NULL)) :
+        asked && RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue));
+    if(!asked && responds)return funcall_sent((VALUE)&call);
+    if(asked && responds)call.told=1;
+    else if(asked && call.hooked)return Qundef;
+    return rb_rescue2(funcall_sent,(VALUE)&call,funcall_missing,(VALUE)&call,sp_cext_no_method_error(),(VALUE)0);
+}
 VALUE rb_str_to_str(VALUE v) {
     if(RB_TYPE_P(v,T_STRING))return v;
     return sp_cext_to_str(v,checked_conversion(v,rb_intern("to_str")));
@@ -2003,6 +2075,12 @@ VALUE rb_str_replace(VALUE v,VALUE from) {
     sp_String_force_encoding(s,mode);
     return v;
 }
+void rb_io_set_nonblock(rb_io_t *io) {
+    extern int sp_io_fd_set_nonblock(int fd);
+    int error = sp_io_fd_set_nonblock(io->fd);
+    if (error) { errno = error; rb_sys_fail(NULL); }
+}
+
 static sp_PolyArray *array(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_POLY_ARRAY)return r.v.p;

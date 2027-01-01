@@ -45,11 +45,34 @@ VALUE rb_define_class_under(VALUE, const char *, VALUE);
 VALUE rb_define_module(const char *);
 VALUE rb_define_module_under(VALUE, const char *);
 void rb_define_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
+void rb_define_protected_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_private_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_singleton_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_module_function(VALUE, const char *, VALUE (*)(ANYARGS), int);
 #define rb_define_global_const(name, value) rb_define_const(rb_cObject, (name), (value))
 #define rb_define_global_function(name, fn, arity) rb_define_module_function(rb_mKernel, (name), (fn), (arity))
+
+#if defined(__cplusplus) && __cplusplus >= 201103L
+/* In C++ a typed method or captureless lambda needs a cast to VALUE (*)(...). */
+extern "C++" {
+template <typename... Args>
+static inline VALUE (*sp_cext_method(VALUE (*f)(Args...)))(...) {
+    return reinterpret_cast<VALUE (*)(...)>(reinterpret_cast<void (*)(void)>(f));
+}
+#define SP_CEXT_METHOD_OVERLOAD(name)                                               \
+    template <typename F> static inline auto name(VALUE owner, const char *method,  \
+                                                  F f, int arity)                   \
+        -> decltype((void)sp_cext_method(+f)) {                                    \
+        name(owner, method, sp_cext_method(+f), arity);                             \
+    }
+SP_CEXT_METHOD_OVERLOAD(rb_define_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_private_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_singleton_method)
+SP_CEXT_METHOD_OVERLOAD(rb_define_module_function)
+#undef SP_CEXT_METHOD_OVERLOAD
+}
+#endif
+
 void rb_define_alloc_func(VALUE, VALUE (*)(VALUE));
 void rb_define_const(VALUE, const char *, VALUE);
 void rb_const_set(VALUE, ID, VALUE);
@@ -120,11 +143,14 @@ VALUE rb_ivar_defined(VALUE, ID);
 VALUE rb_const_get(VALUE, ID);
 VALUE rb_const_get_at(VALUE, ID);
 int rb_const_defined(VALUE, ID);
+int rb_const_defined_at(VALUE, ID);
 VALUE rb_eval_string(const char *);
 /* The recorder collects the literal global reads for the compiler. */
 #define rb_stdin rb_eval_string("$stdin")
 #define rb_stdout rb_eval_string("$stdout")
 #define rb_stderr rb_eval_string("$stderr")
+VALUE rb_catch_obj(VALUE, rb_block_call_func_t, VALUE);
+void rb_throw_obj(VALUE, VALUE) SP_CEXT_NORETURN;
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;
@@ -165,6 +191,8 @@ VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 VALUE rb_any_to_s(VALUE);
+VALUE rb_str_to_str(VALUE);
+VALUE rb_String(VALUE);
 /* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */
 VALUE sp_cext_obj_as_string(VALUE, VALUE);
 #define rb_obj_as_string(v) ({ VALUE sp_os_v_ = (v); \

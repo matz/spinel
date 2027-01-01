@@ -1098,6 +1098,11 @@ int cplan_class_hook_ran(Compiler *c, int id, int k);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
+/* ...for n calls whose blocks were marked kept (an_mark_kept_blocks). The mark is asked of a call by its own place
+   (elab_in_kept_block), so of the target answers only those of the calls in the blocks are dropped, and those a fresh
+   answer may differ from: a program marks blocks over many rounds, and answering every call anew at each was 5% of a
+   Rails app's analysis */
+void ver_memo_drop_kept(Compiler *c, const int *calls, int n);
 int ver_entries_demand(Compiler *c);
 /* Pure Layer 1 dispatch / reader-override / conversion queries (call_plan.c) */
 int dispatch_arm_scope(Compiler *c, int kmi);
@@ -4661,9 +4666,10 @@ int cplan_program_defines_builtin_aset(Compiler *c, int cn);
    without building an array). */
 int cplan_array_lit_plain(Compiler *c, int recv);
 
-/* Does the program read the class Array or Hash as a value anywhere
-   (`@cls = Array`, `[Array, Hash]`, `make(Hash)`), other than as a call's
-   receiver, a class test's operand or a superclass? Memoized per node table. */
+/* Does the program read the class Array or Hash (bit 1) or Dir (bit 2) as a
+   value anywhere (`@cls = Array`, `[Array, Hash]`, `make(Dir)`), other than
+   as a call's receiver, a class test's operand or a superclass? Memoized per
+   node table. */
 int cplan_core_aref_class_valued(Compiler *c);
 
 /* Leading statement count of block `body` that belongs to parameter setup

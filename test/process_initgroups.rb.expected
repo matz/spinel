@@ -1,0 +1,14 @@
+groups true
+groups true
+groups true
+groups true
+ArgumentError: can't find group for no-such-group-here
+ArgumentError: can't find group for no-such-group-here
+ArgumentError: string contains null byte
+ArgumentError: string contains null byte
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of Symbol into Integer
+ArgumentError: wrong number of arguments (given 1, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)

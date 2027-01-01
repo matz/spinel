@@ -7,6 +7,8 @@ class CatchStepper
   end
 
   def step(tag)
+    throw tag, :ruby if @mode == :ruby
+    CextCatch.jump(tag, :native) if @mode == :native
     throw :cext_jump, [:thrown, tag] if @mode == :throw
     raise ArgumentError, "raised in step" if @mode == :raise
     [:returned, tag]
@@ -31,6 +33,15 @@ class CatchHomeStepper
   end
 end
 
+tag = Object.new
+p CextCatch.run_tag(tag, CatchStepper.new(:ruby))
+p CextCatch.run_tag(tag, CatchStepper.new(:native))
+p catch("text") { |t| CextCatch.jump(t, 5) }
+begin
+  catch(+"text") { CextCatch.jump("text".dup, 6) }
+rescue UncaughtThrowError => e
+  p [e.tag, e.value]
+end
 p CextCatch.run(CatchStepper.new(:return))
 p CextCatch.run(CatchStepper.new(:throw))
 begin

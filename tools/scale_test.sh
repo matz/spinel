@@ -203,6 +203,13 @@ fi
 # at 2 and 4 deep: with the argument under each arm of the send, the walks
 # met the innermost one once for each way to it, 585x.
 : "${NESTED_SENDS_LIMIT:=1.6}"
+# Calls of a class's own `map` nested in each other's blocks, on values that may
+# be the class or an Array (test/scale/class_value_blocks.sh), at 4 and 8 deep:
+# such a call is written for each of the two, its block with it, and calls in a
+# copied block go through one helper: 1.71x.
+: "${CLASS_VALUE_BLOCKS_LIMIT:=1.9}"
+# The same with a splat in each call (test/scale/class_value_splat_blocks.sh): 1.22x.
+: "${CLASS_VALUE_SPLAT_BLOCKS_LIMIT:=1.4}"
 # Open method histories (test/scale/cond_defs.sh), compiled to C at K=200 and
 # K=400: K define_methods under a run-time condition and K defs in one
 # iterator's block of one class, and K classes with one of each. Each history
@@ -1344,6 +1351,12 @@ add_job case_ratio dot_forwarders 200 400 "$DOT_FORWARDERS_LIMIT" \
 add_job case_ratio nested_sends 2 4 "$NESTED_SENDS_LIMIT" \
   "nested computed send work at 2x the depth is" \
   "the arms of a send shared an argument that is a send itself: see desugar_nested_sends"
+add_job case_ratio class_value_blocks 4 8 "$CLASS_VALUE_BLOCKS_LIMIT" \
+  "nested class value block work at 2x the depth is" \
+  "a copied block held calls that were copied again: see desugar_cls_value_blocks"
+add_job case_ratio class_value_splat_blocks 4 8 "$CLASS_VALUE_SPLAT_BLOCKS_LIMIT" \
+  "nested class value block work with splats at 2x the depth is" \
+  "a splatted call in a copied block has no helper: see csb_argc"
 add_job case_ratio cond_defs 200 400 "$COND_DEFS_LIMIT" \
   "open method history work at 2x the histories is" \
   "the open histories' entries or their cell writes grew superlinearly: see ver_named_one and ver_cells_write"

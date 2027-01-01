@@ -35,7 +35,12 @@ class Blog < Spinatra::Base
     "made post #{params["id"]} with #{params["title"]}"
   end
 
-  get("/old/:id") { redirect "/posts/#{params["id"]}" }
+  post("/notes") do
+    text = request.body.read
+    "a note of #{text.bytesize} bytes (#{request.content_type})"
+  end
+
+  get("/old/:id") { redirect "/posts/#{params[:id]}" }
 
   get("/admin/stats") { "#{POSTS.size} posts" }
 

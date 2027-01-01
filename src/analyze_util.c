@@ -3046,6 +3046,7 @@ int is_numeric_coerce_op(const char *op) {
 int numeric_coerce_boxed_op(Compiler *c, const char *op, TyKind rt, TyKind at) {
   static const char *const set[] = { "div", "divmod", "quo", "fdiv", NULL };
   if (at != TY_POLY || !op) return 0;
+  if (is_cmp_op(op)) return an_user_defines_method(c, "coerce") && an_user_defines_method(c, op);
   if (!str_in(op, set) && !(sp_streq(op, "pow") && (rt == TY_INT || rt == TY_BIGINT))) return 0;
   return an_user_defines_method(c, "coerce");
 }
@@ -8207,6 +8208,10 @@ static NtWalkAction hash_new_body_needs_frame_cb(const NodeTable *nt, int id, in
   if (is_hash_new_block(nt, id))
     return hash_new_block_is_proc(u->c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
   if (ty_k == NK_CallNode && a_proc_create_or_lifted(u->c, id)) return NT_WALK_STOP;
+  /* a yield runs the block of the method that made the hash, which only a proc can hold */
+  if (ty_k == NK_YieldNode) return NT_WALK_STOP;
+  /* (nor has the bare function the block that block_given? asks for) */
+  if (ty_k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str_is(nt, id, "name", "block_given?")) return NT_WALK_STOP;
   return NT_WALK_CONTINUE;
 }
 static int hash_new_body_needs_frame(Compiler *c, int id, const char *hp, const char *kp) {
@@ -11563,6 +11568,27 @@ const int *comp_parent_map(Compiler *c) {
 int comp_value_dropped(Compiler *c, int n) {
   VpUp up;
   return n >= 0 && n < c->nt->count && vp_climb(c->nt, comp_parent_map(c), n, VPS_NONE, &up) == VPU_DROPPED;
+}
+
+/* Is node n's value read for its truth alone: the test of an if, unless, while, until or ternary, an operand of !,
+   or an operand of && or || there (the left of && anywhere: where it is the answer, it is false or nil)? */
+int comp_value_tested(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || n >= nt->count) return 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode) {
+      int cnt = 0; nt_arr(nt, p, "body", &cnt);
+      if (cnt != 1 || par[p] < 0 || nt_kind(nt, par[p]) != NK_ParenthesesNode) return 0;
+    }
+    else if (nt_is_cond_kind(k) || nt_is_while_or_until_kind(k)) return nt_ref(nt, p, "predicate") == n;
+    else if (k == NK_CallNode)
+      return nt_ref(nt, p, "receiver") == n && sp_streq(nt_str(nt, p, "name"), "!") && !an_user_defines_method(c, "!");
+    else if (k == NK_AndNode && nt_ref(nt, p, "left") == n) return 1;
+    else if (k != NK_ParenthesesNode && k != NK_AndNode && k != NK_OrNode) return 0;
+  }
+  return 0;
 }
 
 
@@ -16270,6 +16296,83 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
     }
   if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
   return 1;
+}
+
+struct CgMemoEnt { char *key; int tag; int val; CgMemoEnt *next; };
+#define CG_MEMO_BUCKETS 1024
+static unsigned cg_memo_hash(const char *s, int tag) {
+  return sp_strhash(s) ^ ((unsigned)tag * 2654435761u);
+}
+int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
+  if (m->tab && m->touches && m->nt == c->nt && m->nscopes == c->nscopes && c->nt->count > m->count) {
+    int hit = 0;
+    for (int id = m->count; id < c->nt->count && !hit; id++) hit = m->touches(c, id);
+    if (!hit) m->count = c->nt->count;
+  }
+  if (m->tab && (m->nt != c->nt || m->count != c->nt->count || m->nscopes != c->nscopes)) {
+    for (int b = 0; b < CG_MEMO_BUCKETS; b++)
+      for (CgMemoEnt *e = m->tab[b]; e; ) { CgMemoEnt *nx = e->next; free(e->key); free(e); e = nx; }
+    free(m->tab); m->tab = NULL;
+  }
+  if (!m->tab) {
+    m->tab = sp_xcalloc(CG_MEMO_BUCKETS, sizeof *m->tab);
+    m->nt = c->nt; m->count = c->nt->count; m->nscopes = c->nscopes;
+  }
+  for (CgMemoEnt *e = m->tab[cg_memo_hash(key, tag) % CG_MEMO_BUCKETS]; e; e = e->next)
+    if (e->tag == tag && sp_streq(e->key, key)) { *val = e->val; return 1; }
+  return 0;
+}
+void cg_memo_put(CgMemo *m, const char *key, int tag, int val) {
+  if (!m->tab) return;
+  CgMemoEnt *e = sp_xmalloc(sizeof *e);
+  e->key = sp_xstrdup(key); e->tag = tag; e->val = val;
+  unsigned b = cg_memo_hash(key, tag) % CG_MEMO_BUCKETS;
+  e->next = m->tab[b]; m->tab[b] = e;
+}
+
+static int re_lit_write_node(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  return k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_LocalVariableWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode;
+}
+int re_lit_node(Compiler *c, int nid) {
+  if (nid < 0) return -1;
+  const NodeTable *nt = c->nt;
+  NodeKind ty_k = nt_kind(nt, nid);
+  if (ty_k == NK_NONE) return -1;
+  if (ty_k == NK_RegularExpressionNode) return nid;
+  int want_const = nt_kind_is_constant(ty_k);
+  int want_local = ty_k == NK_LocalVariableReadNode && repr_as_ty(c, nid) == TY_REGEX;
+  if (!want_const && !want_local) return -1;
+  const char *nm = want_const ? const_key_at(c, nid) : nt_str(nt, nid, "name");
+  if (!nm) return -1;
+  static CgMemo memo = { .touches = re_lit_write_node };
+  Scope *sc = want_local ? comp_scope_of(c, nid) : NULL;
+  int tag = want_const ? 1 : sc ? 2 + (int)(sc - c->scopes) : 0;
+  int got;
+  if (cg_memo_get(c, &memo, nm, tag, &got)) return got;
+  int found = -1;
+  if (want_local) found = an_regex_local_lit(c, nid);
+  for (int w = 0, at = -1, nk = 0; want_const && w < 2; w++) {
+    const int *ks = nt_nodes_of_kind(nt, w ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, &nk);
+    for (int i = 0; i < nk; i++) {
+      int k = ks[i];
+      if (at >= 0 && k > at) break;
+      const char *kn = const_key_at(c, k);
+      if (!kn || !sp_streq(kn, nm)) continue;
+      int v = nt_ref(nt, k, "value");
+      const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+      if (vn && is_freeze_name(vn)) v = nt_ref(nt, v, "receiver");
+      if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) { found = v; at = k; break; }
+    }
+  }
+  cg_memo_put(&memo, nm, tag, found);
+  return found;
+}
+const char *re_lit_src(Compiler *c, int nid) {
+  nid = re_lit_node(c, nid);
+  return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
 }
 
 int an_local_block(NodeTable *nt, int id) {

@@ -4894,9 +4894,9 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   else if (ty_k == NK_CallNode) {
     if (walk_scope_call(c, id, &w, proc, &child, &child_class)) return 0;
   }
-  /* (`made = field :a`: the macro's statements run ahead of the write, which takes the value it answers) */
-  else if (ty_k == NK_LocalVariableWriteNode && w.slot && class_id >= 0 && !dead && nt_kind(c->nt, nt_ref(c->nt, id, "value")) == NK_CallNode) {
-    int v = nt_ref(c->nt, id, "value");
+  /* (`made = field :a`, `NAMES = fields(:a, :b)`: the macro's statements run ahead of the statement, which takes the value it answers) */
+  int v = w.slot && class_id >= 0 && !dead ? ct_value_call(c->nt, id) : -1;
+  if (v >= 0) {
     c->nscope[v] = scope_idx;
     int first = ct_macro_form(c, v, w.pos.list, w.slot - 1);
     if (first >= 0) { walk_scope_in(c, first, w); return 0; }

@@ -2760,6 +2760,7 @@ void psb_no_drop(void);          /* psb_may_be_symbol_kept's answers kept throug
 int psb_no_hold(Compiler *c);    /* and whether each still holds */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
+void cmr_opt_turn(Compiler *c, int opt);
 void cmr_opt_drop_typed(Compiler *c);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);
@@ -2818,6 +2819,19 @@ void comp_stamp_scope_from(Compiler *c, int base, int ref_id);
 void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody);
 void comp_stamp_nodes_from(Compiler *c, int base, int ref_id);
 void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_new) */
+/* A call named CLS_SIDE_PFX "map" asks for the class method `map` alone (desugar_cls_value_blocks): the lookups of class
+   methods read it as `map`, those of instance methods find none, and no builtin's emitter knows the name. */
+#define CLS_SIDE_PFX "__cls#"
+/* The class method's name such a call asks for, or NULL for any other name. */
+static inline const char *cls_side_name(const char *name) {
+  return name && name[0] == '_' && name[1] == '_' && !strncmp(name, CLS_SIDE_PFX, sizeof CLS_SIDE_PFX - 1)
+           ? name + sizeof CLS_SIDE_PFX - 1 : NULL;
+}
+/* A call's name as the program knows it: such a call's method name, any other as it is. */
+static inline const char *cls_side_plain(const char *name) {
+  const char *side = cls_side_name(name);
+  return side ? side : name;
+}
 const char *comp_node_tag(Compiler *c, int id);
 void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes share a tag */
 void comp_name_locals(Compiler *c, int from);
@@ -2962,6 +2976,7 @@ int comp_lwrite_next(const Compiler *c, int w);
 /* Is node n a statement the next statement follows (through parentheses),
    so its value is dropped? (analyze_util.c, on vp_climb) */
 int comp_value_dropped(Compiler *c, int n);
+int comp_value_tested(Compiler *c, int n);   /* read for its truth alone */
 int comp_kind_first(Compiler *c, int kind);
 int comp_kind_next(const Compiler *c, int id);
 /* Does a bare-form gets or readline read ARGF's next line (compiler.c, bare_gets_scan)? kernel_self: the call's self
@@ -3008,6 +3023,8 @@ int    comp_cbody_call_mi(Compiler *c, int call_node, const char *name);
    constant's class method -- rather than through a top-level def? srt is
    recv's type. */
 int    send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name);
+int    send_block_top_def(Compiler *c, int id);   /* the top-level def a send with a block reaches, or -1 (analyze_desugar.c) */
+int    def_reads_own_self(const NodeTable *nt, int def);   /* (analyze_desugar.c) */
 /* What a dispatch of `name` over cid's subtree answers: r (the base method
    base_mi's answer) unified with the return of every other implementation a
    class in the subtree runs -- its chain's, so a module a subclass includes
@@ -4154,6 +4171,9 @@ int collect_mode(void);
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n);
 /* ...the same of the scopes whose own name (Scope.name) is name */
 int *comp_scopes_named(Compiler *c, const char *name, int *n);
+/* Does a scope (other than the program's scope 0) whose own name is name answer answers(c, s)? Read from the
+   scopes entered by name (smx), for an asker that walked every scope of the program on each call. */
+int comp_any_scope_named(Compiler *c, const char *name, int (*answers)(const Compiler *, int));
 /* Has scope mi's method another body a call bound to it can reach: a scope other than mi (and the program's
    scope 0) of its name and side on its class, or on a class that descends from it (is_descendant)? Read from
    the scopes filed by name (smx), and by name and class where no class inherits from mi's. */
@@ -4524,6 +4544,7 @@ int class_is_exc_reopen(Compiler *c, int ci);
 int any_exc_reopen(Compiler *c);
 const int *comp_exc_reopenings(Compiler *c, int *n);
 int comp_class_is_module(Compiler *c, const ClassInfo *ci);
+int comp_class_root(Compiler *c, int cid);
 int scope_is_initialize(const Scope *s);
 
 #if defined(SP_TY_GUARD) && !defined(SP_NODE_FACT_OWNER)

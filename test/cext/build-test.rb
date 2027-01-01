@@ -168,6 +168,23 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('native_setup') && error.message.include?('not allowed during Init')
   end
+# an operator ID only the threaded variant writes keeps its flag
+File.write(source, <<~C)
+  #include <ruby.h>
+  static VALUE add(VALUE self, VALUE a, VALUE b) {
+  #ifdef SP_THREADS
+    return rb_funcall(a, '+', 1, b);
+  #else
+    return Qnil;
+  #endif
+  }
+  void Init_sample(void) {
+    VALUE m = rb_define_module("BuildSample");
+    rb_define_module_function(m, "add", add, 2);
+  }
+C
+operator = CextBuild.build(recipe, cache: cache)
+raise 'threaded operator ID lost' unless File.read(File.join(operator.fetch('directory'), 'declarations.rb')).include?('__cext_operator_ids()')
   File.write(source, <<~C)
     #include <ruby.h>
     void Init_sample(void) {

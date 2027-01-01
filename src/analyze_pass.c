@@ -5353,6 +5353,23 @@ static int widen_general_ivar_params(Compiler *c) {
         ty_is_ptr_array(t) || param_from_rbs_caller(c, ws, nt_str(nt, wv, "name"), 0)) continue;
     changed |= widen_arg_array(c, wv);
   }
+  /* (`o.instance_variable_set(:@c, a)`: a is the Array the ivar holds) */
+  for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0, r = nt_ref(nt, id, "receiver"), cls = -1, side = IVS_INST;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *ivn = an == 2 ? an_literal_name(nt, av[0]) : NULL;
+    if (!ivn || ivn[0] != '@' || nt_kind(nt, av[1]) == NK_SplatNode) continue;
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) side = holder_ivar_side(c, id, &cls);
+    else if (ty_is_object(infer_type(c, r))) cls = ty_object_class(infer_type(c, r));
+    if (cls < 0 || side != IVS_INST || cplan_user(c, id).mi >= 0) continue;
+    int iv = -1;
+    for (int k = cls; k >= 0 && iv < 0; k = c->classes[k].parent) { cls = k; iv = comp_ivar_index(&c->classes[k], ivn); }
+    TyKind t = infer_type(c, av[1]);
+    Scope *ws = comp_scope_of(c, av[1]);
+    if (iv < 0 || !ws || c->classes[cls].ivar_types[iv] != TY_POLY_ARRAY || !ty_is_array(t) || t == TY_POLY_ARRAY || ty_is_ptr_array(t) ||
+        (nt_kind(nt, av[1]) == NK_LocalVariableReadNode && param_from_rbs_caller(c, ws, nt_str(nt, av[1], "name"), 0))) continue;
+    changed |= widen_arg_array(c, av[1]);
+  }
   return changed;
 }
 

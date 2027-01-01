@@ -45242,6 +45242,9 @@ static void an_phase_value_types(Compiler *c) {
   an_presence_supers(c);
   for (int k = 0; c->pres.removes_unbounded && k < c->nclasses; k++)
     if (c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
+  /* a listing of a box no class bounds may list an object whose names a computed instance_variable_set adds to */
+  for (int k = 0; c->pres.list_any && k < c->nclasses; k++)
+    if (c->classes[k].computed_ivar_set && c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
   ivar_order_forget(c);
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);

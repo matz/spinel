@@ -3465,6 +3465,7 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
 int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
   static const struct { const char *name; int lo, hi; } tab[] = {
     { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { "loop", 0, 0 }, { "catch", 0, 1 },
+    { "select", 1, 4 },
     { NULL, 0, 0 }
   };
   for (int i = 0; tab[i].name; i++)
@@ -3926,7 +3927,7 @@ static const LowerRow lower_rows[] = {
     "__enumw_uniq", "builtins/enumerator" },
   { LR_ENUM_WALK, "sort_by", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_sort_by", "builtins/enumerator" },
-  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS | LR_NO_SPLAT, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
     "__enumw_zip0", "builtins/enumerator" },
@@ -3934,6 +3935,15 @@ static const LowerRow lower_rows[] = {
     "__enumw_zip0_any", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
     "__enumw_zip0_safe", "builtins/enumerator" },
+  /* (zip(*a) { }: a may be empty, or hold the one argument a breaking block's walk takes) */
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS, 0, 0, 0,
+    "__enumw_zip0", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS, 0, 0, 0,
+    "__enumw_zip0_any", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS, 0, 0, 0,
+    "__enumw_zip0_safe", "builtins/enumerator" },
+  { LR_ZIP_SPLAT, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, -1, LR_BLOCK_LITERAL | LR_SPLATS | LR_BREAKS, 0, 0, 0,
+    "__enumw_zip1", "builtins/enumerator" },
   /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
      CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
   { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,
@@ -4759,52 +4769,5 @@ int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
   return 0;
 }
 
-/* The constants CRuby 4.0 holds under a builtin class or module (`constants(false)`, recursively, with etc,
-   stringio, strscan, socket, io/console, fcntl and digest required, Linux's File::Constants and GMP_VERSION), in byte order;
-   Errno's and the encodings' which encoding_const_name has are left out, and the platform families are matched by their prefix below */
-static const char *const cruby_scoped_consts[] = {
-  "AFTER_OUTPUT", "ALT_SEPARATOR", "APPEND", "AbstractSyntaxTree", "AccessError", "AllocationError", "AncillaryData",
-  "ArithmeticSequence", "BIG5_HKSCS_2008", "BIG_ENDIAN", "BINARY", "Backtrace", "Base", "BasicObject",
-  "Big5_HKSCS_2008", "Box", "Buffer", "COPYRIGHT", "CREAT", "CRLF_NEWLINE_DECORATOR", "CR_NEWLINE_DECORATOR", "Chain",
-  "Class", "ClosedError", "CompatibilityError", "ConditionVariable", "ConsoleMode", "Constants", "Converter",
-  "ConverterNotFoundError", "CoreSet", "CsWindows31J", "DEFAULT_PARAMS", "DEFAULT_SIZE", "DESCRIPTION", "DIG", "DIRECT",
-  "DSYNC", "Default", "DomainError", "E", "EAGAINWaitReadable", "EAGAINWaitWritable", "EINPROGRESSWaitReadable",
-  "EINPROGRESSWaitWritable", "ENGINE", "ENGINE_VERSION", "EPSILON", "EWOULDBLOCKWaitReadable",
-  "EWOULDBLOCKWaitWritable", "EXCL", "EXTENDED", "EXTERNAL", "Entry", "Error", "EucCN", "EucJP", "EucJP_ms", "EucKR",
-  "EucTW", "FIXEDENCODING", "FNM_CASEFOLD", "FNM_DOTMATCH", "FNM_EXTGLOB", "FNM_NOESCAPE", "FNM_PATHNAME",
-  "FNM_SHORTNAME", "FNM_SYSCASE", "Formatter", "GID", "GMP_VERSION", "Generator", "Group", "HOST_ENDIAN", "I",
-  "IFNAMSIZ", "IF_NAMESIZE", "IGNORECASE", "INET6_ADDRSTRLEN", "INET_ADDRSTRLEN", "INFINITY", "INSTRUCTION_NAMES",
-  "INTERNAL", "INTERNAL_CONSTANTS", "INVALID_MASK", "INVALID_REPLACE", "Id", "Ifaddr", "Instance",
-  "InstructionSequence", "InvalidByteSequenceError", "InvalidatedError", "IsolationError", "LF_NEWLINE_DECORATOR",
-  "LITTLE_ENDIAN", "LOCAL_PEERCRED", "LOCKED", "Lazy", "Loader", "Location", "LockedError", "MAJOR_VERSION", "MANT_DIG",
-  "MAPPED", "MAX", "MAX_10_EXP", "MAX_EXP", "MAX_LENGTH", "MCAST_BLOCK_SOURCE", "MCAST_EXCLUDE", "MCAST_INCLUDE",
-  "MCAST_JOIN_GROUP", "MCAST_JOIN_SOURCE_GROUP", "MCAST_LEAVE_GROUP", "MCAST_LEAVE_SOURCE_GROUP",
-  "MCAST_UNBLOCK_SOURCE", "MIN", "MINOR_VERSION", "MIN_10_EXP", "MIN_EXP", "MULTILINE", "MacCentEuro", "MacCroatian",
-  "MacCyrillic", "MacGreek", "MacIceland", "MacRoman", "MacRomania", "MacThai", "MacTurkish", "MacUkraine", "MaskError",
-  "MovedError", "MovedObject", "Mutex", "NAN", "NETWORK_ENDIAN", "NOATIME", "NOCTTY", "NOENCODING", "NOFOLLOW",
-  "NONBLOCK", "NULL", "Node", "OPTS", "Option", "PAGE_SIZE", "PARTIAL_INPUT", "PATCHLEVEL", "PATH_SEPARATOR", "PI",
-  "PLATFORM", "PRIORITY", "PRIVATE", "Passwd", "Port", "Producer", "Product", "Profiler", "Queue", "RADIX", "RDONLY",
-  "RDWR", "READABLE", "READONLY", "RELEASE_DATE", "REQUIRE_MUTEX", "REVISION", "RSYNC", "RemoteError",
-  "ResolutionError", "SEPARATOR", "SEPARATOR_PAT", "SHARED", "SHARE_DELETE", "SOMAXCONN", "SYNC", "Separator",
-  "SizedQueue", "Stat", "Stateless_ISO_2022_JP", "Stateless_ISO_2022_JP_KDDI", "Status", "Sys", "TMPFILE", "TRUNC",
-  "TimeoutError", "Tms", "UDPSource", "UID", "UNDEF_HEX_CHARREF", "UNDEF_MASK", "UNDEF_REPLACE", "UNICODE_VERSION",
-  "UNIVERSAL_NEWLINE_DECORATOR", "UndefinedConversionError", "UnsafeError", "VERSION", "Version", "WNOHANG", "WRITABLE",
-  "WRONLY", "WUNTRACED", "WaitReadable", "WaitWritable", "Waiter", "WeakKeyMap", "WeakMap",
-  "XML_ATTR_CONTENT_DECORATOR", "XML_ATTR_QUOTE_DECORATOR", "XML_TEXT_DECORATOR", "YJIT", "Yielder", "ZJIT",
-};
-int is_cruby_scoped_const(const char *nm) {
-  static const char *const families[] = { "AF", "PF", "SO", "SOL", "IP", "IPV6", "IPPROTO", "IPPORT", "TCP", "UDP",
-    "MSG", "SOCK", "SCM", "INADDR", "IN6ADDR", "SHUT", "AI", "NI", "EAI", "IFF", "LOCK", "SEEK", "O", "F", "FD",
-    "CLOCK", "RLIMIT", "RLIM", "PRIO", "SC", "PC", "CS", "LOG", NULL };
-  const char *us = strchr(nm, '_');
-  for (int i = 0; us && families[i]; i++)
-    if (strlen(families[i]) == (size_t)(us - nm) && !strncmp(nm, families[i], (size_t)(us - nm))) return 1;
-  int lo = 0, hi = (int)(sizeof cruby_scoped_consts / sizeof *cruby_scoped_consts) - 1;
-  while (lo <= hi) {
-    int mid = (lo + hi) / 2, d = strcmp(nm, cruby_scoped_consts[mid]);
-    if (!d) return 1;
-    if (d < 0) hi = mid - 1;
-    else lo = mid + 1;
-  }
-  return 0;
-}
+#include "../lib/sp_cruby_consts.h"
+int is_cruby_scoped_const(const char *nm) { return sp_cruby_scoped_const_p(nm); }

@@ -1,0 +1,9 @@
+[1, 2, true, [:s, :t], false]
+["private method 's' called for an instance of K", 2, false, [:t], false]
+["private method 's' called for an instance of K", 2, false, [:t], false]
+[1, "private method 't' called for an instance of K", true, [:s], true]
+["protected method 's' called for an instance of K", "private method 't' called for an instance of K", false, [], true]
+["private method 's' called for an instance of K", "private method 't' called for an instance of K", false, [], true]
+[1, "private method 't' called for an instance of K", true, [:s], true]
+"private method 's' called for an instance of L"
+1

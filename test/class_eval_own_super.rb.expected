@@ -1,0 +1,17 @@
+7
+8
+"private method 'baz' called for an instance of K"
+[[:ce, 0], [:ce, 0]]
+"wrong number of arguments (given 2, expected 0)"
+K
+1
+:none
+5
+[M2, 2]
+1
+[:got, "E"]
+true
+:b
+[:a, :b]
+:a
+[:a, :a, :b]

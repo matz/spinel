@@ -1,0 +1,45 @@
+join: undefined method 'join' for an instance of Bag
+index: undefined method 'index' for an instance of Bag
+block: undefined method 'index' for an instance of Bag
+reverse: undefined method 'reverse' for an instance of Bag
+own: undefined method 'join' for an instance of Bag
+self: undefined method 'index' for an instance of Bag
+safe: undefined method 'join' for an instance of Bag
+send: undefined method 'join' for an instance of Bag
+sym: undefined method 'reverse' for an instance of Bag
+[:sorted, "a-b"]
+[:sorted, ["b", "a"]]
+[:find, 1]
+[:walk, "ab"]
+join: undefined method 'join' for an instance of Bag
+index: undefined method 'index' for an instance of Bag
+block: undefined method 'index' for an instance of Bag
+reverse: undefined method 'reverse' for an instance of Bag
+[:map, [4, 2]]
+false
+false
+false
+[:join, "own3,1"]
+[:index, 1]
+[:block, 1]
+[:reverse, [1, 3]]
+[:map, [4, 2]]
+true
+true
+true
+[:join, "3,1"]
+[:index, 1]
+[:block, 1]
+[:reverse, [1, 3]]
+[:map, [4, 2]]
+true
+true
+true
+join: undefined method 'join' for an instance of Plain
+index: undefined method 'index' for an instance of Plain
+block: undefined method 'index' for an instance of Plain
+reverse: undefined method 'reverse' for an instance of Plain
+map: undefined method 'map' for an instance of Plain
+false
+false
+false

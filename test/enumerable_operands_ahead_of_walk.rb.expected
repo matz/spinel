@@ -1,0 +1,158 @@
+receiver
+argument
+walk
+1
+receiver
+argument
+walk
+[1]
+receiver
+argument
+walk
+[2]
+receiver
+argument
+walk
+[2]
+receiver
+argument
+walk
+4
+receiver
+argument
+callable
+walk
+7
+receiver
+argument
+walk
+4
+receiver
+argument
+operator
+walk
+4
+receiver
+argument
+walk
+[[1, 7], [2, 8]]
+receiver
+argument
+argument
+walk
+[[1, 7, 7], [2, 8, 8]]
+receiver
+argument
+walk
+[1, 2]
+receiver
+argument
+walk
+[2, 3]
+receiver
+argument
+walk
+[]
+receiver
+argument
+walk
+[1, 2, 7, 8]
+receiver
+argument
+walk
+[[1], [2]]
+receiver
+callable
+walk
+[2, 4]
+receiver
+callable
+walk
+[2, 4]
+receiver
+callable
+walk
+[1, 2]
+receiver
+callable
+walk
+{2 => [1], 4 => [2]}
+receiver
+callable
+walk
+[1, 2]
+receiver
+argument
+walk
+4
+receiver
+argument
+walk
+10
+receiver
+walk
+[3, 6]
+receiver
+argument
+walk
+argument
+[2]
+[5]
+receiver
+argument
+walk
+4
+nil
+2
+11
+12
+21
+2
+11
+receiver
+to_proc
+walk
+[3, 6]
+arg
+each
+8
+each
+[1, 2]
+arg
+each
+[1, 2]
+arg
+each
+11
+each
+[2, 3, 4]
+arg 1
+each
+[2, 3]
+each
+[2, 3]
+arg 3
+each
+true
+arg 4
+each
+[[1, 4], [2, 5], [3, 6]]
+arg 5
+each
+11
+arg 2
+each
+[1, 2]
+arg 7
+each
+13
+arg 1
+each
+[4, 6]
+arg 1
+each
+1
+2
+3
+1
+2

@@ -778,6 +778,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   env = ENV_OF_RUN.merge("GEM_HOME" => away, "GEM_PATH" => away)
   out, err, st = Open3.capture3(env, binary, "Ruby", expr, chdir: away)
   checks << ["compile: gem ignores host specifications", st.success? && out == "hello, Ruby\nmissing\n" && err.empty?, out + err]
+  expr = 'Ractor[:answer] = 42; Ractor.main[:answer]'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: the main Ractor shares locals", st.success? && out == "hello, Ruby\n42\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)
@@ -868,7 +871,16 @@ def section_compile_gems(checks, root, _prefix, _sources)
   out, err, st = Open3.capture3(env.merge("BUNDLE_GEMFILE" => "/nope/Gemfile"), "./bundled_rb_interp", chdir: dir) if st.success?
   checks << ["gems: bundler/setup.rb in a binary with the interpreter runs and deduplicates",
              st.success? && out == "true\nfalse\n#{want}" && err.empty?, out.to_s + err]
-  FileUtils.rm_f(%w[bin/bundled_rb.rb bundled_rb bin/bundled_rb_interp.rb bundled_rb_interp].map { |f| File.join(dir, f) })
+  # and Bundler.require in such a binary raises NoMethodError too
+  File.write(File.join(dir, "bin/bundled_req_interp.rb"),
+             "require \"bundler/setup\"\nrequire \"datagem\"\nbegin\n  Bundler.require\nrescue NoMethodError => e\n  p e.name\nend\n")
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/bundled_req_interp.rb", "-o", "bundled_req_interp", chdir: dir)
+  interpreted = err.include?("with the interpreter in ")
+  out, err, st = Open3.capture3(env, "./bundled_req_interp", chdir: dir) if st.success?
+  checks << ["gems: Bundler.require in a binary with the interpreter raises NoMethodError",
+             interpreted && st.success? && out == ":require\n", out.to_s + err]
+  FileUtils.rm_f(%w[bin/bundled_rb.rb bundled_rb bin/bundled_rb_interp.rb bundled_rb_interp
+                    bin/bundled_req_interp.rb bundled_req_interp].map { |f| File.join(dir, f) })
   # Fluxpinel's bundler/setup stub comes before an installed bundler gem
   fake_bundler = File.join(home, "gems", "bundler-9.9.9", "lib", "bundler")
   FileUtils.mkdir_p(fake_bundler)
@@ -1207,6 +1219,9 @@ def section_select(checks, root, _prefix, _sources)
                                 File.join(dir, "mixin"), chdir: dir)
   checks << ["select: the binary with the include gives that output with the stress of the collector",
              st.success? && out == want_mixin && err.empty?, out + err]
+  out, err, st = run(File.join(dir, "mixin"), "mixin_hide.rb", dir: dir)
+  checks << ["select: a prepend that hides a compiled method is an error",
+             !st.success? && out.empty? && err.include?("cannot redefine Page#title: Page is compiled"), out + err]
   # An include or a prepend that the rule leaves: the compiled part
   # would not see the module, so the interpreter runs all of the program.
   kit = "module Kit\n  def kit = 1\nend\n"
@@ -1600,7 +1615,7 @@ def section_redefine(checks, root, _prefix, _sources)
   _, err, st = run(XPIN, "compile", "--select", "bin/acc.rb", "-o", "acc", dir: dir)
   checks << ["redefine: compile --select makes the binary", st.success?, err]
   acc = File.join(dir, "acc")
-  ["lib/acc.rb", "plugins/fresh.rb", "plugins/sort.rb"].each do |file|
+  ["lib/acc.rb", "plugins/fresh.rb", "plugins/sort.rb", "plugins/helpers_fresh.rb", "plugins/set_fresh.rb"].each do |file|
     want, = Open3.capture2("ruby", "bin/acc.rb", file, chdir: dir)
     out, err, st = run(acc, file, dir: dir)
     checks << ["redefine: #{file} runs as under CRuby", st.success? && out == want && err.empty?, out + err]
@@ -1612,6 +1627,14 @@ def section_redefine(checks, root, _prefix, _sources)
                err.include?("cannot redefine Acc##{name}: Acc is compiled, and compiled code keeps the old method"), out + err]
   end
   { "top" => "Object#label: it", "top_object" => "Object#label: it", "top_class" => "Acc#label: Acc" }.each do |file, what|
+    out, err, st = run(acc, "plugins/#{file}.rb", dir: dir)
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine #{what} is compiled, and compiled code keeps the old method"), out + err]
+  end
+  # an include, a prepend or a define_method of the program, of a module
+  # or a name that the script gives
+  { "helpers" => "Low#twice: Low", "helpers_nested" => "Low#n: Low", "helpers_compiled" => "Low#twice: Low",
+    "front" => "Acc#twice: Acc", "set" => "Acc.kind: Acc", "field" => "Low#n: Low" }.each do |file, what|
     out, err, st = run(acc, "plugins/#{file}.rb", dir: dir)
     checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
                err.include?("cannot redefine #{what} is compiled, and compiled code keeps the old method"), out + err]

@@ -488,8 +488,9 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return 1;
   }
   if (argc >= 1 && FX_IS("values_at")) { *out = sp_poly_values_at_n(r, argc, argv); return 1; }
-  /* zip(*others): a Range or an Enumerator operand gives its first
-     members, as many as the receiver has (it can be endless) */
+  /* zip(*others): a Range, an Enumerator or an object with an each of the
+     program gives its first members, as many as the receiver has (it can be
+     endless) */
   if (FX_IS("zip")) {
     sp_PolyArray *ops = fx_ary_args(argc, argv);
     SP_GC_ROOT(ops);
@@ -497,6 +498,15 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     for (sp_int i = 0; i < ops->len; i++) {
       sp_RbVal o = fx_to_ary_of(ops->data[i]);
       sp_PolyArray_set(ops, i, o);
+      if (fx_is_fx_object(o) || (!fx_is_array(o) && fx_find_hook(o, "each"))) {
+        if (n > 0 && (!fx_check_respond_to(o, "each") ||
+                      !sp_poly_truthy(fx_respond_to(o, sp_box_sym(sp_sym_intern("each")), sp_box_bool(0)))))
+          sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(o)));
+        w = fx_enum_first_n(o, n);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        sp_PolyArray_set(ops, i, sp_box_poly_array(w));
+        continue;
+      }
       if (!fx_is_range(o) && !(o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_ENUMERATOR && o.v.p)) continue;
       w = sp_PolyArray_new();
       FxSeq s;
@@ -611,10 +621,17 @@ static int fx_hook_has_to_ary(sp_RbVal v) {
 }
 
 static sp_RbVal fx_hook_to_a_u(sp_RbVal v) {
-  FxMethod *m = fx_hook_method(v, "to_a");
-  if (!m || !v.v.p) return sp_box_nil();
+  if (!v.v.p) return sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
-  return fx_invoke(m, v, 0, NULL);
+  FxMethod *m = fx_hook_method(v, "to_a");
+  if (m) return fx_invoke(m, v, 0, NULL);
+  if (!fx_is_a(v, fx_builtin("Enumerable")) || !fx_check_respond_to(v, "to_a") ||
+      !sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_a")), sp_box_bool(1))))
+    return sp_box_nil();
+  /* (a call by name finds no method of Enumerable on an object under BasicObject or String) */
+  sp_RbVal r;
+  if ((fx_basic_only(v, "to_a") || fx_is_string(v)) && fx_enum_core_of(v, "to_a", 0, NULL, NULL, &r, 1)) return r;
+  return fx_send(v, "to_a", 0, NULL);
 }
 
 static sp_RbVal fx_hook_to_a(sp_RbVal v) {

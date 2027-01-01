@@ -1,0 +1,74 @@
+4
+4
+4
+1
+1
+[1]
+{a: 1}
+{a: 1}
+[[[:a, 1], 1]]
+{true => [3], false => [1]}
+[3, 3, 1, 1]
+3
+2
+9
+-3
+3
+2
+9
+-3
+2
+-1
+8
+-2
+#<Enumerator: [3, 1]:group_by>
+#<Enumerator: bag:group_by>
+#<Enumerator: bag:flat_map>
+4
+4
+4
+1
+1
+[1]
+{a: 1}
+{a: 1}
+[[[:a, 1], 1]]
+{true => [3], false => [1]}
+[3, 3, 1, 1]
+3
+2
+9
+-3
+3
+2
+9
+-3
+2
+-1
+8
+-2
+#<Enumerator: [3, 1]:group_by>
+#<Enumerator: bag:group_by>
+#<Enumerator: bag:flat_map>
+:my_sum
+:my_sum
+:my_sum
+[:my_min_by, nil]
+[:my_min_by, nil]
+:my_each_entry
+[:my_each_slice, 2]
+[:my_zip, [[1]]]
+:my_group_by
+:my_flat_map
+[:my_min_by, nil]
+[:my_reduce, []]
+[:my_reduce, [5, :+]]
+[:my_reduce, [1]]
+[:my_min_by, nil]
+[:my_reduce, []]
+[:my_reduce, [5, :+]]
+[:my_reduce, [1]]
+[:my_min_by, nil]
+[:my_reduce, []]
+[:my_reduce, [5, :+]]
+[:my_reduce, [1]]

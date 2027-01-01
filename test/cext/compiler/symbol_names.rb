@@ -12,6 +12,9 @@ require_relative 'symbol_names'
   rescue FrozenError
     puts "frozen"
   end
+  text = CextSymbolNames.text(symbol)
+  text << "!"
+  p [text.bytes, CextSymbolNames.text(symbol).bytes, text.frozen?]
   copy = name.dup
   copy << "!"
   p [copy.bytes, CextSymbolNames.name_of(symbol).bytes]

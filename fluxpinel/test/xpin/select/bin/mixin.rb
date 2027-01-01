@@ -24,4 +24,4 @@ class Page < Base
 end
 
 Page.helpers(Format)
-load File.join(__dir__, "../plugins/mixin.rb")
+load File.join(__dir__, "../plugins", ARGV.fetch(0, "mixin.rb"))

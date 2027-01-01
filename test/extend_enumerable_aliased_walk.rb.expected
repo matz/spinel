@@ -1,0 +1,12 @@
+[:mine, 1]
+:custom
+[:mine, 4]
+:custom
+[:cons, 1, 0]
+K
+[:cons, 4, 5]
+K
+[:cons, 1, 2]
+K
+1
+Answer

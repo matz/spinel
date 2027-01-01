@@ -67,7 +67,7 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
       static const char *const walks[] = {
         "sum", "count", "inject", "reduce", "any?", "all?", "none?", "one?", "to_h", "uniq", "min", "max", "minmax",
         "minmax_by", "sort", "take_while", "drop_while", "find_index", "chunk_while", "slice_when", "reverse_each",
-        "each_slice", "each_cons", "zip", "cycle", NULL };
+        "each_slice", "each_cons", "each_entry", "zip", "cycle", NULL };
       if (cn && in && poly_blockless_enum_name(in) && str_in(cn, walks)) return 0;
       /* an endless `cycle` is no chain emitter's: its map, select,
          take_while and the rest ask the Enumerator, which they walk a step
@@ -1150,10 +1150,14 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
             it = TY_POLY;
         }
-        /* (an Array or Hash seed compared: `inject([1]) { |a, b| a == b }`) */
-        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it)) &&
-                 block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1])) == TY_BOOL)
-          it = TY_POLY;
+        /* (an Array or Hash seed beside a value of another kind: `inject([1]) { |a, b| a == b }`; asked once the
+           accumulator is typed, as `a << x` reads as an Integer's shift before) */
+        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it))) {
+          const char *an = block_param_name(c, rblk, 0);
+          const LocalVar *av = an ? scope_local(comp_scope_of(c, rblk), an) : NULL;
+          TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
+          if (bt == TY_BOOL || ((!av || av->type != TY_UNKNOWN) && fold_value_leaves_container(it, bt))) it = TY_POLY;
+        }
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the
            seed's typed array slot, and the C compiler rejected the whole
@@ -1284,6 +1288,15 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
     }
   }
   { *out = ty_array_elem(rt); return 1; }
+}
+
+/* Infer the empty operand's kind before a method ending in a splice
+   settles on a void return. mark_empty_array_operands runs later. */
+static TyKind splice_value_type(Compiler *c, int v) {
+  TyKind t = infer_type(c, v);
+  if (t == TY_UNKNOWN && an_bare_empty_container(c, v) && an_empty_container_kind(c, v) == 1)
+    return TY_POLY_ARRAY;
+  return t;
 }
 
 int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
@@ -1559,11 +1572,11 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        infers TY_POLY; a typed receiver's emitter yields the raw RHS value. */
     if (sp_streq(name, "[]=") && argc == 2) {
       if (infer_type(c, argv[0]) == TY_RANGE || infer_type(c, argv[0]) == TY_FLOAT_RANGE)
-        { *out = rt == TY_POLY_ARRAY ? TY_POLY : infer_type(c, argv[1]); return 1; }
+        { *out = rt == TY_POLY_ARRAY ? TY_POLY : splice_value_type(c, argv[1]); return 1; }
       { *out = ty_array_elem(rt); return 1; }
     }
     if (sp_streq(name, "[]=") && argc == 3)
-      { *out = rt == TY_POLY_ARRAY ? TY_POLY : infer_type(c, argv[2]); return 1; }
+      { *out = rt == TY_POLY_ARRAY ? TY_POLY : splice_value_type(c, argv[2]); return 1; }
     /* assoc / rassoc given a number of arguments but one (an ArgumentError)
        on a poly array: the row states the call with one */
     if ((sp_streq(name, "assoc") || sp_streq(name, "rassoc")) && argc != 1 && rt == TY_POLY_ARRAY)
@@ -1990,7 +2003,11 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
       return 1;
     }
-    if (is_text_conversion(name)) { *out = TY_STRING; return 1; }
+    if (is_text_conversion(name)) {
+      /* (a reopened builtin exception's #inspect answers for a subclass, which may be no String) */
+      *out = is_inspect_name(name) && class_is_exc_subclass(c, cid) && exc_has_nonstring_inspect_override(c) ? TY_POLY : TY_STRING;
+      return 1;
+    }
   }
   return 0;
 }
@@ -2661,7 +2678,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
   if (!name) return 0;
-  if (sp_streq(name, "__to_h_subject") || sp_streq(name, "__to_h_key_subject") || sp_streq(name, "__to_h_blk")) {
+  if (sp_streq(name, "__to_h_subject") || sp_streq(name, "__to_h_key_subject") || sp_streq(name, "__to_h#blk")) {
     *out = TY_POLY;
     return 1;
   }

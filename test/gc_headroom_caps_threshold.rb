@@ -1,4 +1,4 @@
-# spinel: not-cruby -- GC.stat["threshold"] and ["bytes"] are Spinel's own counters; CRuby has neither
+# spinel: not-cruby -- GC.stat[:threshold] and [:bytes] are Spinel's own counters; CRuby has neither
 # After a collection the next threshold is twice the bytes that survived, so
 # a program holding a large live set lets as much garbage again pile up before
 # it collects: 600 MB of live data collects at 1.2 GB however little is
@@ -18,19 +18,19 @@ keep = []
 600.times { |i| keep << Array.new(4096, i * 1.0) }   # about 20 MB live
 GC.start
 st = GC.stat
-room = st["threshold"] - st["bytes"]
+room = st[:threshold] - st[:bytes]
 
 # Twice the survivors would leave about 20 MB of room; the cap leaves 1 MB.
-p st["bytes"] > 16 * 1024 * 1024
+p st[:bytes] > 16 * 1024 * 1024
 p room <= 1024 * 1024
 
 # Collection still happens against it, and the heap stays near the live set.
-c0 = GC.stat["cycle"]
+c0 = GC.stat[:cycle]
 3000.times do
   a = Array.new(8192, 1.0)
   a[0] = 2.0
 end
-p GC.stat["cycle"] > c0
-p GC.stat["bytes"] < st["bytes"] + 4 * 1024 * 1024
+p GC.stat[:cycle] > c0
+p GC.stat[:bytes] < st[:bytes] + 4 * 1024 * 1024
 
 p keep.length

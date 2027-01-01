@@ -3319,25 +3319,7 @@ static void ffi_arg_hold(Buf *call, size_t at, Buf *pre, int tb, int ai) {
    (repr_of sets as_ty from comp_ntype and nothing else): the type the
    write's emitter reads for the field it stores through, so the field
    named here is that one. */
-int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  int recv = nt_ref(nt, id, "receiver");
-  const char *attr = nt_str(nt, id, "name");
-  if ((k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) || recv < 0 || !attr || nt_ref(nt, id, "value") < 0) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  const char *ivn = NULL;
-  char wn[300];
-  if (!ty_is_object(rt) || (size_t)snprintf(wn, sizeof wn, "%s=", attr) >= sizeof wn) return 0;
-  int rc = ty_object_class(rt);
-  if (!call_attr_target(c, -1, rc, attr, 0, NULL) || !call_attr_target(c, -1, rc, attr, CT_WRITER, NULL))
-    return 0;
-  if (!comp_ignore_visibility(c, id) && (method_vis_for_caller(c, id, rc, attr) != SP_VIS_PUBLIC ||
-                                        method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
-    return 0;
-  ivn = ivar_name_of(attr);
-  return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
-}
+/* attr_orw_slot is defined in repr.c. */
 
 /* Does the subtree at n change local `name` in place (a mutator called on
    its read; not freeze)? */
@@ -4964,6 +4946,9 @@ static int emit_self_class_static_new(Compiler *c, int id, Buf *b, const NodeTab
   if (emit_ctor_yield_inline(c, id, cid, rtid, b) || emit_ctor_new_with_proc(c, id, cid, rtid, b) ||
       emit_ctor_site_alloc(c, id, cid, nt_ref(nt, id, "arguments"), rtid, b))
     return 1;
+  /* (a record's members take their arguments as the constant's `new` gives them: each in its member's form, one left
+     out nil) */
+  if (cp.is_struct && cp.table_initm < 0 && !rtid && emit_struct_new_call(c, id, cid, argc, argv, b)) return 1;
   if (cp.table_initm < 0 && cp.is_exc) { emit_exc_new_no_init(c, id, cid, argc, argv, b); return 1; }
   if (cp.table_initm < 0 && argc > 0 && !cp.is_struct && !cp.is_native) {
     if (c->classes[cid].nsub_root > 0 && ctor_args_selectable(c, argc, argv) &&
@@ -6830,9 +6815,11 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
   int rc = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
   return reopen_copy_cmethod(c, id, mm, name, 1) >= 0 && reopen_copy_cmethod(c, id, rc, name, 1) < 0;
 }
+int cls_value_raise_mm(const NodeTable *nt, int id, const char *name) {
+  return name && nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && is_method_missing_method(name) && nt_str(nt, id, "written_name");
+}
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
-  const char *wn = name && nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
-  return wn ? wn : name;
+  return cls_value_raise_mm(nt, id, name) ? nt_str(nt, id, "written_name") : cls_side_plain(name);
 }
 /* Keep the class and the arguments on the exception. Evaluate the
    receiver before the ordinary missing-call operand sequence. */
@@ -7463,8 +7450,9 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
     Buf builtin = {0};
     if (emit_runtime_builtin_const(c, owner, cn0, &builtin)) buf_printf(b, " || %s", builtin.p);
     free(builtin.p);
+    int tail[2] = { CG_TAIL_UNASKED, CG_TAIL_UNASKED };
     for (int k = 0; k < c->nclasses; k++) {
-      if (!const_seen_by_class(c, k, cn0)) continue;
+      if (!const_seen_by_class_tail(c, k, cn0, tail)) continue;
       ConstDefinedPresence cdp = const_defined_presence(c, k, cn0, 0);
       char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
       class_value_key(c, -1, tcn, key, sizeof key);
@@ -7871,9 +7859,10 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       snprintf(rcls9, sizeof rcls9, "_t%d", tk9);
       const char *wn9 = cls_value_raise_name(nt, id, name);
       Buf wl9 = {0};
-      if (wn9 != name && argc > 1 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
-        buf_printf(&wl9, "%d, (sp_RbVal[]){", argc - 1);
-        for (int i = 1; i < argc; i++) { if (i > 1) buf_puts(&wl9, ", "); emit_boxed(c, argv[i], &wl9); }
+      int wf9 = cls_value_raise_mm(nt, id, name);
+      if (wn9 != name && argc > wf9 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
+        buf_printf(&wl9, "%d, (sp_RbVal[]){", argc - wf9);
+        for (int i = wf9; i < argc; i++) { if (i > wf9) buf_puts(&wl9, ", "); emit_boxed(c, argv[i], &wl9); }
         buf_puts(&wl9, "}");
       }
       if (!strncmp(name, "__spinel_cdn_", 13)) buf_puts(&rraise9, "(void)0");
@@ -8487,13 +8476,43 @@ static int emit_bare_new_self_defaults(Compiler *c, int id, Scope *encl, int new
   return 1;
 }
 
+/* Can the block of the bare `new` id stand in each arm of the switch below? None, a literal one, whose arm alone
+   makes it, and a `&b` that reads a variable. */
+static int bare_new_block_repeats(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  if (nt_kind(nt, blk) != NK_BlockArgumentNode) return 1;
+  return nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_LocalVariableReadNode;
+}
+static int class_init_yields(Compiler *c, int k) {
+  int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
+  return ik >= 0 && c->scopes[ik].yields;
+}
+/* The arm of class k, whose initialize yields: its body inlined with the call's block, or its proc form. 0 where
+   neither can be written. */
+static int emit_bare_new_yield_arm(Compiler *c, int id, int k, int is_base, const char *skey, const char *scls,
+                                   const char *base_cn, Buf *b) {
+  Buf apre = {0}, acall = {0};
+  CgPre sv_pre = cg_pre_enter(&apre, 0);
+  int ok = emit_ctor_yield_inline(c, id, k, scls, &acall) || emit_ctor_new_with_proc(c, id, k, scls, &acall);
+  cg_pre_leave(sv_pre);
+  if (ok) {
+    if (!is_base) cm_fold_new_arm(id, k);
+    if (!is_base) buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, base_cn);
+    if (apre.p && apre.len) buf_printf(b, "({ %s%s; })", apre.p, acall.p);
+    else buf_puts(b, acall.p);
+    if (!is_base) buf_puts(b, " : ");
+  }
+  free(apre.p); free(acall.p);
+  return ok;
+}
 /* Bare `new` inside an inherited class method taking `_sp_cls`: switch over
    eligible subclasses (including Struct subclasses), staging impure arguments
    once ahead of the switch so every arm reads the same temps. */
 static int emit_bare_new_subclass_switch(Compiler *c, int id, const NodeTable *nt, Scope *encl,
                                          int new_cls, const CtorPlan *cp, int argc, const int *argv,
-                                         int pure_args, const char *skey, const char *scls, Buf *b) {
-  int nsub = 0, plain = pure_args || (nt_ref(nt, id, "block") < 0 && g_pre);
+                                         int pure_args, const char *skey, const char *scls, Buf *out) {
+  Buf arms = {0}, *b = &arms;
+  int nsub = 0, plain = pure_args || (bare_new_block_repeats(nt, id) && g_pre);
   for (int k = 0; plain && k < c->nclasses; k++) {
     if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
         !cplan_cmethod_may_run_on(c, encl, k)) continue;
@@ -8503,12 +8522,13 @@ static int emit_bare_new_subclass_switch(Compiler *c, int id, const NodeTable *n
     /* (a Struct subclass, Faraday's Options.new(:name) under Options,
        is built member-wise in its arm: struct_arm) */
     if (kc->is_struct && ik >= 0) { plain = 0; break; }
-    if ((ik >= 0 && c->scopes[ik].yields) || cplan_user_new(c, id, k) >= 0) { plain = 0; break; }
+    if (cplan_user_new(c, id, k) >= 0) { plain = 0; break; }
     nsub++;
   }
   if (!plain || nsub == 0) return 0;
   const char *base_cn = c->classes[new_cls].c_name;
-  int sv_argov = g_argov.n;
+  int sv_argov = g_argov.n, ok = 1;
+  size_t pre0 = g_pre ? g_pre->len : 0;
   if (!pure_args) emit_args_in_source_order(c, argv, argc, g_pre);
   buf_puts(b, "(");
   for (int k = 0; k < c->nclasses; k++) {
@@ -8517,9 +8537,9 @@ static int emit_bare_new_subclass_switch(Compiler *c, int id, const NodeTable *n
     if (c->classes[k].is_struct && cplan_cmethod_visible(c, id, k, "new")) {
       Buf apre = {0}, acall = {0};
       CgPre sv_pre = cg_pre_enter(&apre, 0);
-      int ok = emit_struct_new_call(c, id, k, argc, argv, &acall);
+      int sok = emit_struct_new_call(c, id, k, argc, argv, &acall);
       cg_pre_leave(sv_pre);
-      if (!ok) {
+      if (!sok) {
         free(apre.p); free(acall.p);
         unsupported_feature(c, id, "a Struct subclass's `new` in a class method its superclass defines");
       }
@@ -8531,12 +8551,24 @@ static int emit_bare_new_subclass_switch(Compiler *c, int id, const NodeTable *n
       buf_puts(b, " : ");
       continue;
     }
+    if (class_init_yields(c, k)) {
+      if (emit_bare_new_yield_arm(c, id, k, 0, skey, scls, base_cn, b)) continue;
+      ok = 0;
+      break;
+    }
     emit_bare_new_arm(c, id, k, NULL, 0, 0, 1, skey, scls, base_cn, argc, argv, b);
   }
-  emit_bare_new_arm(c, id, new_cls, cp, 1, 0, 1, skey, scls, base_cn, argc, argv, b);
+  if (ok && class_init_yields(c, new_cls)) ok = emit_bare_new_yield_arm(c, id, new_cls, 1, skey, scls, base_cn, b);
+  else if (ok) emit_bare_new_arm(c, id, new_cls, cp, 1, 0, 1, skey, scls, base_cn, argc, argv, b);
   buf_puts(b, ")");
+  if (ok) buf_puts(out, arms.p);
+  else {
+    cm_fold_new_arms_undo(id);
+    if (g_pre && g_pre->len > pre0) { g_pre->len = pre0; g_pre->p[pre0] = 0; }   /* (the caller writes the arguments) */
+  }
+  free(arms.p);
   view_unbind(sv_argov);
-  return 1;
+  return ok;
 }
 
 static void emit_bare_cmethod_new_body(Compiler *c, int id, const NodeTable *nt, Scope *encl,
@@ -8601,18 +8633,20 @@ static void emit_bare_cmethod_new_body(Compiler *c, int id, const NodeTable *nt,
   /* (self is a class that may be one below new_cls: no site, the
      table's initialize, cplan_hook_target) */
   int initm = cp.table_initm;
-  int pure_args = nt_ref(nt, id, "block") < 0;
+  int pure_args = bare_new_block_repeats(nt, id);
   for (int a = 0; pure_args && a < argc; a++)
     if (subtree_has_side_effect(c, argv[a])) pure_args = 0;
   int can_arms = !g_bare_new_arm && cmethod_takes_self_cls(c, encl) && !(encl->yields && g_cg.self.self);
   if ((cp.is_struct || (initm < 0 && cp.is_exc)) && can_arms &&
-      emit_bare_new_record_switch(c, id, nt, encl, new_cls, skey, scls, argc, argv, pure_args, b)) return;
+      emit_bare_new_record_switch(c, id, nt, encl, new_cls, skey, scls, argc, argv, pure_args && nt_ref(nt, id, "block") < 0, b)) return;
   /* an exception class with no `initialize` takes the first argument as
      its message, exactly as the receiver `Klass.new(msg)` path does */
   if (initm < 0 && cp.is_exc) { emit_exc_new_no_init(c, id, new_cls, argc, argv, b); return; }
   /* A Data/Struct class has no user `initialize`; fill member-wise */
   if (cp.is_struct && initm < 0 && emit_struct_new_call(c, id, new_cls, argc, argv, b)) return;
   /* yielding initialize: inline its body at the call site */
+  if (initm >= 0 && c->scopes[initm].yields && can_arms && !cp.is_value &&
+      emit_bare_new_subclass_switch(c, id, nt, encl, new_cls, &cp, argc, argv, pure_args, skey, scls, b)) return;
   if (initm >= 0 && c->scopes[initm].yields &&
       (emit_ctor_yield_inline(c, id, new_cls, scls, b) || emit_ctor_new_with_proc(c, id, new_cls, scls, b))) return;
   if (emit_bare_new_self_defaults(c, id, encl, new_cls, &cp, initm, argc, argv, pure_args, can_arms, skey, scls, b))
@@ -10449,14 +10483,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    run picks (`send(visibility, name)`), `alias_method(new, old)` with
    names that are values, and `singleton_class.define_method(name) {...}`
    with a name that is one. */
-/* See codegen_call_arms.h. */
-int dedit_sdef_receiver(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_SINGLETON_CLASS)) return 0;
-  const int *par = codegen_node_parents(c, id);
-  int p = par ? par[id] : -1;
-  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
-}
+/* dedit_sdef_receiver is defined in call_plan.c. */
 /* ---- the sites a run-time undef reaches ----
 
    An instance method of a program class whose self is a pointer to its

@@ -680,7 +680,8 @@ static int lazy_pipe_collect_ops(LazyPipeCtx *P, int recv) {
     }
     if (!matched) {
       int blk = nt_ref(nt, cur, "block");
-      if (blk < 0 || P->nops >= 16) return 0;
+      /* (a block handed on that desugar_reduce_proc_arg left has no body to splice) */
+      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || P->nops >= 16) return 0;
       int bs = -1;
       for (int i = 0; LAZY_BLOCK_STAGE[i].nm; i++)
         if (sp_streq(nm, LAZY_BLOCK_STAGE[i].nm) &&

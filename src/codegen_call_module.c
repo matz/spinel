@@ -1776,7 +1776,7 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
   static const ModArm k_gc_arms[] = {
     {"start",      MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
     {"compact",    MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
-    {"stat",       MOD_LIT0,      0, 0, "sp_gc_stat()",                          0},
+    {"stat",       MOD_LIT0,      0, 0, "sp_gc_stat_syms()",                     0},
     {"total_time", MOD_LIT0,      0, 0, "((sp_int)(sp_gc_stat_seconds * 1e9))",  0},
     {"count",      MOD_LIT0,      0, 0, "((sp_int)sp_gc_cycle)",                 0},
     {"start",      GCOP_START_KW, 1, 1, NULL,                                    0},
@@ -1923,7 +1923,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
                                  int argc, const int *argv, Buf *b) {
   enum {
     PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
-    PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
+    PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_INITGROUPS, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
   };
   static const ModArm k_process_mod_arms[] = {
     {"__sp_fork_pid",     MOD_LIT0,            0,  0, "((sp_int)sp_kernel_fork_pid())", 0},
@@ -1949,6 +1949,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     {"getrlimit",         PROCOP_RLIMIT,       1,  1, NULL,                             0},
     {"setrlimit",         PROCOP_RLIMIT,       2,  3, NULL,                             0},
     {"daemon",            PROCOP_DAEMON,       0, -1, NULL,                             0},
+    {"initgroups",        PROCOP_INITGROUPS,   2,  2, NULL,                             0},
     {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
     {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
     {"__sp_system_redir_err", MOD_LIT0,        0,  0, "sp_process_system_redir_err()",  0},
@@ -1993,6 +1994,13 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
     if (argc == 1) buf_printf(b, "sp_process_getrlimit(_t%d); })", first);
     else buf_printf(b, "sp_process_setrlimit(_t%d, _t%d, _t%d); })", first, first + 1, first + argc - 1);
+    return 1;
+  }
+  case PROCOP_INITGROUPS: {
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+    buf_puts(b, "({ ");
+    int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
+    buf_printf(b, "sp_process_initgroups(_t%d, _t%d); })", first, first + 1);
     return 1;
   }
   case PROCOP_DAEMON: {
@@ -2749,70 +2757,6 @@ static int spawn_splat_options(Compiler *c, const int *argv, int argc) {
 }
 
 /* Process.spawn / Process.exec: pack cmd, positional args, env, and opts array. */
-/* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
-   dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
-   CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
-   out, as before it. */
-static int spawn_opts_listed(const char *s) {
-  static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
-    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", NULL };
-  for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
-  return 0;
-}
-static int spawn_opts_name(const NodeTable *nt, int n) {
-  const char *s = an_literal_name(nt, n);
-  return !s || spawn_opts_listed(s);   /* (a name made at run time may be any of them) */
-}
-/* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
-   attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
-   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
-static int spawn_opts_methods_touched(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  static const Compiler *memo_c; static int memo_n = -1, memo_v; static unsigned memo_ver;
-  if (memo_c == c && memo_n == nt->count && memo_ver == nt->version) return memo_v;
-  int v = 0;
-  for (int id = 0; id < nt->count && !v; id++) {
-    if (nt_int(nt, id, "node_bi", 0)) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_DefNode) {
-      const char *n = nt_str(nt, id, "name");
-      if (nt_str(nt, id, "synth")) continue;   /* (a Struct's each, which the compiler writes) */
-      v = n && spawn_opts_listed(n);
-    }
-    else if (k == NK_UndefNode) {
-      int argc = 0;
-      const int *argv = nt_arr(nt, id, "names", &argc);
-      for (int i = 0; i < argc && !v; i++) v = spawn_opts_name(nt, argv[i]);
-    }
-    else if (k == NK_AliasMethodNode) {
-      int nn = nt_ref(nt, id, "new_name");
-      v = nn < 0 || spawn_opts_name(nt, nn);
-    }
-    else if (k == NK_CallNode) {
-      const char *m = nt_str(nt, id, "name");
-      int argc = 0, first = 0;
-      const int *argv = nt_call_args(nt, id, &argc);
-      if (!m) continue;
-      if (argc > 1 && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
-        m = an_literal_name(nt, argv[0]);
-        first = 1;
-        if (!m) continue;
-      }
-      int r = nt_ref(nt, id, "receiver");
-      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-      int members = rn && ((sp_streq(m, "new") && sp_streq(rn, "Struct")) || (sp_streq(m, "define") && sp_streq(rn, "Data")));
-      int one = sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method");
-      int each = members || !strncmp(m, "attr", 4) || sp_streq(m, "undef_method") || sp_streq(m, "remove_method");
-      for (int i = first; i < argc && !v && (one || each) && (i == first || each); i++) {
-        if (members && nt_kind(nt, argv[i]) != NK_SymbolNode && nt_kind(nt, argv[i]) != NK_StringNode &&
-            nt_kind(nt, argv[i]) != NK_SplatNode) continue;   /* (a keyword_init: hash, a block) */
-        v = spawn_opts_name(nt, argv[i]);
-      }
-    }
-  }
-  memo_c = c; memo_n = nt->count; memo_ver = nt->version; memo_v = v;
-  return v;
-}
 static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int argc, const int *argv,
                                        int is_exec, Buf *b) {
   g_cgp.uses_symbols = 1;
@@ -2930,7 +2874,7 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
                     "sp_box_sym(sp_sym_intern(\"%s\")), &_t%d)); }", found, topts, tlast, tail_keys[i], found);
   }
   /* (slot 13: the Hash, whose keys the runtime checks last) */
-  if (last_is_opts && !spawn_opts_methods_touched(c)) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tlast);
+  if (last_is_opts && an_spawn_check_keys(c)) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tlast);
   /* (IO.popen's own spawn: the mark goes in after every argument ran, so no program code can start
      another spawn between the two) */
   if (is_exec == 2) buf_puts(b, " sp_process_popen_mark();");

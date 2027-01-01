@@ -1,0 +1,43 @@
+to_proc
+built
+[2, 4]
+[2, 4]
+built
+[2, 3]
+[2, 3]
+to_proc
+held
+[2, 4]
+[2]
+to_proc
+[6]
+to_proc
+[10]
+[6]
+[35]
+[2, 4]
+[2, 4]
+make 1
+make 2
+[5]
+[2, 3]
+[2, 3]
+to_proc 10
+to_proc 10
+[32, 34]
+to_proc 10
+12
+to_proc 1
+to_proc 2
+[4]
+to_proc 1
+to_proc 2
+[4]
+items
+[2, 3]
+items
+[2, 3]
+items
+make
+[4]
+[[1, 2], [3, 4]]

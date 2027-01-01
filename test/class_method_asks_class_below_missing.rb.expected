@@ -1,0 +1,48 @@
+"Base < Root"
+["One", "Two"]
+4
+"Root/Base"
+"Base#zork[1]"
+"Base Base#zork[2]"
+"One < Base"
+[]
+3
+"Base/One"
+"One#zork[1]"
+"One One#zork[2]"
+"Two < Base"
+["Three"]
+3
+"Base/Two"
+"two zork Two"
+"Two two zork Two"
+"Three < Two"
+[]
+5
+"Two/Three"
+"two zork Three"
+"Three two zork Three"
+"plain! < Root"
+6
+"Root < Object"
+["Base", "plain!"]
+"Base < Root"
+"Base#zork[1]"
+"Base Base#zork[2]"
+4
+"Root/Base"
+"One < Base"
+"One#zork[1]"
+"One One#zork[2]"
+3
+"Base/One"
+"Two < Base"
+"two zork Two"
+"Two two zork Two"
+3
+"Base/Two"
+"Three < Two"
+"two zork Three"
+"Three two zork Three"
+5
+"Two/Three"

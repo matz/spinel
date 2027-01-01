@@ -909,6 +909,11 @@ typedef struct {
 void inline_block_ctx_save(InlineBlockCtx *s);
 void inline_block_ctx_restore(const InlineBlockCtx *s);
 void inline_block_brk_bind(int forwarded);
+/* The caller's frame around the block a `&blk` handed on, where a builtin's emitter splices it (codegen_iter.c) */
+typedef struct { int on, ytgt_cur, hid; CgEmitState cg; RenHide ren; } FwdBlockFrame;
+FwdBlockFrame fwd_block_enter(Compiler *c, int call, int blk);
+void fwd_block_leave(FwdBlockFrame *f);
+const char *fwd_block_local(Compiler *c, int call, int blk, const char *nm);
 
 void block_ret_home_leave(int block, BlockRetHome old);
 /* Name of the `&block` parameter of the method currently being inlined, so
@@ -1002,6 +1007,7 @@ int cm_fold_emit_arms(Compiler *c, int id, Scope *encl, int smi, const char *key
 int cm_fold_marks_call(int id);   /* a call the comparison of the two marks */
 /* The bare `new` at id of a fold host built class k in an arm of its switch on the receiving class */
 void cm_fold_new_arm(int id, int k);
+void cm_fold_new_arms_undo(int id);
 enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
@@ -1563,6 +1569,7 @@ int  next_is_block_value(Compiler *c, int next);
 /* subtree_reads_local is declared in node_table.h. */
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
+int call_yield_target_has_pf(Compiler *c, int id);   /* a yielding method's call that runs its proc-form clone */
 void emit_cond(Compiler *c, int id, Buf *b);
 /* Is a value of type t (no by-value object's) a pointer whose NULL is nil, so its truth is `!= 0`: a condition's and
    `!`'s one list */
@@ -1731,7 +1738,12 @@ int hold_string_handle(Compiler *c, int node, Buf *b);
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
 /* hold_operand_pre using the node's Repr directly (preserving RK_OPT / RK_BOXED). */
 int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
-/* hold_operand_pre_repr and bind the temp to `node` (optional for RK_OPT). */
+/* Hold in evaluation order. The binding can wait until all sibling
+   operands have run, without losing the handle or optional representation. */
+typedef struct { int temp, handle, optional; } HeldOperand;
+HeldOperand hold_for_binding_pre(Compiler *c, int node, Repr r, int root);
+int bind_held_operand(int node, HeldOperand held);
+/* Hold the operand and immediately bind it to its node. */
 int hold_and_bind_pre(Compiler *c, int node, int root);
 /* Parameter dependencies or observable effects require ordered bindings. */
 int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L);
@@ -1933,6 +1945,7 @@ int emit_nil_object_match(Compiler *c, int id, Buf *b);
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent);
 int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
+int sg_self_variant(Compiler *c, int k);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
 int sg_self_family(Compiler *c, int ci);   /* do objects of a class of ci's hierarchy take accessors of their own (ClassInfo.sg_self)? */
@@ -2022,16 +2035,7 @@ int re_lit_node(Compiler *c, int nid);
    `blk`, or -1. A name-keyed int memo for answers fixed by the node table. */
 const int *cg_scope_nodes(Compiler *c, int si, int *n);
 int cg_block_owner(Compiler *c, int blk);
-typedef struct CgMemoEnt CgMemoEnt;
-typedef struct {
-  CgMemoEnt **tab; const NodeTable *nt; int count; int nscopes;
-  int (*touches)(Compiler *c, int id);   /* can an appended node change an answer? */
-} CgMemo;
-int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val);
-void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
-/* The unescaped source of a regex literal or a constant bound to one (for
-   capture detection). Returns NULL when nid is not a resolvable regex. */
-const char *re_lit_src(Compiler *c, int nid);
+/* CgMemo, cg_memo_get, cg_memo_put, re_lit_node, and re_lit_src are declared in analyze.h. */
 void emit_interp(Compiler *c, int id, Buf *b);
 int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent);
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b);
@@ -2391,6 +2395,8 @@ const char *conv_builtin_class_name(TyKind t);
 void ty_traits_render(const char *cell, const char *expr, Buf *b);
 const char *raise_tail_value_c(Compiler *c, TyKind t);
 const char *raise_tail_value_node(Compiler *c, int id);
+/* Is `text` a statement expression that ends in a boxed nil (a call refused with a raise)? A box of it is itself. */
+int text_ends_boxed_nil(const char *text);
 const char *array_times_type_error(TyKind at);
 void emit_array_repeat_chk(Compiler *c, int node, int tn, int ta, Buf *b);
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b);
@@ -3658,6 +3664,7 @@ int exc_um_state_reader(int id, const char *name);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
 int range_redefines(Compiler *c, int id, const char *name);
 int range_has_boxed_bound(Compiler *c, int range);
+int emit_float_range_clamp(Compiler *c, int arg, int recv, Buf *b);
 void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b);
 int emit_range_call(Compiler *c, int id, Buf *b);
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b);
@@ -3772,7 +3779,8 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
 int frange_index_view(Compiler *c, int id, ViewMark *save);
 int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty);
 TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty, int mi, int ta, Buf *b, Buf *out);
-void emit_to_ary_dispatch(Compiler *c, int id, int op, int cid, const char *selfptr, Buf *out);
+struct CallPlan;
+void emit_to_ary_dispatch(Compiler *c, int id, int cid, const struct CallPlan *conversion, const char *selfptr, Buf *b, Buf *out);
 int emit_boxed_to_ary(Compiler *c, int id, int op, int src, Buf *b, int indent);
 struct CplanToAry;   /* (call_plan.h) */
 /* The conversions of the boxed value v (an lvalue) to the Array the

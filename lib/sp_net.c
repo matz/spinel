@@ -244,6 +244,7 @@ static int sp_net_resolve(const char *host, const char *port,
 /* Self-pipe: the term handler writes a byte here so a blocked accept (via
  * poll) wakes even when the signal lands in the check-then-accept window. */
 static int sp_net_sigpipe[2] = {-1, -1};
+int sp_fd_up(int fd);   /* lib/sp_io.c */
 
 static void sp_net_term_signal(int sig) {
     (void)sig;
@@ -257,6 +258,7 @@ static void sp_net_term_signal(int sig) {
 int sp_net_install_term_handlers(void) {
     if (sp_net_sigpipe[0] < 0 && pipe(sp_net_sigpipe) == 0) {
         for (int i = 0; i < 2; i++) {
+            sp_net_sigpipe[i] = sp_fd_up(sp_net_sigpipe[i]);
             int fl = fcntl(sp_net_sigpipe[i], F_GETFL, 0);
             if (fl >= 0) fcntl(sp_net_sigpipe[i], F_SETFL, fl | O_NONBLOCK);
             int fd = fcntl(sp_net_sigpipe[i], F_GETFD, 0);

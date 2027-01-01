@@ -1,0 +1,6 @@
+remove a
+K
+undef b of K
+NoMethodError
+NoMethodError
+3

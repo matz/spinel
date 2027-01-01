@@ -11,14 +11,15 @@ p ("A".."c").include?("_"), ("a".."zz").include?("bb")
 p ("a".."zzzzz").include?("b")
 p %w[a bb c].map { |s| r.include?(s) }
 
-# CRuby compares single ASCII bytes directly. An inclusive upper endpoint
-# matches even on a descending range. The walk and cover? remain empty.
+# CRuby 4.0.10 checks both bounds even at the inclusive upper endpoint.
+# A descending range has no members. Equal bounds admit one member unless excluded.
 descending = "z".."x"
 p descending.include?("x"), descending.member?("x"), descending.include?("z")
 p descending.cover?("x"), descending.to_a
 p ("z"..."x").include?("x"), ("5".."2").member?("2")
 p ("zz".."xx").include?("xx"), ("é".."ç").include?("ç")
 p [descending, 1][ARGV.size].include?("x")
+p ("x".."x").include?("x"), ("x"..."x").member?("x")
 
 # A Symbol range still follows succession, even for one-byte names.
 symbols = :z..:x

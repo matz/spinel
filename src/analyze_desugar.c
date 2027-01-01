@@ -75930,6 +75930,9 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   int n = 0, changed = 0, nhit = 0, *hit = NULL, *hitk = NULL, n0 = nt->count;
   const int *parent = NULL;
   int vhit[64], vmiss[64][8], vnmiss[64], nvhit = 0, ohit[64], omiss[64][8], onmiss[64], nohit = 0, *hooks = NULL, nhooks = 0;
+  /* (the rewrites stand where the calls they replace stood, and move no statement: the record is held as the
+     first ask made it, as desugar_class_value_builtin_cmethod holds it, instead of being rebuilt after each) */
+  elab_hold(c, 1);
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
@@ -76126,6 +76129,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   for (int i = 0; i < nvhit; i++) changed |= mm_class_value_split(c, nt, vhit[i], vmiss[i], vnmiss[i]);
   for (int i = 0; i < nohit; i++) changed |= mm_object_self_split(c, nt, ohit[i], omiss[i], onmiss[i]);
   free(hit);
+  elab_hold(c, 0);
   return changed;
 }
 /* the next member of s after k that is also in bits (nwords long), -1 past the last */

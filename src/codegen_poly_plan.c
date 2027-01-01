@@ -1444,10 +1444,315 @@ static int poly_builtin_kind_owns(Compiler *c, int id, int hash, const char *nam
   return own;
 }
 
+static void emit_pre0_encoding_sym_name(int tv, int tr, TyKind ret, Buf *b) {
+  const char *sbopen = (ret == TY_POLY) ? "sp_box_str_new(" : "";
+  const char *sbclose = (ret == TY_POLY) ? ")" : "";
+  buf_printf(b, "if (_t%d.tag == SP_TAG_ENCODING) _t%d = %ssp_str_frozen_name(_t%d.v.s)%s; "
+                "else if (_t%d.tag == SP_TAG_SYM) "
+                "_t%d = %ssp_sym_name_str((sp_sym)_t%d.v.i)%s; else ",
+             tv, tr, sbopen, tv, sbclose, tv, tr, sbopen, tv, sbclose);
+}
+
+/* String/Symbol #length/#size/#count and File#size pre-arms (#4734). */
+static void emit_pre0_lengthlike(Compiler *c, int id, const char *name, int is_count, int is_size,
+                                 TyKind ret, int lso, int sci, int str_reopen_owns, int sym_reopen_owns,
+                                 int tv, int tr, Buf *b) {
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_LEN, -1, TY_UNKNOWN, PC_SAME);
+  const char *bopen = (ret == TY_POLY) ? "sp_box_int(" : lso ? "sp_oint_of(" : "";
+  const char *bclose = (ret == TY_POLY || lso) ? ")" : "";
+  if (is_count) {
+    /* String#count needs characters to count, so sp_poly_count raises
+       ArgumentError ahead of any user Object/Kernel#count; a String
+       reopening's own #count takes its class arm below. */
+    MethodLookup ml = { .def_class = -1 };
+    int str_own = sci >= 0 && cplan_method_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci;
+    if (!str_own) {
+      buf_puts(b, "if (");
+      emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+      buf_printf(b, ") _t%d = %ssp_poly_count(_t%d)%s; else ", tr, bopen, tv, bclose);
+    }
+  } else {
+    if (!sym_reopen_owns)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ",
+                 tv, tr, bopen, tv, bclose);
+    if (!str_reopen_owns) {
+      buf_puts(b, "if (");
+      emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+      buf_printf(b, ") _t%d = %s(sp_int)sp_str_length(sp_rbval_string_bytes(_t%d))%s; else ",
+                 tr, bopen, tv, bclose);
+    }
+  }
+  if (is_size) {
+    /* File#size via runtime dispatch (fstat for File, NoMethodError for IO, #4734).
+       sp_poly_size returns sp_oint: box with nil, pass bare into an oint slot,
+       or unwrap with sp_oint_arg (TypeError on nil) into a plain slot. */
+    const char *so = ret == TY_POLY ? "sp_box_oint(" : plan_slot_oint(c, id, ret) ? "(" : "sp_oint_arg(";
+    CplanIOArms io = cplan_io_arms(c, id, name, IO_BOXED_CALL);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO", tv, tv);
+    if (io.npick) {
+      buf_puts(b, " && ");
+      emit_io_pick(c, tv, &io, b);
+      buf_puts(b, " == SP_IO_PICK_MISS");
+    }
+    free(io.arm);
+    buf_printf(b, ") _t%d = %ssp_poly_size(_t%d)); else ", tr, so, tv);
+  }
+}
+
+/* Boxed Class/Encoding/Symbol #name, #to_s, #inspect pre-arms (#2656).
+   SP_TAG_CLASS must run ahead of the cls_id switch (a boxed Class carries its
+   own class id and would alias a user class arm). #name returns an interned
+   frozen String (or nil for an unnamed Class.new class), while to_s/inspect
+   return unfrozen display strings. */
+static void emit_pre0_class_named(Compiler *c, int is_name, TyKind ret, int tv, int tr, Buf *b) {
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CLASS_NAMED, -1, TY_UNKNOWN, PC_SAME);
+  const char *sbopen = (ret == TY_POLY) ? "sp_box_str_new(" : "";
+  const char *sbclose = (ret == TY_POLY) ? ")" : "";
+  if ((c->has_anonymous_classes || comp_has_sclass_values(c) || comp_has_anon_struct_class(c)) && is_name)
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { const char *_cn%d = sp_class_name_or_nil(sp_unbox_class(_t%d)); "
+                  "_t%d = _cn%d ? %ssp_str_frozen_name(_cn%d)%s : %s; } else ",
+               tv, tv, tv, tr, tv, sbopen, tv, sbclose, ret == TY_POLY ? "sp_box_nil()" : "NULL");
+  else if (!is_name && ret == TY_POLY)
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = SP_SEBOX(sp_String_from_cstr(%s(_t%d))); else ",
+               tv, tr, c->has_anonymous_classes ? "sp_class_val_display" : "sp_class_val_name", tv);
+  else
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s(_t%d)%s%s; else ",
+               tv, tr, sbopen, is_name ? "sp_str_frozen_name(" : "",
+               c->has_anonymous_classes ? "sp_class_val_display" : "sp_class_val_name",
+               tv, is_name ? ")" : "", sbclose);
+  if (is_name) emit_pre0_encoding_sym_name(tv, tr, ret, b);
+}
+
+/* Boxed Class reflection pre-arms (superclass, allocate, keyword_init?, ...).
+   Uses emit_boxed_superclass for builtin chains; PCR_BOXED ops already return
+   sp_RbVal (converted via plan_put_boxed when ret != TY_POLY). */
+static void emit_pre0_class_reflect(Compiler *c, int id, const char *name, const PolySpecials0 *ps,
+                                    TyKind ret, int tv, int tr, Buf *b) {
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CLASS_REFLECT, -1, TY_UNKNOWN, PC_SAME);
+  const PolyNameArm *cr = poly_cls_reflect_find(name);
+  int boxed_ans = cr && (cr->flag & PCR_BOXED);
+  const char *cbo = (ret == TY_POLY && !boxed_ans)
+                      ? ((!cr || !cr->fn) ? "sp_box_class(" : (cr->flag & PCR_BOOL) ? "sp_box_bool(" : "sp_box_poly_array(")
+                      : "";
+  const char *cbc = (ret == TY_POLY && !boxed_ans) ? ")" : "";
+  if (ps->class_reflect_cls_only)
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && !sp_class_is_module_val(sp_unbox_class(_t%d))) _t%d = %s",
+               tv, tv, tr, cbo);
+  else if (cr && (cr->flag & PCR_REC_TEST)) {
+    buf_puts(b, "if (");
+    emit_cls_record_test(c, id, name, tv, b);
+    buf_printf(b, ") _t%d = %s", tr, cbo);
+  }
+  else
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s", tv, tr, cbo);
+  if (cr && cr->fn && boxed_ans && ret != TY_POLY) {
+    Buf ans = {0};
+    buf_printf(&ans, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
+    plan_put_boxed(c, plan_slot_oint(c, id, ret), ret, ans.p, b);
+    free(ans.p);
+  }
+  else if (cr && cr->fn)
+    buf_printf(b, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
+  else
+    emit_boxed_superclass(c, tv, !ps->class_reflect_cls_only, b);
+  buf_printf(b, "%s; else ", cbc);
+}
+
+/* Builtin Hash/Array/Range/Enumerator #to_a pre-arms (#3278, #3624). */
+static void emit_pre0_poly_to_a(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr, Buf *b) {
+  const char *view = nt_str(c->nt, id, "enum_yield_view");
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
+                " || sp_poly_is_array_kind(_t%d.cls_id)", tv, tv, tv);
+  if (!range_redefines(c, id, name))
+    buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
+  buf_puts(b, ")");
+  emit_arysub_own_name_exclusions(c, id, name, b, tv);
+  buf_printf(b, ") { _t%d = ", tr);
+  /* Plain Array#to_a returns itself; an Array subclass returns a new Array. */
+  if (ret == TY_POLY) {
+    buf_printf(b, "sp_poly_is_array_kind(_t%d.cls_id)", tv);
+    if (program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(_t%d) < 0", tv);
+    buf_printf(b, " ? _t%d : sp_box_poly_array(sp_enum_items_from(_t%d))", tv, tv);
+  }
+  else if (view) buf_printf(b, "sp_poly_to_a_yielded(_t%d, %d)", tv, !sp_streq(view, "first"));
+  else buf_printf(b, "sp_poly_to_a_arr(_t%d)", tv);
+  buf_puts(b, "; }\nelse ");
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR) { _t%d = ",
+             tv, tv, tr);
+  if (ret == TY_POLY)
+    buf_printf(b, "sp_box_poly_array(sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p))", tv);
+  else if (view)
+    buf_printf(b, "sp_Enumerator_to_a_yielded((sp_Enumerator *)_t%d.v.p, %d)", tv, !sp_streq(view, "first"));
+  else buf_printf(b, "sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p)", tv);
+  buf_puts(b, "; }\nelse ");
+}
+
+/* IO / Dir / Enumerator / StringIO #rewind pre-arms (#3257). */
+static void emit_pre0_io_rewind(Compiler *c, TyKind ret, int tv, int tr, Buf *b) {
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_REWIND, -1, TY_UNKNOWN, PC_SAME);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO)"
+                " { sp_int _rw = sp_File_rewind((sp_File *)_t%d.v.p);", tv, tv, tv);
+  if (ret == TY_POLY) buf_printf(b, " _t%d = sp_box_int(_rw);", tr);
+  else if (ret == TY_INT) buf_printf(b, " _t%d = _rw;", tr);
+  buf_puts(b, " (void)_rw; }\nelse ");
+  if (an_program_makes_dir(c)) {
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_DIR)"
+                  " { sp_Dir_rewind((sp_Dir *)_t%d.v.p);", tv, tv, tv);
+    if (ret == TY_POLY) buf_printf(b, " _t%d = _t%d;", tr, tv);
+    buf_puts(b, " }\nelse ");
+  }
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR)"
+                " { sp_Enumerator_rewind((sp_Enumerator *)_t%d.v.p);", tv, tv, tv);
+  if (ret == TY_POLY) buf_printf(b, " _t%d = _t%d;", tr, tv);
+  buf_puts(b, " }\nelse ");
+  int sio_cid = comp_core_class(c, CORE_STRINGIO);
+  if (sio_cid >= 0) {
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)"
+                  " { sp_int _rw = sp_StringIO_rewind((sp_StringIO *)_t%d.v.p);",
+               tv, tv, sio_cid, tv);
+    if (ret == TY_POLY) buf_printf(b, " _t%d = sp_box_int(_rw);", tr);
+    else if (ret == TY_INT) buf_printf(b, " _t%d = _rw;", tr);
+    buf_puts(b, " (void)_rw; }\nelse ");
+  }
+}
+
+/* Zero-arg IO stat readers (boxed_stat_reader routes through TY_IO rows so
+   File lacks ftype, with no plan observation), bare #puts (#6158), and
+   bop_zero_find IO ops (#4341: unmatched return slots keep the call for effect
+   and leave the seed; getbyte already returns sp_oint). */
+static void emit_pre0_io_zero(Compiler *c, int id, const char *name, int is_puts, int is_getbyte,
+                              TyKind ret, int lso, int tv, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const BuiltinZeroOp *io_op = bop_zero_find(TY_IO, name);
+  const BuiltinOp *sop = boxed_stat_reader(name) ? bop_find(TY_IO, name, 0, 0) : NULL;
+  TyKind sres = sop ? bop_native_result(sop, TY_IO) : TY_UNKNOWN;
+  if (sop && (ret == TY_POLY || ret == sres)) {
+    Buf sb = {0};
+    char sr[48];
+    snprintf(sr, sizeof sr, "((sp_File *)_t%d.v.p)", tv);
+    if (emit_builtin_op_arm_text(c, id, nt_ref(nt, id, "receiver"), TY_IO, name, sr, 0, &sb)) {
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) { _t%d = ", tv, tv, tr);
+      if (ret == TY_POLY) emit_boxed_text(c, sres, sb.p, b);
+      else buf_puts(b, sb.p);
+      buf_puts(b, "; }\nelse ");
+    }
+    free(sb.p);
+  }
+  if (is_puts) {
+    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_PUTS, -1, TY_UNKNOWN, PC_SAME);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) { "
+                  "sp_File_puts((sp_File *)_t%d.v.p, \"\"); ", tv, tv, tv);
+    if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
+    buf_puts(b, "}\nelse ");
+  }
+  if (io_op) {
+    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IOZ, -1, TY_UNKNOWN, PC_SAME);
+    char ioex[128];
+    snprintf(ioex, sizeof ioex, "%s((sp_File *)_t%d.v.p%s)", io_op->fn, tv, io_op->tail);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) { ", tv, tv);
+    TyKind res = io_op->result;
+    if (res == TY_IO && (ret == TY_POLY || ret == TY_IO))
+      buf_printf(b, ret == TY_POLY ? "%s; _t%d = _t%d" : "%s; _t%d = (sp_File *)_t%d.v.p", ioex, tr, tv);
+    else if (ret == TY_POLY && is_getbyte)
+      buf_printf(b, "_t%d = sp_box_oint(%s)", tr, ioex);
+    else if (ret == TY_POLY && res != TY_VOID) {
+      buf_printf(b, "_t%d = ", tr);
+      emit_boxed_text(c, res, ioex, b);
+    }
+    else if (lso && ret == res && !is_getbyte)
+      buf_printf(b, "_t%d = sp_oint_of(%s)", tr, ioex);
+    else if (ret == res && res != TY_VOID)
+      buf_printf(b, "_t%d = %s", tr, ioex);
+    else buf_puts(b, ioex);
+    buf_puts(b, "; }\nelse ");
+  }
+}
+
+/* Zero-arg container/Range/Time reduction pre-arms: sum/min/max/first/last (#4192).
+   pa->flag includes Time#min; Hash/Array/Range reopens or subclasses with
+   their own method leave the helper for the class switch below, while
+   subclasses merely inheriting a reopening stay on the helper. */
+static void emit_pre0_container_reduce(Compiler *c, int id, const char *name, const PolyNameArm *pa,
+                                       TyKind ret, int tv, int tr, Buf *b) {
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_REDUCE, -1, TY_UNKNOWN, PC_SAME);
+  char cex[96];
+  snprintf(cex, sizeof cex, "%s(_t%d)", pa->fn, tv);
+  Buf tg = {0};
+  int rng_arm = !range_redefines(c, id, name);
+  if (rng_arm)
+    buf_printf(&tg, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
+  if (pa->flag)
+    buf_printf(&tg, " || _t%d.cls_id == SP_BUILTIN_TIME", tv);
+  int hsubs[16], nhsubs, asubs[16], nasubs;
+  int hash_own = poly_builtin_kind_owns(c, id, 1, name, hsubs, &nhsubs);
+  int ary_own = poly_builtin_kind_owns(c, id, 0, name, asubs, &nasubs);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (0", tv);
+  for (int h = 0; h < 2; h++) {
+    int own = h ? hash_own : ary_own;
+    const char *kind = h ? "sp_poly_is_hash_kind" : "sp_poly_is_array_kind";
+    if (!own) buf_printf(b, " || %s(_t%d.cls_id)", kind, tv);
+    else if (!(own & 1)) {
+      const int *subs = h ? hsubs : asubs; int ns = h ? nhsubs : nasubs;
+      buf_printf(b, " || (%s(_t%d.cls_id) && ({ int _bs = sp_bsub_cls_fn ? sp_bsub_cls_fn(_t%d) : -1; 1",
+                 kind, tv, tv);
+      for (int q = 0; q < ns; q++) buf_printf(b, " && _bs != %d", subs[q]);
+      buf_puts(b, "; }))");
+    }
+  }
+  if (tg.p) buf_puts(b, tg.p);
+  free(tg.p);
+  buf_puts(b, ")");
+  for (int k = 0; rng_arm && k < c->nclasses; k++)
+    if (comp_ary_is_range(c, k) && !comp_arysub_name_is_array(c, id, k, name))
+      buf_printf(b, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
+  buf_printf(b, ") { _t%d = ", tr);
+  plan_put_result(c, id, ret, cex, b);
+  buf_puts(b, "; }\nelse ");
+}
+
+/* Zero-arg String transforms (#3364, #3380; declined when String is reopened
+   with the name), Integer#chr on SP_TAG_INT (#3328, avoids "65".chr == "6"),
+   and String#split (#3394; with a block yields pieces and returns the String). */
+static void emit_pre0_str_zero(Compiler *c, int id, const char *name, int is_chr, int is_split,
+                               TyKind ret, int tv, int tr, Buf *b) {
+  const BuiltinZeroOp *str_op = bop_zero_find(TY_STRING, name);
+  if (str_op && (ret == TY_POLY || ret == str_op->result)) {
+    if (is_chr) {
+      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INT_CHR, -1, TY_UNKNOWN, PC_SAME);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = ", tv, tr);
+      if (ret == TY_STRING) buf_printf(b, "sp_int_chr(_t%d.v.i)", tv);
+      else buf_printf(b, "sp_box_str_fresh(sp_int_chr(_t%d.v.i))", tv);
+      buf_puts(b, "; }\nelse ");
+    }
+    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STRT, -1, TY_UNKNOWN, PC_SAME);
+    buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+    buf_printf(b, ") { _t%d = ", tr);
+    if (ret != TY_POLY) buf_printf(b, "%s(sp_rbval_string_bytes(_t%d))", str_op->fn, tv);
+    else if (str_op->result == TY_INT_ARRAY) buf_printf(b, "sp_box_int_array(%s(sp_rbval_string_bytes(_t%d)))", str_op->fn, tv);
+    else if (str_op->result == TY_STR_ARRAY) buf_printf(b, "sp_box_str_array(%s(sp_rbval_string_bytes(_t%d)))", str_op->fn, tv);
+    else buf_printf(b, "sp_box_str_new(%s(sp_rbval_string_bytes(_t%d)))", str_op->fn, tv);
+    buf_puts(b, "; }\nelse ");
+  }
+  if (is_split && (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY)) {
+    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_SPLIT, -1, TY_UNKNOWN, PC_SAME);
+    int bp = ret == TY_POLY && nt_ref(c->nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
+    buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+    if (bp >= 0) {
+      buf_printf(b, ") _t%d = sp_poly_split_ws_proc(_t%d, _t%d);\nelse ", tr, tv, bp);
+      return;
+    }
+    buf_printf(b, ") { _t%d = ", tr);
+    if (ret == TY_STR_ARRAY) buf_printf(b, "sp_str_split_ws(sp_rbval_string_bytes(_t%d))", tv);
+    else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_StrArray_to_poly_fmt(sp_str_split_ws(sp_rbval_string_bytes(_t%d)))", tv);
+    else buf_printf(b, "sp_box_str_array(sp_str_split_ws(sp_rbval_string_bytes(_t%d)))", tv);
+    buf_puts(b, "; }\nelse ");
+  }
+}
+
 void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                         int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
-  int argc = 0;
   enum {
     P0_NONE = 0, P0_COUNT, P0_SIZE, P0_NAME, P0_PUTS, P0_GETBYTE,
     P0_REDUCE, P0_CHR, P0_SPLIT
@@ -1460,439 +1765,60 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   };
   const PolyNameArm *pa = POLY_NAME_FIND(k_pre0, name);
   int pop = pa ? pa->op : P0_NONE;
-  int is_lengthlike = ps->lengthlike, is_empty = ps->empty, is_class_named = ps->class_named;
-  int is_class_reflect = ps->class_reflect, is_ostruct = ps->ostruct, is_poly_to_a = ps->poly_to_a;
-  int is_io_rewind = ps->io_rewind;
   int sci = comp_core_class(c, CORE_STRING), yci = comp_core_class(c, CORE_SYMBOL);
   int str_reopen_owns = sci >= 0 && cplan_has_method(c, id, sci, name, 0);
   int sym_reopen_owns = yci >= 0 && cplan_has_method(c, id, yci, name, 0);
-  /* When the dispatch result feeds a poly context, tr is sp_RbVal, so the
-     length-like answer is boxed */
-  /* ...and an oint result slot (plan_slot_oint) takes it lifted */
   int lso = ret == TY_INT && plan_slot_oint(c, id, ret);
-  const char *bopen = (ret == TY_POLY) ? "sp_box_int(" : lso ? "sp_oint_of(" : "";
-  const char *bclose = (ret == TY_POLY || lso) ? ")" : "";
-  const char *ebopen = (ret == TY_POLY) ? "sp_box_bool(" : "";
-  const char *ebclose = (ret == TY_POLY) ? ")" : "";
-  /* string/symbol-tagged poly values answer length/size directly, one whose
-     reopening has the name in its arm below */
-  if (is_lengthlike) {
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_LEN, -1, TY_UNKNOWN, PC_SAME);
-    if (pop == P0_COUNT) {
-      /* ...but not count: String#count needs the characters to count, so
-         sp_poly_count raises its ArgumentError here, ahead of an Object or
-         Kernel count the program defines. A String reopening's own count
-         takes its arm below instead, and so does a Symbol, which has no
-         count of its own. */
-      MethodLookup ml = { .def_class = -1 };
-      int sci = comp_core_class(c, CORE_STRING);
-      int str_own = sci >= 0 && cplan_method_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci;
-      if (!str_own) {
-        buf_puts(b, "if (");
-        emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-        buf_printf(b, ") _t%d = %ssp_poly_count(_t%d)%s; else ", tr, bopen, tv, bclose);
-      }
-    } else {
-      if (!sym_reopen_owns)
-        buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ", tv, tr, bopen, tv, bclose);
-      if (!str_reopen_owns) {
-        buf_puts(b, "if (");
-        emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-        buf_printf(b, ") _t%d = %s(sp_int)sp_str_length(sp_rbval_string_bytes(_t%d))%s; else ", tr, bopen, tv, bclose);
-      }
-    }
-  }
-  if (is_lengthlike) {
-    /* A handle answers File#size through the runtime's own dispatch,
-       which knows whether it is a File (fstat) or an IO (CRuby's
-       NoMethodError). This chain is built when a user class owns the
-       name too, and its default arm raised for the File the same
-       program keeps beside those objects in one Hash (#4734). */
-    if (pop == P0_SIZE) {
-      /* sp_poly_size answers an sp_oint: boxed with its nil, bare into an
-         oint slot, unwrapped (TypeError for nil) into a plain one */
-      const char *so = ret == TY_POLY ? "sp_box_oint(" : plan_slot_oint(c, id, ret) ? "(" : "sp_oint_arg(";
-      CplanIOArms io = cplan_io_arms(c, id, name, IO_BOXED_CALL);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO", tv, tv);
-      if (io.npick) {
-        buf_puts(b, " && ");
-        emit_io_pick(c, tv, &io, b);
-        buf_puts(b, " == SP_IO_PICK_MISS");
-      }
-      free(io.arm);
-      buf_printf(b, ") _t%d = %ssp_poly_size(_t%d)); else ", tr, so, tv);
-    }
-  }
-  /* a string/symbol-tagged poly value answers empty? directly (#1438) */
-  if (is_empty) {
+
+  if (ps->lengthlike)
+    emit_pre0_lengthlike(c, id, name, pop == P0_COUNT, pop == P0_SIZE, ret, lso, sci,
+                         str_reopen_owns, sym_reopen_owns, tv, tr, b);
+  /* String/Symbol #empty? (#1438) */
+  if (ps->empty) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_EMPTY, -1, TY_UNKNOWN, PC_SAME);
+    const char *ebopen = (ret == TY_POLY) ? "sp_box_bool(" : "";
+    const char *ebclose = (ret == TY_POLY) ? ")" : "";
     if (!str_reopen_owns) {
       buf_puts(b, "if (");
       emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
       buf_printf(b, ") _t%d = %ssp_str_length(sp_rbval_string_bytes(_t%d)) == 0%s; else ", tr, ebopen, tv, ebclose);
     }
     if (!sym_reopen_owns)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ", tv, tr, ebopen, tv, ebclose);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ",
+                 tv, tr, ebopen, tv, ebclose);
   }
-  /* a class-tagged poly value answers its name: `Base.subclasses` and
-     `#ancestors` hand back boxed classes, so `.map { |c| c.name }` reaches
-     here (#2656). The tag is checked ahead of the cls_id switch, because a
-     boxed class carries the CLASS's id and would otherwise alias that
-     user class's arm. Declined when a user class defines the method --
-     then a user object is the likelier receiver and it must win. */
-  const char *hopen = "", *hclose = "";
-  if (is_class_named) {
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CLASS_NAMED, -1, TY_UNKNOWN, PC_SAME);
-    const char *sbopen = (ret == TY_POLY) ? "sp_box_str_new(" : hopen;
-    const char *sbclose = (ret == TY_POLY) ? ")" : hclose;
-    /* a boxed class's #name is the interned frozen String the typed
-       forms answer (sp_str_frozen_name, which emit_call wraps around
-       those), as the Encoding and Symbol arms below intern theirs; its
-       to_s and inspect are not frozen */
-    int fzn = pop == P0_NAME;
-    /* A Class.new class answers its name only once a constant names it: nil
-       before, its display form for to_s and inspect (sp_class_val_display). */
-    if ((c->has_anonymous_classes || comp_has_sclass_values(c) || comp_has_anon_struct_class(c)) && fzn)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { const char *_cn%d = sp_class_name_or_nil(sp_unbox_class(_t%d)); "
-                    "_t%d = _cn%d ? %ssp_str_frozen_name(_cn%d)%s : %s; } else ",
-                 tv, tv, tv, tr, tv, sbopen, tv, sbclose, ret == TY_POLY ? "sp_box_nil()" : "NULL");
-    else if (!fzn && ret == TY_POLY)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = SP_SEBOX(sp_String_from_cstr(%s(_t%d))); else ",
-                 tv, tr, c->has_anonymous_classes ? "sp_class_val_display" : "sp_class_val_name", tv);
-    else
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s(_t%d)%s%s; else ",
-                 tv, tr, sbopen, fzn ? "sp_str_frozen_name(" : "",
-                 c->has_anonymous_classes ? "sp_class_val_display" : "sp_class_val_name", tv, fzn ? ")" : "", sbclose);
-    /* `name` on an Encoding (always carried boxed) and on a Symbol: a
-       frozen String, as CRuby answers and as the typed Symbol#name does */
-    if (fzn)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_ENCODING) _t%d = %ssp_str_frozen_name(_t%d.v.s)%s; "
-                    "else if (_t%d.tag == SP_TAG_SYM) "
-                    "_t%d = %ssp_sym_name_str((sp_sym)_t%d.v.i)%s; else ",
-                 tv, tr, sbopen, tv, sbclose, tv, tr, sbopen, tv, sbclose);
-  }
-  /* A class of the program defining name declines the arms above, but
-     an Encoding's and a Symbol's are guarded on a tag no object carries:
-     they stand beside the program's arm (`instance_methods(false).each
-     { |m| m.name }` in a program with a name of its own) */
-  else if (pop == P0_NAME && (ret == TY_POLY || ret == TY_STRING)) {
-    const char *sbopen = (ret == TY_POLY) ? "sp_box_str_new(" : hopen;
-    const char *sbclose = (ret == TY_POLY) ? ")" : hclose;
-    buf_printf(b, "if (_t%d.tag == SP_TAG_ENCODING) _t%d = %ssp_str_frozen_name(_t%d.v.s)%s; "
-                  "else if (_t%d.tag == SP_TAG_SYM) "
-                  "_t%d = %ssp_sym_name_str((sp_sym)_t%d.v.i)%s; else ",
-               tv, tr, sbopen, tv, sbclose, tv, tr, sbopen, tv, sbclose);
-  }
-  if (is_class_reflect) {
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CLASS_REFLECT, -1, TY_UNKNOWN, PC_SAME);
-    const PolyNameArm *cr = poly_cls_reflect_find(name);
-    /* sp_class_superclass only knows the user chain; a builtin class needs
-       sp_builtin_superclass, exactly as the typed arm does. allocate and
-       keyword_init? answer a boxed value already. */
-    int boxed_ans = cr && (cr->flag & PCR_BOXED);
-    const char *cbo = (ret == TY_POLY && !boxed_ans)
-                        ? ((!cr || !cr->fn) ? "sp_box_class(" : (cr->flag & PCR_BOOL) ? "sp_box_bool(" : "sp_box_poly_array(")
-                        : "";
-    const char *cbc = (ret == TY_POLY && !boxed_ans) ? ")" : "";
-    if (ps->class_reflect_cls_only)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && !sp_class_is_module_val(sp_unbox_class(_t%d))) _t%d = %s", tv, tv, tr, cbo);
-    else if (cr && (cr->flag & PCR_REC_TEST)) {
-      buf_puts(b, "if (");
-      emit_cls_record_test(c, id, name, tv, b);
-      buf_printf(b, ") _t%d = %s", tr, cbo);
-    }
-    else
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s", tv, tr, cbo);
-    /* (a boxed answer taken into a typed result: the slot the program's own arms give, `def allocate = :pool`
-       beside a `def self.allocate`, as the other arms' answers are taken) */
-    if (cr && cr->fn && boxed_ans && ret != TY_POLY) {
-      Buf ans; memset(&ans, 0, sizeof ans);
-      buf_printf(&ans, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
-      plan_put_boxed(c, plan_slot_oint(c, id, ret), ret, ans.p, b);
-      free(ans.p);
-    }
-    else if (cr && cr->fn)
-      buf_printf(b, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
-    else {
-      emit_boxed_superclass(c, tv, !ps->class_reflect_cls_only, b);
-    }
-    buf_printf(b, "%s; else ", cbc);
-  }
-  /* an OpenStruct answers ANY reader with its member value; checked ahead of
-     the cls_id switch since its id is a builtin, not a user class (#3197). */
-  if (is_ostruct) {
+  if (ps->class_named)
+    emit_pre0_class_named(c, pop == P0_NAME, ret, tv, tr, b);
+  /* Encoding/Symbol tags never alias user objects, so keep #name even when a
+     user class defines `name`. */
+  else if (pop == P0_NAME && (ret == TY_POLY || ret == TY_STRING))
+    emit_pre0_encoding_sym_name(tv, tr, ret, b);
+  if (ps->class_reflect)
+    emit_pre0_class_reflect(c, id, name, ps, ret, tv, tr, b);
+  /* OpenStruct member reader (#3197, #3264): keeps the written alias name via
+     cplan_call_name and converts into nil-able oint slots via plan_put_boxed. */
+  if (ps->ostruct) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_OSTRUCT, -1, TY_UNKNOWN, PC_SAME);
-    /* the member the program named: a call renamed to a builtin's own name
-       (grapheme_clusters to chars, an alias to its reader) keeps the name it
-       was written with (cplan_call_name), whatever its length */
-    Buf osget; memset(&osget, 0, sizeof osget);
+    Buf osget = {0};
     buf_printf(&osget, "sp_OpenStruct_get((sp_OpenStruct *)_t%d.v.p, sp_sym_intern(\"%s\"))",
                tv, c_lit_text(cplan_call_name(nt, id)));
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT) _t%d = ",
-               tv, tv, tr);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT) _t%d = ", tv, tv, tr);
     if (ret == TY_POLY) buf_puts(b, osget.p);
-    /* the result slot is user-typed (#3264): an Integer or Float one that
-       holds nil (an oint) takes the member with its nil, as the other arms'
-       answers are taken */
     else plan_put_boxed(c, plan_slot_oint(c, id, ret), ret, osget.p, b);
     free(osget.p);
     buf_puts(b, "; else ");
   }
-  /* to_a on a runtime builtin hash/array: pair-array via the boxed
-     converter (#3278) */
-  if (is_poly_to_a) {
-    const char *view = nt_str(nt, id, "enum_yield_view");
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
-                  " || sp_poly_is_array_kind(_t%d.cls_id)",
-               tv, tv, tv);
-    if (!range_redefines(c, id, name))
-      buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
-    buf_puts(b, ")");
-    emit_arysub_own_name_exclusions(c, id, name, b, tv);
-    buf_printf(b, ") { _t%d = ", tr);
-    /* (an Array answered boxed is itself, as for the call without a dispatch; an Array subclass's to_a is a new
-       Array) */
-    if (ret == TY_POLY) {
-      buf_printf(b, "sp_poly_is_array_kind(_t%d.cls_id)", tv);
-      if (program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(_t%d) < 0", tv);
-      buf_printf(b, " ? _t%d : sp_box_poly_array(sp_enum_items_from(_t%d))", tv, tv);
-    }
-    /* (the hop of a map and its kin reads each step as its block binds it, as the call without a dispatch does,
-       emit_poly0_to_a) */
-    else if (view) buf_printf(b, "sp_poly_to_a_yielded(_t%d, %d)", tv, !sp_streq(view, "first"));
-    else buf_printf(b, "sp_poly_to_a_arr(_t%d)", tv);
-    buf_puts(b, "; }\nelse ");
-    /* an Enumerator materializes through its own reader (#3624) */
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR) { _t%d = ",
-               tv, tv, tr);
-    if (ret == TY_POLY)
-      buf_printf(b, "sp_box_poly_array(sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p))", tv);
-    else if (view)
-      buf_printf(b, "sp_Enumerator_to_a_yielded((sp_Enumerator *)_t%d.v.p, %d)", tv, !sp_streq(view, "first"));
-    else buf_printf(b, "sp_Enumerator_to_a((sp_Enumerator *)_t%d.v.p)", tv);
-    buf_puts(b, "; }\nelse ");
+  if (ps->poly_to_a)
+    emit_pre0_poly_to_a(c, id, name, ret, tv, tr, b);
+  if (ps->io_rewind)
+    emit_pre0_io_rewind(c, ret, tv, tr, b);
+  if (nt_ref(nt, id, "block") < 0) {
+    emit_pre0_io_zero(c, id, name, pop == P0_PUTS, pop == P0_GETBYTE, ret, lso, tv, tr, b);
+    if (pop == P0_REDUCE)
+      emit_pre0_container_reduce(c, id, name, pa, ret, tv, tr, b);
   }
-  /* rewind on a runtime IO / StringIO stream (#3257); value is the seed
-     (rewind's return is rarely consumed through a poly union) */
-  if (is_io_rewind) {
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_REWIND, -1, TY_UNKNOWN, PC_SAME);
-    /* a stream answers its 0 where the result is boxed */
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO)"
-                  " { sp_int _rw = sp_File_rewind((sp_File *)_t%d.v.p);", tv, tv, tv);
-    if (ret == TY_POLY) buf_printf(b, " _t%d = sp_box_int(_rw);", tr);
-    else if (ret == TY_INT) buf_printf(b, " _t%d = _rw;", tr);
-    buf_puts(b, " (void)_rw; }\nelse ");
-    /* a Dir also rewinds and answers its own handle, where the program can
-       make one */
-    if (an_program_makes_dir(c)) {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_DIR)"
-                    " { sp_Dir_rewind((sp_Dir *)_t%d.v.p);", tv, tv, tv);
-      if (ret == TY_POLY) buf_printf(b, " _t%d = _t%d;", tr, tv);
-      buf_puts(b, " }\nelse ");
-    }
-    /* an Enumerator rewinds, and answers itself where the result is boxed */
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR)"
-                  " { sp_Enumerator_rewind((sp_Enumerator *)_t%d.v.p);", tv, tv, tv);
-    if (ret == TY_POLY) buf_printf(b, " _t%d = _t%d;", tr, tv);
-    buf_puts(b, " }\nelse ");
-    int sio_cid3 = comp_core_class(c, CORE_STRINGIO);
-    if (sio_cid3 >= 0)
-    {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)"
-                    " { sp_int _rw = sp_StringIO_rewind((sp_StringIO *)_t%d.v.p);",
-                 tv, tv, sio_cid3, tv);
-      if (ret == TY_POLY) buf_printf(b, " _t%d = sp_box_int(_rw);", tr);
-      else if (ret == TY_INT) buf_printf(b, " _t%d = _rw;", tr);
-      buf_puts(b, " (void)_rw; }\nelse ");
-    }
-  }
-  /* A zero-arg IO method whose name a user class ALSO owns. The cls_id
-     switch below carries an arm per user class only, so an `@io` that
-     holds a Socket here and a plain object there left the real stream at
-     the NoMethodError default (#4341): `def close; @io.close; end` on a
-     wrapper reported `close` as undefined for the Socket. Guarded on
-     SP_BUILTIN_IO, which no user-class arm can alias, so an object still
-     takes its own arm -- the same shape the rewind pre-arm above uses.
-     `close` leaves the seed alone: nil is what it answers. */
-  if (argc == 0 && nt_ref(nt, id, "block") < 0) {
-    /* the readers answer what the typed receiver's arms answer: gets and
-       getc a nil-able String (NULL boxes to nil), getbyte an Integer or
-       nil (an oint), readline/readchar/readbyte raise EOFError */
-    const BuiltinZeroOp *io_op = bop_zero_find(TY_IO, name);
-    /* a stat handle's readers (boxed_stat_reader: mtime, atime, ftype),
-       rendered through their TY_IO rows, which also hold that a File handle
-       has no ftype (sp_stat_extended_recv): the row gives the answer's kind.
-       It is one arm of the dispatch, which records nothing for it, as the
-       hand-written arm before it did not (emit_builtin_op_arm_text) */
-    const BuiltinOp *sop = boxed_stat_reader(name) ? bop_find(TY_IO, name, 0, 0) : NULL;
-    TyKind res = sop ? bop_native_result(sop, TY_IO) : TY_UNKNOWN;
-    if (sop && (ret == TY_POLY || ret == res)) {
-      Buf sb = {0};
-      char sr[48];
-      snprintf(sr, sizeof sr, "((sp_File *)_t%d.v.p)", tv);
-      if (emit_builtin_op_arm_text(c, id, nt_ref(nt, id, "receiver"), TY_IO, name, sr, 0, &sb)) {
-        buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) { _t%d = ", tv, tv, tr);
-        if (ret == TY_POLY) emit_boxed_text(c, res, sb.p, b);
-        else buf_puts(b, sb.p);
-        buf_puts(b, "; }\nelse ");
-      }
-      free(sb.p);
-    }
-    /* a bare puts writes the newline and answers nil (#6158) */
-    if (pop == P0_PUTS) {
-      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_PUTS, -1, TY_UNKNOWN, PC_SAME);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) { "
-                    "sp_File_puts((sp_File *)_t%d.v.p, \"\"); ", tv, tv, tv);
-      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
-      buf_puts(b, "}\nelse ");
-    }
-    if (io_op) {
-      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IOZ, -1, TY_UNKNOWN, PC_SAME);
-      char ioex[128];
-      snprintf(ioex, sizeof ioex, "%s((sp_File *)_t%d.v.p%s)", io_op->fn, tv,
-               io_op->tail);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) { ",
-                 tv, tv);
-      TyKind res = io_op->result;
-      /* the value only lands when the result slot can hold it: poly boxes
-         it, an exactly matching concrete slot takes it raw, anything else
-         keeps the call for its effect and leaves the seed */
-      if (res == TY_IO && (ret == TY_POLY || ret == TY_IO))
-        buf_printf(b, ret == TY_POLY ? "%s; _t%d = _t%d" : "%s; _t%d = (sp_File *)_t%d.v.p", ioex, tr, tv);
-      else if (ret == TY_POLY && pop == P0_GETBYTE)
-        buf_printf(b, "_t%d = sp_box_oint(%s)", tr, ioex);
-      else if (ret == TY_POLY && res != TY_VOID) {
-        buf_printf(b, "_t%d = ", tr);
-        emit_boxed_text(c, res, ioex, b);
-      }
-      /* an oint slot (lso) takes a never-nil answer lifted; getbyte's
-         answer is an oint already */
-      else if (lso && ret == res && pop != P0_GETBYTE)
-        buf_printf(b, "_t%d = sp_oint_of(%s)", tr, ioex);
-      else if (ret == res && res != TY_VOID)
-        buf_printf(b, "_t%d = %s", tr, ioex);
-      else buf_puts(b, ioex);
-      buf_puts(b, "; }\nelse ");
-    }
-  }
-  /* A zero-arg CONTAINER reduction whose name a user class also owns
-     (`TreeNode#sum` next to a real Array's). The switch below covers
-     SP_TAG_OBJ user classes only, so an Array receiver fell through to the
-     NoMethodError default. Runtime-guarded on the container kinds, so a
-     user object still takes its own arm. */
-  if (argc == 0 && nt_ref(nt, id, "block") < 0 && pop == P0_REDUCE) {
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_REDUCE, -1, TY_UNKNOWN, PC_SAME);
-    char cex[96];
-    snprintf(cex, sizeof cex, "%s(_t%d)", pa->fn, tv);
-    /* Time#min is the MINUTE, and sp_poly_min answers it. A boxed Time
-       is neither an array nor a hash kind, so without this arm it fell
-       past the guard into the user-class switch and raised
-       NoMethodError -- the second symptom of #4192, reached only when
-       some user class happens to define `min`. A boxed Range is in the
-       same position for all five names: the helpers own it (Range#sum
-       always did; min/max/first/last since #4192's follow-up), so it
-       must not fall into the user switch either. */
-    char tg[128];
-    /* (a Range whose class in the program answers the name takes the switch too) */
-    int tn = range_redefines(c, id, name) ? (tg[0] = 0, 0)
-           : snprintf(tg, sizeof tg, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
-    if (pa->flag)
-      snprintf(tg + tn, sizeof tg - (size_t)tn,
-               " || _t%d.cls_id == SP_BUILTIN_TIME", tv);
-    /* A Hash (an Array) whose class in the program answers the name --
-       a reopen's own def, or a module it includes or prepends, which
-       comes ahead of Enumerable -- takes the switch below, where that
-       method has its arm. The guard took every Hash to the helper, and
-       sp_poly_last raised NoMethodError for `class Hash; include M; end`
-       with M#last; sp_poly_first answered Enumerable#first over M's.
-       A subclass of either that has the name takes the switch for its
-       own instances. */
-    int hsubs[16], nhsubs, asubs[16], nasubs;
-    int hash_own = poly_builtin_kind_owns(c, id, 1, name, hsubs, &nhsubs);
-    int ary_own = poly_builtin_kind_owns(c, id, 0, name, asubs, &nasubs);
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (0", tv);
-    /* (only the instances of a subclass with its own method leave the
-       helper: in the switch, a plain one or a subclass that inherits
-       the reopening's def that calls super reached Object's method) */
-    for (int h = 0; h < 2; h++) {
-      int own = h ? hash_own : ary_own;
-      const char *kind = h ? "sp_poly_is_hash_kind" : "sp_poly_is_array_kind";
-      if (!own) buf_printf(b, " || %s(_t%d.cls_id)", kind, tv);
-      else if (!(own & 1)) {
-        /* (a subclass that only inherits the reopening's def keeps the
-           helper too) */
-        const int *subs = h ? hsubs : asubs; int ns = h ? nhsubs : nasubs;
-        buf_printf(b, " || (%s(_t%d.cls_id) && ({ int _bs = sp_bsub_cls_fn ? sp_bsub_cls_fn(_t%d) : -1; 1", kind, tv, tv);
-        for (int q = 0; q < ns; q++) buf_printf(b, " && _bs != %d", subs[q]);
-        buf_puts(b, "; }))");
-      }
-    }
-    buf_printf(b, "%s)", tg);
-    /* (and only those of a Range subclass with its own) */
-    for (int k = 0; tn && k < c->nclasses; k++)
-      if (comp_ary_is_range(c, k) && !comp_arysub_name_is_array(c, id, k, name))
-        buf_printf(b, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
-    buf_printf(b, ") { _t%d = ", tr);
-    plan_put_result(c, id, ret, cex, b);
-    buf_puts(b, "; }\nelse ");
-  }
-  /* A zero-arg String transform whose name a user class ALSO owns. The
-     poly String shortcuts decline to this dispatch so a Struct member or
-     attr_reader called `upcase` answers the member rather than the upcased
-     #inspect of the object holding it (#3364, #3380) -- but the cls_id
-     switch below only covers SP_TAG_OBJ, so a genuine String receiver then
-     fell through to the seed (nil, or 0 for #bytes). Same tag pre-arm the
-     `[]` and #include? cases above use: String at run time takes the
-     String method, an object takes its member. */
-  /* ... unless the program REOPENED String with that very name, in which
-     case the String arm below (case 0 / the reopen's own method) is the
-     answer and this shortcut would take it away: `class String; def
-     upcase; "nope"; end` has to reach "nope" for a run-time-typed
-     receiver too, the way it now does for a concrete one. */
-  if (argc == 0 && !str_reopen_owns) {
-    const BuiltinZeroOp *str_op = bop_zero_find(TY_STRING, name);
-    /* The result has to fit the slot the dispatch assigns into. */
-    if (str_op && (ret == TY_POLY || ret == str_op->result)) {
-      /* #chr is Integer#chr on an int tag: stringifying first turns
-         65.chr into "65".chr == "6" (#3328). */
-      if (pop == P0_CHR) {
-        if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INT_CHR, -1, TY_UNKNOWN, PC_SAME);
-        buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = ", tv, tr);
-        if (ret == TY_STRING) buf_printf(b, "sp_int_chr(_t%d.v.i)", tv);
-        else buf_printf(b, "sp_box_str_fresh(sp_int_chr(_t%d.v.i))", tv);
-        buf_puts(b, "; }\nelse ");
-      }
-      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STRT, -1, TY_UNKNOWN, PC_SAME);
-      buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-      buf_printf(b, ") { _t%d = ", tr);
-      if (ret != TY_POLY) buf_printf(b, "%s(sp_rbval_string_bytes(_t%d))", str_op->fn, tv);
-      else if (str_op->result == TY_INT_ARRAY) buf_printf(b, "sp_box_int_array(%s(sp_rbval_string_bytes(_t%d)))", str_op->fn, tv);
-      else if (str_op->result == TY_STR_ARRAY) buf_printf(b, "sp_box_str_array(%s(sp_rbval_string_bytes(_t%d)))", str_op->fn, tv);
-      else buf_printf(b, "sp_box_str_new(%s(sp_rbval_string_bytes(_t%d)))", str_op->fn, tv);
-      buf_puts(b, "; }\nelse ");
-    }
-    /* #split is the same shape but answers an ARRAY, so it needs the slot
-       conversion the table above cannot express: a user class owning
-       `split` (Pathname does) turned `str.split.join(" ")` into a switch
-       with no String arm, and the NULL that fell out joined to "" (#3394). */
-    if (pop == P0_SPLIT &&
-        (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY)) {
-      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_SPLIT, -1, TY_UNKNOWN, PC_SAME);
-      /* (with a block the pieces go to it, and the answer is the String) */
-      int bp = ret == TY_POLY && nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
-      buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-      if (bp >= 0) {
-        buf_printf(b, ") _t%d = sp_poly_split_ws_proc(_t%d, _t%d);\nelse ", tr, tv, bp);
-        return;
-      }
-      buf_printf(b, ") { _t%d = ", tr);
-      if (ret == TY_STR_ARRAY) buf_printf(b, "sp_str_split_ws(sp_rbval_string_bytes(_t%d))", tv);
-      else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_StrArray_to_poly_fmt(sp_str_split_ws(sp_rbval_string_bytes(_t%d)))", tv);
-      else buf_printf(b, "sp_box_str_array(sp_str_split_ws(sp_rbval_string_bytes(_t%d)))", tv);
-      buf_puts(b, "; }\nelse ");
-    }
-  }
+  if (!str_reopen_owns)
+    emit_pre0_str_zero(c, id, name, pop == P0_CHR, pop == P0_SPLIT, ret, tv, tr, b);
 }
 
 /* The proc a boxed callable's pre-arm hands an invocation with a
@@ -2811,142 +2737,336 @@ static int trange_poly_name(const char *name, int argc) {
   return 0;
 }
 static int poly_case_arg_boxed(Compiler *c, const PolyTemps *T, const PolyKw *kw, int a, Buf *ab, Buf *b);
+/* Boxed TimeRange / ObjRange dispatch via sp_trange_send / sp_orange_send
+   (declined for reopened Range#include? / #=== unless inside super). */
+static void emit_pre_n_range_send(Compiler *c, const char *name, const PolyTemps *T,
+                                  int skip_orange, Buf *b) {
+  int tv = T->tv, tr = T->tr, pos_argc = T->pos_argc;
+  TyKind ret = T->ret;
+  Buf tail = {0};
+  buf_printf(&tail, ", \"%s\", %d, ", name, pos_argc);
+  if (pos_argc == 0) buf_puts(&tail, "sp_box_nil()");
+  else if (T->atmp_ty[0] == TY_POLY) buf_printf(&tail, "_t%d", T->atmp[0]);
+  else if (T->atmp_ty[0] == TY_REGEX) buf_printf(&tail, "sp_box_regexp(_t%d)", T->atmp[0]);
+  else {
+    char an[24];
+    snprintf(an, sizeof an, "_t%d", T->atmp[0]);
+    emit_poly_temp_boxed(c, T, 0, an, &tail);
+  }
+  buf_puts(&tail, ")");
+
+  Buf call = {0};
+  buf_printf(&call, "sp_trange_send((sp_TimeRange *)_t%d.v.p%s", tv, tail.p);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME_RANGE && _t%d.v.p) { _t%d = ",
+             tv, tv, tv, tr);
+  plan_put_result(c, T->id, ret, call.p, b);
+  buf_puts(b, "; }\nelse ");
+  free(call.p);
+
+  if (!skip_orange) {
+    Buf oc = {0};
+    buf_printf(&oc, "sp_orange_send((sp_ObjRange *)_t%d.v.p%s", tv, tail.p);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE && _t%d.v.p) { _t%d = ",
+               tv, tv, tv, tr);
+    plan_put_result(c, T->id, ret, oc.p, b);
+    buf_puts(b, "; }\nelse ");
+    free(oc.p);
+  }
+  free(tail.p);
+}
+
+/* Range#cover? on runtime Range, FloatRange, and StrRange receivers (#3234, #7505). */
+static void emit_pre_n_cover(Compiler *c, const char *name, const PolyTemps *T, Buf *b) {
+  int tv = T->tv, tr = T->tr, a0 = T->atmp[0];
+  TyKind at0 = T->atmp_ty[0], ret = T->ret;
+  const char *bo = ret == TY_POLY ? "sp_box_bool(" : "";
+  const char *bc = ret == TY_POLY ? ")" : "";
+  /* Exclude Range subclasses that define their own cover? (handled by switch below). */
+  Buf ob = {0};
+  for (int k = 0; program_has_arysub(c) && k < c->nclasses; k++)
+    if (comp_ary_is_range(c, k) && !comp_arysub_name_is_array(c, T->id, k, name))
+      buf_printf(&ob, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
+  const char *own = ob.p ? ob.p : "";
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_COVER, -1, TY_UNKNOWN, PC_SAME);
+
+  if (at0 == TY_RANGE) {
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
+                  " { _t%d = %ssp_range_cover_rng(*(sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
+               tv, own, tv, tr, bo, tv, a0, bc);
+  } else if (at0 == TY_POLY) {
+    /* Boxed argument may hold a Range (ends comparison), not handled by cover_poly. */
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
+                  " { _t%d = %ssp_range_cover_val((sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
+               tv, own, tv, tr, bo, tv, a0, bc);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_STR_RANGE && _t%d.v.p)"
+                  " { _t%d = %ssp_srange_cover_poly(_t%d, _t%d)%s; }\nelse ",
+               tv, own, tv, tv, tr, bo, tv, a0, bc);
+  } else if (!ty_is_int_or_float(at0)) {
+    char tn7[24]; snprintf(tn7, sizeof tn7, "_t%d", a0);
+    Buf ab7 = {0}; emit_poly_temp_boxed(c, T, 0, tn7, &ab7);
+    const char *ab = ab7.p ? ab7.p : "sp_box_nil()";
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
+                  " { _t%d = %ssp_range_cover_val((sp_Range *)_t%d.v.p, %s)%s; }\nelse ",
+               tv, own, tv, tr, bo, tv, ab, bc);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
+                  " { _t%d = %ssp_frange_cover_val(*(sp_FloatRange *)_t%d.v.p, %s)%s; }\nelse ",
+               tv, own, tv, tv, tr, bo, tv, ab, bc);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_STR_RANGE)"
+                  " { _t%d = %ssp_srange_cover_poly(_t%d, %s)%s; }\nelse ",
+               tv, own, tv, tr, bo, tv, ab, bc);
+    free(ab7.p);
+  } else {
+    const char *fn = at0 == TY_FLOAT ? "cover_f" : "include";
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
+                  " { _t%d = %ssp_range_%s((sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
+               tv, own, tv, tr, bo, fn, tv, a0, bc);
+  }
+
+  if (at0 == TY_RANGE) {
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
+                  " { _t%d = %ssp_frange_cover_rng(*(sp_FloatRange *)_t%d.v.p, _t%d)%s; }\nelse ",
+               tv, own, tv, tv, tr, bo, tv, a0, bc);
+  }
+  if (at0 == TY_POLY || at0 == TY_FLOAT || at0 == TY_INT) {
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
+                  " { _t%d = %s", tv, own, tv, tv, tr, bo);
+    if (at0 == TY_POLY)
+      buf_printf(b, "sp_frange_cover_val(*(sp_FloatRange *)_t%d.v.p, _t%d)", tv, a0);
+    else if (at0 == TY_INT) /* exact Integer vs Float bounds (#7505) */
+      buf_printf(b, "sp_frange_cover_i(*(sp_FloatRange *)_t%d.v.p, _t%d)", tv, a0);
+    else
+      buf_printf(b, "sp_frange_cover(*(sp_FloatRange *)_t%d.v.p, (sp_float)_t%d)", tv, a0);
+    buf_printf(b, "%s; }\nelse ", bc);
+  }
+  free(ob.p);
+}
+
+/* Boxed String#include? and Hash-only key?/has_key? NoMethodError guards (#4072, #4279). */
+static void emit_pre_n_include(Compiler *c, int id, const char *name, int is_include_p,
+                               const PolyTemps *T, const char *strarg, Buf *b) {
+  int tv = T->tv, tr = T->tr;
+  TyKind ret = T->ret;
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INCLUDE, -1, TY_UNKNOWN, PC_SAME);
+  int inc_str_own = core_reopen_answers(c, id, CORE_STRING, name);
+  if (!is_include_p) {
+    /* String answers include? alone (member?/key?/has_key? raise NoMethodError). */
+    if (!inc_str_own) {
+      buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+      buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+    }
+    /* key? and has_key? are Hash methods: Array/Range raise NoMethodError unless reopened. */
+    int kq_ary = !is_membership_alias(name) && !core_reopen_answers(c, -1, CORE_ARRAY, name);
+    int kq_rng = !is_membership_alias(name) && !core_reopen_answers(c, -1, CORE_RANGE, name);
+    if (kq_ary || kq_rng) {
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
+      if (kq_ary) {
+        Buf ex = {0};
+        emit_arysub_own_name_exclusions(c, T->id, name, &ex, tv);
+        buf_printf(b, ex.p ? "(sp_poly_is_array_kind(_t%d.cls_id)%s)" : "sp_poly_is_array_kind(_t%d.cls_id)%s",
+                   tv, ex.p ? ex.p : "");
+        free(ex.p);
+      }
+      if (kq_ary && kq_rng) buf_puts(b, " || ");
+      if (kq_rng)
+        buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE ||"
+                      " _t%d.cls_id == SP_BUILTIN_OBJ_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE",
+                   tv, tv, tv, tv);
+      buf_printf(b, ")) sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+    }
+    return;
+  }
+  if (inc_str_own) return;
+  if (repr_as_ty(c, T->argv[0]) == TY_STRING && T->atmp_ty[0] != TY_POLY) {
+    buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+    buf_printf(b, ") { _t%d = %ssp_str_include(sp_poly_recv_s(_t%d, \"include?\"), %s)%s; }\nelse ",
+               tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, strarg,
+               ret == TY_POLY ? ")" : "");
+    return;
+  }
+  Buf ab6 = {0};
+  char tn6[24]; snprintf(tn6, sizeof tn6, "_t%d", T->atmp[0]);
+  if (T->atmp_ty[0] == TY_POLY) buf_puts(&ab6, tn6);
+  else emit_poly_temp_boxed(c, T, 0, tn6, &ab6);
+  /* The needle's to_str may grow the held receiver before the search. */
+  int needle = ++g_tmp;
+  buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+  buf_puts(b, ") { ");
+  emit_root_cstrf(b, needle, " ", "sp_poly_arg_str_chk(%s)", ab6.p ? ab6.p : "sp_box_nil()");
+  buf_printf(b, "_t%d = %ssp_str_include(sp_poly_recv_s(_t%d, \"include?\"), _t%d)%s; }\nelse ",
+             tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, needle,
+             ret == TY_POLY ? ")" : "");
+  free(ab6.p);
+}
+
+/* Multi-arg String set ops (count/delete/squeeze/tr) and CP_STR_UNDEF NoMethodError. */
+static void emit_pre_n_str_setop(Compiler *c, int id, const char *name, const PolySpecialsN *ps,
+                                 int is_cnt, const PolyTemps *T, Buf *b) {
+  int tv = T->tv, tr = T->tr, argc = T->argc;
+  TyKind ret = T->ret;
+  if (!((is_cnt && (ret == TY_POLY || ret == TY_INT)) ||
+        (!is_cnt && (ret == TY_POLY || ret == TY_STRING))))
+    return;
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_SETOP, -1, TY_UNKNOWN, PC_SAME);
+  if (ps->str_arm == CP_STR_UNDEF) {
+    buf_printf(b, "if (sp_rbval_is_string(_t%d) && !sp_poly_is_str_subclass(_t%d)) { ", tv, tv);
+    int first = g_tmp + 1;
+    g_tmp += argc;
+    for (int a = 0; a < argc; a++) {
+      char arg[32];
+      snprintf(arg, sizeof arg, "_t%d", T->atmp[a]);
+      Buf ab = {0};
+      emit_poly_temp_boxed(c, T, a, arg, &ab);
+      emit_root_rbval(b, first + a, ab.p, " ");
+      free(ab.p);
+    }
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){",
+               c_lit_text(name), tv, argc);
+    for (int a = 0; a < argc; a++) buf_printf(b, "%s_t%d", a ? ", " : "", first + a);
+    buf_puts(b, "})); }\nelse ");
+    return;
+  }
+  buf_puts(b, "if (");
+  emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+  buf_puts(b, ") { ");
+  Buf sets = {0};
+  buf_puts(&sets, "(const char *[]){");
+  for (int a = 0; a < argc; a++) {
+    int t = T->atmp[a];
+    /* A later set read can allocate before the helper consumes this one. */
+    if (ty_is_string(T->atmp_ty[a])) {
+      if (T->atmp_h && T->atmp_h[a]) {
+        t = ++g_tmp;
+        emit_root_cstrf(b, t, " ", "sp_strbuf_read(_t%d)", T->atmp[a]);
+      }
+    } else {
+      char arg[32];
+      snprintf(arg, sizeof arg, "_t%d", t);
+      Buf ab = {0};
+      emit_poly_temp_boxed(c, T, a, arg, &ab);
+      t = ++g_tmp;
+      emit_root_cstrf(b, t, " ", "sp_poly_arg_str_chk(%s)", ab.p ? ab.p : "sp_box_nil()");
+      free(ab.p);
+    }
+    buf_printf(&sets, "%s_t%d", a ? ", " : "", t);
+  }
+  buf_printf(&sets, "}, %d", argc);
+  Buf call = {0};
+  buf_printf(&call, "sp_str_%s_n(sp_poly_recv_s(_t%d, \"%s\"), %s)", name, tv, name, sets.p);
+  buf_printf(b, "_t%d = ", tr);
+  if (ret == TY_POLY) buf_printf(b, "%s(%s)", is_cnt ? "sp_box_int" : "sp_box_str_new", call.p);
+  else if (is_cnt && plan_slot_oint(c, T->id, ret)) buf_printf(b, "sp_oint_of(%s)", call.p);
+  else buf_puts(b, call.p);
+  buf_puts(b, "; }\nelse ");
+  free(sets.p); free(call.p);
+}
+
+/* Boxed String#encode(enc[, from][, invalid:, undef:, replace:]). */
+static void emit_pre_n_str_encode(Compiler *c, int id, const char *name,
+                                  const PolyTemps *T, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int tv = T->tv, tr = T->tr, pos_argc = T->pos_argc, kwn = T->kwn;
+  TyKind ret = T->ret;
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_ENCODE, -1, TY_UNKNOWN, PC_SAME);
+  Buf eb = {0};
+  const char *unread = encode_opt_unread(nt, T->kwels, kwn);
+  if (unread) {
+    /* Options the runtime does not implement (xml:, newline:) raise instead of ignoring. */
+    buf_printf(&eb, "(sp_raise_cls(\"NotImplementedError\", \"String#encode with the %s: option\"), (const char *)0)",
+               unread);
+  } else {
+    buf_printf(&eb, "sp_str_encode(sp_rbval_string_bytes(_t%d), %d", tv, pos_argc);
+    for (int a = 0; a < 2; a++) {
+      buf_puts(&eb, ", ");
+      if (a < pos_argc) {
+        char tn[32]; snprintf(tn, sizeof tn, "_t%d", T->atmp[a]);
+        if (T->atmp_ty[a] == TY_POLY) buf_puts(&eb, tn); else emit_poly_temp_boxed(c, T, a, tn, &eb);
+      }
+      else buf_puts(&eb, "sp_box_nil()");
+    }
+    static const char *const EKW[] = { "invalid", "undef", "replace" };
+    for (int k = 0; k < 3; k++) {
+      buf_puts(&eb, ", ");
+      int found = -1;
+      for (int e = 0; e < kwn; e++) {
+        int key = nt_ref(nt, T->kwels[e], "key");
+        const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
+        if (kn && sp_streq(kn, EKW[k])) found = e;   /* the last one binds */
+      }
+      if (found >= 0) {
+        char tn[32]; snprintf(tn, sizeof tn, "_t%d", T->kwtmp[found]);
+        if (T->kwty[found] == TY_POLY) buf_puts(&eb, tn); else emit_boxed_text(c, T->kwty[found], tn, &eb);
+      }
+      else buf_puts(&eb, "sp_box_nil()");
+    }
+    buf_puts(&eb, ")");
+  }
+  buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+  buf_printf(b, ") { _t%d = ", tr);
+  if (ret == TY_POLY) buf_printf(b, "sp_box_str_new(%s)", eb.p); else buf_puts(b, eb.p);
+  buf_puts(b, "; }\nelse ");
+  free(eb.p);
+}
+
+/* Integer#[N] bit-extraction, String#[int], and non-Integer poly index dispatch. */
+static void emit_pre_n_index(Compiler *c, int id, const char *name, int str_builtin,
+                             const PolyTemps *T, Buf *b) {
+  int tv = T->tv, tr = T->tr;
+  TyKind ret = T->ret;
+  /* Non-Integer boxed index (e.g. a Range) routes through sp_poly_index_poly. */
+  if (T->atmp_ty[0] == TY_POLY && ret == TY_POLY) {
+    buf_printf(b, "if (_t%d.tag != SP_TAG_INT && (_t%d.tag == SP_TAG_INT || ", T->atmp[0], tv);
+    if (str_builtin) {
+      emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+      buf_puts(b, " || ");
+    }
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)", tv, tv);
+    emit_arysub_own_name_exclusions(c, T->id, name, b, tv);
+    buf_printf(b, "))) { _t%d = sp_poly_index_poly(_t%d, _t%d); }\nelse ", tr, tv, T->atmp[0]);
+  }
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INT_BITREF, -1, TY_UNKNOWN, PC_SAME);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = %ssp_int_bit(_t%d.v.i, %s)%s; }\nelse ",
+             tv, tr, ret == TY_POLY ? "sp_box_int(" : "", tv, T->idxref, ret == TY_POLY ? ")" : "");
+  if (str_builtin && (ret == TY_POLY || ret == TY_STRING)) {
+    buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+    buf_printf(b, ") { _t%d = %ssp_str_char_at_or_nil(sp_rbval_string_bytes(_t%d), %s)%s; }\nelse ",
+               tr, ret == TY_POLY ? "sp_box_str_fresh(" : "", tv, T->idxref, ret == TY_POLY ? ")" : "");
+  }
+}
+
 void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecialsN *ps, const PolyTemps *T, const PolyKw *kw, Buf *b) {
   const NodeTable *nt = c->nt;
-  enum { PRN_NONE = 0, PRN_ORANGE_SKIP, PRN_INCLUDE_P, PRN_COUNT };
+  enum { PRN_NONE = 0, PRN_ORANGE_SKIP, PRN_INCLUDE_P, PRN_CASE_EQ, PRN_COUNT };
   static const PolyNameArm k_pre_n[] = {
     {"size",     PRN_ORANGE_SKIP, NULL, 0},
     {"sum",      PRN_ORANGE_SKIP, NULL, 0},
     {"include?", PRN_INCLUDE_P,   NULL, 0},
+    {"===",      PRN_CASE_EQ,     NULL, 0},
     {"count",    PRN_COUNT,       NULL, 0},
   };
   const PolyNameArm *pa = POLY_NAME_FIND(k_pre_n, name);
   int pop = pa ? pa->op : PRN_NONE;
   int argc = T->argc, pos_argc = T->pos_argc, kwall = T->kwall, kwn = T->kwn;
-  const int *argv = T->argv, *atmp = T->atmp, *kwels = T->kwels, *kwtmp = T->kwtmp;
-  const TyKind *atmp_ty = T->atmp_ty, *kwty = T->kwty;
+  const int *argv = T->argv, *atmp = T->atmp;
+  const TyKind *atmp_ty = T->atmp_ty;
   TyKind ret = T->ret;
   int tv = T->tv, tr = T->tr;
-  const char *idxref = T->idxref;
   /* Byte-taking builtin arms read the held handle; boxed arms keep it. */
   char strarg[64];
   poly_strarg_text(c, argc, argv, atmp, atmp_ty, T->atmp_h, strarg, sizeof strarg);
-  int is_cover = ps->cover, is_ctryconv = ps->ctryconv, is_gcdlcm = ps->gcdlcm;
-  int is_include = ps->include, is_strdel = ps->strdel, is_strpart = ps->strpart;
-  int is_strsetop_n = ps->strsetop_n, is_pstore = ps->pstore, is_strencode = ps->strencode;
   int str_builtin = ps->str_arm == CP_STR_BUILTIN;
-  int is_strsplit = ps->strsplit, is_index = ps->index;
-  /* a boxed Range of Times answers its methods through sp_trange_send, but include? and === the program's
-     Range defines are the switch's own arm (not for the super inside it) */
+
   int rci = comp_core_class(c, CORE_RANGE);
-  int reopened = g_range_self_boxed && !g_range_walk_owned && rci >= 0 && (sp_streq(name, "include?") || is_case_eq(name)) &&
+  int reopened = g_range_self_boxed && !g_range_walk_owned && rci >= 0 &&
+                 (pop == PRN_INCLUDE_P || pop == PRN_CASE_EQ) &&
                  !cplan_builtin_call(c, T->id) && call_answers(c, -1, rci, name, 0, NULL);
-  if (!reopened && trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
-      (ret == TY_POLY || is_scalar_ret(ret))) {
-    Buf call; memset(&call, 0, sizeof call);
-    buf_printf(&call, "sp_trange_send((sp_TimeRange *)_t%d.v.p, \"%s\", %d, ", tv, name, pos_argc);
-    if (pos_argc == 0) buf_puts(&call, "sp_box_nil()");
-    else if (atmp_ty[0] == TY_POLY) buf_printf(&call, "_t%d", atmp[0]);
-    else if (atmp_ty[0] == TY_REGEX) buf_printf(&call, "sp_box_regexp(_t%d)", atmp[0]);
-    else { char an[24]; snprintf(an, sizeof an, "_t%d", atmp[0]); emit_poly_temp_boxed(c, T, 0, an, &call); }
-    buf_puts(&call, ")");
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME_RANGE && _t%d.v.p) { _t%d = ", tv, tv, tv, tr);
-    plan_put_result(c, T->id, ret, call.p, b);
-    buf_puts(b, "; }\nelse ");
-    /* ...and a Range of objects through sp_orange_send, the same names but size and sum */
-    if (pop != PRN_ORANGE_SKIP) {
-      Buf oc; memset(&oc, 0, sizeof oc);
-      buf_printf(&oc, "sp_orange_send((sp_ObjRange *)_t%d.v.p%s", tv, call.p + strlen("sp_trange_send((sp_TimeRange *)_t") + snprintf(NULL, 0, "%d", tv) + strlen(".v.p"));
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE && _t%d.v.p) { _t%d = ", tv, tv, tv, tr);
-      plan_put_result(c, T->id, ret, oc.p, b);
-      buf_puts(b, "; }\nelse ");
-      free(oc.p);
-    }
-    free(call.p);
-  }
-  /* Range#cover? on a runtime Range receiver (#3234) */
-  if (is_cover) {
-    /* (not for a Range subclass's instance with its own: the switch below) */
-    Buf ob = {0};
-    for (int k = 0; program_has_arysub(c) && k < c->nclasses; k++)
-      if (comp_ary_is_range(c, k) && !comp_arysub_name_is_array(c, T->id, k, name))
-        buf_printf(&ob, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
-    const char *own = ob.p ? ob.p : "";
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_COVER, -1, TY_UNKNOWN, PC_SAME);
-    const char *fn = atmp_ty[0] == TY_POLY ? "cover_poly" : atmp_ty[0] == TY_FLOAT ? "cover_f" : "include";
-    /* a Range argument: whether both its ends lie inside, as the typed
-       cover?(range) answers -- the Integer test took the sp_Range as a value */
-    if (atmp_ty[0] == TY_RANGE)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
-                    " { _t%d = %ssp_range_cover_rng(*(sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
-                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
-                 ret == TY_POLY ? ")" : "");
-    /* ...and a boxed one, which sp_range_cover_poly (include?'s too) does
-       not read as a Range */
-    else if (atmp_ty[0] == TY_POLY) {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
-                    " { _t%d = %ssp_range_cover_val((sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
-                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
-                 ret == TY_POLY ? ")" : "");
-      /* a boxed String Range: a String by comparison, a String Range by its
-         ends (sp_srange_cover_poly); it answered false */
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_STR_RANGE && _t%d.v.p)"
-                    " { _t%d = %ssp_srange_cover_poly(_t%d, _t%d)%s; }\nelse ",
-                 tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0], ret == TY_POLY ? ")" : "");
-    }
-    /* an argument of another class (a String, an Array, nil) compares
-       boxed, as a boxed one does: it went into sp_range_include's sp_int
-       slot raw, and did not build */
-    else if (!ty_is_int_or_float(atmp_ty[0])) {
-      char tn7[24]; snprintf(tn7, sizeof tn7, "_t%d", atmp[0]);
-      Buf ab7; memset(&ab7, 0, sizeof ab7); emit_poly_temp_boxed(c, T, 0, tn7, &ab7);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
-                    " { _t%d = %ssp_range_cover_val((sp_Range *)_t%d.v.p, %s)%s; }\nelse ",
-                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
-                 ret == TY_POLY ? ")" : "");
-      /* a Float Range covers a Range by its ends, and no other value of
-         these classes (sp_frange_cover_val) */
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
-                    " { _t%d = %ssp_frange_cover_val(*(sp_FloatRange *)_t%d.v.p, %s)%s; }\nelse ",
-                 tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
-                 ret == TY_POLY ? ")" : "");
-      /* a String Range covers by string comparison, as its === does, and a
-         String Range by its ends (sp_srange_cover_poly) */
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_STR_RANGE)"
-                    " { _t%d = %ssp_srange_cover_poly(_t%d, %s)%s; }\nelse ",
-                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
-                 ret == TY_POLY ? ")" : "");
-      free(ab7.p);
-    }
-    else
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
-                  " { _t%d = %ssp_range_%s((sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
-               tv, own, tv, tr,
-               ret == TY_POLY ? "sp_box_bool(" : "", fn, tv, atmp[0],
-               ret == TY_POLY ? ")" : "");
-    /* a Float range covers by value (it fell through to false) */
-    if (atmp_ty[0] == TY_RANGE)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
-                    " { _t%d = %ssp_frange_cover_rng(*(sp_FloatRange *)_t%d.v.p, _t%d)%s; }\nelse ",
-                 tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
-                 ret == TY_POLY ? ")" : "");
-    if (atmp_ty[0] == TY_POLY || atmp_ty[0] == TY_FLOAT || atmp_ty[0] == TY_INT) {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
-                    " { _t%d = %s", tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "");
-      /* a boxed Range argument is covered by its ends, not as a scalar */
-      if (atmp_ty[0] == TY_POLY)
-        buf_printf(b, "sp_frange_cover_val(*(sp_FloatRange *)_t%d.v.p, _t%d)", tv, atmp[0]);
-      /* an Integer against the Float bounds exactly (#7505) */
-      else if (atmp_ty[0] == TY_INT) buf_printf(b, "sp_frange_cover_i(*(sp_FloatRange *)_t%d.v.p, _t%d)", tv, atmp[0]);
-      else buf_printf(b, "sp_frange_cover(*(sp_FloatRange *)_t%d.v.p, (sp_float)_t%d)", tv, atmp[0]);
-      buf_printf(b, "%s; }\nelse ", ret == TY_POLY ? ")" : "");
-    }
-    free(ob.p);
-  }
-  /* Klass.try_convert(x) on a class-tagged receiver, checked ahead of
-     the cls_id switch: no user class defines the name, so no arm below
-     answers it, and the default raises for every other receiver. */
-  if (is_ctryconv) {
+  if (!reopened && trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc &&
+      !nt_argv_has_splat(nt, argv, argc) && (ret == TY_POLY || is_scalar_ret(ret)))
+    emit_pre_n_range_send(c, name, T, pop == PRN_ORANGE_SKIP, b);
+
+  if (ps->cover) emit_pre_n_cover(c, name, T, b);
+
+  /* Klass.try_convert(x) on a class-tagged receiver (pattern uses sp_box_regexp). */
+  if (ps->ctryconv) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TRY_CONVERT, -1, TY_UNKNOWN, PC_SAME);
     char an[40]; snprintf(an, sizeof an, "_t%d", atmp[0]);
     buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { ", tv);
@@ -2955,36 +3075,34 @@ void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecia
                     " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1)\"); } ",
                  kwall, tv);
     buf_printf(b, "_t%d = sp_poly_class_try_convert(_t%d, ", tr, tv);
-    /* a pattern temp has no boxed spelling in emit_boxed_text (it boxes
-       nil there); the node form's sp_box_regexp is the one to use */
     if (atmp_ty[0] == TY_REGEX) buf_printf(b, "sp_box_regexp(%s)", an);
     else emit_poly_temp_boxed(c, T, 0, an, b);
     buf_puts(b, "); }\nelse ");
   }
+
   /* Integer#gcdlcm on a runtime int receiver (#3234): [gcd, lcm] */
-  if (is_gcdlcm) {
+  if (ps->gcdlcm) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_GCDLCM, -1, TY_UNKNOWN, PC_SAME);
     char ax[64];
     if (atmp_ty[0] == TY_POLY) snprintf(ax, sizeof ax, "sp_poly_arg_i_msg(_t%d, \"not an integer\")", atmp[0]);
     else snprintf(ax, sizeof ax, "_t%d", atmp[0]);
     int tg2 = ++g_tmp;
-    buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);"
-                  " sp_IntArray_push(_t%d, sp_gcd(_t%d.v.i, %s));"
+    buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { ", tv);
+    emit_root_new_kind(b, "Int", "Array", tg2, " ");
+    buf_printf(b, "sp_IntArray_push(_t%d, sp_gcd(_t%d.v.i, %s));"
                   " sp_IntArray_push(_t%d, sp_lcm(_t%d.v.i, %s)); _t%d = ",
-               tv, tg2, tg2, tg2, tv, ax, tg2, tv, ax, tr);
+               tg2, tv, ax, tg2, tv, ax, tr);
     if (ret == TY_POLY) buf_printf(b, "sp_box_int_array(_t%d)", tg2);
     else if (ret == TY_INT_ARRAY) buf_printf(b, "_t%d", tg2);
     else buf_printf(b, "(sp_int)(uintptr_t)_t%d", tg2);
     buf_puts(b, "; }\nelse ");
   }
-  /* A boxed String takes the builtin here when the call plan selects it.
-     A reopened or versioned String method has its own class arm. */
+
+  /* Boxed String#unpack1 (format to_str may grow receiver, so borrow bytes after). */
   if (str_builtin && ps->unpack1) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_UNPACK1, -1, TY_UNKNOWN, PC_SAME);
     buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
     buf_puts(b, ") { ");
-    /* The format's to_str can grow the receiver. Only borrow the receiver
-       bytes after that conversion, while the format bytes are rooted. */
     const char *format = strarg;
     char ftmp[32];
     if (atmp_ty[0] == TY_POLY) {
@@ -3001,252 +3119,62 @@ void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecia
     buf_puts(b, "; }\nelse ");
     free(ub.p);
   }
-  /* include? on a boxed String: the receiver temp keeps the handle for
-     the mutating arms. This arm borrows bytes through sp_poly_recv_s.
-     A user arm can widen the dispatch result to poly (#4072, #4279). */
-  /* String answers include? alone (member?/key? are NoMethodError), and
-     its argument must be a String: another class is CRuby's TypeError,
-     and a boxed one is checked at run time. */
-  if (is_include) if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INCLUDE, -1, TY_UNKNOWN, PC_SAME);
-  /* (a reopened String's own is a class arm of the switch) */
-  int inc_str_own = is_include && core_reopen_answers(c, id, CORE_STRING, name);
-  if (is_include && pop != PRN_INCLUDE_P) {
-    if (!inc_str_own) {
-      buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-      buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
-    }
-    /* key? and has_key? are Hash methods: an Array or a Range raises
-       NoMethodError, where the include? arms below returned its membership */
-    /* (each family's guard stands apart: a reopened Array's key? leaves a
-       Range's NoMethodError, and an Array subclass with its own key? takes
-       its own arm, emit_arysub_own_name_exclusions) */
-    int kq_ary = !is_membership_alias(name) && !core_reopen_answers(c, -1, CORE_ARRAY, name);
-    int kq_rng = !is_membership_alias(name) && !core_reopen_answers(c, -1, CORE_RANGE, name);
-    if (kq_ary || kq_rng) {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
-      if (kq_ary) {
-        Buf ex; memset(&ex, 0, sizeof ex);
-        emit_arysub_own_name_exclusions(c, T->id, name, &ex, tv);
-        buf_printf(b, ex.p ? "(sp_poly_is_array_kind(_t%d.cls_id)%s)" : "sp_poly_is_array_kind(_t%d.cls_id)%s", tv, ex.p ? ex.p : "");
-        free(ex.p);
-      }
-      if (kq_ary && kq_rng) buf_puts(b, " || ");
-      if (kq_rng)
-        buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE ||"
-                      " _t%d.cls_id == SP_BUILTIN_OBJ_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE", tv, tv, tv, tv);
-      buf_printf(b, ")) sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
-    }
-  }
-  /* (a String narrowed out of a boxed slot is held as that box: the boxed
-     arm below reads it) */
-  else if (inc_str_own) { }
-  else if (is_include && repr_as_ty(c, argv[0]) == TY_STRING && atmp_ty[0] != TY_POLY)
-    { buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-      buf_printf(b, ") { _t%d = %ssp_str_include(sp_poly_recv_s(_t%d, \"include?\"), %s)%s; }\nelse ",
-                 tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, strarg,
-                 ret == TY_POLY ? ")" : ""); }
-  else if (is_include) {
-    Buf ab6; memset(&ab6, 0, sizeof ab6);
-    char tn6[24]; snprintf(tn6, sizeof tn6, "_t%d", atmp[0]);
-    if (atmp_ty[0] == TY_POLY) buf_puts(&ab6, tn6);
-    else emit_poly_temp_boxed(c, T, 0, tn6, &ab6);
-    /* The needle's to_str may grow the held receiver before the search. */
-    int needle = ++g_tmp;
-    buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-    buf_printf(b, ") { const char *_t%d = sp_poly_arg_str_chk(%s); SP_GC_ROOT_STR(_t%d);"
-                  " _t%d = %ssp_str_include(sp_poly_recv_s(_t%d, \"include?\"), _t%d)%s; }\nelse ",
-               needle, ab6.p ? ab6.p : "sp_box_nil()", needle,
-               tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, needle,
-               ret == TY_POLY ? ")" : "");
-    free(ab6.p);
-  }
-  /* delete(chars) on a boxed String receiver: String#delete, boxed when the
-     dispatch result stays poly. */
-  if (str_builtin && is_strdel && (ret == TY_POLY || ret == TY_STRING)) {
+
+  if (ps->include) emit_pre_n_include(c, id, name, pop == PRN_INCLUDE_P, T, strarg, b);
+
+  /* String#delete(chars) on a boxed String receiver. */
+  if (str_builtin && ps->strdel && (ret == TY_POLY || ret == TY_STRING)) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_DELETE, -1, TY_UNKNOWN, PC_SAME);
     buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-    buf_printf(b, ") { _t%d = ", tr);
-    if (ret == TY_POLY) buf_printf(b, "sp_box_str_new(sp_str_delete(sp_rbval_string_bytes(_t%d), %s))", tv, strarg);
-    else buf_printf(b, "sp_str_delete(sp_rbval_string_bytes(_t%d), %s)", tv, strarg);
-    buf_puts(b, "; }\nelse ");
+    buf_printf(b, ") { _t%d = %ssp_str_delete(sp_rbval_string_bytes(_t%d), %s)%s; }\nelse ",
+               tr, ret == TY_POLY ? "sp_box_str_new(" : "", tv, strarg, ret == TY_POLY ? ")" : "");
   }
-  /* partition / rpartition on a boxed String receiver: sp_str_partition answers
-     the sp_StrArray CRuby's three-element result is, boxed when a user arm
-     widened the dispatch's result to poly. */
-  if (str_builtin && is_strpart && (ret == TY_POLY || ret == TY_STR_ARRAY)) {
+
+  /* String#partition / #rpartition on a boxed String receiver. */
+  if (str_builtin && ps->strpart && (ret == TY_POLY || ret == TY_STR_ARRAY)) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_PARTITION, -1, TY_UNKNOWN, PC_SAME);
     buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-    buf_printf(b, ") { _t%d = ", tr);
-    if (ret == TY_POLY)
-      buf_printf(b, "sp_box_str_array(sp_str_%s(sp_rbval_string_bytes(_t%d), %s))", name, tv, strarg);
-    else
-      buf_printf(b, "sp_str_%s(sp_rbval_string_bytes(_t%d), %s)", name, tv, strarg);
-    buf_puts(b, "; }\nelse ");
+    buf_printf(b, ") { _t%d = %ssp_str_%s(sp_rbval_string_bytes(_t%d), %s)%s; }\nelse ",
+               tr, ret == TY_POLY ? "sp_box_str_array(" : "", name, tv, strarg, ret == TY_POLY ? ")" : "");
   }
-  /* The set operation owns the builtin base String arm. Reopened methods
-     and subclass receivers reach the class switch below. */
-  if (is_strsetop_n && ps->str_arm != CP_STR_NONE) {
-    int is_cnt = pop == PRN_COUNT;
-    if ((is_cnt && (ret == TY_POLY || ret == TY_INT)) ||
-        (!is_cnt && (ret == TY_POLY || ret == TY_STRING))) {
-      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_SETOP, -1, TY_UNKNOWN, PC_SAME);
-      if (ps->str_arm == CP_STR_UNDEF) {
-        buf_printf(b, "if (sp_rbval_is_string(_t%d) && !sp_poly_is_str_subclass(_t%d)) { ", tv, tv);
-        int first = g_tmp + 1;
-        g_tmp += argc;
-        for (int a = 0; a < argc; a++) {
-          char arg[32];
-          snprintf(arg, sizeof arg, "_t%d", atmp[a]);
-          buf_printf(b, "sp_RbVal _t%d = ", first + a);
-          emit_poly_temp_boxed(c, T, a, arg, b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", first + a);
-        }
-        buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(name), tv, argc);
-        for (int a = 0; a < argc; a++) buf_printf(b, "%s_t%d", a ? ", " : "", first + a);
-        buf_puts(b, "})); }\nelse ");
-      } else {
-        buf_puts(b, "if (");
-        emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-        buf_puts(b, ") { ");
-        char sets[256]; int sl;
-        sl = snprintf(sets, sizeof sets, "(const char *[]){");
-        for (int a = 0; a < argc && sl < (int)sizeof sets - 16; a++) {
-          int t = atmp[a];
-          /* A later set read can allocate before the helper consumes this one. */
-          if (ty_is_string(atmp_ty[a])) {
-            /* (a String temp held as a handle is read out of it; one held
-               as its bytes is already the text) */
-            if (T->atmp_h && T->atmp_h[a]) {
-              t = ++g_tmp;
-              emit_root_cstrf(b, t, " ", "sp_strbuf_read(_t%d)", atmp[a]);
-            }
-          } else {
-            char arg[32];
-            snprintf(arg, sizeof arg, "_t%d", t);
-            t = ++g_tmp;
-            buf_printf(b, "const char *_t%d = sp_poly_arg_str_chk(", t);
-            emit_poly_temp_boxed(c, T, a, arg, b);
-            buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", t);
-          }
-          sl += snprintf(sets + sl, sizeof sets - (size_t)sl, "%s_t%d", a ? ", " : "", t);
-        }
-        snprintf(sets + sl, sizeof sets - (size_t)sl, "}, %d", argc);
-        char call[384];
-        snprintf(call, sizeof call, "sp_str_%s_n(sp_poly_recv_s(_t%d, \"%s\"), %s)", name, tv, name, sets);
-        buf_printf(b, "_t%d = ", tr);
-        if (ret == TY_POLY) buf_printf(b, "%s(%s)", is_cnt ? "sp_box_int" : "sp_box_str_new", call);
-        /* A nullable integer result slot takes the count with its nil flag. */
-        else if (is_cnt && plan_slot_oint(c, T->id, ret)) buf_printf(b, "sp_oint_of(%s)", call);
-        else buf_puts(b, call);
-        buf_puts(b, "; }\nelse ");
-      }
-    }
-  }
-  /* Hash#store on a boxed hash receiver (#4195) */
-  if (is_pstore && ret == TY_POLY) {
+
+  if (ps->strsetop_n && ps->str_arm != CP_STR_NONE)
+    emit_pre_n_str_setop(c, id, name, ps, pop == PRN_COUNT, T, b);
+
+  /* Hash#store on a boxed Hash receiver (#4195). */
+  if (ps->pstore && ret == TY_POLY) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STORE, -1, TY_UNKNOWN, PC_SAME);
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)", tv, tv);
     emit_arysub_own_name_exclusions(c, T->id, name, b, tv);
     buf_puts(b, ") { ");
-    /* (keywords were split off for the user's arms: the Hash stores them as one) */
     Buf key = {0}, value = {0};
     poly_case_arg_boxed(c, T, kw, 0, &key, b);
     int held = poly_case_arg_boxed(c, T, kw, 1, &value, b);
     buf_printf(b, "_t%d = sp_poly_store(_t%d, %s, %s);%s }\nelse ", tr, tv, key.p, value.p, held ? " }" : "");
     free(key.p); free(value.p);
   }
-  /* encode(enc[, from][, invalid:, undef:, replace:]) on a boxed String */
-  if (str_builtin && is_strencode && pos_argc <= 2 && (ret == TY_POLY || ret == TY_STRING)) {
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_ENCODE, -1, TY_UNKNOWN, PC_SAME);
-    Buf eb; memset(&eb, 0, sizeof eb);
-    buf_printf(&eb, "sp_str_encode(sp_rbval_string_bytes(_t%d), %d", tv, pos_argc);
-    for (int a = 0; a < 2; a++) {
-      buf_puts(&eb, ", ");
-      if (a < pos_argc) {
-        char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[a]);
-        if (atmp_ty[a] == TY_POLY) buf_puts(&eb, tn); else emit_poly_temp_boxed(c, T, a, tn, &eb);
-      }
-      else buf_puts(&eb, "sp_box_nil()");
-    }
-    static const char *const EKW[] = { "invalid", "undef", "replace" };
-    for (int k = 0; k < 3; k++) {
-      buf_puts(&eb, ", ");
-      int found = -1;
-      for (int e = 0; e < kwn; e++) {
-        int key = nt_ref(nt, kwels[e], "key");
-        const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
-        if (kn && sp_streq(kn, EKW[k])) found = e;   /* the last one binds */
-      }
-      if (found >= 0) {
-        char tn[32]; snprintf(tn, sizeof tn, "_t%d", kwtmp[found]);
-        if (kwty[found] == TY_POLY) buf_puts(&eb, tn); else emit_boxed_text(c, kwty[found], tn, &eb);
-      }
-      else buf_puts(&eb, "sp_box_nil()");
-    }
-    buf_puts(&eb, ")");
-    /* an option the runtime does not read changes the bytes (xml:, the
-       newline ones): the String raises rather than answer without it */
-    const char *unread = encode_opt_unread(nt, kwels, kwn);
-    if (unread) {
-      eb.len = 0;
-      buf_printf(&eb, "(sp_raise_cls(\"NotImplementedError\", \"String#encode with the %s: option\"), (const char *)0)",
-                 unread);
-    }
-    buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-    buf_printf(b, ") { _t%d = ", tr);
-    if (ret == TY_POLY) buf_printf(b, "sp_box_str_new(%s)", eb.p); else buf_puts(b, eb.p);
-    buf_puts(b, "; }\nelse ");
-    free(eb.p);
-  }
-  /* split(sep) on a boxed String receiver. A nil separator splits on
-     whitespace, as CRuby's does. */
-  if (str_builtin && is_strsplit && (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY)) {
+
+  if (str_builtin && ps->strencode && pos_argc <= 2 && (ret == TY_POLY || ret == TY_STRING))
+    emit_pre_n_str_encode(c, id, name, T, b);
+
+  /* String#split(sep) on a boxed String receiver (nil splits on whitespace). */
+  if (str_builtin && ps->strsplit && (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY)) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_SPLIT_N, -1, TY_UNKNOWN, PC_SAME);
     TyKind sat = repr_as_ty(c, argv[0]);
-    char call[192];
-    if (sat == TY_NIL) snprintf(call, sizeof call, "sp_str_split_ws(sp_rbval_string_bytes(_t%d))", tv);
-    else if (sat == TY_REGEX) snprintf(call, sizeof call, "sp_re_split(_t%d, sp_rbval_string_bytes(_t%d))", atmp[0], tv);
-    else snprintf(call, sizeof call, "sp_str_split_drop_trailing(sp_rbval_string_bytes(_t%d), %s)", tv, strarg);
+    Buf call = {0};
+    if (sat == TY_NIL) buf_printf(&call, "sp_str_split_ws(sp_rbval_string_bytes(_t%d))", tv);
+    else if (sat == TY_REGEX) buf_printf(&call, "sp_re_split(_t%d, sp_rbval_string_bytes(_t%d))", atmp[0], tv);
+    else buf_printf(&call, "sp_str_split_drop_trailing(sp_rbval_string_bytes(_t%d), %s)", tv, strarg);
     buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
     buf_printf(b, ") { _t%d = ", tr);
-    if (ret == TY_STR_ARRAY) buf_puts(b, call);
-    else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_StrArray_to_poly_fmt(%s)", call);
-    else buf_printf(b, "sp_box_str_array(%s)", call);
+    if (ret == TY_STR_ARRAY) buf_puts(b, call.p);
+    else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_StrArray_to_poly_fmt(%s)", call.p);
+    else buf_printf(b, "sp_box_str_array(%s)", call.p);
     buf_puts(b, "; }\nelse ");
+    free(call.p);
   }
-  /* Integer#[N] bit-extraction: poly recv may hold a tagged int */
-  if (is_index) {
-    /* A boxed index need not be an Integer: a Range with a boxed end is
-       boxed too (`a[cut..]`). The Integer, String and Array arms below
-       read the index as an Integer and raised TypeError for it, so any
-       other index on those receivers takes the generic lookup, as it does
-       where no user class defines `[]`. */
-    if (atmp_ty[0] == TY_POLY && ret == TY_POLY) {
-      buf_printf(b, "if (_t%d.tag != SP_TAG_INT && (_t%d.tag == SP_TAG_INT || ", atmp[0], tv);
-      if (str_builtin) {
-        emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-        buf_puts(b, " || ");
-      }
-      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)", tv, tv);
-      emit_arysub_own_name_exclusions(c, T->id, name, b, tv);
-      buf_printf(b, "))) { _t%d = sp_poly_index_poly(_t%d, _t%d); }\nelse ", tr, tv, atmp[0]);
-    }
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INT_BITREF, -1, TY_UNKNOWN, PC_SAME);
-    if (ret == TY_POLY)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_box_int(sp_int_bit(_t%d.v.i, %s)); }\nelse ", tv, tr, tv, idxref);
-    else
-      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_int_bit(_t%d.v.i, %s); }\nelse ", tv, tr, tv, idxref);
-    /* String#[int]: a poly value that is really a String (e.g. a method
-       with multiple return paths widened to poly) answers `[]` with the
-       single character at the index, or nil. The cls_id switch below only
-       covers SP_TAG_OBJ variants, so without this tag arm a String receiver
-       fell through and returned the seed (nil/0). */
-    if (str_builtin && (ret == TY_POLY || ret == TY_STRING)) {
-      buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-      buf_printf(b, ") { _t%d = %ssp_str_char_at_or_nil(sp_rbval_string_bytes(_t%d), %s)%s; }\nelse ",
-                 tr, ret == TY_POLY ? "sp_box_str_fresh(" : "", tv, idxref, ret == TY_POLY ? ")" : "");
-    }
-  }
+
+  if (ps->index) emit_pre_n_index(c, id, name, str_builtin, T, b);
 }
 
 /* The pre-arms of a poly dispatch with arguments after its tag pre-arms:

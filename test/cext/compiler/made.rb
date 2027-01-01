@@ -10,3 +10,4 @@ puts "#{items.first}"
 puts items.inspect
 puts [10, 20, 30, 40][items.first]
 puts Integer(items.first)
+p CextMade.kinds(made), CextMade.kinds(1), CextMade.kinds(nil), CextMade.kinds("s"), CextMade.kinds(Object.new)

@@ -32302,8 +32302,10 @@ static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const Poly
                                PolyPlan *p, int *cap) {
   int blk = nt_ref(c->nt, id, "block");
   int live_blk = blk >= 0 && (resolve_forwarded_block(c, blk) >= 0 || g_cg.yield.proc_ref);
-  if (live_blk && poly_enum_op_for(name)) cpoly_family(p, cap, PB_ENUM_PROC);
-  if (live_blk && (sp_streq(name, "each_index") || sp_streq(name, "times") || is_str_each_iter(name)) &&
+  /* (none for an entry's call of a reopened builtin's own def: emit_poly_prearms0_blk writes none there) */
+  int core_own = live_blk && cplan_ver_pinned_core_reopen(c, id);
+  if (live_blk && !core_own && poly_enum_op_for(name)) cpoly_family(p, cap, PB_ENUM_PROC);
+  if (live_blk && !core_own && (sp_streq(name, "each_index") || sp_streq(name, "times") || is_str_each_iter(name)) &&
       !cplan_iter_arm_reopened(c, id, name))
     cpoly_family(p, cap, PB_ENUM_PROC);
   /* an IO's (a File's) each walking its lines, where no arm of the dispatch is IO's own */

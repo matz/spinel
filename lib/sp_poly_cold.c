@@ -16902,6 +16902,29 @@ sp_RbVal sp_system_arg_box(sp_RbVal v) {
   return SP_SEBOX(sp_String_new_unfrozen(s));
 }
 
+/* The command of a spawn or an exec as Strings, a [program, argv0] pair's two
+   among them (to_ary is asked before to_str), then each of args, which is
+   changed in place. A to_str of the program's may change the pair, so both are
+   held before either converts. */
+sp_RbVal sp_process_command_strings(sp_RbVal cmd, sp_PolyArray *args) {
+  SP_GC_ROOT_RBVAL(cmd); SP_GC_ROOT(args);
+  sp_RbVal list = sp_poly_class_try_convert(sp_box_class_name(SPL("Array")), cmd);
+  if (list.tag != SP_TAG_NIL) {
+    cmd = list;
+    sp_PolyArray *given = sp_poly_to_poly_array(cmd);
+    if (given->len != 2) sp_raise_cls("ArgumentError", SPL("wrong first argument"));
+    SP_GC_ROOT(given);
+    sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+    sp_PolyArray_push(pair, given->data[0]);
+    sp_PolyArray_push(pair, given->data[1]);
+    for (int i = 0; i < 2; i++) sp_PolyArray_set(pair, i, sp_system_arg_box(pair->data[i]));
+    cmd = sp_box_poly_array(pair);
+  }
+  else cmd = sp_system_arg_box(cmd);
+  for (sp_int i = 0; i < args->len; i++) sp_PolyArray_set(args, i, sp_system_arg_box(args->data[i]));
+  return cmd;
+}
+
 mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) { v = sp_arr_res(v);
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) return sp_re_union_one(v);
   SP_GC_ROOT_RBVAL(v);

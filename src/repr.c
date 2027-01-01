@@ -2651,6 +2651,42 @@ static int ivar_has_nilbit_walk(Compiler *c, int cid, int iv) {
   return 0;
 }
 
+/* The class whose self an `allocate` with no receiver or with self as its
+   receiver, call u, runs on: in a class method of a class (`def self.x`,
+   `def X.x` of the class's own, a def in its `class << self`), self is the
+   class or a subclass, which class_is_allocated reaches by its parent walk.
+   -1 where self may be anything else: a block between the call and its def
+   (an instance_exec, a Class.new body), a module's (a copy of a module's
+   method in a class is the module's), a singleton def of another object. */
+static int allocate_self_class(Compiler *c, int u) {
+  const NodeTable *nt = c->nt;
+  /* (a copy a pass made, a subclass's of its parent's class method: the node it copies, whose class's mark covers
+     the subclass) */
+  for (int o, hop = 0; hop < 64 && (o = nt_clone_source(nt, u)) >= 0 && o != u; hop++) u = o;
+  int r = nt_ref(nt, u, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return -1;
+  Scope *s = comp_scope_of(c, u);
+  if (!s || !s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses || comp_class_is_module(c, &c->classes[s->class_id])) return -1;
+  const int *par = comp_parent_map(c);
+  int n = u, d = 0;
+  for (; n >= 0 && d < 4096 && nt_kind(nt, n) != NK_DefNode; n = par[n], d++)
+    if (nt_kind(nt, n) == NK_BlockNode || nt_kind(nt, n) == NK_LambdaNode) return -1;
+  if (n < 0 || nt_kind(nt, n) != NK_DefNode) return -1;
+  int dr = nt_ref(nt, n, "receiver");
+  if (dr >= 0) {
+    if (nt_kind(nt, dr) == NK_SelfNode) return s->class_id;
+    return nt_kind(nt, dr) == NK_ConstantReadNode && const_node_class_index(c, dr) == s->class_id ? s->class_id : -1;
+  }
+  for (int p = par[n]; p >= 0 && d < 8192; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_SingletonClassNode) {
+      int e = nt_ref(nt, p, "expression");
+      return e >= 0 && nt_kind(nt, e) == NK_SelfNode ? s->class_id : -1;
+    }
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode) break;
+  }
+  return -1;
+}
 static int class_is_allocated(Compiler *c, int cid) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = 0, any = 0;
@@ -2665,7 +2701,7 @@ static int class_is_allocated(Compiler *c, int cid) {
       const char *nm = nt_str(nt, u, "name");
       if (!nm || !is_allocate_name(nm)) continue;
       int r = nt_ref(nt, u, "receiver");
-      int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
+      int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : allocate_self_class(c, u);
       if (rc < 0) any = 1;
       else if (cplan_own_allocate(c, u, rc)) overridden = 1;
       else named[rc] = 1;
@@ -2678,7 +2714,7 @@ static int class_is_allocated(Compiler *c, int cid) {
     }
   }
   if (any) return 1;
-  for (int k = cid, hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
+  for (int k = cid, hop = 0; k >= 0 && hop < c->nclasses; k = c->classes[k].parent, hop++)
     if (named[k]) return 1;
   return 0;
 }

@@ -195,10 +195,10 @@ the output of the binary is the same as CRuby (2026-12-17, d0fb732e8c).
 
 - Source: `examples/spinatra`. It is a small web framework in the form
   of Sinatra, with apps in 2 styles.
-- Each measured program answers 200,000 requests from a file. It uses
-  no socket.
-- The libraries are the packages of Spinel. The framework of these
-  steps uses none.
+- Each measured program of sections 6.1 and 6.2 answers 200,000
+  requests from a file. It uses no socket.
+- The libraries of those sections are the packages of Spinel.
+  `lib/spinatra.rb` uses none. Section 6.4 has a server with a gem.
 
 ### 6.1 The modular style: all of the app is compiled
 
@@ -358,3 +358,47 @@ The first part is `set`. It has 2 sides:
   them. A call of a name that no class has raises `NoMethodError`
   where it runs, by the design of Spinel (`docs/limitations.md`,
   line 1258).
+
+### 6.4 A server with WEBrick
+
+`lib/spinatra/webrick.rb` gives the requests of a WEBrick server to an
+app, and `bin/blog_server.rb` is the server of the app of section 6.1.
+WEBrick is the gem (1.9.2), with no change of its source. Spinel has no
+package for it. The adapter is a servlet with its own `service`, so
+each verb reaches the app.
+
+Results (2027-01-01, 95ba78505b):
+
+- `spinel --defer-refusals -I WEBRICK_LIB` compiles the app, the
+  framework and the gem. The build takes 41 s, and the binary has
+  8.9 MB and no interpreter.
+- `spinel` refuses 1 place of the gem: the `Module.new.module_eval` of
+  `webrick/httpservlet/erbhandler.rb`, line 80. The server does not run
+  that place.
+- The answers to 9 kinds of requests are the same as with CRuby. The
+  interpreter alone gives the same answers.
+
+Open problem: the `select` form with WEBrick (2027-01-01, 95ba78505b).
+`xpin compile --select` finds the gem, but the interpreter runs all of
+the program. The result is the same for the server of section 6.1 and
+for a server of the classic style. These places of the gem have no
+rule:
+
+- the call of `Process::initgroups` (`webrick/utils.rb`, line 36)
+- the `Module.new.module_eval` of `erbhandler.rb`, line 80
+- the constant `AuthException = HTTPStatus::Unauthorized`
+  (`webrick/httpauth/authenticator.rb`, line 23): `spinel` does not
+  know the type of its value
+
+Notes:
+
+- `xpin` with no `--ext-class` makes `spinel` compile each method
+  body. `spinel` alone does not compile a body that nothing calls, so
+  it does not refuse the first place.
+- The third place shows with a copy of the gem that has no first and
+  second place, on a machine with no bcrypt gem. WEBrick requires
+  bcrypt in a method, and `xpin` adds each installed gem that the
+  program names.
+- The places after the third one are not probed.
+- The `select` form has no way to move a refusal to the run, as
+  `--defer-refusals` of `spinel` does.

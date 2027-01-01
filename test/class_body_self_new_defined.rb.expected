@@ -1,0 +1,6 @@
+[:own, [1]]
+[[:own, [2]]]
+[:own, [3]]
+"text"
+[0, 0]
+#<struct Pair a=1>

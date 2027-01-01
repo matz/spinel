@@ -38369,7 +38369,9 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   }
   /* (a class's own respond_to_missing? with no version run: Kernel's, which the class object reaches, false) */
   if (sg && cls >= 0 && sp_streq(name, RESPOND_TO_MISSING_NAME)) return farther ? VK_KEEP : VK_BUILTIN;
-  if (!sg && cls >= 0 && ar >= -1 && (((is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) || ver_exc_text(c, cls, name))) return VK_TEXT;
+  /* (a reopened core class's own to_s or inspect, String's: the builtin's on self) */
+  int core_text = !sg && cls >= 0 && c->classes[cls].is_builtin_const && ver_builtin_instance_answers(c, cls, name, ar);
+  if (!core_text && !sg && cls >= 0 && ar >= -1 && (((is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) || ver_exc_text(c, cls, name))) return VK_TEXT;
   if (is_method_missing_method(name) && !farther && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */

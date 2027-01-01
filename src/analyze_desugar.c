@@ -51163,6 +51163,9 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
             (id >= n0 || !bx_closure_settled(c, A, site_closure[id] - 1, gd))) nt_node_set_int(nt, entry, "bx_unsettled", 1);
         if (ver != gd) nt_node_set_int(nt, entry, "bx_earlier", 1);   /* (a later version follows it) */
       }
+      /* (...as does a call that may run ahead of the program's digits or gcd: desugar_builtin_scalar_calls) */
+      if (closure && bx == SP_BX_INTEGER && !multi && nt_int(nt, gd, "bx_orig_def", 0) && sp_builtin_extra_name_index(bx, cn0) >= 0 &&
+          (id >= n0 || !bx_closure_settled(c, A, site_closure[id] - 1, gd))) nt_node_set_int(nt, entry, "bx_unsettled", 1);
       if (ord) nt_node_set_int(nt, entry, "bx_ord", ord[vk] + 10);
       if (last < 0) {
         nt_node_set_int(nt, id, "bx_copy", entry);
@@ -51982,6 +51985,9 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     }
     const char *name = nt_str(nt, id, "name");
     TyKind rt = infer_type(c, recv);
+    /* (a call that may run ahead of the program's def takes the ordinary path, whose entry asks whether the def has
+       run. Not on a Bignum: that path has no entry for one) */
+    if (bx == SP_BX_INTEGER && rt == TY_INT && nt_int(nt, copy, "bx_unsettled", 0)) continue;
     /* (Integer's copy on a receiver that is no Integer takes the Comparable method's, and a send's Comparable copy
        on an Integer takes Integer's: desugar_builtin_scalar_defs) */
     int alt = (int)nt_int(nt, id, "bx_cmp_alt", -1);

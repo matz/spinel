@@ -2356,7 +2356,10 @@ static int ct_macro_def(void *host, const char *meth) {
   /* (a version a method body makes is in no history while the walk
      records: a body that ran before p may have replaced the def the
      record answers, elab_name_body_held) */
-  int o = elab_method_at(m->c, m->cls, meth, 1, m->p, &d);
+  int o = elab_method_at(m->c, m->cls, meth, 1, m->p, &d), root = comp_core_class(m->c, CORE_OBJECT);
+  /* (Object's own word is every class's) */
+  if (o == ELAB_NO && root >= 0 && root != m->cls && (is_attr_name(meth) || is_class_body_word_name(meth)) &&
+      !comp_class_is_module(m->c, &m->c->classes[m->cls])) o = elab_method_at(m->c, root, meth, 1, m->p, &d);
   /* (an alias, `alias cattr_reader mattr_reader`, runs the def its own class found) */
   const char *name = meth;
   LoadPoint p = m->p;
@@ -2383,7 +2386,14 @@ static int ct_macro_def(void *host, const char *meth) {
    Module's own (CT_SUPER_CORE); -1 where the record does not tell */
 static int ct_macro_super(void *host, int def) {
   const CtMacroHost *m = host;
-  int to = elab_cmethod_above_at(m->c, m->cls, nt_str(m->c->nt, def, "name"), def, m->p);
+  const char *name = nt_str(m->c->nt, def, "name");
+  int root = comp_core_class(m->c, CORE_OBJECT), of_root = root >= 0 && elab_method_at(m->c, m->cls, name, 1, m->p, NULL) == ELAB_NO;
+  int to = elab_cmethod_above_at(m->c, of_root ? root : m->cls, name, def, m->p);   /* (Object's, ct_macro_def) */
+  const LrDef *d = NULL;
+  if (to == ELAB_ABOVE_NONE && !of_root && root >= 0 && root != m->cls && !comp_class_is_module(m->c, &m->c->classes[m->cls])) {
+    int o = elab_method_at(m->c, root, name, 1, m->p, &d);
+    if (o != ELAB_NO) to = o == ELAB_YES && d->kind == LR_DEF && !d->may ? d->node : -1;
+  }
   return to == ELAB_ABOVE_NONE ? CT_SUPER_CORE : to >= 0 && elab_def_applied(m->c, to) ? to : -1;
 }
 
@@ -3901,8 +3911,8 @@ static int ct_fx_answers(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
 
 /* Is the method `old`, which effect f renames (alias_method) or takes (instance_method), there for certain when it
    runs: one an earlier effect of the call makes, one the record places in class cls at p, or, where the program has
-   none of the name, one every Object has (cls no BasicObject's)? Written back without it, the effect would not raise
-   its NameError. */
+   none of the name, one every Object has (cls no BasicObject's), or the builtin class that cls is? Written back
+   without it, the effect would not raise its NameError. */
 static int ct_target_there(Compiler *c, const CtEnv *e, int f, const char *old, int cls, LoadPoint p) {
   for (int i = 0; i < f; i++) if (!e->fx[i].sg && !ct_fx_each_name(&e->fx[i], ct_name_is, &old)) return 1;
   const LrDef *d = NULL;
@@ -3910,7 +3920,8 @@ static int ct_target_there(Compiler *c, const CtEnv *e, int f, const char *old, 
   /* (arm1: a conditional def's dispatcher) */
   if (at == ELAB_YES) return d && !d->may && !d->arm1 && d->node >= 0 && !elab_point_may(c, d->node);
   return at == ELAB_NO && !comp_class_is_module(c, &c->classes[cls]) && !elab_undef_stop_at(c, cls, old, p) &&
-         !class_is_blank_slate(c, cls) && core_method_vis("Object", old, 1, NULL) > 0;
+         !class_is_blank_slate(c, cls) &&
+         core_method_vis(is_builtin_class_name(c->classes[cls].name) ? c->classes[cls].name : "Object", old, 1, NULL) > 0;
 }
 
 /* A node of kind type, at the call's place */
@@ -5422,17 +5433,18 @@ static int ct_took_unknown(const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++) if (e->fx[f].k == CT_FX_CODE && !e->fx[f].names) return 1;
   return 0;
 }
-/* Did the run follow the class's own attr_* method, or one of another word that changes the class, one that may call Module's (super)? What the run defines, nothing
-   too, is what the call does: left as written, it would declare its arguments and run no method. */
+/* Did the run follow the class's own method of a word that changes the class: an attr_* that may call Module's (super),
+   or one of a builtin class or of Object (core), or another word? What the run defines, nothing too, is what the call does:
+   left as written, it would declare its arguments and run no method. */
 static NtWalkAction ct_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth; (void)ud;
   return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
-static int ct_ran_own_attr(const NodeTable *nt, const CtEnv *e) {
+static int ct_ran_own_attr(const NodeTable *nt, const CtEnv *e, int core) {
   const char *nm = e->nframes ? nt_str(nt, e->frames[0].def, "name") : NULL;
   if (is_class_body_word_name(nm)) return 1;   /* (without a super too: the word would still be Module's) */
-  return is_attr_name(nm) &&
-         nt_walk_preorder(nt, nt_ref(nt, e->frames[0].def, "body"), ct_super_cb, NULL);
+  return is_attr_name(nm) && (core ||
+         nt_walk_preorder(nt, nt_ref(nt, e->frames[0].def, "body"), ct_super_cb, NULL));
 }
 
 /* Is class or module body frame's value thrown away? As an_value_dropped
@@ -5751,7 +5763,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int cls = elab_self_at(c, stmt), opaque_writes = 0;
   LoadPoint p = elab_point_of(c, stmt);
   if (cls >= 0 && !valued && ct_ffi_decl_note(c, h, call, cls, p)) return -1;
-  if (cls < 0 || (!elab_class_provisional(c, cls) && (is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name))) ||
+  /* (a reopened builtin's body: a word of Module's alone, which the class's own def of it takes, ct_macro_def) */
+  if (cls < 0 || (!elab_class_provisional(c, cls) && !is_attr_name(name) && !is_class_body_word_name(name) &&
+                  (is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name))) ||
       elab_opaque_before_bar_state(c, cls, p, name, &opaque_writes) != ELAB_NO || elab_body_visibility_at(c, stmt) != BVIS_PUBLIC ||
       elab_method_at(c, cls, "method_added", 1, p, NULL) != ELAB_NO)
     return -1;
@@ -5788,7 +5802,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
   CtVal answer; memset(&answer, 0, sizeof answer);
-  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (mh.by_alias || ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
+  int core = is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name) ||
+             (is_attr_name(name) && elab_method_at(c, cls, name, 1, p, NULL) == ELAB_NO);   /* (Object's, ct_macro_def) */
+  int ran = ct_macro_call(nt, &e, call, valued ? &answer : NULL) && (!valued || (!e.raised && ct_answer_literal(&answer))), ok = ran && (!more || (!e.dead && (mh.by_alias || ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e, core) || (ct_took_unknown(&e) && (ct_ran_dm_refusal(nt, &e) || ct_declared_computed(nt, &e)))))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);
@@ -5807,7 +5823,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
     if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
-  if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e) || ct_ran_own_attr(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
+  if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e) || ct_ran_own_attr(nt, &e, core)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);
   if (ok && e.raised) ok = ct_followed_to_raise(&e) && ct_raise_skips_none(c, call, e.raised - 1);
   /* the code each effect carries must run where the call stands; a local

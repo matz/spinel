@@ -1602,6 +1602,10 @@ typedef struct { TyKind type; int active; } NodeTypeView;
    `using` statements and `refine` blocks, the latest first. */
 typedef struct RfEnv { int n; int *act; } RfEnv;
 
+/* What a program's calls make of every class at once (cv_build): every class a value (reflection), the
+   relatives of each (ancestors, subclasses), or every class whose objects ask their class (`.class`). */
+typedef struct { int all, rel, cls_call, owner, methods; } CvFlags;
+
 typedef struct {
   const NodeTable *nt;
   int io_builtin_node;  /* only this call sees the builtin instead of its IO reopening, -1 outside */
@@ -2285,6 +2289,9 @@ typedef struct {
      (comp_class_may_be_value), built for the node and class counts kept */
   unsigned char *cls_value;
   int cls_value_n, cls_value_nodes;
+  unsigned char *cls_nonval;       /* [cls_value_nodes + 1] the positions that are no value, kept for cv_extend */
+  unsigned cls_value_retype_ver;   /* nt->kind_retype_ver the table was built for */
+  CvFlags cls_value_flags;         /* what the program's calls make of every class (cv_apply_flags) */
   /* per-Compiler class-fact caches (analyze_cls.c; freed in analyze_cls_caches_free) */
   struct AnClsCaches *an_cls;
   /* the names the program's global writes assign, as of the node table it

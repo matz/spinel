@@ -681,10 +681,23 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
   it->id = it->ids[it->i++];
   return 1;
 }
+/* the ids of kind k from id `from` on */
+static inline NtKindIter nt_kind_iter_begin_from(const NodeTable *nt, NodeKind k, int from) {
+  NtKindIter it = nt_kind_iter_begin(nt, k);
+  int lo = 0, hi = it.n;
+  while (lo < hi) { int mid = lo + (hi - lo) / 2; if (it.ids[mid] < from) lo = mid + 1; else hi = mid; }
+  it.i = lo;
+  return it;
+}
 /* `broke` stays 1 if the body exits the inner loop via `break`, exiting the
    outer loop too; direct while (nt_kind_iter_next(&it)) callers are unaffected. */
 #define NT_FOREACH_KIND(NT, KIND, IDV) \
   for (NtKindIter _it_##IDV __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin((NT), (KIND)); \
+       !_it_##IDV.broke && nt_kind_iter_next(&_it_##IDV); ) \
+    for (int IDV = _it_##IDV.id, _once_##IDV = (_it_##IDV.broke = 1); _once_##IDV; _once_##IDV = _it_##IDV.broke = 0)
+/* NT_FOREACH_KIND over the ids of KIND from FROM on */
+#define NT_FOREACH_KIND_FROM(NT, KIND, FROM, IDV) \
+  for (NtKindIter _it_##IDV __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin_from((NT), (KIND), (FROM)); \
        !_it_##IDV.broke && nt_kind_iter_next(&_it_##IDV); ) \
     for (int IDV = _it_##IDV.id, _once_##IDV = (_it_##IDV.broke = 1); _once_##IDV; _once_##IDV = _it_##IDV.broke = 0)
 

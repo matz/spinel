@@ -776,7 +776,12 @@ subclass of it.
 **Constructors.** `TCPServer.new(port)` / `TCPServer.new(host, port)`,
 `TCPSocket.new(host, port)`, `UDPSocket.new`, `UNIXServer.new(path)`,
 `UNIXSocket.new(path)`. Each class's `.open` is its `.new`, and with a block closes
-the socket after it.
+the socket after it. A host, here and in the methods below, is a String, `nil`,
+or an IPv4 address as an Integer, with `""` and `"<any>"` for the wildcard
+address and `"<broadcast>"` for the broadcast one; a port is an Integer, a
+String of digits, a service's name, or `nil`.
+`TCPSocket.new(host, port, local_host, local_port)` binds the local address
+before it connects.
 `TCPSocket.new(host, port, connect_timeout: seconds)` gives up on a connect
 nothing answers after that long and raises `IO::TimeoutError`, as CRuby does;
 `nil` is no limit. The seconds are one deadline for every address the name
@@ -786,7 +791,8 @@ resolves to, and do not cover the name lookup.
 `#remote_address`, `#bind`, `#connect`, `#send` (to the connected peer, to a
 packed sockaddr as `Socket.sockaddr_in` or `Addrinfo#to_sockaddr` makes it,
 to an `Addrinfo`,
-or to a host and port, which is resolved on each call), `#recv`, `#recvfrom`,
+or to a host and port, which is resolved on each call), `#recv`, `#recvfrom`
+(each with a length, flags and a buffer, as `#recv_nonblock` takes them),
 `#listen`, `#shutdown`, `#setsockopt`, `#getsockopt`, and
 the whole IO surface a handle carries (`#gets`, `#read`, `#readpartial`,
 `#write`, `#puts`, `#print`, `#flush`, `#close`, `#closed?`, `#eof?`,
@@ -890,8 +896,7 @@ before each `read(2)`.
   compile time), `Socket.getservbyname`.
 - `TCPSocket.gethostbyname`, `Socket.gethostbyname` and `Socket.gethostbyaddr`
   do not print the deprecation warning CRuby writes to stderr at each call.
-- `TCPServer.new` takes no backlog argument (the listen backlog is fixed);
-  `TCPSocket.new` has no four-argument local-address form.
+- `TCPServer.new` takes no backlog argument (the listen backlog is fixed).
 - A class Spinel recognizes but has not implemented reports the missing
   **method** (`undefined method 'new' for class ...`), not a missing constant.
 

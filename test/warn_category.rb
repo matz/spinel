@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # Kernel#warn(category:) honors CRuby's default warning levels. The :deprecated
 # category is off by default (Warning[:deprecated] == false without -W:deprecated),
 # so those warnings print nothing; other categories print normally. Suppressed

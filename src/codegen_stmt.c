@@ -18072,11 +18072,37 @@ static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
   *last = end;
   return at < 32 && sg_def_bits(c, end) ? at : -1;
 }
+/* Does accessor statement def of class ci give back every accessor of variant v that a def on the link under v may
+   have replaced? Run again, it then returns an object on that link to v; where it names only some, the object stays on
+   the plain link. */
+static int sg_self_restores(Compiler *c, int ci, int def, int v) {
+  int k = c->classes[v].is_singleton_of - 1, any = 0;
+  if (k < 0 || !c->classes[k].is_singleton_of) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *d = &c->scopes[s];
+    if (d->class_id != k || d->is_cmethod || d->origin_module_ci) continue;
+    int had = 0, again = 0;
+    for (int a = 1; a < c->nscopes; a++) {
+      const Scope *o = &c->scopes[a];
+      if (o->class_id == v && o->sg_def > 0 && sp_streq(o->name, d->name)) had = 1;
+      if (o->class_id == ci && o->sg_def == def && sp_streq(o->name, d->name)) again = 1;
+    }
+    if (had && !again) return 0;
+    any |= had;
+  }
+  return any;
+}
 /* The mark singleton node `at` leaves on the object recv reads: its class id, and the statement's bit. */
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
   int def = (int)nt_int(c->nt, at, "sg_def", 0), last = -1, bit = sg_def_bit(c, ci, def, &last);
   /* (self is of its singleton class from the start: ctor_cls_id) */
   if (c->classes[ci].sg_self == 2) {
+    for (int w = 0; w < c->nclasses; w++) {
+      if (c->classes[w].sg_self != 2 || !sg_self_restores(c, ci, def, w)) continue;
+      int k = c->classes[w].is_singleton_of - 1;
+      buf_puts(b, "("); emit_sg_recv(c, at, recv, b); buf_printf(b, ")->cls_id == %d ? (void)((", k);
+      emit_sg_recv(c, at, recv, b); buf_printf(b, ")->cls_id = %d) : (void)0, ", w);
+    }
     buf_printf(b, "((sp_%s *)(", c->classes[ci].c_name); emit_sg_recv(c, at, recv, b);
     buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
     return;
@@ -18084,11 +18110,18 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
   buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
   int v = sg_self_variant(c, ci);
   unsigned replaced = v != ci ? sg_self_replaced(c, ci, def, v) : 0;
-  if (replaced) {
-    buf_printf(b, ")->cls_id = (((sp_%s *)(", c->classes[v].c_name); emit_sg_recv(c, at, recv, b);
-    buf_printf(b, "))->_sp_sgdefs & 0x%xu) ? %d : %d", replaced, ci, v);
+  if (v == ci) buf_printf(b, ")->cls_id = %d", v);
+  else {
+    /* (an object a def took off the accessors' class stays off it: a later statement, whatever it names, must not
+       bring the replaced accessor back) */
+    buf_puts(b, ")->cls_id = (");
+    buf_puts(b, "("); emit_sg_recv(c, at, recv, b); buf_printf(b, ")->cls_id == %d", ci);
+    if (replaced) {
+      buf_printf(b, " || (((sp_%s *)(", c->classes[v].c_name); emit_sg_recv(c, at, recv, b);
+      buf_printf(b, "))->_sp_sgdefs & 0x%xu)", replaced);
+    }
+    buf_printf(b, ") ? %d : %d", ci, v);
   }
-  else buf_printf(b, ")->cls_id = %d", v);
   if (bit < 0) return;
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);

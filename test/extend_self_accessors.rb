@@ -88,3 +88,19 @@ p kept.y
 writer.call(8)
 p held.call
 p kept.y
+
+# a def that replaced an accessor stays through a later def of another name
+stays = Holder.new
+stays.extend(Named)
+stays.open_y
+stays.y = 7
+def stays.y = 99
+def stays.w = 1
+p stays.y
+p stays.w
+
+# and the accessor statement run again gives the accessor back
+stays.open_y
+p stays.y
+stays.y = 5
+p stays.y

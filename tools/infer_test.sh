@@ -105,6 +105,8 @@ part_1a() {
   grep -Eq 'sp_int lv_x\b' "$tmp/dbj.c" || { echo "infer-test: FAIL (require \"json\" alone boxed an Integer of the program's)"; ok=0; };
   compile_c test/dynamic_new_class_methods.rb dcm.c
   grep -Eq 'sp_int lv_x\b' "$tmp/dcm.c" || { echo "infer-test: FAIL (a class method's def bound its class's initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_opened_by_self.rb dco.c
+  assert_struct Step dco.c 'sp_int iv_size;' "a class that opens itself with class << self was built by a new on an unpinned receiver"
   compile_c test/dynamic_new_class_named_by_string.rb dcs.c
   grep -Eq 'sp_int lv_x\b' "$tmp/dcs.c" || { echo "infer-test: FAIL (a String spelling a class's name bound its initialize to a new on an unpinned receiver)"; ok=0; };
   compile_c test/dynamic_new_class_compared_redefined.rb dcr.c
@@ -1151,6 +1153,9 @@ part_2b() {
   "$SPINEL" test/infer/emit_rbs_unquotable_names.rb --rbs "$tmp/eunsig" -o "$tmp/eun" >/dev/null 2>&1 && "$tmp/eun" > "$tmp/eun.out" 2>&1 && cmp -s "$tmp/eun.out" test/infer/emit_rbs_unquotable_names.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_unquotable_names's own --emit-rbs did not run as the program)"; ok=0; };
   "$SPINEL" test/infer/emit_rbs_object_once.rb --emit-rbs -o "$tmp/eoo.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_object_once)"; ok=0; };
   [ "$(grep -c '^class Object$' "$tmp/eoo.rbs")" = 1 ] && [ "$(grep -c 'def label:' "$tmp/eoo.rbs")" = 1 ] && [ "$(grep -c 'def shout:' "$tmp/eoo.rbs")" = 1 ] || { echo "infer-test: FAIL (--emit-rbs wrote Object's methods in two blocks, or a def of Object's twice)"; cat "$tmp/eoo.rbs"; ok=0; };
+  "$SPINEL" test/infer/emit_rbs_object_library_reopen.rb --emit-rbs -o "$tmp/eol.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_object_library_reopen)"; ok=0; };
+  [ "$(grep -c '^class Object$' "$tmp/eol.rbs")" = 1 ] && [ "$(grep -c '^  def ' "$tmp/eol.rbs")" = 1 ] && grep -q '^  def fetch: (Integer) -> String$' "$tmp/eol.rbs" || { echo "infer-test: FAIL (--emit-rbs left out a top-level def where a library reopens Object, or wrote the library's)"; cat "$tmp/eol.rbs"; ok=0; };
+  printf 'require "json"\ndef self.k = 1\np k\n' > "$tmp/eok.rb"; "$SPINEL" "$tmp/eok.rb" --emit-rbs -o "$tmp/eok.rbs" >/dev/null 2>&1 && ! grep -q 'class Object' "$tmp/eok.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote an empty class Object for main's own def self.k)"; cat "$tmp/eok.rbs"; ok=0; };
   "$SPINEL" test/infer/emit_rbs_generic_reopen.rb --emit-rbs -o "$tmp/egr.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_generic_reopen)"; ok=0; };
   grep -q '^class Array\[unchecked out E\]$' "$tmp/egr.rbs" && grep -q '^class Hash\[unchecked out K, unchecked out V\]$' "$tmp/egr.rbs" && grep -q '^class Range\[out E\]$' "$tmp/egr.rbs" || { echo "infer-test: FAIL (--emit-rbs reopened a generic core class without the type parameters the core declares)"; cat "$tmp/egr.rbs"; ok=0; };
   "$SPINEL" test/infer/emit_rbs_argf.rb --emit-rbs -o "$tmp/eag.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_argf)"; ok=0; };
@@ -1177,7 +1182,7 @@ part_2b() {
     grep -Fxq '  def extrema: (Range[Integer | Float]) -> untyped' "$tmp/erc.rbs" &&
     grep -Fxq '  def tail: (Range[Integer | Float]) -> Array[Integer]' "$tmp/erc.rbs" || { echo "infer-test: FAIL (--emit-rbs Range.new endpoint readers)"; ok=0; };
   if [ -x "${SPINEL_DIR%/}/spinel_rbs_extract" ]; then
-    for t in emit_rbs_range_constructor emit_rbs_non_ascii_names emit_rbs_blockless_forward emit_rbs_param_kinds emit_rbs_program_helper_names emit_rbs_quoted_names emit_rbs_prepend_copy_name emit_rbs_object_once emit_rbs_generic_reopen emit_rbs_argf emit_rbs_nullable emit_rbs_uncalled_methods rbs_nested_vs_underscore; do
+    for t in emit_rbs_range_constructor emit_rbs_non_ascii_names emit_rbs_blockless_forward emit_rbs_param_kinds emit_rbs_program_helper_names emit_rbs_quoted_names emit_rbs_prepend_copy_name emit_rbs_object_once emit_rbs_object_library_reopen emit_rbs_generic_reopen emit_rbs_argf emit_rbs_nullable emit_rbs_uncalled_methods rbs_nested_vs_underscore; do
       rm -rf "$tmp/rtsig" && mkdir -p "$tmp/rtsig" && "$SPINEL" test/infer/$t.rb --emit-rbs -o "$tmp/rtsig/$t.rbs" >/dev/null 2>&1 &&
       "$SPINEL" test/infer/$t.rb --rbs "$tmp/rtsig" -o "$tmp/rt" >"$tmp/rt.err" 2>&1 && ! grep -Fq 'spinel_rbs_extract was not found' "$tmp/rt.err" && "$tmp/rt" > "$tmp/rt.out" 2>&1 && cmp -s "$tmp/rt.out" test/infer/$t.rb.expected || { echo "infer-test: FAIL (--rbs with $t's own --emit-rbs did not run as the program)"; ok=0; };
     done;
@@ -1199,6 +1204,14 @@ part_2b() {
 }
 
 part_2c() {
+  if [ -x "${SPINEL_DIR%/}/spinel_rbs_extract" ]; then
+    "$SPINEL" test/infer/emit_types_declared.rb --rbs test/infer/emit_types_declared_sig --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on emit_types_declared)"; ok=0; }
+    for p in value flag; do grep -q "\"param\":\"$p\".*\"note\":\"declared: the type in the signature is boxed\"" "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: $p, boxed by its signature, is declared, not untraced)"; ok=0; }; done
+  fi
+  "$SPINEL" test/infer/emit_types_declared.rb --emit-types -o "$tmp/etd.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (emit_types_declared without signatures)"; ok=0; }
+  grep -q '"name":"unused".*"compiled":false' "$tmp/etd.json" && ! grep -q '"name":"initialize".*"compiled":false' "$tmp/etd.json" || { echo "infer-test: FAIL (--emit-types: only the method no call reaches says it is not compiled)"; ok=0; }
+  if grep -q '"method":"title".*"note":"declared:' "$tmp/etd.json"; then echo "infer-test: FAIL (boxed String return reported as declared untyped)"; ok=0; fi
+  [ "$(grep -c '"kind":"BlockNode".*"inlined":' "$tmp/etd.json")" = 2 ] || { echo "infer-test: FAIL (expected only the compiled method and top-level blocks)"; ok=0; }
   "$SPINEL" test/infer/emit_rbs_main_singleton.rb --emit-rbs -o "$tmp/ems.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_main_singleton)"; ok=0; };
   [ "$(grep -c 'def k:' "$tmp/ems.rbs")" = 1 ] && grep -q '^  def k: () -> String$' "$tmp/ems.rbs" && ! grep -q 'helper' "$tmp/ems.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote main's def self.k as an Object#k)"; cat "$tmp/ems.rbs"; ok=0; };
   mkdir -p "$tmp/emssig" && cp "$tmp/ems.rbs" "$tmp/emssig/" && "$SPINEL" test/infer/emit_rbs_main_singleton.rb --rbs "$tmp/emssig" -o "$tmp/ems" >/dev/null 2>&1 && "$tmp/ems" | cmp -s - test/infer/emit_rbs_main_singleton.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_main_singleton's own --emit-rbs did not run as the program)"; ok=0; };
@@ -1346,6 +1359,12 @@ part_3a() {
   compile_c test/infer/class_method_table_arg.rb m.c || return 1
   grep -Eq 'sp_PtrArray \* *lv_rows' "$tmp/m.c" || { echo "infer-test: FAIL (a table passed to a class method lost its typed representation)"; grep -E 'sp_M_s_consume\(' "$tmp/m.c" | head -1; ok=0; };
   grep -Eq 'static (inline )?((__attribute__\(\(always_inline\)\)|SP_ALWAYS_INLINE) )?sp_int sp_F_s_mul\(sp_o?int [A-Za-z_]+, sp_o?int [A-Za-z_]+\)' "$tmp/m.c" || { echo "infer-test: FAIL (a helper reading an element of the table bound a boxed parameter)"; grep -E 'sp_F_s_mul\(' "$tmp/m.c" | head -1; ok=0; };
+  compile_c test/infer/class_beside_unreached_package.rb cup.c || return 1
+  grep -A4 'struct sp_Base_s {' "$tmp/cup.c" | grep -Eq '^ +sp_int iv_n;' || { echo "infer-test: FAIL (a package method nothing reaches boxed what the program's own initialize takes)"; grep -A4 'struct sp_Base_s {' "$tmp/cup.c"; ok=0; };
+  compile_c test/infer/boxed_eq_beside_unreached_package.rb beq.c || return 1
+  grep -Eq 'sp_bool sp_Box_same_p\(' "$tmp/beq.c" || { echo "infer-test: FAIL (the == of a package class nothing builds boxed a program's own comparison)"; grep -E 'sp_Box_same_p\(' "$tmp/beq.c" | head -1; ok=0; };
+  compile_c test/infer/header_hash_beside_unsent_request.rb hdr.c || return 1
+  grep -A3 '^struct sp_Headers_s {' "$tmp/hdr.c" | grep -Eq 'sp_StrPolyHash \* *iv_header;' || { echo "infer-test: FAIL (a request never sent boxed the headers of a program's own class)"; grep -A3 '^struct sp_Headers_s {' "$tmp/hdr.c"; ok=0; };
   compile_c test/infer/const_float_table_arg.rb cft.c || return 1
   grep -Eq 'sp_Curve_s_land\(sp_PtrArray \* *lv_table,' "$tmp/cft.c" || { echo "infer-test: FAIL (a constant table of Float rows passed to a class method stayed a boxed poly array)"; grep -E 'sp_Curve_s_land\(' "$tmp/cft.c" | head -1; ok=0; };
   grep -Eq 'sp_o?float sp_Curve_s_spline\(sp_FloatArray \* *lv_xs, sp_FloatArray \* *lv_ys, sp_float lv_v\)' "$tmp/cft.c" || { echo "infer-test: FAIL (a row of a constant Float table bound a boxed parameter or return)"; grep -E 'sp_Curve_s_spline\(' "$tmp/cft.c" | head -1; ok=0; };

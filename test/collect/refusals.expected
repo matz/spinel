@@ -2210,6 +2210,24 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [promote] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_own_case_eq.rb [default] rc=1
+spinel: test/reject/class_macro_own_case_eq.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_own_case_eq.rb [promote] rc=1
+spinel: test/reject/class_macro_own_case_eq.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_own_case_eq_in_class_body.rb [default] rc=1
+spinel: test/reject/class_macro_own_case_eq_in_class_body.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_own_case_eq_in_class_body.rb [promote] rc=1
+spinel: test/reject/class_macro_own_case_eq_in_class_body.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_own_class_case_eq.rb [default] rc=1
+spinel: test/reject/class_macro_own_class_case_eq.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_own_class_case_eq.rb [promote] rc=1
+spinel: test/reject/class_macro_own_class_case_eq.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
 spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2432,6 +2450,14 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_run_by_instance_eval_send.rb [promote] rc=1
 spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_sets_a_core_class_name.rb [default] rc=1
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_sets_a_core_class_name.rb [promote] rc=1
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_string_parameter_a_default_holds.rb [default] rc=1
 spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -4274,10 +4300,6 @@ spinel: 1 refusal, nothing written
 == test/reject/macro_generated_call.rb [promote] rc=1
 spinel: test/reject/macro_generated_call.rb:6: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/macro_hidden_alias.rb [default] rc=1
-spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_hidden_alias.rb [promote] rc=1
-spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_lambda_assign.rb [default] rc=1
 spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/macro_lambda_assign.rb:11: a call of the class method 'k' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
@@ -4809,12 +4831,6 @@ spinel: test/reject/output_block_symbol_proc.rb:3: unsupported call: node N (Cal
 spinel: 1 refusal, nothing written
 == test/reject/output_block_symbol_proc.rb [promote] rc=1
 spinel: test/reject/output_block_symbol_proc.rb:3: unsupported call: node N (CallNode `puts`) recv=-/ty-1 argc=1 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/output_splat_beside_double_splat.rb [default] rc=1
-spinel: test/reject/output_splat_beside_double_splat.rb:3: unsupported puts while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `puts`) recv=-/ty-1 argc=2 arg0ty3
-spinel: 1 refusal, nothing written
-== test/reject/output_splat_beside_double_splat.rb [promote] rc=1
-spinel: test/reject/output_splat_beside_double_splat.rb:3: unsupported puts while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `puts`) recv=-/ty-1 argc=2 arg0ty3
 spinel: 1 refusal, nothing written
 == test/reject/own_include_class_method_super.rb [default] rc=1
 spinel: test/reject/own_include_class_method_super.rb:15: a class method `include` of the program that may call super or a builtin mixin is not supported by AOT compilation: the builtin mixin would add a module as the program runs, and a class's ancestors are fixed at compile time. Mix the module in with the builtin form, or define the method without it (see docs/limitations.md)
@@ -6171,6 +6187,18 @@ spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_through_send.rb [promote] rc=1
 spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_builtin_above.rb [default] rc=1
+spinel: test/reject/table_loop_inherited_builtin_above.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_builtin_above.rb [promote] rc=1
+spinel: test/reject/table_loop_inherited_builtin_above.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_extended.rb [default] rc=1
+spinel: test/reject/table_loop_inherited_extended.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_inherited_extended.rb [promote] rc=1
+spinel: test/reject/table_loop_inherited_extended.rb:22: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_inherited_hook.rb [default] rc=1
 spinel: test/reject/table_loop_inherited_hook.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)

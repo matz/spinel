@@ -1078,6 +1078,7 @@ typedef struct {
   int *lit, nlit, clit;      /* the Range literals with a side that is not written out */
   int *made, nmade, cmade;   /* Range.new and a Range subclass's */
   int inf_enum;              /* a call that may make an Enumerator whose size is Infinity */
+  int in_probe;
 } AnOpenRangeCache;
 typedef struct {
   const NodeTable *nt;
@@ -4087,7 +4088,7 @@ int hash_enum_redispatch(Compiler *c, int id) {
      definition of (desugar_builtin_enum_calls takes the call to it) */
   if ((sp_streq(name, "uniq") || sp_streq(name, "zip") || sp_streq(name, "reverse_each") ||
        sp_streq(name, "find_all") || sp_streq(name, "sort") || sp_streq(name, "min") ||
-       sp_streq(name, "max")) && an_enum_prog_method(c, name)) return 0;
+       sp_streq(name, "max")) && an_enum_prog_call(c, id, name)) return 0;
   int block = nt_ref(nt, id, "block");
   /* blockless pair-order Enumerables: min/max compare the [k, v] pairs */
   if (block < 0 && (is_extrema_family(name)))
@@ -8380,8 +8381,9 @@ static void an_open_range_sites(Compiler *c) {
   const NodeTable *nt = c->nt;
   AnOpenRangeCache *orc = &an_infer_caches(c)->orc;
   unsigned shape = comp_class_shape_gen();
-  unsigned long edits = nt->edits - nt->int_edits;
-  if (orc->nt == nt && orc->count == nt->count && orc->version == nt->version && orc->edits == edits &&
+  unsigned long edits = an_nt_shape_edits(nt);
+  int in_probe = an_nt_in_probe();
+  if (orc->nt == nt && orc->in_probe == in_probe && orc->count == nt->count && orc->version == nt->version && orc->edits == edits &&
       orc->ncls == c->nclasses && orc->arysub == c->has_arysub && orc->shape == shape) return;
   orc->nlit = orc->nmade = orc->inf_enum = 0;
   int n = 0;
@@ -8391,13 +8393,15 @@ static void an_open_range_sites(Compiler *c) {
     SP_VEC_ENSURE(orc->lit, orc->clit, orc->nlit + 1, 16);
     orc->lit[orc->nlit++] = ids[i];
   }
+  int nsub = 0, *sub = c->has_arysub && c->nclasses > 0 ? sp_xmalloc(sizeof(int) * (size_t)c->nclasses) : NULL;   /* (Range's subclasses) */
+  for (int k = 0; sub && k < c->nclasses; k++)
+    if (c->classes[k].name && comp_ary_is_range(c, k)) sub[nsub++] = k;
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     int r = nt_ref(nt, id, "receiver");
     const char *cn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
     if (!cn) continue;
     int rng = sp_streq(cn, "Range");
-    for (int k = 0; !rng && c->has_arysub && k < c->nclasses; k++)
-      rng = comp_ary_is_range(c, k) && c->classes[k].name && sp_streq(c->classes[k].name, cn);
+    for (int k = 0; !rng && k < nsub; k++) rng = sp_streq(c->classes[sub[k]].name, cn);
     if (rng) {
       SP_VEC_ENSURE(orc->made, orc->cmade, orc->nmade + 1, 16);
       orc->made[orc->nmade++] = id;
@@ -8407,10 +8411,11 @@ static void an_open_range_sites(Compiler *c) {
       orc->inf_enum = ac >= 1;
     }
   }
+  free(sub);
   static const char *const makers[] = { "loop", "cycle", "produce", "to_enum", "enum_for" };
   for (size_t i = 0; !orc->inf_enum && i < sizeof makers / sizeof makers[0]; i++)
     orc->inf_enum = an_calls_named_first(c, makers[i]) >= 0;
-  orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits;
+  orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits; orc->in_probe = in_probe;
   orc->ncls = c->nclasses; orc->arysub = c->has_arysub; orc->shape = shape;
 }
 /* May the program make an Integer Range that is endless or beginless at
@@ -10494,6 +10499,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
 
   if (attr_decl_call(c, id)) { *out = TY_POLY_ARRAY; return 1; }
+  if (dm_decl_call(c, id)) { *out = TY_SYMBOL; return 1; }
   switch (vis_decl_call(c, id)) {
     case VIS_DECL_NIL:   *out = TY_NIL; return 1;
     case VIS_DECL_SYM:   *out = TY_SYMBOL; return 1;
@@ -10817,6 +10823,11 @@ int an_output_block_ok(Compiler *c, int id) {
     if (lit >= 0 && nt_kind(nt, lit) == NK_BlockNode && argc == 0 && recv < 0)
       return sp_streq(m, "lambda") || sp_streq(m, "proc");
   }
+  /* (a local of any type: what is no Proc is checked once the arguments have run, emit_call_non_proc_block. Not where
+     the program's respond_to? may answer for its to_proc, which leaves it unchecked, cplan_block_conv_user_reaches) */
+  if (k == NK_LocalVariableReadNode && !sp_streq(name, "warn") &&
+      an_name_binder_free(c, "respond_to?") && an_name_binder_free(c, RESPOND_TO_MISSING_NAME) &&
+      !nt_argv_has(nt, argv0, argc0, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 1;
   if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_GlobalVariableReadNode) return 0;
   /* (a slot typed nil so far may widen to a Hash or another value with a to_proc of its own) */
   return infer_type(c, e) == TY_PROC;

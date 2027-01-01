@@ -469,9 +469,17 @@ void desugar_cext_decls(Compiler *c) {
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
         } else if (kind == 0) {
+          /* Forwarding &nil hides a private Kernel fallback on a boxed receiver. */
+          int kernel = kernel_private_method(key);
+          if (kernel) buf_puts(&b, "block ? ");
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
           buf_puts(&b, argc ? ", &block)" : "&block)");
+          if (kernel) {
+            buf_puts(&b, " : r.__send__("); symbol(&b, key);
+            for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
+            buf_puts(&b, ")");
+          }
         } else if (kind == 6) {
           /* a spread send: the arguments as one Array (rb_apply, and a
            * rb_funcallv whose count the extension computes) */

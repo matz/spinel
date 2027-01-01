@@ -187,6 +187,12 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
   }
   free(big);
   if (mode != IC_ROWS && ic_tests_regexp(c, id)) ic_builtin_callbacks(s, "===", "Regexp", id, BCR_ARG, 0);
+  /* a case/in of several arms that none takes hands its subject to the error as the message, which is its to_str */
+  if (mode != IC_ROWS && nt_kind(nt, id) == NK_CaseMatchNode && nt_ref(nt, id, "else_clause") < 0) {
+    int arms = 0;
+    nt_arr(nt, id, "conditions", &arms);
+    if (arms > 1) ic_push(s, "to_str", nt_ref(nt, id, "predicate"), 0, 0, NULL);
+  }
   /* an index-and/or-write is a call of `[]=` on its receiver with its index as the argument: the index's
      to_int is as much its callback as a call's */
   NodeKind nk = nt_kind(nt, id);

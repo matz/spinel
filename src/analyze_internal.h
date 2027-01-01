@@ -523,7 +523,13 @@ int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational
 int an_defines_for_class_value(Compiler *c, const char *name);
 int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
+int an_enum_prog_call(Compiler *c, int id, const char *nm);
 int an_enum_reopen_ran(Compiler *c, int id);
+int an_enum_reopen_takes_sub(Compiler *c, int id, TyKind rt, const char *nm);
+int enum_def_supers(const NodeTable *nt, int n);
+/* Split call id, whose name a reopening of Enumerable defines that may run after it, by whether it has: the reopening's
+   copy, or the builtin's own (on an object, its class's method or Enumerable's). The first arm, -1 where the order is told. */
+int an_guard_enum_reopen(Compiler *c, int id, int recv);
 int an_enum_reopen_serves(Compiler *c, int id, TyKind rt, const char *nm);
 int an_enum_reopen_copy(Compiler *c, int id, TyKind rt, const char *nm);
 int demr_user_method_ignores_block(Compiler *c, int er);
@@ -533,6 +539,9 @@ int an_name_binder_free(Compiler *c, const char *name);
    member make a method `name`, nor a method_missing def take its calls (NB_MM: a method_missing counts)? */
 enum { NB_MM = 1, NB_NO_DEFS = 2 };
 int an_name_maker_free(Compiler *c, const char *name, unsigned how);
+/* While held (on), the two above answer from the program as it was when the hold began: for a pass that makes only
+   methods of the compiler's own names, and would read every def and maker again after each one. */
+void an_name_makers_hold(Compiler *c, int on);
 /* Does no object have a method `name`: no core class has it, and the program can make it nowhere? (analyze_method_obj.c) */
 int an_name_never_made(Compiler *c, const char *name);
 int an_native_defines_method(Compiler *c, const char *name);
@@ -1340,6 +1349,7 @@ int desugar_path_exception_reopens(Compiler *c);
 void desugar_hook_param_defs(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
+int desugar_own_allocate_super(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
 int desugar_block_to_class_eval(Compiler *c);
 int desugar_class_list_evals(Compiler *c);
@@ -1965,6 +1975,7 @@ int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an an
 int desugar_toplevel_cond_include(Compiler *c);
 int desugar_toplevel_cond_extend(Compiler *c);
 int desugar_kernel_name_ahead(Compiler *c);
+int desugar_kernel_kwsplat(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
 int desugar_object_hook_builtins(Compiler *c);
 int desugar_kernel_body_frames(Compiler *c);
@@ -2020,6 +2031,9 @@ int desugar_index_value_block_pass(Compiler *c);
 int desugar_display_port(Compiler *c);
 int desugar_value_form_drop_block(Compiler *c);
 int desugar_iter_splat_args(Compiler *c);
+int desugar_missing_splat_args(Compiler *c);
+/* Does a class of the program define method_missing, for its instances or for itself? */
+int iter_program_missing(Compiler *c);
 int desugar_builtin_iter_block_shapes(Compiler *c);
 /* m of a block written out for `&:m`, or NULL */
 const char *sym_proc_block_name(const NodeTable *nt, int blk);
@@ -2040,7 +2054,7 @@ int lr_name_makes_code(const char *name);   /* a builtin name that hands back co
 int pum_name_is_implicit_callback(const char *nm);   /* the names builtin code calls back unspelled, builtin method names left out */
 /* The fixpoint's rounds infer the methods a run may reach alone (analyze.c; SPINEL_REACH_SKIP=0 infers them all) */
 int an_reach_skip_on(void);
-void an_reach_live_update(Compiler *c);
+int an_reach_live_update(Compiler *c, int ask);
 int an_reach_woken(void);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
@@ -2362,6 +2376,7 @@ extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
 int call_answer_may_be_nil(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
+void cr_literal_locals_drop(void);   /* none known, until the next build */
 #ifndef SP_CODEGEN_TU
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 #endif
@@ -2589,6 +2604,7 @@ typedef struct AnMainCaches {
 /* shared between analyze.c and analyze_obj_array.c */
 AnMainCaches *an_main_get(Compiler *c);
 int an_prog_string_name(const char *nm);
+int an_prog_symbol_name(const char *nm);
 int prog_defines_method_named(const NodeTable *nt, const char *nm);
 int qc_written_before(const NodeTable *nt, int a, int b);
 

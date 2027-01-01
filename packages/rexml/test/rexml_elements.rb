@@ -30,3 +30,14 @@ p REXML::Document.new("").root, REXML::Document.new.to_s
 d = REXML::Document.new
 d.add_element("root").add_attribute("v", "1")
 p d.to_s
+
+r = REXML::Element.new("r")
+p r.elements["*"]
+r.add_text("text")
+r.add(REXML::Comment.new("comment"))
+p r.elements["*"]
+r.add_namespace("p", "urn:p")
+first = r.add_element("p:item")
+p r.elements["*"].equal?(first)
+r.add_element("other")
+p r.elements["*"].equal?(first)

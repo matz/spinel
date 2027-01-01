@@ -1929,6 +1929,9 @@ static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const
     boxed->len = (sp_int)argc;
     return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), argc, boxed->data, block, NULL));
 }
+void rb_obj_call_init(VALUE object, int argc, const VALUE *argv) {
+    dispatch(17, "initialize", object, argc, argv, current_block);
+}
 VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) {
     return dispatch(kw && argc > 0 ? 8 : 0, "new", klass, argc, argv, NULL);
 }

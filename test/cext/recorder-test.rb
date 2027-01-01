@@ -21,6 +21,8 @@ ids, arities, bridge = CextRecord.scan(<<~C)
 C
 check(ids == %w[@@count @other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
+check(CextRecord.scan("rb_obj_call_init(obj, 1, args); rb_obj_call_init(obj, 0, NULL);")[2]["initializers"] == [0, 1], "initializer arities")
+check(CextRecord.scan("rb_obj_call_init(obj, 010, args);")[2]["initializers"] == [8], "octal initializer arity")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
                  "paths" => ["Error"], "host_open" => []}, "bridge scan operations")
@@ -50,6 +52,8 @@ check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a 
   'rb_intern2(name, 2)' => "rb_intern",
   'rb_intern2("abc", size)' => "length",
   'rb_intern2("abc", 4)' => "exceeds",
+  "rb_obj_call_init(obj, argc, argv)" => "literal argument count",
+  "rb_obj_call_init(obj, 16, argv)" => "too many arguments",
   'rb_funcall(obj, id, argc)' => "arity",
   'rb_apply(obj, id)' => "argument count",
   'rb_block_call(obj, id, 1, argv)' => "argument count",

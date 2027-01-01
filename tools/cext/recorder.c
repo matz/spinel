@@ -193,6 +193,9 @@ static VALUE define(VALUE outer, const char *name, VALUE super, int module) {
     end(); return v;
 }
 VALUE rb_define_class(const char *n, VALUE s) { return define(rb_cObject, n, s, 0); }
+void rb_obj_call_init(VALUE v, int n, const VALUE *args) {
+    (void)v; (void)n; (void)args; refuse("rb_obj_call_init","not supported during Init");
+}
 VALUE rb_obj_alloc(VALUE klass) {
     if(klass!=rb_cObject)refuse("rb_obj_alloc","only plain Object allocation is supported during Init");
     Node *n=new_node();n->opaque=T_OBJECT;return (VALUE)n;

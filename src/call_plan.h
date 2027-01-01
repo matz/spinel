@@ -1090,6 +1090,8 @@ int cplan_hook_may_be_late(Compiler *c, int id, int k);
 int cplan_late_class_hook_guard(Compiler *c, int id, int k);
 /* ...the version cell it reads, into cell, and the value it must have reached; 0 where there is no such test */
 int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]);
+/* ...and whether that class-side method_missing is there at each run of call id, as the tables tell it */
+int cplan_class_hook_ran(Compiler *c, int id, int k);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);

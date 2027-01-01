@@ -11009,6 +11009,7 @@ static inline int sp_rbval_key_may_callback(sp_RbVal k) {
   }
 }
 
+static sp_RbVal sp_poly_try_convert_obj(sp_RbVal x, const char *cn, const char *mn, int which);
 sp_RbVal sp_hash_brackets_splat(sp_RbVal args) { args = sp_arr_res(args);
   SP_GC_ROOT_RBVAL(args);
   sp_PolyArray *av;
@@ -11019,6 +11020,13 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) { args = sp_arr_res(args);
   sp_int n = av->len;
   if (n == 1) {
     sp_RbVal a = av->data[0];
+    /* (a program object: its #to_hash, else its #to_ary, as CRuby asks them) */
+    int own = a.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id));
+    sp_RbVal o = own ? a : sp_poly_bsub_obj(a);   /* (a String subclass's instance is boxed as its String) */
+    if (!own && sp_poly_is_user_obj(o) && o.v.p) {
+      sp_RbVal h = sp_poly_try_convert_obj(o, "Hash", "to_hash", 5);
+      a = h.tag == SP_TAG_NIL ? sp_poly_pair_to_ary(o) : h;
+    }
     /* Form 1: Hash[hash] -> fresh Hash of its pairs, stripping default,
        default_proc, and compare_by_identity (matching CRuby 4.0). */
     if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)) {

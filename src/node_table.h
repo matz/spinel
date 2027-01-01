@@ -1400,6 +1400,12 @@ static inline int nt_pass_flag(const NodeTable *nt, int id, uint64_t flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;
 }
+/* Is call id a `Hash[...]`: of one argument, written as its to_h until the argument's type is known (hash_brackets_desugar),
+   or read by the runtime (sp_hash_brackets_splat)? */
+static inline int nt_is_hash_brackets(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  return nm && (nt_name_is(nt, id, SYM_TO_H) ? nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) : strcmp(nm, "__hash_brackets_splat") == 0);
+}
 #ifndef SP_CODEGEN_TU
 void nt_const_id_set(NodeTable *nt, int id, int cid);
 void nt_const_id_clear(NodeTable *nt);

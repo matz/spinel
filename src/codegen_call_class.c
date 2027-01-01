@@ -3313,25 +3313,7 @@ static void ffi_arg_hold(Buf *call, size_t at, Buf *pre, int tb, int ai) {
    (repr_of sets as_ty from comp_ntype and nothing else): the type the
    write's emitter reads for the field it stores through, so the field
    named here is that one. */
-int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  int recv = nt_ref(nt, id, "receiver");
-  const char *attr = nt_str(nt, id, "name");
-  if ((k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) || recv < 0 || !attr || nt_ref(nt, id, "value") < 0) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  const char *ivn = NULL;
-  char wn[300];
-  if (!ty_is_object(rt) || (size_t)snprintf(wn, sizeof wn, "%s=", attr) >= sizeof wn) return 0;
-  int rc = ty_object_class(rt);
-  if (!call_attr_target(c, -1, rc, attr, 0, NULL) || !call_attr_target(c, -1, rc, attr, CT_WRITER, NULL))
-    return 0;
-  if (!comp_ignore_visibility(c, id) && (method_vis_for_caller(c, id, rc, attr) != SP_VIS_PUBLIC ||
-                                        method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
-    return 0;
-  ivn = ivar_name_of(attr);
-  return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
-}
+/* attr_orw_slot is defined in repr.c. */
 
 /* Does the subtree at n change local `name` in place (a mutator called on
    its read; not freeze)? */
@@ -4958,6 +4940,9 @@ static int emit_self_class_static_new(Compiler *c, int id, Buf *b, const NodeTab
   if (emit_ctor_yield_inline(c, id, cid, rtid, b) || emit_ctor_new_with_proc(c, id, cid, rtid, b) ||
       emit_ctor_site_alloc(c, id, cid, nt_ref(nt, id, "arguments"), rtid, b))
     return 1;
+  /* (a record's members take their arguments as the constant's `new` gives them: each in its member's form, one left
+     out nil) */
+  if (cp.is_struct && cp.table_initm < 0 && !rtid && emit_struct_new_call(c, id, cid, argc, argv, b)) return 1;
   if (cp.table_initm < 0 && cp.is_exc) { emit_exc_new_no_init(c, id, cid, argc, argv, b); return 1; }
   if (cp.table_initm < 0 && argc > 0 && !cp.is_struct && !cp.is_native) {
     if (c->classes[cid].nsub_root > 0 && ctor_args_selectable(c, argc, argv) &&
@@ -6824,9 +6809,11 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
   int rc = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
   return reopen_copy_cmethod(c, id, mm, name, 1) >= 0 && reopen_copy_cmethod(c, id, rc, name, 1) < 0;
 }
+int cls_value_raise_mm(const NodeTable *nt, int id, const char *name) {
+  return name && nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && is_method_missing_method(name) && nt_str(nt, id, "written_name");
+}
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
-  const char *wn = name && nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
-  return wn ? wn : name;
+  return cls_value_raise_mm(nt, id, name) ? nt_str(nt, id, "written_name") : cls_side_plain(name);
 }
 /* Keep the class and the arguments on the exception. Evaluate the
    receiver before the ordinary missing-call operand sequence. */
@@ -7866,9 +7853,10 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       snprintf(rcls9, sizeof rcls9, "_t%d", tk9);
       const char *wn9 = cls_value_raise_name(nt, id, name);
       Buf wl9 = {0};
-      if (wn9 != name && argc > 1 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
-        buf_printf(&wl9, "%d, (sp_RbVal[]){", argc - 1);
-        for (int i = 1; i < argc; i++) { if (i > 1) buf_puts(&wl9, ", "); emit_boxed(c, argv[i], &wl9); }
+      int wf9 = cls_value_raise_mm(nt, id, name);
+      if (wn9 != name && argc > wf9 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
+        buf_printf(&wl9, "%d, (sp_RbVal[]){", argc - wf9);
+        for (int i = wf9; i < argc; i++) { if (i > wf9) buf_puts(&wl9, ", "); emit_boxed(c, argv[i], &wl9); }
         buf_puts(&wl9, "}");
       }
       if (!strncmp(name, "__spinel_cdn_", 13)) buf_puts(&rraise9, "(void)0");
@@ -10233,14 +10221,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    run picks (`send(visibility, name)`), `alias_method(new, old)` with
    names that are values, and `singleton_class.define_method(name) {...}`
    with a name that is one. */
-/* See codegen_call_arms.h. */
-int dedit_sdef_receiver(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_SINGLETON_CLASS)) return 0;
-  const int *par = codegen_node_parents(c, id);
-  int p = par ? par[id] : -1;
-  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
-}
+/* dedit_sdef_receiver is defined in call_plan.c. */
 /* ---- the sites a run-time undef reaches ----
 
    An instance method of a program class whose self is a pointer to its

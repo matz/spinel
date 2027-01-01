@@ -1,0 +1,11 @@
+held: [[:own, :hi], :x, [[:own, :hi], [:own, :hi]]]
+dup: [:hi, [:hi, :hi], 3, S]
+dup x: NoMethodError
+dup lists: [[], [], false]
+clone: [[:own, :hi], :x, [[:own, :hi], [:own, :hi]], 3, S]
+clone lists: [[:hi, :x], [:hi, :x], true]
+dup of the clone: [:hi, []]
+held after: [[:own, :hi], [:own, :hi]]
+hook dup: [:hi, 4, true]
+hook clone: [[:t, :hi], 4]
+original: [[:t, :hi], 3]

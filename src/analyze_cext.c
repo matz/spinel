@@ -238,11 +238,29 @@ void emit_cext_to_int_routes(Compiler *c, Buf *b) {
   if (r) buf_printf(b, "sp_cext_rational_to_int = %s;\n", r);
   if (x) buf_printf(b, "sp_cext_complex_to_int = %s;\n", x);
 }
+
+/* rb_funcall(a, '+', 1, b) uses the character code as the Symbol ID.
+   Fill the low slots with builtin method names before assigning IDs. */
+static void place_operator_symbols(Compiler *c) {
+  for (int i = 0; c->nsymbols <= '~' && i < bop_row_count(); i++)
+    if (!(bop_row(i)->flags & BOPF_INTERNAL)) comp_sym_intern(c, bop_row(i)->name);
+  if (c->nsymbols <= '~') unsupported_feature(c, c->nt->root_id, "too few builtin names to place C operator IDs");
+  for (const char *op = "+-*/%<>!~^&|`"; *op; op++) {
+    int at = *op, from = comp_sym_intern_n(c, op, 1);
+    char *name = c->symbols[at];
+    size_t len = c->symbol_lens[at];
+    c->symbols[at] = c->symbols[from];
+    c->symbol_lens[at] = 1;
+    c->symbols[from] = name;
+    c->symbol_lens[from] = len;
+  }
+}
+
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, ext = -1;
+  int n0 = nt->count, ext = -1, operators = 0;
   for (int site = 0; site < n0; site++) {
     if (nt_kind(nt, site) != NK_CallNode || nt_ref(nt, site, "receiver") >= 0) continue;
     const char *name0 = nt_str(nt, site, "name");
@@ -327,11 +345,13 @@ void desugar_cext_decls(Compiler *c) {
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
         name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, text(c, site, av[1]));
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
-        if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
+        if (!sp_streq(vis, "private") && !sp_streq(vis, "public") &&
+            !(sp_streq(vis, "protected") && sp_streq(scope, "instance")))
+          unsupported_feature(c, site, "invalid C extension visibility");
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton"))
           unsupported_feature(c, site, "private C extension singleton methods are unsupported");
         owner_open(c, site, &b, cn);
-        if (sp_streq(vis, "private") && sp_streq(scope, "instance")) buf_puts(&b, "private ");
+        if (!sp_streq(vis, "public")) buf_printf(&b, "%s ", vis);
         buf_printf(&b, "def %s__cext_method(", sp_streq(scope, "singleton") ? "self." : "");
         /* Fixed arguments must use ordinary arity validation; the double-underscore
          * convention exempts compiler forwarding slots from those checks. */
@@ -494,6 +514,11 @@ void desugar_cext_decls(Compiler *c) {
           path(c, site, key); buf_printf(&b, "r.const_get("); symbol(&b, key); buf_puts(&b, ")");
         } else buf_printf(&b, "begin\n%s\nend", key);
         buf_puts(&b, ")\nend\n");
+      } else if (sp_streq(name, "__cext_operator_ids")) {
+        need(c, site, ac, 0);
+        if (!operators) place_operator_symbols(c);
+        operators = 1;
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
       } else if (sp_streq(name, "__cext_funcall_arity")) {

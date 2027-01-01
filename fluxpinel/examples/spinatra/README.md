@@ -38,6 +38,8 @@ examples/spinatra/
 - `before` and `after` filters, for each path or for a pattern
 - `halt`, `pass` and `redirect`
 - `status`, `body`, `headers` and `content_type`
+- `request`, with `request_method`, `path_info`, `query_string`,
+  `content_type` and `body`
 - `not_found`, and `error` for a class of exception
 - A subclass of an app, which has the routes, the filters and the
   handlers of its parent too
@@ -45,8 +47,10 @@ examples/spinatra/
 - `erb`, with a layout and with locals (`lib/spinatra/erb.rb`)
 
 The framework has no socket. `Blog.call(verb, path, query)` answers the
-status, the headers and the body of one request. `lib/spinatra/webrick.rb`
-gives the requests of a WEBrick server to that call.
+status, the headers and the body of one request. The call takes the
+body and the content type of the request as 2 more arguments.
+`lib/spinatra/webrick.rb` gives the requests of a WEBrick server to
+that call.
 
 ## Differences from Sinatra
 
@@ -58,7 +62,17 @@ gives the requests of a WEBrick server to that call.
   is not a status.
 - After `halt 404, "text"`, the body is the text. Sinatra runs the
   `not_found` block for each answer with the status 404.
-- The framework does not decode the query (`%20`, `+`).
+- The framework decodes the query and a form body with
+  `URI.decode_www_form_component` of the `uri` package. For a key or a
+  value with a `%` and no 2 hex digits after it, the answer has the
+  status 400, and no filter and no route runs.
+- The pairs of a body go in `params` only for the content type
+  `application/x-www-form-urlencoded`. A body with no content type is
+  not a form. The framework does not read a multipart body.
+- `request.body` has `read` and `rewind` only. `request` has no `env`
+  and no cookies. `request.content_type` is `""` for a request with no
+  content type.
+- The framework does not decode the path.
 - `pass` works in a route only. After a `pass`, the parameters of the
   route stay in `params`.
 - A filter with no path puts the path in `params["splat"]`.
@@ -120,6 +134,8 @@ In another terminal:
 ```sh
 curl http://127.0.0.1:9292/posts/2
 # post 2: Spinel
+curl -H 'content-type: application/json' -d '{"rate":"100%"}' http://127.0.0.1:9292/notes
+# a note of 15 bytes (application/json)
 ```
 
 Spinel compiles the app, the framework and the source of the gem. The
@@ -128,8 +144,10 @@ server of this example does not run, and `--defer-refusals` moves that
 refusal to the run. CRuby runs the same file:
 `ruby examples/spinatra/bin/blog_server.rb`.
 
-The server listens on 127.0.0.1 only. The app gets the query of the URL
-and then the body of the request as one query (`title=Nine`).
+The server listens on 127.0.0.1 only. The app gets the query of the
+URL in `params`. The pairs of a form in the body go in `params` too
+(`title=Nine`). A route reads a body of another content type with
+`request.body.read`.
 
 ## The classic style
 

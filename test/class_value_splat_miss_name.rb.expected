@@ -1,0 +1,4 @@
+[1, 2]
+[:mm, :map, [3]]
+[:mm, :map, [3]]
+undefined method 'map' for class Plain

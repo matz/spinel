@@ -1,0 +1,29 @@
+not yet
+[:early, [1]]
+[:early, [1]]
+[:early, [1]]
+[:early, [2]]
+[:early, [3]]
+true
+into Object
+[:child, [:late, 2]]
+[:late, 0]
+[:late, 4]
+:hidden
+private method 'hidden' called for an instance of Integer
+:maybe
+:maybe
+true
+:named
+:opened
+:same
+:same
+:twin
+:trio
+1
+1
+:none
+:told
+true
+:shown
+:shut

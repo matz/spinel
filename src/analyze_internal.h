@@ -1442,6 +1442,10 @@ int desugar_object_new_block_ivars(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
 const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass);
 int toplevel_include_object_eligible(Compiler *c, int st);
+int tio_body_has_ivar(const NodeTable *nt, int node);   /* ...does the subtree name an instance variable? */
+int body_stmt_def(const NodeTable *nt, int st);   /* analyze_util.c */
+const char *module_opened_by_call(const NodeTable *nt, int call);   /* analyze_util.c */
+char *top_const_writes(Compiler *c);   /* analyze_util.c: by node id; the caller frees it */
 const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
 void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
 /* Tell the load record of class cls, made for a builtin the program opens without a header (`def Kernel.m`): its walks

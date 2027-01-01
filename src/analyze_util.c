@@ -10695,6 +10695,27 @@ static int read_param_index(Compiler *c, int r, Scope **sc) {
       return (s->rest_idx >= 0 && k >= s->rest_idx) || (s->kwrest_idx >= 0 && k >= s->kwrest_idx) ? -1 : k;
   return -1;
 }
+/* Is local read n bound to a list of such names other than by a plain write: a `*rest`, or, with no write (nw), a
+   parameter a caller hands one? */
+static int local_bound_to_outside(Compiler *c, int n, int nw, int depth) {
+  const NodeTable *nt = c->nt;
+  /* (`cmd, *names = ARGV`) */
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+    int rest = nt_ref(nt, mw, "rest"), e = rest >= 0 && nt_kind(nt, rest) == NK_SplatNode ? nt_ref(nt, rest, "expression") : -1;
+    if (e >= 0 && name_eq(nt, e, nt_str(nt, n, "name")) && comp_scope_of(c, mw) == comp_scope_of(c, n) &&
+        list_names_from_outside(c, nt_ref(nt, mw, "value"), depth + 1)) return 1;
+  }
+  Scope *sc; int pi = nw ? -1 : read_param_index(c, n, &sc);
+  if (pi < 0) return 0;
+  const char *cs[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
+  for (int ci = 0; ci < 2 && cs[ci]; ci++)
+    for (int id = an_calls_named_first(c, cs[ci]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode || !name_eq(nt, id, cs[ci])) continue;
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (pi < an && !nt_is_nonpos_arg_kind(nt_kind(nt, av[pi])) && list_names_from_outside(c, av[pi], depth + 2)) return 1;
+    }
+  return 0;
+}
 /* Does list n hold names from outside the program's text: ARGV, the pieces of a String (`split`, `readlines`, `scan`),
    or a list of methods (`o.methods`, whose names a def or an attr_* gives and no literal need spell)? Read through
    the calls that keep the names, a variable's writes, a parameter's callers and a program method's answer. */
@@ -10749,22 +10770,7 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
       nw++;
       if (list_names_from_outside(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
     }
-    /* (`cmd, *names = ARGV`) */
-    NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
-      int rest = nt_ref(nt, mw, "rest"), e = rest >= 0 && nt_kind(nt, rest) == NK_SplatNode ? nt_ref(nt, rest, "expression") : -1;
-      if (e >= 0 && name_eq(nt, e, nt_str(nt, n, "name")) && comp_scope_of(c, mw) == comp_scope_of(c, n) &&
-          list_names_from_outside(c, nt_ref(nt, mw, "value"), depth + 1)) return 1;
-    }
-    Scope *sc; int pi = nw ? -1 : read_param_index(c, n, &sc);
-    if (pi < 0) return 0;
-    const char *cs[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
-    for (int ci = 0; ci < 2 && cs[ci]; ci++)
-      for (int id = an_calls_named_first(c, cs[ci]); id >= 0; id = an_calls_named_next(id)) {
-        if (nt_kind(nt, id) != NK_CallNode || !name_eq(nt, id, cs[ci])) continue;
-        int an = 0; const int *av = nt_call_args(nt, id, &an);
-        if (pi < an && !nt_is_nonpos_arg_kind(nt_kind(nt, av[pi])) && list_names_from_outside(c, av[pi], depth + 2)) return 1;
-      }
-    return 0;
+    return local_bound_to_outside(c, n, nw, depth);
   }
   int nw = 0;
   const int *ws = nt_nodes_of_kind(nt, k == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode : NK_ConstantWriteNode, &nw);
@@ -11001,7 +11007,8 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
     anh_add(&g_crh_seen, g_crh_key(nt_kind(nt, r), rn, g_crh_owner(c, r), depth)); }
   /* (a container another one's write reads, asked here once and not at each such write; the outermost is asked by
      container_read_holds_computed) */
-  if (depth > 0 && list_hands_outside_name(c, r)) return 1;
+  int local = nt_kind(nt, r) == NK_LocalVariableReadNode;   /* (a local's writes are asked as they are scanned below) */
+  if (depth > 0 && !local && list_hands_outside_name(c, r)) return 1;
   /* the container's own writes (`M = {...}`, `plan = [:"on_#{x}"]`,
      `@tab = [...]`) */
   /* (the writes of a local come off the index of local writes by name, not a walk over every write) */
@@ -11021,7 +11028,8 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
   else {
     int w = rk == NK_LocalVariableReadNode ? an_local_writes_named_first(c, nt_str(nt, r, "name")) : -1;
     int wk = rk == NK_LocalVariableReadNode ? NK_LocalVariableWriteNode : NK_InstanceVariableWriteNode;
-    int wi = 0, nw = 0; const int *ws = NULL;
+    int wi = 0, nw = 0, bound = 0; const int *ws = NULL;
+    int own_get = local && program_has_def_named(nt, "[]");
     if (rk != NK_LocalVariableReadNode) ws = nt_nodes_of_kind(nt, (NodeKind)wk, &nw);
     for (;;) {
       int wn;
@@ -11029,11 +11037,13 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
       else { if (wi >= nw) break; wn = ws[wi++]; }
       if (container_same(c, r, wn)) {
         int wv = nt_ref(nt, wn, "value");
+        bound++;
         int read = wk == NK_LocalVariableWriteNode && wv >= 0 && node_is_container_read(nt, wv);
         /* (`pr = tb[key]`: `tb` is searched below, and asked there for names from outside) */
         int from = read && depth < 4 && sp_streq(nt_str(nt, wv, "name"), "[]") ? nt_ref(nt, wv, "receiver") : -1;
         int below = from >= 0 && nt_kind(nt, from) != NK_CallNode && nt_str(nt, from, "name");
         if (subtree_builds_name(nt, wv, 0) || (!below && stores_outside_name(c, wv, 0))) return 1;
+        if (local && (!below || own_get) && list_hands_outside_name(c, wv)) return 1;
         /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = tbl(key)`,
            `pr = [M.tbl(key)].first`): the names are whatever that method's tables hold, built where this walk does
            not look */
@@ -11046,6 +11056,13 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
         /* ... or out of another container (`pr = @tb[key]`, `pr = TB[key]`): the names that one holds */
         if (read && container_read_holds_computed_at(c, wv, depth + 1)) return 1;
       }
+    }
+    if (local && c->send_slices_read != 1) {
+      int open = g_ino_open++;
+      int res = local_bound_to_outside(c, r, bound, 0);
+      g_ino_open = open;
+      if (!open) ino_close();
+      if (res) return 1;
     }
   }
   /* ... and the elements stored into it (`X[k] = v`, `X << v`, `X.push(v)`) */
@@ -11067,7 +11084,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
 static int container_read_holds_computed(Compiler *c, int arg) {
   /* (`ARGV[0]`, `words = line.split; words.first`: no literal need spell it) */
   int r = nt_ref(c->nt, arg, "receiver");
-  if (r >= 0 && list_hands_outside_name(c, r)) return 1;
+  if (r >= 0 && nt_kind(c->nt, r) != NK_LocalVariableReadNode && list_hands_outside_name(c, r)) return 1;
   g_crh_seen_reset();
   int held = g_ino_searching++;
   int res = container_read_holds_computed_at(c, arg, 0);

@@ -5308,8 +5308,9 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
       int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
       const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
       const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
-      buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); } ",
-                 vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?");
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_stage_recv_msg((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), "
+                    "sp_box_class(_t%d))); } ",
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?", tk);
       continue;
     }
     if (argc != expected && !counts) {
@@ -5342,9 +5343,9 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
   } else {
     /* (a bare name on the self a rebinding gave the block, ie_rself_give_self) */
     int bare = argc == 0 && nt_bare_miss(c->nt, id);
-    buf_printf(b, "%ssp_raise_cls(\"%s\", sp_str_concat3(\"undefined %s '%s' for class \", "
-                  "sp_class_to_s(_t%d), \"\")); _t%d; })", els, bare ? "NameError" : "NoMethodError",
-               bare ? "local variable or method" : "method", name, tk, tr);
+    buf_printf(b, "%ssp_raise_cls(\"%s\", sp_stage_recv_msg(sp_sprintf(\"undefined %s '%%s' for %%s\", \"%s\", "
+                  "sp_nomethod_recv_desc(sp_box_class(_t%d))), sp_box_class(_t%d))); _t%d; })", els,
+               bare ? "NameError" : "NoMethodError", bare ? "local variable or method" : "method", c_lit_text(name), tk, tk, tr);
   }
   view_unwind(held);
   return 1;

@@ -14364,13 +14364,17 @@ static int socket_send_boxed(Compiler *c, const NodeTable *nt, int id, TyKind re
    private/protected target. send/__send__ keep the visibility-blind textual
    rewrite in spinel_parse.c (CRuby's send ignores visibility). Mirrors
    desugar_implicit_send's node-retarget model. */
+/* A builtin's method nm on obj, with arg (-1 for none), whatever the program defines */
+static int fwd_builtin_call(NodeTable *nt, int obj, const char *nm, int arg) {
+  int k = fwd_new_call(nt, obj, nm, arg);
+  nt_mark_builtin_call(nt, k);
+  return k;
+}
 /* `recv.nil?`, the compiler's own nil test of a value a lowering holds (a
    `&.` receiver, a slot that may be nil): bound to the builtin
    (nt_mark_builtin_call), so a program's nil? does not answer it */
 static int fwd_nil_test(NodeTable *nt, int recv) {
-  int q = fwd_new_call(nt, recv, "nil?", -1);
-  nt_mark_builtin_call(nt, q);
-  return q;
+  return fwd_builtin_call(nt, recv, "nil?", -1);
 }
 
 /* Call id becomes `(tname = recv; ifn)`, and the nodes made since `base` stand
@@ -39515,6 +39519,11 @@ int disp_string_reader_def(NodeTable *nt, int like, const char *name, int arity,
   nt_node_set_int(nt, def, "bam_native", 1);
   return def;
 }
+/* `<l> == <r>` on Integers the dispatch computes for its own use: the builtin's ==, not a program's Integer#==,
+   which may be the very method the dispatch selects a version of (a conditional reopen of Integer defining ==) */
+static int disp_builtin_eq(NodeTable *nt, int l, int r) {
+  return fwd_builtin_call(nt, l, "==", r);
+}
 /* A dispatcher accepting *args and **keywords calls a builtin at its
    fixed positional arity. Builtins without keyword parameters see
    a nonempty keyword Hash as a positional argument. */
@@ -39524,32 +39533,32 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
       ? an_builtin_keyword_hash(nt, nt_str(nt, call, "name"),
                                 cdef_local(nt, "LocalVariableReadNode", "__condk")) : -1;
   int iff = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode"), both = nt_new_node(nt, "AndNode");
-  nt_node_set_ref(nt, both, "left", fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "empty?", -1));
-  nt_node_set_ref(nt, both, "right", fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
+  nt_node_set_ref(nt, both, "left", fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "empty?", -1));
+  nt_node_set_ref(nt, both, "right", fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
   int kw = nt_new_node(nt, "IfNode"), kel = nt_new_node(nt, "ElseNode"), zero = nt_new_node(nt, "IntegerNode"), one = nt_new_node(nt, "IntegerNode");
   nt_node_set_int(nt, zero, "value", 0);
   nt_node_set_int(nt, one, "value", 1);
-  nt_node_set_ref(nt, kw, "predicate", fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
+  nt_node_set_ref(nt, kw, "predicate", fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1));
   nt_node_set_ref(nt, kw, "statements", cdef_stmts(nt, zero));
   nt_node_set_ref(nt, kel, "statements", cdef_stmts(nt, one));
   nt_node_set_ref(nt, kw, "subsequent", kel);
-  int given = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "size", -1);
-  if (keywords < 0) given = fwd_new_call(nt, given, "+", kw);
+  int given = fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "size", -1);
+  if (keywords < 0) given = fwd_builtin_call(nt, given, "+", kw);
   int condition = both;
   if (arity > 0) {
     int values[arity + 1], count = arity;
     for (int i = 0; i < arity; i++) {
-      int nth_arg = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"),
-                                 "[]", nt_new_int(nt, i));
+      int nth_arg = fwd_builtin_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"),
+                                     "[]", nt_new_int(nt, i));
       if (keywords >= 0) {
         values[i] = nth_arg;
         continue;
       }
       int rest = cdef_local(nt, "LocalVariableReadNode", "__condr");
-      int size = fwd_new_call(nt, rest, "size", -1);
+      int size = fwd_builtin_call(nt, rest, "size", -1);
       int index = nt_new_int(nt, i);
       int hash_only = nt_new_node(nt, "IfNode"), nth = nt_new_node(nt, "ElseNode");
-      nt_node_set_ref(nt, hash_only, "predicate", fwd_new_call(nt, size, "==", index));
+      nt_node_set_ref(nt, hash_only, "predicate", disp_builtin_eq(nt, size, index));
       nt_node_set_ref(nt, hash_only, "statements",
                       cdef_stmts(nt, cdef_local(nt, "LocalVariableReadNode", "__condk")));
       nt_node_set_ref(nt, nth, "statements", cdef_stmts(nt, nth_arg));
@@ -39558,7 +39567,7 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
     }
     if (keywords >= 0) values[count++] = keywords;
     nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", values, count);
-    condition = fwd_new_call(nt, nt_clone_subtree(nt, given), "==", nt_new_int(nt, arity));
+    condition = disp_builtin_eq(nt, nt_clone_subtree(nt, given), nt_new_int(nt, arity));
   }
   nt_node_set_ref(nt, iff, "predicate", condition);
   nt_node_set_ref(nt, iff, "statements", cdef_stmts(nt, call));
@@ -39592,13 +39601,6 @@ int disp_raise_arity_text(Compiler *c, int given, const char *count) {
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
   nt_node_set_ref(nt, raise, "arguments", rargs);
   return raise;
-}
-/* `<l> == <r>` on Integers the dispatch computes for its own use: the builtin's ==, not a program's Integer#==,
-   which may be the very method the dispatch selects a version of (a conditional reopen of Integer defining ==) */
-static int disp_builtin_eq(NodeTable *nt, int l, int r) {
-  int t = fwd_new_call(nt, l, "==", r);
-  nt_mark_builtin_call(nt, t);
-  return t;
 }
 static int disp_cell_match(NodeTable *nt, const char *sel, int val) {
   return disp_builtin_eq(nt, cdef_local(nt, "GlobalVariableReadNode", sel), nt_new_int(nt, val));
@@ -73234,12 +73236,6 @@ static int mms_no_name_raise(NodeTable *nt, int like) {
   nt_node_set_int(nt, no_id, "kernel_recv", 1);
   return no_id;
 }
-/* A builtin's method nm on obj, with arg (-1 for none), whatever the program defines */
-static int mms_builtin(NodeTable *nt, int obj, const char *nm, int arg) {
-  int k = fwd_new_call(nt, obj, nm, arg);
-  nt_mark_builtin_call(nt, k);
-  return k;
-}
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, def = s->def_node;
@@ -73354,7 +73350,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         comp_sym_intern(c, "");
         ev[en++] = none;
         nt_node_set_arr(nt, all, "elements", ev, en);
-        first = mms_builtin(nt, all, "[]", nt_new_int(nt, 0));
+        first = fwd_builtin_call(nt, all, "[]", nt_new_int(nt, 0));
       }
       nt_node_set_ref(nt, entry, "value", first);
     } else recv_nm = NULL;
@@ -73423,8 +73419,8 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int hold[5], nh = 0, whole = -1;
     if (packed) {
       hold[nh++] = mms_hold(c, nt, sp, "l", list, &whole);
-      hold[nh++] = mms_hold(c, nt, sp, "f", mms_builtin(nt, nt_clone_subtree(nt, whole), "[]", nt_new_int(nt, 0)), &name);
-      hold[nh++] = mms_hold(c, nt, sp, "a", mms_builtin(nt, nt_clone_subtree(nt, whole), "drop", nt_new_int(nt, 1)), &list);
+      hold[nh++] = mms_hold(c, nt, sp, "f", fwd_builtin_call(nt, nt_clone_subtree(nt, whole), "[]", nt_new_int(nt, 0)), &name);
+      hold[nh++] = mms_hold(c, nt, sp, "a", fwd_builtin_call(nt, nt_clone_subtree(nt, whole), "drop", nt_new_int(nt, 1)), &list);
     }
     int guarded = nt_kind(nt, name) != NK_SymbolNode;
     /* (a name that is neither, `super([n, 1][0], 1)` or `super((x; n), ...)`: evaluated once, ahead of the rest) */
@@ -73472,7 +73468,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
     raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
-    if (packed) raise = disp_choose(nt, mms_builtin(nt, whole, "empty?", -1), mms_no_name_raise(nt, sp), raise);
+    if (packed) raise = disp_choose(nt, fwd_builtin_call(nt, whole, "empty?", -1), mms_no_name_raise(nt, sp), raise);
     if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_pass_flag_set(nt, raise, NT_PF_MM_SUPER_RAISE);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
     int p = sp_par[i];

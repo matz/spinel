@@ -19078,7 +19078,7 @@ static void emit_hash_face(Compiler *c, int id, int recv, const char *name, Buf 
   if (local) cg_pre_leave(prev);
   g_pp_hash_boxes = saved_boxes;
   buf_drain_to(&pre, b);
-  if (box) emit_boxed_text(c, got, call.p ? call.p : "", b);
+  if (box && !text_ends_boxed_nil(call.p)) emit_boxed_text(c, got, call.p ? call.p : "", b);
   else if (call.p) buf_puts(b, call.p);
   free(call.p);
   if (local) buf_puts(b, "; })");
@@ -19329,7 +19329,7 @@ static int merge_bang_self_boxed_hash(Compiler *c, int id) {
   return s && hc >= 0 && s->class_id == hc && !s->is_cmethod && repr_self_boxed(c, (int)(s - c->scopes));
 }
 
-static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out);
+static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, int no_blk, Buf *out);
 
 static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CMethodArm *a,
                                     int tv, const char *rcls, int blk_tmp, int pa_frame, Buf *b) {
@@ -19456,7 +19456,13 @@ static void emit_cls_other_value(Compiler *c, int id, int recv, int tv, int try_
   int argc;
   const int *argv = call_args(c->nt, id, &argc);
   int as_at = try_at ? at_index_view(c, id, view_call_name(c, id), argc, argv) : -1;
-  emit_cls_tag_else_boxed(c, id, tv, out);
+  /* (a `&b` the builtin leaves unused is left out of its arm, whose emitters
+     take the call without one, as the dispatch's builtin arm leaves it out) */
+  int blk = nt_ref(c->nt, id, "block");
+  int drop = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, nt_str(c->nt, id, "name"));
+  int nb = drop ? view_push_ref(c, id, "block", -1) : -1;
+  emit_cls_tag_else_boxed(c, id, tv, drop, out);
+  if (nb >= 0) view_pop(c, nb);
   if (as_at >= 0) view_pop(c, as_at);
   g_cg.fn.cls_tag_skip = saved;
   view_unbind(g_argov.n - 1);
@@ -19893,12 +19899,14 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
   return 1;
 }
 
-static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
+static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, int no_blk, Buf *out) {
   const NodeTable *nt = c->nt;
   CplanTagFallback fallback = cplan_cls_tag_fallback(c, id);
   TyKind bt = fallback.result;
   /* (none was recorded for a call whose arguments a splat's count gave it) */
   if (fallback.kind == CP_TAG_BUILTIN && bt == TY_UNKNOWN && nt_int(nt, id, "splat_rest_cls", 0)) bt = an_read_builtin_arm(c, id, 0);
+  /* (the answer recorded with the block in place may be none) */
+  if (no_blk && fallback.kind == CP_TAG_BUILTIN && bt == TY_UNKNOWN) bt = an_read_builtin_arm(c, id, 1);
   /* what the builtin puts ahead of its answer (the receiver read as a String)
      belongs to this arm: in the statement's prelude it ran ahead of the tag
      test, for the Class value too */

@@ -19765,7 +19765,9 @@ static int dsend_poly_builtin_classes(Compiler *c, const char **out, int cap) {
    method_missing? */
 static int dsend_name_only_outside(Compiler *c, int id, int recv, const char *name) {
   int lo = 0, hi = -1;
-  if (builtin_recv_arity_span(name, &lo, &hi) || cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
+  /* (`select` has no arity row, being Kernel's private function too, and an Array answers it) */
+  if (builtin_name_below_object(name) || builtin_recv_arity_span(name, &lo, &hi) ||
+      cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int any = 0;
   for (int k = 0; k < c->nclasses; k++)
     if (!cls_fact_excludes(c, recv, k) && call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
@@ -19814,8 +19816,8 @@ static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int ca
   return n;
 }
 
-/* The most arms a computed send keeps with a boxed receiver's builtin
-   names among them. */
+/* The most arms a computed send keeps with all of a boxed receiver's builtin
+   names among them; past it, those the program calls or writes. */
 #define DSEND_BUILTIN_ARM_CAP 1024
 
 /* A copy of block blk for one arm of a computed send, its locals its own: each local a scope node of the copy
@@ -20851,9 +20853,13 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
       }
       free(mn);
     }
-    for (int k = 0; k < ncand && k < 256; k++) {
-      if (rbound && !anh_has(&seen, cand[k]) && dsend_name_only_outside(c, id, recv, cand[k])) continue;
+    /* (the program's own names rank first and are in the list already: those of a program of 256 methods left no
+       place for the `map` of `t.send(m)`, so past them the names a literal spells are taken too) */
+    for (int k = 0, past = 0; k < ncand && past < 256; k++) {
+      if (k >= 256 && !anh_has(&c->dsn.lits, cand[k])) continue;
+      if (anh_has(&seen, cand[k]) || (rbound && dsend_name_only_outside(c, id, recv, cand[k]))) continue;
       dsend_add_name(&st->own, &st->nown, &cap, &seen, cand[k]);
+      past += k >= 256;
     }
     int plain = st->splat_src < 0 && nt_ref(nt, id, "block") < 0 && nt_kind(nt, recv) != NK_SelfNode;
     for (int k = 1; k < argc && plain; k++)
@@ -21039,8 +21045,14 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
     }
   }
   if (st->nown > DSEND_BUILTIN_ARM_CAP && st->nprog >= 0) {
-    for (int k = st->nprog; k < st->nown; k++) free(st->own[k]);
-    st->nown = st->nprog;
+    /* (a builtin name the program calls or writes stays: a delegator's `t.select { }` reaches the Array by it, and
+       without its arm that is a NoMethodError the Array would not raise) */
+    int w = st->nprog;
+    for (int k = st->nprog; k < st->nown; k++) {
+      if (anh_has(&c->dsn.lits, st->own[k]) || dsend_calls_written(c, st->own[k])) st->own[w++] = st->own[k];
+      else free(st->own[k]);
+    }
+    st->nown = w;
   }
   /* (`[:max_by, :itself][i]` holds one of the Array's names or nil: the arms of those it answers alone) */
   if (st->nown > 0 && dsend_lit_elem_read(c, argv[0])) {
@@ -47317,6 +47329,13 @@ int desugar_builtin_splat_forward(Compiler *c) {
         expand_static_splat_args(c, id, id + 1);
         changed = 1;
       }
+      /* (a method of the program's of the name keeps the call whole for it, and a builtin's had no arm for the
+         keywords: without any, the call is one with the splat alone) */
+      else if (kwn && rt == TY_POLY && !g_infer_optimistic && builtin_name_below_object(nm) &&
+               recv_may_reach_program_method(c, id, TY_POLY, nm)) {
+        spl_forward_optional_keywords(c, id, rt, kwn);
+        changed = 1;
+      }
       continue;
     }
     int bounded = cls || tnew || boxed;
@@ -47424,8 +47443,10 @@ int desugar_builtin_splat_forward(Compiler *c) {
        its first decisive item, with the block or without, where the arms
        would hand the block to the predicate's Enumerable copy, which keeps
        it as a Proc, and a method forwarding its block there could no longer
-       be spliced at its callers) */
-    if (boxed && lo == 0 && (sp_streq(nm, "any?") || sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "one?"))) {
+       be spliced at its callers. A block written there is no forward: the
+       call as it was has no code for it) */
+    int fwd = nt_kind(nt, blk) == NK_BlockArgumentNode || nt_pass_flag(nt, blk, NT_PF_FWD_YIELD);
+    if (boxed && fwd && lo == 0 && (sp_streq(nm, "any?") || sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "one?"))) {
       int an3 = 0; const int *av3 = nt_call_args(nt, id, &an3);
       int keep_args[1] = { nt_clone_subtree(nt, av3[0]) };
       int kept = spl_arm(nt, id, recv, keep_args, 1, nt_clone_subtree(nt, blk));

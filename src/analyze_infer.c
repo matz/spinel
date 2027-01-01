@@ -750,6 +750,8 @@ static void nt_ref_probe_end(const NtRefProbe *p) {
 /* The call's answer with its block taken off, as a builtin that leaves the
    block unused answers it: the block is put back after via NtRefProbe. */
 static TyKind infer_call_without_block(Compiler *c, int id) {
+  /* (none, or one a codegen view hides: the probe would put back what it read, and the node lose its block) */
+  if (nt_ref(c->nt, id, "block") < 0) return infer_call(c, id);
   NtRefProbe probe;
   nt_ref_probe_begin(&probe, (NodeTable *)c->nt, id, "block");
   TyKind t = infer_call(c, id);

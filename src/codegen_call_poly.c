@@ -3236,7 +3236,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
          /* A zero-argument spread arm can use the boxed Enumerable driver
             with the forwarded block, just like a direct call. */
          (g_spread_blk_arm && (poly_recv_iter_name(name) || poly_enum_op_for(name)))) &&
-        (ret == TY_POLY || comp_value_dropped(c, id))) &&
+        (ret == TY_POLY || (ret == TY_BOOL && is_quantifier(name)) || comp_value_dropped(c, id))) &&
       /* (and a Hash's transforms, whose new Hash goes into a box) */
       !(g_spread_blk_arm && is_hash_transform(name) && ret == TY_POLY) &&
       /* (an in-place mutator the analysis typed as the boxed Array it
@@ -3358,7 +3358,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   Buf ib; memset(&ib, 0, sizeof ib);
   if (ok && nb->p) {
     /* a raise token is no value to box: the test below reads it bare */
-    int is_raise = strncmp(nb->p, "sp_raise_", 9) == 0;
+    /* (as is a refusal's of a wrong count, which ends in the boxed nil it never answers) */
+    int is_raise = strncmp(nb->p, "sp_raise_", 9) == 0 || (ret == TY_POLY && text_ends_boxed_nil(nb->p));
     if (box_o && !is_raise) buf_printf(&ib, "%s(%s)", bt == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", nb->p);
     else if (ret == TY_POLY && bt != TY_POLY && !is_raise && !arm_calls_boxed_reopen(c, id, name, nb->p))
       emit_builtin_arm_boxed(c, id, result, nb->p, &ib);

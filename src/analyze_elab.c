@@ -21031,16 +21031,19 @@ static int lr_body_runs_after(Compiler *c, int body, LoadPoint p, int late) {
    is ordered by that point, and for one on a class the region makes, or on
    one nested in it (LoadRecord.rmade), which has run before a call of
    another region reaches it */
+static int lr_region_class(const Compiler *c, LoadRecord *r, int k);
 static int lr_version_extent(Compiler *c, const LrHist *h, const LrDef *v) {
   LoadRecord *r = c->lrec;
   if (v->body || r->ext_building || !r->recorded || r->walk) return v->body;
-  if (elab_point_of(c, v->node).region <= 0) return 0;
+  LoadPoint q = elab_point_of(c, v->node);
+  if (q.region <= 0 || q.seq < 0) return 0;
+  /* (ahead of the run points, which a rewrite of the tree has made again from the whole of it: the classes a region
+     makes are the record's own) */
+  r = c->lrec;
+  for (int a = h ? h->a : LR_MAIN, k = 0; a >= 0 && a < c->nclasses && k < c->nclasses; a = c->classes[a].enclosing_class, k++)
+    if (lr_region_class(c, r, a) == q.region) return 0;
   lr_run_points(c);
   r = c->lrec;
-  LoadPoint q = elab_point_of(c, v->node);   /* (of the map the run points are made of) */
-  if (q.region <= 0 || q.seq < 0) return 0;
-  for (int a = h ? h->a : LR_MAIN, k = 0; r->rmade && a >= 0 && a < c->nclasses && k < c->nclasses; a = c->classes[a].enclosing_class, k++)
-    if (r->rmade[a + 1] == q.region) return 0;
   int f = r->st[q.seq].file, root = f > 0 && f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
   return root > 0 && root < r->cextix && r->extix[root] ? root : 0;
 }
@@ -23443,18 +23446,19 @@ static void lr_extents(Compiler *c);
    later defs (with the raise rescued), or that calls back into another
    region's code before them, is not told apart from it (master answers
    them the same way). */
+static int lr_region_class(const Compiler *c, LoadRecord *r, int k) {
+  const LrClass *kc = k + 1 < r->ncls ? lr_class(r, k) : NULL;
+  if (!kc || !kc->nopen || kc->vconst || c->classes[k].is_builtin_const) return 0;
+  int d = c->classes[k].def_node, e = d >= 0 && d < r->n ? r->at[d] : -1, g = e >= 0 ? r->st[e].region : 0;
+  for (int i = 0; i < kc->nopen && g > 0; i++) {
+    int o = kc->open[i].node, oe = o >= 0 && o < r->n ? r->at[o] : -1, og = oe >= 0 ? r->st[oe].region : 0;
+    if (og != g) g = 0;
+  }
+  return g > 0 ? g : 0;
+}
 static void lr_region_classes(Compiler *c) {
   LoadRecord *r = c->lrec;
-  for (int k = 0; k < c->nclasses && k + 1 < r->ncls; k++) {
-    const LrClass *kc = lr_class(r, k);
-    int d = c->classes[k].def_node, e = d >= 0 && d < r->n ? r->at[d] : -1, g = e >= 0 ? r->st[e].region : 0;
-    if (!kc || !kc->nopen || kc->vconst || c->classes[k].is_builtin_const) continue;
-    for (int i = 0; i < kc->nopen; i++) {
-      int o = kc->open[i].node, oe = o >= 0 && o < r->n ? r->at[o] : -1, og = oe >= 0 ? r->st[oe].region : 0;
-      if (og != g) g = 0;
-    }
-    r->rmade[k + 1] = g > 0 ? g : 0;
-  }
+  for (int k = 0; k < c->nclasses; k++) r->rmade[k + 1] = lr_region_class(c, r, k);
 }
 void lr_run_points(Compiler *c) {
   LoadRecord *r = elab_fresh(c);

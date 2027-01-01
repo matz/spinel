@@ -4109,6 +4109,16 @@ const BuiltinOp *bop_kernel_fn_named(const char *name) {
     if (bop_kernel_fn_rows[i].name[0] == name[0] && sp_streq(bop_kernel_fn_rows[i].name, name)) return &bop_kernel_fn_rows[i];
   return NULL;
 }
+/* See builtin_ops.h. */
+int bop_kernel_fn_passed_on(const char *name) {
+  const BuiltinOp *r = bop_kernel_fn_named(name);
+  if (!r) return name && sp_streq(name, "open");
+  switch (r->emit) {
+  case BOPE_KERNEL_FORMAT: case BOPE_KERNEL_RAND: case BOPE_KERNEL_INPUT: case BOPE_KERNEL_OUTPUT: return 1;
+  case BOPE_KERNEL_PROCESS: return !sp_streq(name, "fork") && !sp_streq(name, "at_exit");
+  default: return sp_streq(name, "system");
+  }
+}
 const BuiltinOp *bop_kernel_fn_row(int i) { return i >= 0 && i < BOP_NKFN ? &bop_kernel_fn_rows[i] : NULL; }
 
 int bop_row_count(void) { return (int)(sizeof bop_rows / sizeof bop_rows[0]); }

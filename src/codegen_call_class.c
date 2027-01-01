@@ -1576,9 +1576,31 @@ static int emit_undef_builtin_hides(Compiler *c, int id, int tv, const char *qm,
 static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt, const char *name,
                                            int include_all, int ia_once, const int *hide, int nhide, int root_hid, Buf *b) {
   Buf fallback = {0};
-  buf_printf(&fallback, "%s(_t%d, \"", rt == TY_IO ? "sp_io_typed_responds" : "sp_poly_responds_builtin", tv);
-  emit_c_escaped(&fallback, name);
-  buf_puts(&fallback, "\")");
+  int io_rv = rt == TY_IO && !root_hid ? root_reopen_method_vis(c, id, -1, name, "IO") : -1;
+  if (io_rv >= 0 && (io_rv == SP_VIS_PUBLIC || ia_once || include_all)) {
+    int nil_r = cplan_nil_program_responds(c, id, name, ia_once ? -1 : include_all);
+    buf_printf(&fallback, "(_t%d.tag == SP_TAG_NIL ? (", tv);
+    if (nil_r == 0 || nil_r == 1) buf_printf(&fallback, "%d", nil_r);
+    else if (nil_r == 2) buf_printf(&fallback, "_ia%d", tv);
+    else {
+      buf_printf(&fallback, "sp_poly_responds_builtin(_t%d, \"", tv);
+      emit_c_escaped(&fallback, name);
+      buf_puts(&fallback, "\")");
+    }
+    buf_puts(&fallback, ") : (");
+    if (io_rv == SP_VIS_PUBLIC || (!ia_once && include_all)) buf_puts(&fallback, "1");
+    else {
+      buf_printf(&fallback, "sp_io_typed_responds(_t%d, \"", tv);
+      emit_c_escaped(&fallback, name);
+      buf_printf(&fallback, "\") || _ia%d", tv);
+    }
+    buf_puts(&fallback, "))");
+  }
+  else {
+    buf_printf(&fallback, "%s(_t%d, \"", rt == TY_IO ? "sp_io_typed_responds" : "sp_poly_responds_builtin", tv);
+    emit_c_escaped(&fallback, name);
+    buf_puts(&fallback, "\")");
+  }
   for (int i = 0; i < nhide; i++) buf_printf(&fallback, " && _k%d != %d", tv, hide[i]);
   if (root_hid) buf_puts(&fallback, " && 0");
   if (rt == TY_POLY) emit_undef_builtin_hides(c, id, tv, name, &fallback);
@@ -1748,16 +1770,19 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
     /* (nil's answer is the include_all, read after the receiver) */
     if (nil_too == 2) {
       int st = ++g_tmp;
+      if (boxed) buf_puts(b, "sp_box_bool(");
       buf_printf(b, "({ const void *_t%d = (const void *)(", st);
       emit_expr(c, recv, b);
       buf_printf(b, "); int _ia%d = ", st);
       emit_cond(c, argv[1], b);
       buf_printf(b, "; _t%d != NULL ? %d : _ia%d; })", st, ans, st);
+      if (boxed) buf_puts(b, ")");
       return 1;
     }
     if ((ans && !nil_too) || (!ans && nil_too)) {
       /* (an include_all that acts or can raise runs once, after the receiver, though the answer is fixed) */
       int st = argc >= 2 && !order_operand_inert(c, id, argv[1], 0) ? ++g_tmp : 0;
+      if (boxed) buf_puts(b, "sp_box_bool(");
       if (st) {
         buf_printf(b, "({ const void *_t%d = (const void *)(", st);
         emit_expr(c, recv, b);
@@ -1770,6 +1795,7 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
         emit_expr(c, recv, b);
         buf_printf(b, ") %s NULL)", ans ? "!=" : "==");
       }
+      if (boxed) buf_puts(b, ")");
       return 1;
     }
   }
@@ -5603,6 +5629,35 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
   }
   free(names); free(shown);
 }
+/* Process.constants lists the same names that const_get can read, with
+   const_defined?'s platform checks for optional clocks and limits. */
+static void process_constants_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *b) {
+  int recv = *(const int *)ud;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_PolyArray *sp_pd_%s(void);\n", fname);
+  buf_printf(b, "static sp_PolyArray *sp_pd_%s(void) {\n  SP_GC_SAVE();\n  ", fname);
+  emit_root_new(b, "sp_PolyArray", 0, "\n");
+  for (int pass = 0; pass < 3; pass++) {
+    for (int i = 0; ; i++) {
+      const char *nm;
+      if (pass == 2) {
+        const BuiltinClass *br = builtin_class_at(i);
+        if (!br) break;
+        if (!br->name || strncmp(br->name, "Process::", 9) || strstr(br->name + 9, "::")) continue;
+        nm = br->name + 9;
+      } else {
+        nm = pass ? process_platform_const_at(i) : builtin_scoped_const_name_at(i);
+        if (!nm) break;
+        if (!pass && builtin_scoped_const_type(c, -1, "Process", nm) == TY_UNKNOWN) continue;
+      }
+      char cond[128];
+      if (class_program_owns_constant(c, comp_builtin_class_named(c, "Process"), nm)) continue;
+      if (!builtin_const_defined_text(c, recv, -1, nm, 1, cond, sizeof cond)) continue;
+      if (!sp_streq(cond, "1")) buf_printf(b, " if (%s)", cond);
+      buf_printf(b, " sp_PolyArray_push(_t0, sp_box_sym(sp_sym_intern(\"%s\")));\n", nm);
+    }
+  }
+  buf_puts(b, "  return _t0;\n}\n");
+}
 static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, Buf *b) {
   emit_class_constants_push_from(c, ci, inherit, ta, 0, b);
 }
@@ -6235,7 +6290,10 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   int vm = is_instance_method_list(name) ? method_list_vis_mask(name) : 0;
   int im_pub = (vm >> SP_VIS_PUBLIC) & 1, im_prot = (vm >> SP_VIS_PROTECTED) & 1, im_priv = (vm >> SP_VIS_PRIVATE) & 1;
   if (vm && emit_core_class_method_list(c, id, b, nt, name, recv, argc, argv)) return 1;
-  if (!vm || argc != 1 || nt_kind(nt, argv[0]) != NK_FalseNode) return 0;
+  /* (nil reads as false on a class held in a value; on self or a constant the list's readers of the table take
+     `(false)` alone, list_cells_shape) */
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode, ak = argc == 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+  if (!vm || (ak != NK_FalseNode && (ak != NK_NilNode || rk == NK_SelfNode || nt_is_const_ref_kind(rk)))) return 0;
   /* (a constant's, a class body's self's or a class-tag arm's class, cplan_class_receiver) */
   int ci2 = cplan_class_receiver(c, recv, ELAB_GAIN_METHODS);
   /* (a receiverless one in a block of a class body that keeps self, an iterator's: the body's class, list_cells_shape) */
@@ -7457,6 +7515,21 @@ static int emit_cls_value_constants_call(Compiler *c, int id, const NodeTable *n
     buf_printf(b, " _t%d; })", ta);
     return 1;
   }
+  if (rcn && sp_streq(rcn, "Process") && (rci < 0 || (rqn && sp_streq(rqn, "Process"))) &&
+      (argc == 0 || nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode)) {
+    int ta = ++g_tmp;
+    const char *fn = pd_helper(c, "process_constants", process_constants_make, &recv);
+    char init[128]; snprintf(init, sizeof init, "sp_pd_%s()", fn);
+    buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, init, "");
+    if (rci >= 0) emit_class_constants_push(c, rci, inherit, ta, b);
+    if (g_cgp.uses_rtconst) {
+      Buf cv = expr_buf(c, recv);
+      emit_rtconst_list(c, ta, cv.p, inherit, b);
+      free(cv.p);
+    }
+    buf_printf(b, rci >= 0 ? " sp_PolyArray_uniq(_t%d); })" : " _t%d; })", ta);
+    return 1;
+  }
   if (any_ci > 0) {
     int tc = ++g_tmp;
     buf_printf(b, "({ sp_Class _cl%d = ", tc); emit_expr(c, recv, b);
@@ -7585,9 +7658,10 @@ static int emit_cls_value_kind_query(Compiler *c, const NodeTable *nt, const cha
   else {
     int mcid = aci2, any = 0;
     buf_puts(b, "(");
-    if (bcn2 && sp_streq(bcn2, "Comparable") && !exact)
+    int is_cmp = bcn2 && sp_streq(bcn2, "Comparable");
+    if ((is_cmp || (bcn2 && sp_streq(bcn2, "Enumerable"))) && !exact)
       for (int k = 0; k < c->nclasses; k++)
-        if (comp_class_singleton_has_comparable(c, k)) {
+        if (is_cmp ? comp_class_singleton_has_comparable(c, k) : comp_class_singleton_has_enumerable(c, k)) {
           char cln[24], key[64]; snprintf(cln, sizeof cln, "_cl%d", clt);
           buf_printf(b, "%s(%s == %d)", any ? " || " : "", class_value_key(c, -1, cln, key, sizeof key), k);
           any = 1;
@@ -7683,6 +7757,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
                                          int recv, int argc, const int *argv, int *ncand_out, Buf *b) {
   /* `new` on a boxed or anon-Struct class value goes to the constructor dispatches below. */
   if (is_new_name(name) && (repr_of(c, id).kind == RK_BOXED || anon_struct_recv_ci(c, recv) >= 0)) return 0;
+  /* ...and an `allocate` of the method's own class to that class's. */
+  if (cplan_builds_own_class(c, id)) return 0;
   /* (the builtin's own arm: the program's class methods have theirs) */
   if (g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name)) return 0;
   TyKind uret9 = TY_UNKNOWN, wret9 = TY_UNKNOWN;
@@ -9945,6 +10021,102 @@ static void emit_md_rows(const MdRows *r, char **names, const int *order, int nn
               "  }\n"
               "  return -1;\n}\n");
 }
+/* Does an ancestor of root nearer than `to` have m in the runtime's table? It
+   decides then, and a farther reopened row must not answer. */
+static int refl_md_nearer_defines(const char *root, const char *to, const char *m) {
+  size_t l;
+  for (const char *p = core_class_ancestors(root), *nx; p && p != to; p = nx) {
+    nx = core_ancestor_step(p, &l);
+    char name[128];
+    if (l >= sizeof name) continue;
+    memcpy(name, p, l);
+    name[l] = 0;
+    if (core_method_vis(name, m, 0, NULL) > 0) return 1;
+  }
+  return 0;
+}
+/* Rows for reopened builtin ancestors of root (below Object) so subclasses
+   of a builtin see undef_method, visibility words, prepends and defs on
+   reopened ancestors before falling back to the static core method table. */
+static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, const ReflNames *asked, int only,
+                                    const int *callers, int ncallers, Buf *rows) {
+  int nrows = 0;
+  ReflNames seen = {0};
+  for (const char *p = core_class_ancestors(root); p; ) {
+    size_t l;
+    const char *nx = core_ancestor_step(p, &l);
+    if (l == 6 && !memcmp(p, "Object", 6)) break;
+    char aname[128];
+    if (l < sizeof aname) {
+      memcpy(aname, p, l);
+      aname[l] = 0;
+      int ac = comp_builtin_class_named(c, aname);
+      if (ac >= 0 && ac != k) {
+        ReflNames an = {0};
+        cplan_chain_names(c, ac, md_name_note, &an);
+        for (int j = 0; j < c->classes[ac].nvis; j++) refl_note(&an, c->classes[ac].vis_names[j], 0);
+        for (int j = 0; j < c->classes[ac].nundefs; j++) refl_note(&an, c->classes[ac].undefs[j], 0);
+        for (int i = 0; i < an.n; i++) {
+          const char *qm = an.v[i];
+          if ((only && !refl_names_has(asked, qm)) || refl_names_has(&seen, qm)) continue;
+          if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ac, qm)) continue;
+          if (refl_md_nearer_defines(root, p, qm)) continue;
+          CplanCells cs;
+          if (cplan_guarded_presence(c, ac, qm, 0, &cs)) {
+            buf_puts(rows, "      if (inherit && !strcmp(name, \"");
+            emit_c_escaped(rows, qm);
+            buf_puts(rows, "\")) return ((");
+            emit_guarded_presence(c, &cs, rows);
+            buf_puts(rows, ") & mask) != 0;\n");
+            refl_note(&seen, qm, 0);
+            nrows++;
+            continue;
+          }
+          int settled = cplan_undefined(c, ac, 0, qm) ? refl_md_undef_settled(c, ac, qm, callers, ncallers) : -1;
+          if (settled >= 0) {
+            int cells = !settled && cplan_undef_cells(c, ac, qm, 0, &cs) && cplan_cells_testable(c, &cs);
+            if (settled || cells) {
+              buf_puts(rows, "      if (inherit && !strcmp(name, \"");
+              emit_c_escaped(rows, qm);
+              if (cells) {
+                cs.els = -1;
+                buf_puts(rows, "\")) { int _v = (");
+                emit_guarded_presence(c, &cs, rows);
+                buf_puts(rows, "); if (_v >= 0) return (_v & mask) != 0; }\n");
+              } else buf_puts(rows, "\")) return 0;\n");
+              refl_note(&seen, qm, 0);
+              nrows++;
+            }
+            continue;
+          }
+          CplanPresence pr;
+          cplan_table_presence(c, ac, 0, qm, &pr);
+          int vis = -1;
+          if (pr.table) {
+            vis = core_bit_of_vis(pr.vis);
+            if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
+          } else {
+            int ev = refl_explicit_vis(&c->classes[ac], qm);
+            if (ev > 0) vis = ev;
+          }
+          if (vis > 0) {
+            buf_puts(rows, "      if (inherit && !strcmp(name, \"");
+            emit_c_escaped(rows, qm);
+            buf_puts(rows, "\")) return (");
+            refl_vis_bits(c, ac, qm, vis, rows);
+            buf_puts(rows, " & mask) != 0;\n");
+            refl_note(&seen, qm, 0);
+            nrows++;
+          }
+        }
+        refl_free(&an);
+      }
+    }
+    p = nx;
+  }
+  refl_free(&seen);
+  return nrows;
+}
 /* The end of the case of a class k the program made with no Object above it, a module or a blank slate: Kernel's
    methods where it includes Kernel, BasicObject's for a blank slate, and none past them (the tail answers Object's).
    0 for any other class, and for a builtin's reopening, whose own methods the runtime's table has. */
@@ -10140,6 +10312,20 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
                         "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
       nrows++;
+    }
+    /* Inherited builtin methods below Object follow the program's own
+       rows. Leave methods reached through Object to the shared tail. */
+    const char *root = refl_builtin_root(c, k);
+    if (root && *root && !sp_streq(root, "Object") && core_class_ancestors(root)) {
+      nrows += refl_md_builtin_anc_rows(c, k, root, &asked, only, callers, ncallers, &rows);
+      int needed = !only;
+      for (int j = 0; j < asked.n && !needed; j++)
+        needed = core_method_vis(root, asked.v[j], 1, NULL) > 0;
+      if (needed) {
+        buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
+                          "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", root);
+        nrows++;
+      }
     }
     nrows += refl_md_ends(c, k, &rows);
     if (nrows) {

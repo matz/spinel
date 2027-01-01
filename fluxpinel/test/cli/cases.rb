@@ -197,9 +197,9 @@ CLI_CASES = [
     env: { "GEM_HOME" => "gems", "GEM_PATH" => nil, "BUNDLE_GEMFILE" => "locked/Gemfile" }, out: /\A\z/, status: 1,
     stderr: /cannot load such file -- tablegem \(LoadError\)\n(?!Gems)/ },
   # a method of Bundler that is not here: the error says so
-  { args: ["-rbundler/setup", "-e", "p Bundler.respond_to?(:require); Bundler.require(:default)"],
+  { args: ["-rbundler/setup", "-e", "p Bundler.respond_to?(:setup); Bundler.setup(:default)"],
     env: { "BUNDLE_GEMFILE" => "locked/Gemfile" }, out: /\Afalse\n\z/, status: 1,
-    stderr: /undefined method 'require' for module Bundler: Fluxpinel does not have Bundler\.require \(NoMethodError\)/ },
+    stderr: /undefined method 'setup' for module Bundler: Fluxpinel does not have Bundler\.setup \(NoMethodError\)/ },
   { args: ["--disable", "all", "-e", "p defined?(Gem)"] },
   { args: ["--enable=gems", "--disable=yjit,zjit,error_highlight,syntax_suggest,rubyopt", "-e", "p defined?(Gem)"] },
   { args: ["--enable=frozen-string-literal", "-e", "p 'a'.frozen?, \"a\#{1}\".frozen?, String.new('a').frozen?"] },

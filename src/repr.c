@@ -338,6 +338,8 @@ static int node_is_oint_call_user(Compiler *c, const NodeTable *nt, int node, co
         an_dispatch_hands_block_nil(c, node, dcid, dmi, nm)) { *ans = 1; return 1; }
   }
   if (mi >= 0 && ty_is_untyped(c->scopes[mi].ret)) { *ans = nullable_int_value(c, node); return 1; }
+  /* (the call of one initialize is of a C void function, though a subclass's own, never built, answers nil) */
+  if (mi >= 0 && kp->dispatch == CP_DIRECT && scope_is_initialize(&c->scopes[mi]) && method_is_void(&c->scopes[mi])) { *ans = 0; return 1; }
   if (mi >= 0 && dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) { *ans = 1; return 1; }
   if (r < 0) {
     Scope *self = comp_scope_of(c, node);

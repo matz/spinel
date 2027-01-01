@@ -1,0 +1,31 @@
+[8, 9, 10]
+[:still_nil, :still_nil, :still_nil]
+"HI"
+:fell_through_nil
+1000
+:nil_time
+:clobbered
+:skipped
+:clobbered
+:skipped
+[:not_int, :not_int, 43]
+[11, 31, 6]
+["OK", "none"]
+["ok", "none"]
+["cba", "none"]
+["HI:bye", "missing", "missing"]
+[1000, 1000, 1000]
+[-1, -2, -3]
+[10, 11]
+[0, 0]
+[5, :not_nil_cls]
+[:was_nil, :was_nil]
+["instance-variable", "instance-variable", "instance-variable", "yes", "default", 1]
+["instance-variable", "instance-variable", "instance-variable", "no", "fallback", 1]
+:mutated_to_nil
+:not_foo
+:not_bar
+:dynamic_nil
+:not_stat
+:shadow_nil
+:clobbered_by_isa

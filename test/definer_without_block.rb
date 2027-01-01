@@ -74,3 +74,31 @@ class Given
   take_single(proc { 4 })
 end
 p Given.new.f, Given.g
+# a name that a loop gives
+begin
+  class LoopNilBlock
+    @b = nil
+    [:x, :y].each do |n|
+      define_method(n, &@b)
+    end
+  end
+rescue ArgumentError => e
+  puts e.message
+end
+begin
+  class LoopFalseBlock
+    @b = false
+    [:x, :y].each do |n|
+      define_method(n, &@b)
+    end
+  end
+rescue TypeError => e
+  puts e.message
+end
+class LoopProcBlock
+  @b = proc { 5 }
+  [:x, :y].each do |n|
+    define_method(n, &@b)
+  end
+end
+p LoopProcBlock.new.x, LoopProcBlock.new.y

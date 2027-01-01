@@ -21,3 +21,7 @@ TypeError: no implicit conversion of FalseClass into Proc
 ArgumentError: tried to create Proc object without a block
 3
 4
+tried to create Proc object without a block
+no implicit conversion of FalseClass into Proc
+5
+5

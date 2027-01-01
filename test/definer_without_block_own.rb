@@ -37,3 +37,18 @@ Object.const_set(:Named2, Answers)
 class Named2
   p define_singleton_method(:y)
 end
+# the call as an argument
+class ArgOwnDefiner
+  def self.define_singleton_method(n) = "own #{n}"
+  p define_singleton_method(:z)
+end
+class ArgNoDefiner
+  begin
+    p define_singleton_method(:x)
+  rescue ArgumentError => e
+    puts e.message
+  end
+end
+class ArgOwnDefinerSub < ArgOwnDefiner
+  p define_singleton_method(:w)
+end

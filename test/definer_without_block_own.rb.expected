@@ -5,3 +5,6 @@ own y
 Beside: tried to create Proc object without a block
 "own x"
 "own y"
+"own z"
+tried to create Proc object without a block
+"own w"

@@ -37668,10 +37668,14 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
     if (ian != 2 || nt_kind(nt, iav[0]) != NK_LocalVariableReadNode || nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
   }
   /* (`&nil` is no block at all) */
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && !meth && !keyed && !dmp_local_holds_proc(c, nt, body, i, src)) {
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && !meth && !dmp_local_holds_proc(c, nt, body, i, src)) {
     int base = nt->count;
     int rd = in_def ? ast_lvar_read(nt, g) : nt_new_node(nt, "GlobalVariableReadNode");
     if (!in_def) nt_node_set_str(nt, rd, "name", g);
+    if (keyed) {   /* (what the write above stored under the name) */
+      rd = fwd_new_call(nt, rd, "[]", nt_clone_subtree(nt, av[0]));
+      nt_mark_builtin_call(nt, rd);
+    }
     /* (false is no block either, and a TypeError) */
     int isnil = fwd_new_call(nt, nt_clone_subtree(nt, rd), "nil?", -1), ty = fwd_new_call(nt, -1, "raise", -1);
     int ta[2] = { od_top_const(nt, "TypeError"), ast_str(nt, "no implicit conversion of FalseClass into Proc") };
@@ -71873,7 +71877,7 @@ static int od_body_class(const NodeTable *nt, const int *par, int id) {
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_ClassNode || k == NK_ModuleNode) return p;
-    if (k == NK_DefNode || k == NK_CallNode || k == NK_BlockNode || k == NK_LambdaNode) return -1;
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return -1;
     if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return -1;
   }
   return -1;

@@ -5823,13 +5823,11 @@ static void emit_cvar_boxed(Compiler *c, const Repr *slot, const char *ref, Buf 
   else emit_boxed_repr(c, *slot, ref, b);
 }
 /* Is `owner` among class `cid`'s ancestors: a superclass, or a module
-   included along the chain? */
+   included along the chain, through another module too? */
 static int cvar_owner_is_ancestor(Compiler *c, int cid, int owner) {
   for (int p = cid; p >= 0; p = c->classes[p].parent) {
     if (p == owner) return 1;
-    const ClassInfo *ci = &c->classes[p];
-    for (int i = 0; i < ci->nincluded_mods; i++)
-      if (ci->included_mods[i] == owner) return 1;
+    if (comp_includes_module(c, p, owner)) return 1;
   }
   return 0;
 }

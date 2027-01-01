@@ -3045,6 +3045,20 @@ int const_initial_ok(const char *n) {
 int ivar_compiler_private(const char *n) {
   return n && n[0] == '@' && (unsigned char)n[1] == SP_IVAR_PRIVATE_MARK;
 }
+/* The module among those cid includes, or that they include in turn, that declares name (name NULL: that is module
+   `only`), the most recent include first. -1 for none. */
+static int cvar_included_owner(const Compiler *c, int cid, const char *name, int only, int depth) {
+  const ClassInfo *ci = &c->classes[cid];
+  for (int i = ci->nincluded_mods - 1; i >= 0 && depth < 64; i--) {
+    int m = ci->included_mods[i];
+    if (m < 0 || m >= c->nclasses) continue;
+    if (name ? comp_cvar_index(&c->classes[m], name) >= 0 : m == only) return m;
+    int r = cvar_included_owner(c, m, name, only, depth + 1);
+    if (r >= 0) return r;
+  }
+  return -1;
+}
+int comp_includes_module(const Compiler *c, int cid, int m) { return cvar_included_owner(c, cid, NULL, m, 0) >= 0; }
 int comp_cvar_owner(const Compiler *c, int cid, const char *name) {
   int owner = cid;
   if (cid < 0 || !name) return cid;
@@ -3057,11 +3071,8 @@ int comp_cvar_owner(const Compiler *c, int cid, const char *name) {
      which the copy's own class does not name (the most recent include
      first, as Ruby's ancestors run) */
   for (int p = cid; p >= 0; p = c->classes[p].parent) {
-    const ClassInfo *ci = &c->classes[p];
-    for (int i = ci->nincluded_mods - 1; i >= 0; i--) {
-      int m = ci->included_mods[i];
-      if (m >= 0 && m < c->nclasses && comp_cvar_index(&c->classes[m], name) >= 0) return m;
-    }
+    int m = cvar_included_owner(c, p, name, -1, 0);
+    if (m >= 0) return m;
   }
   /* A module it extends gives the class none of its variables. Under a
      prepended module, which is not looked up here, the extended one's is

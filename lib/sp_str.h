@@ -73,6 +73,11 @@ static inline uint64_t sp_ascii_fold8(uint64_t w) {
   uint64_t x = w & ~high, ge_a = x + (0x80 - 'A') * ones, gt_z = x + (0x80 - 'Z' - 1) * ones;
   return w | ((ge_a & ~gt_z & ~w & high) >> 2);
 }
+/* Equal bytes in different encodings compare alike if either String
+   carries a seven-bit coderange, even after a byte-table tr. */
+static inline int sp_str_comparable_bytes(const char *a, const char *b, size_t n) {
+  return sp_str_is_ascii7(a) || sp_str_is_ascii7(b) || sp_bytes_all_ascii(a, n);
+}
 /* Byte-exact comparison of two heap strings. strcmp stops at the first NUL,
    so two strings that differ only after one compared equal and sorted equal --
    `\0` is an ordinary byte in a Ruby String, and the representation carries
@@ -88,7 +93,7 @@ static inline int sp_str_cmp_bytes(const char *a, const char *b) {
      not comparable, and ASCII-8BIT sorts before UTF-8 (rb_str_cmp). Both
      ASCII-only stays 0, the way sp_str_eq answers true for it. */
   { int ba = sp_str_is_binary(a), bb = sp_str_is_binary(b);
-    if (ba == bb || sp_bytes_all_ascii(a, la)) return 0;
+    if (ba == bb || sp_str_comparable_bytes(a, b, la)) return 0;
     return ba ? -1 : 1; }
 }
 /* sp_str_cmp_bytes for `<`, `>`, `<=` and `>=` on a String that can be nil, which has no such method. The test is in
@@ -355,7 +360,7 @@ static SP_O0_INLINE SP_NOINLINE int sp_str_eq_slow(const char *a, const char *b)
     size_t lb = hb->len != SP_STR_LEN_UNSET ? (size_t)hb->len : strlen(b);
     if (la != lb || memcmp(a, b, la) != 0) return 0;
     if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hb)) & SP_STR_SIZE_BINARY) == 0) return 1;
-    return sp_bytes_all_ascii(a, la);
+    return sp_str_comparable_bytes(a, b, la);
   }
   if (!has_a && !has_b) return strcmp(a, b) == 0;
   if (strcmp(a, b) != 0) return 0;
@@ -364,7 +369,7 @@ static SP_O0_INLINE SP_NOINLINE int sp_str_eq_slow(const char *a, const char *b)
   size_t sl = strlen(has_a ? b : a);
   if (hh->len != SP_STR_LEN_UNSET && hh->len != sl) return 0;
   if (!(sp_str_hdr_size_load(hh) & SP_STR_SIZE_BINARY)) return 1;
-  return sp_bytes_all_ascii(hs, sl);
+  return sp_str_comparable_bytes(a, b, sl);
 }
 static inline int sp_str_eq(const char *a, const char *b) {
   if (a == b) return 1;
@@ -376,7 +381,7 @@ static inline int sp_str_eq(const char *a, const char *b) {
     if (SP_LIKELY(la != SP_STR_LEN_UNSET && lb != SP_STR_LEN_UNSET)) {
       if (la != lb || memcmp(a, b, la) != 0) return 0;
       if (SP_LIKELY(((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hb)) & SP_STR_SIZE_BINARY) == 0)) return 1;
-      return sp_bytes_all_ascii(a, la);
+      return sp_str_comparable_bytes(a, b, la);
     }
   }
   return sp_str_eq_slow(a, b);
@@ -487,10 +492,16 @@ static inline size_t sp_str_hash_len(const char*s,unsigned char m){
 static inline uint64_t sp_str_hash_bytes(const char*s,int*saw_high){
   return sp_str_hash_n(s,sp_str_hash_len(s,((const unsigned char*)s)[-1]),saw_high);
 }
+/* CRuby hashes seven-bit results like BINARY, including a tr result
+   whose stored bytes have the high bit set. */
+static inline uint64_t sp_str_hash_encoded(uint64_t h, int hi, const sp_str_hdr *hd) {
+  if (hi && (sp_str_hdr_size_load(hd) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7)))
+    h ^= 0x9e3779b97f4a7c15ULL;
+  return h;
+}
 static inline uint64_t sp_str_hash_compute(const char*s){
   int hi=0;uint64_t h=sp_str_hash_bytes(s,&hi);
-  if(hi&&sp_str_is_binary(s))h^=0x9e3779b97f4a7c15ULL;
-  return h;
+  return sp_str_has_hdr(s) ? sp_str_hash_encoded(h, hi, ((const sp_str_hdr *)(s - 1)) - 1) : h;
 }
 /* Whether a 0xfd payload keeps its hash in its header. Every mutation of
    a live payload invalidates it (sp_fd_publish, sp_str_set_len, the
@@ -529,7 +540,7 @@ static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned 
     sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
     uint32_t l=hd->len;
     int hi;uint64_t h=sp_str_hash_n(s,l!=SP_STR_LEN_UNSET?l:strlen(s),&hi);
-    if(hi&&(sp_str_hdr_size_load(hd)&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
+    h = sp_str_hash_encoded(h, hi, hd);
     /* A retired view uses the hash word for its mark generation. */
     if(!keep)return h;
     if(sp_str_marker_load(s)!=m)return h;  /* retired or adopted under the walk: keep no hash */

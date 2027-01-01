@@ -135,7 +135,7 @@ void sp_ext_sub_elem(const char *s, const char *name) {
 }
 int sp_str_key_eq_rare(const char *a, const char *k, size_t len) {
   const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1, *hk = ((const sp_str_hdr *)(k - 1)) - 1;
-  if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) != 0 && !sp_bytes_all_ascii(a, len)) return 0;
+  if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) != 0 && !sp_str_comparable_bytes(a, k, len)) return 0;
   if (SP_UNLIKELY(sp_ext_sub_live)) sp_ext_sub_elem(k, "eql?");
   return 1;
 }

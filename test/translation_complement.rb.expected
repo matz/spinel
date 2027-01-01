@@ -16,3 +16,19 @@ true
 [97, 233, 233]
 true
 true
+[65]
+[233]
+true
+true
+0
+true
+1
+2
+3
+false
+nil
+[233, 233]
+[65]
+"invalid byte sequence in UTF-8"
+true
+true

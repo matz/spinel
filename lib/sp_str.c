@@ -2241,7 +2241,7 @@ sp_StrArray *sp_str_chars(const char *s) {
    for duplicate chars in from. Returns 1 when every input byte in the active domain
    maps 1-to-1 to a single output byte in map[256]. */
 static int sp_tr_build_tables(const uint32_t *fcps, size_t fn, int negate,
-                              const uint32_t *tcps, size_t tn, int bin, int all_ascii,
+                              const uint32_t *tcps, size_t tn, int bin, int byte_input, int squeeze,
                               uint8_t hit[256], uint32_t rep256[256],
                               uint8_t map[256], size_t *hi_from_count) {
   size_t hi = 0;
@@ -2268,14 +2268,17 @@ static int sp_tr_build_tables(const uint32_t *fcps, size_t fn, int negate,
     }
   }
   *hi_from_count = hi;
-  if (tn == 0 || !all_ascii) return 0;
-  size_t lim = bin ? 256 : 128;
-  for (size_t c = 0; c < lim; c++) {
+  if (tn == 0 || !byte_input || (!bin && hi)) return 0;
+  /* A complemented tr on a seven-bit receiver truncates the replacement
+     to a byte and keeps the coderange. A later tr can index all 256 slots
+     even when the receiver still reports seven-bit. */
+  int byte_complement = negate && !squeeze;
+  for (size_t c = 0; c < 256; c++) {
     if (!hit[c]) {
       map[c] = (uint8_t)c;
     } else {
       uint32_t rc = rep256[c];
-      if (!bin && rc >= 0x80) return 0;
+      if (!bin && !byte_complement && rc >= 0x80) return 0;
       map[c] = (uint8_t)rc;
     }
   }
@@ -2402,8 +2405,7 @@ static inline size_t sp_tr_squeeze_bytes(const char *s, size_t bl, const uint8_t
    it: a call site passes the same pair each time, literal or not, and decoding
    both sets and filling 256 entries costs more than translating a short
    receiver. An ASCII set reads the same in a BINARY String as in a UTF-8 one,
-   so an entry serves both; it is built as for BINARY (all 256 bytes), and a
-   UTF-8 receiver of one-byte characters reads only the first 128. Keyed on the
+   so an entry serves both; it is built for all 256 bytes. Keyed on the
    sets' bytes, a few entries per thread. */
 #define SP_TR_KEPT_N 4
 #define SP_TR_KEPT_KEY 64
@@ -2432,7 +2434,7 @@ static const sp_tr_kept *sp_tr_kept_tables(const char *from, size_t fbl, const c
     if (fcps != fstack) free(fcps);
     return NULL;
   }
-  sp_tr_build_tables(fcps, fn, negate, tcps, tn, 1, 1, k->hit, rep256, k->map, &hi);
+  sp_tr_build_tables(fcps, fn, negate, tcps, tn, 1, 1, 0, k->hit, rep256, k->map, &hi);
   if (fcps != fstack) free(fcps);
   if (tcps != tstack) free(tcps);
   k->has_to = tn > 0;
@@ -2489,10 +2491,12 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   int bin = sbin || tobin;
   size_t fbl = sp_str_byte_len(from);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
-  int all_ascii = bin || s_a7;
+  /* Squeezing and deletion read characters even after a complemented
+     translation left high bytes under a seven-bit coderange. */
+  int byte_input = bin || (s_a7 && ((!squeeze && sp_str_byte_len(to)) || sp_bytes_all_ascii(s, bl)));
   /* an ASCII pair over one-byte characters: the kept tables (no BINARY
      replacement then, so nothing counts as a change ahead) */
-  if (all_ascii && !tobin) {
+  if (byte_input && !tobin) {
     const sp_tr_kept *k = sp_tr_kept_tables(from, fbl, to, sp_str_byte_len(to));
     if (k && k->has_to) return sp_tr_one_to_one(s, bl, k->hit, k->map, squeeze, bin, 0, 0);
     if (k) {
@@ -2515,7 +2519,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   uint8_t hit[256], map[256];
   uint32_t rep256[256];
   size_t hi_from_count = 0;
-  int one_to_one = sp_tr_build_tables(fcps, fn, negate, tcps, tn, bin, all_ascii, hit, rep256, map, &hi_from_count);
+  int one_to_one = sp_tr_build_tables(fcps, fn, negate, tcps, tn, bin, byte_input, squeeze, hit, rep256, map, &hi_from_count);
   /* A character replaced, which is when the answer takes a BINARY
      replacement's encoding. Beside an ASCII set tr_s takes that encoding as a
      change of its own, for any receiver but one of NULs alone (CRuby compares
@@ -2529,7 +2533,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
     if (tcps != tstack) free(tcps);
     return sp_tr_one_to_one(s, bl, hit, map, squeeze, bin, tobin, any);
   }
-  if (tn == 0 && all_ascii) {
+  if (tn == 0 && byte_input) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
     const char *r = sp_str_filter_bytes(s, bl, hit, bin, s_a7);
@@ -2538,6 +2542,15 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   }
   /* past here the receiver is UTF-8: the bytes of a BINARY one, or beside a
      BINARY replacement, always map one to one or are deleted above */
+  if (s_a7) {
+    sp_int chars;
+    int ascii;
+    if (!sp_utf8_validate_count((const unsigned char *)s, bl, &chars, &ascii)) {
+      if (fcps != fstack) free(fcps);
+      if (tcps != tstack) free(tcps);
+      sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+    }
+  }
   sp_tr_hi_map hi_map;
   hi_map.tab = NULL;
   /* at most four bytes in the answer for each of the receiver's */
@@ -2554,7 +2567,6 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   size_t n = 0;
   const char *p = s, *pe = s + bl;
   uint32_t last = 0;
-  int byte_complement = !squeeze && negate && s_a7 && !hi_from_count;
   int last_translated = 0;   /* squeeze only a translated character after an equal one */
   while (p < pe) {
     uint32_t cp;
@@ -2586,10 +2598,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
       n += (size_t)cn;
       last_translated = 0;
     } else if (tn > 0 && !(squeeze && last_translated && last == rep)) {
-      /* For a seven-bit receiver CRuby's complemented tr table stores
-         the last replacement as one byte. tr_s encodes a codepoint. */
-      if (byte_complement) buf[n++] = (char)(uint8_t)rep;
-      else n += (size_t)sp_utf8_encode(rep, buf + n);
+      n += (size_t)sp_utf8_encode(rep, buf + n);
       last = rep;
       last_translated = 1;
     }
@@ -2603,9 +2612,8 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   char *r = sp_str_alloc(n);
   memcpy(r, buf, n + 1);
   free(buf);
-  /* The byte-table complement path keeps the receiver's seven-bit
-     coderange, even when truncating a replacement above 127. */
-  if (n == 0 || byte_complement) sp_str_mark_ascii7(r);
+  /* A translation with no matches keeps the original coderange. */
+  if (n == 0 || (s_a7 && tn && !any)) sp_str_mark_ascii7(r);
   return sp_str_bin_like(s, r);
 }
 /* ASCII sets keep a US-ASCII receiver's encoding. A translation with a

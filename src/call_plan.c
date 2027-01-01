@@ -1715,7 +1715,10 @@ static int kernel_function_of_io(const char *m) {
 }
 static void cplan_top_self_marks(Compiler *c) {
   const NodeTable *nt = c->nt;
-  unsigned long stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
+  const unsigned long now[] = { (unsigned long)nt->count, (unsigned long)c->nscopes, an_nt_shape_edits(nt), (unsigned long)an_nt_in_probe(),
+                                (unsigned long)nt->version, (unsigned long)comp_class_shape_gen(), (unsigned long)c->scope_edit_gen };
+  unsigned long stamp = 0;
+  for (size_t i = 0; i < sizeof now / sizeof now[0]; i++) stamp = (stamp ^ now[i]) * 1000003ul;
   if (c->top_self_marks && c->top_self_stamp == stamp) return;
   free(c->top_self_marks);
   c->top_self_marks = sp_xcalloc((size_t)c->nscopes + 1, 1);

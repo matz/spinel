@@ -2516,6 +2516,7 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
 }
 /* Passes that asked "the calls named m" walked every call per ask (rubys/roundhouse#72). */
 static ANameHash g_cn_names;
+static unsigned g_cn_names_gen;   /* moves where g_cn_names is made again, not where it grows */
 static int *g_cn_first, *g_cn_next, *g_cn_prev, *g_cn_last, *g_cn_bucket, g_cn_cap;
 static const NodeTable *g_cn_nt;
 static unsigned g_cn_ver;
@@ -2630,7 +2631,7 @@ int an_calls_named_first(Compiler *c, const char *name) {
     return k >= 0 ? g_cn_first[k] : -1;
   }
   if (!watched || edited != NT_LOW_UNCHANGED || g_cn_ver != nt->version || g_cn_cnt != nt->count) {
-    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
+    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names); g_cn_names_gen++;
     free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_cap = 64;
     int nn = nt->count > 0 ? nt->count : 1;
@@ -2784,6 +2785,22 @@ static int an_int_cmp(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x > y) - (x < y);
 }
+/* The names of the index that `pred` accepts, by their places in it, each name asked once. NULL where more predicates ask
+   than are kept. */
+typedef struct { int (*pred)(const char *); unsigned gen; int asked, n, cap, *at; } CnAccepted;
+static const CnAccepted *cn_accepted(int (*pred)(const char *)) {
+  static CnAccepted memo[32];
+  CnAccepted *m = memo;
+  while (m < memo + 32 && m->pred && m->pred != pred) m++;
+  if (m == memo + 32) return NULL;
+  if (!m->pred || m->gen != g_cn_names_gen) { m->pred = pred; m->gen = g_cn_names_gen; m->asked = m->n = 0; }
+  for (; m->asked < g_cn_names.n; m->asked++) {
+    if (!pred(g_cn_names.key[m->asked])) continue;
+    SP_VEC_ENSURE(m->at, m->cap, m->n + 1, 32);
+    m->at[m->n++] = m->asked;
+  }
+  return m;
+}
 /* the calls below n0 of the names `names` lists or `pred` accepts (an
    index of the index's names), ascending and each once */
 static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const char *), int n0, int **out) {
@@ -2791,9 +2808,11 @@ static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const c
   an_calls_named_first(c, "");   /* the index of the table as it is */
   int n = 0, cap = 64;
   int *ids = sp_xmalloc(sizeof(int) * (size_t)cap);
-  for (int k = 0; names ? names[k] != NULL : k < g_cn_names.n; k++) {
+  const CnAccepted *ac = names ? NULL : cn_accepted(pred);
+  for (int k = 0; names ? names[k] != NULL : k < (ac ? ac->n : g_cn_names.n); k++) {
     int head = -1;
-    if (names) { int j = anh_find(&g_cn_names, names[k]); head = j >= 0 ? g_cn_first[j] : -1; }
+    if (ac) head = g_cn_first[ac->at[k]];
+    else if (names) { int j = anh_find(&g_cn_names, names[k]); head = j >= 0 ? g_cn_first[j] : -1; }
     else if (pred(g_cn_names.key[k])) head = g_cn_first[k];
     for (int id = head; id >= 0 && id < n0; id = an_calls_named_next(id)) {
       if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -12780,7 +12799,7 @@ void analyze_util_caches_free(Compiler *c) {
     c->an_util = NULL;
   }
   if (g_cn_nt == c->nt) {
-    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
+    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names); g_cn_names_gen++;
     free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_first = g_cn_next = g_cn_prev = g_cn_last = g_cn_bucket = NULL;
     g_cn_cap = 0; g_cn_nt = NULL; g_cn_ver = 0;

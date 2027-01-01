@@ -1129,6 +1129,7 @@ module CextRecord
       manifest["ivar_list"] = true if undefined.include?("rb_obj_instance_variables")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       manifest["checked_sends"] = true if undefined.include?("rb_check_funcall")
+      manifest["time_seconds"] = true if undefined.include?("rb_time_num_new")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -1263,6 +1264,7 @@ module CextRecord
     lines << '__cext_stub(4, "at_exit(&block)", 0)' if manifest["end_proc"]
     CHECKED_STUBS.each { |code, argc| lines << "__cext_stub(4, #{code.dump}, #{argc})" } if manifest["checked_sends"]
     lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
+    lines << '__cext_stub(0, "*", 1)' if manifest["time_seconds"] && !lines.include?('__cext_stub(0, "*", 1)')
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"
       lines << "__cext_stub(2, #{name.dump}, 1)"

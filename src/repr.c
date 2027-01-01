@@ -2714,7 +2714,7 @@ static int class_is_allocated(Compiler *c, int cid) {
     }
   }
   if (any) return 1;
-  for (int k = cid, hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
+  for (int k = cid, hop = 0; k >= 0 && hop < c->nclasses; k = c->classes[k].parent, hop++)
     if (named[k]) return 1;
   return 0;
 }

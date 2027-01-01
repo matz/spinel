@@ -1,0 +1,19 @@
+index: 2
+index: RuntimeError no index
+float: 3.0
+float: ArgumentError no float
+name: "ab"
+name: KeyError no name
+sym: :a
+sym: RuntimeError no symbol
+flag: true
+flag: RuntimeError not true
+none: RuntimeError always
+both: 0
+both: RuntimeError neither
+list: [1, 2]
+list: RuntimeError no list
+caught: 0
+caught: "thrown"
+quiet: 0
+quiet: "quiet no index"

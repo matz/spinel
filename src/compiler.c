@@ -7937,12 +7937,24 @@ static int comp_chain_alloc(int **head, int **next, int nb, int n, int *built) {
   *built = 0;
   return 0;
 }
+static const NodeKind lvw_kinds[5] = {
+  NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
+  NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+  NK_LocalVariableOperatorWriteNode
+};
+static unsigned lvw_bucket(Compiler *c, int w, const char *wn, int by_scope, int nb) {
+  unsigned h = sp_strhash(wn);
+  if (by_scope) h ^= (unsigned)scope_index_of_node(c, w) * 2654435761u;
+  return h & (unsigned)(nb - 1);
+}
+/* The count the two indexes of the writes cover between them, once the one
+   being built or extended covers `n`: a write named or retyped at or past it
+   is in neither. */
+static int lvw_edit_mark_for(const Compiler *c, int by_scope, int n) {
+  int other = by_scope ? (c->lvw.built ? c->lvw.count : 0) : (c->lvws.built ? c->lvws.count : 0);
+  return n > other ? n : other;
+}
 static void lvw_build_common(Compiler *c, int by_scope) {
-  const NodeKind lvw_kinds[5] = {
-    NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
-    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
-    NK_LocalVariableOperatorWriteNode
-  };
   const NodeTable *nt = c->nt;
   const int *arr[5];
   int len[5], pos[5] = {0}, total = 0;
@@ -7955,7 +7967,7 @@ static void lvw_build_common(Compiler *c, int by_scope) {
   int *builtp = by_scope ? &c->lvws.built : &c->lvw.built;
   free(*headp); free(*nextp);
   if (!comp_chain_alloc(headp, nextp, nb, n, builtp)) return;
-  int *head = *headp, *next = *nextp;
+  int *head = *headp, *next = *nextp, nw = 0;
   memset(head, -1, sizeof(int) * (size_t)nb);
   memset(next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* Merge the 5 sorted kind lists in ascending node order to preserve exact bucket chain order. */
@@ -7968,28 +7980,83 @@ static void lvw_build_common(Compiler *c, int by_scope) {
     pos[best_k]++;
     const char *wn = nt_str(nt, w, "name");
     if (!wn) continue;
-    unsigned h = sp_strhash(wn);
-    if (by_scope) h ^= (unsigned)scope_index_of_node(c, w) * 2654435761u;
-    unsigned b = h & (unsigned)(nb - 1);
+    unsigned b = lvw_bucket(c, w, wn, by_scope, nb);
     next[w] = head[b];
     head[b] = w;
+    nw++;
   }
+  ((NodeTable *)nt)->lvw_edit_mark = lvw_edit_mark_for(c, by_scope, n);
   if (by_scope) {
     c->lvws.nbuckets = nb;
     c->lvws.count = n;
+    c->lvws.nwrites = nw;
+    c->lvws.edit_ver = nt->lvw_edit_ver;
     c->lvws.version = nt->lvw_ver;
     c->lvws.rewrites = c->nscope_rewrites;
     c->lvws.built = 1;
   } else {
     c->lvw.nbuckets = nb;
     c->lvw.count = n;
+    c->lvw.nwrites = nw;
+    c->lvw.edit_ver = nt->lvw_edit_ver;
     c->lvw.version = nt->lvw_ver;
     c->lvw.built = 1;
   }
 }
+/* The writes appended since the index was built, added to its chains
+   where no write it holds changed (nt->lvw_edit_ver): a pass that hoists a
+   value into a local per site appended one write per site and had the
+   whole index rebuilt at its next question. Added in ascending order at
+   their buckets' heads, the chains read as a rebuild's (descending ids).
+   Answers 0, for a rebuild, where the table was cut back or the chains
+   would hold more writes than there are buckets. */
+static int lvw_extend_common(Compiler *c, int by_scope) {
+  const NodeTable *nt = c->nt;
+  int *head = by_scope ? c->lvws.head : c->lvw.head;
+  int **nextp = by_scope ? &c->lvws.next : &c->lvw.next;
+  int nb = by_scope ? c->lvws.nbuckets : c->lvw.nbuckets;
+  int n0 = by_scope ? c->lvws.count : c->lvw.count, n1 = nt->count;
+  int nw = by_scope ? c->lvws.nwrites : c->lvw.nwrites;
+  if (!head || !*nextp || n1 < n0) return 0;
+  const int *arr[5];
+  int len[5], pos[5], added = 0;
+  for (int k = 0; k < 5; k++) {
+    arr[k] = nt_nodes_of_kind(nt, lvw_kinds[k], &len[k]);
+    int lo = 0, hi = len[k];   /* the first id at or past n0 */
+    while (lo < hi) { int mid = lo + (hi - lo) / 2; if (arr[k][mid] < n0) lo = mid + 1; else hi = mid; }
+    pos[k] = lo; added += len[k] - lo;
+  }
+  if (nw + added > nb) return 0;   /* (the build sizes the buckets at twice the writes: as many again fit) */
+  if (n1 > n0) {
+    int *next = sp_xrealloc(*nextp, sizeof(int) * (size_t)n1);
+    for (int i = n0; i < n1; i++) next[i] = -1;
+    *nextp = next;
+  }
+  int *next = *nextp;
+  for (;;) {
+    int best_k = -1, w = 0;
+    for (int k = 0; k < 5; k++) {
+      if (pos[k] < len[k] && (best_k < 0 || arr[k][pos[k]] < w)) { best_k = k; w = arr[k][pos[k]]; }
+    }
+    if (best_k < 0) break;
+    pos[best_k]++;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn) continue;
+    unsigned b = lvw_bucket(c, w, wn, by_scope, nb);
+    next[w] = head[b];
+    head[b] = w;
+    nw++;
+  }
+  ((NodeTable *)nt)->lvw_edit_mark = lvw_edit_mark_for(c, by_scope, n1);
+  if (by_scope) { c->lvws.count = n1; c->lvws.nwrites = nw; c->lvws.version = nt->lvw_ver; }
+  else { c->lvw.count = n1; c->lvw.nwrites = nw; c->lvw.version = nt->lvw_ver; }
+  return 1;
+}
 static void lvw_build(Compiler *c) { lvw_build_common(c, 0); }
 int comp_lvw_first(Compiler *c, const char *name) {
-  if (!c->lvw.built || c->lvw.version != c->nt->lvw_ver) lvw_build(c);
+  if (!c->lvw.built || c->lvw.version != c->nt->lvw_ver) {
+    if (!c->lvw.built || c->lvw.edit_ver != c->nt->lvw_edit_ver || !lvw_extend_common(c, 0)) lvw_build(c);
+  }
   if (!c->lvw.built) return -1;
   return c->lvw.head[sp_strhash(name) & (unsigned)(c->lvw.nbuckets - 1)];
 }
@@ -8005,7 +8072,10 @@ int comp_lvw_next(const Compiler *c, int w) {
    name/scope filters. */
 static void lvws_build(Compiler *c) { lvw_build_common(c, 1); }
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
-  if (!c->lvws.built || c->lvws.version != c->nt->lvw_ver || c->lvws.rewrites != c->nscope_rewrites) lvws_build(c);
+  if (!c->lvws.built || c->lvws.version != c->nt->lvw_ver || c->lvws.rewrites != c->nscope_rewrites) {
+    if (!c->lvws.built || c->lvws.edit_ver != c->nt->lvw_edit_ver || c->lvws.rewrites != c->nscope_rewrites ||
+        !lvw_extend_common(c, 1)) lvws_build(c);
+  }
   if (!c->lvws.built) return -1;
   unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws.nbuckets - 1);
   return c->lvws.head[b];

@@ -852,6 +852,7 @@ static inline int nt_is_lvw_kind(NodeKind k) {
 }
 static inline void nt_lvw_touch(NodeTable *nt, int id) {
   nt->lvw_ver++;
+  if (id < nt->lvw_edit_mark) nt->lvw_edit_ver++;
   if (id < nt->lvw_mark) nt->lvw_low_ver++;
 }
 
@@ -996,7 +997,7 @@ void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->feat_mark) nt->feat_touched = 1;
   nt->version++; nt->edits++;
   nt->kind_retype_ver++;
-  nt->lvw_ver++; nt->lvw_low_ver++;
+  nt->lvw_ver++; nt->lvw_low_ver++; nt->lvw_edit_ver++;
   nt->const_ver++;
   nt->lit_str_ver++;
   nt->par_ver++;
@@ -2738,7 +2739,7 @@ void nt_kind_iter_close(NtKindIter *it) {
 static void nki_drop(NodeTable *nt) {
   nt->kind_retype_ver++;
   nt->kind_drop_ver++;
-  nt->lvw_ver++;
+  nt->lvw_ver++; nt->lvw_edit_ver++;
   nt->const_ver++;
   nt->lit_str_ver++;
   nt->nkind_moved = 0;
@@ -2943,7 +2944,10 @@ static int load_cands_cmp(const void *x, const void *y) {
 }
 void nt_swap_nodes(NodeTable *nt, int a, int b) {
   if (a < 0 || b < 0 || a >= nt->count || b >= nt->count || a == b) return;
-  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) { nt->lvw_low_ver++; nt->lvw_ver++; }
+  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) {
+    nt->lvw_low_ver++; nt->lvw_ver++;
+    if (a < nt->lvw_edit_mark || b < nt->lvw_edit_mark) nt->lvw_edit_ver++;
+  }
   if (nt->par) par_trade(nt, a, b);
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];

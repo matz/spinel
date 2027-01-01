@@ -191,6 +191,14 @@ typedef struct {
      index of those nodes covers (lw_sync): appends leave it unchanged. */
   unsigned lvw_low_ver;
   int lvw_mark;
+  /* The part of lvw_ver that is not an append: a write node that exists
+     retyped to or from one, renamed, swapped, cut back. An index of the
+     writes adds the ones appended since it was built while this stands. */
+  unsigned lvw_edit_ver;
+  /* The count an index of the writes covers (lvw_build/lvw_extend set it):
+     a write at or past it is one the index has yet to add, and naming or
+     retyping it edits nothing the index holds. */
+  int lvw_edit_mark;
   /* Bumped only when a constant-write or class/module header node is created,
      cloned, retyped, renamed, modified, swapped, or truncated, or when an
      existing ConstantReadNode/ConstantPathNode is edited or retyped. Pure

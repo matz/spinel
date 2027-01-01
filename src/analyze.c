@@ -28521,7 +28521,9 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
                   P->vob ? (m == 0 ? P->blk : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
                   /* (a method of the program's takes the block with any count) */
                   P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0 || P->nuser) ?
-                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert || P->nuser ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
+                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert || P->nuser ||
+                   /* (`&b`, which each arm makes a block of its own) */
+                   (P->ctor >= 0 && nt_kind(nt, P->blk) == NK_BlockArgumentNode) ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
   if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, cl, "block") >= 0) nt_node_set_int(nt, cl, "tf_wait", 1);
   nt_node_set_ref(nt, cl, "arguments", m > 0 ? ast_args(nt, args, m) : -1);
   if (m == 1 && nt_ref(nt, cl, "block") < 0 && !nt_int(nt, cl, "dyn_arm", 0) &&

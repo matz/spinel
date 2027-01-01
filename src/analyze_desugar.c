@@ -38091,6 +38091,15 @@ static int fwd_in_struct_block(const NodeTable *nt, int def) {
     }
   return 1;
 }
+/* Is recv the constant Array, Hash or String, of no class the program nests under the name? */
+static int fwd_new_of_collection(const NodeTable *nt, int recv) {
+  static const char *const names[] = { "Array", "Hash", "String", NULL };
+  const char *nm = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (!nm || !str_in(nm, names)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (class_def_name(nt, k) && sp_streq(class_def_name(nt, k), nm)) return 0;
+  return 1;
+}
 /* Does a super in `initialize` at def reach the one of a builtin class whose instances hold a value, an exception's, a
    Struct's or an Array's, which takes more than one count of arguments? */
 static int fwd_init_of_builtin(FwdCtx *fx, int def) {
@@ -38285,6 +38294,11 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       }
       /* (an Array or a Hash subclass's own `self.[]`: keywords are one Hash more, and a block is not taken) */
       if (sh == -1 && is_super && nlead >= 0 && sp_streq(dname, "[]") && fwd_core_holds_elements(fwd_cmethod_core_root(fx, def))) sh = 1;
+      /* (`Hash.new(...)`: the constructors of the builtins that take more than one count) */
+      if (sh == -1 && is_new && nlead >= 0 && fwd_new_of_collection(nt, nt_ref(nt, id, "receiver"))) {
+        sh = 1 | fwd_caller_channels(fx, dname, 6, 0);
+        to_builtin = 1;
+      }
       if (!is_super) only_super = 0;
       else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
       /* (a method_missing has no call by name to read the channels from, so

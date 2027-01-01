@@ -7996,8 +7996,7 @@ int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, 
     int cp = nt_ref(nt, p, "constant_path");
     if (cp < 0) continue;
     if (ns >= 16) return 0;
-    segbuf[ns][0] = '\0';
-    fw_const_accessor(nt, cp, segbuf[ns], sizeof segbuf[ns]);
+    if (!fw_const_accessor(nt, cp, segbuf[ns], sizeof segbuf[ns])) return 0;
     const char *s = segbuf[ns];
     int anchored = (s[0] == ':' && s[1] == ':');
     if (anchored) s += 2;

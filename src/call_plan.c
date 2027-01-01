@@ -9744,6 +9744,8 @@ static int new_init_absent(Compiler *c, int id, int ci, const char *name) {
 static void ver_absent_note(Compiler *c, int rcls, int sg, const char *name, int mi, int ar, int mm, int span, int face);
 static int ver_ctor_may_build(Compiler *c, int id, int ci);
 static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml);
+static int presence_lone_def(Compiler *c, int cls, unsigned side, const char *name);
+static int presence_history_finds(Compiler *c, int cls, const char *name, int hist, int last);
 /* Does construction id of class ci meet two or more versions of its
    initialize tm, the test the entries' build asks before it makes an entry
    (ver_need's ct_version survey)? */
@@ -11714,6 +11716,8 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (ver_face_raise(face) && own < 0 && ix >= 0 && c->ver_entries[ix].anyform) nface = VF_NONE, nix = ix;
     int runs = in && (comp_scope_may_run(c, (int)(in - c->scopes)) ||
                       (rcls >= 0 && ct_builtin_copy(c, in) && !is_builtin_reopen(c->classes[rcls].name)));
+    /* A type probe for a presence test on a lone def needs no callable entry. */
+    if (runs && nt_pass_flag(c->nt, id, NT_PF_RT_PROBE) && presence_lone_def(c, rcls, flags, name)) runs = 0;
     if (none && settled && runs && c->ver_built && !ml->survey &&
         (nix < 0 || !c->ver_entries[nix].absent) &&
         (!(flags & CT_IMPLIED) || symbol_callback || (nface == VF_IMPLIED && met)))
@@ -12693,16 +12697,6 @@ static void pub_cap_ask_one(Compiler *c, int id, const char *nm, int k, unsigned
   PresAsk *a = arg;
   if (!(flags & CT_CMETHOD)) a->fn(c, id, nm, k, 0, a->arg);
 }
-static int entry_named_reads_cells(const Compiler *c, int e);
-static int ver_history_reads_cells(const Compiler *c, const char *nm) {
-  if (!nm) return 0;
-  for (int i = 0; i < c->nver_entries; i++) {
-    const struct VerEntry *e = &c->ver_entries[i];
-    if (e->guard == VER_ENTRY_HISTORY && e->name && sp_streq(e->name, nm) && entry_named_reads_cells(c, e->scope))
-      return 1;
-  }
-  return 0;
-}
 /* Is qm, asked of the constant r (class ci, -1 for none of the program's), a def inside a statement of a reopened
    Kernel's body? It is Object's entry, with its cells (kr_object_arms) */
 static int kernel_inner_def(Compiler *c, int r, int ci, const char *qm) {
@@ -12923,7 +12917,7 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
     }
     return;
   }
-  if (!qm || !(ct_version_named(c, qm) || ct_version_marked(c, qm) || ver_history_reads_cells(c, qm) ||
+  if (!qm || !(ct_version_read(c, qm) || ct_version_marked(c, qm) ||
                (is_method_defined_query(rn) && elab_method_versions(c, qm) > 0))) return;
   int r = nt_ref(nt, id, "receiver");
   PresAsk a = { id, is_respond_to_name(rn), fn, arg, 1 };
@@ -13418,6 +13412,11 @@ int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int m
 static int presence_cells_at(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   MethodLookup ml = { .def_class = -1 };
   if (id < 0 || cls < 0 || (side & (CT_CMETHOD | CT_TOP))) return 0;
+  if (presence_lone_def(c, cls, side, name)) {
+    if (!presence_cells_of(c, cls, 0, name, mask, PRES_OWN, VER_FINDS_NONE, 0, out)) return 0;
+    if (ct_runs_at_point_only(c, id) && !elab_runs_again(c, id) && elab_own_defs_all_after(c, cls, name, id)) out->ans[0] = 0;
+    return 1;
+  }
   /* (nor an alias the class's own statements make, which its own table does not hold: the chain's ask, whose
      entry's cells tell where the alias has run, pr_alias) */
   unsigned qside = (side & CT_OWN) && (elab_has_multi_own(c, cls, 0, name) || pr_alias(c, cls, CT_OWN, name)) ? (side & ~CT_OWN) : side;
@@ -16689,15 +16688,12 @@ int cplan_subclass_dispatch(Compiler *c, int id, int cls, const char *name) {
 }
 
 
-static int pr_guarded_own(Compiler *c, int cls, const char *name);
-/* Is mi, class cls's method of name in its own table, the class's own: any but an open history's entry
-   (ENTRY_NAMED), which is the class's where an arm of it runs a def of the class's own, not where its arms run a
-   module's copies alone, which are the module's (ver_entry_targets: the last is the else arm's), or where the class's
-   own body of the name stands behind a prepend's copies (pr_guarded_own)? */
+/* A named entry belongs to the history it represents. A module's
+   copies alone are not the class's own, even if they run on it. */
 static int pr_named_own(Compiler *c, int cls, const char *name, int mi) {
-  int to[VER_MAX_ARMS + 1], n = c->scopes[mi].entry == ENTRY_NAMED ? ver_entry_targets(c, mi, to, NULL) : 0;
-  for (int k = 0; k < n - 1; k++) if (to[k] >= 0 && c->scopes[to[k]].origin_module_ci == 0) return 1;
-  return n == 0 || pr_guarded_own(c, cls, name);
+  if (c->scopes[mi].entry != ENTRY_NAMED) return 1;
+  int i = ver_scope_first(c, mi);
+  return (i >= 0 && c->ver_entries[i].cls == cls) || pr_guarded_own(c, cls, name);
 }
 /* Attribute tables store the base name, while presence and listing
    ask about the complete method name. */
@@ -17098,6 +17094,8 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
     if (ny == 1 && !pr_struct_member(c, cls, name)) return PR_ABSENT;
   }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
+  if (presence_lone_def(c, cls, side, name) && !respond_to_missing_answers(c, id, cls))
+    return PR_CELLS;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
   int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);
   /* (an instance's entry the call takes there: its cells tell, cplan_presence_cells) */
@@ -37544,7 +37542,6 @@ typedef struct VerNamedAsks { Compiler *c; VerNamed *v; int n; const unsigned ch
   int *mh, *mn, *mk, *seen, *cps, stamp; unsigned long long *bydef; int far, acc; } VerNamedAsks;   /* (acc: the history ver_named_kind asks of is held by an accessor, ver_cond_accessor) */   /* (ver_mixers_build: the mixins by module, a mark per class side, the scopes by def) */
 static int ver_named_else(Compiler *c, const VerNamed *w);
 static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds);
-static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last);
 static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
 /* (a history whose name reflection does not answer: a private one is no public list's, feature_limit. The hook's,
    a method_missing under a run-time condition, whose owner answers that only its cells tell whether it has run
@@ -37663,7 +37660,8 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   if (!w->refuse) {
     if (w->els != VK_CELL) finds = ver_else_finds(c, w->els, w->cls, w->sg, w->name, w->vs[0].v->vis, last);
   } else if (!w->refl && w->md_guard) {
-    finds = ver_refuse_builtin_finds(c, w, last);
+    if (w->els == VK_KEEP && !w->sg && w->cls >= 0 && !comp_class_is_module(c, &c->classes[w->cls]))
+      finds = presence_history_finds(c, w->cls, w->name, w->vs[0].hist, last);
     if (finds < 0) {
       nt_pass_flag_set(nt, c->scopes[e].def_node, NT_PF_COND_DEF_REFL);
       ver_refl_count(c, w);
@@ -38528,32 +38526,40 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
   }
   return vis == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : vis == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
 }
-/* When a guarded def (ver_in_md_guard) has a refused entry because calls cannot
-   dispatch to an inherited builtin (e.g. Kernel#puts), presence readers still
-   need the exact visibility of the builtin behind it (or -1 to refuse reflection
-   rather than fall back to the static method table). */
-static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last) {
-  if (w->els != VK_KEEP || w->sg || w->cls < 0 || comp_class_is_module(c, &c->classes[w->cls])) return -1;
-  if (root_reopen_holds(c, w->name)) return -1;
+/* What a reader finds before a guarded history runs. Only the builtin
+   can answer if every program version belongs to this history and no
+   inherited method or reader is behind it. */
+static int presence_history_finds(Compiler *c, int cls, const char *name, int hist, int last) {
+  if (root_reopen_holds(c, name)) return -1;
   ElabVersion cv[VER_MAX_ARMS];
-  int nc = elab_chain_versions(c, w->cls, 0, w->name, cv, VER_MAX_ARMS);
+  int nc = elab_chain_versions(c, cls, 0, name, cv, VER_MAX_ARMS);
   if (nc <= 0 || nc >= VER_MAX_ARMS) return -1;
-  for (int i = 0; i < nc; i++) if (cv[i].hist != w->vs[0].hist) return -1;
-  if (ver_behind_target(c, -1, 0, w->name, last) >= 0) return -1;
-  int par = comp_super_parent(c, w->cls, 0);
+  for (int i = 0; i < nc; i++) if (cv[i].hist != hist) return -1;
+  if (ver_behind_target(c, -1, 0, name, last) >= 0) return -1;
+  int par = comp_super_parent(c, cls, 0);
   if (par >= 0) {
     mtab_enter(c);
-    int rd = comp_reader_in_chain(c, par, w->name, NULL);
+    int rd = comp_reader_in_chain(c, par, name, NULL);
     mtab_leave(c);
     if (rd) return -1;
   }
-  if (elab_method_body_word(c, w->name, 0)) return -1;
-  int bv = refl_builtin_vis(c, w->cls, w->name, 1, 0, NULL);
+  if (elab_method_body_word(c, name, 0)) return -1;
+  int bv = refl_builtin_vis(c, cls, name, 1, 0, NULL);
   if (bv < 0) return -1;
   if (bv == 0) return VER_FINDS_NONE;
   int vis = core_vis_of_bit(bv);
   if (vis < 0) return -1;
   return vis == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : vis == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
+}
+/* A class's lone conditional def with nothing behind it. Its version
+   cell answers presence even when calls cannot share an entry. */
+static int presence_lone_def(Compiler *c, int cls, unsigned side, const char *name) {
+  if ((side & (CT_CMETHOD | CT_TOP)) || cls < 0 || cls >= c->nclasses || c->classes[cls].is_builtin_const ||
+      comp_class_is_module(c, &c->classes[cls]) || !elab_history_first_unsure(c, cls, 0, name)) return 0;
+  ElabVersion v;
+  if (elab_history_versions(c, cls, 0, name, &v, 1) != 1 || v.v->kind != LR_DEF || !v.v->may ||
+      v.v->body || v.v->scope <= 0 || elab_point_partial(c, v.v->node) || elab_version_vis(c, &v) != SP_VIS_PUBLIC) return 0;
+  return presence_history_finds(c, cls, name, v.hist, v.v->scope) == VER_FINDS_NONE;
 }
 /* Does define_method call `dm` take named keyword parameters, which its
    scope does not bind (the call sites bind keywords from a DefNode's)? A
@@ -39793,6 +39799,10 @@ static void ver_cside_target(Compiler *c, int id, const char *qm, int pc, int ma
 static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, const char *name);
 static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   MethodLookup ml = { .def_class = -1 };
+  if (presence_lone_def(c, k, flags, nm)) {
+    ver_need_history_guard(c, k, 0, nm);
+    return;
+  }
   /* (a list of a class's instance methods, or a respond_to? or method_defined? of a name only the run knows, names
      no name, yet answers for one an open history holds where its version has run: that history's entry, deferred
      till a call names it, ver_named_one, is taken now, as a call's would be) */
@@ -42419,6 +42429,7 @@ static int ver_entry_vis_mark(Compiler *c, int e) {
 static void ver_obj_presence_mark(Compiler *c, int id, const char *name, int cls, unsigned flags, void *arg) {
   MethodLookup ml = { .def_class = -1 };
   int *marked = arg;
+  if (presence_lone_def(c, cls, flags, name)) return;
   if (presence_word(c->nt, id)) return;   /* (a word reads no visibility cell of the name it tests) */
   int e = call_target(c, id, cls, name, flags & CT_CMETHOD ? CT_CMETHOD | CT_CAPTURE : CT_REACH, &ml);
   if ((ml.kind == ML_ENTRY || entry_named_reads_cells(c, e)) && ver_entry_vis_mark(c, e) && marked) *marked = 1;

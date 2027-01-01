@@ -11061,6 +11061,7 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
           if (kat == TY_INT)    { *out = TY_INT_ARRAY; return 1; }
           if (kat == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }
           if (kat == TY_STRING) { *out = TY_STR_ARRAY; return 1; }
+          if (kat == TY_POLY && array_conv_sites_differ(c, id)) { *out = TY_POLY_ARRAY; return 1; }
           /* an object answers through its own to_ary/to_a (#3721) */
           if (ty_is_object(kat)) {
             TyKind kr = kconv_array_obj_kind(c, id, argv[0], ty_object_class(kat));
@@ -11266,7 +11267,7 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     if (at == TY_RANGE)  { *out = TY_INT_ARRAY; return 1; }    /* Array(range) enumerates */
     /* a boxed value that is an Array is answered as itself, of whatever
        kind it is, as CRuby's Array(arr) is the same object */
-    if (at == TY_POLY)   { *out = TY_POLY; return 1; }
+    if (at == TY_POLY)   { *out = array_conv_sites_differ(c, id) ? TY_POLY_ARRAY : TY_POLY; return 1; }
     { *out = TY_POLY_ARRAY; return 1; }
   }
   if (is_hash_const_name(name) && argc == 1) { *out = kconv_hash_kind(c, id, argv[0]); return 1; }
@@ -16646,6 +16647,90 @@ static int yield_operand_answers_differ(Compiler *c, int ymi, const char *op, Ty
   return differ;
 }
 
+/* The kind of Array `Array(v)` makes of the value v of a block, of type t */
+static TyKind array_conv_kind(Compiler *c, int conv, int v, TyKind t) {
+  if (ty_is_array(t) || t == TY_POLY) return t;
+  if (t == TY_INT || t == TY_RANGE) return TY_INT_ARRAY;
+  if (t == TY_FLOAT) return TY_FLOAT_ARRAY;
+  if (t == TY_STRING) return infer_array_new_fill(c, v);
+  TyKind own = ty_is_object(t) ? kconv_array_obj_kind(c, conv, v, ty_object_class(t)) : TY_UNKNOWN;
+  return own != TY_UNKNOWN ? own : TY_POLY_ARRAY;
+}
+/* May Array() of a value of type t, no Array and not boxed, answer an Array that is not a mixed one and that something
+   else may hold? An Array subclass's instance is one; another value answers one by a to_ary or a to_a of the program's:
+   a def on t's own chain (or a subclass's), on a builtin class, a module or Object, or any other way to give it one. */
+static int array_conv_may_hold(Compiler *c, TyKind t) {
+  static const char *const conv[] = { "to_ary", "to_a" };
+  /* (what the program's text says, kept for each tree: 1 and 2 a def of to_ary and of to_a, 4 any other way) */
+  static const Compiler *memo_c; static int memo_n = -1, memo_k = -1, own; static unsigned memo_ver;
+  int tc = ty_is_object(t) ? ty_object_class(t) : -1;
+  if (tc >= 0 && comp_ary_is_array_proper(c, tc)) return 1;
+  if (memo_c != c || memo_n != c->nt->count || memo_ver != c->nt->version || memo_k != c->nclasses) {
+    memo_c = c; memo_n = c->nt->count; memo_ver = c->nt->version; memo_k = c->nclasses;
+    own = an_prog_own_touches_method(c, "respond_to?") || an_prog_own_touches_method(c, "respond_to_missing?") ||
+          an_prog_own_touches_method(c, "method_missing") ? 4 : 0;
+    for (int k = 0; k < 2; k++)
+      if (an_prog_own_touches_method(c, conv[k])) own |= an_prog_own_makes_method(c, conv[k]) ? 4 : 1 << k;
+  }
+  if ((own & 4) || (own && t == TY_ENUMERATOR)) return 1;
+  for (int k = 0; k < 2; k++) {
+    if (!(own & 1 << k)) continue;
+    IMEMO_DEP_GLOBAL();
+    for (int mi = 0; mi < c->nscopes; mi++) {
+      const Scope *m = &c->scopes[mi];
+      if (!m->name || !sp_streq(m->name, conv[k])) continue;
+      TyKind r = (TyKind)m->ret;
+      int mc = m->class_id, wide = mc < 0 || m->is_cmethod || comp_class_is_module(c, &c->classes[mc]) || is_builtin_reopen(c->classes[mc].name);
+      if (wide && tc < 0) return 1;   /* (Array() may not ask a builtin value's own) */
+      if (r == TY_POLY_ARRAY || !(ty_is_array(r) || r == TY_POLY)) continue;   /* (that same mixed Array, or none) */
+      if (wide) return 1;
+      for (int a = tc; a >= 0; a = c->classes[a].parent) if (a == mc) return 1;
+      for (int a = tc >= 0 ? mc : -1; a >= 0; a = c->classes[a].parent) if (a == tc) return 1;
+    }
+  }
+  return 0;
+}
+/* Does `Array(yield)`, the call conv in the method ymi, make Arrays of several kinds at the sites of ymi? Such a call
+   answers an Array of mixed elements. No where a site hands on an Array of one kind that something else may hold, or a
+   block this cannot read, which may: Array() answers that same Array, and a mixed one would be a copy. */
+static int yield_array_convs_differ(Compiler *c, int conv, int ymi) {
+  int local[32], *tails = local, cap = (int)(sizeof local / sizeof local[0]), n, differ = 0;
+  YieldAsk ask;
+  if (!yield_ask_enter(&ask, ymi, YA_ARRAY)) return 0;
+  int sv = yield_block_tails_next, unread = yield_block_tails_unread; yield_block_tails_next = 1;
+  int sup = yield_block_tails_super; yield_block_tails_super = 1;
+  while ((n = yield_block_tails(c, ymi, tails, cap)) == cap) {
+    cap *= 2;
+    tails = sp_xrealloc(tails == local ? NULL : tails, (size_t)cap * sizeof *tails);
+  }
+  yield_block_tails_next = sv; yield_block_tails_super = sup;
+  if (yield_block_tails_unread != unread) n = 0;
+  TyKind seen = TY_UNKNOWN;
+  for (int i = 0; i < n; i++) {
+    TyKind t = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
+    if (ty_is_nil_void_or_unknown(t)) continue;   /* (a nil makes an empty one of the others' kind) */
+    TyKind r = array_conv_kind(c, conv, tails[i], t);
+    int made = t == TY_POLY_ARRAY || nt_kind(c->nt, nt_paren_single(c->nt, tails[i])) == NK_ArrayNode ||
+               ((r == TY_POLY_ARRAY || t == TY_INT || t == TY_RANGE || t == TY_FLOAT || t == TY_STRING) && !array_conv_may_hold(c, t));
+    if (!made) { differ = 0; break; }
+    if (seen != TY_UNKNOWN && r != seen) differ = 1;
+    seen = r;
+  }
+  yield_ask_leave(&ask);
+  if (tails != local) free(tails);
+  return differ;
+}
+
+/* ...for a call conv that may be another one */
+int array_conv_sites_differ(Compiler *c, int conv) {
+  const NodeTable *nt = c->nt;
+  int an = 0, r = nt_ref(nt, conv, "receiver");
+  const int *av = nt_kind(nt, conv) == NK_CallNode && nt_str_is(nt, conv, "name", "Array") ? nt_call_args(nt, conv, &an) : NULL;
+  if (!av || an != 1 || (r >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r)))) return 0;
+  int y = nt_paren_single(nt, av[0]), mi = (int)(comp_scope_of(c, conv) - c->scopes);
+  return nt_kind(nt, y) == NK_YieldNode && mi >= 0 && mi < c->nscopes && yield_array_convs_differ(c, conv, mi);
+}
+
 /* A YieldNode: the block's value at its call sites (infer_uncached's arms, in their order) */
 static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind nk, TyKind *out) {
   if (!(nk == NK_YieldNode)) return 0;
@@ -16753,6 +16838,10 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            from the first site's block took the other site's value converted */
         if (wn && is_inspect_print(wn) && recv < 0 && ac == 1 && value_arm_is(nt, av[0], id) && an_output_block_ok(c, w) &&
             yvd_once(c, ymi, &dv)) { poly = 1; break; }
+        /* Array(yield) is an Array of the value's own kind (infer_kernel_bare), and one of mixed elements where the
+           sites make several kinds */
+        if (wn && sp_streq(wn, "Array") && ac == 1 && (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv))) &&
+            nt_paren_single(nt, av[0]) == id && yvd_once(c, ymi, &dv) && yield_array_convs_differ(c, w, ymi)) { poly = 1; break; }
         /* The right operand of a number's arithmetic operator, as its
            receiver below: `12 / yield` with a Float block at one site
            answers a Float, which took the other site's Integer slot. */

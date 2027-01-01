@@ -6602,6 +6602,17 @@ int yield_boxed_site(Compiler *c, int mi) {
    nil question asks for them (nullable_int_value). Set to 2, its `break`s
    too, for a block spliced where the break leaves with the value (instance_exec). */
 int yield_block_tails_next = 0;
+/* Counts the blocks yield_block_tails could not read: a proc value with no literal in sight (`m(&b)`), a lambda or
+   proc a `return` or `break` can give a value, or a body with a rescue or an ensure of its own. */
+int yield_block_tails_unread = 0;
+static void yvt_note_unread(Compiler *c, int body, int lit) {
+  int n = 0;
+  if (body >= 0) nt_arr(c->nt, body, "body", &n);
+  if (body < 0 ? !lit : n == 0 || (!lit && vp_first_jump(c->nt, body, elab_return_jumps(c) | VJ_BREAK) >= 0)) yield_block_tails_unread++;
+}
+/* Set: yield_block_tails answers the blocks that reach the method through a child's `super` too. */
+int yield_block_tails_super = 0;
+static int *yvt_supers_of(Compiler *c, int mi, int *n);
 typedef struct { int *out; int n, max; } BlockNexts;
 static int block_nexts_add(const NodeTable *nt, int jump, void *ud) {
   (void)nt;
@@ -6617,11 +6628,32 @@ int an_block_nexts(const NodeTable *nt, int body, int *out, int max) {
   return u.n;
 }
 
+/* yield_block_tails of the blocks that the supers that run mi hand it: a block or a proc of the super's own, or the
+   block of the child's callers */
+static int yield_super_tails(Compiler *c, int mi, int *out, int max) {
+  const NodeTable *nt = c->nt;
+  int n = 0, nsup, *sups = yvt_supers_of(c, mi, &nsup);
+  for (int q = 0; q < nsup && n < max; q++) {
+    int blk = nt_ref(nt, sups[q], "block"), lit = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+    if (!lit && (blk < 0 || call_forwards_own_block(c, sups[q]))) {
+      n += yield_block_tails(c, (int)(comp_scope_of(c, sups[q]) - c->scopes), out + n, max - n);
+      continue;
+    }
+    int body = lit ? nt_ref(nt, blk, "body") : yvt_proc_arg_body(c, blk), bn = 0;
+    const int *bd = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    yvt_note_unread(c, body, lit);
+    if (bn > 0) out[n++] = bd[bn - 1];
+    if (yield_block_tails_next && body >= 0 && n < max) n += an_block_nexts(nt, body, out + n, max - n);
+  }
+  free(sups);
+  return n;
+}
+
 int yield_block_tails(Compiler *c, int mi, int *out, int max) {
   if (max <= 0) return 0;
   for (int i = 0; i < c->an.yvt_depth; i++)
     if (c->an.yvt_mi[i] == mi) return 0;
-  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return 0;
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) { yield_block_tails_unread++; return 0; }
   c->an.yvt_mi[c->an.yvt_depth++] = mi;
 
   const NodeTable *nt = c->nt;
@@ -6643,6 +6675,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
       if (!call_forwards_own_block(c, cid)) {
         int pbody = yvt_proc_arg_body(c, blk);
         int pn = 0; const int *pd = pbody >= 0 ? nt_arr(nt, pbody, "body", &pn) : NULL;
+        yvt_note_unread(c, pbody, 0);
         if (pd && pn > 0) out[n++] = pd[pn - 1];
         if (yield_block_tails_next && pd && n < max) n += an_block_nexts(nt, pbody, out + n, max - n);
         continue;
@@ -6654,9 +6687,11 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
     }
     int bb = nt_ref(nt, blk, "body");
     int bn = 0; const int *bd = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
+    yvt_note_unread(c, bb, 1);
     if (bd && bn > 0) out[n++] = bd[bn - 1];
     if (yield_block_tails_next && bb >= 0 && n < max) n += an_block_nexts(nt, bb, out + n, max - n);
   }
+  if (yield_block_tails_super && n < max) n += yield_super_tails(c, mi, out + n, max - n);
   c->an.yvt_depth--;
   return n;
 }
@@ -6760,14 +6795,9 @@ static int yvt_sup_index(Compiler *c, YvtIndex *y) {
   }
   return 1;
 }
-static TyKind yvt_via_super(Compiler *c, int mi, int all) {
-  for (int i = 0; i < c->an.yvt_depth; i++)
-    if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
-  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
-  c->an.yvt_mi[c->an.yvt_depth++] = mi;
-  const NodeTable *nt = c->nt;
+/* The supers that run method mi, ascending, which the caller frees: *n of them */
+static int *yvt_supers_of(Compiler *c, int mi, int *n) {
   YvtIndex *y = yvt_get(c);
-  TyKind result = TY_UNKNOWN;
   /* (a method with no name, a prepend shadow, or one known by a name other
      than its def's -- an alias captured it as an earlier version and
      renamed it -- takes every super) */
@@ -6776,32 +6806,42 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
   if (c->scopes[mi].shadow == SHADOW_PREP || (mn && !sp_streq(comp_scope_def_name(c, &c->scopes[mi]), mn))) mkey = 0;
   /* (the supers filed under mi, ascending as the walk took them; a walk of them all while nothing is kept) */
   int filed = mi < c->nscopes && yvt_sup_index(c, y), l = filed && mi < y->sup_nsc ? y->sup_head[mi] : -1;
-  int nsup = 0, *sups = NULL;
-  if (filed) {   /* (copied: a nested ask may file them again) */
-    for (int k = l; k >= 0; k = y->sup_next[k]) nsup++;
-    sups = sp_xmalloc(sizeof(int) * (size_t)(nsup + 1));
-    for (int k = l, i = 0; k >= 0; k = y->sup_next[k]) sups[i++] = y->sup_at[k];
-  }
-  else nsup = y->sup_n;
-  for (int q = 0; q < nsup; q++) {
-    int ii = filed ? sups[q] : q;
+  int nsup = 0, cap = filed ? 0 : y->sup_n;
+  if (filed) for (int k = l; k >= 0; k = y->sup_next[k]) cap++;
+  int *sups = sp_xmalloc(sizeof(int) * (size_t)(cap + 1));
+  for (int k = l, q = 0; filed ? k >= 0 : q < y->sup_n; k = filed ? y->sup_next[k] : k, q++) {
+    int ii = filed ? y->sup_at[k] : q;
     if (mkey && y->sup_key[ii] && y->sup_key[ii] != mkey) continue;
     Scope *cs = comp_scope_of(c, y->sup_ids[ii]);
     if (!cs || cs->class_id < 0 || !cs->name) continue;
-    int cmi = (int)(cs - c->scopes);
-    if (cmi == mi) continue;
+    if ((int)(cs - c->scopes) == mi) continue;
     /* where the call plan binds that super: the next shadow in its own
        class (an earlier include's or extend's copy), or the superclass
        chain's method, or a version entry one of whose arms runs mi */
     if (!filed && !cplan_target_runs(c, cplan_super_target(c, y->sup_ids[ii], cs, NULL), mi)) continue;
+    sups[nsup++] = y->sup_ids[ii];
+  }
+  *n = nsup;
+  return sups;
+}
+static TyKind yvt_via_super(Compiler *c, int mi, int all) {
+  for (int i = 0; i < c->an.yvt_depth; i++)
+    if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
+  c->an.yvt_mi[c->an.yvt_depth++] = mi;
+  const NodeTable *nt = c->nt;
+  TyKind result = TY_UNKNOWN;
+  int nsup, *sups = yvt_supers_of(c, mi, &nsup);   /* (a list of its own: a nested ask may file them again) */
+  for (int q = 0; q < nsup; q++) {
+    int cmi = (int)(comp_scope_of(c, sups[q]) - c->scopes);
     /* `super(a) { }` in the child: its own literal block is what mi's
        yield runs, not a block of the child's callers (none reaches it) */
-    int sb = nt_ref(nt, y->sup_ids[ii], "block");
+    int sb = nt_ref(nt, sups[q], "block");
     TyKind ft;
     if (sb >= 0 && nt_kind(nt, sb) == NK_BlockNode) ft = yvt_literal_block_value(c, sb);
     /* `super(a, &pr)` with a proc value of the child's own (not the child's
        block forwarded on): mi's yield runs that proc, as a call's does */
-    else if (sb >= 0 && nt_kind(nt, sb) == NK_BlockArgumentNode && !call_forwards_own_block(c, y->sup_ids[ii]))
+    else if (sb >= 0 && nt_kind(nt, sb) == NK_BlockArgumentNode && !call_forwards_own_block(c, sups[q]))
       ft = yvt_proc_arg_value(c, sb);
     else {
       ft = all ? yvt_forwarded_value(c, cmi) : yield_value_type(c, cmi);
@@ -7057,6 +7097,8 @@ int an_prog_own_touches_method(Compiler *c, const char *name) {
   memo_c = c; memo_n = c->nt->count; memo_ver = c->nt->version; memo_k = c->nclasses;
   return memo_v = prog_touches_method_scan(c, name, 1);
 }
+/* ...otherwise than by a def (alias, define_method, attr_reader, a Struct's member, undef) */
+int an_prog_own_makes_method(Compiler *c, const char *name) { return prog_touches_method_scan(c, name, 2); }
 static int prog_touches_method_scan(Compiler *c, const char *name, int own) {
   const NodeTable *nt = c->nt;
   /* (`Module.class_eval "..."` and the like may define any method of Class or Module) */
@@ -7076,7 +7118,7 @@ static int prog_touches_method_scan(Compiler *c, const char *name, int own) {
                                          sp_streq(name, "to_s") || sp_streq(name, "inspect"))) return 1;
   NT_FOREACH_KIND(nt, NK_DefNode, id) {
     const char *n = nt_str(nt, id, "name");
-    if (own && nt_int(nt, id, "node_bi", 0)) continue;
+    if (own && (own == 2 || nt_int(nt, id, "node_bi", 0))) continue;
     if (n && sp_streq(n, name)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_UndefNode, id) {

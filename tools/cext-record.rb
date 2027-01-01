@@ -65,7 +65,7 @@ module CextRecord
         end
       end
     end.join
-    raise Refusal, "#{api}: only printable ASCII IDs are supported" unless value.bytes.all? { |b| (b >= 32 && b < 127) || (api == "rb_eval_string" && [9, 10, 13].include?(b)) }
+    raise Refusal, "#{api}: only printable ASCII IDs are supported" unless value.bytes.all? { |b| (b >= 32 && b < 127) || (%w[rb_eval_string rb_eval_string_protect].include?(api) && [9, 10, 13].include?(b)) }
     value
   rescue RangeError
     raise Refusal, "#{api}: C string escape is out of byte range"
@@ -102,12 +102,15 @@ module CextRecord
   end
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+               rb_eval_string_protect
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_obj_dup rb_obj_clone
                rb_path2class rb_str_append rb_str_buf_append rb_Float
                rb_str_to_str rb_String
+               rb_str_format
                rb_to_symbol
                rb_range_values
+               rb_to_int rb_check_to_int
                rb_ary_each].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
@@ -210,6 +213,7 @@ module CextRecord
     rb_str_inspect rb_str_dump
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
+    rb_str_format
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
     rb_struct_alloc
     rb_sys_fail_str
@@ -219,6 +223,7 @@ module CextRecord
     rb_to_symbol
     rb_thread_call_with_gvl
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_to_int rb_check_to_int
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum
@@ -227,6 +232,7 @@ module CextRecord
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
     rb_yield_splat rb_yield_block
     rb_category_warn rb_category_warning
+    rb_thread_fd_writable rb_thread_wait_fd rb_wait_for_single_fd
     rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
     ruby_scan_digits ruby_scan_hex ruby_scan_oct
     ruby_strtod
@@ -250,6 +256,7 @@ module CextRecord
   HOST_OPEN_API = %w[
     rb_catch_obj rb_throw_obj
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_eval_string_protect
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id
   ].freeze
@@ -294,6 +301,9 @@ module CextRecord
       when "rb_str_append", "rb_str_buf_append"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])
+      when "rb_str_format"   # (its format converts as rb_str_to_str does, its arguments as String#%'s)
+        names.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        arities.concat([0, 1, 2])
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
         count = Integer(args[0].join, 10)
@@ -368,8 +378,9 @@ module CextRecord
         names.concat(%w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
         names << "to_s" if t == "rb_String"
         arities.concat([0, 1, 2])
-      when "rb_eval_string"
-        raise Refusal, "rb_eval_string: expected a literal string" unless args.length == 1
+      when "rb_eval_string", "rb_eval_string_protect"
+        expected = t == "rb_eval_string" ? 1 : 2
+        raise Refusal, "#{t}: expected a literal string" unless args.length == expected
         evals << c_string(args[0], t)
       when "rb_const_get", "rb_const_get_at"
         constants = true
@@ -380,6 +391,9 @@ module CextRecord
         else
           host_open << "#{t} of a computed name"
         end
+      when "rb_to_int", "rb_check_to_int"
+        names.concat(%w[__cext_respond_to? to_int])
+        arities.concat([0, 1])
       when "rb_path2class"
         raise Refusal, "rb_path2class: invalid argument count" unless args.length == 1
         if args[0].all? { |a| a.start_with?('"') }

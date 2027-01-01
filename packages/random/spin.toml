@@ -1,0 +1,6 @@
+[package]
+name = "random"
+
+# Pre-installed spin package: ships with the compiler, versioned with it.
+# `require "random/formatter"` -- CRuby's lib/random/formatter.rb, with the
+# wiring into Random that random.c does (README.md).

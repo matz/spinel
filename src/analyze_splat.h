@@ -20,6 +20,7 @@ int kwb_explicit_split(NodeTable *nt, const char *kname, const char *dflt, int h
 int kwb_lv(NodeTable *nt, Scope *sc, const char *nm, int value);
 int kwb_reject(NodeTable *nt, Scope *sc, const char *xn);
 int kwb_row(const char *name);
+int kwo_arity_raise(NodeTable *nt, int given, int n, const char *exp);
 int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, int n);
 int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre);
 int sd_if(NodeTable *nt, int pred, int then_, int else_);

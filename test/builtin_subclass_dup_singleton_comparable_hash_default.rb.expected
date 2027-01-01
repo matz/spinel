@@ -1,0 +1,12 @@
+[true, true]
+[:mine, false, true]
+[:mine, false]
+"tag"
+no_to_tag
+[false, false]
+[[0], [3, 1, 2]]
+3
+[[[:a, 1]], "mine", "x!", nil]
+["mine2", "p:y"]
+[1, 2]
+wrong number of arguments (given 1, expected 0)

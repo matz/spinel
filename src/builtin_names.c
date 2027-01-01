@@ -1629,6 +1629,7 @@ int is_method_presence_query(const char *n) {
 const char *const class_ivar_accessor_fmt[4] = {
   "__spinel_civget_%s", "__spinel_civset_%s", "__spinel_civdef_%s", "__spinel_civhas_%s" };
 int is_class_ivar_accessor_name(const char *n) {
+  if (n && strncmp(n, "__spinel_civ_named_", 19) == 0) return 1;   /* (those that take the name: civ_ensure_named) */
   for (int k = 0; n && k < 4; k++) {
     size_t l = (size_t)(strchr(class_ivar_accessor_fmt[k], '%') - class_ivar_accessor_fmt[k]);
     if (strncmp(n, class_ivar_accessor_fmt[k], l) == 0) return 1;

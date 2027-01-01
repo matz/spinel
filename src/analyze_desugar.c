@@ -83957,6 +83957,44 @@ static void civ_ensure_accessor_as(NodeTable *nt, int m, const char *iv, int kin
   nt_node_set_int(nt, d, "civ_accessor", kind == 1 ? 2 : 1);
   nt_arr_prepend(nt, body, "body", d);
 }
+/* `def self.__spinel_civ_named_get(n) = instance_variable_get(n)` in class node m's body, added once, or the
+   method of another `kind` (civ_ensure_accessor_as): a call on self with a name the run gives, which
+   ivr_cmethod_computed takes. With `instance`, an instance method of module m. */
+static const char *const civ_named_fmt[] = { "__spinel_civ_named_get", "__spinel_civ_named_set", NULL, "__spinel_civ_named_defined" };
+static void civ_ensure_named(NodeTable *nt, int m, int kind, int instance) {
+  static const char *const calls[] = { "instance_variable_get", "instance_variable_set", NULL, "instance_variable_defined?" };
+  static const char *const args[] = { "spinel_civ_n__", "spinel_civ_v__" };
+  int body = class_def_body(nt, m), bn = 0;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
+    body = fwd_new_node_like(nt, m, "StatementsNode");
+    nt_node_set_arr(nt, body, "body", NULL, 0);
+    class_def_set_body(nt, m, body);
+  }
+  const int *bs = nt_arr(nt, body, "body", &bn);
+  for (int k = 0; k < bn; k++)
+    if (nt_kind(nt, bs[k]) == NK_DefNode && sp_streq(nt_str(nt, bs[k], "name"), civ_named_fmt[kind]) &&
+        (nt_ref(nt, bs[k], "receiver") < 0) == (instance != 0)) return;
+  int n = kind == 1 ? 2 : 1, rq[2], av[2];
+  for (int i = 0; i < n; i++) {
+    rq[i] = fwd_new_node_like(nt, m, "RequiredParameterNode");
+    nt_node_set_str(nt, rq[i], "name", args[i]);
+    av[i] = local_read_like(nt, m, args[i]);
+  }
+  int d = fwd_new_node_like(nt, m, "DefNode"), db = fwd_new_node_like(nt, m, "StatementsNode");
+  int ps = fwd_new_node_like(nt, m, "ParametersNode"), an = fwd_new_node_like(nt, m, "ArgumentsNode");
+  int e = fwd_new_node_like(nt, m, "CallNode");
+  nt_node_set_arr(nt, ps, "requireds", rq, n);
+  nt_node_set_arr(nt, an, "arguments", av, n);
+  nt_node_set_str(nt, e, "name", calls[kind]);
+  nt_node_set_ref(nt, e, "arguments", an);
+  nt_node_set_arr(nt, db, "body", &e, 1);
+  nt_node_set_str(nt, d, "name", civ_named_fmt[kind]);
+  nt_node_set_ref(nt, d, "parameters", ps);
+  if (!instance) nt_node_set_ref(nt, d, "receiver", fwd_new_node_like(nt, m, "SelfNode"));
+  nt_node_set_ref(nt, d, "body", db);
+  nt_node_set_int(nt, d, "civ_accessor", 3);   /* (no method of the program's) */
+  nt_arr_prepend(nt, body, "body", d);
+}
 static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) {
   civ_ensure_accessor_as(nt, m, iv, kind, 0);
 }
@@ -84192,15 +84230,19 @@ static int civ_writes_local(const NodeTable *nt, int node, const char *name) {
 /* The class node of class value `r` where it can only be that class or one
    below it: `sub` in `def self.inherited(sub)` (or `def inherited(sub)` in
    `class << self`), never assigned in the method, or `self.class` in an
-   instance method. Not in a block, where self or the name could mean
-   something else, nor in a def on another receiver (`def Other.m`,
+   instance method. Not in a block, where self could be something else (the
+   parameter itself is the same there), nor in a def on another receiver (`def Other.m`,
    `def obj.m`), where self is that object. -1 otherwise. A plain
    `def inherited(sub)` in a module body is the hook of the classes that
    extend the module: the module node then, whose accessors reach them the
    same way. */
 static int civ_class_value_owner(const NodeTable *nt, const int *parent, int r) {
   int d = civ_enclosing(nt, parent, r, NK_DefNode);
-  if (d < 0 || civ_in_block(nt, parent, r, d)) return -1;
+  if (d < 0) return -1;
+  /* (in a block, the method's own parameter is the class still; a block's parameter of the name is another) */
+  int blocks = 0;
+  for (int p = parent[r]; p >= 0 && p != d; p = parent[p]) blocks += nt_is_block_kind(nt_kind(nt, p));
+  if (blocks && (nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0) != blocks)) return -1;
   int dr = nt_ref(nt, d, "receiver");
   if (dr >= 0 && nt_kind(nt, dr) != NK_SelfNode) return -1;
   int above = parent[d];
@@ -84260,7 +84302,9 @@ static int civ_const_access_at(Compiler *c, NodeTable *nt, int id, const int *pa
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an != (setter ? 2 : 1)) return 0;
   const char *iv0 = sym_or_str_no_nul(nt, av[0]);
-  if (!civ_name_ok(iv0)) return 0;
+  int named = !nt_is_str_or_sym_kind(nt_kind(nt, av[0]));   /* a name the run gives */
+  for (int i = 0; i < an && named; i++) if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+  if (!named && !civ_name_ok(iv0)) return 0;
   int m, inst = 0;
   const char *cn = NULL;
   if (nt_kind(nt, r) == NK_ConstantReadNode) {
@@ -84285,8 +84329,14 @@ static int civ_const_access_at(Compiler *c, NodeTable *nt, int id, const int *pa
     inst = m >= 0 && nt_kind(nt, m) == NK_ModuleNode;
   }
   if (m < 0) return 0;
-  char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
   int kind = setter ? 1 : has ? 3 : 0;
+  if (named) {
+    civ_ensure_named(nt, m, kind, inst);
+    nt_node_set_str(nt, id, "name", civ_named_fmt[kind]);
+    nt_clear_builtin_call(nt, id);
+    return 1;
+  }
+  char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
   if (cn) civ_ensure_accessor_named(nt, m, cn, iv, kind);
   else civ_ensure_accessor_as(nt, m, iv, kind, inst);
   char mname[256];

@@ -76488,16 +76488,57 @@ static void mm_sends_gather(Compiler *c, NodeTable *nt) {
     s->n[s->len++] = n;
   }
 }
+/* A call that puts its arguments by in a collection of its receiver's */
+static int mm_keeping_call(const char *nm) {
+  static const char *const K[] = { "<<", "push", "append", "unshift", "prepend", "insert", "add", "[]=", "store", NULL };
+  return nm && str_in(nm, K);
+}
+/* Does subtree n put the local vn by: in an Array, a Hash or an instance variable, or with a call such as `<<` or `[]=`? */
+static int mm_puts_by(const NodeTable *nt, int n, const char *vn) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  int keeps = k == NK_ArrayNode || k == NK_AssocNode || k == NK_InstanceVariableWriteNode;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int an = 0;
+    const int *av = mm_keeping_call(cn) ? nt_call_args(nt, n, &an) : NULL;
+    for (int i = 0; i < an; i++)
+      if (nt_kind(nt, av[i]) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, av[i], "name"), vn)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+    if (keeps && nt_kind(nt, ch) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ch, "name"), vn)) return 1;
+    if (mm_puts_by(nt, ch, vn)) return 1;
+  }
+  return 0;
+}
+/* Does the method_missing mi keep the name it is handed (`@calls << [name, args]`), for another method to send? */
+static int mm_keeps_name(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  int def = c->scopes[mi].def_node, ps = def >= 0 ? nt_ref(nt, def, "parameters") : -1, nr = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  const char *vn = nr > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
+  return vn && mm_puts_by(nt, nt_ref(nt, def, "body"), vn);
+}
 static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm, int blk) {
   if (mi < 0) return;
   dtb_mm_name(c, mi, nm);
   mm_sends_gather(c, nt);
   AnDesugarCaches *ad = ad_caches(c);
+  int kept = -1, cls = c->scopes[mi].class_id;
   for (int s = 0; s < ad->mm_sends.len; s++) {
     int n = ad->mm_sends.n[s];
     if (n >= c->node_cap) continue;
     /* (the kind first: the scale test counts each send this visits, which the scope's array read is not) */
-    if (nt_kind(nt, n) != NK_CallNode || c->nscope[n] != mi || !is_send_family(nt_str(nt, n, "name"))) continue;
+    if (nt_kind(nt, n) != NK_CallNode || !is_send_family(nt_str(nt, n, "name"))) continue;
+    int si = c->nscope[n];
+    if (si != mi) {
+      /* (a send of another method of the class sends the names its method_missing put by) */
+      if (cls < 0 || si < 0 || si >= c->nscopes || c->scopes[si].class_id != cls) continue;
+      if (kept < 0) kept = mm_keeps_name(c, mi);
+      if (!kept) continue;
+    }
     if (nt_int(nt, n, "dyn_send_no_lit_relower", 0)) continue;
     int dn = 0; const int *arms = nt_arr(nt, n, "dyn_send_arms", &dn);
     int has = 0;
@@ -76510,7 +76551,7 @@ static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm,
     /* (the arms of the names it had are kept, and only the new name's made, desugar_dynamic_send: made again
        whole at each name a split hands on, the send's arms were most of the nodes a delegator's program grew by) */
     dsend_arms_again(nt, n, arms, dn, nm);
-    if (ad->mm_relowered.v && mi < ad->mm_relowered.n) ad->mm_relowered.v[mi] = 1;
+    if (ad->mm_relowered.v && si < ad->mm_relowered.n) ad->mm_relowered.v[si] = 1;
   }
 }
 /* An assignment's value held in __mm_v<id> where it is evaluated, and the

@@ -9190,6 +9190,16 @@ static int iwcu_classify_push_like(Compiler *c, const NodeTable *nt, int id, Iwc
   return 1;
 }
 
+/* Is n a read of a parameter that holds the caller's Array: a method's,
+   by position or keyword, or a block's, with no write in the body? */
+static int replace_param_recv(Compiler *c, int n) {
+  Scope *sc = comp_scope_of(c, n);
+  if (unassigned_param_or_kwarg_read(c, sc, n) >= 0) return 1;
+  const char *nm = nt_kind(c->nt, n) == NK_LocalVariableReadNode ? nt_str(c->nt, n, "name") : NULL;
+  LocalVar *lv = sc && nm ? scope_local(sc, nm) : NULL;
+  return lv && lv->is_block_param && comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) < 0;
+}
+
 static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int an, const int *argv,
                                  IwcuStore *st, int *changed) {
   int recv = st->recv;
@@ -9212,7 +9222,7 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
     int target = store_recv_target(c, recv);
     int has_aw = rroot >= 0 ? 0 : recv_has_array_write(c, target);
     if (rroot >= 0 || has_aw ||
-        (ty_is_array(rrt) && unassigned_param_read(c, comp_scope_of(c, recv), target) >= 0)) {
+        (ty_is_array(rrt) && replace_param_recv(c, target))) {
       st->is_push = 1; st->vt = splice_incoming_elem(c, id, argv[0]);
       if (!has_aw && rroot < 0) { st->cat_argv = argv; st->cat_an = an; }
       return 1;

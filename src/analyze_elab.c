@@ -31246,6 +31246,8 @@ static int lr_feat_blk_only_stored(Compiler *c, int d, int w) {
   int bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
   const char *bnm = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
   if (!par || !bnm || nt_subtree_has_kind(nt, body, NK_YieldNode)) return 0;
+  /* (a parameter default's `super` hands the block on too) */
+  if (nt_subtree_has_kind(nt, ps, NK_SuperNode) || nt_subtree_has_kind(nt, ps, NK_ForwardingSuperNode)) return 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     if (!nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), bnm)) continue;
     int a = par[r];

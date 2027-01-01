@@ -1625,13 +1625,44 @@ static int cr_stored_read_runs(Compiler *c, const int *par, int u) {
   if (p < 0) return 1;
   if (nt_kind(nt, p) == NK_DefinedNode) return 0;
   const char *nm = nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == u ? nt_str(nt, p, "name") : NULL;
-  return !(nm && sp_streq(nm, "source_location") && cplan_builtin_reopen_def(c, p, "Proc", nm, NULL) == -1);
+  return !(nm && sp_streq(nm, "source_location"));
+}
+/* Is the self call u reads from an object no stored block is held by: an
+   instance method of a class, or of a module nothing extends, outside a block
+   that rebinds self? */
+static int cr_stored_self_is_instance(Compiler *c, const int *par, int u) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, u, "receiver"), si = u < c->node_cap ? c->nscope[u] : 0;
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 0;
+  if (si <= 0 || si >= c->nscopes) return 0;
+  const Scope *sc = &c->scopes[si];
+  if (!sc->name || sc->is_cmethod || sc->class_id < 0) return 0;
+  const char *cn = c->classes[sc->class_id].name;
+  if (sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "Module") ||
+      sp_streq(cn, "Class") || sp_streq(cn, "Kernel")) return 0;
+  if (comp_class_is_module(c, &c->classes[sc->class_id]) &&
+      (sc->is_module_function || cr_module_extended(c, sc->class_id, 0))) return 0;
+  for (int a = par[u], d = 0; a >= 0 && d < nt->count && nt_kind(nt, a) != NK_DefNode; a = par[a], d++) {
+    const char *an = nt_kind(nt, a) == NK_CallNode && nt_ref(nt, a, "block") >= 0 ? nt_str(nt, a, "name") : NULL;
+    if (an && (is_eval_exec_family(an) || sp_streq(an, "define_singleton_method"))) return 0;
+  }
+  return 1;
+}
+/* May call u read an ivar whose name it computes (`m.instance_variable_get(v)`)? */
+static int cr_stored_name_computed(Compiler *c, const int *par, int u) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, u, "name");
+  if (!nm || !sp_streq(nm, "instance_variable_get")) return 0;
+  int n = 0; const int *av = nt_call_args(nt, u, &n);
+  if (n == 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) return 0;
+  return !cr_stored_self_is_instance(c, par, u);
 }
 /* Does literal u spell ivar iv, or its bare name, where code may read the ivar by
    it (`instance_variable_get(:@b)`, `attr_reader :b`)? */
 static int cr_stored_name_spelled(Compiler *c, const int *par, int u, const char *iv) {
   const NodeTable *nt = c->nt;
   const char *v = nt_str(nt, u, nt_kind(nt, u) == NK_SymbolNode ? "value" : "content");
+  if (v && sp_streq(v, "instance_variable_get")) return 1;   /* (sent or bound by a name) */
   if (!v || !(sp_streq(v, iv) || sp_streq(v, iv + 1))) return 0;
   int p = par[u];
   if (p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode) p = par[p];
@@ -1643,11 +1674,12 @@ static int cr_stored_block_runs(Compiler *c, const int *par, const char *iv) {
   const NodeTable *nt = c->nt;
   static const NodeKind kinds[] = { NK_InstanceVariableReadNode, NK_InstanceVariableOrWriteNode,
                                     NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode,
-                                    NK_SymbolNode, NK_StringNode };
+                                    NK_SymbolNode, NK_StringNode, NK_CallNode };
   for (int k = 0; k < (int)(sizeof kinds / sizeof *kinds); k++)
     NT_FOREACH_KIND(nt, kinds[k], u) {
       int runs;
       if (kinds[k] == NK_SymbolNode || kinds[k] == NK_StringNode) runs = cr_stored_name_spelled(c, par, u, iv);
+      else if (kinds[k] == NK_CallNode) runs = cr_stored_name_computed(c, par, u);
       else {
         const char *un = nt_str(nt, u, "name");
         runs = un && sp_streq(un, iv) && cr_stored_read_runs(c, par, u);
@@ -1662,6 +1694,8 @@ static int cr_dead_blocks_update(Compiler *c) {
   const struct StoredBlocks *sb = &c->stored_blocks;
   const int *par = sb->n ? comp_parent_map(c) : NULL;
   if (!par || g_ext_init_name) return 0;
+  /* (a reopened Proc#source_location may call the block wherever it is asked) */
+  if (cplan_builtin_reopen_def(c, sb->blk[0], "Proc", "source_location", NULL) != -1) return 0;
   int grew = 0;
   for (int i = 0; i < sb->n; i++) {
     int body = nt_ref(nt, sb->blk[i], "body");

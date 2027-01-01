@@ -84,3 +84,13 @@ Avatar.cache_dir = "b"
 p Uploader.store_dir, Avatar.store_dir, Avatar.cache_dir
 p Uploader.new.store_dir, Avatar.new.cache_dir
 p Uploader.label, Avatar.new.label
+
+# reading an object's own ivars by name is no read of the block
+class Record
+  def initialize
+    @id = 1
+  end
+
+  def to_a = instance_variables.map { |name| instance_variable_get(name) }
+end
+p Record.new.to_a

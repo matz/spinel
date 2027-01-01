@@ -2545,9 +2545,9 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   /* The source set selects the receiver's decoder. A replacement can
      change the output encoding without changing that decoder. */
   int sbin = sp_str_is_binary(s);
-  int input_bin = sp_str_cat_binary(s, from);
-  int output_bin = sp_str_cat_binary(s, to);
-  int bin = input_bin == output_bin ? input_bin : sp_str_cat_binary(from, to);
+  int input_bin = sp_str_cat_mode(s, from) == SP_STR_BINARY;
+  int output_bin = sp_str_cat_mode(s, to) == SP_STR_BINARY;
+  int bin = input_bin == output_bin ? input_bin : sp_str_cat_mode(from, to) == SP_STR_BINARY;
   int s_a7 = sp_str_ascii_only(s);
   int byte_input = (squeeze || !tbl) ? ((input_bin && bin) || sp_bytes_all_ascii(s, bl)) : (bin || s_a7);
   if (!sbin) sp_str_check_valid(s);

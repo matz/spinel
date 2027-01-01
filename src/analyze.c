@@ -31695,6 +31695,7 @@ typedef struct { int scope; const char *name; int call, src, path, rest, kind; }
 typedef struct { int kind; const char *name; int call; } PsbMut;
 /* a call that runs the callable a variable holds (psb_calls_of): the read's kind and name, its place in the walk's order */
 typedef struct { int kind; const char *name; int seq, call; } PsbRun;
+typedef struct { int scope, seq, yield; } PsbYield;
 struct PsbIndex {
   const NodeTable *nt;
   NtStamp st;
@@ -31712,6 +31713,9 @@ struct PsbIndex {
   PsbRun *prn;
   int prn_n, prn_cap;
   int prn_built;
+  PsbYield *pyi;
+  int pyi_n, pyi_cap;
+  int pyi_built;
   int untraced_built;
   int any_dyn_ivar_set;
   ANameHash untraced_ivars;   /* "@x" from InstanceVariableTargetNode / instance_variable_set */
@@ -31739,6 +31743,11 @@ static int psb_run_cmp(const void *a, const void *b) {
   if (r) return r;
   return x->seq < y->seq ? -1 : x->seq > y->seq;
 }
+static int psb_yield_cmp(const void *a, const void *b) {
+  const PsbYield *x = a, *y = b;
+  if (x->scope != y->scope) return x->scope < y->scope ? -1 : 1;
+  return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
 /* (a mutation's receiver through parentheses: their last statement, `(nil; b).fill { :pred }`) */
 static int psb_recv_tail(const NodeTable *nt, int rv) {
   for (int hop = 0; rv >= 0 && nt_kind(nt, rv) == NK_ParenthesesNode && hop < 16; hop++) {
@@ -31753,6 +31762,7 @@ static void psb_idx_clear(struct PsbIndex *ix) {
   free(ix->pip);
   free(ix->pmu);
   free(ix->prn);
+  free(ix->pyi);
   anh_free(&ix->untraced_ivars);
   anh_free(&ix->untraced_attrs);
   memset(ix, 0, sizeof *ix);
@@ -32021,6 +32031,21 @@ static struct PsbIndex *psb_run_calls(Compiler *c) {
       ix->prn_n++;
     }
   if (ix->prn_n > 1) qsort(ix->prn, (size_t)ix->prn_n, sizeof *ix->prn, psb_run_cmp);
+  return ix;
+}
+/* ...with the yields, by the method they are in */
+static struct PsbIndex *psb_yields(Compiler *c) {
+  struct PsbIndex *ix = psb_idx(c);
+  if (ix->pyi_built) return ix;
+  ix->pyi_built = 1;
+  NT_FOREACH_KIND(c->nt, NK_YieldNode, y) {
+    int sc = psb_node_scope(c, y);
+    if (sc < 0) continue;
+    SP_VEC_ENSURE(ix->pyi, ix->pyi_cap, ix->pyi_n + 1, 256);
+    ix->pyi[ix->pyi_n] = (PsbYield){ sc, ix->pyi_n, y };
+    ix->pyi_n++;
+  }
+  if (ix->pyi_n > 1) qsort(ix->pyi, (size_t)ix->pyi_n, sizeof *ix->pyi, psb_yield_cmp);
   return ix;
 }
 static struct PsbIndex *psb_untraced_index(Compiler *c) {
@@ -32523,6 +32548,21 @@ static void psb_calls_of(Compiler *c, NodeKind rk, const char *name, int sc, int
   for (int i = 0; i < n; i++) psb_passed(c, calls[i], path, any, s, depth);
   if (calls != cbuf) free(calls);
 }
+/* the yields of method sc. Not every yield of the program: a walk comes here at each block parameter it meets */
+static void psb_yields_of(Compiler *c, int sc, int path, int any, PsbSyms *s, int depth) {
+  struct PsbIndex *ix = psb_yields(c);
+  int lo = 0, hi = ix->pyi_n, n = 0;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (ix->pyi[mid].scope < sc) lo = mid + 1;
+    else hi = mid;
+  }
+  /* (copied out: the walk may rebuild the index) */
+  int ybuf[16], *ys = ybuf, cap = 16;
+  for (int i = lo; i < ix->pyi_n && ix->pyi[i].scope == sc; i++) psb_vec_push(&ys, &n, &cap, ybuf, ix->pyi[i].yield);
+  for (int i = 0; i < n; i++) psb_passed(c, ys[i], path, any, s, depth);
+  if (ys != ybuf) free(ys);
+}
 static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, PsbSyms *s, int depth);
 static void psb_collect_bound(Compiler *c, const PsbIterParam *p, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
@@ -32546,7 +32586,7 @@ static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, Psb
     if (guess) s->spec_call = p->call;
     s->spec += guess;
     for (int t = 0; t < ntg; t++) {
-      NT_FOREACH_KIND(nt, NK_YieldNode, y) if (psb_node_scope(c, y) == tg[t]) psb_passed(c, y, path, any, s, depth);
+      psb_yields_of(c, tg[t], path, any, s, depth);
       int d = c->scopes[tg[t]].def_node, dp = d >= 0 ? nt_ref(nt, d, "parameters") : -1, bk = dp >= 0 ? nt_ref(nt, dp, "block") : -1;
       if (bk >= 0) psb_calls_of(c, NK_LocalVariableReadNode, nt_str(nt, bk, "name"), tg[t], path, any, s, depth);
     }

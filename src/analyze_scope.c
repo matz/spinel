@@ -9050,6 +9050,20 @@ static int alias_cmethod_known(const char *cls, const char *name) {
   return builtin_cmethod_known(cls, name) ||
          (cls && name && sp_streq(cls, "Random") && (sp_streq(name, "bytes") || sp_streq(name, "urandom")));
 }
+/* Is scope sc, of the class and the side asked, a definition of `od` an
+   alias may capture: one under the name, or one whose def is written under
+   it (a capture's rename hides the scope's name, not the def's)? A method
+   made of an accessor has a def no statement holds, which would stand after
+   every alias: the one a def replaces (attr_version) is in no table, and
+   the one another alias of the accessor keeps (`alias old size` ahead of
+   `def size`) answers to that alias's name alone. */
+static int alias_candidate(const NodeTable *nt, const Scope *sc, const char *od) {
+  if (sc->is_proc_form || sc->attr_version || !sc->name) return 0;
+  if (sp_streq(sc->name, od)) return 1;
+  if (sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode || sc->accessor_of || nt_int(nt, sc->def_node, "member_alias", 0)) return 0;
+  const char *dn = nt_str(nt, sc->def_node, "name");
+  return dn && sp_streq(dn, od);
+}
 static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
                                      const char *nw, const char *od, int alias_node, int cm) {
   if (!nw || !od || !cls->name) return 0;
@@ -9067,10 +9081,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
      then order only when selecting among multiple versions. */
   for (int si = 1; si < c->nscopes; si++) {
     Scope *sc = &c->scopes[si];
-    if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-    const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                     ? nt_str(nt, sc->def_node, "name") : NULL;
-    if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+    if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
     candidates++;
     lone = si;
   }
@@ -9078,10 +9089,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
   else {
     for (int si = 1; si < c->nscopes; si++) {
       Scope *sc = &c->scopes[si];
-      if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->is_proc_form || !sc->name) continue;
-      const char *dn = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode
-                       ? nt_str(nt, sc->def_node, "name") : NULL;
-      if (!sp_streq(sc->name, od) && !(dn && sp_streq(dn, od))) continue;
+      if (sc->class_id != cid || !scope_on_side(sc, cm) || !alias_candidate(nt, sc, od)) continue;
       if (sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, alias_node, alias_node, "the alias reading") < 0) {
         if (before < 0 || prog_cmp_run(c, sc->def_node, c->scopes[before].def_node, alias_node, "the alias reading") > 0) before = si;
       }

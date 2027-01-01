@@ -84,6 +84,12 @@ done;
 "$SPINEL" -I test/require_load_path test/require_load_path/main.rb -o "$tmp/lp" >"$tmp/lp.out" 2>&1 &&
   "$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected ||
   { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; };
+# a load of a name that a relative -I finds is that file, not one of the same path beside the program
+sp=$(cd "$(dirname "$SPINEL")" && pwd)/$(basename "$SPINEL")
+(mkdir -p "$tmp/relload/lib" "$tmp/relload/app/lib" && cd "$tmp/relload" && echo 'puts "root"' >lib/zz_rel.rb &&
+ echo 'puts "beside"' >app/lib/zz_rel.rb && echo 'load "zz_rel.rb"' >app/main.rb &&
+ "$sp" -Ilib app/main.rb -o "$tmp/relbin" >"$tmp/relload.out" 2>&1) && [ "$("$tmp/relbin")" = "root" ] ||
+  { echo "cli-opts-test: FAIL (a load through a relative -I ran another file)"; ok=0; }
 "$SPINEL" -I . test/include_guarded_hook_beside_gem.rb -o "$tmp/ownbi" >"$tmp/ownbi.out" 2>&1 &&
   "$tmp/ownbi" >"$tmp/ownbi.txt" && cmp -s "$tmp/ownbi.txt" test/include_guarded_hook_beside_gem.rb.expected ||
   { echo "cli-opts-test: FAIL (the compiler's builtins/ files, found through an -I of its own directory, were taken for the program's)"; ok=0; };

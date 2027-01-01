@@ -570,7 +570,8 @@ static const BuiltinOp bop_rows[] = {
     "sp_str_dump(sp_poly_recv_s($r, \"dump\"))", 0, 0, 0, 1 },
   { TY_POLY, "b", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
     "sp_String_binary_copy(sp_poly_recv_s($r, \"b\"))", 0, 0, BOPF_RET_HANDLE, 1 },   /* a binary copy (#4441) */
-  { TY_POLY, "scrub", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,   /* a block is not called yet, as before */
+  { TY_POLY, "scrub", 0, 1, BF_REQUIRED, TY_STRING, BOPE_STRING_SCRUB_BLOCK, NULL, 0, 0, BOPF_WALKS_RECV, 1 },
+  { TY_POLY, "scrub", 0, 0, BF_NONE, TY_STRING, BOPE_TEMPLATE,
     "sp_str_scrub(sp_poly_recv_s($r, \"scrub\"), 0)", 0, 0, 0, 1 },
   { TY_POLY, "encode", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
     "sp_str_encode_dflt(sp_poly_recv_s($r, \"encode\"))", 0, 0, 0, 1 },
@@ -2586,7 +2587,7 @@ static const BuiltinOp bop_rows[] = {
      behind the nullable-Integer guard) and the arguments */
   /* a receiver that can be nil answers as nil does: "" / "nil" / 0.0 / 0 */
   { TY_INT,   "to_s",        0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_int_opt_to_s($N)" },
-  { TY_INT,   "inspect",     0, 127, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_int_opt_inspect($N)" },
+  { TY_INT,   "inspect",     0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_int_opt_inspect($N)" },
   { TY_INT,   "to_f",        0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "({ sp_oint _t$t = $N; _t$t.nil ? SP_FLT(0.0) : (sp_float)_t$t.v; })", 0, 0, BOPF_NO_RAISE },  /* #4070 */
   { TY_INT,   "to_i",        0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "({ sp_oint _t$t = $N; _t$t.nil ? (sp_int)0 : _t$t.v; })", 0, 0, BOPF_NO_RAISE },
   { TY_INT,   "abs",         0, 127, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "sp_int_abs($r)" },
@@ -2721,6 +2722,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_INT,   "eql?",        1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_EQL, "eql", 0, 0, BOPF_INFERRED },
   { TY_INT,   "equal?",      1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_EQL, "equal", 0, 0, BOPF_INFERRED },
   { TY_INT,   "to_s",        1,   1, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_int_to_s_base($r, $i0)" },
+  { TY_INT,   "inspect",     1,   1, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_int_to_s_base($r, $i0)" },
   /* Float: arms with no inference row of their own */
   /* a receiver that can be nil answers as nil does: "" / "nil" / 0.0 */
   { TY_FLOAT, "singleton_method_added", 1, 1, BF_ANY,  TY_NIL, BOPE_TEMPLATE, "((void)($r), ({ sp_RbVal _t$t = $b0; SP_GC_ROOT_RBVAL(_t$t); if (_t$t.tag != SP_TAG_SYM && !sp_poly_check_str(_t$t)) sp_raise_cls(\"TypeError\", sp_sprintf(\"%s is not a symbol nor a string\", sp_poly_inspect(_t$t))); }), sp_raise_cls(\"TypeError\", \"can't define singleton\"), $<sp_oint_nil()$>)" },

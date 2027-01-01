@@ -7240,6 +7240,17 @@ int an_user_defines_method(Compiler *c, const char *name) {
   return ans;
 }
 
+/* an_user_defines_method, and the class side too: a singleton def
+   (`def self.lambda`, one in `class << self`, a define_singleton_method or an
+   alias there) answers a receiverless call whose self is that class, where
+   the instance-only question above answers no. The kinds read the tree, so
+   they answer before the scopes are registered; the answered question reads
+   the method tables, which is where a define_singleton_method lands. */
+int an_user_defines_method_any_side(Compiler *c, const char *name) {
+  if (!name || an_builtin_only_p()) return 0;
+  return an_user_method_kinds(c, name) || comp_name_answered_any_side(c, name);
+}
+
 TyKind yield_aware_elem_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   /* the value parentheses answer: `(x; yield)` is the yield's */
@@ -8292,13 +8303,13 @@ static int proc_ctor_version_sure(Compiler *c, int v) {
 /* Does receiverless `proc { }` or `lambda { }` id bind Kernel's own method, not a def of the program's
    (`def lambda = nil`)? For each self the call runs with (every object, where the tree lists none), the bare-call
    owner names the method (BA_TOP, BA_CLASS) or holds its answer (BA_HELD); the call binds the program's def only
-   where the window proves one live at every run of the call (cplan_window_version: a def that ran there for sure,
+   where the window proves one live at every run of the call (cplan_window_version: a def, or an alias of one, that ran there for sure,
    not one under a condition, nor one that comes after a run) and made for sure (proc_ctor_version_sure). Elsewhere
    Kernel's answers, or the record cannot tell, which keeps the builtin literal. A call the compiler wrote binds it
    (cplan_builtin_call). */
 static int proc_ctor_binds_builtin(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  if (cplan_builtin_call(c, id) || !an_user_defines_method(c, nm)) return 1;
+  if (cplan_builtin_call(c, id) || !an_user_defines_method_any_side(c, nm)) return 1;
   int sel[64], ns = cplan_bare_selves(c, id, sel, 64);
   if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = 1; }
   for (int j = 0; j < ns; j++) {
@@ -8306,9 +8317,9 @@ static int proc_ctor_binds_builtin(Compiler *c, int id) {
     int cs = bare_self_class_side(sel[j]);
     /* (self's chain: an instance's class, or a class's own side; then the top level's defs, Object's) */
     if ((k == BA_CLASS || k == BA_HELD) && (sel[j] >= 0 || cs >= 0) &&
-        proc_ctor_version_sure(c, cplan_window_version(c, id, sel[j] >= 0 ? sel[j] : cs, nm, cs >= 0, 0)))
+        proc_ctor_version_sure(c, cplan_window_version(c, id, sel[j] >= 0 ? sel[j] : cs, nm, cs >= 0, CWV_ALIASED)))
       return 0;
-    if ((k == BA_TOP || k == BA_HELD) && proc_ctor_version_sure(c, cplan_window_version(c, id, -1, nm, 0, 0))) return 0;
+    if ((k == BA_TOP || k == BA_HELD) && proc_ctor_version_sure(c, cplan_window_version(c, id, -1, nm, 0, CWV_ALIASED))) return 0;
   }
   return 1;
 }
@@ -15383,6 +15394,12 @@ void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
   size_t o = 0;
   int quote = !is_sym || strlen(kn) != len || !sp_sym_simple_text_p(kn);
+  /* (a Symbol no quote goes around is its text, which no escape is in: most keys, asked at every call's layout) */
+  if (!quote && len + 2 <= n) {
+    out[0] = ':';
+    memcpy(out + 1, kn, len + 1);
+    return;
+  }
   o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
   const unsigned char *end = (const unsigned char *)kn + len;
   int unicode = !is_sym;
@@ -16524,4 +16541,27 @@ int re_lit_node(Compiler *c, int nid) {
 const char *re_lit_src(Compiler *c, int nid) {
   nid = re_lit_node(c, nid);
   return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
+}
+
+int an_local_block(NodeTable *nt, int id) {
+  const int *parent = nt_parents(nt);
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k)) break;
+    if (nt_is_block_kind(k)) return p;
+  }
+  return -1;
+}
+
+/* A block-local is fresh on each invocation, so closures created in
+   different iterations can keep different values. */
+void an_add_block_local(NodeTable *nt, int block, const char *name) {
+  if (block < 0 || nt_scope_has_local(nt, block, name)) return;
+  int n = 0;
+  const char *const *locals = nt_scope_locals(nt, block, &n);
+  const char **names = sp_xmalloc(((size_t)n + 1) * sizeof *names);
+  for (int i = 0; i < n; i++) names[i] = locals[i];
+  names[n] = name;
+  nt_scope_locals_set(nt, block, names, n + 1);
+  free(names);
 }

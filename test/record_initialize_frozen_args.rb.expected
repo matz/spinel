@@ -1,0 +1,26 @@
+say 1
+say 2
+say 3
+say 2
+FrozenError: can't modify frozen D: #<data D a=1, b=2>
+say 1
+say 5
+say 7
+say 5
+FrozenError: can't modify frozen S: #<struct S x=1, y=5>
+say 1
+say 2
+say 7
+say 8
+FrozenError: can't modify frozen R: #<struct R x=1, y=2>
+#<data D a=1, b=2>
+#<struct S x=1, y=5>
+#<struct R x=1, y=2>
+say 4
+say 2
+NilClass
+#<struct Sub x=4, y={y: 2}>
+say 1
+say 6
+say 2
+FrozenError: can't modify frozen Sub: #<struct Sub x=4, y={y: 2}>

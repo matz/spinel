@@ -41513,8 +41513,8 @@ static int cdef_alias_chain_source(Compiler *c, const NodeTable *nt, const CondD
          A call into the program could rebind it outside this subtree. */
       if ((is_send_family(nm) || an_user_method_kinds(c, nm)) && nt_subtree_contains(nt, pred, q))
         return CDEF_ALIAS_MAY_REBIND;
-      /* The missing arm of a zero-parameter dispatcher cannot
-         preserve arguments passed to a skipped alias. */
+      /* Leave visible argument-bearing calls on their existing path.
+         Other groups and inherited fallbacks can have different arities. */
       if (sp_streq(nm, dest) && nt_ref(nt, q, "arguments") >= 0) return -2;
       if (is_send_family(nm)) {
         int ac = 0;
@@ -41585,7 +41585,8 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     if (at < 0 || (grouped && (at == 0 || b[at - 1] != d))) continue;
     /* The intermediate alias may have become private by name, even
        when the original has no visibility wrapper. */
-    int implicit = dj >= 0 && v[dj].al >= 0 && is_implicitly_private_name(on);
+    int chain = dj >= 0 && v[dj].al >= 0;
+    int implicit = chain && is_implicitly_private_name(on);
     if (implicit && vwa_taken(nt, "private", &taken)) continue;
     /* (a source with a visibility word of its own, `private def m`, is copied with that word: the alias keeps
        its source's visibility) */
@@ -41594,6 +41595,8 @@ static int cdef_cond_alias_copies(Compiler *c, NodeTable *nt, CondDef *v, int n,
     int top = nt_clone_subtree(nt, vc >= 0 ? vc : d), cp = vc >= 0 ? cdef_vis_def(nt, top) : top;
     if (cp < 0) continue;
     nt_node_set_str(nt, cp, "name", nn);
+    /* The copied definition is fixed-arity. Its missing branch is not. */
+    if (chain) nt_node_set_int(nt, cp, "cond_forward_args", 1);
     if (implicit) top = fwd_new_call(nt, -1, "private", cp);
     /* (`def self.m` copied into a `class << R` body is a def of the body's own) */
     if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
@@ -43607,6 +43610,14 @@ int desugar_conditional_defs(Compiler *c) {
        builtin's, on the class) */
     int bcm = g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && (builtin_cmethod_known(cn, base) || sp_streq(base, "new"));
     if (bclass || bcm || kfn) parent = 0;
+    /* A Symbol proc can supply arguments after this pass. The skipped
+       alias reports them in NoMethodError; check the zero-argument
+       signature only on the arm that actually installed the alias. */
+    if (lone_at && ar == 0 && !blk && !bclass && !kfn && nt_int(nt, g[0].def, "cond_forward_args", 0)) {
+      int call = disp_forward_call(nt, arm[0].callee, 0, 0);
+      arm[0].stmt = disp_when_fixed_arity(c, call, 0, 0) + 1;
+      ar = -1;
+    }
     if ((bclass || bcm) && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       /* (the class side's call names the class, as a call of the builtin written in the program does) */

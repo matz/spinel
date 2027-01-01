@@ -7569,6 +7569,9 @@ static int ver_arity(Compiler *c, int id, const int *to, int nto) {
   if (nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT)) return -1;
   int ar = nto > 0 ? ver_plain_arity(c, to[0], 0) : -1, fits = 1, builtin = 0;
   for (int i = 0; i < nto; i++) {
+    /* A skipped conditional alias must receive the caller's arguments
+       even when the only installed arm takes none. */
+    if (nt_int(c->nt, c->scopes[to[i]].def_node, "cond_forward_args", 0)) return -1;
     if (ver_plain_arity(c, to[i], 0) != ar) ar = -1;
     fits &= ver_takes(c, to[i], n);
     builtin |= ver_builtin_behind(c, &c->scopes[to[i]], n);

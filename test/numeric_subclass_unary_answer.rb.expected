@@ -1,0 +1,12 @@
+-3
+"res -4"
+Res
+"num 3"
+"num 5"
+nil
+"res 3"
+"num 3"
+"res -6"
+"int 1"
+["int 3", "int 1"]
+["res -2", -4, -1.5]

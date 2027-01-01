@@ -1530,6 +1530,30 @@ static int core_edit_sites(NodeTable *nt, const char *m) {
   }
   return n;
 }
+/* Does the program name m ahead of node id, or where the order of the two is not told by statements of one body? */
+static int core_remove_named_before(NodeTable *nt, const int *parent, int id, const char *m) {
+  for (int k = 0; k < nt->count; k++) {
+    NodeKind kk = nt_kind(nt, k);
+    const char *v = kk == NK_CallNode ? nt_str(nt, k, "name") : engine_sym_or_str(nt, k);
+    if (!v || !sp_streq(v, m)) continue;
+    int at = k, in = id, up = -1;
+    for (; at >= 0; at = parent[at]) {
+      for (in = id; in >= 0 && parent[in] != parent[at]; in = parent[in]) ;
+      if (in >= 0) { up = parent[at]; break; }
+    }
+    if (at == in && at >= 0) continue;   /* (the call's own argument) */
+    int bn = 0, seen = 0;
+    const int *bb = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? nt_arr(nt, up, "body", &bn) : NULL;
+    for (int i = 0; i < bn && !seen; i++) seen = bb[i] == in ? 1 : bb[i] == at ? 2 : 0;
+    if (seen != 1) return 1;
+  }
+  return 0;
+}
+/* The methods a value is asked by without a call of the name (a conversion, a comparison, a walk), which the runtime
+   answers by the builtin's in places the program's def does not reach */
+static const char *const core_remove_implied[] = { "to_s", "inspect", "to_str", "to_sym", "to_a", "to_ary", "to_hash", "to_h",
+  "to_proc", "to_i", "to_int", "to_f", "to_path", "==", "eql?", "hash", "<=>", "===", "=~", "!", "coerce", "each", "succ", "call",
+  "step", NULL };
 int desugar_core_remove_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, hooks = -1, n0 = nt->count;
@@ -1548,8 +1572,9 @@ int desugar_core_remove_method(Compiler *c) {
     }
     for (int i = 0; ok && !hooks && i < ac; i++) {
       const char *m = engine_sym_or_str(nt, av[i]);
-      /* (a boxed Symbol's to_proc still runs the builtin's) */
-      ok = m && core_method_vis(cls, m, 0, NULL) > 0 && !(sp_streq(cls, "Symbol") && sp_streq(m, "to_proc")) &&
+      /* (a call on a Bignum that runs ahead of a later def of an Integer method takes one version alone) */
+      ok = m && core_method_vis(cls, m, 0, NULL) > 0 && !str_in(m, core_remove_implied) &&
+           !(sp_streq(cls, "Integer") && core_remove_named_before(nt, parent, id, m)) &&
            (core_remove_later_def(nt, parent, id, m) ||
             (core_method_vis(cls, m, 2, NULL) <= 0 && !core_remove_named_above(nt, parent, cls, m)));
       ok = ok && core_edit_sites(nt, m) == 1;

@@ -1010,7 +1010,9 @@ ahead-of-time model:
   method of raises NameError. A builtin class's own method is removed so
   where no class or module above has the name or a def of it follows in the
   same body; elsewhere (`class Array; remove_method :sum; end`, which leaves
-  Enumerable's) the remove raises NameError. In a class, module or singleton
+  Enumerable's) the remove raises NameError, as it does for a method a value
+  is asked without a call of the name (`to_s`, `==`, `each`), for Range#step,
+  and for an Integer method the program names ahead of the remove. In a class, module or singleton
   class body,
   `remove_method :a, :b` checks each literal name in the receiver's own
   method table. The hook for `:a` runs before the check for `:b`. A missing

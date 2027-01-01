@@ -19,6 +19,8 @@ NoMethodError
 9
 NoMethodError
 NoMethodError
+[:mine, 12]
+[:mine, 1180591620717411303424]
 :own
 NoMethodError
 false

@@ -11,10 +11,10 @@ end
 p up("q"), up(["q", 1][0]), "q".respond_to?(:upcase)
 
 class String
-  self.remove_method "to_s" if method_defined?(:to_s)
-  def to_s = "text"
+  self.remove_method "strip" if method_defined?(:strip)
+  def strip = "text"
 end
-p "q".to_s, ["q", 1][0].to_s
+p "q".strip, ["q", 1][0].strip
 
 class String
   remove_method(:swapcase, :center)
@@ -37,6 +37,11 @@ class Array
 end
 class Integer; remove_method :pred; end
 p [1, 2].sum, [[1, 2], nil][0].sum, t { 3.pred }, t { [3, "a"][0].pred }
+class Integer
+  remove_method :digits
+  def digits = [:mine, self]
+end
+p 12.digits, [2**70, "a"][0].digits
 
 # a class of the program that has the name keeps its own
 class Own; def pred = :own; end

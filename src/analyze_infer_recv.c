@@ -1150,10 +1150,14 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
             it = TY_POLY;
         }
-        /* (an Array or Hash seed compared: `inject([1]) { |a, b| a == b }`) */
-        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it)) &&
-                 block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1])) == TY_BOOL)
-          it = TY_POLY;
+        /* (an Array or Hash seed beside a value of another kind: `inject([1]) { |a, b| a == b }`; asked once the
+           accumulator is typed, as `a << x` reads as an Integer's shift before) */
+        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it))) {
+          const char *an = block_param_name(c, rblk, 0);
+          const LocalVar *av = an ? scope_local(comp_scope_of(c, rblk), an) : NULL;
+          TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
+          if (bt == TY_BOOL || ((!av || av->type != TY_UNKNOWN) && fold_value_leaves_container(it, bt))) it = TY_POLY;
+        }
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the
            seed's typed array slot, and the C compiler rejected the whole

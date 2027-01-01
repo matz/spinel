@@ -6,7 +6,10 @@ class Base
 end
 
 class Child < Base
-  def m(x) = super
+  def m(x)
+    puts :entered_child
+    super
+  end
 end
 
 begin

@@ -1001,6 +1001,7 @@ int cm_fold_emit_arms(Compiler *c, int id, Scope *encl, int smi, const char *key
 int cm_fold_marks_call(int id);   /* a call the comparison of the two marks */
 /* The bare `new` at id of a fold host built class k in an arm of its switch on the receiving class */
 void cm_fold_new_arm(int id, int k);
+void cm_fold_new_arms_undo(int id);
 enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);

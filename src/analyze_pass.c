@@ -17264,6 +17264,19 @@ int cmr_opt_begin(Compiler *c) {
   return on;
 }
 void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
+/* The loop has settled once and goes on with its guesses taken back: the lists of the initializers a `new` runs are
+   asked afresh here too, for a desugar of the first rounds may have changed them. Found so only where the loop ends
+   (cmr_opt_exit), the whole of it settled again for them; here the rounds that follow anyway take them in. */
+void cmr_opt_turn(Compiler *c, int opt) {
+  if (!opt) return;
+  g_cmr_opt = 0;
+  int ok = cplan_new_initializers_hold(c);
+  g_cmr_opt = opt;
+  if (ok) return;
+  if (c->an_main) iai_memo_free(c->an_main);
+  cplan_new_initializers_drop();
+  comp_touch_global();
+}
 void cmr_opt_drop_typed(Compiler *c) { container_memo_drop_typed(c); }
 int cmr_opt_exit(Compiler *c, int *opt) {
   if (!*opt) return 1;
@@ -28566,6 +28579,9 @@ int bind_coerce_operator_params(Compiler *c) {
         if (m->nparams < 1 || !m->pnames[0]) continue;
         LocalVar *p = scope_local(m, m->pnames[0]);
         if (!p || p->rbs_seeded) continue;
+        /* The comparison receives the second member of the coerced pair.
+           A local at the call site cannot narrow that argument. */
+        if (is_cmp_op(nm)) p->poly_dispatch_widened = 1;
         if (lv_widen(p, TY_POLY)) changed = 1;
       }
     }
@@ -42992,6 +43008,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   }
   if (ty_k == NK_CallNode) {
     nm = nt_str(nt, id, "name");
+    if (cls_side_name(nm)) cr_add_name(out, n, cap, cls_side_name(nm));
     /* a call desugar_builtin_scalar_calls rewrote onto an Integer or Float
        copy still runs nil's method of its name for a receiver that can be
        nil (emit_onum_nil_program_call): NilClass's, or Object's */

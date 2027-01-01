@@ -2539,6 +2539,7 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   else {
     for (int ci = 0; ci < c->nclasses; ci++)
       if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
+    if (cls_value_block_waits(c, id)) return 0;   /* (a class's own to_h takes the call first) */
     if (enum_stream_split(c, id, ctx)) return 1;
   }
   /* The block runs on each element as the runtime walks the value (sp_poly_to_h_blk): a Hash's and a Struct's or

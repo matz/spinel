@@ -45,6 +45,7 @@ VALUE rb_define_class_under(VALUE, const char *, VALUE);
 VALUE rb_define_module(const char *);
 VALUE rb_define_module_under(VALUE, const char *);
 void rb_define_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
+void rb_define_protected_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_private_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_singleton_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_module_function(VALUE, const char *, VALUE (*)(ANYARGS), int);
@@ -148,6 +149,8 @@ VALUE rb_eval_string(const char *);
 #define rb_stdin rb_eval_string("$stdin")
 #define rb_stdout rb_eval_string("$stdout")
 #define rb_stderr rb_eval_string("$stderr")
+VALUE rb_catch_obj(VALUE, rb_block_call_func_t, VALUE);
+void rb_throw_obj(VALUE, VALUE) SP_CEXT_NORETURN;
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;

@@ -3784,7 +3784,8 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
   return dsm_name_made_without_def(c);
 }
 
-/* ...and of a call on self in an instance method of class cls: an instance method of cls or of a class up its chain? */
+/* ...and of a call on self in an instance method of class cls: an instance method of cls or of a class up its chain, or one an
+   alias or a definer makes, which has no scope here? */
 static int own_dsm_answers_object(Compiler *c, int cls) {
   const char *nm = "define_singleton_method";
   if (cls < 0 || cls >= c->nclasses || !an_user_method_reaches(c, nm, 0)) return 0;
@@ -3797,7 +3798,7 @@ static int own_dsm_answers_object(Compiler *c, int cls) {
     while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode && nt_kind(nt, h) != NK_SingletonClassNode) h = par[h];
     if (h >= 0 && nt_kind(nt, h) == NK_ClassNode && dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, 0)) return 1;
   }
-  return 0;
+  return dsm_name_made_without_def(c);
 }
 /* Does the define_singleton_method call id, on self, stand in the block of an
    eval form whose receiver is a value (`k.instance_eval { ... }`), and not

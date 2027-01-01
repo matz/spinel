@@ -550,7 +550,7 @@ module CextRecord
     status=run_bounded([scan,scan,symbols,*data.map { |sym| darwin ? '_'+sym : sym }],out,err,'the scan of the imported data')
     raise Refusal,"the scan of the imported data failed: #{File.read(err).strip}" unless status.success?
     found=File.read(out).lines.map(&:chomp).uniq
-    names=lambda { |kind| found.select { |line| line.start_with?(kind) }.map { |line| line[2..].to_s }.map { |sym| darwin ? sym.delete_prefix('_') : sym } }
+    names=lambda { |kind| found.select { |line| line.start_with?(kind) }.map { |line| line[2..].to_s } }
     # init_imports lists functions: a shared library's data stays out, also by name.
     reached=names.call('f ')-init_imports+names.call('d ')
     reached << 'memory or code without a name' if found.include?('?')

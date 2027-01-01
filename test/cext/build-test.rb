@@ -320,6 +320,27 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   end
   File.write(source, <<~C)
     #include <ruby.h>
+    typedef struct { int size; const void *next; } linked_T;
+    extern const linked_T native_linked;
+    void Init_sample(void) { rb_define_const(rb_define_module("BuildSample"),"SIZE",INT2FIX(native_linked.size)); }
+  C
+  # The archive's own data stays its own where a shared library reads it too
+  unless RUBY_PLATFORM.include?('darwin')
+    leads.call("const linked_T native_linked={5,0};\n")
+    File.write(shared_source,"extern const int native_linked;\nint native_size(void){return native_linked;}\n")
+    CextRecord.command('cc','-shared','-fPIC',shared_source,'-o',shared_library)
+    CextBuild.build(data_recipe.merge('libs'=>[library_archive,shared_library]),cache:cache)
+  end
+  # A function whose C name starts with an underscore is listed by that name, and by no other
+  File.write(shared_source,"int _native_read(void){return 3;}\n")
+  CextRecord.command('cc','-shared','-fPIC',shared_source,'-o',shared_library)
+  leads.call("extern int _native_read(void);\nconst linked_T native_linked={5,(const void *)_native_read};\n")
+  read_recipe=data_recipe.merge('libs'=>[library_archive,shared_library])
+  refused.call('leads to _native_read',read_recipe)
+  refused.call('leads to _native_read',read_recipe.merge('init_imports'=>['native_read']))
+  CextBuild.build(read_recipe.merge('init_imports'=>['_native_read']),cache:cache)
+  File.write(source, <<~C)
+    #include <ruby.h>
     void Init_sample(void) {
       VALUE m = rb_define_module("BuildSample");
     #ifdef SP_THREADS

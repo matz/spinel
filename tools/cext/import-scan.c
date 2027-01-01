@@ -63,9 +63,39 @@ static void read_sections(const char *path) {
     }
 }
 #else
+#if defined(__x86_64__)
+#define COPY_RELOCATION R_X86_64_COPY
+#elif defined(__aarch64__)
+#define COPY_RELOCATION R_AARCH64_COPY
+#endif
+static uintptr_t *copies; static size_t ncopies;
+/* Where the loader copies a library's object into the program, for code that reads it directly. */
+static void read_copies(FILE *f, const Elf64_Shdr *table) {
+#ifdef COPY_RELOCATION
+    for (Elf64_Xword i = 0; i < table->sh_size / sizeof(Elf64_Rela); i++) {
+        Elf64_Rela rel;
+        if (fseek(f, (long)(table->sh_offset + i * sizeof rel), SEEK_SET) || fread(&rel, sizeof rel, 1, f) != 1)
+            die("unreadable relocations");
+        if (ELF64_R_TYPE(rel.r_info) != COPY_RELOCATION) continue;
+        copies = grown(copies, ncopies, sizeof *copies);
+        copies[ncopies++] = (uintptr_t)rel.r_offset;
+    }
+#else
+    (void)f; (void)table;
+#endif
+}
+/* Is the program's defined object at `at` a library's? One of its own that a library reads is a dynamic symbol too. */
+static int is_copy(uintptr_t at) {
+#ifdef COPY_RELOCATION
+    for (size_t i = 0; i < ncopies; i++) if (copies[i] == at) return 1;
+    return 0;
+#else
+    (void)at;
+    return 1;   /* (not told apart on this machine) */
+#endif
+}
 /* The dynamic symbols that have an address here: an undefined one is a function's PLT entry, whose address the
- * program takes for the function's; a defined object is a library's, copied into the program for code that
- * reads it directly (or one of the program's a library reads, which is not told apart). */
+ * program takes for the function's; a defined object counts where it is a library's, copied here. */
 static void read_dynamic(FILE *f, const Elf64_Shdr *table, const Elf64_Shdr *strings) {
     char *names = grown(NULL, (size_t)strings->sh_size, 1);
     if (fseek(f, (long)strings->sh_offset, SEEK_SET) || fread(names, 1, (size_t)strings->sh_size, f) != strings->sh_size)
@@ -76,7 +106,7 @@ static void read_dynamic(FILE *f, const Elf64_Shdr *table, const Elf64_Shdr *str
         if (fseek(f, (long)(table->sh_offset + i * sizeof sym), SEEK_SET) || fread(&sym, sizeof sym, 1, f) != 1)
             die("unreadable symbol table");
         int code = ELF64_ST_TYPE(sym.st_info) == STT_FUNC;
-        if (!sym.st_value || sym.st_name >= strings->sh_size || (sym.st_shndx != SHN_UNDEF && code)) continue;
+        if (!sym.st_value || sym.st_name >= strings->sh_size || (sym.st_shndx != SHN_UNDEF && (code || !is_copy((uintptr_t)sym.st_value)))) continue;
         shared = grown(shared, nshared, sizeof *shared);
         shared[nshared++] = (Shared){(uintptr_t)sym.st_value, names + sym.st_name, code};
     }
@@ -92,6 +122,10 @@ static void read_sections(const char *path) {
     Elf64_Ehdr head;
     if (!f || fread(&head, sizeof head, 1, f) != 1 || memcmp(head.e_ident, ELFMAG, SELFMAG) ||
         head.e_ident[EI_CLASS] != ELFCLASS64) die("not a 64-bit ELF program");
+    for (int i = 0; i < head.e_shnum; i++) {
+        Elf64_Shdr s = section_header(f, &head, (Elf64_Word)i);
+        if (s.sh_type == SHT_RELA && (s.sh_flags & SHF_ALLOC)) read_copies(f, &s);
+    }
     for (int i = 0; i < head.e_shnum; i++) {
         Elf64_Shdr s = section_header(f, &head, (Elf64_Word)i);
         if (s.sh_type == SHT_DYNSYM) {
@@ -159,7 +193,28 @@ static int is_memory(uintptr_t at) {
 #ifdef __APPLE__
 static int library_code(uintptr_t at, const Dl_info *info) {
     /* (a stand-in's name covers its own address alone: any other place in a library is told nothing of) */
-    return (uintptr_t)info->dli_saddr == at;
+    if ((uintptr_t)info->dli_saddr != at) return 0;
+    const struct mach_header_64 *head = (const struct mach_header_64 *)info->dli_fbase;
+    uintptr_t slide = 0;
+    /* (its variables are named as its functions are: the section tells them apart, past where __TEXT was loaded) */
+    for (int pass = 0; pass < 2; pass++) {
+        const char *p = (const char *)(head + 1);
+        for (uint32_t i = 0; i < head->ncmds; i++) {
+            const struct load_command *lc = (const struct load_command *)p;
+            p += lc->cmdsize;
+            if (lc->cmd != LC_SEGMENT_64) continue;
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            if (!pass) {
+                if (!strcmp(seg->segname, SEG_TEXT)) slide = (uintptr_t)head - (uintptr_t)seg->vmaddr;
+                continue;
+            }
+            const struct section_64 *s = (const struct section_64 *)(seg + 1);
+            for (uint32_t j = 0; j < seg->nsects; j++)
+                if (at - slide >= s[j].addr && at - slide < s[j].addr + s[j].size)
+                    return (s[j].flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) != 0;
+        }
+    }
+    return 0;
 }
 #else
 #include <link.h>
@@ -177,6 +232,15 @@ static int library_code(uintptr_t at, const Dl_info *info) {
     return (uintptr_t)info->dli_saddr == at && dl_iterate_phdr(segment_code, &at) == 2;
 }
 #endif
+
+/* The C name of a symbol nm lists: Mach-O puts an underscore ahead of it, which dladdr's answer is without. */
+static const char *c_name(const char *name) {
+#ifdef __APPLE__
+    return name + (name[0] == '_');
+#else
+    return name;
+#endif
+}
 
 typedef struct { uintptr_t at, end; } Range;
 static Range *work; static size_t nwork;
@@ -228,7 +292,7 @@ int sp_cext_import_scan(int argc, char **argv) {
             if (in) {
                 const Sym *sym = function_of(value - slide);
                 const Shared *entry = shared_at(value - slide, value - slide + 1);
-                if (sym) printf("f %s\n", sym->name);
+                if (sym) printf("f %s\n", c_name(sym->name));
                 else if (entry) printf("f %s\n", entry->name);
                 else puts("?");
             }

@@ -2254,6 +2254,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_own_class_case_eq.rb [promote] rc=1
 spinel: test/reject/class_macro_own_class_case_eq.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_remove_method_hook.rb [default] rc=1
+spinel: test/reject/class_macro_remove_method_hook.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_remove_method_hook.rb:8: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/class_macro_remove_method_hook.rb [promote] rc=1
+spinel: test/reject/class_macro_remove_method_hook.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_remove_method_hook.rb:8: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
 == test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
 spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written

@@ -1018,7 +1018,11 @@ ahead-of-time model:
   NoMethodError naming the call. With a rescue modifier, `undef_method
   :method_missing rescue nil` is that undef where no edit of
   `method_missing` up the class's chain may run before it; undef_method calls
-  of another name with a rescue modifier remain refused. In a class's method body, literal-name
+  of another name with a rescue modifier remain refused. A class macro
+  (`def self.setting(n)`) that the class body calls with literals may give
+  `remove_method` the names it takes or computes, where each is a method of
+  the class's own by then, the macro defines it again, and no
+  `method_removed` of the program's runs. In a class's method body, literal-name
   `remove_method`, `undef_method` (on implicit/`self` when `self` is a fixed
   class) and keyword `undef` (on the lexical class or `class << self` frame)
   update the target history's version cell at run time and raise `NameError`

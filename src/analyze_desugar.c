@@ -37528,7 +37528,6 @@ static void hwi_write_params(Compiler *c, int blk) {
   for (int j = base; j < nt->count; j++) c->nscope[j] = bscope;
 }
 
-static int od_top_const(NodeTable *nt, const char *name);
 static int od_no_body(NodeTable *nt, int id, const char *cnt, int want);
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` (or
    define_singleton_method's) in a class or module body, where <proc> is a
@@ -71894,9 +71893,9 @@ static int od_def_elsewhere(const NodeTable *nt, const int *par, int n0, int d, 
   for (int k = 0; k < n0; k++) {
     NodeKind kk = nt_kind(nt, k);
     const char *w = NULL;
-    if (kk == NK_ConstantWriteNode || kk == NK_ConstantOrWriteNode || kk == NK_ConstantTargetNode || kk == NK_ConstantPathTargetNode)
+    if (kk == NK_ConstantWriteNode || kk == NK_ConstantOrWriteNode || kk == NK_ConstantAndWriteNode || kk == NK_ConstantTargetNode || kk == NK_ConstantPathTargetNode)
       w = nt_str(nt, k, "name");
-    else if (kk == NK_ConstantPathWriteNode || kk == NK_ConstantPathOrWriteNode) w = nt_str(nt, nt_ref(nt, k, "target"), "name");
+    else if (kk == NK_ConstantPathWriteNode || kk == NK_ConstantPathOrWriteNode || kk == NK_ConstantPathAndWriteNode) w = nt_str(nt, nt_ref(nt, k, "target"), "name");
     else if (kk == NK_CallNode && sp_streq(nt_str(nt, k, "name"), "const_set")) {
       int an = 0; const int *av = nt_call_args(nt, k, &an);
       w = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;

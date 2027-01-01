@@ -179,8 +179,9 @@ typedef struct {
   /* Bumped only when an existing node changes NodeKind, nodes are swapped,
      or the table is truncated (not on pure appends or string edits). */
   unsigned kind_retype_ver;
-  /* Bumped only when nki_drop runs (node swap or truncation), and per-kind
-     when a node is retyped into kind k (kind_join_ver[k], allocated lazily). */
+  /* Bumped only when nki_drop runs (a renumbering or truncation) or two
+     nodes are swapped, and per-kind when a node is retyped into kind k
+     (kind_join_ver[k], allocated lazily). */
   unsigned kind_drop_ver;
   unsigned *kind_join_ver;
   /* Bumped only when a local-variable write/target node is created, cloned,

@@ -2688,8 +2688,10 @@ void nt_work_step(const char *name, unsigned long long since) {
      noted node at once: each kind they leave or join is merged anew, so a
      pass that retypes nodes while it loops over a kind costs one merge per
      ask, not one per node;
-   - a swap or a renumbering, which moves ids between kinds wholesale, and a
-     table cut back below the nodes indexed rebuild the index.
+   - a swap of two nodes exchanges the kinds of two ids: noted as two
+     retypes, moved at the next ask as above;
+   - a renumbering, which moves ids between kinds wholesale, and a table cut
+     back below the nodes indexed rebuild the index.
    An id array an open NT_FOREACH_KIND loop may be reading is retired, not
    freed, until the table's last open loop closes: the loop reads the ids it
    began with. nt_kind is O(1) (cached per node). */

@@ -369,6 +369,9 @@ VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
     (void)argc; (void)argv; (void)fmt; DENIED("rb_str_format");
 }
 VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
+VALUE rb_vsprintf(const char *fmt, va_list ap) { (void)fmt; (void)ap; DENIED("rb_vsprintf"); }
+VALUE rb_str_catf(VALUE v, const char *fmt, ...) { (void)v; (void)fmt; DENIED("rb_str_catf"); }
+VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { (void)v; (void)fmt; (void)ap; DENIED("rb_str_vcatf"); }
 VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
     (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
 }
@@ -431,6 +434,7 @@ void rb_error_frozen(const char *what) { (void)what;DENIED("rb_error_frozen"); }
 VALUE rb_obj_init_copy(VALUE v,VALUE orig) { (void)v;(void)orig;DENIED("rb_obj_init_copy"); }
 void rb_io_check_initialized(rb_io_t *io) { (void)io;DENIED("rb_io_check_initialized"); }
 void rb_io_check_closed(rb_io_t *io) { (void)io;DENIED("rb_io_check_closed"); }
+void rb_io_set_nonblock(rb_io_t *io) { (void)io;DENIED("rb_io_set_nonblock"); }
 VALUE rb_obj_frozen_p(VALUE v) { (void)v;DENIED("rb_obj_frozen_p"); }
 const char *rb_obj_classname(VALUE v) { (void)v;DENIED("rb_obj_classname"); }
 VALUE rb_obj_is_instance_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_instance_of"); }
@@ -645,6 +649,10 @@ ID rb_intern2(const char *s, long len) {
     if (!name) refuse("rb_intern2", "out of memory");
     memcpy(name, s, (size_t)len); name[len] = 0;
     ID id = rb_intern(name); free(name); return id;
+}
+VALUE rb_check_funcall(VALUE v, ID id, int argc, const VALUE *args) {
+    (void)v; (void)id; (void)argc; (void)args;
+    DENIED("rb_check_funcall");
 }
 VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);

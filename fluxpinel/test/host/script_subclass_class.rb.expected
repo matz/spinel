@@ -98,6 +98,8 @@ mixed_dup| [Stack, [1, "a", nil, 3], 7, [1, "a", nil]]
 title_class| NotImplementedError compiled code asks an object of Name for its class where it has it as String: put it in a local variable first
 title_class plain| "String"
 title_class_held| "Name"
+kept| [[Stack, [1, "a", nil], 7], [Conf, {"a" => 1, b: "x"}, 7], [Name, "ab", 7]]
+kept plain| [[Array, [1, "a", nil]], [Hash, {"a" => 1, b: "x"}], [String, "ab"]]
 -- the object, boxed
 Stack| ["Stack", "Stack", "Stack", false, 7, [:@v], true]
 Stack dup| Stack

@@ -1,0 +1,19 @@
+:raw
+:own
+:own
+:raw
+:own
+[:list, 7]
+[:nines, 9, 8]
+[:nines, 9, 8]
+:empty
+[:find, [4]]
+deconstruct must return Array
+:raw
+:own
+tick
+:opts
+tick
+:list
+asked
+NoMatchingPatternError

@@ -2214,7 +2214,7 @@ static int emit_fd_user_obj_copy(Compiler *c, int id, int recv, const char *name
      class's methods at run time (#4043). #dup drops them, so the copy
      is an instance of the class Ruby sees. */
   /* (one whose methods may give it accessors of its own keeps the class id, and none of them) */
-  if (sg_self_family(c, cid)) { if (fdm == FDM_DUP) buf_printf(b, "_t%d->_sp_sgdefs = 0; ", td); }
+  if (sg_self_family(c, cid)) { if (fdm == FDM_DUP) buf_printf(b, "_t%d->_sp_sgdefs = 0; _t%d->_sp_sgrepl = 0; ", td, td); }
   else if (dup_desingleton) buf_printf(b, "_t%d->cls_id = %d; ", td, dup_cls);
   /* the names a computed instance_variable_set put in the original's
      table come along, as its declared ivars do (#8219) */

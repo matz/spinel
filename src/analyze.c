@@ -8968,6 +8968,32 @@ static int to_enum_builtin_method(const char *m) {
     "times", "each_byte", NULL };
   return str_in(m, ok);
 }
+/* ...and the names one receiver type answers so: a call of m with `extra` arguments and no block, on a value of type
+   rt (any of them for a boxed one), is `to_enum(:m, ...)` itself. */
+static int to_enum_builtin_of(TyKind rt, int ary, const char *m, int extra) {
+  static const char *const walks[] = {   /* Enumerable's, of an Array, Hash or Range */
+    "each_entry", "map", "collect", "flat_map", "collect_concat", "select", "filter", "reject", "filter_map", "find",
+    "detect", "find_index", "find_all", "group_by", "min_by", "max_by", "minmax_by", "sort_by", "drop_while",
+    "cycle", NULL };
+  static const char *const arys[] = {
+    "map!", "collect!", "select!", "filter!", "reject!", "sort_by!", "delete_if", "keep_if", "index", "rindex",
+    "permutation", NULL };
+  static const char *const hashes[] = {
+    "each_key", "each_value", "transform_values", "transform_values!", "transform_keys", "transform_keys!", "select!",
+    "filter!", "reject!", "delete_if", "keep_if", NULL };
+  static const char *const strs[] = { "each_grapheme_cluster", "each_codepoint", NULL };
+  int any = rt == TY_POLY;
+  if (extra == 1)
+    return ((any || ary) && (sp_streq(m, "combination") || sp_streq(m, "permutation") || sp_streq(m, "repeated_combination") ||
+                             sp_streq(m, "repeated_permutation"))) ||
+           ((any || ary || ty_is_hash(rt) || rt == TY_RANGE) && sp_streq(m, "cycle")) ||
+           ((any || rt == TY_INT) && (sp_streq(m, "upto") || sp_streq(m, "downto")));
+  if (extra) return 0;
+  /* (a Range's has no blockless form here) */
+  if (sp_streq(m, "partition")) return any || ary || ty_is_hash(rt);
+  return ((any || ary || ty_is_hash(rt) || rt == TY_RANGE) && str_in(m, walks)) || ((any || ary) && str_in(m, arys)) ||
+         ((any || ty_is_hash(rt)) && str_in(m, hashes)) || ((any || rt == TY_STRING) && str_in(m, strs));
+}
 
 /* Synthesize, on each user class whose yielding instance method `m` is the
    target of a `to_enum(:m)`/`enum_for(:m)` call, a lazy generator helper
@@ -12509,6 +12535,64 @@ static int rrs_program_names_reduce(const NodeTable *nt) {
   }
   return 0;
 }
+/* Does the program define a method_missing? */
+static int rrs_program_missing(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), "method_missing")) return 1;
+  return 0;
+}
+/* Is a receiver written as an Array, a Hash or a Range? */
+static int rrs_builtin_literal(const NodeTable *nt, int recv) {
+  NodeKind k = nt_kind(nt, nt_paren_single(nt, recv));
+  return k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode;
+}
+/* `r.inject(init, s)`, s no literal -> `r.inject(init) { |a, b| a.public_send(s, b) }` */
+static void rrs_block_form(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argn = nt_ref(nt, id, "arguments"), an = 0;
+  const int *av = nt_arr(nt, argn, "arguments", &an);
+  int s = av[an - 1];
+  const char *vn = nt_kind(nt, s) == NK_LocalVariableReadNode ? nt_str(nt, s, "name") : NULL;
+  char pa[64], pb[64];
+  snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
+  snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
+  int kpa = nt_new_node(nt, "RequiredParameterNode"), kpb = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, kpa, "name", pa);
+  nt_node_set_str(nt, kpb, "name", pb);
+  int preq[2] = { kpa, kpb };
+  int params = nt_new_node(nt, "ParametersNode");
+  nt_node_set_arr(nt, params, "requireds", preq, 2);
+  int bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int sr = vn ? ast_lvar_read(nt, vn) : nt_clone_subtree(nt, s);
+  if (vn) nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
+  nt_node_set_int(nt, id, "rrs_pending", 1);
+  int sa[2] = { sr, ast_lvar_read(nt, pb) };
+  int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
+  /* This send represents a reduction, whose missing operator is
+     reported differently from a direct public_send of the same symbol. */
+  nt_node_set_int(nt, call, "reduce_send", 1);
+  int blk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, blk, "parameters", bparams);
+  nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, id, "block", blk);
+  reduce_keep_init(nt, id, argn, av, an);
+}
+/* A call desugar_reduce_runtime_symbol left as written for a method_missing (rrs_left), whose receivers of one have
+   been split off: the builtin's fold, which takes the operator as the other calls' does. The caller knows that no
+   class of the program answers the name. */
+int reduce_left_operator(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (!nt_int(nt, id, "rrs_left", 0) || an < 1 || an > 2 || nt_ref(nt, id, "block") >= 0) return 0;
+  int base = nt->count;
+  nt_node_set_int(nt, id, "rrs_left", 0);
+  if (reduce_string_name(nt, av[an - 1])) reduce_string_to_symbol(nt, id, av, an);
+  else rrs_block_form(c, id);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1, missing = -1, n0 = nt->count;
@@ -12528,11 +12612,7 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
           nt_kind(nt, av[1]) == NK_ForwardingArgumentsNode) continue;
       if (own < 0) own = rrs_program_names_reduce(nt);
       if (own) break;
-      if (missing < 0) {
-        missing = 0;
-        NT_FOREACH_KIND(nt, NK_DefNode, d)
-          if (sp_streq(nt_str(nt, d, "name"), "method_missing")) { missing = 1; break; }
-      }
+      if (missing < 0) missing = rrs_program_missing(nt);
       if (missing) continue;
       nt_node_set_ref(nt, id, "block", -1);
       changed = 1;
@@ -12546,35 +12626,16 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
       own = rrs_program_names_reduce(nt);
     }
     if (own) break;
+    /* (an object's method_missing is handed the operator as written: a receiver that may be one keeps the call
+       until those are split off, reduce_left_operator) */
+    if (missing < 0) missing = rrs_program_missing(nt);
+    if (missing && !rrs_builtin_literal(nt, nt_ref(nt, id, "receiver"))) { nt_node_set_int(nt, id, "rrs_left", 1); continue; }
     if (lit) {
       reduce_string_to_symbol(nt, id, av, an);
       changed = 1;
       continue;
     }
-    char pa[64], pb[64];
-    snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
-    snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
-    int kpa = nt_new_node(nt, "RequiredParameterNode"), kpb = nt_new_node(nt, "RequiredParameterNode");
-    nt_node_set_str(nt, kpa, "name", pa);
-    nt_node_set_str(nt, kpb, "name", pb);
-    int preq[2] = { kpa, kpb };
-    int params = nt_new_node(nt, "ParametersNode");
-    nt_node_set_arr(nt, params, "requireds", preq, 2);
-    int bparams = nt_new_node(nt, "BlockParametersNode");
-    nt_node_set_ref(nt, bparams, "parameters", params);
-    int sr = vn ? ast_lvar_read(nt, vn) : nt_clone_subtree(nt, s);
-    if (vn) nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
-    nt_node_set_int(nt, id, "rrs_pending", 1);
-    int sa[2] = { sr, ast_lvar_read(nt, pb) };
-    int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
-    /* This send represents a reduction, whose missing operator is
-       reported differently from a direct public_send of the same symbol. */
-    nt_node_set_int(nt, call, "reduce_send", 1);
-    int blk = nt_new_node(nt, "BlockNode");
-    nt_node_set_ref(nt, blk, "parameters", bparams);
-    nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
-    nt_node_set_ref(nt, id, "block", blk);
-    reduce_keep_init(nt, id, argn, av, an);
+    rrs_block_form(c, id);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
@@ -22358,7 +22419,7 @@ static int desugar_to_enum(Compiler *c) {
        returns an Enumerator for them (poly_blockless_enum_name) */
     int blockless_enum = extra == 0 && poly_blockless_enum_name(m) &&
                          (ary || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY);
-    if (is_builtin && recv >= 0 && (to_enum_builtin_method(m) || blockless_enum)) {
+    if (is_builtin && recv >= 0 && (to_enum_builtin_method(m) || blockless_enum || to_enum_builtin_of(rt, ary, m, extra))) {
       int ac; const int *av = nt_call_args(nt, id, &ac);
       if (szb >= 0) ac--;   /* (the size lambda: no argument of m's) */
       int *rest = NULL;
@@ -29634,7 +29695,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (nt_ref(nt, id, "receiver") < 0 && call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0) continue;
     /* ...nor the arm a send's guard picks on self for the subclasses that define a Kernel function's name: it
        reaches their def, which binds the splat itself (the function is its other branch, dsend_kernel_else) */
-    if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) continue;
+    int kg = nt_ref(nt, id, "dsend_kernel_guard");
+    if (kg >= 0 && !nt_int(nt, kg, "dsend_shared_guard", 0)) continue;
     /* Nor is `File.delete(*paths)` the listed `delete` (Hash#delete's): it
        takes any number of paths, and its File arm spreads a lone splat */
     if (argc == 1 && sp_streq(cnm, "delete")) {
@@ -38026,6 +38088,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
+  AN_STEP_V("desugar_flip_flop", desugar_flip_flop(c));   /* x if a..b -> a local of the method holds whether it is on */
   desugar_missing_to_hash(c);            /* a to_hash only method_missing answers gets its def */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("desugar_method_singleton_define", desugar_method_singleton_define(c));   /* singleton_class.send(:define_method, n) { } in a method -> singleton_class.define_method(n) { } */

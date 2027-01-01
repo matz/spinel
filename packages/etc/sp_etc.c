@@ -7,8 +7,8 @@
    (name, passwd, gid, the members joined by commas), separated by the
    unit separator (0x1f). A walk is CRuby's, one getpwent(3) or
    getgrent(3) per step between set*ent and end*ent. The Ruby of the
-   package splits the fields and builds the Structs; nothing here is
-   thread-safe beyond what getpwent(3) and getgrent(3) are.
+   package splits the fields and builds the Structs; a walk is
+   no more thread-safe than getpwent(3) and getgrent(3) are.
 
    wasm32-wasi has no user or group database (docs/wasm.md): there a
    lookup finds no entry, a walk finds none, and the login name is
@@ -33,7 +33,7 @@
 #define SP_ETC_POSIX_CONF 1
 #endif
 #include <errno.h>
-#include <pwd.h>
+#include "sp_userdb.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +128,18 @@ static const char *one_group(const struct group *gr) {
   group_record(&b, gr);
   return buf_done(&b);
 }
+/* the entry a lookup found in the memory buf, which is NULL where it found none */
+static const char *found_passwd(char *buf, const struct passwd *pw) {
+  const char *r = one_passwd(buf ? pw : NULL);
+  free(buf);
+  return r;
+}
+
+static const char *found_group(char *buf, const struct group *gr) {
+  const char *r = one_group(buf ? gr : NULL);
+  free(buf);
+  return r;
+}
 #endif
 
 /* Etc.getlogin: getlogin(3), else $USER, else nil, as CRuby's etc.c. */
@@ -152,10 +164,10 @@ const char *sp_etc_getpwuid(sp_int uid) { (void)uid; return NULL; }
 const char *sp_etc_getgrnam(const char *name) { (void)name; return NULL; }
 const char *sp_etc_getgrgid(sp_int gid) { (void)gid; return NULL; }
 #else
-const char *sp_etc_getpwnam(const char *name) { return one_passwd(getpwnam(name)); }
-const char *sp_etc_getpwuid(sp_int uid) { return one_passwd(getpwuid((uid_t)uid)); }
-const char *sp_etc_getgrnam(const char *name) { return one_group(getgrnam(name)); }
-const char *sp_etc_getgrgid(sp_int gid) { return one_group(getgrgid((gid_t)gid)); }
+const char *sp_etc_getpwnam(const char *name) { struct passwd pw; char *buf = sp_userdb_user(name, &pw); return found_passwd(buf, &pw); }
+const char *sp_etc_getpwuid(sp_int uid) { struct passwd pw; char *buf = sp_userdb_uid((uid_t)uid, &pw); return found_passwd(buf, &pw); }
+const char *sp_etc_getgrnam(const char *name) { struct group gr; char *buf = sp_userdb_group(name, &gr); return found_group(buf, &gr); }
+const char *sp_etc_getgrgid(sp_int gid) { struct group gr; char *buf = sp_userdb_gid((gid_t)gid, &gr); return found_group(buf, &gr); }
 #endif
 
 /* Etc.nprocessors: the CPUs in this process's affinity mask on Linux,

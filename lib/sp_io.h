@@ -137,6 +137,10 @@ typedef struct {
                                   flush of stdio output timed out or failed */
   size_t wlen;
   unsigned char wlock;
+  size_t ahead;                /* of the bytes stdio holds, the last ones that
+                                  a read(n) left: CRuby's reads just its n, so
+                                  they are not a buffer to it, and #sysread and
+                                  #sysseek take the stream (sp_io_buffered) */
 } sp_File;
 
 sp_RbVal sp_File_timeout(sp_File *f);
@@ -205,6 +209,7 @@ void sp_io_check_readable(sp_File *f);
 void sp_io_check_writable(sp_File *f);
 void sp_io_read_settle(sp_File *f);    /* before a write: nothing left of a buffered read */
 int sp_io_seek(sp_File *f, off_t off, int whence);   /* fseeko that leaves no buffer */
+void sp_io_flush_writable(sp_File *f);
 void sp_io_write_settle(sp_File *f);   /* before a read or a seek: nothing left to write */
 int sp_io_fd_use(sp_File *f);         /* the descriptor, with a use of the handle held */
 void sp_io_fd_unuse(sp_File *f);      /* drop it; errno is kept */
@@ -231,6 +236,7 @@ void sp_fork_exec_unlock(void);
 void sp_io_wait_writable(sp_File *f);
 /* The reads of a handle with own_buf set (lib/sp_io.c). */
 int sp_io_rbuf_fill(sp_File *f);
+int sp_io_rbuf_fill_upto(sp_File *f, size_t n);
 int sp_io_rbuf_getc(sp_File *f);
 void sp_io_rbuf_ungetc(sp_File *f, int c);
 size_t sp_io_rbuf_read(sp_File *f, void *buf, size_t n);
@@ -276,10 +282,37 @@ static inline void sp_io_leave(sp_File *f) { (void)f; }
    own_buf, the same answer from rbuf. A read of more bytes than
    sp_io_pending answers can park on such a handle, so a caller that reads
    into a String holds it rooted (SP_GC_ROOT_STR) across the read. */
+static inline size_t sp_io_held(sp_File *f);
+/* The ahead bytes of a handle (sp_File), around the reads of stdio; the caller
+   holds a use. A read that fills a buffer in CRuby (a line, a byte) makes them
+   a buffer where it has none left, and so does one that went into them. */
+static inline void sp_io_ahead_fill(sp_File *f) {
+  size_t a = SP_ATOMIC_LOAD(&f->ahead, __ATOMIC_RELAXED);
+  if (SP_UNLIKELY(a) && sp_io_held(f) <= a) SP_ATOMIC_STORE(&f->ahead, 0, __ATOMIC_RELAXED);
+}
+/* The bytes held that are a buffer in CRuby too. */
+static inline size_t sp_io_ahead_split(sp_File *f) {
+  if (f->own_buf) return sp_io_held(f);   /* (ahead counts stdio's: a reopen can leave one) */
+  size_t h = sp_io_held(f), a = SP_ATOMIC_LOAD(&f->ahead, __ATOMIC_RELAXED);
+  return h > a ? h - a : h == a ? 0 : h;
+}
+/* After a read of n bytes where buffered (sp_io_ahead_split) was a buffer: one
+   with no buffer left reads the descriptor itself. fills says the read then
+   goes on through a buffer, as read(n) does past the end of one. */
+static inline void sp_io_ahead_read(sp_File *f, size_t buffered, size_t n, int fills) {
+  if (buffered && n < buffered) return;
+  size_t a = buffered && n > buffered && fills ? 0 : sp_io_held(f);
+  SP_ATOMIC_STORE(&f->ahead, a, __ATOMIC_RELAXED);
+}
+/* After a line read of got bytes: past the buffer, CRuby filled another. */
+static inline void sp_io_ahead_line(sp_File *f, size_t buffered, size_t got) {
+  if (got > buffered) SP_ATOMIC_STORE(&f->ahead, 0, __ATOMIC_RELAXED);
+}
 static inline int sp_io_getc(sp_File *f) {
   if (f->own_buf) return sp_io_rbuf_getc(f);
   FILE *fp = sp_io_enter(f);
   sp_io_clear_stale(fp);
+  sp_io_ahead_fill(f);
   int c = SP_SIG_BLOCKING(fgetc(fp));
   int e = c == EOF ? sp_io_read_errno(f) : 0;
   sp_io_leave(f);
@@ -288,7 +321,12 @@ static inline int sp_io_getc(sp_File *f) {
 }
 static inline void sp_io_ungetc(sp_File *f, int c) {
   if (f->own_buf) { sp_io_rbuf_ungetc(f, c); return; }
-  ungetc(c, sp_io_enter(f));
+  FILE *fp = sp_io_enter(f);
+  /* (a byte read out of the ahead bytes made them a buffer, which putting it
+     back does not undo) */
+  size_t a = SP_ATOMIC_LOAD(&f->ahead, __ATOMIC_RELAXED);
+  if (SP_UNLIKELY(a) && sp_io_held(f) < a) SP_ATOMIC_STORE(&f->ahead, 0, __ATOMIC_RELAXED);
+  ungetc(c, fp);
   sp_io_leave(f);
 }
 /* sp_io_fread's read with its error in *err, for a caller that holds a use
@@ -297,7 +335,9 @@ static inline size_t sp_io_fread_err(sp_File *f, void *buf, size_t n, int *err) 
   *err = 0;
   if (f->own_buf) return sp_io_rbuf_read(f, buf, n);
   sp_io_clear_stale(f->fp);
+  size_t buffered = sp_io_ahead_split(f);
   size_t got = SP_SIG_BLOCKING(fread(buf, 1, n, f->fp));
+  sp_io_ahead_read(f, buffered, n, 1);
   if (got < n) *err = sp_io_read_errno(f);
   return got;
 }
@@ -313,7 +353,10 @@ static inline size_t sp_io_fread(sp_File *f, void *buf, size_t n) {
 static inline ssize_t sp_io_getdelim(sp_File *f, char **buf, size_t *cap, int delim) {
   FILE *fp = sp_io_enter(f);
   sp_io_clear_stale(fp);
+  sp_io_ahead_fill(f);
+  size_t buffered = sp_io_ahead_split(f);
   ssize_t got = SP_SIG_BLOCKING(getdelim(buf, cap, delim, fp));
+  if (got > 0) sp_io_ahead_line(f, buffered, (size_t)got);
   /* glibc returns a partial line with the error set */
   int e = sp_io_read_errno(f);
   sp_io_leave(f);
@@ -331,7 +374,10 @@ static inline char *sp_io_fgets(sp_File *f, char *buf, int size) {
   if (f->own_buf) return sp_io_rbuf_fgets(f, buf, size);
   FILE *fp = sp_io_enter(f);
   sp_io_clear_stale(fp);
+  sp_io_ahead_fill(f);
+  size_t buffered = sp_io_ahead_split(f);
   char *r = SP_SIG_BLOCKING(fgets(buf, size, fp));
+  if (r) sp_io_ahead_line(f, buffered, strlen(r));
   int e = r ? 0 : sp_io_read_errno(f);
   sp_io_leave(f);
   if (e) sp_io_raise_read_error(f, e, 1);
@@ -399,9 +445,10 @@ static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {
   if (f->own_buf) return sp_io_rbuf_take(f, buf, n);
   FILE *fp = f->fp;
   flockfile(fp);
-  size_t pending = sp_io_pending(f);
+  size_t pending = sp_io_pending(f), buffered = sp_io_ahead_split(f);
   if (n > pending) n = pending;
   size_t got = fread(buf, 1, n, fp);
+  sp_io_ahead_read(f, buffered, n, 0);
   funlockfile(fp);
   return got;
 }
@@ -418,6 +465,14 @@ static inline size_t sp_io_behind_backup(FILE *fp) {
 #endif
   return 0;
 }
+/* All the bytes held to read, the pushed-back ones among them. */
+static inline size_t sp_io_held(sp_File *f) {
+  size_t n = sp_io_pending(f);
+  return f->own_buf || !f->fp ? n : n + sp_io_behind_backup(f->fp);
+}
+/* Whether CRuby would hold a buffer of this stream too: what #sysread and
+   #sysseek refuse. */
+int sp_io_buffered(sp_File *f);
 /* Whether glibc reads from a backup buffer, emptied or not. */
 static inline int sp_io_in_backup(FILE *fp) {
 #if defined(__GLIBC__)

@@ -1115,12 +1115,14 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
        another, a call with a block keeps the old path) */
     int gone = cplan_undef_first(c, id, k, name);
     if (!gone && cond && elab_takes_name(c, k, name)) return 0;
-    int kmi = call_target(c, id, k, name, 0, NULL);
+    MethodLookup kml = { .def_class = -1 };
+    int kmi = call_target(c, id, k, name, 0, &kml);
     if (kmi < 0 || kmi == root_mi) continue;
     if (gone) { found = 1; continue; }
     if (cond ? root_block_arm_unfit(c, kmi, root_mi) : no_yield && c->scopes[kmi].yields) return 0;
-    /* (a def that may run after the call: the old path) */
-    if (cond && !override_in_place(c, id, scls, k, kmi, name)) return 0;
+    /* (a def that may run after the call: the old path. One the record proves has run by the call, a class opened
+       again after its first object is made, is in place) */
+    if (cond && kml.kind != ML_METHOD && !override_in_place(c, id, scls, k, kmi, name)) return 0;
     /* (on another receiver a private or protected override raises
        NoMethodError, which the switch's arms do not check: the old path.
        With no word for the name outside Object and main, refused above, an

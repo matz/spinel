@@ -6338,6 +6338,7 @@ static int vwa_runtime_arg(const NodeTable *nt, int x) {
    or a constant (desugar_visibility_names), a call with a block of its own (`.select { }`) too */
 static int vwa_runtime_splat_arg(const NodeTable *nt, int x) {
   NodeKind k = nt_kind(nt, x);
+  if (k == NK_NilNode) return 0;   /* *nil supplies no names */
   if (k == NK_CallNode && nt_ref(nt, x, "block") >= 0) {
     const char *cn = nt_str(nt, x, "name");
     return cn && !(is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn) ||
@@ -6672,7 +6673,7 @@ static int vwa_word_runs(const NodeTable *nt, const VwaAt *at, int st) {
   return runs;
 }
 /* Has the program a method of its own named as word w (vn_taken)? */
-static int vwa_taken(const NodeTable *nt, const char *w, int *taken) {
+int vwa_taken(const NodeTable *nt, const char *w, int *taken) {
   if (*taken < 0) *taken = vn_taken(nt, nt->count);
   int bit = sp_streq(w, "private") ? 0 : sp_streq(w, "protected") ? 1 : sp_streq(w, "public") ? 2 : sp_streq(w, "private_class_method") ? 4 : 5;
   return *taken >> bit & 1;

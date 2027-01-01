@@ -5419,6 +5419,61 @@ static int widen_named_array_params(Compiler *c, TyRef slot) {
   return changed;
 }
 
+/* The parameters, a keyword one too, that class `cls` gives `inm` by a multiple assignment (`@c, @n = h, 1`) or, a
+   Struct's member, by the `super` of its own initialize (`super(h)`): whether there is one, and with `apply` each
+   widened as `@c = h`'s is. */
+static int masgn_target_value(Compiler *c, int t, int *rhs, int *at, int *mwp);
+static int struct_member_set_by_super(Compiler *c, int cls, int iv);
+static int struct_super_member_each(Compiler *c, int cls, int iv, int (*each)(Compiler *, Scope *, int, void *), void *ud);
+static int widen_param_hash(Compiler *c, Scope *asc, LocalVar *al, const char *an);
+static int want_poly_hash(Compiler *c, int v);
+/* The parameter that a bare `super` in the initialize of Struct or Data class cls hands member iv as it was passed
+   (struct_zsuper_param), NULL for none; *ms its method. */
+static const char *struct_bare_super_param(Compiler *c, int cls, int iv, Scope **ms) {
+  const NodeTable *nt = c->nt;
+  const ClassInfo *ci = &c->classes[cls];
+  int mi = ci->is_struct && iv >= 0 && iv < ci->nmembers ? cplan_hook_target(c, -1, cls, "initialize", NULL) : -1;
+  if (mi < 0) return NULL;
+  Scope *s = &c->scopes[mi];
+  int bare = 0, rest;
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, su) bare |= comp_scope_of(c, su) == s;
+  if (!bare || s->class_id < 0 || !c->classes[s->class_id].is_struct) return NULL;
+  int p = struct_zsuper_param(c, s, iv, ci->ivars[iv] + 1, &rest);
+  if (p < 0 || rest >= 0 || comp_lvw_first_valued(c, mi, s->pnames[p]) >= 0) return NULL;
+  *ms = s;
+  return s->pnames[p];
+}
+typedef struct { int apply, any; } HashParamWalk;
+static int hash_param_value(Compiler *c, Scope *ws, int v, void *ud) {
+  HashParamWalk *x = ud;
+  int lit = nt_kind(c->nt, v) == NK_HashNode;
+  if (!lit && unassigned_param_or_kwarg_read(c, ws, v) < 0) return 0;
+  x->any = 1;
+  if (x->apply && lit) want_poly_hash(c, v);
+  else if (x->apply) widen_arg_hash(c, v);
+  return 0;
+}
+static int ivar_other_param_values(Compiler *c, int cls, const char *inm, int apply) {
+  const NodeTable *nt = c->nt;
+  HashParamWalk x = { apply, 0 };
+  NT_FOREACH_KIND(nt, NK_InstanceVariableTargetNode, t) {
+    if (!nt_str_is(nt, t, "name", inm)) continue;
+    Scope *ws = comp_scope_of(c, t);
+    if (!ws || ws->class_id != cls) continue;
+    int rhs, at, mw, v = masgn_target_value(c, t, &rhs, &at, &mw);
+    if (v >= 0) hash_param_value(c, ws, v, &x);
+  }
+  int iv = comp_ivar_index(&c->classes[cls], inm);
+  if (iv >= 0 && struct_member_set_by_super(c, cls, iv)) struct_super_member_each(c, cls, iv, hash_param_value, &x);
+  Scope *ms = NULL;
+  const char *pn = iv >= 0 ? struct_bare_super_param(c, cls, iv, &ms) : NULL;
+  LocalVar *lv = pn ? scope_local(ms, pn) : NULL;
+  if (lv && ty_is_hash(lv->type)) {
+    x.any = 1;
+    if (apply && lv->type != TY_POLY_POLY_HASH) widen_param_hash(c, ms, lv, pn);
+  }
+  return x.any;
+}
 /* 1 when class `cls` assigns `inm` one of its methods' own parameters
    (`@c = h`): the ivar holds the caller's hash. */
 static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
@@ -5429,9 +5484,9 @@ static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls,
     if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode) continue;
     Scope *ws = comp_scope_of(c, wi);
     if (!ws || ws->class_id != cls) continue;
-    if (unassigned_param_read(c, ws, nt_ref(nt, wi, "value")) >= 0) return 1;
+    if (unassigned_param_or_kwarg_read(c, ws, nt_ref(nt, wi, "value")) >= 0) return 1;
   }
-  return 0;
+  return ivar_other_param_values(c, cls, inm, 0);
 }
 
 /* Marks every hash literal class `cls` assigns to `inm` (`@c = {}`,
@@ -5450,13 +5505,14 @@ static void widen_ivar_hash_literals(Compiler *c, const IvarWriteIndex *ivw, int
     int wv = nt_ref(nt, wi, "value");
     if (wv >= 0 && wv < c->node_cap && nt_kind(nt, wv) == NK_HashNode)
       comp_set_hash_want(c, wv, TY_POLY_POLY_HASH);
-    else if (unassigned_param_read(c, ws, wv) >= 0)
+    else if (unassigned_param_or_kwarg_read(c, ws, wv) >= 0)
       widen_arg_hash(c, wv);
     /* the hash a user method answers (`@c = Store.str_hash`): built as the
        same variant, as an argument's is */
     else if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode)
       widen_returned_hashes(c, wv);
   }
+  ivar_other_param_values(c, cls, inm, 1);
 }
 
 /* The empty hash literals class `cls` assigns to `inm` take the variant the
@@ -10413,10 +10469,15 @@ static int iwcu_fold_slot(Compiler *c, const NodeTable *nt, IvarWriteIndex *ivw_
     }
     if (held) lv_set_type(slot_lv, before);
   }
-  if (watch_nm && !st->is_push && !st->is_splice && ty_is_hash(before) && before != TY_POLY_POLY_HASH &&
+  /* (a member that the `super` of its class's own initialize sets: this store typed it ahead of that value) */
+  int early = watch_nm && !st->is_push && !st->is_splice && before == TY_UNKNOWN && ty_is_hash(ty_ref_get(slot)) &&
+              ty_hash_key(ty_ref_get(slot)) != TY_SYMBOL &&
+              struct_member_set_by_super(c, watch_cls, comp_ivar_index(&c->classes[watch_cls], watch_nm)) &&
+              ivar_has_param_write(c, ivw_ix, watch_cls, watch_nm);
+  if (early || (watch_nm && !st->is_push && !st->is_splice && ty_is_hash(before) && before != TY_POLY_POLY_HASH &&
       ((!fits && st->kt != TY_UNKNOWN && vt != TY_UNKNOWN) ||
        (ty_is_hash(ty_ref_get(slot)) && ty_hash_key(ty_ref_get(slot)) != ty_hash_key(before)) ||
-       (ty_ref_get(slot) != before && ivar_has_param_write(c, ivw_ix, watch_cls, watch_nm)))) {
+       (ty_ref_get(slot) != before && ivar_has_param_write(c, ivw_ix, watch_cls, watch_nm))))) {
     ty_ref_set(slot, TY_POLY_POLY_HASH);
     widen_ivar_hash_literals(c, ivw_ix, watch_cls, watch_nm);
     return 1;
@@ -15727,6 +15788,20 @@ static int widen_hash_sources(Compiler *c, int v) {
    of it can be followed (widen_hash_sources); a parameter widens as the
    callee's did, for its own callers. Returns 1 on a change. */
 static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
+/* ...for the parameter `an` of method asc */
+static int widen_param_hash(Compiler *c, Scope *asc, LocalVar *al, const char *an) {
+  const NodeTable *nt = c->nt;
+  if (al->rbs_seeded) return 0;
+  lv_set_type(al, TY_POLY_POLY_HASH); al->push_widened = 1;
+  /* its default builds the hash here: built as the same variant */
+  for (int pi = 0; pi < asc->nparams; pi++) {
+    if (!asc->pnames[pi] || !sp_streq(asc->pnames[pi], an) || asc->pdefault[pi] < 0) continue;
+    int dv = asc->pdefault[pi];
+    if (nt_kind(nt, dv) == NK_HashNode) want_poly_hash(c, dv);
+    else widen_returned_hashes(c, dv);
+  }
+  return 1;
+}
 static int widen_arg_hash(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   arg = value_node_or_self(nt, arg);   /* `(a; {k: 1})` is the literal */
@@ -15749,18 +15824,7 @@ static int widen_arg_hash(Compiler *c, int arg) {
       return widen_iter_param_hashes(c, asc, an, TY_POLY, TY_POLY, 0) |
              widen_block_param_hash_args(c, asc, an, TY_POLY, TY_POLY, 0);
     }
-    if (al->is_param) {
-      if (al->rbs_seeded) return 0;
-      lv_set_type(al, TY_POLY_POLY_HASH); al->push_widened = 1;
-      /* its default builds the hash here: built as the same variant */
-      for (int pi = 0; pi < asc->nparams; pi++) {
-        if (!asc->pnames[pi] || !sp_streq(asc->pnames[pi], an) || asc->pdefault[pi] < 0) continue;
-        int dv = asc->pdefault[pi];
-        if (nt_kind(nt, dv) == NK_HashNode) want_poly_hash(c, dv);
-        else widen_returned_hashes(c, dv);
-      }
-      return 1;
-    }
+    if (al->is_param) return widen_param_hash(c, asc, al, an);
     return widen_hash_sources(c, arg);
   }
   if (ak == NK_InstanceVariableReadNode || ak == NK_GlobalVariableReadNode ||
@@ -31320,6 +31384,43 @@ static int box_nil_method_params(Compiler *c) {
   return changed;
 }
 
+/* A parameter that the host of --ext-class gives a value of any kind, where the thunk has no conversion that keeps the
+   value (a Symbol, a class, a Range, ...) or has one that loses it (true and false, by truthiness), is boxed: the calls
+   of the program say nothing of what the host passes. So is a String or a number of a method in a class under a builtin
+   container (`any`: `def [](key) = super(key.to_s)`), which takes the keys the builtin's takes. A declared type stays,
+   and the thunk checks it. */
+static int box_ext_host_param(LocalVar *lv, int direct, int any) {
+  if (!lv || lv->rbs_seeded || lv->is_block_param || ty_is_untyped(lv->type) || ty_is_nil_or_void(lv->type)) return 0;
+  if (any && (lv->type == TY_STRING || ty_is_int_or_float(lv->type))) return lv_widen(lv, TY_POLY);
+  if (lv->type != TY_BOOL && (direct || ext_param_ty_checked(lv->type))) return 0;
+  return lv_widen(lv, TY_POLY);
+}
+static int box_ext_host_params(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  if (!g_ext_classes || !*g_ext_classes) return 0;
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *m = &c->scopes[si];
+    if (!m->is_ext_method || !m->name) continue;
+    if (!ext_fwd_orig(m->name, NULL, NULL, NULL)) {
+      for (int i = 0; i < m->nparams; i++)
+        if (i != m->rest_idx && i != m->kwrest_idx) changed |= box_ext_host_param(scope_local(m, m->pnames[i]), 1, 0);
+      continue;
+    }
+    int any = m->class_id >= 0 && c->classes[m->class_id].ary_root > 0;
+    for (int i = 0; i < m->nparams; i++) changed |= box_ext_host_param(ext_fwd_param_of(c, m->class_id, si, i), 0, any);
+    int os = ext_fwd_kw(m->name) ? ext_fwd_callee(c, m->class_id, si, NULL) : -1, n = 0;
+    int def = os >= 0 ? c->scopes[os].def_node : -1;
+    int ps = def >= 0 && nt_kind(nt, def) == NK_DefNode ? nt_ref(nt, def, "parameters") : -1;
+    const int *keys = ps >= 0 ? nt_arr(nt, ps, "keywords", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      const char *kn = nt_str(nt, keys[i], "name");
+      if (kn) changed |= box_ext_host_param(scope_local(&c->scopes[os], kn), 0, any);
+    }
+  }
+  return changed;
+}
+
 /* A store through a boxed parameter of an element its Array may not hold widens the callers' Arrays where they are
    bound. The Arrays the method itself writes to the parameter (`def f(r = nil); r = [1]; r << "s"`), and its
    default's, take the store as well. */
@@ -31383,6 +31484,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   changed |= widen_stream_writer_params(c);
   changed |= struct_with_super_types_members(c);
   changed |= box_nil_method_params(c);
+  changed |= box_ext_host_params(c);
   int nids;
   const int *ids = ipt_sites(nt, &nids);
   MtabMark mt_pass = mtab_mark(c);

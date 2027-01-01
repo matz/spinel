@@ -5938,7 +5938,7 @@ static int emit_cvar_computed(Compiler *c, int id, Buf *b, int recv, int get, in
 }
 
 /* class-variable reflection (class_variable_get, _set, _defined?) with a
-   literal static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {name on a constant class receiver: resolve to the cvar's C
+   literal @@name on a constant class receiver: resolve to the cvar's C
    global (#2694). 1 when emitted. */
 static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name,
                                 int recv, int argc, const int *argv) {
@@ -5985,7 +5985,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(b, ")), %s)", raise_tail_value(rt));
     return 1;
   }
-  /* a name written out that is no class variable name (`:"static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {x-y"`, `:x`):
+  /* a name written out that is no class variable name (`:"@@x-y"`, `:x`):
      CRuby's NameError when the call runs, its receiver the class and its
      name the text, valued as the call's dead tail (the name's C identifier
      would not even compile), the value argument evaluated first */

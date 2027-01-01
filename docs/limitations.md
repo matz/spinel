@@ -2746,13 +2746,12 @@ warning. The glob must be a literal with one `*`, in its last part;
 any other raises NotImplementedError when the call runs. The same holds for
 `Gem.find_latest_files`.
 
-#### Flip-flop operator
+#### Integer literal as an end of a flip-flop
 
-CRuby supports the flip-flop operator (a `Range` used as a condition, toggled
-between its two endpoints): `puts i if (i == 3)..(i == 5)`. This is a rarely used
-feature with surprising hidden per-site state, and Spinel does not support it; a
-program using it fails to compile rather than running with wrong behavior. Use an
-explicit boolean state variable instead.
+A range as a condition works as in CRuby (`puts i if (i == 3)..(i == 5)`). With
+an Integer literal as an end (`puts line if 2..4`), CRuby compares it with `$.`,
+the number of the last line read. Spinel refuses that form when the program
+compiles; compare a counter of your own instead (`(n == 2)..(n == 4)`).
 
 #### No `US-ASCII`
 

@@ -42089,6 +42089,41 @@ static int an_checked_singleton_yielder(Compiler *c, const Scope *s) {
          !c->classes[s->class_id].is_value_type &&
          ((s->def_node >= 0 && nt_int(c->nt, s->def_node, "sg_guarded", 0)) || sg_override_parent(c, s) || an_enum_stream_behind(c, s) >= 0);
 }
+/* Is node n, a value method mi answers, its own call on self or an object of its class (`right&.each(&b)`), or nil? */
+static int an_answers_own_call(Compiler *c, int mi, int n) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  int cnt = 0;
+  if (k == NK_NilNode) return 1;
+  if (k == NK_ParenthesesNode) return an_answers_own_call(c, mi, nt_ref(nt, n, "body"));
+  if (k == NK_StatementsNode) {
+    const int *b = nt_arr(nt, n, "body", &cnt);
+    return cnt == 0 || an_answers_own_call(c, mi, b[cnt - 1]);
+  }
+  if (k == NK_ElseNode) return an_answers_own_call(c, mi, nt_ref(nt, n, "statements"));
+  if (k == NK_IfNode || k == NK_UnlessNode)
+    return an_answers_own_call(c, mi, nt_ref(nt, n, "statements")) &&
+           an_answers_own_call(c, mi, nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause"));
+  if (k != NK_CallNode || !sp_streq(nt_str(nt, n, "name"), m->name) || m->class_id < 0 || m->is_cmethod) return 0;
+  int recv = nt_ref(nt, n, "receiver");
+  return recv < 0 || nt_kind(nt, recv) == NK_SelfNode || infer_type(c, recv) == ty_object(m->class_id);
+}
+/* Does method mi, the one definition of its name in its class, call that name on another object of the class
+   (`left&.each(&b)` in each)? */
+static int an_calls_own_name_on_object(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  if (!m->name || m->class_id < 0 || m->is_cmethod || m->entry != ENTRY_NONE) return 0;
+  for (int s = an_scopes_named_first(c, m->name); s >= 0; s = an_scopes_named_next(c, m->name, s))
+    if (s != mi && c->scopes[s].class_id == m->class_id && !c->scopes[s].is_cmethod) return 0;
+  for (int id = an_calls_named_first(c, m->name); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || comp_scope_of(c, id) != m) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && infer_type(c, recv) == ty_object(m->class_id)) return 1;
+  }
+  return 0;
+}
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads
    have settled (an_phase_method_backstops can still widen a receiver to
@@ -42109,6 +42144,13 @@ static int an_lower_yielders(Compiler *c) {
   for (int id = an_calls_named_first(c, "block_given?"); id >= 0; id = an_calls_named_next(id)) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
     if (si >= 1 && si < ns && !cand[si] && an_reads_implicit_block(nt, id)) cand[si] = 1;
+  }
+  /* A method that only calls its declared `&b`, or hands it on, was judged by scope_calls_itself before the types were
+     known: `left&.each(&b)` in each, whose receiver is an object of the class itself, is told only now. */
+  for (int mi = 1; mi < ns; mi++) {
+    const Scope *m = &c->scopes[mi];
+    if (!cand[mi] && m->yields && !m->is_proc_form && m->blk_param && m->blk_param[0] &&
+        an_calls_own_name_on_object(c, mi) && scope_calls_itself(c, mi)) cand[mi] = 1;
   }
   for (int mi = 1; mi < ns; mi++) {
     Scope *m = &c->scopes[mi];
@@ -42233,6 +42275,12 @@ static int an_lower_yielders(Compiler *c) {
       /* the TY_INT of a return nothing typed yet is a slot to declare, not
          a value: the body's, once typed, replaces it (analyze_pass) */
       if (placeholder) m->lowered_ret_open = 2;
+      /* (and one whose value is its own call's, `right&.each(&b)` at the end of each, answers nil: read back from the
+         slot, the call typed the method Integer) */
+      if (placeholder && !scope_has_return(c, mi) && an_answers_own_call(c, mi, m->body)) {
+        scope_set_ret(m, TY_NIL);
+        m->lowered_ret_open = 1;
+      }
     }
     /* A return not typed yet when the method was lowered follows the body
        after (analyze_pass): a value typed only in the backstop rounds (an
@@ -42389,9 +42437,9 @@ static void an_phase_procs(Compiler *c) {
      parameter -- the declared &block name when the def has one, else a
      synthetic __yblk__ -- so the method is emitted (yields=0) and each
      `yield` in its body calls sp_proc_call(<blk>, ...). A declared &block
-     that only does blk.call/&blk-forward never reaches here (the
-     blk_param pass above already kept it yields=0 when self-recursive);
-     this loop covers bodies with literal `yield`s (an_lower_yielders). */
+     that only does blk.call/&blk-forward reaches here where the type of
+     the receiver was not known to the blk_param pass above, which kept it
+     yields=0 otherwise (an_lower_yielders). */
   AN_STEP_V("an_lower_yielders", an_lower_yielders(c));
   an_unsplice_captured_block_params(c);
 

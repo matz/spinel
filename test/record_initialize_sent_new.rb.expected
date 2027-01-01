@@ -1,0 +1,46 @@
+1: #<data D a=1>
+2: #<data D a=1>
+3: #<data D a=1>
+4: ArgumentError: wrong number of arguments (given 1, expected 0)
+5: ArgumentError: missing keyword: :a
+6: ArgumentError: unknown keyword: :b
+7: ArgumentError: unknown keyword: :b
+8: ArgumentError: wrong number of arguments (given 2, expected 0)
+9: #<data D a=5>
+10: #<data D a=5>
+11: #<data M a=1, b=2>
+12: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+13: ArgumentError: missing keyword: :b
+14: #<data M a=1, b=2>
+15: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+16: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+17: ArgumentError: missing keyword: :b
+18: ArgumentError: missing keywords: :a, :b
+19: ArgumentError: wrong number of arguments (given 3, expected 0)
+110: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+M 2: #<data M a=3, b=4>
+M splat: #<data M a=5, b=6>
+M 3: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+Base 2: #<data Base l=3, r=4>
+Base splat: #<data Base l=5, r=6>
+Base 3: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+S 2: #<struct S x=3, y=4>
+S splat: #<struct S x=5, y=6>
+S 3: ArgumentError: struct size differs
+Plain 2: plain 3 4
+Plain splat: plain 5 6
+Plain 3: ArgumentError: wrong number of arguments (given 3, expected 2)
+M kw: #<data M a=3, b=4>
+M 1: ArgumentError: missing keyword: :b
+M []: #<data M a=3, b=4>
+M h: ArgumentError: missing keywords: :a, :b
+Base kw: ArgumentError: missing keywords: :l, :r
+Base 1: ArgumentError: missing keyword: :r
+Base []: #<data Base l=3, r=4>
+Base h: #<data Base l=1, r=2>
+[#<data M a=1, b=2>, #<data M a=3, b=4>]
+with: #<data M a=1, b=5>
+sub: 3
+mk: #<data M a=1, b=2>
+mk3: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+m: [#<data M a=1, b=2>]

@@ -9905,13 +9905,18 @@ static int new_hook_meets_none(Compiler *c, int id, int ci, const char *name) {
   if (framed) elab_plan_leave(c);
   return none;
 }
+/* Is method mi the initialize desugar_record_sent_initialize gives a record class for the program's own calls of it? A
+   construction does not run it: `new` fills the members itself. */
+static int init_for_sends(const Compiler *c, int mi) {
+  return mi >= 0 && c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "sent_init", 0);
+}
 /* (the initialize class ci's chain holds in the tables, which a caller
    asks once per class, not once per construction) */
 static int new_init_method(Compiler *c, int ci) {
   mtab_enter(c);
   int mi = comp_method_in_chain(c, ci, "initialize", NULL);
   mtab_leave(c);
-  return mi;
+  return init_for_sends(c, mi) ? -1 : mi;
 }
 /* (mi: new_init_method of ci) */
 static int new_init_entry_none_ar(Compiler *c, int id, int ci, int mi, int ctor_ar, int *par) {
@@ -9977,6 +9982,10 @@ static int cplan_hook_target_ctor(Compiler *c, int id, int ci, const char *name,
      the constructor's: the entry of the count its parameters take, where
      they are required alone) */
   int is_init = is_initialize_name(name);
+  if (is_init && init_for_sends(c, tm)) {
+    *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
+    return -1;
+  }
   if (tm >= 0 && is_init && ver_has_init_entry(c, ci)) {
     if (ctor_ar == -3) ctor_ar = ver_ctor_count(c, id);
     int nw = ctor_ar != -2;
@@ -10507,7 +10516,7 @@ static int new_inits_list(Compiler *c, int ci, int *out, int *whole, int *none) 
   int above = own >= 0 && c->classes[own].parent >= 0 && comp_method_in_chain(c, c->classes[own].parent, "initialize", NULL) >= 0;
   mtab_leave(c);
   *whole = *none = 1;
-  if (tm < 0) return 0;
+  if (tm < 0 || init_for_sends(c, tm)) return 0;
   out[n++] = tm;
   int base = ci;
   if (own != ci) {
@@ -35222,6 +35231,15 @@ int cplan_nil(Compiler *c, int id) {
      including a subclass whose #message invokes #to_s implicitly. */
   int exc_text = is_exception_message(nm) &&
     (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt))));
+  /* An optional number is normally checked when its value is read.
+     That read can precede the arguments or follow an arity error. Give
+     calls with arguments the same head as a nullable pointer, leaving
+     methods nil answers to their own dispatch. */
+  if (ty_is_int_or_float(rt) && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+      nt_ref(nt, id, "arguments") >= 0 && !view_nil_tested(c, r) &&
+      repr_opt_producer(c, r) && !is_nil_method(nm) &&
+      cplan_nil_lookup(c, id, nm).mi < 0 && !cplan_send_kernel_nil(c, id))
+    return CN_RAISE;
   if (!(cplan_nil_family(rt) || exc_text) || comp_ntype(c, r) != rt) return CN_NONE;
   Repr rr = repr_of(c, r);
   if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, r)) return CN_NONE;

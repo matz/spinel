@@ -26251,7 +26251,7 @@ static int splat_builtin_arity(const char *name) {
     { "key?", 1 }, { "has_key?", 1 }, { "include?", 1 }, { "member?", 1 },
     { "value?", 1 }, { "has_value?", 1 }, { "index", 1 }, { "rindex", 1 },
     { "count", 1 }, { "split", 1 }, { "join", 1 },
-    { "start_with?", 1 }, { "end_with?", 1 }, { "tr", 2 }, { "tr_s", 2 },
+    { "start_with?", 1 }, { "end_with?", 1 }, { "tr", 2 }, { "tr_s", 2 }, { "strftime", 1 },
     /* the counts take none (splat_builtin_range) */
     { "size", 0 }, { "length", 0 }, { "empty?", 0 },
     { NULL, 0 }
@@ -29378,6 +29378,13 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     }
     if (keep_splat && n < 0) continue;
     int n_static = n >= 0;
+    /* (a send's arm of a builtin's name that a method of the program's takes keywords under: an empty `**` is parted
+       first, which each count's call would pass as one more positional) */
+    int sbase = nt->count;
+    if (n < 0 && sp_at == argc - 2 && spl_part_empty_keywords(c, id)) {
+      expand_static_splat_args(c, sbase, nt->count);
+      continue;
+    }
     if (n < 0 && splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL)) continue;
     if (n < 0 && nt_int(nt, id, "spl_typed_wait", 0) == 2) continue;   /* (split by the receiver's class once it is typed) */
     if (n < 0 && quant_splat_block_split(c, id, argv, argc, ex)) continue;
@@ -29765,11 +29772,12 @@ void split_kwsplat_calls(Compiler *c, int from) {
        branch has the elements CRuby read. Where its length is known the
        splat becomes that many positionals, and a `**` operand left on was
        one more: `h.__send__(:[]=, *a, **kw)` stored into a slice) */
-    int nspl0 = 0, lvar_splat = 1;
+    int nspl0 = 0, lvar_splat = 1, own_rest = 0;
     for (int i = 0; i < n - 1; i++)
       if (nt_kind(nt, args[i]) == NK_SplatNode) {
         nspl0++;
         int x = nt_ref(nt, args[i], "expression");
+        own_rest |= kwsplit_own_param(nt, par, n0, args[i], x, "rest", NK_RestParameterNode);
         if (x < 0 ? !kwsplit_own_param(nt, par, n0, args[i], x, "rest", NK_RestParameterNode) : nt_kind(nt, x) != NK_LocalVariableReadNode)
           lvar_splat = 0;
       }
@@ -29814,12 +29822,15 @@ void split_kwsplat_calls(Compiler *c, int from) {
         ok &= nt_kind(nt, bk) == NK_BlockArgumentNode &&
               kwsplit_own_param(nt, par, n0, bk, nt_ref(nt, bk, "expression"), "block", NK_BlockParameterNode);
     }
-    /* (any other list of a name the splat dispatch reads to a builtin's count (splat_builtin_arity): held as `[*a]`
-       ahead of the hash, so both branches dispatch on its length. The splat is the last positional, as CRuby reads
-       one after the positionals that follow it.) */
+    /* (any other list of a name the splat dispatch reads to a builtin's count (splat_builtin_arity), or of a local's of
+       any other name a builtin has: held as `[*a]` ahead of the hash, so both branches dispatch on its length. The
+       splat is the last positional, as CRuby reads one after the positionals that follow it. The method's own rest is
+       left to the splat dispatch, which parts the method's own `**` after it: spl_forward_optional_keywords) */
+    int lx = n > 1 && nt_kind(nt, args[n - 2]) == NK_SplatNode ? nt_ref(nt, args[n - 2], "expression") : -1;
     int hold_list = !ok && own_splat && nspl0 == 1 && from == 0 && nt_kind(nt, args[n - 2]) == NK_SplatNode &&
                     nt_ref(nt, args[n - 2], "expression") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
-                    anh_has(&kwrest, cnm) && splat_builtin_arity(cnm) >= 0;
+                    ((anh_has(&kwrest, cnm) && splat_builtin_arity(cnm) >= 0) ||
+                     (!own_rest && nt_kind(nt, lx) == NK_LocalVariableReadNode && builtin_name_answered_any(cnm)));
     if (hold_list) ok = 1;
     int ne = 0, el[16], dyn[16], ndyn = 0, full = 0, pairs = 0, splats = 0;
     const int *ev = nt_arr(nt, kh, "elements", &ne);
@@ -37671,6 +37682,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_class_reopen(c);               /* class Class / Class.class_eval -> a module */
   AN_STEP_V("desugar_inline_struct_blocks", desugar_inline_struct_blocks(c));      /* Struct.new(:x) { .. } -> (__spinel_struct_1 = Struct.new(:x) { .. }) */
   AN_STEP_V("desugar_record_to_h_super", desugar_record_to_h_super(c));            /* forward a record's to_h block through super */
+  AN_STEP_V("desugar_record_sent_initialize", desugar_record_sent_initialize(c));  /* M = Data.define(:a), sent :initialize -> its block defs one */
   lower_run(c, &lc, LW_BUILDER_BLOCK_PARAM);        /* ...whose block's |k| is the class too, now that a write holds it */
   AN_STEP_V("desugar_hook_param_defs", desugar_hook_param_defs(c));   /* def base.m in def self.included(base) -> base.extend of a module of them */
   lower_run(c, &lc, LW_BODY_SINGLETON_CLASS_META);   /* Foo.singleton_class.attr_accessor :a -> class << Foo; attr_accessor :a; end */
@@ -45081,17 +45093,18 @@ static void vt_freeze_marks(Compiler *c, int id) {
       }
 }
 /* A Data instance is frozen once Data#initialize has run: a method that writes an instance variable of one then
-   raises FrozenError, so its class takes the write guard */
+   raises FrozenError, so its class takes the write guard. So does the super of an initialize that may be called again */
 static void vt_data_write_marks(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
-  if (!nt_is_ivar_assign_kind(k) && !(k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "instance_variable_set"))) return;
+  int super = nt_is_super_kind(k);
+  if (!super && !nt_is_ivar_assign_kind(k) && !(k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "instance_variable_set"))) return;
   Scope *s = comp_scope_of(c, id);
   if (!s || s->class_id < 0 || s->is_cmethod) return;
   int data = 0;
   for (int a = s->class_id, d = 0; a >= 0 && a < c->nclasses && d < 64 && !data; a = c->classes[a].parent, d++)
     data = c->classes[a].is_data;
-  if (!data) return;
+  if (!data || (super && (!is_initialize_name(s->name) || !program_calls_initialize(nt)))) return;
   for (int q = 0; q < c->nclasses; q++)
     if (q == s->class_id || is_descendant(c, q, s->class_id)) {
       c->classes[q].is_value_type = 0;

@@ -3913,7 +3913,47 @@ static void spl_forward_optional_keywords(Compiler *c, int id, TyKind rt, const 
   nt_node_set_int(nt, id, "spl_kw_kept", 1);
   elab_swap_nodes(c, id, full);
   elab_swap_nodes(c, id, branch);
+  /* (an arm of a runtime-name send is found by its dyn_name: a branch without it had the send add the arm again each
+     round, up to the cap) */
+  const char *below = nt_str(nt, full, "dyn_arm_below");
+  if (nt_str(nt, full, "dyn_name")) {
+    nt_node_set_int(nt, id, "dyn_arm", nt_int(nt, full, "dyn_arm", 0));
+    nt_node_set_str(nt, id, "dyn_name", nt_str(nt, full, "dyn_name"));
+    if (nt_int(nt, full, "dyn_fwd", 0)) nt_node_set_int(nt, id, "dyn_fwd", nt_int(nt, full, "dyn_fwd", 0));
+    if (below) nt_node_set_str(nt, id, "dyn_arm_below", below);
+  }
   comp_stamp_nodes_from(c, base, id);
+}
+/* A dynamic send's arm `t.m(*args, **kw)` of a builtin's name that takes no keywords, kw a local that may be empty:
+   parted on it, the arm's marks on the branch (the send finds it by them). 1 when made. */
+int spl_part_empty_keywords(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name"), *dyn = nt_str(nt, id, "dyn_name");
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  const char *kwn = an >= 2 && dyn && nt_int(nt, id, "dyn_arm", 0) && nt_ref(nt, id, "receiver") >= 0 &&
+                    !nt_int(nt, id, "spl_kw_kept", 0) ? spl_kwsplat_local(nt, av[an - 1]) : NULL;
+  /* (one holding the list its send made for a method of no keywords takes that: dsend_kwless_fallback) */
+  if (!kwn || nt_str(nt, id, "dsend_kwless_args") || !builtin_name_answered_any(nm) || builtin_name_takes_keywords(nm)) return 0;
+  /* (the keywords are an instance method's of the program: its arm takes the call whole) */
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (!s->name || s->is_cmethod || !sp_streq(s->name, nm)) continue;
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
+    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+    if (s->kwrest_idx >= 0 || kn > 0 || (pn >= 0 && nt_ref(nt, pn, "keyword_rest") >= 0)) return 0;
+  }
+  char name[256], below[256];
+  const char *bl = nt_str(nt, id, "dyn_arm_below");
+  snprintf(name, sizeof name, "%s", dyn);
+  snprintf(below, sizeof below, "%s", bl ? bl : "");
+  int fwd = (int)nt_int(nt, id, "dyn_fwd", 0), arm = (int)nt_int(nt, id, "dyn_arm", 0);
+  spl_forward_optional_keywords(c, id, TY_UNKNOWN, kwn);
+  nt_node_set_int(nt, id, "dyn_arm", arm);
+  nt_node_set_str(nt, id, "dyn_name", name);
+  if (fwd) nt_node_set_int(nt, id, "dyn_fwd", fwd);
+  if (bl) nt_node_set_str(nt, id, "dyn_arm_below", below);
+  return 1;
 }
 /* The builtin class whose method `nm` is on an instance of class k, a
    subclass of Array, Hash or String; NULL for any other class */

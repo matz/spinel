@@ -11506,6 +11506,9 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed, LocalVar *lv_hint
     if (cur) IMEMO_DEP_SCOPE(cur->owner);
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN;
     newt = an_unify_value(c, ct, nt_ref(nt, id, "value"));
+    /* (nil or an empty container, `h = nil; h ||= []`: boxed, as nothing but nil in the slot ends up too, but in time
+       for the stores into it to be followed) */
+    if (newt == TY_NIL && !g_infer_optimistic && an_empty_container_kind(c, nt_ref(nt, id, "value"))) newt = TY_POLY;
   }
   /* A void value assigned in value position (`v = always_raising_method`)
      is nil-ish: type the slot poly so it is declarable. The RHS call is
@@ -19023,6 +19026,73 @@ static int struct_super_value_walk(Compiler *c, Scope *ms, int v, void *ud) { re
 static int struct_super_member_values(Compiler *c, int cls, int iv, AttrArgWalk *w) {
   return struct_super_member_each(c, cls, iv, struct_super_value_walk, w);
 }
+/* Each value the program gives ivar ivn of class cls, handed to `each` until one answers nonzero: by the ivar's own
+   writes in the class, an ancestor or a descendant, by an attribute writer's calls, and for a Struct's or a Data's
+   member by its `new` or the `super` of its own initialize. -1 stands for a member a `new` leaves out. What a splat,
+   a `**` or a computed name hides is not among them. */
+typedef struct { int (*each)(Compiler *, int, void *); void *ud; } GivenWalk;
+static int given_writer_call(Compiler *c, int call, void *ctx) {
+  GivenWalk *g = ctx;
+  int an; const int *av = nt_call_args(c->nt, call, &an);
+  if (nt_kind(c->nt, call) != NK_CallNode) return g->each(c, nt_ref(c->nt, call, "value"), g->ud);
+  return an > 0 && nt_kind(c->nt, av[an - 1]) != NK_SplatNode && g->each(c, av[an - 1], g->ud);
+}
+static int given_super_value(Compiler *c, Scope *ms, int v, void *ctx) {
+  (void)ms;
+  GivenWalk *g = ctx;
+  return g->each(c, v, g->ud);
+}
+static int given_member_new(Compiler *c, int cls, int iv, GivenWalk *g) {
+  const NodeTable *nt = c->nt;
+  const ClassInfo *ci = &c->classes[cls];
+  static const char *const ctor[] = { "new", "[]" };
+  for (int q = 0; q < 2; q++)
+  for (int id = an_calls_named_first(c, ctor[q]); id >= 0; id = an_calls_named_next(id)) {
+    int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    if (q == 1 && (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || const_node_class_index(c, r) != cls)) continue;
+    TyKind t = infer_type(c, id);
+    if (!ty_is_object(t) || ty_object_class(t) != cls) continue;
+    int an, kn = 0, v = -1, hidden = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    int kw = an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode && ci->kw_init != -1;
+    const int *ke = kw ? nt_arr(nt, av[0], "elements", &kn) : NULL;
+    for (int e = 0; e < kn; e++) {
+      int key = nt_kind(nt, ke[e]) == NK_AssocNode ? nt_ref(nt, ke[e], "key") : -1;
+      if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) hidden = 1;
+      else if (sp_streq(nt_str(nt, key, "value"), ci->ivars[iv] + 1)) v = nt_ref(nt, ke[e], "value");
+    }
+    for (int a = 0; a < an && !kw; a++) hidden |= nt_kind(nt, av[a]) == NK_SplatNode || nt_kind(nt, av[a]) == NK_BlockArgumentNode;
+    if (!kw && !hidden && ci->kw_init > 0 && an > 0) hidden = 1;   /* (its one positional holds the keywords) */
+    if (!kw && iv < an && !hidden) v = av[iv];
+    if ((v >= 0 || !hidden) && g->each(c, v, g->ud)) return 1;
+  }
+  return 0;
+}
+static int class_is_or_below(Compiler *c, int k, int above) {
+  while (k >= 0 && k != above) k = c->classes[k].parent;
+  return k >= 0;
+}
+int ivar_given_values(Compiler *c, int cls, const char *ivn, int (*each)(Compiler *, int, void *), void *ud) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind wk[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+                                 NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode };
+  GivenWalk g = { each, ud };
+  for (int q = 0; q < 4; q++)
+    NT_FOREACH_KIND(nt, wk[q], w) {
+      if (!nt_str_is(nt, w, "name", ivn)) continue;
+      Scope *ws = comp_scope_of(c, w);
+      if (!ws || ws->class_id < 0 || (!class_is_or_below(c, cls, ws->class_id) && !class_is_or_below(c, ws->class_id, cls))) continue;
+      int rhs, at, mw, v = wk[q] == NK_InstanceVariableTargetNode ? masgn_target_value(c, w, &rhs, &at, &mw) : nt_ref(nt, w, "value");
+      if (v == MTV_NIL) v = -1;
+      else if (v < 0) continue;
+      if (each(c, v, ud)) return 1;
+    }
+  if (attr_writer_calls(c, cls, ivn, given_writer_call, &g) > 0) return 1;
+  int iv = comp_ivar_index(&c->classes[cls], ivn);
+  if (!c->classes[cls].is_struct || iv < 0 || iv >= c->classes[cls].nmembers) return 0;
+  if (cplan_hook_target(c, -1, cls, "initialize", NULL) < 0) return given_member_new(c, cls, iv, &g);
+  return struct_super_member_each(c, cls, iv, given_super_value, &g);
+}
 /* The value write `w` leaves in an ivar's slot, walked (slot_value_walk),
    for every kind of write: the ivar's own (`@v = x`, `||=`, `&&=`, a
    multiple assignment's target, which takes its element of the right side,
@@ -21629,6 +21699,34 @@ int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int rest, i
   }
   free(hv);
   return ch;
+}
+/* Each Array whose elements an iterator hands block parameter `nm` of scope `sc`, one by one (`a.each { |nm| }`), given
+   to `fn` until it answers nonzero; not one whose element several parameters take apart. */
+int block_param_element_sources(Compiler *c, Scope *sc, const char *nm, int (*fn)(Compiler *, int, void *), void *ctx) {
+  const NodeTable *nt = c->nt;
+  int si = (int)(sc - c->scopes), n = 0, cap = 8, got = 0;
+  int *src = sp_xmalloc(sizeof(int) * (size_t)cap);
+  /* (copied out first: a walk fn starts may rebuild the index) */
+  for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
+    if (bp_ix.scope[e] != si || bp_ix.idx[e] != 0 || !sp_streq(bp_ix.name[e], nm)) continue;
+    int call = bp_ix.call[e], r = nt_ref(nt, call, "receiver");
+    const char *cn = nt_str(nt, call, "name");
+    char ibuf[64];
+    if (r < 0 && cn && pivs_enum_iter(cn, ibuf, sizeof ibuf)) {   /* (an iterator moved onto its copy) */
+      int an; const int *av = nt_call_args(nt, call, &an);
+      if (an >= 1) { r = av[0]; cn = ibuf; }
+    }
+    if (r < 0 || !cn || !ty_is_array(infer_type(c, r))) continue;
+    TyKind yt[2];
+    const IterRow *ir = iter_row(BOP_ANY_ARRAY, cn, -1, IRF_GAP_FWD);
+    int beside = is_with_index_alias(cn) || is_with_object_alias(cn), ny = ty_block_yield(TY_POLY_ARRAY, cn, yt, 2);
+    if (!beside && (ny != 1 || iter_gives_rows(cn) || (ir && ir->yield[0] == YS_INDEX) || block_param_name(c, nt_ref(nt, call, "block"), 1))) continue;
+    if (n == cap) src = sp_xrealloc(src, sizeof(int) * (size_t)(cap *= 2));
+    src[n++] = r;
+  }
+  for (int i = 0; i < n && !got; i++) got = fn(c, src[i], ctx);
+  free(src);
+  return got;
 }
 /* A splat delivers the elements of its operand, and destructuring may
    take those apart once more. Both Array and Hash bindings use this walk. */

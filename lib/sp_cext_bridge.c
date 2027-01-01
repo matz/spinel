@@ -400,7 +400,8 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
     const char *actual=o && o->cext_type ? o->cext_type->wrap_struct_name : type_word(value);
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",actual,type->wrap_struct_name);
 }
-void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
+void **sp_cext_data_slot(VALUE value) { return &data_object(value)->cext_data; }
+void *sp_cext_data_ptr(VALUE value) { return *sp_cext_data_slot(value); }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
 /* CRuby's float_out_of_range */
 static void float_out_of_range(double d,const char *type) {
@@ -2165,9 +2166,15 @@ static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const
 VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) {
     return dispatch(kw && argc > 0 ? 8 : 0, "new", klass, argc, argv, NULL);
 }
+/* The name of `id` as a dispatch key. A key ends at its first NUL, so a name
+   that holds one would reach the method of its first part: no stub has it. */
+static const char *dispatch_name(ID id, const char *error) {
+    const char *name = required_id_name(id);
+    if (strlen(name) != sp_str_byte_len(name)) sp_raise_cls(error, "C extension name contains a null byte");
+    return name;
+}
 VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
-    const char *name = rb_id2name(id);
-    if (!name) rb_raise(rb_eArgError, "unknown method ID");
+    const char *name = dispatch_name(id, "NoMethodError");
     /* Class.new in Init: the class the recorder declared for it */
     if (binding && argc <= 1 && receiver == rb_cClass && !strcmp(name, "new"))
         return rb_class_new(argc ? args[0] : rb_cObject);
@@ -2177,8 +2184,7 @@ VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NU
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
-    const char *name = rb_id2name(id);
-    if (!name) rb_raise(rb_eArgError, "unknown method ID");
+    const char *name = dispatch_name(id, "NoMethodError");
     sp_RbVal args = sp_cext_rbval(list);
     if (args.tag != SP_TAG_OBJ || args.cls_id >= 0 || rb_type(list) != T_ARRAY)
         rb_raise(rb_eTypeError, "expected an Array");
@@ -2252,7 +2258,7 @@ static VALUE constant_get(VALUE receiver, ID id, int inherit) {
         }
         if (slot >= 0) return binding->constants[slot];
     }
-    return dispatch(3, required_id_name(id), receiver, 0, NULL, NULL);
+    return dispatch(3, dispatch_name(id, "NameError"), receiver, 0, NULL, NULL);
 }
 VALUE rb_const_get(VALUE receiver, ID id) { return constant_get(receiver, id, 1); }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return constant_get(receiver, id, 0); }
@@ -2388,10 +2394,11 @@ VALUE rb_proc_new(rb_block_call_func_t fn, VALUE data) {
 }
 VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block_call_func_t fn, VALUE data) {
     if (!fn) return rb_funcallv(receiver, id, argc, argv);
+    const char *name = dispatch_name(id, "NoMethodError");
     sp_Proc *block = callback_proc(fn, data);
     SP_GC_ROOT(block);
     sp_RbVal tag = sp_box_obj(block->cap, SP_BUILTIN_OBJECT);
-    IterCall call = {receiver, required_id_name(id), argc, argv, block, tag, iteration};
+    IterCall call = {receiver, name, argc, argv, block, tag, iteration};
     IterCall *volatile outer = iteration;
     const int roots = sp_gc_nroots;
     jmp_buf frame;

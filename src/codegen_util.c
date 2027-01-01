@@ -1314,6 +1314,11 @@ void emit_yield_no_block_key(Compiler *c, int id, Buf *b) {
   if (args) buf_puts(b, "; })");
   buf_puts(b, ")");
 }
+/* What instance_exec (exec) and instance_eval and their kin raise with no block: an exec's LocalJumpError has its reason */
+void emit_no_block_raise(int exec, Buf *b) {
+  if (exec) buf_puts(b, "sp_exc_stage_key(sp_box_sym(sp_sym_intern(\"noreason\"))), sp_raise_cls(\"LocalJumpError\", \"no block given\")");
+  else buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1..3)\")");
+}
 /* A block of a method spliced with its caller's block leaves that block
    behind; a proc nested in this one inherits what its parent left. */
 int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs) {

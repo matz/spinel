@@ -1248,8 +1248,9 @@ emit:;
     buf_printf(g_pre, "sp_Proc *_t%d = %s; ", tp, pb.p);
     emit_root_rbval(g_pre, ts, sb.p ? sb.p : "sp_box_nil()", "\n");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
-               exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+    buf_printf(g_pre, "if (!_t%d) { ", tp);
+    emit_no_block_raise(exec, g_pre);
+    buf_puts(g_pre, "; }\n");
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (_t%d->ie_cls != -1 && _t%d->ie_cls != -3 && !(_t%d.tag == SP_TAG_OBJ && sp_class_le_ids(_t%d.cls_id, (int)_t%d->ie_cls - 1))) "
                "sp_raise_cls(\"NotImplementedError\", \"instance_eval of a proc spinel could not trace to the receiver's class\");\n",
@@ -1279,8 +1280,9 @@ emit:;
   buf_printf(g_pre, "sp_Proc *_t%d = %s; sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, pb.p,
              c->classes[rc].c_name, ts, sb.p, ts);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
-             exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+  buf_printf(g_pre, "if (!_t%d) { ", tp);
+  emit_no_block_raise(exec, g_pre);
+  buf_puts(g_pre, "; }\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d->ie_cls != -1 && _t%d->ie_cls != -3 && ", tp, tp);
   /* (the object's own class: a method a subclass inherits runs the block its caller made for the subclass;
@@ -1338,8 +1340,9 @@ int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b) {
   emit_indent(g_pre, g_indent);
   emit_root_ptr(g_pre, "sp_Proc", tp, pb.p, "\n");
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
-             exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+  buf_printf(g_pre, "if (!_t%d) { ", tp);
+  emit_no_block_raise(exec, g_pre);
+  buf_puts(g_pre, "; }\n");
   char ref[64];
   snprintf(ref, sizeof ref, "%s(_t%d, _t%d)", ie_bind_fn(nt, id), tp, tr);
   const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref;

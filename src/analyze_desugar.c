@@ -31071,6 +31071,8 @@ static int ast_kernel_raise(NodeTable *nt, int id, const char *cls, const char *
   nt_node_set_int(nt, er, "kernel_recv", 1);
   nt_mark_builtin_call(nt, er);
   nt_copy_loc(nt, er, id);
+  /* (no block was given: LocalJumpError#reason is :noreason, emit_op_kernel_raise) */
+  if (sp_streq(cls, "LocalJumpError")) nt_node_set_int(nt, er, "raise_noreason", 1);
   return er;
 }
 /* Call id becomes the parenthesized statements st, its nodes made from `at` on */

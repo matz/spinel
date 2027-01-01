@@ -51,3 +51,18 @@ p n&.instance_exec(&nil)
 
 # `defined?` of such a call runs nothing and names a method
 p defined?(n.instance_eval), defined?(g.instance_exec(1)), defined?(5.instance_eval(&nil))
+
+# the reason is the one a yield with no block has
+class Bare
+  def handed(*a, &b) = instance_exec(*a, &b)
+end
+def reason_of
+  yield
+rescue LocalJumpError => e
+  e.reason
+end
+p reason_of { Bare.new.handed(1) }
+p reason_of { Bare.new.instance_exec(1) }
+p reason_of { Bare.class_exec(2) }
+p reason_of { String.class_exec }
+p reason_of { catch(:a) }

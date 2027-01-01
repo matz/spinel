@@ -9399,11 +9399,11 @@ void emit_rest_from_splat_and_argv(int tmp, TyKind at, int from_idx,
   /* elements from the splatted array starting at from_idx */
   switch (at) {
   case TY_INT_ARRAY:
-    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_box_int(_t%d->data[_t%d->start+_si]));", tmp, from_idx, tmp, t, tmp, tmp); break;
+    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_IntArray_box_elem(_t%d, _si));", tmp, from_idx, tmp, t, tmp); break;
   case TY_STR_ARRAY:
     buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, %s_t%d->data[_si]));", tmp, from_idx, tmp, t, ONE_SA_BOXO, tmp); break;
   case TY_FLOAT_ARRAY:
-    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_box_float(_t%d->data[_si]));", tmp, from_idx, tmp, t, tmp); break;
+    buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, sp_FloatArray_box_elem(_t%d, _si));", tmp, from_idx, tmp, t, tmp); break;
   case TY_POLY_ARRAY:
     buf_printf(b, " if (_t%d) for (sp_int _si = %d; _si < _t%d->len; _si++) sp_PolyArray_push(_t%d, _t%d->data[_si]);", tmp, from_idx, tmp, t, tmp); break;
   default: break;
@@ -9420,7 +9420,7 @@ void emit_rest_from_splat_and_argv(int tmp, TyKind at, int from_idx,
       if (ar2.elem == TY_INT || ar2.elem == TY_POLY) emit_expr(c, inner2, &arr2);
       const char *ap2 = arr2.p ? arr2.p : "NULL";
       if (ar2.elem == TY_INT)
-        buf_printf(b, " { sp_IntArray *_sa = %s; for (sp_int _si = 0; _si < _sa->len; _si++) sp_PolyArray_push(_t%d, sp_box_int(_sa->data[_sa->start+_si])); }", ap2, t);
+        buf_printf(b, " { sp_IntArray *_sa = %s; for (sp_int _si = 0; _si < _sa->len; _si++) sp_PolyArray_push(_t%d, sp_IntArray_box_elem(_sa, _si)); }", ap2, t);
       else if (ar2.elem == TY_POLY)
         buf_printf(b, " { sp_PolyArray *_sa = %s; for (sp_int _si = 0; _si < _sa->len; _si++) sp_PolyArray_push(_t%d, _sa->data[_si]); }", ap2, t);
       /* a boxed operand is an array only at run time, and nil spreads to

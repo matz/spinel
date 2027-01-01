@@ -677,6 +677,7 @@ int lr_object_table(Compiler *c, int cls);
 int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth);
 int lr_word_gated(Compiler *c, const LrDef *d);
 int lr_ready(Compiler *c, LoadPoint p);
+int lr_jumps(const NodeTable *nt, int node);   /* may node leave the body it is in early (a return, a break, a throw)? */
 int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
 void lr_run_points(Compiler *c);
 int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);

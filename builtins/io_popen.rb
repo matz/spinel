@@ -76,6 +76,9 @@ class IO
       end
       opts = inner.merge(opts)
     end
+    # (a list never goes to a shell, one of a single name too: as [name, argv0]
+    # spawn runs the program of that name)
+    args[0] = [args[0], args[0]] if cmd.is_a?(Array) && args.size == 1 && !args[0].is_a?(Array)
     # the pipe is the command's stdin (or stdout, or both): an option for
     # that descriptor too is CRuby's ArgumentError, before anything is opened
     taken = both ? [0, 1] : [writes ? 0 : 1]

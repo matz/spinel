@@ -1151,10 +1151,9 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
   int len = (int)length;
   sp_RbVal elts[len ? len : 1];
   if (spread) {
-    sp_RbVal a = argv[0];
-    SP_GC_ROOT_RBVAL(a);
+    one = argv[0];   /* (rooted above: a root of this scope would take one of elts with it) */
     for (int i = 0; i < len; i++) {
-      elts[i] = sp_poly_arr_get(a, i);
+      elts[i] = sp_poly_arr_get(one, i);
       _sp_gc_root_push((void **)((uintptr_t)&elts[i] | (uintptr_t)1));
     }
     argc = len;
@@ -4494,14 +4493,7 @@ static sp_RbVal fx_range_make(sp_RbVal lo, sp_RbVal hi, int excl, int lit, const
     return sp_box_range(sp_range_new_o(first, last, excl));
   }
   if (lt == SP_TAG_INT && ht == SP_TAG_FLT) return sp_box_range(sp_range_new_fend(lo.v.i, hi.v.f, excl));
-  if (lnum && hnum) {
-    int om = (lt == SP_TAG_NIL ? SP_FRANGE_NO_BEGIN : lt == SP_TAG_INT ? SP_FRANGE_INT_BEGIN : 0) |
-             (ht == SP_TAG_NIL ? SP_FRANGE_NO_END : ht == SP_TAG_INT ? SP_FRANGE_INT_END : 0);
-    /* the runtime keeps an open side as an infinity */
-    sp_float a = lt == SP_TAG_FLT ? lo.v.f : lt == SP_TAG_INT ? (sp_float)lo.v.i : -HUGE_VAL;
-    sp_float b = ht == SP_TAG_FLT ? hi.v.f : ht == SP_TAG_INT ? (sp_float)hi.v.i : HUGE_VAL;
-    return sp_box_frange(sp_frange_new_o(a, b, excl, om));
-  }
+  if (lnum && hnum) return sp_box_frange(sp_frange_new_box(lo, hi, excl));
   int lsym = lt == SP_TAG_SYM, hsym = ht == SP_TAG_SYM;
   if ((lsym || lt == SP_TAG_NIL) && (hsym || ht == SP_TAG_NIL)) {
     sp_String *a = lsym ? sp_sym_name_handle((sp_sym)lo.v.i) : NULL;

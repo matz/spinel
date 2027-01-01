@@ -230,6 +230,8 @@ const char *sp_hash_key_from_str(const char *data) {
   size_t len = sp_str_byte_len(data);
   int bin = sp_str_is_binary(data);
   int ascii_name = sp_str_ascii_name(data);
+  int a7 = !len || sp_str_is_ascii7(data);
+  int valid_nonascii = sp_str_valid_nonascii(data);
   /* the source is read again after the copy allocates, so root it here:
      a caller may hold only the handle, whose payload another thread's
      growth can retire under the allocation's collection */
@@ -266,10 +268,11 @@ const char *sp_hash_key_from_str(const char *data) {
   sp_String *h = sp_hash_key_new(data, len);
   h->ascii_name = ascii_name;
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
+  if (a7) sp_fd_mark_ascii7(h);
+  else h->valid_nonascii = valid_nonascii;
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
       sp_str_is_binary(data) == bin && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_gen(sh) == gen1)) {
-    if (len == 0 || sp_str_is_ascii7(data)) sp_fd_mark_ascii7(h);
     if (sp_str_fd_hash_kept(h->data)) {
       uint64_t hv1 = sp_str_hash_word_load(sh);
       if (hv1 && memcmp(data, h->data, len) == 0 &&
@@ -306,15 +309,8 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(s))->next;
     if (o) return o;
   }
-  int bin = sp_str_is_binary(s);
   int frozen = sp_str_is_frozen_val(s);
-  int64_t len = (int64_t)sp_str_byte_len(s);
-  int a7 = (len == 0) || sp_str_is_ascii7(s);
-  int ascii_name = sp_str_ascii_name(s);
-  sp_String *r = sp_String_new_inline_len(s, len);
-  r->ascii_name = ascii_name;
-  if (bin) { r->binary = 1; sp_fd_publish(r); }
-  if (a7) sp_fd_mark_ascii7(r);
+  sp_String *r = sp_String_new_unfrozen(s);
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;
 }

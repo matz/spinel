@@ -10042,6 +10042,64 @@ static int rrs_program_names_reduce(const NodeTable *nt) {
   }
   return 0;
 }
+/* Does the program define a method_missing? */
+static int rrs_program_missing(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), "method_missing")) return 1;
+  return 0;
+}
+/* Is a receiver written as an Array, a Hash or a Range? */
+static int rrs_builtin_literal(const NodeTable *nt, int recv) {
+  NodeKind k = nt_kind(nt, nt_paren_single(nt, recv));
+  return k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode;
+}
+/* `r.inject(init, s)`, s no literal -> `r.inject(init) { |a, b| a.public_send(s, b) }` */
+static void rrs_block_form(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argn = nt_ref(nt, id, "arguments"), an = 0;
+  const int *av = nt_arr(nt, argn, "arguments", &an);
+  int s = av[an - 1];
+  const char *vn = nt_kind(nt, s) == NK_LocalVariableReadNode ? nt_str(nt, s, "name") : NULL;
+  char pa[64], pb[64];
+  snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
+  snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
+  int kpa = nt_new_node(nt, "RequiredParameterNode"), kpb = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, kpa, "name", pa);
+  nt_node_set_str(nt, kpb, "name", pb);
+  int preq[2] = { kpa, kpb };
+  int params = nt_new_node(nt, "ParametersNode");
+  nt_node_set_arr(nt, params, "requireds", preq, 2);
+  int bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int sr = vn ? ast_lvar_read(nt, vn) : nt_clone_subtree(nt, s);
+  if (vn) nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
+  nt_node_set_int(nt, id, "rrs_pending", 1);
+  int sa[2] = { sr, ast_lvar_read(nt, pb) };
+  int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
+  /* This send represents a reduction, whose missing operator is
+     reported differently from a direct public_send of the same symbol. */
+  nt_node_set_int(nt, call, "reduce_send", 1);
+  int blk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, blk, "parameters", bparams);
+  nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, id, "block", blk);
+  reduce_keep_init(nt, id, argn, av, an);
+}
+/* A call desugar_reduce_runtime_symbol left as written for a method_missing (rrs_left), whose receivers of one have
+   been split off: the builtin's fold, which takes the operator as the other calls' does. The caller knows that no
+   class of the program answers the name. */
+int reduce_left_operator(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (!nt_int(nt, id, "rrs_left", 0) || an < 1 || an > 2 || nt_ref(nt, id, "block") >= 0) return 0;
+  int base = nt->count;
+  nt_node_set_int(nt, id, "rrs_left", 0);
+  if (reduce_string_name(nt, av[an - 1])) reduce_string_to_symbol(nt, id, av, an);
+  else rrs_block_form(c, id);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1, missing = -1, n0 = nt->count;
@@ -10061,11 +10119,7 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
           nt_kind(nt, av[1]) == NK_ForwardingArgumentsNode) continue;
       if (own < 0) own = rrs_program_names_reduce(nt);
       if (own) break;
-      if (missing < 0) {
-        missing = 0;
-        NT_FOREACH_KIND(nt, NK_DefNode, d)
-          if (sp_streq(nt_str(nt, d, "name"), "method_missing")) { missing = 1; break; }
-      }
+      if (missing < 0) missing = rrs_program_missing(nt);
       if (missing) continue;
       nt_node_set_ref(nt, id, "block", -1);
       changed = 1;
@@ -10079,35 +10133,16 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
       own = rrs_program_names_reduce(nt);
     }
     if (own) break;
+    /* (an object's method_missing is handed the operator as written: a receiver that may be one keeps the call
+       until those are split off, reduce_left_operator) */
+    if (missing < 0) missing = rrs_program_missing(nt);
+    if (missing && !rrs_builtin_literal(nt, nt_ref(nt, id, "receiver"))) { nt_node_set_int(nt, id, "rrs_left", 1); continue; }
     if (lit) {
       reduce_string_to_symbol(nt, id, av, an);
       changed = 1;
       continue;
     }
-    char pa[64], pb[64];
-    snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
-    snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
-    int kpa = nt_new_node(nt, "RequiredParameterNode"), kpb = nt_new_node(nt, "RequiredParameterNode");
-    nt_node_set_str(nt, kpa, "name", pa);
-    nt_node_set_str(nt, kpb, "name", pb);
-    int preq[2] = { kpa, kpb };
-    int params = nt_new_node(nt, "ParametersNode");
-    nt_node_set_arr(nt, params, "requireds", preq, 2);
-    int bparams = nt_new_node(nt, "BlockParametersNode");
-    nt_node_set_ref(nt, bparams, "parameters", params);
-    int sr = vn ? ast_lvar_read(nt, vn) : nt_clone_subtree(nt, s);
-    if (vn) nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
-    nt_node_set_int(nt, id, "rrs_pending", 1);
-    int sa[2] = { sr, ast_lvar_read(nt, pb) };
-    int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
-    /* This send represents a reduction, whose missing operator is
-       reported differently from a direct public_send of the same symbol. */
-    nt_node_set_int(nt, call, "reduce_send", 1);
-    int blk = nt_new_node(nt, "BlockNode");
-    nt_node_set_ref(nt, blk, "parameters", bparams);
-    nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &call, 1));
-    nt_node_set_ref(nt, id, "block", blk);
-    reduce_keep_init(nt, id, argn, av, an);
+    rrs_block_form(c, id);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
@@ -21323,7 +21358,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (nt_ref(nt, id, "receiver") < 0 && call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0) continue;
     /* ...nor the arm a send's guard picks on self for the subclasses that define a Kernel function's name: it
        reaches their def, which binds the splat itself (the function is its other branch, dsend_kernel_else) */
-    if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) continue;
+    int kg = nt_ref(nt, id, "dsend_kernel_guard");
+    if (kg >= 0 && !nt_int(nt, kg, "dsend_shared_guard", 0)) continue;
     /* Nor is `File.delete(*paths)` the listed `delete` (Hash#delete's): it
        takes any number of paths, and its File arm spreads a lone splat */
     if (argc == 1 && sp_streq(cnm, "delete")) {
@@ -23502,6 +23538,7 @@ typedef struct { int scope; const char *name; int call, src, path, rest, kind; }
 typedef struct { int kind; const char *name; int call; } PsbMut;
 /* a call that runs the callable a variable holds (psb_calls_of): the read's kind and name, its place in the walk's order */
 typedef struct { int kind; const char *name; int seq, call; } PsbRun;
+typedef struct { int scope, seq, yield; } PsbYield;
 struct PsbIndex {
   const NodeTable *nt;
   NtStamp st;
@@ -23519,6 +23556,9 @@ struct PsbIndex {
   PsbRun *prn;
   int prn_n, prn_cap;
   int prn_built;
+  PsbYield *pyi;
+  int pyi_n, pyi_cap;
+  int pyi_built;
   int untraced_built;
   int any_dyn_ivar_set;
   ANameHash untraced_ivars;   /* "@x" from InstanceVariableTargetNode / instance_variable_set */
@@ -23546,6 +23586,11 @@ static int psb_run_cmp(const void *a, const void *b) {
   if (r) return r;
   return x->seq < y->seq ? -1 : x->seq > y->seq;
 }
+static int psb_yield_cmp(const void *a, const void *b) {
+  const PsbYield *x = a, *y = b;
+  if (x->scope != y->scope) return x->scope < y->scope ? -1 : 1;
+  return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
 /* (a mutation's receiver through parentheses: their last statement, `(nil; b).fill { :pred }`) */
 static int psb_recv_tail(const NodeTable *nt, int rv) {
   for (int hop = 0; rv >= 0 && nt_kind(nt, rv) == NK_ParenthesesNode && hop < 16; hop++) {
@@ -23560,6 +23605,7 @@ static void psb_idx_clear(struct PsbIndex *ix) {
   free(ix->pip);
   free(ix->pmu);
   free(ix->prn);
+  free(ix->pyi);
   anh_free(&ix->untraced_ivars);
   anh_free(&ix->untraced_attrs);
   memset(ix, 0, sizeof *ix);
@@ -23828,6 +23874,21 @@ static struct PsbIndex *psb_run_calls(Compiler *c) {
       ix->prn_n++;
     }
   if (ix->prn_n > 1) qsort(ix->prn, (size_t)ix->prn_n, sizeof *ix->prn, psb_run_cmp);
+  return ix;
+}
+/* ...with the yields, by the method they are in */
+static struct PsbIndex *psb_yields(Compiler *c) {
+  struct PsbIndex *ix = psb_idx(c);
+  if (ix->pyi_built) return ix;
+  ix->pyi_built = 1;
+  NT_FOREACH_KIND(c->nt, NK_YieldNode, y) {
+    int sc = psb_node_scope(c, y);
+    if (sc < 0) continue;
+    SP_VEC_ENSURE(ix->pyi, ix->pyi_cap, ix->pyi_n + 1, 256);
+    ix->pyi[ix->pyi_n] = (PsbYield){ sc, ix->pyi_n, y };
+    ix->pyi_n++;
+  }
+  if (ix->pyi_n > 1) qsort(ix->pyi, (size_t)ix->pyi_n, sizeof *ix->pyi, psb_yield_cmp);
   return ix;
 }
 static struct PsbIndex *psb_untraced_index(Compiler *c) {
@@ -24330,6 +24391,21 @@ static void psb_calls_of(Compiler *c, NodeKind rk, const char *name, int sc, int
   for (int i = 0; i < n; i++) psb_passed(c, calls[i], path, any, s, depth);
   if (calls != cbuf) free(calls);
 }
+/* the yields of method sc. Not every yield of the program: a walk comes here at each block parameter it meets */
+static void psb_yields_of(Compiler *c, int sc, int path, int any, PsbSyms *s, int depth) {
+  struct PsbIndex *ix = psb_yields(c);
+  int lo = 0, hi = ix->pyi_n, n = 0;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (ix->pyi[mid].scope < sc) lo = mid + 1;
+    else hi = mid;
+  }
+  /* (copied out: the walk may rebuild the index) */
+  int ybuf[16], *ys = ybuf, cap = 16;
+  for (int i = lo; i < ix->pyi_n && ix->pyi[i].scope == sc; i++) psb_vec_push(&ys, &n, &cap, ybuf, ix->pyi[i].yield);
+  for (int i = 0; i < n; i++) psb_passed(c, ys[i], path, any, s, depth);
+  if (ys != ybuf) free(ys);
+}
 static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, PsbSyms *s, int depth);
 static void psb_collect_bound(Compiler *c, const PsbIterParam *p, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
@@ -24353,7 +24429,7 @@ static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, Psb
     if (guess) s->spec_call = p->call;
     s->spec += guess;
     for (int t = 0; t < ntg; t++) {
-      NT_FOREACH_KIND(nt, NK_YieldNode, y) if (psb_node_scope(c, y) == tg[t]) psb_passed(c, y, path, any, s, depth);
+      psb_yields_of(c, tg[t], path, any, s, depth);
       int d = c->scopes[tg[t]].def_node, dp = d >= 0 ? nt_ref(nt, d, "parameters") : -1, bk = dp >= 0 ? nt_ref(nt, dp, "block") : -1;
       if (bk >= 0) psb_calls_of(c, NK_LocalVariableReadNode, nt_str(nt, bk, "name"), tg[t], path, any, s, depth);
     }

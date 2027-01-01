@@ -7985,33 +7985,30 @@ static int fw_body_class_body(const NodeTable *nt, int list_id, const char *owne
    parents via `par[]`), e.g. "API::Sub" or "" at top level. Returns 1 on fit,
    0 if the prefix overflows `cap` (leaving `buf` empty). */
 int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, char *buf, size_t cap) {
+  if (!cap) return 0;
   buf[0] = '\0';
   if (!par || id < 0 || id >= par_n) return 1;
-  const char *segs[16];
-  char segbuf[16][128];
-  int ns = 0;
+  /* Parents arrive inside out. Keep the completed suffix at the end so
+     each namespace can use all remaining space, regardless of depth. */
+  size_t start = cap;
   for (int p = par[id]; p >= 0 && p < par_n; p = par[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (pk != NK_ClassNode && pk != NK_ModuleNode) continue;
     int cp = nt_ref(nt, p, "constant_path");
-    if (cp < 0) continue;
-    if (ns >= 16) return 0;
-    if (!fw_const_accessor(nt, cp, segbuf[ns], sizeof segbuf[ns])) return 0;
-    const char *s = segbuf[ns];
-    int anchored = (s[0] == ':' && s[1] == ':');
-    if (anchored) s += 2;
-    if (*s) segs[ns++] = s;
-    if (anchored) break;
+    size_t sep = start < cap ? 2 : 0;
+    if (start <= sep) { buf[0] = '\0'; return 0; }
+    int rooted = 0;
+    if (!nt_const_path_text(nt, cp, buf, start - sep, NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT, &rooted))
+      return 0;
+    size_t len = strlen(buf);
+    start -= sep;
+    if (sep) memcpy(buf + start, "::", sep);
+    start -= len;
+    memmove(buf + start, buf, len);
+    if (rooted) break;
   }
-  size_t o = 0;
-  for (int i = ns - 1; i >= 0; i--) {
-    size_t l = strlen(segs[i]);
-    size_t sep = o > 0 ? 2 : 0;
-    if (o + sep + l >= cap) { buf[0] = '\0'; return 0; }
-    if (sep) { memcpy(buf + o, "::", 2); o += 2; }
-    memcpy(buf + o, segs[i], l); o += l;
-  }
-  buf[o] = '\0';
+  memmove(buf, buf + start, cap - start);
+  buf[cap - start] = '\0';
   return 1;
 }
 
@@ -8020,30 +8017,20 @@ int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, 
 static void fw_decl_qual_path(const NodeTable *nt, const int *par, int par_n, int node, char *buf, size_t cap) {
   buf[0] = '\0';
   NodeKind k = nt_kind(nt, node);
-  char local[256] = "";
-  if (k == NK_ClassNode || k == NK_ModuleNode) {
-    int cp = nt_ref(nt, node, "constant_path");
-    if (cp >= 0) fw_const_accessor(nt, cp, local, sizeof local);
-  } else if (k == NK_ConstantWriteNode) {
-    const char *wn = nt_str(nt, node, "name");
-    if (wn) snprintf(local, sizeof local, "%s", wn);
-  } else if (k == NK_ConstantPathWriteNode) {
-    int tgt = nt_ref(nt, node, "target");
-    if (tgt >= 0) fw_const_accessor(nt, tgt, local, sizeof local);
-  }
-  if (!local[0]) return;
-  if (local[0] == ':' && local[1] == ':') {
-    snprintf(buf, cap, "%s", local + 2);
-    return;
-  }
-  char pre[256];
-  if (!fw_enclosing_prefix(nt, par, par_n, node, pre, sizeof pre)) { buf[0] = '\0'; return; }
-  if (pre[0]) {
-    if (strlen(pre) + 2 + strlen(local) >= cap) { buf[0] = '\0'; return; }
-    snprintf(buf, cap, "%s::%s", pre, local);
-  } else {
-    snprintf(buf, cap, "%s", local);
-  }
+  int cp = node, rooted = 0;
+  unsigned flags = NT_CP_WRITTEN_NAME | NT_CP_STRIP_OBJECT;
+  if (k == NK_ClassNode || k == NK_ModuleNode) cp = nt_ref(nt, node, "constant_path");
+  else if (k == NK_ConstantPathWriteNode) cp = nt_ref(nt, node, "target");
+  else if (k == NK_ConstantWriteNode) flags = NT_CP_WRITE;
+  else return;
+  /* The root marker controls lookup but takes no space in the identity. */
+  char local[256];
+  if (!nt_const_path_text(nt, cp, local, sizeof local, flags, &rooted)) return;
+  if (!rooted && !fw_enclosing_prefix(nt, par, par_n, node, buf, cap)) return;
+  size_t pre = strlen(buf), sep = pre ? 2 : 0, len = strlen(local);
+  if (pre + sep + len >= cap) { buf[0] = '\0'; return; }
+  if (sep) memcpy(buf + pre, "::", sep);
+  memcpy(buf + pre + sep, local, len + 1);
 }
 
 /* Check whether RHS `v` (written at `w`) defines a class/module constant. */
@@ -8496,7 +8483,10 @@ static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int pa
       }
       if (ext) return 1;
       if (ck == NK_ClassNode && sup_cls >= 0) cls = sup_cls;
-    } else if (ext) return 1;
+    } else {
+      /* Without an owner identity we cannot rule out a singleton override. */
+      return 0;
+    }
   } else if (ext) return 1;
   for (int hop = 0; hop < 16 && cls >= 0 && nt_kind(nt, cls) == NK_ClassNode; hop++) {
     int sup = nt_ref(nt, cls, "superclass");

@@ -22913,17 +22913,18 @@ static int cplan_object_entry_vis(Compiler *c, int node, int ci, const char *m) 
   return elab_method_vis_at(c, ci, m, 0, elab_point_of(c, node));
 }
 /* Is the visibility the program's word gives m in builtin class or module k (`module Enumerable; private :m; end`) in
-   force where reflection call node runs? The word's bit; 0 where it has none yet; where only the order of the run tells,
+   force where reflection call node first runs? The word's bit; 0 where it has none yet; where the record cannot tell,
    and for a table (node -1), that of the last word, as k's own table holds it. */
 static int builtin_word_bits_at(Compiler *c, int node, int k, const char *m) {
   int last = refl_explicit_vis(&c->classes[k], m);
   if (!last || node < 0) return last;
-  LoadPoint p = elab_point_of(c, node);
-  if (p.region < 0) p = elab_point_from(c, node);
+  /* (in a method's body, where its first run may be: a later word leaves the answer the first run has) */
+  ElabWindow w;
+  LoadPoint p = elab_call_window(c, node, &w) == ELAB_YES && !w.never && !w.after ? w.from : elab_point_of(c, node);
   if (p.region < 0) return last;
   int v = elab_explicit_vis_for_builtin_at(c, k, m, 1, p);
   if (v >= 0) return core_bit_of_vis(v);
-  return ct_runs_at_point_only(c, node) && !elab_runs_again(c, node) && elab_vis_words_all_after(c, k, m, p) ? 0 : last;
+  return elab_vis_words_all_after(c, k, m, p) ? 0 : last;
 }
 /* The builtin class whose ancestors class ci's own chain goes on in: a reopened builtin on it, or the builtin at its
    root. NULL where none is known, or where a class, or a module one includes, ahead of it gives m a visibility. */
@@ -22965,13 +22966,18 @@ static int builtin_ancestor_word_bits(Compiler *c, int node, int ci, const char 
 static int mixin_reopen_bits(Compiler *c, int id, int cid, const char *qm) {
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses && !c->classes[k].is_builtin_const; k = c->classes[k].parent, g++)
     if (refl_explicit_vis(&c->classes[k], qm)) return -1;
-  int bits = builtin_ancestor_word_bits(c, id, cid, NULL, qm);
-  if (bits >= 0 || !cplan_mixin_name(c, cid, qm)) return bits;
+  /* (a builtin on the chain first: its own method of the name, Array's map, comes ahead of a module the class includes) */
+  int k = cid;
+  while (k >= 0 && !c->classes[k].is_builtin_const) k = c->classes[k].parent;
+  const char *bn = k >= 0 ? c->classes[k].name : refl_builtin_root(c, cid);
+  if (bn && *bn && core_method_vis(bn, qm, 1, NULL) > 0) return builtin_ancestor_word_bits(c, id, -1, bn, qm);
+  if (!cplan_mixin_name(c, cid, qm)) return -1;
   return builtin_ancestor_word_bits(c, id, -1, name_is_enumerable_module_method(qm) ? "Enumerable" : "Comparable", qm);
 }
 /* ...and a value of builtin type rt */
 static int cplan_builtin_value_word_bits(Compiler *c, int id, TyKind rt, const char *m) {
-  int core = builtin_class_of_type(rt) ? core_of_type(rt) : -1;
+  /* (an exception's own class is the run's to tell) */
+  int core = rt != TY_EXCEPTION ? core_of_type(rt) : -1;
   return core < 0 ? -1 : builtin_ancestor_word_bits(c, id, comp_core_class(c, core), core_class_name(core), m);
 }
 /* See call_plan.h. */

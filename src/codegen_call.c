@@ -8515,6 +8515,15 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       else buf_puts(b, ", 0, sp_box_nil()); })");
       return 1;
     }
+    if (sp_streq(name, "__enum_sized") && argc == 2) {
+      int boxed = repr_of(c, argv[0]).kind == RK_BOXED, te = ++g_tmp, ts = ++g_tmp;
+      if (!boxed && repr_as_ty(c, argv[0]) != TY_ENUMERATOR) { emit_expr(c, argv[0], b); return 1; }
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], te, " ", b);
+      emit_root_boxed_node(c, argv[1], ts, " ", b);
+      if (boxed) buf_printf(b, "sp_poly_enum_sized(_t%d, _t%d); })", te, ts);
+      else buf_printf(b, "sp_enum_sized((sp_Enumerator *)_t%d.v.p, _t%d); })", te, ts);
+      return 1;
+    }
     if (sp_streq(name, "__enum_sizeless") && argc == 3) {
       const char *lab = nt_str(nt, id, "enum_label");
       int ea = argv[0], er = nt_kind(nt, ea) == NK_CallNode ? nt_ref(nt, ea, "receiver") : -1;

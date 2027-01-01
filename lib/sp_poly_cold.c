@@ -26685,13 +26685,17 @@ sp_RbVal sp_enum_own_size(sp_Enumerator *e) {
   return ok ? sp_enum_cycle_size(s, e->size) : sp_box_nil();
 }
 /* The size of a walk of v (sp_enum_own): what v's class answers, asked now, or the Range's; of its windows where v is
-   the Array [v, n, cons] */
+   the Array [v, n, cons]; what v answers where it is a size block (sp_enum_sized) */
 sp_RbVal sp_enum_owner_size(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY) {
     sp_PolyArray *w = (sp_PolyArray *)v.v.p;
     sp_RbVal z = sp_enum_owner_size(w->data[0]);
     return sp_enum_window_count(z, w->data[1].v.i, w->data[2].v.i != 0);
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) {
+    (void)sp_proc_call((sp_Proc *)v.v.p, 0, NULL);
+    return _sp_proc_poly_ret;
   }
   sp_bool ok = FALSE;
   sp_RbVal s = sp_obj_size_hook ? sp_obj_size_hook(v, &ok) : sp_box_nil();

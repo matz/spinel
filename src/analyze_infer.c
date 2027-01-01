@@ -18075,6 +18075,9 @@ static TyKind infer_logical_op(Compiler *c, const NodeTable *nt, int id, NodeKin
   TyKind lt = infer_type(c, lnd);
   TyKind rt = infer_type(c, rnd);
   if (lt == TY_BOOL && rt == TY_BOOL) return TY_BOOL;
+  /* `v || raise(...)`: the right gives no value (cplan_diverges), so the left is the only one, as the other arm of
+     `v ? v : raise(...)` is (a left that is only nil has none either) */
+  if (nk == NK_OrNode && !ty_is_nil_or_void(lt) && cplan_diverges(c, rnd, -1, -1)) return an_lone_arm_ty(c, lnd);
   /* An empty `[]` / `{}` on the right carries no element type of its own;
      give it the container type before unifying (and preserve nil-guard
      fallbacks `nil_valued || []` / `nil_valued || {}`, #3462). */

@@ -229,5 +229,19 @@ for f in "--emit-rbs --emit-types" "--emit-types --emit-symbol-map" "--emit-symb
   [ ! -e "$tmp/both.out" ] && grep -q 'cannot be combined' "$tmp/both.err" ||
     { echo "cli-opts-test: FAIL ($f wrote a file or refused without saying why)"; ok=0; };
 done;
+# an unoptimised build's fibers have room for frames many times -O2's
+cat > "$tmp/fiberstack.rb" <<'RUBY'
+def deep(n)
+  a = [n, n + 1, n + 2, n + 3]
+  return a.sum if n == 0
+  deep(n - 1) + a[1]
+end
+p Thread.new { deep(5000) }.value
+RUBY
+if [ "$(getconf LONG_BIT 2>/dev/null)" = 64 ]; then
+  "$SPINEL" -O 0 "$tmp/fiberstack.rb" -o "$tmp/fiberstack" >"$tmp/fs.out" 2>&1 &&
+    [ "$(env -u SPINEL_FIBER_STACK "$tmp/fiberstack" 2>"$tmp/fs.err")" = 12507506 ] ||
+    { echo "cli-opts-test: FAIL (a thread 5000 calls deep at -O 0)"; sed -n 1,3p "$tmp/fs.out" "$tmp/fs.err"; ok=0; };
+fi;
 rm -rf "$tmp";
 [ $ok = 1 ] && echo "cli-opts-test: pass" || exit 1

@@ -7463,8 +7463,9 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
     Buf builtin = {0};
     if (emit_runtime_builtin_const(c, owner, cn0, &builtin)) buf_printf(b, " || %s", builtin.p);
     free(builtin.p);
+    int tail[2] = { CG_TAIL_UNASKED, CG_TAIL_UNASKED };
     for (int k = 0; k < c->nclasses; k++) {
-      if (!const_seen_by_class(c, k, cn0)) continue;
+      if (!const_seen_by_class_tail(c, k, cn0, tail)) continue;
       ConstDefinedPresence cdp = const_defined_presence(c, k, cn0, 0);
       char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
       class_value_key(c, -1, tcn, key, sizeof key);

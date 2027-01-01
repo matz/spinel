@@ -2377,10 +2377,10 @@ static int ct_macro_responds(void *host, const char *meth) {
 
 /* Does the class whose body the macro runs in answer method_defined?(meth) at the call; -1 where the record does not
    tell */
-static int ct_macro_method_defined(void *host, const char *meth) {
+static int ct_macro_method_defined(void *host, const char *meth, int inherit) {
   CtMacroHost *m = host;
   if (elab_name_body_any(m->c, meth, m->cls, 0)) return -1;
-  return elab_method_query_at(m->c, m->cls, meth, 3, 1, m->p);
+  return elab_method_query_at(m->c, m->cls, meth, 3, inherit, m->p);
 }
 
 /* the side of class own that alias d of name, found at p, is a method of: 1
@@ -2455,6 +2455,79 @@ static int ct_macro_super(void *host, int def) {
     if (o != ELAB_NO) to = o == ELAB_YES && d->kind == LR_DEF && !d->may ? d->node : -1;
   }
   return to == ELAB_ABOVE_NONE ? CT_SUPER_CORE : to >= 0 && elab_def_applied(m->c, to) ? to : -1;
+}
+
+static int ct_macro_class(void *host, int node, CtNamed *out) {
+  const CtMacroHost *m = host;
+  Compiler *c = m->c;
+  const NodeTable *nt = c->nt;
+  if (!nt_is_const_ref_kind(nt_kind(nt, node))) return 0;
+  const char *nm = nt_str(nt, node, "qc_orig_name");
+  if (!nm) nm = nt_str(nt, node, "name");
+  if (!nm) return 0;
+  const LrDef *d = NULL;
+  int at, up = nt_kind(nt, node) == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1;
+  if (up >= 0) {   /* (`Types::Text`: a class of the program's, a constant of its own) */
+    CtNamed in;
+    if (!nt_is_const_ref_kind(nt_kind(nt, up)) || !ct_macro_class(host, up, &in) || in.cls < 0) return 0;
+    at = elab_const_in(c, in.cls, nm, m->p, &d);
+    if (at != ELAB_YES) return 0;
+  }
+  else if (nt_kind(nt, node) == NK_ConstantPathNode) at = elab_const_in(c, -1, nm, m->p, &d);
+  else {
+    /* (a read the walk has not placed yet stands where the nearest node around it that it has does) */
+    const int *par = comp_parent_map(c);
+    int from = node;
+    while (from >= 0 && elab_point_of(c, from).seq < 0) from = par[from];
+    if (from < 0 || elab_scopes_hold_builtin_consts(c, node)) return 0;
+    at = elab_const_at(c, from, nm, m->p, &d);
+  }
+  if (at == ELAB_NO) {
+    *out = (CtNamed){ -1, nm, is_builtin_module_name(nm) };
+    return builtin_method_table_has(nm) && elab_builtin_class_stays(c, nm);
+  }
+  if (at != ELAB_YES || !d || d->node < 0 || !elab_const_written_only_by_in_scope(c, nm, d) ||
+      !(nt_is_class_or_mod_kind(nt_kind(nt, d->node)) || class_def_opens_frame(nt, d->node))) return 0;
+  int k = elab_header_class(c, d->node, NULL, NULL);
+  /* (`Gen = Module.new`: its name is the constant's from the write on) */
+  if (k < 0 || (nt_kind(nt, d->node) == NK_ConstantWriteNode ? (int)nt_int(nt, d->node, "class_new_anonymous", 0) : comp_class_anonymous(c, k))) return 0;
+  *out = (CtNamed){ k, class_ruby_name(c, k), comp_class_is_module(c, &c->classes[k]) };
+  /* (a builtin the program reopens) */
+  if (is_builtin_reopen(c->classes[k].name)) *out = (CtNamed){ -1, c->classes[k].name, is_builtin_module_name(c->classes[k].name) };
+  return out->cls >= 0 || builtin_method_table_has(out->name);
+}
+static int ct_macro_class_below(void *host, const CtNamed *a, const CtNamed *b) {
+  const CtMacroHost *m = host;
+  Compiler *c = m->c;
+  if (b->cls < 0 && (sp_streq(b->name, "Object") || sp_streq(b->name, "BasicObject"))) return a->cls < 0 ? builtin_class_below(a->name, b->name) : comp_class_is_module(c, &c->classes[a->cls]) ? -1 : 1;
+  if (a->cls < 0) {
+    if (b->cls >= 0) return comp_class_is_module(c, &c->classes[b->cls]) ? -1 : 0;
+    /* (a builtin module the program may mix in) */
+    return builtin_class_below(a->name, b->name) ? 1 : is_builtin_module_name(b->name) ? -1 : 0;
+  }
+  if (b->cls >= 0 ? comp_class_is_module(c, &c->classes[b->cls]) : is_builtin_module_name(b->name)) return a->cls == b->cls ? 1 : -1;
+  int k = a->cls;
+  for (int i = 0; i < 64; i++) {
+    if (k == b->cls) return 1;
+    int core = -1, up = elab_class_super_now(c, k, &core);
+    if (up == ELAB_SUP_NONE) return 0;
+    if (up == ELAB_SUP_CORE) return b->cls < 0 && builtin_class_below(core_class_name(core), b->name);
+    if (up < 0) return -1;
+    k = up;
+  }
+  return -1;
+}
+static int ct_macro_class_plain(void *host, const CtNamed *a, const char *meth) {
+  const CtMacroHost *m = host;
+  int k = a->cls >= 0 ? a->cls : comp_builtin_class_named(m->c, a->name);
+  return k < 0 || (elab_method_at(m->c, k, meth, 1, m->p, NULL) == ELAB_NO && !elab_name_body_any(m->c, meth, k, 0));
+}
+
+/* A read of the class whose body the macro runs in, by its name; -1 for one inside another */
+static int ct_macro_self_read(void *host) {
+  const CtMacroHost *m = host;
+  const char *n = class_ruby_name(m->c, m->cls);
+  return n && !strchr(n, ':') && !comp_class_anonymous(m->c, m->cls) ? ct_const_read((NodeTable *)m->c->nt, n) : -1;
 }
 
 /* A method whose answer tells nothing of its receiver's object: the
@@ -3425,6 +3498,7 @@ static void ct_write_literal(CtBind *b, int id, Mv mv, int arr) {
 }
 static const char *ct_hidden_name(CtBind *b, int tmp);
 static int ct_str_exposed(const CtEnv *e, const char *s);
+static const char *ct_hidden_name(CtBind *b, int tmp);
 /* The kept block of define_method b->each reads local id of a loop's block it ran in: the value of that round, which
    no later statement of the round wrote (ct_fx_round). One a literal spells: no String but a frozen literal's, or
    one interpolated that no statement left as written holds, and no Array or Hash. */
@@ -3489,6 +3563,8 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (b->apply) nt_node_set_ref(nt, gpar, "block", -1);
     return 1;
   }
+  /* (a block another macro's code passes, no literal of the call's) */
+  if (v && v->v.k == CT_BLOCK && !b->apply && v->v.node != nt_ref(nt, b->call, "block") && nt_kind(nt, par) != NK_DefinedNode) return 0;
   /* (the block parameter, a define_method's block reading it: that block runs later, so it and every other read
      read the local that holds the Proc, ct_promote) */
   if (v && v->v.k == CT_BLOCK && nt_kind(nt, par) != NK_DefinedNode && (!b->fx || b->value || (b->residual && ct_read_later(b, nm)))) {
@@ -3538,7 +3614,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   }
   /* (a value the run does not know, read by a define_method's block or a statement left as written: the hidden local
      that holds it, which nothing writes again) */
-  if (v && v->v.k == CT_CODE && v->v.tmp && (!b->fx || b->residual) && !b->each && nt_kind(nt, par) != NK_DefinedNode &&
+  if (v && v->v.k == CT_CODE && v->v.tmp && (!b->fx || b->residual) && nt_kind(nt, par) != NK_DefinedNode &&
       nt_kind(nt, par) != NK_BlockArgumentNode) {
     if (b->apply) ct_prom_spell(nt, id, ct_hidden_name(b, v->v.tmp));
     return 1;
@@ -3829,7 +3905,7 @@ static void ct_bind_free(CtBind *b) {
 /* the code effect f of the macro becomes, bound: its node (a
    define_method's block, a residual statement, a local write's value) */
 static int ct_fx_code(const CtFx *f, const NodeTable *nt) {
-  return f->k == CT_FX_DEFINE_METHOD ? (f->passed ? -1 : f->block) : f->k == CT_FX_RESIDUAL ? f->site :
+  return f->k == CT_FX_DEFINE_METHOD ? (f->passed == 1 ? -1 : f->block) : f->k == CT_FX_RESIDUAL ? f->site :
          f->k == CT_FX_LOCAL ? (ct_fx_local_code(nt, f) ? nt_ref(nt, f->site, "value") : -1) :
          f->k == CT_FX_CONST_SET ? f->vcode - 1 : -1;
 }
@@ -3982,6 +4058,38 @@ static int ct_target_there(Compiler *c, const CtEnv *e, int f, const char *old, 
   return at == ELAB_NO && !comp_class_is_module(c, &c->classes[cls]) && !elab_undef_stop_at(c, cls, old, p) &&
          !class_is_blank_slate(c, cls) &&
          core_method_vis(is_builtin_class_name(c->classes[cls].name) ? c->classes[cls].name : "Object", old, 1, NULL) > 0;
+}
+
+/* Does each name that effect f, a remove_method, takes away belong to a method of class cls's own, there for certain when
+   it runs: one an earlier effect of the call makes, or one the record places in cls at p? Another raises NameError. And
+   does a later effect of the call make it again? A macro that only removes keeps its call. Not where a method_removed of
+   the program's runs: what it writes and defines, the rest of the macro may read. */
+static int ct_removes_own(Compiler *c, const CtEnv *e, int f, int cls, LoadPoint p) {
+  const CtFx *r = &e->fx[f];
+  if (elab_method_at(c, cls, "method_removed", 1, p, NULL) != ELAB_NO) return 0;
+  for (int i = 0; i < f; i++) {
+    const CtFx *x = &e->fx[i];
+    const char *hook = "method_removed";
+    if (x->sg && !ct_fx_each_name(x, ct_name_is, &hook)) return 0;
+  }
+  for (int k = 0; k < r->nattrs; k++) {
+    const char *nm = r->attrs[k];
+    int made = 0, again = 0;
+    for (int j = 0; j < k; j++) if (sp_streq(r->attrs[j], nm)) return 0;
+    for (int i = f + 1; i < e->nfx && !again; i++) again = !e->fx[i].sg && !ct_fx_each_name(&e->fx[i], ct_name_is, &nm);
+    if (!again) return 0;
+    for (int i = f - 1; i >= 0 && !made; i--) {
+      const CtFx *x = &e->fx[i];
+      if (x->k == CT_FX_RESIDUAL || x->k == CT_FX_EVAL || x->k == CT_FX_CODE) return 0;
+      if (x->k == CT_FX_ATTR && is_remove_method_name(x->name))
+        for (int j = 0; j < x->nattrs; j++) if (sp_streq(x->attrs[j], nm)) return 0;
+      made = !x->sg && !ct_fx_each_name(x, ct_name_is, &nm);
+    }
+    const LrDef *d = NULL;
+    if (!made && (elab_method_at(c, cls, nm, 0, p, &d) != ELAB_YES || !d || d->owner != cls || d->may || d->arm1 ||
+                  d->node < 0 || elab_point_may(c, d->node))) return 0;
+  }
+  return 1;
 }
 
 /* A node of kind type, at the call's place */
@@ -4274,7 +4382,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     if (nt_is_super_kind(nt_kind(nt, f->site))) {
       nt_node_set_int(nt, dm, "attr_module_own", 1);
       if (is_undef_method_name(f->name)) desugar_literal_undef_method_at(c, NULL, dm);
-      else if (is_class_body_word_name(f->name) && !is_remove_method_name(f->name)) nt_mark_builtin_call(nt, dm);
+      else if (is_class_body_word_name(f->name) && !is_remove_method_name(f->name) && !visibility_of_name(f->name)) nt_mark_builtin_call(nt, dm);
     }
     if (f->under) {
       int pred = (f->under > 0 ? f->under : -f->under) - 1, arm = ct_node_at(nt, "StatementsNode", call);
@@ -4292,7 +4400,8 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     return sc;
   }
   int site = f->site, blk = nt_clone_subtree(nt, f->block);
-  if (f->sg) nt_node_set_str(nt, dm, "name", "define_singleton_method");   /* (singleton_class.define_method, too) */
+  if (f->on) nt_node_set_str(nt, dm, "name", "define_method");
+  else if (f->sg) nt_node_set_str(nt, dm, "name", "define_singleton_method");   /* (singleton_class.define_method, too) */
   else if (f->passed) { nt_node_set_str(nt, dm, "name", "define_method"); nt_node_set_int(nt, dm, "attr_module_own", 1); nt_mark_builtin_call(nt, dm); }
   else nt_node_set_str(nt, dm, "name", nt_str(nt, site, nt_int(nt, site, "define_method_name", 0) ? "dm_name" : "name"));
   if (f->lam) {   /* `define_method(:name, -> { })`: the lambda stays the argument */
@@ -4301,8 +4410,31 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     nt_node_set_ref(nt, dm, "block", -1);
   }
   else nt_node_set_ref(nt, dm, "block", blk);
-  if (!f->passed) ct_bind_fx(b, c, list, f, blk);
-  return dm;
+  if (f->passed != 1) ct_bind_fx(b, c, list, f, blk);
+  if (!f->on) return dm;
+  /* (`Gen.define_method(:name) { }`: in a class_eval of it, whose block stands a level deeper) */
+  int k = -1, ce = ct_node_at(nt, "CallNode", call), cb = ct_node_at(nt, "BlockNode", call), cs = ct_node_at(nt, "StatementsNode", call);
+  for (const char *p = f->on; *p; ) {
+    const char *q = strstr(p, "::");
+    size_t l = q ? (size_t)(q - p) : strlen(p);
+    char *seg = sp_xmalloc(l + 1);
+    memcpy(seg, p, l); seg[l] = 0;
+    int cp = ct_node_at(nt, "ConstantPathNode", call);
+    nt_node_set_str(nt, cp, "name", seg);
+    nt_node_set_ref(nt, cp, "parent", k);
+    free(seg);
+    k = cp;
+    p = q ? q + 2 : p + l;
+  }
+  odf_deepen(nt, blk, 0);
+  nt_node_set_arr(nt, cs, "body", &dm, 1);
+  nt_node_set_ref(nt, cb, "parameters", -1);
+  nt_node_set_ref(nt, cb, "body", cs);
+  nt_node_set_str(nt, ce, "name", "class_eval");
+  nt_node_set_ref(nt, ce, "receiver", k);
+  nt_node_set_ref(nt, ce, "arguments", -1);
+  nt_node_set_ref(nt, ce, "block", cb);
+  return ce;
 }
 
 /* The statements text effect f's code becomes in class body frame's (class
@@ -5772,7 +5904,7 @@ static int ct_mv_hidden(Mv v, int depth, int *budget) {
 /* does define_method effect f's block read a local of the macro's whose value the run does not know? */
 static int ct_reads_unknown(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
   const CtFrame *fr = &e->frames[f->frame];
-  for (int i = 0; i < fr->nloc && !f->passed; i++) {
+  for (int i = 0; i < fr->nloc && f->passed != 1; i++) {
     const CtVal *v = &fr->loc[i].v;
     int budget = 4096;
     if ((v->k == CT_CODE || v->k == CT_VALUE) && ct_reads_name(nt, f->block, fr->loc[i].name) &&
@@ -5840,7 +5972,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   }
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_read = ct_macro_self_read; e.self_class = ct_macro_class; e.self_class_below = ct_macro_class_below; e.self_class_plain = ct_macro_class_plain; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;
@@ -5881,6 +6013,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
+    /* (the super of a remove_method of the class's own runs as Module's word whatever it names) */
+    if (ok && k == CT_FX_ATTR && is_remove_method_name(e.fx[f].name) && !nt_is_super_kind(nt_kind(nt, e.fx[f].site)))
+      ok = ct_removes_own(c, &e, f, cls, p);
     if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
   if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e) || ct_ran_own_attr(nt, &e, core)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&

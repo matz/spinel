@@ -516,6 +516,10 @@ fi
 # path into it (152M at N=20, N=40 past a minute); 2.82x with the record
 # kept (widen_boxed_array_sources). Each compile runs under a CPU-time limit.
 : "${MERGE_ANSWER_CYCLES_LIMIT:=3.5}"
+# Doubling the nesting of equal? arguments from 6 to 12 grew method
+# emission work 65x when both visibility arms emitted each subtree,
+# 1.8x with the receiver and arguments shared.
+: "${ROOT_WORD_ARGS_LIMIT:=3.0}"
 # N methods each reading `row[0]` off the elements of an Array local that
 # may hold a Struct class, an Array, or a class with its own `[]`, beside N
 # constants of a 300-element literal that grow the table
@@ -1499,6 +1503,9 @@ add_job case_ratio -t 20 block_forward_cycles 20 40 "$BLOCK_FORWARD_CYCLES_LIMIT
 add_job case_ratio -t 20 merge_answer_cycles 20 40 "$MERGE_ANSWER_CYCLES_LIMIT" \
   "boxed-Array source work at 2x a cycle of merge methods answering each other is" \
   "a boxed-Array source walk kept no record for a visit that came back to one still running and walked the cycle again on each path into it: see widen_boxed_array_sources"
+add_job case_ratio -s cg_methods root_word_args 6 12 "$ROOT_WORD_ARGS_LIMIT" \
+  "method emission work at 2x the conditional private calls nested in arguments is" \
+  "both arms of a visibility guard emitted the nested argument: see emit_root_word_refusal"
 add_job case_ratio -s cg_methods boxed_class_aref 100 200 "$BOXED_CLASS_AREF_LIMIT" \
   "boxed [] emission work at 2x the methods is" \
   "a boxed [] re-entry made the next boxed call walk the whole table: see program_has_basic_object and pivs_local_escapes"

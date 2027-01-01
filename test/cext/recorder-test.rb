@@ -21,6 +21,12 @@ ids, arities, bridge = CextRecord.scan(<<~C)
 C
 check(ids == %w[@@count @other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
+ops, _, op_bridge = CextRecord.scan("rb_funcall(obj, minus ? '-' : '+', 1, v); rb_apply(obj, '*', args);")
+check(ops == %w[* + -] && op_bridge["operator_ids"], "operator character IDs")
+check(CextRecord.scan("ID2SYM('!');")[2]["operator_ids"], "operator ID without a send")
+ops, _, op_bridge = CextRecord.scan("rb_funcall(obj, '\\x2b', 1, v); rb_funcallv(obj, '\\055', 1, &v);")
+check(ops == %w[+ -] && op_bridge["operator_ids"], "escaped operator character IDs")
+check(!CextRecord.scan("c = '\\''; d = '\\0'; e = '\\n'; f = 'ab';")[2]["operator_ids"], "other character literals")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
                  "paths" => ["Error"], "host_open" => []}, "bridge scan operations")

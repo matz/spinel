@@ -649,6 +649,16 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   /* ...and an Object.new, boxed under SP_BUILTIN_OBJECT, by the reopened Object's class, whose names it answers */
   { int oc = comp_core_class(c, CORE_OBJECT);
     if (oc >= 0) buf_printf(b, "if (_k%d == SP_BUILTIN_OBJECT) _k%d = %d; ", tv, tv, oc); }
+  /* ...and an object given a singleton method, by the class it has now: the def sets the object's own class id where it
+     runs, and the box may be older, or be made of the class the variable's type names, ahead of the def */
+  { int any = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      int of = c->classes[k].is_singleton_of - 1;
+      if (of < 0 || c->classes[k].ary_root > 0 || class_is_exc_subclass(c, k) || comp_class_is_module(c, &c->classes[of])) continue;
+      if (!any++) buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (0", tv, tv);
+      buf_printf(b, " || _k%d == %d || _k%d == %d", tv, k, tv, of);
+    }
+    if (any) buf_printf(b, ")) _k%d = sp_obj_cls_id_of(_t%d.v.p); ", tv, tv); }
   /* ...and a rescued exception, boxed under SP_BUILTIN_EXCEPTION, is keyed by
      its class of the program (sp_user_exc_class), whose names it answers */
   { int nxs = 0;
@@ -682,6 +692,30 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       emit_c_escaped(b, un);
       buf_printf(b, "\") && !strcmp(sp_poly_class_name(_t%d), \"%s\")) ? 0 : ", tv, ki->name);
     }
+  }
+  /* a later def of an object that has one already, which its class id does not tell: the table lists the name from the
+     first def on */
+  for (int k = 0; !literal && k < c->nclasses; k++) {
+    int of = c->classes[k].is_singleton_of - 1;
+    if (of < 0 || c->classes[k].ary_root > 0 || !sg_def_bits(c, k)) continue;
+    ANameHash seen = {0};
+    for (int q = k; q >= 0 && c->classes[q].is_singleton_of; q = c->classes[q].parent)
+      for (int si = 1; si < c->nscopes; si++) {
+        const Scope *o = &c->scopes[si];
+        if (o->class_id != q || o->is_cmethod || !o->name || anh_has(&seen, o->name)) continue;
+        anh_add(&seen, o->name);
+        if (cplan_respond_to_exact_class(c, of, o->name, 1, 1, id) == 1) continue;
+        char obj[24];
+        snprintf(obj, sizeof obj, "_t%d.v.p", tv);
+        Buf run = {0};
+        if (emit_sg_name_run(c, k, o->name, obj, &run)) {
+          buf_printf(b, "(_k%d == %d && !strcmp(_n%d, \"", tv, k, tv);
+          emit_c_escaped(b, o->name);
+          buf_printf(b, "\") && !%s) ? 0 : ", run.p);
+        }
+        free(run.p);
+      }
+    anh_free(&seen);
   }
   /* The static table stores C names. An embedded NUL must not match
      a prefix here. The hook still receives the complete Symbol. */

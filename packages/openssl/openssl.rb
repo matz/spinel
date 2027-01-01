@@ -466,7 +466,7 @@ module OpenSSL
           end
           @options = n < 0 ? n + 18446744073709551616 : n
         end
-        value
+        self
       end
 
       # CRuby's NUM2LONG: an Integer as is, a Float truncated, anything else
@@ -523,7 +523,7 @@ module OpenSSL
         SSLContext.check_proto(v, v)
         @min_proto = v
         @max_proto = v
-        method
+        v
       end
 
       # Not CRuby's: the settings SSLSocket#connect and #accept hand to the
@@ -940,7 +940,7 @@ module OpenSSL
         raise SSLError, "ssl3 ext invalid servername" if s.empty? || s.bytesize > 255
         @hostname = s
         @hostname_bytes = s.dup
-        host
+        s
       end
 
       def context

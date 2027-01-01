@@ -528,6 +528,9 @@ SHARE_TESTS = $(wildcard test/share/*.rb test/share_strings_*.rb) \
 ifneq ($(FFI_AVAILABLE),yes)
 SHARE_SKIP = test/share/share_strings_fiddle.rb packages/ffi/test/%.rb packages/fiddle/test/%.rb
 endif
+ifneq ($(OPENSSL_AVAILABLE),yes)
+SHARE_SKIP += packages/openssl/test/%.rb
+endif
 # The test/rbs-seed programs that have an .expected (their CRuby answer) run
 # under the flag too, with their signatures (--rbs test/rbs-seed/sig, added by
 # tools/share_strings_one.sh): a seed pins a slot's type, so the inferred

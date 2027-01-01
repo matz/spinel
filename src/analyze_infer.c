@@ -5983,6 +5983,9 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int has_base, int
   /* promote mode reads a String too wide for sp_int as a Bignum
      (sp_str_to_i_promote), a String a box holds too */
   if (g_promote_mode && (at == TY_STRING || at == TY_POLY)) return TY_POLY;
+  /* a box that may hold a Bignum answers it, itself, as a boxed to_i does
+     (an_poly_to_i_may_big): the answer is boxed */
+  if (at == TY_POLY && !has_base && an_poly_to_i_may_big(c, arg, "to_i", 0)) return TY_POLY;
   if (!ty_is_object(at)) return TY_INT;
   for (int k = 0; k < 2; k++) {
     int mi = cplan_implied_target(c, id, arg, ty_object_class(at), names[k], 0, NULL);

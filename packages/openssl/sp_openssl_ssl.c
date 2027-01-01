@@ -46,14 +46,46 @@ static void sp_ssl_release(int i) {
    context has none; OpenSSL sends them only to a server that asks. */
 static int sp_ssl_use_chain(SSL_CTX *ctx, const char *chain, const char *curve, const char *priv);
 
+/* DTLS needs both the protocol and the event timer API (OpenSSL 3.2). */
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L && !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_NO_DTLS)
+# define SP_SSL_DTLS 1
+#endif
+
+sp_int sp_ssl_dtls_version(void) {
+#if defined(SP_SSL_DTLS) && defined(DTLS1_3_VERSION)
+  return DTLS1_3_VERSION;
+#elif defined(SP_SSL_DTLS)
+  return DTLS1_2_VERSION;
+#else
+  return 0;
+#endif
+}
+
+static SSL_CTX *sp_ssl_new_ctx(const SSL_METHOD *tls, sp_int dtls) {
+  if (!dtls) return SSL_CTX_new(tls);
+#ifdef SP_SSL_DTLS
+  return SSL_CTX_new(DTLS_method());
+#else
+  return NULL;
+#endif
+}
+
+/* SSLContext#tuning puts the family first: choose the method before
+   applying the remaining settings to the new SSL_CTX. */
+static int sp_ssl_dtls(const char *tuning) {
+  return tuning && strncmp(tuning, "D:1\n", 4) == 0;
+}
+
 /* The protocol bounds SSLContext#min_version= and #max_version= set, 0 where
-   the program set none. TLS 1.2 is the floor a context without a minimum
+   the program set none. TLS 1.2 is the floor a TLS context without a minimum
    gets: 1.0 and 1.1 are withdrawn, and a server offering only those is not
    one to fall back to silently. A program that sets a lower minimum has
    asked for it, which is not silent. The bounds were checked when they were
    set (sp_ssl_proto_check), so this fails only as SSL_CTX_new could. */
-static int sp_ssl_bounds(SSL_CTX *ctx, sp_int min, sp_int max) {
-  if (!SSL_CTX_set_min_proto_version(ctx, min ? (int)min : TLS1_2_VERSION)) {
+static int sp_ssl_bounds(SSL_CTX *ctx, sp_int min, sp_int max, sp_int dtls) {
+  /* DTLS has its own version space. Leave an unset DTLS minimum to libssl. */
+  if (!min && !dtls) min = TLS1_2_VERSION;
+  if (!SSL_CTX_set_min_proto_version(ctx, (int)min)) {
     sp_ssl_note("SSL_CTX_set_min_proto_version");
     return 0;
   }
@@ -68,8 +100,8 @@ static int sp_ssl_bounds(SSL_CTX *ctx, sp_int min, sp_int max) {
    CRuby makes it on its context: 0 when OpenSSL takes both bounds, 1 when it
    refuses the minimum, 2 the maximum. The context is built and dropped, as
    sp_ssl_server_check's is. */
-sp_int sp_ssl_proto_check(sp_int min, sp_int max) {
-  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+sp_int sp_ssl_proto_check(sp_int min, sp_int max, sp_int dtls) {
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_method(), dtls);
   sp_int r = 0;
 
   if (!ctx) return 1;
@@ -239,9 +271,10 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
                         sp_int min, sp_int max, const char *alpn_protos, const char *tuning) {
   sp_ssl_errbuf[0] = 0;
 
-  SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+  int dtls = sp_ssl_dtls(tuning);
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_client_method(), dtls);
   if (!ctx) { sp_ssl_note("SSL_CTX_new"); return -1; }
-  if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return -1; }
+  if (!sp_ssl_bounds(ctx, min, max, dtls)) { SSL_CTX_free(ctx); return -1; }
   char *ca_file = NULL, *ca_path = NULL;
   if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return -1; }
   int own_ca = ca_file || ca_path;
@@ -513,6 +546,29 @@ sp_int sp_ssl_write_nb(sp_int h, const char *data, sp_int n) {
   return 0;
 }
 
+/* A negative interval means no timer. Zero means the event is due now. */
+double sp_ssl_event_timeout(sp_int h) {
+#ifdef SP_SSL_DTLS
+  sp_ssl_conn *c = sp_ssl_at(h);
+  struct timeval tv;
+  int infinite;
+  if (!c || c->in_handshake || !SSL_get_event_timeout(c->ssl, &tv, &infinite))
+    sp_raise_cls("OpenSSL::SSL::SSLError", "SSL_get_event_timeout");
+  if (!infinite) return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+#endif
+  return -1.0;
+}
+
+sp_int sp_ssl_handle_events(sp_int h) {
+#ifdef SP_SSL_DTLS
+  sp_ssl_conn *c = sp_ssl_at(h);
+  ERR_clear_error();
+  if (c && !c->in_handshake && SSL_handle_events(c->ssl)) return 1;
+  sp_ssl_note("SSL_handle_events");
+#endif
+  return 0;
+}
+
 /* Bytes already decrypted and waiting in the record layer. An event loop that
    selects on the fd alone will miss these: a whole record can arrive in one
    read, leaving the descriptor quiet while the application still has data. */
@@ -698,12 +754,10 @@ static int sp_ssl_use_chain(SSL_CTX *ctx, const char *chain, const char *curve, 
 
 /* Answers the context, or NULL with the reason in sp_ssl_last_error. It asks
    for no client certificate; sp_ssl_accept_nb sets what verify_mode says. */
-static SSL_CTX *sp_ssl_server_ctx(const char *chain, const char *curve, const char *priv) {
-  SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+static SSL_CTX *sp_ssl_server_ctx(const char *chain, const char *curve, const char *priv, sp_int dtls) {
+  SSL_CTX *ctx = sp_ssl_new_ctx(TLS_server_method(), dtls);
 
   if (!ctx) { sp_ssl_note("SSL_CTX_new"); return NULL; }
-  /* The client side's floor and mode, for the same reasons. */
-  SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
   SSL_CTX_set_mode(ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
   SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
   if (!sp_ssl_use_chain(ctx, chain, curve, priv)) { SSL_CTX_free(ctx); return NULL; }
@@ -780,9 +834,10 @@ static int sp_ssl_sni_cb(SSL *ssl, int *ad, void *arg) {
 static SSL_CTX *sp_ssl_build_server_ctx(const char *chain, const char *curve, const char *priv,
                                         sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max,
                                         sp_int alpn_token, sp_int sni_token, const char *tuning) {
-  SSL_CTX *ctx = sp_ssl_server_ctx(chain, curve, priv);
+  int dtls = sp_ssl_dtls(tuning);
+  SSL_CTX *ctx = sp_ssl_server_ctx(chain, curve, priv, dtls);
   if (!ctx) return NULL;
-  if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return NULL; }
+  if (!sp_ssl_bounds(ctx, min, max, dtls)) { SSL_CTX_free(ctx); return NULL; }
   char *ca_file = NULL, *ca_path = NULL;
   if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return NULL; }
   SSL_CTX_set_verify(ctx, (int)verify, sp_ssl_verify_cb);
@@ -871,7 +926,7 @@ sp_int sp_ssl_server_check(const char *chain, const char *curve, const char *pri
   SSL_CTX *ctx;
 
   sp_ssl_errbuf[0] = 0;
-  if (!(ctx = sp_ssl_server_ctx(chain, curve, priv))) return 0;
+  if (!(ctx = sp_ssl_server_ctx(chain, curve, priv, 0))) return 0;
   SSL_CTX_free(ctx);
   return 1;
 }

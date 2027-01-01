@@ -1,0 +1,164 @@
+# DTLS on a pair of connected UDP sockets. Pin 1.2 so the same test runs
+# with and without DTLS 1.3. The first ClientHello is deliberately lost.
+require "openssl"
+require "socket"
+
+LEAF_PEM = <<~PEM
+-----BEGIN CERTIFICATE-----
+MIIBdDCCARmgAwIBAgICFOUwCgYIKoZIzj0EAwIwHDEaMBgGA1UEAwwRSGFuIFJp
+dmVyIFRlc3QgQ0EwIBcNMjYxMDE3MTMxNTUzWhgPMjEyNjA5MjMxMzE1NTNaMCMx
+ITAfBgNVBAMMGHR1cm4uamF5YW5nLWRvbmcuZXhhbXBsZTBZMBMGByqGSM49AgEG
+CCqGSM49AwEHA0IABLd+fb/6Dh7v0j8wTq9i9pMngYdBanyRG+Gx0hNVWGPdXG6v
+lmzEDNShpSzBykTn2fdUaBUldnyOAWzdNprHF2CjQjBAMB0GA1UdDgQWBBRSzkcf
+82FjWxf5FScoX08DsF8reTAfBgNVHSMEGDAWgBSjujTEcYqXXjx+n6wC/MwOL5VK
+0TAKBggqhkjOPQQDAgNJADBGAiEA9iM/A6HVmXKQL7XDGgjN7f2wiWkZ6calAR65
+i16rYbcCIQDjR0XO8BgjrG6mI7C5NevMDdYCuW4qRPD35tzRvssOYw==
+-----END CERTIFICATE-----
+PEM
+KEY_PEM = <<~PEM
+-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIPIRlQfBz7+HavOzW8H69dntBcUZ0MicF3/FxGctM0W1oAoGCCqGSM49
+AwEHoUQDQgAEt359v/oOHu/SPzBOr2L2kyeBh0FqfJEb4bHSE1VYY91cbq+WbMQM
+1KGlLMHKROfZ91RoFSV2fI4BbN02mscXYA==
+-----END EC PRIVATE KEY-----
+PEM
+
+CA_PEM = <<~PEM
+-----BEGIN CERTIFICATE-----
+MIIBjzCCATWgAwIBAgIUI9ic9bX/0AmUyUWTCXiglCPfR0UwCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRSGFuIFJpdmVyIFRlc3QgQ0EwIBcNMjYxMDE3MTMxNTUzWhgP
+MjEyNjA5MjMxMzE1NTNaMBwxGjAYBgNVBAMMEUhhbiBSaXZlciBUZXN0IENBMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEE4L0e4gJjpuc16X4tfwznrmlc4D+z3vQ
+fGOiB2cJwwEhNaWDNk95IGW5n5WF64ObqEYcFpokFyWur1o4maXi1KNTMFEwHQYD
+VR0OBBYEFKO6NMRxipdePH6frAL8zA4vlUrRMB8GA1UdIwQYMBaAFKO6NMRxipde
+PH6frAL8zA4vlUrRMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIg
+XYulJlIdEJaj58GW085QwX6x3q2emzlns3++66sg1bsCIQCx71OOJjZW1fB6A8vh
+c9tqElaq1Z6KVZ3MlZ1IgrVQpQ==
+-----END CERTIFICATE-----
+PEM
+
+class DatagramContext < OpenSSL::SSL::SSLContext
+end
+
+def socket_pair
+  host = "127.0.0.1"
+  a = UDPSocket.new
+  b = UDPSocket.new
+  a.bind(host, 0)
+  b.bind(host, 0)
+  a.connect(host, b.addr[1])
+  b.connect(host, a.addr[1])
+  yield a, b
+ensure
+  a.close
+  b.close
+end
+
+def check_dtls
+  ctx = OpenSSL::SSL::SSLContext.dtls
+  ctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+  [:DTLS, :DTLS1_, :DTLS1_4].each do |name|
+    begin
+      ctx.min_version = name
+      raise "expected unknown protocol"
+    rescue ArgumentError
+    end
+  end
+  raise "subclass" unless DatagramContext.dtls.instance_of?(DatagramContext)
+  ctx.min_version = OpenSSL::SSL::DTLS1_2_VERSION
+  ctx.max_version = :DTLS1_2
+  ctx.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
+
+  socket_pair do |a, b|
+    cctx = OpenSSL::SSL::SSLContext.dtls
+    cctx.max_version = "DTLS1_2"
+    cctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
+    cctx.cert_store = OpenSSL::X509::Store.new
+    cctx.cert_store.add_cert(OpenSSL::X509::Certificate.new(CA_PEM))
+    client = OpenSSL::SSL::DTLSSocket.new(a, cctx, sync_close: true)
+    server = OpenSSL::SSL::DTLSSocket.new(b, ctx)
+    raise "socket" unless client.to_io.equal?(a)
+    raise "idle timer" unless server.event_timeout.nil? && server.handle_events.nil?
+    t = Thread.new do
+      raise "no hello" unless IO.select([b], nil, nil, 5)
+      b.recvfrom(65536)
+      server.accept(timeout: 5)
+    end
+    client.connect(timeout: 5)
+    t.value
+    raise "version" unless client.ssl_version == "DTLSv1.2" && server.ssl_version == client.ssl_version
+    raise "peer" unless client.peer_cert.to_der == OpenSSL::X509::Certificate.new(LEAF_PEM).to_der
+    server.timeout = 0.02
+    raise "timeout" unless b.timeout == server.timeout && server.timeout == 0.02
+    begin
+      server.sysread(100)
+      raise "expected read timeout"
+    rescue IO::TimeoutError
+    end
+    server.timeout = 2
+    client.timeout = 2
+    client.syswrite("abc")
+    client.write("def")
+    raise "partial read" unless server.sysread(1) == "a" && server.pending == 2
+    raise "first record" unless server.sysread(100) == "bc"
+    raise "second record" unless server.read(3) == "def"
+    server.syswrite("reply")
+    raise "reply" unless client.sysread(100) == "reply"
+    client.close
+    raise "sync_close" unless a.closed?
+    begin
+      server.sysread(100)
+      raise "expected EOF"
+    rescue EOFError
+    end
+    raise "buffered EOF" unless server.eof?
+    server.close
+  end
+
+  socket_pair do |a, b|
+    c = OpenSSL::SSL::DTLSSocket.new(a)
+    raise "default context" unless c.context.is_a?(OpenSSL::SSL::SSLContext)
+    raise "nonblock" unless c.connect_nonblock(exception: false) == :wait_readable
+    raise "timer" unless c.event_timeout.is_a?(Float)
+    raise "events" unless c.handle_events.nil?
+    c.close
+  end
+
+  socket_pair do |a, b|
+    c = OpenSSL::SSL::DTLSSocket.new(a)
+    begin
+      c.connect(timeout: 0.02)
+      raise "expected connect timeout"
+    rescue IO::TimeoutError
+    end
+    c.close
+  end
+
+  # A build can know the name while the protocol is disabled.
+  newest = OpenSSL::SSL::SSLContext.dtls
+  begin
+    newest.verify_mode = OpenSSL::SSL::VERIFY_NONE
+    newest.min_version = :DTLS1_3
+  rescue ArgumentError, OpenSSL::SSL::SSLError
+    return
+  end
+  socket_pair do |a, b|
+    latest = OpenSSL::SSL::SSLContext.dtls
+    latest.add_certificate(OpenSSL::X509::Certificate.new(LEAF_PEM), OpenSSL::PKey.read(KEY_PEM))
+    c = OpenSSL::SSL::DTLSSocket.new(a, newest)
+    s = OpenSSL::SSL::DTLSSocket.new(b, latest)
+    t = Thread.new { s.accept(timeout: 5) }
+    c.connect(timeout: 5)
+    t.value
+    raise "DTLS 1.3" unless c.ssl_version == "DTLSv1.3" && s.ssl_version == c.ssl_version
+    c.close
+    s.close
+  end
+end
+
+if defined?(OpenSSL::NativeTLS)
+  check_dtls if OpenSSL::NativeTLS.dtls_version != 0
+elsif defined?(OpenSSL::SSL::DTLSSocket)
+  check_dtls
+end
+puts "ok"

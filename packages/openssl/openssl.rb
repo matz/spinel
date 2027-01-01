@@ -233,9 +233,10 @@ module OpenSSL
                 "sp_ssl_export_keying_material"
     native_func :version,      [:int],                :string, "sp_ssl_version"
     native_func :cipher,       [:int],                :string, "sp_ssl_cipher"
-    # The last two of connect_nb and accept_nb are the context's protocol
-    # bounds, 0 for none; proto_check is min_version= and max_version='s
-    # check, 0 or which bound OpenSSL refused.
+    # A context selects the protocol family for both bound checks and connections.
+    native_func :dtls_version, [], :int, "sp_ssl_dtls_version"
+    native_func :event_timeout, [:int], :float, "sp_ssl_event_timeout"
+    native_func :handle_events, [:int], :int, "sp_ssl_handle_events"
     native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :string], :int,
                 "sp_ssl_connect_nb"
     native_func :handshake_cont, [:int],              :int,    "sp_ssl_handshake_cont"
@@ -248,7 +249,7 @@ module OpenSSL
     native_func :alpn_protocol, [:int],               :cbinstr, "sp_ssl_alpn_protocol"
     native_func :sni_switch,   [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_sni_switch"
     native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
-    native_func :proto_check,  [:int, :int],                      :int, "sp_ssl_proto_check"
+    native_func :proto_check,  [:int, :int, :int],                :int, "sp_ssl_proto_check"
     # The last argument of connect_nb and accept_nb is the context's
     # settings as SSLContext#tuning writes them. cipher_list answers the
     # ciphers a list enables, "" for a list that matches none.
@@ -313,6 +314,9 @@ module OpenSSL
     TLS1_1_VERSION = 0x0302
     TLS1_2_VERSION = 0x0303
     TLS1_3_VERSION = 0x0304
+    DTLS1_VERSION = 0xfeff
+    DTLS1_2_VERSION = 0xfefd
+    DTLS1_3_VERSION = 0xfefc
 
     class SSLError < OpenSSLError
     end
@@ -376,7 +380,21 @@ module OpenSSL
       SESSION_CACHE_NO_INTERNAL_LOOKUP = 0x100
       SESSION_CACHE_NO_INTERNAL_STORE = 0x200
 
+      def self.dtls
+        raise SSLError, "DTLS requires OpenSSL 3.2 or later with DTLS enabled" if NativeTLS.dtls_version == 0
+        ctx = self.new
+        ctx.send(:__use_dtls)
+        ctx
+      end
+
+      private def __use_dtls
+        @dtls = true
+      end
+
+      def proto_dtls = @dtls
+
       def initialize(version = nil)
+        @dtls = false
         @verify_mode = VERIFY_PEER
         @setup_verify_mode = nil
         @verify_hostname = true
@@ -520,7 +538,7 @@ module OpenSSL
         i = SSL_METHODS.index(name)
         raise ArgumentError, "unknown SSL method `#{name}'" if i.nil?
         v = SSL_METHOD_VERSIONS[i]
-        SSLContext.check_proto(v, v)
+        SSLContext.check_proto(v, v, @dtls)
         @min_proto = v
         @max_proto = v
         method
@@ -529,7 +547,7 @@ module OpenSSL
       # Not CRuby's: the settings SSLSocket#connect and #accept hand to the
       # C as one text, a line "<letter>:<value>" for each one set.
       def tuning
-        t = ""
+        t = @dtls ? "D:1\n" : ""
         t += "c:#{@ciphers.unpack1("H*")}\n" if @ciphers
         t += "o:#{@options}\n" unless @options.nil?
         t += "m:#{@session_cache_mode}\n" unless @session_cache_mode.nil?
@@ -658,12 +676,12 @@ module OpenSSL
       # with this context may use, as an Integer constant (TLS1_2_VERSION), a
       # Symbol or String naming one (:TLS1_2), or nil for no bound. Checked
       # when it is called, as CRuby checks it, and a bound OpenSSL refuses
-      # leaves the one before it. Without a minimum the floor is TLS 1.2, as
+      # leaves the one before it. Without a minimum the TLS floor is 1.2, as
       # for a context that never set one; a program can set a lower one.
       def min_version=(version)
         check_frozen
         v = SSLContext.proto_version(version)
-        SSLContext.check_proto(v, @max_proto)
+        SSLContext.check_proto(v, @max_proto, @dtls)
         @min_proto = v
         version
       end
@@ -671,7 +689,7 @@ module OpenSSL
       def max_version=(version)
         check_frozen
         v = SSLContext.proto_version(version)
-        SSLContext.check_proto(@min_proto, v)
+        SSLContext.check_proto(@min_proto, v, @dtls)
         @max_proto = v
         version
       end
@@ -700,11 +718,15 @@ module OpenSSL
           return PROTO_NUMBERS[i] if PROTO_NAMES[i].start_with?(name)
           i += 1
         end
+        # DTLS first appeared in ruby/openssl 4.1, which requires a full name.
+        return DTLS1_VERSION if name == "DTLS1"
+        return DTLS1_2_VERSION if name == "DTLS1_2"
+        return DTLS1_3_VERSION if name == "DTLS1_3" && NativeTLS.dtls_version == DTLS1_3_VERSION
         raise ArgumentError, "unrecognized version #{name.inspect}"
       end
 
-      def self.check_proto(min, max)
-        case NativeTLS.proto_check(min, max)
+      def self.check_proto(min, max, dtls)
+        case NativeTLS.proto_check(min, max, dtls ? 1 : 0)
         when 1 then raise SSLError, "SSL_CTX_set_min_proto_version"
         when 2 then raise SSLError, "SSL_CTX_set_max_proto_version"
         end
@@ -960,6 +982,12 @@ module OpenSSL
         @io.closed?
       end
 
+      def timeout = @io.timeout
+
+      def timeout=(value)
+        @io.timeout = value
+      end
+
       # CRuby forwards the socket options to the underlying socket
       # (OpenSSL::SSL::SocketForwarder)
       def setsockopt(level, optname, optval)
@@ -973,17 +1001,19 @@ module OpenSSL
       # green thread and hands its OS worker back; a wait inside SSL_connect
       # would keep the worker in the kernel for as long as the peer is quiet,
       # and every other thread stopped at the next collection with it.
-      def connect
+      def connect(timeout: self.timeout)
+        deadline = operation_deadline(timeout)
         start_connect
-        finish_handshake("SSL_connect")
+        finish_handshake("SSL_connect", deadline)
       end
 
       # The server's #connect: the handshake on an accepted socket, with the
       # context's certificate and key, waiting the same way. A client that
       # connects and never sends its hello parks this thread, not a worker.
-      def accept
+      def accept(timeout: self.timeout)
+        deadline = operation_deadline(timeout)
         start_accept
-        finish_handshake("SSL_accept")
+        finish_handshake("SSL_accept", deadline)
       end
 
       # The server's #connect_nonblock, with the same answers and the same
@@ -1082,10 +1112,12 @@ module OpenSSL
       # The blocking pair waits the way #connect does: on the descriptor,
       # between non-blocking record-layer calls, so a peer that sends nothing
       # parks this thread rather than holding a worker in SSL_read. The
-      # answers are what they were: nil at EOF (and on a failed read), the
-      # byte count from a write, SSLError when a write fails.
+      # TLS reader keeps its historical nil on EOF or failure. DTLS reports
+      # EOFError and SSLError separately, as CRuby's sysread does.
       def sysread(maxlen)
         raise SSLError, "not connected" if @handle < 0
+        return "" if maxlen == 0
+        deadline = operation_deadline(timeout)
         loop do
           s = read_nb_guarded(maxlen)
           unless s.empty?
@@ -1093,12 +1125,14 @@ module OpenSSL
             return s
           end
           want = Native.want
-          if want == 1
-            IO.select([@io])
-          elsif want == 2
-            IO.select(nil, [@io])
+          if want == 1 || want == 2
+            wait_for_io(want, deadline)
           else
             finish_alpn_error
+            if @context.proto_dtls
+              raise EOFError, "end of file reached" if want == 3
+              raise SSLError, "SSL_read returned an error: #{Native.last_error}"
+            end
             return nil
           end
         end
@@ -1107,6 +1141,7 @@ module OpenSSL
       def syswrite(data)
         raise SSLError, "not connected" if @handle < 0
         return 0 if data.bytesize == 0
+        deadline = operation_deadline(timeout)
         loop do
           n = write_nb_guarded(data, data.bytesize)
           if n > 0
@@ -1114,10 +1149,8 @@ module OpenSSL
             return n
           end
           want = Native.want
-          if want == 1
-            IO.select([@io])
-          elsif want == 2
-            IO.select(nil, [@io])
+          if want == 1 || want == 2
+            wait_for_io(want, deadline)
           else
             reason = Native.last_error
             finish_alpn_error
@@ -1356,6 +1389,38 @@ module OpenSSL
 
       private
 
+      def operation_deadline(seconds)
+        return -1.0 unless seconds
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        interval = 0.0 + seconds
+        interval > 0.0 ? now + interval : now
+      end
+
+      # A retransmission or a discarded datagram can wake a waiter without
+      # advancing the operation. The caller keeps one deadline across retries.
+      def wait_for_io(want, deadline)
+        dtls = @context.proto_dtls
+        wait = dtls ? NativeTLS.event_timeout(@handle) : -1.0
+        if deadline >= 0.0
+          left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          left = 0.0 if left < 0.0
+          wait = left if wait < 0.0 || left < wait
+        end
+        if want == 1
+          wait < 0.0 ? IO.select([@io]) : IO.select([@io], nil, nil, wait)
+        else
+          wait < 0.0 ? IO.select(nil, [@io]) : IO.select(nil, [@io], nil, wait)
+        end
+        if deadline >= 0.0 && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          direction = want == 1 ? "readable" : "writable"
+          raise IO::TimeoutError, "Timed out while waiting to become #{direction}!"
+        end
+        if dtls && NativeTLS.handle_events(@handle) == 0
+          raise SSLError, Native.last_error
+        end
+        nil
+      end
+
       # The client's certificate and key go with every connect, and OpenSSL
       # sends them only to a server that asks.
       def start_connect
@@ -1506,17 +1571,15 @@ module OpenSSL
       # Both blocking handshakes, after their first step: wait on the
       # descriptor in the direction the last step asked for, then take the
       # next. A failure gives the slot back before it raises.
-      def finish_handshake(what)
+      def finish_handshake(what, deadline)
         # want is per OS thread, so it is read straight after the call that
         # set it: a loop back-edge is a preemption point, and a thread can
         # resume on another worker.
         want = Native.want
         begin
           until want == 0
-            if want == 1
-              IO.select([@io])
-            elsif want == 2
-              IO.select(nil, [@io])
+            if want == 1 || want == 2
+              wait_for_io(want, deadline)
             else
               reason = Native.last_error
               err = @alpn_error
@@ -1539,8 +1602,8 @@ module OpenSSL
                 @handle = -1
               end
             end
-              want = Native.want
-            end
+            want = Native.want
+          end
         rescue Exception
           clear_alpn_token
           if @handle >= 0
@@ -1551,6 +1614,26 @@ module OpenSSL
         end
         clear_alpn_token
         self
+      end
+    end
+
+    # A connected UDP socket. Before the first handshake step there is no
+    # native connection and hence no pending timer.
+    class DTLSSocket < SSLSocket
+      def initialize(io, context = SSLContext.dtls, sync_close: false)
+        super(io, context)
+        self.sync_close = sync_close
+      end
+
+      def event_timeout
+        return nil if @handle < 0
+        seconds = NativeTLS.event_timeout(@handle)
+        seconds < 0.0 ? nil : seconds
+      end
+
+      def handle_events
+        raise SSLError, Native.last_error if @handle >= 0 && NativeTLS.handle_events(@handle) == 0
+        nil
       end
     end
 

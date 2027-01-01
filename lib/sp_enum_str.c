@@ -279,8 +279,16 @@ sp_Enumerator *sp_enum_derive(sp_Enumerator *e, unsigned char kind, sp_int arg) 
    sp_enum_der_items pairs or groups them */
 static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, sp_int arg) {
   if (kind == SP_ENUM_ARY_EACH) return snap;
-  if (kind != SP_ENUM_ARY_REV && kind != SP_ENUM_ARY_BSEARCH) return sp_enum_der_items(snap, kind, arg);
+  if (kind == SP_ENUM_ARY_PAIRS || kind == SP_ENUM_ARY_SLICES || kind == SP_ENUM_ARY_CONS) return sp_enum_der_items(snap, kind, arg);
   SP_GC_ROOT(snap);
+  if (kind == SP_ENUM_ARY_INDEX || kind == SP_ENUM_ARY_KEY || kind == SP_ENUM_ARY_VALUE) {
+    /* (the snapshot of a Hash holds its pairs) */
+    sp_PolyArray *a = snap->len > 0 ? sp_PolyArray_new_cap(snap->len) : sp_PolyArray_new();
+    for (sp_int i = 0; i < snap->len; i++)
+      a->data[i] = kind == SP_ENUM_ARY_INDEX ? sp_box_int(i) : ((sp_PolyArray *)snap->data[i].v.p)->data[kind == SP_ENUM_ARY_VALUE];
+    a->len = snap->len;
+    return a;
+  }
   if (kind == SP_ENUM_ARY_BSEARCH) {
     /* (the elements a search visits when every answer is nil: the middle of the upper half each time) */
     sp_PolyArray *seen = sp_PolyArray_new(); SP_GC_ROOT(seen);
@@ -298,7 +306,7 @@ static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, 
   return a;
 }
 /* The Enumerator of a blockless each, reverse_each, each_with_index,
-   each_slice or each_cons over an Array (and of a blockless map, select or
+   each_index, each_slice or each_cons over an Array (and of a blockless map, select or
    another name that walks as each does) holds the Array, as CRuby's does,
    and reads it when it is walked, not when it is made. Its items are laid
    out at once, as any materialized Enumerator's are, from the elements
@@ -410,7 +418,7 @@ sp_int sp_enum_ary_size(sp_Enumerator *e) {
    nothing of its run) */
 static sp_bool sp_enum_ary_answers_source(sp_Enumerator *e) {
   const char *m = e->meth;
-  return m && (!strcmp(m, "each") || !strcmp(m, "reverse_each") || !strcmp(m, "each_entry") ||
+  return m && (!strcmp(m, "each") || !strcmp(m, "reverse_each") || !strcmp(m, "each_entry") || !strcmp(m, "each_index") ||
                (!strcmp(m, "each_with_index") && !(e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR)) ||
                !strncmp(m, "each_slice", 10) || !strncmp(m, "each_cons", 9));
 }
@@ -487,7 +495,8 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     e->has_feed = FALSE; e->feed = sp_box_nil();
     return FALSE;
   }
-  if (k != SP_ENUM_ARY_SLICES && k != SP_ENUM_ARY_CONS) v = sp_enum_ary_at(t->ary, i);
+  if (k == SP_ENUM_ARY_INDEX) v = sp_box_int(i);
+  else if (k != SP_ENUM_ARY_SLICES && k != SP_ENUM_ARY_CONS) v = sp_enum_ary_at(t->ary, i);
   if (k == SP_ENUM_ARY_PAIRS) {
     SP_GC_ROOT_RBVAL(v);
     sp_PolyArray *pair = sp_PolyArray_new();

@@ -1838,6 +1838,13 @@ VALUE rb_ary_aref(int argc,const VALUE *argv,VALUE v) {
 }
 VALUE rb_ary_entry(VALUE v,long i) { return sp_cext_value(sp_cext_ary_get(sp_cext_rbval(v),i)); }
 long sp_cext_array_len(VALUE v) { return (long)sp_cext_ary_len(sp_cext_rbval(v)); }
+const VALUE *rb_array_const_ptr(VALUE v) {
+    long n=RARRAY_LEN(v);
+    VALUE handle;
+    VALUE *items=sp_cext_allocv(&handle,sizeof(*items),(size_t)n);
+    for(long i=0;i<n;i++)items[i]=rb_ary_entry(v,i);
+    return items;
+}
 ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);

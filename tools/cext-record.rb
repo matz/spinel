@@ -126,7 +126,7 @@ module CextRecord
   # reaches Ruby only through the extension's own calls, which are on the
   # lists.
   HOST_CLOSED_API = %w[
-    rb_absint_size rb_apply rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_absint_size rb_apply rb_array_const_ptr rb_ary_aref rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
     rb_ary_cat rb_hash_bulk_insert
     rb_any_to_s
     rb_absint_numwords

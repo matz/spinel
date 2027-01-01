@@ -3328,8 +3328,6 @@ void emit_ext_param_back(unsigned long long back, const char *const *slots, cons
 void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b);
 int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name);
 int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn);
-/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
 /* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
    Array operand x ran into, binding x to it from g_argov mark start. */
 const char *splat_copy_fn(TyKind at);

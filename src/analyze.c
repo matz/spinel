@@ -30630,18 +30630,23 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     if (!bo_hoist_init(&h, c, sc, id, seq, lread, nops)) { free(av); continue; }
     /* A sequence can reassign even a plain read: capture the receiver and
        arguments before it, inside the call's own evaluation site. */
-    int kw_effect = last_kw_effect >= 0 ? nt_argv_kwh(nt, av, an) : -1;
+    int kwh = nt_argv_kwh(nt, av, an);
+    int kw_effect = last_kw_effect >= 0 ? kwh : -1;
+    int late_splat = kwh >= 0 && blockarg_plain_read(nt, be) && call_reads_splat_late(c, av, an, kwh);
     int nrecv = bo_hoist(&h, recv, safe || rb_recv || bo_read_rebound(c, recv, kw_effect) || bo_later_arg_rebinds(c, recv, av, 0, an));
     int nhead = h.ns;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
       if (ak == NK_SplatNode) {
-        /* Expansion is part of evaluating the argument. Holding only the
-           source lets &expr mutate the elements or run before to_a.
-           Reuse [*source] lowering, leaving anonymous forwarding alone. */
-        if (nt_ref(nt, av[k], "expression") >= 0) {
-          int list = nt_new_node(nt, "ArrayNode");
-          nt_node_set_arr(nt, list, "elements", &av[k], 1);
+        /* Leave anonymous forwarding alone. An acting block operand
+           needs the expanded list before it can mutate the source. */
+        int x = nt_ref(nt, av[k], "expression");
+        if (x >= 0) {
+          /* With a plain block read and plain keywords, a lone splat
+             converts here but spreads after the following positionals.
+             Keep the converted Array itself for the argument binder. */
+          int late = late_splat && k + 2 < an;
+          int list = late ? sd_bcall(nt, "__splat_list", -1, &x, 1) : ast_array(nt, &av[k], 1);
           int held = bo_hoist(&h, list, 1);
           av[k] = nt_new_node(nt, "SplatNode");
           nt_node_set_ref(nt, av[k], "expression", held);

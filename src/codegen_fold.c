@@ -13488,41 +13488,6 @@ int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L) {
   return effect && (filled >= 2 || L->kw.spread);
 }
 
-/* Is a keyword's key or value one CRuby 4.0 reads without copying the
-   call's splat first: a literal or a plain read, or an Array of them? */
-static int kw_value_plain(const NodeTable *nt, int x) {
-  switch (nt_kind(nt, x)) {
-    case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
-    case NK_StringNode: case NK_SymbolNode: case NK_RegularExpressionNode: case NK_LambdaNode:
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode:
-    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
-    case NK_ClassVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
-    case NK_NumberedReferenceReadNode: case NK_BackReferenceReadNode:
-      return 1;
-    case NK_ArrayNode: {
-      int n = 0; const int *el = nt_arr(nt, x, "elements", &n);
-      for (int i = 0; i < n; i++) if (!kw_value_plain(nt, el[i])) return 0;
-      return 1;
-    }
-    default: return 0;
-  }
-}
-
-/* Does a call of argv read its splat after the positionals that follow it: keywords, one splat, and no keyword more
-   than a plain read, as CRuby takes such a splat's elements (`m(*b, b.pop, k: 5)` spreads what the pop left)? */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh) {
-  const NodeTable *nt = c->nt;
-  if (kwh < 0) return 0;
-  int nsplat = 0, kn = 0;
-  for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
-  const int *el = nt_arr(nt, kwh, "elements", &kn);
-  for (int j = 0; j < kn; j++) {
-    int key = kw_operand_key(nt, el[j]), v = nt_ref(nt, el[j], "value");
-    if ((key >= 0 && !kw_value_plain(nt, key)) || (v >= 0 && !kw_value_plain(nt, v))) return 0;
-  }
-  return nsplat == 1;
-}
-
 /* The operands of a call with keywords, ahead of the defaults it fills. A
    spread is copied only where a later operand or such a default runs code
    that may change its source. CRuby takes the elements of the one splat

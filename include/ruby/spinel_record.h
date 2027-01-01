@@ -94,6 +94,16 @@ VALUE rb_apply(VALUE, ID, VALUE);
 #define rb_struct_aref(s, key) rb_funcall((s), rb_intern("[]"), 1, (key))
 #define rb_struct_aset(s, key, v) rb_funcall((s), rb_intern("[]="), 2, (key), (v))
 #define rb_struct_getmember(s, id) rb_struct_aref((s), ID2SYM(id))
+static inline void rb_alias(VALUE klass, ID to, ID from) {
+    rb_define_alias(klass, rb_id2name(to), rb_id2name(from));
+}
+static inline void rb_attr(VALUE klass, ID name, int read, int write, int visibility) {
+    (void)visibility; /* Init defines public attributes. */
+    rb_define_attr(klass, rb_id2name(name), read, write);
+}
+static inline void rb_undef(VALUE klass, ID name) {
+    rb_undef_method(klass, rb_id2name(name));
+}
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
 static inline VALUE rb_define_class_id(ID id, VALUE super) {

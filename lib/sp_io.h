@@ -657,6 +657,7 @@ sp_bool sp_File_eof_p(sp_File *f);
 sp_int sp_File_readbyte(sp_File *f);
 void sp_File_ungetbyte(sp_File *f, sp_int byte);
 sp_bool sp_File_binmode_p(sp_File *f);
+sp_RbVal sp_File_set_encoding_by_bom(sp_File *f);
 void sp_File_set_binmode(sp_File *f);
 /* Encoding.default_external is ASCII-8BIT (lib/sp_cold.c) */
 extern unsigned char sp_enc_default_ext_bin;

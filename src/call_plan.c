@@ -29645,6 +29645,64 @@ static int cplan_scope_copy_reached(Compiler *c, const Scope *s) {
   return 0;
 }
 static int name_may_be_captured(Compiler *c, int owner, const char *nm);
+/* A prepend can keep calling super across a body define_method when
+   every super in the copy dispatches both the original class def and
+   this replacement. A direct target would see the new body too soon. */
+static int prepend_super_versions(Compiler *c, const Scope *m, int id, const char *name) {
+  const Scope *host = comp_scope_of(c, id);
+  ElabVersion vs[2];
+  /* The version write accompanies the statement. A nested call,
+     e.g. the right operand of &&, could be skipped on its own. */
+  if (!c->ver_built || !host || !host->is_cmethod || host->class_id != m->class_id ||
+      comp_parent_map(c)[id] != host->body || nt_kind(c->nt, host->body) != NK_StatementsNode ||
+      m->is_cmethod || m->mixin_guarded ||
+      /* A wrapper copied from another name calls super by that name.
+         A copy saved under another name escapes the named-scope scan. */
+      nt_kind(c->nt, m->def_node) != NK_DefNode || !sp_streq(nt_str(c->nt, m->def_node, "name"), name) ||
+      an_aliases_name(c, name, NULL) ||
+      elab_history_versions(c, m->class_id, 0, name, vs, 2) != 2 ||
+      vs[0].v->kind != LR_DEF || vs[0].v->body || vs[1].v->node != id ||
+      elab_versions_late(c, name, vs, 2) != 1 || elab_may_freeze_class(c)) return 0;
+  /* Only plain required parameters. A default could call super and
+     re-enter the same shadow, as could either method body. */
+  if (vs[0].v->scope <= 0 || vs[1].v->scope <= 0) return 0;
+  int arity = comp_zsuper_plain_params(c, &c->scopes[vs[0].v->scope], NULL, 0);
+  if (arity < 0 || comp_zsuper_plain_params(c, m, NULL, 0) < 0) return 0;
+  /* A define_method block registers only its positional parameters. */
+  int bp = nt_ref(c->nt, nt_ref(c->nt, id, "block"), "parameters"), nkw = 0;
+  nt_arr(c->nt, nt_ref(c->nt, bp, "parameters"), "keywords", &nkw);
+  if (nkw) return 0;
+  for (int i = 0; i < 2; i++) {
+    int s = vs[i].v->scope;
+    if (scope_calls_super(c, s)) return 0;
+    const Scope *v = &c->scopes[s];
+    if (v->rest_idx >= 0 || v->kwrest_idx >= 0 || v->nrequired != arity || v->nparams != arity) return 0;
+  }
+  /* A conditional dispatcher can exist even when none of its
+     branches ran. It does not prove a method precedes the change. */
+  int first = vs[0].v->node;
+  if (first < 0 || !nt_in_top_or_class_body(c->nt, comp_parent_map(c), first) ||
+      nt_pass_flag(c->nt, first, NT_PF_COND_DISPATCH) || nt_pass_flag(c->nt, first, NT_PF_COND_LONE_DISP)) return 0;
+  int roots[] = { m->body, nt_ref(c->nt, m->def_node, "parameters") };
+  int n = 0, seen = 0;
+  int *ids = nt_subtree_ids((NodeTable *)c->nt, roots, 2, &n);
+  for (int i = 0; i < n; i++) {
+    int sup = ids[i];
+    if (!nt_is_super_kind(nt_kind(c->nt, sup))) continue;
+    /* An explicit block operand can install the new version before
+       dispatch, even if the selected method ignores the block. */
+    if (nt_ref(c->nt, sup, "block") >= 0 || comp_super_plain_argc(c, sup, m) != arity) { seen = 0; break; }
+    int t = comp_scope_of(c, sup) == m ? cplan_super_target(c, sup, m, NULL) : -1;
+    /* The only targets must be the two class versions. An arm for
+       the prepended wrapper could dispatch super back to itself. */
+    int targets[VER_MAX_ARMS + 1];
+    seen = t >= 0 && c->scopes[t].entry && ver_entry_targets(c, t, targets, NULL) == 2 &&
+           targets[0] == vs[0].v->scope && targets[1] == vs[1].v->scope;
+    if (!seen) break;
+  }
+  free(ids);
+  return seen;
+}
 static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, int cls, int sg, const char *nm, const int *ts, int nts) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
@@ -29715,7 +29773,9 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
     /* (against each class the call acts on, ts: in a method of a module classes extend, a subclass of any
        extending class) */
     for (int ti = 0; ti < nts && !super_why; ti++) {
-      if (m->is_prepend_copy && m->class_id == ts[ti]) super_why = "a prepended module's method of the name calls super";
+      if (m->is_prepend_copy && m->class_id == ts[ti] &&
+          !(cls == ts[ti] && cn && is_define_method_name(cn) && prepend_super_versions(c, m, id, nm)))
+        super_why = "a prepended module's method of the name calls super";
     }
   }
   free(named);

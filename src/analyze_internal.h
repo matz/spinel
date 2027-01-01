@@ -743,6 +743,7 @@ typedef struct {
 } ElabPos;
 enum { EP_NODE, EP_SPINE, EP_LIST, EP_NEW };
 ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp);
+int elab_may_freeze_class(Compiler *c);   /* a method-table edit can raise FrozenError */
 int elab_write_value_kind(NodeKind k, int *may);   /* a write whose value the load walk places where the write stands */
 int elab_ref_last(const NodeTable *nt, int id, int ref);
 int elab_walk_enter(Compiler *c, int ch, ElabPos *pos);

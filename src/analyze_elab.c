@@ -11661,6 +11661,7 @@ static void lr_record_upto(LoadRecord *r, int n) {
 
 /* The histories dropped, for the record to be made again */
 static void lr_record_drop(LoadRecord *r) {
+  r->freeze_scan.answer = 0;
   for (int i = 0; i < r->nhist; i++) {
     for (int j = 0; j < r->hist[i].n; j++) free((char *)r->hist[i].v[j].target);
     free(r->hist[i].name); free(r->hist[i].v);
@@ -35003,10 +35004,14 @@ static int lr_feat_hist_defs_ok(Compiler *c, const LrEvent *v, int dn, LoadPoint
   }
   return 1;
 }
+/* Static eval places its calls after the original source census. */
+static int lr_freeze_call_written(Compiler *c, int id, int include_eval) {
+  return an_written_call(c, id) || (include_eval && nt_int(c->nt, id, "node_eval", 0));
+}
 /* May the program freeze a class: a `freeze` on a receiver that is not a literal, a Symbol or String spelling
    `freeze`, or a send, method object or eval whose name or code the source does not spell? `X = %w[a].freeze` and
    `"x".freeze` freeze no class */
-static int lr_prog_may_freeze(Compiler *c) {
+static int lr_scan_class_freeze(Compiler *c, int include_eval) {
   const NodeTable *nt = c->nt;
   for (int id = an_calls_named_first(c, "freeze"); id >= 0; id = an_calls_named_next(id)) {
     int rv = nt_ref(nt, id, "receiver");
@@ -35015,7 +35020,7 @@ static int lr_prog_may_freeze(Compiler *c) {
         k == NK_SymbolNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_RangeNode || k == NK_NilNode ||
         k == NK_TrueNode || k == NK_FalseNode || k == NK_RationalNode || k == NK_ImaginaryNode ||
         k == NK_RegularExpressionNode || k == NK_XStringNode) continue;
-    if (an_written_call(c, id)) return 1;
+    if (lr_freeze_call_written(c, id, include_eval)) return 1;
   }
   if (elab_name_spelled(c, "freeze", -1, 0)) return 1;
   static const char *const dyn[] = { "send", "__send__", "public_send", "method", "public_method", "instance_method",
@@ -35030,9 +35035,26 @@ static int lr_prog_may_freeze(Compiler *c) {
       /* (`instance_exec(5) { |x| ... }`: the block, which the source spells, is the code; its arguments are values) */
       if (d >= 10 && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) continue;
       if (an >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) continue;
-      if (an_written_call(c, id)) return 1;
+      if (lr_freeze_call_written(c, id, include_eval)) return 1;
     }
   return 0;
+}
+/* Feature hooks keep their original source census. Only the proof
+   for a body replacement also considers calls from static eval. */
+static int lr_prog_may_freeze(Compiler *c) { return lr_scan_class_freeze(c, 0); }
+/* Each candidate replacement asks the same question about the program. */
+int elab_may_freeze_class(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r || !r->recorded) return 1;
+  if (!r->freeze_scan.answer || r->freeze_scan.ver != nt->version ||
+      r->freeze_scan.edits != nt->edits || r->freeze_scan.count != nt->count) {
+    r->freeze_scan.answer = 1 + lr_scan_class_freeze(c, 1);
+    r->freeze_scan.ver = nt->version;
+    r->freeze_scan.edits = nt->edits;
+    r->freeze_scan.count = nt->count;
+  }
+  return r->freeze_scan.answer - 1;
 }
 static int lr_feat_builder_super_only(Compiler *c, const NodeTable *nt, const LrEvent *v, int hb, int dn, LoadPoint p) {
   if (!lr_feat_hook_forwards(c, nt, hb, dn, 1)) return 0;

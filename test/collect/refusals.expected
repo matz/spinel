@@ -3590,6 +3590,54 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_name_struct_block.rb [promote] rc=1
 spinel: test/reject/define_method_name_struct_block.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/define_method_prepend_super_alias.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_alias.rb:13: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_alias.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_alias.rb:13: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_block.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_block.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_block.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_block.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_conditional.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_conditional.rb:16: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_conditional.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_conditional.rb:16: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_default.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_default.rb:12: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_default.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_default.rb:12: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_early.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_early.rb:15: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_early.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_early.rb:15: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_forward.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_forward.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_forward.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_forward.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_frozen.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_frozen.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_frozen.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_frozen.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_missing.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_missing.rb:7: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_missing.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_missing.rb:7: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_recursive.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_recursive.rb:13: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_recursive.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_recursive.rb:13: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_saved.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_saved.rb:13: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_saved.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_saved.rb:13: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_skipped.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_skipped.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_skipped.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_skipped.rb:10: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_wrapper.rb [default] rc=1
+spinel: test/reject/define_method_prepend_super_wrapper.rb:9: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/define_method_prepend_super_wrapper.rb [promote] rc=1
+spinel: test/reject/define_method_prepend_super_wrapper.rb:9: Module#define_method in a method body is not supported where a prepended module's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/define_method_struct_block_runtime_cond.rb [default] rc=1
 spinel: test/reject/define_method_struct_block_runtime_cond.rb:7: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written

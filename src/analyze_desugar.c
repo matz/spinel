@@ -53945,7 +53945,7 @@ static int bs_bind_static(BsB *b, const BsShape *s, const char *const *args, int
                         j < avail ? bs_read(b, args[s->P + j]) : bs_default(b, s, j, copy_defaults));
   const char *rn = s->rest >= 0 ? nt_str(nt, s->rest, "name") : NULL;
   if (rn && *rn) {
-    int els[2]; int ne = 0;
+    int els[3]; int ne = 0;
     for (int k = s->P + s->O; k < m - s->Q; k++) els[ne++] = bs_read(b, args[k]);
     int arr = bs_new(b, "ArrayNode");
     if (arr >= 0) nt_node_set_arr(nt, arr, "elements", els, ne);
@@ -54819,6 +54819,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       elem = TY_INT;
     }
     if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw)) m = bs_one_value_call(c, id, recv, rt, nm, av, argc, &elem);
+    /* a merge's block is given the key and the two values */
+    if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw) && (ty_is_hash(rt) || rt == TY_POLY) && argc >= 1 &&
+        (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update"))) {
+      m = 3;
+      elem = TY_POLY;
+    }
     if (m == 0 && arm_rest) {
       m = sp_streq(nm, "each_with_object") || sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when") ? 2 : 1;
       elem = TY_POLY;
@@ -54890,9 +54896,9 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
         npre[i] = bs_new(&b, "RequiredParameterNode");
         if (npre[i] >= 0) { nt_node_set_str(nt, npre[i], "name", numbered_param_name(c, bp, i)); nt_decl_in(nt, npre[i], blk); }
       }
-    char names[2][64];
-    const char *argn[2];
-    int reqs[2];
+    char names[3][64];
+    const char *argn[3];
+    int reqs[3];
     for (int k = 0; k < m; k++) {
       snprintf(names[k], sizeof names[k], "__bs%d_%s", k, comp_node_tag(c, blk));
       argn[k] = names[k];

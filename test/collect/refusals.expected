@@ -4424,18 +4424,6 @@ spinel: 1 refusal, nothing written
 == test/reject/map_bang_with_index_untyped_proc.rb [promote] rc=1
 spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with a block whose value is untyped, on a typed Array
 spinel: 1 refusal, nothing written
-== test/reject/merge_boxed_block_param_shapes.rb [default] rc=1
-spinel: test/reject/merge_boxed_block_param_shapes.rb:5: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: test/reject/merge_boxed_block_param_shapes.rb:9: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: test/reject/merge_boxed_block_param_shapes.rb:13: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: test/reject/merge_boxed_block_param_shapes.rb:17: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: 4 refusals, nothing written
-== test/reject/merge_boxed_block_param_shapes.rb [promote] rc=1
-spinel: test/reject/merge_boxed_block_param_shapes.rb:5: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: test/reject/merge_boxed_block_param_shapes.rb:9: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: test/reject/merge_boxed_block_param_shapes.rb:13: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: test/reject/merge_boxed_block_param_shapes.rb:17: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
-spinel: 4 refusals, nothing written
 == test/reject/method_added_bridge_module_eval.rb [default] rc=1
 spinel: test/reject/method_added_bridge_module_eval.rb:12: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
